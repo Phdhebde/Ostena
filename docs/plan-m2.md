@@ -28,23 +28,25 @@ Reports de M1 repris ici : rôles séparés de la base, transcripts en stockage 
 
 | PR | Branche | Lot | Contenu | ADR | Dépend de | État |
 |----|---------|-----|---------|-----|-----------|------|
-| 1 | `m2/session` | L2 | Crate `ostena-session` : gestionnaire de sessions (quotas atomiques, identifiants en double refusés, inactivité et durée maximale, observateurs), trait `Driver` ; le relais SSH passe dessus. `REG-SEC-06`. | 0018 | — | à faire |
-| 2 | `m2/tunnel-fallback` | L2 | Reconnexion automatique avec grâce pour les sessions SSH, repli TLS 1.3 sur TCP avec multiplexeur maison (mode `auto` : QUIC puis TCP après 1 s), `tunnel.fallback`. | 0008 (fin) | — | à faire |
-| 3 | `m2/db-roles` | L3, L6 | Rôles PostgreSQL séparés (propriétaire DDL, application DML, audit en insertion seule) ; test qui vérifie l'absence d'`UPDATE`/`DELETE` sur les tables d'événements ; test de migration N-1 → N → N-1. | 0011 (amendement) | — | PR #53 |
-| 4 | `m2/ssh-transfers` | L4 | `scp`, `sftp`, `rsync` soumis aux droits de transfert ; forwarding et `ProxyJump` refusés sans droit, tentative journalisée ; `ostena config ssh` ; contrôle `ssh-audit` en CI ; `REG-SEC-03`, `REG-SEC-05`. | 0010 (fin) | — | à faire |
-| 5 | `m2/rdp-adr` | L5 | ADR du driver RDP : IronRDP + sspi-rs (licences, empreinte), CredSSP Kerberos joué par l'agent, épinglage du certificat de la cible, refus du repli NTLM en production, Restricted Admin, passthrough EGFX, cibles de test en CI. | 0019 | — | à faire |
-| 6 | `m2/web-adr` | L7 | ADR du portail et de la passerelle web : chaîne de build hors ligne du portail, session navigateur (cookie, TOTP puis WebAuthn), WebSocket portant `ostena-frame`, CSP stricte, routes REST et OpenAPI. | 0020 | — | à faire |
-| 21 | `m2/lab` | — | Laboratoire décrit en code, sans hyperviseur fourni : machines virtuelles QEMU/KVM dans les exécuteurs Linux de GitHub, Windows Server 2016 et 2022 en version d'évaluation installées sans intervention depuis les ISO de Microsoft, contrôleur de domaine AD, zone isolée sans flux entrant pour l'agent Windows ; mêmes scripts déployables plus tard sur Proxmox ou Hyper-V. | 0025 | — | à faire |
+| 1 | `m2/session` | L2 | Crate `ostena-session` : gestionnaire de sessions (quotas atomiques, identifiants en double refusés, inactivité et durée maximale, observateurs), trait `Driver` ; le relais SSH passe dessus. `REG-SEC-06`. | 0018 | — | fait (#54) |
+| 2 | `m2/tunnel-fallback` | L2 | Reconnexion automatique avec grâce pour les sessions SSH, repli TLS 1.3 sur TCP avec multiplexeur maison (mode `auto` : QUIC puis TCP après 1 s), `tunnel.fallback`. | 0008 (fin) | — | fait (#55, #56, #67) |
+| 3 | `m2/db-roles` | L3, L6 | Rôles PostgreSQL séparés (propriétaire DDL, application DML, audit en insertion seule) ; test qui vérifie l'absence d'`UPDATE`/`DELETE` sur les tables d'événements ; test de migration N-1 → N → N-1. | 0011 (amendement) | — | fait (#53) |
+| 4 | `m2/ssh-transfers` | L4 | `scp`, `sftp`, `rsync` soumis aux droits de transfert ; forwarding et `ProxyJump` refusés sans droit, tentative journalisée ; `ostena config ssh` ; contrôle `ssh-audit` en CI ; `REG-SEC-03`, `REG-SEC-05`. | 0010 (fin) | — | fait (#57, #63, #72) |
+| 5 | `m2/rdp-adr` | L5 | ADR du driver RDP : IronRDP + sspi-rs (licences, empreinte), CredSSP Kerberos joué par l'agent, épinglage du certificat de la cible, refus du repli NTLM en production, Restricted Admin, passthrough EGFX, cibles de test en CI. | 0019 | — | fait (#52) |
+| 6 | `m2/web-adr` | L7 | ADR du portail et de la passerelle web : chaîne de build hors ligne du portail, session navigateur (cookie, TOTP puis WebAuthn), WebSocket portant `ostena-frame`, CSP stricte, routes REST et OpenAPI. | 0020 | — | fait (#51) |
+| 21 | `m2/lab` | — | Laboratoire décrit en code, sans hyperviseur fourni : machines virtuelles QEMU/KVM dans les exécuteurs Linux de GitHub, Windows Server 2016 et 2022 en version d'évaluation installées sans intervention depuis les ISO de Microsoft, contrôleur de domaine AD, zone isolée sans flux entrant pour l'agent Windows ; mêmes scripts déployables plus tard sur Proxmox ou Hyper-V. | 0025 | — | fait (#61) |
 
 ### Vague 2 : protocoles et identités
 
 | PR | Branche | Lot | Contenu | ADR | Dépend de | État |
 |----|---------|-----|---------|-----|-----------|------|
-| 7 | `m2/rdp-driver` | L5 | Crate `ostena-rdp` : séquence de connexion durcie côté agent, réponses Auto-Detect, profil MCS mémorisé par cible, licences RDS de base ; cibles de fuzz X.224, MCS/GCC, TSRequest, licences ; `REG-SEC-01`, `REG-SEC-02`, `REG-RDP-03`, `REG-RDP-04`, `REG-RDP-06`, `REG-PERF-01`. | 0019 | 1, 5 | à faire |
-| 8 | `m2/web-gateway` | L3, L7 | API REST du core (OpenAPI, test qui énumère les routes et vérifie le refus sans jeton), session navigateur, WebSocket `ostena-frame` du navigateur jusqu'à l'agent par le tunnel. | 0020 | 1, 6 | à faire |
-| 9 | `m2/identities-ldaps` | L3 | Sources LDAPS multiples (AD multi-forêts, OpenLDAP), groupes imbriqués, bascule entre serveurs, identités `source/identifiant`, refus du clair et de StartTLS ; coupure en moins de 60 s d'un compte désactivé. | 0021 | 3 | à faire |
-| 10 | `m2/pdp` | L3 | PDP v0 compilé en mémoire (groupe × groupe de comptes × protocole × fonctions), invalidation, banc < 1 ms p99 pour 10 000 autorisations et 50 000 ressources ; rôles d'administration séparés (politiques, audit). | 0022 | 3 | à faire |
-| 11 | `m2/audit-l6` | L6 | Stockage en ajout seul des transcripts et enregistrements (WORM fichier), export syslog TLS RFC 5425 en OCSF, file locale chiffrée sur l'agent quand le core est injoignable, horodatage RFC 3161 des têtes. | 0012 (suite) | 3 | PR #79, #80, #82, #83 |
+| 7 | `m2/rdp-driver` | L5 | Crate `ostena-rdp` : séquence de connexion durcie côté agent, réponses Auto-Detect, profil MCS mémorisé par cible, licences RDS de base ; cibles de fuzz X.224, MCS/GCC, TSRequest, licences ; `REG-SEC-01`, `REG-SEC-02`, `REG-RDP-03`, `REG-RDP-04`, `REG-RDP-06`, `REG-PERF-01`. | 0019 | 1, 5 | fait (#58, #62, #65 ; correctifs #75, #76, #88, ADR-0026) |
+| 8 | `m2/web-gateway` | L3, L7 | API REST du core (OpenAPI, test qui énumère les routes et vérifie le refus sans jeton), session navigateur, WebSocket `ostena-frame` du navigateur jusqu'à l'agent par le tunnel. | 0020 | 1, 6 | fait (#59, #60, #68, #74, #78, #81, #84, #85, #86) |
+| 9 | `m2/identities-ldaps` | L3 | Sources LDAPS multiples (AD multi-forêts, OpenLDAP), groupes imbriqués, bascule entre serveurs, identités `source/identifiant`, refus du clair et de StartTLS ; coupure en moins de 60 s d'un compte désactivé. | 0021 | 3 | fait (#69, #70, #71) |
+| 10 | `m2/pdp` | L3 | PDP v0 compilé en mémoire (groupe × groupe de comptes × protocole × fonctions), invalidation, banc < 1 ms p99 pour 10 000 autorisations et 50 000 ressources ; rôles d'administration séparés (politiques, audit). | 0022 | 3 | fait (#73, #77, #90) |
+| 11 | `m2/audit-l6` | L6 | Stockage en ajout seul des transcripts et enregistrements (WORM fichier), export syslog TLS RFC 5425 en OCSF, file locale chiffrée sur l'agent quand le core est injoignable, horodatage RFC 3161 des têtes. | 0012 (suite) | 3 | fait (#79, #80, #82, #83) |
+
+**État au 2026-11-28** : vagues 1 et 2 terminées et fusionnées dans `dev`. En plus du plan, le constat de sécurité RDP du 2026-11-26 a donné l'ADR-0026 (fermeture des sessions Windows des cibles, canal de gestion par nom DNS vérifié, Kerberos, signature SMB exigée ; pas de RDP depuis un agent Debian en M2). La vague 3 n'est pas commencée.
 
 ### Vague 3 : navigateur, enregistrement, portail
 
@@ -62,7 +64,7 @@ Reports de M1 repris ici : rôles séparés de la base, transcripts en stockage 
 
 | PR | Branche | Lot | Contenu | ADR | Dépend de | État |
 |----|---------|-----|---------|-----|-----------|------|
-| 18 | `m2/packaging` | L2 | MSI (installation silencieuse, paramètres en ligne de commande, déployable par GPO) et `.deb` signés avec la clé de test ; matrice d'installation en CI (Windows Server 2022 et 2025, Debian 12 et 13) ; aucun port en écoute en dial-back (scan) ; IPC refusé à un non-administrateur. | 0024 | 2 | à faire |
+| 18 | `m2/packaging` | L2 | MSI (installation silencieuse, paramètres en ligne de commande, déployable par GPO) et `.deb` signés avec la clé de test ; matrice d'installation en CI (Windows Server 2022 et 2025, Debian 12 et 13) ; aucun port en écoute en dial-back (scan) ; IPC refusé à un non-administrateur. | 0024 | 2 | fait (#64) |
 | 19 | `m2/fuzz-campaign` | — | Workflow de campagne : 72 h cumulées par cible (corpus repris d'un run à l'autre), rapport par cible ; plantages ajoutés au corpus de régression. | — | 7, 13, 17 | à faire |
 | 20 | `m2/demo` | — | `lab/demo-m2.sh`, job CI, `docs/demo-m2.md` avec les critères de sortie et leurs preuves ; puis fusion de `dev` dans `main`. | — | toutes | à faire |
 
