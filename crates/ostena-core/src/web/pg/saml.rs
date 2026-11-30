@@ -89,7 +89,9 @@ impl PgWebBackend {
         .await
         .map_err(|e| unavailable(&e.into()))?;
         tracing::info!(event = "login.federated_started", identity_source = %provider.name, flow = %id, "connexion envoyée à la source fédérée");
-        Ok(provider.authn_url(origin, &request, now))
+        provider
+            .authn_url(origin, &request, now)
+            .map_err(|e| unavailable(&e))
     }
 
     /// Consumes the SAML flow of the browser `browser`: its source.

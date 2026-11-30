@@ -602,6 +602,13 @@ impl CoreConfig {
         if let Some(login) = &self.login {
             keys.push(("core.login.totp_key", &login.totp_key));
         }
+        if let Some(key) = self
+            .identity
+            .as_ref()
+            .and_then(|i| i.saml_signing_key.as_ref())
+        {
+            keys.push(("core.identity.saml_signing_key", key));
+        }
         keys
     }
 }
