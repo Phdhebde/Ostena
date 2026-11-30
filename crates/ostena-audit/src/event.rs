@@ -430,6 +430,10 @@ pub mod field {
     pub const ROLES: &str = "roles";
     /// The route of the API used, e.g. `DELETE /api/v1/login-sessions/{id}`.
     pub const ROUTE: &str = "route";
+    /// The first factor of a login: `password`, `kerberos`.
+    pub const AUTH_METHOD: &str = "auth_method";
+    /// A Kerberos client principal, `name@REALM`.
+    pub const PRINCIPAL: &str = "principal";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -529,6 +533,8 @@ pub mod field {
         PROTOCOLS,
         ROLES,
         ROUTE,
+        AUTH_METHOD,
+        PRINCIPAL,
     ];
 }
 

@@ -140,6 +140,36 @@ impl ReauthenticateRequest {
     }
 }
 
+/// Browser → core: `POST /api/v1/session/negotiate`, the TOTP code; the
+/// first factor is the Kerberos ticket of the `Authorization: Negotiate`
+/// header (ADR-0021). No `Debug`: it holds a secret.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NegotiateRequest {
+    /// The TOTP code.
+    #[serde(
+        deserialize_with = "secret_from_string",
+        serialize_with = "secret_to_string"
+    )]
+    pub totp: SecretString,
+}
+
+impl NegotiateRequest {
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let request: Self = parse_json(body)?;
+        let totp = secret_len(&request.totp);
+        if totp == 0 || totp > MAX_TOTP {
+            return Err(WireError::Field("totp", "1 à 16 octets"));
+        }
+        Ok(request)
+    }
+}
+
 /// A role of a user in the portal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -533,6 +563,10 @@ pub fn fuzz(data: &[u8]) {
         let again = serde_json::to_vec(&r).ok();
         assert!(again.is_some_and(|b| ReauthenticateRequest::parse(&b).is_ok()));
     }
+    if let Ok(r) = NegotiateRequest::parse(data) {
+        let again = serde_json::to_vec(&r).ok();
+        assert!(again.is_some_and(|b| NegotiateRequest::parse(&b).is_ok()));
+    }
 }
 
 #[cfg(test)]
@@ -563,6 +597,15 @@ mod tests {
         assert_eq!(SessionRequest::parse(&big).err(), Some(WireError::TooLarge));
         assert!(ReauthenticateRequest::parse(br#"{"password":"pw","totp":"1"}"#).is_ok());
         assert!(ReauthenticateRequest::parse(br#"{"password":"pw"}"#).is_err());
+        assert!(NegotiateRequest::parse(br#"{"totp":"123456"}"#).is_ok());
+        for bad in [
+            &br#"{"totp":""}"#[..],
+            br#"{"totp":"12345678901234567"}"#,
+            br#"{"totp":"1","password":"pw"}"#,
+            b"{}",
+        ] {
+            assert!(NegotiateRequest::parse(bad).is_err());
+        }
     }
 
     #[test]
