@@ -129,11 +129,14 @@ pub enum WebCode {
     /// `Authorization: Negotiate` absent or not base64: answered with
     /// `WWW-Authenticate: Negotiate`, so that the browser sends its ticket.
     Negotiate,
+    /// Fresh authentication required from a session of an identity source,
+    /// which has no local factor the portal can ask again.
+    SourceReauthenticate,
 }
 
 impl WebCode {
     /// Every code.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::NoSession,
         Self::Origin,
         Self::CrossSite,
@@ -144,6 +147,7 @@ impl WebCode {
         Self::NoPortal,
         Self::SecondFactor,
         Self::Negotiate,
+        Self::SourceReauthenticate,
     ];
 
     /// The code, e.g. `WEB-E001`.
@@ -159,6 +163,7 @@ impl WebCode {
             Self::NoPortal => "WEB-E008",
             Self::SecondFactor => "WEB-E009",
             Self::Negotiate => "WEB-E010",
+            Self::SourceReauthenticate => "WEB-E011",
         }
     }
 
@@ -168,7 +173,9 @@ impl WebCode {
             Self::NoSession | Self::Reauthenticate | Self::SecondFactor | Self::Negotiate => {
                 StatusCode::UNAUTHORIZED
             }
-            Self::Origin | Self::CrossSite | Self::Role => StatusCode::FORBIDDEN,
+            Self::Origin | Self::CrossSite | Self::Role | Self::SourceReauthenticate => {
+                StatusCode::FORBIDDEN
+            }
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Body => StatusCode::BAD_REQUEST,
             Self::NoPortal => StatusCode::SERVICE_UNAVAILABLE,
@@ -187,6 +194,9 @@ impl WebCode {
             Self::NoPortal => "portail absent de ce binaire",
             Self::SecondFactor => "second facteur exigé avant cette action",
             Self::Negotiate => "ticket Kerberos attendu (Authorization: Negotiate)",
+            Self::SourceReauthenticate => {
+                "session d'une source d'identité : reconnexion par la source exigée pour cette action"
+            }
         }
     }
 }
@@ -755,7 +765,14 @@ async fn handle<B: WebBackend>(
     }
     if let Some(s) = &mut session {
         if route.fresh && now.saturating_sub(s.authenticated_at) > session::REAUTH_SECS {
-            return Err(WebCode::Reauthenticate.into());
+            // A session of an identity source has no local factor to ask
+            // again: it signs in again at its source (ADR-0020, PR 15).
+            return Err(if s.identity_source.is_some() {
+                WebCode::SourceReauthenticate
+            } else {
+                WebCode::Reauthenticate
+            }
+            .into());
         }
         let background = request
             .headers()
@@ -1033,6 +1050,9 @@ async fn run<B: WebBackend>(
         Handler::WhoAmI => Ok(json(StatusCode::OK, &c.session()?.info(idle))),
         Handler::Logout => logout(&c).await,
         Handler::Reauthenticate => {
+            if c.session()?.identity_source.is_some() {
+                return Err(WebCode::SourceReauthenticate.into());
+            }
             c.admit()?;
             let request = ReauthenticateRequest::parse(body).map_err(|e| WebError::body(&e))?;
             let (cookie, digest) = session::new_cookie()?;
@@ -1293,11 +1313,14 @@ mod tests {
             codes,
             [
                 "WEB-E001", "WEB-E002", "WEB-E003", "WEB-E004", "WEB-E005", "WEB-E006", "WEB-E007",
-                "WEB-E008", "WEB-E009", "WEB-E010"
+                "WEB-E008", "WEB-E009", "WEB-E010", "WEB-E011"
             ]
         );
         let statuses: Vec<_> = WebCode::ALL.iter().map(|c| c.status().as_u16()).collect();
-        assert_eq!(statuses, [401, 403, 403, 403, 404, 400, 401, 503, 401, 401]);
+        assert_eq!(
+            statuses,
+            [401, 403, 403, 403, 404, 400, 401, 503, 401, 401, 403]
+        );
     }
 
     #[test]

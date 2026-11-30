@@ -1123,7 +1123,7 @@
         }
       },
       "Forbidden": {
-        "description": "WEB-E004 : rôle insuffisant ; WEB-E002, WEB-E003 : voir CrossSite.",
+        "description": "WEB-E004 : rôle insuffisant ; WEB-E011 : authentification de plus de 5 minutes d'une session ouverte par une source d'identité, sans facteur local à redemander (reconnexion par la source) ; WEB-E002, WEB-E003 : voir CrossSite.",
         "content": {
           "application/json": {
             "schema": {

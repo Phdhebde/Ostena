@@ -160,6 +160,7 @@ export const en: Record<Key, string> = {
   "refusal.WEB-E004": "Your account does not have the required role.",
   "refusal.WEB-E006": "Request refused: invalid content.",
   "refusal.WEB-E007": "Sign in again to confirm this action.",
+  "refusal.WEB-E011": "Your session comes from your identity source: sign out, then sign in again through it to confirm this action.",
   "refusal.WEB-E009": "Enter your one-time code first.",
   "refusal.SSO-E001": "Unknown identity source.",
   "refusal.SSO-E002": "The sign-in expired or was started in another browser. Start again.",

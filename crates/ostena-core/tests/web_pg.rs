@@ -684,6 +684,44 @@ fn administrators_change_the_inventory_from_the_portal() {
             );
         }
         assert_eq!(audit_count(&f.pool, "account_group.member_added").await, 2);
+
+        // A session of an identity source, authenticated ten minutes ago:
+        // no local factor to ask again, a clear refusal instead (WEB-E011),
+        // and no password tried.
+        sqlx::query(
+            "UPDATE web_session SET identity_source = 'corp', idp_subject = 'root',
+                    authenticated_at = authenticated_at - 600
+              WHERE login_session_id = $1::uuid",
+        )
+        .bind(&root_info.login_session)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        let reply = send(
+            "POST",
+            "/api/v1/admin/account-groups",
+            root.clone(),
+            r#"{"name":"sso-group"}"#.into(),
+        )
+        .await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::FORBIDDEN, "WEB-E011".to_owned())
+        );
+        let body = format!(
+            r#"{{"password":"{PASSWORD}","totp":"{}"}}"#,
+            f.code("root").await
+        );
+        let reply = send("POST", "/api/v1/session/reauthenticate", root.clone(), body).await;
+        assert_eq!(reply.code(), "WEB-E011");
+        // Reading stays open.
+        assert!(
+            view()
+                .await
+                .account_groups
+                .iter()
+                .all(|g| g.name != "sso-group")
+        );
         f.end().await;
     });
 }

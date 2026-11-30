@@ -160,6 +160,7 @@ export const fr = {
   "refusal.WEB-E004": "Votre compte n'a pas le rôle nécessaire.",
   "refusal.WEB-E006": "Requête refusée : contenu invalide.",
   "refusal.WEB-E007": "Reconnectez-vous pour confirmer cette action.",
+  "refusal.WEB-E011": "Votre session vient de votre source d'identité : déconnectez-vous puis reconnectez-vous par elle pour confirmer cette action.",
   "refusal.WEB-E009": "Saisissez d'abord votre code à usage unique.",
   "refusal.SSO-E001": "Source d'identité inconnue.",
   "refusal.SSO-E002": "La connexion a expiré ou a été ouverte dans un autre navigateur. Recommencez.",
