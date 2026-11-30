@@ -3,7 +3,7 @@
 - **Statut** : Proposé
 - **Date** : 2026-11-30
 - **Complète** : ADR-0016 (transcripts), ADR-0019 (driver RDP, section 6), ADR-0012 (chaîne d'audit)
-- **Mise en œuvre** : PR 14a (format, capture par l'agent, fuzz, `REG-RDP-07` côté agent), PR 14b (réception et scellement par le core, vérification hors ligne, route REST et lecteur du portail)
+- **Mise en œuvre** : PR 14a (format, capture par l'agent, fuzz, `REG-RDP-07` côté agent), PR 14b (réception et scellement par le core, vérification hors ligne, route REST et lecteur du portail), PR 13d (câblage dans l'agent Windows, section 9)
 
 ## Contexte
 
@@ -109,18 +109,31 @@ Le core réutilise la réception des transcripts (ADR-0016) : flux `Recording`, 
 - **Fuzz** : `recorder_graphics`, le lecteur sur une entrée arbitraire découpée au hasard. Il vérifie que le résultat ne dépend pas du découpage, que les unités sont le flux lui-même et que chaque PDU reconstruite a sa propre longueur. Le corpus est rejoué en CI stable. Le lecteur du portail est le même code.
 - **Mesures** : banc `cargo bench -p ostena-rdp --bench graphics`, troisième passe avec l'enregistrement (section « Mesures » ci-dessous).
 
+### 9. Câblage dans l'agent Windows (PR 13d)
+
+Les sessions RDP du portail sont servies par l'agent Windows seul (ADR-0019, section 12). Chaque session y est enregistrée :
+
+1. **Ouverture d'abord.** Une fois la session admise par le gestionnaire (quotas), l'agent ouvre le flux `Recording` de la session sur le tunnel et démarre l'enregistrement (`Recording::start` : en-tête avec l'identifiant de la session, l'heure de l'agent et la taille du bureau demandée par le portail). Cela se fait **avant** la négociation avec le navigateur et avant tout contact avec la cible. Si le flux ne peut pas être ouvert, la session est refusée (`RDP-E026`, `rdp.recording_unavailable`) : aucun identifiant n'est envoyé à la cible.
+2. **Pendant la session.** L'observateur est remis au pipeline graphique du driver (`Graphics::observer`). Une tâche déverse sa file dans la pompe des transcripts (`ostena_tunnel::recording::run`), une autre tâche. Si la pompe s'arrête en erreur (flux refusé ou arrêté par le core, lien perdu, core qui n'accuse plus), la session est coupée sans attendre la PDU suivante : `RDP-E026`. Une pompe déjà arrêtée au moment de se connecter empêche la connexion à la cible. Après une connexion, la coupure passe par la fermeture normale, qui ferme la session Windows (ADR-0026).
+3. **Fin.** La raison de fin de la session est écrite dans le bloc de fin : fermée, expirée (inactivité comprise, comme pour SSH), révoquée, arrêt, erreur. L'agent attend ensuite que le core ait accusé tous les octets (borné par la pompe : 5 s une fois l'enregistrement complet, 15 s sans accusé). Puis la session quitte le gestionnaire : un arrêt de l'agent attend donc l'enregistrement, dans la grâce d'arrêt, avant de fermer le lien. Un enregistrement incomplet est journalisé (`agent.transcript_lost`) ; le core le scelle incomplet (`REC-E005`). Le bilan est `rdp.recording_ended` (PDU, PDU découpées, mises à jour bitmap, octets, pic de la file).
+4. **Pas de grâce de reconnexion** pour une session du portail : le flux du navigateur passe par la même connexion du tunnel et ne lui survit pas. Le préambule annonce une grâce nulle ; le core scelle aussitôt un enregistrement dont le flux est perdu.
+5. **Empreinte au repos** : rien n'est alloué avant une session. Le tampon de 64 Kio, les files et les deux tâches n'existent que pendant une session.
+
+**Test** : `crates/ostena-cli/tests/agent_rdp.rs`, dans le job CI `rdp-windows`. L'agent réel (`ostena agent run`) est lancé contre le core de test d'`ostena_tunnel::testing`, qui répond maintenant les paramètres RDP d'une ressource (`issue_rdp_grant`). La cible est celle du runner. Le test joue le navigateur : négociation, accusé de chaque image pendant 3 s, puis fermeture. Il vérifie que l'enregistrement reçu par le core est terminé par l'agent, lisible par le lecteur strict, qu'il porte la session et la taille dans son en-tête et le bloc de fin `closed`, et qu'il contient chaque octet graphique reçu par le navigateur, dans l'ordre. Un core de test qui refuse les enregistrements (`Behaviour::refuse_recordings`) fait couper la session, avec un bilan `RDP-E026`. Le core de test ne scelle pas : le scellement des `.mkv` par le vrai core est couvert sous Linux avec PostgreSQL (section 8).
+
 ### Codes et événements
 
 | Code | Signification |
 |---|---|
 | `RDP-E020` | PDU ou mise à jour non remise à l'enregistrement (file au-delà du budget, pompe disparue) : session coupée |
+| `RDP-E026` | enregistrement impossible à démarrer (session refusée avant tout contact avec la cible) ou perdu pendant la session (session coupée) ; événement `rdp.recording_unavailable` |
 | `REC-E001` | flux d'enregistrement mal formé (forme non canonique, ordre, appariement, longueur de PDU) |
 | `REC-E003` | taille ou durée maximale dépassée |
 | `REC-E005` | enregistrement sans bloc de fin, ou coupé au milieu d'un bloc |
 
 | `WEB-E012` | enregistrement non servi au lecteur : plus de 256 Mio, ou différent de son sceau |
 
-Événements : `rdp.recording_lost` (journal de l'agent) ; `transcript.sealed` avec le champ `format` (`mkv`), `transcript.refused` pour un enregistrement refusé, `recording.viewed` (chaîne d'audit) ; `web.recording_too_large`, `web.recording_altered`, `web.recording_unreadable` (journal du core).
+Événements : `rdp.recording_lost`, `rdp.recording_unavailable`, `rdp.recording_ended`, `agent.transcript_lost` (journal de l'agent) ; `transcript.sealed` avec le champ `format` (`mkv`), `transcript.refused` pour un enregistrement refusé, `recording.viewed` (chaîne d'audit) ; `web.recording_too_large`, `web.recording_altered`, `web.recording_unreadable` (journal du core).
 
 ## Conséquences
 
