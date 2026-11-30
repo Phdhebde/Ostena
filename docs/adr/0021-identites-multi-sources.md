@@ -260,7 +260,7 @@ groups = [{ claim = "5f2c…", group = "admins" }]
 
 #### Second facteur selon l'attestation de la source
 
-Le core exige son second facteur (TOTP ou WebAuthn) **sauf** si la source atteste d'une authentification forte : `acr` dans `strong_acr` ou une valeur d'`amr` dans `strong_amr` (OIDC), `AuthnContextClassRef` dans `strong_authn_contexts` (SAML). Les listes sont vides par défaut : sans configuration, le second facteur est toujours exigé. Quand il l'est, la session du portail s'ouvre **en attente** : seules `GET /api/v1/session`, `DELETE /api/v1/session` et `POST /api/v1/session/second-factor` lui répondent (`WEB-E009` sinon) ; le code TOTP est vérifié comme à la connexion par mot de passe (verrouillage du compte après `max_failures` échecs, pas de rejeu d'un pas), et le cookie de session change de valeur quand l'attente est levée. Un utilisateur fédéré sans second facteur enrôlé ne peut pas lever l'attente : il est enrôlé comme un utilisateur d'annuaire, une fois créé (`ostena core user totp-enroll`). Un utilisateur fédéré sans second facteur enrôlé alors qu'il est dû est refusé dès le retour du fournisseur (`SSO-E010`), avant toute session. Une action sensible (`WEB-E007`) se confirme par le second facteur sur la même route : l'utilisateur fédéré n'a pas de mot de passe pour `reauthenticate`, et une session sans source d'identité n'y a pas accès (`WEB-E006`).
+Le core exige son second facteur (TOTP ou WebAuthn) **sauf** si la source atteste d'une authentification forte : `acr` dans `strong_acr` ou une valeur d'`amr` dans `strong_amr` (OIDC), `AuthnContextClassRef` dans `strong_authn_contexts` (SAML). Les listes sont vides par défaut : sans configuration, le second facteur est toujours exigé. Quand il l'est, la session du portail s'ouvre **en attente** : seules `GET /api/v1/session`, `DELETE /api/v1/session` et `POST /api/v1/session/second-factor` lui répondent (`WEB-E009` sinon) ; le code TOTP est vérifié comme à la connexion par mot de passe (verrouillage du compte après `max_failures` échecs, pas de rejeu d'un pas), et le cookie de session change de valeur quand l'attente est levée. Un utilisateur fédéré sans second facteur enrôlé ne peut pas lever l'attente : il est enrôlé comme un utilisateur d'annuaire, une fois créé (`ostena core user totp-enroll`). Un utilisateur fédéré sans second facteur enrôlé alors qu'il est dû est refusé dès le retour du fournisseur (`SSO-E010`), avant toute session. Une action sensible (`WEB-E011`) se confirme par le second facteur sur la même route, ou auprès de la source (voir « Ré-authentification auprès de la source ») : l'utilisateur fédéré n'a pas de mot de passe pour `reauthenticate`, et une session sans source d'identité n'a accès à aucune des deux routes (`WEB-E006`).
 
 #### SAML 2.0 (PR 15, partie 3)
 
@@ -300,6 +300,14 @@ Second facteur au même titre que le TOTP : une clé de sécurité (ou un authen
 - **Le TOTP reste la base** : WebAuthn s'ajoute, il ne remplace pas l'enrôlement TOTP (ni le second facteur RADIUS d'un annuaire, pour lequel une assertion tient lieu de code : RADIUS n'est alors pas interrogé). Un utilisateur qui perd ses clés se connecte avec son code. La connexion Kerberos (`/api/v1/session/negotiate`) reste au code TOTP.
 - **Origine** : la `Permissions-Policy` du portail passe `publickey-credentials-get` et `publickey-credentials-create` à `(self)`.
 
+#### Ré-authentification auprès de la source (PR 15, partie 4)
+
+Une session ouverte par une source fédérée n'a pas de mot de passe local : une action sensible (`WEB-E011`, ADR-0020) se confirme soit par le second facteur (`POST /api/v1/session/second-factor`, code TOTP ou assertion WebAuthn), soit **auprès de la source elle-même** :
+
+- `POST /api/v1/sso/reauthenticate` (session non en attente, `WEB-E006` pour une session sans source) enregistre un flux lié à la session courante (`federated_flow.login_session_id`, migration `0014_federated_reauthentication`) et renvoie l'URL du fournisseur de la session (`{"redirect_url": …}`) avec le cookie du flux : OIDC avec `prompt=login` et `max_age=0`, SAML avec `ForceAuthn="true"`. Le portail y envoie le navigateur.
+- Au retour (callback OIDC ou ACS SAML), toutes les vérifications d'une connexion s'appliquent, puis : l'instant d'authentification (`auth_time` OIDC, contrôlé par `max_age` ; `AuthnInstant` SAML) doit être postérieur au début du flux, à la tolérance d'horloge près (`SSO-E007` sinon : un fournisseur qui ignore `prompt=login` ou `ForceAuthn` ne rafraîchit rien) ; la session doit être de la même source, du même sujet, ni en attente, ni révoquée, ni expirée (`SSO-E009` sinon). Aucune nouvelle session n'est ouverte : l'empreinte du cookie change, l'authentification est datée de maintenant, et `web_session.reauthenticated` est écrit (`identity_source`, `second_factor` = `source`) ; le navigateur revient sur `/?sso=ok`.
+- Le second facteur n'est pas redemandé : le fournisseur vient d'authentifier de nouveau la personne, et la session avait déjà levé son attente.
+
 #### Base (migration `0012_federated_identities`, PR 15, partie 2)
 
 - `app_user` : `directory_dn` devient facultatif pour une source non locale (un utilisateur fédéré n'a pas de DN).
@@ -307,6 +315,7 @@ Second facteur au même titre que le TOTP : une clé de sécurité (ou un authen
 - `federated_replay` : identifiants déjà vus (`jti` d'un jeton de déconnexion, identifiant d'assertion SAML) jusqu'à leur échéance.
 - `web_session` : `second_factor_pending`, `identity_source`, `idp_subject`, `idp_session` (pour la déconnexion propagée).
 - `webauthn_credential` : authentificateurs enregistrés (identifiant, clé COSE, algorithme, compteur).
+- Migration `0014_federated_reauthentication` (partie 4) : `federated_flow.login_session_id`, la session qu'un flux de ré-authentification confirme (absente pour une connexion).
 
 #### Événements d'audit
 
@@ -318,6 +327,7 @@ Second facteur au même titre que le TOTP : une clé de sécurité (ou un authen
 | `login_session.revoked` | protecteur | déconnexion propagée par la source (`revoked_by` `idp:<source>`) |
 | `identity.logout_propagated` | au mieux | déconnexion envoyée à la source |
 | `webauthn.credential_registered` | accordant | authentificateur enregistré (`authenticator_id`, `signature_algorithm`) |
+| `web_session.reauthenticated` | accordant | session fédérée ré-authentifiée par sa source ou par le second facteur (`identity_source`, `second_factor`) |
 | `webauthn.credential_disabled` | protecteur | authentificateur retiré par son utilisateur, ou compteur qui recule (`authenticator_id`, `reason`) |
 
 #### Codes
