@@ -177,6 +177,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "recorder_graphics"
+path = "fuzz_targets/recorder_graphics.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "recorder_cast"
 path = "fuzz_targets/recorder_cast.rs"
 test = false

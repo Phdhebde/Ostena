@@ -577,6 +577,11 @@ impl Demux {
         };
         let mut updates = Vec::new();
         bitmaps.feed(frame, &mut updates)?;
+        if let Some(graphics) = self.graphics.as_mut() {
+            for update in &updates {
+                graphics.egfx_mut().observe_bitmap(update)?;
+            }
+        }
         let received = Instant::now();
         self.relay.extend(updates.into_iter().map(|data| Relayed {
             kind: GraphicsKind::Bitmap,

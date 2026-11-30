@@ -28,6 +28,7 @@ ostena-common.workspace = true
 ostena-crypto.workspace = true
 ostena-frame.workspace = true
 ostena-grant.workspace = true
+ostena-recorder.workspace = true
 ostena-scope.workspace = true
 ostena-session.workspace = true
 serde.workspace = true

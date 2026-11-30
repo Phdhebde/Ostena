@@ -1,5 +1,6 @@
-//! Replays the cargo-fuzz corpora (`fuzz/corpus/recorder_decode` and
-//! `fuzz/corpus/recorder_cast`) on the stable toolchain, so that every
+//! Replays the cargo-fuzz corpora (`fuzz/corpus/recorder_decode`,
+//! `fuzz/corpus/recorder_cast` and `fuzz/corpus/recorder_graphics`) on the
+//! stable toolchain, so that every
 //! input the fuzzer kept is a regression test.
 
 #![allow(
@@ -35,6 +36,59 @@ fn replay_decode_corpus() {
 #[test]
 fn replay_cast_corpus() {
     replay("recorder_cast", ostena_recorder::fuzz::cast);
+}
+
+#[test]
+fn replay_graphics_corpus() {
+    replay("recorder_graphics", ostena_recorder::fuzz::graphics);
+}
+
+/// An RDP recording: a frame with an H.264 stream on the video track, a
+/// solid fill, a bitmap update, the end; and the same cut short.
+fn graphics_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    use ostena_recorder::graphics::{GraphicsWriter, Header};
+    fn pdu(cmd: u16, body: &[u8]) -> Vec<u8> {
+        let mut p = cmd.to_le_bytes().to_vec();
+        p.extend_from_slice(&[0, 0]);
+        p.extend_from_slice(&u32::try_from(body.len() + 8).unwrap().to_le_bytes());
+        p.extend_from_slice(body);
+        p
+    }
+    let mut out = Vec::new();
+    let mut w = GraphicsWriter::new(
+        &Header {
+            session: [3; 16],
+            started_ms: 1_800_000_000_000,
+            width: 64,
+            height: 64,
+        },
+        &mut out,
+    );
+    w.pdu(0, &pdu(0x000b, &[0; 8]), &mut out);
+    let mut wire = vec![0u8; 21];
+    wire.extend_from_slice(&[0, 0, 0, 1, 0x67, 0x42, 0, 0, 1, 0x65, 0x88, 0x84]);
+    let wire = pdu(0x0001, &wire);
+    let start = 8 + 21;
+    w.spliced(1, &wire, start..wire.len(), &mut out);
+    w.pdu(2, &pdu(0x000c, &[0; 4]), &mut out);
+    w.pdu(6_000, &pdu(0x0004, &[0; 16]), &mut out);
+    w.bitmap(6_001, &[1, 0, 1, 0, 9, 9], &mut out);
+    w.end(6_002, EndReason::Closed, &mut out);
+    vec![
+        ("seed-session.bin", out.clone()),
+        ("seed-truncated.bin", out[..out.len() - 5].to_vec()),
+    ]
+}
+
+#[test]
+fn complete_graphics_seed_reads_to_the_end() {
+    let (_, data) = &graphics_seeds()[0];
+    let mut r = ostena_recorder::graphics::GraphicsReader::new(
+        ostena_recorder::graphics::Limits::default(),
+    );
+    r.feed(data);
+    while r.next_unit().unwrap().is_some() {}
+    assert!(r.finish().is_ok());
 }
 
 fn stream(frames: &[Frame]) -> Vec<u8> {
@@ -164,6 +218,13 @@ fn write_seed_corpus() {
             file.extend_from_slice(&data);
             std::fs::write(dir.join(name), file).unwrap();
         }
+    }
+    let dir = corpus_dir("recorder_graphics");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, data) in graphics_seeds() {
+        let mut file = vec![11u8];
+        file.extend_from_slice(&data);
+        std::fs::write(dir.join(name), file).unwrap();
     }
 }
 

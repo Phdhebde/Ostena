@@ -8,6 +8,11 @@
 //! (CLAUDE.md), the network and the decoding in the browser excluded. Not
 //! a gate (ADR-0005).
 //!
+//! Each case runs a third time with the recording on (ADR-0023): the
+//! observer writes the Matroska stream and a task stands for the pump of
+//! the tunnel; the difference is the cost of the recording on the
+//! critical path, and the sum of the samples its CPU cost.
+//!
 //! `cargo bench -p ostena-rdp --bench graphics`; with `OSTENA_BENCH_OUT`,
 //! the results are also appended there as JSON Lines.
 
@@ -41,6 +46,7 @@ use ostena_rdp::browser::{Bridge, BridgeLink};
 use ostena_rdp::channels::{DRDYNVC, StaticChannels};
 use ostena_rdp::egfx::{CHANNEL, Egfx};
 use ostena_rdp::pipeline::GraphicsPipeline;
+use ostena_rdp::recording::{BUDGET, Options as RecordingOptions, Recording};
 use ostena_rdp::session::Demux;
 use ostena_rdp::testing::egfx::{confirm, create, end, rect, start, wrap};
 use ostena_rdp::testing::h264::Encoder;
@@ -119,8 +125,9 @@ async fn read_message(stream: &mut DuplexStream, buf: &mut Vec<u8>, chunk: &mut 
     }
 }
 
-/// Through the agent: demultiplexer, pipeline and bridge.
-async fn through(frames: &[Vec<u8>]) -> Vec<Duration> {
+/// Through the agent: demultiplexer, pipeline and bridge; with the
+/// recording when `recorded`.
+async fn through(frames: &[Vec<u8>], recorded: bool) -> Vec<Duration> {
     let (agent, mut browser) = tokio::io::duplex(1 << 20);
     let (reader, writer) = tokio::io::split(agent);
     let mut bridge = Bridge::new(reader, writer);
@@ -147,12 +154,31 @@ async fn through(frames: &[Vec<u8>]) -> Vec<Duration> {
     buf.extend_from_slice(&chunk[..n]);
     buf.drain(..n);
 
-    let pipeline = GraphicsPipeline::with_channels(
-        USER,
-        StaticChannels::with(&[(DRDYNVC, DRDYNVC_ID)]),
-        Egfx::new(negotiated.decoder, false),
-    )
-    .unwrap();
+    let mut egfx = Egfx::new(negotiated.decoder, false);
+    let mut recording = None;
+    if recorded {
+        let (handle, observer, feed) = Recording::start(RecordingOptions {
+            session: [1; 16],
+            started_ms: 1_764_000_000_000,
+            width: WIDTH,
+            height: HEIGHT,
+            budget: BUDGET,
+        });
+        egfx.set_observer(observer);
+        let (to_pump, mut pump) = mpsc::channel::<Vec<u8>>(2);
+        tokio::spawn(feed.forward(to_pump));
+        let drained = tokio::spawn(async move {
+            let mut bytes = 0usize;
+            while let Some(piece) = pump.recv().await {
+                bytes += piece.len();
+            }
+            bytes
+        });
+        recording = Some((handle, drained));
+    }
+    let pipeline =
+        GraphicsPipeline::with_channels(USER, StaticChannels::with(&[(DRDYNVC, DRDYNVC_ID)]), egfx)
+            .unwrap();
     let mut demux = Demux::new(IO, None, USER).with_graphics(pipeline);
     let (relay_tx, relayed) = mpsc::channel(4);
     let (inputs, _inputs_rx) = mpsc::channel(4);
@@ -177,10 +203,23 @@ async fn through(frames: &[Vec<u8>]) -> Vec<Duration> {
             read_message(&mut browser, &mut buf, &mut rx).await;
         }
         samples.push(started.elapsed());
+        // The pump runs between the frames, as on the agent.
+        tokio::task::yield_now().await;
     }
     drop(relay_tx);
     let ended = bridged.await.unwrap();
     ended.result.unwrap();
+    if let Some((handle, drained)) = recording {
+        handle.finish(ostena_recorder::EndReason::Closed);
+        let counters = handle.counters();
+        drop(handle);
+        drop(demux);
+        let bytes = drained.await.unwrap();
+        println!(
+            "  recording: {bytes} bytes, {} PDUs ({} H.264 on the video track), queue peak {} bytes",
+            counters.pdus, counters.spliced, counters.peak_queued
+        );
+    }
     samples
 }
 
@@ -201,18 +240,28 @@ async fn direct(frames: &[Vec<u8>]) -> Vec<Duration> {
     samples
 }
 
-fn record(case: &str, samples: usize, direct: [Duration; 2], through: [Duration; 2]) {
+fn record(
+    case: &str,
+    samples: usize,
+    direct: [Duration; 2],
+    through: [Duration; 2],
+    recorded: [Duration; 3],
+) {
     use std::io::Write as _;
     let Some(path) = std::env::var_os("OSTENA_BENCH_OUT") else {
         return;
     };
     let line = format!(
         "{{\"bench\":\"rdp-graphics\",\"case\":\"{case}\",\"samples\":{samples},\
-         \"direct_p50_us\":{},\"direct_p99_us\":{},\"through_p50_us\":{},\"through_p99_us\":{}}}\n",
+         \"direct_p50_us\":{},\"direct_p99_us\":{},\"through_p50_us\":{},\"through_p99_us\":{},\
+         \"recorded_p50_us\":{},\"recorded_p99_us\":{},\"recorded_total_us\":{}}}\n",
         direct[0].as_micros(),
         direct[1].as_micros(),
         through[0].as_micros(),
         through[1].as_micros(),
+        recorded[0].as_micros(),
+        recorded[1].as_micros(),
+        recorded[2].as_micros(),
     );
     std::fs::OpenOptions::new()
         .create(true)
@@ -225,11 +274,13 @@ fn record(case: &str, samples: usize, direct: [Duration; 2], through: [Duration;
 async fn case(name: &str, frames: Vec<Vec<u8>>) {
     let measured = |mut s: Vec<Duration>| {
         let mut s = s.split_off(WARM_UP.min(s.len()));
+        let total = s.iter().sum::<Duration>();
         s.sort_unstable();
-        [percentile(&s, 500), percentile(&s, 990)]
+        [percentile(&s, 500), percentile(&s, 990), total]
     };
     let d = measured(direct(&frames).await);
-    let t = measured(through(&frames).await);
+    let t = measured(through(&frames, false).await);
+    let r = measured(through(&frames, true).await);
     let added = t[1].saturating_sub(d[1]);
     println!(
         "{name}: {} frames of {} bytes; direct p50 {:?} p99 {:?}; through the agent p50 {:?} p99 {:?}; added p99 {:?} (target ≤ 10 ms)",
@@ -241,7 +292,23 @@ async fn case(name: &str, frames: Vec<Vec<u8>>) {
         t[1],
         added,
     );
-    record(name, frames.len() - WARM_UP.min(frames.len()), d, t);
+    println!(
+        "{name}: with the recording p50 {:?} p99 {:?}; recording on the critical path p50 {:?} p99 {:?}; CPU {:?} for {:?} without (+{:.1} %)",
+        r[0],
+        r[1],
+        r[0].saturating_sub(t[0]),
+        r[1].saturating_sub(t[1]),
+        r[2],
+        t[2],
+        (r[2].as_secs_f64() / t[2].as_secs_f64() - 1.0) * 100.0,
+    );
+    record(
+        name,
+        frames.len() - WARM_UP.min(frames.len()),
+        [d[0], d[1]],
+        [t[0], t[1]],
+        r,
+    );
 }
 
 #[tokio::main(flavor = "current_thread")]

@@ -2290,6 +2290,7 @@ dependencies = [
  "ostena-grant",
  "ostena-platform",
  "ostena-rdp",
+ "ostena-recorder",
  "ostena-scope",
  "ostena-session",
  "proptest",
