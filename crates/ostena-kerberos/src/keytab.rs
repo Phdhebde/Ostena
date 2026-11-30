@@ -219,6 +219,7 @@ mod tests {
     #[test]
     fn holes_are_skipped_and_bad_files_refused() {
         let file = Keytab::encode(&[entry(20, 3)]);
+        // SECRET-EXPOSURE: the test reads back what it sealed.
         #[expect(clippy::disallowed_methods)]
         let bytes = file.expose_secret().to_vec();
         let mut holed = bytes[..2].to_vec();

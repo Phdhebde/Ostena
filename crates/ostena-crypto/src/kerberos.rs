@@ -279,6 +279,7 @@ mod tests {
     }
 
     fn open(k: &KerberosKey, usage: u32, data: &[u8]) -> Vec<u8> {
+        // SECRET-EXPOSURE: the test reads back what it sealed.
         #[expect(clippy::disallowed_methods)]
         k.decrypt(usage, data).unwrap().expose_secret().to_vec()
     }

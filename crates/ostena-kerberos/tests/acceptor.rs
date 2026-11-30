@@ -1,10 +1,7 @@
 //! The acceptor against the simulated KDC: accepted tokens, and each
 //! refusal of RFC 4120 § 3.2.3 and of the configuration.
 
-#![allow(
-    clippy::unwrap_used,
-    reason = "test helpers outside #[test] functions"
-)]
+#![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
 use ostena_kerberos::testing::{
     TestKdc, TokenRequest, ntlm_token, open_response, spnego_ntlm_first,
