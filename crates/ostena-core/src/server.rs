@@ -101,6 +101,9 @@ pub struct Keys {
     pub transcripts: Option<Arc<Transcripts>>,
     /// The LDAPS identity sources of `[core.identity]` (ADR-0021).
     pub directories: Option<Arc<Directories>>,
+    /// The key that signs the SAML requests, if
+    /// `core.identity.saml_signing_key` is set (ADR-0021).
+    pub saml: Option<Arc<SigningKey>>,
 }
 
 impl std::fmt::Debug for Keys {
@@ -211,6 +214,12 @@ impl Keys {
             )?),
             None => None,
         };
+        let saml = config
+            .identity
+            .as_ref()
+            .and_then(|i| i.saml_signing_key.as_ref())
+            .map(|source| signing("core.identity.saml_signing_key", source))
+            .transpose()?;
         let transcripts = load_transcripts(config, credentials)?;
         // One key, one use, whatever the files (CFG-V016 compares sources).
         let issuing_public = SigningKey::from_pkcs8(&issuing_key)
@@ -229,28 +238,23 @@ impl Keys {
             publics.push(("core.ssh.user_ca_key", ssh.user_ca_public()));
             publics.push(("core.ssh.host_ca_key", ssh.host_ca_public()));
         }
+        if let Some(saml) = &saml {
+            publics.push(("core.identity.saml_signing_key", saml.verifying_key()));
+        }
         distinct_keys(&publics)?;
         let totp = match &config.login {
             Some(login) => {
                 // A key of its own: never the bytes of another key.
-                let mut others = Vec::new();
-                let scalar =
-                    |field: &'static str, key: &SigningKey| key.scalar().ok().map(|s| (field, s));
-                others.extend(scalar("core.audit.signing_key", &audit));
-                others.extend(scalar("core.grant_signing_key", &grant));
-                if let Ok(s) = issuing_scalar {
-                    others.push(("core.issuing_private_key", s));
-                }
-                if let Some(s) = ostena_crypto::pki::pkcs8_from_pem(&server_key)
-                    .ok()
-                    .and_then(|p| SigningKey::from_pkcs8(&p).ok())
-                    .and_then(|k| k.scalar().ok())
-                {
-                    others.push(("core.tls_private_key", s));
-                }
-                if let Some(ssh) = &ssh {
-                    others.extend(ssh.scalars());
-                }
+                let others = other_scalars(
+                    &[
+                        ("core.audit.signing_key", Some(&audit)),
+                        ("core.grant_signing_key", Some(&grant)),
+                        ("core.identity.saml_signing_key", saml.as_ref()),
+                    ],
+                    issuing_scalar,
+                    &server_key,
+                    ssh.as_ref(),
+                );
                 let bytes = read_key("core.login.totp_key", &login.totp_key, credentials)?;
                 Some(Arc::new(TotpKey::from_bytes(&bytes, &others)?))
             }
@@ -267,8 +271,38 @@ impl Keys {
             totp,
             transcripts,
             directories,
+            saml: saml.map(Arc::new),
         })
     }
+}
+
+/// The scalars of the other keys of the core, that the TOTP key must not
+/// repeat: the signing keys, the issuing key, the TLS key and the SSH
+/// authorities.
+fn other_scalars(
+    signing: &[(&'static str, Option<&SigningKey>)],
+    issuing: Result<SecretBytes, ostena_crypto::CryptoError>,
+    server_key: &SecretBytes,
+    ssh: Option<&SshAuthorities>,
+) -> Vec<(&'static str, SecretBytes)> {
+    let mut others: Vec<_> = signing
+        .iter()
+        .filter_map(|(field, key)| Some((*field, key.as_ref()?.scalar().ok()?)))
+        .collect();
+    if let Ok(s) = issuing {
+        others.push(("core.issuing_private_key", s));
+    }
+    if let Some(s) = ostena_crypto::pki::pkcs8_from_pem(server_key)
+        .ok()
+        .and_then(|p| SigningKey::from_pkcs8(&p).ok())
+        .and_then(|k| k.scalar().ok())
+    {
+        others.push(("core.tls_private_key", s));
+    }
+    if let Some(ssh) = ssh {
+        others.extend(ssh.scalars());
+    }
+    others
 }
 
 /// Each key of the core has one use: two fields with the same public key
@@ -646,7 +680,9 @@ async fn start_login(
     });
     // The SAML providers: their signing keys read now, likewise.
     let saml = Arc::new(match &config.identity {
-        Some(identity) => crate::identity::saml::SamlProviders::load(&identity.saml)?,
+        Some(identity) => {
+            crate::identity::saml::SamlProviders::load(&identity.saml, keys.saml.as_ref())?
+        }
         None => crate::identity::saml::SamlProviders::default(),
     });
     let listener = WebListener::bind(
