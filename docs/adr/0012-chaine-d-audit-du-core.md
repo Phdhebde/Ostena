@@ -12,6 +12,7 @@
 - **Révision** : 2026-11-27, demande d'accès du portail : `access.web_granted` (accordant), `access.web_refused` (au mieux) (jalon M2, PR 8b, ADR-0020)
 - **Révision** : 2026-11-30, autorisation de poste : `device.requested` et `device.approved` (accordants), `device.denied` (protecteur), champ `device_request` (jalon M2, PR 15b, ADR-0021)
 - **Révision** : 2026-11-27, passerelle du portail : `gateway.opened` (accordant), `gateway.refused` et `gateway.closed` (au mieux) (jalon M2, PR 8b, ADR-0020)
+- **Révision** : 2026-11-30, Kerberos du portail : champ `enctype` de `login.succeeded` (type du ticket, écart AES-SHA1 de l'ADR-0009 visible connexion par connexion)
 
 ## Contexte
 

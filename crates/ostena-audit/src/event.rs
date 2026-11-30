@@ -461,6 +461,11 @@ pub mod field {
     pub const SECOND_FACTOR: &str = "second_factor";
     /// A device authorization (`ostena login --device`), its identifier.
     pub const DEVICE_REQUEST: &str = "device_request";
+    /// The encryption type of an accepted Kerberos ticket
+    /// (`aes256-cts-hmac-sha384-192`, or a SHA-1 type of RFC 3962, a
+    /// deviation of ADR-0009); `ticket/session` when the session key is of
+    /// another type.
+    pub const ENCTYPE: &str = "enctype";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -566,6 +571,7 @@ pub mod field {
         SIGNATURE_ALGORITHM,
         SECOND_FACTOR,
         DEVICE_REQUEST,
+        ENCTYPE,
     ];
 }
 
