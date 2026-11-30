@@ -207,7 +207,7 @@ struct Attempt<'a> {
 mod federated;
 mod webauthn;
 
-pub(crate) use federated::{FederatedOpening, SecondFactor};
+pub(crate) use federated::{FederatedOpening, FederatedReauthentication, SecondFactor};
 pub use webauthn::WebAuthnRp;
 pub(crate) use webauthn::algorithm_of;
 

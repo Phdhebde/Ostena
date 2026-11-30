@@ -12,7 +12,7 @@ use ostena_tunnel::Uuid;
 use super::{PgWebBackend, Revocation, broken};
 use crate::api::ApiError;
 use crate::audit::CORE_ACTOR;
-use crate::authn::{FederatedOpening, SecondFactor};
+use crate::authn::{FederatedOpening, FederatedReauthentication, SecondFactor};
 use crate::error::CoreError;
 use crate::identity::federated::{self, SsoCode, SsoError};
 use crate::identity::oidc::{FLOW_SECS, OidcProvider, flow_secrets};
@@ -20,6 +20,16 @@ use crate::store::{i64_of, truncate, unix_now, uuid};
 use crate::web::WebError;
 use crate::web::session::SessionRecord;
 use crate::web::sso::{self, Callback};
+
+/// A consumed flow.
+pub(super) struct Flow {
+    /// Its source.
+    pub source: String,
+    /// Its start, Unix seconds.
+    pub created_at: u64,
+    /// The login session it authenticates again, if any.
+    pub reauthenticate: Option<Uuid>,
+}
 
 /// Flows kept after their end, for the diagnosis of a late return.
 pub(super) const FLOW_RETENTION_SECS: u64 = 3600;
@@ -97,12 +107,14 @@ impl PgWebBackend {
     }
 
     /// `GET /api/v1/sso/oidc/start`: a flow bound to `browser`, and the
-    /// URL of the provider.
+    /// URL of the provider. With `reauthenticate`, the flow belongs to that
+    /// login session and asks the provider for a new authentication.
     pub(super) async fn start(
         &self,
         source: &str,
         browser: &SecretBytes,
         origin: &str,
+        reauthenticate: Option<Uuid>,
     ) -> Result<String, WebError> {
         let provider = self.provider(source).map_err(|e| sso::refused(&e))?;
         let now = unix_now();
@@ -122,28 +134,30 @@ impl PgWebBackend {
         .await
         .map_err(|e| unavailable(&e.into()))?;
         sqlx::query!(
-            "INSERT INTO federated_flow (id, source, kind, browser_sha256, created_at, expires_at)
-             VALUES ($1::text::uuid, $2, 'oidc', $3, $4, $5)",
+            "INSERT INTO federated_flow
+                 (id, source, kind, browser_sha256, created_at, expires_at, login_session_id)
+             VALUES ($1::text::uuid, $2, 'oidc', $3, $4, $5, $6::text::uuid)",
             id.to_string(),
             provider.name,
             &browser_sha256[..],
             i64_of(now),
             i64_of(now + FLOW_SECS),
+            reauthenticate.map(|s| s.to_string()),
         )
         .execute(pool)
         .await
         .map_err(|e| unavailable(&e.into()))?;
         tracing::info!(event = "login.federated_started", identity_source = %provider.name, flow = %id, "connexion envoyée à la source fédérée");
-        Ok(provider.authorization_url(origin, &id.to_string(), &secrets))
+        Ok(provider.authorization_url(origin, &id.to_string(), &secrets, reauthenticate.is_some()))
     }
 
-    /// Consumes the flow `state` of the browser `browser`: its source.
+    /// Consumes the flow `state` of the browser `browser`.
     async fn consume(
         &self,
         state: &str,
         browser: Option<&SecretBytes>,
         now: u64,
-    ) -> Result<Result<String, SsoError>, CoreError> {
+    ) -> Result<Result<Flow, SsoError>, CoreError> {
         let flow_error = || {
             Ok(Err(sso(
                 SsoCode::Flow,
@@ -156,46 +170,52 @@ impl PgWebBackend {
         // SECRET-EXPOSURE: compared by its digest only.
         #[expect(clippy::disallowed_methods)]
         let browser_sha256 = ostena_crypto::sha256::digest(browser.expose_secret());
-        let source = sqlx::query_scalar!(
-            "UPDATE federated_flow SET consumed_at = $3
-             WHERE id = $1::text::uuid AND kind = 'oidc' AND browser_sha256 = $2
-               AND consumed_at IS NULL AND expires_at > $3
-             RETURNING source",
+        let row = sqlx::query!(
+            r#"UPDATE federated_flow SET consumed_at = $3
+               WHERE id = $1::text::uuid AND kind = 'oidc' AND browser_sha256 = $2
+                 AND consumed_at IS NULL AND expires_at > $3
+               RETURNING source, created_at, login_session_id::text AS "login_session?""#,
             id.to_string(),
             &browser_sha256[..],
             i64_of(now),
         )
         .fetch_optional(self.auth.pool())
         .await?;
-        match source {
-            Some(source) => Ok(Ok(source)),
-            None => flow_error(),
-        }
+        let Some(row) = row else {
+            return flow_error();
+        };
+        Ok(Ok(Flow {
+            source: row.source,
+            created_at: u64::try_from(row.created_at).unwrap_or(0),
+            reauthenticate: row.login_session.as_deref().map(uuid).transpose()?,
+        }))
     }
 
     /// `GET /api/v1/sso/oidc/callback`.
     pub(super) async fn callback(&self, c: Callback<'_>) -> Result<SessionRecord, WebError> {
         let now = unix_now();
-        let source = match self.consume(c.state, c.browser.as_ref(), now).await {
-            Ok(Ok(source)) => source,
+        let flow = match self.consume(c.state, c.browser.as_ref(), now).await {
+            Ok(Ok(flow)) => flow,
             Ok(Err(e)) => return Err(self.refuse_login(None, &e, c.peer)),
             Err(e) => return Err(unavailable(&e)),
         };
-        match self.complete(&source, &c, now).await {
+        let source = flow.source.as_str();
+        match self.complete(&flow, &c, now).await {
             Ok(Ok(())) => self.opened(c.cookie_sha256).await.map_err(WebError::from),
-            Ok(Err(e)) => Err(self.refuse_login(Some(&source), &e, c.peer)),
+            Ok(Err(e)) => Err(self.refuse_login(Some(source), &e, c.peer)),
             Err(e) => Err(unavailable(&e)),
         }
     }
 
     /// The flow consumed: the code exchanged, the ID token checked, the
-    /// user provisioned and the session opened.
+    /// user provisioned and the session opened, or authenticated again.
     async fn complete(
         &self,
-        source: &str,
+        flow: &Flow,
         c: &Callback<'_>,
         now: u64,
     ) -> Result<Result<(), SsoError>, CoreError> {
+        let source = flow.source.as_str();
         if let Some(error) = c.error {
             return Ok(Err(sso(
                 SsoCode::ProviderError,
@@ -212,7 +232,11 @@ impl PgWebBackend {
         let secrets = flow_secrets(browser)?;
         let checked = async {
             let token = provider.exchange(code, &secrets.verifier, c.origin).await?;
-            let id_token = provider.validate(&token, &secrets.nonce, now).await?;
+            // A re-authentication: authenticated after the flow started.
+            let since = flow.reauthenticate.map(|_| flow.created_at);
+            let id_token = provider
+                .validate_since(&token, &secrets.nonce, now, since)
+                .await?;
             let asserted = provider.asserted(&id_token)?;
             Ok::<_, SsoError>((id_token, asserted))
         }
@@ -228,6 +252,17 @@ impl PgWebBackend {
                 Ok(user) => user,
                 Err(e) => return Ok(Err(e)),
             };
+        if let Some(session) = flow.reauthenticate {
+            let again = FederatedReauthentication {
+                user,
+                session,
+                source,
+                subject: &id_token.subject,
+                cookie_sha256: c.cookie_sha256,
+                peer: c.peer,
+            };
+            return self.auth.reauthenticate_federated(&again).await;
+        }
         let opening = FederatedOpening {
             user,
             source,

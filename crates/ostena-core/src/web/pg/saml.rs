@@ -7,13 +7,13 @@ use ostena_common::secret::SecretBytes;
 use ostena_tunnel::Uuid;
 
 use super::PgWebBackend;
-use super::sso::{FLOW_RETENTION_SECS, PURGE_BATCH, unavailable};
+use super::sso::{FLOW_RETENTION_SECS, Flow, PURGE_BATCH, unavailable};
 use crate::api::ApiError;
-use crate::authn::FederatedOpening;
+use crate::authn::{FederatedOpening, FederatedReauthentication};
 use crate::error::CoreError;
 use crate::identity::federated::{self, SsoCode, SsoError};
 use crate::identity::saml::{FLOW_SECS, SamlProvider, message_id, request_id};
-use crate::store::{i64_of, truncate, unix_now};
+use crate::store::{i64_of, truncate, unix_now, uuid};
 use crate::web::WebError;
 use crate::web::session::SessionRecord;
 use crate::web::sso::{self, SamlPost};
@@ -52,12 +52,14 @@ impl PgWebBackend {
     }
 
     /// `GET /api/v1/sso/saml/start`: a flow bound to `browser`, and the URL
-    /// of the request at the provider.
+    /// of the request at the provider. With `reauthenticate`, the flow
+    /// belongs to that login session and the request is `ForceAuthn`.
     pub(super) async fn start_saml(
         &self,
         source: &str,
         browser: &SecretBytes,
         origin: &str,
+        reauthenticate: Option<Uuid>,
     ) -> Result<String, WebError> {
         let provider = self.saml_provider(source).map_err(|e| sso::refused(&e))?;
         let now = unix_now();
@@ -77,44 +79,54 @@ impl PgWebBackend {
         .await
         .map_err(|e| unavailable(&e.into()))?;
         sqlx::query!(
-            "INSERT INTO federated_flow (id, source, kind, browser_sha256, created_at, expires_at)
-             VALUES ($1::text::uuid, $2, 'saml', $3, $4, $5)",
+            "INSERT INTO federated_flow
+                 (id, source, kind, browser_sha256, created_at, expires_at, login_session_id)
+             VALUES ($1::text::uuid, $2, 'saml', $3, $4, $5, $6::text::uuid)",
             id.to_string(),
             provider.name,
             &browser_sha256[..],
             i64_of(now),
             i64_of(now + FLOW_SECS),
+            reauthenticate.map(|s| s.to_string()),
         )
         .execute(pool)
         .await
         .map_err(|e| unavailable(&e.into()))?;
         tracing::info!(event = "login.federated_started", identity_source = %provider.name, flow = %id, "connexion envoyée à la source fédérée");
         provider
-            .authn_url(origin, &request, now)
+            .authn_url(origin, &request, now, reauthenticate.is_some())
             .map_err(|e| unavailable(&e))
     }
 
-    /// Consumes the SAML flow of the browser `browser`: its source.
+    /// Consumes the SAML flow of the browser `browser`.
     async fn consume_saml(
         &self,
         browser: &SecretBytes,
         now: u64,
-    ) -> Result<Option<String>, CoreError> {
+    ) -> Result<Option<Flow>, CoreError> {
         // SECRET-EXPOSURE: compared by its digest only.
         #[expect(clippy::disallowed_methods)]
         let browser_sha256 = ostena_crypto::sha256::digest(browser.expose_secret());
-        Ok(sqlx::query_scalar!(
-            "UPDATE federated_flow SET consumed_at = $2
-             WHERE id = (SELECT id FROM federated_flow
-                         WHERE kind = 'saml' AND browser_sha256 = $1
-                           AND consumed_at IS NULL AND expires_at > $2
-                         LIMIT 1 FOR UPDATE)
-             RETURNING source",
+        let row = sqlx::query!(
+            r#"UPDATE federated_flow SET consumed_at = $2
+               WHERE id = (SELECT id FROM federated_flow
+                           WHERE kind = 'saml' AND browser_sha256 = $1
+                             AND consumed_at IS NULL AND expires_at > $2
+                           LIMIT 1 FOR UPDATE)
+               RETURNING source, created_at, login_session_id::text AS "login_session?""#,
             &browser_sha256[..],
             i64_of(now),
         )
         .fetch_optional(self.auth.pool())
-        .await?)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(Flow {
+            source: row.source,
+            created_at: u64::try_from(row.created_at).unwrap_or(0),
+            reauthenticate: row.login_session.as_deref().map(uuid).transpose()?,
+        }))
     }
 
     /// `POST /api/v1/sso/saml/acs`.
@@ -148,9 +160,13 @@ impl PgWebBackend {
         // answer its request. Without one, only an unsolicited response
         // may pass, if the provider allows them.
         let mut expected = None;
+        let mut again = None;
         if let Some(browser) = &post.browser {
             match self.consume_saml(browser, now).await? {
-                Some(flow) if flow == source => expected = Some(request_id(browser)?),
+                Some(flow) if flow.source == source => {
+                    expected = Some(request_id(browser)?);
+                    again = flow.reauthenticate.map(|s| (s, flow.created_at));
+                }
                 Some(_) => {
                     return Ok(Err(sso(SsoCode::Flow, "flux ouvert vers une autre source")));
                 }
@@ -168,6 +184,15 @@ impl PgWebBackend {
         {
             return Ok(Err(sso(SsoCode::Replay, "assertion déjà reçue")));
         }
+        // A re-authentication: authenticated after the flow started.
+        if let Some((_, since)) = again
+            && !provider.authenticated_since(&assertion, since)
+        {
+            return Ok(Err(sso(
+                SsoCode::Claims,
+                "AuthnInstant absent ou antérieur à la demande de ré-authentification",
+            )));
+        }
         let asserted = match provider.asserted(&assertion) {
             Ok(a) => a,
             Err(e) => return Ok(Err(e)),
@@ -179,6 +204,17 @@ impl PgWebBackend {
                 Ok(user) => user,
                 Err(e) => return Ok(Err(e)),
             };
+        if let Some((session, _)) = again {
+            let again = FederatedReauthentication {
+                user,
+                session,
+                source,
+                subject: &assertion.name_id,
+                cookie_sha256: post.cookie_sha256,
+                peer: post.peer,
+            };
+            return self.auth.reauthenticate_federated(&again).await;
+        }
         let opening = FederatedOpening {
             user,
             source,

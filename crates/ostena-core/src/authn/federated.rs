@@ -46,6 +46,24 @@ pub(crate) struct FederatedOpening<'a> {
     pub peer: SocketAddr,
 }
 
+/// A browser session authenticated again by its provider (`WEB-E007`):
+/// the user it asserted, and the session to confirm.
+#[derive(Debug)]
+pub(crate) struct FederatedReauthentication<'a> {
+    /// The user, provisioned again from the assertion.
+    pub user: Uuid,
+    /// The login session of the browser that asked.
+    pub session: Uuid,
+    /// The identity source.
+    pub source: &'a str,
+    /// The subject at the provider.
+    pub subject: &'a str,
+    /// The SHA-256 of the new session cookie.
+    pub cookie_sha256: [u8; 32],
+    /// The peer.
+    pub peer: SocketAddr,
+}
+
 /// The second factor presented for an open browser session.
 pub(crate) struct SecondFactor<'a> {
     pub session: Uuid,
@@ -336,5 +354,75 @@ impl PgAuthenticator {
             "second facteur accepté pour une session d'une source fédérée"
         );
         Ok(Opened::Web)
+    }
+
+    /// The provider authenticated the user of `r.session` again: the
+    /// session, of the same source and subject, waiting for nothing, gets
+    /// the new cookie and a fresh authentication
+    /// (`web_session.reauthenticated`, factor `source`). Any other session
+    /// is refused (`SSO-E009`).
+    pub(crate) async fn reauthenticate_federated(
+        &self,
+        r: &FederatedReauthentication<'_>,
+    ) -> Result<Result<(), SsoError>, CoreError> {
+        let now = unix_now();
+        let mut tx = self.pool.begin().await?;
+        let found = sqlx::query_scalar!(
+            r#"SELECT w.login_session_id::text AS "id!"
+               FROM web_session w JOIN login_session s ON s.id = w.login_session_id
+               WHERE w.login_session_id = $1::text::uuid AND s.user_id = $2::text::uuid
+                 AND w.identity_source = $3 AND w.idp_subject = $4
+                 AND NOT w.second_factor_pending
+                 AND s.revoked_at IS NULL AND s.expires_at > $5
+               FOR UPDATE OF w"#,
+            r.session.to_string(),
+            r.user.to_string(),
+            r.source,
+            r.subject,
+            i64_of(now),
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if found.is_none() {
+            return Ok(Err(SsoError::new(
+                SsoCode::User,
+                "ré-authentification d'un autre utilisateur ou d'une session close",
+            )));
+        }
+        sqlx::query!(
+            "UPDATE web_session
+             SET cookie_sha256 = $2, authenticated_at = $3, last_activity_at = $3
+             WHERE login_session_id = $1::text::uuid",
+            r.session.to_string(),
+            &r.cookie_sha256[..],
+            i64_of(now),
+        )
+        .execute(&mut *tx)
+        .await?;
+        let event = user_event(
+            EventKind::WebSessionReauthenticated,
+            Outcome::Success,
+            r.user,
+        )
+        .uuid(field::USER_ID, r.user.to_bytes())
+        .uuid(field::LOGIN_SESSION, r.session.to_bytes())
+        .text(field::CLIENT_ADDR, r.peer.to_string())
+        .text(field::IDENTITY_SOURCE, r.source)
+        .text(field::SECOND_FACTOR, "source");
+        match self.commit_granting(tx, event).await {
+            Ok(()) => {}
+            Err(Failure::Broken(e)) => return Err(e),
+            Err(_) => return Ok(Err(SsoError::new(SsoCode::User, "refusé"))),
+        }
+        tracing::info!(
+            event = "web_session.reauthenticated",
+            channel = "web",
+            user = %r.user,
+            login_session = %r.session,
+            identity_source = r.source,
+            client_addr = %r.peer,
+            "session authentifiée de nouveau par sa source fédérée"
+        );
+        Ok(Ok(()))
     }
 }

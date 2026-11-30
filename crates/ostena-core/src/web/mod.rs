@@ -1098,6 +1098,7 @@ async fn run<B: WebBackend>(
         Handler::OidcCallback => Ok(sso::callback(&c).await),
         Handler::BackchannelLogout => sso::backchannel_logout(&c, body).await,
         Handler::SecondFactor => sso::second_factor(&c, body).await,
+        Handler::SsoReauthenticate => sso::reauthenticate(&c).await,
         Handler::WebAuthnChallenge => webauthn::challenge(&c).await,
         Handler::WebAuthnCreation => webauthn::creation(&c).await,
         Handler::WebAuthnRegister => webauthn::register(&c, body).await,

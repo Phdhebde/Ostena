@@ -320,6 +320,32 @@ impl LogoutRedirect {
     }
 }
 
+/// Core → browser: the answer to `POST /api/v1/sso/reauthenticate`, where
+/// to send the browser to authenticate again at the provider of its
+/// session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SsoRedirect {
+    /// The URL of the provider (`https://`), with the request of the core.
+    pub redirect_url: String,
+}
+
+impl SsoRedirect {
+    /// Parses and checks a response body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let redirect: Self = parse_json(body)?;
+        let url = &redirect.redirect_url;
+        if !url.starts_with("https://") || url.len() > 8192 || url.chars().any(char::is_control) {
+            return Err(WireError::Field("redirect_url", "URL https:// attendue"));
+        }
+        Ok(redirect)
+    }
+}
+
 /// Browser → core: `POST /api/v1/session/negotiate`, the TOTP code; the
 /// first factor is the Kerberos ticket of the `Authorization: Negotiate`
 /// header (ADR-0021). No `Debug`: it holds a secret.
@@ -804,6 +830,22 @@ pub fn fuzz(data: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sso_redirect_is_https_only() {
+        let ok = SsoRedirect::parse(br#"{"redirect_url":"https://idp.example/a?b=c"}"#).unwrap();
+        assert_eq!(ok.redirect_url, "https://idp.example/a?b=c");
+        for body in [
+            br#"{"redirect_url":"http://idp.example/"}"#.as_slice(),
+            br#"{"redirect_url":"javascript:alert(1)"}"#,
+            br#"{"redirect_url":"https://idp.example/\n"}"#,
+            br#"{"redirect_url":"https://idp.example/","x":1}"#,
+        ] {
+            assert!(SsoRedirect::parse(body).is_err());
+        }
+        let long = format!(r#"{{"redirect_url":"https://{}"}}"#, "a".repeat(8192));
+        assert!(SsoRedirect::parse(long.as_bytes()).is_err());
+    }
 
     #[test]
     fn session_request_is_strict() {

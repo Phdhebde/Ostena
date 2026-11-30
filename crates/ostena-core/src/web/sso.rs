@@ -19,7 +19,7 @@ use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::header::{HeaderValue, LOCATION, SET_COOKIE};
 use hyper::{Response, StatusCode};
-use ostena_common::api::web::{SecondFactorRequest, WireError};
+use ostena_common::api::web::{SecondFactorRequest, SsoRedirect, WireError};
 use ostena_common::secret::SecretBytes;
 use zeroize::Zeroizing;
 
@@ -393,6 +393,39 @@ pub(super) async fn backchannel_logout<B: WebBackend>(
         .await
         .map_err(|e| WebError::refused(StatusCode::BAD_REQUEST, e.code(), e.message.clone()))?;
     Ok(empty(StatusCode::OK))
+}
+
+/// `POST /api/v1/sso/reauthenticate`: a federated session sends its user to
+/// its provider again (`prompt=login`, `ForceAuthn`), the flow cookie set;
+/// the callback gives the session a fresh authentication and a new cookie
+/// value, then `303` to `/?sso=ok`.
+pub(super) async fn reauthenticate<B: WebBackend>(
+    c: &Context<'_, B>,
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let current = c.session()?;
+    if current.identity_source.is_none() {
+        return Err(WebError::refused(
+            StatusCode::BAD_REQUEST,
+            WebCode::Body.as_str(),
+            "session sans source d'identité : utilisez reauthenticate",
+        ));
+    }
+    c.admit()?;
+    let (cookie, browser) = new_flow_cookie()?;
+    let origin = &c.shared.settings.origin;
+    let (url, saml) = c
+        .shared
+        .backend
+        .sso_reauthenticate(current, &browser, origin)
+        .await?;
+    let set = if saml {
+        set_saml_flow_cookie(&cookie)
+    } else {
+        set_flow_cookie(&cookie)
+    };
+    let mut response = json(StatusCode::OK, &SsoRedirect { redirect_url: url });
+    add_cookie(&mut response, &set);
+    Ok(response)
 }
 
 /// `POST /api/v1/session/second-factor`: lifts the wait of a session opened
