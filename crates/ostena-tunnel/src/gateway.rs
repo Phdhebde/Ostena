@@ -476,6 +476,12 @@ pub struct Session {
     pub target: PinnedTarget,
     /// Maximum length, in seconds.
     pub max_session_secs: u32,
+    /// Account on the target, as the core answered it: for SSH only.
+    pub account: Option<String>,
+    /// Host key of the target, pinned in the inventory of the core: for
+    /// SSH only (the browser terminal joins the target with it, as the
+    /// native access does).
+    pub target_host_key: Option<VerifyingKey>,
 }
 
 /// A native SSH access, as the agent SSH server authenticated it
@@ -684,6 +690,15 @@ impl Gateway {
                 }
                 let session_id =
                     Uuid::parse(&session_id).ok_or(SessionError::Mismatch("session"))?;
+                // Checked by the decoding of the message: present and valid
+                // for SSH.
+                let target_host_key = match target_p256_public.as_deref() {
+                    Some(key) => Some(
+                        p256_point("target_p256_public", key)
+                            .map_err(|_| SessionError::Mismatch("clé d'hôte de la cible"))?,
+                    ),
+                    None => None,
+                };
                 let target = self.state.pin(&host, port).await?;
                 tracing::info!(
                     event = "agent.session_granted",
@@ -697,6 +712,8 @@ impl Gateway {
                         grant: verified,
                         target,
                         max_session_secs,
+                        account: account.clone(),
+                        target_host_key,
                     },
                     account,
                     target_p256_public,
@@ -851,6 +868,21 @@ impl Gateway {
                 Err(e)
             }
         }
+    }
+
+    /// Opens the transcript stream of session `session_id` (ADR-0016) on
+    /// the connection in use: the browser terminal records its session as
+    /// the native SSH access does ([`Gateway::open_ssh_session`]).
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Tunnel`] when the stream cannot be opened: the
+    /// session must not start.
+    pub async fn open_recording(&self, session_id: Uuid) -> Result<crate::Channel, SessionError> {
+        self.link
+            .open_channel(session_id, crate::StreamClass::Recording)
+            .await
+            .map_err(SessionError::Tunnel)
     }
 
     /// Reports to the core that session `session_id`, which it opened, ends

@@ -1358,7 +1358,7 @@ where
 }
 
 /// The name of a signal as SSH carries it (`KILL`, not `SIGKILL`).
-fn signal_name_of(signal: &Sig) -> String {
+pub(crate) fn signal_text(signal: &Sig) -> String {
     match signal {
         Sig::ABRT => "ABRT".into(),
         Sig::ALRM => "ALRM".into(),
@@ -1422,7 +1422,7 @@ async fn target_to_user(
                 error_message,
                 lang_tag,
             } => {
-                let name = signal_name_of(&signal_name);
+                let name = signal_text(&signal_name);
                 if transcript
                     .exit(Exit::Signal { name, core_dumped })
                     .await
