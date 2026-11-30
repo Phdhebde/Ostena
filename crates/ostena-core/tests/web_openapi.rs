@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 
+use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, DeviceLookupRequest};
 use ostena_common::api::portal::{
     AccessSessionItem, AccessSessionList, Catalog, CatalogAccess, CatalogItem, Protocol, Recording,
     SessionChannel, SessionEnd,
@@ -203,6 +204,15 @@ fn round_trip(name: &str, example: &Value) -> Value {
             serde_json::to_value(serde_json::from_slice::<ProviderKind>(&bytes).unwrap()).unwrap()
         }
         "LogoutRedirect" => serde_json::to_value(LogoutRedirect::parse(&bytes).unwrap()).unwrap(),
+        "DeviceLookupRequest" => {
+            serde_json::to_value(DeviceLookupRequest::parse(&bytes).unwrap()).unwrap()
+        }
+        "DeviceDecisionRequest" => {
+            serde_json::to_value(DeviceDecisionRequest::parse(&bytes).unwrap()).unwrap()
+        }
+        "DeviceInfo" => {
+            serde_json::to_value(serde_json::from_slice::<DeviceInfo>(&bytes).unwrap()).unwrap()
+        }
         "Role" => serde_json::to_value(serde_json::from_slice::<Role>(&bytes).unwrap()).unwrap(),
         "Channel" => {
             serde_json::to_value(serde_json::from_slice::<Channel>(&bytes).unwrap()).unwrap()

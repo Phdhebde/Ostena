@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE device_authorization\n             SET next_poll_at = $2,\n                 state = CASE WHEN $3 THEN 'consumed' ELSE state END\n             WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0ac0c796e3bc90a8477b438216f6b39fbeb94c191986ed870160250f54e35f72"
+}

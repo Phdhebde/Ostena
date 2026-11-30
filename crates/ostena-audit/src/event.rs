@@ -235,6 +235,13 @@ event_kinds! {
     /// A logout was propagated to an identity provider, or received from
     /// it (best effort).
     IdentityLogoutPropagated => "identity.logout_propagated",
+    /// A workstation asked for a device authorization (`ostena login
+    /// --device`, ADR-0021).
+    DeviceRequested => "device.requested",
+    /// A signed-in user approved a device authorization in the portal.
+    DeviceApproved => "device.approved",
+    /// A signed-in user denied a device authorization in the portal.
+    DeviceDenied => "device.denied",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -447,6 +454,8 @@ pub mod field {
     /// The second factor of a login: `totp`, `webauthn`, `source` (attested
     /// by the identity provider), `radius` or `pending`.
     pub const SECOND_FACTOR: &str = "second_factor";
+    /// A device authorization (`ostena login --device`), its identifier.
+    pub const DEVICE_REQUEST: &str = "device_request";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -550,6 +559,7 @@ pub mod field {
         PRINCIPAL,
         SIGNATURE_ALGORITHM,
         SECOND_FACTOR,
+        DEVICE_REQUEST,
     ];
 }
 
@@ -719,7 +729,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 86);
+        assert_eq!(names.len(), 89);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
