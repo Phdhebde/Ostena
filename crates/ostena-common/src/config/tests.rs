@@ -250,6 +250,16 @@ fn p022_disconnected_sessions_kept() {
     assert!(config.validate().is_ok());
     assert_eq!(production_codes(&config), vec![Code::RdpSessionsKept]);
     let logoff = parse("[rdp]\ndisconnected_sessions = \"logoff\"");
+    // The clipboard bound (ADR-0019 section 11).
+    assert_eq!(parse("").rdp.clipboard_max_size, 64 * 1024);
+    assert!(parse("[rdp]\nclipboard_max_size = 4096").validate().is_ok());
+    for bad in ["0", "262145"] {
+        let codes = parse(&format!("[rdp]\nclipboard_max_size = {bad}"))
+            .validate()
+            .unwrap_err()
+            .codes();
+        assert_eq!(codes, [Code::AgentBounds]);
+    }
     assert!(logoff.validate_for_production().is_ok());
     assert_eq!(
         parse("").rdp.disconnected_sessions,
@@ -561,6 +571,7 @@ fn config() -> impl Strategy<Value = Config> {
                     } else {
                         DisconnectedSessions::Logoff
                     },
+                    clipboard_max_size: RDP_CLIPBOARD_DEFAULT_SIZE,
                 },
                 grant: GrantConfig {
                     signature_algorithm: algorithm,

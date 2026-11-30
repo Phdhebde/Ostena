@@ -396,6 +396,17 @@ pub(crate) fn consistency(config: &Config) -> Vec<Violation> {
         (_, None) => {}
     }
 
+    if !(1..=super::RDP_CLIPBOARD_MAX_SIZE).contains(&rdp.clipboard_max_size) {
+        out.push(Violation::new(
+            Code::AgentBounds,
+            format!(
+                "rdp.clipboard_max_size = {} hors bornes : de 1 à {} octets.",
+                rdp.clipboard_max_size,
+                super::RDP_CLIPBOARD_MAX_SIZE
+            ),
+        ));
+    }
+
     let algorithm = config.grant.signature_algorithm.as_str();
     if !KNOWN_SIGNATURE_ALGORITHMS.contains(&algorithm) {
         out.push(Violation::new(

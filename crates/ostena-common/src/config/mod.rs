@@ -97,7 +97,7 @@ pub enum HostKeyVerification {
 }
 
 /// RDP settings.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RdpConfig {
     /// How target certificates are validated.
@@ -111,6 +111,29 @@ pub struct RdpConfig {
     /// What the agent does with the Windows sessions of the target account
     /// (ADR-0026): `logoff` (default), or `keep` (`CFG-P022` in production).
     pub disconnected_sessions: DisconnectedSessions,
+    /// Largest clipboard transfer of a session, in bytes of UTF-8 text
+    /// (ADR-0019 section 11): 1 to [`RDP_CLIPBOARD_MAX_SIZE`], 64 KiB by
+    /// default. The directions come from the functions of the right.
+    pub clipboard_max_size: u32,
+}
+
+/// Default of `rdp.clipboard_max_size`.
+pub const RDP_CLIPBOARD_DEFAULT_SIZE: u32 = 64 * 1024;
+/// Highest `rdp.clipboard_max_size`: the text travels in UTF-16 in one
+/// static channel message, reassembled up to 1 MiB.
+pub const RDP_CLIPBOARD_MAX_SIZE: u32 = 256 * 1024;
+
+impl Default for RdpConfig {
+    fn default() -> Self {
+        Self {
+            certificate_validation: CertificateValidation::default(),
+            pki_ca_bundle: None,
+            password_delegation: false,
+            ntlm_fallback: false,
+            disconnected_sessions: DisconnectedSessions::default(),
+            clipboard_max_size: RDP_CLIPBOARD_DEFAULT_SIZE,
+        }
+    }
 }
 
 /// The Windows sessions of the target account, before and after an RDP

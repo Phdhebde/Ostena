@@ -96,7 +96,7 @@ impl StaticChannels {
     /// The channels the connector joined, with their identifiers.
     pub fn from_set(set: &StaticChannelSet) -> Self {
         let routes = set
-            .iter()
+            .iter_by_key()
             .filter_map(|(_, channel)| {
                 let name = channel.channel_name();
                 let id = set.get_channel_id_by_channel_name(&name)?;

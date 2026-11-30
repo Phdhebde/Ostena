@@ -2,7 +2,8 @@
 
 use ostena_frame::payload::Opaque;
 use ostena_frame::{
-    CURRENT_VERSION, Code, Direction, Flags, Outgoing, Payload, Sender, decode_message,
+    CURRENT_VERSION, Code, Direction, Flags, Outgoing, Payload, Sender, SessionFunctions,
+    decode_message,
 };
 use proptest::prelude::*;
 
@@ -111,6 +112,11 @@ fn refuses_what_the_gateway_must_not_send() {
 
 /// A client and its gateway after the negotiation of `version`.
 fn negotiated(version: u8) -> (Session, Gateway) {
+    negotiated_with(version, SessionFunctions::NONE)
+}
+
+/// The same, the gateway announcing `functions`.
+fn negotiated_with(version: u8, functions: SessionFunctions) -> (Session, Gateway) {
     let mut client = Session::new();
     let mut gateway = Gateway::new();
     client.hello().unwrap();
@@ -118,7 +124,7 @@ fn negotiated(version: u8) -> (Session, Gateway) {
     gateway.take(&hello);
     let ack = gateway.send(&Payload::HelloAck {
         version,
-        capabilities: 0,
+        capabilities: functions.bits(),
     });
     gateway.sender.set_version(version);
     gateway.receiver.set_version(version);
@@ -207,6 +213,158 @@ fn the_binding_hands_over_outputs_once() {
     let close = gateway.send(&Payload::Close { reason: 1 });
     assert_eq!(client.receive(&close).unwrap(), close_type());
     assert_eq!(client.last_code(), 1);
+}
+
+/// The text the gateway gets from the client's queue.
+fn pasted(client: &mut Session, gateway: &mut Gateway) -> Vec<u8> {
+    let mut text = Vec::new();
+    while let Some(frame) = client.next_frame().unwrap() {
+        let decoded = decode_message(&frame, Direction::ToGateway).unwrap();
+        gateway.receiver.accept(&decoded).unwrap();
+        let Payload::ClipboardText(data) = decoded.payload else {
+            panic!("unexpected frame")
+        };
+        assert!(data.len() <= MAX_FRAGMENT);
+        assert_eq!(
+            decoded.header.flags.more(),
+            !client.scheduler.is_empty(),
+            "MORE on every fragment but the last"
+        );
+        text.extend_from_slice(data.as_bytes());
+    }
+    text
+}
+
+/// Sends `text` from the gateway, in fragments.
+fn copied(gateway: &mut Gateway, text: &[u8]) -> Vec<Vec<u8>> {
+    Outgoing::fragments(
+        &Payload::ClipboardText(Opaque::new(text)),
+        Direction::ToBrowser,
+        0,
+        MAX_FRAGMENT,
+    )
+    .unwrap()
+    .into_iter()
+    .map(|frame| {
+        let mut out = Vec::new();
+        gateway.sender.encode(&frame, &mut out).unwrap();
+        out
+    })
+    .collect()
+}
+
+#[test]
+fn clipboard_text_both_ways_when_announced() {
+    let both = SessionFunctions::CLIPBOARD_TO_TARGET.union(SessionFunctions::CLIPBOARD_FROM_TARGET);
+    let (mut client, mut gateway) = negotiated_with(2, both);
+    assert_eq!(client.functions(), both);
+    // A paste of 40 000 bytes: three fragments.
+    let paste = "é".repeat(20_000);
+    client.clipboard_text(&paste).unwrap();
+    client.clipboard_text("").unwrap();
+    assert_eq!(pasted(&mut client, &mut gateway), paste.as_bytes());
+    // A copy on the target, joined from fragments.
+    let copy = "Get-Service ✓ ".repeat(3000);
+    let frames = copied(&mut gateway, copy.as_bytes());
+    assert!(frames.len() > 1);
+    for frame in &frames {
+        assert_eq!(client.take_clipboard(), None);
+        let received = client.receive(frame).unwrap();
+        assert_eq!(received.frame_type, clipboard_text_type());
+    }
+    assert_eq!(client.take_clipboard().as_deref(), Some(copy.as_str()));
+    assert_eq!(client.take_clipboard(), None);
+    // Bound.
+    assert_eq!(
+        client
+            .clipboard_text(&"x".repeat(MAX_CLIPBOARD + 1))
+            .unwrap_err()
+            .code,
+        Code::Length
+    );
+}
+
+#[test]
+fn clipboard_only_in_the_announced_directions() {
+    assert_eq!(
+        Session::new().clipboard_text("x").unwrap_err().code,
+        Code::NotNegotiated
+    );
+    let (mut v1, _) = negotiated(1);
+    assert_eq!(v1.clipboard_text("x").unwrap_err().code, Code::Version);
+    // From the target only: no paste towards it.
+    let (mut client, mut gateway) = negotiated_with(2, SessionFunctions::CLIPBOARD_FROM_TARGET);
+    assert_eq!(
+        client.clipboard_text("x").unwrap_err().code,
+        Code::InvalidField
+    );
+    assert_eq!(client.next_frame().unwrap(), None);
+    let frames = copied(&mut gateway, b"ok");
+    client.receive(&frames[0]).unwrap();
+    assert_eq!(client.take_clipboard().as_deref(), Some("ok"));
+    // Towards the target only: a copy from it closes the session.
+    let (mut client, mut gateway) = negotiated_with(2, SessionFunctions::CLIPBOARD_TO_TARGET);
+    client.clipboard_text("x").unwrap();
+    let frames = copied(&mut gateway, b"ok");
+    assert_eq!(
+        client.receive(&frames[0]).unwrap_err().code,
+        Code::InvalidField
+    );
+    assert_eq!(client.take_clipboard(), None);
+    // No function: neither.
+    let (mut client, mut gateway) = negotiated(2);
+    assert_eq!(client.functions(), SessionFunctions::NONE);
+    assert!(client.clipboard_text("x").is_err());
+    let frames = copied(&mut gateway, b"ok");
+    assert!(client.receive(&frames[0]).is_err());
+}
+
+#[test]
+fn a_copy_from_the_target_is_bounded_and_utf8() {
+    let from = SessionFunctions::CLIPBOARD_FROM_TARGET;
+    let (mut client, mut gateway) = negotiated_with(2, from);
+    let frames = copied(&mut gateway, &vec![b'a'; MAX_CLIPBOARD + 1]);
+    let refused = frames.iter().find_map(|f| client.receive(f).err());
+    assert_eq!(refused.unwrap().code, Code::Length);
+    let (mut client, mut gateway) = negotiated_with(2, from);
+    let frames = copied(&mut gateway, &[0xff, 0xfe]);
+    assert_eq!(
+        client.receive(&frames[0]).unwrap_err().code,
+        Code::InvalidField
+    );
+}
+
+#[test]
+fn the_binding_hands_over_the_clipboard() {
+    let mut client = Client::new();
+    client.hello().unwrap();
+    let mut gateway = Gateway::new();
+    gateway.take(&client.next_frame().unwrap().unwrap());
+    let ack = gateway.send(&Payload::HelloAck {
+        version: 2,
+        capabilities: clipboard_to_target() | clipboard_from_target(),
+    });
+    gateway.sender.set_version(2);
+    client.receive(&ack).unwrap();
+    assert_eq!(client.functions(), 3);
+    client.clipboard_text("dir").unwrap();
+    assert!(client.next_frame().unwrap().is_some());
+    let frames = copied(&mut gateway, "copié".as_bytes());
+    assert_eq!(client.receive(&frames[0]).unwrap(), clipboard_text_type());
+    assert_eq!(client.take_clipboard().as_deref(), Some("copié"));
+    assert_eq!(client.take_clipboard(), None);
+}
+
+proptest! {
+    /// Whatever is pasted, the gateway gets the same text, in fragments
+    /// within the bound.
+    #[test]
+    fn pastes_arrive_whole(text in "\\PC{0,9000}") {
+        let (mut client, mut gateway) =
+            negotiated_with(2, SessionFunctions::CLIPBOARD_TO_TARGET);
+        client.clipboard_text(&text).unwrap();
+        prop_assert_eq!(pasted(&mut client, &mut gateway), text.as_bytes());
+    }
 }
 
 proptest! {

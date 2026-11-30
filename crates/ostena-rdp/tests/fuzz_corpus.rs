@@ -116,6 +116,168 @@ fn drdynvc_seed_reaches_the_graphics_pipeline() {
     assert_eq!(out.to_browser[1].end_frames, [1]);
 }
 
+#[test]
+fn replay_rdp_cliprdr_corpus() {
+    replay("rdp_cliprdr", ostena_rdp::fuzz::cliprdr);
+}
+
+/// The clipboard seeds, built by [`clipboard_seed`], go through the whole
+/// exchange: the text of the target reaches the browser, the text of the
+/// browser is served to the target.
+#[test]
+fn cliprdr_seed_reaches_the_clipboard() {
+    use ostena_common::secret::SecretString;
+    use ostena_rdp::channels::{DRDYNVC, StaticChannels};
+    use ostena_rdp::cliprdr::{CHANNEL, Clipboard, ClipboardPolicy};
+    use ostena_rdp::egfx::Egfx;
+    use ostena_rdp::pipeline::{GraphicsPipeline, Output};
+
+    let data = clipboard_seed();
+    let stored = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fuzz/corpus/rdp_cliprdr/seed-copy-paste"),
+    )
+    .unwrap();
+    assert_eq!(stored, data, "seed out of date: run write_clipboard_seeds");
+    let mut pipeline = GraphicsPipeline::with_channels(
+        1002,
+        StaticChannels::with(&[(DRDYNVC, 1004), (CHANNEL, 1005)]),
+        Egfx::new(ostena_frame::DecoderCapabilities::TILES, false),
+    )
+    .unwrap();
+    assert!(pipeline.set_clipboard(Clipboard::new(
+        ClipboardPolicy {
+            to_target: true,
+            from_target: true,
+            max_size: 256,
+        },
+        "seed",
+    )));
+    let mut rest = &data[1..];
+    let mut copied = 0;
+    while rest.len() >= 2 {
+        let prefix = u16::from_le_bytes([rest[0], rest[1]]);
+        let len = usize::from(prefix & 0x7fff);
+        let record = &rest[2..2 + len];
+        if prefix & 0x8000 != 0 {
+            let text = String::from_utf8(record.to_vec()).unwrap();
+            let pdus = pipeline
+                .clipboard_from_browser(SecretString::from(text))
+                .unwrap();
+            assert_ne!(pdus.len(), 0, "the text is offered to the target");
+        } else {
+            let mut out = Output::default();
+            pipeline.feed(1005, record, &mut out).unwrap();
+            copied += usize::from(out.clipboard.is_some());
+        }
+        rest = &rest[2 + len..];
+    }
+    assert_eq!(copied, 1);
+    let counters = pipeline.clipboard_counters().unwrap();
+    assert_eq!((counters.from_target, counters.to_target), (1, 1));
+}
+
+/// The clipboard seed: the functions both ways, the capabilities and
+/// Monitor Ready of the target, a copy on the target (text and image) and
+/// its data, a text of the browser, a paste on the target, a file stream
+/// request and a lock.
+fn clipboard_seed() -> Vec<u8> {
+    use ironrdp_cliprdr::pdu::{
+        Capabilities, ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags,
+        ClipboardPdu, ClipboardProtocolVersion, FileContentsFlags, FileContentsRequest,
+        FormatDataRequest, FormatDataResponse, FormatList, LockDataId,
+    };
+    use ironrdp_core::encode_vec;
+    use ironrdp_pdu::rdp::vc::{ChannelControlFlags, ChannelPduHeader};
+    use ostena_rdp::cliprdr::encode_unicode_text;
+
+    let chunk = |pdu: &ClipboardPdu<'_>| {
+        let message = encode_vec(pdu).unwrap();
+        let mut out = encode_vec(&ChannelPduHeader {
+            length: u32::try_from(message.len()).unwrap(),
+            flags: ChannelControlFlags::FLAG_FIRST | ChannelControlFlags::FLAG_LAST,
+        })
+        .unwrap();
+        out.extend_from_slice(&message);
+        out
+    };
+    let records: Vec<(bool, Vec<u8>)> = vec![
+        (
+            false,
+            chunk(&ClipboardPdu::Capabilities(Capabilities::new(
+                ClipboardProtocolVersion::V2,
+                ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES,
+            ))),
+        ),
+        (false, chunk(&ClipboardPdu::MonitorReady)),
+        (
+            false,
+            chunk(&ClipboardPdu::FormatList(
+                FormatList::new_unicode(
+                    &[
+                        ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT),
+                        ClipboardFormat::new(ClipboardFormatId::CF_DIB),
+                    ],
+                    true,
+                )
+                .unwrap(),
+            )),
+        ),
+        (
+            false,
+            chunk(&ClipboardPdu::FormatDataResponse(
+                FormatDataResponse::new_data(encode_unicode_text("ipconfig /all")),
+            )),
+        ),
+        (true, b"Get-ChildItem C:\\".to_vec()),
+        (
+            false,
+            chunk(&ClipboardPdu::FormatDataRequest(FormatDataRequest {
+                format: ClipboardFormatId::CF_UNICODETEXT,
+            })),
+        ),
+        (
+            false,
+            chunk(&ClipboardPdu::FileContentsRequest(FileContentsRequest {
+                stream_id: 1,
+                index: 0,
+                flags: FileContentsFlags::RANGE,
+                position: 0,
+                requested_size: 4096,
+                data_id: None,
+            })),
+        ),
+        (false, chunk(&ClipboardPdu::LockData(LockDataId(1)))),
+    ];
+    let mut out = vec![3u8];
+    for (browser, record) in records {
+        let mut prefix = u16::try_from(record.len()).unwrap();
+        if browser {
+            prefix |= 0x8000;
+        }
+        out.extend_from_slice(&prefix.to_le_bytes());
+        out.extend_from_slice(&record);
+    }
+    out
+}
+
+/// Writes the clipboard seed:
+/// `cargo test -p ostena-rdp --test fuzz_corpus -- --ignored`.
+#[test]
+#[ignore = "writes files; run on demand"]
+fn write_clipboard_seeds() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/rdp_cliprdr");
+    std::fs::create_dir_all(&dir).unwrap();
+    let seed = clipboard_seed();
+    std::fs::write(dir.join("seed-copy-paste"), &seed).unwrap();
+    // The same exchange with one direction, then none.
+    for (name, functions) in [("seed-to-target-only", 1u8), ("seed-denied", 0)] {
+        let mut other = seed.clone();
+        other[0] = functions;
+        std::fs::write(dir.join(name), other).unwrap();
+    }
+}
+
 /// Regenerates the seeds of the graphics corpora from the generators of
 /// the tests: `cargo test -p ostena-rdp --test fuzz_corpus -- --ignored`.
 #[test]
@@ -283,6 +445,7 @@ async fn write_seed_corpus() {
             license: None,
             label: "seed".into(),
             graphics: false,
+            clipboard: false,
         };
         let established =
             tokio::time::timeout(Duration::from_secs(20), establish(target.addr, params))

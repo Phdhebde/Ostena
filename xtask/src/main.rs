@@ -331,7 +331,7 @@ const SSH_ACCEPTED_BYTES: u64 = 1280 * 1024;
 
 /// Accepted cost of the RDP driver in the idle Windows agent, over the agent
 /// with SSH only: about +5 MiB accepted by the project lead on 2026-11-30
-/// (ADR-0019, section 11), the RDP driver being linked into the Windows
+/// (ADR-0019, section 12), the RDP driver being linked into the Windows
 /// agent only. Ceiling: the CI measure plus 10 %.
 const RDP_ACCEPTED_BYTES: u64 = 5 * 1024 * 1024;
 
@@ -1157,7 +1157,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Fuzz target run by `cargo xtask fuzz`.
-const FUZZ_TARGETS: [&str; 39] = [
+const FUZZ_TARGETS: [&str; 40] = [
     "grant_decode",
     "scope_target",
     "scope_policy",
@@ -1185,6 +1185,7 @@ const FUZZ_TARGETS: [&str; 39] = [
     "rdp_smb_negotiate",
     "rdp_egfx",
     "rdp_drdynvc",
+    "rdp_cliprdr",
     "web_rdp_bitmap",
     "ldap_message",
     "ldap_filter",

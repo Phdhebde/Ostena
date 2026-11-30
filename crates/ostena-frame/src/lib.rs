@@ -40,7 +40,7 @@ pub use header::{
     CURRENT_VERSION, Class, Direction, Flags, FrameType, HEADER_LEN, Header, MAX_FRAGMENT,
     MAX_TERMINAL_INPUT,
 };
-pub use payload::{DecoderCapabilities, GraphicsAck, GraphicsKind, Payload};
+pub use payload::{DecoderCapabilities, GraphicsAck, GraphicsKind, Payload, SessionFunctions};
 pub use reassembly::{Message, Reassembler};
 pub use scheduler::{Limits, Outgoing, Scheduler, Sender};
 pub use session::{Receiver, SUPPORTED_VERSIONS, negotiate};
