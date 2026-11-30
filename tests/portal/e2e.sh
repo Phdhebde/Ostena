@@ -161,6 +161,12 @@ attempts_per_minute = 120
 [core.web]
 listen = "127.0.0.1:$port"
 origin = "$origin"
+# Every browser of the tests comes from 127.0.0.1: two workers, their
+# keep-alive connections (six per context in Firefox), the WebSockets and
+# the second context of an administrator go beyond the default limit of
+# one source (16), which the core then closes (NS_ERROR_NET_RESET). The
+# limit itself is covered by the tests of the core (`Sources`, login API).
+connections_per_source = 256
 
 [core.audit]
 signing_key = { credential = "audit.key" }
