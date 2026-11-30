@@ -2,99 +2,12 @@
 // the WebAssembly client, logout, a refusal; on every page, zero request
 // to another origin, zero CSP violation, no console error, and no axe
 // violation of the WCAG 2.0 and 2.1 A and AA rules, in both themes.
-import { readFileSync } from "node:fs";
-import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { totp } from "./totp.mjs";
-
-interface User {
-  name: string;
-  password: string;
-  secret: string;
-}
-
-const origin = process.env.OSTENA_E2E_ORIGIN ?? "";
-const users: User[] = JSON.parse(readFileSync(process.env.OSTENA_E2E_USERS ?? "", "utf8"));
-
-/** A user of its own for each test and browser: a TOTP step is accepted
- *  once per user. */
-function userFor(info: TestInfo, slot: number): User {
-  const name = `e2e-${info.project.name}-${slot}`;
-  const user = users.find((u) => u.name === name);
-  if (user === undefined) {
-    throw new Error(`utilisateur ${name} absent`);
-  }
-  return user;
-}
-
-interface Watch {
-  external: string[];
-  console: string[];
-}
-
-const watched = new WeakMap<Page, Watch>();
+import { expect, test } from "@playwright/test";
+import { axe, clean, login, userFor, watch } from "./common";
 
 test.beforeEach(async ({ context, page }) => {
-  const watch: Watch = { external: [], console: [] };
-  watched.set(page, watch);
-  await context.route("**/*", (route) => {
-    const url = route.request().url();
-    if (new URL(url).origin === origin) {
-      return route.continue();
-    }
-    watch.external.push(url);
-    return route.abort("blockedbyclient");
-  });
-  await context.routeWebSocket(/.*/, (ws) => {
-    if (new URL(ws.url()).origin.replace(/^wss:/, "https:") === origin) {
-      ws.connectToServer();
-    } else {
-      watch.external.push(ws.url());
-      void ws.close();
-    }
-  });
-  await context.addInitScript(() => {
-    const violations: string[] = [];
-    (window as unknown as { __csp: string[] }).__csp = violations;
-    document.addEventListener("securitypolicyviolation", (e) => {
-      violations.push(`${e.violatedDirective} ${e.blockedURI}`);
-    });
-  });
-  page.on("console", (message) => {
-    if (message.type() === "error") {
-      watch.console.push(message.text());
-    }
-  });
-  page.on("pageerror", (error) => watch.console.push(error.message));
+  await watch(context, page);
 });
-
-async function cspViolations(page: Page): Promise<string[]> {
-  return page.evaluate(() => (window as unknown as { __csp: string[] }).__csp ?? []);
-}
-
-/** No request elsewhere, no CSP violation, no console error but the
- *  expected ones. */
-async function clean(page: Page, expectedConsole: RegExp[] = []) {
-  const watch = watched.get(page);
-  expect(watch?.external).toEqual([]);
-  expect(await cspViolations(page)).toEqual([]);
-  expect(watch?.console.filter((m) => !expectedConsole.some((e) => e.test(m)))).toEqual([]);
-}
-
-async function axe(page: Page) {
-  const results = await new AxeBuilder({ page })
-    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-    .analyze();
-  expect(results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(", ")}`)).toEqual([]);
-}
-
-async function login(page: Page, user: User, password = user.password) {
-  await page.getByLabel("Identifiant").fill(user.name);
-  await page.getByLabel("Mot de passe").fill(password);
-  // The confirmation of the enrolment used the current step.
-  await page.getByLabel("Code à usage unique").fill(totp(user.secret, 1));
-  await page.getByRole("button", { name: "Se connecter" }).click();
-}
 
 for (const scheme of ["light", "dark"] as const) {
   test.describe(`thème ${scheme === "light" ? "clair" : "sombre"}`, () => {
@@ -120,7 +33,7 @@ for (const scheme of ["light", "dark"] as const) {
 
       await login(page, user);
       await expect(page.getByRole("heading", { name: "Connecté" })).toBeVisible();
-      await expect(page.getByText("Client de session prêt (protocole ostena-frame v1).")).toBeVisible();
+      await expect(page.getByText("Client de session prêt (protocole ostena-frame v2).")).toBeVisible();
       await axe(page);
 
       await page.getByRole("button", { name: "Se déconnecter" }).click();
