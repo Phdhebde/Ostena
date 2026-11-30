@@ -11,8 +11,8 @@ use ostena_tunnel::Uuid;
 
 use super::webauthn::Refusal;
 use super::{
-    Attempt, Cause, Failure, Opened, Opening, PgAuthenticator, Success, enrolled, lock_user,
-    user_event,
+    Attempt, Cause, Failure, Opened, Opening, PgAuthenticator, Second, Success, enrolled,
+    lock_user, user_event,
 };
 use crate::api::ApiError;
 use crate::audit::Tx;
@@ -217,9 +217,8 @@ impl PgAuthenticator {
             f.user,
             true,
             None,
-            row.totp_secret,
-            row.totp_algorithm,
-            row.totp_pending,
+            None,
+            (row.totp_secret, row.totp_algorithm, row.totp_pending),
         );
         let early = if locked {
             Some(Cause::Locked)
@@ -228,13 +227,13 @@ impl PgAuthenticator {
         } else {
             None
         };
-        let (Some((sealed, algorithm)), None) = (enrolled, early) else {
+        let (Some(second @ Second::Totp(..)), None) = (enrolled, early) else {
             let cause = early.unwrap_or(Cause::NotEnrolled);
             return Err(self.refuse(tx, cause, &attempt).await);
         };
         let last_step = u64::try_from(row.totp_last_step).unwrap_or(0);
         let checked = self
-            .check_second(&mut tx, f.user, f.proof, (algorithm, &sealed, last_step), now)
+            .check_second(&mut tx, f.user, f.proof, (second, true), (last_step, now))
             .await?;
         let (step, second_factor) = match checked {
             Ok(done) => done,

@@ -23,6 +23,7 @@ members = [
     "crates/ostena-ldap",
     "crates/ostena-kerberos",
     "crates/ostena-authn",
+    "crates/ostena-radius",
     "crates/ostena-core",
     "crates/ostena-cli",
     "xtask",
@@ -47,6 +48,7 @@ ostena-frame = { path = "crates/ostena-frame" }
 ostena-crypto = { path = "crates/ostena-crypto" }
 ostena-grant = { path = "crates/ostena-grant" }
 ostena-kerberos = { path = "crates/ostena-kerberos" }
+ostena-radius = { path = "crates/ostena-radius" }
 ostena-ldap = { path = "crates/ostena-ldap" }
 ostena-platform = { path = "crates/ostena-platform" }
 ostena-policy = { path = "crates/ostena-policy" }

@@ -434,7 +434,10 @@ impl WebBackend for PgWebBackend {
         self.provider_logout(session, origin)
     }
 
-    async fn webauthn_challenge(&self, browser_sha256: [u8; 32]) -> Result<WebAuthnChallenge, WebError> {
+    async fn webauthn_challenge(
+        &self,
+        browser_sha256: [u8; 32],
+    ) -> Result<WebAuthnChallenge, WebError> {
         self.assertion_challenge(browser_sha256).await
     }
 

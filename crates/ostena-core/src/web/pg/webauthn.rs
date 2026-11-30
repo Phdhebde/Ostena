@@ -21,7 +21,7 @@ use ostena_tunnel::Uuid;
 use super::PgWebBackend;
 use super::sso::{FLOW_RETENTION_SECS, PURGE_BATCH};
 use crate::api::ApiError;
-use crate::audit;
+use crate::audit::{self, Tx};
 use crate::authn::{WebAuthnRp, algorithm_of};
 use crate::error::CoreError;
 use crate::store::{i64_of, unix_now};
@@ -35,7 +35,7 @@ const FLOW_SOURCE: &str = "webauthn";
 const RP_NAME: &str = "Ostena";
 
 fn broken(e: &CoreError) -> WebError {
-    WebError::from(super::sso::unavailable(e))
+    super::sso::unavailable(e)
 }
 
 fn db(e: sqlx::Error) -> WebError {
@@ -45,7 +45,7 @@ fn db(e: sqlx::Error) -> WebError {
 /// A refused registration: its `WAN-E00n` code, told to the user (who is
 /// authenticated).
 fn refused(e: WebAuthnError) -> WebError {
-    WebError::refused(StatusCode::BAD_REQUEST, e.code(), &e.to_string())
+    WebError::refused(StatusCode::BAD_REQUEST, e.code(), e.to_string())
 }
 
 /// `WAN-E006`: WebAuthn is off, or the user has too many authenticators.
@@ -83,8 +83,8 @@ impl PgWebBackend {
         .execute(pool)
         .await
         .map_err(db)?;
-        let challenge =
-            ostena_crypto::rand::array::<32>().map_err(|_| WebError::from(ApiError::unavailable()))?;
+        let challenge = ostena_crypto::rand::array::<32>()
+            .map_err(|_| WebError::from(ApiError::unavailable()))?;
         let id = Uuid::random().map_err(|_| WebError::from(ApiError::unavailable()))?;
         sqlx::query!(
             "INSERT INTO federated_flow
@@ -187,23 +187,7 @@ impl PgWebBackend {
         };
         let now = unix_now();
         let mut tx = self.auth.pool().begin().await.map_err(db)?;
-        let challenge = sqlx::query_scalar!(
-            r#"UPDATE federated_flow SET consumed_at = $3
-               WHERE id = (SELECT id FROM federated_flow
-                           WHERE browser_sha256 = $1 AND kind = 'webauthn-register'
-                             AND user_id = $2::text::uuid
-                             AND consumed_at IS NULL AND expires_at > $3
-                           ORDER BY created_at DESC LIMIT 1
-                           FOR UPDATE)
-               RETURNING challenge AS "challenge!""#,
-            &flow[..],
-            session.user.to_string(),
-            i64_of(now),
-        )
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db)?
-        .ok_or_else(|| refused(WebAuthnError::Challenge))?;
+        let challenge = consume_registration(&mut tx, flow, session.user, now).await?;
         let new = webauthn::verify_registration(&client, &object, &challenge, &rp.relying_party())
             .map_err(refused)?;
         // The ID the browser reports is the one the authenticator attested.
@@ -267,26 +251,17 @@ impl PgWebBackend {
         .uuid(field::LOGIN_SESSION, session.login_session.to_bytes())
         .text(field::SIGNATURE_ALGORITHM, algorithm)
         .text(field::CLIENT_ADDR, peer.to_string());
-        let appended = audit::append(&mut tx, event).await.map_err(|e| broken(&e))?;
+        let appended = audit::append(&mut tx, event)
+            .await
+            .map_err(|e| broken(&e))?;
         tx.commit().await.map_err(db)?;
         self.auth.recorder().critical(&[appended]);
-        tracing::info!(
-            event = "webauthn.credential_registered",
-            user = %session.user,
-            authenticator = %credential,
-            signature_algorithm = algorithm,
-            client_addr = %peer,
-            "authentificateur WebAuthn enregistré"
+        log_registered(
+            session.user,
+            credential,
+            (algorithm, new.algorithm.is_rsa()),
+            peer,
         );
-        if new.algorithm.is_rsa() {
-            tracing::warn!(
-                event = "webauthn.rsa_registered",
-                code = "CFG-P025",
-                user = %session.user,
-                authenticator = %credential,
-                "authentificateur WebAuthn RS256 enregistré (écart accepté, ADR-0009)"
-            );
-        }
         Ok(WebAuthnCredentialItem {
             id: credential.to_string(),
             name: registration.name.trim().to_owned(),
@@ -374,5 +349,59 @@ impl PgWebBackend {
             "authentificateur WebAuthn retiré par son utilisateur"
         );
         Ok(true)
+    }
+}
+
+/// Consumes the registration challenge of `user` bound to the browser
+/// cookie `flow` at `now`.
+async fn consume_registration(
+    tx: &mut Tx<'_>,
+    flow: [u8; 32],
+    user: Uuid,
+    now: u64,
+) -> Result<Vec<u8>, WebError> {
+    sqlx::query_scalar!(
+        r#"UPDATE federated_flow SET consumed_at = $3
+           WHERE id = (SELECT id FROM federated_flow
+                       WHERE browser_sha256 = $1 AND kind = 'webauthn-register'
+                         AND user_id = $2::text::uuid
+                         AND consumed_at IS NULL AND expires_at > $3
+                       ORDER BY created_at DESC LIMIT 1
+                       FOR UPDATE)
+           RETURNING challenge AS "challenge!""#,
+        &flow[..],
+        user.to_string(),
+        i64_of(now),
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?
+    .ok_or_else(|| refused(WebAuthnError::Challenge))
+}
+
+/// The records of a registered authenticator; an RSA one is the accepted
+/// deviation `CFG-P025`.
+fn log_registered(
+    user: Uuid,
+    credential: Uuid,
+    (algorithm, rsa): (&'static str, bool),
+    peer: SocketAddr,
+) {
+    tracing::info!(
+        event = "webauthn.credential_registered",
+        user = %user,
+        authenticator = %credential,
+        signature_algorithm = algorithm,
+        client_addr = %peer,
+        "authentificateur WebAuthn enregistré"
+    );
+    if rsa {
+        tracing::warn!(
+            event = "webauthn.rsa_registered",
+            code = "CFG-P025",
+            user = %user,
+            authenticator = %credential,
+            "authentificateur WebAuthn RS256 enregistré (écart accepté, ADR-0009)"
+        );
     }
 }

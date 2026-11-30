@@ -81,11 +81,7 @@ pub(super) async fn creation<B: WebBackend>(
 ) -> Result<Response<Full<Bytes>>, WebError> {
     let current = c.session()?;
     let (cookie, digest) = new_ceremony()?;
-    let options = c
-        .shared
-        .backend
-        .webauthn_creation(current, digest)
-        .await?;
+    let options = c.shared.backend.webauthn_creation(current, digest).await?;
     Ok(with_cookie(json(StatusCode::OK, &options), &cookie))
 }
 
@@ -122,7 +118,10 @@ pub(super) async fn list<B: WebBackend>(
 pub(super) async fn disable<B: WebBackend>(
     c: &Context<'_, B>,
 ) -> Result<Response<Full<Bytes>>, WebError> {
-    let id = c.params.id.ok_or_else(|| WebError::from(WebCode::NotFound))?;
+    let id = c
+        .params
+        .id
+        .ok_or_else(|| WebError::from(WebCode::NotFound))?;
     if c.shared
         .backend
         .webauthn_disable(c.session()?, id, c.peer)
@@ -146,7 +145,13 @@ mod tests {
     fn ceremony_cookie() {
         let set = set_cookie("abc");
         assert!(set.starts_with("__Host-ostena_webauthn=abc;"));
-        for attribute in ["Path=/", "Secure", "HttpOnly", "SameSite=Strict", "Max-Age=120"] {
+        for attribute in [
+            "Path=/",
+            "Secure",
+            "HttpOnly",
+            "SameSite=Strict",
+            "Max-Age=120",
+        ] {
             assert!(set.contains(attribute), "{attribute}");
         }
         let (cookie, digest) = new_ceremony().unwrap();

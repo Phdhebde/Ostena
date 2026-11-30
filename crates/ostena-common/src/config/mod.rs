@@ -36,8 +36,8 @@ pub use agent::{
 pub use identity::{
     ASSERTION_ALGORITHMS, ClaimGroupRule, CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion,
     GroupRule, KerberosRealmConfig, LOCAL_SOURCE, LdapSourceConfig, LdapsServer,
-    MIN_IDP_INITIATED_JUSTIFICATION, OidcSourceConfig, SAML_ALGORITHMS, SamlSourceConfig,
-    parse_https_url,
+    MIN_IDP_INITIATED_JUSTIFICATION, OidcSourceConfig, RadiusSourceConfig, RadsecServer,
+    SAML_ALGORITHMS, SamlSourceConfig, parse_https_url,
 };
 pub use permissions::{DefaultPermissions, PermissionChecker};
 pub use validation::{

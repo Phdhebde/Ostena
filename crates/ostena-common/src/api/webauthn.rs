@@ -222,6 +222,10 @@ impl WebAuthnCredentialList {
 }
 
 /// The fuzzing entry point of these messages (`web_messages`).
+///
+/// # Panics
+///
+/// When an accepted message does not round-trip: a finding.
 pub fn fuzz(data: &[u8]) {
     if let Ok(r) = WebAuthnRegistration::parse(data) {
         let again = serde_json::to_vec(&r).ok();

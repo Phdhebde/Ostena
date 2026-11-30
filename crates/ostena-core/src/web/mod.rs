@@ -1036,8 +1036,7 @@ async fn run<B: WebBackend>(
         Handler::Logout => logout(&c).await,
         Handler::Reauthenticate => {
             c.admit()?;
-            let mut request =
-                ReauthenticateRequest::parse(body).map_err(|e| WebError::body(&e))?;
+            let mut request = ReauthenticateRequest::parse(body).map_err(|e| WebError::body(&e))?;
             webauthn::bind(request.webauthn.as_mut(), c.headers);
             let (cookie, digest) = session::new_cookie()?;
             let record = c

@@ -143,6 +143,8 @@ pub(super) fn opt_secret_from_string<'de, D: Deserializer<'de>>(
     Ok(Option::<String>::deserialize(d)?.map(SecretString::from))
 }
 
+// The signature `serialize_with` asks for.
+#[expect(clippy::ref_option)]
 pub(super) fn opt_secret_to_string<S: Serializer>(
     value: &Option<SecretString>,
     s: S,

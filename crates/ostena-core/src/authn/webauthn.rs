@@ -204,10 +204,17 @@ impl PgAuthenticator {
             refusal_event(cause, Some(a.user), a.name, a.peer, a.channel),
         )
         .await;
-        let event = user_event(EventKind::WebAuthnCredentialDisabled, Outcome::Success, a.user)
-            .uuid(field::USER_ID, a.user.to_bytes())
-            .uuid(field::AUTHENTICATOR_ID, credential.to_bytes())
-            .text(field::REASON, "compteur de signatures qui recule (WAN-E005)");
+        let event = user_event(
+            EventKind::WebAuthnCredentialDisabled,
+            Outcome::Success,
+            a.user,
+        )
+        .uuid(field::USER_ID, a.user.to_bytes())
+        .uuid(field::AUTHENTICATOR_ID, credential.to_bytes())
+        .text(
+            field::REASON,
+            "compteur de signatures qui recule (WAN-E005)",
+        );
         let logged = audit::append_protective(&mut tx, event).await;
         if let Err(e) = tx.commit().await {
             return Failure::Broken(e.into());

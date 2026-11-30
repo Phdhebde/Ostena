@@ -85,6 +85,7 @@ fn check_second(
 }
 
 /// The second factor of a request: a TOTP code or a WebAuthn assertion.
+#[derive(Clone, Copy)]
 pub enum SecondProof<'a> {
     /// A TOTP code.
     Totp(&'a SecretString),
