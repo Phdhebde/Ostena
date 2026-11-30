@@ -69,6 +69,9 @@ pub enum Handler {
     Logout,
     /// Both factors again: a new cookie value.
     Reauthenticate,
+    /// Opens a browser session with a Kerberos ticket (`Negotiate`) and a
+    /// TOTP code.
+    Negotiate,
     /// The `OpenAPI` document.
     OpenApi,
     /// The open login sessions.
@@ -134,6 +137,12 @@ pub static ROUTES: &[Route] = &[
         "/api/v1/session",
         Access::Public,
         Handler::Login,
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/session/negotiate",
+        Access::Public,
+        Handler::Negotiate,
     ),
     route(
         Verb::Get,

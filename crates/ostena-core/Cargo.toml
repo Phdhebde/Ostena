@@ -29,6 +29,8 @@ ostena-crypto.workspace = true
 ostena-grant.workspace = true
 # Identity sources (ADR-0021): the minimal LDAPv3 client.
 ostena-ldap.workspace = true
+# Kerberos single sign-on of the portal (ADR-0021): SPNEGO acceptor.
+ostena-kerberos.workspace = true
 # The decision point of the accesses (ADR-0022): pure, thiserror only.
 ostena-policy.workspace = true
 # Session transcripts (ADR-0016): strict decoder and asciicast writer.
@@ -62,6 +64,8 @@ ostena-core = { path = ".", features = ["testing"] }
 ostena-crypto = { workspace = true, features = ["testing"] }
 # The identity tests: a directory served by the test LDAP server.
 ostena-ldap = { workspace = true, features = ["testing"] }
+# The Kerberos tests: a simulated KDC.
+ostena-kerberos = { workspace = true, features = ["testing"] }
 toml.workspace = true
 # The property test of the login rate limiter.
 proptest.workspace = true

@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, Channel, ErrorBody, LoginSessionItem,
-    LoginSessionList, ReauthenticateRequest, RevokeRequest, Role, SessionInfo, SessionRequest,
+    LoginSessionList, NegotiateRequest, ReauthenticateRequest, RevokeRequest, Role, SessionInfo,
+    SessionRequest,
 };
 use ostena_core::web::OPENAPI;
 use ostena_core::web::routes::{Access, ROUTES};
@@ -99,6 +100,10 @@ fn round_trip(name: &str, example: &Value) -> Value {
         }
         "ReauthenticateRequest" => {
             let parsed = ReauthenticateRequest::parse(&bytes).unwrap();
+            serde_json::to_value(&parsed).unwrap()
+        }
+        "NegotiateRequest" => {
+            let parsed = NegotiateRequest::parse(&bytes).unwrap();
             serde_json::to_value(&parsed).unwrap()
         }
         "SessionInfo" => serde_json::to_value(SessionInfo::parse(&bytes).unwrap()).unwrap(),

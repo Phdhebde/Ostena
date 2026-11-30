@@ -2051,6 +2051,7 @@ dependencies = [
  "ostena-crypto",
  "ostena-frame",
  "ostena-grant",
+ "ostena-kerberos",
  "ostena-ldap",
  "ostena-platform",
  "ostena-policy",
