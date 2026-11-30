@@ -62,9 +62,10 @@ ostena-core.workspace = true
 # The protocols of an access rule (ADR-0022), with the core.
 ostena-policy.workspace = true
 
-# The RDP driver of the agent (ADR-0019), in the Windows agent only: about
-# +2.8 MiB of binary and +5 MiB resident at rest accepted by the project
-# lead on 2026-11-30; the Debian agent does not link it.
+# The RDP driver of the agent (ADR-0019), in the Windows agent only: +3.23
+# MiB of binary (decision of the project lead, 2026-11-30 19:29 UTC) and up
+# to +5 MiB resident at rest (2026-11-30) accepted; the Debian agent does
+# not link it.
 [target.'cfg(windows)'.dependencies]
 ostena-rdp = { workspace = true, optional = true }
 

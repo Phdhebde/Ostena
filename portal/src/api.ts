@@ -1,6 +1,8 @@
 // Calls of the REST API of the core (ADR-0020, § 3). Same origin only; the
 // session is the HttpOnly cookie, never seen by this code. The portal shows
 // stable codes, never a free text from the server.
+import * as webauthn from "./webauthn";
+import type { WebAuthnAssertion } from "./webauthn";
 
 /** The current session, as `GET /api/v1/session` returns it. */
 export interface SessionInfo {
@@ -98,16 +100,32 @@ export async function currentSession(): Promise<SessionInfo | null> {
   return (await response.json()) as SessionInfo;
 }
 
+/** The second factor: a TOTP code, or the assertion of a security key. */
+export type SecondProof = { totp: string } | { webauthn: WebAuthnAssertion };
+
+/** Asks the security key of the user for a second factor: a challenge of
+ *  the core (bound to this browser by a cookie), then the key. */
+export async function keyProof(): Promise<SecondProof> {
+  if (!webauthn.supported()) {
+    throw new ApiError(webauthn.NO_WEBAUTHN);
+  }
+  const response = await call("POST", "/api/v1/webauthn/challenge");
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return { webauthn: await webauthn.assert((await response.json()) as webauthn.WebAuthnChallenge) };
+}
+
 /** Opens a session with the two factors, in one request. */
 export async function login(
   username: string,
   password: string,
-  totp: string,
+  proof: SecondProof,
 ): Promise<SessionInfo> {
   const response = await call("POST", "/api/v1/session", {
     username,
     password,
-    totp,
+    ...proof,
   });
   if (!response.ok) {
     throw await refusal(response);
@@ -132,8 +150,8 @@ export function providerStart(provider: Provider): string {
 }
 
 /** The second factor of a session opened by an identity provider. */
-export async function secondFactor(totp: string): Promise<SessionInfo> {
-  const response = await call("POST", "/api/v1/session/second-factor", { totp });
+export async function secondFactor(proof: SecondProof): Promise<SessionInfo> {
+  const response = await call("POST", "/api/v1/session/second-factor", proof);
   if (!response.ok) {
     throw await refusal(response);
   }
@@ -289,13 +307,78 @@ export function sessionEnded(e: unknown): boolean {
 }
 
 /** Asks the two factors again: an action that grants needs an
- *  authentication of less than five minutes (WEB-E007). */
-export async function reauthenticate(password: string, totp: string): Promise<SessionInfo> {
-  const response = await call("POST", "/api/v1/session/reauthenticate", { password, totp });
+ *  authentication of less than five minutes (WEB-E007). A session of an
+ *  identity provider has no password: its second factor alone, through
+ *  `secondFactor`, or its provider, through `providerReauthenticate`. */
+export async function reauthenticate(password: string, proof: SecondProof): Promise<SessionInfo> {
+  const response = await call("POST", "/api/v1/session/reauthenticate", { password, ...proof });
   if (!response.ok) {
     throw await refusal(response);
   }
   return (await response.json()) as SessionInfo;
+}
+
+/** Where the browser authenticates again at the provider of its session
+ *  (`prompt=login`, `ForceAuthn`); it comes back on `/?sso=ok`. */
+export async function providerReauthenticate(): Promise<string> {
+  const response = await call("POST", "/api/v1/sso/reauthenticate");
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const body = (await response.json()) as { redirect_url: string };
+  if (!body.redirect_url.startsWith("https://")) {
+    throw new ApiError(UNREACHABLE);
+  }
+  return body.redirect_url;
+}
+
+/** A security key of the user. */
+export interface KeyItem {
+  id: string;
+  name: string;
+  algorithm: "ES256" | "RS256";
+  created_at: number;
+  last_used_at: number | null;
+}
+
+/** The active security keys of the user, oldest first. */
+export async function keys(): Promise<KeyItem[]> {
+  const response = await call("GET", "/api/v1/webauthn/credentials");
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return ((await response.json()) as { credentials: KeyItem[] }).credentials;
+}
+
+/** Registers a new security key named `name` (a recent authentication,
+ *  WEB-E007). */
+export async function addKey(name: string): Promise<void> {
+  if (!webauthn.supported()) {
+    throw new ApiError(webauthn.NO_WEBAUTHN);
+  }
+  const options = await call("POST", "/api/v1/webauthn/credentials/challenge");
+  if (!options.ok) {
+    throw await refusal(options);
+  }
+  const registration = await webauthn.create((await options.json()) as webauthn.WebAuthnCreation, name);
+  const response = await call("POST", "/api/v1/webauthn/credentials", registration);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+}
+
+/** Removes a security key (a recent authentication, WEB-E007). */
+export async function removeKey(id: string): Promise<void> {
+  const response = await call("DELETE", `/api/v1/webauthn/credentials/${encodeURIComponent(id)}`);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+}
+
+/** Whether `e` asks for a recent authentication (WEB-E007, or WEB-E011 for
+ *  a session of an identity provider). */
+export function needsFreshAuthentication(e: unknown): boolean {
+  return e instanceof ApiError && (e.code === "WEB-E007" || e.code === "WEB-E011");
 }
 
 /** One account, by its resource and its name. */

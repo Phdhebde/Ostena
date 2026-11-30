@@ -113,5 +113,5 @@ export async function login(page: Page, user: User, password = user.password) {
   await page.getByLabel("Mot de passe").fill(password);
   // The confirmation of the enrolment used the current step.
   await page.getByLabel("Code à usage unique").fill(totp(user.secret, 1));
-  await page.getByRole("button", { name: "Se connecter" }).click();
+  await page.getByRole("button", { name: "Se connecter", exact: true }).click();
 }
