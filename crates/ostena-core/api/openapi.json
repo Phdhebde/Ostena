@@ -1084,7 +1084,7 @@
       "get": {
         "operationId": "listAccessSessions",
         "summary": "Les sessions de l'utilisateur (accès natif et portail), les plus récentes d'abord.",
-        "description": "100 au plus. La raison de fin est celle que l'agent a rapportée, ramenée à une liste fermée (`other` sinon). `recording` est l'état de l'enregistrement (ADR-0016) ; le rejeu dans le portail arrive avec la PR 14.",
+        "description": "100 au plus. La raison de fin est celle que l'agent a rapportée, ramenée à une liste fermée (`other` sinon). `recording` est l'état de l'enregistrement (ADR-0016) ; rejouable dans le portail par GET /api/v1/access-sessions/{id}/recording une fois scellé (ADR-0023).",
         "responses": {
           "200": {
             "description": "Les sessions.",
@@ -1098,6 +1098,69 @@
           },
           "401": {
             "$ref": "#/components/responses/NoSession"
+          }
+        }
+      }
+    },
+    "/api/v1/access-sessions/{id}/recording": {
+      "get": {
+        "operationId": "getRecording",
+        "summary": "L'enregistrement scellé d'une session, pour le lecteur du portail (ADR-0023).",
+        "description": "D'une session de l'utilisateur, ou de toute session pour le rôle audit. Seuls les enregistrements scellés, complets ou non, sont servis, après vérification de leur taille et de leur SHA-256 contre le sceau, et une fois l'événement recording.viewed écrit dans la chaîne d'audit (sinon 503). 256 Mio au plus. Une session inconnue, d'un autre utilisateur hors du rôle audit, en cours d'enregistrement ou sans fichier donne la même réponse 404.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La session d'accès, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Le fichier tel que scellé : Matroska pour une session RDP, asciicast v2 pour une session SSH.",
+            "content": {
+              "video/x-matroska": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "video/x-matroska"
+                }
+              },
+              "application/x-asciicast": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "application/x-asciicast"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "description": "WEB-E012 : enregistrement trop grand pour le portail (plus de 256 Mio), ou différent de son sceau (à vérifier avec ostena audit verify).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "AUTH-E006 : la consultation n'a pas pu être écrite dans la chaîne d'audit ; rien n'est servi.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }

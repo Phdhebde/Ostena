@@ -37,7 +37,7 @@ ostena-radius.workspace = true
 # The decision point of the accesses (ADR-0022): pure, thiserror only.
 ostena-policy.workspace = true
 # Session transcripts (ADR-0016): strict decoder and asciicast writer.
-ostena-recorder.workspace = true
+ostena-recorder = { workspace = true, features = ["seal"] }
 # Write-once sealed files: append-only then immutable attributes (ADR-0012).
 ostena-platform.workspace = true
 # The scope policy of a group, compiled before it is stored and pushed.

@@ -121,6 +121,8 @@ pub enum Handler {
     Catalog,
     /// The sessions of the user.
     AccessSessions,
+    /// The sealed recording of a session, for the player (ADR-0023).
+    Recording,
     /// The minimal inventory, for its administration.
     AdminInventory,
     /// Adds a resource.
@@ -378,6 +380,14 @@ pub static ROUTES: &[Route] = &[
         "/api/v1/access-sessions",
         Access::Session,
         Handler::AccessSessions,
+    ),
+    // Of a session of the user, or of any session for the audit role: the
+    // backend decides, and answers 404 alike for a session it hides.
+    route(
+        Verb::Get,
+        "/api/v1/access-sessions/{id}/recording",
+        Access::Session,
+        Handler::Recording,
     ),
     route(
         Verb::Get,
