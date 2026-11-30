@@ -372,6 +372,16 @@ fn malformed_streams_are_refused() {
         Err(BitmapError::OutOfScreen)
     );
     assert_eq!(screen.apply_update(&[1, 0]), Err(BitmapError::Malformed));
+    // A bitmap larger than the screen (plus the row padding) is refused
+    // before its pixels are allocated: 65535 × 65535 here.
+    let mut huge = update(0, 0, 1, 1, 16, &[0x61, 0, 0]);
+    huge[12..16].copy_from_slice(&[0xFF; 4]);
+    assert_eq!(screen.apply_update(&huge), Err(BitmapError::Malformed));
+    let mut padded = update(0, 0, 1, 1, 16, &[0x64, 1, 0]);
+    padded[12..14].copy_from_slice(&4u16.to_le_bytes());
+    assert_eq!(screen.apply_update(&padded).unwrap().len(), 1);
+    padded[12..14].copy_from_slice(&12u16.to_le_bytes());
+    assert_eq!(screen.apply_update(&padded), Err(BitmapError::Malformed));
 }
 
 #[test]

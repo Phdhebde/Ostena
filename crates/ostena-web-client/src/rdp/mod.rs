@@ -166,7 +166,14 @@ impl Screen {
                 return Err(BitmapError::OutOfScreen);
             }
             let (rect_w, rect_h) = (right - left + 1, bottom - top + 1);
-            if width < rect_w || height < rect_h {
+            // As the agent: the bitmap covers the rectangle, its rows padded
+            // to four pixels at most, and never exceeds the screen (the
+            // decoded pixels are allocated before the stream is read).
+            if width < rect_w
+                || height < rect_h
+                || width > self.width.saturating_add(3)
+                || height > self.height
+            {
                 return Err(BitmapError::Malformed);
             }
             let (cols, rows) = (usize::from(width), usize::from(height));
