@@ -2099,6 +2099,41 @@ fn saml_providers_are_checked() {
     assert!(core_codes(&without_web).contains(&Code::CoreIdentity));
 }
 
+/// Signed requests: the key of the core is required, is a key of the core
+/// (sources, one use) and is listed with them.
+#[test]
+fn saml_signed_requests_need_the_core_key() {
+    let signed = SAML.replace(
+        "strong_authn_contexts",
+        "sign_requests = true\nstrong_authn_contexts",
+    );
+    assert_eq!(core_codes(&with_oidc(&signed)), vec![Code::CoreIdentity]);
+    let keyed = |key: &str| {
+        let identity = IDENTITY.replace(
+            "default_source = \"corp\"",
+            &format!("default_source = \"corp\"\nsaml_signing_key = {key}"),
+        );
+        core_with(&format!("{LOGIN}{WEB}{identity}{signed}"))
+    };
+    let c = keyed("{ credential = \"saml-signing\" }");
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    let core = c.core.as_ref().unwrap();
+    assert!(core.identity.as_ref().unwrap().saml[0].sign_requests);
+    assert_eq!(
+        core.keys().last().map(|(field, _)| *field),
+        Some("core.identity.saml_signing_key")
+    );
+    assert_eq!(
+        core_codes(&keyed("{ credential = \"../x\" }")),
+        vec![Code::CoreKeySource]
+    );
+    assert_eq!(
+        core_codes(&keyed("{ credential = \"grant.key\" }")),
+        vec![Code::CoreKeyReused]
+    );
+}
+
 /// The flow initiated by the provider: refused in production without a
 /// justification, logged at every start with one.
 #[test]
