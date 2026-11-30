@@ -1394,6 +1394,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ostena-authn"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "ostena-crypto",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "ostena-common"
 version = "0.0.0"
 dependencies = [
@@ -1434,6 +1445,7 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "ostena-audit",
+ "ostena-authn",
  "ostena-common",
  "ostena-crypto",
  "ostena-frame",

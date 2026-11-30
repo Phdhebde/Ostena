@@ -128,7 +128,7 @@ fn codes_are_stable_and_unique() {
         "CFG-P010", "CFG-V011", "CFG-V012", "CFG-V013", "CFG-V014", "CFG-P011", "CFG-P012",
         "CFG-P014", "CFG-V015", "CFG-V016", "CFG-V017", "CFG-P015", "CFG-P016", "CFG-V018",
         "CFG-P017", "CFG-V019", "CFG-P018", "CFG-P019", "CFG-V020", "CFG-P020", "CFG-P021",
-        "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023",
+        "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -1980,6 +1980,119 @@ fn identity_rules() {
         "require_group = false\nsuffixes = [\"CORP.example\"]",
     );
     assert_eq!(core_codes(&core_with(&text)), vec![Code::CoreIdentity]);
+}
+
+// ---------------------------------------------------------------- identity providers
+
+const OIDC: &str = r#"
+[[core.identity.oidc]]
+name = "entra"
+label = "Compte de l'entreprise"
+issuer = "https://login.corp.example/tenant/v2.0"
+client_id = "0f6c-ostena"
+client_secret = { credential = "entra-client" }
+authorization_endpoint = "https://login.corp.example/tenant/oauth2/v2.0/authorize"
+token_endpoint = "https://login.corp.example/tenant/oauth2/v2.0/token"
+jwks_uri = "https://login.corp.example/tenant/discovery/v2.0/keys"
+ca_bundle = "/etc/ostena/entra-ca.pem"
+groups_claim = "groups"
+strong_amr = ["mfa"]
+
+[[core.identity.oidc.groups]]
+claim = "5f2c1a9e-admins"
+group = "admins"
+"#;
+
+fn with_oidc(oidc: &str) -> Config {
+    core_with(&format!("{LOGIN}{WEB}{IDENTITY}{oidc}"))
+}
+
+/// The tolerated codes, without `CFG-P015` (TOTP SHA-1 of `LOGIN`).
+fn provider_tolerated(c: &Config) -> Vec<Violation> {
+    c.tolerated()
+        .into_iter()
+        .filter(|v| v.code != Code::TotpSha1)
+        .collect()
+}
+
+#[test]
+fn oidc_providers_are_read_with_safe_defaults() {
+    let c = with_oidc(OIDC);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    assert_eq!(provider_tolerated(&c), Vec::new());
+    let identity = c.core.unwrap().identity.unwrap();
+    let entra = &identity.oidc[0];
+    assert_eq!(entra.algorithms, ["ES256"]);
+    assert_eq!(entra.scopes, ["openid", "profile"]);
+    assert_eq!(entra.username_claim, "preferred_username");
+    assert!(entra.require_group);
+    assert_eq!((entra.clock_skew_secs, entra.connect_timeout_secs), (60, 5));
+    assert_eq!(entra.tls_min_version, DirectoryTlsVersion::Tls13);
+}
+
+/// RSA tokens: a deviation tolerated per provider, logged at every start.
+#[test]
+fn p025_rsa_assertions_are_a_logged_deviation() {
+    let text = OIDC.replace(
+        "strong_amr",
+        "algorithms = [\"ES256\", \"RS256\"]\nstrong_amr",
+    );
+    let c = with_oidc(&text);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    let waived = provider_tolerated(&c);
+    assert_eq!(
+        waived.iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::IdentityRsaAssertions]
+    );
+    assert!(waived[0].message.contains("« entra »") && waived[0].message.contains("RS256"));
+    let text = OIDC.replace("strong_amr", "tls_min_version = \"1.2\"\nstrong_amr");
+    assert_eq!(
+        provider_tolerated(&with_oidc(&text))
+            .iter()
+            .map(|v| v.code)
+            .collect::<Vec<_>>(),
+        vec![Code::DirectoryTls12]
+    );
+}
+
+#[test]
+fn oidc_rules() {
+    for (from, to) in [
+        ("name = \"entra\"", "name = \"corp\""),
+        ("name = \"entra\"", "name = \"local\""),
+        (
+            "https://login.corp.example/tenant/v2.0",
+            "http://login.corp.example/tenant/v2.0",
+        ),
+        (
+            "token_endpoint = \"https://login.corp.example/tenant/oauth2/v2.0/token\"",
+            "token_endpoint = \"https://user@login.corp.example/token\"",
+        ),
+        (
+            "jwks_uri = \"https://login.corp.example/tenant/discovery/v2.0/keys\"",
+            "",
+        ),
+        ("strong_amr", "algorithms = [\"HS256\"]\nstrong_amr"),
+        ("strong_amr", "algorithms = []\nstrong_amr"),
+        ("strong_amr", "scopes = [\"profile\"]\nstrong_amr"),
+        ("strong_amr", "clock_skew_secs = 3600\nstrong_amr"),
+        ("groups_claim = \"groups\"", ""),
+        ("group = \"admins\"", "group = \"Admins\""),
+        ("client_id = \"0f6c-ostena\"", "client_id = \"\""),
+    ] {
+        let text = OIDC.replace(from, to);
+        assert_ne!(text, OIDC, "{to}");
+        let codes = core_codes(&with_oidc(&text));
+        assert_eq!(codes, vec![Code::CoreIdentity], "{to}");
+    }
+    // A provider needs the portal.
+    let c = core_with(&format!("{LOGIN}{IDENTITY}{OIDC}"));
+    assert_eq!(core_codes(&c), vec![Code::CoreIdentity]);
+    // Unknown fields are refused.
+    let text = OIDC.replace("strong_amr", "discovery = true\nstrong_amr");
+    assert!(Config::from_toml_str(&format!("{CORE}{LOGIN}{WEB}{IDENTITY}{text}")).is_err());
 }
 
 // ---------------------------------------------------------------- write-once files

@@ -5,6 +5,8 @@
 //! fixed and never negotiated:
 //!
 //! - [`p256`] — ECDSA P-256 / SHA-256 signatures, with strict verification;
+//! - [`assertion`] — verification of the signatures of identity assertions
+//!   (OIDC, SAML, WebAuthn): ES256, and RS256/PS256 as an accepted deviation;
 //! - [`password`] — PBKDF2-HMAC-SHA256 password digests;
 //! - [`totp`] — one-time passwords (RFC 6238);
 //! - [`aead`] — AES-256-GCM encryption of small secrets at rest;
@@ -23,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod aead;
+pub mod assertion;
 pub mod hkdf;
 pub mod hmac;
 pub mod kerberos;

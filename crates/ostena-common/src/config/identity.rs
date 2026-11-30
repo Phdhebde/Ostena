@@ -66,6 +66,9 @@ pub struct CoreIdentityConfig {
     /// The LDAPS directories, 0 to 16.
     #[serde(default)]
     pub ldap: Vec<LdapSourceConfig>,
+    /// The `OpenID` Connect providers, 0 to 16 (portal only).
+    #[serde(default)]
+    pub oidc: Vec<OidcSourceConfig>,
     /// The Kerberos realms whose tickets open a portal session (SPNEGO),
     /// 0 to 16, each tied to a directory.
     #[serde(default)]
@@ -154,10 +157,193 @@ impl RadsecServer {
     }
 }
 
+impl CoreIdentityConfig {
+    /// Every source name, directories and providers.
+    pub fn source_names(&self) -> impl Iterator<Item = &str> {
+        self.ldap
+            .iter()
+            .map(|s| s.name.as_str())
+            .chain(self.oidc.iter().map(|s| s.name.as_str()))
+    }
+}
+
+/// Default clock tolerance of the assertions of a provider, s.
+pub const DEFAULT_CLOCK_SKEW_SECS: u32 = 60;
+
+const fn default_skew() -> u32 {
+    DEFAULT_CLOCK_SKEW_SECS
+}
+
+fn default_algorithms() -> Vec<String> {
+    vec!["ES256".to_owned()]
+}
+
+fn default_scopes() -> Vec<String> {
+    vec!["openid".to_owned(), "profile".to_owned()]
+}
+
+fn default_username_claim() -> String {
+    "preferred_username".to_owned()
+}
+
+/// The signature algorithms an identity provider may use: `ES256`
+/// (default), and the accepted deviation `RS256`, `PS256` (ADR-0009,
+/// `CFG-P025`).
+pub const ASSERTION_ALGORITHMS: [&str; 3] = ["ES256", "RS256", "PS256"];
+
+/// `[[core.identity.oidc]]`: one `OpenID` Connect provider, for the logins
+/// of the portal (authorization code flow with PKCE). Static: every
+/// endpoint is configured, nothing is discovered.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OidcSourceConfig {
+    /// Name of the source, as for a directory: the prefix of its users.
+    pub name: String,
+    /// The label of the login button of the portal (default: the name).
+    #[serde(default)]
+    pub label: Option<String>,
+    /// The exact issuer (`iss`), `https://…`.
+    pub issuer: String,
+    /// The client identifier registered at the provider.
+    pub client_id: String,
+    /// The client secret (`client_secret_basic`): a systemd credential, or
+    /// a file readable by the service account only.
+    pub client_secret: KeySource,
+    /// The authorization endpoint, `https://…`.
+    pub authorization_endpoint: String,
+    /// The token endpoint, `https://…`.
+    pub token_endpoint: String,
+    /// The JWK set endpoint, `https://…`; or `jwks_file`, or both (the file
+    /// first, the endpoint for the keys it does not hold).
+    #[serde(default)]
+    pub jwks_uri: Option<String>,
+    /// The JWK set of the provider, in a file (fully offline setup).
+    #[serde(default)]
+    pub jwks_file: Option<PathBuf>,
+    /// The end-session endpoint (RP-initiated logout), `https://…`.
+    #[serde(default)]
+    pub end_session_endpoint: Option<String>,
+    /// The CA bundle (PEM) of the endpoints: the only trust anchors.
+    pub ca_bundle: PathBuf,
+    /// Lowest TLS version offered to the endpoints: `"1.3"` (default) or
+    /// `"1.2"` (`CFG-P021`, as for a directory).
+    #[serde(default)]
+    pub tls_min_version: DirectoryTlsVersion,
+    /// Admitted signature algorithms of the tokens: `["ES256"]` by
+    /// default; `"RS256"`, `"PS256"` are an accepted deviation
+    /// (`CFG-P025`, ADR-0009).
+    #[serde(default = "default_algorithms")]
+    pub algorithms: Vec<String>,
+    /// Scopes asked; `openid` is required.
+    #[serde(default = "default_scopes")]
+    pub scopes: Vec<String>,
+    /// The claim of the login name (`preferred_username` by default).
+    #[serde(default = "default_username_claim")]
+    pub username_claim: String,
+    /// The claim of the groups, if the provider sends them.
+    #[serde(default)]
+    pub groups_claim: Option<String>,
+    /// Only the users of a group named by a rule are admitted (default).
+    #[serde(default = "yes")]
+    pub require_group: bool,
+    /// Group rules: a value of the groups claim gives a group of users of
+    /// the core (0 to 256).
+    #[serde(default)]
+    pub groups: Vec<ClaimGroupRule>,
+    /// `acr` values that attest a strong authentication at the provider:
+    /// the second factor of the core is then not asked.
+    #[serde(default)]
+    pub strong_acr: Vec<String>,
+    /// `amr` values that attest a strong authentication (`mfa`, `hwk`…).
+    #[serde(default)]
+    pub strong_amr: Vec<String>,
+    /// `acr_values` sent with the authorization request, if any.
+    #[serde(default)]
+    pub acr_values: Option<String>,
+    /// Largest age of the authentication at the provider (`max_age`), s.
+    #[serde(default)]
+    pub max_age_secs: Option<u32>,
+    /// Clock tolerance, 0 to 300 s.
+    #[serde(default = "default_skew")]
+    pub clock_skew_secs: u32,
+    /// TCP and TLS connection timeout of the endpoints, 1 to 30 s.
+    #[serde(default = "default_connect")]
+    pub connect_timeout_secs: u32,
+}
+
+/// `[[core.identity.oidc.groups]]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimGroupRule {
+    /// The value of the groups claim (a name or an identifier).
+    pub claim: String,
+    /// Group of users of the core.
+    pub group: String,
+}
+
+/// A `https://` URL of a provider: `https://host[:port][/path][?query]`,
+/// without user, fragment, space nor control character, 2 048 bytes at
+/// most. Returns `(host, port, path and query)`.
+///
+/// # Errors
+///
+/// A message in French.
+pub fn parse_https_url(url: &str) -> Result<(String, u16, String), String> {
+    if url.len() > 2048 || url.bytes().any(|b| b <= b' ' || b == 0x7f) {
+        return Err("URL de 1 à 2 048 octets sans espace ni caractère de contrôle attendue".into());
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return Err("https:// attendu".into());
+    };
+    if rest.contains('#') {
+        return Err("fragment refusé".into());
+    }
+    let split = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(split);
+    if authority.contains('@') {
+        return Err("identifiant dans l'URL refusé".into());
+    }
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (host, after) = v6
+            .split_once(']')
+            .ok_or_else(|| "adresse IPv6 sans « ] »".to_owned())?;
+        (host, after.strip_prefix(':'))
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        }
+    };
+    let port = match port {
+        None => 443,
+        Some(p) => p
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p != 0)
+            .ok_or_else(|| format!("port « {p} » invalide"))?,
+    };
+    let ok_host = !host.is_empty()
+        && host.len() <= 253
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'));
+    if !ok_host {
+        return Err(format!("hôte « {} » invalide", host.escape_debug()));
+    }
+    let path = if tail.is_empty() {
+        "/".to_owned()
+    } else if tail.starts_with('?') {
+        format!("/{tail}")
+    } else {
+        tail.to_owned()
+    };
+    Ok((host.to_ascii_lowercase(), port, path))
+}
+
 /// Default clock skew of a Kerberos realm, s.
 pub const DEFAULT_KERBEROS_SKEW_SECS: u32 = 300;
 
-const fn default_skew() -> u32 {
+const fn default_kerberos_skew() -> u32 {
     DEFAULT_KERBEROS_SKEW_SECS
 }
 
@@ -182,7 +368,7 @@ pub struct KerberosRealmConfig {
     #[serde(default)]
     pub client_realms: Vec<String>,
     /// Clock skew tolerated, 30 to 600 s.
-    #[serde(default = "default_skew")]
+    #[serde(default = "default_kerberos_skew")]
     pub max_skew_secs: u32,
 }
 
@@ -405,7 +591,7 @@ fn bounds(out: &mut Vec<Violation>, field: &str, value: u32, min: u32, max: u32)
 }
 
 /// Rules of `[core.identity]` (`CFG-V020`).
-pub(crate) fn rules(identity: &CoreIdentityConfig, out: &mut Vec<Violation>) {
+pub(crate) fn rules(identity: &CoreIdentityConfig, has_web: bool, out: &mut Vec<Violation>) {
     bounds(
         out,
         "core.identity.check_interval_secs",
@@ -423,6 +609,17 @@ pub(crate) fn rules(identity: &CoreIdentityConfig, out: &mut Vec<Violation>) {
     if identity.ldap.len() > 16 {
         violation(out, "core.identity.ldap : 16 sources au plus.".into());
     }
+    if identity.oidc.len() > 16 {
+        violation(out, "core.identity.oidc : 16 fournisseurs au plus.".into());
+    }
+    if !identity.oidc.is_empty() && !has_web {
+        violation(
+            out,
+            "core.identity.oidc : les fournisseurs OIDC servent au portail ; [core.web] est \
+             requis (adresse de retour sous core.web.origin)."
+                .into(),
+        );
+    }
     if let Some(default) = &identity.default_source
         && default != LOCAL_SOURCE
         && !identity.ldap.iter().any(|s| &s.name == default)
@@ -438,6 +635,9 @@ pub(crate) fn rules(identity: &CoreIdentityConfig, out: &mut Vec<Violation>) {
     let mut suffixes: Vec<String> = Vec::new();
     for i in 0..identity.ldap.len() {
         source_rules(identity, i, &mut suffixes, out);
+    }
+    for i in 0..identity.oidc.len() {
+        oidc_rules(identity, i, out);
     }
     kerberos_rules(identity, out);
     radius_rules(identity, out);
@@ -536,6 +736,178 @@ fn radius_rules(identity: &CoreIdentityConfig, out: &mut Vec<Violation>) {
             1,
             30,
         );
+    }
+}
+
+fn name_rule(
+    identity: &CoreIdentityConfig,
+    at: &str,
+    name: &str,
+    index: usize,
+    out: &mut Vec<Violation>,
+) {
+    if !is_source_name(name) || name == LOCAL_SOURCE {
+        violation(
+            out,
+            format!(
+                "{at}.name = « {} » : [a-z0-9][a-z0-9-]{{0,31}} attendu, « local » réservé.",
+                name.escape_debug()
+            ),
+        );
+    }
+    if identity.source_names().take(index).any(|n| n == name) {
+        violation(out, format!("{at}.name = « {name} » : déjà utilisé."));
+    }
+}
+
+fn text_rule(out: &mut Vec<Violation>, field: &str, value: &str, max: usize) {
+    if value.is_empty() || value.len() > max || value.chars().any(char::is_control) {
+        violation(
+            out,
+            format!("{field} : texte de 1 à {max} octets sans caractère de contrôle attendu."),
+        );
+    }
+}
+
+fn url_rule(out: &mut Vec<Violation>, field: &str, url: &str) {
+    if let Err(reason) = parse_https_url(url) {
+        violation(
+            out,
+            format!("{field} = « {} » : {reason}.", url.escape_debug()),
+        );
+    }
+}
+
+/// Rules of one `OpenID` Connect provider.
+fn oidc_rules(identity: &CoreIdentityConfig, i: usize, out: &mut Vec<Violation>) {
+    let source = &identity.oidc[i];
+    let at = format!("core.identity.oidc[{i}]");
+    name_rule(identity, &at, &source.name, identity.ldap.len() + i, out);
+    if let Some(label) = &source.label {
+        text_rule(out, &format!("{at}.label"), label, 64);
+    }
+    url_rule(out, &format!("{at}.issuer"), &source.issuer);
+    text_rule(out, &format!("{at}.client_id"), &source.client_id, 256);
+    if let KeySource::File(path) = &source.client_secret {
+        path_rule(out, &format!("{at}.client_secret"), path);
+    }
+    url_rule(
+        out,
+        &format!("{at}.authorization_endpoint"),
+        &source.authorization_endpoint,
+    );
+    url_rule(out, &format!("{at}.token_endpoint"), &source.token_endpoint);
+    if let Some(url) = &source.jwks_uri {
+        url_rule(out, &format!("{at}.jwks_uri"), url);
+    }
+    if let Some(url) = &source.end_session_endpoint {
+        url_rule(out, &format!("{at}.end_session_endpoint"), url);
+    }
+    match (&source.jwks_uri, &source.jwks_file) {
+        (None, None) => violation(
+            out,
+            format!("{at} : jwks_uri ou jwks_file attendu (clés de signature du fournisseur)."),
+        ),
+        (_, Some(path)) => path_rule(out, &format!("{at}.jwks_file"), path),
+        (Some(_), None) => {}
+    }
+    path_rule(out, &format!("{at}.ca_bundle"), &source.ca_bundle);
+    if source.algorithms.is_empty()
+        || source
+            .algorithms
+            .iter()
+            .any(|a| !ASSERTION_ALGORITHMS.contains(&a.as_str()))
+    {
+        violation(
+            out,
+            format!(
+                "{at}.algorithms : un ou plusieurs de « ES256 », « RS256 », « PS256 » attendus."
+            ),
+        );
+    }
+    if !source.scopes.iter().any(|s| s == "openid")
+        || source.scopes.len() > 16
+        || source.scopes.iter().any(|s| {
+            s.is_empty()
+                || s.len() > 64
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
+        })
+    {
+        violation(
+            out,
+            format!("{at}.scopes : « openid » et 16 portées au plus attendus."),
+        );
+    }
+    oidc_claim_rules(source, &at, out);
+    if let Some(max_age) = source.max_age_secs {
+        bounds(out, &format!("{at}.max_age_secs"), max_age, 0, 86_400);
+    }
+    bounds(
+        out,
+        &format!("{at}.clock_skew_secs"),
+        source.clock_skew_secs,
+        0,
+        300,
+    );
+    bounds(
+        out,
+        &format!("{at}.connect_timeout_secs"),
+        source.connect_timeout_secs,
+        1,
+        30,
+    );
+}
+
+/// Claims and group rules of one provider.
+fn oidc_claim_rules(source: &OidcSourceConfig, at: &str, out: &mut Vec<Violation>) {
+    text_rule(
+        out,
+        &format!("{at}.username_claim"),
+        &source.username_claim,
+        64,
+    );
+    if let Some(claim) = &source.groups_claim {
+        text_rule(out, &format!("{at}.groups_claim"), claim, 64);
+    }
+    if source.groups.len() > 256 {
+        violation(out, format!("{at}.groups : 256 règles au plus."));
+    }
+    if source.require_group && (source.groups.is_empty() || source.groups_claim.is_none()) {
+        violation(
+            out,
+            format!(
+                "{at} : require_group sans groups_claim ni règle de groupe : aucun utilisateur ne \
+                 serait admis (ajoutez groups_claim et [[…groups]] ou require_group = false)."
+            ),
+        );
+    }
+    for (j, rule) in source.groups.iter().enumerate() {
+        text_rule(out, &format!("{at}.groups[{j}].claim"), &rule.claim, 256);
+        if !is_user_group_name(&rule.group) {
+            violation(
+                out,
+                format!(
+                    "{at}.groups[{j}].group = « {} » : [a-z0-9][a-z0-9._-]{{0,62}} attendu.",
+                    rule.group.escape_debug()
+                ),
+            );
+        }
+    }
+    for (field, list) in [
+        ("strong_acr", &source.strong_acr),
+        ("strong_amr", &source.strong_amr),
+    ] {
+        if list.len() > 16 {
+            violation(out, format!("{at}.{field} : 16 valeurs au plus."));
+        }
+        for value in list {
+            text_rule(out, &format!("{at}.{field}"), value, 256);
+        }
+    }
+    if let Some(acr) = &source.acr_values {
+        text_rule(out, &format!("{at}.acr_values"), acr, 512);
     }
 }
 
@@ -757,13 +1129,24 @@ fn group_rules(source: &LdapSourceConfig, at: &str, out: &mut Vec<Violation>) {
 /// The password and keytab files of the sources, for the permission rule
 /// (`CFG-P020`).
 pub(crate) fn secret_paths(identity: &CoreIdentityConfig) -> Vec<(String, &Path)> {
-    let passwords = identity
+    let ldap = identity
         .ldap
         .iter()
         .enumerate()
         .filter_map(|(i, s)| match &s.bind_password {
             KeySource::File(path) => Some((
                 format!("core.identity.ldap[{i}].bind_password"),
+                path.as_path(),
+            )),
+            KeySource::Credential(_) => None,
+        });
+    let oidc = identity
+        .oidc
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| match &s.client_secret {
+            KeySource::File(path) => Some((
+                format!("core.identity.oidc[{i}].client_secret"),
                 path.as_path(),
             )),
             KeySource::Credential(_) => None,
@@ -790,7 +1173,7 @@ pub(crate) fn secret_paths(identity: &CoreIdentityConfig) -> Vec<(String, &Path)
             )),
             KeySource::Credential(_) => None,
         });
-    passwords.chain(keytabs).chain(keys).collect()
+    ldap.chain(oidc).chain(keytabs).chain(keys).collect()
 }
 
 #[cfg(test)]
@@ -832,6 +1215,37 @@ mod tests {
                 .unwrap_err()
                 .contains("en clair")
         );
+    }
+
+    #[test]
+    fn https_urls() {
+        assert_eq!(
+            parse_https_url("https://IdP.corp.test/realms/x/protocol/openid-connect/token"),
+            Ok((
+                "idp.corp.test".into(),
+                443,
+                "/realms/x/protocol/openid-connect/token".into()
+            ))
+        );
+        assert_eq!(
+            parse_https_url("https://idp.test:8443?a=b"),
+            Ok(("idp.test".into(), 8443, "/?a=b".into()))
+        );
+        assert_eq!(
+            parse_https_url("https://[fd00::1]"),
+            Ok(("fd00::1".into(), 443, "/".into()))
+        );
+        for bad in [
+            "http://idp.test",
+            "https://",
+            "https://u@idp.test/",
+            "https://idp.test/#x",
+            "https://idp.test/a b",
+            "https://idp.test:0/",
+            "https://id_p.test/",
+        ] {
+            assert!(parse_https_url(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
