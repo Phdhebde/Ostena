@@ -19,6 +19,7 @@ ostena-common = { path = "../crates/ostena-common" }
 ostena-crypto = { path = "../crates/ostena-crypto" }
 ostena-frame = { path = "../crates/ostena-frame" }
 ostena-grant = { path = "../crates/ostena-grant" }
+ostena-kerberos = { path = "../crates/ostena-kerberos" }
 ostena-ldap = { path = "../crates/ostena-ldap" }
 ostena-rdp = { path = "../crates/ostena-rdp" }
 ostena-recorder = { path = "../crates/ostena-recorder" }
@@ -232,6 +233,20 @@ bench = false
 [[bin]]
 name = "ws_frame"
 path = "fuzz_targets/ws_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kerberos_token"
+path = "fuzz_targets/kerberos_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kerberos_keytab"
+path = "fuzz_targets/kerberos_keytab.rs"
 test = false
 doc = false
 bench = false

@@ -15,8 +15,8 @@ use hyper::StatusCode;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem, LoginSessionList,
-    MAX_LISTED_SESSIONS, ProviderList, ReauthenticateRequest, Role, SecondFactorRequest,
-    SessionRequest,
+    MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest, Role,
+    SecondFactorRequest, SessionRequest,
 };
 use ostena_common::secret::SecretBytes;
 use ostena_tunnel::{CoreTunnel, Uuid};
@@ -28,7 +28,7 @@ use super::sso::Callback;
 use crate::access::{self, Refusal, WebRequest};
 use crate::api::ApiError;
 use crate::audit::{self, CORE_ACTOR};
-use crate::authn::{Opening, PgAuthenticator};
+use crate::authn::{FirstFactor, Opening, PgAuthenticator};
 use crate::error::CoreError;
 use crate::grant_keys::GrantAuthority;
 use crate::identity::oidc::OidcProviders;
@@ -277,11 +277,42 @@ impl WebBackend for PgWebBackend {
             cookie_sha256,
             source,
             session_secs,
+            kerberos: None,
         };
         self.auth
-            .authenticate(&username, password, &totp, opening, peer, start)
+            .authenticate(
+                &username,
+                FirstFactor::Password(password),
+                &totp,
+                opening,
+                peer,
+                start,
+            )
             .await?;
         self.opened(cookie_sha256).await
+    }
+
+    async fn negotiate(
+        &self,
+        token: &[u8],
+        request: NegotiateRequest,
+        cookie_sha256: [u8; 32],
+        source: IpAddr,
+        session_secs: u64,
+        peer: SocketAddr,
+    ) -> Result<(SessionRecord, Option<Vec<u8>>), ApiError> {
+        let start = tokio::time::Instant::now();
+        let opening = Opening::Web {
+            cookie_sha256,
+            source,
+            session_secs,
+            kerberos: None,
+        };
+        let (_, answer) = self
+            .auth
+            .negotiate(token, &request.totp, opening, peer, start)
+            .await?;
+        Ok((self.opened(cookie_sha256).await?, answer))
     }
 
     async fn reauthenticate(
@@ -300,7 +331,7 @@ impl WebBackend for PgWebBackend {
         self.auth
             .authenticate(
                 &session.username,
-                request.password,
+                FirstFactor::Password(request.password),
                 &request.totp,
                 opening,
                 peer,
