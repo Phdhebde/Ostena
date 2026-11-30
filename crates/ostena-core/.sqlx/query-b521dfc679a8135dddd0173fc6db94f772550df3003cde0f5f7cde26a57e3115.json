@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT totp_secret IS NOT NULL AND NOT totp_pending AS \"enrolled!\",\n                      coalesce(locked_until > $2, false) AS \"locked!\"\n               FROM user_credential WHERE user_id = $1::text::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "enrolled!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "locked!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "b521dfc679a8135dddd0173fc6db94f772550df3003cde0f5f7cde26a57e3115"
+}

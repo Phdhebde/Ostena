@@ -46,6 +46,7 @@ fn body_for(path: &str, method: Verb) -> String {
             r#"{"password":"good","totp":"123456"}"#.into()
         }
         (Verb::Delete, "/api/v1/login-sessions/{id}") => r#"{"reason":"test"}"#.into(),
+        (Verb::Post, "/api/v1/session/second-factor") => r#"{"totp":"123456"}"#.into(),
         _ => String::new(),
     }
 }
@@ -78,6 +79,10 @@ fn public_routes_are_a_closed_list() {
             (Verb::Get, "/api/v1/health"),
             (Verb::Post, "/api/v1/csp-report"),
             (Verb::Post, "/api/v1/session"),
+            (Verb::Get, "/api/v1/sso/providers"),
+            (Verb::Get, "/api/v1/sso/oidc/start"),
+            (Verb::Get, "/api/v1/sso/oidc/callback"),
+            (Verb::Post, "/api/v1/sso/oidc/backchannel-logout"),
         ]
     );
 }
