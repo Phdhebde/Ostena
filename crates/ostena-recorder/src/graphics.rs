@@ -479,6 +479,7 @@ impl GraphicsReader {
     ///
     /// [`RecorderError::Malformed`] (`REC-E001`) or
     /// [`RecorderError::Limit`] (`REC-E003`): the stream is refused.
+    #[expect(clippy::too_many_lines, reason = "one arm per block kind")]
     pub fn next_unit(&mut self) -> Result<Option<Unit>, RecorderError> {
         if self.received > self.limits.max_bytes {
             return Err(RecorderError::Limit("taille maximale de l'enregistrement"));
@@ -592,47 +593,41 @@ impl GraphicsReader {
             let (header, n) = self
                 .element(at, true)?
                 .ok_or(RecorderError::Malformed("unité"))?;
-            match header.id {
-                mkv::CLUSTER => {
-                    if self.cluster_empty {
-                        return Err(RecorderError::Malformed("cluster vide"));
-                    }
-                    let (ts_header, m) = self
-                        .element(at + n, false)?
-                        .ok_or(RecorderError::Malformed("unité"))?;
-                    let body = &self.buf[at + n + ts_header.len..at + n + m];
-                    let ts = mkv::read_uint(body)?;
-                    if ts < self.last
-                        || self
-                            .cluster
-                            .is_some_and(|c| ts.saturating_sub(c) < CLUSTER_SPAN_MS)
-                    {
-                        return Err(RecorderError::Malformed("cluster hors de son temps"));
-                    }
-                    self.cluster = Some(ts);
-                    self.cluster_empty = true;
-                    at += n + m;
+            if header.id == mkv::CLUSTER {
+                if self.cluster_empty {
+                    return Err(RecorderError::Malformed("cluster vide"));
                 }
-                _ => {
-                    let payload = &self.buf[at + header.len..at + n];
-                    let cluster = self
+                let (ts_header, m) = self
+                    .element(at + n, false)?
+                    .ok_or(RecorderError::Malformed("unité"))?;
+                let body = &self.buf[at + n + ts_header.len..at + n + m];
+                let ts = mkv::read_uint(body)?;
+                if ts < self.last
+                    || self
                         .cluster
-                        .ok_or(RecorderError::Malformed("bloc hors cluster"))?;
-                    let rel = u64::from(u16::from_be_bytes([payload[1], payload[2]]));
-                    let time = cluster + rel;
-                    if time < self.last
-                        || rel >= CLUSTER_SPAN_MS
-                        || (self.cluster_empty && rel != 0)
-                    {
-                        return Err(RecorderError::Malformed("temps de bloc"));
-                    }
-                    if time > self.limits.max_duration_ms {
-                        return Err(RecorderError::Limit("durée maximale de l'enregistrement"));
-                    }
-                    self.last = time;
-                    self.cluster_empty = false;
-                    at += n;
+                        .is_some_and(|c| ts.saturating_sub(c) < CLUSTER_SPAN_MS)
+                {
+                    return Err(RecorderError::Malformed("cluster hors de son temps"));
                 }
+                self.cluster = Some(ts);
+                self.cluster_empty = true;
+                at += n + m;
+            } else {
+                let payload = &self.buf[at + header.len..at + n];
+                let cluster = self
+                    .cluster
+                    .ok_or(RecorderError::Malformed("bloc hors cluster"))?;
+                let rel = u64::from(u16::from_be_bytes([payload[1], payload[2]]));
+                let time = cluster + rel;
+                if time < self.last || rel >= CLUSTER_SPAN_MS || (self.cluster_empty && rel != 0) {
+                    return Err(RecorderError::Malformed("temps de bloc"));
+                }
+                if time > self.limits.max_duration_ms {
+                    return Err(RecorderError::Limit("durée maximale de l'enregistrement"));
+                }
+                self.last = time;
+                self.cluster_empty = false;
+                at += n;
             }
         }
         Ok(())
