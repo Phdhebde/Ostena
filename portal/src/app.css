@@ -458,6 +458,40 @@ td .error {
   border-radius: 0.5rem;
 }
 
+/* The replay of a recording (ADR-0023). */
+.replay-view {
+  display: grid;
+  gap: 0.75rem;
+}
+.replay-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.replay-bar h1 {
+  margin: 0;
+}
+.replay-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+.replay-controls[hidden],
+.replay-screen[hidden] {
+  display: none;
+}
+.replay-controls progress {
+  flex: 1 1 12rem;
+}
+.replay-screen canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  background: #000;
+}
+
 h2 {
   margin: 2rem 0 0.75rem;
   font-size: 1.2rem;

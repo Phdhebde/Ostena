@@ -8,8 +8,15 @@ publish.workspace = true
 repository.workspace = true
 license.workspace = true
 
+[features]
+default = ["seal"]
+# The asciicast writer, which hashes what it writes. Without it, the crate
+# has no cryptography and builds for WebAssembly: the player of the portal
+# reads recordings with the same reader (ADR-0023).
+seal = ["dep:ostena-crypto"]
+
 [dependencies]
-ostena-crypto.workspace = true
+ostena-crypto = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [dev-dependencies]

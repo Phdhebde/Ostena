@@ -2386,6 +2386,7 @@ name = "ostena-web-client"
 version = "0.0.0"
 dependencies = [
  "ostena-frame",
+ "ostena-recorder",
  "proptest",
  "wasm-bindgen",
 ]

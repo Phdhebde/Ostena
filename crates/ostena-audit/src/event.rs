@@ -248,6 +248,9 @@ event_kinds! {
     DeviceApproved => "device.approved",
     /// A signed-in user denied a device authorization in the portal.
     DeviceDenied => "device.denied",
+    /// A sealed session recording was served to the player of the portal
+    /// (ADR-0023): granting, nothing is served without it.
+    RecordingViewed => "recording.viewed",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -389,6 +392,8 @@ pub mod field {
     pub const COMPLETE: &str = "complete";
     /// Whether a sealed file is immutable on disk (write-once storage).
     pub const IMMUTABLE: &str = "immutable";
+    /// Format of a sealed recording file (`mkv`; absent: asciicast).
+    pub const FORMAT: &str = "format";
     /// How a login session is opened: `cli` (`ostena login`) or `web` (the
     /// portal).
     pub const CHANNEL: &str = "channel";
@@ -540,6 +545,7 @@ pub mod field {
         LENGTH,
         COMPLETE,
         IMMUTABLE,
+        FORMAT,
         CHANNEL,
         ROLE,
         SOURCE,
@@ -745,7 +751,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 91);
+        assert_eq!(names.len(), 92);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
