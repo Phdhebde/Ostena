@@ -692,6 +692,7 @@ async fn start_login(
         Arc::new(
             PgWebBackend::new(authenticator)
                 .with_access(web_access(shared))
+                .with_transcripts(shared.transcripts.clone())
                 .with_oidc(oidc)
                 .with_saml(saml),
         ),
