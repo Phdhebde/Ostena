@@ -401,7 +401,7 @@ mod tests {
         let text = format!(
             "name = \"adfs\"\nidp_entity_id = \"{IDP}\"\n\
              sso_url = \"https://idp.test/sso\"\nslo_url = \"https://idp.test/slo\"\n\
-             idp_certificate = \"{}\"\ngroups_attribute = \"groups\"\n\
+             idp_certificate = '{}'\ngroups_attribute = \"groups\"\n\
              strong_authn_contexts = [\"urn:mfa\"]\n\
              [[groups]]\nclaim = \"admins\"\ngroup = \"admins\"\n",
             path.display()
