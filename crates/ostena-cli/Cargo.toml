@@ -22,7 +22,7 @@ ssh = ["ostena-ssh/russh", "dep:ostena-session"]
 # release binary, off for the references of `cargo xtask footprint`. The
 # driver is linked into the Windows agent only (decision of the project
 # lead, 2026-11-30): on Linux, this feature links nothing.
-rdp = ["ssh", "dep:ostena-rdp"]
+rdp = ["ssh", "dep:ostena-rdp", "ostena-platform/account-secrets"]
 
 [dependencies]
 base64.workspace = true

@@ -8,6 +8,11 @@ publish.workspace = true
 repository.workspace = true
 license.workspace = true
 
+[features]
+# The secrets of the resource accounts of the RDP agent (ADR-0019):
+# compiled into the Windows agent with RDP only.
+account-secrets = []
+
 [dependencies]
 ostena-common.workspace = true
 thiserror.workspace = true
