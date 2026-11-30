@@ -22,6 +22,8 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::{TestDb, block_on};
 use hyper::StatusCode;
+use ostena_audit::{Record, Value};
+use ostena_common::api::portal::{Created, InventoryView};
 use ostena_common::api::web::{AccessGrant, LoginSessionList, Role, SessionInfo};
 use ostena_common::config::CoreLoginConfig;
 use ostena_common::secret::{SecretBytes, SecretString};
@@ -301,10 +303,10 @@ fn a_browser_session_in_postgresql() {
                 .fetch_one(&f.pool)
                 .await
                 .unwrap();
-        let record = ostena_audit::Record::decode(&body).unwrap();
+        let record = Record::decode(&body).unwrap();
         assert_eq!(
             record.field(ostena_audit::field::CHANNEL),
-            Some(&ostena_audit::Value::Text("web".into()))
+            Some(&Value::Text("web".into()))
         );
         assert_eq!(audit_count(&f.pool, "login.succeeded").await, 1);
 
@@ -505,6 +507,221 @@ fn administrators_revoke_and_disabling_ends_sessions() {
         f.flushed().await;
         assert_eq!(audit_count(&f.pool, "user.role_granted").await, 1);
         assert_eq!(audit_count(&f.pool, "user.role_revoked").await, 1);
+        f.end().await;
+    });
+}
+
+async fn last_record(pool: &PgPool, event: &str) -> Record {
+    let body: Vec<u8> = sqlx::query_scalar(
+        "SELECT body FROM audit_record WHERE event = $1 ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(event)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    Record::decode(&body).unwrap()
+}
+
+#[test]
+fn administrators_change_the_inventory_from_the_portal() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_inventory").await else {
+            return;
+        };
+        let (alice, _) = f.login("alice", "127.0.0.1").await;
+        let (root, root_info) = f.login("root", "127.0.0.1").await;
+        let send = |method: &'static str, path: &'static str, cookie: String, body: String| {
+            let f = &f;
+            async move {
+                f.connect("127.0.0.1")
+                    .await
+                    .send(request(method, path, Some(&cookie), &body))
+                    .await
+            }
+        };
+        let view = || async {
+            let reply = f
+                .connect("127.0.0.1")
+                .await
+                .send(bare("GET", "/api/v1/admin/inventory", Some(&root)))
+                .await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            InventoryView::parse(&reply.body).unwrap()
+        };
+        // alice is not an administrator.
+        let reply = f
+            .connect("127.0.0.1")
+            .await
+            .send(bare("GET", "/api/v1/admin/inventory", Some(&alice)))
+            .await;
+        assert_eq!(reply.code(), "WEB-E004");
+        let reply = send(
+            "POST",
+            "/api/v1/admin/account-groups",
+            alice.clone(),
+            r#"{"name":"g"}"#.into(),
+        )
+        .await;
+        assert_eq!(reply.code(), "WEB-E004");
+
+        let before = view().await;
+        assert_eq!(before.gateway_groups, ["lab"]);
+        assert_eq!(before.resources.len(), 1);
+        assert_eq!(before.resources[0].accounts, ["backup", "root"]);
+        assert!(before.resources[0].host_key_pinned);
+
+        let key = SigningKey::generate().unwrap().0.verifying_key();
+        let line = ostena_ssh::keys::public_line(&key, "root@srv-lab02");
+        let body = format!(
+            r#"{{"name":"srv-lab02","host":"10.20.0.6","port":22,"group":"lab","ssh_host_key":"{line}"}}"#
+        );
+        let reply = send(
+            "POST",
+            "/api/v1/admin/resources",
+            root.clone(),
+            body.clone(),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        Created::parse(&reply.body).unwrap();
+        // The same name again: refused by the inventory.
+        let reply = send("POST", "/api/v1/admin/resources", root.clone(), body).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::CONFLICT, "CORE-E012".to_owned())
+        );
+        // A host key that is not one.
+        let reply = send(
+            "POST",
+            "/api/v1/admin/resources",
+            root.clone(),
+            r#"{"name":"srv-lab03","host":"10.20.0.7","port":22,"group":"lab","ssh_host_key":"ssh-rsa AAAA"}"#.into(),
+        )
+        .await;
+        assert_eq!(reply.code(), "WEB-E006");
+        // An unknown gateway group.
+        let line = ostena_ssh::keys::public_line(&key, "x");
+        let reply = send(
+            "POST",
+            "/api/v1/admin/resources",
+            root.clone(),
+            format!(
+                r#"{{"name":"srv-lab03","host":"10.20.0.7","port":22,"group":"absent","ssh_host_key":"{line}"}}"#
+            ),
+        )
+        .await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::NOT_FOUND, "CORE-E009".to_owned())
+        );
+
+        let reply = send(
+            "POST",
+            "/api/v1/admin/accounts",
+            root.clone(),
+            r#"{"resource":"srv-lab02","account":"admin"}"#.into(),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        let reply = send(
+            "POST",
+            "/api/v1/admin/account-groups",
+            root.clone(),
+            r#"{"name":"linux-root"}"#.into(),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        for account in ["admin", "root"] {
+            let resource = if account == "admin" {
+                "srv-lab02"
+            } else {
+                "srv-lab01"
+            };
+            let reply = send(
+                "POST",
+                "/api/v1/admin/account-group-members",
+                root.clone(),
+                format!(
+                    r#"{{"group":"linux-root","resource":"{resource}","account":"{account}"}}"#
+                ),
+            )
+            .await;
+            assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        }
+        let reply = send(
+            "DELETE",
+            "/api/v1/admin/account-group-members",
+            root.clone(),
+            r#"{"group":"linux-root","resource":"srv-lab01","account":"root"}"#.into(),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+
+        let after = view().await;
+        assert_eq!(after.resources.len(), 2);
+        assert_eq!(after.resources[1].name, "srv-lab02");
+        assert_eq!(after.resources[1].accounts, ["admin"]);
+        assert_eq!(after.account_groups.len(), 1);
+        assert_eq!(after.account_groups[0].name, "linux-root");
+        assert_eq!(after.account_groups[0].members.len(), 1);
+        assert_eq!(after.account_groups[0].members[0].resource, "srv-lab02");
+
+        // Every change is sealed with the administrator and the channel.
+        f.flushed().await;
+        for event in [
+            "resource.created",
+            "target_account.created",
+            "account_group.created",
+            "account_group.member_added",
+            "account_group.member_removed",
+        ] {
+            let record = last_record(&f.pool, event).await;
+            assert_eq!(record.actor, format!("user:{}", root_info.user), "{event}");
+            assert_eq!(
+                record.field(ostena_audit::field::CHANNEL),
+                Some(&Value::Text("web".into())),
+                "{event}"
+            );
+        }
+        assert_eq!(audit_count(&f.pool, "account_group.member_added").await, 2);
+
+        // A session of an identity source, authenticated ten minutes ago:
+        // no local factor to ask again, a clear refusal instead (WEB-E011),
+        // and no password tried.
+        sqlx::query(
+            "UPDATE web_session SET identity_source = 'corp', idp_subject = 'root',
+                    authenticated_at = authenticated_at - 600
+              WHERE login_session_id = $1::uuid",
+        )
+        .bind(&root_info.login_session)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        let reply = send(
+            "POST",
+            "/api/v1/admin/account-groups",
+            root.clone(),
+            r#"{"name":"sso-group"}"#.into(),
+        )
+        .await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::FORBIDDEN, "WEB-E011".to_owned())
+        );
+        let body = format!(
+            r#"{{"password":"{PASSWORD}","totp":"{}"}}"#,
+            f.code("root").await
+        );
+        let reply = send("POST", "/api/v1/session/reauthenticate", root.clone(), body).await;
+        assert_eq!(reply.code(), "WEB-E011");
+        // Reading stays open.
+        assert!(
+            view()
+                .await
+                .account_groups
+                .iter()
+                .all(|g| g.name != "sso-group")
+        );
         f.end().await;
     });
 }

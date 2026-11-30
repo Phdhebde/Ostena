@@ -457,3 +457,69 @@ td .error {
   border: 1px solid var(--border);
   border-radius: 0.5rem;
 }
+
+h2 {
+  margin: 2rem 0 0.75rem;
+  font-size: 1.2rem;
+  font-weight: 600;
+}
+
+h3 {
+  margin: 0 0 1rem;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+textarea {
+  width: 100%;
+  padding: 0.6rem 0.75rem;
+  font: inherit;
+  font-family: ui-monospace, "Cascadia Mono", "Liberation Mono", monospace;
+  font-size: 0.875rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  resize: vertical;
+}
+
+.admin .field select {
+  width: 100%;
+  padding: 0.6rem 0.75rem;
+}
+
+.admin .forms {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+.admin .forms .card {
+  max-width: none;
+  margin: 0;
+}
+
+.admin .reauth {
+  max-width: 28rem;
+  margin: 1rem 0;
+}
+
+.admin .actions {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.members {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.members li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  margin-bottom: 0.35rem;
+}
