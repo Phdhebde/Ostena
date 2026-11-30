@@ -213,6 +213,24 @@ a.button.secondary {
   margin-top: 1.5rem;
 }
 
+.card + .card {
+  margin-top: 1.5rem;
+}
+
+.device {
+  margin: 1rem 0;
+}
+
+.device dt {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.device dd {
+  margin: 0 0 0.5rem;
+  overflow-wrap: anywhere;
+}
+
 .error {
   margin: 0 0 1.25rem;
   padding: 0.75rem;

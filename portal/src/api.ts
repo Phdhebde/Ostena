@@ -153,3 +153,35 @@ export async function logout(): Promise<string | null> {
   }
   return null;
 }
+
+/** A pending device authorization of `ostena login --device` (RFC 8628). */
+export interface DeviceInfo {
+  user_code: string;
+  client_addr: string;
+  requested_at: number;
+  expires_at: number;
+  /** As `ssh-keygen -l` and `ostena login --device` show it. */
+  key_fingerprint: string;
+}
+
+/** The workstation waiting with `userCode`, to be checked before a
+ * decision. */
+export async function deviceLookup(userCode: string): Promise<DeviceInfo> {
+  const response = await call("POST", "/api/v1/device/lookup", { user_code: userCode });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as DeviceInfo;
+}
+
+/** Approves or denies the workstation waiting with `userCode`. */
+export async function deviceDecide(userCode: string, approve: boolean): Promise<DeviceInfo> {
+  const response = await call("POST", "/api/v1/device/decision", {
+    user_code: userCode,
+    approve,
+  });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as DeviceInfo;
+}

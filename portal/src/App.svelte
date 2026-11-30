@@ -4,13 +4,15 @@
     ApiError,
     UNREACHABLE,
     currentSession,
+    deviceDecide,
+    deviceLookup,
     login,
     logout,
     providerStart,
     providers,
     secondFactor,
   } from "./api";
-  import type { Provider, SessionInfo } from "./api";
+  import type { DeviceInfo, Provider, SessionInfo } from "./api";
   import { refusalMessage } from "./messages";
 
   let session = $state<SessionInfo | null>(null);
@@ -26,6 +28,11 @@
   // A session waiting for its second factor is not open yet.
   let open = $derived(session !== null && !session.second_factor_pending);
   let clientError = $state(false);
+  // `ostena login --device`: the code typed, the workstation it names, and
+  // the last decision taken.
+  let deviceCode = $state("");
+  let device = $state<DeviceInfo | null>(null);
+  let decided = $state<"approved" | "denied" | null>(null);
 
   // The WebAssembly client, loaded once a session is open.
   $effect(() => {
@@ -134,6 +141,46 @@
     }
   }
 
+  async function findDevice(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy) {
+      return;
+    }
+    busy = true;
+    error = null;
+    decided = null;
+    try {
+      device = await deviceLookup(deviceCode.trim());
+    } catch (e) {
+      device = null;
+      error = codeOf(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function decideDevice(approve: boolean) {
+    if (busy || device === null) {
+      return;
+    }
+    busy = true;
+    error = null;
+    try {
+      await deviceDecide(device.user_code, approve);
+      decided = approve ? "approved" : "denied";
+      device = null;
+      deviceCode = "";
+    } catch (e) {
+      error = codeOf(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function timeOf(seconds: number): string {
+    return new Date(seconds * 1000).toLocaleTimeString("fr-FR");
+  }
+
   async function signOut() {
     busy = true;
     error = null;
@@ -216,6 +263,56 @@
         {/if}
       </p>
       <button type="button" onclick={signOut} disabled={busy}>Se déconnecter</button>
+    </section>
+    <section class="card" aria-labelledby="titre-poste">
+      <h2 id="titre-poste">Autoriser un poste</h2>
+      <p class="hint">
+        Pour <span class="mono">ostena login --device</span> : saisissez le code affiché par le
+        terminal.
+      </p>
+      {#if device === null}
+        <form onsubmit={findDevice}>
+          <div class="field">
+            <label for="device-code">Code du poste</label>
+            <input
+              id="device-code"
+              name="device-code"
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck="false"
+              required
+              maxlength="16"
+              placeholder="BCDF-GHJK"
+              bind:value={deviceCode}
+            />
+          </div>
+          <button type="submit" class="secondary" disabled={busy}>Vérifier</button>
+        </form>
+        {#if decided === "approved"}
+          <p class="status" role="status">Poste autorisé : le terminal ouvre la session.</p>
+        {:else if decided === "denied"}
+          <p class="status" role="status">Poste refusé.</p>
+        {/if}
+      {:else}
+        <dl class="device">
+          <dt>Code</dt>
+          <dd class="mono">{device.user_code}</dd>
+          <dt>Adresse du poste</dt>
+          <dd class="mono">{device.client_addr}</dd>
+          <dt>Empreinte de la clé</dt>
+          <dd class="mono">{device.key_fingerprint}</dd>
+          <dt>Demandé à</dt>
+          <dd>{timeOf(device.requested_at)} (expire à {timeOf(device.expires_at)})</dd>
+        </dl>
+        <p>
+          Approuvez seulement si l'empreinte est celle qu'affiche <em>votre</em> terminal : le poste
+          ouvrira une session en votre nom.
+        </p>
+        <button type="button" onclick={() => decideDevice(true)} disabled={busy}>Approuver</button>
+        <button type="button" class="secondary" onclick={() => decideDevice(false)} disabled={busy}>
+          Refuser
+        </button>
+      {/if}
     </section>
   {:else}
     <section class="card" aria-labelledby="titre-connexion">

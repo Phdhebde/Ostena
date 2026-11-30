@@ -3,11 +3,13 @@
 
 const REFUSALS: Record<string, string> = {
   "AUTH-E001": "Identifiant, mot de passe ou code à usage unique incorrect.",
-  "AUTH-E002": "Trop de tentatives depuis ce poste. Réessayez dans une minute.",
+  "AUTH-E002": "Trop de tentatives. Réessayez dans une minute.",
   "WEB-E001": "Votre session a expiré. Reconnectez-vous.",
   "WEB-E002": "Requête refusée : origine inattendue.",
   "WEB-E003": "Requête refusée : requête intersite.",
+  "WEB-E005": "Code de poste inconnu, expiré ou déjà utilisé.",
   "WEB-E006": "Requête refusée : contenu invalide.",
+  "WEB-E007": "Pour approuver un poste, reconnectez-vous : la connexion doit dater de moins de 5 minutes.",
   "WEB-E009": "Saisissez d'abord votre code à usage unique.",
   "SSO-E001": "Source d'identité inconnue.",
   "SSO-E002": "La connexion a expiré ou a été ouverte dans un autre navigateur. Recommencez.",
