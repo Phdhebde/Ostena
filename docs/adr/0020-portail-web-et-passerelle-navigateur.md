@@ -349,6 +349,8 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 | `GET /api/v1/openapi.json` | session | le document embarqué |
 | `GET /api/v1/login-sessions` | rôle `admin` | sessions de connexion actives, des deux canaux |
 | `DELETE /api/v1/login-sessions/{id}` | rôle `admin`, authentification récente | révocation, idempotente ; `404` `WEB-E005` pour une session inconnue |
+| `POST /api/v1/device/lookup` | session | l'autorisation de poste en attente d'un code utilisateur (`ostena login --device`, ADR-0021) : adresse du poste, empreinte de sa clé ; `404` `WEB-E005` si inconnue, expirée ou décidée ; 5 codes par utilisateur, puis un toutes les 30 s |
+| `POST /api/v1/device/decision` | session, authentification récente | approuve ou refuse cette autorisation (ADR-0021) |
 
 **Rôles.** La table `user_role` porte les rôles du portail ; seul `admin` existe. `ostena core user role-grant <nom> admin` et `role-revoke` les administrent, avec `user.role_granted` (accordant) et `user.role_revoked` (protecteur) dans la chaîne d'audit.
 
