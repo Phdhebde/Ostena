@@ -1057,8 +1057,9 @@ pub(crate) fn weakenings(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) 
 /// Weakenings tolerated in production and logged at every start:
 /// `CFG-P012` until 2027-04-30, `CFG-P015` (TOTP HMAC-SHA-1) and
 /// `CFG-P021` (TLS 1.2 towards a directory), accepted deviations of
-/// ADR-0009, without end, and `CFG-P023` (cumulation of administration
-/// roles) with its justification (ADR-0022).
+/// ADR-0009, without end, `CFG-P027` (SHA-1 Kerberos types of a realm),
+/// and `CFG-P023` (cumulation of administration roles) with its
+/// justification (ADR-0022).
 pub(crate) fn tolerated(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) {
     if core.admin.allow_role_cumulation
         && let Some(justification) = core.admin.justification()
@@ -1088,6 +1089,20 @@ pub(crate) fn tolerated(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) {
         ));
     }
     provider_waivers(core, out);
+    for realm in core.identity.iter().flat_map(|i| &i.kerberos) {
+        if !realm.require_sha2 {
+            out.push(Violation::new(
+                Code::KerberosSha1,
+                format!(
+                    "core.identity.kerberos « {} » ({}) : tickets aes256-cts-hmac-sha1-96 et \
+                     aes128-cts-hmac-sha1-96 admis (Active Directory, HMAC-SHA-1), écart \
+                     accepté (ADR-0009) ; chaque connexion en porte le type dans l'audit ; \
+                     require_sha2 = true le supprime. RC4 et DES restent refusés.",
+                    realm.realm, realm.service_principal
+                ),
+            ));
+        }
+    }
     for source in core.identity.iter().flat_map(|i| &i.ldap) {
         if source.tls_min_version == super::identity::DirectoryTlsVersion::Tls12 {
             out.push(Violation::new(
