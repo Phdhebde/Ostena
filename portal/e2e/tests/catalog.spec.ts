@@ -3,15 +3,12 @@
 // keyboard alone, the expiry of the session and its revocation by an
 // administrator, which cuts the open terminal. Zero request elsewhere,
 // zero CSP violation, axe in both themes and both languages.
-import { execFileSync } from "node:child_process";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { axe, clean, login, origin, userFor, watch } from "./common";
+import { axe, clean, database, login, origin, sql, userFor, watch } from "./common";
 import { totp } from "./totp.mjs";
 
 const resource = process.env.OSTENA_E2E_SSH_RESOURCE ?? "";
 const account = process.env.OSTENA_E2E_SSH_ACCOUNT ?? "";
-/** psql and its arguments for the database of the core (tests/portal/e2e.sh). */
-const psql = JSON.parse(process.env.OSTENA_E2E_PSQL ?? "[]") as string[];
 const ssh = resource !== "" && account !== "";
 
 test.beforeEach(async ({ context, page }) => {
@@ -31,13 +28,15 @@ async function loginSession(page: Page): Promise<string> {
   });
 }
 
-/** Presses Tab until `target` has the focus: the keyboard reaches it. */
-async function tabTo(page: Page, target: Locator, max = 30) {
+/** Presses Tab (or `key`) until `target` has the focus: the keyboard
+ *  reaches it. Backwards for the header from the content: a browser need
+ *  not wrap from the end of the page to its start (Firefox leaves it). */
+async function tabTo(page: Page, target: Locator, max = 30, key = "Tab") {
   for (let i = 0; i < max; i += 1) {
     if (await target.evaluate((el) => el === document.activeElement)) {
       return;
     }
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(key);
   }
   await expect(target).toBeFocused();
 }
@@ -177,18 +176,18 @@ test("clavier seul : connexion, catalogue, terminal et navigation", async ({ pag
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { name: "Catalogue" })).toBeFocused();
 
-  // The navigation, then the logout.
-  await tabTo(page, page.getByRole("link", { name: "Mes sessions" }), 40);
+  // The navigation, then the logout, both in the header before the content.
+  await tabTo(page, page.getByRole("link", { name: "Mes sessions" }), 20, "Shift+Tab");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { name: "Mes sessions" })).toBeFocused();
-  await tabTo(page, page.getByRole("button", { name: "Se déconnecter" }), 40);
+  await tabTo(page, page.getByRole("button", { name: "Se déconnecter" }), 20, "Shift+Tab");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { name: "Connexion au bastion" })).toBeVisible();
   await clean(page);
 });
 
 test("expiration : la session inactive renvoie à la connexion, qui le dit", async ({ page }, info) => {
-  test.skip(psql.length === 0, "pas d'accès à la base (OSTENA_E2E_PSQL)");
+  test.skip(!database, "pas d'accès à la base (OSTENA_E2E_PSQL)");
   const user = userFor(info, 9);
   await page.goto("/");
   await login(page, user);
@@ -198,14 +197,8 @@ test("expiration : la session inactive renvoie à la connexion, qui le dit", asy
   if (!/^[0-9a-f-]{36}$/.test(id)) {
     throw new Error(`session de connexion inattendue : ${id}`);
   }
-  const [command = "psql", ...args] = psql;
-  execFileSync(command, [
-    ...args,
-    "-q",
-    "-c",
-    `UPDATE web_session SET authenticated_at = authenticated_at - 3600,
-       last_activity_at = authenticated_at - 3600 WHERE login_session_id = '${id}'`,
-  ]);
+  sql(`UPDATE web_session SET authenticated_at = authenticated_at - 3600,
+         last_activity_at = authenticated_at - 3600 WHERE login_session_id = '${id}'`);
   await page.getByRole("link", { name: "Mes sessions" }).click();
   await expect(page.getByRole("heading", { name: "Connexion au bastion" })).toBeVisible();
   await expect(page.getByRole("alert")).toContainText(

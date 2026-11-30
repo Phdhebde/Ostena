@@ -11,15 +11,21 @@ license.workspace = true
 [features]
 # Entry points of the fuzz targets (fuzz/), never in a release binary.
 fuzzing = []
+# Helpers of the tests and benches (H.264 generator), never in a release
+# binary.
+testing = []
 
 # No database, no API: a protocol crate, tested and fuzzed alone.
 [dependencies]
 ironrdp-connector.workspace = true
 ironrdp-core.workspace = true
+ironrdp-dvc.workspace = true
+ironrdp-egfx.workspace = true
 ironrdp-pdu.workspace = true
 ironrdp-svc.workspace = true
 ostena-common.workspace = true
 ostena-crypto.workspace = true
+ostena-frame.workspace = true
 ostena-scope.workspace = true
 ostena-session.workspace = true
 serde.workspace = true
@@ -36,10 +42,17 @@ url.workspace = true
 ostena-platform.workspace = true
 
 [dev-dependencies]
+# The helpers of the tests (H.264 and EGFX generators).
+ostena-rdp = { path = ".", features = ["testing"] }
 ironrdp-acceptor.workspace = true
+ironrdp-graphics.workspace = true
 ostena-crypto = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "test-util"] }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "graphics"
+harness = false
