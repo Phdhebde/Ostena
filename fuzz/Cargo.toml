@@ -286,3 +286,10 @@ path = "fuzz_targets/radius_packet.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "saml_xml"
+path = "fuzz_targets/saml_xml.rs"
+test = false
+doc = false
+bench = false

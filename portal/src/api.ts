@@ -128,7 +128,7 @@ export async function providers(): Promise<Provider[]> {
 /** Where the browser starts a login at `provider`: a navigation, not a
  * call (the core answers with a redirection to the provider). */
 export function providerStart(provider: Provider): string {
-  return `/api/v1/sso/oidc/start?source=${encodeURIComponent(provider.source)}`;
+  return `/api/v1/sso/${provider.kind}/start?source=${encodeURIComponent(provider.source)}`;
 }
 
 /** The second factor of a session opened by an identity provider. */

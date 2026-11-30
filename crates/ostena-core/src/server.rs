@@ -632,6 +632,11 @@ async fn start_login(
         )?,
         None => crate::identity::oidc::OidcProviders::default(),
     });
+    // The SAML providers: their signing keys read now, likewise.
+    let saml = Arc::new(match &config.identity {
+        Some(identity) => crate::identity::saml::SamlProviders::load(&identity.saml)?,
+        None => crate::identity::saml::SamlProviders::default(),
+    });
     let listener = WebListener::bind(
         web.listen,
         tls,
@@ -639,7 +644,8 @@ async fn start_login(
         Arc::new(
             PgWebBackend::new(authenticator)
                 .with_access(web_access(shared))
-                .with_oidc(oidc),
+                .with_oidc(oidc)
+                .with_saml(saml),
         ),
         attempts,
     )

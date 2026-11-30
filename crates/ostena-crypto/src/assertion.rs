@@ -150,7 +150,9 @@ impl PublicKey {
     pub fn rsa(n: &[u8], e: &[u8]) -> Result<Self, CryptoError> {
         let n = strip_zeros(n);
         let e = strip_zeros(e);
-        let bits = n.len() * 8 - n.first().map_or(8, |b| b.leading_zeros() as usize);
+        // An empty modulus has no bit (and must not underflow).
+        let bits =
+            (n.len() * 8).saturating_sub(n.first().map_or(8, |b| b.leading_zeros() as usize));
         let odd = |v: &[u8]| v.last().is_some_and(|b| b & 1 == 1);
         let e_ok = !e.is_empty()
             && e.len() <= 5
@@ -201,6 +203,58 @@ impl PublicKey {
             return Self::rsa(n, e);
         }
         Err(CryptoError::InvalidKey)
+    }
+
+    /// The subject key of a DER X.509 certificate. The certificate itself
+    /// is not checked: the configuration pins the key (a SAML identity
+    /// provider publishes its signing key this way).
+    ///
+    /// # Errors
+    ///
+    /// [`CryptoError::InvalidKey`] for a malformed certificate or a key
+    /// that [`PublicKey::from_spki`] refuses.
+    pub fn from_certificate(der: &[u8]) -> Result<Self, CryptoError> {
+        use crate::pki::der_element;
+        let walk = || {
+            let (certificate, _) = der_element(der, 0x30)?;
+            let (tbs, _) = der_element(certificate, 0x30)?;
+            let mut rest = tbs;
+            if rest.first() == Some(&0xa0) {
+                rest = der_element(rest, 0xa0)?.1;
+            }
+            for tag in [0x02, 0x30, 0x30, 0x30, 0x30] {
+                // serialNumber, signature, issuer, validity, subject
+                rest = der_element(rest, tag)?.1;
+            }
+            let (_, after) = der_element(rest, 0x30)?;
+            Some(&rest[..rest.len() - after.len()])
+        };
+        Self::from_spki(walk().ok_or(CryptoError::InvalidKey)?)
+    }
+
+    /// The keys of a PEM text: the subject key of each `CERTIFICATE` block
+    /// ([`PublicKey::from_certificate`]) and each `PUBLIC KEY` block.
+    ///
+    /// # Errors
+    ///
+    /// [`CryptoError::InvalidKey`] for an unreadable block or key, or a
+    /// text without any.
+    pub fn all_from_pem(pem: &[u8]) -> Result<Vec<Self>, CryptoError> {
+        use rustls::pki_types::pem::PemObject;
+        use rustls::pki_types::{CertificateDer, SubjectPublicKeyInfoDer};
+        let mut keys = Vec::new();
+        for certificate in CertificateDer::pem_slice_iter(pem) {
+            let certificate = certificate.map_err(|_| CryptoError::InvalidKey)?;
+            keys.push(Self::from_certificate(&certificate)?);
+        }
+        for spki in SubjectPublicKeyInfoDer::pem_slice_iter(pem) {
+            let spki = spki.map_err(|_| CryptoError::InvalidKey)?;
+            keys.push(Self::from_spki(&spki)?);
+        }
+        if keys.is_empty() {
+            return Err(CryptoError::InvalidKey);
+        }
+        Ok(keys)
     }
 
     /// Whether the key belongs to the family of `algorithm`.
@@ -407,6 +461,19 @@ pub mod testing {
             }
         }
 
+        /// The `PUBLIC KEY` PEM block of the public key.
+        pub fn public_pem(&self) -> String {
+            use base64::Engine;
+            let text = base64::engine::general_purpose::STANDARD.encode(self.spki());
+            let mut pem = String::from("-----BEGIN PUBLIC KEY-----\n");
+            for line in text.as_bytes().chunks(64) {
+                pem.push_str(&String::from_utf8_lossy(line));
+                pem.push('\n');
+            }
+            pem.push_str("-----END PUBLIC KEY-----\n");
+            pem
+        }
+
         /// The DER `SubjectPublicKeyInfo` of the public key.
         ///
         /// # Panics
@@ -470,6 +537,34 @@ pub mod testing {
 mod tests {
     use super::testing::IssuerKey;
     use super::*;
+
+    #[test]
+    fn empty_or_zero_rsa_parts_are_refused() {
+        for n in [&[][..], &[0, 0][..]] {
+            assert!(PublicKey::rsa(n, &[1, 0, 1]).is_err());
+        }
+        assert!(PublicKey::rsa(&[0xff; 256], &[]).is_err());
+    }
+
+    #[test]
+    fn keys_of_certificates_and_pem_blocks() {
+        let ca = crate::tls::target::testing::TargetCa::new("idp").unwrap();
+        let from_cert = PublicKey::from_certificate(&ca.certificate).unwrap();
+        assert!(matches!(from_cert, PublicKey::P256(_)));
+        let key = IssuerKey::rsa();
+        let pem = format!(
+            "{}{}",
+            crate::pki::pem_certificate(&ca.certificate),
+            key.public_pem()
+        );
+        let keys = PublicKey::all_from_pem(pem.as_bytes()).unwrap();
+        assert_eq!(keys, [from_cert, key.public()]);
+        assert!(PublicKey::all_from_pem(b"nothing").is_err());
+        assert!(PublicKey::from_certificate(&ca.certificate[..40]).is_err());
+        let mut trailing = ca.certificate.to_vec();
+        trailing[1] ^= 0x01;
+        assert!(PublicKey::from_certificate(&trailing).is_err());
+    }
 
     #[test]
     fn jose_names() {
