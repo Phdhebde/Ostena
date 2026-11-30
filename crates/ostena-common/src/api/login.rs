@@ -115,7 +115,7 @@ fn is_printable(s: &str) -> bool {
     s.bytes().all(|b| (0x20..0x7f).contains(&b))
 }
 
-fn is_base64url(s: &str) -> bool {
+pub(super) fn is_base64url(s: &str) -> bool {
     s.bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
@@ -144,7 +144,7 @@ pub(super) fn secret_len(value: &SecretString) -> usize {
     len
 }
 
-fn parse_json<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, WireError> {
+pub(super) fn parse_json<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, WireError> {
     parse_json_within(body, MAX_BODY)
 }
 
@@ -156,7 +156,7 @@ fn parse_json_within<'a, T: Deserialize<'a>>(body: &'a [u8], max: usize) -> Resu
     Ok(value)
 }
 
-fn check_protocol(protocol: u16) -> Result<(), WireError> {
+pub(super) fn check_protocol(protocol: u16) -> Result<(), WireError> {
     if protocol == PROTOCOL {
         Ok(())
     } else {
@@ -542,6 +542,7 @@ impl ErrorResponse {
 ///
 /// When an accepted message does not round-trip: a finding.
 pub fn fuzz(data: &[u8]) {
+    super::device::fuzz(data);
     if let Ok(r) = LoginResponse::parse(data) {
         let again = serde_json::to_vec(&r).ok();
         assert_eq!(

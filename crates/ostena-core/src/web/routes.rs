@@ -102,6 +102,10 @@ pub enum Handler {
     BackchannelLogout,
     /// The second factor of a session opened by a provider.
     SecondFactor,
+    /// The pending device authorization of a user code.
+    DeviceLookup,
+    /// Approves or denies a device authorization.
+    DeviceDecision,
     /// The catalogue of the accesses of the user.
     Catalog,
     /// The sessions of the user.
@@ -286,6 +290,21 @@ pub static ROUTES: &[Route] = &[
         Access::Session,
         Handler::SecondFactor,
     ),
+    route(
+        Verb::Post,
+        "/api/v1/device/lookup",
+        Access::Session,
+        Handler::DeviceLookup,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/device/decision",
+            Access::Session,
+            Handler::DeviceDecision,
+        )
+    },
     route(
         Verb::Get,
         "/api/v1/catalog",
