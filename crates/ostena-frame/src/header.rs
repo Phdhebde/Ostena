@@ -202,6 +202,10 @@ frame_types! {
     TerminalOutput = 0x23, since 2, TO_BROWSER, Display, MAX_FRAGMENT, true;
     /// Terminal size (v2): columns and rows, the latest replaces a queued one.
     TerminalSize = 0x24, since 2, TO_GATEWAY, Input, 4, false;
+    /// Clipboard text (v2, RDP): UTF-8 text copied on one side, for the
+    /// clipboard of the other, fragmentable; the session filters it by the
+    /// functions of the right (ADR-0019 section 11).
+    ClipboardText = 0x32, since 2, BOTH, Clipboard, MAX_FRAGMENT, true;
 }
 
 impl FrameType {

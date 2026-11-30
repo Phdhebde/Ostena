@@ -3,6 +3,7 @@
 - **Statut** : Accepté
 - **Date** : 2026-11-11
 - **Révision** : 2026-11-30, PR 12 (SSH web) et PR 13 (RDP navigateur) : version 2, trois types pour le terminal et deux pour le graphique (« Types v2 »)
+- **Révision** : 2026-11-30, PR 17 (canaux RDP) : type v2 `0x32` pour le presse-papiers texte, et fonctions de la session dans le HelloAck v2 (« Types v2 (presse-papiers texte) »)
 
 ## Contexte
 
@@ -91,7 +92,19 @@ La version 2 ajoute aussi le relais graphique du RDP dans le navigateur (ADR-001
 | `0x14` | Acquittement graphique : `FRAME_ACKNOWLEDGE` (trame, profondeur de file, trames décodées) ou `QOE_FRAME_ACKNOWLEDGE` (trame, horodatage, écarts) du navigateur | navigateur → passerelle | 16 o | contrôle |
 | `0x25` | PDU graphique : nature (EGFX, bitmap), puis PDU décompressées et validées par l'agent (fragmentable) | passerelle → navigateur | 1 o + 16 Kio | affichage |
 
-- **Capacités de décodage** : en v2, le champ capacités du Hello porte ce que le navigateur décode (bit 0 : AVC420 par WebCodecs, bit 1 : AVC444, bit 2 : tuiles en WebAssembly) ; un autre bit est refusé (`FRM-E007`). Celui du HelloAck reste réservé (0).
+- **Capacités de décodage** : en v2, le champ capacités du Hello porte ce que le navigateur décode (bit 0 : AVC420 par WebCodecs, bit 1 : AVC444, bit 2 : tuiles en WebAssembly) ; un autre bit est refusé (`FRM-E007`). Celui du HelloAck porte les fonctions de la session (section suivante).
+
+### Types v2 (presse-papiers texte)
+
+La version 2 ajoute le presse-papiers texte d'une session RDP (ADR-0019, § 11), avec les mêmes règles de version d'apparition : un `0x32` dans une trame v1 est refusé (`FRM-E003`).
+
+| Code | Type | Sens | Charge maximale | Classe |
+|---|---|---|---|---|
+| `0x32` | Presse-papiers texte : texte UTF-8 copié d'un côté, à coller de l'autre (fragmentable ; vide admis) | les deux | 16 Kio | presse-papiers |
+
+- **Pourquoi un type de plus** : `0x30` et `0x31` (v1) décrivent un échange différé à plusieurs formats (offre, puis données d'un format choisi) que rien n'emploie encore. Le presse-papiers de M2 est du texte seul, envoyé dès la copie : un type dédié n'a pas d'identifiant de format à valider ni à détourner, et la passerelle n'a qu'un cas à borner.
+- **Fonctions de la session** : en v2, le champ capacités du HelloAck porte les fonctions que le droit accorde au navigateur (bit 0 : presse-papiers vers la cible, bit 1 : presse-papiers depuis la cible) ; un autre bit est refusé (`FRM-E007`), et le champ reste 0 en v1. Le navigateur n'appelle l'API Clipboard que dans les sens annoncés, et refuse un `0x32` reçu sans le bit 1 (`FRM-E008`, la session est fermée). La passerelle vérifie de nouveau : un texte reçu sans le droit, au-delà de la taille maximale ou qui n'est pas de l'UTF-8 est refusé par une trame Error (code `0x0100`, hors des numéros `FRM-E0xx` qui ferment la session ; détail `0x32`) et la session continue.
+- **Taille** : le navigateur borne un texte à 256 Kio (réassemblage compris) ; l'agent applique sa propre borne, `[rdp] clipboard_max_size`.
 
 ### Fragmentation
 

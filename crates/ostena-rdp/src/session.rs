@@ -12,6 +12,9 @@
 //! - **Message channel**: continuous Auto-Detect answered at once (round
 //!   trip, bandwidth start and stop, [MS-RDPBCGR] 2.2.14); an unknown
 //!   request is ignored and counted, never fatal (REG-RDP-04).
+//! - **Clipboard** (`cliprdr`, when the functions of the right allow it):
+//!   the text the target copies goes to the browser, the text of the
+//!   browser is offered to the target ([`crate::cliprdr`]).
 //! - **Input** frames from the caller are written as they come, and touch
 //!   the activity of the session (idle delay).
 
@@ -39,7 +42,10 @@ use tokio::sync::{mpsc, watch};
 
 use ostena_frame::{GraphicsAck, GraphicsKind};
 
+use ostena_common::secret::SecretString;
+
 use crate::bitmap::Bitmaps;
+use crate::cliprdr::{Clipboard, ClipboardCounters};
 
 use crate::egfx::Egfx;
 use crate::error::RdpError;
@@ -86,6 +92,8 @@ pub struct Counters {
     /// [MS-RDPBCGR] 2.2.10.1): the session the agent logs off at the end
     /// (ADR-0026).
     pub logon_session: Option<u32>,
+    /// What the clipboard counted (transfers, refusals).
+    pub clipboard: ClipboardCounters,
 }
 
 /// Continuous Auto-Detect ([MS-RDPBCGR] 3.2.5.17).
@@ -164,6 +172,31 @@ pub struct BrowserLink {
     pub to_browser: mpsc::Sender<Relayed>,
     /// Acknowledgements of the browser.
     pub acks: mpsc::Receiver<GraphicsAck>,
+    /// The clipboard, when the functions of the right allow it.
+    pub clipboard: Option<ClipboardLink>,
+}
+
+/// The clipboard texts between the session loop and the browser bridge.
+pub struct ClipboardLink {
+    /// Text the target copied, towards the browser.
+    pub to_browser: mpsc::Sender<SecretString>,
+    /// Text the browser copied, for the target.
+    pub from_browser: mpsc::Receiver<SecretString>,
+}
+
+impl std::fmt::Debug for ClipboardLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipboardLink").finish_non_exhaustive()
+    }
+}
+
+/// Clipboard text waiting for the browser; `Debug` shows nothing of it.
+struct Copied(SecretString);
+
+impl std::fmt::Debug for Copied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Copied([REDACTED])")
+    }
 }
 
 /// The demultiplexer of the slow-path frames of a session: what the loop
@@ -181,6 +214,7 @@ pub struct Demux {
     graphics: Option<GraphicsPipeline>,
     bitmaps: Option<Bitmaps>,
     relay: Vec<Relayed>,
+    copied: Vec<Copied>,
 }
 
 impl std::fmt::Debug for SessionLoop {
@@ -233,6 +267,22 @@ impl SessionLoop {
         Ok(self)
     }
 
+    /// The same loop serving the clipboard on `cliprdr` (after
+    /// [`SessionLoop::with_graphics`]); nothing is served when the target
+    /// did not join the channel.
+    #[must_use]
+    pub fn with_clipboard(mut self, clipboard: Clipboard) -> Self {
+        let served = self
+            .demux
+            .graphics
+            .as_mut()
+            .is_some_and(|p| p.set_clipboard(clipboard));
+        if !served {
+            tracing::debug!("canal cliprdr non joint par la cible : presse-papiers non servi");
+        }
+        self
+    }
+
     /// Runs until the target ends the session, `stop` turns true, or an
     /// error. Input frames from `inputs` are written to the target.
     pub async fn run(
@@ -250,6 +300,13 @@ impl SessionLoop {
             if *stop.borrow() {
                 break SessionEnd::Stopped;
             }
+            let (acks, copied) = match self.browser.as_mut() {
+                Some(l) => (
+                    Some(&mut l.acks),
+                    l.clipboard.as_mut().map(|c| &mut c.from_browser),
+                ),
+                None => (None, None),
+            };
             tokio::select! {
                 biased;
                 changed = stop.changed() => {
@@ -257,8 +314,13 @@ impl SessionLoop {
                         break SessionEnd::Stopped;
                     }
                 }
-                ack = next_ack(&mut self.browser) => {
+                ack = next_ack(acks) => {
                     if let Err(e) = self.forward_ack(ack).await {
+                        break SessionEnd::Failed(e);
+                    }
+                }
+                text = next_copied(copied) => {
+                    if let Err(e) = self.forward_copied(text).await {
                         break SessionEnd::Failed(e);
                     }
                 }
@@ -296,7 +358,34 @@ impl SessionLoop {
         } else {
             self.transport.close().await;
         }
+        if let Some(c) = self
+            .demux
+            .graphics
+            .as_ref()
+            .and_then(GraphicsPipeline::clipboard_counters)
+        {
+            self.demux.counters.clipboard = c;
+        }
         (end, self.demux.counters)
+    }
+
+    /// Offers the text the browser copied to the target; `None` when the
+    /// bridge stopped sending (the clipboard of the browser is closed, the
+    /// session goes on).
+    async fn forward_copied(&mut self, text: Option<SecretString>) -> Result<(), RdpError> {
+        let Some(text) = text else {
+            if let Some(link) = self.browser.as_mut() {
+                link.clipboard = None;
+            }
+            return Ok(());
+        };
+        let Some(pipeline) = self.demux.graphics.as_mut() else {
+            return Ok(());
+        };
+        for frame in pipeline.clipboard_from_browser(text)? {
+            self.transport.write_all(&frame).await?;
+        }
+        Ok(())
     }
 
     /// Writes the acknowledgement of the browser; `None` when the browser
@@ -344,8 +433,16 @@ impl SessionLoop {
         Ok(None)
     }
 
-    /// Hands the validated graphics to the browser bridge, in order.
+    /// Hands the validated graphics to the browser bridge, in order, then
+    /// the clipboard texts (dropped when the bridge no longer takes them).
     async fn flush_relay(&mut self) -> Result<(), RdpError> {
+        for Copied(text) in std::mem::take(&mut self.demux.copied) {
+            if let Some(clip) = self.browser.as_ref().and_then(|l| l.clipboard.as_ref())
+                && clip.to_browser.send(text).await.is_err()
+            {
+                tracing::debug!("presse-papiers du navigateur fermé : texte de la cible ignoré");
+            }
+        }
         for relayed in std::mem::take(&mut self.demux.relay) {
             if let Some(link) = &self.browser
                 && link.to_browser.send(relayed).await.is_err()
@@ -452,6 +549,7 @@ impl Demux {
             graphics: None,
             bitmaps: None,
             relay: Vec::new(),
+            copied: Vec::new(),
         }
     }
 
@@ -567,6 +665,7 @@ impl Demux {
             pipeline.feed(data.channel_id, data.user_data, &mut out)?;
             self.responses.extend(out.to_target);
             self.relay.extend(out.to_browser);
+            self.copied.extend(out.clipboard.map(Copied));
             Ok(Step::Continue)
         } else {
             // No other static channel is joined.
@@ -656,9 +755,16 @@ impl Demux {
 }
 
 /// The next acknowledgement of the browser; never ready without a browser.
-async fn next_ack(link: &mut Option<BrowserLink>) -> Option<GraphicsAck> {
-    match link {
-        Some(l) => l.acks.recv().await,
+async fn next_copied(copied: Option<&mut mpsc::Receiver<SecretString>>) -> Option<SecretString> {
+    match copied {
+        Some(c) => c.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn next_ack(acks: Option<&mut mpsc::Receiver<GraphicsAck>>) -> Option<GraphicsAck> {
+    match acks {
+        Some(a) => a.recv().await,
         None => std::future::pending().await,
     }
 }

@@ -176,13 +176,14 @@ deny = [
     # their own cryptography: an exception confined to ostena-rdp (ADR-0009,
     # section RDP). Each crate below is reachable only through that chain.
     { crate = "ironrdp-connector", wrappers = ["ironrdp-acceptor", "ironrdp-async", "ostena-rdp"], reason = "RDP is ostena-rdp business only (ADR-0019)" },
-    { crate = "ironrdp-pdu", wrappers = ["ironrdp-acceptor", "ironrdp-async", "ironrdp-connector", "ironrdp-dvc", "ironrdp-egfx", "ironrdp-graphics", "ironrdp-svc", "ostena-rdp"], reason = "RDP is ostena-rdp business only (ADR-0019)" },
-    { crate = "ironrdp-core", wrappers = ["ironrdp-acceptor", "ironrdp-async", "ironrdp-connector", "ironrdp-dvc", "ironrdp-egfx", "ironrdp-graphics", "ironrdp-pdu", "ironrdp-svc", "ostena-rdp"], reason = "RDP is ostena-rdp business only (ADR-0019)" },
-    { crate = "ironrdp-svc", wrappers = ["ironrdp-acceptor", "ironrdp-connector", "ironrdp-dvc", "ostena-rdp"], reason = "RDP is ostena-rdp business only (ADR-0019)" },
+    { crate = "ironrdp-pdu", wrappers = ["ironrdp-acceptor", "ironrdp-async", "ironrdp-cliprdr", "ironrdp-connector", "ironrdp-dvc", "ironrdp-egfx", "ironrdp-graphics", "ironrdp-svc", "ostena-rdp"], reason = "RDP is ostena-rdp business only (ADR-0019)" },
+    { crate = "ironrdp-core", wrappers = ["ironrdp-acceptor", "ironrdp-async", "ironrdp-cliprdr", "ironrdp-connector", "ironrdp-dvc", "ironrdp-egfx", "ironrdp-graphics", "ironrdp-pdu", "ironrdp-svc", "ostena-rdp"], reason = "RDP is ostena-rdp business only (ADR-0019)" },
+    { crate = "ironrdp-svc", wrappers = ["ironrdp-acceptor", "ironrdp-cliprdr", "ironrdp-connector", "ironrdp-dvc", "ostena-rdp"], reason = "RDP is ostena-rdp business only (ADR-0019)" },
     # Graphics pipeline in passthrough (PR 13): PDUs of the dynamic channels
     # and of EGFX, read and validated by ostena-rdp, never decoded.
     { crate = "ironrdp-dvc", wrappers = ["ironrdp-egfx", "ostena-rdp"], reason = "RDP is ostena-rdp business only (ADR-0019)" },
     { crate = "ironrdp-egfx", wrappers = ["ostena-rdp"], reason = "RDP is ostena-rdp business only (ADR-0019)" },
+    { crate = "ironrdp-cliprdr", wrappers = ["ostena-rdp"], reason = "RDP is ostena-rdp business only (ADR-0019)" },
     { crate = "ironrdp-graphics", wrappers = ["ironrdp-egfx", "ostena-rdp"], reason = "RDP is ostena-rdp business only (ADR-0019)" },
     { crate = "ironrdp-error", wrappers = ["ironrdp-connector", "ironrdp-core", "ironrdp-pdu"], reason = "only reachable through IronRDP" },
     { crate = "ironrdp-acceptor", wrappers = ["ostena-rdp"], reason = "server side of the sequence: tests of ostena-rdp only" },
