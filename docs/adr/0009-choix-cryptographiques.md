@@ -13,6 +13,7 @@
 - **Révision** : 2026-11-26, écart des annuaires LDAPS : profil TLS 1.3 à échange classique et certificats RSA, TLS 1.2 en option par source (amendement accepté, décision du responsable du projet, 2026-11-26, ADR-0021)
 - **Révision** : 2026-11-26, PR 8b : module `ostena-crypto::websocket` livré, seul usage de SHA-1 dans `ostena-crypto` hors TOTP
 - **Révision** : 2026-11-27, audit scellé (ADR-0012, PR 11) : jetons d'horodatage RFC 3161 en ECDSA P-256 / SHA-256, profil du tunnel sans écart vers les collecteurs syslog
+- **Révision** : 2026-11-30, second facteur RADIUS (ADR-0021, PR 15b) : RADIUS/1.1 sur `RadSec`, profil TLS figé du tunnel, sans MD5 ni écart ; RADIUS classique décrit, non implémenté
 - **Révision** : 2026-11-30, Kerberos du portail (ADR-0021, PR 15b) : `aes256-cts-hmac-sha384-192` (RFC 8009) dans `ostena-crypto::kerberos`, sans écart ; les types SHA-1 d'Active Directory restent hors du core (option décrite, non implémentée)
 
 ## Contexte
@@ -401,6 +402,14 @@ Toutes ces primitives sont dans la liste figée : **ce n'est pas un écart**. `o
 **Types refusés.** Un ticket, une clé de session ou une clé de keytab d'un autre type (`aes256-cts-hmac-sha1-96` et `aes128-cts-hmac-sha1-96`, 17 et 18 ; RC4, 23 ; DES) est refusé (`KRB-E004`) ou ignoré (keytab).
 
 **Option non implémentée : Active Directory.** Les contrôleurs de domaine Windows ne délivrent que des types SHA-1 (17, 18) et RC4 : leurs tickets sont donc refusés aujourd'hui. Les admettre demanderait HMAC-SHA-1 et la dérivation de RFC 3961 dans `ostena-crypto`, pour un troisième usage de SHA-1 hors du TOTP et de `Sec-WebSocket-Accept`, et sur le core, alors que l'écart Kerberos accepté le 2026-11-26 est confiné à l'agent (`ostena-rdp`). C'est un nouvel écart, à décider par le responsable du projet ; l'option serait : type 18 seul, par royaume (`enctypes = ["aes256-cts-hmac-sha1-96"]`), désactivé par défaut, journalisé à chaque démarrage comme `CFG-P021`, RC4 et DES toujours refusés.
+
+#### Second facteur RADIUS : RADIUS/1.1 sur `RadSec` (2026-11-30, sans écart)
+
+**Contexte.** Le core confie le second facteur des utilisateurs de certains annuaires à des serveurs RADIUS (ADR-0021). RADIUS classique (RFC 2865) repose sur MD5 : authentificateur de réponse, obscurcissement de `User-Password`, `Message-Authenticator` en HMAC-MD5 ; l'attaque BlastRADIUS (2024) contrefait l'authentificateur MD5 des réponses.
+
+**Décision.** RADIUS/1.1 (RFC 9765) sur TLS (`RadSec`, RFC 6614), et lui seul : la configuration TLS est `ostena-crypto::tls::radius`, le **profil figé du tunnel** (TLS 1.3, `TLS_AES_256_GCM_SHA384`, `SecP256r1MLKEM768`, ECDSA P-256 / SHA-256, sans reprise ni 0-RTT), TLS mutuel obligatoire, confiance limitée au bundle de la source, ALPN `radius/1.1` seul. RADIUS/1.1 retire tout usage de MD5 : aucun secret partagé, aucun attribut obscurci ni signé. **Ce n'est pas un écart.**
+
+**Option non implémentée : RADIUS classique ou `RadSec` sans RADIUS/1.1.** Beaucoup de serveurs en place ne parlent que RADIUS sur UDP (MD5) ou `RadSec` avec MD5 dans le tunnel. Les admettre ferait entrer MD5 dans `ostena-crypto` : un nouvel écart, à décider par le responsable du projet. L'option serait : par source, `transport = "udp"` refusé en production (comme les écarts `CFG-P…`), `Message-Authenticator` exigé dans chaque réponse (contre BlastRADIUS), secret partagé d'au moins 32 octets en *credential*. De même, un serveur sans groupe hybride (`SecP256r1MLKEM768`) ou à certificat RSA n'est pas joignable : lui appliquer le profil des annuaires (ADR-0021, accepté pour les seules sources LDAPS) étendrait un écart existant à un nouvel usage, également à décider.
 
 #### Question ouverte : échange de clés SSH hybride post-quantique
 
