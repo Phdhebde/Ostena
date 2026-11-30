@@ -492,6 +492,12 @@ fn footprint(args: &[String]) -> Result<()> {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("state"))?;
     fs::create_dir_all(dir.join("rdp-accounts"))?;
+    // Every agent once before the measures: see [`warm_up`].
+    warm_up(&binaries.reference)?;
+    warm_up(&ssh_exe)?;
+    if let Some(exe) = &rdp_exe {
+        warm_up(exe)?;
+    }
 
     // The test core writes the agent identity and the root, then serves.
     let mut core = Command::new(&binaries.test_core)
@@ -712,6 +718,24 @@ fn compare(
         ));
     }
     failures
+}
+
+/// Runs `exe --version` once. Windows loads the application compatibility
+/// layer (`apphelp.dll`, about 0.5 MiB resident) into the first process of
+/// an executable file it has not run yet, never again after: without this
+/// run, the first measure of each freshly built binary carries it, and the
+/// cost of SSH or RDP would depend on which binaries an earlier step of the
+/// job already ran (ADR-0019, section 12).
+fn warm_up(exe: &Path) -> Result<()> {
+    let status = Command::new(exe)
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{} --version: {status}", exe.display()).into())
+    }
 }
 
 /// A TCP port free on the loopback now.
