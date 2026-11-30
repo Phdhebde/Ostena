@@ -60,6 +60,11 @@ packaging/  lab/  tests/  docs/  xtask/
 - Les crates protocolaires (`ssh`, `rdp`, `tsgu`, `rfb`, `frame`) ne dépendent ni de la base ni de l'API : testables et *fuzzables* seules.
 - Toute la cryptographie passe par `ostena-crypto`. Pas de crypto maison, pas d'OpenSSL. Algorithmes figés selon les guides ANSSI (PG-083, PA-035), pas négociables par un client ou un jeton.
   Écarts acceptés (ADR-0009) : TOTP HMAC-SHA-1 par défaut ; SHA-1 pour la seule valeur `Sec-WebSocket-Accept`, dans `ostena-crypto::websocket` ; groupe TLS `X25519MLKEM768` admis sur le seul écouteur du portail (`core.web`), pour les navigateurs.
+  Autres écarts acceptés, confinés et décrits dans l'ADR-0009 :
+  - SSO : vérification RSA (RS256, PS256) admise fournisseur par fournisseur pour OIDC et SAML, RS256 pour WebAuthn sous `core.web.webauthn_rs256` (CFG-P025) ; ES256 par défaut, EdDSA refusé ;
+  - annuaires LDAPS : TLS 1.3 à échange classique et certificats RSA, TLS 1.2 en option par source (CFG-P021) ;
+  - Kerberos SPNEGO du portail : aes256/aes128-cts-hmac-sha1-96 admis (CFG-P027), RC4 et DES refusés ;
+  - driver RDP vers les cibles : TLS 1.2 si la cible n'offre pas TLS 1.3, RSA 2048 à 8192, primitives imposées par Kerberos, NTLM et les licences RDS (RC4, SHA-1), NTLM seulement en Restricted Admin ; ces primitives restent dans `ostena-rdp`, lié au seul agent Windows.
 - Secrets dans des types `Secret<…>` (`secrecy` + `zeroize`) : jamais `Debug`/`Display`, jamais convertis en `String`, jamais journalisés.
 - Sécurité par défaut : le comportement par défaut est le plus sûr. Toute option qui l'affaiblit est journalisée et **refusée en mode production** (validation au démarrage). Exemples de refus : vérification de clé hôte SSH non stricte, certificat RDP de la cible non épinglé sans PKI, repli NTLM quand un mot de passe est délégué, grant signé avec un autre algorithme qu'ECDSA P-256 / SHA-256.
 - Contrôle de périmètre (CIDR + épinglage de l'IP résolue + blocage des adresses de métadonnées cloud et locales) appliqué à **tous** les drivers.
