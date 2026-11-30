@@ -15,13 +15,21 @@
 //! keystroke never waits behind a long paste; [`Session::resize`] queues
 //! the size of the terminal (the latest replaces a queued one); the output
 //! of the target comes back as [`Received::data`].
+//!
+//! The clipboard of an RDP session (v2, ADR-0019 § 11): text only, and only
+//! in the directions the `HelloAck` announces ([`Session::functions`]),
+//! which are those of the right. [`Session::clipboard_text`] queues what the
+//! user pastes towards the target; [`Session::take_clipboard`] gives the
+//! text copied on the target. The gateway checks again: the browser is not
+//! trusted with the right.
 
 #![forbid(unsafe_code)]
 
 use ostena_frame::payload::{MAX_TERMINAL_CELLS, Opaque, TerminalSize};
 use ostena_frame::{
-    Code, Direction, Flags, FrameError, FrameType, Limits, MAX_TERMINAL_INPUT, Outgoing, Payload,
-    Receiver, SUPPORTED_VERSIONS, Scheduler, Sender, decode_message,
+    Code, Direction, Flags, FrameError, FrameType, Limits, MAX_FRAGMENT, MAX_TERMINAL_INPUT,
+    Outgoing, Payload, Receiver, SUPPORTED_VERSIONS, Scheduler, Sender, SessionFunctions,
+    decode_message,
 };
 
 /// The first version with the terminal frames.
@@ -29,6 +37,11 @@ pub const TERMINAL_VERSION: u8 = 2;
 
 /// Longest input accepted at once (a paste): 64 KiB, 64 fragments.
 pub const MAX_INPUT: usize = 64 * 1024;
+
+/// Longest clipboard text, in UTF-8 bytes, either way: the highest bound
+/// the agent accepts (`[rdp] clipboard_max_size`, 256 KiB at most); the
+/// agent applies its own, lower or equal.
+pub const MAX_CLIPBOARD: usize = 256 * 1024;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 pub mod rdp;
@@ -43,6 +56,11 @@ pub struct Session {
     /// Graphics fragments being joined, then the last complete message.
     graphics: Vec<u8>,
     graphics_done: Option<(u8, Vec<u8>)>,
+    /// The functions of the session, from the `HelloAck` (v2).
+    functions: SessionFunctions,
+    /// Clipboard fragments being joined, then the last complete text.
+    clipboard: Vec<u8>,
+    clipboard_done: Option<String>,
 }
 
 /// Largest graphics message joined from fragments (as the agent's bound).
@@ -76,6 +94,9 @@ impl Session {
             receiver: Receiver::new(),
             graphics: Vec::new(),
             graphics_done: None,
+            functions: SessionFunctions::NONE,
+            clipboard: Vec::new(),
+            clipboard_done: None,
         }
     }
 
@@ -216,6 +237,14 @@ impl Session {
             ..Received::default()
         };
         match frame.payload {
+            Payload::HelloAck { capabilities, .. } => {
+                // Checked by the decoder: known bits in v2, 0 in v1.
+                self.functions =
+                    SessionFunctions::from_bits(capabilities).unwrap_or(SessionFunctions::NONE);
+            }
+            Payload::ClipboardText(data) => {
+                self.clipboard_fragment(data.as_bytes(), frame.header.flags.more())?;
+            }
             Payload::Pong { token } => received.token = token,
             Payload::Close { reason } => received.code = reason,
             Payload::Error { code, .. } => received.code = code,
@@ -240,6 +269,89 @@ impl Session {
     /// The negotiated version, 0 before the `HelloAck`.
     pub fn version(&self) -> u8 {
         self.receiver.version().unwrap_or(0)
+    }
+
+    /// The functions the gateway announced in its `HelloAck` (those of
+    /// the right), none before it or in v1.
+    pub fn functions(&self) -> SessionFunctions {
+        self.functions
+    }
+
+    fn clipboard_fragment(&mut self, data: &[u8], more: bool) -> Result<(), FrameError> {
+        if !self
+            .functions
+            .contains(SessionFunctions::CLIPBOARD_FROM_TARGET)
+        {
+            return Err(FrameError {
+                code: Code::InvalidField,
+                reason: "presse-papiers depuis la cible non annoncé",
+            });
+        }
+        if self.clipboard.len() + data.len() > MAX_CLIPBOARD {
+            return Err(FrameError {
+                code: Code::Length,
+                reason: "texte du presse-papiers trop long",
+            });
+        }
+        self.clipboard.extend_from_slice(data);
+        if more {
+            return Ok(());
+        }
+        match String::from_utf8(std::mem::take(&mut self.clipboard)) {
+            Ok(text) => {
+                self.clipboard_done = Some(text);
+                Ok(())
+            }
+            Err(_) => Err(FrameError {
+                code: Code::InvalidField,
+                reason: "texte du presse-papiers non UTF-8",
+            }),
+        }
+    }
+
+    /// Queues the text the user pastes towards the target, in fragments
+    /// (an empty text queues nothing).
+    ///
+    /// # Errors
+    ///
+    /// Before the negotiation (`FRM-E013`), on a v1 session (`FRM-E003`),
+    /// without the function in the `HelloAck` (`FRM-E008`), over
+    /// [`MAX_CLIPBOARD`] (`FRM-E006`); the scheduler is full (`FRM-E012`).
+    pub fn clipboard_text(&mut self, text: &str) -> Result<(), FrameError> {
+        self.terminal("presse-papiers avant la négociation")?;
+        if !self
+            .functions
+            .contains(SessionFunctions::CLIPBOARD_TO_TARGET)
+        {
+            return Err(FrameError {
+                code: Code::InvalidField,
+                reason: "presse-papiers vers la cible non autorisé",
+            });
+        }
+        if text.is_empty() {
+            return Ok(());
+        }
+        if text.len() > MAX_CLIPBOARD {
+            return Err(FrameError {
+                code: Code::Length,
+                reason: "texte du presse-papiers au-delà de 256 Kio",
+            });
+        }
+        let parts = Outgoing::fragments(
+            &Payload::ClipboardText(Opaque::new(text.as_bytes())),
+            Direction::ToGateway,
+            0,
+            MAX_FRAGMENT,
+        )?;
+        for part in parts {
+            self.scheduler.push(part)?;
+        }
+        Ok(())
+    }
+
+    /// The last text copied on the target, once.
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.clipboard_done.take()
     }
 
     /// Queues the `Hello` of an RDP session: every version, and what this
@@ -310,6 +422,24 @@ pub fn close_type() -> u8 {
 #[wasm_bindgen(js_name = errorType)]
 pub fn error_type() -> u8 {
     FrameType::Error as u8
+}
+
+/// The code of the `ClipboardText` frame type.
+#[wasm_bindgen(js_name = clipboardTextType)]
+pub fn clipboard_text_type() -> u8 {
+    FrameType::ClipboardText as u8
+}
+
+/// The bit of [`Client::functions`] for the clipboard towards the target.
+#[wasm_bindgen(js_name = clipboardToTarget)]
+pub fn clipboard_to_target() -> u32 {
+    SessionFunctions::CLIPBOARD_TO_TARGET.bits()
+}
+
+/// The bit of [`Client::functions`] for the clipboard from the target.
+#[wasm_bindgen(js_name = clipboardFromTarget)]
+pub fn clipboard_from_target() -> u32 {
+    SessionFunctions::CLIPBOARD_FROM_TARGET.bits()
 }
 
 /// The code of the `HelloAck` frame type.
@@ -457,6 +587,28 @@ impl Client {
     #[wasm_bindgen(js_name = graphicsKind)]
     pub fn graphics_kind(&self) -> u8 {
         self.session.graphics_done.as_ref().map_or(0, |(k, _)| *k)
+    }
+
+    /// The functions announced by the gateway (bits of
+    /// [`clipboard_to_target`] and [`clipboard_from_target`]).
+    pub fn functions(&self) -> u32 {
+        self.session.functions().bits()
+    }
+
+    /// Queues the text pasted towards the target.
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    #[wasm_bindgen(js_name = clipboardText)]
+    pub fn clipboard_text(&mut self, text: &str) -> Result<(), String> {
+        self.session.clipboard_text(text).map_err(code)
+    }
+
+    /// The last text copied on the target, or `undefined`.
+    #[wasm_bindgen(js_name = takeClipboard)]
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.session.take_clipboard()
     }
 
     /// The last complete graphics message, or `undefined`.

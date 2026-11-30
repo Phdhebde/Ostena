@@ -30,6 +30,7 @@ use ostena_frame::{
 };
 use ostena_rdp::RdpError;
 use ostena_rdp::browser::{Bridge, BridgeLink};
+use ostena_rdp::cliprdr::ClipboardPolicy;
 use ostena_rdp::driver::{
     Graphics, RdpDriver, RdpMode, RdpPolicy, RdpSessionParams, SecretSource, TargetParams,
     Validation,
@@ -194,8 +195,13 @@ async fn recorded_session() -> (Vec<u8>, Vec<u8>) {
         graphics: Some(Graphics {
             decoder: negotiated.decoder,
             avc444: false,
-            link: BrowserLink { to_browser, acks },
+            link: BrowserLink {
+                to_browser,
+                acks,
+                clipboard: None,
+            },
             observer: Some(observer),
+            clipboard: ClipboardPolicy::DENIED,
         }),
     };
     let connection = driver()
@@ -207,6 +213,7 @@ async fn recorded_session() -> (Vec<u8>, Vec<u8>) {
             inputs: connection.inputs(),
             relayed,
             acks: acks_tx,
+            clipboard: None,
         },
         1280,
         720,
