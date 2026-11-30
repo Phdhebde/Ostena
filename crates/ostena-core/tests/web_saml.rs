@@ -25,7 +25,9 @@ use hyper::body::Bytes;
 use hyper::{Request, StatusCode};
 use ostena_authn::Algorithm;
 use ostena_authn::saml::testing::{attribute, logout_request, response, sign};
-use ostena_common::api::web::{LogoutRedirect, ProviderKind, ProviderList, SessionInfo};
+use ostena_common::api::web::{
+    LogoutRedirect, ProviderKind, ProviderList, SessionInfo, SsoRedirect,
+};
 use ostena_common::config::{CoreLoginConfig, SamlSourceConfig};
 use ostena_common::secret::SecretBytes;
 use ostena_core::api::Attempts;
@@ -378,6 +380,73 @@ fn a_saml_login_bound_to_its_browser() {
         let weak = f.response(Some(&request), "_a5", "urn:password");
         let reply = f.acs(&weak, Some(&flow)).await;
         assert_eq!(location(&reply), "/?sso_error=SSO-E010");
+        f.end().await;
+    });
+}
+
+#[test]
+fn a_saml_session_authenticates_again_with_force_authn() {
+    block_on(async {
+        let Some(f) = fixture("web_saml_reauthenticate", false).await else {
+            return;
+        };
+        let cookie = f.login("_a1").await;
+        let info = SessionInfo::parse(&f.session(&cookie).await.body).unwrap();
+        let again = || async {
+            let reply = f
+                .connect()
+                .await
+                .send(request(
+                    "POST",
+                    "/api/v1/sso/reauthenticate",
+                    Some(&cookie),
+                    "",
+                ))
+                .await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            let url = SsoRedirect::parse(&reply.body).unwrap().redirect_url;
+            let sent = redirected(&url, "SAMLRequest");
+            assert_eq!(attribute_of(&sent, "ForceAuthn"), "true");
+            (attribute_of(&sent, "ID"), set_cookie(&reply, FLOW).unwrap())
+        };
+        // An authentication older than the request: refused.
+        let (id, flow) = again().await;
+        let old = f.response(Some(&id), "_a2", "urn:mfa");
+        let doc = String::from_utf8(STANDARD.decode(&old).unwrap()).unwrap();
+        let at = attribute_of(&doc, "AuthnInstant");
+        let attrs = attribute("groups", &["g-admins"]);
+        let stale = response(
+            IDP,
+            SP,
+            ACS,
+            Some(&id),
+            "JDupont@corp.example",
+            &attrs,
+            now(),
+            "urn:mfa",
+        )
+        .replace("_assert1", "_a3")
+        .replace(
+            &format!("AuthnInstant=\"{at}\""),
+            "AuthnInstant=\"2020-01-01T00:00:00Z\"",
+        );
+        let stale = STANDARD.encode(sign(&stale, "_a3", &f.key, Algorithm::Es256));
+        let reply = f.acs(&stale, Some(&flow)).await;
+        assert_eq!(location(&reply), "/?sso_error=SSO-E007");
+
+        // A fresh one: the same login session, a new cookie value.
+        let (id, flow) = again().await;
+        let reply = f
+            .acs(&f.response(Some(&id), "_a4", "urn:mfa"), Some(&flow))
+            .await;
+        assert_eq!(location(&reply), "/?sso=ok", "{}", reply.code());
+        let renewed = set_cookie(&reply, SESSION).unwrap();
+        assert_ne!(renewed, cookie);
+        assert_eq!(f.session(&cookie).await.code(), "WEB-E001");
+        let now_info = SessionInfo::parse(&f.session(&renewed).await.body).unwrap();
+        assert_eq!(now_info.login_session, info.login_session);
+        assert_eq!(f.count("web_session.reauthenticated").await, 1);
+        assert_eq!(f.count("login.succeeded").await, 1);
         f.end().await;
     });
 }

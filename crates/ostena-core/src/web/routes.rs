@@ -102,6 +102,8 @@ pub enum Handler {
     BackchannelLogout,
     /// The second factor of a session opened by a provider.
     SecondFactor,
+    /// A session opened by a provider authenticates again there.
+    SsoReauthenticate,
     /// The options of a WebAuthn assertion, its challenge bound to the
     /// browser.
     WebAuthnChallenge,
@@ -312,6 +314,12 @@ pub static ROUTES: &[Route] = &[
         "/api/v1/session/second-factor",
         Access::Session,
         Handler::SecondFactor,
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/sso/reauthenticate",
+        Access::Session,
+        Handler::SsoReauthenticate,
     ),
     route(
         Verb::Post,

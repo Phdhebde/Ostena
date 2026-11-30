@@ -18,6 +18,7 @@ use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, Channel, ErrorBody, LoginSessionItem,
     LoginSessionList, LogoutRedirect, NegotiateRequest, ProviderItem, ProviderKind, ProviderList,
     ReauthenticateRequest, RevokeRequest, Role, SecondFactorRequest, SessionInfo, SessionRequest,
+    SsoRedirect,
 };
 use ostena_common::api::webauthn::{
     WebAuthnAssertion, WebAuthnChallenge, WebAuthnCreation, WebAuthnCredentialItem,
@@ -243,6 +244,7 @@ fn round_trip(name: &str, example: &Value) -> Value {
             serde_json::to_value(serde_json::from_slice::<ProviderKind>(&bytes).unwrap()).unwrap()
         }
         "LogoutRedirect" => serde_json::to_value(LogoutRedirect::parse(&bytes).unwrap()).unwrap(),
+        "SsoRedirect" => serde_json::to_value(SsoRedirect::parse(&bytes).unwrap()).unwrap(),
         "DeviceLookupRequest" => {
             serde_json::to_value(DeviceLookupRequest::parse(&bytes).unwrap()).unwrap()
         }

@@ -30,7 +30,7 @@ use hyper_util::rt::TokioIo;
 use ostena_authn::Algorithm;
 use ostena_authn::jose::testing::{jwks, sign};
 use ostena_authn::webauthn::testing::Authenticator;
-use ostena_common::api::web::{LogoutRedirect, ProviderList, SessionInfo};
+use ostena_common::api::web::{LogoutRedirect, ProviderList, SessionInfo, SsoRedirect};
 use ostena_common::config::{CoreLoginConfig, OidcSourceConfig};
 use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_core::api::Attempts;
@@ -350,6 +350,37 @@ impl Fixture {
         }
     }
 
+    /// A re-authentication of the session `cookie` started at the core:
+    /// its query at the provider and its flow cookie.
+    async fn start_again(&self, cookie: &str) -> Started {
+        let reply = self
+            .connect()
+            .await
+            .send(request(
+                "POST",
+                "/api/v1/sso/reauthenticate",
+                Some(cookie),
+                "",
+            ))
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let url = SsoRedirect::parse(&reply.body).unwrap().redirect_url;
+        let (base, query) = url.split_once('?').unwrap();
+        assert_eq!(base, "https://idp.example/authorize");
+        let q = ostena_authn::form::parse(query, 8192).unwrap();
+        let get = |n| ostena_authn::form::get(&q, n).unwrap().to_owned();
+        assert_eq!(
+            (get("prompt").as_str(), get("max_age").as_str()),
+            ("login", "0")
+        );
+        Started {
+            state: get("state"),
+            nonce: get("nonce"),
+            challenge: get("code_challenge"),
+            cookie: set_cookie(&reply, "__Host-ostena_sso").unwrap(),
+        }
+    }
+
     /// The ID token of `sub` for `nonce`, with `extra` claims.
     fn id_token(&self, sub: &str, nonce: &str, extra: &str) -> String {
         let now = now();
@@ -655,6 +686,51 @@ fn a_security_key_lifts_the_wait_of_a_provider_session() {
             .await
             .unwrap();
         assert_eq!(counter, 1);
+        f.end().await;
+    });
+}
+
+#[test]
+fn a_provider_session_authenticates_again_at_its_provider() {
+    block_on(async {
+        let Some(f) = fixture("web_sso_reauthenticate").await else {
+            return;
+        };
+        let strong = format!(r#"{ADMITTED},"amr":["pwd","mfa"]"#);
+        let reply = f.login("sub-3", &strong).await;
+        let cookie = set_cookie(&reply, "__Host-ostena_session").unwrap();
+        let info = SessionInfo::parse(&f.session(&cookie).await.body).unwrap();
+
+        // The provider must have authenticated the user after the start:
+        // no `auth_time`, or an old one, is refused.
+        for auth_time in [String::new(), format!(r#","auth_time":{}"#, now() - 600)] {
+            let started = f.start_again(&cookie).await;
+            let token = f.id_token("sub-3", &started.nonce, &format!("{strong}{auth_time}"));
+            let reply = f.back(&started, token).await;
+            assert_eq!(location(&reply), "/?sso_error=SSO-E007");
+        }
+        // Another subject: refused, the session untouched.
+        f.login("sub-4", &strong).await;
+        let started = f.start_again(&cookie).await;
+        let fresh = format!(r#"{strong},"auth_time":{}"#, now());
+        let token = f.id_token("sub-4", &started.nonce, &fresh);
+        let reply = f.back(&started, token).await;
+        assert_eq!(location(&reply), "/?sso_error=SSO-E009");
+        assert_eq!(f.session(&cookie).await.status, StatusCode::OK);
+
+        // A fresh authentication of the same subject: the same login
+        // session, a new cookie value, a fresh authentication.
+        let started = f.start_again(&cookie).await;
+        let token = f.id_token("sub-3", &started.nonce, &fresh);
+        let reply = f.back(&started, token).await;
+        assert_eq!(location(&reply), "/?sso=ok");
+        let again = set_cookie(&reply, "__Host-ostena_session").unwrap();
+        assert_ne!(again, cookie);
+        assert_eq!(f.session(&cookie).await.code(), "WEB-E001");
+        let renewed = SessionInfo::parse(&f.session(&again).await.body).unwrap();
+        assert_eq!(renewed.login_session, info.login_session);
+        assert!(renewed.authenticated_at >= info.authenticated_at);
+        assert_eq!(f.count("web_session.reauthenticated").await, 1);
         f.end().await;
     });
 }
