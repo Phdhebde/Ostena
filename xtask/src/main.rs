@@ -952,7 +952,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Fuzz target run by `cargo xtask fuzz`.
-const FUZZ_TARGETS: [&str; 33] = [
+const FUZZ_TARGETS: [&str; 35] = [
     "grant_decode",
     "scope_target",
     "scope_policy",
@@ -977,6 +977,8 @@ const FUZZ_TARGETS: [&str; 33] = [
     "rdp_license",
     "rdp_session",
     "rdp_smb_negotiate",
+    "rdp_egfx",
+    "rdp_drdynvc",
     "ldap_message",
     "ldap_filter",
     "kerberos_token",
@@ -1015,17 +1017,70 @@ fn fuzz(args: &[String]) -> Result<()> {
     // prebuilt CI binary), and AddressSanitizer refuses a static libc: always
     // build for the host.
     let host = host_triple(&channel)?;
-    for target in targets {
-        // The rustup proxy, not $CARGO: `+toolchain` selects the pinned nightly.
+    // The rustup proxy, not $CARGO: `+toolchain` selects the pinned nightly.
+    let fuzz = |args: &[&str]| {
         let mut cmd = Command::new("cargo");
         cmd.env_remove("RUSTUP_TOOLCHAIN")
             .env_remove("RUSTC")
+            .current_dir(&root)
             .arg(format!("+{channel}"))
-            .args(["fuzz", "run", "--target", &host, target, "--"])
-            .arg(format!("-max_total_time={seconds}"));
-        run(cmd)?;
+            .arg("fuzz")
+            .args(args)
+            .args(["--target", &host]);
+        cmd
+    };
+    // The builds first, then the runs side by side: libFuzzer is
+    // single-threaded, so the machine runs as many targets at once as it has
+    // cores, each for the whole duration.
+    if targets.len() == FUZZ_TARGETS.len() {
+        run(fuzz(&["build"]))?;
+    } else {
+        for target in &targets {
+            run(fuzz(&["build", target]))?;
+        }
     }
-    Ok(())
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(targets.len());
+    let queue = std::sync::Mutex::new(targets.into_iter());
+    let failed = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let next = queue.lock().map_or(None, |mut q| q.next());
+                    let Some(target) = next else { break };
+                    let mut cmd = fuzz(&["run"]);
+                    cmd.args([target, "--"])
+                        .arg(format!("-max_total_time={seconds}"));
+                    let ok = match cmd.output() {
+                        Ok(out) => {
+                            // Whole, so the logs of two targets do not mix.
+                            eprintln!(
+                                "--- fuzz {target}\n{}{}",
+                                String::from_utf8_lossy(&out.stdout),
+                                String::from_utf8_lossy(&out.stderr)
+                            );
+                            out.status.success()
+                        }
+                        Err(e) => {
+                            eprintln!("--- fuzz {target}: cannot run: {e}");
+                            false
+                        }
+                    };
+                    if !ok && let Ok(mut f) = failed.lock() {
+                        f.push(target);
+                    }
+                }
+            });
+        }
+    });
+    let failed = failed.into_inner().map_err(|_| "fuzz worker panicked")?;
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("fuzz targets failed: {}", failed.join(", ")).into())
+    }
 }
 
 /// Host triple of a toolchain, from `rustc -vV`.

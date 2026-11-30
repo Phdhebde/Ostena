@@ -134,6 +134,7 @@ async fn memory_per_session() {
                     license: None,
                 },
                 label: "footprint".into(),
+                graphics: None,
             };
             driver
                 .connect(&pinned, params, Duration::from_secs(20))

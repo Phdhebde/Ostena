@@ -64,6 +64,23 @@ pub fn allowed_early_capabilities() -> ClientEarlyCapabilityFlags {
         })
 }
 
+/// The flag of the graphics pipeline, announced only when the session
+/// relays EGFX to a browser (module `egfx`, PR 13).
+pub const GRAPHICS_CAPABILITY: (ClientEarlyCapabilityFlags, &str) = (
+    ClientEarlyCapabilityFlags::SUPPORT_DYN_VC_GFX_PROTOCOL,
+    "egfx (passthrough to the browser)",
+);
+
+/// [`allowed_early_capabilities`], plus the graphics pipeline when
+/// `graphics` (a browser session that decodes it).
+pub fn allowed_early_capabilities_for(graphics: bool) -> ClientEarlyCapabilityFlags {
+    if graphics {
+        allowed_early_capabilities() | GRAPHICS_CAPABILITY.0
+    } else {
+        allowed_early_capabilities()
+    }
+}
+
 /// The only security protocols the agent offers.
 pub fn nla_protocols() -> SecurityProtocol {
     SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX
@@ -277,7 +294,14 @@ mod tests {
             assert_ne!(*module, "");
             seen |= *flag;
         }
-        // Never announced at M2 (ADR-0019).
+        assert!(!seen.intersects(GRAPHICS_CAPABILITY.0));
+        assert!(allowed_early_capabilities_for(true).contains(GRAPHICS_CAPABILITY.0));
+        assert_eq!(
+            allowed_early_capabilities_for(false),
+            allowed_early_capabilities()
+        );
+        // Never announced at M2 (ADR-0019), the graphics pipeline only with a
+        // browser that decodes it.
         for never in [
             ClientEarlyCapabilityFlags::WANT_32_BPP_SESSION,
             ClientEarlyCapabilityFlags::SUPPORT_STATUS_INFO_PDU,
