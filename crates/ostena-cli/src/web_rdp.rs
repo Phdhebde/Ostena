@@ -14,9 +14,10 @@
 //!   are the activity), its maximum length from the core, the stop of the
 //!   agent.
 //! - The Windows session of the account is logged off at the end
-//!   (ADR-0026): `close()` of the connection waits for it. A Debian agent
-//!   has no mechanism for it: it refuses RDP in production (`AGT-E016`,
-//!   decision of 2026-11-27).
+//!   (ADR-0026): `close()` of the connection waits for it.
+//! - Windows agent only (decision of the project lead, 2026-11-30): the
+//!   Debian agent does not link the driver and refuses `[agent.rdp]`
+//!   (`AGT-E016`).
 
 use std::future::Future;
 use std::net::IpAddr;
@@ -44,8 +45,6 @@ use ostena_tunnel::{Channel, Uuid};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 
-/// `AGT-E016`: RDP is not available on this agent (Debian, ADR-0026).
-pub(crate) const RDP_UNAVAILABLE: &str = "AGT-E016";
 /// `AGT-E017`: the RDP service cannot start (identity key, CA bundle).
 pub(crate) const RDP_START_FAILED: &str = "AGT-E017";
 /// File of the key of the client identity, in the state directory.
@@ -58,7 +57,6 @@ const QUEUE: usize = 64;
 /// The secrets of the accounts, read at each use.
 struct AccountSecrets {
     dir: PathBuf,
-    credentials: Option<PathBuf>,
     protection: Protection,
 }
 
@@ -66,7 +64,8 @@ impl SecretSource for AccountSecrets {
     fn password(&self, account: &str) -> Result<SecretString, RdpError> {
         account_secrets::read(
             &self.dir,
-            self.credentials.as_deref(),
+            // DPAPI: no systemd credentials on Windows.
+            None,
             account,
             self.protection,
         )
@@ -121,35 +120,6 @@ struct Shared {
 #[derive(Clone)]
 pub(crate) struct WebRdp(Arc<Shared>);
 
-/// Whether this platform can open RDP sessions in `mode` (ADR-0026: the
-/// Windows sessions of the account are logged off through the WTS API of
-/// a Windows agent; a Debian agent has no mechanism).
-///
-/// # Errors
-///
-/// `AGT-E016` with the reason.
-pub(crate) fn platform_allows(
-    mode: config::Mode,
-    sessions: config::DisconnectedSessions,
-) -> Result<(), String> {
-    if cfg!(windows) {
-        return Ok(());
-    }
-    match (mode, sessions) {
-        (config::Mode::Production, _) => Err(format!(
-            "[{RDP_UNAVAILABLE}] [agent.rdp] : un agent Debian n'ouvre pas de session RDP au \
-             jalon M2 (fermeture des sessions Windows impossible, ADR-0026) ; retirez la \
-             section ou installez un agent Windows"
-        )),
-        (config::Mode::Development, config::DisconnectedSessions::Logoff) => Err(format!(
-            "[{RDP_UNAVAILABLE}] [agent.rdp] sur un agent Debian : chaque session serait \
-             refusée (RDP-E019) ; en développement, rdp.disconnected_sessions = \"keep\" les \
-             admet (CFG-P022)"
-        )),
-        (config::Mode::Development, config::DisconnectedSessions::Keep) => Ok(()),
-    }
-}
-
 /// Reads the key of the client identity, created at the first start
 /// (private file in the state directory).
 fn identity_key(agent: &AgentConfig) -> Result<SecretBytes, String> {
@@ -188,7 +158,6 @@ pub(crate) fn start(
         return Ok(None);
     };
     let bounds = &loaded.rdp;
-    platform_allows(loaded.mode, bounds.disconnected_sessions)?;
     let failed = |e: String| format!("[{RDP_START_FAILED}] {e}");
     let validation = match bounds.certificate_validation {
         CertificateValidation::Pinned => Validation::Pinned,
@@ -229,7 +198,6 @@ pub(crate) fn start(
         workstation: rdp.workstation().to_owned(),
         secrets: Arc::new(AccountSecrets {
             dir: rdp.accounts_dir.clone(),
-            credentials: std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from),
             protection,
         }),
         names,
@@ -499,29 +467,4 @@ fn refused(session: Uuid, e: &RdpError) -> Ended {
         "{e}"
     );
     ended(format!("{} : {e}", e.code()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rdp_on_this_platform() {
-        use config::DisconnectedSessions::{Keep, Logoff};
-        use config::Mode::{Development, Production};
-        for (mode, sessions) in [
-            (Production, Logoff),
-            (Production, Keep),
-            (Development, Logoff),
-            (Development, Keep),
-        ] {
-            let allowed = platform_allows(mode, sessions);
-            if cfg!(windows) || (mode == Development && sessions == Keep) {
-                assert!(allowed.is_ok(), "{mode:?} {sessions:?}");
-            } else {
-                let error = allowed.unwrap_err();
-                assert!(error.starts_with("[AGT-E016]"), "{error}");
-            }
-        }
-    }
 }

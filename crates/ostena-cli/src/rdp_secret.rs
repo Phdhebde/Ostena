@@ -5,10 +5,10 @@
 //! script).
 //!
 //! The file is written encrypted for the agent service only
-//! ([`ostena_platform::account_secrets`]): DPAPI with the machine scope on
-//! Windows, taken into account at the next session; a systemd credential
-//! bound to the TPM on Linux (the host key admitted in development only),
-//! which systemd decrypts at the start of the service.
+//! ([`ostena_platform::account_secrets`]): DPAPI with the machine scope,
+//! taken into account at the next session. RDP is served by the Windows
+//! agent only (decision of 2026-11-30): elsewhere, the command refuses
+//! (`AGT-E016`).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -16,6 +16,17 @@ use std::process::ExitCode;
 use ostena_common::config::{Mode, SecretStorage};
 use ostena_common::secret::SecretString;
 use ostena_platform::account_secrets::{self, Protection, Sealing};
+
+/// `AGT-E016`: RDP is not served by this agent (Windows agent only).
+pub(crate) const RDP_UNAVAILABLE: &str = "AGT-E016";
+
+/// The refusal of RDP on an agent that does not link the driver.
+pub(crate) fn unavailable() -> String {
+    format!(
+        "[{RDP_UNAVAILABLE}] RDP non pris en charge sur cet agent : seul l'agent Windows \
+         sert les sessions RDP (ADR-0019) ; retirez [agent.rdp] ou installez un agent Windows"
+    )
+}
 
 fn fail(text: &str) -> ExitCode {
     #[allow(clippy::print_stderr, reason = "the command reports on the console")]
@@ -45,6 +56,9 @@ fn secret(stdin: bool) -> Result<SecretString, String> {
 
 /// `ostena agent rdp-secret set --account <account>`.
 pub(crate) fn set(config: &Path, account: &str, stdin: bool) -> ExitCode {
+    if cfg!(not(all(windows, feature = "rdp"))) {
+        return fail(&unavailable());
+    }
     let loaded = match crate::agent::read(config) {
         Ok(c) => c,
         Err(e) => return fail(&e),
@@ -82,13 +96,6 @@ pub(crate) fn set(config: &Path, account: &str, stdin: bool) -> ExitCode {
                     "Secret du compte « {account} » écrit dans {}.",
                     path.display()
                 );
-                if cfg!(target_os = "linux") && protection == Protection::Platform {
-                    println!(
-                        "systemd le déchiffre au démarrage du service \
-                         (LoadCredentialEncrypted=rdp:{}) : redémarrez l'agent.",
-                        rdp.accounts_dir.display()
-                    );
-                }
             }
             tracing::info!(
                 event = "agent.rdp_secret_written",

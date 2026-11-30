@@ -25,7 +25,7 @@ mod sessions;
 mod setup;
 #[cfg(feature = "ssh")]
 mod ssh;
-#[cfg(feature = "rdp")]
+#[cfg(all(windows, feature = "rdp"))]
 mod web_rdp;
 #[cfg(feature = "ssh")]
 mod web_ssh;

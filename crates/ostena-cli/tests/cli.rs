@@ -343,14 +343,13 @@ fn agent_setup_accepts_empty_values() {
 }
 
 /// `agent_config` with an `[agent.rdp]` section whose secrets are in clear
-/// (development) and the given `[rdp]` handling of Windows sessions.
-fn rdp_agent_config(name: &str, sessions: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+/// (development).
+fn rdp_agent_config(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let (dir, file) = agent_config(name, "development");
     let accounts = dir.join("rdp-accounts");
     std::fs::create_dir_all(&accounts).unwrap();
     let text = format!(
-        "{}\n[agent.rdp]\naccounts_dir = \"{}\"\nsecret_storage = \"plain\"\n\
-         \n[rdp]\ndisconnected_sessions = \"{sessions}\"\n",
+        "{}\n[agent.rdp]\naccounts_dir = \"{}\"\nsecret_storage = \"plain\"\n",
         std::fs::read_to_string(&file).unwrap(),
         accounts.display().to_string().replace('\\', "\\\\"),
     );
@@ -358,36 +357,38 @@ fn rdp_agent_config(name: &str, sessions: &str) -> (std::path::PathBuf, std::pat
     (dir, file)
 }
 
-/// The secret of an account is read from the standard input, never from the
-/// command line, and written to the file named after the account.
-#[test]
-fn rdp_secret_set_reads_the_standard_input() {
+/// `ostena agent rdp-secret set --stdin` with `secret` on its standard input.
+fn rdp_secret_set(file: &std::path::Path, account: &str, secret: &[u8]) -> std::process::Output {
     use std::io::Write as _;
     use std::process::Stdio;
-    let (dir, file) = rdp_agent_config("rdp-secret", "keep");
     let mut child = Command::new(env!("CARGO_BIN_EXE_ostena"))
         .args([
             "agent",
             "rdp-secret",
             "set",
             "--account",
-            r"CORP\Adm-Srv01",
+            account,
             "--stdin",
         ])
         .arg("--config")
-        .arg(&file)
+        .arg(file)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("binary must run");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"Secret-du-compte\n")
         .unwrap();
-    let output = child.wait_with_output().unwrap();
+    // The command may refuse before reading.
+    let _ = child.stdin.take().unwrap().write_all(secret);
+    child.wait_with_output().unwrap()
+}
+
+/// The secret of an account is read from the standard input, never from the
+/// command line, and written to the file named after the account.
+#[cfg(windows)]
+#[test]
+fn rdp_secret_set_reads_the_standard_input() {
+    let (dir, file) = rdp_agent_config("rdp-secret");
+    let output = rdp_secret_set(&file, r"CORP\Adm-Srv01", b"Secret-du-compte\n");
     assert!(output.status.success(), "{output:?}");
     let written = dir.join("rdp-accounts").join("corp%5cadm-srv01.cred");
     assert_eq!(std::fs::read(&written).unwrap(), b"Secret-du-compte");
@@ -397,35 +398,40 @@ fn rdp_secret_set_reads_the_standard_input() {
 }
 
 /// Without `[agent.rdp]`, the command does not know where to write.
+#[cfg(windows)]
 #[test]
 fn rdp_secret_set_needs_the_rdp_section() {
     let (dir, file) = agent_config("rdp-secret-none", "development");
-    let output = Command::new(env!("CARGO_BIN_EXE_ostena"))
-        .args([
-            "agent",
-            "rdp-secret",
-            "set",
-            "--account",
-            "admin",
-            "--stdin",
-        ])
-        .arg("--config")
-        .arg(&file)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("binary must run");
+    let output = rdp_secret_set(&file, "admin", b"x\n");
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("[agent.rdp]"), "{stderr}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A Debian agent cannot log the Windows sessions off (ADR-0026): with
-/// `[agent.rdp]` and `logoff`, it refuses to start (AGT-E016).
+/// RDP is served by the Windows agent only (ADR-0019, decision of
+/// 2026-11-30): elsewhere, the command refuses and writes nothing.
 #[cfg(not(windows))]
 #[test]
-fn a_debian_agent_refuses_rdp_with_logoff() {
-    let (dir, file) = rdp_agent_config("rdp-debian", "logoff");
+fn rdp_secret_set_is_refused_off_windows() {
+    let (dir, file) = rdp_agent_config("rdp-secret-linux");
+    let output = rdp_secret_set(&file, "admin", b"x\n");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("AGT-E016"), "{stderr}");
+    assert_eq!(
+        std::fs::read_dir(dir.join("rdp-accounts")).unwrap().count(),
+        0
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The Linux agent does not link the RDP driver: with `[agent.rdp]`, it
+/// refuses to start (AGT-E016).
+#[cfg(not(windows))]
+#[test]
+fn a_linux_agent_refuses_rdp() {
+    let (dir, file) = rdp_agent_config("rdp-linux");
     let output = Command::new(env!("CARGO_BIN_EXE_ostena"))
         .args(["agent", "run", "--config"])
         .arg(&file)

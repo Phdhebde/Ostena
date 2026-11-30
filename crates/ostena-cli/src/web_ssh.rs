@@ -139,7 +139,7 @@ impl WebSsh {
 #[derive(Clone, Default)]
 pub(crate) struct Drivers {
     pub ssh: Option<WebSsh>,
-    #[cfg(feature = "rdp")]
+    #[cfg(all(windows, feature = "rdp"))]
     pub rdp: Option<crate::web_rdp::WebRdp>,
 }
 
@@ -147,7 +147,7 @@ impl BrowserDriver for Drivers {
     fn serves(&self, protocol: Protocol) -> bool {
         match protocol {
             Protocol::Ssh => self.ssh.is_some(),
-            #[cfg(feature = "rdp")]
+            #[cfg(all(windows, feature = "rdp"))]
             Protocol::Rdp => self.rdp.is_some(),
             _ => false,
         }
@@ -159,7 +159,7 @@ impl BrowserDriver for Drivers {
                 Some(ssh) => ssh.run(session, channel).await,
                 None => ended("protocole non servi dans le navigateur"),
             },
-            #[cfg(feature = "rdp")]
+            #[cfg(all(windows, feature = "rdp"))]
             Protocol::Rdp => match &self.rdp {
                 Some(rdp) => rdp.run(session, channel).await,
                 None => ended("protocole non servi dans le navigateur"),

@@ -830,7 +830,7 @@ impl SshService {
 
     /// The session manager of the agent, shared with the RDP sessions of
     /// the portal (ADR-0018).
-    #[cfg(feature = "rdp")]
+    #[cfg(all(windows, feature = "rdp"))]
     pub(crate) fn sessions_manager(&self) -> ostena_session::SessionManager {
         self.web.sessions.clone()
     }

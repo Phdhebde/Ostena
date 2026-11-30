@@ -1,8 +1,8 @@
 # ADR-0019 : Driver RDP et passthrough vers le navigateur
 
-- **Statut** : Accepté. L'écart cryptographique propre à RDP et le profil TLS des cibles Windows sont décidés (amendement de l'ADR-0009 du 2026-11-26, PR 7). L'écart d'empreinte est accepté à +2,42 Mio (décision du 2026-11-26), mais la mesure au raccordement le dépasse (+2,78 Mio, section 11) et le stockage des secrets des comptes de ressource sur l'agent est décidé (décision du 2026-11-30) : voir « Points à trancher ». Mise en œuvre : sections 9 (PR 7), 10 (PR 13a et 13b) et 11 (PR 13c, raccordement).
+- **Statut** : Accepté. L'écart cryptographique propre à RDP et le profil TLS des cibles Windows sont décidés (amendement de l'ADR-0009 du 2026-11-26, PR 7). L'écart d'empreinte est tranché : RDP n'est lié qu'à l'agent Windows (décision du 2026-11-30, section 11), et le stockage des secrets des comptes de ressource sur l'agent est décidé (décision du 2026-11-30) : voir « Points à trancher ». Mise en œuvre : sections 9 (PR 7), 10 (PR 13a et 13b) et 11 (PR 13c, raccordement).
 - **Date** : 2026-11-26
-- **Révisé** : 2026-11-30 — décisions sur l'empreinte et les secrets des comptes ; raccordement à l'agent (section 11)
+- **Révisé** : 2026-11-30 — décisions sur l'empreinte (RDP dans l'agent Windows seul) et les secrets des comptes ; raccordement à l'agent (section 11)
 
 ## Contexte
 
@@ -375,13 +375,20 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 
 ### 11. Mise en œuvre (PR 13c) : raccordement à l'agent
 
-**Décision d'empreinte (responsable du projet, 2026-11-26).** +2,42 Mio acceptés sur le binaire de l'agent. `ostena-rdp` est lié au binaire `ostena` (fonctionnalité `rdp` d'`ostena-cli`, active par défaut) ; `xtask check-release` refuse un binaire de release qui ne le lie pas. Mesure au raccordement (2026-11-30, Linux, release, binaires `ostena` construits avec SSH seul puis avec SSH et RDP) : 15 542 912 → 18 453 304 octets, soit **+2 910 392 octets (+2,78 Mio)**, 14,9 % au-delà des +2,42 Mio acceptés. L'écart vient de ce que la PR 7 ne liait que la séquence de connexion et la boucle de session : le passthrough graphique des PR 13a et 13b (ZGFX, DRDYNVC, EGFX, bitmaps, pont navigateur, PDU d'`ironrdp-dvc` et d'`ironrdp-egfx`) et le raccordement s'y ajoutent. **Au-delà de la marge de 10 % : décision du responsable du projet attendue avant fusion.** Mémoire résidente au repos (`xtask footprint`) : l'agent avec SSH et RDP prend de +4,39 à +5,02 Mio de plus que l'agent sans l'un ni l'autre, au-dessus du plafond SSH seul de 2,75 Mio ; `xtask footprint` doit recevoir un plafond propre à RDP, à fixer avec la même décision.
+**Empreinte : décisions du responsable du projet.**
+
+- **2026-11-26** : +2,42 Mio acceptés sur le binaire de l'agent, sur la mesure de la PR 7.
+- **Mesure au raccordement** (2026-11-30, Linux, release, binaires `ostena` avec SSH seul puis avec SSH et RDP) : 15 542 912 → 18 453 304 octets, soit **+2 910 392 octets (+2,78 Mio)**, 14,9 % au-delà. La PR 7 ne liait que la séquence de connexion et la boucle de session ; s'y ajoutent le passthrough graphique des PR 13a et 13b (ZGFX, DRDYNVC, EGFX, bitmaps, pont navigateur, PDU d'`ironrdp-dvc` et d'`ironrdp-egfx`) et le raccordement. Mémoire résidente au repos : de +4,39 à +5,02 Mio pour SSH et RDP ensemble, au-dessus du plafond de SSH seul (2,75 Mio).
+- **2026-11-30, 14 h 14 UTC : RDP n'est lié qu'à l'agent Windows.** Environ +2,8 Mio de binaire et environ +5 Mio de mémoire résidente au repos sont acceptés pour l'agent Windows. L'agent Debian ne lie pas `ostena-rdp` : son binaire ne bouge pas, et son plafond (SSH seul) non plus.
+- **Mise en œuvre** : `ostena-rdp` est une dépendance `[target.'cfg(windows)'.dependencies]` d'`ostena-cli`, derrière la fonctionnalité `rdp` active par défaut (désactivée seulement pour les références de `xtask footprint`). `xtask check-release` exige le driver dans le binaire Windows et refuse un binaire Linux qui le lie (repère : l'événement `agent.rdp_started`). `xtask footprint` mesure sous Windows trois agents (sans SSH ni RDP, SSH seul, SSH et RDP) et borne le coût de RDP au repos par rapport à l'agent SSH seul (`RDP_ACCEPTED_BYTES`, mesure de la CI plus 10 %).
+- **Mesure Windows** : WINDOWS_PLACEHOLDER
+- Le core, Linux, ne dépend pas d'`ostena-rdp` : il n'en a besoin que des types de `session_params.rdp` (raccordement du core : PR 13c, partie b).
 
 **Décision sur les secrets des comptes de ressource (responsable du projet, 2026-11-30).** En attendant le coffre-fort : un fichier par compte sur l'agent, lisible par le seul service, chiffré au repos.
 
 - Module `ostena_platform::account_secrets` ; dossier `agent.rdp.accounts_dir`, un fichier `<compte>.cred` dont le nom est dérivé du compte (minuscules, tout octet hors de `[a-z0-9._@-]` écrit `%XX`, jamais de point initial). Écriture dans un fichier temporaire du même dossier puis renommage ; secret de 1 024 octets au plus.
 - **Windows** : DPAPI portée machine (`CryptProtectData` avec `CRYPTPROTECT_LOCAL_MACHINE`), entropie = nom du fichier, pour qu'un fichier renommé ne serve pas un autre compte. Les blocs `unsafe` ont leur commentaire `SAFETY` et le test `dpapi_round_trip_is_bound_to_the_name` (ADR-0007).
-- **Debian** : `systemd-creds encrypt --with-key=tpm2` (comme `CFG-P011` à `P013`), nom du credential `rdp_<fichier>` intégré et vérifié par systemd ; l'unité porte `LoadCredentialEncrypted=rdp:<accounts_dir>` et l'agent lit `$CREDENTIALS_DIRECTORY/rdp_<fichier>`. L'unité a `PrivateDevices=yes` : l'agent ne touche pas au TPM. La clé de l'hôte (`--with-key=auto`) n'est admise qu'en développement.
+- **Debian** : sans objet en M2 (RDP n'est lié qu'à l'agent Windows). Le module garde l'implémentation prévue par la décision, testée sous Linux, pour le jour où l'agent Debian servira RDP : `systemd-creds encrypt --with-key=tpm2` (comme `CFG-P011` à `P013`), nom du credential `rdp_<fichier>` intégré et vérifié par systemd, lu dans `$CREDENTIALS_DIRECTORY` (`LoadCredentialEncrypted=rdp:<accounts_dir>`) ; la clé de l'hôte n'est admise qu'en développement.
 - Le secret est lu à l'ouverture de chaque session dans un `SecretString`, passé à CredSSP et effacé à la fin de l'authentification ; il n'est ni mis en cache ni journalisé.
 - `ostena agent rdp-secret set --account <compte> [--stdin]` dépose ou change le secret : saisi deux fois sans écho, ou une ligne de l'entrée standard pour un script ; jamais sur la ligne de commande. Événement `agent.rdp_secret_written`.
 - `agent.rdp.secret_storage = "plain"` (fichier en clair protégé par ses droits) n'existe que pour le développement : `CFG-P027` en production. Les droits du dossier et des fichiers sont contrôlés comme ceux de la clé de l'agent (`CFG-P008`).
@@ -390,7 +397,7 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 
 - Section `[agent.rdp]` (`CFG-V022`) : `accounts_dir`, `secret_storage`, `workstation`, `connect_timeout_secs`, royaumes Kerberos et leurs KDC. Les KDC sont épinglés par le contrôle de périmètre à chaque session (`rdp.kdc_refused` sinon), comme la cible.
 - Le driver est construit au démarrage (`agent.rdp_started`, `AGT-E017` en cas d'échec) ; la validation des certificats vient de `[rdp]` (`pinned` ou `pki`). Une clé d'identité HMAC propre à l'agent (`rdp_identity_key`, dans le dossier d'état) dérive l'identité du client présentée à chaque cible (nom et identifiant matériel, licences).
-- **Agent Debian** : il ne sait pas fermer les sessions Windows (ADR-0026). Avec `[agent.rdp]`, il refuse de démarrer en production (`AGT-E016`) ; en développement il n'est admis qu'avec `rdp.disconnected_sessions = "keep"` (`CFG-P022`), pour les tests de bout en bout.
+- **Agent Debian** : il ne lie pas le driver (et ne saurait pas fermer les sessions Windows, ADR-0026). Avec `[agent.rdp]`, il refuse de démarrer (`AGT-E016`, « RDP non pris en charge sur cet agent ») ; `ostena agent rdp-secret set` y refuse de même. Une session RDP qui lui parviendrait quand même est refusée par le tunnel avant tout accès à la cible (`GTW-E006`, protocole non servi par cet agent).
 - Session navigateur : les paramètres de l'ADR-0019 (`RdpSessionParams`) arrivent du core dans `SessionParams.rdp` (objet JSON borné à 32 Kio, exigé pour RDP et interdit aux autres protocoles), analysés en mode strict par l'agent (`RDP-E017` sinon). La session compte dans les quotas `agent.sessions`, avec le même délai d'inactivité (chaque entrée du navigateur la rafraîchit) et la durée maximale du grant. À la fin, l'agent ferme la session Windows (ADR-0026). Événements `rdp.web_refused`, `rdp.web_ended` (octets, entrées relayées, p99 de la latence ajoutée par l'agent).
 - AVC444 n'est pas annoncé : le portail ne le décode pas.
 
@@ -400,7 +407,7 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 - L'agent ne décode aucune image : faible coût CPU, pas de tampon d'image, latence de l'agent bornée par la validation. Le décodage et sa variabilité sont dans le navigateur ; un navigateur sans décodage H.264 matériel paie plus cher, ou tombe en tuiles.
 - Le core devient l'enregistreur des sessions RDP par navigateur et porte la charge d'écriture des vidéos.
 - Environ 65 crates de plus, deux versions préliminaires ou figées (`picky` rc, tout IronRDP en `=`), du code natif (`libz-sys`) et `dlopen` importé tant que le correctif amont `scard` n'est pas accepté. Les montées de version d'IronRDP seront fréquentes et cassantes.
-- L'empreinte du binaire augmente de 2 à 2,8 Mo : +2,42 Mio acceptés le 2026-11-26 (section 11).
+- L'empreinte du binaire Windows augmente d'environ 2,8 Mio ; le binaire Linux ne bouge pas (section 11).
 - L'évaluateur CSPN devra examiner un deuxième écart cryptographique, plus large que celui de SSH, imposé par le protocole.
 
 ### Limites connues
@@ -417,4 +424,4 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 1. **Écart cryptographique RDP** dans l'ADR-0009 (tableau ci-dessus), avec l'admission de `des` par `picky` et `picky-krb`.
 2. **Profil TLS vers les cibles** (TLS 1.2 admis, ECDHE sans ML-KEM, RSA 2048).
 3. **Tranché le 2026-11-30** (section 11) : fichier par compte, lisible par le seul service, chiffré au repos (DPAPI portée machine sous Windows, `systemd-creds` lié au TPM sous Debian). Question posée : **secrets des comptes de ressource sur l'agent** avant le coffre-fort (fichier protégé par les droits, comme la clé SSH de l'agent), ou attente du coffre-fort pour la délégation et le Restricted Admin seulement avec des comptes dont le secret est géré autrement.
-4. **Tranché le 2026-11-26** (section 11) : +2,42 Mio acceptés ; **à reprendre** : +2,78 Mio mesurés au raccordement, et un plafond de mémoire résidente propre à RDP pour `xtask footprint`. Question posée : **écart d'empreinte** du binaire, une fois remesuré dans la PR 7.
+4. **Tranché le 2026-11-30** (section 11) : RDP lié au seul agent Windows, environ +2,8 Mio de binaire et +5 Mio résidents acceptés (+2,42 Mio acceptés le 2026-11-26 sur la mesure de la PR 7, dépassés au raccordement). Question posée : **écart d'empreinte** du binaire, une fois remesuré dans la PR 7.

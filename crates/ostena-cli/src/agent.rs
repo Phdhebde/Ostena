@@ -421,29 +421,16 @@ struct Running {
     journal: Arc<FileReplayStore>,
 }
 
-/// Whether this binary and this platform serve the sections of `agent`:
-/// a build for the footprint has neither SSH nor RDP, a Debian agent
-/// refuses RDP in M2 (ADR-0026).
-#[cfg_attr(not(feature = "rdp"), allow(unused_variables, reason = "RDP only"))]
-fn binary_serves(agent: &AgentConfig, config: &Config) -> bool {
-    if cfg!(not(feature = "rdp")) && agent.rdp.is_some() {
+/// Whether this binary serves the sections of `agent`: a build for the
+/// footprint has neither SSH nor RDP, and RDP is linked into the Windows
+/// agent only (ADR-0019, decision of 2026-11-30).
+fn binary_serves(agent: &AgentConfig) -> bool {
+    if cfg!(not(all(windows, feature = "rdp"))) && agent.rdp.is_some() {
         tracing::error!(
             event = "agent.config_refused",
-            "[agent.rdp] présent, mais ce binaire est construit sans RDP (mesure d'empreinte \
-             seulement) : utilisez le binaire de release"
-        );
-        return false;
-    }
-    // A Debian agent refuses RDP in M2 (ADR-0026): before anything starts.
-    #[cfg(feature = "rdp")]
-    if agent.rdp.is_some()
-        && let Err(e) =
-            crate::web_rdp::platform_allows(config.mode, config.rdp.disconnected_sessions)
-    {
-        tracing::error!(
-            event = "agent.config_refused",
-            code = crate::web_rdp::RDP_UNAVAILABLE,
-            "{e}"
+            code = crate::rdp_secret::RDP_UNAVAILABLE,
+            "{}",
+            crate::rdp_secret::unavailable()
         );
         return false;
     }
@@ -482,7 +469,7 @@ fn agent_main(config_path: &Path, stop: StopSource, ready: Box<dyn FnOnce() + Se
         );
         return 1;
     };
-    if !binary_serves(&agent, &loaded.config) {
+    if !binary_serves(&agent) {
         return 1;
     }
     let journal = match FileReplayStore::open(&agent.replay_journal) {
@@ -690,7 +677,7 @@ async fn serve_until_stopped(
     };
     // The RDP sessions of the portal (ADR-0019), in the manager of the SSH
     // server when it runs: the same quotas for every protocol (ADR-0018).
-    #[cfg(feature = "rdp")]
+    #[cfg(all(windows, feature = "rdp"))]
     let rdp_sessions = ssh.as_ref().map_or_else(
         || {
             let bounds = agent.session_bounds();
@@ -706,7 +693,7 @@ async fn serve_until_stopped(
         },
         crate::ssh::SshService::sessions_manager,
     );
-    #[cfg(feature = "rdp")]
+    #[cfg(all(windows, feature = "rdp"))]
     let rdp = match crate::web_rdp::start(loaded, agent, info.gateway.clone(), rdp_sessions.clone())
     {
         Ok(rdp) => rdp,
@@ -723,7 +710,7 @@ async fn serve_until_stopped(
     #[cfg(feature = "ssh")]
     let drivers = crate::web_ssh::Drivers {
         ssh: ssh.as_ref().map(crate::ssh::SshService::web),
-        #[cfg(feature = "rdp")]
+        #[cfg(all(windows, feature = "rdp"))]
         rdp,
     };
     #[cfg(not(feature = "ssh"))]
@@ -768,12 +755,12 @@ async fn serve_until_stopped(
         // The RDP sessions: their manager is the SSH one when it runs
         // (stopped with it), else their own; each logs its Windows session
         // off (ADR-0026) within the grace.
-        #[cfg(feature = "rdp")]
+        #[cfg(all(windows, feature = "rdp"))]
         let rdp = async {
             rdp_sessions.shutdown();
             let _ = tokio::time::timeout_at(deadline.into(), rdp_sessions.drained()).await;
         };
-        #[cfg(not(feature = "rdp"))]
+        #[cfg(not(all(windows, feature = "rdp")))]
         let rdp = async {};
         tokio::join!(ssh, rdp, info.sessions.shutdown(grace)).2
     };
