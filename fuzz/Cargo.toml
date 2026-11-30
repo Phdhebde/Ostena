@@ -208,6 +208,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rdp_drdynvc"
+path = "fuzz_targets/rdp_drdynvc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_egfx"
+path = "fuzz_targets/rdp_egfx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "rdp_license"
 path = "fuzz_targets/rdp_license.rs"
 test = false

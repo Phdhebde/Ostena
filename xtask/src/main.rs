@@ -977,6 +977,8 @@ const FUZZ_TARGETS: [&str; 29] = [
     "rdp_license",
     "rdp_session",
     "rdp_smb_negotiate",
+    "rdp_egfx",
+    "rdp_drdynvc",
     "ldap_message",
     "ldap_filter",
     "ws_frame",

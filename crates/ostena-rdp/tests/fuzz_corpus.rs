@@ -72,6 +72,117 @@ fn session_seed_reaches_the_demultiplexer() {
     assert!(demux.counters().frames > 1);
 }
 
+#[test]
+fn replay_rdp_egfx_corpus() {
+    replay("rdp_egfx", ostena_rdp::fuzz::egfx);
+}
+
+#[test]
+fn replay_rdp_drdynvc_corpus() {
+    replay("rdp_drdynvc", ostena_rdp::fuzz::drdynvc);
+}
+
+/// The seed of `rdp_drdynvc` goes through the whole pipeline: both
+/// graphics messages are relayed.
+#[test]
+fn drdynvc_seed_reaches_the_graphics_pipeline() {
+    use ostena_frame::DecoderCapabilities;
+    use ostena_rdp::channels::{DRDYNVC, StaticChannels};
+    use ostena_rdp::egfx::Egfx;
+    use ostena_rdp::pipeline::{GraphicsPipeline, Output};
+
+    let data = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fuzz/corpus/rdp_drdynvc/seed-open-frames-close"),
+    )
+    .unwrap();
+    let mut pipeline = GraphicsPipeline::with_channels(
+        1002,
+        StaticChannels::with(&[(DRDYNVC, 1004)]),
+        Egfx::new(
+            DecoderCapabilities::AVC420.union(DecoderCapabilities::TILES),
+            false,
+        ),
+    )
+    .unwrap();
+    let mut rest = &data[..];
+    let mut out = Output::default();
+    while rest.len() >= 2 {
+        let len = usize::from(u16::from_le_bytes([rest[0], rest[1]]));
+        pipeline.feed(1004, &rest[2..2 + len], &mut out).unwrap();
+        rest = &rest[2 + len..];
+    }
+    assert_eq!(out.to_browser.len(), 2);
+    assert_eq!(out.to_browser[1].end_frames, [1]);
+}
+
+/// Regenerates the seeds of the graphics corpora from the generators of
+/// the tests: `cargo test -p ostena-rdp --test fuzz_corpus -- --ignored`.
+#[test]
+#[ignore = "writes files; run on demand"]
+fn write_graphics_seeds() {
+    use ironrdp_core::encode_vec;
+    use ironrdp_dvc::pdu::{
+        CapabilitiesRequestPdu, CapsVersion, ClosePdu, CreateRequestPdu, DataFirstPdu, DataPdu,
+        DrdynvcDataPdu, DrdynvcServerPdu,
+    };
+    use ironrdp_egfx::pdu::{CapabilitiesV81Flags, CapabilitySet};
+    use ironrdp_pdu::rdp::vc::{ChannelControlFlags, ChannelPduHeader};
+    use ostena_rdp::testing::egfx::{avc420_wire, confirm, create, end, start, wrap};
+
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus");
+    let prefixed = |messages: &[Vec<u8>]| {
+        let mut out = Vec::new();
+        for m in messages {
+            out.extend_from_slice(&u16::try_from(m.len()).unwrap().to_le_bytes());
+            out.extend_from_slice(m);
+        }
+        out
+    };
+    let set = CapabilitySet::V8_1 {
+        flags: CapabilitiesV81Flags::SMALL_CACHE | CapabilitiesV81Flags::AVC420_ENABLED,
+    };
+    let setup = wrap(&[confirm(&set), create(1, 64, 64)]).0;
+    let frame = wrap(&[start(1), avc420_wire(1, 64, 64), end(1)]).0;
+    let mut egfx = vec![0b101];
+    egfx.extend_from_slice(&prefixed(&[setup.clone(), frame.clone()]));
+    std::fs::create_dir_all(dir.join("rdp_egfx")).unwrap();
+    std::fs::write(dir.join("rdp_egfx/seed-avc420-frame"), &egfx).unwrap();
+
+    let chunk = |pdu: &DrdynvcServerPdu| {
+        let message = encode_vec(pdu).unwrap();
+        let mut out = encode_vec(&ChannelPduHeader {
+            length: u32::try_from(message.len()).unwrap(),
+            flags: ChannelControlFlags::FLAG_FIRST | ChannelControlFlags::FLAG_LAST,
+        })
+        .unwrap();
+        out.extend_from_slice(&message);
+        out
+    };
+    let gfx = ironrdp_egfx::CHANNEL_NAME;
+    let mut chunks = vec![
+        chunk(&DrdynvcServerPdu::Capabilities(CapabilitiesRequestPdu::new(
+            CapsVersion::V2,
+            Some([0; 4]),
+        ))),
+        chunk(&DrdynvcServerPdu::Create(CreateRequestPdu::new(5, gfx.into()))),
+        chunk(&DrdynvcServerPdu::Create(CreateRequestPdu::new(6, "cliprdr".into()))),
+        chunk(&DrdynvcServerPdu::Data(DrdynvcDataPdu::Data(DataPdu::new(5, setup)))),
+    ];
+    // The frame in two fragments.
+    let half = frame.len() / 2;
+    chunks.push(chunk(&DrdynvcServerPdu::Data(DrdynvcDataPdu::DataFirst(
+        DataFirstPdu::new(5, u32::try_from(frame.len()).unwrap(), frame[..half].to_vec()),
+    ))));
+    chunks.push(chunk(&DrdynvcServerPdu::Data(DrdynvcDataPdu::Data(DataPdu::new(
+        5,
+        frame[half..].to_vec(),
+    )))));
+    chunks.push(chunk(&DrdynvcServerPdu::Close(ClosePdu::new(6))));
+    std::fs::create_dir_all(dir.join("rdp_drdynvc")).unwrap();
+    std::fs::write(dir.join("rdp_drdynvc/seed-open-frames-close"), prefixed(&chunks)).unwrap();
+}
+
 /// Regenerates the seed inputs (identical files are then removed by hand) from what the test target sends, in clear,
 /// over a few scenarios:
 /// `cargo test -p ostena-rdp --test fuzz_corpus -- --ignored`.

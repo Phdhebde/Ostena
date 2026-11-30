@@ -79,3 +79,40 @@ pub fn session(data: &[u8]) {
 pub fn smb_negotiate(data: &[u8]) {
     let _ = crate::smb::signing_required(data);
 }
+
+/// The graphics pipeline in passthrough: the first byte chooses what the
+/// browser decodes (bits 0 to 2) and whether `AVC444` is admitted (bit 7),
+/// then each message of the graphics channel is prefixed by its length on
+/// two bytes (little endian): ZGFX, PDU validation, acknowledgements.
+pub fn egfx(data: &[u8]) {
+    crate::egfx::fuzz_messages(data);
+}
+
+/// The dynamic channels and the switch of the virtual channels: each chunk
+/// of the `drdynvc` static channel (`CHANNEL_PDU_HEADER` and data) is
+/// prefixed by its length on two bytes (little endian); the capabilities,
+/// openings, data, fragments and closings reach the graphics pipeline.
+pub fn drdynvc(data: &[u8]) {
+    use crate::channels::{DRDYNVC, StaticChannels};
+    use crate::pipeline::{GraphicsPipeline, Output};
+
+    let decoder = ostena_frame::DecoderCapabilities::AVC420
+        .union(ostena_frame::DecoderCapabilities::TILES);
+    let Ok(mut pipeline) = GraphicsPipeline::with_channels(
+        1002,
+        StaticChannels::with(&[(DRDYNVC, 1004)]),
+        crate::egfx::Egfx::new(decoder, false),
+    ) else {
+        return;
+    };
+    let mut rest = data;
+    while rest.len() >= 2 {
+        let len = usize::from(u16::from_le_bytes([rest[0], rest[1]]));
+        let end = (2 + len).min(rest.len());
+        let mut out = Output::default();
+        if pipeline.feed(1004, &rest[2..end], &mut out).is_err() {
+            return;
+        }
+        rest = &rest[end..];
+    }
+}
