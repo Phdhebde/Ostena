@@ -13,6 +13,8 @@
 //! - [`rand`] — operating system randomness;
 //! - [`hkdf`] — HKDF-SHA-256;
 //! - [`hmac`] — HMAC-SHA-256 under a 256-bit key;
+//! - [`kerberos`] — `aes256-cts-hmac-sha384-192` (RFC 8009), for the tickets
+//!   accepted by the core (SPNEGO);
 //! - [`sha256`] — digests;
 //! - [`release`] — signed release manifests (ADR-0017);
 //! - [`websocket`] — the `Sec-WebSocket-Accept` value, the only SHA-1 besides
@@ -23,6 +25,7 @@
 pub mod aead;
 pub mod hkdf;
 pub mod hmac;
+pub mod kerberos;
 pub mod p256;
 pub mod password;
 pub mod pki;
