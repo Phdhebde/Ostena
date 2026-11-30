@@ -984,4 +984,31 @@ mod tests {
         assert_eq!(d[0], 0);
         assert_eq!(d.len(), 70_000 + 10);
     }
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+        /// A signed response with one byte changed, cut, or a slice
+        /// repeated: never a panic, never accepted with another content.
+        #[test]
+        fn altered_responses_never_panic(at in 0usize..4096, byte in 0u8.., cut in 0usize..4096) {
+            let key = IssuerKey::p256();
+            let keys = [key.public()];
+            let algs = [Algorithm::Es256];
+            let doc = sign(&unsigned(Some("_req1")), "_assert1", &key, Algorithm::Es256).into_bytes();
+            let mut changed = doc.clone();
+            let at = at % changed.len();
+            changed[at] = byte;
+            let rules = rules(&keys, &algs);
+            if let Ok(a) = validate_response(&changed, &rules, NOW) {
+                // Only a change the canonical form ignores may pass.
+                proptest::prop_assert_eq!(a.name_id, "nid-1");
+                proptest::prop_assert_eq!(a.groups, ["admins", "users"]);
+            }
+            let cut = cut % doc.len();
+            proptest::prop_assert!(validate_response(&doc[..cut], &rules, NOW).is_err());
+            let _ = validate_logout_request(&changed, &rules, NOW);
+            let mut doubled = doc[..at].to_vec();
+            doubled.extend_from_slice(&doc[cut..]);
+            let _ = validate_response(&doubled, &rules, NOW);
+        }
+    }
 }
