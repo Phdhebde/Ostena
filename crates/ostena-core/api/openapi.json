@@ -247,6 +247,85 @@
         }
       }
     },
+    "/api/v1/session/negotiate": {
+      "post": {
+        "operationId": "negotiate",
+        "summary": "Connexion Kerberos (SPNEGO) : ticket du navigateur et code TOTP.",
+        "description": "Le premier facteur est le ticket Kerberos de l'en-tête `Authorization: Negotiate` (RFC 4559), d'un royaume de `[[core.identity.kerberos]]` ; il désigne l'utilisateur `source/identifiant` de l'annuaire lié au royaume, lu et contrôlé comme pour une connexion par mot de passe. Seul Kerberos est admis : NTLM est refusé. Sans en-tête (ou illisible), la réponse est WEB-E009 avec `WWW-Authenticate: Negotiate`, pour que le navigateur envoie son ticket ; elle ne compte pas comme tentative. Le succès pose le cookie de session comme `POST /api/v1/session` et renvoie, si le client a demandé l'authentification mutuelle, `WWW-Authenticate: Negotiate <AP-REP>`. Tout refus (ticket, compte, code) est AUTH-E001, sans dire pourquoi ; la cause (code KRB-E0nn) va à la chaîne d'audit.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": true,
+            "description": "`Negotiate <jeton SPNEGO en base64>`, 64 Kio au plus une fois décodé.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NegotiateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Session ouverte.",
+            "headers": {
+              "Set-Cookie": {
+                "$ref": "#/components/headers/SetSessionCookie"
+              },
+              "WWW-Authenticate": {
+                "description": "`Negotiate <NegTokenResp en base64>` : réponse de l'accepteur (AP-REP si l'authentification mutuelle est demandée).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "description": "WEB-E010 : ticket attendu, avec `WWW-Authenticate: Negotiate` ; ou AUTH-E001 : ticket, compte ou code refusés, sans autre détail.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "`Negotiate`, pour WEB-E010 seulement.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSite"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
     "/api/v1/openapi.json": {
       "get": {
         "operationId": "openapi",
@@ -1075,6 +1154,25 @@
         "examples": [
           {
             "password": "correct horse battery staple",
+            "totp": "654321"
+          }
+        ]
+      },
+      "NegotiateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "totp"
+        ],
+        "properties": {
+          "totp": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          }
+        },
+        "examples": [
+          {
             "totp": "654321"
           }
         ]

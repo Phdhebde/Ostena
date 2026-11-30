@@ -97,6 +97,8 @@ enum Cause {
     Changed,
     /// The stored TOTP secret cannot be opened (another key, altered row).
     Unreadable,
+    /// The Kerberos ticket is refused (its `KRB-E0nn` code).
+    Kerberos(&'static str),
 }
 
 impl Cause {
@@ -111,8 +113,34 @@ impl Cause {
             Self::Replayed => "code TOTP déjà utilisé",
             Self::Changed => "compte modifié pendant la vérification du mot de passe",
             Self::Unreadable => "secret TOTP illisible",
+            Self::Kerberos(code) => kerberos_reason(code),
         }
     }
+}
+
+/// The reason recorded for a refused Kerberos ticket, with its code.
+fn kerberos_reason(code: &str) -> &'static str {
+    match code {
+        "KRB-E001" => "ticket Kerberos refusé : jeton mal formé (KRB-E001)",
+        "KRB-E002" => "ticket Kerberos refusé : NTLM refusé (KRB-E002)",
+        "KRB-E003" => "ticket Kerberos refusé : royaume ou service inconnu (KRB-E003)",
+        "KRB-E004" => "ticket Kerberos refusé : type de chiffrement ou clé (KRB-E004)",
+        "KRB-E005" => "ticket Kerberos refusé : indéchiffrable ou altéré (KRB-E005)",
+        "KRB-E006" => "ticket Kerberos refusé : hors de sa validité (KRB-E006)",
+        "KRB-E007" => "ticket Kerberos refusé : authentifiant rejoué (KRB-E007)",
+        "KRB-E008" => "ticket Kerberos refusé : client non admis (KRB-E008)",
+        "KRB-E010" => "ticket Kerberos refusé : cache anti-rejeu plein (KRB-E010)",
+        _ => "ticket Kerberos refusé",
+    }
+}
+
+/// The first factor of a login.
+pub(crate) enum FirstFactor {
+    /// A password, checked against the stored digest or by a bind.
+    Password(SecretString),
+    /// A Kerberos ticket of the realm tied to the user's directory, already
+    /// accepted: the directory is read without a bind.
+    Kerberos,
 }
 
 enum Failure {
@@ -148,6 +176,8 @@ pub(crate) enum Opening {
         cookie_sha256: [u8; 32],
         source: IpAddr,
         session_secs: u64,
+        /// The Kerberos principal when the first factor was a ticket.
+        kerberos: Option<String>,
     },
     /// The portal, again for an open browser session: a new cookie value.
     Reauthenticate {
@@ -364,11 +394,15 @@ impl PgAuthenticator {
     /// directory: the user read from the source and applied to the core,
     /// then a bind as the user, holding a hashing slot. An unknown source
     /// or user is refused.
-    async fn phase_one(&self, username: &str, password: SecretString) -> Result<PhaseOne, Failure> {
+    async fn phase_one(&self, username: &str, factor: FirstFactor) -> Result<PhaseOne, Failure> {
         let unknown = || Failure::Refused(Cause::UnknownUser, None);
         let route = self.route(username);
         let name = route.user_name().ok_or_else(unknown)?;
         let Route::Directory(source, login) = &route else {
+            // A ticket only ever names a user of a directory.
+            let FirstFactor::Password(password) = factor else {
+                return Err(unknown());
+            };
             let (user, digest) = self.read_digest(&name).await?;
             let stored = digest.as_deref().and_then(|d| PasswordHash::parse(d).ok());
             let (password_ok, rehash) = self.derive(password, stored).await?;
@@ -385,7 +419,11 @@ impl PgAuthenticator {
         let _slot = self.hashing.acquire().await.map_err(|e| {
             Failure::Broken(CoreError::Keys(format!("vérification indisponible : {e}")))
         })?;
-        let found = identity.authenticate(source, login, &password).await?;
+        let password = match &factor {
+            FirstFactor::Password(password) => Some(password),
+            FirstFactor::Kerberos => None,
+        };
+        let found = identity.authenticate(source, login, password).await?;
         Ok(PhaseOne {
             name,
             directory: true,
@@ -455,7 +493,7 @@ impl PgAuthenticator {
     async fn decide(
         &self,
         username: &str,
-        password: SecretString,
+        factor: FirstFactor,
         totp: &SecretString,
         opening: Opening,
         peer: SocketAddr,
@@ -469,7 +507,7 @@ impl PgAuthenticator {
             digest,
             password_ok,
             rehash,
-        } = self.phase_one(username, password).await?;
+        } = self.phase_one(username, factor).await?;
         let username = name.as_str();
         let attempt = Attempt {
             user,
@@ -724,11 +762,13 @@ impl PgAuthenticator {
                 cookie_sha256,
                 source,
                 session_secs,
+                kerberos,
             } => {
                 let web = WebOpening {
                     cookie_sha256,
                     source,
                     session_secs,
+                    kerberos,
                 };
                 self.open_web(tx, s.user, s.peer, s.now, web, rehashed)
                     .await
@@ -765,6 +805,7 @@ impl PgAuthenticator {
             cookie_sha256,
             source,
             session_secs,
+            kerberos,
         } = web;
         let session = sessions::new_session_id()?;
         let expires_at = now + session_secs.clamp(60, sessions::MAX_LOGIN_SECS);
@@ -787,7 +828,19 @@ impl PgAuthenticator {
             .u64(field::EXPIRES_AT, expires_at)
             .text(field::CLIENT_ADDR, peer.to_string())
             .text(field::SOURCE, source.to_string())
-            .text(field::CHANNEL, Channel::Web.as_str());
+            .text(field::CHANNEL, Channel::Web.as_str())
+            .text(
+                field::AUTH_METHOD,
+                if kerberos.is_some() {
+                    "kerberos"
+                } else {
+                    "password"
+                },
+            );
+        let event = match &kerberos {
+            Some(principal) => event.text(field::PRINCIPAL, truncate(principal)),
+            None => event,
+        };
         self.commit_granting(tx, event).await?;
         tracing::info!(
             event = "login.succeeded",
@@ -797,6 +850,7 @@ impl PgAuthenticator {
             expires_at,
             client_addr = %peer,
             rehashed,
+            kerberos = kerberos.as_deref().unwrap_or(""),
             "session du portail ouverte"
         );
         Ok(Opened::Web)
@@ -1141,6 +1195,7 @@ struct WebOpening {
     cookie_sha256: [u8; 32],
     source: IpAddr,
     session_secs: u64,
+    kerberos: Option<String>,
 }
 
 /// A granted `ostena login`, for its certificate.
@@ -1190,14 +1245,14 @@ impl PgAuthenticator {
     pub(crate) async fn authenticate(
         &self,
         username: &str,
-        password: SecretString,
+        factor: FirstFactor,
         totp: &SecretString,
         opening: Opening,
         peer: SocketAddr,
         start: tokio::time::Instant,
     ) -> Result<Opened, ApiError> {
         let channel = opening.channel();
-        match self.decide(username, password, totp, opening, peer).await {
+        match self.decide(username, factor, totp, opening, peer).await {
             Ok(opened) => Ok(opened),
             Err(Failure::Refused(cause, user)) => {
                 self.refused(cause, user, (username, peer, channel), false);
@@ -1209,6 +1264,59 @@ impl PgAuthenticator {
             }
             Err(Failure::Broken(e)) => Err(broken(&e)),
         }
+    }
+
+    /// A portal login whose first factor is the Kerberos ticket `token`
+    /// (`Authorization: Negotiate`, ADR-0021): the ticket names
+    /// `source/identifier`, then the login goes on as for a password
+    /// (directory read without a bind, TOTP). Returns the answer token to
+    /// send back. A refused ticket is `AUTH-E001` after the refusal floor,
+    /// its `KRB-E0nn` code in `login.refused`.
+    pub(crate) async fn negotiate(
+        &self,
+        token: &[u8],
+        totp: &SecretString,
+        opening: Opening,
+        peer: SocketAddr,
+        start: tokio::time::Instant,
+    ) -> Result<(Opened, Option<Vec<u8>>), ApiError> {
+        let channel = opening.channel();
+        let realms = self
+            .identity
+            .as_ref()
+            .map_or(&[][..], |i| i.directories().kerberos());
+        let negotiated = match crate::identity::kerberos::negotiate(realms, token, unix_now()) {
+            Ok(n) => n,
+            Err(e) => {
+                self.refused(Cause::Kerberos(e.code()), None, ("", peer, channel), false);
+                return Err(self.invalid_credentials(start).await);
+            }
+        };
+        let opening = match opening {
+            Opening::Web {
+                cookie_sha256,
+                source,
+                session_secs,
+                ..
+            } => Opening::Web {
+                cookie_sha256,
+                source,
+                session_secs,
+                kerberos: Some(negotiated.principal),
+            },
+            other => other,
+        };
+        let opened = self
+            .authenticate(
+                &negotiated.username,
+                FirstFactor::Kerberos,
+                totp,
+                opening,
+                peer,
+                start,
+            )
+            .await?;
+        Ok((opened, negotiated.response))
     }
 
     /// The pool of the store.
@@ -1244,7 +1352,14 @@ impl Authenticator for PgAuthenticator {
         } = request;
         let opening = Opening::Cli { public, ttl_secs };
         match self
-            .authenticate(&username, password, &totp, opening, peer, start)
+            .authenticate(
+                &username,
+                FirstFactor::Password(password),
+                &totp,
+                opening,
+                peer,
+                start,
+            )
             .await?
         {
             Opened::Cli(response) => Ok(response),

@@ -1,4 +1,5 @@
-//! Identity sources (ADR-0021): local accounts and LDAPS directories.
+//! Identity sources (ADR-0021): local accounts and LDAPS directories, and
+//! the Kerberos realms whose tickets name users of those directories.
 //!
 //! - **Names**: a local account keeps its name (`alice`); a user of a
 //!   directory is `source/identifier` (`corp/jdupont`). The same identifier
@@ -17,6 +18,7 @@
 pub mod directory;
 pub mod federated;
 pub mod https;
+pub mod kerberos;
 pub mod oidc;
 pub mod saml;
 pub mod sync;
@@ -29,6 +31,7 @@ use ostena_common::config::{CoreIdentityConfig, LOCAL_SOURCE};
 use ostena_common::secret::SecretString;
 
 pub use directory::{DirUser, DirectorySource, IdentityError, Listing};
+pub use kerberos::{KerberosRealm, Negotiated};
 pub use sync::Identity;
 
 use crate::error::CoreError;
@@ -38,6 +41,8 @@ use crate::error::CoreError;
 pub struct Directories {
     sources: Vec<Arc<DirectorySource>>,
     default_source: Option<String>,
+    /// The Kerberos realms of the portal, each tied to a source.
+    realms: Vec<KerberosRealm>,
     /// Interval of the check of the users with an open session.
     pub check_interval: Duration,
     /// Interval of the full synchronisation.
@@ -116,12 +121,18 @@ impl Directories {
                 .map_err(|e| CoreError::Directory(e.to_string()))?;
             sources.push(Arc::new(source));
         }
+        let mut realms = Vec::with_capacity(config.kerberos.len());
+        for (i, realm) in config.kerberos.iter().enumerate() {
+            let field = format!("core.identity.kerberos[{i}]");
+            realms.push(KerberosRealm::load(&field, realm, credentials)?);
+        }
         Ok(Self::from_sources(
             sources,
             config.default_source.clone(),
             Duration::from_secs(u64::from(config.check_interval_secs)),
             Duration::from_secs(u64::from(config.sync_interval_secs)),
-        ))
+        )
+        .with_kerberos(realms))
     }
 
     /// No source: local accounts only.
@@ -139,9 +150,22 @@ impl Directories {
         Self {
             sources,
             default_source: default_source.filter(|s| s != LOCAL_SOURCE),
+            realms: Vec::new(),
             check_interval,
             sync_interval,
         }
+    }
+
+    /// The same, with the Kerberos realms `realms`.
+    #[must_use]
+    pub fn with_kerberos(mut self, realms: Vec<KerberosRealm>) -> Self {
+        self.realms = realms;
+        self
+    }
+
+    /// The Kerberos realms of the portal.
+    pub fn kerberos(&self) -> &[KerberosRealm] {
+        &self.realms
     }
 
     /// The sources.

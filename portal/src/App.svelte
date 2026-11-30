@@ -8,10 +8,12 @@
     logout,
     providerStart,
     providers,
+    requestAccess,
     secondFactor,
   } from "./api";
-  import type { Provider, SessionInfo } from "./api";
+  import type { AccessGrant, Provider, SessionInfo } from "./api";
   import { refusalMessage } from "./messages";
+  import TerminalView from "./TerminalView.svelte";
 
   let session = $state<SessionInfo | null>(null);
   let ready = $state(false);
@@ -26,6 +28,11 @@
   // A session waiting for its second factor is not open yet.
   let open = $derived(session !== null && !session.second_factor_pending);
   let clientError = $state(false);
+  let resource = $state("");
+  let account = $state("");
+  let access = $state<AccessGrant | null>(null);
+  let accessError = $state<string | null>(null);
+  let screenReader = $state(false);
 
   // The WebAssembly client, loaded once a session is open.
   $effect(() => {
@@ -68,6 +75,33 @@
     }
   }
 
+  // The screen reader mode of the terminal: a local preference.
+  const READER = "ostena.screen-reader";
+  function setReader(on: boolean) {
+    screenReader = on;
+    try {
+      window.localStorage.setItem(READER, on ? "1" : "0");
+    } catch {
+      // Storage refused: the choice holds for this page only.
+    }
+  }
+
+  async function openTerminal(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy) {
+      return;
+    }
+    busy = true;
+    accessError = null;
+    try {
+      access = await requestAccess(resource.trim(), account.trim());
+    } catch (e) {
+      accessError = codeOf(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   // The return of an identity provider: `?sso=ok` (a session may be open)
   // or `?sso_error=<code>`. The query is removed from the address at once.
   const SSO_CODE = /^[A-Z]{2,5}-E[0-9]{3}$/;
@@ -84,6 +118,11 @@
   onMount(async () => {
     const returned = ssoReturn();
     error = returned.code;
+    try {
+      screenReader = window.localStorage.getItem(READER) === "1";
+    } catch {
+      screenReader = false;
+    }
     try {
       session = hinted() || returned.back ? await currentSession() : null;
       hint(session !== null);
@@ -141,6 +180,7 @@
       const next = await logout();
       hint(false);
       session = null;
+      access = null;
       if (next !== null) {
         // The provider ends its own session too.
         window.location.assign(next);
@@ -199,6 +239,14 @@
         <button type="button" class="secondary" onclick={signOut} disabled={busy}>Annuler</button>
       </form>
     </section>
+  {:else if open && access}
+    <TerminalView
+      {access}
+      {screenReader}
+      onLeave={() => {
+        access = null;
+      }}
+    />
   {:else if session}
     <section class="card" aria-labelledby="titre-session">
       <h1 id="titre-session">Connecté</h1>
@@ -216,6 +264,53 @@
         {/if}
       </p>
       <button type="button" onclick={signOut} disabled={busy}>Se déconnecter</button>
+    </section>
+    <section class="card" aria-labelledby="titre-terminal-ssh">
+      <h2 id="titre-terminal-ssh">Terminal SSH</h2>
+      <form onsubmit={openTerminal}>
+        <div class="field">
+          <label for="resource">Ressource</label>
+          <input
+            id="resource"
+            name="resource"
+            autocapitalize="none"
+            spellcheck="false"
+            required
+            maxlength="63"
+            pattern="[a-z0-9][a-z0-9.\-]*"
+            bind:value={resource}
+            aria-describedby={accessError ? "erreur-acces" : undefined}
+          />
+        </div>
+        <div class="field">
+          <label for="account">Compte</label>
+          <input
+            id="account"
+            name="account"
+            autocapitalize="none"
+            spellcheck="false"
+            required
+            maxlength="64"
+            bind:value={account}
+            aria-describedby={accessError ? "erreur-acces" : undefined}
+          />
+        </div>
+        <div class="field check">
+          <input
+            id="screen-reader"
+            type="checkbox"
+            checked={screenReader}
+            onchange={(e) => setReader(e.currentTarget.checked)}
+          />
+          <label for="screen-reader">Mode lecteur d'écran du terminal</label>
+        </div>
+        {#if accessError}
+          <p id="erreur-acces" class="error" role="alert">
+            {refusalMessage(accessError)} <span class="code">({accessError})</span>
+          </p>
+        {/if}
+        <button type="submit" disabled={busy || clientVersion === null}>Ouvrir le terminal</button>
+      </form>
     </section>
   {:else}
     <section class="card" aria-labelledby="titre-connexion">

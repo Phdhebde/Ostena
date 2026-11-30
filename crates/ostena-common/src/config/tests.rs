@@ -2358,3 +2358,71 @@ fn p023_role_cumulation_needs_a_justification_in_production() {
     // An unknown field is refused.
     assert!(Config::from_toml_str(&format!("{CORE}\n[core.admin]\nallow = true\n")).is_err());
 }
+
+// ---------------------------------------------------------------- Kerberos realms
+
+const KERBEROS: &str = r#"
+[[core.identity.kerberos]]
+directory = "corp"
+realm = "CORP.EXAMPLE"
+service_principal = "HTTP/bastion.corp.example"
+keytab = { credential = "corp-http.keytab" }
+"#;
+
+#[test]
+fn kerberos_realms_are_read_with_safe_defaults() {
+    let c = core_with(&format!("{IDENTITY}{KERBEROS}"));
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    assert_eq!(c.tolerated(), Vec::new());
+    let identity = c.core.unwrap().identity.unwrap();
+    let realm = &identity.kerberos[0];
+    assert_eq!(realm.max_skew_secs, 300);
+    assert_eq!(realm.admitted_realms(), vec!["CORP.EXAMPLE".to_owned()]);
+}
+
+#[test]
+fn kerberos_rules() {
+    for (from, to) in [
+        ("directory = \"corp\"", "directory = \"nowhere\""),
+        ("realm = \"CORP.EXAMPLE\"", "realm = \"corp.example\""),
+        (
+            "service_principal = \"HTTP/bastion.corp.example\"",
+            "service_principal = \"HTTP/bastion.corp.example@CORP.EXAMPLE\"",
+        ),
+        (
+            "service_principal = \"HTTP/bastion.corp.example\"",
+            "service_principal = \"HTTP//x\"",
+        ),
+        (
+            "keytab = { credential = \"corp-http.keytab\" }",
+            "keytab = { credential = \"corp-http.keytab\" }\nmax_skew_secs = 3600",
+        ),
+        (
+            "keytab = { credential = \"corp-http.keytab\" }",
+            "keytab = { credential = \"corp-http.keytab\" }\nclient_realms = [\"lab\"]",
+        ),
+    ] {
+        let text = format!("{IDENTITY}{}", KERBEROS.replace(from, to));
+        assert_eq!(
+            core_codes(&core_with(&text)),
+            vec![Code::CoreIdentity],
+            "{to}"
+        );
+    }
+    // A relative keytab path.
+    let text = format!(
+        "{IDENTITY}{}",
+        KERBEROS.replace(
+            "keytab = { credential = \"corp-http.keytab\" }",
+            "keytab = { file = \"http.keytab\" }"
+        )
+    );
+    assert_eq!(core_codes(&core_with(&text)), vec![Code::RelativePath]);
+    // The same realm and principal twice.
+    let text = format!("{IDENTITY}{KERBEROS}{KERBEROS}");
+    assert_eq!(core_codes(&core_with(&text)), vec![Code::CoreIdentity]);
+    // An unknown field.
+    let text = format!("{IDENTITY}{KERBEROS}allow_ntlm = true\n");
+    assert!(Config::from_toml_str(&format!("{CORE}{text}")).is_err());
+}
