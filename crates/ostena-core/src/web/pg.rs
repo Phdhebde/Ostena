@@ -9,6 +9,7 @@
 mod saml;
 mod sso;
 mod views;
+mod webauthn;
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -20,14 +21,18 @@ use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryV
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem, LoginSessionList,
     MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest, Role,
-    SecondFactorRequest, SessionRequest,
+    SecondFactorRequest, SecondProof, SessionRequest,
+};
+use ostena_common::api::webauthn::{
+    WebAuthnChallenge, WebAuthnCreation, WebAuthnCredentialItem, WebAuthnCredentialList,
+    WebAuthnRegistration,
 };
 use ostena_common::secret::SecretBytes;
 use ostena_tunnel::{CoreTunnel, Uuid};
 
 use super::WebError;
 use super::gateway::{self, GatewayStream, Opening as StreamOpening, Relayed, Relays};
-use super::session::{InventoryChange, SessionEnd, SessionRecord, WebBackend};
+use super::session::{InventoryChange, RecordingFile, SessionEnd, SessionRecord, WebBackend};
 use super::sso::{Callback, SamlPost};
 use crate::access::{self, Refusal, WebRequest};
 use crate::api::{ApiCode, ApiError};
@@ -40,6 +45,7 @@ use crate::identity::saml::SamlProviders;
 use crate::policy::Policies;
 use crate::rate;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
+use crate::transcripts::Transcripts;
 
 /// The agents connected to the core, as the web listener sees them; the
 /// running core implements it on its tunnels.
@@ -95,6 +101,8 @@ pub struct PgWebBackend {
     oidc: Arc<OidcProviders>,
     /// The SAML providers of the portal (ADR-0021).
     saml: Arc<SamlProviders>,
+    /// The recordings of the sessions (ADR-0016, ADR-0023), for the player.
+    transcripts: Option<Arc<Transcripts>>,
 }
 
 impl PgWebBackend {
@@ -108,7 +116,15 @@ impl PgWebBackend {
             devices: rate::Limiter::new(DEVICE_REQUESTS),
             oidc: Arc::default(),
             saml: Arc::default(),
+            transcripts: None,
         }
+    }
+
+    /// The same store, serving the recordings of `transcripts`.
+    #[must_use]
+    pub fn with_transcripts(mut self, transcripts: Option<Arc<Transcripts>>) -> Self {
+        self.transcripts = transcripts;
+        self
     }
 
     /// The same store, with the OIDC providers of `[[core.identity.oidc]]`.
@@ -321,6 +337,7 @@ impl WebBackend for PgWebBackend {
             username,
             password,
             totp,
+            webauthn,
         } = request;
         let opening = Opening::Web {
             cookie_sha256,
@@ -328,11 +345,16 @@ impl WebBackend for PgWebBackend {
             session_secs,
             kerberos: None,
         };
+        let proof = match (&totp, &webauthn) {
+            (Some(code), None) => SecondProof::Totp(code),
+            (None, Some(assertion)) => SecondProof::WebAuthn(assertion),
+            _ => return Err(ApiError::invalid_credentials()),
+        };
         self.auth
             .authenticate(
                 &username,
                 FirstFactor::Password(password),
-                &totp,
+                proof,
                 opening,
                 peer,
                 start,
@@ -377,11 +399,21 @@ impl WebBackend for PgWebBackend {
             user: session.user,
             cookie_sha256,
         };
+        let ReauthenticateRequest {
+            password,
+            totp,
+            webauthn,
+        } = request;
+        let proof = match (&totp, &webauthn) {
+            (Some(code), None) => SecondProof::Totp(code),
+            (None, Some(assertion)) => SecondProof::WebAuthn(assertion),
+            _ => return Err(ApiError::invalid_credentials()),
+        };
         self.auth
             .authenticate(
                 &session.username,
-                FirstFactor::Password(request.password),
-                &request.totp,
+                FirstFactor::Password(password),
+                proof,
                 opening,
                 peer,
                 start,
@@ -446,6 +478,48 @@ impl WebBackend for PgWebBackend {
 
     fn logout_url(&self, session: &SessionRecord, origin: &str) -> Option<String> {
         self.provider_logout(session, origin)
+    }
+
+    async fn webauthn_challenge(
+        &self,
+        browser_sha256: [u8; 32],
+    ) -> Result<WebAuthnChallenge, WebError> {
+        self.assertion_challenge(browser_sha256).await
+    }
+
+    async fn webauthn_creation(
+        &self,
+        session: &SessionRecord,
+        browser_sha256: [u8; 32],
+    ) -> Result<WebAuthnCreation, WebError> {
+        self.creation_challenge(session, browser_sha256).await
+    }
+
+    async fn webauthn_register(
+        &self,
+        session: &SessionRecord,
+        registration: WebAuthnRegistration,
+        cookie_sha256: [u8; 32],
+        peer: SocketAddr,
+    ) -> Result<WebAuthnCredentialItem, WebError> {
+        self.register_credential(session, &registration, cookie_sha256, peer)
+            .await
+    }
+
+    async fn webauthn_credentials(
+        &self,
+        session: &SessionRecord,
+    ) -> Result<WebAuthnCredentialList, WebError> {
+        self.credentials(session).await
+    }
+
+    async fn webauthn_disable(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        peer: SocketAddr,
+    ) -> Result<bool, WebError> {
+        self.disable_credential(session, id, peer).await
     }
 
     async fn find(&self, cookie_sha256: [u8; 32]) -> Result<Option<SessionRecord>, ApiError> {
@@ -799,6 +873,15 @@ impl WebBackend for PgWebBackend {
         session: &SessionRecord,
     ) -> Result<AccessSessionList, ApiError> {
         self.access_sessions_of(session).await
+    }
+
+    async fn recording(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        peer: SocketAddr,
+    ) -> Result<RecordingFile, WebError> {
+        self.recording_of(session, id, peer).await
     }
 
     async fn inventory(&self) -> Result<InventoryView, WebError> {

@@ -53,7 +53,9 @@ ostena-ldap = { path = "crates/ostena-ldap" }
 ostena-platform = { path = "crates/ostena-platform" }
 ostena-policy = { path = "crates/ostena-policy" }
 ostena-rdp = { path = "crates/ostena-rdp" }
-ostena-recorder = { path = "crates/ostena-recorder" }
+# Without its sealing (`seal`), for the player of the portal in
+# WebAssembly: the crates that seal ask for it.
+ostena-recorder = { path = "crates/ostena-recorder", default-features = false }
 ostena-scope = { path = "crates/ostena-scope" }
 ostena-session = { path = "crates/ostena-session" }
 ostena-ssh = { path = "crates/ostena-ssh" }

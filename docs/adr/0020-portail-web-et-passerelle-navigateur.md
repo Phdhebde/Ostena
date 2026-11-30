@@ -184,7 +184,7 @@ report-to csp
 | `Cross-Origin-Resource-Policy` | `same-origin` |
 | `Origin-Agent-Cluster` | `?1` |
 | `X-Frame-Options` | `DENY` (navigateurs anciens ; `frame-ancestors` fait foi) |
-| `Permissions-Policy` | tout refusé (`camera=(), microphone=(), geolocation=(), usb=(), …`), sauf `clipboard-read=(self), clipboard-write=(self), fullscreen=(self), keyboard-map=(self)` |
+| `Permissions-Policy` | tout refusé (`camera=(), microphone=(), geolocation=(), usb=(), …`), sauf `clipboard-read=(self), clipboard-write=(self), fullscreen=(self), keyboard-map=(self), publickey-credentials-create=(self), publickey-credentials-get=(self)` (WebAuthn, ADR-0021) |
 | `Cache-Control` | `no-store` pour l'API et `index.html` ; `public, max-age=31536000, immutable` pour les fichiers nommés par leur empreinte |
 
 Aucun en-tête `Server`. Les journaux du core n'écrivent jamais `Cookie`, `Set-Cookie` ni `Sec-WebSocket-Protocol`.
@@ -324,6 +324,7 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 | `WEB-E009` | 401 | second facteur exigé : session ouverte par une source fédérée, en attente (ADR-0021) |
 | `WEB-E010` | 401 | ticket Kerberos attendu, avec `WWW-Authenticate: Negotiate` (ADR-0021) |
 | `WEB-E011` | 403 | authentification récente exigée d'une session ouverte par une source d'identité : aucun facteur local à redemander, reconnexion par la source (PR 16b ; parcours de la source avec la PR 15) |
+| `WEB-E012` | 422 | enregistrement non servi au lecteur : plus de 256 Mio, ou différent de son sceau (ADR-0023) |
 | `GTW-E001` | 403 | grant absent, inconnu, expiré, déjà présenté ou émis pour une autre session |
 | `GTW-E002` | 400 | sous-protocole `ostena-frame.v1` absent, ou poignée de main WebSocket invalide |
 | `GTW-E003` | 503 | aucun agent du groupe joignable |
@@ -369,7 +370,7 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 
 **Écouteur.** Plafond global de connexions (`core.web.max_connections`, 256) et par source (`core.web.connections_per_source`, 16), connexions persistantes bornées à 300 s. L'origine (`core.web.origin`) est une URL `https://` sans chemin. Les groupes TLS actifs sont journalisés au démarrage (`web.tls_groups`). Codes de configuration : `CFG-V019` (section `[core.web]` invalide), `CFG-P018` (`bind_source = false`) et `CFG-P019` (`tls_classic_fallback = true`), ces deux derniers refusés en production.
 
-**En-têtes.** Ceux du tableau plus haut, plus `Reporting-Endpoints: csp="/api/v1/csp-report"` pour la directive `report-to csp`. `Permissions-Policy` refuse aussi `publickey-credentials-create` et `publickey-credentials-get` : la PR 15 (WebAuthn) les ouvrira à `self`.
+**En-têtes.** Ceux du tableau plus haut, plus `Reporting-Endpoints: csp="/api/v1/csp-report"` pour la directive `report-to csp`. `Permissions-Policy` ouvre `publickey-credentials-create` et `publickey-credentials-get` à `self` depuis la PR 15 (WebAuthn, ADR-0021) ; tout autre contexte reste refusé.
 
 **Tests.** Le test d'énumération et les tests de la CSRF tournent sur une mémoire de sessions en processus, qui implémente le même trait que PostgreSQL (`WebBackend`) : la décision sur la session est celle de l'écouteur, quelle que soit la mémoire. Des tests contre PostgreSQL couvrent le chemin réel (connexion, ré-authentification, inactivité, changement de source, révocation par un administrateur, désactivation du compte).
 
@@ -525,7 +526,7 @@ La PR 16 est livrée en deux parties : l'API et le portail de l'utilisateur, lan
 - Lister n'ouvre rien : **aucun enregistrement d'audit** (ADR-0022) ; l'ouverture qui suit passe par `POST /api/v1/access`, décidée et auditée comme avant. Sans politique chargée : `503` `POL-E003`.
 - **Mesures** (banc `ostena-policy`, 10 000 règles, 100 000 comptes) : un catalogue de 35 000 entrées en 9,8 ms au p50 et 17 ms au p99 ; la décision reste à 0,87 µs au p99. Les comptes du PDP sont désormais un tableau trié (l'indice d'un compte est sa position, lue par le catalogue) au lieu d'une table de hachage : la politique compilée passe de 6,5 à 4,4 Mio, le pic pendant la compilation de 8,0 à 9,7 Mio (transitoire).
 
-**Sessions de l'utilisateur (`GET /api/v1/access-sessions`, session).** Les 100 dernières sessions de l'utilisateur (accès natif et portail), les plus récentes d'abord : compte, protocole, canal, ouverture, fin et sa raison, ramenée à une liste fermée (`closed`, `expired`, `idle`, `revoked`, `shutdown`, `error`, sinon `other` : le portail n'affiche aucun texte libre de l'agent), état de l'enregistrement (ADR-0016). La colonne « Rejeu » est en place ; la PR 14 la remplit.
+**Sessions de l'utilisateur (`GET /api/v1/access-sessions`, session).** Les 100 dernières sessions de l'utilisateur (accès natif et portail), les plus récentes d'abord : compte, protocole, canal, ouverture, fin et sa raison, ramenée à une liste fermée (`closed`, `expired`, `idle`, `revoked`, `shutdown`, `error`, sinon `other` : le portail n'affiche aucun texte libre de l'agent), état de l'enregistrement (ADR-0016). La colonne « Rejeu » ouvre le lecteur d'un enregistrement RDP scellé (`GET /api/v1/access-sessions/{id}/recording`, ADR-0023, § 7) ; le rejeu des transcripts SSH viendra plus tard.
 
 **Types.** Les messages sont dans `ostena_common::api::portal`, stricts comme ceux de `api::web`, fuzzés par `web_messages`, et leurs exemples de l'OpenAPI passent par eux. Les types TypeScript restent écrits à la main dans `src/api.ts` : `openapi-typescript` tirerait une quarantaine de paquets de build (analyseur OpenAPI et ses dépendances) pour une dizaine de types ; le contrat vérifié reste celui des types Rust. À revoir si l'API du portail grandit.
 

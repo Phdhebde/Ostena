@@ -12,9 +12,10 @@
 use serde::{Deserialize, Serialize};
 
 use super::login::{
-    MAX_PASSWORD, MAX_TOTP, is_account, is_resource, is_username, is_uuid, secret_from_string,
-    secret_len, secret_to_string,
+    MAX_PASSWORD, MAX_TOTP, is_account, is_resource, is_username, is_uuid, opt_secret_from_string,
+    opt_secret_to_string, secret_from_string, secret_len, secret_to_string,
 };
+use super::webauthn::WebAuthnAssertion;
 use crate::secret::SecretString;
 
 /// Largest JSON body of a request or a response.
@@ -52,11 +53,15 @@ pub(super) fn parse_json<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, Wi
     serde_json::from_slice(body).map_err(|e| WireError::Json(e.to_string()))
 }
 
-fn check_factors(password: &SecretString, totp: &SecretString) -> Result<(), WireError> {
+fn check_password(password: &SecretString) -> Result<(), WireError> {
     let password = secret_len(password);
     if password == 0 || password > MAX_PASSWORD {
         return Err(WireError::Field("password", "1 à 1024 octets"));
     }
+    Ok(())
+}
+
+fn check_totp(totp: &SecretString) -> Result<(), WireError> {
     let totp = secret_len(totp);
     if totp == 0 || totp > MAX_TOTP {
         return Err(WireError::Field("totp", "1 à 16 octets"));
@@ -64,12 +69,48 @@ fn check_factors(password: &SecretString, totp: &SecretString) -> Result<(), Wir
     Ok(())
 }
 
+/// Exactly one second factor: a TOTP code or a WebAuthn assertion.
+fn check_second(
+    totp: Option<&SecretString>,
+    webauthn: Option<&WebAuthnAssertion>,
+) -> Result<(), WireError> {
+    match (totp, webauthn) {
+        (Some(totp), None) => check_totp(totp),
+        (None, Some(assertion)) => assertion.check(),
+        _ => Err(WireError::Field(
+            "totp",
+            "un second facteur exactement : totp ou webauthn",
+        )),
+    }
+}
+
+/// The second factor of a request: a TOTP code or a WebAuthn assertion.
+#[derive(Clone, Copy)]
+pub enum SecondProof<'a> {
+    /// A TOTP code.
+    Totp(&'a SecretString),
+    /// A WebAuthn assertion.
+    WebAuthn(&'a WebAuthnAssertion),
+}
+
+fn proof<'a>(
+    totp: Option<&'a SecretString>,
+    webauthn: Option<&'a WebAuthnAssertion>,
+) -> Option<SecondProof<'a>> {
+    match (totp, webauthn) {
+        (Some(t), None) => Some(SecondProof::Totp(t)),
+        (None, Some(w)) => Some(SecondProof::WebAuthn(w)),
+        _ => None,
+    }
+}
+
 fn is_clean_text(s: &str, max_chars: usize) -> bool {
     !s.is_empty() && s.chars().count() <= max_chars && !s.chars().any(char::is_control)
 }
 
-/// Browser → core: `POST /api/v1/session`, name, password and TOTP code in
-/// one request. No `Debug`: it holds secrets.
+/// Browser → core: `POST /api/v1/session`, name, password and second
+/// factor (TOTP code or WebAuthn assertion) in one request. No `Debug`: it
+/// holds secrets.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionRequest {
@@ -81,15 +122,25 @@ pub struct SessionRequest {
         serialize_with = "secret_to_string"
     )]
     pub password: SecretString,
-    /// The TOTP code (six digits, checked by the core).
+    /// The TOTP code (six digits, checked by the core), or
     #[serde(
-        deserialize_with = "secret_from_string",
-        serialize_with = "secret_to_string"
+        default,
+        deserialize_with = "opt_secret_from_string",
+        serialize_with = "opt_secret_to_string",
+        skip_serializing_if = "Option::is_none"
     )]
-    pub totp: SecretString,
+    pub totp: Option<SecretString>,
+    /// a WebAuthn assertion (`POST /api/v1/webauthn/challenge` first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webauthn: Option<WebAuthnAssertion>,
 }
 
 impl SessionRequest {
+    /// The second factor (always one after [`Self::parse`]).
+    pub fn proof(&self) -> Option<SecondProof<'_>> {
+        proof(self.totp.as_ref(), self.webauthn.as_ref())
+    }
+
     /// Parses and checks a request body.
     ///
     /// # Errors
@@ -103,7 +154,8 @@ impl SessionRequest {
                 "[a-z0-9._-], 1 à 64 octets, commençant par une lettre ou un chiffre",
             ));
         }
-        check_factors(&request.password, &request.totp)?;
+        check_password(&request.password)?;
+        check_second(request.totp.as_ref(), request.webauthn.as_ref())?;
         Ok(request)
     }
 }
@@ -119,15 +171,25 @@ pub struct ReauthenticateRequest {
         serialize_with = "secret_to_string"
     )]
     pub password: SecretString,
-    /// The TOTP code.
+    /// The TOTP code (six digits, checked by the core), or
     #[serde(
-        deserialize_with = "secret_from_string",
-        serialize_with = "secret_to_string"
+        default,
+        deserialize_with = "opt_secret_from_string",
+        serialize_with = "opt_secret_to_string",
+        skip_serializing_if = "Option::is_none"
     )]
-    pub totp: SecretString,
+    pub totp: Option<SecretString>,
+    /// a WebAuthn assertion (`POST /api/v1/webauthn/challenge` first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webauthn: Option<WebAuthnAssertion>,
 }
 
 impl ReauthenticateRequest {
+    /// The second factor (always one after [`Self::parse`]).
+    pub fn proof(&self) -> Option<SecondProof<'_>> {
+        proof(self.totp.as_ref(), self.webauthn.as_ref())
+    }
+
     /// Parses and checks a request body.
     ///
     /// # Errors
@@ -135,26 +197,38 @@ impl ReauthenticateRequest {
     /// [`WireError`].
     pub fn parse(body: &[u8]) -> Result<Self, WireError> {
         let request: Self = parse_json(body)?;
-        check_factors(&request.password, &request.totp)?;
+        check_password(&request.password)?;
+        check_second(request.totp.as_ref(), request.webauthn.as_ref())?;
         Ok(request)
     }
 }
 
-/// Browser → core: `POST /api/v1/session/second-factor`, the TOTP code of
-/// a session opened by an identity provider (or again, for a sensitive
-/// action). No `Debug`: it holds a secret.
+/// Browser → core: `POST /api/v1/session/second-factor`, the second
+/// factor (TOTP code or WebAuthn assertion) of a session opened by an
+/// identity provider (or again, for a sensitive action). No `Debug`: it
+/// holds a secret.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecondFactorRequest {
-    /// The TOTP code.
+    /// The TOTP code (six digits, checked by the core), or
     #[serde(
-        deserialize_with = "secret_from_string",
-        serialize_with = "secret_to_string"
+        default,
+        deserialize_with = "opt_secret_from_string",
+        serialize_with = "opt_secret_to_string",
+        skip_serializing_if = "Option::is_none"
     )]
-    pub totp: SecretString,
+    pub totp: Option<SecretString>,
+    /// a WebAuthn assertion (`POST /api/v1/webauthn/challenge` first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webauthn: Option<WebAuthnAssertion>,
 }
 
 impl SecondFactorRequest {
+    /// The second factor (always one after [`Self::parse`]).
+    pub fn proof(&self) -> Option<SecondProof<'_>> {
+        proof(self.totp.as_ref(), self.webauthn.as_ref())
+    }
+
     /// Parses and checks a request body.
     ///
     /// # Errors
@@ -162,10 +236,7 @@ impl SecondFactorRequest {
     /// [`WireError`].
     pub fn parse(body: &[u8]) -> Result<Self, WireError> {
         let request: Self = parse_json(body)?;
-        let totp = secret_len(&request.totp);
-        if totp == 0 || totp > MAX_TOTP {
-            return Err(WireError::Field("totp", "1 à 16 octets"));
-        }
+        check_second(request.totp.as_ref(), request.webauthn.as_ref())?;
         Ok(request)
     }
 }
@@ -686,6 +757,7 @@ impl ErrorBody {
 ///
 /// When an accepted message does not round-trip: a finding.
 pub fn fuzz(data: &[u8]) {
+    super::webauthn::fuzz(data);
     if let Ok(r) = SessionInfo::parse(data) {
         let again = serde_json::to_vec(&r).ok();
         assert_eq!(again.and_then(|b| SessionInfo::parse(&b).ok()), Some(r));
@@ -756,6 +828,28 @@ mod tests {
         let big = vec![b' '; MAX_BODY + 1];
         assert_eq!(SessionRequest::parse(&big).err(), Some(WireError::TooLarge));
         assert!(ReauthenticateRequest::parse(br#"{"password":"pw","totp":"1"}"#).is_ok());
+        // A WebAuthn assertion instead of the TOTP code, never both.
+        let w = r#""webauthn":{"credential_id":"AAAA","client_data_json":"AAAA","authenticator_data":"AAAA","signature":"AAAA"}"#;
+        let r = SessionRequest::parse(
+            format!(r#"{{"username":"alice","password":"pw",{w}}}"#).as_bytes(),
+        )
+        .unwrap();
+        assert!(matches!(r.proof(), Some(SecondProof::WebAuthn(_))));
+        assert!(
+            SessionRequest::parse(
+                format!(r#"{{"username":"alice","password":"pw","totp":"1",{w}}}"#).as_bytes()
+            )
+            .is_err()
+        );
+        assert!(
+            ReauthenticateRequest::parse(format!(r#"{{"password":"pw",{w}}}"#).as_bytes()).is_ok()
+        );
+        let r = SecondFactorRequest::parse(format!("{{{w}}}").as_bytes()).unwrap();
+        assert!(matches!(r.proof(), Some(SecondProof::WebAuthn(_))));
+        let r = SecondFactorRequest::parse(br#"{"totp":"123456"}"#).unwrap();
+        assert!(matches!(r.proof(), Some(SecondProof::Totp(_))));
+        assert!(SecondFactorRequest::parse(b"{}").is_err());
+        assert!(SecondFactorRequest::parse(br#"{"totp":null}"#).is_err());
         assert!(ReauthenticateRequest::parse(br#"{"password":"pw"}"#).is_err());
         assert!(NegotiateRequest::parse(br#"{"totp":"123456"}"#).is_ok());
         for bad in [

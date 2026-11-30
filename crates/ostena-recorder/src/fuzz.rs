@@ -1,6 +1,7 @@
 //! Entry points shared by the cargo-fuzz targets (`fuzz/`) and the stable
 //! tests that replay their corpora. Not part of the API.
 
+#[cfg(feature = "seal")]
 use crate::cast::CastWriter;
 use crate::error::RecorderError;
 use crate::event::Frame;
@@ -70,6 +71,7 @@ pub fn decode(data: &[u8]) {
     }
 }
 
+#[cfg(feature = "seal")]
 /// The decoder, then the asciicast writer, on untrusted input. Must never
 /// panic; the file must be UTF-8 lines without any control character, and
 /// its seal must hash what was written.

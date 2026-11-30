@@ -411,7 +411,8 @@ pub(super) async fn second_factor<B: WebBackend>(
         ));
     }
     c.admit()?;
-    let request = SecondFactorRequest::parse(body).map_err(|e| WebError::body(&e))?;
+    let mut request = SecondFactorRequest::parse(body).map_err(|e| WebError::body(&e))?;
+    super::webauthn::bind(request.webauthn.as_mut(), c.headers);
     let (cookie, digest) = session::new_cookie()?;
     let record = c
         .shared
