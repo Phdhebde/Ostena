@@ -107,6 +107,8 @@ pub struct Assertion {
     pub session_index: Option<String>,
     /// The `AuthnContextClassRef`, if any.
     pub authn_context: Option<String>,
+    /// The `AuthnInstant` of the authentication, Unix seconds, if any.
+    pub authn_instant: Option<u64>,
     /// End of validity of the assertion, Unix seconds.
     pub expires_at: u64,
 }
@@ -483,6 +485,10 @@ fn read_assertion(
         .and_then(|s| s.attribute("SessionIndex"))
         .filter(|s| (1..=256).contains(&s.len()) && !s.chars().any(char::is_control))
         .map(str::to_owned);
+    let authn_instant = match authn {
+        Some(s) => instant(s, "AuthnInstant")?,
+        None => None,
+    };
     let authn_context = text_of(
         authn
             .and_then(|s| s.only(ASSERTION_NS, "AuthnContext"))
@@ -514,6 +520,7 @@ fn read_assertion(
         display_name: values(rules.display_attribute).into_iter().next(),
         groups: values(rules.groups_attribute),
         session_index,
+        authn_instant,
         authn_context,
         expires_at: not_after,
     })
@@ -621,16 +628,23 @@ fn escape(text: &str) -> String {
     out
 }
 
-/// The `AuthnRequest` of the core.
+/// The `AuthnRequest` of the core; `force_authn` asks the provider to
+/// authenticate the user again, whatever its own session (re-authentication).
 pub fn authn_request(
     id: &str,
     now: u64,
     sp_entity_id: &str,
     acs_url: &str,
     destination: &str,
+    force_authn: bool,
 ) -> String {
+    let force = if force_authn {
+        r#" ForceAuthn="true""#
+    } else {
+        ""
+    };
     format!(
-        r#"<samlp:AuthnRequest xmlns:samlp="{PROTOCOL_NS}" xmlns:saml="{ASSERTION_NS}" ID="{}" Version="2.0" IssueInstant="{}" Destination="{}" AssertionConsumerServiceURL="{}" ProtocolBinding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"><saml:Issuer>{}</saml:Issuer><samlp:NameIDPolicy Format="urn:oasis:names:tc:SAML:2.0:nameid-format:persistent" AllowCreate="true"/></samlp:AuthnRequest>"#,
+        r#"<samlp:AuthnRequest xmlns:samlp="{PROTOCOL_NS}" xmlns:saml="{ASSERTION_NS}" ID="{}" Version="2.0" IssueInstant="{}" Destination="{}" AssertionConsumerServiceURL="{}" ProtocolBinding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"{force}><saml:Issuer>{}</saml:Issuer><samlp:NameIDPolicy Format="urn:oasis:names:tc:SAML:2.0:nameid-format:persistent" AllowCreate="true"/></samlp:AuthnRequest>"#,
         escape(id),
         format_instant(now),
         escape(destination),
@@ -924,6 +938,7 @@ mod tests {
             assert_eq!(a.groups, ["admins", "users"]);
             assert_eq!(a.in_response_to.as_deref(), Some("_req1"));
             assert_eq!(a.session_index.as_deref(), Some("_session1"));
+            assert!(a.authn_instant.is_some());
             assert_eq!(a.authn_context.as_deref(), Some("urn:mfa"));
             assert_eq!(a.id, "_assert1");
             assert_eq!(a.expires_at, NOW + 300);
@@ -1053,9 +1068,13 @@ mod tests {
         );
         assert!(peek(b"<r/>").is_err());
 
-        let sent = authn_request("_r<1", NOW, SP, ACS, "https://idp.test/sso");
+        let sent = authn_request("_r<1", NOW, SP, ACS, "https://idp.test/sso", false);
         assert!(xml::parse(sent.as_bytes()).is_ok());
         assert!(sent.contains("ID=\"_r&lt;1\""));
+        assert!(!sent.contains("ForceAuthn"));
+        let forced = authn_request("_r2", NOW, SP, ACS, "https://idp.test/sso", true);
+        assert!(xml::parse(forced.as_bytes()).is_ok());
+        assert!(forced.contains(" ForceAuthn=\"true\""));
         assert!(
             xml::parse(
                 super::logout_request("_l", NOW, SP, "https://idp", "n&1", Some("s")).as_bytes()
@@ -1084,7 +1103,7 @@ mod tests {
     fn signed_redirections_verify_with_the_core_key() {
         use ostena_crypto::p256::{Signature, SigningKey};
         let (key, _) = SigningKey::generate().unwrap();
-        let sent = authn_request("_r1", NOW, SP, ACS, "https://idp.test/sso");
+        let sent = authn_request("_r1", NOW, SP, ACS, "https://idp.test/sso", false);
         for (endpoint, relay) in [
             ("https://idp.test/sso", Some("a b")),
             ("https://idp.test/sso?wa=1", None),

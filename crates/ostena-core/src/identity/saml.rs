@@ -240,15 +240,30 @@ impl SamlProvider {
     /// # Errors
     ///
     /// [`CoreError::Keys`] when the signature fails.
-    pub fn authn_url(&self, origin: &str, request_id: &str, now: u64) -> Result<String, CoreError> {
+    pub fn authn_url(
+        &self,
+        origin: &str,
+        request_id: &str,
+        now: u64,
+        force_authn: bool,
+    ) -> Result<String, CoreError> {
         let request = saml::authn_request(
             request_id,
             now,
             &self.sp_entity_id(origin),
             &Self::acs_url(origin),
             &self.sso_url,
+            force_authn,
         );
         self.redirect(&self.sso_url, "SAMLRequest", &request, None)
+    }
+
+    /// Whether `assertion` reports an authentication made at `since` or
+    /// later, within the clock tolerance (a re-authentication).
+    pub fn authenticated_since(&self, assertion: &Assertion, since: u64) -> bool {
+        assertion
+            .authn_instant
+            .is_some_and(|t| t.saturating_add(self.skew) >= since)
     }
 
     /// Checks a response (base64-decoded) at `now`: the assertion it
@@ -550,7 +565,7 @@ mod tests {
     fn redirections_carry_the_messages() {
         let key = IssuerKey::p256();
         let p = provider(&key, |_| {});
-        let url = p.authn_url(ORIGIN, "_req1", NOW).unwrap();
+        let url = p.authn_url(ORIGIN, "_req1", NOW, false).unwrap();
         assert!(!p.signs_requests() && !url.contains("Signature="));
         assert!(url.starts_with("https://idp.test/sso?SAMLRequest="));
         let out = p
@@ -585,7 +600,7 @@ mod tests {
         let _ = std::fs::remove_file(&config.idp_certificate);
         assert!(p.signs_requests());
         let urls = [
-            p.authn_url(ORIGIN, "_req1", NOW).unwrap(),
+            p.authn_url(ORIGIN, "_req1", NOW, false).unwrap(),
             p.logout_url(ORIGIN, "_l1", "nid", Some("_s1"), NOW)
                 .unwrap(),
             p.logout_response_url(ORIGIN, "_a1", "_lr1", Some("r"), NOW)
