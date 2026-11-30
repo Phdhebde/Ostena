@@ -170,10 +170,23 @@ pub(crate) fn root_reseal(root: &Path, outs: &[PathBuf]) -> ExitCode {
     result.map_or_else(|e| fail(&e), |()| ExitCode::SUCCESS)
 }
 
-/// `ostena ca key new`: a P-256 key generated where it will be used.
-pub(crate) fn key_new(key_out: &Path, public_out: &Path) -> ExitCode {
+/// `ostena ca key new`: a P-256 key generated where it will be used and,
+/// with `certificate` (file, common name, days), a self-signed certificate
+/// of it for a SAML provider.
+pub(crate) fn key_new(
+    key_out: &Path,
+    public_out: &Path,
+    certificate: Option<(&Path, &str, u32)>,
+) -> ExitCode {
     let result = (|| {
         let (key, pkcs8) = p256::SigningKey::generate().map_err(|e| e.to_string())?;
+        let self_signed = certificate
+            .map(|(out, name, days)| {
+                pki::self_signed_signing(&pkcs8, name, validity(days))
+                    .map(|cert| (out, pki::pem_certificate(&cert)))
+                    .map_err(|e| e.to_string())
+            })
+            .transpose()?;
         let pem = pki::pem_private_key(&pkcs8);
         // SECRET-EXPOSURE: written once to a new 0600 file.
         #[expect(clippy::disallowed_methods)]
@@ -182,7 +195,11 @@ pub(crate) fn key_new(key_out: &Path, public_out: &Path) -> ExitCode {
             public_out,
             pki::encode_public_key(&key.verifying_key()).as_bytes(),
             false,
-        )
+        )?;
+        if let Some((out, pem)) = self_signed {
+            create(out, pem.as_bytes(), false)?;
+        }
+        Ok::<(), String>(())
     })();
     match result {
         Ok(()) => {
@@ -196,6 +213,13 @@ pub(crate) fn key_new(key_out: &Path, public_out: &Path) -> ExitCode {
                 "Clé publique à porter à la cérémonie : {}",
                 public_out.display()
             );
+            if let Some((out, _, _)) = certificate {
+                let _ = writeln!(
+                    io::stdout(),
+                    "Certificat autosigné à déclarer chez le fournisseur SAML : {}",
+                    out.display()
+                );
+            }
             ExitCode::SUCCESS
         }
         Err(e) => fail(&e),
