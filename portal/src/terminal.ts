@@ -149,8 +149,9 @@ export async function openTerminal(
     options.onEnd({ reason, code });
   }
 
-  // Sends the queued frames while the socket keeps up; the rest waits for
-  // it to drain, so a large paste never piles up in the browser.
+  // Sends the queued frames while the socket keeps up; the rest stays in
+  // the client's queue until the socket drains: a large paste never
+  // floods the WebSocket.
   function flush() {
     if (ended || socket.readyState !== WebSocket.OPEN) {
       return;
