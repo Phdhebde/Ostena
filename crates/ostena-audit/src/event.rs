@@ -228,6 +228,13 @@ event_kinds! {
     /// An account that holds incompatible administration roles, allowed by
     /// `core.admin.allow_role_cumulation`, used one of them (best effort).
     AdminRoleCumulationUsed => "admin.role_cumulation_used",
+    /// A workstation asked for a device authorization (`ostena login
+    /// --device`, ADR-0021).
+    DeviceRequested => "device.requested",
+    /// A signed-in user approved a device authorization in the portal.
+    DeviceApproved => "device.approved",
+    /// A signed-in user denied a device authorization in the portal.
+    DeviceDenied => "device.denied",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -436,6 +443,8 @@ pub mod field {
     pub const PRINCIPAL: &str = "principal";
     /// Second factor of a login: `totp` or `radius`.
     pub const SECOND_FACTOR: &str = "second_factor";
+    /// A device authorization (`ostena login --device`), its identifier.
+    pub const DEVICE_AUTHORIZATION: &str = "device_authorization";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -538,6 +547,7 @@ pub mod field {
         AUTH_METHOD,
         PRINCIPAL,
         SECOND_FACTOR,
+        DEVICE_AUTHORIZATION,
     ];
 }
 
@@ -707,7 +717,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 84);
+        assert_eq!(names.len(), 87);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
