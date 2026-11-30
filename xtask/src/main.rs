@@ -517,6 +517,34 @@ fn footprint(args: &[String]) -> Result<()> {
             .map(|(state, core)| {
                 let reference = measure(&binaries.reference, &dir, core, None, false)?;
                 let ssh = measure(&ssh_exe, &dir, core, Some(free_port()?), false)?;
+                if core.is_none() {
+                    let probes = [
+                        (
+                            "ssh-only binary, no [agent.ssh]",
+                            measure(&ssh_exe, &dir, core, None, false)?,
+                        ),
+                        (
+                            "full binary, [agent.ssh] only",
+                            measure(&binaries.exe, &dir, core, Some(free_port()?), false)?,
+                        ),
+                        (
+                            "ssh-only binary again",
+                            measure(&ssh_exe, &dir, core, Some(free_port()?), false)?,
+                        ),
+                        (
+                            "reference again",
+                            measure(&binaries.reference, &dir, core, None, false)?,
+                        ),
+                    ];
+                    println!(
+                        "PROBE reference: {} {:?}",
+                        reference.bytes, reference.modules
+                    );
+                    println!("PROBE ssh: {} {:?}", ssh.bytes, ssh.modules);
+                    for (name, m) in &probes {
+                        println!("PROBE {name}: {} {:?}", m.bytes, m.modules);
+                    }
+                }
                 let rdp = rdp_exe
                     .as_ref()
                     .map(|exe| measure(exe, &dir, core, Some(free_port()?), true))
