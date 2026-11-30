@@ -48,6 +48,7 @@ test("catalogue : un bureau RDP se demande avec sa taille", async ({ page }, inf
   await axe(page);
   await page.getByRole("button", { name: "Retour" }).click();
   await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
-  // The browser reports the WebSocket refused before it opened (403).
-  await clean(page, [/WebSocket/, /403/]);
+  // The browser reports the WebSocket refused before it opened (403):
+  // Chromium names the WebSocket, Firefox the connection to the server.
+  await clean(page, [/WebSocket/, /403/, /establish a connection to the server at wss:/]);
 });
