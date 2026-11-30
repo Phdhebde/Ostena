@@ -1,4 +1,5 @@
-//! Reassembly of fragmented messages (display updates, clipboard data). Off
+//! Reassembly of fragmented messages (display updates, graphics PDUs,
+//! clipboard data). Off
 //! the hot path: it allocates, within a bound.
 
 use alloc::vec::Vec;
@@ -6,7 +7,7 @@ use alloc::vec::Vec;
 use crate::codec::Frame;
 use crate::error::{Code, FrameError};
 use crate::header::FrameType;
-use crate::payload::{ClipboardFormat, Codec, Payload, Rect};
+use crate::payload::{ClipboardFormat, Codec, GraphicsKind, Payload, Rect};
 
 /// What identifies a message besides its data; every fragment repeats it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +18,11 @@ pub enum Kind {
         codec: Codec,
         /// Updated area.
         rect: Rect,
+    },
+    /// Graphics PDUs (v2).
+    Graphics {
+        /// What the message carries.
+        kind: GraphicsKind,
     },
     /// Clipboard content.
     Clipboard {
@@ -75,6 +81,7 @@ impl Reassembler {
         let (kind, data) = match frame.payload {
             Payload::DisplayUpdate { codec, rect, data } => (Kind::Display { codec, rect }, data),
             Payload::ClipboardData { format, data } => (Kind::Clipboard { format }, data),
+            Payload::GraphicsPdu { kind, data } => (Kind::Graphics { kind }, data),
             _ => return Ok(None),
         };
         let (frame_type, channel, more) = (

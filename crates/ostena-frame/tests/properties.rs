@@ -12,7 +12,8 @@ use ostena_frame::payload::{
     Rect, Size, TouchInput, TouchPhase,
 };
 use ostena_frame::{
-    Class, Direction, Flags, MAX_FRAGMENT, Outgoing, Payload, Scheduler, decode_message, encode,
+    CURRENT_VERSION, Class, DecoderCapabilities, Direction, Flags, GraphicsAck, GraphicsKind,
+    MAX_FRAGMENT, Outgoing, Payload, Scheduler, decode_message, encode,
 };
 use proptest::prelude::*;
 
@@ -49,10 +50,12 @@ impl Owned {
         } else {
             &self.data
         });
-        match self.kind % 21 {
+        match self.kind % 24 {
             0 => Payload::Hello {
                 versions: b.max(1),
-                capabilities: 0,
+                capabilities: DecoderCapabilities::from_bits(u32::from(e) & 0b111)
+                    .unwrap()
+                    .bits(),
             },
             1 => Payload::HelloAck {
                 version: e % 32 + 1,
@@ -127,6 +130,27 @@ impl Owned {
                 transfer: b,
                 reason: c,
             },
+            20 => Payload::GraphicsPdu {
+                kind: if e % 2 == 0 {
+                    GraphicsKind::Egfx
+                } else {
+                    GraphicsKind::Bitmap
+                },
+                data: nonempty,
+            },
+            21 => Payload::GraphicsAck(GraphicsAck::Frame {
+                frame_id: b,
+                queue_depth: u32::from(c),
+                #[expect(clippy::cast_possible_truncation, reason = "any value")]
+                total_decoded: a as u32,
+            }),
+            22 => Payload::GraphicsAck(GraphicsAck::Qoe {
+                frame_id: b,
+                #[expect(clippy::cast_possible_truncation, reason = "any value")]
+                timestamp: a as u32,
+                time_diff_se: c,
+                time_diff_edr: d,
+            }),
             _ => Payload::ObserverPresence {
                 observers: c,
                 recording: e % 2 == 1,
@@ -171,10 +195,11 @@ fn direction_of(p: &Payload<'_>) -> Direction {
 }
 
 fn version_of(p: &Payload<'_>) -> u8 {
-    u8::from(!matches!(
-        p,
-        Payload::Hello { .. } | Payload::HelloAck { .. }
-    ))
+    if matches!(p, Payload::Hello { .. } | Payload::HelloAck { .. }) {
+        0
+    } else {
+        p.frame_type().since().clamp(1, CURRENT_VERSION)
+    }
 }
 
 fn encoded(o: &Owned, channel: u16, seq: u64) -> (Vec<u8>, Direction) {
