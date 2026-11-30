@@ -1071,16 +1071,14 @@ async fn run<B: WebBackend>(
                 .await?;
             Ok(json(StatusCode::OK, &grant))
         }
-        Handler::Catalog => {
-            let filter = ostena_common::api::portal::catalog_filter(c.query.as_deref())
-                .map_err(|e| WebError::body(&e))?;
-            let catalog = c.shared.backend.catalog(c.session()?, filter).await?;
-            Ok(json(StatusCode::OK, &catalog))
+        Handler::Catalog | Handler::AccessSessions | Handler::AdminInventory => {
+            portal_view(route.handler, &c).await
         }
-        Handler::AccessSessions => {
-            let list = c.shared.backend.access_sessions(c.session()?).await?;
-            Ok(json(StatusCode::OK, &list))
-        }
+        Handler::AdminAddResource
+        | Handler::AdminAddAccount
+        | Handler::AdminAddAccountGroup
+        | Handler::AdminAddMember
+        | Handler::AdminRemoveMember => change_inventory(route.handler, &c, body).await,
         Handler::RevokeLoginSession => {
             let request = RevokeRequest::parse(body).map_err(|e| WebError::body(&e))?;
             let id = c
@@ -1101,6 +1099,62 @@ async fn run<B: WebBackend>(
                 })
             }
         }
+    }
+}
+
+/// The changes of the inventory: `201` with the identifier of what was
+/// created, `204` for a membership.
+/// The views of the portal (ADR-0020, PR 16): reading only.
+async fn portal_view<B: WebBackend>(
+    handler: Handler,
+    c: &Context<'_, B>,
+) -> Result<Response<Full<Bytes>>, WebError> {
+    match handler {
+        Handler::Catalog => {
+            let filter = ostena_common::api::portal::catalog_filter(c.query.as_deref())
+                .map_err(|e| WebError::body(&e))?;
+            let catalog = c.shared.backend.catalog(c.session()?, filter).await?;
+            Ok(json(StatusCode::OK, &catalog))
+        }
+        Handler::AccessSessions => {
+            let list = c.shared.backend.access_sessions(c.session()?).await?;
+            Ok(json(StatusCode::OK, &list))
+        }
+        _ => Ok(json(StatusCode::OK, &c.shared.backend.inventory().await?)),
+    }
+}
+
+async fn change_inventory<B: WebBackend>(
+    handler: Handler,
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    use ostena_common::api::portal::{
+        AccountGroupMember, NewAccountGroup, NewResource, parse_account,
+    };
+    use session::InventoryChange;
+    let bad = |e: WireError| WebError::body(&e);
+    let change = match handler {
+        Handler::AdminAddResource => {
+            InventoryChange::Resource(NewResource::parse(body).map_err(bad)?)
+        }
+        Handler::AdminAddAccount => InventoryChange::Account(parse_account(body).map_err(bad)?),
+        Handler::AdminAddAccountGroup => {
+            InventoryChange::AccountGroup(NewAccountGroup::parse(body).map_err(bad)?)
+        }
+        Handler::AdminAddMember => {
+            InventoryChange::AddMember(AccountGroupMember::parse(body).map_err(bad)?)
+        }
+        _ => InventoryChange::RemoveMember(AccountGroupMember::parse(body).map_err(bad)?),
+    };
+    match c
+        .shared
+        .backend
+        .change_inventory(c.session()?, change)
+        .await?
+    {
+        Some(created) => Ok(json(StatusCode::CREATED, &created)),
+        None => Ok(empty(StatusCode::NO_CONTENT)),
     }
 }
 

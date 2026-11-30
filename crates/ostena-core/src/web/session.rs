@@ -12,7 +12,10 @@ use std::net::{IpAddr, SocketAddr};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hyper::header::{COOKIE, HeaderMap};
-use ostena_common::api::portal::{AccessSessionList, Catalog};
+use ostena_common::api::portal::{
+    AccessSessionList, AccountGroupMember, AccountRef, Catalog, Created, InventoryView,
+    NewAccountGroup, NewResource,
+};
 use ostena_common::api::web::{
     AccessGrant, AccessRequest, LoginSessionList, NegotiateRequest, ProviderList,
     ReauthenticateRequest, Role, SecondFactorRequest, SessionInfo, SessionRequest,
@@ -208,6 +211,21 @@ pub enum SessionEnd {
     SourceChanged,
 }
 
+/// A change of the inventory asked from the portal (ADR-0020, PR 16).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InventoryChange {
+    /// A resource.
+    Resource(NewResource),
+    /// An account of a resource.
+    Account(AccountRef),
+    /// A group of accounts.
+    AccountGroup(NewAccountGroup),
+    /// An account added to a group of accounts.
+    AddMember(AccountGroupMember),
+    /// An account removed from a group of accounts.
+    RemoveMember(AccountGroupMember),
+}
+
 /// The store of the browser sessions, and the authentication behind them.
 pub trait WebBackend: Send + Sync + 'static {
     /// Checks the two factors of `request` and opens a browser session of
@@ -330,6 +348,29 @@ pub trait WebBackend: Send + Sync + 'static {
     ) -> impl Future<Output = Result<AccessSessionList, ApiError>> + Send {
         let _ = session;
         std::future::ready(Ok(AccessSessionList { sessions: vec![] }))
+    }
+
+    /// The minimal inventory (`GET /api/v1/admin/inventory`, role
+    /// `admin`). A store without inventory has an empty one.
+    fn inventory(&self) -> impl Future<Output = Result<InventoryView, WebError>> + Send {
+        std::future::ready(Ok(InventoryView {
+            gateway_groups: vec![],
+            resources: vec![],
+            account_groups: vec![],
+            truncated: false,
+        }))
+    }
+
+    /// Applies `change` to the inventory for the administrator of
+    /// `session`, recorded in the audit chain; the identifier of what was
+    /// created, if anything. A store without inventory refuses (`503`).
+    fn change_inventory(
+        &self,
+        session: &SessionRecord,
+        change: InventoryChange,
+    ) -> impl Future<Output = Result<Option<Created>, WebError>> + Send {
+        let _ = (session, change);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 
     /// Opens the gateway session of `grant`, presented by `session` from

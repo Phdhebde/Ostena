@@ -98,6 +98,18 @@ pub enum Handler {
     Catalog,
     /// The sessions of the user.
     AccessSessions,
+    /// The minimal inventory, for its administration.
+    AdminInventory,
+    /// Adds a resource.
+    AdminAddResource,
+    /// Adds an account to a resource.
+    AdminAddAccount,
+    /// Creates a group of accounts.
+    AdminAddAccountGroup,
+    /// Adds an account to a group of accounts.
+    AdminAddMember,
+    /// Removes an account from a group of accounts.
+    AdminRemoveMember,
 }
 
 /// One route.
@@ -257,6 +269,56 @@ pub static ROUTES: &[Route] = &[
         "/api/v1/access-sessions",
         Access::Session,
         Handler::AccessSessions,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/inventory",
+        Access::Role(Role::Admin),
+        Handler::AdminInventory,
+    ),
+    // A change that grants needs an authentication of less than five
+    // minutes, as a revocation does; a removal only takes away.
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/resources",
+            Access::Role(Role::Admin),
+            Handler::AdminAddResource,
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/accounts",
+            Access::Role(Role::Admin),
+            Handler::AdminAddAccount,
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/account-groups",
+            Access::Role(Role::Admin),
+            Handler::AdminAddAccountGroup,
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/account-group-members",
+            Access::Role(Role::Admin),
+            Handler::AdminAddMember,
+        )
+    },
+    route(
+        Verb::Delete,
+        "/api/v1/admin/account-group-members",
+        Access::Role(Role::Admin),
+        Handler::AdminRemoveMember,
     ),
 ];
 

@@ -9,8 +9,9 @@
 use std::collections::BTreeSet;
 
 use ostena_common::api::portal::{
-    AccessSessionItem, AccessSessionList, Catalog, CatalogAccess, CatalogItem, Protocol, Recording,
-    SessionChannel, SessionEnd,
+    AccessSessionItem, AccessSessionList, AccountGroupItem, AccountGroupMember, Catalog,
+    CatalogAccess, CatalogItem, Created, InventoryView, NewAccountGroup, NewResource, Protocol,
+    Recording, ResourceItem, SessionChannel, SessionEnd, parse_account,
 };
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, Channel, ErrorBody, LoginSessionItem,
@@ -139,6 +140,40 @@ fn portal_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "Recording" => {
             serde_json::to_value(serde_json::from_slice::<Recording>(bytes).unwrap()).unwrap()
         }
+        _ => return admin_round_trip(name, bytes),
+    })
+}
+
+/// The messages of the administration of the inventory.
+fn admin_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    let view = |resources, account_groups| {
+        serde_json::to_vec(&InventoryView {
+            gateway_groups: vec!["lab".to_owned()],
+            resources,
+            account_groups,
+            truncated: false,
+        })
+        .unwrap()
+    };
+    Some(match name {
+        "InventoryView" => serde_json::to_value(InventoryView::parse(bytes).unwrap()).unwrap(),
+        "ResourceItem" => {
+            let item: ResourceItem = serde_json::from_slice(bytes).unwrap();
+            InventoryView::parse(&view(vec![item.clone()], vec![])).unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "AccountGroupItem" => {
+            let item: AccountGroupItem = serde_json::from_slice(bytes).unwrap();
+            InventoryView::parse(&view(vec![], vec![item.clone()])).unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "AccountRef" => serde_json::to_value(parse_account(bytes).unwrap()).unwrap(),
+        "NewResource" => serde_json::to_value(NewResource::parse(bytes).unwrap()).unwrap(),
+        "NewAccountGroup" => serde_json::to_value(NewAccountGroup::parse(bytes).unwrap()).unwrap(),
+        "AccountGroupMember" => {
+            serde_json::to_value(AccountGroupMember::parse(bytes).unwrap()).unwrap()
+        }
+        "Created" => serde_json::to_value(Created::parse(bytes).unwrap()).unwrap(),
         _ => return None,
     })
 }

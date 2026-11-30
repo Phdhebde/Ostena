@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use hyper::StatusCode;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
-use ostena_common::api::portal::{AccessSessionList, Catalog};
+use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView};
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem, LoginSessionList,
     MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest, Role,
@@ -25,7 +25,7 @@ use ostena_tunnel::{CoreTunnel, Uuid};
 
 use super::WebError;
 use super::gateway::{self, GatewayStream, Opening as StreamOpening, Relayed, Relays};
-use super::session::{SessionEnd, SessionRecord, WebBackend};
+use super::session::{InventoryChange, SessionEnd, SessionRecord, WebBackend};
 use super::sso::Callback;
 use crate::access::{self, Refusal, WebRequest};
 use crate::api::ApiError;
@@ -708,6 +708,18 @@ impl WebBackend for PgWebBackend {
         session: &SessionRecord,
     ) -> Result<AccessSessionList, ApiError> {
         self.access_sessions_of(session).await
+    }
+
+    async fn inventory(&self) -> Result<InventoryView, WebError> {
+        self.inventory_view().await
+    }
+
+    async fn change_inventory(
+        &self,
+        session: &SessionRecord,
+        change: InventoryChange,
+    ) -> Result<Option<Created>, WebError> {
+        self.change(session, change).await
     }
 
     async fn grant_access(
