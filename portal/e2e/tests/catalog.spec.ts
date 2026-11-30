@@ -115,12 +115,12 @@ test("seconde langue : anglais choisi, retenu, et accessible", async ({ page }, 
   await page.getByLabel("Username").fill(user.name);
   await page.getByLabel("Password").fill("not the password");
   await page.getByLabel("One-time code").fill("000000");
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("Wrong username, password or one-time code. (AUTH-E001)");
 
   await page.getByLabel("Password").fill(user.password);
   await page.getByLabel("One-time code").fill(totp(user.secret, 1));
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
   await expect(page.getByText("No authorised access.")).toBeVisible();
   for (const scheme of ["light", "dark"] as const) {

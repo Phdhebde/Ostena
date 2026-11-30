@@ -534,13 +534,16 @@ textarea {
   margin: 0;
 }
 
-.admin .reauth {
+.page .reauth {
   max-width: 28rem;
   margin: 1rem 0;
 }
 
-.admin .actions {
+.admin .actions,
+.reauth .actions,
+.keys .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.75rem;
 }
 
@@ -556,4 +559,19 @@ textarea {
   align-items: center;
   gap: 0.25rem 0.75rem;
   margin-bottom: 0.35rem;
+}
+
+/* Read by screen readers only. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.keys .card {
+  max-width: 28rem;
+  margin: 1rem 0;
 }

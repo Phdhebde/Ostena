@@ -2,28 +2,28 @@
   // The minimal administration of the inventory (ADR-0020, PR 16b), for the
   // role admin: resources, accounts, groups of accounts and their members.
   // The core audits every change; the ones that grant ask for an
-  // authentication of less than five minutes (WEB-E007): the view asks the
-  // two factors again, then retries the change once.
+  // authentication of less than five minutes (WEB-E007, WEB-E011): the view
+  // asks for it again (Reauth), then retries the change once.
   import { onMount, tick } from "svelte";
-  import { ApiError, admin, inventory, reauthenticate } from "./api";
-  import type { AccountGroupMember, InventoryView } from "./api";
+  import { admin, inventory, needsFreshAuthentication } from "./api";
+  import type { AccountGroupMember, InventoryView, SessionInfo } from "./api";
+  import Reauth from "./Reauth.svelte";
   import { refusalMessage, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
 
   interface Props {
+    session: SessionInfo;
     onFailure: (e: unknown) => string | null;
   }
-  let { onFailure }: Props = $props();
+  let { session, onFailure }: Props = $props();
 
   let view = $state<InventoryView | null>(null);
   let loading = $state(false);
   let busy = $state(false);
   let error = $state<string | null>(null);
   let done = $state<string | null>(null);
-  // The change waiting for the two factors.
+  // The change waiting for a recent authentication.
   let pending = $state<{ action: () => Promise<void>; done: Key } | null>(null);
-  let password = $state("");
-  let totp = $state("");
 
   let resource = $state({ name: "", host: "", port: 22, group: "", ssh_host_key: "" });
   let account = $state({ resource: "", account: "" });
@@ -60,10 +60,8 @@
       await load();
       return true;
     } catch (e) {
-      if (e instanceof ApiError && e.code === "WEB-E007") {
+      if (needsFreshAuthentication(e)) {
         pending = { action, done: message };
-        await tick();
-        document.getElementById("reauth-password")?.focus();
         return false;
       }
       error = onFailure(e);
@@ -73,35 +71,15 @@
     }
   }
 
-  async function confirm(event: SubmitEvent) {
-    event.preventDefault();
-    if (pending === null || busy) {
+  async function confirmed() {
+    if (pending === null) {
       return;
-    }
-    busy = true;
-    error = null;
-    try {
-      await reauthenticate(password, totp.trim());
-    } catch (e) {
-      error = onFailure(e);
-      busy = false;
-      return;
-    } finally {
-      password = "";
-      totp = "";
     }
     const { action, done: message } = pending;
     pending = null;
-    busy = false;
     await run(action, message);
     await tick();
     document.getElementById("admin-result")?.focus();
-  }
-
-  function cancel() {
-    pending = null;
-    password = "";
-    totp = "";
   }
 
   async function addResource(event: SubmitEvent) {
@@ -155,41 +133,14 @@
   {/if}
 
   {#if pending}
-    <form class="card reauth" aria-labelledby="titre-reauth" onsubmit={confirm}>
-      <h2 id="titre-reauth">{t("admin.reauth.title")}</h2>
-      <p>{t("admin.reauth.intro")}</p>
-      <div class="field">
-        <label for="reauth-password">{t("login.password")}</label>
-        <input
-          id="reauth-password"
-          type="password"
-          autocomplete="current-password"
-          required
-          maxlength="1024"
-          bind:value={password}
-        />
-      </div>
-      <div class="field">
-        <label for="reauth-totp">{t("login.totp")}</label>
-        <input
-          id="reauth-totp"
-          autocomplete="one-time-code"
-          inputmode="numeric"
-          pattern="[0-9]{'{'}6{'}'}"
-          required
-          maxlength="6"
-          bind:value={totp}
-          aria-describedby="reauth-totp-aide"
-        />
-        <p id="reauth-totp-aide" class="hint">{t("login.totpHint")}</p>
-      </div>
-      <div class="actions">
-        <button type="submit" class="inline" disabled={busy}>{t("admin.reauth.submit")}</button>
-        <button type="button" class="secondary inline" onclick={cancel} disabled={busy}>
-          {t("factor.cancel")}
-        </button>
-      </div>
-    </form>
+    <Reauth
+      {session}
+      onDone={confirmed}
+      onCancel={() => {
+        pending = null;
+      }}
+      {onFailure}
+    />
   {/if}
 
   {#if view === null}
