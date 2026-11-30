@@ -647,6 +647,16 @@ fn print_cost(state: &str, cost: &Cost, without: &Measure, with: &Measure) {
         without.modules.len(),
         with.modules.len()
     );
+    // Which libraries differ, even when another state explains them.
+    let added: Vec<&str> = with
+        .modules
+        .iter()
+        .filter(|m| !without.modules.contains(m))
+        .map(String::as_str)
+        .collect();
+    if !added.is_empty() {
+        println!("    loaded with {} in this state: {}", cost.name, added.join(", "));
+    }
 }
 
 #[expect(clippy::cast_precision_loss, reason = "display only")]
