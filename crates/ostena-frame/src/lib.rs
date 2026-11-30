@@ -3,8 +3,9 @@
 //! `no_std` + `alloc`, without dependencies: the same crate is built for the
 //! gateway and, in WebAssembly, for `ostena-web-client`.
 //!
-//! - [`header`] — the frozen 16-byte header and the v1 type table (direction,
-//!   class, maximum length, fragmentation);
+//! - [`header`] — the frozen 16-byte header and the type table (direction,
+//!   class, maximum length, fragmentation, first version): the v1 types,
+//!   and the terminal types of v2 (input, output, size);
 //! - [`payload`] — typed payloads, read in place;
 //! - [`codec`] — zero-copy, allocation-free decoding, and encoding;
 //! - [`session`] — version negotiation and receive-side state;
@@ -37,6 +38,7 @@ pub use codec::{Decoded, Frame, decode_message, decode_stream, encode};
 pub use error::{Code, FrameError};
 pub use header::{
     CURRENT_VERSION, Class, Direction, Flags, FrameType, HEADER_LEN, Header, MAX_FRAGMENT,
+    MAX_TERMINAL_INPUT,
 };
 pub use payload::Payload;
 pub use reassembly::{Message, Reassembler};

@@ -9,7 +9,7 @@
 
 use ostena_frame::payload::{
     ClipboardFormat, ClipboardFormats, Codec, FileName, KeyInput, KeyKind, Opaque, PointerInput,
-    Rect, Size, TouchInput, TouchPhase,
+    Rect, Size, TerminalSize, TouchInput, TouchPhase,
 };
 use ostena_frame::{
     Class, Direction, Flags, MAX_FRAGMENT, Outgoing, Payload, Scheduler, decode_message, encode,
@@ -49,7 +49,7 @@ impl Owned {
         } else {
             &self.data
         });
-        match self.kind % 21 {
+        match self.kind % 24 {
             0 => Payload::Hello {
                 versions: b.max(1),
                 capabilities: 0,
@@ -127,10 +127,19 @@ impl Owned {
                 transfer: b,
                 reason: c,
             },
-            _ => Payload::ObserverPresence {
+            20 => Payload::ObserverPresence {
                 observers: c,
                 recording: e % 2 == 1,
             },
+            21 => Payload::TerminalInput(Opaque::new(
+                &nonempty.as_bytes()
+                    [..nonempty.len().min(ostena_frame::header::MAX_TERMINAL_INPUT)],
+            )),
+            22 => Payload::TerminalOutput(nonempty),
+            _ => Payload::TerminalSize(TerminalSize {
+                cols: c % 10_000 + 1,
+                rows: d % 10_000 + 1,
+            }),
         }
     }
 }
@@ -171,10 +180,11 @@ fn direction_of(p: &Payload<'_>) -> Direction {
 }
 
 fn version_of(p: &Payload<'_>) -> u8 {
-    u8::from(!matches!(
-        p,
-        Payload::Hello { .. } | Payload::HelloAck { .. }
-    ))
+    if matches!(p, Payload::Hello { .. } | Payload::HelloAck { .. }) {
+        0
+    } else {
+        p.frame_type().since()
+    }
 }
 
 fn encoded(o: &Owned, channel: u16, seq: u64) -> (Vec<u8>, Direction) {
@@ -216,6 +226,17 @@ proptest! {
         let mut longer = bytes.clone();
         longer.extend_from_slice(&extra);
         prop_assert!(decode_message(&longer, d).is_err());
+    }
+
+    /// A v2 type in a frame of version 1 is refused.
+    #[test]
+    fn prop_terminal_types_need_v2(o in owned()) {
+        let p = o.payload();
+        if p.frame_type().since() == 2 {
+            let (mut bytes, d) = encoded(&o, 0, 0);
+            bytes[0] = 1;
+            prop_assert!(decode_message(&bytes, d).is_err());
+        }
     }
 
     /// A type received in the wrong direction is refused.
