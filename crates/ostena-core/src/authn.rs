@@ -224,8 +224,8 @@ pub(crate) enum Opening {
         cookie_sha256: [u8; 32],
         source: IpAddr,
         session_secs: u64,
-        /// The Kerberos principal when the first factor was a ticket.
-        kerberos: Option<String>,
+        /// The Kerberos ticket when it was the first factor.
+        kerberos: Option<KerberosLogin>,
     },
     /// The portal, again for an open browser session: a new cookie value.
     Reauthenticate {
@@ -1012,8 +1012,12 @@ impl PgAuthenticator {
                 },
             )
             .text(field::SECOND_FACTOR, second_factor);
+        // The encryption type: a SHA-1 type of Active Directory is the
+        // deviation of ADR-0009, recorded with every login it opens.
         let event = match &kerberos {
-            Some(principal) => event.text(field::PRINCIPAL, truncate(principal)),
+            Some(k) => event
+                .text(field::PRINCIPAL, truncate(&k.principal))
+                .text(field::ENCTYPE, k.enctype.clone()),
             None => event,
         };
         self.commit_granting(tx, event).await?;
@@ -1025,7 +1029,8 @@ impl PgAuthenticator {
             expires_at,
             client_addr = %peer,
             rehashed,
-            kerberos = kerberos.as_deref().unwrap_or(""),
+            kerberos = kerberos.as_ref().map_or("", |k| k.principal.as_str()),
+            enctype = kerberos.as_ref().map_or("", |k| k.enctype.as_str()),
             "session du portail ouverte"
         );
         Ok(Opened::Web)
@@ -1381,8 +1386,18 @@ struct WebOpening {
     cookie_sha256: [u8; 32],
     source: IpAddr,
     session_secs: u64,
-    kerberos: Option<String>,
+    kerberos: Option<KerberosLogin>,
     second_factor: &'static str,
+}
+
+/// A Kerberos ticket that was the first factor of a browser login, for
+/// the records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KerberosLogin {
+    /// The client principal, `name@REALM`.
+    pub(crate) principal: String,
+    /// Its encryption type (`ticket` or `ticket/session`).
+    pub(crate) enctype: String,
 }
 
 /// A granted `ostena login`, for its certificate.
@@ -1512,7 +1527,10 @@ impl PgAuthenticator {
                 cookie_sha256,
                 source,
                 session_secs,
-                kerberos: Some(negotiated.principal),
+                kerberos: Some(KerberosLogin {
+                    principal: negotiated.principal,
+                    enctype: negotiated.enctype,
+                }),
             },
             other => other,
         };

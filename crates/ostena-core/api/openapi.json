@@ -1184,6 +1184,260 @@
           }
         }
       }
+    },
+    "/api/v1/admin/inventory": {
+      "get": {
+        "operationId": "adminInventory",
+        "summary": "L'inventaire minimal : groupes de passerelles, ressources et comptes, groupes de comptes.",
+        "description": "Triés par nom, 500 éléments au plus par liste (`truncated` au-delà : les commandes du core listent tout). Lire n'est pas audité.",
+        "x-ostena-role": "admin",
+        "responses": {
+          "200": {
+            "description": "L'inventaire.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InventoryView"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/resources": {
+      "post": {
+        "operationId": "adminAddResource",
+        "summary": "Ajoute une ressource, avec la clé d'hôte SSH épinglée de la cible.",
+        "description": "L'hôte passe le contrôle de périmètre à l'ouverture ; ici il est seulement analysé. La clé est une ligne de clé publique OpenSSH ECDSA P-256 (`ssh_host_ecdsa_key.pub`) ; une valeur invalide est refusée en WEB-E006 sur le champ. Exige une authentification de moins de 5 minutes (WEB-E007). Le changement est scellé dans la chaîne d'audit avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`, comme les commandes `ostena inventory`.",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewResource"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Créé.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/InventoryNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/InventoryRefused"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/accounts": {
+      "post": {
+        "operationId": "adminAddAccount",
+        "summary": "Ajoute un compte à une ressource.",
+        "description": "Le compte reste sans droit tant qu'aucune règle ne le vise. Exige une authentification de moins de 5 minutes (WEB-E007). Le changement est scellé dans la chaîne d'audit avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`, comme les commandes `ostena inventory`.",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountRef"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Créé.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/InventoryNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/InventoryRefused"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/account-groups": {
+      "post": {
+        "operationId": "adminAddAccountGroup",
+        "summary": "Crée un groupe de comptes.",
+        "description": "Le groupe naît vide. Exige une authentification de moins de 5 minutes (WEB-E007). Le changement est scellé dans la chaîne d'audit avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`, comme les commandes `ostena inventory`.",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAccountGroup"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Créé.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/InventoryNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/InventoryRefused"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/account-group-members": {
+      "post": {
+        "operationId": "adminAddAccountGroupMember",
+        "summary": "Ajoute un compte à un groupe de comptes.",
+        "description": "Les règles qui visent le groupe s'appliquent au compte dès le rechargement de la politique. Exige une authentification de moins de 5 minutes (WEB-E007). Le changement est scellé dans la chaîne d'audit avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`, comme les commandes `ostena inventory`.",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountGroupMember"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/InventoryNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/InventoryRefused"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "adminRemoveAccountGroupMember",
+        "summary": "Retire un compte d'un groupe de comptes.",
+        "description": "Retirer ne fait que reprendre des droits : pas d'authentification récente exigée. Le changement est scellé dans la chaîne d'audit avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`, comme les commandes `ostena inventory`.",
+        "x-ostena-role": "admin",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountGroupMember"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/InventoryNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/InventoryRefused"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1287,7 +1541,7 @@
         }
       },
       "Forbidden": {
-        "description": "WEB-E004 : rôle insuffisant ; WEB-E002, WEB-E003 : voir CrossSite.",
+        "description": "WEB-E004 : rôle insuffisant ; WEB-E011 : authentification de plus de 5 minutes d'une session ouverte par une source d'identité, sans facteur local à redemander (reconnexion par la source) ; WEB-E002, WEB-E003 : voir CrossSite.",
         "content": {
           "application/json": {
             "schema": {
@@ -1418,6 +1672,36 @@
       },
       "DeviceRateLimited": {
         "description": "AUTH-E002 : plus de 5 codes essayés par cet utilisateur, puis un toutes les 30 s.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "InventoryRefused": {
+        "description": "CORE-E012 : demande refusée par l'inventaire (nom déjà pris, clé d'hôte d'un autre algorithme, compte déjà membre…).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "InventoryNotFound": {
+        "description": "CORE-E009 : groupe, ressource ou compte inconnu ; WEB-E005 : route inconnue.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "AuditUnavailable": {
+        "description": "CORE-E010 : chaîne d'audit indisponible, rien n'a changé.",
         "content": {
           "application/json": {
             "schema": {
@@ -2781,6 +3065,302 @@
             "requested_at": 1796040000,
             "expires_at": 1796040600,
             "key_fingerprint": "SHA256:wXZfSs32vj9zZtmSLU3xpoLs33+ZSnjntR8MnfzDEtc"
+          }
+        ]
+      },
+      "AccountRef": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "account"
+        ],
+        "description": "Un compte, par sa ressource et son nom.",
+        "properties": {
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-lab01",
+            "account": "root"
+          }
+        ]
+      },
+      "ResourceItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "host",
+          "port",
+          "group",
+          "host_key_pinned",
+          "accounts"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "description": "Nom DNS ou adresse IP, sans espace."
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "group": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+          },
+          "host_key_pinned": {
+            "type": "boolean"
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "description": "Triés par nom."
+          }
+        },
+        "examples": [
+          {
+            "name": "srv-lab01",
+            "host": "10.0.0.21",
+            "port": 22,
+            "group": "lab",
+            "host_key_pinned": true,
+            "accounts": [
+              "admin",
+              "root"
+            ]
+          }
+        ]
+      },
+      "AccountGroupItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "members"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountRef"
+            }
+          }
+        },
+        "examples": [
+          {
+            "name": "linux-root",
+            "members": [
+              {
+                "resource": "srv-lab01",
+                "account": "root"
+              }
+            ]
+          }
+        ]
+      },
+      "InventoryView": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "gateway_groups",
+          "resources",
+          "account_groups",
+          "truncated"
+        ],
+        "properties": {
+          "gateway_groups": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+            }
+          },
+          "resources": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/ResourceItem"
+            }
+          },
+          "account_groups": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/AccountGroupItem"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "examples": [
+          {
+            "gateway_groups": [
+              "lab"
+            ],
+            "resources": [
+              {
+                "name": "srv-lab01",
+                "host": "10.0.0.21",
+                "port": 22,
+                "group": "lab",
+                "host_key_pinned": true,
+                "accounts": [
+                  "root"
+                ]
+              }
+            ],
+            "account_groups": [
+              {
+                "name": "linux-root",
+                "members": [
+                  {
+                    "resource": "srv-lab01",
+                    "account": "root"
+                  }
+                ]
+              }
+            ],
+            "truncated": false
+          }
+        ]
+      },
+      "NewResource": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "host",
+          "port",
+          "group",
+          "ssh_host_key"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "description": "Nom DNS ou adresse IP, sans espace."
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "group": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+          },
+          "ssh_host_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Ligne de clé publique OpenSSH ecdsa-sha2-nistp256."
+          }
+        },
+        "examples": [
+          {
+            "name": "srv-lab02",
+            "host": "10.0.0.22",
+            "port": 22,
+            "group": "lab",
+            "ssh_host_key": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEXAMPLE= root@srv-lab02"
+          }
+        ]
+      },
+      "NewAccountGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+          }
+        },
+        "examples": [
+          {
+            "name": "linux-root"
+          }
+        ]
+      },
+      "AccountGroupMember": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "group",
+          "resource",
+          "account"
+        ],
+        "properties": {
+          "group": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+          },
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "examples": [
+          {
+            "group": "linux-root",
+            "resource": "srv-lab01",
+            "account": "root"
+          }
+        ]
+      },
+      "Created": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70"
           }
         ]
       }

@@ -6,8 +6,10 @@
 //! - **Messages**: `AP-REQ`, `Ticket`, `EncTicketPart`, `Authenticator`
 //!   read, `AP-REP` written, in a strict DER subset, fuzzed
 //!   (`fuzz/fuzz_targets/kerberos_token.rs`, `kerberos_keytab.rs`).
-//! - **Cryptography**: `aes256-cts-hmac-sha384-192` (RFC 8009) through
-//!   `ostena-crypto`, and nothing else: no SHA-1, RC4 or DES type.
+//! - **Cryptography**: through `ostena-crypto`, `aes256-cts-hmac-sha384-192`
+//!   (RFC 8009), preferred, and the AES-SHA1 types of Active Directory
+//!   (RFC 3962, a deviation of ADR-0009) unless the realm requires SHA-2;
+//!   never RC4 or DES.
 //! - **Keys**: a keytab per realm, a secret read once ([`Keytab`]).
 //! - **Checks**: realm and service, ticket validity, clock skew, client
 //!   realm, replay cache ([`Acceptor`]).
@@ -39,8 +41,18 @@ pub mod fuzz {
     use ostena_common::secret::SecretBytes;
 
     /// Parses `data` as an initial token, then its `AP-REQ`; also as an
-    /// answer token, and as the decrypted parts of a ticket.
+    /// answer token, and as the decrypted parts of a ticket; and opens it
+    /// as a ciphertext under a fixed key of each admitted type (17, 18,
+    /// 20), which must refuse it without panicking.
     pub fn token(data: &[u8]) {
+        for (etype, len) in [(17, 16), (18, 32), (20, 32)] {
+            if let Ok(key) = ostena_crypto::kerberos::KerberosKey::new(
+                etype,
+                SecretBytes::from(vec![0x5Au8; len]),
+            ) {
+                let _ = key.decrypt(2, data);
+            }
+        }
         if let Ok(initial) = crate::parse_initial(data) {
             let _ = crate::ApReq::parse(initial.ap_req);
         }

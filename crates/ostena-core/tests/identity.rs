@@ -781,6 +781,7 @@ fn kerberos_ticket_opens_a_portal_session() {
                 service: kdc.service.clone(),
                 client_realms: vec![kdc.realm.clone()],
                 max_skew_secs: 300,
+                require_sha2: false,
             },
             kdc.keytab(),
         )
