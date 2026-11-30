@@ -22,6 +22,7 @@ members = [
     "crates/ostena-rdp",
     "crates/ostena-ldap",
     "crates/ostena-kerberos",
+    "crates/ostena-authn",
     "crates/ostena-core",
     "crates/ostena-cli",
     "xtask",
@@ -39,6 +40,7 @@ license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
 ostena-audit = { path = "crates/ostena-audit" }
+ostena-authn = { path = "crates/ostena-authn" }
 ostena-common = { path = "crates/ostena-common" }
 ostena-core = { path = "crates/ostena-core" }
 ostena-frame = { path = "crates/ostena-frame" }

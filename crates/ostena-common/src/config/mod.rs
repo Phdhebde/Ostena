@@ -34,8 +34,9 @@ pub use agent::{
     SshPaths, TunnelTransport,
 };
 pub use identity::{
-    CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion, GroupRule, KerberosRealmConfig,
-    LOCAL_SOURCE, LdapSourceConfig, LdapsServer,
+    ASSERTION_ALGORITHMS, ClaimGroupRule, CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion,
+    GroupRule, KerberosRealmConfig, LOCAL_SOURCE, LdapSourceConfig, LdapsServer, OidcSourceConfig,
+    parse_https_url,
 };
 pub use permissions::{DefaultPermissions, PermissionChecker};
 pub use validation::{

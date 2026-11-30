@@ -3,6 +3,7 @@
 - **Statut** : Proposé (jalon M2, PR 9, lot L3)
 - **Date** : 2026-11-26
 - **Amendement** : 2026-11-30, Kerberos SPNEGO pour le portail (PR 15b, section « Kerberos »)
+- **Révision** : 2026-11-30, sources fédérées : fournisseurs OIDC et SAML 2.0, WebAuthn, second facteur selon l'attestation de la source (jalon M2, PR 15)
 
 ## Contexte
 
@@ -208,6 +209,97 @@ Alternatives écartées :
 **Tests.** KDC simulé : jeton accepté (SPNEGO standard, OID Windows, jeton nu, avec et sans authentification mutuelle), plusieurs royaumes, NTLM, rejeu, validité et tolérance, royaume du client, client de deux composants, clé de session SHA-1, autre `kvno`, somme GSS absente, autre clé de service, chaque octet altéré, keytab sans la clé. Sur PostgreSQL avec l'annuaire de test : `corp/jdupont` ouvre une session par ticket et TOTP ; code faux, rejeu, NTLM, utilisateur inconnu ou hors groupes, utilisateur désactivé dans l'annuaire refusés, avec leurs causes dans l'audit. Contre un vrai KDC MIT Kerberos 1.20 (test `real_kdc`, sur demande, procédure dans `docs/exploitation/kerberos.md`) : jeton de `curl --negotiate` accepté ; `AP-REP` accepté par la GSS-API MIT du client, en SPNEGO et en Kerberos nu, et refusé une fois altéré.
 
 **Reste à prouver au laboratoire.** Le contrôleur de domaine AD du laboratoire (ADR-0025) ne délivre que des types SHA-1 : un test Kerberos réel contre lui n'a de sens qu'une fois l'option de l'ADR-0009 tranchée. En attendant, la preuve contre un vrai KDC est faite avec MIT Kerberos ; ajouter un KDC MIT ou FreeIPA au laboratoire est la suite naturelle.
+### Sources fédérées : OIDC, SAML 2.0 et WebAuthn (amendement du 2026-11-30, PR 15)
+
+Le portail accepte aussi les fournisseurs d'identité du client : plusieurs fournisseurs OpenID Connect et SAML 2.0 à la fois, à côté des annuaires et des comptes locaux. `ostena login` (CLI) n'en profite pas encore : le *device flow* est l'objet de la PR 15b.
+
+Livraison en quatre parties (branches `m2/identities-sso-a` à `-d`) : **partie 1** (ce socle : vérification des assertions dans `ostena-crypto`, crate `ostena-authn` pour JOSE et OIDC, configuration, cet amendement), **partie 2** (parcours OIDC du core et du portail, second facteur, migration `0012`), **partie 3** (SAML 2.0), **partie 4** (WebAuthn).
+
+#### Principes communs
+
+- **Une source fédérée est une source** : un nom (`[a-z0-9][a-z0-9-]{0,31}`, pas `local`, unique parmi toutes les sources), des utilisateurs `source/identifiant`, un identifiant stable (`external_id`) : `sub` pour OIDC, le `NameID` persistant pour SAML. Un renommage chez le fournisseur renomme l'utilisateur, comme pour un annuaire ; deux sources ne fusionnent jamais leurs utilisateurs.
+- **Création à la première connexion** (`identity.user_provisioned`), mise à jour à chaque connexion (nom d'affichage, groupes). Les **règles de groupes** associent une valeur de la revendication ou de l'attribut de groupes (un nom ou un identifiant d'objet) à un groupe du core ; `require_group` (par défaut) refuse un utilisateur sans groupe admis. Un fournisseur ne dit rien entre deux connexions : la désactivation passe par le refus du fournisseur à la connexion suivante, par la déconnexion propagée, par l'administrateur, et par la durée bornée des sessions (8 h au plus).
+- **Aucune découverte imposée** : chaque point d'accès est écrit dans la configuration (`authorization_endpoint`, `token_endpoint`, `jwks_uri` ou `jwks_file`, métadonnées SAML en fichier). Une installation hors ligne fournit les clés en fichier. Les points d'accès joints par le core (jeton, JWKS) sont des URL `https://` de la configuration, validées par le profil TLS des annuaires et par le seul fichier d'autorités du fournisseur (`ca_bundle`).
+- **Algorithmes** : ES256 par défaut ; RS256 et PS256 par fournisseur, écart proposé de l'ADR-0009 (« Assertions des fournisseurs d'identité »), `CFG-P025` à chaque démarrage. L'algorithme d'un jeton est contrôlé contre la liste du fournisseur avant toute vérification.
+- **Analyseurs** : JWS compact (16 Kio), JWKS (256 Kio, 64 clés), réponses du point de jeton (64 Kio), XML SAML et CBOR/COSE WebAuthn sont dans `ostena-authn`, sans réseau ni base, bornés, stricts (un membre JSON en double est refusé à toute profondeur), *fuzzés* : `oidc_jws`, `oidc_jwks`, puis `saml_xml` et `webauthn_cbor`.
+
+#### OIDC : flux du code avec PKCE
+
+```toml
+[[core.identity.oidc]]
+name = "entra"
+label = "Compte de l'entreprise"
+issuer = "https://login.corp.example/<tenant>/v2.0"
+client_id = "…"
+client_secret = { credential = "entra-client" }
+authorization_endpoint = "https://login.corp.example/<tenant>/oauth2/v2.0/authorize"
+token_endpoint = "https://login.corp.example/<tenant>/oauth2/v2.0/token"
+jwks_uri = "https://login.corp.example/<tenant>/discovery/v2.0/keys"   # ou jwks_file
+ca_bundle = "/etc/ostena/entra-ca.pem"
+algorithms = ["ES256", "RS256"]      # RS256 : écart, CFG-P025 ; défaut ["ES256"]
+groups_claim = "groups"
+strong_amr = ["mfa"]                 # attestations d'authentification forte
+groups = [{ claim = "5f2c…", group = "admins" }]
+```
+
+1. `GET /api/v1/sso/oidc/start?source=entra` tire 256 bits pour le navigateur, posés dans le cookie `__Host-ostena_sso` (`Secure`, `HttpOnly`, `SameSite=Lax`, dix minutes) ; le core ne garde que leur SHA-256, avec la source et un identifiant de flux, qui sert de `state`. Le vérificateur PKCE et le `nonce` sont dérivés du secret du cookie par HKDF-SHA-256 (étiquettes distinctes) : le core ne les stocke pas, et un `state` volé ne sert à rien sans le cookie.
+2. Le navigateur est renvoyé (303) vers `authorization_endpoint` avec `response_type=code`, `client_id`, `redirect_uri` (`<core.web.origin>/api/v1/sso/oidc/callback`), `scope`, `state`, `nonce`, `code_challenge` (S256) et, si configurés, `acr_values` et `max_age`.
+3. Au retour, le flux doit exister, ne pas être consommé ni expiré, et le cookie présenté doit être le sien ; il est consommé une fois pour toutes. Le core échange le code au point de jeton (`client_secret_basic`, `code_verifier`), garde le seul jeton d'identité (le jeton d'accès n'est ni gardé ni journalisé) et le vérifie : signature par une clé du JWKS et un algorithme admis, `typ`, `iss` exact, `aud` et `azp`, `exp`, `iat` (dix minutes au plus) et `nbf` à la tolérance d'horloge près (`clock_skew_secs`, 60 s par défaut, 300 au plus), `nonce`, `sub`, `auth_time` si `max_age`.
+4. **JWKS en cache** : lu au démarrage (fichier, puis point d'accès), gardé en mémoire ; un `kid` inconnu provoque une seule relecture, au plus une par minute et par fournisseur, ce qui suit les rotations de clés sans permettre de faire marteler l'IdP.
+5. **Déconnexion propagée** : l'IdP peut révoquer les sessions par le canal arrière (*Back-Channel Logout* 1.0) : `POST /api/v1/sso/oidc/backchannel-logout?source=…`, jeton de déconnexion signé et vérifié comme un jeton d'identité, sans `nonce`, avec l'événement attendu et un `jti` refusé s'il a déjà servi ; les sessions de ce `sid`, ou de ce `sub` sans `sid`, sont révoquées (`login_session.revoked`, `revoked_by` `idp:<source>`). À la déconnexion d'une session OIDC, le portail renvoie le navigateur vers `end_session_endpoint` s'il est configuré (`client_id`, `post_logout_redirect_uri`).
+
+#### Second facteur selon l'attestation de la source
+
+Le core exige son second facteur (TOTP, ou WebAuthn après la partie 4) **sauf** si la source atteste d'une authentification forte : `acr` dans `strong_acr` ou une valeur d'`amr` dans `strong_amr` (OIDC), `AuthnContextClassRef` dans `strong_authn_contexts` (SAML). Les listes sont vides par défaut : sans configuration, le second facteur est toujours exigé. Quand il l'est, la session du portail s'ouvre **en attente** : seules `GET /api/v1/session`, `DELETE /api/v1/session` et `POST /api/v1/session/second-factor` lui répondent (`WEB-E009` sinon) ; le code TOTP est vérifié comme à la connexion par mot de passe (verrouillage du compte après `max_failures` échecs, pas de rejeu d'un pas), et le cookie de session change de valeur quand l'attente est levée. Un utilisateur fédéré sans second facteur enrôlé ne peut pas lever l'attente : il est enrôlé comme un utilisateur d'annuaire, une fois créé (`ostena core user totp-enroll`). Une action sensible (`WEB-E007`) se confirme par le second facteur.
+
+#### SAML 2.0 (PR 15, partie 3)
+
+- *Web Browser SSO* : `AuthnRequest` par redirection HTTP, réponse par POST HTTP sur `/api/v1/sso/saml/acs`. Une réponse doit répondre à une requête du core (`InResponseTo` lié au flux et au cookie, comme pour OIDC). **Le parcours initié par l'IdP est désactivé par défaut** ; l'activer (`allow_idp_initiated = true`) exige une justification écrite (`idp_initiated_justification`) et reste refusé en production sans elle (`CFG-P026`).
+- **Signature XML exigée** sur l'assertion (ou sur la réponse qui la contient), RSA-SHA256 ou ECDSA-SHA256, empreinte SHA-256, canonicalisation exclusive (`xml-exc-c14n#`, avec ou sans commentaires retirés) et la seule transformation *enveloped-signature* ; la clé est celle de la configuration (certificat de l'IdP en fichier), jamais la `KeyInfo` du message.
+- **Pas d'emballage de signature (XSW)** : l'analyseur XML est maison et minimal (pas de DTD, pas d'entité autre que les cinq prédéfinies et les références numériques, pas d'instruction de traitement hors du prologue, profondeur et taille bornées) ; la référence signée doit désigner par son `ID` l'élément même qui est ensuite lu, cet `ID` doit être unique dans le document, et le core ne lit que l'arbre vérifié, jamais le document d'origine. L'assertion est ensuite contrôlée : émetteur, audience, `Recipient`, `NotBefore`/`NotOnOrAfter` à la tolérance près, `InResponseTo`, identifiant d'assertion refusé s'il a déjà servi.
+- **Déconnexion propagée** (*Single Logout*) : `LogoutRequest` signé reçu de l'IdP (redirection ou POST) qui révoque les sessions du `NameID` et de la `SessionIndex` ; `LogoutRequest` envoyé à l'IdP à la déconnexion d'une session SAML.
+
+#### WebAuthn/FIDO2 (PR 15, partie 4)
+
+Second facteur au même titre que le TOTP : enregistrement d'authentificateurs depuis une session du portail fraîchement authentifiée, assertion vérifiée contre la clé enregistrée (ES256, RS256 si `allow_rs256`), défi à usage unique, `rpId` égal à l'hôte de `core.web.origin`, origine exacte, présence de l'utilisateur exigée, vérification de l'utilisateur exigée par défaut, compteur de signatures contrôlé (un compteur qui recule désactive l'authentificateur). L'attestation n'est pas exigée (`none`) : l'authentificateur est rattaché à un compte déjà authentifié. La `Permissions-Policy` du portail passe `publickey-credentials-get` et `publickey-credentials-create` à `(self)`.
+
+#### Base (migration `0012_federated_identities`, PR 15, partie 2)
+
+- `app_user` : `directory_dn` devient facultatif pour une source non locale (un utilisateur fédéré n'a pas de DN).
+- `federated_flow` : flux en cours (OIDC, SAML, défis WebAuthn) : source, empreinte du cookie, échéance, consommation ; un flux n'est consommé qu'une fois.
+- `federated_replay` : identifiants déjà vus (`jti` d'un jeton de déconnexion, identifiant d'assertion SAML) jusqu'à leur échéance.
+- `web_session` : `second_factor_pending`, `identity_source`, `idp_subject`, `idp_session` (pour la déconnexion propagée).
+- `webauthn_credential` : authentificateurs enregistrés (identifiant, clé COSE, algorithme, compteur).
+
+#### Événements d'audit
+
+| Événement | Classe | Quand |
+|---|---|---|
+| `login.federated` | accordant | une source fédérée a authentifié l'utilisateur ; session ouverte, en attente du second facteur ou non (`identity_source`, `signature_algorithm`, `second_factor`) |
+| `login.succeeded` | accordant | session pleinement authentifiée (second facteur levé ou attesté par la source) |
+| `login.refused` | protecteur ou au mieux | assertion refusée (motif et code `SSO-…` dans l'audit seul), second facteur faux |
+| `login_session.revoked` | protecteur | déconnexion propagée par la source (`revoked_by` `idp:<source>`) |
+| `identity.logout_propagated` | au mieux | déconnexion envoyée à la source |
+| `webauthn.credential_registered` | accordant | authentificateur enregistré |
+| `webauthn.credential_disabled` | protecteur | authentificateur retiré ou compteur qui recule |
+
+#### Codes
+
+| Code | Sens |
+|---|---|
+| `SSO-E001` | source inconnue ou non fédérée |
+| `SSO-E002` | flux inconnu, expiré, déjà consommé ou lié à un autre navigateur |
+| `SSO-E003` | erreur renvoyée par la source (`error`, statut SAML) |
+| `SSO-E004` | point d'accès de la source injoignable ou en erreur (jeton, JWKS) |
+| `SSO-E005` | assertion mal formée (JWS, JSON, XML) |
+| `SSO-E006` | signature invalide, clé inconnue, algorithme non admis |
+| `SSO-E007` | revendication refusée : émetteur, audience, `nonce`, période de validité, destinataire |
+| `SSO-E008` | rejeu d'un identifiant d'assertion ou de jeton |
+| `SSO-E009` | utilisateur refusé : hors des groupes admis, désactivé, nom invalide ou déjà pris |
+| `WEB-E009` | second facteur exigé avant cette action |
+| `WAN-E001` à `WAN-E005` | WebAuthn : défi, origine ou `rpId`, algorithme, signature, compteur |
+| `CFG-P025` | un fournisseur admet des assertions RSA, écart proposé, journalisé à chaque démarrage (ADR-0009) |
+| `CFG-P026` | parcours SAML initié par l'IdP sans justification, refusé en production |
 
 ## Conséquences
 
@@ -216,6 +308,7 @@ Alternatives écartées :
 - **Écart TLS**, accepté (ADR-0009) : échange de clés classique et certificats RSA vers les annuaires, et TLS 1.2 (ECDHE, AES-256-GCM, EMS) pour les seules sources qui l'admettent. Une source TLS 1.2 se voit dans les journaux à chaque démarrage et à chaque connexion.
 - **Pas de contrôle de périmètre complet** (ADR-0005) sur les serveurs d'annuaire : ce sont des adresses de la configuration, pas d'une cible ni d'un grant, et la connexion vient du core. Seules les adresses de métadonnées cloud du plancher sont refusées. À reconsidérer si une source pouvait être désignée par un utilisateur.
 - Un client LDAP maison est à maintenir. Il est petit, sans dépendance et fuzzé, mais il ne parle que le sous-ensemble utile : pas de SASL (Kerberos, GSSAPI), pas d'écriture dans l'annuaire, pas de référence suivie.
-- Le TOTP reste administré dans le core, utilisateur par utilisateur. Un second facteur venu de la source (attribut, OIDC) fera l'objet d'un autre ADR.
+- Le TOTP reste administré dans le core, utilisateur par utilisateur. Une source fédérée peut en dispenser ses utilisateurs en attestant d'une authentification forte (`acr`, `amr`, `AuthnContextClassRef`), selon une liste écrite dans la configuration (amendement du 2026-11-30).
+- Les utilisateurs fédérés ne sont relus qu'à leur connexion : sans synchronisation, un compte supprimé chez le fournisseur garde ses sessions ouvertes jusqu'à leur fin, sauf déconnexion propagée. Rattacher une source fédérée à un annuaire synchronisé (même `external_id`) est une évolution possible.
 - Les groupes du core existent avant la décision d'accès qui les lira (PR 10).
 - **Kerberos** (amendement du 2026-11-30) : l'authentification unique du portail repose sur un accepteur maison de moins de 2 000 lignes, tests et KDC simulé compris, fuzzé, sans dépendance nouvelle. Elle exige des tickets RFC 8009 : Active Directory n'en délivre pas, et son admission est une décision d'écart cryptographique laissée ouverte (ADR-0009).

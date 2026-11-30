@@ -14,6 +14,7 @@
 - **Révision** : 2026-11-26, PR 8b : module `ostena-crypto::websocket` livré, seul usage de SHA-1 dans `ostena-crypto` hors TOTP
 - **Révision** : 2026-11-27, audit scellé (ADR-0012, PR 11) : jetons d'horodatage RFC 3161 en ECDSA P-256 / SHA-256, profil du tunnel sans écart vers les collecteurs syslog
 - **Révision** : 2026-11-30, Kerberos du portail (ADR-0021, PR 15b) : `aes256-cts-hmac-sha384-192` (RFC 8009) dans `ostena-crypto::kerberos`, sans écart ; les types SHA-1 d'Active Directory restent hors du core (option décrite, non implémentée)
+- **Révision** : 2026-11-30, assertions des fournisseurs d'identité et des authentificateurs (ADR-0021, PR 15) : vérification RSA (RS256, PS256) admise fournisseur par fournisseur, ES256 par défaut ; EdDSA non retenu (amendement **proposé**, à accepter par le responsable du projet)
 
 ## Contexte
 
@@ -401,6 +402,30 @@ Toutes ces primitives sont dans la liste figée : **ce n'est pas un écart**. `o
 **Types refusés.** Un ticket, une clé de session ou une clé de keytab d'un autre type (`aes256-cts-hmac-sha1-96` et `aes128-cts-hmac-sha1-96`, 17 et 18 ; RC4, 23 ; DES) est refusé (`KRB-E004`) ou ignoré (keytab).
 
 **Option non implémentée : Active Directory.** Les contrôleurs de domaine Windows ne délivrent que des types SHA-1 (17, 18) et RC4 : leurs tickets sont donc refusés aujourd'hui. Les admettre demanderait HMAC-SHA-1 et la dérivation de RFC 3961 dans `ostena-crypto`, pour un troisième usage de SHA-1 hors du TOTP et de `Sec-WebSocket-Accept`, et sur le core, alors que l'écart Kerberos accepté le 2026-11-26 est confiné à l'agent (`ostena-rdp`). C'est un nouvel écart, à décider par le responsable du projet ; l'option serait : type 18 seul, par royaume (`enctypes = ["aes256-cts-hmac-sha1-96"]`), désactivé par défaut, journalisé à chaque démarrage comme `CFG-P021`, RC4 et DES toujours refusés.
+#### Assertions des fournisseurs d'identité et des authentificateurs (amendement proposé du 2026-11-30)
+
+- **Statut** : Proposé (ADR-0021, PR 15) ; à accepter par le responsable du projet. Il étend l'écart des annuaires LDAPS (RSA admis côté annuaire) aux signatures que le core **vérifie** sans jamais les produire.
+- **Portée** : `ostena_crypto::assertion`, et seulement la vérification des jetons OIDC (jeton d'identité, jeton de déconnexion), des messages SAML 2.0 signés et des assertions WebAuthn. Les connexions du core vers les points d'accès d'un fournisseur (jeton, JWKS) reprennent le profil TLS des annuaires (`ostena_crypto::tls::directory`) : TLS 1.3, échange classique admis, certificats RSA, autorités de la seule source ; TLS 1.2 en option par fournisseur, aux mêmes conditions que pour un annuaire (`CFG-P021`).
+
+**L'écart.** Les fournisseurs d'identité du client signent le plus souvent en RSA (Entra ID n'émet ses jetons qu'en RS256 ; AD FS et la plupart des IdP SAML signent en RSA-SHA256), et des authentificateurs FIDO2 (Windows Hello sur TPM) n'offrent que RS256. Ni l'IdP ni l'authentificateur ne sont à nous ; refuser RSA rendrait le SSO inutilisable chez ces clients. Profil figé :
+
+| Algorithme | Usage | Admission |
+|---|---|---|
+| **ES256** (ECDSA P-256 / SHA-256) | JWS (`r ‖ s`), signature XML 1.1 (`ecdsa-sha256`), WebAuthn (DER) | par défaut, seul admis sans option |
+| **RS256** (RSASSA-PKCS1-v1_5 / SHA-256) | JWS, signature XML (`rsa-sha256`), WebAuthn (COSE −257) | par fournisseur (`algorithms = ["ES256", "RS256"]`) ou par l'option WebAuthn ; module de 2 048 à 8 192 bits, exposant impair de 3 à 2³³ |
+| **PS256** (RSASSA-PSS / SHA-256, MGF1 SHA-256, sel de 32 octets) | JWS | comme RS256 |
+
+- **Jamais** : SHA-1 (ni `rsa-sha1`, ni empreinte `sha1` dans une signature XML), RSA de moins de 2 048 bits, `none`, HMAC (`HS256` : un secret partagé avec l'IdP ne sert pas à signer), P-384, P-521.
+- **L'algorithme vient de la configuration** du fournisseur, jamais du seul jeton : un en-tête `RS256` sur un fournisseur qui n'admet qu'ES256 est refusé avant toute vérification, et une clé n'est essayée que pour un algorithme de sa famille (pas de confusion RSA/ECDSA).
+- **Journalisation** : `CFG-P025` à chaque démarrage pour chaque fournisseur qui admet RSA (`config.waiver`, écrit aussi dans l'audit), et le champ `signature_algorithm` de l'événement de connexion dit quel algorithme a signé chaque jeton.
+- **Malléabilité** : contrairement aux grants (ADR-0004), une signature ECDSA à `s` haut est acceptée, car les IdP ne normalisent pas `s` ; aucune décision ne repose sur l'unicité d'une signature (les assertions portent leurs identifiants, contrôlés contre le rejeu).
+- **Admis en production** : c'est un écart imposé par l'existant, comme TLS 1.2 vers les annuaires ; l'option ne baisse que la vérification des assertions du fournisseur qui l'admet.
+
+**EdDSA non retenu.** Des authentificateurs FIDO2 récents proposent Ed25519 (COSE −8). Ed25519 a été retiré d'`ostena-crypto` (absent de [PG-083] et de [PA-079], voir le tableau plus haut) : l'admettre ouvrirait une nouvelle catégorie d'écart, que ce document ne décide pas. Le core demande ES256 puis, si l'option l'admet, RS256 à l'enregistrement d'un authentificateur ; un authentificateur qui n'offre qu'Ed25519 est refusé (`WAN-E003`). Les clés de sécurité du marché offrent toutes ES256.
+
+**Portée du risque.** RSA-2048 n'a pas de sécurité post-quantique, pas plus qu'ECDSA P-256 : un attaquant doté d'un ordinateur quantique pourrait forger une assertion de l'IdP et ouvrir une session au nom d'un utilisateur. Le second facteur du core (TOTP ou WebAuthn, exigé sauf attestation d'authentification forte par la source) et la durée de vie courte des jetons (dix minutes au plus) bornent ce risque aujourd'hui.
+
+**Conditions de sortie.** Retirer RS256 et PS256 d'un fournisseur dès qu'il signe en ES256 (Keycloak, Okta et AD FS 2019+ le permettent déjà) ; revoir l'ensemble quand les IdP proposeront ML-DSA en hybride.
 
 #### Question ouverte : échange de clés SSH hybride post-quantique
 
@@ -413,6 +438,7 @@ Inter et JetBrains Mono, choisies par la charte du portail (ADR-0020), sont sous
 ## Conséquences
 
 - **`ostena-crypto`** n'expose plus Ed25519. Les algorithmes ne sont ni négociables ni configurables : `grant.signature_algorithm` n'accepte que `ecdsa-p256-sha256` en production (`CFG-P004`).
+- **Assertions des fournisseurs d'identité** : `ostena-crypto::assertion` vérifie ES256, et RS256 ou PS256 pour les seuls fournisseurs et authentificateurs qui les admettent (amendement proposé du 2026-11-30) ; rien n'y signe.
 - **Identités locales** : `ostena-crypto` expose PBKDF2-HMAC-SHA256 pour les mots de passe, le TOTP (HMAC-SHA-1 par défaut, écart ci-dessus) et AES-256-GCM pour les secrets au repos.
 - **Portail** : l'écouteur `core.web` est le seul à admettre `X25519MLKEM768`, et SHA-1 n'existe dans `ostena-crypto` que pour le TOTP et `Sec-WebSocket-Accept`.
 - **Interopérabilité** : les deux extrémités du tunnel sont à nous. N'accepter qu'un groupe et qu'une suite ne coûte rien en interopérabilité, et supprime toute rétrogradation.
