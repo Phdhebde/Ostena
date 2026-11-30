@@ -982,10 +982,13 @@ fn clipboard(
         )),
     )?;
     cliprdr_send(stream, (user, id), &ClipboardPdu::MonitorReady)?;
-    // The capabilities and the first Format List of the client.
+    // The capabilities and the first Format List of the client; the input
+    // of the browser can come first (it does not wait for the clipboard).
+    let mut input = false;
     loop {
         let Some(message) = cliprdr_next(stream, seen, id, &mut pending)? else {
-            return Err("entrée avant la liste de formats".into());
+            input = true;
+            continue;
         };
         match decode::<ClipboardPdu<'_>>(&message).map_err(|e| err("cliprdr", e))? {
             ClipboardPdu::Capabilities(c) => seen.clipboard_caps = Some(c.flags().bits()),
@@ -1006,7 +1009,6 @@ fn clipboard(
     )
     .unwrap();
     cliprdr_send(stream, (user, id), &ClipboardPdu::FormatList(list))?;
-    let mut input = false;
     let mut pasted = !paste;
     let mut acked = false;
     let mut draining = false;
