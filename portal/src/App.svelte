@@ -1,7 +1,16 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { ApiError, UNREACHABLE, currentSession, login, logout } from "./api";
-  import type { SessionInfo } from "./api";
+  import {
+    ApiError,
+    UNREACHABLE,
+    currentSession,
+    login,
+    logout,
+    providerStart,
+    providers,
+    secondFactor,
+  } from "./api";
+  import type { Provider, SessionInfo } from "./api";
   import { refusalMessage } from "./messages";
 
   let session = $state<SessionInfo | null>(null);
@@ -11,12 +20,16 @@
   let username = $state("");
   let password = $state("");
   let totp = $state("");
+  let factor = $state("");
+  let sources = $state<Provider[]>([]);
   let clientVersion = $state<number | null>(null);
+  // A session waiting for its second factor is not open yet.
+  let open = $derived(session !== null && !session.second_factor_pending);
   let clientError = $state(false);
 
   // The WebAssembly client, loaded once a session is open.
   $effect(() => {
-    if (session !== null && clientVersion === null && !clientError) {
+    if (open && clientVersion === null && !clientError) {
       import("./client")
         .then((m) => m.loadClient())
         .then((v) => {
@@ -55,16 +68,51 @@
     }
   }
 
+  // The return of an identity provider: `?sso=ok` (a session may be open)
+  // or `?sso_error=<code>`. The query is removed from the address at once.
+  const SSO_CODE = /^[A-Z]{2,5}-E[0-9]{3}$/;
+  function ssoReturn(): { back: boolean; code: string | null } {
+    const query = new URLSearchParams(window.location.search);
+    const code = query.get("sso_error");
+    const back = query.get("sso") === "ok";
+    if (code !== null || back) {
+      window.history.replaceState(null, "", "/");
+    }
+    return { back, code: code !== null && SSO_CODE.test(code) ? code : null };
+  }
+
   onMount(async () => {
+    const returned = ssoReturn();
+    error = returned.code;
     try {
-      session = hinted() ? await currentSession() : null;
+      session = hinted() || returned.back ? await currentSession() : null;
       hint(session !== null);
+      if (session === null) {
+        sources = await providers();
+      }
     } catch (e) {
       error = codeOf(e);
     } finally {
       ready = true;
     }
   });
+
+  async function submitFactor(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy) {
+      return;
+    }
+    busy = true;
+    error = null;
+    try {
+      session = await secondFactor(factor.trim());
+    } catch (e) {
+      error = codeOf(e);
+    } finally {
+      factor = "";
+      busy = false;
+    }
+  }
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -90,9 +138,15 @@
     busy = true;
     error = null;
     try {
-      await logout();
+      const next = await logout();
       hint(false);
       session = null;
+      if (next !== null) {
+        // The provider ends its own session too.
+        window.location.assign(next);
+        return;
+      }
+      sources = await providers().catch(() => []);
     } catch (e) {
       error = codeOf(e);
     } finally {
@@ -113,6 +167,38 @@
 <main id="contenu" tabindex="-1">
   {#if !ready}
     <p class="status" role="status">Chargement…</p>
+  {:else if session && session.second_factor_pending}
+    <section class="card" aria-labelledby="titre-facteur">
+      <h1 id="titre-facteur">Second facteur</h1>
+      <p>
+        Connecté par votre source d'identité en tant que <strong>{session.display_name}</strong>
+        (<span class="mono">{session.username}</span>).
+      </p>
+      <form onsubmit={submitFactor}>
+        <div class="field">
+          <label for="factor">Code à usage unique</label>
+          <input
+            id="factor"
+            name="factor"
+            autocomplete="one-time-code"
+            inputmode="numeric"
+            pattern="[0-9]{'{'}6{'}'}"
+            required
+            maxlength="6"
+            bind:value={factor}
+            aria-describedby={error ? "erreur facteur-aide" : "facteur-aide"}
+          />
+          <p id="facteur-aide" class="hint">Six chiffres, affichés par votre application d'authentification.</p>
+        </div>
+        {#if error}
+          <p id="erreur" class="error" role="alert">
+            {refusalMessage(error)} <span class="code">({error})</span>
+          </p>
+        {/if}
+        <button type="submit" disabled={busy}>Valider</button>
+        <button type="button" class="secondary" onclick={signOut} disabled={busy}>Annuler</button>
+      </form>
+    </section>
   {:else if session}
     <section class="card" aria-labelledby="titre-session">
       <h1 id="titre-session">Connecté</h1>
@@ -184,9 +270,17 @@
         {/if}
         <button type="submit" disabled={busy}>Se connecter</button>
       </form>
+      {#if sources.length > 0}
+        <div class="providers" role="group" aria-label="Sources d'identité">
+          <p class="hint">Ou connectez-vous avec :</p>
+          {#each sources as provider (provider.source)}
+            <a class="button secondary" href={providerStart(provider)}>{provider.label}</a>
+          {/each}
+        </div>
+      {/if}
     </section>
   {/if}
-  {#if ready && session && error}
+  {#if ready && open && error}
     <p class="error" role="alert">
       {refusalMessage(error)} <span class="code">({error})</span>
     </p>
