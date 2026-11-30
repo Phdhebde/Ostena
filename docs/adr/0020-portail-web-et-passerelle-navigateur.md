@@ -111,7 +111,7 @@ Le certificat est celui du core, signé par la racine Ostena, que l'administrate
 - méthode qui modifie l'état, avec une session valide mais une `Origin` absente ou étrangère, ou `Sec-Fetch-Site: cross-site` : `403` `WEB-E002` ou `WEB-E003` ;
 - chaque réponse, y compris d'erreur, porte les en-têtes de sécurité ci-dessous.
 
-Le test énumère la table elle-même : une route ajoutée sans test reste couverte. Les routes `Public` sont une liste fermée, vérifiée par le test : la racine du portail et ses fichiers, `POST /api/v1/session` (connexion), `GET /api/v1/health` (`204`, sans corps) et `POST /api/v1/csp-report` (8 Kio au plus, débit limité).
+Le test énumère la table elle-même : une route ajoutée sans test reste couverte. Les routes `Public` sont une liste fermée, vérifiée par le test : la racine du portail et ses fichiers, `POST /api/v1/session` (connexion), `POST /api/v1/session/negotiate` (connexion Kerberos, ADR-0021, amendement du 2026-11-30), `GET /api/v1/health` (`204`, sans corps) et `POST /api/v1/csp-report` (8 Kio au plus, débit limité).
 
 **WebSocket à nous.** Un crate `ostena-ws` (RFC 6455, côté serveur) : poignée de main sur la requête hyper (`upgrade`), trames masquées exigées du client, extensions jamais négociées (pas de `permessage-deflate`), messages texte refusés, message de 32 Kio au plus. Le crate est sans dépendance, `#![forbid(unsafe_code)]`, avec des tests de propriétés et une cible de fuzz `ws_frame`. Le RD Gateway (`ostena-tsgu`, transport WebSocket) le réutilisera. La poignée de main calcule `Sec-WebSocket-Accept` par SHA-1 (RFC 6455, § 4.2.2), par le seul module `ostena-crypto::websocket` (ADR-0009, amendement du 2026-11-26).
 
@@ -316,6 +316,7 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 | `WEB-E006` | 400, 413 | corps invalide ou trop grand |
 | `WEB-E007` | 401 | ré-authentification exigée |
 | `WEB-E008` | 503 | portail absent du binaire |
+| `WEB-E009` | 401 | ticket Kerberos attendu, avec `WWW-Authenticate: Negotiate` (ADR-0021) |
 | `GTW-E001` | 403 | grant absent, inconnu, expiré, déjà présenté ou émis pour une autre session |
 | `GTW-E002` | 400 | sous-protocole `ostena-frame.v1` absent, ou poignée de main WebSocket invalide |
 | `GTW-E003` | 503 | aucun agent du groupe joignable |
@@ -343,6 +344,7 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 | `GET /api/v1/session` | session | la session courante (utilisateur, rôles, échéances) |
 | `DELETE /api/v1/session` | session | déconnexion, `Clear-Site-Data` |
 | `POST /api/v1/session/reauthenticate` | session | mot de passe et TOTP de l'utilisateur de la session ; nouvelle valeur du cookie |
+| `POST /api/v1/session/negotiate` | public | connexion par ticket Kerberos (`Authorization: Negotiate`) et TOTP (ADR-0021) ; `Origin` vérifiée ; limite des tentatives partagée |
 | `GET /api/v1/openapi.json` | session | le document embarqué |
 | `GET /api/v1/login-sessions` | rôle `admin` | sessions de connexion actives, des deux canaux |
 | `DELETE /api/v1/login-sessions/{id}` | rôle `admin`, authentification récente | révocation, idempotente ; `404` `WEB-E005` pour une session inconnue |
