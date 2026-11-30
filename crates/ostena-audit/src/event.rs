@@ -242,6 +242,9 @@ event_kinds! {
     DeviceApproved => "device.approved",
     /// A signed-in user denied a device authorization in the portal.
     DeviceDenied => "device.denied",
+    /// A sealed session recording was served to the player of the portal
+    /// (ADR-0023): granting, nothing is served without it.
+    RecordingViewed => "recording.viewed",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -732,7 +735,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 89);
+        assert_eq!(names.len(), 90);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

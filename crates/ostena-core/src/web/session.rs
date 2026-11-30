@@ -28,6 +28,18 @@ use super::gateway::{GatewayStream, Relayed};
 use super::sso::{self, Callback, SamlPost};
 use crate::api::ApiError;
 
+/// A sealed recording served to the portal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingFile {
+    /// Its media type: `video/x-matroska` (RDP) or
+    /// `application/x-asciicast` (SSH).
+    pub content_type: &'static str,
+    /// The file, as sealed.
+    pub bytes: Vec<u8>,
+    /// The audit role was used: the session is not of the user.
+    pub by_audit: bool,
+}
+
 /// Name of the session cookie. The `__Host-` prefix makes the browser
 /// require `Secure`, `Path=/` and no `Domain`.
 pub const COOKIE_NAME: &str = "__Host-ostena_session";
@@ -336,6 +348,22 @@ pub trait WebBackend: Send + Sync + 'static {
     ) -> impl Future<Output = Result<AccessSessionList, ApiError>> + Send {
         let _ = session;
         std::future::ready(Ok(AccessSessionList { sessions: vec![] }))
+    }
+
+    /// The sealed recording of session `id` (`GET
+    /// /api/v1/access-sessions/{id}/recording`, ADR-0023): of a session of
+    /// the user of `session`, or of any session for the audit role. It is
+    /// served once `recording.viewed` is written. A session unknown,
+    /// hidden, or without a sealed file is `WEB-E005` alike. A store
+    /// without recordings has none.
+    fn recording(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<RecordingFile, WebError>> + Send {
+        let _ = (session, id, peer);
+        std::future::ready(Err(super::recording_unknown()))
     }
 
     /// Opens the gateway session of `grant`, presented by `session` from

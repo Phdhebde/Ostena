@@ -6,6 +6,7 @@
 
 #![allow(
     clippy::unwrap_used,
+    clippy::panic,
     clippy::too_many_lines,
     reason = "test helpers and scenarios"
 )]
@@ -14,6 +15,7 @@ mod common;
 mod web_stub;
 
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -24,6 +26,7 @@ use common::{TestDb, block_on};
 use hyper::StatusCode;
 use ostena_common::api::web::{AccessGrant, LoginSessionList, Role, SessionInfo};
 use ostena_common::config::CoreLoginConfig;
+use ostena_common::config::WormSetting;
 use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_core::api::Attempts;
 use ostena_core::audit::{self, Recorder};
@@ -36,8 +39,10 @@ use ostena_core::inventory;
 use ostena_core::policy::Policies;
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::store::PgStore;
+use ostena_core::transcripts::{Format, Transcripts};
 use ostena_core::web::pg::{Agents, PgWebBackend, WebAccess};
 use ostena_core::web::{WebListener, WebSettings};
+use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::testing::TestPki;
 use ostena_crypto::tls::testing::{Offer, browser_client_config};
@@ -99,6 +104,8 @@ struct Fixture {
     grants: Arc<GrantAuthority>,
     policies: Arc<Policies>,
     backend: Arc<PgWebBackend>,
+    transcripts: Arc<Transcripts>,
+    dir: PathBuf,
 }
 
 async fn enroll(pool: &PgPool, key: &TotpKey, name: &str) -> TotpSecret {
@@ -187,7 +194,23 @@ async fn fixture(test: &str) -> Option<Fixture> {
     };
     let pki = TestPki::new("web-pg").unwrap();
     let server = pki.server(&["core.test"]).unwrap();
-    let backend = Arc::new(PgWebBackend::new(Arc::new(auth)).with_access(access));
+    // The recordings served to the player (ADR-0023): files written by the
+    // test, without WORM, so that the directory can be removed.
+    let dir = std::env::temp_dir().join(format!("ostena-{test}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let transcripts = Arc::new(
+        Transcripts::open(
+            &dir,
+            HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
+            WormSetting::Disabled,
+        )
+        .unwrap(),
+    );
+    let backend = Arc::new(
+        PgWebBackend::new(Arc::new(auth))
+            .with_access(access)
+            .with_transcripts(Some(transcripts.clone())),
+    );
     let listener = WebListener::bind(
         "127.0.0.1:0".parse().unwrap(),
         tls::web_server_config(&server, WebGroups::Hybrid).unwrap(),
@@ -208,6 +231,8 @@ async fn fixture(test: &str) -> Option<Fixture> {
         grants,
         policies,
         backend,
+        transcripts,
+        dir,
     })
 }
 
@@ -266,6 +291,7 @@ impl Fixture {
         self.listener.close();
         self.pool.close().await;
         self.db.drop_database().await;
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -836,6 +862,172 @@ fn devices_are_confirmed_in_the_portal() {
             ))
             .await;
         assert_eq!(reply.code(), "WEB-E007");
+        f.end().await;
+    });
+}
+
+/// An access session of alice on srv-lab01, opened through the portal:
+/// its identifier.
+async fn web_session_of_alice(f: &Fixture, cookie: &str, info: &SessionInfo) -> Uuid {
+    let reply = ask_access(f, cookie, "root").await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+    let grant = AccessGrant::parse(&reply.body).unwrap().grant;
+    let by = ostena_core::access::Presenter {
+        subject: Uuid::parse(&info.user).unwrap(),
+        login_session: Uuid::parse(&info.login_session).unwrap(),
+        client_address: "127.0.0.1:1",
+    };
+    ostena_core::access::present_web_grant(&f.pool, &f.grants, &by, &grant, now())
+        .await
+        .unwrap();
+    let opened = ostena_core::access::open_session(
+        &f.pool,
+        &f.policies,
+        &f.grants,
+        AGENT,
+        GROUP,
+        1,
+        &grant,
+        now(),
+    )
+    .await
+    .unwrap();
+    let ostena_tunnel::control::CoreMessage::SessionParams { session_id, .. } = opened.params
+    else {
+        panic!("pas de paramètres de session");
+    };
+    Uuid::parse(&session_id).unwrap()
+}
+
+/// `REG-RDP-07`, the player side: the sealed recording of a session is
+/// served to its user and to the audit role only, checked against its
+/// seal, and each consultation is in the audit chain (ADR-0023, § 7).
+#[test]
+fn recordings_are_served_to_their_user_and_the_audit_role() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_recording").await else {
+            return;
+        };
+        let (alice, info) = f.login("alice", "127.0.0.1").await;
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let session = web_session_of_alice(&f, &alice, &info).await;
+        let path = format!("/api/v1/access-sessions/{session}/recording");
+        let fx = &f;
+        let get = |cookie: String| {
+            let path = path.clone();
+            async move {
+                fx.connect("127.0.0.1")
+                    .await
+                    .send(bare("GET", &path, Some(&cookie)))
+                    .await
+            }
+        };
+        let unknown = |reply: &web_stub::Reply| {
+            (reply.status, reply.code()) == (StatusCode::NOT_FOUND, "WEB-E005".into())
+        };
+        // No row yet, then a recording being written: alike.
+        assert!(unknown(&get(alice.clone()).await));
+        let bytes = b"\x1a\x45\xdf\xa3 recording of the test".to_vec();
+        std::fs::write(f.transcripts.path(session, Format::Mkv), &bytes).unwrap();
+        sqlx::query(
+            "INSERT INTO session_transcript (session_id, agent_id, started_at, format)
+             VALUES ($1::text::uuid, $2::text::uuid, $3, 'mkv')",
+        )
+        .bind(session.to_string())
+        .bind(AGENT.to_string())
+        .bind(i64::try_from(now()).unwrap())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        assert!(unknown(&get(alice.clone()).await));
+        sqlx::query(
+            "UPDATE session_transcript SET state = 'sealed', sealed_at = started_at,
+             sha256 = $2, size = $3, events = 1, output_bytes = 0, end_reason = 'closed'
+             WHERE session_id = $1::text::uuid",
+        )
+        .bind(session.to_string())
+        .bind(&ostena_crypto::sha256::digest(&bytes)[..])
+        .bind(i64::try_from(bytes.len()).unwrap())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+
+        // Its user: the file, as sealed.
+        let reply = get(alice.clone()).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        assert_eq!(reply.body, bytes);
+        assert_eq!(
+            reply.headers.get("content-type").unwrap(),
+            "video/x-matroska"
+        );
+        assert_eq!(reply.headers.get("cache-control").unwrap(), "no-store");
+        // Another user without the audit role: as if absent.
+        assert!(unknown(&get(root.clone()).await));
+        // The audit role, cumulated with admin here: served, and the use
+        // of the cumulated role recorded.
+        assert!(
+            inventory::grant_role(&f.pool, "root", Role::Audit, Separation::CumulationAllowed)
+                .await
+                .unwrap()
+        );
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let reply = get(root.clone()).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        assert_eq!(reply.body, bytes);
+        f.flushed().await;
+        assert_eq!(audit_count(&f.pool, "recording.viewed").await, 2);
+        assert_eq!(audit_count(&f.pool, "admin.role_cumulation_used").await, 1);
+        let bodies: Vec<Vec<u8>> = sqlx::query_scalar(
+            "SELECT body FROM audit_record WHERE event = 'recording.viewed' ORDER BY seq",
+        )
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+        let roles: Vec<_> = bodies
+            .iter()
+            .map(|b| {
+                let record = ostena_audit::Record::decode(b).unwrap();
+                assert_eq!(
+                    record.field("access_session"),
+                    Some(&ostena_audit::Value::Uuid(session.to_bytes()))
+                );
+                record.field("role").cloned()
+            })
+            .collect();
+        assert_eq!(
+            roles,
+            [None, Some(ostena_audit::Value::Text("audit".into()))]
+        );
+
+        // A file that is no longer the sealed one is not served.
+        std::fs::write(f.transcripts.path(session, Format::Mkv), b"altered").unwrap();
+        let reply = get(alice.clone()).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::UNPROCESSABLE_ENTITY, "WEB-E011".into())
+        );
+        // An unknown session, and no session at all.
+        let reply = f
+            .connect("127.0.0.1")
+            .await
+            .send(bare(
+                "GET",
+                &format!(
+                    "/api/v1/access-sessions/{}/recording",
+                    Uuid::from_bytes([7; 16])
+                ),
+                Some(&alice),
+            ))
+            .await;
+        assert!(unknown(&reply));
+        let reply = f
+            .connect("127.0.0.1")
+            .await
+            .send(bare("GET", &path, None))
+            .await;
+        assert_eq!(reply.code(), "WEB-E001");
+        f.flushed().await;
+        assert_eq!(audit_count(&f.pool, "recording.viewed").await, 2);
         f.end().await;
     });
 }

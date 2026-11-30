@@ -27,7 +27,7 @@ use ostena_tunnel::{CoreTunnel, Uuid};
 
 use super::WebError;
 use super::gateway::{self, GatewayStream, Opening as StreamOpening, Relayed, Relays};
-use super::session::{SessionEnd, SessionRecord, WebBackend};
+use super::session::{RecordingFile, SessionEnd, SessionRecord, WebBackend};
 use super::sso::{Callback, SamlPost};
 use crate::access::{self, Refusal, WebRequest};
 use crate::api::{ApiCode, ApiError};
@@ -40,6 +40,7 @@ use crate::identity::saml::SamlProviders;
 use crate::policy::Policies;
 use crate::rate;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
+use crate::transcripts::Transcripts;
 
 /// The agents connected to the core, as the web listener sees them; the
 /// running core implements it on its tunnels.
@@ -95,6 +96,8 @@ pub struct PgWebBackend {
     oidc: Arc<OidcProviders>,
     /// The SAML providers of the portal (ADR-0021).
     saml: Arc<SamlProviders>,
+    /// The recordings of the sessions (ADR-0016, ADR-0023), for the player.
+    transcripts: Option<Arc<Transcripts>>,
 }
 
 impl PgWebBackend {
@@ -108,7 +111,15 @@ impl PgWebBackend {
             devices: rate::Limiter::new(DEVICE_REQUESTS),
             oidc: Arc::default(),
             saml: Arc::default(),
+            transcripts: None,
         }
+    }
+
+    /// The same store, serving the recordings of `transcripts`.
+    #[must_use]
+    pub fn with_transcripts(mut self, transcripts: Option<Arc<Transcripts>>) -> Self {
+        self.transcripts = transcripts;
+        self
     }
 
     /// The same store, with the OIDC providers of `[[core.identity.oidc]]`.
@@ -799,6 +810,15 @@ impl WebBackend for PgWebBackend {
         session: &SessionRecord,
     ) -> Result<AccessSessionList, ApiError> {
         self.access_sessions_of(session).await
+    }
+
+    async fn recording(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        peer: SocketAddr,
+    ) -> Result<RecordingFile, WebError> {
+        self.recording_of(session, id, peer).await
     }
 
     async fn grant_access(

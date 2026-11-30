@@ -133,6 +133,17 @@ impl Format {
     }
 }
 
+/// A sealed file read for the portal ([`Transcripts::read_sealed`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Served {
+    /// Its bytes, as sealed.
+    Bytes(Vec<u8>),
+    /// Larger than the portal serves: its size.
+    TooLarge(u64),
+    /// Not the file that was sealed (size or digest).
+    Altered,
+}
+
 /// The transcript directory and the key of the command hashes.
 pub struct Transcripts {
     dir: PathBuf,
@@ -343,6 +354,33 @@ impl Transcripts {
     /// The file of the transcript of `session`.
     pub fn path(&self, session: Uuid, format: Format) -> PathBuf {
         self.dir.join(format!("{session}.{}", format.extension()))
+    }
+
+    /// The sealed file of `session` as its seal describes it (`sha256`,
+    /// `size`), for the player of the portal (ADR-0023, § 7): read whole,
+    /// up to `max` bytes, and checked against the seal.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read.
+    pub fn read_sealed(
+        &self,
+        session: Uuid,
+        format: Format,
+        (sha256, size): ([u8; 32], u64),
+        max: u64,
+    ) -> std::io::Result<Served> {
+        if size > max {
+            return Ok(Served::TooLarge(size));
+        }
+        let file = File::open(self.path(session, format))?;
+        let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+        // One byte more than the seal says: a longer file is altered.
+        file.take(size.saturating_add(1)).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != size || ostena_crypto::sha256::digest(&bytes) != sha256 {
+            return Ok(Served::Altered);
+        }
+        Ok(Served::Bytes(bytes))
     }
 
     /// The keyed hash of the command of `session`.
@@ -1388,6 +1426,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn sealed_files_are_served_only_as_sealed() {
+        let dir = dir("served");
+        let t = Transcripts::open(
+            &dir,
+            HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
+            WormSetting::Disabled,
+        )
+        .unwrap();
+        let session = Uuid::from_bytes([3; 16]);
+        let bytes = b"sealed bytes".to_vec();
+        std::fs::write(t.path(session, Format::Mkv), &bytes).unwrap();
+        let seal = (ostena_crypto::sha256::digest(&bytes), bytes.len() as u64);
+        let read = |seal, max| t.read_sealed(session, Format::Mkv, seal, max).unwrap();
+        assert_eq!(read(seal, 64), Served::Bytes(bytes.clone()));
+        assert_eq!(read(seal, 4), Served::TooLarge(12));
+        assert_eq!(read((seal.0, 11), 64), Served::Altered);
+        assert_eq!(read(([0; 32], 12), 64), Served::Altered);
+        assert!(t.read_sealed(session, Format::Asciicast, seal, 64).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn frames() -> Vec<Frame> {

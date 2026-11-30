@@ -3,22 +3,29 @@
 //! from the inventory, and the sessions of the user.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
 
 use hyper::StatusCode;
+use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::portal::{
     AccessSessionItem, AccessSessionList, Catalog, CatalogAccess, CatalogItem, MAX_ACCESS_SESSIONS,
     MAX_CATALOG_ITEMS, Protocol, Recording, SessionChannel, SessionEnd,
 };
+use ostena_common::api::web::{Channel, Role};
 use ostena_policy::{CatalogEntry, Protocol as PolicyProtocol};
+use ostena_tunnel::Uuid;
 
 use super::{PgWebBackend, broken, u64_of};
 use crate::access;
 use crate::api::ApiError;
+use crate::audit;
 use crate::error::CoreError;
 use crate::policy;
 use crate::store::{i64_of, unix_now, uuid};
-use crate::web::WebError;
-use crate::web::session::SessionRecord;
+use crate::transcripts::{Format, Served, Transcripts};
+use crate::web::session::{RecordingFile, SessionRecord};
+use crate::web::{WebCode, WebError, recording_unknown};
 
 const fn protocol_of(p: PolicyProtocol) -> Protocol {
     match p {
@@ -111,7 +118,7 @@ impl PgWebBackend {
         &self,
         ids: &[String],
         filter: Option<&str>,
-    ) -> Result<Vec<(ostena_tunnel::Uuid, Named)>, CoreError> {
+    ) -> Result<Vec<(Uuid, Named)>, CoreError> {
         if ids.is_empty() {
             return Ok(vec![]);
         }
@@ -197,4 +204,137 @@ impl PgWebBackend {
             .map_err(|e| broken(&e))?;
         Ok(AccessSessionList { sessions })
     }
+
+    /// `GET /api/v1/access-sessions/{id}/recording` (ADR-0023, § 7).
+    pub(super) async fn recording_of(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        peer: SocketAddr,
+    ) -> Result<RecordingFile, WebError> {
+        let Some(transcripts) = self.transcripts.clone() else {
+            return Err(recording_unknown());
+        };
+        let row = sqlx::query!(
+            r#"SELECT l.user_id::text AS "owner!", t.format, t.sha256, t.size
+               FROM session_transcript t
+               JOIN access_session s ON s.id = t.session_id
+               JOIN access_grant g ON g.jti = s.jti
+               JOIN login_session l ON l.id = g.login_session_id
+               WHERE t.session_id = $1::text::uuid AND t.state IN ('sealed', 'incomplete')"#,
+            id.to_string(),
+        )
+        .fetch_optional(self.auth.pool())
+        .await
+        .map_err(|e| broken(&e.into()))?;
+        let Some(row) = row else {
+            return Err(recording_unknown());
+        };
+        let owner = uuid(&row.owner).map_err(|e| broken(&e))? == session.user;
+        // Hidden as if absent: the session of another user, out of the
+        // audit role.
+        if !owner && !session.roles.contains(&Role::Audit) {
+            return Err(recording_unknown());
+        }
+        let (Some(format), Some(sha256), Some(size)) = (
+            Format::parse(&row.format),
+            row.sha256.and_then(|d| <[u8; 32]>::try_from(d).ok()),
+            row.size.and_then(|s| u64::try_from(s).ok()),
+        ) else {
+            // An incomplete recording without its file.
+            return Err(recording_unknown());
+        };
+        let bytes = read_recording(transcripts, id, format, (sha256, size)).await?;
+        // Granting: nothing is served if the consultation is not recorded.
+        let mut event = Event::new(
+            EventKind::RecordingViewed,
+            Outcome::Success,
+            ActorKind::User,
+            session.user.to_string(),
+        )
+        .uuid(field::ACCESS_SESSION, id.to_bytes())
+        .uuid(field::LOGIN_SESSION, session.login_session.to_bytes())
+        .text(field::FORMAT, format.name())
+        .u64(field::SIZE, size)
+        .text(field::CHANNEL, Channel::Web.as_str())
+        .text(field::CLIENT_ADDR, peer.to_string());
+        if !owner {
+            event = event.text(field::ROLE, Role::Audit.as_str());
+        }
+        let appended = async {
+            let mut tx = self.auth.pool().begin().await?;
+            let appended = audit::append(&mut tx, event).await?;
+            tx.commit().await?;
+            Ok::<_, CoreError>(appended)
+        }
+        .await
+        .map_err(|e| broken(&e))?;
+        self.auth.recorder().critical(&[appended]);
+        tracing::info!(
+            event = "recording.viewed",
+            access_session = %id,
+            login_session = %session.login_session,
+            by_audit = !owner,
+        );
+        Ok(RecordingFile {
+            content_type: match format {
+                Format::Mkv => "video/x-matroska",
+                Format::Asciicast => "application/x-asciicast",
+            },
+            bytes,
+            by_audit: !owner,
+        })
+    }
 }
+
+/// The sealed file of `id`, read off the runtime and checked against its
+/// seal (`WEB-E011` otherwise).
+async fn read_recording(
+    transcripts: Arc<Transcripts>,
+    id: Uuid,
+    format: Format,
+    seal: ([u8; 32], u64),
+) -> Result<Vec<u8>, WebError> {
+    let read = tokio::task::spawn_blocking(move || {
+        transcripts.read_sealed(id, format, seal, MAX_SERVED_RECORDING)
+    })
+    .await;
+    match read {
+        Ok(Ok(Served::Bytes(bytes))) => Ok(bytes),
+        Ok(Ok(Served::TooLarge(size))) => {
+            tracing::warn!(
+                event = "web.recording_too_large",
+                access_session = %id,
+                size,
+                max = MAX_SERVED_RECORDING,
+                "enregistrement trop grand pour le lecteur du portail"
+            );
+            Err(WebCode::Recording.into())
+        }
+        Ok(Ok(Served::Altered)) => {
+            tracing::error!(
+                event = "web.recording_altered",
+                code = WebCode::Recording.as_str(),
+                access_session = %id,
+                "enregistrement différent de son sceau : non servi (ostena audit verify)"
+            );
+            Err(WebCode::Recording.into())
+        }
+        Ok(Err(e)) => {
+            tracing::error!(
+                event = "web.recording_unreadable",
+                access_session = %id,
+                "enregistrement illisible : {e}"
+            );
+            Err(recording_unknown())
+        }
+        Err(e) => {
+            tracing::error!(event = "web.unavailable", "lecture interrompue : {e}");
+            Err(recording_unknown())
+        }
+    }
+}
+
+/// Largest recording the player of the portal is served: read whole in
+/// the memory of the core (ADR-0023, § 7).
+pub(super) const MAX_SERVED_RECORDING: u64 = 256 << 20;

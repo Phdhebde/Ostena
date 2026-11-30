@@ -130,11 +130,14 @@ pub enum WebCode {
     /// `Authorization: Negotiate` absent or not base64: answered with
     /// `WWW-Authenticate: Negotiate`, so that the browser sends its ticket.
     Negotiate,
+    /// A recording that the portal does not serve: larger than its limit,
+    /// or no longer the file that was sealed (ADR-0023).
+    Recording,
 }
 
 impl WebCode {
     /// Every code.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::NoSession,
         Self::Origin,
         Self::CrossSite,
@@ -145,6 +148,7 @@ impl WebCode {
         Self::NoPortal,
         Self::SecondFactor,
         Self::Negotiate,
+        Self::Recording,
     ];
 
     /// The code, e.g. `WEB-E001`.
@@ -160,6 +164,7 @@ impl WebCode {
             Self::NoPortal => "WEB-E008",
             Self::SecondFactor => "WEB-E009",
             Self::Negotiate => "WEB-E010",
+            Self::Recording => "WEB-E011",
         }
     }
 
@@ -173,6 +178,7 @@ impl WebCode {
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Body => StatusCode::BAD_REQUEST,
             Self::NoPortal => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Recording => StatusCode::UNPROCESSABLE_ENTITY,
         }
     }
 
@@ -188,6 +194,7 @@ impl WebCode {
             Self::NoPortal => "portail absent de ce binaire",
             Self::SecondFactor => "second facteur exigé avant cette action",
             Self::Negotiate => "ticket Kerberos attendu (Authorization: Negotiate)",
+            Self::Recording => "enregistrement trop grand pour le portail, ou altéré",
         }
     }
 }
@@ -1079,6 +1086,7 @@ async fn run<B: WebBackend>(
         Handler::DeviceLookup => device(&c, body, false).await,
         Handler::DeviceDecision => device(&c, body, true).await,
         Handler::Catalog | Handler::AccessSessions => portal_view(route.handler, &c).await,
+        Handler::Recording => recording(&c).await,
         Handler::RevokeLoginSession => {
             let request = RevokeRequest::parse(body).map_err(|e| WebError::body(&e))?;
             let id = c
@@ -1121,6 +1129,38 @@ async fn device<B: WebBackend>(
             .await?
     };
     Ok(json(StatusCode::OK, &info))
+}
+
+/// `GET /api/v1/access-sessions/{id}/recording` (ADR-0023, § 7).
+async fn recording<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<Bytes>>, WebError> {
+    let id = c.params.id.ok_or_else(recording_unknown)?;
+    let session = c.session()?;
+    let file = c.shared.backend.recording(session, id, c.peer).await?;
+    // The audit role read the session of another user: a use of the role,
+    // recorded if it is cumulated (ADR-0022).
+    if file.by_audit && cumulates(&session.roles) {
+        c.shared.backend.role_cumulation_used(
+            session,
+            ostena_common::api::web::Role::Audit,
+            "GET /api/v1/access-sessions/{id}/recording",
+            c.peer,
+        );
+    }
+    let mut response = Response::new(Full::new(Bytes::from(file.bytes)));
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(file.content_type));
+    Ok(response)
+}
+
+/// `404` `WEB-E005` for a recording unknown, hidden from the user, being
+/// written, or without its file.
+pub(crate) fn recording_unknown() -> WebError {
+    WebError {
+        status: StatusCode::NOT_FOUND,
+        code: WebCode::NotFound.as_str(),
+        message: "enregistrement inconnu ou indisponible".into(),
+    }
 }
 
 /// `404` `WEB-E005` for a user code unknown, expired or already decided.
@@ -1287,11 +1327,14 @@ mod tests {
             codes,
             [
                 "WEB-E001", "WEB-E002", "WEB-E003", "WEB-E004", "WEB-E005", "WEB-E006", "WEB-E007",
-                "WEB-E008", "WEB-E009", "WEB-E010"
+                "WEB-E008", "WEB-E009", "WEB-E010", "WEB-E011"
             ]
         );
         let statuses: Vec<_> = WebCode::ALL.iter().map(|c| c.status().as_u16()).collect();
-        assert_eq!(statuses, [401, 403, 403, 403, 404, 400, 401, 503, 401, 401]);
+        assert_eq!(
+            statuses,
+            [401, 403, 403, 403, 404, 400, 401, 503, 401, 401, 422]
+        );
     }
 
     #[test]
