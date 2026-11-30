@@ -263,6 +263,94 @@ pub enum ClipboardFormat {
     Png = 2,
 }
 
+/// What the browser can decode, announced in its `Hello` (v2, ADR-0019
+/// section 5): the gateway derives the graphics capabilities it offers the
+/// target from it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DecoderCapabilities(u32);
+
+impl DecoderCapabilities {
+    /// H.264 4:2:0 through `WebCodecs` (RDP `AVC420`).
+    pub const AVC420: Self = Self(1);
+    /// Two H.264 decoders and the recombination of the chroma planes (RDP
+    /// `AVC444` and `AVC444v2`).
+    pub const AVC444: Self = Self(1 << 1);
+    /// Tile codecs decoded in WebAssembly (RDP Planar, `ClearCodec`, `RemoteFX`,
+    /// fills, copies, caches; interleaved RLE bitmaps).
+    pub const TILES: Self = Self(1 << 2);
+    /// Nothing.
+    pub const NONE: Self = Self(0);
+    const KNOWN: u32 = 0b111;
+
+    /// Parses a bit set; `None` for unknown bits.
+    pub const fn from_bits(bits: u32) -> Option<Self> {
+        if bits & !Self::KNOWN == 0 {
+            Some(Self(bits))
+        } else {
+            None
+        }
+    }
+
+    /// Raw bits.
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Whether every bit of `other` is set.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Both sets.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// The capabilities in both sets.
+    #[must_use]
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+}
+
+/// What a graphics message carries (v2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphicsKind {
+    /// One or more RDP EGFX PDUs ([MS-RDPEGFX] 2.2.2, each with its
+    /// `RDPGFX_HEADER`), decompressed and validated by the agent.
+    Egfx = 1,
+    /// An RDP bitmap update ([MS-RDPBCGR] 2.2.9.1.1.3.1.2, `TS_BITMAP_DATA`
+    /// rectangles), when the target does not use the graphics pipeline.
+    Bitmap = 2,
+}
+
+/// The acknowledgement of a decoded graphics frame (v2), re-encoded by the
+/// agent as the EGFX PDU of the same name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphicsAck {
+    /// `RDPGFX_FRAME_ACKNOWLEDGE_PDU` ([MS-RDPEGFX] 2.2.2.13).
+    Frame {
+        /// Frame identifier of the `StartFrame`.
+        frame_id: u32,
+        /// `queueDepth`: frames not yet decoded, or `0xFFFFFFFF` to suspend.
+        queue_depth: u32,
+        /// Frames decoded since the start.
+        total_decoded: u32,
+    },
+    /// `RDPGFX_QOE_FRAME_ACKNOWLEDGE_PDU` ([MS-RDPEGFX] 2.2.2.21).
+    Qoe {
+        /// Frame identifier.
+        frame_id: u32,
+        /// `timestamp`, in milliseconds.
+        timestamp: u32,
+        /// `timeDiffSE`, start to end of the decoding.
+        time_diff_se: u16,
+        /// `timeDiffEDR`, end of decoding to rendering.
+        time_diff_edr: u16,
+    },
+}
+
 /// The reasons of the `Close` that ends a terminal session (v2), from the
 /// gateway: the portal tells the user why.
 pub mod close_reason {
@@ -300,7 +388,8 @@ pub enum Payload<'a> {
     Hello {
         /// Version bit set.
         versions: u32,
-        /// Capability bit set (reserved, 0 in v1).
+        /// Capability bit set: the [`DecoderCapabilities`] bits (v2), 0
+        /// from a client of v1 only.
         capabilities: u32,
     },
     /// Chosen version.
@@ -361,6 +450,15 @@ pub enum Payload<'a> {
     DisplaySize(Size),
     /// Size requested by the browser.
     ResizeRequest(Size),
+    /// Graphics message fragment (v2).
+    GraphicsPdu {
+        /// What the message carries; every fragment repeats it.
+        kind: GraphicsKind,
+        /// Data (1 to 16 KiB per fragment).
+        data: Opaque<'a>,
+    },
+    /// Acknowledgement of a decoded graphics frame (v2).
+    GraphicsAck(GraphicsAck),
     /// Available clipboard formats.
     ClipboardOffer(ClipboardFormats),
     /// Clipboard data fragment (may be empty: empty clipboard).
@@ -468,6 +566,7 @@ const fn fixed_len(t: FrameType) -> usize {
         | FrameType::Ack
         | FrameType::Resume
         | FrameType::Key => 8,
+        FrameType::GraphicsAck => 16,
         FrameType::Close
         | FrameType::Error
         | FrameType::ClipboardOffer
@@ -475,7 +574,7 @@ const fn fixed_len(t: FrameType) -> usize {
         | FrameType::TerminalSize => 4,
         FrameType::Pointer | FrameType::Touch | FrameType::DisplayUpdate => 9,
         FrameType::DisplaySize | FrameType::ResizeRequest | FrameType::FileCancel => 6,
-        FrameType::ClipboardData => 1,
+        FrameType::ClipboardData | FrameType::GraphicsPdu => 1,
         FrameType::TerminalInput | FrameType::TerminalOutput => 0,
         FrameType::FileOffer => 13,
         FrameType::FileChunk => 12,
@@ -514,6 +613,8 @@ impl<'a> Payload<'a> {
             Self::DisplayUpdate { .. } => FrameType::DisplayUpdate,
             Self::DisplaySize(_) => FrameType::DisplaySize,
             Self::ResizeRequest(_) => FrameType::ResizeRequest,
+            Self::GraphicsPdu { .. } => FrameType::GraphicsPdu,
+            Self::GraphicsAck(_) => FrameType::GraphicsAck,
             Self::ClipboardOffer(_) => FrameType::ClipboardOffer,
             Self::ClipboardData { .. } => FrameType::ClipboardData,
             Self::FileOffer { .. } => FrameType::FileOffer,
@@ -544,6 +645,7 @@ impl<'a> Payload<'a> {
             t,
             FrameType::DisplayUpdate
                 | FrameType::ClipboardData
+                | FrameType::GraphicsPdu
                 | FrameType::FileOffer
                 | FrameType::FileChunk
                 | FrameType::TerminalInput
@@ -567,7 +669,7 @@ impl<'a> Payload<'a> {
                 if versions == 0 {
                     return Err(invalid("aucune version annoncée"));
                 }
-                reserved(capabilities == 0)?;
+                reserved(DecoderCapabilities::from_bits(capabilities).is_some())?;
                 Self::Hello {
                     versions,
                     capabilities,
@@ -680,6 +782,42 @@ impl<'a> Payload<'a> {
             }
             FrameType::DisplaySize => Self::DisplaySize(size(&mut r)?),
             FrameType::ResizeRequest => Self::ResizeRequest(size(&mut r)?),
+            FrameType::GraphicsPdu => {
+                let kind = match r.u8() {
+                    1 => GraphicsKind::Egfx,
+                    2 => GraphicsKind::Bitmap,
+                    _ => return Err(invalid("type de message graphique inconnu")),
+                };
+                let data = r.rest();
+                if data.is_empty() || data.len() > MAX_FRAGMENT {
+                    return Err(length("données graphiques vides ou au-delà de 16 Kio"));
+                }
+                Self::GraphicsPdu {
+                    kind,
+                    data: Opaque(data),
+                }
+            }
+            FrameType::GraphicsAck => {
+                let kind = r.u8();
+                reserved(r.u8() == 0 && r.u16() == 0)?;
+                let frame_id = r.u32();
+                let (a, b) = (r.u32(), r.u32());
+                Self::GraphicsAck(match kind {
+                    1 => GraphicsAck::Frame {
+                        frame_id,
+                        queue_depth: a,
+                        total_decoded: b,
+                    },
+                    2 => GraphicsAck::Qoe {
+                        frame_id,
+                        timestamp: a,
+                        time_diff_se: u16::try_from(b >> 16).unwrap_or(u16::MAX),
+                        #[expect(clippy::cast_possible_truncation, reason = "low half")]
+                        time_diff_edr: b as u16,
+                    },
+                    _ => return Err(invalid("type d'acquittement graphique inconnu")),
+                })
+            }
             FrameType::ClipboardOffer => Self::ClipboardOffer(
                 ClipboardFormats::from_bits(r.u32())
                     .ok_or(invalid("format de presse-papiers inconnu"))?,
@@ -782,6 +920,7 @@ impl<'a> Payload<'a> {
         fixed_len(t)
             + match self {
                 Self::DisplayUpdate { data, .. }
+                | Self::GraphicsPdu { data, .. }
                 | Self::ClipboardData { data, .. }
                 | Self::FileChunk { data, .. }
                 | Self::TerminalInput(data)
@@ -851,6 +990,34 @@ impl<'a> Payload<'a> {
             }
             Self::DisplaySize(s) | Self::ResizeRequest(s) => {
                 for v in [s.width, s.height, s.scale_percent] {
+                    out.extend_from_slice(&v.to_be_bytes());
+                }
+            }
+            Self::GraphicsPdu { kind, data } => {
+                out.push(kind as u8);
+                out.extend_from_slice(data.as_bytes());
+            }
+            Self::GraphicsAck(ack) => {
+                let (kind, frame_id, a, b) = match ack {
+                    GraphicsAck::Frame {
+                        frame_id,
+                        queue_depth,
+                        total_decoded,
+                    } => (1u8, frame_id, queue_depth, total_decoded),
+                    GraphicsAck::Qoe {
+                        frame_id,
+                        timestamp,
+                        time_diff_se,
+                        time_diff_edr,
+                    } => (
+                        2,
+                        frame_id,
+                        timestamp,
+                        u32::from(time_diff_se) << 16 | u32::from(time_diff_edr),
+                    ),
+                };
+                out.extend_from_slice(&[kind, 0, 0, 0]);
+                for v in [frame_id, a, b] {
                     out.extend_from_slice(&v.to_be_bytes());
                 }
             }

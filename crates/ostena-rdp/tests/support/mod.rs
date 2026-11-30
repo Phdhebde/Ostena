@@ -50,11 +50,13 @@ use ironrdp_pdu::rdp::headers::{
 use ironrdp_pdu::rdp::server_error_info::{
     ErrorInfo, ProtocolIndependentCode, ServerSetErrorInfoPdu,
 };
+use ironrdp_pdu::rdp::vc::{ChannelControlFlags, ChannelPduHeader};
 use ironrdp_pdu::x224::{X224, X224Data};
 use ostena_crypto::tls::ServerConnection;
 use ostena_crypto::tls::target::testing::{
     KeyKind, TargetIdentity, Versions, self_signed, server_config,
 };
+use ostena_rdp::channels::{DRDYNVC, Declared};
 use ostena_rdp::credssp::ts_request_size;
 
 /// The account the target accepts.
@@ -94,7 +96,17 @@ pub enum Script {
     /// Logon notification for session [`LOGON_SESSION`] (Save Session
     /// Info PDU), then waits for the client to disconnect.
     LogonThenWait,
+    /// Opens the graphics pipeline on `drdynvc`, sends [`GRAPHICS_FRAMES`]
+    /// `AVC420` frames, each after the acknowledgement of the previous
+    /// one, counts the inputs, then logs off.
+    Graphics,
 }
+
+/// Frames the graphics script sends.
+pub const GRAPHICS_FRAMES: u32 = 3;
+
+/// The identifier of the graphics dynamic channel of the target.
+pub const GFX_CHANNEL: u32 = 5;
 
 /// The session the target names in its logon notification.
 pub const LOGON_SESSION: u32 = 7;
@@ -145,6 +157,12 @@ pub struct Seen {
     pub sent: Vec<Vec<u8>>,
     /// Index in `sent` of the first PDU of the session (after activation).
     pub session_start: Option<usize>,
+    /// The capability sets the client advertised on the graphics channel.
+    pub graphics_advertised: Vec<u32>,
+    /// Frame acknowledgements received, by frame.
+    pub frame_acks: Vec<u32>,
+    /// Fast-path input frames received.
+    pub fast_path_inputs: Vec<Vec<u8>>,
 }
 
 /// A running target.
@@ -404,6 +422,9 @@ fn serve(
         SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX
     };
     let mut acceptor = Acceptor::new(security, size, capabilities(size), None);
+    if options.script == Script::Graphics {
+        acceptor.attach_static_channel(Declared::new(DRDYNVC).unwrap());
+    }
     let mut buf = WriteBuf::new();
 
     // X.224.
@@ -597,6 +618,18 @@ fn serve(
     };
 
     match options.script {
+        Script::Graphics => {
+            let drdynvc = ostena_rdp::channels::StaticChannels::from_set(&result.static_channels)
+                .id_of(DRDYNVC)
+                .ok_or("drdynvc non joint")?;
+            graphics(stream, seen, user, drdynvc)?;
+            send(
+                stream,
+                io,
+                error_info(ProtocolIndependentCode::LogoffByUser),
+            )?;
+            stream.write_all(&ultimatum()).map_err(|e| err("fin", e))?;
+        }
         Script::WaitClient => {
             while stream.read_frame().is_ok() {}
             return Ok(());
@@ -712,6 +745,94 @@ fn serve(
         }
     }
     std::thread::sleep(Duration::from_millis(100));
+    Ok(())
+}
+
+/// The graphics script ([`Script::Graphics`]).
+fn graphics(stream: &mut Stream, seen: &mut Seen, user: u16, drdynvc: u16) -> Result<(), String> {
+    use ironrdp_dvc::pdu::{
+        CapabilitiesRequestPdu, CapsVersion, CreateRequestPdu, DataPdu, DrdynvcClientPdu,
+        DrdynvcDataPdu, DrdynvcServerPdu,
+    };
+    use ironrdp_egfx::pdu::{CapabilitiesV81Flags, CapabilitySet, GfxPdu};
+    use ostena_rdp::testing::egfx::{avc420_wire, confirm, create, end, start, wrap};
+
+    let send = |stream: &mut Stream, pdu: &DrdynvcServerPdu| -> Result<(), String> {
+        let message = encode_vec(pdu).unwrap();
+        let mut chunk = encode_vec(&ChannelPduHeader {
+            length: u32::try_from(message.len()).unwrap(),
+            flags: ChannelControlFlags::FLAG_FIRST | ChannelControlFlags::FLAG_LAST,
+        })
+        .unwrap();
+        chunk.extend_from_slice(&message);
+        let frame = X224(McsMessage::SendDataIndication(SendDataIndication {
+            initiator_id: user,
+            channel_id: drdynvc,
+            user_data: Cow::Owned(chunk),
+        }));
+        stream
+            .write_all(&encode_vec(&frame).unwrap())
+            .map_err(|e| err("drdynvc", e))
+    };
+    // Reads until a graphics PDU of the client comes; counts inputs.
+    let next_gfx = |stream: &mut Stream, seen: &mut Seen| -> Result<GfxPdu, String> {
+        loop {
+            let frame = stream.read_frame().map_err(|e| err("drdynvc", e))?;
+            if frame.first().is_some_and(|b| b.trailing_zeros() >= 2) {
+                seen.fast_path_inputs.push(frame);
+                continue;
+            }
+            let Ok(X224(McsMessage::SendDataRequest(data))) =
+                decode::<X224<McsMessage<'_>>>(&frame)
+            else {
+                continue;
+            };
+            if data.channel_id != drdynvc || data.user_data.len() < 8 {
+                continue;
+            }
+            let pdu: DrdynvcClientPdu =
+                decode(&data.user_data[8..]).map_err(|e| err("drdynvc", e))?;
+            if let DrdynvcClientPdu::Data(DrdynvcDataPdu::Data(d)) = pdu {
+                return decode(d.data()).map_err(|e| err("EGFX", e));
+            }
+        }
+    };
+
+    send(
+        stream,
+        &DrdynvcServerPdu::Capabilities(CapabilitiesRequestPdu::new(CapsVersion::V2, Some([0; 4]))),
+    )?;
+    send(
+        stream,
+        &DrdynvcServerPdu::Create(CreateRequestPdu::new(
+            GFX_CHANNEL,
+            ironrdp_egfx::CHANNEL_NAME.into(),
+        )),
+    )?;
+    let GfxPdu::CapabilitiesAdvertise(advertise) = next_gfx(stream, seen)? else {
+        return Err("capacités graphiques attendues".into());
+    };
+    seen.graphics_advertised = advertise.0.iter().map(|s| s.version.0).collect();
+    let set = CapabilitySet::V8_1 {
+        flags: CapabilitiesV81Flags::SMALL_CACHE | CapabilitiesV81Flags::AVC420_ENABLED,
+    };
+    let data = |pdus: &[GfxPdu]| {
+        DrdynvcServerPdu::Data(DrdynvcDataPdu::Data(DataPdu::new(
+            GFX_CHANNEL,
+            wrap(pdus).0,
+        )))
+    };
+    send(stream, &data(&[confirm(&set), create(1, 64, 64)]))?;
+    for frame in 1..=GRAPHICS_FRAMES {
+        send(
+            stream,
+            &data(&[start(frame), avc420_wire(1, 64, 64), end(frame)]),
+        )?;
+        match next_gfx(stream, seen)? {
+            GfxPdu::FrameAcknowledge(ack) => seen.frame_acks.push(ack.frame_id),
+            other => return Err(format!("acquittement attendu : {other:?}")),
+        }
+    }
     Ok(())
 }
 

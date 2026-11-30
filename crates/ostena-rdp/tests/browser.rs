@@ -1,0 +1,309 @@
+//! A browser session end to end against the test target: the `ostena-frame`
+//! negotiation, the graphics pipeline opened on `drdynvc`, `AVC420` frames
+//! relayed to the browser as the target sent them, the acknowledgements of
+//! the browser back to the target, and the inputs in fast-path.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    reason = "test helpers outside #[test] functions"
+)]
+
+mod support;
+
+use std::future::Future;
+use std::net::IpAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ironrdp_core::decode;
+use ironrdp_egfx::pdu::{Codec1Type, GfxPdu};
+use ironrdp_pdu::input::fast_path::{FastPathInput, FastPathInputEvent, KeyboardFlags};
+use ostena_common::config::DisconnectedSessions;
+use ostena_common::secret::SecretString;
+use ostena_crypto::hmac::HmacKey;
+use ostena_frame::header::{Direction, Flags};
+use ostena_frame::payload::{KeyInput, KeyKind, PointerInput};
+use ostena_frame::{
+    Decoded, DecoderCapabilities, GraphicsAck, GraphicsKind, Outgoing, Payload, Receiver,
+    SUPPORTED_VERSIONS, Sender, decode_stream,
+};
+use ostena_rdp::RdpError;
+use ostena_rdp::browser::{Bridge, BridgeLink};
+use ostena_rdp::driver::{
+    Graphics, RdpDriver, RdpMode, RdpPolicy, RdpSessionParams, SecretSource, TargetParams,
+    Validation,
+};
+use ostena_rdp::profile::to_hex;
+use ostena_rdp::session::BrowserLink;
+use ostena_rdp::target_sessions::TargetNames;
+use ostena_session::{Driver, DriverConnection};
+use support::{GRAPHICS_FRAMES, Options, PASSWORD, Script, Target, USER, loopback};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
+use tokio::sync::mpsc;
+
+struct Secrets;
+
+impl SecretSource for Secrets {
+    fn password(&self, account: &str) -> Result<SecretString, RdpError> {
+        assert_eq!(account, USER);
+        Ok(SecretString::from(PASSWORD.to_owned()))
+    }
+}
+
+struct NoNames;
+
+impl TargetNames for NoNames {
+    fn resolve<'a>(
+        &'a self,
+        _: &'a str,
+        _: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, String>> + Send + 'a>> {
+        Box::pin(async { Err("pas de résolution".to_owned()) })
+    }
+}
+
+fn driver() -> RdpDriver {
+    RdpDriver::new(
+        Arc::new(RdpPolicy {
+            production: false,
+            validation: Validation::Pinned,
+            password_delegation: false,
+            ntlm_fallback: true,
+            realms: Vec::new(),
+            identity_key: HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
+            workstation: "OST-AGENT".into(),
+            disconnected_sessions: DisconnectedSessions::Keep,
+        }),
+        Arc::new(Secrets),
+        Arc::new(NoNames),
+    )
+}
+
+/// The browser side of the stream: a sender and a receiver of frames.
+struct Browser {
+    stream: DuplexStream,
+    sender: Sender,
+    receiver: Receiver,
+    buf: Vec<u8>,
+}
+
+impl Browser {
+    async fn send(&mut self, payload: &Payload<'_>) {
+        let frame = Outgoing::new(payload, Direction::ToGateway, 0, Flags::NONE).unwrap();
+        let mut out = Vec::new();
+        self.sender.encode(&frame, &mut out).unwrap();
+        self.stream.write_all(&out).await.unwrap();
+    }
+
+    /// The next frame from the agent, as an owned summary: type, flags,
+    /// graphics data if any.
+    async fn next(&mut self) -> Option<(Payload<'static>, Flags, Vec<u8>)> {
+        loop {
+            match decode_stream(&self.buf, Direction::ToBrowser).unwrap() {
+                Decoded::Frame(frame, used) => {
+                    self.receiver.accept(&frame).unwrap();
+                    let flags = frame.header.flags;
+                    let (summary, data) = match frame.payload {
+                        Payload::GraphicsPdu { kind, data } => {
+                            assert_eq!(kind, GraphicsKind::Egfx);
+                            (Payload::Ping { token: 0 }, data.as_bytes().to_vec())
+                        }
+                        Payload::HelloAck {
+                            version,
+                            capabilities,
+                        } => (
+                            Payload::HelloAck {
+                                version,
+                                capabilities,
+                            },
+                            Vec::new(),
+                        ),
+                        Payload::Close { reason } => (Payload::Close { reason }, Vec::new()),
+                        Payload::Pong { token } => (Payload::Pong { token }, Vec::new()),
+                        other => panic!("unexpected frame {other:?}"),
+                    };
+                    self.buf.drain(..used);
+                    return Some((summary, flags, data));
+                }
+                Decoded::Incomplete { .. } => {
+                    let mut chunk = [0u8; 8192];
+                    let n = self.stream.read(&mut chunk).await.unwrap();
+                    if n == 0 {
+                        return None;
+                    }
+                    self.buf.extend_from_slice(&chunk[..n]);
+                }
+            }
+        }
+    }
+
+    /// The next complete EGFX message (fragments joined).
+    async fn graphics(&mut self) -> Vec<u8> {
+        let mut message = Vec::new();
+        loop {
+            let (payload, flags, data) = self.next().await.expect("graphics");
+            if let Payload::Pong { .. } = payload {
+                continue;
+            }
+            message.extend_from_slice(&data);
+            if !flags.more() {
+                return message;
+            }
+        }
+    }
+}
+
+fn pdus(mut bytes: &[u8]) -> Vec<GfxPdu> {
+    let mut out = Vec::new();
+    while !bytes.is_empty() {
+        let len = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        out.push(decode::<GfxPdu>(&bytes[..len]).unwrap());
+        bytes = &bytes[len..];
+    }
+    out
+}
+
+#[tokio::test]
+async fn graphics_pipeline_reaches_the_browser_and_inputs_the_target() {
+    let target = Target::start(Options {
+        restricted_admin: true,
+        script: Script::Graphics,
+        ..Options::default()
+    });
+    let pinned = loopback(target.addr.port()).await;
+
+    // The browser stream and its negotiation, before the connection: the
+    // capabilities of the browser decide what the agent advertises.
+    let (agent_side, browser_side) = tokio::io::duplex(256 * 1024);
+    let (reader, writer) = tokio::io::split(agent_side);
+    let mut bridge = Bridge::new(reader, writer);
+    let mut browser = Browser {
+        stream: browser_side,
+        sender: Sender::new(Direction::ToGateway),
+        receiver: Receiver::new(),
+        buf: Vec::new(),
+    };
+    let decoder = DecoderCapabilities::AVC420.union(DecoderCapabilities::TILES);
+    browser
+        .send(&Payload::Hello {
+            versions: SUPPORTED_VERSIONS,
+            capabilities: decoder.bits(),
+        })
+        .await;
+    let negotiated = bridge.negotiate().await.unwrap();
+    assert_eq!(negotiated.version, 2);
+    assert_eq!(negotiated.decoder, decoder);
+    let (Payload::HelloAck { version, .. }, _, _) = browser.next().await.unwrap() else {
+        panic!("HelloAck expected");
+    };
+    assert_eq!(version, 2);
+    browser.sender.set_version(2);
+    browser.receiver.set_version(2);
+
+    let (to_browser, relayed) = mpsc::channel(16);
+    let (acks_tx, acks) = mpsc::channel(16);
+    let params = TargetParams {
+        session: RdpSessionParams {
+            account: USER.into(),
+            target_name: Some("target.example.test".into()),
+            certificate_sha256: Some(to_hex(&target.fingerprint())),
+            mode: RdpMode::RestrictedAdmin,
+            width: 1280,
+            height: 720,
+            profile: None,
+            license: None,
+        },
+        label: "admin@target".into(),
+        graphics: Some(Graphics {
+            decoder: negotiated.decoder,
+            avc444: false,
+            link: BrowserLink { to_browser, acks },
+            observer: None,
+        }),
+    };
+    let connection = driver()
+        .connect(&pinned, params, Duration::from_secs(20))
+        .await
+        .unwrap();
+    let bridged = tokio::spawn(bridge.run(
+        BridgeLink {
+            inputs: connection.inputs(),
+            relayed,
+            acks: acks_tx,
+        },
+        1280,
+        720,
+    ));
+
+    // First message: the confirmation and the surface; then one frame per
+    // acknowledgement.
+    let first = pdus(&browser.graphics().await);
+    assert!(matches!(first[0], GfxPdu::CapabilitiesConfirm(_)));
+    assert!(matches!(first[1], GfxPdu::CreateSurface(_)));
+    browser
+        .send(&Payload::Key(KeyInput {
+            code: 0x1E,
+            kind: KeyKind::Scancode,
+            pressed: true,
+            modifiers: 0,
+        }))
+        .await;
+    browser
+        .send(&Payload::Pointer(PointerInput {
+            x: 10,
+            y: 20,
+            buttons: 1,
+            wheel_x: 0,
+            wheel_y: 0,
+        }))
+        .await;
+    browser.send(&Payload::Ping { token: 42 }).await;
+    for frame in 1..=GRAPHICS_FRAMES {
+        let message = pdus(&browser.graphics().await);
+        assert!(matches!(message[0], GfxPdu::StartFrame(ref s) if s.frame_id == frame));
+        let GfxPdu::WireToSurface1(ref wire) = message[1] else {
+            panic!("WireToSurface1 expected");
+        };
+        assert_eq!(wire.codec_id, Codec1Type::Avc420);
+        assert!(matches!(message[2], GfxPdu::EndFrame(ref e) if e.frame_id == frame));
+        browser
+            .send(&Payload::GraphicsAck(GraphicsAck::Frame {
+                frame_id: frame,
+                queue_depth: 0,
+                total_decoded: frame,
+            }))
+            .await;
+    }
+
+    // The target logs off: the bridge closes the stream.
+    let ended = tokio::time::timeout(Duration::from_secs(10), bridged)
+        .await
+        .unwrap()
+        .unwrap();
+    ended.result.unwrap();
+    assert_eq!(ended.relayed, u64::from(GRAPHICS_FRAMES) + 1);
+    assert_eq!(
+        ended.latency.len(),
+        usize::try_from(GRAPHICS_FRAMES).unwrap() + 1
+    );
+    connection.close().await;
+
+    let seen = target.join();
+    assert_eq!(seen.error, None);
+    assert_eq!(seen.frame_acks, (1..=GRAPHICS_FRAMES).collect::<Vec<_>>());
+    assert_eq!(seen.graphics_advertised, [0x8_0105, 0x8_0004]);
+    let inputs: Vec<FastPathInputEvent> = seen
+        .fast_path_inputs
+        .iter()
+        .flat_map(|f| decode::<FastPathInput>(f).unwrap().input_events().to_vec())
+        .collect();
+    assert_eq!(
+        inputs[0],
+        FastPathInputEvent::KeyboardEvent(KeyboardFlags::empty(), 0x1E)
+    );
+    assert_eq!(inputs.len(), 3, "key, move, left button");
+}

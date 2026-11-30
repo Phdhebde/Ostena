@@ -5,7 +5,7 @@
 //!
 //! - [`header`] — the frozen 16-byte header and the type table (direction,
 //!   class, maximum length, fragmentation, first version): the v1 types,
-//!   and the terminal types of v2 (input, output, size);
+//!   and the terminal (input, output, size) and graphics types of v2;
 //! - [`payload`] — typed payloads, read in place;
 //! - [`codec`] — zero-copy, allocation-free decoding, and encoding;
 //! - [`session`] — version negotiation and receive-side state;
@@ -40,7 +40,7 @@ pub use header::{
     CURRENT_VERSION, Class, Direction, Flags, FrameType, HEADER_LEN, Header, MAX_FRAGMENT,
     MAX_TERMINAL_INPUT,
 };
-pub use payload::Payload;
+pub use payload::{DecoderCapabilities, GraphicsAck, GraphicsKind, Payload};
 pub use reassembly::{Message, Reassembler};
 pub use scheduler::{Limits, Outgoing, Scheduler, Sender};
 pub use session::{Receiver, SUPPORTED_VERSIONS, negotiate};
