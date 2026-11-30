@@ -360,6 +360,14 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 
 **Mesure** (banc `cargo bench -p ostena-rdp --bench graphics`, en mémoire, sans réseau ni décodage navigateur) : de la trame MCS complète de la cible au dernier octet lu côté navigateur, p99 ajouté de 11 µs pour une trame P de 2 macroblocs (879 octets) et de 115 µs pour une rangée de 80 macroblocs (31 Ko), pour un budget agent de 0,5 ms.
 
+**PR 13b : navigateur et repli bitmap.**
+
+- **Mises à jour bitmap** : une cible sans pipeline graphique (EGFX désactivé, ou avant son ouverture) peint par des bitmaps fast-path. Pour une session navigateur, l'agent les réassemble, les valide (pas de compression globale, rectangles dans le bureau, 15 à 32 bits par pixel, 4 Mio au plus) et les relaie telles quelles (`GraphicsKind::Bitmap`).
+- **Décodeurs du navigateur écrits dans `ostena-web-client`**, sans bibliothèque RDP : `ironrdp-graphics` dépend d'`ironrdp-pdu`, qui embarque `hmac`, `md5`, `sha1`, `pkcs1` et `x509-cert` (licences RDS). Les compiler dans le module WebAssembly du portail étendrait au navigateur l'exception cryptographique que l'ADR-0009 confine à `ostena-rdp` : c'est un choix du responsable du projet, pas de cette PR. Le RLE entrelacé (15, 16, 24 et 32 bits) et les bitmaps bruts sont donc décodés par un code propre, borné, avec sa cible de fuzz `web_rdp_bitmap`.
+- **`REG-RDP-02`** : traits d'un pixel (horizontaux, verticaux, diagonaux, cadres, sur la première et la dernière rangée) en RLE 16 bpp, encodés par un encodeur qui suit le pseudo-code de [MS-RDPBCGR] 3.1.9 (ordres qui débordent de la première rangée compris), rejoués dans l'écran du navigateur et comparés pixel à pixel à la référence.
+- **Portail** : `portal/src/rdp/viewer.ts` décode AVC420 par WebCodecs (`optimizeForLatency`), dessine les remplissages et les bitmaps, acquitte chaque trame une fois dessinée et mesure la latence de la fin de trame au dessin. Il n'est pas encore atteignable : le lancement d'une session RDP depuis le portail attend le raccordement au core (PR 16).
+- **Reste à faire (PR 13c)** : codecs de tuiles EGFX (Planar, ClearCodec, RemoteFX progressif, caches) et donc l'annonce `TILES` ; AVC444 ; changement de taille ([MS-RDPEDISP]) ; banc de latence mesuré dans un navigateur ; E2E Playwright depuis le portail.
+
 **Pas encore raccordé** : le core n'a ni inventaire ni décision d'accès RDP, et l'agent ne lie pas encore `ostena-rdp` (décision d'empreinte de la section 1 à prendre au raccordement). Le pont est donc testé de bout en bout contre la cible de test (`tests/browser.rs`), pas encore depuis le portail.
 
 ## Conséquences

@@ -66,12 +66,13 @@ pub fn license(data: &[u8]) {
 
 /// The session demultiplexer: fast-path and slow-path frames, I/O channel
 /// (error information, deactivation, redirection), message channel
-/// (Auto-Detect). The first two bytes choose the channels.
+/// (Auto-Detect), bitmap updates of the tile fallback. The first two bytes
+/// choose the channels.
 pub fn session(data: &[u8]) {
     let (head, frames) = data.split_at(data.len().min(2));
     let io = 1003;
     let message = head.first().map(|b| 1003 + u16::from(*b % 4));
-    let mut demux = Demux::new(io, message, 1002);
+    let mut demux = Demux::new(io, message, 1002).with_bitmaps(1280, 720);
     let _ = demux.feed(frames);
 }
 

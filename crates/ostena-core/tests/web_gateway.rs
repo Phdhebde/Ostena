@@ -26,6 +26,9 @@ use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
+use ostena_common::api::portal::{
+    AccessSessionList, Catalog, Protocol as PortalProtocol, SessionChannel,
+};
 use ostena_common::api::web::{AccessGrant, SessionInfo};
 use ostena_common::config::scope::{AllowRuleSpec, PolicySpec};
 use ostena_common::config::{CoreConfig, Mode, WormSetting};
@@ -533,6 +536,47 @@ fn browser_gateway_end_to_end() {
             assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
             AccessGrant::parse(&reply.body).unwrap().grant
         };
+        // The catalogue: the right of alice, openable in the browser.
+        let get = |path: &'static str| {
+            let cookie = cookie.clone();
+            let connect = &connect;
+            async move {
+                connect()
+                    .await
+                    .send(request("GET", path, Some(&cookie), ""))
+                    .await
+            }
+        };
+        let reply = get("/api/v1/catalog").await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let catalog = Catalog::parse(&reply.body).unwrap();
+        assert!(!catalog.truncated);
+        assert!(catalog.policy_version > 0);
+        assert_eq!(catalog.items.len(), 1);
+        let item = &catalog.items[0];
+        assert_eq!(
+            (item.resource.as_str(), item.account.as_str()),
+            ("srv-lab01", "root")
+        );
+        assert_eq!(item.accesses.len(), 1);
+        assert_eq!(item.accesses[0].protocol, PortalProtocol::Ssh);
+        assert!(item.accesses[0].browser);
+        assert!(item.accesses[0].max_session_secs <= 1800);
+        let reply = get("/api/v1/catalog?q=ROOT%40srv").await;
+        assert_eq!(Catalog::parse(&reply.body).unwrap().items.len(), 1);
+        let reply = get("/api/v1/catalog?q=absente").await;
+        assert_eq!(Catalog::parse(&reply.body).unwrap().items.len(), 0);
+        let reply = get("/api/v1/catalog?x=1").await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::BAD_REQUEST, "WEB-E006".into())
+        );
+        // No session yet.
+        let reply = get("/api/v1/access-sessions").await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let sessions = AccessSessionList::parse(&reply.body).unwrap().sessions;
+        assert_eq!(sessions.len(), 0, "{sessions:?}");
+
         let grant = ask().await;
         let protocols = |grant: &str| format!("ostena-frame.v1, ostena-grant.{grant}");
 
@@ -628,6 +672,15 @@ fn browser_gateway_end_to_end() {
         ws.send(Opcode::Text, b"hello").await;
         let (opcode, payload) = ws.recv().await;
         assert_eq!((opcode, close_code(&payload)), (Opcode::Close as u8, 1003));
+
+        // The sessions of alice, from the portal, most recent first.
+        let reply = get("/api/v1/access-sessions").await;
+        let sessions = AccessSessionList::parse(&reply.body).unwrap().sessions;
+        assert_eq!(sessions.len(), 2, "{sessions:?}");
+        assert!(sessions.iter().all(|s| s.resource == "srv-lab01"
+            && s.account == "root"
+            && s.channel == SessionChannel::Web));
+        assert!(sessions[0].opened_at >= sessions[1].opened_at);
 
         // The logout revokes the login session: its gateway session is cut.
         let Upgrade::Open(mut ws) =

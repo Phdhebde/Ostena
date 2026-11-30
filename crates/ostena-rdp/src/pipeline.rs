@@ -10,7 +10,7 @@
 //! adds its route to [`GraphicsPipeline::feed`] and its policy check.
 
 use ironrdp_svc::StaticChannelSet;
-use ostena_frame::GraphicsAck;
+use ostena_frame::{GraphicsAck, GraphicsKind};
 
 use crate::channels::{DRDYNVC, StaticChannels, encode_static};
 use crate::drdynvc::{Drdynvc, DvcEvent};
@@ -23,7 +23,10 @@ pub const SERVED_DYNAMIC: &[&str] = &[egfx::CHANNEL];
 /// A message validated for the browser.
 #[derive(Debug, Clone)]
 pub struct Relayed {
-    /// EGFX PDUs, decompressed, concatenated.
+    /// What `data` carries.
+    pub kind: GraphicsKind,
+    /// EGFX PDUs, decompressed, concatenated; or one bitmap update
+    /// (`TS_UPDATE_BITMAP_DATA`).
     pub data: Vec<u8>,
     /// Frames this message ends.
     pub end_frames: Vec<u32>,
@@ -146,6 +149,7 @@ impl GraphicsPipeline {
                     let processed = self.egfx.process(&data)?;
                     if !processed.relay.is_empty() {
                         out.to_browser.push(Relayed {
+                            kind: GraphicsKind::Egfx,
                             data: processed.relay,
                             end_frames: processed.end_frames,
                             received: std::time::Instant::now(),

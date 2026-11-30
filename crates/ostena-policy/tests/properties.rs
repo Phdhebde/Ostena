@@ -10,8 +10,8 @@
 use std::cmp::Reverse;
 
 use ostena_policy::{
-    AccountGroupId, AccountId, Code, CompiledPolicy, Decision, Effect, Functions, Protocol,
-    Protocols, Request, Rule, RuleId, Snapshot, Subject, Target, UserGroupId, UserId,
+    AccountGroupId, AccountId, CatalogEntry, Code, CompiledPolicy, Decision, Effect, Functions,
+    Protocol, Protocols, Request, Rule, RuleId, Snapshot, Subject, Target, UserGroupId, UserId,
 };
 use proptest::prelude::*;
 
@@ -184,6 +184,32 @@ proptest! {
         for r in &requests {
             prop_assert_eq!(policy.decide(r), naive(&s, r), "{:?}", r);
         }
+    }
+
+    #[test]
+    fn the_catalogue_is_every_allowed_access(s in snapshot(), user in 0u128..7, now in NOW - 3_500..NOW + 6_500) {
+        let policy = CompiledPolicy::compile(&s).unwrap();
+        let mut expected = Vec::new();
+        for account in 0u128..9 {
+            for protocol in Protocol::ALL {
+                let r = Request {
+                    user: UserId(user),
+                    account: AccountId(account),
+                    protocol,
+                    wanted: Functions::NONE,
+                    now,
+                };
+                if let Decision::Allow(a) = naive(&s, &r) {
+                    expected.push(CatalogEntry {
+                        account: AccountId(account),
+                        protocol,
+                        max_session_secs: a.max_session_secs,
+                        valid_until: a.valid_until,
+                    });
+                }
+            }
+        }
+        prop_assert_eq!(policy.catalog(UserId(user), now), expected);
     }
 
     #[test]

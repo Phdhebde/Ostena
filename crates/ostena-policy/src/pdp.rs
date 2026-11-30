@@ -3,9 +3,10 @@
 
 use std::sync::{Arc, PoisonError, RwLock};
 
-use crate::compiled::CompiledPolicy;
+use crate::compiled::{CatalogEntry, CompiledPolicy};
 use crate::decision::{Decision, Denied, Request};
 use crate::error::{Code, PolicyError};
+use crate::model::UserId;
 
 #[derive(Debug, Default)]
 struct State {
@@ -77,6 +78,12 @@ impl Pdp {
             .unwrap_or_else(PoisonError::into_inner)
             .current
             .clone()
+    }
+
+    /// The catalogue of `user` at `now` with the policy in place, and its
+    /// version; `None` without one (`POL-E003`).
+    pub fn catalog(&self, user: UserId, now: u64) -> Option<(u64, Vec<CatalogEntry>)> {
+        self.current().map(|p| (p.version(), p.catalog(user, now)))
     }
 
     /// Decides `request` with the policy in place; without one, refused

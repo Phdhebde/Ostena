@@ -102,6 +102,10 @@ pub enum Handler {
     BackchannelLogout,
     /// The second factor of a session opened by a provider.
     SecondFactor,
+    /// The catalogue of the accesses of the user.
+    Catalog,
+    /// The sessions of the user.
+    AccessSessions,
 }
 
 /// One route.
@@ -281,6 +285,18 @@ pub static ROUTES: &[Route] = &[
         "/api/v1/session/second-factor",
         Access::Session,
         Handler::SecondFactor,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/catalog",
+        Access::Session,
+        Handler::Catalog,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/access-sessions",
+        Access::Session,
+        Handler::AccessSessions,
     ),
 ];
 
