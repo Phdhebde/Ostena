@@ -133,11 +133,15 @@ pub enum Code {
     /// Core: one account may hold the audit role and a role that widens
     /// accesses (`core.admin.allow_role_cumulation`, ADR-0022).
     RoleCumulation,
+    /// Core: an identity provider may sign its assertions in RSA (`RS256`,
+    /// `PS256`); an accepted deviation (ADR-0009), logged at every start
+    /// and never refused.
+    IdentityRsaAssertions,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 47] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -184,6 +188,7 @@ impl Code {
         Self::WormDisabled,
         Self::SyslogTls,
         Self::RoleCumulation,
+        Self::IdentityRsaAssertions,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -235,6 +240,7 @@ impl Code {
             Self::WormDisabled => "CFG-P024",
             Self::SyslogTls => "CFG-V021",
             Self::RoleCumulation => "CFG-P023",
+            Self::IdentityRsaAssertions => "CFG-P025",
         }
     }
 
@@ -265,6 +271,7 @@ impl Code {
                 | Self::RdpSessionsKept
                 | Self::WormDisabled
                 | Self::RoleCumulation
+                | Self::IdentityRsaAssertions
         )
     }
 }

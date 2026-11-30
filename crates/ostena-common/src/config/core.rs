@@ -912,7 +912,7 @@ pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
         web_rules(core, web, out);
     }
     if let Some(identity) = &core.identity {
-        super::identity::rules(identity, out);
+        super::identity::rules(identity, core.web.is_some(), out);
     }
     let db = &core.database;
     path_rule(out, "core.database.socket_dir", &db.socket_dir);
@@ -1064,6 +1064,7 @@ pub(crate) fn tolerated(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) {
              « sha256 » le supprime.",
         ));
     }
+    provider_waivers(core, out);
     for source in core.identity.iter().flat_map(|i| &i.ldap) {
         if source.tls_min_version == super::identity::DirectoryTlsVersion::Tls12 {
             out.push(Violation::new(
@@ -1074,6 +1075,42 @@ pub(crate) fn tolerated(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) {
                      secret), écart accepté (ADR-0009) ; chaque connexion en TLS 1.2 est \
                      journalisée.",
                     source.name
+                ),
+            ));
+        }
+    }
+}
+
+/// The tolerated weakenings of the identity providers: TLS 1.2 towards
+/// their endpoints (`CFG-P021`) and RSA assertions (`CFG-P025`).
+fn provider_waivers(core: &CoreConfig, out: &mut Vec<Violation>) {
+    for source in core.identity.iter().flat_map(|i| &i.oidc) {
+        if source.tls_min_version == super::identity::DirectoryTlsVersion::Tls12 {
+            out.push(Violation::new(
+                Code::DirectoryTls12,
+                format!(
+                    "core.identity.oidc « {} » : tls_min_version = « 1.2 » : TLS 1.2 admis vers \
+                     les points d'accès de ce fournisseur (ECDHE, AES-256-GCM, extended master \
+                     secret), écart accepté (ADR-0009).",
+                    source.name
+                ),
+            ));
+        }
+        let rsa: Vec<&str> = source
+            .algorithms
+            .iter()
+            .map(String::as_str)
+            .filter(|a| *a != "ES256")
+            .collect();
+        if !rsa.is_empty() {
+            out.push(Violation::new(
+                Code::IdentityRsaAssertions,
+                format!(
+                    "core.identity.oidc « {} » : algorithms admet {} : jetons signés en RSA \
+                     vérifiés pour ce fournisseur seul, écart proposé (ADR-0009, « Assertions des \
+                     fournisseurs d'identité ») ; chaque connexion signée en RSA est journalisée.",
+                    source.name,
+                    rsa.join(", ")
                 ),
             ));
         }
