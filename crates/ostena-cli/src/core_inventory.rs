@@ -6,9 +6,10 @@
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use ostena_common::api::portal::{RdpMode, ResourceRdp};
 use ostena_common::api::web::Role;
 use ostena_common::config::scope::PolicySpec;
 use ostena_core::functions::Functions;
@@ -200,28 +201,62 @@ pub(crate) fn user_role(path: &Path, name: &str, role: &str, grant: bool) -> Exi
     }))
 }
 
+/// The arguments of `ostena core resource add`.
+pub(crate) struct NewResourceArgs {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub group: String,
+    /// The `ssh_host_ecdsa_key.pub` file of the target.
+    pub host_key: Option<PathBuf>,
+    /// The RDP settings (ADR-0019).
+    pub rdp: Option<ResourceRdp>,
+    /// `--rdp-mode` as typed, checked here.
+    pub rdp_mode: String,
+}
+
 /// `ostena core resource add`: the pinned host key comes from the
-/// `ssh_host_ecdsa_key.pub` file of the target; prints the identifier.
-pub(crate) fn resource_add(
-    path: &Path,
-    name: &str,
-    host: &str,
-    port: u16,
-    group: &str,
-    host_key: &Path,
-) -> ExitCode {
+/// `ssh_host_ecdsa_key.pub` file of the target, the RDP settings from the
+/// options; prints the identifier.
+pub(crate) fn resource_add(path: &Path, args: &NewResourceArgs) -> ExitCode {
     init_admin_logging(path);
-    let key = match std::fs::read_to_string(host_key)
-        .map_err(|e| e.to_string())
-        .and_then(|line| inventory::parse_host_key(&line).map_err(|e| e.to_string()))
+    let key = match &args.host_key {
+        None => None,
+        Some(file) => match std::fs::read_to_string(file)
+            .map_err(|e| e.to_string())
+            .and_then(|line| inventory::parse_host_key(&line).map_err(|e| e.to_string()))
+        {
+            Ok(key) => Some(key),
+            Err(e) => return fail(&format!("{} : {e}", file.display())),
+        },
+    };
+    if RdpMode::parse(&args.rdp_mode).is_none() {
+        return fail("--rdp-mode : restricted_admin ou delegation");
+    }
+    let rdp = match args
+        .rdp
+        .as_ref()
+        .map(inventory::RdpSettings::of)
+        .transpose()
     {
-        Ok(key) => key,
-        Err(e) => return fail(&format!("{} : {e}", host_key.display())),
+        Ok(rdp) => rdp,
+        Err(e) => return fail(&e.to_string()),
     };
     done(admin(path, async move |pool| {
-        inventory::add_resource(&pool, name, host, port, group, &key)
-            .await
-            .map(|id| id.to_string())
+        inventory::add_resource_by(
+            &pool,
+            inventory::Admin::Database,
+            &inventory::NewTarget {
+                name: &args.name,
+                host: &args.host,
+                port: args.port,
+                group: &args.group,
+                ssh_host_key: key.as_ref(),
+                rdp: rdp.as_ref(),
+            },
+        )
+        .await
+        .map(|id| id.to_string())
     }))
 }
 
@@ -230,11 +265,27 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
     init_admin_logging(path);
     done(
         admin(path, async |pool| inventory::list_resources(&pool).await).map(|resources| {
-            let mut out = String::from("ressource\tnom\tcible\tgroupe\tclé épinglée\tcomptes");
+            let mut out = String::from("ressource\tnom\tcible\tgroupe\tclé épinglée\trdp\tcomptes");
             for r in resources {
+                let rdp = r.rdp.as_ref().map_or_else(
+                    || "-".to_owned(),
+                    |rdp| {
+                        format!(
+                            "{}:{} {}{}",
+                            rdp.target_name.as_deref().unwrap_or(&r.host),
+                            rdp.port,
+                            rdp.mode.as_str(),
+                            if rdp.certificate_sha256.is_some() {
+                                " épinglé"
+                            } else {
+                                ""
+                            }
+                        )
+                    },
+                );
                 let _ = write!(
                     out,
-                    "\n{}\t{}\t{}:{}\t{}\t{}\t{}",
+                    "\n{}\t{}\t{}:{}\t{}\t{}\t{rdp}\t{}",
                     r.id,
                     r.name,
                     r.host,

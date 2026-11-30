@@ -468,3 +468,48 @@ fn refused(session: Uuid, e: &RdpError) -> Ended {
     );
     ended(format!("{} : {e}", e.code()))
 }
+
+#[cfg(test)]
+mod tests {
+    use ostena_common::api::portal::RdpMode as CoreMode;
+    use ostena_rdp::driver::{RdpMode, RdpSessionParams};
+    use ostena_tunnel::control::RdpTargetParams;
+
+    /// What the core sends (its own form, without the driver) is what the
+    /// driver reads, field for field.
+    #[test]
+    fn the_parameters_of_the_core_are_those_of_the_driver() {
+        for (mode, expected) in [
+            (CoreMode::Delegation, RdpMode::Delegation),
+            (CoreMode::RestrictedAdmin, RdpMode::RestrictedAdmin),
+        ] {
+            let core = RdpTargetParams {
+                account: r"CORP\adm".into(),
+                target_name: Some("win01.corp.example".into()),
+                certificate_sha256: Some("ab".repeat(32)),
+                mode,
+                width: 1280,
+                height: 720,
+            };
+            let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
+            read.validate().unwrap();
+            assert_eq!(read.account, core.account);
+            assert_eq!(read.target_name, core.target_name);
+            assert_eq!(read.certificate_sha256, core.certificate_sha256);
+            assert_eq!(read.mode, expected);
+            assert_eq!((read.width, read.height), (1280, 720));
+            assert!(read.profile.is_none() && read.license.is_none());
+        }
+        // Without the optional fields (PKI, target known by its address).
+        let core = RdpTargetParams {
+            account: "adm".into(),
+            target_name: None,
+            certificate_sha256: None,
+            mode: CoreMode::RestrictedAdmin,
+            width: 200,
+            height: 8192,
+        };
+        let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
+        read.validate().unwrap();
+    }
+}

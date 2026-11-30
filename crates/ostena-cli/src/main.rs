@@ -440,9 +440,25 @@ enum CoreResourceCommand {
         #[arg(long)]
         group: String,
         /// The `ssh_host_ecdsa_key.pub` file of the target: its pinned host
-        /// key.
+        /// key. Required unless the target is served by RDP only.
+        #[arg(long, required_unless_present = "rdp_port")]
+        host_key: Option<PathBuf>,
+        /// RDP port of the target (3389 usually): the target is served by
+        /// RDP through the Windows agents of the group (ADR-0019).
         #[arg(long)]
-        host_key: PathBuf,
+        rdp_port: Option<u16>,
+        /// DNS name of the RDP target (Kerberos, TLS name, closing of the
+        /// Windows sessions).
+        #[arg(long, requires = "rdp_port")]
+        rdp_name: Option<String>,
+        /// SHA-256 of the DER certificate of the RDP target, lower-case hex
+        /// (pinned validation); none when the agents validate by PKI.
+        #[arg(long, requires = "rdp_port")]
+        rdp_certificate_sha256: Option<String>,
+        /// RDP authentication: `restricted_admin` (no password reaches the
+        /// target) or `delegation`.
+        #[arg(long, requires = "rdp_port", default_value = "restricted_admin")]
+        rdp_mode: String,
     },
     /// List the resources and their accounts.
     List {
@@ -1455,6 +1471,7 @@ fn run_account_group(command: CoreAccountGroupCommand) -> ExitCode {
 #[cfg(target_os = "linux")]
 fn run_core_inventory(command: CoreCommand) -> ExitCode {
     use core_inventory as inv;
+    use ostena_common::api::portal::{RdpMode, ResourceRdp};
     match command {
         CoreCommand::Group { command } => match command {
             CoreGroupCommand::Add {
@@ -1482,7 +1499,27 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
                 port,
                 group,
                 host_key,
-            } => inv::resource_add(&config, &name, &host, port, &group, &host_key),
+                rdp_port,
+                rdp_name,
+                rdp_certificate_sha256,
+                rdp_mode,
+            } => inv::resource_add(
+                &config,
+                &inv::NewResourceArgs {
+                    name,
+                    host,
+                    port,
+                    group,
+                    host_key,
+                    rdp: rdp_port.map(|port| ResourceRdp {
+                        port,
+                        target_name: rdp_name,
+                        certificate_sha256: rdp_certificate_sha256,
+                        mode: RdpMode::parse(&rdp_mode).unwrap_or(RdpMode::RestrictedAdmin),
+                    }),
+                    rdp_mode,
+                },
+            ),
             CoreResourceCommand::List { config } => inv::resource_list(&config),
         },
         CoreCommand::Account {

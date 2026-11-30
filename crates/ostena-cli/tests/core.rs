@@ -564,6 +564,24 @@ fn inventory_is_administered(lab: &Lab, agent: &mut Process) {
         &["core", "account", "add", "--resource", "srv-lab01", "root"],
         config,
     );
+    // A Windows target without SSH, served by RDP (ADR-0019).
+    command(
+        &[
+            "core",
+            "resource",
+            "add",
+            "win-lab01",
+            "--host",
+            "10.20.0.9",
+            "--group",
+            "lab",
+            "--rdp-port",
+            "3389",
+            "--rdp-name",
+            "win-lab01.corp.example",
+        ],
+        config,
+    );
     let right = command(
         &[
             "core",
@@ -618,7 +636,13 @@ fn inventory_is_administered(lab: &Lab, agent: &mut Process) {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("ACC-E006"));
     let resources = command(&["core", "resource", "list"], config);
     assert!(
-        resources.contains("srv-lab01\t10.20.0.5:22\tlab\toui\troot"),
+        resources.contains("srv-lab01\t10.20.0.5:22\tlab\toui\t-\troot"),
+        "{resources}"
+    );
+    assert!(
+        resources.contains(
+            "win-lab01\t10.20.0.9:22\tlab\tnon\twin-lab01.corp.example:3389 restricted_admin\t-"
+        ),
         "{resources}"
     );
     command(&["core", "user", "disable", "alice"], config);
