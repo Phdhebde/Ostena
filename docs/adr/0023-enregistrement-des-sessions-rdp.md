@@ -78,13 +78,14 @@ Le core réutilise la réception des transcripts (ADR-0016) : flux `Recording`, 
 
 - Le lecteur est choisi d'après le **protocole de la session** (`access_grant.protocol`) : asciicast pour SSH, `GraphicsReader` pour RDP. Une session RDP ouverte par cet agent est la seule acceptée (`REC-E002` sinon).
 - Le fichier `<session>.mkv` est créé dans le répertoire des transcripts, avec les mêmes droits. Le core y écrit les unités validées, telles que reçues.
-- La ligne `session_transcript` gagne une colonne `format` (`asciicast`, `mkv`) ; migration au prochain numéro libre.
+- La ligne `session_transcript` gagne une colonne `format` (`asciicast`, `mkv`), migration 0014 ; `events` y compte les messages, `output_bytes` les octets de la piste H.264.
+- Au jalon M2, le répertoire est `[core.ssh] transcripts_dir` : la réception des flux `Recording` n'est active qu'avec `[core.ssh]`. Une section de configuration RDP du core viendra avec la décision d'accès RDP (PR 13c).
 - Le sceau reste `transcript.sealed`, avec le champ `format = "mkv"`, le SHA-256, la taille, le nombre de messages et d'octets vidéo. Un seul vérificateur sert donc les deux formats.
 - Limites : 4 Gio et 8 h 10 min par défaut (`REC-E003`).
 
 ### 6. Vérification hors ligne (PR 14b)
 
-`ostena audit verify --transcripts <répertoire>` couvre les fichiers `.mkv` : absent `AUD-E017`, modifié `AUD-E018`, sans sceau `AUD-W005`, incomplet `AUD-W006`. Toute session RDP ouverte dans l'export doit avoir son sceau (`AUD-E019`, ou `AUD-W007` tant qu'elle peut durer). Le vérificateur ne relit que les empreintes : la lecture stricte a eu lieu à la réception.
+`ostena audit verify --transcripts <répertoire>` couvre les fichiers `.mkv`. Un sceau d'un `format` inconnu est mal formé (`AUD-E020`). Les codes restent ceux des transcripts : absent `AUD-E017`, modifié `AUD-E018`, sans sceau `AUD-W005`, incomplet `AUD-W006`. Toute session RDP ouverte dans l'export doit avoir son sceau (`AUD-E019`, ou `AUD-W007` tant qu'elle peut durer). Le vérificateur ne relit que les empreintes : la lecture stricte a eu lieu à la réception.
 
 ### 7. Rejeu dans le portail (PR 14c)
 
@@ -96,7 +97,11 @@ Le core réutilise la réception des transcripts (ADR-0016) : flux `Recording`, 
 
 ### 8. Tests et mesures
 
-- **`REG-RDP-07`** (côté agent, PR 14a) : session navigateur de bout en bout contre la cible de test, enregistrement relu octet pour octet contre ce que le navigateur a reçu, piste H.264 décodée par `ffmpeg` quand il est présent, chaque image non noire et non uniforme. Le scellement et la détection de toute modification hors ligne s'y ajoutent dans la PR 14b, AVC444 avec la PR 13c.
+- **`REG-RDP-07`** :
+  - côté agent (PR 14a) : session navigateur de bout en bout contre la cible de test ; l'enregistrement est relu octet pour octet contre ce que le navigateur a reçu, sa piste H.264 est décodée par `ffmpeg` quand il est présent, et chaque image est non noire et non uniforme ;
+  - côté core (PR 14b, `an_rdp_recording_is_written_as_received_and_sealed`) : l'enregistrement est écrit tel que reçu et scellé avec `format = "mkv"` ; un flux non canonique est refusé et scellé incomplet (`REC-E001`) avec ce qui était valide ;
+  - hors ligne (`reg_rdp_07_rdp_recordings_are_checked_against_their_seals`) : toute modification du fichier est détectée (`AUD-E018`) ;
+  - AVC444 suivra avec la PR 13c.
 - **Fuzz** : `recorder_graphics`, le lecteur sur une entrée arbitraire découpée au hasard. Il vérifie que le résultat ne dépend pas du découpage, que les unités sont le flux lui-même et que chaque PDU reconstruite a sa propre longueur. Le corpus est rejoué en CI stable. Le lecteur du portail est le même code.
 - **Mesures** : banc `cargo bench -p ostena-rdp --bench graphics`, troisième passe avec l'enregistrement (section « Mesures » ci-dessous).
 
@@ -109,7 +114,7 @@ Le core réutilise la réception des transcripts (ADR-0016) : flux `Recording`, 
 | `REC-E003` | taille ou durée maximale dépassée |
 | `REC-E005` | enregistrement sans bloc de fin, ou coupé au milieu d'un bloc |
 
-Événements : `rdp.recording_lost` (journal de l'agent) ; `transcript.sealed` avec `format`, `recording.viewed` (chaîne d'audit, PR 14b et 14c).
+Événements : `rdp.recording_lost` (journal de l'agent) ; `transcript.sealed` avec le champ `format` (`mkv`), `transcript.refused` pour un enregistrement refusé (chaîne d'audit, PR 14b) ; `recording.viewed` (chaîne d'audit, PR 14c).
 
 ## Conséquences
 
