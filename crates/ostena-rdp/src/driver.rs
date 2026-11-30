@@ -37,6 +37,7 @@ use ostena_common::config::DisconnectedSessions;
 use ostena_common::secret::SecretString;
 use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::tls::target::TargetTrust;
+use ostena_frame::DecoderCapabilities;
 use ostena_scope::PinnedTarget;
 use ostena_session::{Activity, Driver, DriverConnection, Protocol};
 use serde::{Deserialize, Serialize};
@@ -46,9 +47,10 @@ use tokio::task::JoinHandle;
 use crate::connect::PhaseMeasure;
 use crate::connect::{ConnectParams, ConnectReport, establish};
 use crate::credssp::{Authentication, Kdcs, Mechanism};
+use crate::egfx::{Egfx, GraphicsObserver};
 use crate::error::RdpError;
 use crate::profile::{StoredLicense, TargetProfile, client_identity, from_hex};
-use crate::session::{Counters, SessionEnd, SessionLoop};
+use crate::session::{BrowserLink, Counters, SessionEnd, SessionLoop};
 use crate::target_sessions::{
     self, DISCONNECT_WAIT, LoggedOff, SessionControl, TargetNames, ViewRequest, after_session,
     before_session,
@@ -246,6 +248,9 @@ pub struct TargetParams {
     pub session: RdpSessionParams,
     /// Names the target in events (`account@resource`, sanitised).
     pub label: String,
+    /// The graphics pipeline relayed to a browser; `None` for a session
+    /// without image (native passthrough, probes).
+    pub graphics: Option<Graphics>,
 }
 
 impl std::fmt::Debug for TargetParams {
@@ -253,7 +258,40 @@ impl std::fmt::Debug for TargetParams {
         f.debug_struct("TargetParams")
             .field("session", &self.session)
             .field("label", &self.label)
+            .field("graphics", &self.graphics.is_some())
             .finish()
+    }
+}
+
+/// A browser session: what it decodes and where the graphics go.
+pub struct Graphics {
+    /// What the browser decodes (its `Hello`).
+    pub decoder: DecoderCapabilities,
+    /// `AVC444` admitted for this target (inventory).
+    pub avc444: bool,
+    /// The channels towards the browser bridge.
+    pub link: BrowserLink,
+    /// Sees the validated pipeline (the recording, PR 14).
+    pub observer: Option<Box<dyn GraphicsObserver>>,
+}
+
+impl std::fmt::Debug for Graphics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Graphics")
+            .field("decoder", &self.decoder)
+            .field("avc444", &self.avc444)
+            .field("observer", &self.observer.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Graphics {
+    fn pipeline(self) -> (Egfx, BrowserLink) {
+        let mut egfx = Egfx::new(self.decoder, self.avc444);
+        if let Some(observer) = self.observer {
+            egfx.set_observer(observer);
+        }
+        (egfx, self.link)
     }
 }
 
@@ -415,6 +453,7 @@ impl RdpDriver {
             profile: session.profile,
             license: session.license,
             label: params.label,
+            graphics: params.graphics.is_some(),
         })
     }
 }
@@ -576,7 +615,11 @@ impl Driver for RdpDriver {
     ) -> impl Future<Output = Result<RdpConnection, RdpError>> + Send {
         let label = params.label.clone();
         let session = params.session.clone();
-        let planned = self.plan(target, params).and_then(|planned| {
+        let mut params = params;
+        let graphics = params.graphics.take();
+        let wants_graphics = graphics.is_some();
+        let planned = self.plan(target, params).and_then(|mut planned| {
+            planned.graphics = wants_graphics;
             let cleanup = self.cleanup(target, &session, &label)?;
             Ok((planned, cleanup))
         });
@@ -619,7 +662,9 @@ impl Driver for RdpDriver {
                 Err(_) => Err(RdpError::Internal),
             };
             match outcome {
-                Ok((established, cleanup)) => Ok(RdpConnection::start(established, label, cleanup)),
+                Ok((established, cleanup)) => {
+                    RdpConnection::start(established, label, cleanup, graphics)
+                }
                 Err(e) => {
                     log_failure(&label, &e);
                     Err(e)
@@ -667,12 +712,20 @@ impl RdpConnection {
         established: crate::connect::Established,
         label: String,
         cleanup: Option<Cleanup>,
-    ) -> Self {
+        graphics: Option<Graphics>,
+    ) -> Result<Self, RdpError> {
         let crate::connect::Established {
             transport,
             result,
             report,
         } = established;
+        let mut session_loop = SessionLoop::new(transport, result);
+        if let Some(graphics) = graphics {
+            let (egfx, link) = graphics.pipeline();
+            session_loop = session_loop.with_graphics(egfx, link).inspect_err(|e| {
+                log_failure(&label, e);
+            })?;
+        }
         let (inputs, input_rx) = mpsc::channel(INPUT_QUEUE);
         let (stop, stop_rx) = watch::channel(false);
         let (activity, mut activity_rx) = watch::channel::<Option<Activity>>(None);
@@ -682,8 +735,7 @@ impl RdpConnection {
         let task = tokio::spawn(async move {
             // The activity handle arrives once the session is open.
             let activity = activity_rx.borrow_and_update().clone();
-            let looped =
-                tokio::spawn(SessionLoop::new(transport, result).run(input_rx, stop_rx, activity));
+            let looped = tokio::spawn(session_loop.run(input_rx, stop_rx, activity));
             let (end, counters) = match looped.await {
                 Ok(done) => done,
                 Err(_) => (SessionEnd::Failed(RdpError::Internal), Counters::default()),
@@ -712,7 +764,7 @@ impl RdpConnection {
                 logoff_error,
             }
         });
-        Self {
+        Ok(Self {
             report,
             inputs,
             stop,
@@ -720,7 +772,7 @@ impl RdpConnection {
             activity,
             task: Mutex::new(Some(task)),
             label,
-        }
+        })
     }
 
     /// What the sequence reported (profile, licence, phases), for the

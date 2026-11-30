@@ -32,7 +32,7 @@ const ALLOWED_LICENSES: &[&str] = &[
 
 /// The fonts embedded in the portal, the only packages allowed under
 /// OFL-1.1 (ADR-0009, amendment of 2026-11-26); shipped, never a tool.
-const FONT_PACKAGES: &[&str] = &["@fontsource-variable/inter"];
+const FONT_PACKAGES: &[&str] = &["@fontsource-variable/inter", "@fontsource/jetbrains-mono"];
 
 /// Packages declaring an install script. Scripts never run
 /// (`ignore-scripts`); this closed list makes any new one visible in review.
@@ -92,6 +92,10 @@ pub(crate) fn portal(args: &[String]) -> Result<()> {
     let mut check = npm();
     check.args(["run", "check"]);
     run_in(check, &dir)?;
+    // The contrast of the charter and of the terminal colours (node --test).
+    let mut test = npm();
+    test.args(["test"]);
+    run_in(test, &dir)?;
     let mut build = npm();
     build.args(["run", "build"]);
     run_in(build, &dir)?;
@@ -627,6 +631,7 @@ mod tests {
             .map(|c| c.get("name").and_then(Value::as_str).unwrap())
             .collect();
         assert!(names.contains(&"svelte") && names.contains(&"@fontsource-variable/inter"));
+        assert!(names.contains(&"@xterm/xterm") && names.contains(&"@fontsource/jetbrains-mono"));
         assert!(!names.contains(&"vite") && !names.contains(&"typescript"));
         assert_eq!(base64_to_hex("AAEC/w==").as_deref(), Some("000102ff"));
         assert_eq!(quote("a\"b\\c"), r#""a\"b\\c""#);

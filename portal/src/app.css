@@ -254,3 +254,29 @@ a.button.secondary {
     transition: none !important;
   }
 }
+
+h2 {
+  margin: 0 0 1.25rem;
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+main > .card + .card {
+  margin-top: 1.5rem;
+}
+
+.field.check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.field.check input {
+  width: auto;
+  margin: 0;
+}
+
+.field.check label {
+  margin: 0;
+  font-weight: 400;
+}

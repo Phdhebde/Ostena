@@ -2,8 +2,10 @@
 //! frames of the target, answers what must be answered without waiting for
 //! a viewer, and tells why the session ends.
 //!
-//! - **Fast-path** output (image updates, pointer): counted and dropped at
-//!   M2; the EGFX passthrough comes with PR 13.
+//! - **Fast-path** output (image updates, pointer): counted and dropped.
+//! - **Static channels**, for a browser session: `drdynvc` and the graphics
+//!   pipeline ([`crate::pipeline`]); the validated EGFX messages go to the
+//!   browser, its acknowledgements come back to the target.
 //! - **Slow-path** on the I/O channel: error information
 //!   (`SUPPORT_ERR_INFO_PDU`) kept as the reason of the end,
 //!   deactivation-reactivation driven to its end, redirection refused.
@@ -35,7 +37,11 @@ use ironrdp_pdu::{Action, find_size};
 use ostena_session::Activity;
 use tokio::sync::{mpsc, watch};
 
+use ostena_frame::GraphicsAck;
+
+use crate::egfx::Egfx;
 use crate::error::RdpError;
+use crate::pipeline::{GraphicsPipeline, Output, Relayed};
 use crate::transport::{MAX_PDU, Transport};
 
 /// Error information codes that end a session normally ([MS-RDPBCGR]
@@ -146,6 +152,16 @@ pub struct SessionLoop {
     transport: Transport,
     result: ConnectionResult,
     demux: Demux,
+    browser: Option<BrowserLink>,
+}
+
+/// The browser side of a session that relays the graphics pipeline.
+#[derive(Debug)]
+pub struct BrowserLink {
+    /// Validated EGFX messages, towards the browser.
+    pub to_browser: mpsc::Sender<Relayed>,
+    /// Acknowledgements of the browser.
+    pub acks: mpsc::Receiver<GraphicsAck>,
 }
 
 /// The demultiplexer of the slow-path frames of a session: what the loop
@@ -160,6 +176,8 @@ pub struct Demux {
     counters: Counters,
     origin: Instant,
     responses: Vec<Vec<u8>>,
+    graphics: Option<GraphicsPipeline>,
+    relay: Vec<Relayed>,
 }
 
 impl std::fmt::Debug for SessionLoop {
@@ -189,7 +207,23 @@ impl SessionLoop {
             transport,
             result,
             demux,
+            browser: None,
         }
+    }
+
+    /// The same loop relaying the graphics pipeline to a browser.
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::Channel`] if the target did not join `drdynvc`.
+    pub fn with_graphics(mut self, egfx: Egfx, link: BrowserLink) -> Result<Self, RdpError> {
+        self.demux.graphics = Some(GraphicsPipeline::new(
+            self.result.user_channel_id,
+            &self.result.static_channels,
+            egfx,
+        )?);
+        self.browser = Some(link);
+        Ok(self)
     }
 
     /// Runs until the target ends the session, `stop` turns true, or an
@@ -214,6 +248,11 @@ impl SessionLoop {
                 changed = stop.changed() => {
                     if changed.is_err() || *stop.borrow() {
                         break SessionEnd::Stopped;
+                    }
+                }
+                ack = next_ack(&mut self.browser) => {
+                    if let Err(e) = self.forward_ack(ack).await {
+                        break SessionEnd::Failed(e);
                     }
                 }
                 input = inputs.recv(), if !inputs.is_closed() => {
@@ -253,6 +292,22 @@ impl SessionLoop {
         (end, self.demux.counters)
     }
 
+    /// Writes the acknowledgement of the browser; `None` when the browser
+    /// left (the session stops).
+    async fn forward_ack(&mut self, ack: Option<GraphicsAck>) -> Result<(), RdpError> {
+        let Some(ack) = ack else {
+            self.browser = None;
+            return Err(RdpError::Graphics("navigateur parti".into()));
+        };
+        let Some(pipeline) = self.demux.graphics.as_mut() else {
+            return Ok(());
+        };
+        for frame in pipeline.acknowledge(&ack)? {
+            self.transport.write_all(&frame).await?;
+        }
+        Ok(())
+    }
+
     /// Sends the MCS disconnection and closes the transport.
     async fn disconnect(&mut self) {
         let ultimatum = McsMessage::DisconnectProviderUltimatum(
@@ -274,6 +329,13 @@ impl SessionLoop {
             }
             for response in std::mem::take(&mut self.demux.responses) {
                 self.transport.write_all(&response).await?;
+            }
+            for relayed in std::mem::take(&mut self.demux.relay) {
+                if let Some(link) = &self.browser
+                    && link.to_browser.send(relayed).await.is_err()
+                {
+                    return Err(RdpError::Graphics("navigateur parti".into()));
+                }
             }
         }
         Ok(None)
@@ -372,7 +434,21 @@ impl Demux {
             counters: Counters::default(),
             origin: Instant::now(),
             responses: Vec::new(),
+            graphics: None,
+            relay: Vec::new(),
         }
+    }
+
+    /// The same demultiplexer with a graphics pipeline (fuzzing, tests).
+    #[must_use]
+    pub fn with_graphics(mut self, pipeline: GraphicsPipeline) -> Self {
+        self.graphics = Some(pipeline);
+        self
+    }
+
+    /// The messages relayed to the browser since the last call.
+    pub fn take_relayed(&mut self) -> Vec<Relayed> {
+        std::mem::take(&mut self.relay)
     }
 
     fn now(&self) -> MonotonicInstant {
@@ -434,8 +510,18 @@ impl Demux {
         } else if Some(data.channel_id) == self.message_channel {
             self.process_message(data)?;
             Ok(Step::Continue)
+        } else if let Some(pipeline) = self
+            .graphics
+            .as_mut()
+            .filter(|p| p.handles(data.channel_id))
+        {
+            let mut out = Output::default();
+            pipeline.feed(data.channel_id, data.user_data, &mut out)?;
+            self.responses.extend(out.to_target);
+            self.relay.extend(out.to_browser);
+            Ok(Step::Continue)
         } else {
-            // No static channel is joined at M2.
+            // No other static channel is joined.
             tracing::debug!(
                 channel = data.channel_id,
                 "données d'un canal non joint ignorées"
@@ -518,6 +604,14 @@ impl Demux {
             }
         }
         Ok(())
+    }
+}
+
+/// The next acknowledgement of the browser; never ready without a browser.
+async fn next_ack(link: &mut Option<BrowserLink>) -> Option<GraphicsAck> {
+    match link {
+        Some(l) => l.acks.recv().await,
+        None => std::future::pending().await,
     }
 }
 
