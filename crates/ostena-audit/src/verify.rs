@@ -213,8 +213,9 @@ pub enum Finding {
     },
 }
 
-/// An SSH session opened in the export (`access.session_opened`): its
-/// transcript must be sealed once it ends (ADR-0016).
+/// An SSH or RDP session opened in the export (`access.session_opened`):
+/// its transcript or recording must be sealed once it ends (ADR-0016,
+/// ADR-0023).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshSession {
     /// Seq of the record.
@@ -225,12 +226,14 @@ pub struct SshSession {
     pub opened_ms: u64,
     /// Its maximum length, seconds.
     pub max_session_secs: u64,
+    /// Extension of its file: `cast` (SSH) or `mkv` (RDP).
+    pub extension: &'static str,
 }
 
 impl SshSession {
-    /// The SSH session opened by `record`, if it is an
-    /// `access.session_opened` record of SSH (every session of the jalon
-    /// M1; a record without a protocol is one).
+    /// The session opened by `record`, if it is an `access.session_opened`
+    /// record of SSH (every session of the jalon M1; a record without a
+    /// protocol is one) or of RDP.
     fn of(record: &Record) -> Option<Self> {
         if record.event != "access.session_opened" {
             return None;
@@ -242,11 +245,12 @@ impl SshSession {
                 .find(|f| f.name == name)
                 .map(|f| &f.value)
         };
-        match get(crate::field::PROTOCOL) {
-            None => {}
-            Some(Value::Text(p)) if p == "ssh" => {}
+        let extension = match get(crate::field::PROTOCOL) {
+            None => "cast",
+            Some(Value::Text(p)) if p == "ssh" => "cast",
+            Some(Value::Text(p)) if p == "rdp" => "mkv",
             Some(_) => return None,
-        }
+        };
         let session = match get(crate::field::ACCESS_SESSION)? {
             Value::Uuid(u) => *u,
             _ => return None,
@@ -260,6 +264,7 @@ impl SshSession {
             session,
             opened_ms: record.time_ms,
             max_session_secs,
+            extension,
         })
     }
 
@@ -271,14 +276,14 @@ impl SshSession {
             .saturating_add(margin_ms)
     }
 
-    /// The file name of its transcript.
+    /// The file name of its transcript or recording.
     pub fn file_name(&self) -> String {
-        file_name(&self.session)
+        file_name(&self.session, self.extension)
     }
 }
 
-/// The file name of the transcript of `session`: `<uuid>.cast`.
-fn file_name(session: &[u8; 16]) -> String {
+/// The file name of the transcript of `session`: `<uuid>.<extension>`.
+fn file_name(session: &[u8; 16], extension: &str) -> String {
     let h = |range: std::ops::Range<usize>| {
         session[range].iter().fold(String::new(), |mut s, b| {
             use std::fmt::Write as _;
@@ -287,7 +292,7 @@ fn file_name(session: &[u8; 16]) -> String {
         })
     };
     format!(
-        "{}-{}-{}-{}-{}.cast",
+        "{}-{}-{}-{}-{}.{extension}",
         h(0..4),
         h(4..6),
         h(6..8),
@@ -311,6 +316,9 @@ pub struct TranscriptSeal {
     pub complete: bool,
     /// Why it is incomplete.
     pub code: Option<String>,
+    /// Extension of its file: `cast`, or `mkv` for an RDP recording
+    /// (`format`, ADR-0023).
+    pub extension: &'static str,
 }
 
 impl TranscriptSeal {
@@ -343,18 +351,24 @@ impl TranscriptSeal {
             Some(Value::Text(t)) => Some(t.clone()),
             _ => None,
         };
+        let extension = match get(crate::field::FORMAT) {
+            None => "cast",
+            Some(Value::Text(f)) if f == "mkv" => "mkv",
+            Some(_) => return None,
+        };
         Some(Self {
             seq: record.seq,
             session,
             digest,
             complete,
             code,
+            extension,
         })
     }
 
-    /// The file name of the transcript: `<uuid>.cast`.
+    /// The file name of the transcript: `<uuid>.cast` or `<uuid>.mkv`.
     pub fn file_name(&self) -> String {
-        file_name(&self.session)
+        file_name(&self.session, self.extension)
     }
 }
 
