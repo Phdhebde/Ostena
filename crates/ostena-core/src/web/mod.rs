@@ -130,6 +130,9 @@ pub enum WebCode {
     /// `Authorization: Negotiate` absent or not base64: answered with
     /// `WWW-Authenticate: Negotiate`, so that the browser sends its ticket.
     Negotiate,
+    /// Fresh authentication required from a session of an identity source,
+    /// which has no local factor the portal can ask again.
+    SourceReauthenticate,
     /// A recording that the portal does not serve: larger than its limit,
     /// or no longer the file that was sealed (ADR-0023).
     Recording,
@@ -137,7 +140,7 @@ pub enum WebCode {
 
 impl WebCode {
     /// Every code.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::NoSession,
         Self::Origin,
         Self::CrossSite,
@@ -148,6 +151,7 @@ impl WebCode {
         Self::NoPortal,
         Self::SecondFactor,
         Self::Negotiate,
+        Self::SourceReauthenticate,
         Self::Recording,
     ];
 
@@ -164,7 +168,8 @@ impl WebCode {
             Self::NoPortal => "WEB-E008",
             Self::SecondFactor => "WEB-E009",
             Self::Negotiate => "WEB-E010",
-            Self::Recording => "WEB-E011",
+            Self::SourceReauthenticate => "WEB-E011",
+            Self::Recording => "WEB-E012",
         }
     }
 
@@ -174,7 +179,9 @@ impl WebCode {
             Self::NoSession | Self::Reauthenticate | Self::SecondFactor | Self::Negotiate => {
                 StatusCode::UNAUTHORIZED
             }
-            Self::Origin | Self::CrossSite | Self::Role => StatusCode::FORBIDDEN,
+            Self::Origin | Self::CrossSite | Self::Role | Self::SourceReauthenticate => {
+                StatusCode::FORBIDDEN
+            }
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Body => StatusCode::BAD_REQUEST,
             Self::NoPortal => StatusCode::SERVICE_UNAVAILABLE,
@@ -194,6 +201,9 @@ impl WebCode {
             Self::NoPortal => "portail absent de ce binaire",
             Self::SecondFactor => "second facteur exigé avant cette action",
             Self::Negotiate => "ticket Kerberos attendu (Authorization: Negotiate)",
+            Self::SourceReauthenticate => {
+                "session d'une source d'identité : reconnexion par la source exigée pour cette action"
+            }
             Self::Recording => "enregistrement trop grand pour le portail, ou altéré",
         }
     }
@@ -763,7 +773,14 @@ async fn handle<B: WebBackend>(
     }
     if let Some(s) = &mut session {
         if route.fresh && now.saturating_sub(s.authenticated_at) > session::REAUTH_SECS {
-            return Err(WebCode::Reauthenticate.into());
+            // A session of an identity source has no local factor to ask
+            // again: it signs in again at its source (ADR-0020, PR 15).
+            return Err(if s.identity_source.is_some() {
+                WebCode::SourceReauthenticate
+            } else {
+                WebCode::Reauthenticate
+            }
+            .into());
         }
         let background = request
             .headers()
@@ -1041,6 +1058,9 @@ async fn run<B: WebBackend>(
         Handler::WhoAmI => Ok(json(StatusCode::OK, &c.session()?.info(idle))),
         Handler::Logout => logout(&c).await,
         Handler::Reauthenticate => {
+            if c.session()?.identity_source.is_some() {
+                return Err(WebCode::SourceReauthenticate.into());
+            }
             c.admit()?;
             let request = ReauthenticateRequest::parse(body).map_err(|e| WebError::body(&e))?;
             let (cookie, digest) = session::new_cookie()?;
@@ -1085,28 +1105,41 @@ async fn run<B: WebBackend>(
         }
         Handler::DeviceLookup => device(&c, body, false).await,
         Handler::DeviceDecision => device(&c, body, true).await,
-        Handler::Catalog | Handler::AccessSessions => portal_view(route.handler, &c).await,
+        Handler::Catalog
+        | Handler::AccessSessions
+        | Handler::AdminInventory
+        | Handler::AdminAddResource
+        | Handler::AdminAddAccount
+        | Handler::AdminAddAccountGroup
+        | Handler::AdminAddMember
+        | Handler::AdminRemoveMember => portal_view(route.handler, &c, body).await,
         Handler::Recording => recording(&c).await,
-        Handler::RevokeLoginSession => {
-            let request = RevokeRequest::parse(body).map_err(|e| WebError::body(&e))?;
-            let id = c
-                .params
-                .id
-                .ok_or_else(|| WebError::from(WebCode::NotFound))?;
-            if c.shared
-                .backend
-                .revoke(c.session()?, id, &request.reason)
-                .await?
-            {
-                Ok(empty(StatusCode::NO_CONTENT))
-            } else {
-                Err(WebError {
-                    status: StatusCode::NOT_FOUND,
-                    code: WebCode::NotFound.as_str(),
-                    message: "session de connexion inconnue".into(),
-                })
-            }
-        }
+        Handler::RevokeLoginSession => revoke_login_session(&c, body).await,
+    }
+}
+
+/// `DELETE /api/v1/login-sessions/{id}` (role `admin`).
+async fn revoke_login_session<B: WebBackend>(
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let request = RevokeRequest::parse(body).map_err(|e| WebError::body(&e))?;
+    let id = c
+        .params
+        .id
+        .ok_or_else(|| WebError::from(WebCode::NotFound))?;
+    if c.shared
+        .backend
+        .revoke(c.session()?, id, &request.reason)
+        .await?
+    {
+        Ok(empty(StatusCode::NO_CONTENT))
+    } else {
+        Err(WebError {
+            status: StatusCode::NOT_FOUND,
+            code: WebCode::NotFound.as_str(),
+            message: "session de connexion inconnue".into(),
+        })
     }
 }
 
@@ -1172,10 +1205,12 @@ pub(crate) fn device_unknown() -> WebError {
     }
 }
 
-/// The views of the portal (ADR-0020, PR 16): reading only.
+/// The views of the portal (ADR-0020, PR 16) and the changes of the
+/// inventory.
 async fn portal_view<B: WebBackend>(
     handler: Handler,
     c: &Context<'_, B>,
+    body: &[u8],
 ) -> Result<Response<Full<Bytes>>, WebError> {
     match handler {
         Handler::Catalog => {
@@ -1188,7 +1223,44 @@ async fn portal_view<B: WebBackend>(
             let list = c.shared.backend.access_sessions(c.session()?).await?;
             Ok(json(StatusCode::OK, &list))
         }
-        _ => Err(WebCode::NotFound.into()),
+        Handler::AdminInventory => Ok(json(StatusCode::OK, &c.shared.backend.inventory().await?)),
+        _ => change_inventory(handler, c, body).await,
+    }
+}
+
+/// The changes of the inventory: `201` with the identifier of what was
+/// created, `204` for a membership.
+async fn change_inventory<B: WebBackend>(
+    handler: Handler,
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    use ostena_common::api::portal::{
+        AccountGroupMember, NewAccountGroup, NewResource, parse_account,
+    };
+    use session::InventoryChange;
+    let bad = |e: WireError| WebError::body(&e);
+    let change = match handler {
+        Handler::AdminAddResource => {
+            InventoryChange::Resource(NewResource::parse(body).map_err(bad)?)
+        }
+        Handler::AdminAddAccount => InventoryChange::Account(parse_account(body).map_err(bad)?),
+        Handler::AdminAddAccountGroup => {
+            InventoryChange::AccountGroup(NewAccountGroup::parse(body).map_err(bad)?)
+        }
+        Handler::AdminAddMember => {
+            InventoryChange::AddMember(AccountGroupMember::parse(body).map_err(bad)?)
+        }
+        _ => InventoryChange::RemoveMember(AccountGroupMember::parse(body).map_err(bad)?),
+    };
+    match c
+        .shared
+        .backend
+        .change_inventory(c.session()?, change)
+        .await?
+    {
+        Some(created) => Ok(json(StatusCode::CREATED, &created)),
+        None => Ok(empty(StatusCode::NO_CONTENT)),
     }
 }
 
@@ -1327,13 +1399,13 @@ mod tests {
             codes,
             [
                 "WEB-E001", "WEB-E002", "WEB-E003", "WEB-E004", "WEB-E005", "WEB-E006", "WEB-E007",
-                "WEB-E008", "WEB-E009", "WEB-E010", "WEB-E011"
+                "WEB-E008", "WEB-E009", "WEB-E010", "WEB-E011", "WEB-E012"
             ]
         );
         let statuses: Vec<_> = WebCode::ALL.iter().map(|c| c.status().as_u16()).collect();
         assert_eq!(
             statuses,
-            [401, 403, 403, 403, 404, 400, 401, 503, 401, 401, 422]
+            [401, 403, 403, 403, 404, 400, 401, 503, 401, 401, 403, 422]
         );
     }
 

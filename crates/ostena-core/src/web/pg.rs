@@ -16,7 +16,7 @@ use std::sync::Arc;
 use hyper::StatusCode;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, user_code_from};
-use ostena_common::api::portal::{AccessSessionList, Catalog};
+use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView};
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem, LoginSessionList,
     MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest, Role,
@@ -27,7 +27,7 @@ use ostena_tunnel::{CoreTunnel, Uuid};
 
 use super::WebError;
 use super::gateway::{self, GatewayStream, Opening as StreamOpening, Relayed, Relays};
-use super::session::{RecordingFile, SessionEnd, SessionRecord, WebBackend};
+use super::session::{InventoryChange, RecordingFile, SessionEnd, SessionRecord, WebBackend};
 use super::sso::{Callback, SamlPost};
 use crate::access::{self, Refusal, WebRequest};
 use crate::api::{ApiCode, ApiError};
@@ -819,6 +819,18 @@ impl WebBackend for PgWebBackend {
         peer: SocketAddr,
     ) -> Result<RecordingFile, WebError> {
         self.recording_of(session, id, peer).await
+    }
+
+    async fn inventory(&self) -> Result<InventoryView, WebError> {
+        self.inventory_view().await
+    }
+
+    async fn change_inventory(
+        &self,
+        session: &SessionRecord,
+        change: InventoryChange,
+    ) -> Result<Option<Created>, WebError> {
+        self.change(session, change).await
     }
 
     async fn grant_access(

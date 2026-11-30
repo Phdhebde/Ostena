@@ -334,6 +334,296 @@ impl AccessSessionList {
     }
 }
 
+// ------------------------------------------------- inventory administration
+
+/// Most resources, and most groups of accounts, in [`InventoryView`].
+pub const MAX_INVENTORY_ITEMS: usize = 500;
+/// Largest response of [`InventoryView`].
+pub const MAX_INVENTORY_BODY: usize = 4 * 1024 * 1024;
+/// Longest OpenSSH public key line of a target.
+pub const MAX_HOST_KEY_LINE: usize = 1024;
+
+/// A gateway group or a group of accounts: `[a-z0-9][a-z0-9._-]{0,62}`.
+pub fn is_group(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 63
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(c))
+}
+
+/// A host of a target, as the inventory stores it: 1 to 253 bytes, no
+/// space nor control character (the scope control parses it again).
+pub fn is_host(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 253 && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// One account, by its resource and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountRef {
+    /// The resource.
+    pub resource: String,
+    /// The account on the resource.
+    pub account: String,
+}
+
+impl AccountRef {
+    fn check(&self) -> Result<(), WireError> {
+        if !is_resource(&self.resource) {
+            return Err(WireError::Field(
+                "resource",
+                "[a-z0-9][a-z0-9.-], 1 à 63 octets",
+            ));
+        }
+        if !is_account(&self.account) {
+            return Err(WireError::Field(
+                "account",
+                "1 à 256 octets, sans caractère de contrôle ni espace aux extrémités",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// One resource of the inventory and its accounts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceItem {
+    /// Its name.
+    pub name: String,
+    /// The host of the target.
+    pub host: String,
+    /// The port of the target.
+    pub port: u16,
+    /// Its gateway group.
+    pub group: String,
+    /// The SSH host key of the target is pinned.
+    pub host_key_pinned: bool,
+    /// Its accounts, by name.
+    pub accounts: Vec<String>,
+}
+
+/// One group of accounts and its members.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountGroupItem {
+    /// Its name.
+    pub name: String,
+    /// Its accounts.
+    pub members: Vec<AccountRef>,
+}
+
+/// Core → browser: `GET /api/v1/admin/inventory`, the minimal inventory
+/// (role `admin`): the gateway groups, the resources and their accounts,
+/// the groups of accounts, by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InventoryView {
+    /// The names of the gateway groups.
+    pub gateway_groups: Vec<String>,
+    /// At most [`MAX_INVENTORY_ITEMS`].
+    pub resources: Vec<ResourceItem>,
+    /// At most [`MAX_INVENTORY_ITEMS`].
+    pub account_groups: Vec<AccountGroupItem>,
+    /// A list stops at [`MAX_INVENTORY_ITEMS`]: the commands of the core
+    /// list everything.
+    pub truncated: bool,
+}
+
+impl InventoryView {
+    /// Parses and checks a response body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let view: Self = parse_bounded(body, MAX_INVENTORY_BODY)?;
+        if view.resources.len() > MAX_INVENTORY_ITEMS
+            || view.account_groups.len() > MAX_INVENTORY_ITEMS
+            || view.gateway_groups.len() > MAX_INVENTORY_ITEMS
+        {
+            return Err(WireError::Field("resources", "500 éléments au plus"));
+        }
+        if !view.gateway_groups.iter().all(|g| is_group(g)) {
+            return Err(WireError::Field("gateway_groups", "nom de groupe attendu"));
+        }
+        for r in &view.resources {
+            if !is_resource(&r.name)
+                || !is_host(&r.host)
+                || r.port == 0
+                || !is_group(&r.group)
+                || !r.accounts.iter().all(|a| is_account(a))
+            {
+                return Err(WireError::Field("resources", "ressource invalide"));
+            }
+        }
+        for g in &view.account_groups {
+            if !is_group(&g.name) {
+                return Err(WireError::Field("account_groups", "nom de groupe attendu"));
+            }
+            for m in &g.members {
+                m.check()?;
+            }
+        }
+        Ok(view)
+    }
+}
+
+/// Browser → core: `POST /api/v1/admin/resources`, a resource reached
+/// through the agents of `group`, with the pinned SSH host key of the
+/// target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewResource {
+    /// `[a-z0-9][a-z0-9.-]{0,62}`.
+    pub name: String,
+    /// The host of the target.
+    pub host: String,
+    /// The port of the target, 1 to 65 535.
+    pub port: u16,
+    /// The gateway group.
+    pub group: String,
+    /// The OpenSSH public key line of the target
+    /// (`ecdsa-sha2-nistp256 AAAA…`, the content of `ssh_host_ecdsa_key.pub`).
+    pub ssh_host_key: String,
+}
+
+impl NewResource {
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let r: Self = parse_bounded(body, super::web::MAX_BODY)?;
+        if !is_resource(&r.name) {
+            return Err(WireError::Field(
+                "name",
+                "[a-z0-9][a-z0-9.-], 1 à 63 octets",
+            ));
+        }
+        if !is_host(&r.host) {
+            return Err(WireError::Field("host", "1 à 253 octets, sans espace"));
+        }
+        if r.port == 0 {
+            return Err(WireError::Field("port", "1 à 65535"));
+        }
+        if !is_group(&r.group) {
+            return Err(WireError::Field("group", "nom de groupe attendu"));
+        }
+        if r.ssh_host_key.is_empty()
+            || r.ssh_host_key.len() > MAX_HOST_KEY_LINE
+            || r.ssh_host_key.chars().any(char::is_control)
+        {
+            return Err(WireError::Field(
+                "ssh_host_key",
+                "une ligne de clé publique OpenSSH, 1024 octets au plus",
+            ));
+        }
+        Ok(r)
+    }
+}
+
+/// Browser → core: `POST /api/v1/admin/accounts`, an account of a
+/// resource.
+pub type NewAccount = AccountRef;
+
+/// Parses and checks a body naming an account (`POST /api/v1/admin/accounts`).
+///
+/// # Errors
+///
+/// [`WireError`].
+pub fn parse_account(body: &[u8]) -> Result<AccountRef, WireError> {
+    let a: AccountRef = parse_bounded(body, super::web::MAX_BODY)?;
+    a.check()?;
+    Ok(a)
+}
+
+/// Browser → core: `POST /api/v1/admin/account-groups`, a group of
+/// accounts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewAccountGroup {
+    /// `[a-z0-9][a-z0-9._-]{0,62}`.
+    pub name: String,
+}
+
+impl NewAccountGroup {
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let g: Self = parse_bounded(body, super::web::MAX_BODY)?;
+        if !is_group(&g.name) {
+            return Err(WireError::Field(
+                "name",
+                "[a-z0-9][a-z0-9._-], 1 à 63 octets",
+            ));
+        }
+        Ok(g)
+    }
+}
+
+/// Browser → core: `POST` and `DELETE /api/v1/admin/account-group-members`,
+/// an account added to, or removed from, a group of accounts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountGroupMember {
+    /// The group of accounts.
+    pub group: String,
+    /// The resource.
+    pub resource: String,
+    /// The account on the resource.
+    pub account: String,
+}
+
+impl AccountGroupMember {
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let m: Self = parse_bounded(body, super::web::MAX_BODY)?;
+        if !is_group(&m.group) {
+            return Err(WireError::Field("group", "nom de groupe attendu"));
+        }
+        AccountRef {
+            resource: m.resource.clone(),
+            account: m.account.clone(),
+        }
+        .check()?;
+        Ok(m)
+    }
+}
+
+/// Core → browser: what a creation made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Created {
+    /// Its identifier (canonical UUID).
+    pub id: String,
+}
+
+impl Created {
+    /// Parses and checks a response body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let c: Self = parse_bounded(body, super::web::MAX_BODY)?;
+        if !is_uuid(&c.id) {
+            return Err(WireError::Field("id", "UUID canonique attendu"));
+        }
+        Ok(c)
+    }
+}
+
 /// Fuzz entry point (part of `web_messages`): what is accepted must
 /// serialise and parse back to the same value.
 ///
@@ -352,6 +642,20 @@ pub fn fuzz(data: &[u8]) {
             Some(r)
         );
     }
+    macro_rules! round_trip {
+        ($parse:expr) => {
+            if let Ok(r) = $parse(data) {
+                let again = serde_json::to_vec(&r).ok();
+                assert_eq!(again.and_then(|b| $parse(&b).ok()), Some(r));
+            }
+        };
+    }
+    round_trip!(InventoryView::parse);
+    round_trip!(NewResource::parse);
+    round_trip!(parse_account);
+    round_trip!(NewAccountGroup::parse);
+    round_trip!(AccountGroupMember::parse);
+    round_trip!(Created::parse);
     if let Ok(text) = std::str::from_utf8(data)
         && let Ok(Some(filter)) = catalog_filter(Some(text))
     {
@@ -428,6 +732,65 @@ mod tests {
             assert!(catalog_filter(Some(bad)).is_err(), "{bad}");
         }
         assert!(catalog_filter(Some(&format!("q={}", "é".repeat(64)))).is_ok());
+    }
+
+    #[test]
+    fn administration_messages_are_checked() {
+        let ok = br#"{"name":"srv-lab02","host":"10.20.0.6","port":22,"group":"lab","ssh_host_key":"ecdsa-sha2-nistp256 AAAA"}"#;
+        assert!(NewResource::parse(ok).is_ok());
+        for bad in [
+            br#"{"name":"Srv","host":"h","port":22,"group":"lab","ssh_host_key":"k"}"#.as_slice(),
+            br#"{"name":"srv","host":"a b","port":22,"group":"lab","ssh_host_key":"k"}"#,
+            br#"{"name":"srv","host":"h","port":0,"group":"lab","ssh_host_key":"k"}"#,
+            br#"{"name":"srv","host":"h","port":70000,"group":"lab","ssh_host_key":"k"}"#,
+            br#"{"name":"srv","host":"h","port":22,"group":"Lab","ssh_host_key":"k"}"#,
+            br#"{"name":"srv","host":"h","port":22,"group":"lab","ssh_host_key":""}"#,
+            br#"{"name":"srv","host":"h","port":22,"group":"lab","ssh_host_key":"k","x":1}"#,
+        ] {
+            assert!(
+                NewResource::parse(bad).is_err(),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        assert!(parse_account(br#"{"resource":"srv","account":"root"}"#).is_ok());
+        assert!(parse_account(br#"{"resource":"srv","account":" root"}"#).is_err());
+        assert!(NewAccountGroup::parse(br#"{"name":"web_admins"}"#).is_ok());
+        assert!(NewAccountGroup::parse(br#"{"name":"-x"}"#).is_err());
+        assert!(
+            AccountGroupMember::parse(br#"{"group":"g","resource":"srv","account":"root"}"#)
+                .is_ok()
+        );
+        assert!(
+            AccountGroupMember::parse(br#"{"group":"g","resource":"SRV","account":"root"}"#)
+                .is_err()
+        );
+        assert!(Created::parse(format!(r#"{{"id":"{ID}"}}"#).as_bytes()).is_ok());
+        assert!(Created::parse(br#"{"id":"x"}"#).is_err());
+        let view = InventoryView {
+            gateway_groups: vec!["lab".into()],
+            resources: vec![ResourceItem {
+                name: "srv-lab01".into(),
+                host: "10.20.0.5".into(),
+                port: 22,
+                group: "lab".into(),
+                host_key_pinned: true,
+                accounts: vec!["root".into()],
+            }],
+            account_groups: vec![AccountGroupItem {
+                name: "linux".into(),
+                members: vec![AccountRef {
+                    resource: "srv-lab01".into(),
+                    account: "root".into(),
+                }],
+            }],
+            truncated: false,
+        };
+        let body = serde_json::to_vec(&view).unwrap();
+        assert_eq!(InventoryView::parse(&body).unwrap(), view);
+        let mut bad = view;
+        bad.resources[0].port = 0;
+        assert!(InventoryView::parse(&serde_json::to_vec(&bad).unwrap()).is_err());
     }
 
     #[test]

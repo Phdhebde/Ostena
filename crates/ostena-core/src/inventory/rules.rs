@@ -11,7 +11,8 @@ use ostena_tunnel::Uuid;
 use sqlx::PgPool;
 
 use super::{
-    MAX_RIGHT_SECS, SESSION_SECS, admin_event, commit_granting, invalid, is_name, new_id, unique,
+    Admin, MAX_RIGHT_SECS, SESSION_SECS, admin_event, commit_granting, invalid, is_name, new_id,
+    unique,
 };
 use crate::audit::{self, Tx};
 use crate::error::CoreError;
@@ -207,6 +208,19 @@ async fn account_group(tx: &mut Tx<'_>, name: &str) -> Result<Uuid, CoreError> {
 ///
 /// [`CoreError::Invalid`] for a bad or taken name, [`CoreError::AuditWrite`].
 pub async fn create_account_group(pool: &PgPool, name: &str) -> Result<Uuid, CoreError> {
+    create_account_group_by(pool, Admin::Database, name).await
+}
+
+/// [`create_account_group`], made by `by`.
+///
+/// # Errors
+///
+/// As [`create_account_group`].
+pub async fn create_account_group_by(
+    pool: &PgPool,
+    by: Admin,
+    name: &str,
+) -> Result<Uuid, CoreError> {
     if !is_name(name, 63, b"._-") {
         return Err(invalid(
             "nom de groupe de comptes : minuscules, chiffres, « . _ - », 63 au plus",
@@ -214,7 +228,7 @@ pub async fn create_account_group(pool: &PgPool, name: &str) -> Result<Uuid, Cor
     }
     let id = new_id()?;
     let mut tx = pool.begin().await?;
-    let actor = audit::admin_actor(&mut tx).await?;
+    let actor = by.actor(&mut tx).await?;
     sqlx::query!(
         "INSERT INTO account_group (id, name, created_by) VALUES ($1::text::uuid, $2, $3)",
         id.to_string(),
@@ -224,7 +238,8 @@ pub async fn create_account_group(pool: &PgPool, name: &str) -> Result<Uuid, Cor
     .execute(&mut *tx)
     .await
     .map_err(unique(&format!("le groupe de comptes {name}")))?;
-    let event = admin_event(EventKind::AccountGroupCreated, actor)
+    let event = by
+        .event(EventKind::AccountGroupCreated, actor)
         .uuid(field::ACCOUNT_GROUP_ID, id.to_bytes())
         .text(field::ACCOUNT_GROUP, name);
     commit_granting(tx, event).await?;
@@ -244,8 +259,23 @@ pub async fn add_account_group_member(
     resource: &str,
     account_name: &str,
 ) -> Result<bool, CoreError> {
+    add_account_group_member_by(pool, Admin::Database, group, resource, account_name).await
+}
+
+/// [`add_account_group_member`], made by `by`.
+///
+/// # Errors
+///
+/// As [`add_account_group_member`].
+pub async fn add_account_group_member_by(
+    pool: &PgPool,
+    by: Admin,
+    group: &str,
+    resource: &str,
+    account_name: &str,
+) -> Result<bool, CoreError> {
     let mut tx = pool.begin().await?;
-    let actor = audit::admin_actor(&mut tx).await?;
+    let actor = by.actor(&mut tx).await?;
     let group_id = account_group(&mut tx, group).await?;
     let account_id = account(&mut tx, resource, account_name).await?;
     let added = sqlx::query!(
@@ -263,7 +293,8 @@ pub async fn add_account_group_member(
         tx.rollback().await?;
         return Ok(false);
     }
-    let event = admin_event(EventKind::AccountGroupMemberAdded, actor)
+    let event = by
+        .event(EventKind::AccountGroupMemberAdded, actor)
         .uuid(field::ACCOUNT_GROUP_ID, group_id.to_bytes())
         .text(field::ACCOUNT_GROUP, group)
         .uuid(field::ACCOUNT_ID, account_id.to_bytes());
@@ -288,8 +319,23 @@ pub async fn remove_account_group_member(
     resource: &str,
     account_name: &str,
 ) -> Result<bool, CoreError> {
+    remove_account_group_member_by(pool, Admin::Database, group, resource, account_name).await
+}
+
+/// [`remove_account_group_member`], made by `by`.
+///
+/// # Errors
+///
+/// As [`remove_account_group_member`].
+pub async fn remove_account_group_member_by(
+    pool: &PgPool,
+    by: Admin,
+    group: &str,
+    resource: &str,
+    account_name: &str,
+) -> Result<bool, CoreError> {
     let mut tx = pool.begin().await?;
-    let actor = audit::admin_actor(&mut tx).await?;
+    let actor = by.actor(&mut tx).await?;
     let group_id = account_group(&mut tx, group).await?;
     let account_id = account(&mut tx, resource, account_name).await?;
     let removed = sqlx::query!(
@@ -310,7 +356,7 @@ pub async fn remove_account_group_member(
     // Protective, last statement before the commit.
     audit::append_protective(
         &mut tx,
-        admin_event(EventKind::AccountGroupMemberRemoved, actor)
+        by.event(EventKind::AccountGroupMemberRemoved, actor)
             .uuid(field::ACCOUNT_GROUP_ID, group_id.to_bytes())
             .text(field::ACCOUNT_GROUP, group)
             .uuid(field::ACCOUNT_ID, account_id.to_bytes()),
