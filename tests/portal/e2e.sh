@@ -198,9 +198,10 @@ sep=""
 for project in chromium firefox; do
   # 1 to 3: login page; 4 and 5: terminal; 6 to 11: catalogue, language,
   # keyboard, expiry, revocation and its administrator; 12: administration
-  # of the inventory; 13: security keys (portal.spec.ts, terminal.spec.ts,
-  # catalog.spec.ts, admin.spec.ts, keys.spec.ts).
-  for slot in $(seq 1 13); do
+  # of the inventory; 13: security keys; 14: RDP desktop (portal.spec.ts,
+  # terminal.spec.ts, catalog.spec.ts, admin.spec.ts, keys.spec.ts,
+  # rdp.spec.ts).
+  for slot in $(seq 1 14); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -226,6 +227,7 @@ done
 # core) and an SSH target in a network namespace, as lab/demo-m1.sh; the
 # agent never reaches loopback nor its own addresses (scope control).
 ssh_env=()
+rdp_env=()
 if [ "$ssh_target" = "1" ]; then
   target_host=10.79.0.2
   agent_addr=10.79.0.1
@@ -322,7 +324,17 @@ EOF
     core right grant --user "e2e-$project-5" --resource srv-off --account "$target_user" \
       --days 1 --max-session-mins 30 > /dev/null
   done
+  # An RDP resource of the same group (ADR-0019): granted by a rule, its
+  # desktop refused by the Debian agent, which does not serve RDP (GTW-E006).
+  core resource add win-e2e --host 10.79.0.9 --group e2e --rdp-port 3389 \
+    --rdp-name win-e2e.e2e.test > /dev/null
+  core account add --resource win-e2e 'E2E\adm' > /dev/null
+  for project in chromium firefox; do
+    core rule create --user "e2e-$project-14" --account 'E2E\adm@win-e2e' --protocol rdp \
+      --days 1 --max-session-mins 30 > /dev/null
+  done
   ssh_env=(OSTENA_E2E_SSH_RESOURCE=srv-e2e OSTENA_E2E_SSH_ACCOUNT="$target_user")
+  rdp_env=(OSTENA_E2E_RDP_RESOURCE=win-e2e)
   echo "agent : groupe e2e, cible $target_user@$target_host:$target_port (journal : $work/agent.log)"
 fi
 
@@ -335,7 +347,7 @@ status=0
   psql_args="[\"psql\",\"-h\",\"$db_socket\",\"-U\",\"$db_user\",\"-d\",\"$db\"]"
   env OSTENA_E2E_ORIGIN="$origin" OSTENA_E2E_USERS="$users" OSTENA_E2E_RESULTS="$work/results" \
     OSTENA_E2E_PSQL="$psql_args" \
-    "${ssh_env[@]}" npx --no-install playwright test "$@"
+    "${ssh_env[@]}" "${rdp_env[@]}" npx --no-install playwright test "$@"
 ) || status=$?
 
 # The browsers also report CSP violations to the core.

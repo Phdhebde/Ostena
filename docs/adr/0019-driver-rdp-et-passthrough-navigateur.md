@@ -398,7 +398,7 @@ Le transfert de fichiers depuis le navigateur reste donc pour un jalon suivant, 
 
 **Correctif de l'aiguillage** : `StaticChannelSet` d'IronRDP indexe les canaux par type ; déclarer deux canaux du même type (DRDYNVC et `cliprdr`, tous deux opaques pour l'agent) remplaçait le premier. Les canaux sont désormais attachés par `attach_dynamic_static_channel` et parcourus par `iter_by_key`, côté agent comme côté cible de test.
 
-**Raccordement** : l'agent Windows sert le presse-papiers depuis la PR 13c (section 12) ; le lancement RDP depuis le portail suit (PR 16).
+**Raccordement** : l'agent Windows sert le presse-papiers, et le portail l'ouvre, depuis la PR 13c (section 12).
 
 ### 12. Mise en œuvre (PR 13c) : raccordement à l'agent
 
@@ -442,6 +442,20 @@ Le transfert de fichiers depuis le navigateur reste donc pour un jalon suivant, 
 - **Décision** : un accès RDP passe par les règles d'accès (ADR-0022, `ostena core rule create --protocol rdp`) ; les droits de l'ADR-0014 restent SSH. Une ressource sans réglages RDP est refusée (`INV-E006`). RDP n'est servi que depuis le portail : `POST /api/v1/access` prend `protocol = "rdp"` et la taille du bureau (`desktop`, de 200 à 8 192 pixels par côté, exigée pour RDP et refusée pour SSH) ; `access.web_granted` et `access.web_refused` portent le protocole.
 - **Grant et paramètres** : la migration ajoute à `access_grant` la taille du bureau (`desktop_width`, `desktop_height`, seulement pour un grant RDP du canal `web`). À l'ouverture, le core vérifie que le grant RDP est bien du portail, puis envoie `SessionParams` avec le protocole `rdp`, le port RDP de la ressource et l'objet `rdp` (compte, nom de la cible, empreinte du certificat, mode, taille du bureau), que l'agent Windows lit comme `RdpSessionParams` ; le secret n'y figure jamais. La forme est `ostena_tunnel::control::RdpTargetParams`, et un test de l'agent Windows vérifie qu'elle se lit comme les paramètres du driver.
 - **Catalogue** : une ressource RDP s'ouvre dans le navigateur (`browser` vrai) ; la ressource RDP de l'inventaire d'administration expose ses réglages (`rdp`, `null` sinon).
+
+**Portail (partie c).**
+
+- Le catalogue montre « Bureau RDP » pour un accès RDP que le portail peut ouvrir (`browser`). Le bureau demandé a la taille de la page (en pixels CSS, de 200 à 8 192 par côté, largeur paire) ; la vue (`RdpView.svelte`, module `rdp/desktop.ts` chargé à la demande) le dessine dans un `canvas` de cette taille, par `rdp/viewer.ts` (AVC420 par WebCodecs, remplissages, bitmaps en WebAssembly).
+- Entrées : touches par code physique (`KeyboardEvent.code` → scancode PC, `rdp/keymap.ts`, la disposition est celle de la cible), pointeur et molette par `ostena-web-client` (`key`, `pointer`). Le bureau prend toutes les touches ; Ctrl+Alt+Maj+F12 rend le focus au portail, comme le terminal. Les touches enfoncées sont relâchées quand le bureau perd le focus.
+- Presse-papiers : `rdp/clipboard.ts`, dans les seuls sens annoncés ; Ctrl+V ou Maj+Inser envoient d'abord le presse-papiers de l'utilisateur.
+- `PORTAL-E006` quand le module du bureau ne se charge pas. Le formulaire d'administration des ressources reste SSH : les réglages RDP se donnent par `ostena core resource add`.
+
+**Tests de bout en bout.** Le core est Linux, l'agent qui sert RDP est Windows : les deux ne tournent pas sur le même exécuteur de la CI, et le core ne se construit pas sous Windows. Pour M2 :
+
+- Linux (`portal-e2e`, Playwright, core et agent Debian réels) : bouton du catalogue, requête du portail (protocole et bureau), grant RDP du core, puis refus du flux par l'agent Debian (`GTW-E006`), annoncé par la vue ;
+- core : `an_rdp_access_of_the_portal_carries_the_rdp_parameters` (règle RDP, grant, `SessionParams.rdp`) ; agent Windows : les paramètres du core se lisent comme ceux du driver ; driver et pont navigateur : `tests/browser.rs` et `windows_target` contre la cible Windows (`rdp-windows`).
+
+Un parcours complet portail → core → agent Windows → cible demande deux machines reliées (core Linux, agent et cible Windows) : il est laissé au laboratoire (`lab/`) et à un jalon suivant.
 
 ## Conséquences
 

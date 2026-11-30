@@ -84,7 +84,7 @@
 
   async function addResource(event: SubmitEvent) {
     event.preventDefault();
-    const r = { ...resource, name: resource.name.trim(), host: resource.host.trim() };
+    const r = { ...resource, name: resource.name.trim(), host: resource.host.trim(), rdp: null };
     if (await run(() => admin.addResource(r), "admin.done.resource")) {
       resource = { name: "", host: "", port: 22, group: resource.group, ssh_host_key: "" };
     }

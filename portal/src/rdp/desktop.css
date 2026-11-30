@@ -1,0 +1,45 @@
+/* The RDP desktop of the portal (ADR-0019), loaded with the desktop only. */
+.desktop-view {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  gap: 0.75rem;
+}
+
+.desktop-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.desktop-bar h1 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.desktop-bar button {
+  width: auto;
+}
+
+.desktop-screen {
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: #000000;
+}
+
+/* One desktop pixel per CSS pixel: the core granted the size of the
+   viewer; the pointer positions are scaled if the page zooms. */
+.desktop-screen canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  cursor: default;
+}
+
+.desktop-screen canvas:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: -3px;
+}

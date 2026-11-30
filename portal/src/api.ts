@@ -177,18 +177,38 @@ export interface AccessGrant {
   grant: string;
   resource: string;
   account: string;
-  protocol: "ssh";
+  protocol: AccessProtocol;
   expires_at: number;
   max_session_secs: number;
 }
 
 /** Asks an SSH terminal to `account@resource`: the core decides, and
  *  signs a grant valid one minute, used once by the gateway. */
-export async function requestAccess(resource: string, account: string): Promise<AccessGrant> {
+/** The protocols the portal opens in the browser. */
+export type AccessProtocol = "ssh" | "rdp";
+
+/** The size of an RDP desktop, in pixels (200 to 8192 per side). */
+export interface Desktop {
+  width: number;
+  height: number;
+}
+
+/** Bounds of a desktop side (the core refuses beyond). */
+export const DESKTOP_MIN = 200;
+export const DESKTOP_MAX = 8192;
+
+/** Asks for an access: a terminal (SSH), or a desktop of `desktop` (RDP). */
+export async function requestAccess(
+  resource: string,
+  account: string,
+  protocol: AccessProtocol = "ssh",
+  desktop: Desktop | null = null,
+): Promise<AccessGrant> {
   const response = await call("POST", "/api/v1/access", {
     resource,
     account,
-    protocol: "ssh",
+    protocol,
+    desktop,
   });
   if (!response.ok) {
     throw await refusal(response);
@@ -395,6 +415,8 @@ export interface ResourceItem {
   group: string;
   host_key_pinned: boolean;
   accounts: string[];
+  /** RDP settings, null for a target without RDP. */
+  rdp: ResourceRdp | null;
 }
 
 /** One group of accounts and its members. */
@@ -417,7 +439,18 @@ export interface NewResource {
   host: string;
   port: number;
   group: string;
-  ssh_host_key: string;
+  /** null for a target without SSH. */
+  ssh_host_key: string | null;
+  /** null for a target without RDP. */
+  rdp: ResourceRdp | null;
+}
+
+/** The RDP settings of a resource (ADR-0019). */
+export interface ResourceRdp {
+  port: number;
+  target_name: string | null;
+  certificate_sha256: string | null;
+  mode: "delegation" | "restricted_admin";
 }
 
 /** An account added to, or removed from, a group of accounts. */
