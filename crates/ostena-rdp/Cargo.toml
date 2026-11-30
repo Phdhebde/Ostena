@@ -42,6 +42,8 @@ url.workspace = true
 ostena-platform.workspace = true
 
 [dev-dependencies]
+# The helpers of the tests (H.264 and EGFX generators).
+ostena-rdp = { path = ".", features = ["testing"] }
 ironrdp-acceptor.workspace = true
 ironrdp-graphics.workspace = true
 ostena-crypto = { workspace = true, features = ["testing"] }

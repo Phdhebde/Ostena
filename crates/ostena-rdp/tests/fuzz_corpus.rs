@@ -157,6 +157,7 @@ async fn write_seed_corpus() {
             profile: None,
             license: None,
             label: "seed".into(),
+            graphics: false,
         };
         let established =
             tokio::time::timeout(Duration::from_secs(20), establish(target.addr, params))

@@ -15,7 +15,9 @@ use std::borrow::Cow;
 use ironrdp_core::{Encode, EncodeResult, WriteBuf, WriteCursor, encode_vec, impl_as_any};
 use ironrdp_pdu::gcc::ChannelName;
 use ironrdp_pdu::rdp::vc::{ChannelControlFlags, ChannelPduHeader};
-use ironrdp_svc::{StaticChannelSet, SvcClientProcessor, SvcMessage, SvcProcessor};
+use ironrdp_svc::{
+    StaticChannelSet, SvcClientProcessor, SvcMessage, SvcProcessor, SvcServerProcessor,
+};
 
 use crate::error::RdpError;
 
@@ -71,6 +73,9 @@ impl SvcProcessor for Declared {
 }
 
 impl SvcClientProcessor for Declared {}
+
+/// The test target and a future native server declare channels too.
+impl SvcServerProcessor for Declared {}
 
 /// Chunk reassembly of one channel.
 #[derive(Debug)]

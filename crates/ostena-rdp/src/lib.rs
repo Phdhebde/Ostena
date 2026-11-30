@@ -6,6 +6,7 @@
 //! passthrough towards the browser.
 #![forbid(unsafe_code)]
 
+pub mod browser;
 pub mod channels;
 pub mod connect;
 pub mod credssp;
@@ -15,6 +16,8 @@ pub mod egfx;
 pub mod error;
 pub mod fuzz;
 pub mod guard;
+pub mod input;
+pub mod pipeline;
 pub mod profile;
 pub mod session;
 pub mod smb;

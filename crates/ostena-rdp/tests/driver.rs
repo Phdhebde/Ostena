@@ -208,6 +208,7 @@ fn params(target: &Target, account: &str) -> TargetParams {
             license: None,
         },
         label: format!("{account}@target"),
+        graphics: None,
     }
 }
 

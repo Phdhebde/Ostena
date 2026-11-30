@@ -2231,6 +2231,7 @@ dependencies = [
  "ostena-crypto",
  "ostena-frame",
  "ostena-platform",
+ "ostena-rdp",
  "ostena-scope",
  "ostena-session",
  "proptest",

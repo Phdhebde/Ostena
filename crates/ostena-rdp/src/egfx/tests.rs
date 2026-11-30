@@ -2,73 +2,14 @@
 
 use std::sync::{Arc, Mutex};
 
-use ironrdp_core::encode_vec;
 use ironrdp_egfx::pdu::{
-    Avc420Region, CacheToSurfacePdu, CapabilitiesConfirmPdu, Color, CreateSurfacePdu,
-    DeleteSurfacePdu, EndFramePdu, PixelFormat, ResetGraphicsPdu, SolidFillPdu, StartFramePdu,
-    SurfaceToCachePdu, SurfaceToSurfacePdu, Timestamp, WireToSurface1Pdu,
-    encode_avc420_bitmap_stream,
+    Avc420Region, CacheToSurfacePdu, Color, DeleteSurfacePdu, EndFramePdu, ResetGraphicsPdu,
+    SolidFillPdu, SurfaceToCachePdu, SurfaceToSurfacePdu, encode_avc420_bitmap_stream,
 };
 use ironrdp_graphics::zgfx::{Compressor, wrap_compressed};
 
 use super::*;
-use crate::testing::h264::Encoder;
-
-fn wrap(pdus: &[GfxPdu]) -> (Vec<u8>, Vec<u8>) {
-    let mut raw = Vec::new();
-    for p in pdus {
-        raw.extend_from_slice(&encode_vec(p).unwrap());
-    }
-    let mut message = vec![0xE0, 0x04];
-    message.extend_from_slice(&raw);
-    (message, raw)
-}
-
-fn confirm(set: &CapabilitySet) -> GfxPdu {
-    GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(set))
-}
-
-fn rect(left: u16, top: u16, right: u16, bottom: u16) -> ExclusiveRectangle {
-    ExclusiveRectangle {
-        left,
-        top,
-        right,
-        bottom,
-    }
-}
-
-fn create(id: u16, width: u16, height: u16) -> GfxPdu {
-    GfxPdu::CreateSurface(CreateSurfacePdu {
-        surface_id: id,
-        width,
-        height,
-        pixel_format: PixelFormat::XRgb,
-    })
-}
-
-fn start(frame_id: u32) -> GfxPdu {
-    GfxPdu::StartFrame(StartFramePdu {
-        timestamp: Timestamp {
-            milliseconds: 0,
-            seconds: 0,
-            minutes: 0,
-            hours: 0,
-        },
-        frame_id,
-    })
-}
-
-fn avc420_wire(surface: u16, w: u16, h: u16) -> GfxPdu {
-    let mut enc = Encoder::new(u32::from(w), u32::from(h));
-    let h264 = enc.idr(&|x: u32, y: u32| (((x + y) % 200) as u8 + 20, 100, 150));
-    GfxPdu::WireToSurface1(WireToSurface1Pdu {
-        surface_id: surface,
-        codec_id: Codec1Type::Avc420,
-        pixel_format: PixelFormat::XRgb,
-        destination_rectangle: rect(0, 0, w, h),
-        bitmap_data: encode_avc420_bitmap_stream(&[Avc420Region::full_frame(w, h, 22)], &h264),
-    })
-}
+use crate::testing::egfx::{avc420_wire, confirm, create, rect, start, wrap};
 
 /// A pipeline confirmed with `set`, a surface 1 of 64 × 64.
 fn ready(decoder: DecoderCapabilities, avc444: bool, set: &CapabilitySet) -> Egfx {
