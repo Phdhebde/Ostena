@@ -1,0 +1,488 @@
+//! Messages of the views of the portal (`/api/v1`, ADR-0020, PR 16): the
+//! catalogue of the accesses of the user and their sessions.
+//!
+//! Strict JSON, as [`super::web`]: unknown or duplicate fields, a body over
+//! its bound or a field out of bounds are refused. The contract is
+//! `crates/ostena-core/api/openapi.json`, whose examples are checked
+//! against these types. The core builds the responses, the portal and the
+//! tests parse them; the parsers are fuzzed (`web_messages`).
+
+use serde::{Deserialize, Serialize};
+
+use super::login::{is_account, is_resource, is_uuid};
+use super::web::WireError;
+
+/// Most entries of a catalogue: beyond, the core sets `truncated` and the
+/// user narrows the list with a filter.
+pub const MAX_CATALOG_ITEMS: usize = 500;
+/// Longest filter of a catalogue, in characters.
+pub const MAX_CATALOG_FILTER: usize = 64;
+/// Largest response of a catalogue: [`MAX_CATALOG_ITEMS`] entries of names
+/// at their longest.
+pub const MAX_CATALOG_BODY: usize = 512 * 1024;
+/// Most sessions in the list of a user.
+pub const MAX_ACCESS_SESSIONS: usize = 100;
+/// Largest response of the list of sessions.
+pub const MAX_ACCESS_SESSIONS_BODY: usize = 64 * 1024;
+
+fn parse_bounded<'a, T: Deserialize<'a>>(body: &'a [u8], max: usize) -> Result<T, WireError> {
+    if body.len() > max {
+        return Err(WireError::TooLarge);
+    }
+    serde_json::from_slice(body).map_err(|e| WireError::Json(e.to_string()))
+}
+
+/// The protocols of an access, as the access rules name them (ADR-0022).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    /// SSH.
+    Ssh,
+    /// RDP.
+    Rdp,
+    /// VNC (RFB).
+    Vnc,
+    /// Proxied web application.
+    Web,
+}
+
+impl Protocol {
+    /// Every protocol, in the order of the catalogue.
+    pub const ALL: [Self; 4] = [Self::Ssh, Self::Rdp, Self::Vnc, Self::Web];
+
+    /// The name stored and sent, e.g. `ssh`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ssh => "ssh",
+            Self::Rdp => "rdp",
+            Self::Vnc => "vnc",
+            Self::Web => "web",
+        }
+    }
+
+    /// The protocol of `name`.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.as_str() == name)
+    }
+}
+
+/// One protocol of a catalogue entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogAccess {
+    /// The protocol.
+    pub protocol: Protocol,
+    /// The portal can open it in the browser now (`POST /api/v1/access`);
+    /// otherwise only a native client can.
+    pub browser: bool,
+    /// Longest session now, seconds.
+    pub max_session_secs: u32,
+    /// End of the authorisation, Unix seconds.
+    pub valid_until: u64,
+}
+
+/// One account of a resource in the catalogue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogItem {
+    /// The resource.
+    pub resource: String,
+    /// The account on the resource.
+    pub account: String,
+    /// Its protocols, in the order of [`Protocol::ALL`], never empty.
+    pub accesses: Vec<CatalogAccess>,
+}
+
+/// Core → browser: `GET /api/v1/catalog`, the accounts the user may open
+/// now, as the access decision point decides them (ADR-0022), sorted by
+/// resource then account. Listing is not an access: nothing is audited.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Catalog {
+    /// At most [`MAX_CATALOG_ITEMS`].
+    pub items: Vec<CatalogItem>,
+    /// More entries match: the list stops at [`MAX_CATALOG_ITEMS`].
+    pub truncated: bool,
+    /// The version of the access policy that decided.
+    pub policy_version: u64,
+}
+
+impl Catalog {
+    /// Parses and checks a response body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let catalog: Self = parse_bounded(body, MAX_CATALOG_BODY)?;
+        if catalog.items.len() > MAX_CATALOG_ITEMS {
+            return Err(WireError::Field("items", "500 entrées au plus"));
+        }
+        for item in &catalog.items {
+            if !is_resource(&item.resource) || !is_account(&item.account) {
+                return Err(WireError::Field("items", "ressource ou compte invalide"));
+            }
+            if item.accesses.is_empty()
+                || item
+                    .accesses
+                    .windows(2)
+                    .any(|w| w[0].protocol >= w[1].protocol)
+            {
+                return Err(WireError::Field(
+                    "accesses",
+                    "protocoles non vides, triés, sans doublon",
+                ));
+            }
+            if item
+                .accesses
+                .iter()
+                .any(|a| a.max_session_secs == 0 || a.valid_until == 0)
+            {
+                return Err(WireError::Field("accesses", "durée et échéance non nulles"));
+            }
+        }
+        Ok(catalog)
+    }
+}
+
+/// The filter of `GET /api/v1/catalog?q=…`: 1 to [`MAX_CATALOG_FILTER`]
+/// characters, no control character, matched without case against the
+/// resource and the account. `None` for an absent or empty `q`.
+///
+/// # Errors
+///
+/// [`WireError::Field`] for another parameter, a repeated `q`, a bad
+/// percent-encoding or a filter out of bounds.
+pub fn catalog_filter(query: Option<&str>) -> Result<Option<String>, WireError> {
+    let Some(query) = query.filter(|q| !q.is_empty()) else {
+        return Ok(None);
+    };
+    let mut found = None;
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if name != "q" || found.is_some() {
+            return Err(WireError::Field("q", "seul le paramètre q, une fois"));
+        }
+        found = Some(percent_decode(value).ok_or(WireError::Field("q", "encodage invalide"))?);
+    }
+    let filter = found.unwrap_or_default();
+    if filter.is_empty() {
+        return Ok(None);
+    }
+    if filter.chars().count() > MAX_CATALOG_FILTER || filter.chars().any(char::is_control) {
+        return Err(WireError::Field(
+            "q",
+            "64 caractères au plus, sans caractère de contrôle",
+        ));
+    }
+    Ok(Some(filter))
+}
+
+/// `application/x-www-form-urlencoded` value: `+` is a space, `%XX` a
+/// byte; the result must be UTF-8.
+fn percent_decode(value: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(value.len());
+    let mut bytes = value.bytes();
+    while let Some(b) = bytes.next() {
+        match b {
+            b'+' => out.push(b' '),
+            b'%' => {
+                let hi = char::from(bytes.next()?).to_digit(16)?;
+                let lo = char::from(bytes.next()?).to_digit(16)?;
+                out.push(u8::try_from(hi * 16 + lo).ok()?);
+            }
+            _ => out.push(b),
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// How a client reached the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionChannel {
+    /// A native client (`ssh`, `mstsc`), through the native listeners.
+    Cli,
+    /// The portal, in the browser.
+    Web,
+}
+
+/// Why a session ended, as the agent reported it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionEnd {
+    /// Closed by the user or the target.
+    Closed,
+    /// Its maximum length was reached.
+    Expired,
+    /// Closed after the idle delay.
+    Idle,
+    /// Its login session or its authorisation was revoked.
+    Revoked,
+    /// The agent stopped.
+    Shutdown,
+    /// The relay, the target or the recording failed.
+    Error,
+    /// Another reason.
+    Other,
+}
+
+impl SessionEnd {
+    /// The end of a reason reported by an agent: the words of its SSH
+    /// server and browser terminal (`fermée`, `expirée`, `inactive`,
+    /// `révoquée`, `arrêt`, `coupée`, `refusée`, `injoignable`), or the names
+    /// of `ostena-session` (`closed`, `expired`…); anything else is
+    /// [`Self::Other`].
+    pub fn of_reason(reason: &str) -> Self {
+        match reason {
+            "closed" | "fermée" => Self::Closed,
+            "expired" | "expirée" => Self::Expired,
+            "idle" | "inactive" => Self::Idle,
+            "revoked" | "révoquée" => Self::Revoked,
+            "shutdown" | "arrêt" => Self::Shutdown,
+            "error" | "coupée" | "refusée" | "injoignable" => Self::Error,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// The state of the recording of a session (ADR-0016).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Recording {
+    /// Being written.
+    Recording,
+    /// Sealed: its digest is in the audit chain.
+    Sealed,
+    /// Ended without its seal (cut, or the core stopped).
+    Incomplete,
+}
+
+impl Recording {
+    /// The state of a transcript row.
+    pub fn parse(state: &str) -> Option<Self> {
+        match state {
+            "recording" => Some(Self::Recording),
+            "sealed" => Some(Self::Sealed),
+            "incomplete" => Some(Self::Incomplete),
+            _ => None,
+        }
+    }
+}
+
+/// One session of the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessSessionItem {
+    /// The session (canonical UUID).
+    pub id: String,
+    /// The resource.
+    pub resource: String,
+    /// The account on the resource.
+    pub account: String,
+    /// The protocol.
+    pub protocol: Protocol,
+    /// Native client or portal.
+    pub channel: SessionChannel,
+    /// Opening, Unix seconds.
+    pub opened_at: u64,
+    /// End, Unix seconds; `null` while open.
+    pub closed_at: Option<u64>,
+    /// Why it ended; `null` while open.
+    pub end: Option<SessionEnd>,
+    /// Its recording, if there is one.
+    pub recording: Option<Recording>,
+}
+
+/// Core → browser: `GET /api/v1/access-sessions`, the sessions of the
+/// user, most recent first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessSessionList {
+    /// At most [`MAX_ACCESS_SESSIONS`].
+    pub sessions: Vec<AccessSessionItem>,
+}
+
+impl AccessSessionList {
+    /// Parses and checks a response body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let list: Self = parse_bounded(body, MAX_ACCESS_SESSIONS_BODY)?;
+        if list.sessions.len() > MAX_ACCESS_SESSIONS {
+            return Err(WireError::Field("sessions", "100 sessions au plus"));
+        }
+        for s in &list.sessions {
+            if !is_uuid(&s.id) {
+                return Err(WireError::Field("id", "UUID canonique attendu"));
+            }
+            if !is_resource(&s.resource) || !is_account(&s.account) {
+                return Err(WireError::Field("resource", "ressource ou compte invalide"));
+            }
+            if s.closed_at.is_some() != s.end.is_some()
+                || s.closed_at.is_some_and(|c| c < s.opened_at)
+            {
+                return Err(WireError::Field(
+                    "closed_at",
+                    "fin et raison ensemble, après l'ouverture",
+                ));
+            }
+        }
+        Ok(list)
+    }
+}
+
+/// Fuzz entry point (part of `web_messages`): what is accepted must
+/// serialise and parse back to the same value.
+///
+/// # Panics
+///
+/// When an accepted message does not round-trip: a finding.
+pub fn fuzz(data: &[u8]) {
+    if let Ok(r) = Catalog::parse(data) {
+        let again = serde_json::to_vec(&r).ok();
+        assert_eq!(again.and_then(|b| Catalog::parse(&b).ok()), Some(r));
+    }
+    if let Ok(r) = AccessSessionList::parse(data) {
+        let again = serde_json::to_vec(&r).ok();
+        assert_eq!(
+            again.and_then(|b| AccessSessionList::parse(&b).ok()),
+            Some(r)
+        );
+    }
+    if let Ok(text) = std::str::from_utf8(data)
+        && let Ok(Some(filter)) = catalog_filter(Some(text))
+    {
+        assert!(filter.chars().count() <= MAX_CATALOG_FILTER);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70";
+
+    fn access(protocol: Protocol) -> CatalogAccess {
+        CatalogAccess {
+            protocol,
+            browser: protocol == Protocol::Ssh,
+            max_session_secs: 3_600,
+            valid_until: 1_800_000_000,
+        }
+    }
+
+    #[test]
+    fn catalog_is_checked() {
+        let catalog = Catalog {
+            items: vec![CatalogItem {
+                resource: "srv-lab01".into(),
+                account: "root".into(),
+                accesses: vec![access(Protocol::Ssh), access(Protocol::Rdp)],
+            }],
+            truncated: false,
+            policy_version: 7,
+        };
+        let body = serde_json::to_vec(&catalog).unwrap();
+        assert_eq!(Catalog::parse(&body).unwrap(), catalog);
+
+        let mut unsorted = catalog.clone();
+        unsorted.items[0].accesses.reverse();
+        assert!(Catalog::parse(&serde_json::to_vec(&unsorted).unwrap()).is_err());
+        let mut twice = catalog.clone();
+        twice.items[0].accesses = vec![access(Protocol::Ssh), access(Protocol::Ssh)];
+        assert!(Catalog::parse(&serde_json::to_vec(&twice).unwrap()).is_err());
+        let mut empty = catalog.clone();
+        empty.items[0].accesses.clear();
+        assert!(Catalog::parse(&serde_json::to_vec(&empty).unwrap()).is_err());
+        let mut bad = catalog;
+        bad.items[0].resource = "Srv".into();
+        assert!(Catalog::parse(&serde_json::to_vec(&bad).unwrap()).is_err());
+        assert!(
+            Catalog::parse(br#"{"items":[],"truncated":false,"policy_version":1,"x":1}"#).is_err()
+        );
+        assert!(Catalog::parse(br#"{"items":[],"truncated":false,"policy_version":1}"#).is_ok());
+    }
+
+    #[test]
+    fn the_filter_is_one_bounded_q() {
+        assert_eq!(catalog_filter(None), Ok(None));
+        assert_eq!(catalog_filter(Some("")), Ok(None));
+        assert_eq!(catalog_filter(Some("q=")), Ok(None));
+        assert_eq!(catalog_filter(Some("q=srv")), Ok(Some("srv".into())));
+        assert_eq!(
+            catalog_filter(Some("q=srv+lab%C3%A9")),
+            Ok(Some("srv labé".into()))
+        );
+        for bad in [
+            "x=1",
+            "q=a&q=b",
+            "q=a&x=1",
+            "q=%zz",
+            "q=%c3",
+            "q=%0a",
+            &format!("q={}", "a".repeat(65)),
+        ] {
+            assert!(catalog_filter(Some(bad)).is_err(), "{bad}");
+        }
+        assert!(catalog_filter(Some(&format!("q={}", "é".repeat(64)))).is_ok());
+    }
+
+    #[test]
+    fn sessions_are_checked() {
+        let open = AccessSessionItem {
+            id: ID.into(),
+            resource: "srv-lab01".into(),
+            account: "root".into(),
+            protocol: Protocol::Ssh,
+            channel: SessionChannel::Web,
+            opened_at: 100,
+            closed_at: None,
+            end: None,
+            recording: Some(Recording::Recording),
+        };
+        let closed = AccessSessionItem {
+            closed_at: Some(160),
+            end: Some(SessionEnd::Revoked),
+            recording: Some(Recording::Sealed),
+            ..open.clone()
+        };
+        let list = AccessSessionList {
+            sessions: vec![closed.clone(), open.clone()],
+        };
+        let body = serde_json::to_vec(&list).unwrap();
+        assert_eq!(AccessSessionList::parse(&body).unwrap(), list);
+        for bad in [
+            AccessSessionItem {
+                end: None,
+                ..closed.clone()
+            },
+            AccessSessionItem {
+                closed_at: Some(99),
+                ..closed.clone()
+            },
+            AccessSessionItem {
+                id: "x".into(),
+                ..open.clone()
+            },
+        ] {
+            let body = serde_json::to_vec(&AccessSessionList {
+                sessions: vec![bad],
+            })
+            .unwrap();
+            assert!(AccessSessionList::parse(&body).is_err());
+        }
+        assert_eq!(SessionEnd::of_reason("idle"), SessionEnd::Idle);
+        assert_eq!(SessionEnd::of_reason("fermée"), SessionEnd::Closed);
+        assert_eq!(SessionEnd::of_reason("révoquée"), SessionEnd::Revoked);
+        assert_eq!(SessionEnd::of_reason("inactive"), SessionEnd::Idle);
+        assert_eq!(SessionEnd::of_reason("fin normale"), SessionEnd::Other);
+        assert_eq!(Recording::parse("sealed"), Some(Recording::Sealed));
+        assert_eq!(Recording::parse("x"), None);
+        for p in Protocol::ALL {
+            assert_eq!(Protocol::parse(p.as_str()), Some(p));
+        }
+    }
+}

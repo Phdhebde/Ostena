@@ -3,4 +3,5 @@
 
 pub mod device;
 pub mod login;
+pub mod portal;
 pub mod web;

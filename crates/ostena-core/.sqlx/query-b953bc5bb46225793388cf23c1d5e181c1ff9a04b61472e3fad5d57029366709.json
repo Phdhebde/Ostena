@@ -1,0 +1,120 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id::text AS \"id!\", r.name AS resource, g.account, g.protocol,\n                      g.channel, s.opened_at, s.closed_at, s.close_reason,\n                      t.state AS \"recording?\"\n               FROM access_session s\n               JOIN access_grant g ON g.jti = s.jti\n               JOIN login_session l ON l.id = g.login_session_id\n               JOIN resource r ON r.id = g.resource_id\n               LEFT JOIN session_transcript t ON t.session_id = s.id\n               WHERE l.user_id = $1::text::uuid\n               ORDER BY s.opened_at DESC, s.id\n               LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "resource",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "protocol",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "protocol"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "channel",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "channel"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "opened_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_session",
+            "name": "opened_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "closed_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_session",
+            "name": "closed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "close_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_session",
+            "name": "close_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "recording?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "state"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "b953bc5bb46225793388cf23c1d5e181c1ff9a04b61472e3fad5d57029366709"
+}

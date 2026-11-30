@@ -106,6 +106,10 @@ pub enum Handler {
     DeviceLookup,
     /// Approves or denies a device authorization.
     DeviceDecision,
+    /// The catalogue of the accesses of the user.
+    Catalog,
+    /// The sessions of the user.
+    AccessSessions,
 }
 
 /// One route.
@@ -301,6 +305,18 @@ pub static ROUTES: &[Route] = &[
             Handler::DeviceDecision,
         )
     },
+    route(
+        Verb::Get,
+        "/api/v1/catalog",
+        Access::Session,
+        Handler::Catalog,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/access-sessions",
+        Access::Session,
+        Handler::AccessSessions,
+    ),
 ];
 
 /// The typed parameters of a matched path.

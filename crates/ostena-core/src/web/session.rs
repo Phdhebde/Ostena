@@ -12,6 +12,7 @@ use std::net::{IpAddr, SocketAddr};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hyper::header::{COOKIE, HeaderMap};
+use ostena_common::api::portal::{AccessSessionList, Catalog};
 use ostena_common::api::web::{
     AccessGrant, AccessRequest, LoginSessionList, NegotiateRequest, ProviderList,
     ReauthenticateRequest, Role, SecondFactorRequest, SessionInfo, SessionRequest,
@@ -309,6 +310,32 @@ pub trait WebBackend: Send + Sync + 'static {
             crate::access::NO_AGENT,
             crate::access::label(crate::access::NO_AGENT),
         )))
+    }
+
+    /// The catalogue of the user of `session` (`GET /api/v1/catalog`): the
+    /// accounts and protocols the decision point allows now, narrowed by
+    /// `filter`. A store without access decision has none.
+    fn catalog(
+        &self,
+        session: &SessionRecord,
+        filter: Option<String>,
+    ) -> impl Future<Output = Result<Catalog, WebError>> + Send {
+        let _ = (session, filter);
+        std::future::ready(Ok(Catalog {
+            items: vec![],
+            truncated: false,
+            policy_version: 0,
+        }))
+    }
+
+    /// The sessions of the user of `session`, most recent first
+    /// (`GET /api/v1/access-sessions`).
+    fn access_sessions(
+        &self,
+        session: &SessionRecord,
+    ) -> impl Future<Output = Result<AccessSessionList, ApiError>> + Send {
+        let _ = session;
+        std::future::ready(Ok(AccessSessionList { sessions: vec![] }))
     }
 
     /// Opens the gateway session of `grant`, presented by `session` from

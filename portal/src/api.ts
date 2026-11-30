@@ -209,3 +209,71 @@ export async function deviceDecide(userCode: string, approve: boolean): Promise<
   }
   return (await response.json()) as DeviceInfo;
 }
+
+/** A protocol of an access, as the access rules name it. */
+export type Protocol = "ssh" | "rdp" | "vnc" | "web";
+
+/** One protocol of a catalogue entry. */
+export interface CatalogAccess {
+  protocol: Protocol;
+  /** The portal can open it in the browser now. */
+  browser: boolean;
+  max_session_secs: number;
+  valid_until: number;
+}
+
+/** One account of the catalogue. */
+export interface CatalogItem {
+  resource: string;
+  account: string;
+  accesses: CatalogAccess[];
+}
+
+/** `GET /api/v1/catalog`. */
+export interface Catalog {
+  items: CatalogItem[];
+  truncated: boolean;
+  policy_version: number;
+}
+
+/** The accounts the user may open now, narrowed by `filter`. */
+export async function catalog(filter = ""): Promise<Catalog> {
+  const query = filter === "" ? "" : `?q=${encodeURIComponent(filter)}`;
+  const response = await call("GET", `/api/v1/catalog${query}`);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as Catalog;
+}
+
+/** Why a session ended. */
+export type SessionEnd = "closed" | "expired" | "idle" | "revoked" | "shutdown" | "error" | "other";
+
+/** One session of the user. */
+export interface AccessSession {
+  id: string;
+  resource: string;
+  account: string;
+  protocol: Protocol;
+  channel: "cli" | "web";
+  opened_at: number;
+  closed_at: number | null;
+  end: SessionEnd | null;
+  recording: "recording" | "sealed" | "incomplete" | null;
+}
+
+/** The sessions of the user, most recent first. */
+export async function accessSessions(): Promise<AccessSession[]> {
+  const response = await call("GET", "/api/v1/access-sessions");
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const body = (await response.json()) as { sessions: AccessSession[] };
+  return body.sessions;
+}
+
+/** Whether the session of the portal ended (expired, revoked, logged out
+ *  elsewhere): the portal goes back to its login page. */
+export function sessionEnded(e: unknown): boolean {
+  return e instanceof ApiError && e.code === "WEB-E001";
+}

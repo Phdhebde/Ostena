@@ -73,10 +73,9 @@ async function screen(page: Page): Promise<string> {
   return (await page.locator(".xterm-rows").textContent()) ?? "";
 }
 
+/** The launch from the catalogue: the button of the row. */
 async function openTerminal(page: Page) {
-  await page.getByLabel("Ressource").fill(resource);
-  await page.getByLabel("Compte", { exact: true }).fill(account);
-  await page.getByRole("button", { name: "Ouvrir le terminal" }).click();
+  await page.getByRole("button", { name: `Ouvrir un terminal SSH sur ${account}@${resource}` }).click();
   await expect(page.getByRole("status")).toContainText("Session ouverte", { timeout: 10_000 });
 }
 
@@ -161,7 +160,7 @@ test("terminal SSH : commande, redimensionnement, mesure et fin par la cible", a
   await axe(page, [".terminal-screen"]);
   await clean(page, [], await externalSockets(page));
   await page.getByRole("button", { name: "Retour" }).click();
-  await expect(page.getByRole("heading", { name: "Connecté" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Catalogue" })).toBeFocused();
 });
 
 test("terminal SSH : accès refusé, puis fermeture par l'utilisateur", async ({ page }, info) => {
@@ -170,11 +169,10 @@ test("terminal SSH : accès refusé, puis fermeture par l'utilisateur", async ({
   await login(page, user);
   await expect(page.getByText("Client de session prêt (protocole ostena-frame v2).")).toBeVisible();
 
-  // No such resource: the code of the core, announced, nothing opened.
-  await page.getByLabel("Ressource").fill("absente");
-  await page.getByLabel("Compte", { exact: true }).fill(account);
-  await page.getByRole("button", { name: "Ouvrir le terminal" }).click();
-  await expect(page.getByRole("alert")).toContainText("INV-E001");
+  // A resource whose group has no agent connected: listed, its access
+  // refused by the core, the code announced next to the row.
+  await page.getByRole("button", { name: `Ouvrir un terminal SSH sur ${account}@srv-off` }).click();
+  await expect(page.getByRole("alert")).toContainText("GTW-E003");
   await axe(page);
 
   await openTerminal(page);
@@ -183,6 +181,6 @@ test("terminal SSH : accès refusé, puis fermeture par l'utilisateur", async ({
   await expect(page.getByRole("button", { name: "Fermer la session" })).toBeFocused();
   await page.getByRole("button", { name: "Fermer la session" }).click();
   await expect(page.getByRole("status")).toContainText("La session est terminée.");
-  // The browser reports the refused access request (403/404) in the console.
-  await clean(page, [/40[34]/], await externalSockets(page));
+  // The browser reports the refused access request (503) in the console.
+  await clean(page, [/503/], await externalSockets(page));
 });

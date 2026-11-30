@@ -1078,6 +1078,7 @@ async fn run<B: WebBackend>(
         }
         Handler::DeviceLookup => device(&c, body, false).await,
         Handler::DeviceDecision => device(&c, body, true).await,
+        Handler::Catalog | Handler::AccessSessions => portal_view(route.handler, &c).await,
         Handler::RevokeLoginSession => {
             let request = RevokeRequest::parse(body).map_err(|e| WebError::body(&e))?;
             let id = c
@@ -1128,6 +1129,26 @@ pub(crate) fn device_unknown() -> WebError {
         status: StatusCode::NOT_FOUND,
         code: WebCode::NotFound.as_str(),
         message: "code de poste inconnu, expiré ou déjà utilisé".into(),
+    }
+}
+
+/// The views of the portal (ADR-0020, PR 16): reading only.
+async fn portal_view<B: WebBackend>(
+    handler: Handler,
+    c: &Context<'_, B>,
+) -> Result<Response<Full<Bytes>>, WebError> {
+    match handler {
+        Handler::Catalog => {
+            let filter = ostena_common::api::portal::catalog_filter(c.query.as_deref())
+                .map_err(|e| WebError::body(&e))?;
+            let catalog = c.shared.backend.catalog(c.session()?, filter).await?;
+            Ok(json(StatusCode::OK, &catalog))
+        }
+        Handler::AccessSessions => {
+            let list = c.shared.backend.access_sessions(c.session()?).await?;
+            Ok(json(StatusCode::OK, &list))
+        }
+        _ => Err(WebCode::NotFound.into()),
     }
 }
 

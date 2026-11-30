@@ -266,6 +266,13 @@ impl Policies {
         self.pdp.decide(request)
     }
 
+    /// The catalogue of `user` at `now` with the policy in place, and its
+    /// version; `None` without one (`POL-E003`). Not audited: listing opens
+    /// nothing (ADR-0022).
+    pub fn catalog(&self, user: Uuid, now: u64) -> Option<(u64, Vec<ostena_policy::CatalogEntry>)> {
+        self.pdp.catalog(UserId(id128(user)), now)
+    }
+
     /// The version in place, if any.
     pub fn version(&self) -> Option<u64> {
         self.pdp.current().map(|p| p.version())

@@ -128,6 +128,8 @@ export async function openTerminal(
     term.options.theme = theme();
   };
   schemes.addEventListener("change", retheme);
+  // A theme forced from the portal's menu.
+  window.addEventListener("ostena-theme", retheme);
   const observer = new ResizeObserver(() => {
     if (!ended) {
       fit.fit();
@@ -143,6 +145,7 @@ export async function openTerminal(
     window.clearTimeout(drain);
     observer.disconnect();
     schemes.removeEventListener("change", retheme);
+    window.removeEventListener("ostena-theme", retheme);
     term.options.disableStdin = true;
     term.options.cursorBlink = false;
     client.free();

@@ -602,10 +602,10 @@ async fn start_login(
     if let Some(identity) = identity {
         authenticator = authenticator.with_identity(identity);
     }
-    // `ostena login --device` is confirmed in the portal: without one,
-    // `AUTH-E006`.
+    // `ostena login --device` is confirmed in the portal, on its device
+    // view: without a portal, `AUTH-E006`.
     if let Some(web) = &config.web {
-        authenticator = authenticator.with_device_flow(format!("{}/", web.origin));
+        authenticator = authenticator.with_device_flow(format!("{}/#device", web.origin));
     }
     let authenticator = Arc::new(authenticator);
     let limits = LoginLimits::from_config(settings);
