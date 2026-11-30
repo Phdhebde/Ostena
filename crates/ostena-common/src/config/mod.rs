@@ -30,8 +30,8 @@ pub use self::core::{
     TimestampingConfig, TotpAlgorithmSetting, WormSetting, is_web_origin,
 };
 pub use agent::{
-    AgentConfig, AgentSessionsConfig, AgentSshConfig, InfrastructureEndpoint, SessionBounds,
-    SshPaths, TunnelTransport,
+    AgentConfig, AgentRdpConfig, AgentSessionsConfig, AgentSshConfig, InfrastructureEndpoint,
+    RdpKerberosRealm, SecretStorage, SessionBounds, SshPaths, TunnelTransport,
 };
 pub use identity::{
     ASSERTION_ALGORITHMS, ClaimGroupRule, CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion,
@@ -503,6 +503,32 @@ pub fn load_for_enrollment(path: &Path) -> Result<Config, ConfigError> {
     Ok(config)
 }
 
+/// `CFG-P008` for the secrets of the resource accounts: the directory
+/// writable by the service and the administrators only, every `*.cred`
+/// file in it private.
+fn rdp_secret_rules(dir: &Path, checker: &dyn PermissionChecker, out: &mut Vec<Violation>) {
+    if let Err(reason) = checker.not_writable_by_others(dir) {
+        out.push(Violation::new(
+            Code::PrivateKeyExposed,
+            format!("agent.rdp.accounts_dir {} : {reason}", dir.display()),
+        ));
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|e| e.path()) {
+        if path.extension().is_some_and(|e| e == "cred")
+            && let Err(reason) = checker.private(&path)
+        {
+            out.push(Violation::new(
+                Code::PrivateKeyExposed,
+                format!("agent.rdp.accounts_dir {} : {reason}", path.display()),
+            ));
+        }
+    }
+}
+
 /// Rules that need the file system: `CFG-P006`, for an agent `CFG-P008` and
 /// `CFG-P009`, for the core `CFG-P011` and `CFG-P016`.
 fn file_rules(
@@ -549,6 +575,11 @@ fn file_rules(
                     ));
                 }
             }
+        }
+        // The secrets of the resource accounts (ADR-0019): their directory
+        // and every file in it, as the agent key.
+        if let Some(rdp) = &agent.rdp {
+            rdp_secret_rules(&rdp.accounts_dir, checker, &mut out);
         }
         // The journal may not exist yet: its directory must.
         let dir = agent

@@ -141,11 +141,16 @@ pub enum Code {
     /// of the core (`allow_idp_initiated`), without justification; logged
     /// at every start with its justification.
     IdpInitiated,
+    /// Agent: invalid `[agent.rdp]` (bound, workstation, realm, KDC).
+    AgentRdp,
+    /// Agent: secrets of the resource accounts in clear on disk
+    /// (`agent.rdp.secret_storage = "plain"`).
+    RdpSecretsInClear,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 50] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -194,6 +199,8 @@ impl Code {
         Self::RoleCumulation,
         Self::IdentityRsaAssertions,
         Self::IdpInitiated,
+        Self::AgentRdp,
+        Self::RdpSecretsInClear,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -247,6 +254,8 @@ impl Code {
             Self::RoleCumulation => "CFG-P023",
             Self::IdentityRsaAssertions => "CFG-P025",
             Self::IdpInitiated => "CFG-P026",
+            Self::AgentRdp => "CFG-V022",
+            Self::RdpSecretsInClear => "CFG-P027",
         }
     }
 
@@ -279,6 +288,7 @@ impl Code {
                 | Self::RoleCumulation
                 | Self::IdentityRsaAssertions
                 | Self::IdpInitiated
+                | Self::RdpSecretsInClear
         )
     }
 }

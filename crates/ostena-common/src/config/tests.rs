@@ -128,7 +128,8 @@ fn codes_are_stable_and_unique() {
         "CFG-P010", "CFG-V011", "CFG-V012", "CFG-V013", "CFG-V014", "CFG-P011", "CFG-P012",
         "CFG-P014", "CFG-V015", "CFG-V016", "CFG-V017", "CFG-P015", "CFG-P016", "CFG-V018",
         "CFG-P017", "CFG-V019", "CFG-P018", "CFG-P019", "CFG-V020", "CFG-P020", "CFG-P021",
-        "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026",
+        "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-V022",
+        "CFG-P027",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -2514,4 +2515,115 @@ fn radius_rules() {
     // No shared secret exists: an unknown field.
     let text = format!("{IDENTITY}{RADIUS}secret = \"testing123\"\n");
     assert!(Config::from_toml_str(&format!("{CORE}{text}")).is_err());
+}
+
+// ---------------------------------------------------------------- [agent.rdp]
+
+const RDP: &str = "\n[agent.rdp]\naccounts_dir = \"/etc/ostena/rdp-accounts\"\n";
+
+fn agent_rdp(extra: &str) -> Config {
+    parse(&format!("{AGENT}{RDP}{extra}"))
+}
+
+#[test]
+fn rdp_section_parses_with_safe_defaults() {
+    let c = agent_rdp(
+        "\n[[agent.rdp.kerberos]]\nrealm = \"CORP.EXAMPLE.TEST\"\n\
+         kdcs = [\"dc1.corp.example.test:88\", \"[2001:db8::1]:88\"]\n",
+    );
+    assert!(c.validate_for_production().is_ok());
+    let rdp = c.agent.as_ref().unwrap().rdp.as_ref().unwrap();
+    assert_eq!(rdp.secret_storage, SecretStorage::Platform);
+    assert_eq!(rdp.workstation(), "OSTENA");
+    assert_eq!(rdp.connect_timeout_secs, 15);
+    assert_eq!(rdp.kerberos[0].kdcs.len(), 2);
+    // No [agent.rdp]: no RDP.
+    assert!(parse(AGENT).agent.unwrap().rdp.is_none());
+    // Unknown fields refused.
+    let text = format!("{AGENT}{RDP}password = \"x\"\n");
+    assert_eq!(
+        Config::from_toml_str(&text).unwrap_err().codes(),
+        vec![Code::Parse]
+    );
+}
+
+#[test]
+fn v022_rdp_bounds_realms_and_kdcs() {
+    for (extra, n) in [
+        ("connect_timeout_secs = 4\n", 1),
+        ("connect_timeout_secs = 61\n", 1),
+        ("workstation = \"\"\n", 1),
+        ("workstation = \"NOM-BIEN-TROP-LONG\"\n", 1),
+        ("workstation = \"a b\"\n", 1),
+        (
+            "[[agent.rdp.kerberos]]\nrealm = \"\"\nkdcs = [\"dc:88\"]\n",
+            1,
+        ),
+        ("[[agent.rdp.kerberos]]\nrealm = \"CORP\"\nkdcs = []\n", 1),
+        (
+            "[[agent.rdp.kerberos]]\nrealm = \"CORP\"\nkdcs = [\"dc\", \"dc:0\"]\n",
+            2,
+        ),
+        (
+            "[[agent.rdp.kerberos]]\nrealm = \"CORP\"\nkdcs = [\"dc:88\"]\n\
+             [[agent.rdp.kerberos]]\nrealm = \"corp\"\nkdcs = [\"dc:88\"]\n",
+            1,
+        ),
+    ] {
+        let c = agent_rdp(extra);
+        assert_eq!(agent_codes(&c), vec![Code::AgentRdp; n], "{extra}");
+    }
+    let c = agent_rdp("workstation = \"OST-GW01\"\nconnect_timeout_secs = 60\n");
+    assert!(c.validate().is_ok());
+    let c = parse(&format!(
+        "{AGENT}\n[agent.rdp]\naccounts_dir = \"relatif\"\n"
+    ));
+    assert_eq!(agent_codes(&c), vec![Code::RelativePath]);
+}
+
+#[test]
+fn p027_secrets_in_clear() {
+    let c = agent_rdp("secret_storage = \"plain\"\n");
+    assert!(c.validate().is_ok());
+    assert_eq!(production_codes(&c), vec![Code::RdpSecretsInClear]);
+    let c = agent_rdp("secret_storage = \"platform\"\n");
+    assert_eq!(production_codes(&c), Vec::new());
+}
+
+#[test]
+fn p008_rdp_secrets_through_the_injected_checker() {
+    let dir = TempDir::new("agent-rdp-perms");
+    let accounts = dir.0.join("rdp-accounts");
+    std::fs::create_dir(&accounts).unwrap();
+    std::fs::write(accounts.join("corp%5cadmin.cred"), b"x").unwrap();
+    std::fs::write(accounts.join("notes.txt"), b"x").unwrap();
+    let text = format!(
+        "{AGENT}\n[agent.rdp]\naccounts_dir = \"{}\"\n",
+        accounts.display()
+    );
+    let path = dir.write(&text);
+    let ok = FakeChecker {
+        writable: vec![],
+        exposed: vec![],
+    };
+    assert!(load_with(&path, &ok).is_ok());
+    let exposed = FakeChecker {
+        writable: vec![],
+        exposed: vec![
+            accounts.join("corp%5cadmin.cred"),
+            accounts.join("notes.txt"),
+        ],
+    };
+    assert_eq!(
+        load_with(&path, &exposed).unwrap_err().codes(),
+        vec![Code::PrivateKeyExposed]
+    );
+    let open = FakeChecker {
+        writable: vec![accounts.clone()],
+        exposed: vec![],
+    };
+    assert_eq!(
+        load_with(&path, &open).unwrap_err().codes(),
+        vec![Code::PrivateKeyExposed]
+    );
 }
