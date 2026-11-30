@@ -2110,6 +2110,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ostena-kerberos"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "ostena-common",
+ "ostena-crypto",
+ "ostena-kerberos",
+ "proptest",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "ostena-ldap"
 version = "0.0.0"
 dependencies = [

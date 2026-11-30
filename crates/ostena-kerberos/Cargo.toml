@@ -1,0 +1,30 @@
+[package]
+name = "ostena-kerberos"
+description = "Kerberos acceptor for HTTP Negotiate: strict DER, SPNEGO, AP-REQ and keytabs, aes256-cts-hmac-sha384-192 only (ADR-0021)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[features]
+# A simulated KDC that issues tickets and keytabs for the tests of the core,
+# never in a release binary.
+testing = []
+
+# No network here: the core hands the token of the `Authorization` header,
+# and the cryptography is the one of ostena-crypto (RFC 8009).
+[dependencies]
+ostena-common.workspace = true
+ostena-crypto.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+ostena-kerberos = { path = ".", features = ["testing"] }
+proptest.workspace = true
+
+[lints]
+workspace = true
