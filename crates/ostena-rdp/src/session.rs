@@ -37,7 +37,9 @@ use ironrdp_pdu::{Action, find_size};
 use ostena_session::Activity;
 use tokio::sync::{mpsc, watch};
 
-use ostena_frame::GraphicsAck;
+use ostena_frame::{GraphicsAck, GraphicsKind};
+
+use crate::bitmap::Bitmaps;
 
 use crate::egfx::Egfx;
 use crate::error::RdpError;
@@ -177,6 +179,7 @@ pub struct Demux {
     origin: Instant,
     responses: Vec<Vec<u8>>,
     graphics: Option<GraphicsPipeline>,
+    bitmaps: Option<Bitmaps>,
     relay: Vec<Relayed>,
 }
 
@@ -222,6 +225,10 @@ impl SessionLoop {
             &self.result.static_channels,
             egfx,
         )?);
+        self.demux.bitmaps = Some(Bitmaps::new(
+            self.result.desktop_size.width,
+            self.result.desktop_size.height,
+        ));
         self.browser = Some(link);
         Ok(self)
     }
@@ -322,6 +329,7 @@ impl SessionLoop {
     /// Handles every complete frame pending.
     async fn drain(&mut self) -> Result<Option<SessionEnd>, RdpError> {
         while let Some(frame) = self.next_frame()? {
+            self.flush_relay().await?;
             match self.demux.process(&frame)? {
                 Step::Continue => {}
                 Step::End(end) => return Ok(Some(end)),
@@ -330,19 +338,26 @@ impl SessionLoop {
             for response in std::mem::take(&mut self.demux.responses) {
                 self.transport.write_all(&response).await?;
             }
-            for relayed in std::mem::take(&mut self.demux.relay) {
-                if let Some(link) = &self.browser
-                    && link.to_browser.send(relayed).await.is_err()
-                {
-                    return Err(RdpError::Graphics("navigateur parti".into()));
-                }
-            }
+            self.flush_relay().await?;
         }
+        self.flush_relay().await?;
         Ok(None)
     }
 
-    /// The next complete slow-path frame; fast-path frames are counted and
-    /// dropped on the way.
+    /// Hands the validated graphics to the browser bridge, in order.
+    async fn flush_relay(&mut self) -> Result<(), RdpError> {
+        for relayed in std::mem::take(&mut self.demux.relay) {
+            if let Some(link) = &self.browser
+                && link.to_browser.send(relayed).await.is_err()
+            {
+                return Err(RdpError::Graphics("navigateur parti".into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// The next complete slow-path frame; fast-path frames are handled on
+    /// the way (bitmap updates queued for the browser, the rest dropped).
     fn next_frame(&mut self) -> Result<Option<Vec<u8>>, RdpError> {
         loop {
             let Some(info) = find_size(self.transport.pending())
@@ -365,7 +380,7 @@ impl SessionLoop {
             if info.action == Action::X224 {
                 return Ok(Some(frame));
             }
-            self.demux.counters.fast_path += 1;
+            self.demux.process_fast_path(&frame)?;
         }
     }
 
@@ -435,6 +450,7 @@ impl Demux {
             origin: Instant::now(),
             responses: Vec::new(),
             graphics: None,
+            bitmaps: None,
             relay: Vec::new(),
         }
     }
@@ -444,6 +460,33 @@ impl Demux {
     pub fn with_graphics(mut self, pipeline: GraphicsPipeline) -> Self {
         self.graphics = Some(pipeline);
         self
+    }
+
+    /// The same demultiplexer relaying the bitmap updates of a desktop of
+    /// `width` × `height` (fuzzing, tests).
+    #[must_use]
+    pub fn with_bitmaps(mut self, width: u16, height: u16) -> Self {
+        self.bitmaps = Some(Bitmaps::new(width, height));
+        self
+    }
+
+    /// A fast-path output frame: bitmap updates relayed for a browser,
+    /// everything else counted and dropped.
+    fn process_fast_path(&mut self, frame: &[u8]) -> Result<(), RdpError> {
+        self.counters.fast_path += 1;
+        let Some(bitmaps) = self.bitmaps.as_mut() else {
+            return Ok(());
+        };
+        let mut updates = Vec::new();
+        bitmaps.feed(frame, &mut updates)?;
+        let received = Instant::now();
+        self.relay.extend(updates.into_iter().map(|data| Relayed {
+            kind: GraphicsKind::Bitmap,
+            data,
+            end_frames: Vec::new(),
+            received,
+        }));
+        Ok(())
     }
 
     /// The messages relayed to the browser since the last call.
@@ -475,7 +518,7 @@ impl Demux {
             bytes = rest;
             self.counters.frames += 1;
             if info.action != Action::X224 {
-                self.counters.fast_path += 1;
+                self.process_fast_path(frame)?;
                 continue;
             }
             match self.process(frame)? {
