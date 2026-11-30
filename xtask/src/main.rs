@@ -979,6 +979,8 @@ const FUZZ_TARGETS: [&str; 29] = [
     "rdp_smb_negotiate",
     "ldap_message",
     "ldap_filter",
+    "kerberos_token",
+    "kerberos_keytab",
     "ws_frame",
     "tsp_response",
     "syslog_frame",
