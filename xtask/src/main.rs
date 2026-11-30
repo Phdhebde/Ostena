@@ -971,6 +971,7 @@ const FUZZ_TARGETS: [&str; 38] = [
     "release_manifest",
     "recorder_decode",
     "recorder_cast",
+    "recorder_graphics",
     "rdp_x224",
     "rdp_mcs_gcc",
     "rdp_tsrequest",
