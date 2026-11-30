@@ -1,0 +1,61 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id::text AS \"id!\", name, algorithm,\n                      extract(epoch FROM created_at)::bigint AS \"created_at!\",\n                      extract(epoch FROM last_used_at)::bigint AS last_used_at\n               FROM webauthn_credential\n               WHERE user_id = $1::text::uuid AND disabled_at IS NULL\n               ORDER BY created_at\n               LIMIT 16",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webauthn_credential",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "algorithm",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "webauthn_credential",
+            "name": "algorithm"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "created_at!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "last_used_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "e91fb1388de3381d47ad309f23a57f7be725f84efe1d35368e529178e91bf4ce"
+}

@@ -57,7 +57,7 @@ use ostena_common::api::device::{
 use ostena_common::api::login::{
     self, LoginRequest, LoginResponse, LogoutRequest, SshAccess, SshHostsRequest, SshHostsResponse,
 };
-use ostena_common::api::web::Channel;
+use ostena_common::api::web::{Channel, SecondProof};
 use ostena_common::config::CoreLoginConfig;
 use ostena_common::secret::SecretString;
 use ostena_crypto::p256::{Signature, VerifyingKey};
@@ -77,6 +77,7 @@ use crate::identity::{Directories, Identity, RadiusFactor, Route};
 use crate::login as sessions;
 use crate::ssh_ca::SshAuthorities;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
+use webauthn::Refusal;
 
 pub mod device;
 
@@ -105,6 +106,10 @@ enum Cause {
     Unreadable,
     /// The Kerberos ticket is refused (its `KRB-E0nn` code).
     Kerberos(&'static str),
+    /// The WebAuthn assertion is refused (its `WAN-E00n` code).
+    WebAuthn(&'static str),
+    /// The WebAuthn credential is not an active one of the user.
+    WebAuthnUnknown,
     /// The RADIUS server refused the code (`Access-Reject`).
     RadiusRejected,
     /// The RADIUS second factor could not be checked (its `RAD-E0nn`
@@ -125,9 +130,22 @@ impl Cause {
             Self::Changed => "compte modifié pendant la vérification du mot de passe",
             Self::Unreadable => "secret TOTP illisible",
             Self::Kerberos(code) => kerberos_reason(code),
+            Self::WebAuthn(code) => webauthn_reason(code),
+            Self::WebAuthnUnknown => "authentificateur WebAuthn inconnu ou désactivé",
             Self::RadiusRejected => "code refusé par le serveur RADIUS",
             Self::Radius(code) => radius_reason(code),
         }
+    }
+}
+
+/// The reason recorded for a refused WebAuthn assertion, with its code.
+fn webauthn_reason(code: &str) -> &'static str {
+    match code {
+        "WAN-E001" => "assertion WebAuthn refusée : défi inconnu, consommé ou expiré (WAN-E001)",
+        "WAN-E002" => "assertion WebAuthn refusée : origine ou RP ID (WAN-E002)",
+        "WAN-E003" => "assertion WebAuthn refusée : algorithme non admis (WAN-E003)",
+        "WAN-E005" => "assertion WebAuthn refusée : compteur qui recule (WAN-E005)",
+        _ => "assertion WebAuthn refusée : signature, drapeaux ou données (WAN-E004)",
     }
 }
 
@@ -187,8 +205,11 @@ struct Attempt<'a> {
 }
 
 mod federated;
+mod webauthn;
 
 pub(crate) use federated::{FederatedOpening, SecondFactor};
+pub use webauthn::WebAuthnRp;
+pub(crate) use webauthn::algorithm_of;
 
 /// What a successful authentication opens.
 pub(crate) enum Opening {
@@ -299,6 +320,9 @@ pub struct PgAuthenticator {
     identity: Option<Arc<Identity>>,
     /// The routing without sources: local accounts only.
     local_only: Directories,
+    /// The relying party of the portal, if `[core.web]` is set: WebAuthn
+    /// as a second factor.
+    webauthn: Option<Arc<WebAuthnRp>>,
     /// The portal page where device authorizations are confirmed; without
     /// a portal, `ostena login --device` is refused.
     device_uri: Option<String>,
@@ -312,7 +336,7 @@ impl std::fmt::Debug for PgAuthenticator {
     }
 }
 
-fn user_event(kind: EventKind, outcome: Outcome, user: Uuid) -> Event {
+pub(crate) fn user_event(kind: EventKind, outcome: Outcome, user: Uuid) -> Event {
     Event::new(kind, outcome, ActorKind::User, user.to_string())
 }
 
@@ -396,16 +420,6 @@ enum Second {
     Radius(Result<(), Cause>),
 }
 
-impl Second {
-    /// `totp` or `radius`, for the records.
-    fn name(&self) -> &'static str {
-        match self {
-            Self::Totp(..) => "totp",
-            Self::Radius(_) => "radius",
-        }
-    }
-}
-
 fn decode_public(text: &str) -> Option<VerifyingKey> {
     let bytes: [u8; 65] = URL_SAFE_NO_PAD.decode(text).ok()?.try_into().ok()?;
     VerifyingKey::from_bytes(&bytes).ok()
@@ -437,6 +451,7 @@ impl PgAuthenticator {
             refusal_floor: REFUSAL_FLOOR,
             identity: None,
             local_only: Directories::local_only(),
+            webauthn: None,
             device_uri: None,
         }
     }
@@ -447,6 +462,18 @@ impl PgAuthenticator {
     pub fn with_device_flow(mut self, uri: String) -> Self {
         self.device_uri = Some(uri);
         self
+    }
+
+    /// WebAuthn as a second factor, for the relying party `rp`.
+    #[must_use]
+    pub fn with_webauthn(mut self, rp: WebAuthnRp) -> Self {
+        self.webauthn = Some(Arc::new(rp));
+        self
+    }
+
+    /// The relying party of the portal, if WebAuthn is on.
+    pub(crate) fn webauthn(&self) -> Option<&WebAuthnRp> {
+        self.webauthn.as_deref()
     }
 
     /// The identity sources whose users may log in (ADR-0021).
@@ -474,7 +501,7 @@ impl PgAuthenticator {
         &self,
         username: &str,
         factor: FirstFactor,
-        code: &SecretString,
+        proof: SecondProof<'_>,
     ) -> Result<PhaseOne, Failure> {
         let unknown = || Failure::Refused(Cause::UnknownUser, None);
         let route = self.route(username);
@@ -510,11 +537,16 @@ impl PgAuthenticator {
         };
         let user = found.user.ok_or_else(unknown)?;
         // The code goes to RADIUS only once the first factor holds, outside
-        // any hashing slot and any transaction.
-        let radius = match identity.directories().radius_for(&source.name) {
-            Some(radius) if found.password_ok => Some(ask_radius(radius, login, code).await),
-            Some(_) => Some(Err(Cause::Password)),
-            None => None,
+        // any hashing slot and any transaction. A WebAuthn assertion stands
+        // instead of the code: RADIUS is not asked, the assertion is checked
+        // in phase 2.
+        let radius = match (identity.directories().radius_for(&source.name), proof) {
+            (Some(radius), SecondProof::Totp(code)) if found.password_ok => {
+                Some(ask_radius(radius, login, code).await)
+            }
+            (Some(_), SecondProof::WebAuthn(_)) if found.password_ok => Some(Ok(())),
+            (Some(_), _) => Some(Err(Cause::Password)),
+            (None, _) => None,
         };
         Ok(PhaseOne {
             name,
@@ -587,7 +619,7 @@ impl PgAuthenticator {
         &self,
         username: &str,
         factor: FirstFactor,
-        totp: &SecretString,
+        proof: SecondProof<'_>,
         opening: Opening,
         peer: SocketAddr,
     ) -> Result<Opened, Failure> {
@@ -601,7 +633,7 @@ impl PgAuthenticator {
             password_ok,
             rehash,
             radius,
-        } = self.phase_one(username, factor, totp).await?;
+        } = self.phase_one(username, factor, proof).await?;
         let username = name.as_str();
         let attempt = Attempt {
             user,
@@ -656,23 +688,19 @@ impl PgAuthenticator {
             let cause = early.unwrap_or(Cause::NotEnrolled);
             return Err(self.refuse(tx, cause, &attempt).await);
         };
-        let last_step = u64::try_from(row.totp_last_step).unwrap_or(0);
-        let second_factor = second.name();
-        let checked = match second {
-            _ if !password_ok => Err(Cause::Password),
-            Second::Totp(sealed, algorithm) => {
-                self.check_code(user, algorithm, &sealed, totp, now, last_step)
+        let at = (u64::try_from(row.totp_last_step).unwrap_or(0), now);
+        let second = (second, password_ok);
+        let checked = self.check_second(&mut tx, user, proof, second, at).await?;
+        let (step, second_factor) = match checked {
+            Ok(done) => done,
+            Err(Refusal::Cloned(credential)) => {
+                return Err(self.disable_cloned(tx, &attempt, credential).await);
             }
-            // The TOTP step is left as it is.
-            Second::Radius(verdict) => verdict.map(|()| last_step),
-        };
-        let step = match checked {
-            Ok(step) => step,
             // The RADIUS server failed, not the user: refused, not counted.
-            Err(cause @ Cause::Radius(_)) => {
+            Err(Refusal::Count(cause @ Cause::Radius(_))) => {
                 return Err(self.refuse(tx, cause, &attempt).await);
             }
-            Err(cause) => {
+            Err(Refusal::Count(cause)) => {
                 let failures = self.failures_after(row.failed_attempts, row.last_failure_at, now);
                 self.count_failure(tx, &attempt, cause, failures, now)
                     .await?;
@@ -692,6 +720,43 @@ impl PgAuthenticator {
             },
         )
         .await
+    }
+
+    /// The second factor of `user` at `now`, `proof` against `second`,
+    /// once the first factor is known to hold or not (`password_ok`): the
+    /// TOTP code (the accepted step), the verdict of RADIUS or the WebAuthn
+    /// assertion (the step kept), with the name of the factor. A WebAuthn
+    /// challenge is consumed whatever the password.
+    async fn check_second(
+        &self,
+        tx: &mut Tx<'_>,
+        user: Uuid,
+        proof: SecondProof<'_>,
+        (second, password_ok): (Second, bool),
+        (last_step, now): (u64, u64),
+    ) -> Result<Result<(u64, &'static str), Refusal>, Failure> {
+        let password = Err(Refusal::Count(Cause::Password));
+        Ok(match proof {
+            SecondProof::WebAuthn(assertion) => {
+                match self.check_webauthn(tx, user, assertion, now).await? {
+                    Err(cloned @ Refusal::Cloned(_)) => Err(cloned),
+                    _ if !password_ok => password,
+                    Err(refusal) => Err(refusal),
+                    Ok(()) => Ok((last_step, "webauthn")),
+                }
+            }
+            SecondProof::Totp(_) if !password_ok => password,
+            SecondProof::Totp(code) => match second {
+                Second::Totp(sealed, algorithm) => self
+                    .check_code(user, algorithm, &sealed, code, now, last_step)
+                    .map(|step| (step, "totp"))
+                    .map_err(Refusal::Count),
+                // The TOTP step is left as it is.
+                Second::Radius(verdict) => verdict
+                    .map(|()| (last_step, "radius"))
+                    .map_err(Refusal::Count),
+            },
+        })
     }
 
     /// The TOTP code against the sealed secret of `user`: the accepted step.
@@ -887,8 +952,14 @@ impl PgAuthenticator {
                 session,
                 cookie_sha256,
             } => {
-                self.lift_web(tx, s.user, (s.peer, s.now), session, cookie_sha256)
-                    .await
+                self.lift_web(
+                    tx,
+                    s.user,
+                    (s.peer, s.now),
+                    (session, cookie_sha256),
+                    s.second_factor,
+                )
+                .await
             }
         }
     }
@@ -1306,7 +1377,7 @@ struct Success {
     rehash: Option<String>,
     peer: SocketAddr,
     now: u64,
-    /// `totp` or `radius`, for the records.
+    /// `totp`, `radius` or `webauthn`, for the records.
     second_factor: &'static str,
 }
 
@@ -1400,13 +1471,13 @@ impl PgAuthenticator {
         &self,
         username: &str,
         factor: FirstFactor,
-        totp: &SecretString,
+        proof: SecondProof<'_>,
         opening: Opening,
         peer: SocketAddr,
         start: tokio::time::Instant,
     ) -> Result<Opened, ApiError> {
         let channel = opening.channel();
-        match self.decide(username, factor, totp, opening, peer).await {
+        match self.decide(username, factor, proof, opening, peer).await {
             Ok(opened) => Ok(opened),
             Err(Failure::Refused(cause, user)) => {
                 self.refused(cause, user, (username, peer, channel), false);
@@ -1467,7 +1538,7 @@ impl PgAuthenticator {
             .authenticate(
                 &negotiated.username,
                 FirstFactor::Kerberos,
-                totp,
+                SecondProof::Totp(totp),
                 opening,
                 peer,
                 start,
@@ -1528,7 +1599,7 @@ impl Authenticator for PgAuthenticator {
             .authenticate(
                 &username,
                 FirstFactor::Password(password),
-                &totp,
+                SecondProof::Totp(&totp),
                 opening,
                 peer,
                 start,

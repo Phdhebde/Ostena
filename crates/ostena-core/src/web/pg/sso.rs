@@ -366,13 +366,14 @@ impl PgWebBackend {
         peer: SocketAddr,
     ) -> Result<SessionRecord, ApiError> {
         let start = tokio::time::Instant::now();
+        let proof = request.proof().ok_or_else(ApiError::invalid_credentials)?;
         self.auth
             .second_factor(
                 SecondFactor {
                     session: session.login_session,
                     user: session.user,
                     name: &session.username,
-                    totp: &request.totp,
+                    proof,
                     cookie_sha256,
                     peer,
                 },

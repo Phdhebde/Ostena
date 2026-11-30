@@ -636,6 +636,13 @@ async fn start_login(
     if let Some(identity) = identity {
         authenticator = authenticator.with_identity(identity);
     }
+    // WebAuthn second factor: the relying party is the portal (ADR-0021).
+    if let Some(web) = &config.web {
+        authenticator = authenticator.with_webauthn(crate::authn::WebAuthnRp::new(
+            &web.origin,
+            web.webauthn_rs256,
+        ));
+    }
     // `ostena login --device` is confirmed in the portal, on its device
     // view: without a portal, `AUTH-E006`.
     if let Some(web) = &config.web {
