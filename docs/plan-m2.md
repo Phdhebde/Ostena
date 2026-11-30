@@ -58,7 +58,7 @@ Reports de M1 repris ici : rôles séparés de la base, transcripts en stockage 
 | 15 | `m2/identities-sso` | L3 | Plusieurs fournisseurs OIDC (code + PKCE) et SAML 2.0 simultanés (SAML initié par l'IdP désactivé par défaut, déconnexion propagée), WebAuthn/FIDO2, second facteur exigé si la source n'atteste pas d'une authentification forte. | 0021 | 8, 9 | à faire |
 | 15b | `m2/identities-kerberos` | L3 | Kerberos SPNEGO (plusieurs royaumes), RADIUS, *device flow* pour la CLI. | 0021 | 8, 9, 21 | à faire |
 | 16 | `m2/portal-v0` | L7 | Portail Svelte embarqué : connexion, catalogue des cibles autorisées, lancement en 2 clics (RDP et SSH), sessions et rejeu, administration minimale de l'inventaire ; thèmes clair et sombre, français et anglais ; E2E Playwright, aucune requête externe, axe. | 0020 | 8 (puis 12, 13, 14) | en cours (16a : catalogue, sessions, langues, E2E) |
-| 17 | `m2/rdp-channels` | L5 | Presse-papiers et RDPDR soumis aux droits ; `REG-RDP-01`, `REG-RDP-05` ; cibles de fuzz CLIPRDR, RDPDR. | 0019 | 7 | à faire |
+| 17 | `m2/rdp-channels` | L5 | Presse-papiers et RDPDR soumis aux droits ; `REG-RDP-01`, `REG-RDP-05` ; cibles de fuzz CLIPRDR, RDPDR. | 0019 | 7 | en cours (17a : presse-papiers ; 17b : RDPDR, à faire) |
 
 ### Vague 4 : installation, campagne et démonstration
 

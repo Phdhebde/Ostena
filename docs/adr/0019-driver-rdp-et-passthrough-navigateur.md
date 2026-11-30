@@ -1,6 +1,6 @@
 # ADR-0019 : Driver RDP et passthrough vers le navigateur
 
-- **Statut** : Proposé. L'écart cryptographique propre à RDP et le profil TLS des cibles Windows sont décidés (amendement de l'ADR-0009 du 2026-11-26, PR 7). Restent à trancher : le stockage des mots de passe des comptes de ressource sur l'agent tant que le coffre-fort n'existe pas, et l'écart d'empreinte (voir « Points à trancher »). Mise en œuvre de la PR 7 : section 9.
+- **Statut** : Proposé. L'écart cryptographique propre à RDP et le profil TLS des cibles Windows sont décidés (amendement de l'ADR-0009 du 2026-11-26, PR 7). Restent à trancher : le stockage des mots de passe des comptes de ressource sur l'agent tant que le coffre-fort n'existe pas, et l'écart d'empreinte (voir « Points à trancher »). Mise en œuvre de la PR 7 : section 9 ; PR 13a : section 10 ; PR 17a (presse-papiers) : section 11.
 - **Date** : 2026-11-26
 
 ## Contexte
@@ -260,7 +260,7 @@ Les cibles vérifient aussi qu'aucune entrée ne fait paniquer : les `unwrap()` 
 - **PR 7 `m2/rdp-driver`** : crate `ostena-rdp` (sans base ni API) ; dépendances et `deny.toml` (doublons, enveloppes des crates cryptographiques, section « Écart » ci-dessous) ; profil TLS cible et vérificateurs `pinned` et `pki` dans `ostena-crypto` ; CredSSP piloté (Kerberos, transport KDC, NTLM selon la règle, Restricted Admin, version 6) ; garde de séquence ; licences et profil de cible portés par `session_params` et le bilan ; boucle de session sans image ; implémentation du trait `Driver` (ADR-0018) ; codes `RDP-E0xx` et événements ; serveur de test et job Windows ; fuzz X.224, MCS/GCC, TSRequest, licences, session ; `REG-SEC-01`, `REG-SEC-02`, `REG-RDP-03`, `REG-RDP-04`, `REG-RDP-06`, `REG-PERF-01`.
 - **PR 13 `m2/rdp-egfx`** : DRDYNVC et client EGFX en passthrough, `ostena-frame` v2, décodage WebCodecs AVC420 puis AVC444, repli tuiles en WebAssembly, acquittements de bout en bout, entrées prioritaires, changement de taille ; fuzz EGFX et DRDYNVC ; banc de latence navigateur et mesure de la première image ; `REG-RDP-02`.
 - **PR 14 `m2/rdp-recording`** (ADR-0023) : écrivain MKV du core, scellement, vérification hors ligne, lecteur du portail ; `REG-RDP-07`.
-- **PR 17 `m2/rdp-channels`** : CLIPRDR et RDPDR (lecteurs seulement) soumis aux droits du grant ; fuzz CLIPRDR et RDPDR ; `REG-RDP-01`, `REG-RDP-05` (et `REG-RDP-04` pour le débit du lecteur redirigé).
+- **PR 17 `m2/rdp-channels`** : CLIPRDR et RDPDR (lecteurs seulement) soumis aux droits du grant ; fuzz CLIPRDR et RDPDR ; `REG-RDP-01`, `REG-RDP-05` (et `REG-RDP-04` pour le débit du lecteur redirigé). Scindée en 17a (presse-papiers, section 11) et 17b (RDPDR).
 
 ### Écart cryptographique à ajouter à l'ADR-0009 (proposé)
 
@@ -369,6 +369,33 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 - **Reste à faire (PR 13c)** : codecs de tuiles EGFX (Planar, ClearCodec, RemoteFX progressif, caches) et donc l'annonce `TILES` ; AVC444 ; changement de taille ([MS-RDPEDISP]) ; banc de latence mesuré dans un navigateur ; E2E Playwright depuis le portail.
 
 **Pas encore raccordé** : le core n'a ni inventaire ni décision d'accès RDP, et l'agent ne lie pas encore `ostena-rdp` (décision d'empreinte de la section 1 à prendre au raccordement). Le pont est donc testé de bout en bout contre la cible de test (`tests/browser.rs`), pas encore depuis le portail.
+
+### 11. Mise en œuvre (PR 17a) : presse-papiers du navigateur
+
+**Modèle** : le presse-papiers suit les fonctions du droit, comme les transferts SSH (ADR-0010) et le PDP. Les deux fonctions existent déjà dans le grant : `clipboard-to-target` (bit 0) et `clipboard-from-target` (bit 1). Aucune valeur nouvelle du modèle, donc aucune migration.
+
+- **Refus par défaut** : sans fonction de presse-papiers, le canal statique `cliprdr` n'est **pas déclaré** à la cible (`ConnectParams::clipboard`) ; elle ne peut donc ni l'ouvrir ni y écrire. Avec une seule fonction, le canal est déclaré mais l'autre sens n'est jamais servi, quoi qu'envoie l'une ou l'autre extrémité.
+- **Sens** : vers la cible, l'agent annonce le texte du navigateur à la cible (`Format List`) et ne le lui donne que sur sa demande (`Format Data Request`) ; depuis la cible, l'agent accepte l'annonce de la cible et ne demande que `CF_UNICODETEXT`.
+- **Formats** : **texte seul**, `CF_UNICODETEXT` (UTF-16LE terminé par NUL, converti en UTF-8 strict). Pas d'option de formats en M2 : images, HTML, RTF et fichiers (`FileGroupDescriptorW`, `File Contents Request`, qui reçoit une réponse d'échec) ne passent jamais. Élargir les formats demandera une valeur nouvelle du modèle et une décision.
+- **Taille** : `[rdp] clipboard_max_size`, en octets de texte UTF-8, 64 Kio par défaut, 1 à 256 Kio (au-delà, `CFG-V009`). La borne haute tient dans un message de canal statique réassemblé (1 Mio, en UTF-16). Un texte trop long est refusé entier, jamais tronqué.
+- **Journal** : chaque transfert émet `rdp.clipboard_transfer` (cible, sens `to_target` ou `from_target`, taille en octets UTF-8, empreinte SHA-256 du texte UTF-8, par `ostena-crypto`) ; chaque refus émet `rdp.clipboard_refused` (`RDP-E025`, avec le motif : sens non accordé, taille, texte invalide). **Le contenu n'est jamais journalisé** : il ne vit que dans des `SecretString`, effacés après usage ; les tampons de réassemblage sont mis à zéro. Les compteurs (transferts par sens, octets, refus) rejoignent ceux de fin de session.
+- **Robustesse** : une PDU CLIPRDR mal formée, un `Monitor Ready` répété ou une réponse inattendue ferme la session (`RDP-E024`), comme les autres canaux ; les verrous (`Lock`/`Unlock`) et le répertoire temporaire sont ignorés.
+
+**Navigateur** : type `ostena-frame` v2 `0x32` (texte UTF-8, fragmentable, refusé en v1 par `FRM-E003`) et fonctions de la session dans le HelloAck v2 (ADR-0006, révision de la PR 17 ; remplace « HelloAck : capacités réservées » de la section 10). Le module WebAssembly n'accepte un texte de la cible que si le bit 1 est annoncé, et n'en envoie un que si le bit 0 l'est ; le portail (`portal/src/rdp/clipboard.ts`) n'appelle `navigator.clipboard.readText` ou `writeText` que dans ces cas, sur un geste de l'utilisateur pour la lecture. L'agent revérifie tout : un texte refusé reçoit une trame Error (`0x0100`, détail `0x32`) et la session continue.
+
+**Pas de RDPDR depuis le navigateur en M2.** Ce ne serait ni simple ni sûr :
+
+- un lecteur redirigé est un **serveur de fichiers** : la cible y envoie des requêtes d'entrées-sorties (ouverture, lecture à un décalage, énumération, verrous, informations de volume) et attend une réponse à chacune. Le navigateur devrait y répondre à travers le core et le tunnel, avec un aller-retour par requête : l'explorateur de la cible devient lent dès quelques dizaines de millisecondes ;
+- l'API du navigateur qui s'en approcherait (*File System Access*) n'existe pas dans tous les navigateurs pris en charge et donne à la page un accès à un dossier local entier, ce qui élargit la surface pour un gain faible ;
+- la traçabilité attendue (fichier, taille, empreinte, sens) se fait mieux par un transfert explicite de fichiers, à concevoir avec les types `0x40` et `0x41` d'`ostena-frame`, que par un système de fichiers distant.
+
+Le transfert de fichiers depuis le navigateur reste donc pour un jalon suivant, par un flux de transfert dédié et non par RDPDR.
+
+**Découpage** : la PR 17 est scindée. **17a** (celle-ci) : presse-papiers, de bout en bout contre la cible de test (`tests/browser.rs` : deux sens, chaque sens seul, canal non déclaré sans fonction, borne dans les deux sens), cible de fuzz `rdp_cliprdr` avec ses graines rejouées en CI stable. **17b** : RDPDR (lecteurs seulement, autres périphériques refusés et journalisés), sous les fonctions de transfert de fichiers du droit, réponses d'erreur complètes (`REG-RDP-05`), cible de fuzz `rdp_rdpdr`.
+
+**Correctif de l'aiguillage** : `StaticChannelSet` d'IronRDP indexe les canaux par type ; déclarer deux canaux du même type (DRDYNVC et `cliprdr`, tous deux opaques pour l'agent) remplaçait le premier. Les canaux sont désormais attachés par `attach_dynamic_static_channel` et parcourus par `iter_by_key`, côté agent comme côté cible de test.
+
+**Pas encore raccordé** : comme la section 10, le presse-papiers n'est atteignable depuis le portail qu'au raccordement de l'agent (PR 13c) et du lancement RDP (PR 16).
 
 ## Conséquences
 
