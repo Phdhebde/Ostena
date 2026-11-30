@@ -17,6 +17,7 @@ testing = []
 
 # No database, no API: a protocol crate, tested and fuzzed alone.
 [dependencies]
+ironrdp-cliprdr.workspace = true
 ironrdp-connector.workspace = true
 ironrdp-core.workspace = true
 ironrdp-dvc.workspace = true
@@ -26,6 +27,7 @@ ironrdp-svc.workspace = true
 ostena-common.workspace = true
 ostena-crypto.workspace = true
 ostena-frame.workspace = true
+ostena-grant.workspace = true
 ostena-recorder.workspace = true
 ostena-scope.workspace = true
 ostena-session.workspace = true

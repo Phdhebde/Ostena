@@ -117,3 +117,56 @@ pub fn drdynvc(data: &[u8]) {
         rest = &rest[end..];
     }
 }
+
+/// The clipboard (`cliprdr`) through the switch of the channels: the first
+/// byte chooses the functions of the right (bit 0: to the target, bit 1:
+/// from the target); then each record is prefixed by its length on two
+/// bytes (little endian), whose high bit marks a text of the browser
+/// (UTF-8, lossy) instead of a chunk of the `cliprdr` static channel
+/// (`CHANNEL_PDU_HEADER` and data).
+pub fn cliprdr(data: &[u8]) {
+    use crate::channels::{DRDYNVC, StaticChannels};
+    use crate::cliprdr::{CHANNEL, Clipboard, ClipboardPolicy};
+    use crate::pipeline::{GraphicsPipeline, Output};
+
+    let Some((&head, mut rest)) = data.split_first() else {
+        return;
+    };
+    let decoder = ostena_frame::DecoderCapabilities::TILES;
+    let Ok(mut pipeline) = GraphicsPipeline::with_channels(
+        1002,
+        StaticChannels::with(&[(DRDYNVC, 1004), (CHANNEL, 1005)]),
+        crate::egfx::Egfx::new(decoder, false),
+    ) else {
+        return;
+    };
+    let policy = ClipboardPolicy {
+        to_target: head & 1 != 0,
+        from_target: head & 2 != 0,
+        max_size: 256,
+    };
+    if !pipeline.set_clipboard(Clipboard::new(policy, "fuzz")) {
+        return;
+    }
+    while rest.len() >= 2 {
+        let prefix = u16::from_le_bytes([rest[0], rest[1]]);
+        let len = usize::from(prefix & 0x7fff);
+        let end = (2 + len).min(rest.len());
+        let record = &rest[2..end];
+        if prefix & 0x8000 != 0 {
+            let text = String::from_utf8_lossy(record).into_owned();
+            if pipeline
+                .clipboard_from_browser(ostena_common::secret::SecretString::from(text))
+                .is_err()
+            {
+                return;
+            }
+        } else {
+            let mut out = Output::default();
+            if pipeline.feed(1005, record, &mut out).is_err() {
+                return;
+            }
+        }
+        rest = &rest[end..];
+    }
+}

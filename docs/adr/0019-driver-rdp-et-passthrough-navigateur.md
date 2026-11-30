@@ -1,8 +1,8 @@
 # ADR-0019 : Driver RDP et passthrough vers le navigateur
 
-- **Statut** : Accepté. L'écart cryptographique propre à RDP et le profil TLS des cibles Windows sont décidés (amendement de l'ADR-0009 du 2026-11-26, PR 7). L'écart d'empreinte est tranché : RDP n'est lié qu'à l'agent Windows (décision du 2026-11-30, section 11), et le stockage des secrets des comptes de ressource sur l'agent est décidé (décision du 2026-11-30) : voir « Points à trancher ». Mise en œuvre : sections 9 (PR 7), 10 (PR 13a et 13b) et 11 (PR 13c, raccordement).
+- **Statut** : Accepté. L'écart cryptographique propre à RDP et le profil TLS des cibles Windows sont décidés (amendement de l'ADR-0009 du 2026-11-26, PR 7). L'écart d'empreinte est tranché : RDP n'est lié qu'à l'agent Windows (décision du 2026-11-30, section 12), et le stockage des secrets des comptes de ressource sur l'agent est décidé (décision du 2026-11-30) : voir « Points à trancher ». Mise en œuvre : sections 9 (PR 7), 10 (PR 13a et 13b), 11 (PR 17a, presse-papiers) et 12 (PR 13c, raccordement).
 - **Date** : 2026-11-26
-- **Révisé** : 2026-11-30 — décisions sur l'empreinte (RDP dans l'agent Windows seul) et les secrets des comptes ; raccordement à l'agent (section 11)
+- **Révisé** : 2026-11-30 — décisions sur l'empreinte (RDP dans l'agent Windows seul) et les secrets des comptes ; raccordement à l'agent (section 12)
 
 ## Contexte
 
@@ -263,7 +263,7 @@ Les cibles vérifient aussi qu'aucune entrée ne fait paniquer : les `unwrap()` 
 - **PR 7 `m2/rdp-driver`** : crate `ostena-rdp` (sans base ni API) ; dépendances et `deny.toml` (doublons, enveloppes des crates cryptographiques, section « Écart » ci-dessous) ; profil TLS cible et vérificateurs `pinned` et `pki` dans `ostena-crypto` ; CredSSP piloté (Kerberos, transport KDC, NTLM selon la règle, Restricted Admin, version 6) ; garde de séquence ; licences et profil de cible portés par `session_params` et le bilan ; boucle de session sans image ; implémentation du trait `Driver` (ADR-0018) ; codes `RDP-E0xx` et événements ; serveur de test et job Windows ; fuzz X.224, MCS/GCC, TSRequest, licences, session ; `REG-SEC-01`, `REG-SEC-02`, `REG-RDP-03`, `REG-RDP-04`, `REG-RDP-06`, `REG-PERF-01`.
 - **PR 13 `m2/rdp-egfx`** : DRDYNVC et client EGFX en passthrough, `ostena-frame` v2, décodage WebCodecs AVC420 puis AVC444, repli tuiles en WebAssembly, acquittements de bout en bout, entrées prioritaires, changement de taille ; fuzz EGFX et DRDYNVC ; banc de latence navigateur et mesure de la première image ; `REG-RDP-02`.
 - **PR 14 `m2/rdp-recording`** (ADR-0023) : écrivain MKV du core, scellement, vérification hors ligne, lecteur du portail ; `REG-RDP-07`.
-- **PR 17 `m2/rdp-channels`** : CLIPRDR et RDPDR (lecteurs seulement) soumis aux droits du grant ; fuzz CLIPRDR et RDPDR ; `REG-RDP-01`, `REG-RDP-05` (et `REG-RDP-04` pour le débit du lecteur redirigé).
+- **PR 17 `m2/rdp-channels`** : CLIPRDR et RDPDR (lecteurs seulement) soumis aux droits du grant ; fuzz CLIPRDR et RDPDR ; `REG-RDP-01`, `REG-RDP-05` (et `REG-RDP-04` pour le débit du lecteur redirigé). Scindée en 17a (presse-papiers, section 11) et 17b (RDPDR).
 
 ### Écart cryptographique à ajouter à l'ADR-0009 (proposé)
 
@@ -373,7 +373,34 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 
 **Pas encore raccordé** : le core n'a ni inventaire ni décision d'accès RDP, et l'agent ne lie pas encore `ostena-rdp` (décision d'empreinte de la section 1 à prendre au raccordement). Le pont est donc testé de bout en bout contre la cible de test (`tests/browser.rs`), pas encore depuis le portail.
 
-### 11. Mise en œuvre (PR 13c) : raccordement à l'agent
+### 11. Mise en œuvre (PR 17a) : presse-papiers du navigateur
+
+**Modèle** : le presse-papiers suit les fonctions du droit, comme les transferts SSH (ADR-0010) et le PDP. Les deux fonctions existent déjà dans le grant : `clipboard-to-target` (bit 0) et `clipboard-from-target` (bit 1). Aucune valeur nouvelle du modèle, donc aucune migration.
+
+- **Refus par défaut** : sans fonction de presse-papiers, le canal statique `cliprdr` n'est **pas déclaré** à la cible (`ConnectParams::clipboard`) ; elle ne peut donc ni l'ouvrir ni y écrire. Avec une seule fonction, le canal est déclaré mais l'autre sens n'est jamais servi, quoi qu'envoie l'une ou l'autre extrémité.
+- **Sens** : vers la cible, l'agent annonce le texte du navigateur à la cible (`Format List`) et ne le lui donne que sur sa demande (`Format Data Request`) ; depuis la cible, l'agent accepte l'annonce de la cible et ne demande que `CF_UNICODETEXT`.
+- **Formats** : **texte seul**, `CF_UNICODETEXT` (UTF-16LE terminé par NUL, converti en UTF-8 strict). Pas d'option de formats en M2 : images, HTML, RTF et fichiers (`FileGroupDescriptorW`, `File Contents Request`, qui reçoit une réponse d'échec) ne passent jamais. Élargir les formats demandera une valeur nouvelle du modèle et une décision.
+- **Taille** : `[rdp] clipboard_max_size`, en octets de texte UTF-8, 64 Kio par défaut, 1 à 256 Kio (au-delà, `CFG-V009`). La borne haute tient dans un message de canal statique réassemblé (1 Mio, en UTF-16). Un texte trop long est refusé entier, jamais tronqué.
+- **Journal** : chaque transfert émet `rdp.clipboard_transfer` (cible, sens `to_target` ou `from_target`, taille en octets UTF-8, empreinte SHA-256 du texte UTF-8, par `ostena-crypto`) ; chaque refus émet `rdp.clipboard_refused` (`RDP-E025`, avec le motif : sens non accordé, taille, texte invalide). **Le contenu n'est jamais journalisé** : il ne vit que dans des `SecretString`, effacés après usage ; les tampons de réassemblage sont mis à zéro. Les compteurs (transferts par sens, octets, refus) rejoignent ceux de fin de session.
+- **Robustesse** : une PDU CLIPRDR mal formée, un `Monitor Ready` répété ou une réponse inattendue ferme la session (`RDP-E024`), comme les autres canaux ; les verrous (`Lock`/`Unlock`) et le répertoire temporaire sont ignorés.
+
+**Navigateur** : type `ostena-frame` v2 `0x32` (texte UTF-8, fragmentable, refusé en v1 par `FRM-E003`) et fonctions de la session dans le HelloAck v2 (ADR-0006, révision de la PR 17 ; remplace « HelloAck : capacités réservées » de la section 10). Le module WebAssembly n'accepte un texte de la cible que si le bit 1 est annoncé, et n'en envoie un que si le bit 0 l'est ; le portail (`portal/src/rdp/clipboard.ts`) n'appelle `navigator.clipboard.readText` ou `writeText` que dans ces cas, sur un geste de l'utilisateur pour la lecture. L'agent revérifie tout : un texte refusé reçoit une trame Error (`0x0100`, détail `0x32`) et la session continue.
+
+**Pas de RDPDR depuis le navigateur en M2.** Ce ne serait ni simple ni sûr :
+
+- un lecteur redirigé est un **serveur de fichiers** : la cible y envoie des requêtes d'entrées-sorties (ouverture, lecture à un décalage, énumération, verrous, informations de volume) et attend une réponse à chacune. Le navigateur devrait y répondre à travers le core et le tunnel, avec un aller-retour par requête : l'explorateur de la cible devient lent dès quelques dizaines de millisecondes ;
+- l'API du navigateur qui s'en approcherait (*File System Access*) n'existe pas dans tous les navigateurs pris en charge et donne à la page un accès à un dossier local entier, ce qui élargit la surface pour un gain faible ;
+- la traçabilité attendue (fichier, taille, empreinte, sens) se fait mieux par un transfert explicite de fichiers, à concevoir avec les types `0x40` et `0x41` d'`ostena-frame`, que par un système de fichiers distant.
+
+Le transfert de fichiers depuis le navigateur reste donc pour un jalon suivant, par un flux de transfert dédié et non par RDPDR.
+
+**Découpage** : la PR 17 est scindée. **17a** (celle-ci) : presse-papiers, de bout en bout contre la cible de test (`tests/browser.rs` : deux sens, chaque sens seul, canal non déclaré sans fonction, borne dans les deux sens), cible de fuzz `rdp_cliprdr` avec ses graines rejouées en CI stable. **17b** : RDPDR (lecteurs seulement, autres périphériques refusés et journalisés), sous les fonctions de transfert de fichiers du droit, réponses d'erreur complètes (`REG-RDP-05`), cible de fuzz `rdp_rdpdr`.
+
+**Correctif de l'aiguillage** : `StaticChannelSet` d'IronRDP indexe les canaux par type ; déclarer deux canaux du même type (DRDYNVC et `cliprdr`, tous deux opaques pour l'agent) remplaçait le premier. Les canaux sont désormais attachés par `attach_dynamic_static_channel` et parcourus par `iter_by_key`, côté agent comme côté cible de test.
+
+**Pas encore raccordé** : comme la section 10, le presse-papiers n'est atteignable depuis le portail qu'au raccordement de l'agent (PR 13c) et du lancement RDP (PR 16).
+
+### 12. Mise en œuvre (PR 13c) : raccordement à l'agent
 
 **Empreinte : décisions du responsable du projet.**
 
@@ -381,6 +408,7 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 - **Mesure au raccordement** (2026-11-30, Linux, release, binaires `ostena` avec SSH seul puis avec SSH et RDP) : 15 542 912 → 18 453 304 octets, soit **+2 910 392 octets (+2,78 Mio)**, 14,9 % au-delà. La PR 7 ne liait que la séquence de connexion et la boucle de session ; s'y ajoutent le passthrough graphique des PR 13a et 13b (ZGFX, DRDYNVC, EGFX, bitmaps, pont navigateur, PDU d'`ironrdp-dvc` et d'`ironrdp-egfx`) et le raccordement. Mémoire résidente au repos : de +4,39 à +5,02 Mio pour SSH et RDP ensemble, au-dessus du plafond de SSH seul (2,75 Mio).
 - **2026-11-30, 14 h 14 UTC : RDP n'est lié qu'à l'agent Windows.** Environ +2,8 Mio de binaire et environ +5 Mio de mémoire résidente au repos sont acceptés pour l'agent Windows. L'agent Debian ne lie pas `ostena-rdp` : son binaire ne bouge pas, et son plafond (SSH seul) non plus.
 - **Mise en œuvre** : `ostena-rdp` est une dépendance `[target.'cfg(windows)'.dependencies]` d'`ostena-cli`, derrière la fonctionnalité `rdp` active par défaut (désactivée seulement pour les références de `xtask footprint`). `xtask check-release` exige le driver dans le binaire Windows et refuse un binaire Linux qui le lie (repère : l'événement `agent.rdp_started`). `xtask footprint` mesure sous Windows trois agents (sans SSH ni RDP, SSH seul, SSH et RDP) et borne le coût de RDP au repos par rapport à l'agent SSH seul (`RDP_ACCEPTED_BYTES`, mesure de la CI plus 10 %).
+- **Chargement différé** : la première mesure Windows (CI, Windows Server 2022) montrait six DLL chargées au repos par le seul agent avec RDP (`secur32`, `sspicli`, `crypt32`, `ncrypt`, `ntasn1`, `wtsapi32`), importées statiquement par SSPI, les magasins de certificats et de clés, DPAPI et la gestion des sessions Windows ; elles ne servent qu'à l'ouverture ou à la fermeture d'une session. Comme `oleaut32` pour SSH (ADR-0009), `crates/ostena-cli/build.rs` les charge à la première utilisation (`/DELAYLOAD` de `secur32`, `crypt32`, `ncrypt` et `wtsapi32`), et `xtask footprint` refuse toute DLL chargée au repos par le seul agent avec RDP.
 - **Mesure Windows** : WINDOWS_PLACEHOLDER
 - Le core, Linux, ne dépend pas d'`ostena-rdp` : il n'en a besoin que des types de `session_params.rdp` (raccordement du core : PR 13c, partie b).
 
@@ -407,7 +435,7 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 - L'agent ne décode aucune image : faible coût CPU, pas de tampon d'image, latence de l'agent bornée par la validation. Le décodage et sa variabilité sont dans le navigateur ; un navigateur sans décodage H.264 matériel paie plus cher, ou tombe en tuiles.
 - Le core devient l'enregistreur des sessions RDP par navigateur et porte la charge d'écriture des vidéos.
 - Environ 65 crates de plus, deux versions préliminaires ou figées (`picky` rc, tout IronRDP en `=`), du code natif (`libz-sys`) et `dlopen` importé tant que le correctif amont `scard` n'est pas accepté. Les montées de version d'IronRDP seront fréquentes et cassantes.
-- L'empreinte du binaire Windows augmente d'environ 2,8 Mio ; le binaire Linux ne bouge pas (section 11).
+- L'empreinte du binaire Windows augmente d'environ 2,8 Mio ; le binaire Linux ne bouge pas (section 12).
 - L'évaluateur CSPN devra examiner un deuxième écart cryptographique, plus large que celui de SSH, imposé par le protocole.
 
 ### Limites connues
@@ -423,5 +451,5 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 
 1. **Écart cryptographique RDP** dans l'ADR-0009 (tableau ci-dessus), avec l'admission de `des` par `picky` et `picky-krb`.
 2. **Profil TLS vers les cibles** (TLS 1.2 admis, ECDHE sans ML-KEM, RSA 2048).
-3. **Tranché le 2026-11-30** (section 11) : fichier par compte, lisible par le seul service, chiffré au repos (DPAPI portée machine sous Windows, `systemd-creds` lié au TPM sous Debian). Question posée : **secrets des comptes de ressource sur l'agent** avant le coffre-fort (fichier protégé par les droits, comme la clé SSH de l'agent), ou attente du coffre-fort pour la délégation et le Restricted Admin seulement avec des comptes dont le secret est géré autrement.
-4. **Tranché le 2026-11-30** (section 11) : RDP lié au seul agent Windows, environ +2,8 Mio de binaire et +5 Mio résidents acceptés (+2,42 Mio acceptés le 2026-11-26 sur la mesure de la PR 7, dépassés au raccordement). Question posée : **écart d'empreinte** du binaire, une fois remesuré dans la PR 7.
+3. **Tranché le 2026-11-30** (section 12) : fichier par compte, lisible par le seul service, chiffré au repos (DPAPI portée machine sous Windows, `systemd-creds` lié au TPM sous Debian). Question posée : **secrets des comptes de ressource sur l'agent** avant le coffre-fort (fichier protégé par les droits, comme la clé SSH de l'agent), ou attente du coffre-fort pour la délégation et le Restricted Admin seulement avec des comptes dont le secret est géré autrement.
+4. **Tranché le 2026-11-30** (section 12) : RDP lié au seul agent Windows, environ +2,8 Mio de binaire et +5 Mio résidents acceptés (+2,42 Mio acceptés le 2026-11-26 sur la mesure de la PR 7, dépassés au raccordement). Question posée : **écart d'empreinte** du binaire, une fois remesuré dans la PR 7.

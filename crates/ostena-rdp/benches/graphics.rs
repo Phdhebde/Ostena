@@ -188,6 +188,7 @@ async fn through(frames: &[Vec<u8>], recorded: bool) -> Vec<Duration> {
             inputs,
             relayed,
             acks,
+            clipboard: None,
         },
         WIDTH,
         HEIGHT,
