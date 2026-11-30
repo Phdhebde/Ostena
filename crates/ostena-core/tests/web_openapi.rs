@@ -93,6 +93,56 @@ fn every_route_is_described_and_nothing_else() {
     }
 }
 
+/// [`round_trip`] for the schemas of the views of the portal.
+fn portal_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    Some(match name {
+        "Catalog" => serde_json::to_value(Catalog::parse(bytes).unwrap()).unwrap(),
+        "CatalogItem" => {
+            let item: CatalogItem = serde_json::from_slice(bytes).unwrap();
+            Catalog::parse(
+                &serde_json::to_vec(&Catalog {
+                    items: vec![item.clone()],
+                    truncated: false,
+                    policy_version: 1,
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "CatalogAccess" => {
+            serde_json::to_value(serde_json::from_slice::<CatalogAccess>(bytes).unwrap()).unwrap()
+        }
+        "Protocol" => {
+            serde_json::to_value(serde_json::from_slice::<Protocol>(bytes).unwrap()).unwrap()
+        }
+        "AccessSessionList" => {
+            serde_json::to_value(AccessSessionList::parse(bytes).unwrap()).unwrap()
+        }
+        "AccessSessionItem" => {
+            let item: AccessSessionItem = serde_json::from_slice(bytes).unwrap();
+            AccessSessionList::parse(
+                &serde_json::to_vec(&AccessSessionList {
+                    sessions: vec![item.clone()],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "SessionChannel" => {
+            serde_json::to_value(serde_json::from_slice::<SessionChannel>(bytes).unwrap()).unwrap()
+        }
+        "SessionEnd" => {
+            serde_json::to_value(serde_json::from_slice::<SessionEnd>(bytes).unwrap()).unwrap()
+        }
+        "Recording" => {
+            serde_json::to_value(serde_json::from_slice::<Recording>(bytes).unwrap()).unwrap()
+        }
+        _ => return None,
+    })
+}
+
 /// Parses `example` with the Rust type of schema `name` and encodes it
 /// back.
 fn round_trip(name: &str, example: &Value) -> Value {
@@ -157,49 +207,6 @@ fn round_trip(name: &str, example: &Value) -> Value {
         "Channel" => {
             serde_json::to_value(serde_json::from_slice::<Channel>(&bytes).unwrap()).unwrap()
         }
-        "Catalog" => serde_json::to_value(Catalog::parse(&bytes).unwrap()).unwrap(),
-        "CatalogItem" => {
-            let item: CatalogItem = serde_json::from_slice(&bytes).unwrap();
-            Catalog::parse(
-                &serde_json::to_vec(&Catalog {
-                    items: vec![item.clone()],
-                    truncated: false,
-                    policy_version: 1,
-                })
-                .unwrap(),
-            )
-            .unwrap();
-            serde_json::to_value(item).unwrap()
-        }
-        "CatalogAccess" => {
-            serde_json::to_value(serde_json::from_slice::<CatalogAccess>(&bytes).unwrap()).unwrap()
-        }
-        "Protocol" => {
-            serde_json::to_value(serde_json::from_slice::<Protocol>(&bytes).unwrap()).unwrap()
-        }
-        "AccessSessionList" => {
-            serde_json::to_value(AccessSessionList::parse(&bytes).unwrap()).unwrap()
-        }
-        "AccessSessionItem" => {
-            let item: AccessSessionItem = serde_json::from_slice(&bytes).unwrap();
-            AccessSessionList::parse(
-                &serde_json::to_vec(&AccessSessionList {
-                    sessions: vec![item.clone()],
-                })
-                .unwrap(),
-            )
-            .unwrap();
-            serde_json::to_value(item).unwrap()
-        }
-        "SessionChannel" => {
-            serde_json::to_value(serde_json::from_slice::<SessionChannel>(&bytes).unwrap()).unwrap()
-        }
-        "SessionEnd" => {
-            serde_json::to_value(serde_json::from_slice::<SessionEnd>(&bytes).unwrap()).unwrap()
-        }
-        "Recording" => {
-            serde_json::to_value(serde_json::from_slice::<Recording>(&bytes).unwrap()).unwrap()
-        }
         "Uuid" => {
             let text: String = serde_json::from_slice(&bytes).unwrap();
             assert!(ostena_common::api::login::is_uuid(&text), "{text}");
@@ -210,7 +217,8 @@ fn round_trip(name: &str, example: &Value) -> Value {
             assert!(ostena_common::api::login::is_username(&text), "{text}");
             Value::String(text)
         }
-        other => panic!("schema {other} has no Rust type in this test"),
+        other => portal_round_trip(other, &bytes)
+            .unwrap_or_else(|| panic!("schema {other} has no Rust type in this test")),
     }
 }
 

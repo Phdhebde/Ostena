@@ -564,7 +564,7 @@ fn browser_gateway_end_to_end() {
         let reply = get("/api/v1/catalog?q=ROOT%40srv").await;
         assert_eq!(Catalog::parse(&reply.body).unwrap().items.len(), 1);
         let reply = get("/api/v1/catalog?q=absente").await;
-        assert!(Catalog::parse(&reply.body).unwrap().items.is_empty());
+        assert_eq!(Catalog::parse(&reply.body).unwrap().items.len(), 0);
         let reply = get("/api/v1/catalog?x=1").await;
         assert_eq!(
             (reply.status, reply.code()),
@@ -573,12 +573,8 @@ fn browser_gateway_end_to_end() {
         // No session yet.
         let reply = get("/api/v1/access-sessions").await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
-        assert!(
-            AccessSessionList::parse(&reply.body)
-                .unwrap()
-                .sessions
-                .is_empty()
-        );
+        let sessions = AccessSessionList::parse(&reply.body).unwrap().sessions;
+        assert_eq!(sessions.len(), 0, "{sessions:?}");
 
         let grant = ask().await;
         let protocols = |grant: &str| format!("ostena-frame.v1, ostena-grant.{grant}");
