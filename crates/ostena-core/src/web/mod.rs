@@ -1122,8 +1122,6 @@ async fn run<B: WebBackend>(
     }
 }
 
-/// The changes of the inventory: `201` with the identifier of what was
-/// created, `204` for a membership.
 /// The views of the portal (ADR-0020, PR 16): reading only.
 async fn portal_view<B: WebBackend>(
     handler: Handler,
@@ -1140,10 +1138,13 @@ async fn portal_view<B: WebBackend>(
             let list = c.shared.backend.access_sessions(c.session()?).await?;
             Ok(json(StatusCode::OK, &list))
         }
-        _ => Ok(json(StatusCode::OK, &c.shared.backend.inventory().await?)),
+        Handler::AdminInventory => Ok(json(StatusCode::OK, &c.shared.backend.inventory().await?)),
+        _ => Err(WebCode::NotFound.into()),
     }
 }
 
+/// The changes of the inventory: `201` with the identifier of what was
+/// created, `204` for a membership.
 async fn change_inventory<B: WebBackend>(
     handler: Handler,
     c: &Context<'_, B>,
