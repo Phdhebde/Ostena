@@ -528,7 +528,7 @@
       "get": {
         "operationId": "oidcCallback",
         "summary": "Retour du fournisseur OIDC (redirect_uri).",
-        "description": "Consomme le flux de `state`, lié au cookie du flux ; échange le code au point de jeton, vérifie le jeton d'identité, crée ou met à jour l'utilisateur `source/identifiant` et ouvre la session, en attente du second facteur sauf attestation d'authentification forte. Répond toujours 303 : vers `/` avec le cookie de session, ou vers `/?sso_error=<code>` (SSO-E001 à SSO-E010, AUTH-E002, WEB-E006). Seule route GET qui a un effet : le fournisseur y renvoie le navigateur par une navigation.",
+        "description": "Consomme le flux de `state`, lié au cookie du flux ; échange le code au point de jeton, vérifie le jeton d'identité, crée ou met à jour l'utilisateur `source/identifiant` et ouvre la session, en attente du second facteur sauf attestation d'authentification forte. Répond toujours 303 : vers `/?sso=ok` avec le cookie de session, ou vers `/?sso_error=<code>` (SSO-E001 à SSO-E010, AUTH-E002, WEB-E006). Seule route GET qui a un effet : le fournisseur y renvoie le navigateur par une navigation.",
         "security": [],
         "parameters": [
           {

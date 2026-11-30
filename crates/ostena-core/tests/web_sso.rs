@@ -474,7 +474,7 @@ fn an_oidc_login_with_the_second_factor() {
         // Enrolled: the session opens, waiting for the second factor.
         let totp = f.enroll("idp/jdupont").await;
         let reply = f.login("sub-1", ADMITTED).await;
-        assert_eq!(location(&reply), "/");
+        assert_eq!(location(&reply), "/?sso=ok");
         let cookie = set_cookie(&reply, "__Host-ostena_session").unwrap();
         let info = SessionInfo::parse(&f.session(&cookie).await.body).unwrap();
         assert!(info.second_factor_pending);
@@ -590,7 +590,7 @@ fn a_strong_login_flows_and_refusals() {
         // without one enrolled.
         let strong = format!(r#"{ADMITTED},"amr":["pwd","mfa"]"#);
         let reply = f.login("sub-2", &strong).await;
-        assert_eq!(location(&reply), "/");
+        assert_eq!(location(&reply), "/?sso=ok");
         let cookie = set_cookie(&reply, "__Host-ostena_session").unwrap();
         let info = SessionInfo::parse(&f.session(&cookie).await.body).unwrap();
         assert!(!info.second_factor_pending);
@@ -608,7 +608,7 @@ fn a_strong_login_flows_and_refusals() {
         let reply = f.get(&path, &[]).await;
         assert_eq!(location(&reply), "/?sso_error=SSO-E002");
         let reply = f.back(&started, token.clone()).await;
-        assert_eq!(location(&reply), "/");
+        assert_eq!(location(&reply), "/?sso=ok");
         let reply = f.back(&started, token).await;
         assert_eq!(location(&reply), "/?sso_error=SSO-E002");
 
@@ -681,7 +681,7 @@ fn a_strong_login_flows_and_refusals() {
         assert_eq!(state, "disabled");
         // Back in the groups: enabled again.
         let reply = f.login("sub-2", &strong).await;
-        assert_eq!(location(&reply), "/");
+        assert_eq!(location(&reply), "/?sso=ok");
         f.end().await;
     });
 }

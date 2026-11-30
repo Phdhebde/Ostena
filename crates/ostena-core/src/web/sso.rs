@@ -165,7 +165,8 @@ pub(super) async fn start<B: WebBackend>(
 }
 
 /// `GET /api/v1/sso/oidc/callback`: always `303`, to the portal with the
-/// session cookie, or with the code of the refusal (`?sso_error=`). The
+/// session cookie (`?sso=ok`, so that it asks for the session), or with
+/// the code of the refusal (`?sso_error=`). The
 /// flow cookie is removed either way.
 pub(super) async fn callback<B: WebBackend>(c: &Context<'_, B>) -> Response<Full<Bytes>> {
     let outcome = async {
@@ -192,7 +193,7 @@ pub(super) async fn callback<B: WebBackend>(c: &Context<'_, B>) -> Response<Full
     .await;
     let mut response = match &outcome {
         Ok(cookie) => {
-            let mut response = see_other("/");
+            let mut response = see_other("/?sso=ok");
             add_cookie(&mut response, &session::set_cookie(cookie));
             response
         }
