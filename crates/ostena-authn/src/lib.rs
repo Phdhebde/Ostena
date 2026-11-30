@@ -86,6 +86,7 @@ pub mod fuzz {
         };
         let _ = saml::validate_response(data, &rules, 1_800_000_000);
         let _ = saml::validate_logout_request(data, &rules, 1_800_000_000);
+        let _ = saml::peek(data);
     }
 }
 

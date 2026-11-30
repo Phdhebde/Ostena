@@ -519,6 +519,48 @@ fn read_assertion(
     })
 }
 
+/// The kind of a SAML message received by the core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageKind {
+    /// A `Response` (Web Browser SSO).
+    Response,
+    /// A `LogoutRequest` of the provider.
+    LogoutRequest,
+    /// A `LogoutResponse` of the provider, to a request of the core.
+    LogoutResponse,
+}
+
+/// The kind and the `Issuer` of a message, before any check: the
+/// `Issuer` designates the provider whose keys and rules then apply. Not
+/// a proof of anything.
+///
+/// # Errors
+///
+/// [`SamlError`] for a document that is not one of the three messages, or
+/// has no `Issuer`.
+pub fn peek(bytes: &[u8]) -> Result<(MessageKind, String), SamlError> {
+    let root = xml::parse(bytes)?;
+    let kind = if root.is(PROTOCOL_NS, "Response") {
+        MessageKind::Response
+    } else if root.is(PROTOCOL_NS, "LogoutRequest") {
+        MessageKind::LogoutRequest
+    } else if root.is(PROTOCOL_NS, "LogoutResponse") {
+        MessageKind::LogoutResponse
+    } else {
+        return Err(malformed("message SAML inattendu"));
+    };
+    let issuer = text_of(root.only(ASSERTION_NS, "Issuer"))
+        .or_else(|| {
+            // A response may name its issuer in its assertion only.
+            root.only(ASSERTION_NS, "Assertion")
+                .and_then(|a| text_of(a.only(ASSERTION_NS, "Issuer")))
+        })
+        .map(|i| i.trim().to_owned())
+        .filter(|i| !i.is_empty())
+        .ok_or(malformed("Issuer absent"))?;
+    Ok((kind, issuer))
+}
+
 /// Checks a `LogoutRequest` of the provider (base64-decoded, signed in the
 /// message: HTTP-POST binding) at `now`.
 ///
@@ -835,6 +877,10 @@ mod tests {
         let algs = [Algorithm::Es256];
         for target in ["_assert1", "_resp1"] {
             let doc = sign(&unsigned(Some("_req1")), target, &key, Algorithm::Es256);
+            assert_eq!(
+                peek(doc.as_bytes()).unwrap(),
+                (MessageKind::Response, IDP.to_owned())
+            );
             let a = validate_response(doc.as_bytes(), &rules(&keys, &algs), NOW).unwrap();
             assert_eq!(a.name_id, "nid-1");
             assert_eq!(a.username.as_deref(), Some("jdupont@corp.example"));
@@ -959,6 +1005,17 @@ mod tests {
         let unsigned = logout_request(IDP, "_lr1", "nid-1", None, NOW);
         assert!(validate_logout_request(unsigned.as_bytes(), &r, NOW).is_err());
         assert!(validate_logout_request(request.as_bytes(), &r, NOW + 3600).is_err());
+
+        assert_eq!(
+            peek(request.as_bytes()).unwrap(),
+            (MessageKind::LogoutRequest, IDP.to_owned())
+        );
+        let answer = logout_response("_a", NOW, IDP, SP, "_lr1");
+        assert_eq!(
+            peek(answer.as_bytes()).unwrap().0,
+            MessageKind::LogoutResponse
+        );
+        assert!(peek(b"<r/>").is_err());
 
         let sent = authn_request("_r<1", NOW, SP, ACS, "https://idp.test/sso");
         assert!(xml::parse(sent.as_bytes()).is_ok());
