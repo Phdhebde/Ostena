@@ -6,6 +6,7 @@
 //! passthrough towards the browser.
 #![forbid(unsafe_code)]
 
+pub mod bitmap;
 pub mod browser;
 pub mod channels;
 pub mod connect;
@@ -19,6 +20,7 @@ pub mod guard;
 pub mod input;
 pub mod pipeline;
 pub mod profile;
+pub mod recording;
 pub mod session;
 pub mod smb;
 pub mod target_sessions;

@@ -114,7 +114,7 @@ Le certificat est celui du core, signé par la racine Ostena, que l'administrate
 - méthode qui modifie l'état, avec une session valide mais une `Origin` absente ou étrangère, ou `Sec-Fetch-Site: cross-site` : `403` `WEB-E002` ou `WEB-E003` ;
 - chaque réponse, y compris d'erreur, porte les en-têtes de sécurité ci-dessous.
 
-Le test énumère la table elle-même : une route ajoutée sans test reste couverte. Les routes `Public` sont une liste fermée, vérifiée par le test : la racine du portail et ses fichiers, `POST /api/v1/session` (connexion), `POST /api/v1/session/negotiate` (connexion Kerberos, ADR-0021, amendement du 2026-11-30), `GET /api/v1/health` (`204`, sans corps) et `POST /api/v1/csp-report` (8 Kio au plus, débit limité).
+Le test énumère la table elle-même : une route ajoutée sans test reste couverte. Les routes `Public` sont une liste fermée, vérifiée par le test : la racine du portail et ses fichiers, `POST /api/v1/session` (connexion), `POST /api/v1/session/negotiate` (connexion Kerberos, ADR-0021, amendement du 2026-11-30), `GET /api/v1/health` (`204`, sans corps) et `POST /api/v1/csp-report` (8 Kio au plus, débit limité). Les routes des sources fédérées s'y ajoutent (ADR-0021, amendement du 2026-11-30) : liste des fournisseurs, début et retour des connexions OIDC et SAML, déconnexions propagées.
 
 **WebSocket à nous.** Un crate `ostena-ws` (RFC 6455, côté serveur) : poignée de main sur la requête hyper (`upgrade`), trames masquées exigées du client, extensions jamais négociées (pas de `permessage-deflate`), messages texte refusés, message de 32 Kio au plus. Le crate est sans dépendance, `#![forbid(unsafe_code)]`, avec des tests de propriétés et une cible de fuzz `ws_frame`. Le RD Gateway (`ostena-tsgu`, transport WebSocket) le réutilisera. La poignée de main calcule `Sec-WebSocket-Accept` par SHA-1 (RFC 6455, § 4.2.2), par le seul module `ostena-crypto::websocket` (ADR-0009, amendement du 2026-11-26).
 
@@ -152,6 +152,8 @@ L'analyseur des données d'authentificateur a sa cible de fuzz.
 - `Content-Type: application/json` exigé, ce qui force une requête préliminaire CORS depuis une autre origine. Le core ne répond jamais aux requêtes CORS.
 
 Les `GET` n'ont jamais d'effet. La connexion elle-même vérifie `Origin`, contre la connexion forcée (*login CSRF*).
+
+Les exemptions de ces contrôles sont une liste fermée, vérifiée par le test de la table : `POST /api/v1/csp-report` (sans effet) et, pour les sources fédérées (ADR-0021), les messages que le fournisseur envoie lui-même ou fait poster par sa page, signés et à usage unique : `POST /api/v1/sso/oidc/backchannel-logout`, `POST /api/v1/sso/saml/acs` et `POST /api/v1/sso/saml/slo`. Le retour OIDC (`GET /api/v1/sso/oidc/callback`) est la seule route `GET` qui a un effet : le fournisseur y renvoie le navigateur par une navigation. Une connexion forcée par ces routes est déjouée par le flux lié au navigateur (ADR-0021) : une réponse qui ne répond pas à la demande de ce navigateur est refusée.
 
 **CSP**, identique sur toutes les réponses :
 
@@ -353,6 +355,8 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 | `GET /api/v1/openapi.json` | session | le document embarqué |
 | `GET /api/v1/login-sessions` | rôle `admin` | sessions de connexion actives, des deux canaux |
 | `DELETE /api/v1/login-sessions/{id}` | rôle `admin`, authentification récente | révocation, idempotente ; `404` `WEB-E005` pour une session inconnue |
+| `POST /api/v1/device/lookup` | session | l'autorisation de poste en attente d'un code utilisateur (`ostena login --device`, ADR-0021) : adresse du poste, empreinte de sa clé ; `404` `WEB-E005` si inconnue, expirée ou décidée ; 5 codes par utilisateur, puis un toutes les 30 s |
+| `POST /api/v1/device/decision` | session, authentification récente | approuve ou refuse cette autorisation (ADR-0021) |
 
 **Rôles.** La table `user_role` porte les rôles du portail ; seul `admin` existe. `ostena core user role-grant <nom> admin` et `role-revoke` les administrent, avec `user.role_granted` (accordant) et `user.role_revoked` (protecteur) dans la chaîne d'audit.
 
@@ -527,7 +531,7 @@ La PR 16 est livrée en deux parties : l'API et le portail de l'utilisateur, lan
 
 **Portail.**
 - Après la connexion, le **catalogue** est la page d'accueil : un tableau (ressource, compte, accès, fin de l'autorisation) ; le bouton « Terminal SSH » de la ligne ouvre la session, d'où le **lancement en deux clics** (connexion, puis le bouton). La saisie libre de la ressource et du compte disparaît. Les protocoles que le portail ne sert pas encore sont indiqués « client natif ». Un refus est annoncé sous la ligne (`role="alert"`, lié au bouton).
-- **Navigation** : `<nav>` (« Catalogue », « Mes sessions »), adresses `#catalog` et `#sessions`, page courante marquée par `aria-current`, par la graisse et un trait (pas par la couleur seule) ; le focus va au titre de la page ouverte, et au titre du catalogue au retour d'un terminal.
+- **Navigation** : `<nav>` (« Catalogue », « Mes sessions », « Autoriser un poste » pour `ostena login --device`, ADR-0021), adresses `#catalog`, `#sessions` et `#device`, page courante marquée par `aria-current`, par la graisse et un trait (pas par la couleur seule) ; le focus va au titre de la page ouverte, et au titre du catalogue au retour d'un terminal.
 - **Fin de la session du portail** : toute réponse `WEB-E001` (expirée, révoquée) ramène à la page de connexion, qui l'annonce et place le focus sur l'identifiant. Le portail vérifie aussi la session toutes les 30 s et au retour de l'onglet, en tâche de fond (`X-Ostena-Background`, ce n'est pas une activité), sauf pendant un terminal, que le core coupe lui-même.
 - **Langues** : français par défaut, anglais. Les catalogues sont des objets TypeScript (`src/locales/fr.ts`, la référence ; `en.ts` est typé `Record<Key, string>`, si bien qu'une clé manquante ou en trop fait échouer `svelte-check`). Pas de bibliothèque : remplacement de `{nom}`, `Intl.DateTimeFormat` pour les dates. Les codes d'erreur sont traduits et toujours affichés. Les noms de langue du menu portent leur propre `lang`.
 - **Écart** (§ 5) : la préférence de langue est **locale au navigateur** (`ostena.lang`, appliquée avant l'affichage par `theme.js`, qui pose `<html lang>`), puis la langue du navigateur, puis le français ; elle n'est pas enregistrée sur le core. La page de connexion doit choisir avant toute session, et une préférence côté core demanderait une migration et une route de plus pour un gain faible. À reprendre si les postes partagés le demandent.

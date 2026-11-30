@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::agent::path_rule;
+use super::identity::MIN_IDP_INITIATED_JUSTIFICATION;
 use super::validation::{Code, Violation};
 
 /// Default validity of an agent certificate, in days.
@@ -601,6 +602,13 @@ impl CoreConfig {
         if let Some(login) = &self.login {
             keys.push(("core.login.totp_key", &login.totp_key));
         }
+        if let Some(key) = self
+            .identity
+            .as_ref()
+            .and_then(|i| i.saml_signing_key.as_ref())
+        {
+            keys.push(("core.identity.saml_signing_key", key));
+        }
         keys
     }
 }
@@ -980,8 +988,8 @@ pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
 }
 
 /// Production refusals of the core section that do not need the file
-/// system: `CFG-P014`, `CFG-P018`, `CFG-P019`, and `CFG-P012` once the waiver has ended (`now`, Unix
-/// seconds).
+/// system: `CFG-P014`, `CFG-P018`, `CFG-P019`, `CFG-P026`, and `CFG-P012`
+/// once the waiver has ended (`now`, Unix seconds).
 pub(crate) fn weakenings(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) {
     if core.admin.allow_role_cumulation && core.admin.justification().is_none() {
         out.push(Violation::new(
@@ -993,6 +1001,21 @@ pub(crate) fn weakenings(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) 
                  cumuler le rôle d'audit et un rôle qui élargit les accès (ADR-0022)."
             ),
         ));
+    }
+    for source in core.identity.iter().flat_map(|i| &i.saml) {
+        if source.allow_idp_initiated && source.justification().is_none() {
+            out.push(Violation::new(
+                Code::IdpInitiated,
+                format!(
+                    "core.identity.saml « {} » : allow_idp_initiated = true sans \
+                     idp_initiated_justification d'au moins {MIN_IDP_INITIATED_JUSTIFICATION} \
+                     caractères : une réponse qui ne répond à aucune demande du core serait \
+                     acceptée (pas de lien avec le navigateur, rejeu d'une assertion volée \
+                     jusqu'à son échéance).",
+                    source.name
+                ),
+            ));
+        }
     }
     if core.database.tcp.is_some() {
         out.push(Violation::new(
@@ -1082,8 +1105,37 @@ pub(crate) fn tolerated(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) {
 }
 
 /// The tolerated weakenings of the identity providers: TLS 1.2 towards
-/// their endpoints (`CFG-P021`) and RSA assertions (`CFG-P025`).
+/// their endpoints (`CFG-P021`), RSA assertions (`CFG-P025`) and the
+/// justified flow initiated by a SAML provider (`CFG-P026`).
 fn provider_waivers(core: &CoreConfig, out: &mut Vec<Violation>) {
+    for source in core.identity.iter().flat_map(|i| &i.saml) {
+        if !source.algorithms.iter().all(|a| a == "ES256") {
+            out.push(Violation::new(
+                Code::IdentityRsaAssertions,
+                format!(
+                    "core.identity.saml « {} » : algorithms admet RS256 : signatures XML en RSA \
+                     vérifiées pour ce fournisseur seul, écart accepté (ADR-0009, « Assertions \
+                     des fournisseurs d'identité ») ; chaque connexion signée en RSA est \
+                     journalisée.",
+                    source.name
+                ),
+            ));
+        }
+        if source.allow_idp_initiated
+            && let Some(justification) = source.justification()
+        {
+            out.push(Violation::new(
+                Code::IdpInitiated,
+                format!(
+                    "core.identity.saml « {} » : allow_idp_initiated = true : réponses non \
+                     sollicitées acceptées, chaque assertion une seule fois ; justification : \
+                     « {} »",
+                    source.name,
+                    justification.chars().take(200).collect::<String>()
+                ),
+            ));
+        }
+    }
     for source in core.identity.iter().flat_map(|i| &i.oidc) {
         if source.tls_min_version == super::identity::DirectoryTlsVersion::Tls12 {
             out.push(Violation::new(

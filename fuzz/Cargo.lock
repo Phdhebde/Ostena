@@ -1522,11 +1522,13 @@ dependencies = [
  "ostena-grant",
  "ostena-kerberos",
  "ostena-ldap",
+ "ostena-radius",
  "ostena-rdp",
  "ostena-recorder",
  "ostena-scope",
  "ostena-ssh",
  "ostena-tunnel",
+ "ostena-web-client",
  "ostena-ws",
 ]
 
@@ -1575,6 +1577,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ostena-radius"
+version = "0.0.0"
+dependencies = [
+ "ostena-common",
+ "ostena-crypto",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "ostena-rdp"
 version = "0.0.0"
 dependencies = [
@@ -1588,6 +1601,7 @@ dependencies = [
  "ostena-crypto",
  "ostena-frame",
  "ostena-platform",
+ "ostena-recorder",
  "ostena-scope",
  "ostena-session",
  "serde",
@@ -1657,6 +1671,14 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+]
+
+[[package]]
+name = "ostena-web-client"
+version = "0.0.0"
+dependencies = [
+ "ostena-frame",
+ "wasm-bindgen",
 ]
 
 [[package]]

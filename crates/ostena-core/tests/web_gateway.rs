@@ -141,6 +141,7 @@ fn keys(pki: TestPki, totp: Arc<TotpKey>, transcripts: &Path) -> Keys {
             .unwrap(),
         )),
         directories: None,
+        saml: None,
     }
 }
 

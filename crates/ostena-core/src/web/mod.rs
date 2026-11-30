@@ -49,6 +49,7 @@ use hyper::header::{
 };
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use ostena_common::api::device::{DeviceDecisionRequest, DeviceLookupRequest};
 use ostena_common::api::web::{
     AccessRequest, ErrorBody, LogoutRedirect, NegotiateRequest, ReauthenticateRequest,
     RevokeRequest, SessionRequest, WireError,
@@ -1072,7 +1073,11 @@ async fn run<B: WebBackend>(
             Ok(response)
         }
         Handler::Providers => Ok(json(StatusCode::OK, &c.shared.backend.sso_providers())),
-        Handler::OidcStart => sso::start(&c).await,
+        Handler::OidcStart => sso::start(&c, false).await,
+        Handler::SamlStart => sso::start(&c, true).await,
+        Handler::SamlAcs => Ok(sso::saml_acs(&c, body).await),
+        Handler::SamlLogout => Ok(sso::saml_slo(&c, body).await),
+        Handler::SamlLogoutReturn => Ok(sso::saml_slo_return()),
         Handler::OidcCallback => Ok(sso::callback(&c).await),
         Handler::BackchannelLogout => sso::backchannel_logout(&c, body).await,
         Handler::SecondFactor => sso::second_factor(&c, body).await,
@@ -1091,41 +1096,81 @@ async fn run<B: WebBackend>(
                 .await?;
             Ok(json(StatusCode::OK, &grant))
         }
-        Handler::Catalog | Handler::AccessSessions | Handler::AdminInventory => {
-            portal_view(route.handler, &c).await
-        }
-        Handler::AdminAddResource
+        Handler::DeviceLookup => device(&c, body, false).await,
+        Handler::DeviceDecision => device(&c, body, true).await,
+        Handler::Catalog
+        | Handler::AccessSessions
+        | Handler::AdminInventory
+        | Handler::AdminAddResource
         | Handler::AdminAddAccount
         | Handler::AdminAddAccountGroup
         | Handler::AdminAddMember
-        | Handler::AdminRemoveMember => change_inventory(route.handler, &c, body).await,
-        Handler::RevokeLoginSession => {
-            let request = RevokeRequest::parse(body).map_err(|e| WebError::body(&e))?;
-            let id = c
-                .params
-                .id
-                .ok_or_else(|| WebError::from(WebCode::NotFound))?;
-            if c.shared
-                .backend
-                .revoke(c.session()?, id, &request.reason)
-                .await?
-            {
-                Ok(empty(StatusCode::NO_CONTENT))
-            } else {
-                Err(WebError {
-                    status: StatusCode::NOT_FOUND,
-                    code: WebCode::NotFound.as_str(),
-                    message: "session de connexion inconnue".into(),
-                })
-            }
-        }
+        | Handler::AdminRemoveMember => portal_view(route.handler, &c, body).await,
+        Handler::RevokeLoginSession => revoke_login_session(&c, body).await,
     }
 }
 
-/// The views of the portal (ADR-0020, PR 16): reading only.
+/// `DELETE /api/v1/login-sessions/{id}` (role `admin`).
+async fn revoke_login_session<B: WebBackend>(
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let request = RevokeRequest::parse(body).map_err(|e| WebError::body(&e))?;
+    let id = c
+        .params
+        .id
+        .ok_or_else(|| WebError::from(WebCode::NotFound))?;
+    if c.shared
+        .backend
+        .revoke(c.session()?, id, &request.reason)
+        .await?
+    {
+        Ok(empty(StatusCode::NO_CONTENT))
+    } else {
+        Err(WebError {
+            status: StatusCode::NOT_FOUND,
+            code: WebCode::NotFound.as_str(),
+            message: "session de connexion inconnue".into(),
+        })
+    }
+}
+
+/// `POST /api/v1/device/lookup` and, if `decide`, `/api/v1/device/decision`.
+async fn device<B: WebBackend>(
+    c: &Context<'_, B>,
+    body: &[u8],
+    decide: bool,
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let backend = &c.shared.backend;
+    let info = if decide {
+        let request = DeviceDecisionRequest::parse(body).map_err(|e| WebError::body(&e))?;
+        backend
+            .device_decide(c.session()?, &request, c.peer)
+            .await?
+    } else {
+        let request = DeviceLookupRequest::parse(body).map_err(|e| WebError::body(&e))?;
+        backend
+            .device_lookup(c.session()?, &request.user_code)
+            .await?
+    };
+    Ok(json(StatusCode::OK, &info))
+}
+
+/// `404` `WEB-E005` for a user code unknown, expired or already decided.
+pub(crate) fn device_unknown() -> WebError {
+    WebError {
+        status: StatusCode::NOT_FOUND,
+        code: WebCode::NotFound.as_str(),
+        message: "code de poste inconnu, expiré ou déjà utilisé".into(),
+    }
+}
+
+/// The views of the portal (ADR-0020, PR 16) and the changes of the
+/// inventory.
 async fn portal_view<B: WebBackend>(
     handler: Handler,
     c: &Context<'_, B>,
+    body: &[u8],
 ) -> Result<Response<Full<Bytes>>, WebError> {
     match handler {
         Handler::Catalog => {
@@ -1139,7 +1184,7 @@ async fn portal_view<B: WebBackend>(
             Ok(json(StatusCode::OK, &list))
         }
         Handler::AdminInventory => Ok(json(StatusCode::OK, &c.shared.backend.inventory().await?)),
-        _ => Err(WebCode::NotFound.into()),
+        _ => change_inventory(handler, c, body).await,
     }
 }
 

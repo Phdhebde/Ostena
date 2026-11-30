@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT s.id::text AS \"id!\", s.user_id::text AS \"user!\", u.name, u.display_name,\n                      u.state = 'active' AS \"active!\", s.expires_at,\n                      s.revoked_at IS NOT NULL AS \"revoked!\",\n                      w.source, w.authenticated_at, w.last_activity_at,\n                      w.second_factor_pending, w.identity_source,\n                      ARRAY(SELECT role FROM user_role r WHERE r.user_id = s.user_id\n                            ORDER BY role) AS \"roles!\"\n               FROM web_session w\n               JOIN login_session s ON s.id = w.login_session_id\n               JOIN app_user u ON u.id = s.user_id\n               WHERE w.cookie_sha256 = $1",
+  "query": "SELECT s.id::text AS \"id!\", s.user_id::text AS \"user!\", u.name, u.display_name,\n                      u.state = 'active' AS \"active!\", s.expires_at,\n                      s.revoked_at IS NOT NULL AS \"revoked!\",\n                      w.source, w.authenticated_at, w.last_activity_at,\n                      w.second_factor_pending, w.identity_source, w.idp_subject, w.idp_session,\n                      ARRAY(SELECT role FROM user_role r WHERE r.user_id = s.user_id\n                            ORDER BY role) AS \"roles!\"\n               FROM web_session w\n               JOIN login_session s ON s.id = w.login_session_id\n               JOIN app_user u ON u.id = s.user_id\n               WHERE w.cookie_sha256 = $1",
   "describe": {
     "columns": [
       {
@@ -117,6 +117,28 @@
       },
       {
         "ordinal": 12,
+        "name": "idp_subject",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "web_session",
+            "name": "idp_subject"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "idp_session",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "web_session",
+            "name": "idp_session"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
         "name": "roles!",
         "type_info": "TextArray",
         "origin": "Expression"
@@ -140,8 +162,10 @@
       false,
       false,
       true,
+      true,
+      true,
       null
     ]
   },
-  "hash": "74ddcc25e4f14b4d8e1054c2ce0c4d45ac3f2e68404647003864e13f0605bc4c"
+  "hash": "ad93a9c5362d303857ac4e65b0048164dc87259fea05f5d384ffc07853304583"
 }

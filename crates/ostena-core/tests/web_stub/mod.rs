@@ -99,6 +99,8 @@ impl Stub {
             user_active: true,
             second_factor_pending: false,
             identity_source: None,
+            idp_subject: None,
+            idp_session: None,
         };
         edit(&mut record);
         self.sessions.lock().unwrap().insert(digest, record);

@@ -1,0 +1,223 @@
+use proptest::prelude::*;
+
+use super::*;
+
+const HEADER: Header = Header {
+    session: [0x11; 16],
+    started_ms: 1_764_000_000_123,
+    width: 1280,
+    height: 720,
+};
+
+/// An EGFX PDU of `cmd` with `body`.
+fn pdu(cmd: u16, body: &[u8]) -> Vec<u8> {
+    let mut p = cmd.to_le_bytes().to_vec();
+    p.extend_from_slice(&[0, 0]);
+    p.extend_from_slice(&u32::try_from(body.len() + 8).unwrap().to_le_bytes());
+    p.extend_from_slice(body);
+    p
+}
+
+/// A `WireToSurface1` PDU around an H.264 stream, and the stream's range.
+fn wire(h264: &[u8]) -> (Vec<u8>, Range<usize>) {
+    let mut body = vec![0u8; 17];
+    body.extend_from_slice(&[0, 0, 0, 0]);
+    body.extend_from_slice(h264);
+    let p = pdu(0x0001, &body);
+    let start = p.len() - h264.len();
+    let end = p.len();
+    (p, start..end)
+}
+
+const IDR: &[u8] = &[0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x65, 9, 9, 9];
+const P_SLICE: &[u8] = &[0, 0, 1, 0x41, 7, 7];
+
+fn sample() -> (Vec<u8>, Vec<Content>) {
+    let mut out = Vec::new();
+    let mut w = GraphicsWriter::new(&HEADER, &mut out);
+    let mut expected = vec![Content::Header(HEADER)];
+    let start = pdu(0x000b, &[0, 0, 0, 0, 1, 0, 0, 0]);
+    w.pdu(0, &start, &mut out);
+    expected.push(Content::Message {
+        time_ms: 0,
+        message: Message::Egfx(start),
+        video_bytes: 0,
+    });
+    for (t, h) in [(10, IDR), (40, P_SLICE), (6_000, P_SLICE), (6_001, IDR)] {
+        let (p, range) = wire(h);
+        w.spliced(t, &p, range, &mut out);
+        expected.push(Content::Message {
+            time_ms: t,
+            message: Message::Egfx(p),
+            video_bytes: h.len() as u64,
+        });
+    }
+    w.bitmap(6_002, b"bitmap", &mut out);
+    expected.push(Content::Message {
+        time_ms: 6_002,
+        message: Message::Bitmap(b"bitmap".to_vec()),
+        video_bytes: 0,
+    });
+    // Time never goes back.
+    w.end(5, EndReason::Closed, &mut out);
+    expected.push(Content::End {
+        time_ms: 6_002,
+        reason: EndReason::Closed,
+    });
+    (out, expected)
+}
+
+fn read_all(stream: &[u8], chunk: usize) -> (Vec<Unit>, Result<(), RecorderError>) {
+    let mut r = GraphicsReader::new(Limits::default());
+    let mut units = Vec::new();
+    for piece in stream.chunks(chunk.max(1)) {
+        r.feed(piece);
+        loop {
+            match r.next_unit() {
+                Ok(Some(u)) => units.push(u),
+                Ok(None) => break,
+                Err(e) => return (units, Err(e)),
+            }
+        }
+    }
+    let end = r.finish();
+    (units, end)
+}
+
+#[test]
+fn a_recording_reads_back_as_written() {
+    let (file, expected) = sample();
+    for chunk in [1, 7, 64, file.len()] {
+        let (units, end) = read_all(&file, chunk);
+        assert_eq!(end, Ok(()));
+        let contents: Vec<Content> = units.iter().map(|u| u.content.clone()).collect();
+        assert_eq!(contents, expected);
+        let raw: Vec<u8> = units.iter().flat_map(|u| u.raw.clone()).collect();
+        assert_eq!(raw, file, "the units are the file");
+    }
+    // Two clusters: at 0 and at 6 000 ms.
+    let clusters = file
+        .windows(4)
+        .filter(|w| *w == [0x1F, 0x43, 0xB6, 0x75])
+        .count();
+    assert_eq!(clusters, 2);
+    // Each H.264 stream once only.
+    let idr = file.windows(IDR.len()).filter(|w| *w == IDR).count();
+    assert_eq!(idr, 2);
+}
+
+#[test]
+fn an_unfinished_recording_is_incomplete() {
+    let (file, _) = sample();
+    let mut r = GraphicsReader::new(Limits::default());
+    r.feed(&file[..file.len() - 3]);
+    while let Ok(Some(_)) = r.next_unit() {}
+    assert_eq!(r.finish().map_err(|e| e.code()), Err("REC-E005"));
+    let (_, end) = read_all(&file[..60], 60);
+    assert_eq!(end.map_err(|e| e.code()), Err("REC-E005"));
+}
+
+#[test]
+fn alterations_are_refused() {
+    let (file, _) = sample();
+    // Each byte changed in turn: refused, or read as another valid
+    // recording that re-encodes to itself (payload bytes).
+    for i in 0..file.len() {
+        let mut altered = file.clone();
+        altered[i] ^= 0x40;
+        let (units, end) = read_all(&altered, altered.len());
+        if end.is_ok() {
+            let raw: Vec<u8> = units.iter().flat_map(|u| u.raw.clone()).collect();
+            assert_eq!(raw, altered);
+        }
+    }
+    // Bytes after the end.
+    let mut longer = file.clone();
+    longer.push(0);
+    assert_eq!(
+        read_all(&longer, 1).1.map_err(|e| e.code()),
+        Err("REC-E001")
+    );
+}
+
+#[test]
+fn limits_are_enforced() {
+    let (file, _) = sample();
+    let mut r = GraphicsReader::new(Limits {
+        max_bytes: 1 << 20,
+        max_duration_ms: 1_000,
+    });
+    r.feed(&file);
+    let error = loop {
+        match r.next_unit() {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("not refused"),
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(error.code(), "REC-E003");
+    let mut r = GraphicsReader::new(Limits {
+        max_bytes: 100,
+        max_duration_ms: 1_000,
+    });
+    r.feed(&file);
+    assert_eq!(r.next_unit().map_err(|e| e.code()), Err("REC-E003"));
+}
+
+#[test]
+fn a_bad_splice_writes_the_pdu_whole() {
+    let mut out = Vec::new();
+    let mut w = GraphicsWriter::new(&HEADER, &mut out);
+    let (p, _) = wire(IDR);
+    let header_len = out.len();
+    w.spliced(0, &p, 2..9, &mut out);
+    w.spliced(0, &p, 30..30, &mut out);
+    w.end(0, EndReason::Error, &mut out);
+    let (units, end) = read_all(&out, out.len());
+    assert_eq!(end, Ok(()));
+    assert_eq!(units.len(), 4);
+    assert!(
+        !out[header_len..]
+            .windows(4)
+            .any(|w| w == [0xA3, 0x8F, 0x82, 0])
+    );
+}
+
+proptest! {
+    #[test]
+    fn prop_any_writer_calls_read_back(
+        calls in proptest::collection::vec((0u64..20_000, 0u8..3, proptest::collection::vec(any::<u8>(), 1..64)), 0..24),
+    ) {
+        let mut out = Vec::new();
+        let mut w = GraphicsWriter::new(&HEADER, &mut out);
+        let mut t = 0;
+        let mut messages = 0;
+        for (dt, k, bytes) in &calls {
+            t += dt;
+            match k {
+                0 => w.pdu(t, &pdu(0x0004, bytes), &mut out),
+                1 => {
+                    let (p, r) = wire(bytes);
+                    w.spliced(t, &p, r, &mut out);
+                }
+                _ => w.bitmap(t, bytes, &mut out),
+            }
+            messages += 1;
+        }
+        w.end(t, EndReason::Expired, &mut out);
+        let (units, end) = read_all(&out, 13);
+        prop_assert_eq!(end, Ok(()));
+        prop_assert_eq!(units.len(), messages + 2);
+        let raw: Vec<u8> = units.iter().flat_map(|u| u.raw.clone()).collect();
+        prop_assert_eq!(raw, out);
+    }
+
+    #[test]
+    fn prop_the_reader_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..512)) {
+        let (file, _) = sample();
+        let mut stream = file[..file.len().min(300)].to_vec();
+        stream.extend_from_slice(&bytes);
+        let _ = read_all(&stream, 5);
+        let _ = read_all(&bytes, 3);
+    }
+}

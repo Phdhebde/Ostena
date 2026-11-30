@@ -952,7 +952,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Fuzz target run by `cargo xtask fuzz`.
-const FUZZ_TARGETS: [&str; 35] = [
+const FUZZ_TARGETS: [&str; 39] = [
     "grant_decode",
     "scope_target",
     "scope_policy",
@@ -971,6 +971,7 @@ const FUZZ_TARGETS: [&str; 35] = [
     "release_manifest",
     "recorder_decode",
     "recorder_cast",
+    "recorder_graphics",
     "rdp_x224",
     "rdp_mcs_gcc",
     "rdp_tsrequest",
@@ -979,15 +980,18 @@ const FUZZ_TARGETS: [&str; 35] = [
     "rdp_smb_negotiate",
     "rdp_egfx",
     "rdp_drdynvc",
+    "web_rdp_bitmap",
     "ldap_message",
     "ldap_filter",
     "kerberos_token",
     "kerberos_keytab",
+    "radius_packet",
     "ws_frame",
     "tsp_response",
     "syslog_frame",
     "oidc_jws",
     "oidc_jwks",
+    "saml_xml",
 ];
 
 /// Runs each fuzz target (all by default) for `SECS` seconds with the nightly

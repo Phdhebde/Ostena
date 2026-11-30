@@ -100,6 +100,7 @@ enum ConfigCommand {
 
 /// `ostena login`.
 #[derive(Debug, clap::Args)]
+#[allow(clippy::struct_excessive_bools, reason = "independent flags of clap")]
 struct LoginArgs {
     /// The core, host:port (port 8445 if left out). Remembered.
     #[arg(long)]
@@ -124,8 +125,13 @@ struct LoginArgs {
     install_include: bool,
     /// Read the password, then the TOTP code, from standard input, one
     /// line each (scripts).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "device")]
     stdin: bool,
+    /// Confirm the login in the portal with a code shown here (RFC 8628),
+    /// instead of typing the password and the TOTP code: for the users who
+    /// sign in to the portal with Kerberos.
+    #[arg(long)]
+    device: bool,
 }
 
 impl From<LoginArgs> for login::Options {
@@ -138,7 +144,13 @@ impl From<LoginArgs> for login::Options {
             dir: a.dir,
             replace_root: a.replace_root,
             install_include: a.install_include,
-            stdin: a.stdin,
+            factors: if a.device {
+                login::Factors::Device
+            } else if a.stdin {
+                login::Factors::Stdin
+            } else {
+                login::Factors::Prompt
+            },
         }
     }
 }
@@ -873,6 +885,17 @@ enum KeyCommand {
         /// Public key file to carry to the ceremony.
         #[arg(long)]
         public_out: PathBuf,
+        /// Also write a self-signed certificate of the key (PEM), for a
+        /// SAML provider that takes the signing key of the core in a
+        /// certificate (`core.identity.saml_signing_key`).
+        #[arg(long, requires = "certificate_name")]
+        certificate_out: Option<PathBuf>,
+        /// Common name of that certificate.
+        #[arg(long, requires = "certificate_out")]
+        certificate_name: Option<String>,
+        /// Validity of that certificate in days, 1 to 3 660.
+        #[arg(long, default_value_t = 1095, value_parser = clap::value_parser!(u32).range(1..=3660))]
+        certificate_days: u32,
     },
     /// Generate the 256-bit key of the keyed hash of the commands
     /// (`core.ssh.command_mac_key`): 32 random bytes, mode 0600.
@@ -1225,8 +1248,18 @@ fn run_ca(command: CaCommand) -> ExitCode {
                 KeyCommand::New {
                     key_out,
                     public_out,
+                    certificate_out,
+                    certificate_name,
+                    certificate_days,
                 },
-        } => ca::key_new(&key_out, &public_out),
+        } => ca::key_new(
+            &key_out,
+            &public_out,
+            certificate_out
+                .as_deref()
+                .zip(certificate_name.as_deref())
+                .map(|(out, name)| (out, name, certificate_days)),
+        ),
         CaCommand::Key {
             command: KeyCommand::NewMac { out },
         } => ca::mac_key_new(&out),

@@ -99,6 +99,10 @@ pub struct H264Sample<'a> {
     pub main: &'a [u8],
     /// The second stream of AVC444 when present.
     pub auxiliary: Option<&'a [u8]>,
+    /// Where `main` starts in the PDU given next to
+    /// [`GraphicsObserver::pdu`] (the recording stores the stream apart,
+    /// ADR-0023).
+    pub main_offset: usize,
 }
 
 /// What the recording sees of the graphics stream (PR 14): called inline,
@@ -118,6 +122,21 @@ pub trait GraphicsObserver: Send {
     fn pdu(&mut self, _pdu: &[u8]) -> bool {
         true
     }
+    /// A validated bitmap update of a target without graphics pipeline,
+    /// as relayed (`false` refuses the relay, as [`Self::pdu`]).
+    fn bitmap(&mut self, _update: &[u8]) -> bool {
+        true
+    }
+}
+
+/// Bytes of a `WireToSurface1` PDU before its bitmap data: header, surface,
+/// codec, pixel format, rectangle, length ([MS-RDPEGFX] 2.2.2.1).
+const WIRE_TO_SURFACE_1_HEAD: usize = HEADER + 17;
+
+/// Offset of `part`, a slice of `data`, in a `WireToSurface1` PDU whose
+/// bitmap data is `data`.
+fn offset_in_wire(data: &[u8], part: &[u8]) -> usize {
+    WIRE_TO_SURFACE_1_HEAD + part.as_ptr().addr().saturating_sub(data.as_ptr().addr())
 }
 
 /// What the passthrough counted.
@@ -214,6 +233,21 @@ impl Egfx {
     /// Sets the observer of the stream (recording).
     pub fn set_observer(&mut self, observer: Box<dyn GraphicsObserver>) {
         self.observer = Some(observer);
+    }
+
+    /// Shows a validated bitmap update to the observer before its relay.
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::Graphics`] if the observer refuses it (fail closed:
+    /// the session ends).
+    pub fn observe_bitmap(&mut self, update: &[u8]) -> Result<(), RdpError> {
+        if let Some(o) = self.observer.as_mut()
+            && !o.bitmap(update)
+        {
+            return Err(refused("mise à jour non remise à l'enregistreur"));
+        }
+        Ok(())
     }
 
     /// What was counted.
@@ -488,7 +522,8 @@ impl Egfx {
                             return Err(refused("AVC420 non négocié"));
                         }
                         let main = avc420(&wire.bitmap_data, surface)?;
-                        self.sample(wire.surface_id, AvcCodec::Avc420, rect, main, None);
+                        let at = offset_in_wire(&wire.bitmap_data, main);
+                        self.sample(wire.surface_id, AvcCodec::Avc420, rect, (main, at), None);
                     }
                     Codec1Type::Avc444 | Codec1Type::Avc444v2 => {
                         if !self.avc444_admitted() {
@@ -499,7 +534,8 @@ impl Egfx {
                             v2: wire.codec_id == Codec1Type::Avc444v2,
                             lc,
                         };
-                        self.sample(wire.surface_id, codec, rect, main, auxiliary);
+                        let at = offset_in_wire(&wire.bitmap_data, main);
+                        self.sample(wire.surface_id, codec, rect, (main, at), auxiliary);
                     }
                     Codec1Type::Uncompressed
                     | Codec1Type::RemoteFx
@@ -595,7 +631,7 @@ impl Egfx {
         surface: u16,
         codec: AvcCodec,
         rect: (u16, u16, u16, u16),
-        main: &[u8],
+        (main, main_offset): (&[u8], usize),
         auxiliary: Option<&[u8]>,
     ) {
         self.counters.h264 += 1;
@@ -607,6 +643,7 @@ impl Egfx {
                 rect,
                 main,
                 auxiliary,
+                main_offset,
             });
         }
     }

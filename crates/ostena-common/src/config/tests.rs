@@ -128,7 +128,7 @@ fn codes_are_stable_and_unique() {
         "CFG-P010", "CFG-V011", "CFG-V012", "CFG-V013", "CFG-V014", "CFG-P011", "CFG-P012",
         "CFG-P014", "CFG-V015", "CFG-V016", "CFG-V017", "CFG-P015", "CFG-P016", "CFG-V018",
         "CFG-P017", "CFG-V019", "CFG-P018", "CFG-P019", "CFG-V020", "CFG-P020", "CFG-P021",
-        "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025",
+        "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -2031,6 +2031,154 @@ fn oidc_providers_are_read_with_safe_defaults() {
     assert_eq!(entra.tls_min_version, DirectoryTlsVersion::Tls13);
 }
 
+const SAML: &str = r#"
+[[core.identity.saml]]
+name = "adfs"
+label = "Annuaire de l'entreprise"
+idp_entity_id = "https://sts.corp.example/adfs/services/trust"
+sso_url = "https://sts.corp.example/adfs/ls/"
+slo_url = "https://sts.corp.example/adfs/ls/?wa=wsignout1.0"
+idp_certificate = "/etc/ostena/adfs-signing.pem"
+groups_attribute = "http://schemas.xmlsoap.org/claims/Group"
+strong_authn_contexts = ["urn:oasis:names:tc:SAML:2.0:ac:classes:MultiFactor"]
+
+[[core.identity.saml.groups]]
+claim = "Ostena-Admins"
+group = "admins"
+"#;
+
+#[test]
+fn saml_providers_are_read_with_safe_defaults() {
+    let c = with_oidc(SAML);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    assert_eq!(provider_tolerated(&c), Vec::new());
+    let identity = c.core.unwrap().identity.unwrap();
+    let adfs = &identity.saml[0];
+    assert_eq!(adfs.algorithms, ["ES256"]);
+    assert!(adfs.require_group && !adfs.allow_idp_initiated);
+    assert_eq!(adfs.username_attribute, None);
+    assert_eq!(adfs.clock_skew_secs, 60);
+    assert_eq!(identity.source_names().last(), Some("adfs"));
+}
+
+#[test]
+fn saml_providers_are_checked() {
+    for (from, to) in [
+        ("sso_url = \"https://", "sso_url = \"http://"),
+        ("slo_url = \"https://", "slo_url = \"ftp://"),
+        ("name = \"adfs\"", "name = \"corp\""),
+        ("name = \"adfs\"", "name = \"local\""),
+        (
+            "groups_attribute = \"http://schemas.xmlsoap.org/claims/Group\"",
+            "",
+        ),
+        (
+            "strong_authn_contexts",
+            "algorithms = [\"PS256\"]\nstrong_authn_contexts",
+        ),
+        (
+            "strong_authn_contexts",
+            "clock_skew_secs = 301\nstrong_authn_contexts",
+        ),
+    ] {
+        let text = SAML.replace(from, to);
+        assert_ne!(text, SAML, "{from}");
+        assert_eq!(
+            core_codes(&with_oidc(&text)),
+            vec![Code::CoreIdentity],
+            "{to}"
+        );
+    }
+    let twice = format!(
+        "{SAML}{}",
+        SAML.replace("name = \"adfs\"", "name = \"adfs2\"")
+    );
+    assert_eq!(core_codes(&with_oidc(&twice)), vec![Code::CoreIdentity]);
+    let without_web = core_with(&format!("{LOGIN}{IDENTITY}{SAML}"));
+    assert!(core_codes(&without_web).contains(&Code::CoreIdentity));
+}
+
+/// Signed requests: the key of the core is required, is a key of the core
+/// (sources, one use) and is listed with them.
+#[test]
+fn saml_signed_requests_need_the_core_key() {
+    let signed = SAML.replace(
+        "strong_authn_contexts",
+        "sign_requests = true\nstrong_authn_contexts",
+    );
+    assert_eq!(core_codes(&with_oidc(&signed)), vec![Code::CoreIdentity]);
+    let keyed = |key: &str| {
+        let identity = IDENTITY.replace(
+            "default_source = \"corp\"",
+            &format!("default_source = \"corp\"\nsaml_signing_key = {key}"),
+        );
+        core_with(&format!("{LOGIN}{WEB}{identity}{signed}"))
+    };
+    let c = keyed("{ credential = \"saml-signing\" }");
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    let core = c.core.as_ref().unwrap();
+    assert!(core.identity.as_ref().unwrap().saml[0].sign_requests);
+    assert_eq!(
+        core.keys().last().map(|(field, _)| *field),
+        Some("core.identity.saml_signing_key")
+    );
+    assert_eq!(
+        core_codes(&keyed("{ credential = \"../x\" }")),
+        vec![Code::CoreKeySource]
+    );
+    assert_eq!(
+        core_codes(&keyed("{ credential = \"grant.key\" }")),
+        vec![Code::CoreKeyReused]
+    );
+}
+
+/// The flow initiated by the provider: refused in production without a
+/// justification, logged at every start with one.
+#[test]
+fn p026_idp_initiated_needs_a_justification() {
+    let text = SAML.replace(
+        "strong_authn_contexts",
+        "allow_idp_initiated = true\nstrong_authn_contexts",
+    );
+    let c = with_oidc(&text);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), vec![Code::IdpInitiated]);
+    let short = text.replace(
+        "strong_authn_contexts",
+        "idp_initiated_justification = \"portail\"\nstrong_authn_contexts",
+    );
+    assert_eq!(
+        production_codes(&with_oidc(&short)),
+        vec![Code::IdpInitiated]
+    );
+    let justified = text.replace(
+        "strong_authn_contexts",
+        "idp_initiated_justification = \"lanceur d'applications de l'IdP\"\nstrong_authn_contexts",
+    );
+    let c = with_oidc(&justified);
+    assert_eq!(production_codes(&c), Vec::new());
+    let waived = provider_tolerated(&c);
+    assert_eq!(
+        waived.iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::IdpInitiated]
+    );
+    assert!(waived[0].message.contains("lanceur d'applications"));
+    assert_eq!(Code::IdpInitiated.as_str(), "CFG-P026");
+    assert!(Code::IdpInitiated.is_weakening());
+    let rsa = SAML.replace(
+        "strong_authn_contexts",
+        "algorithms = [\"ES256\", \"RS256\"]\nstrong_authn_contexts",
+    );
+    let waived = provider_tolerated(&with_oidc(&rsa));
+    assert_eq!(
+        waived.iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::IdentityRsaAssertions]
+    );
+    assert!(waived[0].message.contains("« adfs »"));
+}
+
 /// RSA tokens: a deviation tolerated per provider, logged at every start.
 #[test]
 fn p025_rsa_assertions_are_a_logged_deviation() {
@@ -2311,5 +2459,94 @@ fn kerberos_rules() {
     assert_eq!(core_codes(&core_with(&text)), vec![Code::CoreIdentity]);
     // An unknown field.
     let text = format!("{IDENTITY}{KERBEROS}allow_ntlm = true\n");
+    assert!(Config::from_toml_str(&format!("{CORE}{text}")).is_err());
+}
+
+const RADIUS: &str = r#"
+[[core.identity.radius]]
+name = "otp"
+directories = ["corp"]
+servers = ["radsec://otp1.corp.example", "radsec://[2001:db8::5]:2084"]
+ca_bundle = "/etc/ostena/otp-ca.pem"
+certificate = "/etc/ostena/otp-client.pem"
+private_key = { credential = "otp-client.key" }
+"#;
+
+#[test]
+fn radius_sources_are_read_with_safe_defaults() {
+    let c = core_with(&format!("{IDENTITY}{RADIUS}"));
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    assert_eq!(c.tolerated(), Vec::new());
+    let identity = c.core.unwrap().identity.unwrap();
+    let source = &identity.radius[0];
+    assert_eq!(source.timeout_secs, 5);
+    assert_eq!(source.nas_identifier, "ostena");
+    assert_eq!(
+        RadsecServer::parse(&source.servers[0]).unwrap(),
+        RadsecServer {
+            host: "otp1.corp.example".into(),
+            port: 2083
+        }
+    );
+    assert_eq!(RadsecServer::parse(&source.servers[1]).unwrap().port, 2084);
+}
+
+#[test]
+fn radius_rules() {
+    for (from, to) in [
+        ("name = \"otp\"", "name = \"OTP\""),
+        ("directories = [\"corp\"]", "directories = []"),
+        ("directories = [\"corp\"]", "directories = [\"nowhere\"]"),
+        (
+            "directories = [\"corp\"]",
+            "directories = [\"corp\", \"corp\"]",
+        ),
+        (
+            "servers = [\"radsec://otp1.corp.example\", \"radsec://[2001:db8::5]:2084\"]",
+            "servers = [\"radius://otp1.corp.example:1812\"]",
+        ),
+        (
+            "servers = [\"radsec://otp1.corp.example\", \"radsec://[2001:db8::5]:2084\"]",
+            "servers = []",
+        ),
+        (
+            "servers = [\"radsec://otp1.corp.example\", \"radsec://[2001:db8::5]:2084\"]",
+            "servers = [\"radsec://otp1.corp.example:0\"]",
+        ),
+        (
+            "private_key = { credential = \"otp-client.key\" }",
+            "private_key = { credential = \"otp-client.key\" }\ntimeout_secs = 60",
+        ),
+        (
+            "private_key = { credential = \"otp-client.key\" }",
+            "private_key = { credential = \"otp-client.key\" }\nnas_identifier = \"a b\"",
+        ),
+        (
+            "private_key = { credential = \"otp-client.key\" }",
+            "private_key = { credential = \"otp-client.key\" }\nserver_name = \"x/y\"",
+        ),
+    ] {
+        let text = format!("{IDENTITY}{}", RADIUS.replace(from, to));
+        assert_eq!(
+            core_codes(&core_with(&text)),
+            vec![Code::CoreIdentity],
+            "{to}"
+        );
+    }
+    // A relative path.
+    let text = format!(
+        "{IDENTITY}{}",
+        RADIUS.replace("/etc/ostena/otp-ca.pem", "otp-ca.pem")
+    );
+    assert_eq!(core_codes(&core_with(&text)), vec![Code::RelativePath]);
+    // The same directory in two sources.
+    let text = format!(
+        "{IDENTITY}{RADIUS}{}",
+        RADIUS.replace("\"otp\"", "\"otp2\"")
+    );
+    assert_eq!(core_codes(&core_with(&text)), vec![Code::CoreIdentity]);
+    // No shared secret exists: an unknown field.
+    let text = format!("{IDENTITY}{RADIUS}secret = \"testing123\"\n");
     assert!(Config::from_toml_str(&format!("{CORE}{text}")).is_err());
 }

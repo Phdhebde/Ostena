@@ -54,6 +54,10 @@ fn files(dir: &Path) -> (SecretBytes, SecretBytes) {
 }
 
 fn config(dir: &Path) -> CoreConfig {
+    config_with(dir, "")
+}
+
+fn config_with(dir: &Path, extra: &str) -> CoreConfig {
     // Literal TOML strings: a Windows path holds backslashes.
     let d = dir.display();
     toml::from_str(&format!(
@@ -64,7 +68,7 @@ fn config(dir: &Path) -> CoreConfig {
          issuing_certificate = '{d}/issuing.pem'\n\
          issuing_private_key = {{ file = '{d}/issuing.key' }}\n\
          grant_signing_key = {{ file = '{d}/grant.key' }}\n\
-         [audit]\nsigning_key = {{ file = '{d}/audit.key' }}\n"
+         [audit]\nsigning_key = {{ file = '{d}/audit.key' }}\n{extra}"
     ))
     .unwrap()
 }
@@ -93,6 +97,34 @@ fn every_key_of_the_core_has_one_use() {
     let error = Keys::load(&config, None).unwrap_err().to_string();
     assert!(
         error.contains("core.audit.signing_key") && error.contains("core.tls_private_key"),
+        "{error}"
+    );
+}
+
+/// The key that signs the SAML requests is a key of the core like the
+/// others: loaded when set, never the key of another use.
+#[test]
+fn the_saml_signing_key_has_one_use() {
+    let dir =
+        Dir(std::env::temp_dir().join(format!("ostena-core-saml-key-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let (_, issuing_pkcs8) = files(&dir.0);
+    assert!(Keys::load(&config(&dir.0), None).unwrap().saml.is_none());
+    let config = config_with(
+        &dir.0,
+        &format!(
+            "[identity]\nsaml_signing_key = {{ file = '{}' }}\n",
+            dir.0.join("saml.key").display()
+        ),
+    );
+    write_key(&dir.0.join("saml.key"), &SigningKey::generate().unwrap().1);
+    assert!(Keys::load(&config, None).unwrap().saml.is_some());
+    write_key(&dir.0.join("saml.key"), &issuing_pkcs8);
+    let error = Keys::load(&config, None).unwrap_err().to_string();
+    assert!(
+        error.contains("core.identity.saml_signing_key")
+            && error.contains("core.issuing_private_key"),
         "{error}"
     );
 }

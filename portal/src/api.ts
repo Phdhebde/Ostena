@@ -128,7 +128,7 @@ export async function providers(): Promise<Provider[]> {
 /** Where the browser starts a login at `provider`: a navigation, not a
  * call (the core answers with a redirection to the provider). */
 export function providerStart(provider: Provider): string {
-  return `/api/v1/sso/oidc/start?source=${encodeURIComponent(provider.source)}`;
+  return `/api/v1/sso/${provider.kind}/start?source=${encodeURIComponent(provider.source)}`;
 }
 
 /** The second factor of a session opened by an identity provider. */
@@ -176,6 +176,38 @@ export async function requestAccess(resource: string, account: string): Promise<
     throw await refusal(response);
   }
   return (await response.json()) as AccessGrant;
+}
+
+/** A pending device authorization of `ostena login --device` (RFC 8628). */
+export interface DeviceInfo {
+  user_code: string;
+  client_addr: string;
+  requested_at: number;
+  expires_at: number;
+  /** As `ssh-keygen -l` and `ostena login --device` show it. */
+  key_fingerprint: string;
+}
+
+/** The workstation waiting with `userCode`, to be checked before a
+ * decision. */
+export async function deviceLookup(userCode: string): Promise<DeviceInfo> {
+  const response = await call("POST", "/api/v1/device/lookup", { user_code: userCode });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as DeviceInfo;
+}
+
+/** Approves or denies the workstation waiting with `userCode`. */
+export async function deviceDecide(userCode: string, approve: boolean): Promise<DeviceInfo> {
+  const response = await call("POST", "/api/v1/device/decision", {
+    user_code: userCode,
+    approve,
+  });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as DeviceInfo;
 }
 
 /** A protocol of an access, as the access rules name it. */

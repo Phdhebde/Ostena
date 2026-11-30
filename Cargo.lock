@@ -2140,6 +2140,7 @@ dependencies = [
  "ostena-ldap",
  "ostena-platform",
  "ostena-policy",
+ "ostena-radius",
  "ostena-recorder",
  "ostena-scope",
  "ostena-ssh",
@@ -2245,6 +2246,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ostena-radius"
+version = "0.0.0"
+dependencies = [
+ "ostena-common",
+ "ostena-crypto",
+ "ostena-radius",
+ "proptest",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "ostena-rdp"
 version = "0.0.0"
 dependencies = [
@@ -2261,6 +2275,7 @@ dependencies = [
  "ostena-frame",
  "ostena-platform",
  "ostena-rdp",
+ "ostena-recorder",
  "ostena-scope",
  "ostena-session",
  "proptest",

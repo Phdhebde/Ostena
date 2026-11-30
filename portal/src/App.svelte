@@ -17,17 +17,13 @@
   import { setTheme, theme } from "./prefs.svelte";
   import type { Theme } from "./prefs.svelte";
   import CatalogView from "./CatalogView.svelte";
+  import DeviceView from "./DeviceView.svelte";
   import SessionsView from "./SessionsView.svelte";
   import AdminView from "./AdminView.svelte";
   import TerminalView from "./TerminalView.svelte";
 
-  type View = "catalog" | "sessions" | "admin";
-  const VIEWS: readonly View[] = ["catalog", "sessions", "admin"];
-  const NAV: Record<View, "nav.catalog" | "nav.sessions" | "nav.admin"> = {
-    catalog: "nav.catalog",
-    sessions: "nav.sessions",
-    admin: "nav.admin",
-  };
+  type View = "catalog" | "sessions" | "device" | "admin";
+  const VIEWS: readonly View[] = ["catalog", "sessions", "device", "admin"];
 
   let session = $state<SessionInfo | null>(null);
   let ready = $state(false);
@@ -289,7 +285,7 @@
         {#each views as v (v)}
           <li>
             <a href={`#${v}`} aria-current={shown === v ? "page" : undefined}>
-              {t(NAV[v])}
+              {t(`nav.${v}`)}
             </a>
           </li>
         {/each}
@@ -376,6 +372,8 @@
       />
     {:else if shown === "sessions"}
       <SessionsView onFailure={failed} />
+    {:else if shown === "device"}
+      <DeviceView onFailure={failed} />
     {:else}
       <AdminView onFailure={failed} />
     {/if}

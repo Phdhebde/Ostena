@@ -1,0 +1,138 @@
+# ADR-0023 : Enregistrement des sessions RDP
+
+- **Statut** : Proposé
+- **Date** : 2026-11-30
+- **Complète** : ADR-0016 (transcripts), ADR-0019 (driver RDP, section 6), ADR-0012 (chaîne d'audit)
+- **Mise en œuvre** : PR 14a (format, capture par l'agent, fuzz, `REG-RDP-07` côté agent), PR 14b (réception et scellement par le core, vérification hors ligne), PR 14c (route REST et lecteur du portail)
+
+## Contexte
+
+Une session RDP par navigateur doit être enregistrée comme une session SSH : ce que l'utilisateur a vu, scellé dans la chaîne d'audit, vérifiable hors ligne, et rejouable dans le portail. L'ADR-0019 (section 6) prévoyait que le core écrive le fichier à partir du flux qu'il relaie au navigateur.
+
+Contraintes :
+
+- l'agent ne décode aucune image (ADR-0019) et ne garde rien sur son disque (ADR-0016) ;
+- l'enregistrement ne doit rien ajouter de sensible à la latence de la session ;
+- le flux H.264 est enregistré **tel quel**, sans transcodage ;
+- une session en repli sans EGFX (mises à jour bitmap) doit aussi être enregistrée ;
+- le fichier doit être lisible par un lecteur courant et rejouable exactement par le portail.
+
+## Décision
+
+### 1. Capture par l'agent, transport et scellement de l'ADR-0016
+
+**Écart à l'ADR-0019, section 6** : l'enregistrement est écrit par l'**agent**, sur le point d'extension `GraphicsObserver` d'`ostena-rdp` (PR 13), et non par le core à partir du relais.
+
+- Un seul chemin pour le navigateur et, plus tard, le RDP natif, où le flux ne passe pas par le core.
+- Le core relaie `ostena-frame` sans l'analyser ; il n'a pas à décoder les PDU graphiques du relais pour les enregistrer.
+- Le flux reprend tout le transport des transcripts SSH : flux `Recording` du tunnel, préambule, accusés applicatifs du core, tampon de l'agent jusqu'à l'accusé, grâce de reconnexion, échec fermé (`ostena_tunnel::recording`). Le bilan de la session passe, comme pour SSH, par la file chiffrée de l'agent (PR 11d) ; l'enregistrement lui-même n'est jamais écrit sur le disque de l'agent.
+- **Coût** : le flux graphique monte deux fois de l'agent au core (relais et enregistrement), soit 1 à 10 Mbit/s de plus par session active. C'est l'objection de l'ADR-0019, acceptée ici pour l'unicité du chemin. Le core écrit des octets qu'il ne fait que valider.
+
+L'observateur ne fait qu'ajouter au tampon de l'enregistrement, en mémoire, sous un verrou jamais disputé. Le tampon est remis à une file non bornée mais comptée en octets à la fin de chaque trame EGFX (`EndFrame`), hors d'une trame, ou tous les 64 Kio. Une tâche le déverse dans la file de la pompe du tunnel. Le chemin critique ne fait donc qu'une copie mémoire et aucune attente.
+
+**Échec fermé** : une PDU ou une mise à jour que l'enregistrement ne peut pas prendre est refusée. C'est le cas si la file dépasse son budget (8 Mio par défaut, `rdp.recording_lost`), ou si la pompe a disparu. L'observateur rend `false`, le relais est refusé et la session se termine (`RDP-E020`). Rien n'est montré que l'enregistrement n'a pas pris. La file de l'observateur s'ajoute à la borne de l'ADR-0016 (tampon de la pompe) : au plus 8 Mio et une trame, en mémoire de l'agent.
+
+**Fin** : `Recording::finish(raison)` écrit le bloc de fin et ferme la file. Sans lui (agent arrêté, session perdue), le core scelle l'enregistrement incomplet (`REC-E005`), comme un transcript.
+
+### 2. Format : Matroska écrit en direct, une forme canonique
+
+Le fichier est un **Matroska** (EBML, RFC 8794 ; éléments, RFC 9559). Il est écrit **par l'agent**, au fil de la session (`ostena_recorder::graphics`, écrivain EBML sans dépendance), et stocké **octet pour octet** par le core après une lecture stricte. Les octets scellés sont donc ceux que l'agent a envoyés.
+
+- **En-tête** : `EBML` (DocType `matroska`, version 4, lecture 2), `Segment` de taille inconnue (écrit en direct). `Info` contient l'identifiant de la session comme `SegmentUUID`, son début (horloge de l'agent) comme `DateUTC`, la milliseconde comme unité de temps, et le titre `ostena <session>`. `Tracks` déclare deux pistes.
+- **Piste 1, `S_OSTENA/RDPGFX`** (métadonnées, privée) : chaque message relayé, un bloc chacun, dans l'ordre. Le premier octet donne la sorte :
+  - 1 : PDU EGFX entière ;
+  - 2 : PDU EGFX dont le flux H.264 est le bloc suivant de la piste 2 (`offset u32 ‖ PDU sans ce flux`) ;
+  - 3 : mise à jour bitmap ;
+  - 15 : fin (`raison u8`, mêmes raisons que l'ADR-0016).
+
+  C'est ce que le lecteur du portail rejoue exactement.
+- **Piste 2, `V_MPEG4/ISO/AVC`** : le flux H.264 principal d'une surface, **tel que la cible l'a envoyé** (Annex B, paramètres dans le flux), lisible par un lecteur courant (vérifié avec `ffmpeg` dans `REG-RDP-07`). Pour éviter de le stocker deux fois, il est **découpé** de sa PDU : la PDU se reconstruit en remettant le bloc vidéo à l'offset indiqué. Le drapeau d'image clé suit la présence d'une image IDR.
+  - La surface est la première qui envoie du H.264 ; à sa suppression, la suivante prend la piste.
+  - Les autres surfaces, et le flux auxiliaire d'AVC444, restent entiers dans la piste 1.
+  - Pour AVC444, la piste 2 porte le flux principal (vue YUV 4:2:0), lisible seul.
+- **Clusters** de taille inconnue : un cluster s'ouvre au premier bloc, puis au premier bloc à 5 s ou plus du début du cluster courant. Les blocs sont des `SimpleBlock` sans laçage, temps relatif au cluster.
+- **Forme canonique** : tailles et entiers sur le moins d'octets possible ; seuls le segment et les clusters ont une taille inconnue. Le lecteur n'accepte que ce que l'écrivain produit : un fichier n'a qu'un encodage. Il vérifie l'ordre des temps, la règle des clusters, l'appariement des blocs découpés, la longueur propre de chaque PDU reconstruite, le bloc de fin en dernier et rien après. Il n'accepte aucune taille de bloc au-delà de 4 Mio (taille maximale d'un message, ADR-0019).
+- **Pas d'index** (`Cues`) ni de durée dans l'en-tête : le fichier est écrit en direct, sans retour en arrière. Un lecteur courant le lit en entier ; le portail aussi.
+
+Alternatives écartées :
+
+- un format binaire propre, dont le MKV serait dérivé par le core : deux formats, et ce qui est scellé n'est pas ce qui est lu ;
+- le H.264 dans les deux pistes : double le volume ;
+- une piste vidéo par surface : les pistes doivent être déclarées dans l'en-tête, avant que les surfaces existent.
+
+### 3. Repli sans EGFX : les mises à jour telles que relayées
+
+Une cible qui peint par des bitmaps (repli sans EGFX) est enregistrée dans la piste 1, chaque mise à jour **telle que relayée** : rectangles, en RLE ou bruts, déjà validés par l'agent. C'est la forme compacte voulue, sans travail de plus.
+
+**Pas d'images clés périodiques** : il faudrait que l'agent décode les bitmaps dans une image du bureau. Cela contredit l'ADR-0019 (l'agent ne décode aucune image) et coûterait environ 3,7 Mo par session en 1280 × 720, plus le décodage de chaque mise à jour. Conséquence : pour se placer à un instant, le lecteur rejoue depuis le début (décodage WebAssembly du client web, bien plus rapide que le temps réel). Si cela devient un problème sur de longues sessions, le core pourra calculer des images clés hors ligne, sans toucher au fichier scellé.
+
+### 4. Entrées : rien en clair, rien du tout
+
+L'observateur n'est que sur le chemin graphique : **aucune entrée** (clavier, souris, tactile) n'est enregistrée, ni en clair ni en métadonnées.
+
+Même les instants des frappes trahissent une saisie (rythme d'un mot de passe) : ils ne sont pas gardés. Ce que l'utilisateur tape et qui s'affiche est dans l'image, comme pour SSH. Le bilan de la session compte déjà les trames d'entrée (`inputs`, ADR-0019). Le presse-papiers et les lecteurs redirigés relèvent de la PR 17.
+
+### 5. Réception, stockage et scellement par le core (PR 14b)
+
+Le core réutilise la réception des transcripts (ADR-0016) : flux `Recording`, préambule, accusés, reprise pendant la grâce, écriture hors des workers async, fichier en ajout seul puis immuable (`core.audit.worm`), sceau dans la même transaction que la ligne.
+
+- Le lecteur est choisi d'après le **protocole de la session** (`access_grant.protocol`) : asciicast pour SSH, `GraphicsReader` pour RDP. Une session RDP ouverte par cet agent est la seule acceptée (`REC-E002` sinon).
+- Le fichier `<session>.mkv` est créé dans le répertoire des transcripts, avec les mêmes droits. Le core y écrit les unités validées, telles que reçues.
+- La ligne `session_transcript` gagne une colonne `format` (`asciicast`, `mkv`) ; migration au prochain numéro libre.
+- Le sceau reste `transcript.sealed`, avec le champ `format = "mkv"`, le SHA-256, la taille, le nombre de messages et d'octets vidéo. Un seul vérificateur sert donc les deux formats.
+- Limites : 4 Gio et 8 h 10 min par défaut (`REC-E003`).
+
+### 6. Vérification hors ligne (PR 14b)
+
+`ostena audit verify --transcripts <répertoire>` couvre les fichiers `.mkv` : absent `AUD-E017`, modifié `AUD-E018`, sans sceau `AUD-W005`, incomplet `AUD-W006`. Toute session RDP ouverte dans l'export doit avoir son sceau (`AUD-E019`, ou `AUD-W007` tant qu'elle peut durer). Le vérificateur ne relit que les empreintes : la lecture stricte a eu lieu à la réception.
+
+### 7. Rejeu dans le portail (PR 14c)
+
+- **Route** `GET /api/v1/access-sessions/{id}/recording` : le fichier scellé, en `video/x-matroska`.
+  - Accès : l'utilisateur de la session, ou un compte de rôle audit (ADR-0022) ; sinon 404, sans dire si la session existe.
+  - Chaque consultation est consignée dans la chaîne d'audit (`recording.viewed` : session, utilisateur, format).
+  - La route est documentée dans l'OpenAPI.
+- **Lecteur** : le fichier est lu par le même `GraphicsReader`, compilé en WebAssembly dans `ostena-web-client` (sans `ostena-crypto`, derrière une fonctionnalité de la crate). Chaque message est rejoué à son temps dans le visualiseur de la session en direct (`portal/src/rdp/viewer.ts`) : WebCodecs pour H.264, décodeur bitmap du client web. La colonne « Rejeu » de la page « Mes sessions » y mène.
+
+### 8. Tests et mesures
+
+- **`REG-RDP-07`** (côté agent, PR 14a) : session navigateur de bout en bout contre la cible de test, enregistrement relu octet pour octet contre ce que le navigateur a reçu, piste H.264 décodée par `ffmpeg` quand il est présent, chaque image non noire et non uniforme. Le scellement et la détection de toute modification hors ligne s'y ajoutent dans la PR 14b, AVC444 avec la PR 13c.
+- **Fuzz** : `recorder_graphics`, le lecteur sur une entrée arbitraire découpée au hasard. Il vérifie que le résultat ne dépend pas du découpage, que les unités sont le flux lui-même et que chaque PDU reconstruite a sa propre longueur. Le corpus est rejoué en CI stable. Le lecteur du portail est le même code.
+- **Mesures** : banc `cargo bench -p ostena-rdp --bench graphics`, troisième passe avec l'enregistrement (section « Mesures » ci-dessous).
+
+### Codes et événements
+
+| Code | Signification |
+|---|---|
+| `RDP-E020` | PDU ou mise à jour non remise à l'enregistrement (file au-delà du budget, pompe disparue) : session coupée |
+| `REC-E001` | flux d'enregistrement mal formé (forme non canonique, ordre, appariement, longueur de PDU) |
+| `REC-E003` | taille ou durée maximale dépassée |
+| `REC-E005` | enregistrement sans bloc de fin, ou coupé au milieu d'un bloc |
+
+Événements : `rdp.recording_lost` (journal de l'agent) ; `transcript.sealed` avec `format`, `recording.viewed` (chaîne d'audit, PR 14b et 14c).
+
+## Conséquences
+
+- Les sessions RDP sont enregistrées et scellées par les mécanismes éprouvés des transcripts ; la grâce de reconnexion leur profite.
+- Le flux montant de l'agent double pour les sessions graphiques. À mesurer sur le laboratoire ; si le lien de l'agent est le goulot, revenir à l'écriture par le core (section 6 de l'ADR-0019) reste possible sans changer le format.
+- Un enregistrement se lit avec un lecteur courant (piste H.264), et exactement avec le portail.
+- Le fichier contient ce que la session a affiché, secrets compris : il est aussi sensible que la session.
+- Le stockage grossit de 1 à 10 Mbit/s par session active ; la rétention relève de l'exploitation.
+
+### Mesures (PR 14a)
+
+Banc en mémoire, sans réseau, release, machine de développement partagée à 4 cœurs (voir la description de la PR pour les chiffres bruts) :
+
+- **latence ajoutée** par l'enregistrement, de la trame MCS de la cible au dernier octet lu par le navigateur : p50 2,2 µs et p99 2,9 µs pour une trame P de 879 octets ; p50 28 µs et p99 51 µs pour une rangée de macroblocs de 31 Ko. La mesure est un majorant : dans le banc à un seul fil, la tâche qui déverse la file tourne parfois pendant la mesure. Le p99 de l'agent avec l'enregistrement reste à 15 µs et 176 µs, pour un budget de 0,5 ms ;
+- **CPU** : +42 % et +30 % du temps de l'agent sur le chemin graphique, soit environ 2 µs par petite trame et 18 µs par trame de 31 Ko (deux copies mémoire et l'encodage des blocs). À 60 trames par seconde de 31 Ko, environ 1 ms de CPU par seconde de session ;
+- **mémoire** : un tampon de 64 Kio par session, plus la file tant que la pompe ne l'a pas prise (pic mesuré : 31 Kio, une trame ; borne : 8 Mio). Aucune image du bureau ;
+- **volume** : le fichier ne dépasse ce que le navigateur a reçu que de quelques octets par message (en-têtes de blocs, 1 % au plus dans `REG-RDP-07`).
+
+### Limites connues
+
+- Une seule piste vidéo : une session à plusieurs surfaces H.264 simultanées n'a que la première dans la piste lisible par un lecteur courant (toutes restent dans la piste 1).
+- Le changement de taille du bureau en cours de session (désactivation-réactivation, ou [MS-RDPEDISP]) n'est pas noté : la piste 2 garde la taille du début. Le flux H.264 porte la nouvelle taille, qu'un lecteur courant suit.
+- Le curseur n'est pas enregistré (pointeur dessiné par le navigateur, mises à jour du pointeur non relayées).
+- Pas de saut rapide dans une session en repli bitmap (section 3).
+- AVC444 et les codecs de tuiles EGFX attendent la PR 13c : leurs PDU sont déjà enregistrées entières, mais non rejouées.
+- `ostena-rdp` n'est pas encore lié au binaire de l'agent : le démarrage de l'enregistrement et de sa pompe pour chaque session navigateur se branche avec la PR 13c.
