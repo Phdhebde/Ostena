@@ -817,11 +817,11 @@ fn devices_are_confirmed_in_the_portal() {
         );
 
         // A decision needs an authentication of less than five minutes.
-        let (stale, _) = f.login("root", "127.0.0.1").await;
+        let (old_cookie, _) = f.login("root", "127.0.0.1").await;
         pending_device(&f.pool, "DDDDDDDD").await;
         sqlx::query("UPDATE web_session SET authenticated_at = $1 WHERE cookie_sha256 = $2")
             .bind(i64::try_from(now() - 600).unwrap())
-            .bind(digest_of(&stale))
+            .bind(digest_of(&old_cookie))
             .execute(&f.pool)
             .await
             .unwrap();
@@ -831,7 +831,7 @@ fn devices_are_confirmed_in_the_portal() {
             .send(request(
                 "POST",
                 "/api/v1/device/decision",
-                Some(&stale),
+                Some(&old_cookie),
                 r#"{"user_code":"DDDD-DDDD","approve":false}"#,
             ))
             .await;

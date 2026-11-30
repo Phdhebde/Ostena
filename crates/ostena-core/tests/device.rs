@@ -356,7 +356,7 @@ fn pending_codes_are_bounded_and_need_a_portal() {
         let Some(f) = fixture("pending_codes_are_bounded_and_need_a_portal").await else {
             return;
         };
-        assert!(MAX_PENDING > MAX_PENDING_PER_SOURCE);
+        const { assert!(MAX_PENDING > MAX_PENDING_PER_SOURCE) };
         let key = SigningKey::generate().unwrap().0;
         for _ in 0..MAX_PENDING_PER_SOURCE {
             f.start(&key).await;

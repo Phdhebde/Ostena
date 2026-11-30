@@ -1049,7 +1049,7 @@ impl PgAuthenticator {
             .text(field::AUTH_METHOD, s.auth_method)
             .text(field::SECOND_FACTOR, s.second_factor);
         let event = match s.device {
-            Some(device) => event.uuid(field::DEVICE_AUTHORIZATION, device.to_bytes()),
+            Some(device) => event.uuid(field::DEVICE_REQUEST, device.to_bytes()),
             None => event,
         };
         self.commit_granting(tx, event).await?;

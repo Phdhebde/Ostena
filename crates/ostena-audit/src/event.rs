@@ -455,7 +455,7 @@ pub mod field {
     /// by the identity provider), `radius` or `pending`.
     pub const SECOND_FACTOR: &str = "second_factor";
     /// A device authorization (`ostena login --device`), its identifier.
-    pub const DEVICE_AUTHORIZATION: &str = "device_authorization";
+    pub const DEVICE_REQUEST: &str = "device_request";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -559,7 +559,7 @@ pub mod field {
         PRINCIPAL,
         SIGNATURE_ALGORITHM,
         SECOND_FACTOR,
-        DEVICE_AUTHORIZATION,
+        DEVICE_REQUEST,
     ];
 }
 

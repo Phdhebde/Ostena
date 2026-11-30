@@ -182,7 +182,7 @@ impl PgAuthenticator {
                 ActorKind::Peer,
                 client.clone(),
             )
-            .uuid(field::DEVICE_AUTHORIZATION, id.to_bytes())
+            .uuid(field::DEVICE_REQUEST, id.to_bytes())
             .text(field::CLIENT_ADDR, peer.to_string())
             .text(field::FINGERPRINT, ostena_ssh::keys::fingerprint(public))
             .u64(field::EXPIRES_AT, now + DEVICE_EXPIRES_SECS);
@@ -191,7 +191,7 @@ impl PgAuthenticator {
             self.recorder.critical(&[appended]);
             tracing::info!(
                 event = "device.requested",
-                device_authorization = %id,
+                device_request = %id,
                 client_addr = %peer,
                 "autorisation de poste demandée"
             );
@@ -388,7 +388,7 @@ impl PgAuthenticator {
         };
         let event = user_event(kind, outcome, user)
             .uuid(field::USER_ID, user.to_bytes())
-            .uuid(field::DEVICE_AUTHORIZATION, id.to_bytes())
+            .uuid(field::DEVICE_REQUEST, id.to_bytes())
             .text(field::CLIENT_ADDR, truncate(&info.client_addr))
             .text(field::SOURCE, peer.ip().to_string())
             .text(field::FINGERPRINT, info.key_fingerprint.clone());
@@ -403,7 +403,7 @@ impl PgAuthenticator {
         self.recorder.critical(appended.as_slice());
         tracing::info!(
             event = if approve { "device.approved" } else { "device.denied" },
-            device_authorization = %id,
+            device_request = %id,
             user = %user,
             "autorisation de poste décidée"
         );
