@@ -3,7 +3,7 @@
 - **Statut** : Proposé
 - **Date** : 2026-11-30
 - **Complète** : ADR-0016 (transcripts), ADR-0019 (driver RDP, section 6), ADR-0012 (chaîne d'audit)
-- **Mise en œuvre** : PR 14a (format, capture par l'agent, fuzz, `REG-RDP-07` côté agent), PR 14b (réception et scellement par le core, vérification hors ligne), PR 14c (route REST et lecteur du portail)
+- **Mise en œuvre** : PR 14a (format, capture par l'agent, fuzz, `REG-RDP-07` côté agent), PR 14b (réception et scellement par le core, vérification hors ligne, route REST et lecteur du portail)
 
 ## Contexte
 
@@ -87,13 +87,16 @@ Le core réutilise la réception des transcripts (ADR-0016) : flux `Recording`, 
 
 `ostena audit verify --transcripts <répertoire>` couvre les fichiers `.mkv`. Un sceau d'un `format` inconnu est mal formé (`AUD-E020`). Les codes restent ceux des transcripts : absent `AUD-E017`, modifié `AUD-E018`, sans sceau `AUD-W005`, incomplet `AUD-W006`. Toute session RDP ouverte dans l'export doit avoir son sceau (`AUD-E019`, ou `AUD-W007` tant qu'elle peut durer). Le vérificateur ne relit que les empreintes : la lecture stricte a eu lieu à la réception.
 
-### 7. Rejeu dans le portail (PR 14c)
+### 7. Rejeu dans le portail (PR 14b)
 
-- **Route** `GET /api/v1/access-sessions/{id}/recording` : le fichier scellé, en `video/x-matroska`.
-  - Accès : l'utilisateur de la session, ou un compte de rôle audit (ADR-0022) ; sinon 404, sans dire si la session existe.
-  - Chaque consultation est consignée dans la chaîne d'audit (`recording.viewed` : session, utilisateur, format).
-  - La route est documentée dans l'OpenAPI.
-- **Lecteur** : le fichier est lu par le même `GraphicsReader`, compilé en WebAssembly dans `ostena-web-client` (sans `ostena-crypto`, derrière une fonctionnalité de la crate). Chaque message est rejoué à son temps dans le visualiseur de la session en direct (`portal/src/rdp/viewer.ts`) : WebCodecs pour H.264, décodeur bitmap du client web. La colonne « Rejeu » de la page « Mes sessions » y mène.
+- **Route** `GET /api/v1/access-sessions/{id}/recording` : le fichier tel que scellé, `video/x-matroska` pour RDP (`application/x-asciicast` pour SSH, servi de même).
+  - Accès : l'utilisateur de la session, ou un compte de rôle audit (ADR-0022) ; sinon 404 `WEB-E005`, sans dire si la session existe. Un enregistrement en cours ou sans fichier donne la même réponse. L'usage du rôle audit cumulé avec un autre est consigné (`admin.role_cumulation_used`).
+  - Seuls les enregistrements scellés, complets ou non, sont servis. Le core relit le fichier et vérifie sa taille et son SHA-256 contre la ligne du sceau : un fichier altéré n'est pas servi (`WEB-E011`, journal `web.recording_altered`).
+  - Le fichier est lu en entier en mémoire, **256 Mio au plus** (`WEB-E011` au-delà) : la réponse n'est pas diffusée par morceaux.
+  - Chaque consultation écrit `recording.viewed` dans la chaîne d'audit (session d'accès, session de connexion, format, taille, canal, adresse, `role = audit` quand la session n'est pas celle de l'utilisateur). L'événement est **accordant** : s'il ne peut pas être écrit, rien n'est servi (`AUTH-E006`, 503).
+  - La route est décrite dans l'OpenAPI (`getRecording`).
+- **Lecteur** : le fichier est lu par le même `GraphicsReader`, compilé en WebAssembly dans `ostena-web-client` (`Replay`). `ostena-recorder` y est pris sans sa fonctionnalité `seal`, donc sans `ostena-crypto`. Les messages sont lus un par un, au fil du rejeu : le navigateur ne garde le fichier qu'une fois. Chaque message est dessiné à son temps par le visualiseur de la session en direct (`portal/src/rdp/viewer.ts`) : WebCodecs pour H.264, décodeur bitmap du client web. Rien n'est acquitté. Commandes : lecture, pause, recommencer, vitesse ×1 à ×8. Un enregistrement incomplet est rejoué jusqu'où il va, avec son code (`REC-E005`).
+- La colonne « Rejeu » de la page « Mes sessions » ouvre le lecteur pour une session RDP dont l'enregistrement est scellé ou incomplet. Le rejeu des transcripts SSH n'est pas dans ce lot.
 
 ### 8. Tests et mesures
 
@@ -101,6 +104,7 @@ Le core réutilise la réception des transcripts (ADR-0016) : flux `Recording`, 
   - côté agent (PR 14a) : session navigateur de bout en bout contre la cible de test ; l'enregistrement est relu octet pour octet contre ce que le navigateur a reçu, sa piste H.264 est décodée par `ffmpeg` quand il est présent, et chaque image est non noire et non uniforme ;
   - côté core (PR 14b, `an_rdp_recording_is_written_as_received_and_sealed`) : l'enregistrement est écrit tel que reçu et scellé avec `format = "mkv"` ; un flux non canonique est refusé et scellé incomplet (`REC-E001`) avec ce qui était valide ;
   - hors ligne (`reg_rdp_07_rdp_recordings_are_checked_against_their_seals`) : toute modification du fichier est détectée (`AUD-E018`) ;
+  - lecteur (`recordings_are_served_to_their_user_and_the_audit_role`) : servi à son utilisateur et au rôle audit seulement, tel que scellé, un fichier altéré refusé (`WEB-E011`), chaque consultation dans la chaîne ; le `Replay` WebAssembly rend les messages à leur temps et s'arrête sur `REC-E005` pour un fichier coupé. Le lecteur a été essayé dans Chrome sans interface sur l'enregistrement de `REG-RDP-07` : les trois images H.264 sont décodées par WebCodecs et dessinées ;
   - AVC444 suivra avec la PR 13c.
 - **Fuzz** : `recorder_graphics`, le lecteur sur une entrée arbitraire découpée au hasard. Il vérifie que le résultat ne dépend pas du découpage, que les unités sont le flux lui-même et que chaque PDU reconstruite a sa propre longueur. Le corpus est rejoué en CI stable. Le lecteur du portail est le même code.
 - **Mesures** : banc `cargo bench -p ostena-rdp --bench graphics`, troisième passe avec l'enregistrement (section « Mesures » ci-dessous).
@@ -114,7 +118,9 @@ Le core réutilise la réception des transcripts (ADR-0016) : flux `Recording`, 
 | `REC-E003` | taille ou durée maximale dépassée |
 | `REC-E005` | enregistrement sans bloc de fin, ou coupé au milieu d'un bloc |
 
-Événements : `rdp.recording_lost` (journal de l'agent) ; `transcript.sealed` avec le champ `format` (`mkv`), `transcript.refused` pour un enregistrement refusé (chaîne d'audit, PR 14b) ; `recording.viewed` (chaîne d'audit, PR 14c).
+| `WEB-E011` | enregistrement non servi au lecteur : plus de 256 Mio, ou différent de son sceau |
+
+Événements : `rdp.recording_lost` (journal de l'agent) ; `transcript.sealed` avec le champ `format` (`mkv`), `transcript.refused` pour un enregistrement refusé, `recording.viewed` (chaîne d'audit) ; `web.recording_too_large`, `web.recording_altered`, `web.recording_unreadable` (journal du core).
 
 ## Conséquences
 
@@ -140,4 +146,6 @@ Banc en mémoire, sans réseau, release, machine de développement partagée à 
 - Le curseur n'est pas enregistré (pointeur dessiné par le navigateur, mises à jour du pointeur non relayées).
 - Pas de saut rapide dans une session en repli bitmap (section 3).
 - AVC444 et les codecs de tuiles EGFX attendent la PR 13c : leurs PDU sont déjà enregistrées entières, mais non rejouées.
+- Le lecteur du portail ne sert pas les enregistrements de plus de 256 Mio (lecture en mémoire) ; au-delà, `ostena audit verify` puis un lecteur courant. Une réponse diffusée par morceaux, avec reprise, lèvera cette limite.
+- Pas de saut en arrière rapide dans le lecteur : il recommence depuis le début (section 3).
 - `ostena-rdp` n'est pas encore lié au binaire de l'agent : le démarrage de l'enregistrement et de sa pompe pour chaque session navigateur se branche avec la PR 13c.
