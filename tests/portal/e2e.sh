@@ -190,8 +190,10 @@ users="$work/users.json"
 printf '[' > "$users"
 sep=""
 for project in chromium firefox; do
-  # 1 to 3: login page; 4 and 5: terminal.
-  for slot in 1 2 3 4 5; do
+  # 1 to 3: login page; 4 and 5: terminal; 6 to 11: catalogue, language,
+  # keyboard, expiry, revocation and its administrator (portal.spec.ts,
+  # terminal.spec.ts, catalog.spec.ts).
+  for slot in $(seq 1 11); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -206,6 +208,10 @@ for project in chromium firefox; do
 done
 printf ']\n' >> "$users"
 chmod 600 "$users"
+# The administrator who revokes a login session.
+for project in chromium firefox; do
+  core user role-grant "e2e-$project-11" admin > /dev/null
+done
 
 # The terminal: an agent with [agent.ssh] (development mode, like the
 # core) and an SSH target in a network namespace, as lab/demo-m1.sh; the
@@ -292,10 +298,20 @@ EOF
     --host-key "$work/target/ssh_host_ecdsa_key.pub" > /dev/null
   core account add --resource srv-e2e "$target_user" > /dev/null
   for project in chromium firefox; do
-    for slot in 4 5; do
+    for slot in 4 5 7 8 10; do
       core right grant --user "e2e-$project-$slot" --resource srv-e2e --account "$target_user" \
         --days 1 --max-session-mins 30 > /dev/null
     done
+  done
+  # A resource of a group without any agent: listed in the catalogue, its
+  # access refused (GTW-E003).
+  core group add e2e-off > /dev/null
+  core resource add srv-off --host 10.79.1.2 --port 22 --group e2e-off \
+    --host-key "$work/target/ssh_host_ecdsa_key.pub" > /dev/null
+  core account add --resource srv-off "$target_user" > /dev/null
+  for project in chromium firefox; do
+    core right grant --user "e2e-$project-5" --resource srv-off --account "$target_user" \
+      --days 1 --max-session-mins 30 > /dev/null
   done
   ssh_env=(OSTENA_E2E_SSH_RESOURCE=srv-e2e OSTENA_E2E_SSH_ACCOUNT="$target_user")
   echo "agent : groupe e2e, cible $target_user@$target_host:$target_port (journal : $work/agent.log)"
@@ -305,7 +321,10 @@ echo "core : $origin (journal : $work/core.log)"
 status=0
 (
   cd "$repo/portal/e2e"
+  # The expiry test ages a browser session in the database of the core.
+  psql_args="[\"psql\",\"-h\",\"$db_socket\",\"-U\",\"$db_user\",\"-d\",\"$db\"]"
   env OSTENA_E2E_ORIGIN="$origin" OSTENA_E2E_USERS="$users" OSTENA_E2E_RESULTS="$work/results" \
+    OSTENA_E2E_PSQL="$psql_args" \
     "${ssh_env[@]}" npx --no-install playwright test "$@"
 ) || status=$?
 
