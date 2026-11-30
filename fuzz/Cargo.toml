@@ -219,6 +219,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rdp_cliprdr"
+path = "fuzz_targets/rdp_cliprdr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "rdp_egfx"
 path = "fuzz_targets/rdp_egfx.rs"
 test = false
