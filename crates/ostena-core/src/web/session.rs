@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 
 use super::WebError;
 use super::gateway::{GatewayStream, Relayed};
-use super::sso::{self, Callback};
+use super::sso::{self, Callback, SamlPost};
 use crate::api::ApiError;
 
 /// Name of the session cookie. The `__Host-` prefix makes the browser
@@ -131,6 +131,10 @@ pub struct SessionRecord {
     pub second_factor_pending: bool,
     /// The identity provider that opened the session, if any.
     pub identity_source: Option<String>,
+    /// The subject at that provider (`sub`, `NameID`).
+    pub idp_subject: Option<String>,
+    /// The session at that provider (`sid`, `SessionIndex`), if given.
+    pub idp_session: Option<String>,
 }
 
 impl SessionRecord {
@@ -368,6 +372,43 @@ pub trait WebBackend: Send + Sync + 'static {
         std::future::ready(Err(sso::unknown_source()))
     }
 
+    /// Starts a login at the SAML provider `source` for the browser whose
+    /// SAML flow cookie holds `browser`: the URL of the provider (the
+    /// request by HTTP-Redirect). A store without providers refuses
+    /// (`SSO-E001`).
+    fn saml_start(
+        &self,
+        source: &str,
+        browser: &SecretBytes,
+        origin: &str,
+    ) -> impl Future<Output = Result<String, WebError>> + Send {
+        let _ = (source, browser, origin);
+        std::future::ready(Err(sso::unknown_source()))
+    }
+
+    /// A response posted to the assertion consumer service: its provider
+    /// found by its `Issuer`, the flow of the browser consumed (or the
+    /// response admitted as unsolicited), the assertion checked and
+    /// applied, and a browser session opened as by [`Self::sso_callback`].
+    fn saml_acs(
+        &self,
+        post: SamlPost<'_>,
+    ) -> impl Future<Output = Result<SessionRecord, WebError>> + Send {
+        let _ = post;
+        std::future::ready(Err(sso::unknown_source()))
+    }
+
+    /// A logout request posted by a SAML provider: the sessions it names
+    /// are revoked; where to send the browser (the answer of the core to
+    /// the provider, or the portal).
+    fn saml_logout(
+        &self,
+        post: SamlPost<'_>,
+    ) -> impl Future<Output = Result<String, WebError>> + Send {
+        let _ = post;
+        std::future::ready(Err(sso::unknown_source()))
+    }
+
     /// A back-channel logout of the provider `source`: the sessions of the
     /// subject or provider session of `token` are revoked.
     fn sso_backchannel_logout(
@@ -437,6 +478,8 @@ mod tests {
             user_active: true,
             second_factor_pending: false,
             identity_source: None,
+            idp_subject: None,
+            idp_session: None,
         }
     }
 

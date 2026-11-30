@@ -20,6 +20,7 @@ pub mod federated;
 pub mod https;
 pub mod kerberos;
 pub mod oidc;
+pub mod saml;
 pub mod sync;
 
 use std::path::Path;

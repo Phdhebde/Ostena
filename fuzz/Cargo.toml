@@ -278,3 +278,10 @@ path = "fuzz_targets/oidc_jwks.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "saml_xml"
+path = "fuzz_targets/saml_xml.rs"
+test = false
+doc = false
+bench = false

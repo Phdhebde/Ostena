@@ -128,7 +128,7 @@ fn codes_are_stable_and_unique() {
         "CFG-P010", "CFG-V011", "CFG-V012", "CFG-V013", "CFG-V014", "CFG-P011", "CFG-P012",
         "CFG-P014", "CFG-V015", "CFG-V016", "CFG-V017", "CFG-P015", "CFG-P016", "CFG-V018",
         "CFG-P017", "CFG-V019", "CFG-P018", "CFG-P019", "CFG-V020", "CFG-P020", "CFG-P021",
-        "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025",
+        "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -2029,6 +2029,119 @@ fn oidc_providers_are_read_with_safe_defaults() {
     assert!(entra.require_group);
     assert_eq!((entra.clock_skew_secs, entra.connect_timeout_secs), (60, 5));
     assert_eq!(entra.tls_min_version, DirectoryTlsVersion::Tls13);
+}
+
+const SAML: &str = r#"
+[[core.identity.saml]]
+name = "adfs"
+label = "Annuaire de l'entreprise"
+idp_entity_id = "https://sts.corp.example/adfs/services/trust"
+sso_url = "https://sts.corp.example/adfs/ls/"
+slo_url = "https://sts.corp.example/adfs/ls/?wa=wsignout1.0"
+idp_certificate = "/etc/ostena/adfs-signing.pem"
+groups_attribute = "http://schemas.xmlsoap.org/claims/Group"
+strong_authn_contexts = ["urn:oasis:names:tc:SAML:2.0:ac:classes:MultiFactor"]
+
+[[core.identity.saml.groups]]
+claim = "Ostena-Admins"
+group = "admins"
+"#;
+
+#[test]
+fn saml_providers_are_read_with_safe_defaults() {
+    let c = with_oidc(SAML);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    assert_eq!(provider_tolerated(&c), Vec::new());
+    let identity = c.core.unwrap().identity.unwrap();
+    let adfs = &identity.saml[0];
+    assert_eq!(adfs.algorithms, ["ES256"]);
+    assert!(adfs.require_group && !adfs.allow_idp_initiated);
+    assert_eq!(adfs.username_attribute, None);
+    assert_eq!(adfs.clock_skew_secs, 60);
+    assert_eq!(identity.source_names().last(), Some("adfs"));
+}
+
+#[test]
+fn saml_providers_are_checked() {
+    for (from, to) in [
+        ("sso_url = \"https://", "sso_url = \"http://"),
+        ("slo_url = \"https://", "slo_url = \"ftp://"),
+        ("name = \"adfs\"", "name = \"corp\""),
+        ("name = \"adfs\"", "name = \"local\""),
+        (
+            "groups_attribute = \"http://schemas.xmlsoap.org/claims/Group\"",
+            "",
+        ),
+        (
+            "strong_authn_contexts",
+            "algorithms = [\"PS256\"]\nstrong_authn_contexts",
+        ),
+        (
+            "strong_authn_contexts",
+            "clock_skew_secs = 301\nstrong_authn_contexts",
+        ),
+    ] {
+        let text = SAML.replace(from, to);
+        assert_ne!(text, SAML, "{from}");
+        assert_eq!(
+            core_codes(&with_oidc(&text)),
+            vec![Code::CoreIdentity],
+            "{to}"
+        );
+    }
+    let twice = format!(
+        "{SAML}{}",
+        SAML.replace("name = \"adfs\"", "name = \"adfs2\"")
+    );
+    assert_eq!(core_codes(&with_oidc(&twice)), vec![Code::CoreIdentity]);
+    let without_web = core_with(&format!("{LOGIN}{IDENTITY}{SAML}"));
+    assert!(core_codes(&without_web).contains(&Code::CoreIdentity));
+}
+
+/// The flow initiated by the provider: refused in production without a
+/// justification, logged at every start with one.
+#[test]
+fn p026_idp_initiated_needs_a_justification() {
+    let text = SAML.replace(
+        "strong_authn_contexts",
+        "allow_idp_initiated = true\nstrong_authn_contexts",
+    );
+    let c = with_oidc(&text);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), vec![Code::IdpInitiated]);
+    let short = text.replace(
+        "strong_authn_contexts",
+        "idp_initiated_justification = \"portail\"\nstrong_authn_contexts",
+    );
+    assert_eq!(
+        production_codes(&with_oidc(&short)),
+        vec![Code::IdpInitiated]
+    );
+    let justified = text.replace(
+        "strong_authn_contexts",
+        "idp_initiated_justification = \"lanceur d'applications de l'IdP\"\nstrong_authn_contexts",
+    );
+    let c = with_oidc(&justified);
+    assert_eq!(production_codes(&c), Vec::new());
+    let waived = provider_tolerated(&c);
+    assert_eq!(
+        waived.iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::IdpInitiated]
+    );
+    assert!(waived[0].message.contains("lanceur d'applications"));
+    assert_eq!(Code::IdpInitiated.as_str(), "CFG-P026");
+    assert!(Code::IdpInitiated.is_weakening());
+    let rsa = SAML.replace(
+        "strong_authn_contexts",
+        "algorithms = [\"ES256\", \"RS256\"]\nstrong_authn_contexts",
+    );
+    let waived = provider_tolerated(&with_oidc(&rsa));
+    assert_eq!(
+        waived.iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::IdentityRsaAssertions]
+    );
+    assert!(waived[0].message.contains("« adfs »"));
 }
 
 /// RSA tokens: a deviation tolerated per provider, logged at every start.

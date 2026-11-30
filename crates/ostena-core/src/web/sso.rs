@@ -1,12 +1,15 @@
 //! The federated logins of the portal (ADR-0021, sources fédérées): the
-//! routes of the OIDC flow, the back-channel logout and the second factor
-//! of a session opened by a provider.
+//! routes of the OIDC and SAML flows, the propagated logouts and the second
+//! factor of a session opened by a provider.
 //!
 //! The flow cookie `__Host-ostena_sso` holds 256 random bits for the
 //! browser, like the session cookie, but `SameSite=Lax`: the provider sends
 //! the browser back by a top-level navigation from its own site. The store
 //! keeps only its SHA-256; the PKCE verifier and the nonce are derived from
-//! it ([`crate::identity::oidc::flow_secrets`]).
+//! it ([`crate::identity::oidc::flow_secrets`]). A SAML provider sends the
+//! browser back by a cross-site `POST`, which carries no `Lax` cookie: its
+//! flow cookie `__Host-ostena_saml` is `SameSite=None`, and the `ID` of the
+//! request is derived from it ([`crate::identity::saml::request_id`]).
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -33,6 +36,11 @@ pub const FLOW_SECS: u64 = crate::identity::oidc::FLOW_SECS;
 const MAX_QUERY: usize = 8 * 1024;
 /// Longest body of a back-channel logout (`logout_token=…`).
 pub const MAX_LOGOUT_BODY: usize = ostena_authn::jose::MAX_JWS + 64;
+/// Name of the flow cookie of a SAML login.
+pub const SAML_FLOW_COOKIE: &str = "__Host-ostena_saml";
+/// Longest form posted by a SAML provider (`SAMLResponse=…`, the base64
+/// partly percent-encoded, and `RelayState`).
+pub const MAX_SAML_BODY: usize = 2 * ostena_authn::saml::MAX_MESSAGE + 1024;
 
 /// The generic label of a code, told to the browser; the detail goes to
 /// the audit chain and the logs only.
@@ -93,6 +101,49 @@ pub fn clear_flow_cookie() -> String {
     format!("{FLOW_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0")
 }
 
+/// The `Set-Cookie` value of a SAML flow cookie: `SameSite=None`, since
+/// the response comes back by a cross-site `POST`; never to scripts, ten
+/// minutes.
+pub fn set_saml_flow_cookie(value: &str) -> String {
+    format!(
+        "{SAML_FLOW_COOKIE}={value}; Path=/; Secure; HttpOnly; SameSite=None; Max-Age={FLOW_SECS}"
+    )
+}
+
+/// The `Set-Cookie` value that removes the SAML flow cookie.
+pub fn clear_saml_flow_cookie() -> String {
+    format!("{SAML_FLOW_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=None; Max-Age=0")
+}
+
+/// A SAML message posted to the core by the browser.
+pub struct SamlPost<'a> {
+    /// The message, base64-decoded.
+    pub message: Vec<u8>,
+    /// The `RelayState`, if any.
+    pub relay_state: Option<&'a str>,
+    /// The secret of the SAML flow cookie, if the browser presented one.
+    pub browser: Option<SecretBytes>,
+    /// The SHA-256 of the session cookie to open.
+    pub cookie_sha256: [u8; 32],
+    /// The source the session is bound to.
+    pub client: IpAddr,
+    /// Longest browser session, seconds.
+    pub session_secs: u64,
+    /// The origin of the portal.
+    pub origin: &'a str,
+    /// The peer.
+    pub peer: SocketAddr,
+}
+
+impl std::fmt::Debug for SamlPost<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SamlPost")
+            .field("bytes", &self.message.len())
+            .field("peer", &self.peer)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A login at a provider coming back to the core.
 pub struct Callback<'a> {
     /// The `state`: the flow.
@@ -145,23 +196,137 @@ fn add_cookie(response: &mut Response<Full<Bytes>>, cookie: &str) {
     }
 }
 
-/// `GET /api/v1/sso/oidc/start?source=…`: a flow cookie, then `303` to the
+/// `GET /api/v1/sso/oidc/start?source=…` and `GET
+/// /api/v1/sso/saml/start?source=…`: a flow cookie, then `303` to the
 /// provider.
 pub(super) async fn start<B: WebBackend>(
     c: &Context<'_, B>,
+    saml: bool,
 ) -> Result<Response<Full<Bytes>>, WebError> {
     c.admit()?;
     let fields = query(c)?;
     let source = ostena_authn::form::get(&fields, "source").unwrap_or("");
     let (cookie, browser) = new_flow_cookie()?;
-    let url = c
-        .shared
-        .backend
-        .sso_start(source, &browser, &c.shared.settings.origin)
-        .await?;
+    let origin = &c.shared.settings.origin;
+    let backend = &c.shared.backend;
+    let (url, set) = if saml {
+        let url = backend.saml_start(source, &browser, origin).await?;
+        (url, set_saml_flow_cookie(&cookie))
+    } else {
+        let url = backend.sso_start(source, &browser, origin).await?;
+        (url, set_flow_cookie(&cookie))
+    };
     let mut response = see_other(&url);
-    add_cookie(&mut response, &set_flow_cookie(&cookie));
+    add_cookie(&mut response, &set);
     Ok(response)
+}
+
+/// The SAML message of a form posted by the browser: `SAMLResponse` or
+/// `SAMLRequest`, base64-decoded, with its `RelayState`.
+fn saml_form<'f, B>(
+    c: &'f Context<'_, B>,
+    form: &'f [(String, String)],
+    field: &str,
+    cookie_sha256: [u8; 32],
+) -> Result<SamlPost<'f>, WebError>
+where
+    B: WebBackend,
+{
+    let message = ostena_authn::form::get(form, field)
+        .ok_or_else(|| sso_refusal(SsoCode::Malformed, "message SAML absent"))?;
+    let message = ostena_authn::saml::decode_field(message)
+        .map_err(|e| sso_refusal(SsoCode::Malformed, &e.to_string()))?;
+    Ok(SamlPost {
+        message,
+        relay_state: ostena_authn::form::get(form, "RelayState"),
+        browser: session::cookie_secret(c.headers, SAML_FLOW_COOKIE)
+            .map(|raw| SecretBytes::from(raw.to_vec())),
+        cookie_sha256,
+        client: source_of(c.peer.ip()),
+        session_secs: c.shared.settings.session_secs,
+        origin: &c.shared.settings.origin,
+        peer: c.peer,
+    })
+}
+
+fn sso_refusal(code: SsoCode, detail: &str) -> WebError {
+    refused(&SsoError::new(code, detail))
+}
+
+/// The fields of a form body (`application/x-www-form-urlencoded`).
+fn form_body(
+    headers: &hyper::HeaderMap,
+    body: &[u8],
+    max: usize,
+) -> Result<Vec<(String, String)>, WebError> {
+    let bad = || sso_refusal(SsoCode::Malformed, "formulaire attendu");
+    if !super::content_type_is(headers, &["application/x-www-form-urlencoded"]) {
+        return Err(bad());
+    }
+    let text = std::str::from_utf8(body).map_err(|_| bad())?;
+    ostena_authn::form::parse(text, max).map_err(|_| bad())
+}
+
+/// `POST /api/v1/sso/saml/acs` (HTTP-POST binding): always `303`, as the
+/// OIDC callback; the SAML flow cookie is removed either way.
+pub(super) async fn saml_acs<B: WebBackend>(
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Response<Full<Bytes>> {
+    let outcome = async {
+        c.admit()?;
+        let form = form_body(c.headers, body, MAX_SAML_BODY)?;
+        let (cookie, digest) = session::new_cookie()?;
+        let post = saml_form(c, &form, "SAMLResponse", digest)?;
+        c.shared.backend.saml_acs(post).await?;
+        Ok::<_, WebError>(cookie)
+    }
+    .await;
+    let mut response = match &outcome {
+        Ok(cookie) => {
+            let mut response = see_other("/?sso=ok");
+            add_cookie(&mut response, &session::set_cookie(cookie));
+            response
+        }
+        Err(e) => see_other(&format!("/?sso_error={}", e.code())),
+    };
+    add_cookie(&mut response, &clear_saml_flow_cookie());
+    response
+}
+
+/// `POST /api/v1/sso/saml/slo` (HTTP-POST binding): a logout request of
+/// the provider revokes the sessions it names, then `303` to the provider
+/// with the answer of the core; the answer of the provider to a logout
+/// request of the core, `303` to the portal. A refusal is `303` to the
+/// portal with its code.
+pub(super) async fn saml_slo<B: WebBackend>(
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Response<Full<Bytes>> {
+    let outcome = async {
+        c.admit()?;
+        let form = form_body(c.headers, body, MAX_SAML_BODY)?;
+        if ostena_authn::form::get(&form, "SAMLRequest").is_none() {
+            // The answer to a logout of the core: the session is already
+            // closed here, nothing to check.
+            return Ok("/".to_owned());
+        }
+        let post = saml_form(c, &form, "SAMLRequest", [0; 32])?;
+        c.shared.backend.saml_logout(post).await
+    }
+    .await;
+    match outcome {
+        Ok(location) => see_other(&location),
+        Err(e) => see_other(&format!("/?sso_error={}", e.code())),
+    }
+}
+
+/// `GET /api/v1/sso/saml/slo` (HTTP-Redirect binding): the answer of the
+/// provider to a logout of the core, `303` to the portal. A logout request
+/// of the provider by this binding (signed in the query, compressed) is not
+/// supported: the provider sends it by `POST`.
+pub(super) fn saml_slo_return() -> Response<Full<Bytes>> {
+    see_other("/")
 }
 
 /// `GET /api/v1/sso/oidc/callback`: always `303`, to the portal with the
