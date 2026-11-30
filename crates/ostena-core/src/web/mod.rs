@@ -50,6 +50,7 @@ use hyper::header::{
 };
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use ostena_common::api::device::{DeviceDecisionRequest, DeviceLookupRequest};
 use ostena_common::api::web::{
     AccessRequest, ErrorBody, LogoutRedirect, NegotiateRequest, ReauthenticateRequest,
     RevokeRequest, SessionRequest, WireError,
@@ -1002,6 +1003,31 @@ fn with_cookie(mut response: Response<Full<Bytes>>, cookie: &str) -> Response<Fu
     response
 }
 
+/// `POST /api/v1/session`: the two factors, then a new browser session.
+async fn login<B: WebBackend>(
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let idle = c.shared.settings.idle_secs;
+    c.admit()?;
+    let mut request = SessionRequest::parse(body).map_err(|e| WebError::body(&e))?;
+    webauthn::bind(request.webauthn.as_mut(), c.headers);
+    let (cookie, digest) = session::new_cookie()?;
+    let record = c
+        .shared
+        .backend
+        .open(
+            request,
+            digest,
+            source_of(c.peer.ip()),
+            c.shared.settings.session_secs,
+            c.peer,
+        )
+        .await?;
+    let response = json(StatusCode::OK, &record.info(idle));
+    Ok(with_cookie(response, &session::set_cookie(&cookie)))
+}
+
 async fn run<B: WebBackend>(
     route: &Route,
     c: Context<'_, B>,
@@ -1012,25 +1038,7 @@ async fn run<B: WebBackend>(
         Handler::Portal => serve_portal(&c.shared.settings, &Method::GET, "/", c.headers),
         Handler::Health => Ok(empty(StatusCode::NO_CONTENT)),
         Handler::CspReport => csp_report(&c, body),
-        Handler::Login => {
-            c.admit()?;
-            let mut request = SessionRequest::parse(body).map_err(|e| WebError::body(&e))?;
-            webauthn::bind(request.webauthn.as_mut(), c.headers);
-            let (cookie, digest) = session::new_cookie()?;
-            let record = c
-                .shared
-                .backend
-                .open(
-                    request,
-                    digest,
-                    source_of(c.peer.ip()),
-                    c.shared.settings.session_secs,
-                    c.peer,
-                )
-                .await?;
-            let response = json(StatusCode::OK, &record.info(idle));
-            Ok(with_cookie(response, &session::set_cookie(&cookie)))
-        }
+        Handler::Login => login(&c, body).await,
         Handler::Negotiate => negotiate(&c, body).await,
         Handler::WhoAmI => Ok(json(StatusCode::OK, &c.session()?.info(idle))),
         Handler::Logout => logout(&c).await,
@@ -1083,6 +1091,8 @@ async fn run<B: WebBackend>(
                 .await?;
             Ok(json(StatusCode::OK, &grant))
         }
+        Handler::DeviceLookup => device(&c, body, false).await,
+        Handler::DeviceDecision => device(&c, body, true).await,
         Handler::Catalog | Handler::AccessSessions => portal_view(route.handler, &c).await,
         Handler::RevokeLoginSession => {
             let request = RevokeRequest::parse(body).map_err(|e| WebError::body(&e))?;
@@ -1104,6 +1114,36 @@ async fn run<B: WebBackend>(
                 })
             }
         }
+    }
+}
+
+/// `POST /api/v1/device/lookup` and, if `decide`, `/api/v1/device/decision`.
+async fn device<B: WebBackend>(
+    c: &Context<'_, B>,
+    body: &[u8],
+    decide: bool,
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let backend = &c.shared.backend;
+    let info = if decide {
+        let request = DeviceDecisionRequest::parse(body).map_err(|e| WebError::body(&e))?;
+        backend
+            .device_decide(c.session()?, &request, c.peer)
+            .await?
+    } else {
+        let request = DeviceLookupRequest::parse(body).map_err(|e| WebError::body(&e))?;
+        backend
+            .device_lookup(c.session()?, &request.user_code)
+            .await?
+    };
+    Ok(json(StatusCode::OK, &info))
+}
+
+/// `404` `WEB-E005` for a user code unknown, expired or already decided.
+pub(crate) fn device_unknown() -> WebError {
+    WebError {
+        status: StatusCode::NOT_FOUND,
+        code: WebCode::NotFound.as_str(),
+        message: "code de poste inconnu, expiré ou déjà utilisé".into(),
     }
 }
 

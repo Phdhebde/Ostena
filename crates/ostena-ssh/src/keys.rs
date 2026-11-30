@@ -113,6 +113,16 @@ pub fn public_line(key: &VerifyingKey, comment: &str) -> String {
     }
 }
 
+/// The fingerprint of `key` as `ssh-keygen -l` shows it: `SHA256:` and
+/// the SHA-256 of its blob in base64 without padding.
+pub fn fingerprint(key: &VerifyingKey) -> String {
+    let digest = ostena_crypto::sha256::digest(&public_blob(&key.to_bytes()));
+    format!(
+        "SHA256:{}",
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(digest)
+    )
+}
+
 /// The key of an OpenSSH public key line `ecdsa-sha2-nistp256 AAAA…
 /// [comment]` (an `ssh_host_ecdsa_key.pub` file), if it is one: of the
 /// frozen type, its blob canonical, its point on the curve.
@@ -361,3 +371,19 @@ pub fn load(file: &SecretBytes) -> Result<russh::keys::PrivateKey, KeyError> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod fingerprint_tests {
+    use super::*;
+
+    #[test]
+    fn fingerprints_read_as_ssh_keygen_shows_them() {
+        // `ssh-keygen -lf` on this public key line prints this fingerprint.
+        let line = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJ7MTGfGyGhxdLrXiJCoM6O3F4fkdl2dJkLBQoYmSwjkMIKPtU0atM5hAU6RxrIjVNDCvNpXAqLRw4QnHGfWofQ=";
+        let key = parse_public_line(line).expect("key line");
+        assert_eq!(
+            fingerprint(&key),
+            "SHA256:wXZfSs32vj9zZtmSLU3xpoLs33+ZSnjntR8MnfzDEtc"
+        );
+    }
+}

@@ -46,7 +46,7 @@ pub enum WireError {
     Field(&'static str, &'static str),
 }
 
-fn parse_json<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, WireError> {
+pub(super) fn parse_json<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, WireError> {
     if body.len() > MAX_BODY {
         return Err(WireError::TooLarge);
     }

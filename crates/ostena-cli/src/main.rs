@@ -100,6 +100,7 @@ enum ConfigCommand {
 
 /// `ostena login`.
 #[derive(Debug, clap::Args)]
+#[allow(clippy::struct_excessive_bools, reason = "independent flags of clap")]
 struct LoginArgs {
     /// The core, host:port (port 8445 if left out). Remembered.
     #[arg(long)]
@@ -124,8 +125,13 @@ struct LoginArgs {
     install_include: bool,
     /// Read the password, then the TOTP code, from standard input, one
     /// line each (scripts).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "device")]
     stdin: bool,
+    /// Confirm the login in the portal with a code shown here (RFC 8628),
+    /// instead of typing the password and the TOTP code: for the users who
+    /// sign in to the portal with Kerberos.
+    #[arg(long)]
+    device: bool,
 }
 
 impl From<LoginArgs> for login::Options {
@@ -138,7 +144,13 @@ impl From<LoginArgs> for login::Options {
             dir: a.dir,
             replace_root: a.replace_root,
             install_include: a.install_include,
-            stdin: a.stdin,
+            factors: if a.device {
+                login::Factors::Device
+            } else if a.stdin {
+                login::Factors::Stdin
+            } else {
+                login::Factors::Prompt
+            },
         }
     }
 }

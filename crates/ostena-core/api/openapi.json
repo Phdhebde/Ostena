@@ -1101,6 +1101,89 @@
           }
         }
       }
+    },
+    "/api/v1/device/lookup": {
+      "post": {
+        "operationId": "lookupDevice",
+        "summary": "Montre l'autorisation de poste en attente d'un code (ostena login --device).",
+        "description": "Le portail affiche l'adresse du poste et l'empreinte de sa clé de session pour que l'utilisateur les compare à ce que son terminal affiche, avant d'approuver. Rien n'est changé ni enregistré. Au plus 5 codes essayés par utilisateur, puis un toutes les 30 s (avec les décisions).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceLookupRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "L'autorisation de poste.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "404": {
+            "$ref": "#/components/responses/DeviceUnknown"
+          },
+          "429": {
+            "$ref": "#/components/responses/DeviceRateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/device/decision": {
+      "post": {
+        "operationId": "decideDevice",
+        "summary": "Approuve ou refuse une autorisation de poste (RFC 8628).",
+        "description": "Exige une authentification de moins de 5 minutes (WEB-E007). Approuvée, l'autorisation ouvre au prochain appel du poste une session de connexion de l'utilisateur pour la clé publique donnée par le poste, une seule fois (login.succeeded, auth_method = device). Enregistrements device.approved (accordant) et device.denied (protecteur).",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceDecisionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "L'autorisation de poste.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "404": {
+            "$ref": "#/components/responses/DeviceUnknown"
+          },
+          "429": {
+            "$ref": "#/components/responses/DeviceRateLimited"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1315,6 +1398,26 @@
       },
       "WebAuthnUnavailable": {
         "description": "WAN-E006 : WebAuthn inactif sur ce core, authentificateur déjà enregistré, ou 16 authentificateurs déjà actifs.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "DeviceUnknown": {
+        "description": "WEB-E005 : code de poste inconnu, expiré ou déjà décidé.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "DeviceRateLimited": {
+        "description": "AUTH-E002 : plus de 5 codes essayés par cet utilisateur, puis un toutes les 30 s.",
         "content": {
           "application/json": {
             "schema": {
@@ -2588,6 +2691,96 @@
           },
           {
             "sessions": []
+          }
+        ]
+      },
+      "DeviceLookupRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "user_code"
+        ],
+        "properties": {
+          "user_code": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 32,
+            "description": "Le code affiché par ostena login --device : 8 lettres de BCDFGHJKLMNPQRSTVWXZ ; la casse, les espaces et les tirets sont ignorés."
+          }
+        },
+        "examples": [
+          {
+            "user_code": "BCDF-GHJK"
+          }
+        ]
+      },
+      "DeviceDecisionRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "user_code",
+          "approve"
+        ],
+        "properties": {
+          "user_code": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 32,
+            "description": "Le code affiché par ostena login --device : 8 lettres de BCDFGHJKLMNPQRSTVWXZ ; la casse, les espaces et les tirets sont ignorés."
+          },
+          "approve": {
+            "type": "boolean",
+            "description": "true approuve, false refuse."
+          }
+        },
+        "examples": [
+          {
+            "user_code": "BCDF-GHJK",
+            "approve": true
+          }
+        ]
+      },
+      "DeviceInfo": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "user_code",
+          "client_addr",
+          "requested_at",
+          "expires_at",
+          "key_fingerprint"
+        ],
+        "properties": {
+          "user_code": {
+            "type": "string",
+            "description": "Le code, sous la forme BCDF-GHJK."
+          },
+          "client_addr": {
+            "type": "string",
+            "description": "L'adresse IP d'où le poste a demandé le code, vue par le core."
+          },
+          "requested_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Demande, secondes Unix."
+          },
+          "expires_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Expiration du code, secondes Unix (10 minutes après la demande)."
+          },
+          "key_fingerprint": {
+            "type": "string",
+            "description": "Empreinte de la clé de session du poste, comme ssh-keygen -l l'affiche (SHA256:…) : ostena login --device l'affiche aussi."
+          }
+        },
+        "examples": [
+          {
+            "user_code": "BCDF-GHJK",
+            "client_addr": "192.0.2.10",
+            "requested_at": 1796040000,
+            "expires_at": 1796040600,
+            "key_fingerprint": "SHA256:wXZfSs32vj9zZtmSLU3xpoLs33+ZSnjntR8MnfzDEtc"
           }
         ]
       }

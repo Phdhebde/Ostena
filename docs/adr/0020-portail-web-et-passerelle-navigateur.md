@@ -353,6 +353,8 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 | `GET /api/v1/openapi.json` | session | le document embarqué |
 | `GET /api/v1/login-sessions` | rôle `admin` | sessions de connexion actives, des deux canaux |
 | `DELETE /api/v1/login-sessions/{id}` | rôle `admin`, authentification récente | révocation, idempotente ; `404` `WEB-E005` pour une session inconnue |
+| `POST /api/v1/device/lookup` | session | l'autorisation de poste en attente d'un code utilisateur (`ostena login --device`, ADR-0021) : adresse du poste, empreinte de sa clé ; `404` `WEB-E005` si inconnue, expirée ou décidée ; 5 codes par utilisateur, puis un toutes les 30 s |
+| `POST /api/v1/device/decision` | session, authentification récente | approuve ou refuse cette autorisation (ADR-0021) |
 
 **Rôles.** La table `user_role` porte les rôles du portail ; seul `admin` existe. `ostena core user role-grant <nom> admin` et `role-revoke` les administrent, avec `user.role_granted` (accordant) et `user.role_revoked` (protecteur) dans la chaîne d'audit.
 
@@ -527,7 +529,7 @@ La PR 16 est livrée en deux parties : l'API et le portail de l'utilisateur, lan
 
 **Portail.**
 - Après la connexion, le **catalogue** est la page d'accueil : un tableau (ressource, compte, accès, fin de l'autorisation) ; le bouton « Terminal SSH » de la ligne ouvre la session, d'où le **lancement en deux clics** (connexion, puis le bouton). La saisie libre de la ressource et du compte disparaît. Les protocoles que le portail ne sert pas encore sont indiqués « client natif ». Un refus est annoncé sous la ligne (`role="alert"`, lié au bouton).
-- **Navigation** : `<nav>` (« Catalogue », « Mes sessions »), adresses `#catalog` et `#sessions`, page courante marquée par `aria-current`, par la graisse et un trait (pas par la couleur seule) ; le focus va au titre de la page ouverte, et au titre du catalogue au retour d'un terminal.
+- **Navigation** : `<nav>` (« Catalogue », « Mes sessions », « Autoriser un poste » pour `ostena login --device`, ADR-0021), adresses `#catalog`, `#sessions` et `#device`, page courante marquée par `aria-current`, par la graisse et un trait (pas par la couleur seule) ; le focus va au titre de la page ouverte, et au titre du catalogue au retour d'un terminal.
 - **Fin de la session du portail** : toute réponse `WEB-E001` (expirée, révoquée) ramène à la page de connexion, qui l'annonce et place le focus sur l'identifiant. Le portail vérifie aussi la session toutes les 30 s et au retour de l'onglet, en tâche de fond (`X-Ostena-Background`, ce n'est pas une activité), sauf pendant un terminal, que le core coupe lui-même.
 - **Langues** : français par défaut, anglais. Les catalogues sont des objets TypeScript (`src/locales/fr.ts`, la référence ; `en.ts` est typé `Record<Key, string>`, si bien qu'une clé manquante ou en trop fait échouer `svelte-check`). Pas de bibliothèque : remplacement de `{nom}`, `Intl.DateTimeFormat` pour les dates. Les codes d'erreur sont traduits et toujours affichés. Les noms de langue du menu portent leur propre `lang`.
 - **Écart** (§ 5) : la préférence de langue est **locale au navigateur** (`ostena.lang`, appliquée avant l'affichage par `theme.js`, qui pose `<html lang>`), puis la langue du navigateur, puis le français ; elle n'est pas enregistrée sur le core. La page de connexion doit choisir avant toute session, et une préférence côté core demanderait une migration et une route de plus pour un gain faible. À reprendre si les postes partagés le demandent.

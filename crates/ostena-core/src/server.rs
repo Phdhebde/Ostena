@@ -609,6 +609,11 @@ async fn start_login(
             web.webauthn_rs256,
         ));
     }
+    // `ostena login --device` is confirmed in the portal, on its device
+    // view: without a portal, `AUTH-E006`.
+    if let Some(web) = &config.web {
+        authenticator = authenticator.with_device_flow(format!("{}/#device", web.origin));
+    }
     let authenticator = Arc::new(authenticator);
     let limits = LoginLimits::from_config(settings);
     let attempts = Arc::new(Attempts::new(limits.attempts_per_minute));

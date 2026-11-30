@@ -241,6 +241,13 @@ event_kinds! {
     /// A WebAuthn authenticator was removed by its user, or disabled by the
     /// core for a signature counter that went back: protective.
     WebAuthnCredentialDisabled => "webauthn.credential_disabled",
+    /// A workstation asked for a device authorization (`ostena login
+    /// --device`, ADR-0021).
+    DeviceRequested => "device.requested",
+    /// A signed-in user approved a device authorization in the portal.
+    DeviceApproved => "device.approved",
+    /// A signed-in user denied a device authorization in the portal.
+    DeviceDenied => "device.denied",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -456,6 +463,8 @@ pub mod field {
     /// A WebAuthn authenticator registered in the core (its UUID, not the
     /// credential ID of the authenticator).
     pub const AUTHENTICATOR_ID: &str = "authenticator_id";
+    /// A device authorization (`ostena login --device`), its identifier.
+    pub const DEVICE_REQUEST: &str = "device_request";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -560,6 +569,7 @@ pub mod field {
         SIGNATURE_ALGORITHM,
         SECOND_FACTOR,
         AUTHENTICATOR_ID,
+        DEVICE_REQUEST,
     ];
 }
 
@@ -729,7 +739,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 88);
+        assert_eq!(names.len(), 91);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

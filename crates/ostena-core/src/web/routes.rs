@@ -113,6 +113,10 @@ pub enum Handler {
     WebAuthnList,
     /// Removes a WebAuthn authenticator.
     WebAuthnDisable,
+    /// The pending device authorization of a user code.
+    DeviceLookup,
+    /// Approves or denies a device authorization.
+    DeviceDecision,
     /// The catalogue of the accesses of the user.
     Catalog,
     /// The sessions of the user.
@@ -334,6 +338,21 @@ pub static ROUTES: &[Route] = &[
             "/api/v1/webauthn/credentials/{id}",
             Access::Session,
             Handler::WebAuthnDisable,
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/device/lookup",
+        Access::Session,
+        Handler::DeviceLookup,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/device/decision",
+            Access::Session,
+            Handler::DeviceDecision,
         )
     },
     route(
