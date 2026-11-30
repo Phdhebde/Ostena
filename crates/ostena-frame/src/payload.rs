@@ -314,6 +314,48 @@ impl DecoderCapabilities {
     }
 }
 
+/// The functions of the right a session serves, announced by the gateway
+/// in its `HelloAck` (v2, RDP, ADR-0019 section 11): the browser uses its
+/// clipboard only for what they allow. The bits are those of the rights of
+/// the grant (ADR-0004).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionFunctions(u32);
+
+impl SessionFunctions {
+    /// Clipboard from the browser to the target (grant bit 0).
+    pub const CLIPBOARD_TO_TARGET: Self = Self(1);
+    /// Clipboard from the target to the browser (grant bit 1).
+    pub const CLIPBOARD_FROM_TARGET: Self = Self(1 << 1);
+    /// Nothing.
+    pub const NONE: Self = Self(0);
+    const KNOWN: u32 = 0b11;
+
+    /// Parses a bit set; `None` for unknown bits.
+    pub const fn from_bits(bits: u32) -> Option<Self> {
+        if bits & !Self::KNOWN == 0 {
+            Some(Self(bits))
+        } else {
+            None
+        }
+    }
+
+    /// Raw bits.
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Whether every bit of `other` is set.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Both sets.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
 /// What a graphics message carries (v2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphicsKind {
@@ -396,7 +438,7 @@ pub enum Payload<'a> {
     HelloAck {
         /// Version.
         version: u8,
-        /// Capability bit set (reserved, 0 in v1).
+        /// Capability bit set: the [`SessionFunctions`] bits (v2), 0 in v1.
         capabilities: u32,
     },
     /// Orderly close.
@@ -468,6 +510,9 @@ pub enum Payload<'a> {
         /// Data (0 to 16 KiB per fragment).
         data: Opaque<'a>,
     },
+    /// Clipboard text fragment (v2): UTF-8, checked once the message is
+    /// whole (a character may straddle two fragments).
+    ClipboardText(Opaque<'a>),
     /// File transfer announcement.
     FileOffer {
         /// Transfer identifier.
@@ -575,7 +620,7 @@ const fn fixed_len(t: FrameType) -> usize {
         FrameType::Pointer | FrameType::Touch | FrameType::DisplayUpdate => 9,
         FrameType::DisplaySize | FrameType::ResizeRequest | FrameType::FileCancel => 6,
         FrameType::ClipboardData | FrameType::GraphicsPdu => 1,
-        FrameType::TerminalInput | FrameType::TerminalOutput => 0,
+        FrameType::TerminalInput | FrameType::TerminalOutput | FrameType::ClipboardText => 0,
         FrameType::FileOffer => 13,
         FrameType::FileChunk => 12,
         FrameType::FileEnd => 36,
@@ -625,6 +670,7 @@ impl<'a> Payload<'a> {
             Self::TerminalInput(_) => FrameType::TerminalInput,
             Self::TerminalOutput(_) => FrameType::TerminalOutput,
             Self::TerminalSize(_) => FrameType::TerminalSize,
+            Self::ClipboardText(_) => FrameType::ClipboardText,
         }
     }
 
@@ -650,6 +696,7 @@ impl<'a> Payload<'a> {
                 | FrameType::FileChunk
                 | FrameType::TerminalInput
                 | FrameType::TerminalOutput
+                | FrameType::ClipboardText
         );
         if buf.len() < fixed || (!variable && buf.len() != fixed) {
             return Err(length("longueur de charge utile incorrecte pour le type"));
@@ -679,10 +726,15 @@ impl<'a> Payload<'a> {
                 let version = r.u8();
                 reserved(r.u8() == 0 && r.u16() == 0)?;
                 let capabilities = r.u32();
-                reserved(capabilities == 0)?;
                 if version == 0 || version > 32 {
                     return Err(invalid("version retenue hors bornes"));
                 }
+                // The functions of the session exist from v2 on.
+                reserved(if version < 2 {
+                    capabilities == 0
+                } else {
+                    SessionFunctions::from_bits(capabilities).is_some()
+                })?;
                 Self::HelloAck {
                     version,
                     capabilities,
@@ -911,6 +963,13 @@ impl<'a> Payload<'a> {
                 }
                 Self::TerminalSize(size)
             }
+            FrameType::ClipboardText => {
+                let data = r.rest();
+                if data.len() > MAX_FRAGMENT {
+                    return Err(length("texte de presse-papiers au-delà de 16 Kio"));
+                }
+                Self::ClipboardText(Opaque(data))
+            }
         })
     }
 
@@ -924,7 +983,8 @@ impl<'a> Payload<'a> {
                 | Self::ClipboardData { data, .. }
                 | Self::FileChunk { data, .. }
                 | Self::TerminalInput(data)
-                | Self::TerminalOutput(data) => data.len(),
+                | Self::TerminalOutput(data)
+                | Self::ClipboardText(data) => data.len(),
                 Self::FileOffer { name, .. } => name.as_str().len(),
                 _ => 0,
             }
@@ -1061,7 +1121,7 @@ impl<'a> Payload<'a> {
                 out.extend_from_slice(&observers.to_be_bytes());
                 out.extend_from_slice(&[u8::from(recording), 0]);
             }
-            Self::TerminalInput(data) | Self::TerminalOutput(data) => {
+            Self::TerminalInput(data) | Self::TerminalOutput(data) | Self::ClipboardText(data) => {
                 out.extend_from_slice(data.as_bytes());
             }
             Self::TerminalSize(size) => {
@@ -1140,6 +1200,43 @@ mod tests {
         assert_eq!(format!("{data:?}"), "Opaque(7 octets)");
         let typed = Payload::TerminalInput(Opaque::new(b"hunter2"));
         assert_eq!(format!("{typed:?}"), "TerminalInput(Opaque(7 octets))");
+    }
+
+    #[test]
+    fn clipboard_text_and_session_functions() {
+        // Text up to 16 KiB per fragment, empty admitted (empty clipboard).
+        let text = Payload::parse(FrameType::ClipboardText, "é😀".as_bytes()).unwrap();
+        assert_eq!(text, Payload::ClipboardText(Opaque::new("é😀".as_bytes())));
+        assert!(Payload::parse(FrameType::ClipboardText, &[]).is_ok());
+        assert!(
+            Payload::parse(
+                FrameType::ClipboardText,
+                &alloc::vec![b'a'; MAX_FRAGMENT + 1]
+            )
+            .is_err()
+        );
+        let typed = Payload::ClipboardText(Opaque::new(b"P@ssw0rd"));
+        assert_eq!(format!("{typed:?}"), "ClipboardText(Opaque(8 octets))");
+        // HelloAck: the functions from v2 on, never an unknown bit, 0 in v1.
+        let ack = |version: u8, capabilities: u32| {
+            let mut b = alloc::vec![version, 0, 0, 0];
+            b.extend_from_slice(&capabilities.to_be_bytes());
+            Payload::parse(FrameType::HelloAck, &b).map(|p| match p {
+                Payload::HelloAck {
+                    version,
+                    capabilities,
+                } => (version, capabilities),
+                _ => (0, 0),
+            })
+        };
+        let both =
+            SessionFunctions::CLIPBOARD_TO_TARGET.union(SessionFunctions::CLIPBOARD_FROM_TARGET);
+        assert_eq!(ack(2, both.bits()).unwrap(), (2, 3));
+        assert_eq!(ack(2, 4).unwrap_err().code, Code::Reserved);
+        assert_eq!(ack(1, 1).unwrap_err().code, Code::Reserved);
+        assert!(ack(1, 0).is_ok());
+        assert!(both.contains(SessionFunctions::CLIPBOARD_FROM_TARGET));
+        assert!(!SessionFunctions::NONE.contains(SessionFunctions::CLIPBOARD_TO_TARGET));
     }
 
     #[test]
