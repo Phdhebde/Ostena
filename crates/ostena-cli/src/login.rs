@@ -17,6 +17,12 @@
 //! - `ssh_config`: a fragment to include from `~/.ssh/config`; it includes
 //!   `ssh_hosts`, the aliases written by `ostena config ssh` (`hosts`).
 //!
+//! `ostena login --device` (RFC 8628) asks for no factor: the core gives a
+//! user code, shown with the portal address and the fingerprint of the new
+//! key; the user signs in to the portal, checks the fingerprint and
+//! approves, and the next poll gets the certificate. It serves the users
+//! whose factors only the portal takes (a Kerberos ticket).
+//!
 //! `ostena logout` closes the session on the core with a request signed by
 //! the session key, then deletes the key and the certificate.
 
@@ -32,6 +38,10 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
+use ostena_common::api::device::{
+    DEVICE_AUTHORIZE_PATH, DEVICE_TOKEN_PATH, DeviceAuthorizeRequest, DeviceAuthorizeResponse,
+    DeviceTokenRequest,
+};
 use ostena_common::api::login::{
     self, ErrorResponse, LOGIN_PATH, LOGOUT_PATH, LoginRequest, LoginResponse, LogoutRequest,
 };
@@ -112,8 +122,20 @@ pub(crate) struct Options {
     pub(crate) replace_root: bool,
     /// Add `Include` of the fragment at the top of `~/.ssh/config`.
     pub(crate) install_include: bool,
-    /// Read the password and the code from standard input, one line each.
-    pub(crate) stdin: bool,
+    /// How the user proves who they are.
+    pub(crate) factors: Factors,
+}
+
+/// How `ostena login` gets the factors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Factors {
+    /// The password without echo, then the TOTP code, on the terminal.
+    #[default]
+    Prompt,
+    /// The password and the code from standard input, one line each.
+    Stdin,
+    /// A device code confirmed in the portal (RFC 8628).
+    Device,
 }
 
 /// `config.toml`.
@@ -121,7 +143,9 @@ pub(crate) struct Options {
 #[serde(deny_unknown_fields)]
 struct Settings {
     core: String,
-    user: String,
+    /// Absent after a first `ostena login --device` without `--user`.
+    #[serde(default)]
+    user: Option<String>,
 }
 
 impl Settings {
@@ -129,11 +153,13 @@ impl Settings {
     /// spares the serializer of the `toml` crate.
     fn to_toml(&self) -> String {
         let quote = |s: &str| serde_json::Value::from(s).to_string();
-        format!(
-            "# Écrit par ostena login.\ncore = {}\nuser = {}\n",
-            quote(&self.core),
-            quote(&self.user)
-        )
+        let mut text = format!("# Écrit par ostena login.\ncore = {}\n", quote(&self.core));
+        if let Some(user) = &self.user {
+            text.push_str("user = ");
+            text.push_str(&quote(user));
+            text.push('\n');
+        }
+        text
     }
 }
 
@@ -369,17 +395,22 @@ fn resolve(
             LoginError::Usage("première connexion : précisez --core hôte:port et --root".into())
         })?;
     split_address(&core)?;
+    // Directory names are typed as they are written there (ADR-0021).
     let user = options
         .user
         .clone()
-        .or_else(|| saved.as_ref().map(|s| s.user.clone()))
-        .ok_or_else(|| LoginError::Usage("précisez --user".into()))?
-        // Directory names are typed as they are written there (ADR-0021).
-        .to_ascii_lowercase();
-    if !login::is_username(&user) {
-        return Err(LoginError::Usage(format!(
-            "nom d'utilisateur invalide : « {user} »"
-        )));
+        .or_else(|| saved.as_ref().and_then(|s| s.user.clone()))
+        .map(|u| u.to_ascii_lowercase());
+    match &user {
+        // The approver of the portal names the user of a device login.
+        None if options.factors == Factors::Device => {}
+        None => return Err(LoginError::Usage("précisez --user".into())),
+        Some(user) if !login::is_username(user) => {
+            return Err(LoginError::Usage(format!(
+                "nom d'utilisateur invalide : « {user} »"
+            )));
+        }
+        Some(_) => {}
     }
     let pinned_path = dir.join(ROOT);
     let pinned = match fs::read(&pinned_path) {
@@ -570,74 +601,197 @@ pub(crate) async fn login_with(
 ) -> Result<Summary, LoginError> {
     let dir = directory(options.dir.as_deref())?;
     let (settings, root, new_pin) = resolve(options, &dir)?;
-    let ttl_secs = match options.hours {
-        None => None,
-        Some(h @ 1..=8) => Some(h * 3600),
-        Some(_) => return Err(LoginError::Usage("--hours : de 1 à 8".into())),
-    };
-    // A new key per login; read back for signing through ostena-crypto.
-    let generated = ostena_ssh::keys::generate(&format!("ostena-{}", settings.user))
-        .map_err(|e| LoginError::Usage(e.to_string()))?;
-    let (key, _) = ostena_ssh::keys::decode(&generated.private)
-        .map_err(|e| LoginError::Usage(e.to_string()))?;
-    let public = key.verifying_key().to_bytes();
+    let ttl_secs = ttl_of(options)?;
+    let user = settings
+        .user
+        .clone()
+        .ok_or_else(|| LoginError::Usage("précisez --user".into()))?;
+    let session = SessionKey::new(&user)?;
     let request = LoginRequest {
         protocol: login::PROTOCOL,
-        username: settings.user.clone(),
+        username: user,
         password,
         totp,
-        p256_public: URL_SAFE_NO_PAD.encode(public),
+        p256_public: URL_SAFE_NO_PAD.encode(session.public),
         ttl_secs,
     };
     // The secrets are serialised once, into a buffer of the right size
     // (no reallocation), whose only copy hyper sends and drops.
-    let mut body = Vec::with_capacity(login::MAX_BODY);
-    let written = serde_json::to_writer(&mut body, &request);
+    let body = secret_body(&request)?;
     drop(request);
-    if let Err(e) = written {
+    let (status, answer) = post(&settings.core, &root, LOGIN_PATH, body, login::MAX_BODY).await?;
+    if status != StatusCode::OK {
+        return Err(refusal(status, &answer));
+    }
+    let response =
+        LoginResponse::parse(&answer).map_err(|e| LoginError::Response(e.to_string()))?;
+    write_session(options, &dir, &settings, new_pin, &session, response)
+}
+
+fn ttl_of(options: &Options) -> Result<Option<u64>, LoginError> {
+    match options.hours {
+        None => Ok(None),
+        Some(h @ 1..=8) => Ok(Some(h * 3600)),
+        Some(_) => Err(LoginError::Usage("--hours : de 1 à 8".into())),
+    }
+}
+
+/// `value` as JSON, in a buffer wiped once sent.
+fn secret_body<T: serde::Serialize>(value: &T) -> Result<Bytes, LoginError> {
+    let mut body = Vec::with_capacity(login::MAX_BODY);
+    if let Err(e) = serde_json::to_writer(&mut body, value) {
         zeroize::Zeroize::zeroize(&mut body);
         return Err(LoginError::Usage(e.to_string()));
     }
+    Ok(wiped_body(body))
+}
+
+/// A new key per login; read back for signing through ostena-crypto.
+struct SessionKey {
+    generated: ostena_ssh::keys::GeneratedKey,
+    public: [u8; 65],
+}
+
+impl SessionKey {
+    fn new(comment: &str) -> Result<Self, LoginError> {
+        let generated = ostena_ssh::keys::generate(&format!("ostena-{comment}"))
+            .map_err(|e| LoginError::Usage(e.to_string()))?;
+        let (key, _) = ostena_ssh::keys::decode(&generated.private)
+            .map_err(|e| LoginError::Usage(e.to_string()))?;
+        let public = key.verifying_key().to_bytes();
+        Ok(Self { generated, public })
+    }
+}
+
+/// Checks the certificate of `response` and writes the files of the
+/// session.
+fn write_session(
+    options: &Options,
+    dir: &Path,
+    settings: &Settings,
+    new_pin: Option<Vec<u8>>,
+    session: &SessionKey,
+    response: LoginResponse,
+) -> Result<Summary, LoginError> {
+    check_certificate(&response, &session.public, unix_now())?;
+    ensure_dir(dir)?;
+    if let Some(pem) = new_pin {
+        write_private(dir, ROOT, &pem)?;
+    }
+    write_private(dir, CONFIG, settings.to_toml().as_bytes())?;
+    let generated = &session.generated;
+    // SECRET-EXPOSURE: the private key is written once, to a private file.
+    #[expect(clippy::disallowed_methods)]
+    write_private(dir, KEY, generated.private.expose_secret())?;
+    write_private(dir, PUBLIC, format!("{}\n", generated.public).as_bytes())?;
+    write_private(
+        dir,
+        CERTIFICATE,
+        format!("{}\n", response.certificate).as_bytes(),
+    )?;
+    write_private(dir, KNOWN_HOSTS, known_hosts(&response).as_bytes())?;
+    write_private(dir, SSH_CONFIG, ssh_config(dir, &response)?.as_bytes())?;
+    if options.install_include {
+        install_include(dir)?;
+    }
+    Ok(Summary {
+        login_session: response.login_session,
+        valid_before: response.valid_before,
+        ssh_hosts: response.ssh_hosts,
+        dir: dir.to_path_buf(),
+    })
+}
+
+/// What `ostena login --device` shows while the user confirms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DevicePrompt {
+    /// The user code, `BCDF-GHJK`.
+    pub(crate) user_code: String,
+    /// The portal page.
+    pub(crate) verification_uri: String,
+    /// The fingerprint of the session key, as the portal shows it.
+    pub(crate) fingerprint: String,
+    /// Lifetime of the code, seconds.
+    pub(crate) expires_in: u64,
+}
+
+/// `ostena login --device`: asks for codes, calls `show`, polls until the
+/// portal decides, and writes the files.
+///
+/// # Errors
+///
+/// [`LoginError`]; a denial or an expiry is the core's refusal.
+pub(crate) async fn device_with(
+    options: &Options,
+    show: impl FnOnce(&DevicePrompt),
+) -> Result<Summary, LoginError> {
+    let dir = directory(options.dir.as_deref())?;
+    let (settings, root, new_pin) = resolve(options, &dir)?;
+    let session = SessionKey::new(settings.user.as_deref().unwrap_or("device"))?;
+    let request = DeviceAuthorizeRequest {
+        protocol: login::PROTOCOL,
+        p256_public: URL_SAFE_NO_PAD.encode(session.public),
+        ttl_secs: ttl_of(options)?,
+    };
+    let body = serde_json::to_vec(&request).map_err(|e| LoginError::Usage(e.to_string()))?;
     let (status, answer) = post(
         &settings.core,
         &root,
-        LOGIN_PATH,
-        wiped_body(body),
+        DEVICE_AUTHORIZE_PATH,
+        Bytes::from(body),
         login::MAX_BODY,
     )
     .await?;
     if status != StatusCode::OK {
         return Err(refusal(status, &answer));
     }
-    let response =
-        LoginResponse::parse(&answer).map_err(|e| LoginError::Response(e.to_string()))?;
-    check_certificate(&response, &public, unix_now())?;
-
-    ensure_dir(&dir)?;
-    if let Some(pem) = new_pin {
-        write_private(&dir, ROOT, &pem)?;
+    let codes = DeviceAuthorizeResponse::parse(&zeroize::Zeroizing::new(answer))
+        .map_err(|e| LoginError::Response(e.to_string()))?;
+    let fingerprint = ostena_crypto::p256::VerifyingKey::from_bytes(&session.public)
+        .map(|k| ostena_ssh::keys::fingerprint(&k))
+        .map_err(|e| LoginError::Usage(e.to_string()))?;
+    show(&DevicePrompt {
+        user_code: codes.user_code.clone(),
+        verification_uri: codes.verification_uri.clone(),
+        fingerprint,
+        expires_in: codes.expires_in,
+    });
+    let poll = DeviceTokenRequest {
+        protocol: login::PROTOCOL,
+        device_code: codes.device_code,
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(codes.expires_in);
+    let mut interval = Duration::from_secs(codes.interval);
+    loop {
+        tokio::time::sleep(interval).await;
+        if tokio::time::Instant::now() >= deadline {
+            return Err(LoginError::Refused {
+                code: "AUTH-E009".into(),
+                message: "code expiré sans décision : relancez ostena login --device".into(),
+            });
+        }
+        let (status, answer) = post(
+            &settings.core,
+            &root,
+            DEVICE_TOKEN_PATH,
+            secret_body(&poll)?,
+            login::MAX_BODY,
+        )
+        .await?;
+        if status == StatusCode::OK {
+            let response =
+                LoginResponse::parse(&answer).map_err(|e| LoginError::Response(e.to_string()))?;
+            return write_session(options, &dir, &settings, new_pin, &session, response);
+        }
+        match refusal(status, &answer) {
+            LoginError::Refused { code, .. } if code == "AUTH-E007" => {}
+            // RFC 8628 § 3.5: five seconds more from now on.
+            LoginError::Refused { code, .. } if code == "AUTH-E008" => {
+                interval += Duration::from_secs(5);
+            }
+            other => return Err(other),
+        }
     }
-    write_private(&dir, CONFIG, settings.to_toml().as_bytes())?;
-    // SECRET-EXPOSURE: the private key is written once, to a private file.
-    #[expect(clippy::disallowed_methods)]
-    write_private(&dir, KEY, generated.private.expose_secret())?;
-    write_private(&dir, PUBLIC, format!("{}\n", generated.public).as_bytes())?;
-    write_private(
-        &dir,
-        CERTIFICATE,
-        format!("{}\n", response.certificate).as_bytes(),
-    )?;
-    write_private(&dir, KNOWN_HOSTS, known_hosts(&response).as_bytes())?;
-    write_private(&dir, SSH_CONFIG, ssh_config(&dir, &response)?.as_bytes())?;
-    if options.install_include {
-        install_include(&dir)?;
-    }
-    Ok(Summary {
-        login_session: response.login_session,
-        valid_before: response.valid_before,
-        ssh_hosts: response.ssh_hosts,
-        dir,
-    })
 }
 
 /// The `Include` line of the fragment.
@@ -699,7 +853,21 @@ fn input(e: &io::Error) -> LoginError {
 /// `ostena login`.
 pub(crate) fn login(options: &Options) -> ExitCode {
     let run = || -> Result<Summary, LoginError> {
-        let (password, totp) = if options.stdin {
+        let runtime = runtime().map_err(|e| LoginError::Usage(e.to_string()))?;
+        if options.factors == Factors::Device {
+            return runtime.block_on(device_with(options, |prompt| {
+                say(&format!(
+                    "Ouvrez {} , connectez-vous, puis saisissez le code :\n\n    {}\n\n\
+                     Vérifiez que le portail affiche l'empreinte de clé\n    {}\n\
+                     avant d'approuver. Le code expire dans {} minutes.",
+                    prompt.verification_uri,
+                    prompt.user_code,
+                    prompt.fingerprint,
+                    prompt.expires_in / 60
+                ));
+            }));
+        }
+        let (password, totp) = if options.factors == Factors::Stdin {
             (
                 ostena_platform::tty::read_stdin_line().map_err(|e| input(&e))?,
                 ostena_platform::tty::read_stdin_line().map_err(|e| input(&e))?,
@@ -710,9 +878,7 @@ pub(crate) fn login(options: &Options) -> ExitCode {
                 ostena_platform::tty::read_visible("Code TOTP : ").map_err(|e| input(&e))?,
             )
         };
-        runtime()
-            .map_err(|e| LoginError::Usage(e.to_string()))?
-            .block_on(login_with(options, password, totp))
+        runtime.block_on(login_with(options, password, totp))
     };
     match run() {
         Ok(summary) => {
