@@ -432,7 +432,24 @@ impl WebBackend for PgWebBackend {
         browser: &SecretBytes,
         origin: &str,
     ) -> Result<String, WebError> {
-        self.start(source, browser, origin).await
+        self.start(source, browser, origin, None).await
+    }
+
+    async fn sso_reauthenticate(
+        &self,
+        session: &SessionRecord,
+        browser: &SecretBytes,
+        origin: &str,
+    ) -> Result<(String, bool), WebError> {
+        let Some(source) = session.identity_source.as_deref() else {
+            return Err(crate::web::sso::unknown_source());
+        };
+        let again = Some(session.login_session);
+        if self.saml.get(source).is_some() {
+            let url = self.start_saml(source, browser, origin, again).await?;
+            return Ok((url, true));
+        }
+        Ok((self.start(source, browser, origin, again).await?, false))
     }
 
     async fn sso_callback(&self, callback: Callback<'_>) -> Result<SessionRecord, WebError> {
@@ -445,7 +462,7 @@ impl WebBackend for PgWebBackend {
         browser: &SecretBytes,
         origin: &str,
     ) -> Result<String, WebError> {
-        self.start_saml(source, browser, origin).await
+        self.start_saml(source, browser, origin, None).await
     }
 
     async fn saml_acs(&self, post: SamlPost<'_>) -> Result<SessionRecord, WebError> {

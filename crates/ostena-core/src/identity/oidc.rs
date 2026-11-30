@@ -235,13 +235,25 @@ impl OidcProvider {
         format!("{origin}{CALLBACK_PATH}")
     }
 
-    /// The URL of the authorization request of a flow.
-    pub fn authorization_url(&self, origin: &str, state: &str, secrets: &FlowSecrets) -> String {
+    /// The URL of the authorization request of a flow; `reauthenticate`
+    /// asks the provider to authenticate the user again (`prompt=login`,
+    /// `max_age=0`), whatever its own session.
+    pub fn authorization_url(
+        &self,
+        origin: &str,
+        state: &str,
+        secrets: &FlowSecrets,
+        reauthenticate: bool,
+    ) -> String {
         // SECRET-EXPOSURE: only the S256 challenge of the verifier leaves.
         #[expect(clippy::disallowed_methods)]
         let challenge = oidc::pkce_challenge(secrets.verifier.expose_secret());
         let redirect = Self::redirect_uri(origin);
-        let max_age = self.max_age.map(|m| m.to_string());
+        let max_age = if reauthenticate {
+            Some("0".to_owned())
+        } else {
+            self.max_age.map(|m| m.to_string())
+        };
         let mut fields = vec![
             ("response_type", "code"),
             ("client_id", self.client_id.as_str()),
@@ -257,6 +269,9 @@ impl OidcProvider {
         }
         if let Some(max_age) = &max_age {
             fields.push(("max_age", max_age));
+        }
+        if reauthenticate {
+            fields.push(("prompt", "login"));
         }
         form::url(&self.authorization_endpoint, &fields)
     }
@@ -375,7 +390,27 @@ impl OidcProvider {
     ///
     /// [`SsoError`].
     pub async fn validate(&self, token: &str, nonce: &str, now: u64) -> Result<IdToken, SsoError> {
-        let rules = self.rules();
+        self.validate_since(token, nonce, now, None).await
+    }
+
+    /// [`Self::validate`], and with `since` (the start of a
+    /// re-authentication flow) an `auth_time` present and not before it,
+    /// within the clock tolerance.
+    ///
+    /// # Errors
+    ///
+    /// [`SsoError`].
+    pub async fn validate_since(
+        &self,
+        token: &str,
+        nonce: &str,
+        now: u64,
+        since: Option<u64>,
+    ) -> Result<IdToken, SsoError> {
+        let mut rules = self.rules();
+        if let Some(since) = since {
+            rules.max_age_secs = Some(now.saturating_sub(since));
+        }
         self.with_keys(|keys| oidc::validate_id_token(token, keys, &rules, nonce, now))
             .await
     }
