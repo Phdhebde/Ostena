@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO federated_flow\n                 (id, source, kind, browser_sha256, created_at, expires_at, login_session_id)\n             VALUES ($1::text::uuid, $2, 'oidc', $3, $4, $5, $6::text::uuid)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Bytea",
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7ba4f907e213b9f6d8928a205dcfb36bedb91eb4ce1ba9f465fa65a578dca3c3"
+}

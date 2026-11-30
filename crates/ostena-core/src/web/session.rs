@@ -495,6 +495,21 @@ pub trait WebBackend: Send + Sync + 'static {
         std::future::ready(Err(sso::unknown_source()))
     }
 
+    /// Starts a new authentication of the user of `session` at its own
+    /// provider (`WEB-E007` for a federated session): the URL of the
+    /// provider, and whether it is a SAML one (its flow cookie). The
+    /// callback then confirms that session instead of opening one. A store
+    /// without providers refuses (`SSO-E001`).
+    fn sso_reauthenticate(
+        &self,
+        session: &SessionRecord,
+        browser: &SecretBytes,
+        origin: &str,
+    ) -> impl Future<Output = Result<(String, bool), WebError>> + Send {
+        let _ = (session, browser, origin);
+        std::future::ready(Err(sso::unknown_source()))
+    }
+
     /// Ends a login at a provider: the flow is consumed, the assertion
     /// checked and applied, and a browser session opened, the second
     /// factor still due unless the provider attests a strong

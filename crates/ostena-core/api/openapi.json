@@ -866,6 +866,48 @@
         }
       }
     },
+    "/api/v1/sso/reauthenticate": {
+      "post": {
+        "operationId": "ssoReauthenticate",
+        "summary": "Ré-authentification d'une session fédérée auprès de son fournisseur.",
+        "description": "Sans corps. Réservé à une session ouverte par un fournisseur (sinon 400, WEB-E006 : utilisez /api/v1/session/reauthenticate). Enregistre un flux lié à la session courante et renvoie l'URL du fournisseur de la session : OIDC avec `prompt=login` et `max_age=0`, SAML avec `ForceAuthn=\"true\"`. Le portail y envoie le navigateur. Au retour (callback OIDC ou ACS SAML), le core exige le même sujet chez la même source et un instant d'authentification (`auth_time`, `AuthnInstant`) postérieur au début du flux (SSO-E007), puis renouvelle le cookie de la même session (`web_session.reauthenticated`) et redirige vers `/?sso=ok`. Limité comme les connexions (AUTH-E002).",
+        "responses": {
+          "200": {
+            "description": "URL du fournisseur.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "Cookie du flux : `__Host-ostena_sso` pour OIDC (voir SetFlowCookie), `__Host-ostena_saml` pour SAML (voir SetSamlFlowCookie).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsoRedirect"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSite"
+          },
+          "404": {
+            "$ref": "#/components/responses/SsoRefused"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
     "/api/v1/webauthn/challenge": {
       "post": {
         "operationId": "webauthnChallenge",
@@ -3424,6 +3466,28 @@
         "examples": [
           {
             "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70"
+          }
+        ]
+      },
+      "SsoRedirect": {
+        "type": "object",
+        "description": "URL vers laquelle le portail envoie le navigateur.",
+        "required": [
+          "redirect_url"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "redirect_url": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 8192,
+            "description": "URL https du fournisseur.",
+            "pattern": "^https://"
+          }
+        },
+        "examples": [
+          {
+            "redirect_url": "https://idp.example/authorize?response_type=code&client_id=ostena&prompt=login&max_age=0"
           }
         ]
       }
