@@ -549,7 +549,7 @@ jobs:
       matrix:
         os: [windows-2025, windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -563,17 +563,6 @@ jobs:
       - run: |
           $env:OSTENA_RDP_TARGET_SUMMARY = $env:GITHUB_STEP_SUMMARY
           cargo test --locked -p ostena-rdp --test windows_target -- --nocapture --test-threads=1
-        shell: pwsh
-        env:
-          OSTENA_REQUIRE_RDP_TARGET: "1"
-      # The real agent against the test core, towards the same target: a
-      # session of the portal, its recording received complete by the
-      # core, and a session cut when the core refuses its recording
-      # (ADR-0023).
-      - name: Agent RDP, test core, recording
-        run: |
-          $env:OSTENA_RDP_TARGET_SUMMARY = $env:GITHUB_STEP_SUMMARY
-          cargo test --locked -p ostena-cli --test agent_rdp -- --nocapture --test-threads=1
         shell: pwsh
         env:
           OSTENA_REQUIRE_RDP_TARGET: "1"

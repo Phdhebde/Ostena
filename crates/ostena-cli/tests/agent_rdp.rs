@@ -1,7 +1,7 @@
 //! RDP sessions of the portal through the real Windows agent (ADR-0019,
 //! ADR-0023): `ostena agent run` with `[agent.rdp]`, against the
-//! in-process test core, towards the RDP target of the Windows CI runner
-//! (`tests/rdp/windows-target.ps1`). The test plays the core and the
+//! in-process test core, towards an RDP target that is **not the host of
+//! the agent**. The test plays the core and the
 //! browser: it issues an RDP grant whose session parameters carry the
 //! account and the pinned certificate of the target, opens the browser
 //! stream as the core does for the WebSocket of the portal, negotiates the
@@ -15,11 +15,18 @@
 //! - A core that refuses the recording: the session is cut (`RDP-E026`,
 //!   `rdp.recording_unavailable`), and the report says why.
 //!
-//! The runner belongs to no domain: the agent runs in development mode,
-//! NTLM admitted (ADR-0026), the target pinned by the name of the lab,
-//! through a floor exception for the loopback. Skipped without the
-//! `OSTENA_RDP_TARGET_*` variables; mandatory with
-//! `OSTENA_REQUIRE_RDP_TARGET`.
+//! The target of the Windows CI runner (`tests/rdp/windows-target.ps1`)
+//! cannot serve here: it listens on the loopback of the runner, which is
+//! also the host of the agent, and the scope control of the agent refuses
+//! both the loopback and its own addresses. A local floor exception does
+//! not help: the policy pushed by the core keeps the floor, and cannot lift
+//! it (`TUN-E010`, ADR-0005). The test runs against a machine of the lab
+//! (ADR-0025), named by the `OSTENA_AGENT_RDP_TARGET_*` variables: `NAME`
+//! (DNS name, resolved by the agent), `NETWORK` (CIDR allowed by the scope,
+//! RDP and SMB ports), `PORT` (3389 by default), `USER`, `PASSWORD`,
+//! `SHA256` (certificate of the target). The agent runs in development
+//! mode, NTLM admitted (ADR-0026). Skipped without them; mandatory with
+//! `OSTENA_REQUIRE_AGENT_RDP_TARGET`.
 
 #![cfg(windows)]
 #![allow(
@@ -38,7 +45,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ostena_common::api::portal::RdpMode;
-use ostena_common::config::scope::{AllowRuleSpec, FloorExceptionSpec, PolicySpec};
+use ostena_common::config::scope::{AllowRuleSpec, PolicySpec};
 use ostena_crypto::pki::pem_certificate;
 use ostena_frame::header::{Direction, Flags};
 use ostena_frame::{
@@ -62,6 +69,7 @@ const END_FRAME: u16 = 0x000c;
 struct Lab {
     port: u16,
     name: String,
+    network: String,
     user: String,
     password: String,
     sha256: String,
@@ -74,19 +82,20 @@ fn var(name: &str) -> Option<String> {
 fn lab() -> Option<Lab> {
     let found = (|| {
         Some(Lab {
-            port: var("OSTENA_RDP_TARGET_PORT").map_or(Some(3389), |p| p.parse().ok())?,
-            name: var("OSTENA_RDP_TARGET_NAME")?,
-            user: var("OSTENA_RDP_TARGET_USER")?,
-            password: var("OSTENA_RDP_TARGET_PASSWORD")?,
-            sha256: var("OSTENA_RDP_TARGET_SHA256")?.to_ascii_lowercase(),
+            port: var("OSTENA_AGENT_RDP_TARGET_PORT").map_or(Some(3389), |p| p.parse().ok())?,
+            name: var("OSTENA_AGENT_RDP_TARGET_NAME")?,
+            network: var("OSTENA_AGENT_RDP_TARGET_NETWORK")?,
+            user: var("OSTENA_AGENT_RDP_TARGET_USER")?,
+            password: var("OSTENA_AGENT_RDP_TARGET_PASSWORD")?,
+            sha256: var("OSTENA_AGENT_RDP_TARGET_SHA256")?.to_ascii_lowercase(),
         })
     })();
     if found.is_none() {
         assert!(
-            var("OSTENA_REQUIRE_RDP_TARGET").is_none(),
-            "OSTENA_REQUIRE_RDP_TARGET: variables OSTENA_RDP_TARGET_* absentes"
+            var("OSTENA_REQUIRE_AGENT_RDP_TARGET").is_none(),
+            "OSTENA_REQUIRE_AGENT_RDP_TARGET: variables OSTENA_AGENT_RDP_TARGET_* absentes"
         );
-        eprintln!("cible Windows absente : test sauté");
+        eprintln!("cible RDP du laboratoire absente : test sauté");
     }
     found
 }
@@ -137,9 +146,7 @@ impl Agent {
              core_address = \"{}\"\ntls_certificate = \"{}\"\ntls_private_key = \"{}\"\n\
              tls_core_ca = \"{}\"\nreplay_journal = \"{}\"\nshutdown_grace_secs = 10\n\
              control_endpoint = \"\\\\\\\\.\\\\pipe\\\\ostena-cli-{name}-{}\"\n\n\
-             [[agent.scope.allow]]\nnetworks = [\"127.0.0.0/8\"]\nports = [\"{}\", \"{SMB}\"]\n\n\
-             [[agent.scope.floor_exceptions]]\nnetwork = \"127.0.0.0/8\"\n\
-             reason = \"CI : cible RDP sur la boucle locale du runner\"\n\n\
+             [[agent.scope.allow]]\nnetworks = [\"{}\"]\nports = [\"{}\", \"{SMB}\"]\n\n\
              [agent.rdp]\naccounts_dir = \"{}\"\nsecret_storage = \"plain\"\n\n\
              [rdp]\nntlm_fallback = true\n",
             core.addr(),
@@ -148,6 +155,7 @@ impl Agent {
             path("root.pem"),
             path("state/replay.journal"),
             std::process::id(),
+            lab.network,
             lab.port,
             path("accounts"),
         );
@@ -254,13 +262,9 @@ fn ready_agent(runtime: &tokio::runtime::Runtime, core: &TestCore, name: &str, l
             policy: PolicySpec {
                 gateway_group: GROUP.into(),
                 allow: vec![AllowRuleSpec {
-                    label: Some("cible RDP de la CI".into()),
-                    networks: vec!["127.0.0.0/8".into()],
+                    label: Some("cible RDP du laboratoire".into()),
+                    networks: vec![lab.network.clone()],
                     ports: vec![lab.port.to_string(), SMB.to_string()],
-                }],
-                floor_exceptions: vec![FloorExceptionSpec {
-                    network: "127.0.0.0/8".into(),
-                    reason: "CI : cible RDP sur la boucle locale du runner".into(),
                 }],
                 ..PolicySpec::default()
             },
@@ -569,7 +573,7 @@ fn a_portal_session_is_recorded_and_reaches_the_core() {
         started.elapsed().as_secs_f64()
     );
     eprint!("{line}");
-    if let Some(summary) = var("OSTENA_RDP_TARGET_SUMMARY") {
+    if let Some(summary) = var("OSTENA_AGENT_RDP_TARGET_SUMMARY") {
         let _ = std::fs::OpenOptions::new()
             .append(true)
             .create(true)
