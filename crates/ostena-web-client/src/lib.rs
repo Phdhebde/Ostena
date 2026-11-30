@@ -291,7 +291,9 @@ impl Client {
     /// The refusal code.
     #[wasm_bindgen(js_name = ackFrame)]
     pub fn ack_frame(&mut self, frame_id: u32, total_decoded: u32) -> Result<(), String> {
-        self.session.ack_frame(frame_id, total_decoded).map_err(code)
+        self.session
+            .ack_frame(frame_id, total_decoded)
+            .map_err(code)
     }
 
     /// The kind of the last complete graphics message (1: EGFX, 2:
