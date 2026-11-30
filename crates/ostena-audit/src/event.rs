@@ -445,7 +445,7 @@ pub mod field {
     /// (`ES256`, `RS256`, `PS256`; ADR-0009).
     pub const SIGNATURE_ALGORITHM: &str = "signature_algorithm";
     /// The second factor of a login: `totp`, `webauthn`, `source` (attested
-    /// by the identity provider) or `pending`.
+    /// by the identity provider), `radius` or `pending`.
     pub const SECOND_FACTOR: &str = "second_factor";
 
     /// Every name above.

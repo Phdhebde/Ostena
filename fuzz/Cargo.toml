@@ -21,6 +21,7 @@ ostena-frame = { path = "../crates/ostena-frame" }
 ostena-grant = { path = "../crates/ostena-grant" }
 ostena-kerberos = { path = "../crates/ostena-kerberos" }
 ostena-ldap = { path = "../crates/ostena-ldap" }
+ostena-radius = { path = "../crates/ostena-radius" }
 ostena-rdp = { path = "../crates/ostena-rdp" }
 ostena-web-client = { path = "../crates/ostena-web-client" }
 ostena-recorder = { path = "../crates/ostena-recorder" }
@@ -283,6 +284,20 @@ bench = false
 [[bin]]
 name = "oidc_jwks"
 path = "fuzz_targets/oidc_jwks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "radius_packet"
+path = "fuzz_targets/radius_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "saml_xml"
+path = "fuzz_targets/saml_xml.rs"
 test = false
 doc = false
 bench = false

@@ -1,4 +1,4 @@
-//! Replays the cargo-fuzz corpora (`fuzz/corpus/oidc_*`) on the stable
+//! Replays the cargo-fuzz corpora (`fuzz/corpus/oidc_*`, `saml_xml`) on the stable
 //! toolchain: every seed goes through the fuzzing entry point, and the
 //! seeds of real documents must parse.
 
@@ -54,6 +54,44 @@ fn replay_oidc_jwks_corpus() {
         }
         if name == "seed-token-response" {
             assert!(ostena_authn::oidc::id_token_of_response(&data).is_ok());
+        }
+    }
+}
+
+#[test]
+fn replay_saml_xml_corpus() {
+    use ostena_authn::saml::{self, SamlError};
+    let seeds = corpus("saml_xml");
+    assert!(seeds.len() >= 4);
+    let rules = saml::Rules {
+        idp_entity_id: "https://idp.test/saml",
+        sp_entity_id: "https://core.test/api/v1/sso/saml/metadata",
+        acs_url: "https://core.test/api/v1/sso/saml/acs",
+        keys: &[],
+        algorithms: &[
+            ostena_authn::Algorithm::Es256,
+            ostena_authn::Algorithm::Rs256,
+        ],
+        skew_secs: 60,
+        username_attribute: None,
+        display_attribute: None,
+        groups_attribute: None,
+    };
+    for (name, data) in seeds {
+        ostena_authn::fuzz::saml(&data);
+        if name.starts_with("seed-") {
+            assert!(ostena_authn::xml::parse(&data).is_ok(), "{name}");
+        }
+        // The signed seeds go through every structural check and the
+        // digest: only the key, unknown here, is missing.
+        let unknown_key = Some(SamlError::Signature("signature invalide ou clé inconnue"));
+        if name.starts_with("seed-response") {
+            let refused = saml::validate_response(&data, &rules, 1_800_000_000).err();
+            assert_eq!(refused, unknown_key, "{name}");
+        }
+        if name == "seed-logout-request" {
+            let refused = saml::validate_logout_request(&data, &rules, 1_800_000_000).err();
+            assert_eq!(refused, unknown_key, "{name}");
         }
     }
 }

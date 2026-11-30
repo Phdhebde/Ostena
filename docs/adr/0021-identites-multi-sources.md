@@ -3,6 +3,7 @@
 - **Statut** : Proposé (jalon M2, PR 9, lot L3)
 - **Date** : 2026-11-26
 - **Amendement** : 2026-11-30, Kerberos SPNEGO pour le portail (PR 15b, section « Kerberos »)
+- **Amendement** : 2026-11-30, second facteur RADIUS (PR 15b, section « RADIUS »)
 - **Révision** : 2026-11-30, sources fédérées : fournisseurs OIDC et SAML 2.0, WebAuthn, second facteur selon l'attestation de la source (jalon M2, PR 15)
 
 ## Contexte
@@ -174,7 +175,7 @@ keytab = { credential = "corp-http.keytab" }
 
 - **Plusieurs royaumes**, 16 au plus, chacun avec son principal de service et **son keytab**, lu une fois au démarrage dans un `SecretBytes` (*credential* systemd, ou fichier lisible du seul service : `CFG-P020` sinon). Le royaume qui accepte est celui que nomme le ticket (royaume et principal de service).
 - **Rattachement** : chaque royaume est lié à une source LDAPS (`directory`). Le client `jdupont@CORP.EXAMPLE` est l'utilisateur `corp/jdupont` : le core le lit dans l'annuaire avec le compte de service (création, mise à jour, désactivation, groupes, comme à une connexion par mot de passe), **sans liaison**. Un compte désactivé dans l'annuaire, hors des groupes ou inconnu est refusé même avec un ticket valide, et la coupure en moins de 60 s s'applique aux sessions ouvertes ainsi. Un royaume sans annuaire n'existe pas : le core n'aurait aucun moyen de savoir qu'un compte est désactivé avant l'expiration du ticket (10 h).
-- **Second facteur** : TOTP, comme pour le mot de passe (le second facteur venu d'une autre source est l'affaire de la PR 15 et de RADIUS, PR 15b-b).
+- **Second facteur** : celui de l'utilisateur, comme pour le mot de passe : TOTP, ou code RADIUS si son annuaire est servi par une source RADIUS (section suivante).
 - **NTLM refusé**, brut (`NTLMSSP`) ou proposé en premier dans SPNEGO (`KRB-E002`). Le core n'accepte qu'un `NegTokenInit` dont le **premier** mécanisme est Kerberos (OID standard ou celui des clients Windows) avec son jeton optimiste, ou un jeton Kerberos nu ; il ne demande jamais de second aller-retour.
 - **Contrôles** (RFC 4120 § 3.2.3) : royaume et principal de service ; type de chiffrement et version de clé (`kvno`) présents dans le keytab ; ticket déchiffré et intègre, ni marqué invalide, ni expiré, ni pas encore valide (tolérance d'horloge, 5 min par défaut) ; clé de session d'un type admis ; authentifiant déchiffré, au nom du client du ticket, dans la tolérance d'horloge, avec la somme GSS (`0x8003`) ; authentifiant jamais vu (**cache anti-rejeu** en mémoire, 65 536 entrées au plus, chaque entrée gardée deux fois la tolérance) ; royaume du client admis (`client_realms`) ; client d'un seul composant (un utilisateur, pas un service) dont le nom en minuscules est un identifiant valide.
 - **Authentification mutuelle** : si le client la demande, la réponse `200` porte `WWW-Authenticate: Negotiate <NegTokenResp>` avec l'`AP-REP` (`ctime`, `cusec`, numéro de séquence aléatoire, chiffré par la clé de session).
@@ -219,7 +220,7 @@ Livraison en quatre parties (branches `m2/identities-sso-a` à `-d`) : **partie 
 
 - **Une source fédérée est une source** : un nom (`[a-z0-9][a-z0-9-]{0,31}`, pas `local`, unique parmi toutes les sources), des utilisateurs `source/identifiant`, un identifiant stable (`external_id`) : `sub` pour OIDC, le `NameID` persistant pour SAML. Un renommage chez le fournisseur renomme l'utilisateur, comme pour un annuaire ; deux sources ne fusionnent jamais leurs utilisateurs.
 - **Création à la première connexion** (`identity.user_provisioned`), mise à jour à chaque connexion (nom d'affichage, groupes). Les **règles de groupes** associent une valeur de la revendication ou de l'attribut de groupes (un nom ou un identifiant d'objet) à un groupe du core ; `require_group` (par défaut) refuse un utilisateur sans groupe admis. Un fournisseur ne dit rien entre deux connexions : la désactivation passe par le refus du fournisseur à la connexion suivante, par la déconnexion propagée, par l'administrateur, et par la durée bornée des sessions (8 h au plus).
-- **Aucune découverte imposée** : chaque point d'accès est écrit dans la configuration (`authorization_endpoint`, `token_endpoint`, `jwks_uri` ou `jwks_file`, métadonnées SAML en fichier). Une installation hors ligne fournit les clés en fichier. Les points d'accès joints par le core (jeton, JWKS) sont des URL `https://` de la configuration, validées par le profil TLS des annuaires et par le seul fichier d'autorités du fournisseur (`ca_bundle`).
+- **Aucune découverte imposée** : chaque point d'accès est écrit dans la configuration (`authorization_endpoint`, `token_endpoint`, `jwks_uri` ou `jwks_file` ; pour SAML, l'entité, les services et les clés de signature en fichier, sans métadonnées lues ni servies). Une installation hors ligne fournit les clés en fichier. Les points d'accès joints par le core (jeton, JWKS) sont des URL `https://` de la configuration, validées par le profil TLS des annuaires et par le seul fichier d'autorités du fournisseur (`ca_bundle`).
 - **Algorithmes** : ES256 par défaut ; RS256 et PS256 par fournisseur, écart proposé de l'ADR-0009 (« Assertions des fournisseurs d'identité »), `CFG-P025` à chaque démarrage. L'algorithme d'un jeton est contrôlé contre la liste du fournisseur avant toute vérification.
 - **Analyseurs** : JWS compact (16 Kio), JWKS (256 Kio, 64 clés), réponses du point de jeton (64 Kio), XML SAML et CBOR/COSE WebAuthn sont dans `ostena-authn`, sans réseau ni base, bornés, stricts (un membre JSON en double est refusé à toute profondeur), *fuzzés* : `oidc_jws`, `oidc_jwks`, puis `saml_xml` et `webauthn_cbor`.
 
@@ -254,10 +255,29 @@ Le core exige son second facteur (TOTP, ou WebAuthn après la partie 4) **sauf**
 
 #### SAML 2.0 (PR 15, partie 3)
 
-- *Web Browser SSO* : `AuthnRequest` par redirection HTTP, réponse par POST HTTP sur `/api/v1/sso/saml/acs`. Une réponse doit répondre à une requête du core (`InResponseTo` lié au flux et au cookie, comme pour OIDC). **Le parcours initié par l'IdP est désactivé par défaut** ; l'activer (`allow_idp_initiated = true`) exige une justification écrite (`idp_initiated_justification`) et reste refusé en production sans elle (`CFG-P026`).
-- **Signature XML exigée** sur l'assertion (ou sur la réponse qui la contient), RSA-SHA256 ou ECDSA-SHA256, empreinte SHA-256, canonicalisation exclusive (`xml-exc-c14n#`, avec ou sans commentaires retirés) et la seule transformation *enveloped-signature* ; la clé est celle de la configuration (certificat de l'IdP en fichier), jamais la `KeyInfo` du message.
-- **Pas d'emballage de signature (XSW)** : l'analyseur XML est maison et minimal (pas de DTD, pas d'entité autre que les cinq prédéfinies et les références numériques, pas d'instruction de traitement hors du prologue, profondeur et taille bornées) ; la référence signée doit désigner par son `ID` l'élément même qui est ensuite lu, cet `ID` doit être unique dans le document, et le core ne lit que l'arbre vérifié, jamais le document d'origine. L'assertion est ensuite contrôlée : émetteur, audience, `Recipient`, `NotBefore`/`NotOnOrAfter` à la tolérance près, `InResponseTo`, identifiant d'assertion refusé s'il a déjà servi.
-- **Déconnexion propagée** (*Single Logout*) : `LogoutRequest` signé reçu de l'IdP (redirection ou POST) qui révoque les sessions du `NameID` et de la `SessionIndex` ; `LogoutRequest` envoyé à l'IdP à la déconnexion d'une session SAML.
+```toml
+[[core.identity.saml]]
+name = "adfs"
+label = "Annuaire de l'entreprise"
+idp_entity_id = "https://sts.corp.example/adfs/services/trust"   # unique parmi les fournisseurs SAML
+sso_url = "https://sts.corp.example/adfs/ls/"                    # HTTP-Redirect
+slo_url = "https://sts.corp.example/adfs/ls/"                    # facultatif : déconnexion propagée
+idp_certificate = "/etc/ostena/adfs-signing.pem"                 # certificats ou clés publiques PEM
+algorithms = ["ES256", "RS256"]       # RS256 : écart, CFG-P025 ; défaut ["ES256"]
+# username_attribute = "…"           # défaut : le NameID
+groups_attribute = "http://schemas.xmlsoap.org/claims/Group"
+groups = [{ claim = "Ostena-Admins", group = "admins" }]
+strong_authn_contexts = ["urn:oasis:names:tc:SAML:2.0:ac:classes:MultiFactor"]
+# allow_idp_initiated = false        # true : CFG-P026, justification exigée en production
+```
+
+- *Web Browser SSO* : `GET /api/v1/sso/saml/start?source=…` tire 256 bits pour le navigateur, posés dans le cookie `__Host-ostena_saml` (`Secure`, `HttpOnly`, dix minutes, **`SameSite=None`** : la réponse revient par un POST intersite, qui ne porte pas un cookie `Lax`) ; le core ne garde que leur SHA-256. L'`ID` de l'`AuthnRequest` est dérivé du secret du cookie par HKDF-SHA-256 : le core ne le stocke pas. La demande part par HTTP-Redirect (DEFLATE en blocs stockés, sans dépendance), la réponse revient par HTTP-POST sur `POST /api/v1/sso/saml/acs`, service unique du core : le fournisseur est désigné par l'`Issuer` du message, d'où l'unicité d'`idp_entity_id`, puis tout est vérifié avec ses clés et ses règles. Une réponse doit répondre à la demande du flux de **ce** navigateur (`InResponseTo`, flux consommé une fois). L'entité du core est `<core.web.origin>/api/v1/sso/saml/metadata` par défaut (`sp_entity_id` sinon) ; le service de consommation est `<core.web.origin>/api/v1/sso/saml/acs`.
+- **Le parcours initié par l'IdP est désactivé par défaut** : une réponse sans `InResponseTo` est refusée (`SSO-E002`). L'activer (`allow_idp_initiated = true`) exige une justification écrite d'au moins vingt caractères (`idp_initiated_justification`), journalisée à chaque démarrage (`CFG-P026`, toléré) ; sans elle, refus en production (`CFG-P026`). Même activé, une réponse qui porte un `InResponseTo` exige le flux de son navigateur.
+- **Signature XML exigée** sur l'assertion ou sur la réponse qui la contient : ECDSA-SHA256 (signature au format fixe *r‖s*) ou, en écart `CFG-P025`, RSA-SHA256 ; empreinte SHA-256 ; canonicalisation exclusive sans commentaires (`xml-exc-c14n#`, avec `InclusiveNamespaces`) ; transformations exactement *enveloped-signature* puis exc-c14n. La clé est celle du fichier de la configuration (certificats, dont seule la clé compte, ou clés publiques), jamais la `KeyInfo` du message ; au démarrage, une clé au moins doit convenir à un algorithme admis.
+- **Pas d'emballage de signature (XSW)** : l'analyseur XML est maison et minimal (`ostena-authn::xml` : pas de DTD, pas d'entité autre que les cinq prédéfinies et les références numériques, pas de CDATA ni d'instruction de traitement, 256 Kio, profondeur 48, 4 096 éléments, 64 attributs) ; la signature doit être un enfant direct de l'élément signé, une seule par élément, avec une seule référence qui désigne par son `ID` cet élément même ; les `ID` sont uniques dans le document ; le core ne lit que l'arbre vérifié, jamais le document d'origine. L'assertion est ensuite contrôlée : statut `Success`, `Destination`, émetteur, audience (chaque `AudienceRestriction`), confirmation *bearer* avec `Recipient`, `NotOnOrAfter` et `InResponseTo`, `NotBefore`/`NotOnOrAfter` des conditions à la tolérance près ; l'`ID` de l'assertion est gardé dans `federated_replay` jusqu'à son échéance plus cinq minutes et refusé s'il revient (`SSO-E008`). Une assertion chiffrée (`EncryptedAssertion`) est refusée (`SSO-E005`) : le canal est TLS jusqu'au navigateur, et le core n'a pas de clé de déchiffrement.
+- **Déconnexion propagée** (*Single Logout*) : une `LogoutRequest` signée de l'IdP, **par HTTP-POST** sur `POST /api/v1/sso/saml/slo`, à usage unique, révoque les sessions de son `NameID` (et de ses `SessionIndex`, s'il en nomme) (`login_session.revoked`, `revoked_by` `idp:<source>`) ; le navigateur repart vers `slo_url` avec la `LogoutResponse` du core. La liaison HTTP-Redirect d'une demande de l'IdP (signature dans la requête, message compressé) n'est pas prise en charge. À la déconnexion d'une session SAML, le portail envoie le navigateur vers `slo_url` avec une `LogoutRequest` (`NameID`, `SessionIndex`) ; la réponse de l'IdP revient sur `/api/v1/sso/saml/slo` (`GET` ou `POST`) et mène au portail, sans contrôle : la session est déjà fermée.
+- **Demandes du core non signées** : `AuthnRequest`, `LogoutRequest` et `LogoutResponse` partent sans signature, le core n'ayant pas de clé de signature SAML. Un IdP qui exige des demandes signées les refusera ; ajouter une clé de signature du core (ECDSA P-256, dans un credential systemd) est une évolution possible.
+- Sous les routes du portail, `POST /api/v1/sso/saml/acs` et `POST /api/v1/sso/saml/slo` sont exemptées des contrôles CSRF (ADR-0020) : postées par la page de l'IdP, signées, à usage unique, et liées au navigateur pour la connexion.
 
 #### WebAuthn/FIDO2 (PR 15, partie 4)
 
@@ -288,7 +308,7 @@ Second facteur au même titre que le TOTP : enregistrement d'authentificateurs d
 | Code | Sens |
 |---|---|
 | `SSO-E001` | source inconnue ou non fédérée |
-| `SSO-E002` | flux inconnu, expiré, déjà consommé ou lié à un autre navigateur |
+| `SSO-E002` | flux inconnu, expiré, déjà consommé ou lié à un autre navigateur ; réponse SAML non sollicitée sans `allow_idp_initiated` |
 | `SSO-E003` | erreur renvoyée par la source (`error`, statut SAML) |
 | `SSO-E004` | point d'accès de la source injoignable ou en erreur (jeton, JWKS) |
 | `SSO-E005` | assertion mal formée (JWS, JSON, XML) |
@@ -300,7 +320,53 @@ Second facteur au même titre que le TOTP : enregistrement d'authentificateurs d
 | `WEB-E009` | second facteur exigé avant cette action |
 | `WAN-E001` à `WAN-E005` | WebAuthn : défi, origine ou `rpId`, algorithme, signature, compteur |
 | `CFG-P025` | un fournisseur admet des assertions RSA, écart proposé, journalisé à chaque démarrage (ADR-0009) |
-| `CFG-P026` | parcours SAML initié par l'IdP sans justification, refusé en production |
+| `CFG-P026` | parcours SAML initié par l'IdP sans justification, refusé en production ; avec elle, journalisé à chaque démarrage |
+
+### RADIUS : second facteur (amendement du 2026-11-30, PR 15b)
+
+Beaucoup de clients ont déjà un serveur d'OTP (jetons matériels, application mobile, notification) joignable en RADIUS. Pour les utilisateurs des annuaires qu'une source RADIUS sert, le core lui confie le **second facteur** : le code saisi à la place du code TOTP lui est envoyé, et son verdict décide. Le premier facteur ne change pas (mot de passe de l'annuaire ou ticket Kerberos).
+
+```toml
+[[core.identity.radius]]
+name = "otp"
+directories = ["corp"]                           # annuaires dont les utilisateurs passent par RADIUS
+servers = ["radsec://otp1.corp.example", "radsec://otp2.corp.example:2083"]
+ca_bundle = "/etc/ostena/otp-ca.pem"             # seule confiance pour les serveurs
+certificate = "/etc/ostena/otp-client.pem"       # certificat présenté par le core (TLS mutuel)
+private_key = { credential = "otp-client.key" }
+# server_name = "otp.corp.example"               # nom vérifié, défaut : l'hôte de chaque serveur
+# nas_identifier = "ostena"
+# timeout_secs = 5                               # par serveur, 1 à 30
+```
+
+- **RADIUS/1.1 (RFC 9765) sur `RadSec` (RFC 6614), et rien d'autre.** TLS 1.3 sur le profil figé du tunnel (`SecP256r1MLKEM768`, ECDSA P-256, AES-256-GCM, ni reprise ni 0-RTT), comme l'export syslog : c'est au serveur de s'adapter. Le core présente toujours son certificat (RFC 6614 § 2.3) et n'offre que l'ALPN `radius/1.1` ; un serveur qui ne le choisit pas est refusé (`RAD-E003`). Il n'y a donc **ni secret partagé, ni MD5** : pas d'authentificateur de réponse, pas d'obscurcissement de `User-Password` (envoyé en clair dans TLS, RFC 9765 § 5.1), pas de `Message-Authenticator` (jamais envoyé, ignoré s'il est reçu, § 5.2). L'attaque BlastRADIUS (contrefaçon de l'authentificateur MD5) n'a rien à contrefaire, et TLS protège l'intégrité de chaque paquet.
+- **RADIUS classique (UDP, MD5) n'existe pas** dans le core : une adresse doit être `radsec://` (`CFG-V020` sinon, en tout mode), et le champ `secret` est inconnu. L'admettre serait un nouvel écart cryptographique (MD5), non décidé (ADR-0009).
+- **Requête** : `Access-Request` avec `User-Name` (l'identifiant de l'utilisateur dans son annuaire, `jdupont`), `User-Password` (le code), `NAS-Identifier` ; un jeton aléatoire de 32 bits, que la réponse doit reprendre. Une connexion TLS par requête : aucun état entre deux connexions, une poignée de main de quelques millisecondes face à un budget de connexion en secondes.
+- **Verdict** : `Access-Accept` valide le second facteur ; `Access-Reject` est un code faux, compté comme un échec du compte (verrouillage après `max_failures`) ; `Access-Challenge` n'est pas pris en charge (`RAD-E005`, refus non compté). Un serveur injoignable, muet dans le délai ou sans RADIUS/1.1 laisse la place au suivant ; une réponse mal formée ou `Protocol-Error` est finale. Quand aucun serveur ne décide, la connexion est refusée (`AUTH-E001`) **sans compter d'échec** : la panne n'est pas celle de l'utilisateur.
+- **Ordre** : le code part vers RADIUS seulement quand le premier facteur tient (mot de passe lié à l'annuaire, ou ticket accepté et compte actif), hors de toute transaction et de tout créneau de hachage. Le verrouillage et l'état du compte sont ensuite vérifiés sous verrou, comme pour le TOTP ; un compte verrouillé est refusé même si RADIUS accepte, sans que la réponse le distingue.
+- **Pas d'enrôlement** : un utilisateur servi par RADIUS n'a pas besoin de TOTP ; sa ligne `user_credential` (sans secret) est créée à la première tentative pour porter les compteurs d'échec. Un TOTP enrôlé auparavant est ignoré tant que la source RADIUS le sert.
+- **Comptes locaux** : toujours TOTP. Une source RADIUS ne sert que des annuaires (16 sources au plus, un annuaire dans une source au plus, 8 serveurs par source).
+
+**Choix d'implémentation : une crate maison, `ostena-radius`.** Codec de paquets RADIUS/1.1 (longueurs strictes, 4 096 octets au plus), client asynchrone sur `tokio-rustls` avec la configuration TLS d'`ostena-crypto::tls::radius`, aucune dépendance nouvelle. Une cible de fuzzing, `radius_packet`, avec un corpus rejoué en test, et un serveur `RadSec` de test (fonctionnalité `testing`). Les crates RADIUS existantes implémentent RADIUS classique (MD5) et non RADIUS/1.1.
+
+**RADIUS comme source d'identités** (premier facteur, attributs de groupe) : non retenu. Un serveur RADIUS ne permet ni de lire un utilisateur hors connexion ni de savoir qu'il est désactivé : la coupure en moins de 60 s (ADR-0021) n'y aurait pas de prise. Les utilisateurs restent ceux d'un annuaire LDAPS.
+
+**Événements d'audit.** `login.succeeded` porte `second_factor` (`totp` ou `radius`), pour les canaux `cli` et `web`. Un code refusé donne `login.refused` avec la raison « code refusé par le serveur RADIUS » ; un serveur qui ne décide pas, la raison et le code `RAD-…`. Le journal porte `login.radius_unavailable` avec le code et le serveur.
+
+| Code | Sens |
+|---|---|
+| `RAD-E001` | réponse mal formée, autre jeton ou code inattendu |
+| `RAD-E002` | aucun serveur joignable (TCP, TLS, certificat) |
+| `RAD-E003` | le serveur ne propose pas RADIUS/1.1 |
+| `RAD-E004` | pas de réponse dans le délai |
+| `RAD-E005` | `Access-Challenge`, non pris en charge |
+| `RAD-E006` | `Protocol-Error` du serveur |
+| `RAD-E007` | réglages inutilisables (au démarrage) |
+| `RAD-E008` | requête impossible : nom ou code vide ou trop long (128 octets) |
+
+**Tests.** Serveur `RadSec` de test : verdicts, repli sur le serveur suivant (fermé, muet), RADIUS classique refusé, réponse finale mal formée, autre jeton, `Protocol-Error`, autre autorité, poignée de main du profil (TLS mutuel, ALPN, clé RSA refusée). Sur PostgreSQL avec l'annuaire de test : `corp/mmartin`, sans TOTP, se connecte avec son mot de passe et un code accepté ; mot de passe faux sans requête RADIUS, code refusé compté, défi refusé sans être compté, `second_factor = radius` dans l'audit.
+
+**Reste à prouver.** Aucun serveur RADIUS/1.1 n'était disponible pour un test réel (FreeRADIUS 3.2.5 installé sur le poste de développement ne connaît pas RFC 9765, et son OpenSSL n'offre pas `SecP256r1MLKEM768`). L'interopérabilité est à vérifier au laboratoire avec un serveur qui implémente RADIUS/1.1 sur TLS 1.3 avec le groupe hybride.
 
 ## Conséquences
 
@@ -313,3 +379,4 @@ Second facteur au même titre que le TOTP : enregistrement d'authentificateurs d
 - Les utilisateurs fédérés ne sont relus qu'à leur connexion : sans synchronisation, un compte supprimé chez le fournisseur garde ses sessions ouvertes jusqu'à leur fin, sauf déconnexion propagée. Rattacher une source fédérée à un annuaire synchronisé (même `external_id`) est une évolution possible.
 - Les groupes du core existent avant la décision d'accès qui les lira (PR 10).
 - **Kerberos** (amendement du 2026-11-30) : l'authentification unique du portail repose sur un accepteur maison de moins de 2 000 lignes, tests et KDC simulé compris, fuzzé, sans dépendance nouvelle. Elle exige des tickets RFC 8009 : Active Directory n'en délivre pas, et son admission est une décision d'écart cryptographique laissée ouverte (ADR-0009).
+- **RADIUS** (amendement du 2026-11-30) : second facteur confié aux serveurs d'OTP des clients, en RADIUS/1.1 sur `RadSec` seulement, sans écart. Les serveurs qui ne parlent que RADIUS classique (UDP, MD5) ou TLS sans groupe hybride ne sont pas joignables ; les admettre serait un écart à décider (ADR-0009).

@@ -11,8 +11,8 @@ use ostena_common::secret::SecretString;
 use ostena_tunnel::Uuid;
 
 use super::{
-    Attempt, Cause, Failure, Opened, Opening, PgAuthenticator, Success, enrolled, lock_user,
-    user_event,
+    Attempt, Cause, Failure, Opened, Opening, PgAuthenticator, Second, Success, enrolled,
+    lock_user, user_event,
 };
 use crate::api::ApiError;
 use crate::audit::Tx;
@@ -217,9 +217,8 @@ impl PgAuthenticator {
             f.user,
             true,
             None,
-            row.totp_secret,
-            row.totp_algorithm,
-            row.totp_pending,
+            None,
+            (row.totp_secret, row.totp_algorithm, row.totp_pending),
         );
         let early = if locked {
             Some(Cause::Locked)
@@ -228,7 +227,7 @@ impl PgAuthenticator {
         } else {
             None
         };
-        let (Some((sealed, algorithm)), None) = (enrolled, early) else {
+        let (Some(Second::Totp(sealed, algorithm)), None) = (enrolled, early) else {
             let cause = early.unwrap_or(Cause::NotEnrolled);
             return Err(self.refuse(tx, cause, &attempt).await);
         };
@@ -252,6 +251,7 @@ impl PgAuthenticator {
             rehash: None,
             peer: f.peer,
             now,
+            second_factor: "totp",
         };
         self.succeed(tx, success).await
     }

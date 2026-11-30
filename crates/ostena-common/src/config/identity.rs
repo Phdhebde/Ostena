@@ -69,10 +69,95 @@ pub struct CoreIdentityConfig {
     /// The `OpenID` Connect providers, 0 to 16 (portal only).
     #[serde(default)]
     pub oidc: Vec<OidcSourceConfig>,
+    /// The SAML 2.0 identity providers, 0 to 16 (portal only).
+    #[serde(default)]
+    pub saml: Vec<SamlSourceConfig>,
     /// The Kerberos realms whose tickets open a portal session (SPNEGO),
     /// 0 to 16, each tied to a directory.
     #[serde(default)]
     pub kerberos: Vec<KerberosRealmConfig>,
+    /// The RADIUS sources of the second factor, 0 to 16, each serving
+    /// directories whose users then give a RADIUS code instead of a TOTP
+    /// code.
+    #[serde(default)]
+    pub radius: Vec<RadiusSourceConfig>,
+}
+
+/// Default `RadSec` port (RFC 6614).
+pub const RADSEC_PORT: u16 = 2083;
+/// Default timeout of one RADIUS server, s.
+pub const DEFAULT_RADIUS_TIMEOUT_SECS: u32 = 5;
+
+const fn default_radius_timeout() -> u32 {
+    DEFAULT_RADIUS_TIMEOUT_SECS
+}
+
+fn default_nas_identifier() -> String {
+    "ostena".into()
+}
+
+/// `[[core.identity.radius]]`: RADIUS servers checking the second factor
+/// of the users of some directories (ADR-0021, amendment of 2026-11-30).
+/// RADIUS/1.1 (RFC 9765) over `RadSec` (RFC 6614) only: classic RADIUS
+/// (UDP, MD5) does not exist here.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RadiusSourceConfig {
+    /// Name of the RADIUS source, `[a-z0-9][a-z0-9-]{0,31}` (logs, audit).
+    pub name: String,
+    /// The directories (`[[core.identity.ldap]]`) whose users give their
+    /// second factor to these servers; a directory in one RADIUS source at
+    /// most. The `User-Name` sent is the login of the user in its
+    /// directory (`jdupont`).
+    pub directories: Vec<String>,
+    /// `radsec://host[:port]` (port 2083 by default), 1 to 8, tried in
+    /// order while unreachable.
+    pub servers: Vec<String>,
+    /// CA bundle (PEM) of the server certificates: the only trust.
+    pub ca_bundle: PathBuf,
+    /// Name checked in every server certificate, the host of each server
+    /// by default.
+    #[serde(default)]
+    pub server_name: Option<String>,
+    /// Certificate chain (PEM) presented by the core (mutual TLS, always).
+    pub certificate: PathBuf,
+    /// Its ECDSA P-256 private key: a systemd credential, or a file
+    /// readable by the service account only.
+    pub private_key: KeySource,
+    /// `NAS-Identifier` of the requests.
+    #[serde(default = "default_nas_identifier")]
+    pub nas_identifier: String,
+    /// Time allowed to one server (connection, TLS, answer), 1 to 30 s.
+    #[serde(default = "default_radius_timeout")]
+    pub timeout_secs: u32,
+}
+
+/// A server address of a RADIUS source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RadsecServer {
+    /// Host name or IP address (without brackets).
+    pub host: String,
+    /// Port.
+    pub port: u16,
+}
+
+impl RadsecServer {
+    /// Reads `radsec://host[:port][/]`.
+    ///
+    /// # Errors
+    ///
+    /// A message in French: another scheme (classic RADIUS is refused), no
+    /// host, a bad port, a path.
+    pub fn parse(url: &str) -> Result<Self, String> {
+        let lower = url.to_ascii_lowercase();
+        let Some(rest) = lower.strip_prefix("radsec://").map(|_| &url[9..]) else {
+            return Err(
+                "radsec://hôte[:port] attendu (RADIUS/1.1 sur TLS ; RADIUS UDP refusé)".into(),
+            );
+        };
+        let (host, port) = host_port(rest, RADSEC_PORT, "radsec")?;
+        Ok(Self { host, port })
+    }
 }
 
 impl CoreIdentityConfig {
@@ -82,6 +167,7 @@ impl CoreIdentityConfig {
             .iter()
             .map(|s| s.name.as_str())
             .chain(self.oidc.iter().map(|s| s.name.as_str()))
+            .chain(self.saml.iter().map(|s| s.name.as_str()))
     }
 }
 
@@ -189,7 +275,96 @@ pub struct OidcSourceConfig {
     pub connect_timeout_secs: u32,
 }
 
-/// `[[core.identity.oidc.groups]]`.
+/// The signature algorithms of the XML signatures of a SAML provider:
+/// `ES256` (ECDSA P-256 with SHA-256, default) and the accepted deviation
+/// `RS256` (RSA PKCS#1 v1.5 with SHA-256, ADR-0009, `CFG-P025`).
+pub const SAML_ALGORITHMS: [&str; 2] = ["ES256", "RS256"];
+
+/// Shortest justification of the flow initiated by the provider, in
+/// characters (`CFG-P026`).
+pub const MIN_IDP_INITIATED_JUSTIFICATION: usize = 20;
+
+/// `[[core.identity.saml]]`: one SAML 2.0 identity provider, for the
+/// logins of the portal (Web Browser SSO profile, HTTP-Redirect binding
+/// towards the provider, HTTP-POST binding back). Static: no metadata is
+/// fetched.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SamlSourceConfig {
+    /// Name of the source, as for a directory: the prefix of its users.
+    pub name: String,
+    /// The label of the login button of the portal (default: the name).
+    #[serde(default)]
+    pub label: Option<String>,
+    /// The entity ID of the provider (`Issuer`), unique among the
+    /// providers: it designates the source of a response.
+    pub idp_entity_id: String,
+    /// The single sign-on service of the provider (HTTP-Redirect),
+    /// `https://…`.
+    pub sso_url: String,
+    /// The single logout service of the provider (HTTP-Redirect),
+    /// `https://…`; absent, the logout is not propagated to the provider.
+    #[serde(default)]
+    pub slo_url: Option<String>,
+    /// The signing keys of the provider: a PEM file of certificates or
+    /// public keys. The certificates are not checked: only their keys
+    /// count, pinned by this file.
+    pub idp_certificate: PathBuf,
+    /// The entity ID of the core at this provider (`Audience`); default:
+    /// `{core.web.origin}/api/v1/sso/saml/metadata`.
+    #[serde(default)]
+    pub sp_entity_id: Option<String>,
+    /// Admitted signature algorithms: `["ES256"]` by default; `"RS256"` is
+    /// an accepted deviation (`CFG-P025`, ADR-0009).
+    #[serde(default = "default_algorithms")]
+    pub algorithms: Vec<String>,
+    /// The attribute of the login name; absent, the `NameID`.
+    #[serde(default)]
+    pub username_attribute: Option<String>,
+    /// The attribute of the display name, if the provider sends it.
+    #[serde(default)]
+    pub display_attribute: Option<String>,
+    /// The attribute of the groups, if the provider sends it.
+    #[serde(default)]
+    pub groups_attribute: Option<String>,
+    /// Only the users of a group named by a rule are admitted (default).
+    #[serde(default = "yes")]
+    pub require_group: bool,
+    /// Group rules: a value of the groups attribute gives a group of users
+    /// of the core (0 to 256).
+    #[serde(default)]
+    pub groups: Vec<ClaimGroupRule>,
+    /// `AuthnContextClassRef` values that attest a strong authentication
+    /// at the provider: the second factor of the core is then not asked.
+    #[serde(default)]
+    pub strong_authn_contexts: Vec<String>,
+    /// Admits the responses that answer no request of the core (flow
+    /// initiated by the provider): refused by default, and in production
+    /// without [`Self::idp_initiated_justification`] (`CFG-P026`).
+    #[serde(default)]
+    pub allow_idp_initiated: bool,
+    /// Why the flow initiated by the provider is needed, at least
+    /// [`MIN_IDP_INITIATED_JUSTIFICATION`] characters; logged at every
+    /// start.
+    #[serde(default)]
+    pub idp_initiated_justification: Option<String>,
+    /// Clock tolerance, 0 to 300 s.
+    #[serde(default = "default_skew")]
+    pub clock_skew_secs: u32,
+}
+
+impl SamlSourceConfig {
+    /// The justification of the flow initiated by the provider, if long
+    /// enough.
+    pub fn justification(&self) -> Option<&str> {
+        self.idp_initiated_justification
+            .as_deref()
+            .map(str::trim)
+            .filter(|j| j.chars().count() >= MIN_IDP_INITIATED_JUSTIFICATION)
+    }
+}
+
+/// `[[core.identity.oidc.groups]]`, `[[core.identity.saml.groups]]`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClaimGroupRule {
@@ -424,42 +599,47 @@ impl LdapsServer {
                 "ldaps://hôte[:port] attendu".into()
             });
         };
-        let rest = rest.strip_suffix('/').unwrap_or(rest);
-        if rest.contains(['/', '?', '#', '@']) || rest.is_empty() {
-            return Err("ldaps://hôte[:port] attendu, sans chemin ni identifiant".into());
-        }
-        let (host, port) = if let Some(v6) = rest.strip_prefix('[') {
-            let (host, after) = v6
-                .split_once(']')
-                .ok_or_else(|| "adresse IPv6 sans « ] »".to_owned())?;
-            (host, after.strip_prefix(':'))
-        } else {
-            match rest.rsplit_once(':') {
-                Some((h, p)) => (h, Some(p)),
-                None => (rest, None),
-            }
-        };
-        let port = match port {
-            None => LDAPS_PORT,
-            Some(p) => p
-                .parse::<u16>()
-                .ok()
-                .filter(|p| *p != 0)
-                .ok_or_else(|| format!("port « {p} » invalide"))?,
-        };
-        let ok_host = !host.is_empty()
-            && host.len() <= 253
-            && host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'));
-        if !ok_host {
-            return Err(format!("hôte « {} » invalide", host.escape_debug()));
-        }
-        Ok(Self {
-            host: host.to_ascii_lowercase(),
-            port,
-        })
+        let (host, port) = host_port(rest, LDAPS_PORT, "ldaps")?;
+        Ok(Self { host, port })
     }
+}
+
+/// `host[:port][/]` after a scheme, the host in lower case.
+fn host_port(rest: &str, default: u16, scheme: &str) -> Result<(String, u16), String> {
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    if rest.contains(['/', '?', '#', '@']) || rest.is_empty() {
+        return Err(format!(
+            "{scheme}://hôte[:port] attendu, sans chemin ni identifiant"
+        ));
+    }
+    let (host, port) = if let Some(v6) = rest.strip_prefix('[') {
+        let (host, after) = v6
+            .split_once(']')
+            .ok_or_else(|| "adresse IPv6 sans « ] »".to_owned())?;
+        (host, after.strip_prefix(':'))
+    } else {
+        match rest.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (rest, None),
+        }
+    };
+    let port = match port {
+        None => default,
+        Some(p) => p
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p != 0)
+            .ok_or_else(|| format!("port « {p} » invalide"))?,
+    };
+    let ok_host = !host.is_empty()
+        && host.len() <= 253
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'));
+    if !ok_host {
+        return Err(format!("hôte « {} » invalide", host.escape_debug()));
+    }
+    Ok((host.to_ascii_lowercase(), port))
 }
 
 /// A source name: `[a-z0-9][a-z0-9-]{0,31}`.
@@ -533,6 +713,17 @@ pub(crate) fn rules(identity: &CoreIdentityConfig, has_web: bool, out: &mut Vec<
                 .into(),
         );
     }
+    if identity.saml.len() > 16 {
+        violation(out, "core.identity.saml : 16 fournisseurs au plus.".into());
+    }
+    if !identity.saml.is_empty() && !has_web {
+        violation(
+            out,
+            "core.identity.saml : les fournisseurs SAML servent au portail ; [core.web] est \
+             requis (service de consommation des assertions sous core.web.origin)."
+                .into(),
+        );
+    }
     if let Some(default) = &identity.default_source
         && default != LOCAL_SOURCE
         && !identity.ldap.iter().any(|s| &s.name == default)
@@ -552,7 +743,107 @@ pub(crate) fn rules(identity: &CoreIdentityConfig, has_web: bool, out: &mut Vec<
     for i in 0..identity.oidc.len() {
         oidc_rules(identity, i, out);
     }
+    for i in 0..identity.saml.len() {
+        saml_rules(identity, i, out);
+    }
     kerberos_rules(identity, out);
+    radius_rules(identity, out);
+}
+
+/// Rules of the RADIUS sources.
+fn radius_rules(identity: &CoreIdentityConfig, out: &mut Vec<Violation>) {
+    if identity.radius.len() > 16 {
+        violation(out, "core.identity.radius : 16 sources au plus.".into());
+    }
+    for (i, source) in identity.radius.iter().enumerate() {
+        let at = format!("core.identity.radius[{i}]");
+        if !is_source_name(&source.name)
+            || identity.radius[..i].iter().any(|r| r.name == source.name)
+        {
+            violation(
+                out,
+                format!(
+                    "{at}.name = « {} » : nom [a-z0-9][a-z0-9-]{{0,31}} unique attendu.",
+                    source.name.escape_debug()
+                ),
+            );
+        }
+        if source.directories.is_empty() {
+            violation(
+                out,
+                format!("{at}.directories : au moins une source attendue."),
+            );
+        }
+        for (j, directory) in source.directories.iter().enumerate() {
+            if !identity.ldap.iter().any(|s| &s.name == directory) {
+                violation(
+                    out,
+                    format!(
+                        "{at}.directories : « {} » n'est pas une source [[core.identity.ldap]].",
+                        directory.escape_debug()
+                    ),
+                );
+            }
+            let earlier = identity.radius[..i]
+                .iter()
+                .flat_map(|r| &r.directories)
+                .chain(&source.directories[..j]);
+            if earlier.into_iter().any(|d| d == directory) {
+                violation(
+                    out,
+                    format!(
+                        "{at}.directories : « {} » est déjà servie par une source RADIUS.",
+                        directory.escape_debug()
+                    ),
+                );
+            }
+        }
+        if !(1..=8).contains(&source.servers.len()) {
+            violation(out, format!("{at}.servers : 1 à 8 serveurs attendus."));
+        }
+        for server in &source.servers {
+            if let Err(e) = RadsecServer::parse(server) {
+                violation(
+                    out,
+                    format!("{at}.servers : « {} » : {e}.", server.escape_debug()),
+                );
+            }
+        }
+        if let Some(name) = &source.server_name
+            && (name.is_empty()
+                || name.len() > 253
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')))
+        {
+            violation(
+                out,
+                format!(
+                    "{at}.server_name = « {} » : nom DNS attendu.",
+                    name.escape_debug()
+                ),
+            );
+        }
+        path_rule(out, &format!("{at}.ca_bundle"), &source.ca_bundle);
+        path_rule(out, &format!("{at}.certificate"), &source.certificate);
+        if let KeySource::File(path) = &source.private_key {
+            path_rule(out, &format!("{at}.private_key"), path);
+        }
+        let nas = &source.nas_identifier;
+        if nas.is_empty() || nas.len() > 253 || !nas.bytes().all(|b| b.is_ascii_graphic()) {
+            violation(
+                out,
+                format!("{at}.nas_identifier : 1 à 253 caractères ASCII visibles attendus."),
+            );
+        }
+        bounds(
+            out,
+            &format!("{at}.timeout_secs"),
+            source.timeout_secs,
+            1,
+            30,
+        );
+    }
 }
 
 fn name_rule(
@@ -687,9 +978,6 @@ fn oidc_claim_rules(source: &OidcSourceConfig, at: &str, out: &mut Vec<Violation
     if let Some(claim) = &source.groups_claim {
         text_rule(out, &format!("{at}.groups_claim"), claim, 64);
     }
-    if source.groups.len() > 256 {
-        violation(out, format!("{at}.groups : 256 règles au plus."));
-    }
     if source.require_group && (source.groups.is_empty() || source.groups_claim.is_none()) {
         violation(
             out,
@@ -699,18 +987,7 @@ fn oidc_claim_rules(source: &OidcSourceConfig, at: &str, out: &mut Vec<Violation
             ),
         );
     }
-    for (j, rule) in source.groups.iter().enumerate() {
-        text_rule(out, &format!("{at}.groups[{j}].claim"), &rule.claim, 256);
-        if !is_user_group_name(&rule.group) {
-            violation(
-                out,
-                format!(
-                    "{at}.groups[{j}].group = « {} » : [a-z0-9][a-z0-9._-]{{0,62}} attendu.",
-                    rule.group.escape_debug()
-                ),
-            );
-        }
-    }
+    provider_group_rules(&source.groups, at, out);
     for (field, list) in [
         ("strong_acr", &source.strong_acr),
         ("strong_amr", &source.strong_amr),
@@ -725,6 +1002,123 @@ fn oidc_claim_rules(source: &OidcSourceConfig, at: &str, out: &mut Vec<Violation
     if let Some(acr) = &source.acr_values {
         text_rule(out, &format!("{at}.acr_values"), acr, 512);
     }
+}
+
+/// The group rules of a provider.
+fn provider_group_rules(groups: &[ClaimGroupRule], at: &str, out: &mut Vec<Violation>) {
+    if groups.len() > 256 {
+        violation(out, format!("{at}.groups : 256 règles au plus."));
+    }
+    for (j, rule) in groups.iter().enumerate() {
+        text_rule(out, &format!("{at}.groups[{j}].claim"), &rule.claim, 256);
+        if !is_user_group_name(&rule.group) {
+            violation(
+                out,
+                format!(
+                    "{at}.groups[{j}].group = « {} » : [a-z0-9][a-z0-9._-]{{0,62}} attendu.",
+                    rule.group.escape_debug()
+                ),
+            );
+        }
+    }
+}
+
+/// Rules of one SAML 2.0 identity provider.
+fn saml_rules(identity: &CoreIdentityConfig, i: usize, out: &mut Vec<Violation>) {
+    let source = &identity.saml[i];
+    let at = format!("core.identity.saml[{i}]");
+    name_rule(
+        identity,
+        &at,
+        &source.name,
+        identity.ldap.len() + identity.oidc.len() + i,
+        out,
+    );
+    if let Some(label) = &source.label {
+        text_rule(out, &format!("{at}.label"), label, 64);
+    }
+    text_rule(
+        out,
+        &format!("{at}.idp_entity_id"),
+        &source.idp_entity_id,
+        1024,
+    );
+    if identity.saml[..i]
+        .iter()
+        .any(|s| s.idp_entity_id == source.idp_entity_id)
+    {
+        violation(
+            out,
+            format!("{at}.idp_entity_id : déjà celui d'un autre fournisseur SAML."),
+        );
+    }
+    url_rule(out, &format!("{at}.sso_url"), &source.sso_url);
+    if let Some(url) = &source.slo_url {
+        url_rule(out, &format!("{at}.slo_url"), url);
+    }
+    path_rule(
+        out,
+        &format!("{at}.idp_certificate"),
+        &source.idp_certificate,
+    );
+    if let Some(entity) = &source.sp_entity_id {
+        text_rule(out, &format!("{at}.sp_entity_id"), entity, 1024);
+    }
+    if source.algorithms.is_empty()
+        || source
+            .algorithms
+            .iter()
+            .any(|a| !SAML_ALGORITHMS.contains(&a.as_str()))
+    {
+        violation(
+            out,
+            format!("{at}.algorithms : un ou plusieurs de « ES256 », « RS256 » attendus."),
+        );
+    }
+    for (field, value) in [
+        ("username_attribute", &source.username_attribute),
+        ("display_attribute", &source.display_attribute),
+        ("groups_attribute", &source.groups_attribute),
+    ] {
+        if let Some(value) = value {
+            text_rule(out, &format!("{at}.{field}"), value, 256);
+        }
+    }
+    if source.require_group && (source.groups.is_empty() || source.groups_attribute.is_none()) {
+        violation(
+            out,
+            format!(
+                "{at} : require_group sans groups_attribute ni règle de groupe : aucun \
+                 utilisateur ne serait admis (ajoutez groups_attribute et [[…groups]] ou \
+                 require_group = false)."
+            ),
+        );
+    }
+    provider_group_rules(&source.groups, &at, out);
+    if source.strong_authn_contexts.len() > 16 {
+        violation(
+            out,
+            format!("{at}.strong_authn_contexts : 16 valeurs au plus."),
+        );
+    }
+    for value in &source.strong_authn_contexts {
+        text_rule(out, &format!("{at}.strong_authn_contexts"), value, 256);
+    }
+    if let Some(justification) = &source.idp_initiated_justification {
+        text_rule(
+            out,
+            &format!("{at}.idp_initiated_justification"),
+            justification,
+            1024,
+        );
+    }
+    bounds(
+        out,
+        &format!("{at}.clock_skew_secs"),
+        source.clock_skew_secs,
+        0,
+        300,
+    );
 }
 
 /// Rules of the Kerberos realms.
@@ -978,7 +1372,18 @@ pub(crate) fn secret_paths(identity: &CoreIdentityConfig) -> Vec<(String, &Path)
             )),
             KeySource::Credential(_) => None,
         });
-    ldap.chain(oidc).chain(keytabs).collect()
+    let keys = identity
+        .radius
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| match &r.private_key {
+            KeySource::File(path) => Some((
+                format!("core.identity.radius[{i}].private_key"),
+                path.as_path(),
+            )),
+            KeySource::Credential(_) => None,
+        });
+    ldap.chain(oidc).chain(keytabs).chain(keys).collect()
 }
 
 #[cfg(test)]

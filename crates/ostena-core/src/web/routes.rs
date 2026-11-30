@@ -90,6 +90,14 @@ pub enum Handler {
     OidcStart,
     /// The return of an OIDC provider.
     OidcCallback,
+    /// Starts a login at a SAML provider.
+    SamlStart,
+    /// The assertion consumer service (HTTP-POST binding).
+    SamlAcs,
+    /// A logout message posted by a SAML provider.
+    SamlLogout,
+    /// The return of the browser from the logout of a SAML provider.
+    SamlLogoutReturn,
     /// A back-channel logout sent by an OIDC provider.
     BackchannelLogout,
     /// The second factor of a session opened by a provider.
@@ -226,6 +234,38 @@ pub static ROUTES: &[Route] = &[
         Access::Public,
         Handler::OidcCallback,
     ),
+    route(
+        Verb::Get,
+        "/api/v1/sso/saml/start",
+        Access::Public,
+        Handler::SamlStart,
+    ),
+    Route {
+        csrf: false,
+        max_body: super::sso::MAX_SAML_BODY,
+        ..route(
+            Verb::Post,
+            crate::identity::saml::ACS_PATH,
+            Access::Public,
+            Handler::SamlAcs,
+        )
+    },
+    Route {
+        csrf: false,
+        max_body: super::sso::MAX_SAML_BODY,
+        ..route(
+            Verb::Post,
+            crate::identity::saml::SLO_PATH,
+            Access::Public,
+            Handler::SamlLogout,
+        )
+    },
+    route(
+        Verb::Get,
+        crate::identity::saml::SLO_PATH,
+        Access::Public,
+        Handler::SamlLogoutReturn,
+    ),
     Route {
         csrf: false,
         max_body: super::sso::MAX_LOGOUT_BODY,
@@ -328,7 +368,14 @@ mod tests {
             );
             // The CSRF exemption is a closed list.
             assert!(
-                r.csrf || matches!(r.handler, Handler::CspReport | Handler::BackchannelLogout),
+                r.csrf
+                    || matches!(
+                        r.handler,
+                        Handler::CspReport
+                            | Handler::BackchannelLogout
+                            | Handler::SamlAcs
+                            | Handler::SamlLogout
+                    ),
                 "{}",
                 r.path
             );

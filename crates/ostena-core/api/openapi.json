@@ -655,6 +655,162 @@
         }
       }
     },
+    "/api/v1/sso/saml/start": {
+      "get": {
+        "operationId": "samlStart",
+        "summary": "Début d'une connexion auprès d'un fournisseur SAML 2.0.",
+        "description": "Tire le secret du flux (cookie `__Host-ostena_saml`, `SameSite=None` : la réponse revient par un POST intersite), enregistre le flux (dix minutes) et renvoie le navigateur vers le service d'authentification unique du fournisseur avec une `AuthnRequest` (liaison HTTP-Redirect), dont l'`ID` est dérivé du secret du flux. Limité comme les connexions (AUTH-E002).",
+        "security": [],
+        "parameters": [
+          {
+            "name": "source",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Vers le service d'authentification unique du fournisseur.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              },
+              "Set-Cookie": {
+                "$ref": "#/components/headers/SetSamlFlowCookie"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "404": {
+            "$ref": "#/components/responses/SsoRefused"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/sso/saml/acs": {
+      "post": {
+        "operationId": "samlAcs",
+        "summary": "Service de consommation des assertions (liaison HTTP-POST).",
+        "description": "Corps `application/x-www-form-urlencoded` : `SAMLResponse` (base64), `RelayState` facultatif. Le fournisseur est désigné par l'`Issuer` ; la réponse doit répondre à la demande du flux de ce navigateur (`InResponseTo`, cookie `__Host-ostena_saml`), sauf réponse non sollicitée admise par `allow_idp_initiated` (CFG-P026). Signature XML enveloppée vérifiée avec les seules clés configurées (une seule référence, à l'élément signé, transformations enveloped-signature puis exc-c14n, SHA-256), puis émetteur, destinataire, audience, échéances ; l'`ID` de l'assertion est à usage unique. Crée ou met à jour l'utilisateur `source/identifiant` et ouvre la session comme le retour OIDC. Répond toujours 303 : vers `/?sso=ok` avec le cookie de session, ou vers `/?sso_error=<code>`. Exemptée des contrôles CSRF : postée par la page du fournisseur, et signée.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "SAMLResponse"
+                ],
+                "properties": {
+                  "SAMLResponse": {
+                    "type": "string"
+                  },
+                  "RelayState": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "303": {
+            "description": "Vers le portail.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "description": "Le cookie de session (succès) et l'effacement du cookie du flux SAML.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/BadBody"
+          }
+        }
+      }
+    },
+    "/api/v1/sso/saml/slo": {
+      "post": {
+        "operationId": "samlLogout",
+        "summary": "Déconnexion propagée par un fournisseur SAML (liaison HTTP-POST).",
+        "description": "Corps `application/x-www-form-urlencoded`. Avec `SAMLRequest` : une `LogoutRequest` signée du fournisseur (désigné par l'`Issuer`), à usage unique ; les sessions de ce `NameID` (et de ces `SessionIndex`, s'il en nomme) sont révoquées, puis 303 vers le service de déconnexion du fournisseur avec la `LogoutResponse` du core (HTTP-Redirect), ou vers `/`. Avec `SAMLResponse` : la réponse du fournisseur à une déconnexion du core, 303 vers `/`. Un refus est 303 vers `/?sso_error=<code>`. Exemptée des contrôles CSRF : postée par la page du fournisseur, et signée.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "SAMLRequest": {
+                    "type": "string"
+                  },
+                  "SAMLResponse": {
+                    "type": "string"
+                  },
+                  "RelayState": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "303": {
+            "description": "Vers le portail ou le fournisseur.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/BadBody"
+          }
+        }
+      },
+      "get": {
+        "operationId": "samlLogoutReturn",
+        "summary": "Retour du navigateur depuis la déconnexion d'un fournisseur SAML.",
+        "description": "La réponse du fournisseur à une déconnexion du core (liaison HTTP-Redirect) : la session est déjà fermée, rien n'est vérifié ; 303 vers `/`. Une demande de déconnexion du fournisseur par cette liaison n'est pas prise en charge : il l'envoie par POST.",
+        "security": [],
+        "responses": {
+          "303": {
+            "description": "Vers le portail.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/sso/oidc/backchannel-logout": {
       "post": {
         "operationId": "oidcBackchannelLogout",
@@ -753,6 +909,12 @@
       },
       "ClearFlowCookie": {
         "description": "`__Host-ostena_sso=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "SetSamlFlowCookie": {
+        "description": "`__Host-ostena_saml=<256 bits base64url>; Path=/; Secure; HttpOnly; SameSite=None; Max-Age=600` : le secret du flux SAML, dont le core ne garde que le SHA-256 ; `SameSite=None` car la réponse revient par un POST intersite.",
         "schema": {
           "type": "string"
         }
