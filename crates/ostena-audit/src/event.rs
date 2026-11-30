@@ -235,6 +235,12 @@ event_kinds! {
     /// A logout was propagated to an identity provider, or received from
     /// it (best effort).
     IdentityLogoutPropagated => "identity.logout_propagated",
+    /// A WebAuthn authenticator was registered by its user (ADR-0021):
+    /// granting, with its algorithm.
+    WebAuthnCredentialRegistered => "webauthn.credential_registered",
+    /// A WebAuthn authenticator was removed by its user, or disabled by the
+    /// core for a signature counter that went back: protective.
+    WebAuthnCredentialDisabled => "webauthn.credential_disabled",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -447,6 +453,9 @@ pub mod field {
     /// The second factor of a login: `totp`, `webauthn`, `source` (attested
     /// by the identity provider) or `pending`.
     pub const SECOND_FACTOR: &str = "second_factor";
+    /// A WebAuthn authenticator registered in the core (its UUID, not the
+    /// credential ID of the authenticator).
+    pub const AUTHENTICATOR_ID: &str = "authenticator_id";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -550,6 +559,7 @@ pub mod field {
         PRINCIPAL,
         SIGNATURE_ALGORITHM,
         SECOND_FACTOR,
+        AUTHENTICATOR_ID,
     ];
 }
 
