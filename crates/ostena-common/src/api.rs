@@ -3,3 +3,4 @@
 
 pub mod login;
 pub mod web;
+pub mod webauthn;

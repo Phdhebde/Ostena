@@ -290,6 +290,12 @@ pub struct CoreWebConfig {
     /// Simultaneous connections from one source, 1 to 256.
     #[serde(default = "default_web_connections_per_source")]
     pub connections_per_source: u32,
+    /// Also admit the WebAuthn authenticators that only offer RS256
+    /// (COSE −257, such as some platform authenticators on a TPM): an
+    /// accepted deviation, logged at every start (`CFG-P025`, ADR-0009).
+    /// ES256 stays the preferred algorithm; EdDSA is refused.
+    #[serde(default)]
+    pub webauthn_rs256: bool,
 }
 
 /// Whether `origin` is `https://<host>[:<port>]`: a lower-case DNS name or
@@ -1098,9 +1104,19 @@ pub(crate) fn tolerated(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) {
 }
 
 /// The tolerated weakenings of the identity providers: TLS 1.2 towards
-/// their endpoints (`CFG-P021`), RSA assertions (`CFG-P025`) and the
-/// justified flow initiated by a SAML provider (`CFG-P026`).
+/// their endpoints (`CFG-P021`), RSA assertions of the providers and of the
+/// WebAuthn authenticators (`CFG-P025`) and the justified flow initiated by
+/// a SAML provider (`CFG-P026`).
 fn provider_waivers(core: &CoreConfig, out: &mut Vec<Violation>) {
+    if core.web.as_ref().is_some_and(|w| w.webauthn_rs256) {
+        out.push(Violation::new(
+            Code::IdentityRsaAssertions,
+            "core.web.webauthn_rs256 = true : authentificateurs WebAuthn RS256 admis à côté \
+             d'ES256, écart accepté (ADR-0009, « Assertions des fournisseurs d'identité et des \
+             authentificateurs ») ; chaque authentificateur RSA enregistré est journalisé."
+                .to_owned(),
+        ));
+    }
     for source in core.identity.iter().flat_map(|i| &i.saml) {
         if !source.algorithms.iter().all(|a| a == "ES256") {
             out.push(Violation::new(
@@ -1152,7 +1168,7 @@ fn provider_waivers(core: &CoreConfig, out: &mut Vec<Violation>) {
                 Code::IdentityRsaAssertions,
                 format!(
                     "core.identity.oidc « {} » : algorithms admet {} : jetons signés en RSA \
-                     vérifiés pour ce fournisseur seul, écart proposé (ADR-0009, « Assertions des \
+                     vérifiés pour ce fournisseur seul, écart accepté (ADR-0009, « Assertions des \
                      fournisseurs d'identité ») ; chaque connexion signée en RSA est journalisée.",
                     source.name,
                     rsa.join(", ")

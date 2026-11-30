@@ -137,6 +137,22 @@ pub(super) fn secret_to_string<S: Serializer>(
     s.serialize_str(text)
 }
 
+pub(super) fn opt_secret_from_string<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<SecretString>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.map(SecretString::from))
+}
+
+pub(super) fn opt_secret_to_string<S: Serializer>(
+    value: &Option<SecretString>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(v) => secret_to_string(v, s),
+        None => s.serialize_none(),
+    }
+}
+
 pub(super) fn secret_len(value: &SecretString) -> usize {
     // SECRET-EXPOSURE: only the length is read.
     #[expect(clippy::disallowed_methods)]
