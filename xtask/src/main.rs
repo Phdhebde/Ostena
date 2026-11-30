@@ -325,17 +325,21 @@ const FOOTPRINT_GROUP: &str = "2f6c9a4e-1b2c-4d5e-8f90-a1b2c3d4e5f6";
 /// the project lead on 2026-11-25.
 #[cfg(not(windows))]
 const SSH_ACCEPTED_BYTES: u64 = 11 * 1024 * 1024 / 4;
-/// Windows: see the Linux ceiling; the highest CI measure plus noise.
+/// Windows: the highest CI measure, 1 404 928 bytes without link (agent with
+/// SSH only, Windows Server 2025, with the RDP wiring), plus 10 %: accepted
+/// by the project lead on 2026-11-30 (ADR-0009, revision of 2026-11-30),
+/// raised from 1 280 KiB. Why the agent with SSH loads `mswsock.dll` without
+/// link is an open point.
 #[cfg(windows)]
-const SSH_ACCEPTED_BYTES: u64 = 1280 * 1024;
+const SSH_ACCEPTED_BYTES: u64 = 1509 * 1024;
 
 /// Accepted cost of the RDP driver in the idle Windows agent, over the agent
 /// with SSH only. The project lead accepted about +5 MiB on 2026-11-30
 /// (ADR-0019, section 12), the RDP driver being linked into the Windows
 /// agent only; the ceiling is the highest CI measure with the DLLs of the
-/// driver delay-loaded (294 912 bytes, not connected, Windows Server 2022)
-/// plus 10 %: 317 KiB.
-const RDP_ACCEPTED_BYTES: u64 = 317 * 1024;
+/// driver delay-loaded (512 000 bytes, without link, Windows Server 2025)
+/// plus 10 %: 550 KiB.
+const RDP_ACCEPTED_BYTES: u64 = 550 * 1024;
 
 /// A component whose resident cost at rest is bounded.
 struct Cost {
@@ -721,11 +725,11 @@ fn compare(
 }
 
 /// Runs `exe --version` once. Windows loads the application compatibility
-/// layer (`apphelp.dll`, about 0.5 MiB resident) into the first process of
-/// an executable file it has not run yet, never again after: without this
-/// run, the first measure of each freshly built binary carries it, and the
-/// cost of SSH or RDP would depend on which binaries an earlier step of the
-/// job already ran (ADR-0019, section 12).
+/// layer (`apphelp.dll`) into the first process of an executable file it
+/// has not run yet, never again after: without this run, the first measure
+/// of each freshly built binary carries it, and the cost of SSH or RDP
+/// would depend on which binaries an earlier step of the job already ran
+/// (ADR-0019, section 12).
 fn warm_up(exe: &Path) -> Result<()> {
     let status = Command::new(exe)
         .arg("--version")
