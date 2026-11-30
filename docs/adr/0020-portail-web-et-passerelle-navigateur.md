@@ -316,6 +316,7 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 | `WEB-E006` | 400, 413 | corps invalide ou trop grand |
 | `WEB-E007` | 401 | ré-authentification exigée |
 | `WEB-E008` | 503 | portail absent du binaire |
+| `WEB-E009` | 401 | second facteur exigé : session ouverte par une source fédérée, en attente (ADR-0021) |
 | `GTW-E001` | 403 | grant absent, inconnu, expiré, déjà présenté ou émis pour une autre session |
 | `GTW-E002` | 400 | sous-protocole `ostena-frame.v1` absent, ou poignée de main WebSocket invalide |
 | `GTW-E003` | 503 | aucun agent du groupe joignable |

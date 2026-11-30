@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, Channel, ErrorBody, LoginSessionItem,
-    LoginSessionList, ReauthenticateRequest, RevokeRequest, Role, SessionInfo, SessionRequest,
+    LoginSessionList, LogoutRedirect, ProviderItem, ProviderKind, ProviderList,
+    ReauthenticateRequest, RevokeRequest, Role, SecondFactorRequest, SessionInfo, SessionRequest,
 };
 use ostena_core::web::OPENAPI;
 use ostena_core::web::routes::{Access, ROUTES};
@@ -124,6 +125,26 @@ fn round_trip(name: &str, example: &Value) -> Value {
         "AccessProtocol" => {
             serde_json::to_value(serde_json::from_slice::<AccessProtocol>(&bytes).unwrap()).unwrap()
         }
+        "SecondFactorRequest" => {
+            serde_json::to_value(SecondFactorRequest::parse(&bytes).unwrap()).unwrap()
+        }
+        "ProviderList" => serde_json::to_value(ProviderList::parse(&bytes).unwrap()).unwrap(),
+        "ProviderItem" => {
+            let item: ProviderItem = serde_json::from_slice(&bytes).unwrap();
+            // Checked as a list of one.
+            ProviderList::parse(
+                &serde_json::to_vec(&ProviderList {
+                    providers: vec![item.clone()],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "ProviderKind" => {
+            serde_json::to_value(serde_json::from_slice::<ProviderKind>(&bytes).unwrap()).unwrap()
+        }
+        "LogoutRedirect" => serde_json::to_value(LogoutRedirect::parse(&bytes).unwrap()).unwrap(),
         "Role" => serde_json::to_value(serde_json::from_slice::<Role>(&bytes).unwrap()).unwrap(),
         "Channel" => {
             serde_json::to_value(serde_json::from_slice::<Channel>(&bytes).unwrap()).unwrap()

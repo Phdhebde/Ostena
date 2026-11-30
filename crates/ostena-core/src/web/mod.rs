@@ -31,6 +31,7 @@ pub mod pg;
 pub mod portal;
 pub mod routes;
 pub mod session;
+pub mod sso;
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -46,7 +47,8 @@ use hyper::header::{
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use ostena_common::api::web::{
-    AccessRequest, ErrorBody, ReauthenticateRequest, RevokeRequest, SessionRequest, WireError,
+    AccessRequest, ErrorBody, LogoutRedirect, ReauthenticateRequest, RevokeRequest, SessionRequest,
+    WireError,
 };
 use ostena_common::config::CoreWebConfig;
 use ostena_crypto::tls::ServerConfig;
@@ -119,11 +121,13 @@ pub enum WebCode {
     Reauthenticate,
     /// No portal in this binary.
     NoPortal,
+    /// Second factor due (a session opened by an identity provider).
+    SecondFactor,
 }
 
 impl WebCode {
     /// Every code.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::NoSession,
         Self::Origin,
         Self::CrossSite,
@@ -132,6 +136,7 @@ impl WebCode {
         Self::Body,
         Self::Reauthenticate,
         Self::NoPortal,
+        Self::SecondFactor,
     ];
 
     /// The code, e.g. `WEB-E001`.
@@ -145,13 +150,14 @@ impl WebCode {
             Self::Body => "WEB-E006",
             Self::Reauthenticate => "WEB-E007",
             Self::NoPortal => "WEB-E008",
+            Self::SecondFactor => "WEB-E009",
         }
     }
 
     /// Its HTTP status (`WEB-E006` is 413 for a body too large).
     pub fn status(self) -> StatusCode {
         match self {
-            Self::NoSession | Self::Reauthenticate => StatusCode::UNAUTHORIZED,
+            Self::NoSession | Self::Reauthenticate | Self::SecondFactor => StatusCode::UNAUTHORIZED,
             Self::Origin | Self::CrossSite | Self::Role => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Body => StatusCode::BAD_REQUEST,
@@ -169,6 +175,7 @@ impl WebCode {
             Self::Body => "corps de requête invalide",
             Self::Reauthenticate => "authentification de moins de 5 minutes exigée",
             Self::NoPortal => "portail absent de ce binaire",
+            Self::SecondFactor => "second facteur exigé avant cette action",
         }
     }
 }
@@ -709,6 +716,14 @@ async fn handle<B: WebBackend>(
     if route.csrf && route.method != routes::Verb::Get {
         csrf(request.headers(), shared, peer)?;
     }
+    if session.as_ref().is_some_and(|s| s.second_factor_pending)
+        && !matches!(
+            route.handler,
+            Handler::WhoAmI | Handler::Logout | Handler::SecondFactor
+        )
+    {
+        return Err(WebCode::SecondFactor.into());
+    }
     if let (Access::Role(role), Some(s)) = (route.access, &session) {
         if !s.roles.contains(&role) {
             return Err(WebCode::Role.into());
@@ -732,8 +747,12 @@ async fn handle<B: WebBackend>(
             s.last_activity_at = now;
         }
     }
-    let secrets = matches!(route.handler, Handler::Login | Handler::Reauthenticate);
+    let secrets = matches!(
+        route.handler,
+        Handler::Login | Handler::Reauthenticate | Handler::SecondFactor
+    );
     let headers = request.headers().clone();
+    let query = request.uri().query().map(str::to_owned);
     let mut body = read_body(request.into_body(), route.max_body, secrets).await?;
     let context = Context {
         shared,
@@ -742,6 +761,7 @@ async fn handle<B: WebBackend>(
         params,
         session,
         headers: &headers,
+        query,
     };
     let result = run(route, context, &body).await;
     body.zeroize();
@@ -755,6 +775,8 @@ struct Context<'a, B> {
     params: Params,
     session: Option<SessionRecord>,
     headers: &'a HeaderMap,
+    /// The query of the request, if any.
+    query: Option<String>,
 }
 
 impl<B> Context<'_, B> {
@@ -825,6 +847,9 @@ async fn open_gateway<B: WebBackend>(
         return Err(WebCode::Origin.into());
     }
     let session = authenticate(request.headers(), shared, peer, now).await?;
+    if session.second_factor_pending {
+        return Err(WebCode::SecondFactor.into());
+    }
     let (accept, grant) = check_upgrade(&request)?;
     let stream = shared.backend.open_gateway(&session, &grant, peer).await?;
     let on_upgrade = hyper::upgrade::on(&mut request);
@@ -986,18 +1011,7 @@ async fn run<B: WebBackend>(
             Ok(with_cookie(response, &session::set_cookie(&cookie)))
         }
         Handler::WhoAmI => Ok(json(StatusCode::OK, &c.session()?.info(idle))),
-        Handler::Logout => {
-            c.shared
-                .backend
-                .end(c.session()?, SessionEnd::Logout, c.peer)
-                .await?;
-            let mut response = empty(StatusCode::NO_CONTENT);
-            response.headers_mut().insert(
-                HeaderName::from_static("clear-site-data"),
-                HeaderValue::from_static("\"cookies\", \"storage\""),
-            );
-            Ok(with_cookie(response, &session::clear_cookie()))
-        }
+        Handler::Logout => logout(&c).await,
         Handler::Reauthenticate => {
             c.admit()?;
             let request = ReauthenticateRequest::parse(body).map_err(|e| WebError::body(&e))?;
@@ -1017,6 +1031,11 @@ async fn run<B: WebBackend>(
                 .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             Ok(response)
         }
+        Handler::Providers => Ok(json(StatusCode::OK, &c.shared.backend.sso_providers())),
+        Handler::OidcStart => sso::start(&c).await,
+        Handler::OidcCallback => Ok(sso::callback(&c).await),
+        Handler::BackchannelLogout => sso::backchannel_logout(&c, body).await,
+        Handler::SecondFactor => sso::second_factor(&c, body).await,
         Handler::ListLoginSessions => {
             let list = c.shared.backend.login_sessions().await?;
             Ok(json(StatusCode::OK, &list))
@@ -1053,6 +1072,29 @@ async fn run<B: WebBackend>(
             }
         }
     }
+}
+
+/// `DELETE /api/v1/session`: `204`, or `200` with the logout URL of the
+/// provider of a federated session, where the portal sends the browser.
+async fn logout<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<Bytes>>, WebError> {
+    let session = c.session()?;
+    c.shared
+        .backend
+        .end(session, SessionEnd::Logout, c.peer)
+        .await?;
+    let mut response = match c
+        .shared
+        .backend
+        .logout_url(session, &c.shared.settings.origin)
+    {
+        Some(logout_url) => json(StatusCode::OK, &LogoutRedirect { logout_url }),
+        None => empty(StatusCode::NO_CONTENT),
+    };
+    response.headers_mut().insert(
+        HeaderName::from_static("clear-site-data"),
+        HeaderValue::from_static("\"cookies\", \"storage\""),
+    );
+    Ok(with_cookie(response, &session::clear_cookie()))
 }
 
 /// A CSP violation report: logged at most once a minute, never in the
@@ -1112,11 +1154,11 @@ mod tests {
             codes,
             [
                 "WEB-E001", "WEB-E002", "WEB-E003", "WEB-E004", "WEB-E005", "WEB-E006", "WEB-E007",
-                "WEB-E008"
+                "WEB-E008", "WEB-E009"
             ]
         );
         let statuses: Vec<_> = WebCode::ALL.iter().map(|c| c.status().as_u16()).collect();
-        assert_eq!(statuses, [401, 403, 403, 403, 404, 400, 401, 503]);
+        assert_eq!(statuses, [401, 403, 403, 403, 404, 400, 401, 503, 401]);
     }
 
     #[test]

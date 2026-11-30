@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, reason = "test")]
 
+use ostena_frame::payload::Opaque;
 use ostena_frame::{
     CURRENT_VERSION, Code, Direction, Flags, Outgoing, Payload, Sender, decode_message,
 };
@@ -30,6 +31,8 @@ impl Gateway {
                 capabilities: 0,
             },
             Payload::Ping { token } => Payload::Ping { token },
+            Payload::TerminalSize(size) => Payload::TerminalSize(size),
+            Payload::Close { reason } => Payload::Close { reason },
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -73,7 +76,8 @@ fn negotiates_then_pings() {
         client.receive(&pong).unwrap(),
         Received {
             frame_type: pong_type(),
-            token: 1
+            token: 1,
+            ..Received::default()
         }
     );
     // A frame seen twice breaks the sequence.
@@ -103,6 +107,131 @@ fn refuses_what_the_gateway_must_not_send() {
     });
     assert!(Session::new().receive(&ack[..ack.len() - 1]).is_err());
     assert_eq!(frame_version(), CURRENT_VERSION);
+}
+
+/// A client and its gateway after the negotiation of `version`.
+fn negotiated(version: u8) -> (Session, Gateway) {
+    let mut client = Session::new();
+    let mut gateway = Gateway::new();
+    client.hello().unwrap();
+    let hello = client.next_frame().unwrap().unwrap();
+    gateway.take(&hello);
+    let ack = gateway.send(&Payload::HelloAck {
+        version,
+        capabilities: 0,
+    });
+    gateway.sender.set_version(version);
+    gateway.receiver.set_version(version);
+    client.receive(&ack).unwrap();
+    (client, gateway)
+}
+
+#[test]
+fn terminal_inputs_sizes_and_outputs() {
+    let (mut client, mut gateway) = negotiated(2);
+    // A paste of 2500 bytes: three fragments, in order, MORE on the first two.
+    let paste: Vec<u8> = (0..2500u32).map(|i| b'a' + (i % 26) as u8).collect();
+    client.input(&paste).unwrap();
+    client.resize(80, 24).unwrap();
+    client.resize(132, 43).unwrap();
+    client.input(b"").unwrap();
+    let mut typed = Vec::new();
+    let mut sizes = Vec::new();
+    while let Some(frame) = client.next_frame().unwrap() {
+        let decoded = decode_message(&frame, Direction::ToGateway).unwrap();
+        gateway.receiver.accept(&decoded).unwrap();
+        match decoded.payload {
+            Payload::TerminalInput(data) => {
+                assert!(data.len() <= MAX_TERMINAL_INPUT);
+                assert_eq!(decoded.header.flags.more(), typed.len() + data.len() < 2500);
+                typed.extend_from_slice(data.as_bytes());
+            }
+            Payload::TerminalSize(size) => sizes.push((size.cols, size.rows)),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(typed, paste);
+    // The latest size only.
+    assert_eq!(sizes, [(132, 43)]);
+    // The output of the target.
+    let out = gateway.send(&Payload::TerminalOutput(Opaque::new(
+        b"\x1b[1mok\x1b[0m\r\n",
+    )));
+    let received = client.receive(&out).unwrap();
+    assert_eq!(received.frame_type, FrameType::TerminalOutput as u8);
+    assert_eq!(received.data, b"\x1b[1mok\x1b[0m\r\n");
+    // A close, with its reason.
+    let close = gateway.send(&Payload::Close { reason: 2 });
+    assert_eq!(client.receive(&close).unwrap().code, 2);
+    // Bounds.
+    assert_eq!(
+        client.input(&vec![0; MAX_INPUT + 1]).unwrap_err().code,
+        Code::Length
+    );
+    assert_eq!(client.resize(0, 24).unwrap_err().code, Code::InvalidField);
+}
+
+#[test]
+fn no_terminal_before_v2() {
+    assert_eq!(
+        Session::new().input(b"x").unwrap_err().code,
+        Code::NotNegotiated
+    );
+    let (mut client, _) = negotiated(1);
+    assert_eq!(client.input(b"x").unwrap_err().code, Code::Version);
+    assert_eq!(client.resize(80, 24).unwrap_err().code, Code::Version);
+}
+
+#[test]
+fn the_binding_hands_over_outputs_once() {
+    let mut client = Client::new();
+    client.hello().unwrap();
+    let mut gateway = Gateway::new();
+    gateway.take(&client.next_frame().unwrap().unwrap());
+    let ack = gateway.send(&Payload::HelloAck {
+        version: 2,
+        capabilities: 0,
+    });
+    gateway.sender.set_version(2);
+    assert_eq!(client.receive(&ack).unwrap(), hello_ack_type());
+    let out = gateway.send(&Payload::TerminalOutput(Opaque::new(b"$ ")));
+    assert_eq!(client.receive(&out).unwrap(), terminal_output_type());
+    assert_eq!(client.take_data(), b"$ ");
+    assert_eq!(client.take_data(), b"");
+    let error = gateway.send(&Payload::Error {
+        code: 4,
+        detail: 0x40,
+    });
+    assert_eq!(client.receive(&error).unwrap(), error_type());
+    assert_eq!(client.last_code(), 4);
+    let close = gateway.send(&Payload::Close { reason: 1 });
+    assert_eq!(client.receive(&close).unwrap(), close_type());
+    assert_eq!(client.last_code(), 1);
+}
+
+proptest! {
+    /// Whatever is typed, the gateway gets the same bytes back, in order,
+    /// in fragments within the bound.
+    #[test]
+    fn inputs_arrive_whole_and_in_order(
+        inputs in proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..3000), 1..6)
+    ) {
+        let (mut client, mut gateway) = negotiated(2);
+        for input in &inputs {
+            client.input(input).unwrap();
+        }
+        let mut typed = Vec::new();
+        while let Some(frame) = client.next_frame().unwrap() {
+            let decoded = decode_message(&frame, Direction::ToGateway).unwrap();
+            gateway.receiver.accept(&decoded).unwrap();
+            let Payload::TerminalInput(data) = decoded.payload else {
+                panic!("unexpected frame")
+            };
+            prop_assert!(data.len() <= MAX_TERMINAL_INPUT);
+            typed.extend_from_slice(data.as_bytes());
+        }
+        prop_assert_eq!(typed, inputs.concat());
+    }
 }
 
 proptest! {

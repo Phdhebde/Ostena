@@ -120,6 +120,12 @@ fn write_seed_corpus() {
             observers: 2,
             recording: true,
         },
+        Payload::TerminalInput(Opaque::new(b"ls -l\r")),
+        Payload::TerminalOutput(Opaque::new(&data)),
+        Payload::TerminalSize(TerminalSize {
+            cols: 132,
+            rows: 43,
+        }),
     ];
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus");
     let mut stream = Vec::new();
@@ -130,10 +136,11 @@ fn write_seed_corpus() {
         } else {
             Direction::ToBrowser
         };
-        let version = u8::from(!matches!(
-            p,
-            Payload::Hello { .. } | Payload::HelloAck { .. }
-        ));
+        let version = if matches!(p, Payload::Hello { .. } | Payload::HelloAck { .. }) {
+            0
+        } else {
+            t.since()
+        };
         let mut b = Vec::new();
         encode(p, d, version, 0, Flags::NONE, 0, &mut b).expect("encodable");
         std::fs::write(

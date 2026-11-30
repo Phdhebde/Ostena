@@ -17,7 +17,7 @@ path = "src/main.rs"
 # binary (`cargo xtask check-release` refuses one without it); turned off
 # only by `cargo xtask footprint`, to measure an agent without SSH.
 default = ["ssh"]
-ssh = ["ostena-ssh/russh"]
+ssh = ["ostena-ssh/russh", "dep:ostena-session"]
 
 [dependencies]
 base64.workspace = true
@@ -32,6 +32,9 @@ ostena-crypto.workspace = true
 ostena-grant.workspace = true
 ostena-platform.workspace = true
 ostena-scope.workspace = true
+# The session manager shared by the native SSH server and the terminal of
+# the portal (ADR-0018); already linked by ostena-ssh with `ssh`.
+ostena-session = { workspace = true, optional = true }
 # Keys and certificates of `ostena login` without the SSH library, which
 # only the feature `ssh` (the SSH server of the agent) links.
 ostena-ssh = { path = "../ostena-ssh", default-features = false }
