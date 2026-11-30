@@ -45,7 +45,7 @@
         handle.dispose();
       }
     } catch {
-      failure = "PORTAL-E004";
+      failure = "PORTAL-E006";
       phase = "ended";
     }
   });

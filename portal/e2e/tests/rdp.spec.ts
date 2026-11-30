@@ -15,7 +15,7 @@ test.beforeEach(async ({ context, page }) => {
 
 test("catalogue : un bureau RDP se demande avec sa taille", async ({ page }, info) => {
   test.skip(resource === "", "pas de ressource RDP");
-  const user = userFor(info, 13);
+  const user = userFor(info, 14);
   await page.goto("/");
   await login(page, user);
   await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();

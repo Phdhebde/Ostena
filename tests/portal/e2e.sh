@@ -198,9 +198,10 @@ sep=""
 for project in chromium firefox; do
   # 1 to 3: login page; 4 and 5: terminal; 6 to 11: catalogue, language,
   # keyboard, expiry, revocation and its administrator; 12: administration
-  # of the inventory (portal.spec.ts, terminal.spec.ts, catalog.spec.ts,
-  # admin.spec.ts).
-  for slot in $(seq 1 13); do
+  # of the inventory; 13: security keys; 14: RDP desktop (portal.spec.ts,
+  # terminal.spec.ts, catalog.spec.ts, admin.spec.ts, keys.spec.ts,
+  # rdp.spec.ts).
+  for slot in $(seq 1 14); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -329,7 +330,7 @@ EOF
     --rdp-name win-e2e.e2e.test > /dev/null
   core account add --resource win-e2e 'E2E\adm' > /dev/null
   for project in chromium firefox; do
-    core rule create --user "e2e-$project-13" --account 'E2E\adm@win-e2e' --protocol rdp \
+    core rule create --user "e2e-$project-14" --account 'E2E\adm@win-e2e' --protocol rdp \
       --days 1 --max-session-mins 30 > /dev/null
   done
   ssh_env=(OSTENA_E2E_SSH_RESOURCE=srv-e2e OSTENA_E2E_SSH_ACCOUNT="$target_user")
