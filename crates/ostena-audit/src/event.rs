@@ -228,6 +228,13 @@ event_kinds! {
     /// An account that holds incompatible administration roles, allowed by
     /// `core.admin.allow_role_cumulation`, used one of them (best effort).
     AdminRoleCumulationUsed => "admin.role_cumulation_used",
+    /// An identity provider authenticated a user of the portal (ADR-0021,
+    /// sources fédérées): a browser session opened, waiting for the second
+    /// factor or not.
+    LoginFederated => "login.federated",
+    /// A logout was propagated to an identity provider, or received from
+    /// it (best effort).
+    IdentityLogoutPropagated => "identity.logout_propagated",
     /// A workstation asked for a device authorization (`ostena login
     /// --device`, ADR-0021).
     DeviceRequested => "device.requested",
@@ -441,7 +448,11 @@ pub mod field {
     pub const AUTH_METHOD: &str = "auth_method";
     /// A Kerberos client principal, `name@REALM`.
     pub const PRINCIPAL: &str = "principal";
-    /// Second factor of a login: `totp` or `radius`.
+    /// The algorithm that signed an assertion of an identity provider
+    /// (`ES256`, `RS256`, `PS256`; ADR-0009).
+    pub const SIGNATURE_ALGORITHM: &str = "signature_algorithm";
+    /// The second factor of a login: `totp`, `webauthn`, `source` (attested
+    /// by the identity provider), `radius` or `pending`.
     pub const SECOND_FACTOR: &str = "second_factor";
     /// A device authorization (`ostena login --device`), its identifier.
     pub const DEVICE_AUTHORIZATION: &str = "device_authorization";
@@ -546,6 +557,7 @@ pub mod field {
         ROUTE,
         AUTH_METHOD,
         PRINCIPAL,
+        SIGNATURE_ALGORITHM,
         SECOND_FACTOR,
         DEVICE_AUTHORIZATION,
     ];
@@ -717,7 +729,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 87);
+        assert_eq!(names.len(), 89);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

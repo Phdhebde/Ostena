@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE web_session\n             SET cookie_sha256 = $2, authenticated_at = $3, last_activity_at = $3,\n                 second_factor_pending = false\n             WHERE login_session_id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Bytea",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f031088464542a1e3cc9f7602653c11debb785d0d29ded5127b1c7dc072d3811"
+}

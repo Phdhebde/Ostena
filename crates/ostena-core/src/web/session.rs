@@ -13,9 +13,10 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hyper::header::{COOKIE, HeaderMap};
 use ostena_common::api::web::{
-    AccessGrant, AccessRequest, LoginSessionList, NegotiateRequest, ReauthenticateRequest, Role,
-    SessionInfo, SessionRequest,
+    AccessGrant, AccessRequest, LoginSessionList, NegotiateRequest, ProviderList,
+    ReauthenticateRequest, Role, SecondFactorRequest, SessionInfo, SessionRequest,
 };
+use ostena_common::secret::SecretBytes;
 use ostena_tunnel::Uuid;
 use zeroize::Zeroizing;
 
@@ -23,6 +24,7 @@ use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo};
 
 use super::WebError;
 use super::gateway::{GatewayStream, Relayed};
+use super::sso::{self, Callback};
 use crate::api::ApiError;
 
 /// Name of the session cookie. The `__Host-` prefix makes the browser
@@ -70,14 +72,20 @@ pub fn clear_cookie() -> String {
 /// present and well formed (43 base64url characters, 32 bytes). Several
 /// cookies of that name are refused: the browser would not send two.
 pub fn presented(headers: &HeaderMap) -> Option<[u8; 32]> {
+    cookie_secret(headers, COOKIE_NAME).map(|raw| ostena_crypto::sha256::digest(&raw))
+}
+
+/// The 32 random bytes of the cookie `name` of `headers`, if exactly one is
+/// present and well formed (43 base64url characters).
+pub(crate) fn cookie_secret(headers: &HeaderMap, name: &str) -> Option<Zeroizing<Vec<u8>>> {
     let mut found = None;
     for header in headers.get_all(COOKIE) {
         let text = header.to_str().ok()?;
         for pair in text.split(';') {
-            let Some((name, value)) = pair.trim().split_once('=') else {
+            let Some((key, value)) = pair.trim().split_once('=') else {
                 continue;
             };
-            if name != COOKIE_NAME {
+            if key != name {
                 continue;
             }
             if found.is_some() {
@@ -91,7 +99,7 @@ pub fn presented(headers: &HeaderMap) -> Option<[u8; 32]> {
         return None;
     }
     let raw = Zeroizing::new(URL_SAFE_NO_PAD.decode(value).ok()?);
-    (raw.len() == COOKIE_BYTES).then(|| ostena_crypto::sha256::digest(&raw))
+    (raw.len() == COOKIE_BYTES).then_some(raw)
 }
 
 /// A browser session as the store holds it.
@@ -119,6 +127,12 @@ pub struct SessionRecord {
     pub revoked: bool,
     /// The user is active.
     pub user_active: bool,
+    /// Opened by an identity provider, the second factor still due
+    /// (`WEB-E009` on every route but the current session, the logout and
+    /// the second factor).
+    pub second_factor_pending: bool,
+    /// The identity provider that opened the session, if any.
+    pub identity_source: Option<String>,
 }
 
 impl SessionRecord {
@@ -141,6 +155,8 @@ impl SessionRecord {
             authenticated_at: self.authenticated_at,
             expires_at: self.expires_at,
             idle_expires_at: self.idle_expires_at(idle_secs),
+            second_factor_pending: self.second_factor_pending,
+            identity_source: self.identity_source.clone(),
         }
     }
 }
@@ -347,6 +363,72 @@ pub trait WebBackend: Send + Sync + 'static {
         std::future::ready(Err(super::device_unknown()))
     }
 
+    /// The identity providers offered on the login page, in the order of
+    /// the configuration.
+    fn sso_providers(&self) -> ProviderList {
+        ProviderList { providers: vec![] }
+    }
+
+    /// Starts a login at the provider `source` for the browser whose flow
+    /// cookie holds `browser`: the URL of the provider to send it to. A
+    /// store without providers refuses (`SSO-E001`).
+    fn sso_start(
+        &self,
+        source: &str,
+        browser: &SecretBytes,
+        origin: &str,
+    ) -> impl Future<Output = Result<String, WebError>> + Send {
+        let _ = (source, browser, origin);
+        std::future::ready(Err(sso::unknown_source()))
+    }
+
+    /// Ends a login at a provider: the flow is consumed, the assertion
+    /// checked and applied, and a browser session opened, the second
+    /// factor still due unless the provider attests a strong
+    /// authentication.
+    fn sso_callback(
+        &self,
+        callback: Callback<'_>,
+    ) -> impl Future<Output = Result<SessionRecord, WebError>> + Send {
+        let _ = callback;
+        std::future::ready(Err(sso::unknown_source()))
+    }
+
+    /// A back-channel logout of the provider `source`: the sessions of the
+    /// subject or provider session of `token` are revoked.
+    fn sso_backchannel_logout(
+        &self,
+        source: &str,
+        token: &str,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (source, token, peer);
+        std::future::ready(Err(sso::unknown_source()))
+    }
+
+    /// Checks the second factor of the user of `session`, opened by a
+    /// provider, and gives it the cookie `cookie_sha256`: the wait is
+    /// lifted, or the authentication is fresh again. Every refusal is
+    /// `AUTH-E001`.
+    fn second_factor(
+        &self,
+        session: &SessionRecord,
+        request: SecondFactorRequest,
+        cookie_sha256: [u8; 32],
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<SessionRecord, ApiError>> + Send {
+        let _ = (session, request, cookie_sha256, peer);
+        std::future::ready(Err(ApiError::invalid_credentials()))
+    }
+
+    /// Where to send the browser at the logout of `session`: the logout
+    /// endpoint of its provider, if it has one. Recorded at best
+    /// (`identity.logout_propagated`).
+    fn logout_url(&self, session: &SessionRecord, origin: &str) -> Option<String> {
+        let _ = (session, origin);
+        None
+    }
+
     /// Revokes the browser sessions idle since before `now - idle_secs`
     /// (`web_session.expired`), so that their gateway sessions are cut
     /// without waiting for a request; returns how many.
@@ -379,6 +461,8 @@ mod tests {
             last_activity_at: 1_000,
             revoked: false,
             user_active: true,
+            second_factor_pending: false,
+            identity_source: None,
         }
     }
 

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT w.login_session_id::text AS \"id!\"\n               FROM web_session w JOIN login_session s ON s.id = w.login_session_id\n               WHERE w.identity_source = $1 AND s.revoked_at IS NULL\n                 AND ($2::text IS NULL OR w.idp_subject = $2)\n                 AND ($3::text IS NULL OR w.idp_session = $3)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6816fe840d0582c30a5302c452f952602ca15becdb73ec095bdcaf82902c52cd"
+}

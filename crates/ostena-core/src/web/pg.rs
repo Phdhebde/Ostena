@@ -6,6 +6,8 @@
 //! protective: it commits even if its audit record cannot be written, and
 //! the running core tells the agents concerned, as for `ostena login`.
 
+mod sso;
+
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
@@ -14,19 +16,23 @@ use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, user_code_from};
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem, LoginSessionList,
-    MAX_LISTED_SESSIONS, NegotiateRequest, ReauthenticateRequest, Role, SessionRequest,
+    MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest, Role,
+    SecondFactorRequest, SessionRequest,
 };
+use ostena_common::secret::SecretBytes;
 use ostena_tunnel::{CoreTunnel, Uuid};
 
 use super::WebError;
 use super::gateway::{self, GatewayStream, Opening as StreamOpening, Relayed, Relays};
 use super::session::{SessionEnd, SessionRecord, WebBackend};
+use super::sso::Callback;
 use crate::access::{self, Refusal, WebRequest};
 use crate::api::{ApiCode, ApiError};
 use crate::audit::{self, CORE_ACTOR};
 use crate::authn::{FirstFactor, Opening, PgAuthenticator};
 use crate::error::CoreError;
 use crate::grant_keys::GrantAuthority;
+use crate::identity::oidc::OidcProviders;
 use crate::policy::Policies;
 use crate::rate;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
@@ -81,6 +87,8 @@ pub struct PgWebBackend {
     access: Option<WebAccess>,
     requests: rate::Limiter,
     devices: rate::Limiter,
+    /// The OIDC providers of the portal (ADR-0021).
+    oidc: Arc<OidcProviders>,
 }
 
 impl PgWebBackend {
@@ -92,7 +100,15 @@ impl PgWebBackend {
             access: None,
             requests: rate::Limiter::new(ACCESS_REQUESTS),
             devices: rate::Limiter::new(DEVICE_REQUESTS),
+            oidc: Arc::default(),
         }
+    }
+
+    /// The same store, with the OIDC providers of `[[core.identity.oidc]]`.
+    #[must_use]
+    pub fn with_oidc(mut self, oidc: Arc<OidcProviders>) -> Self {
+        self.oidc = oidc;
+        self
     }
 
     /// The same store, deciding the accesses of the portal with `access`.
@@ -226,6 +242,7 @@ impl PgWebBackend {
                       u.state = 'active' AS "active!", s.expires_at,
                       s.revoked_at IS NOT NULL AS "revoked!",
                       w.source, w.authenticated_at, w.last_activity_at,
+                      w.second_factor_pending, w.identity_source,
                       ARRAY(SELECT role FROM user_role r WHERE r.user_id = s.user_id
                             ORDER BY role) AS "roles!"
                FROM web_session w
@@ -257,6 +274,8 @@ impl PgWebBackend {
             last_activity_at: u64_of(row.last_activity_at),
             revoked: row.revoked,
             user_active: row.active,
+            second_factor_pending: row.second_factor_pending,
+            identity_source: row.identity_source,
         }))
     }
 
@@ -353,6 +372,47 @@ impl WebBackend for PgWebBackend {
             )
             .await?;
         self.opened(cookie_sha256).await
+    }
+
+    fn sso_providers(&self) -> ProviderList {
+        self.providers()
+    }
+
+    async fn sso_start(
+        &self,
+        source: &str,
+        browser: &SecretBytes,
+        origin: &str,
+    ) -> Result<String, WebError> {
+        self.start(source, browser, origin).await
+    }
+
+    async fn sso_callback(&self, callback: Callback<'_>) -> Result<SessionRecord, WebError> {
+        self.callback(callback).await
+    }
+
+    async fn sso_backchannel_logout(
+        &self,
+        source: &str,
+        token: &str,
+        peer: SocketAddr,
+    ) -> Result<(), WebError> {
+        self.backchannel_logout(source, token, peer).await
+    }
+
+    async fn second_factor(
+        &self,
+        session: &SessionRecord,
+        request: SecondFactorRequest,
+        cookie_sha256: [u8; 32],
+        peer: SocketAddr,
+    ) -> Result<SessionRecord, ApiError> {
+        self.check_second_factor(session, &request, cookie_sha256, peer)
+            .await
+    }
+
+    fn logout_url(&self, session: &SessionRecord, origin: &str) -> Option<String> {
+        self.provider_logout(session, origin)
     }
 
     async fn find(&self, cookie_sha256: [u8; 32]) -> Result<Option<SessionRecord>, ApiError> {

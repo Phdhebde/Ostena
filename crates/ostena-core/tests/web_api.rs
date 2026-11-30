@@ -46,7 +46,9 @@ fn body_for(path: &str, method: Verb) -> String {
             r#"{"password":"good","totp":"123456"}"#.into()
         }
         (Verb::Delete, "/api/v1/login-sessions/{id}") => r#"{"reason":"test"}"#.into(),
-        (Verb::Post, "/api/v1/session/negotiate") => r#"{"totp":"123456"}"#.into(),
+        (Verb::Post, "/api/v1/session/negotiate" | "/api/v1/session/second-factor") => {
+            r#"{"totp":"123456"}"#.into()
+        }
         _ => String::new(),
     }
 }
@@ -80,6 +82,10 @@ fn public_routes_are_a_closed_list() {
             (Verb::Post, "/api/v1/csp-report"),
             (Verb::Post, "/api/v1/session"),
             (Verb::Post, "/api/v1/session/negotiate"),
+            (Verb::Get, "/api/v1/sso/providers"),
+            (Verb::Get, "/api/v1/sso/oidc/start"),
+            (Verb::Get, "/api/v1/sso/oidc/callback"),
+            (Verb::Post, "/api/v1/sso/oidc/backchannel-logout"),
         ]
     );
 }
@@ -359,7 +365,7 @@ fn a_session_lives_rotates_and_ends() {
     });
 }
 
-/// `Negotiate`: without a ticket, `WEB-E009` and `WWW-Authenticate:
+/// `Negotiate`: without a ticket, `WEB-E010` and `WWW-Authenticate:
 /// Negotiate` (no attempt counted); with one, the session and the answer
 /// token; a wrong ticket or code, `AUTH-E001` without a challenge.
 #[test]
@@ -384,7 +390,7 @@ fn negotiate_asks_for_a_ticket_then_opens_a_session() {
             }
             let reply = f.send(req).await;
             assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{authorization:?}");
-            assert_eq!(reply.code(), "WEB-E009");
+            assert_eq!(reply.code(), "WEB-E010");
             assert_eq!(reply.headers["www-authenticate"], "Negotiate");
             assert!(reply.cookie().is_none());
             assert_secured(&reply, path);
