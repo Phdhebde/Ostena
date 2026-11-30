@@ -51,6 +51,9 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
+use ostena_common::api::device::{
+    DeviceAuthorizeRequest, DeviceAuthorizeResponse, DeviceTokenRequest,
+};
 use ostena_common::api::login::{
     self, LoginRequest, LoginResponse, LogoutRequest, SshAccess, SshHostsRequest, SshHostsResponse,
 };
@@ -74,6 +77,8 @@ use crate::identity::{Directories, Identity, RadiusFactor, Route};
 use crate::login as sessions;
 use crate::ssh_ca::SshAuthorities;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
+
+pub mod device;
 
 /// PBKDF2 derivations run at the same time; the others wait. A slot is
 /// held only while deriving, never with a transaction open.
@@ -282,6 +287,9 @@ pub struct PgAuthenticator {
     identity: Option<Arc<Identity>>,
     /// The routing without sources: local accounts only.
     local_only: Directories,
+    /// The portal page where device authorizations are confirmed; without
+    /// a portal, `ostena login --device` is refused.
+    device_uri: Option<String>,
 }
 
 impl std::fmt::Debug for PgAuthenticator {
@@ -417,7 +425,16 @@ impl PgAuthenticator {
             refusal_floor: REFUSAL_FLOOR,
             identity: None,
             local_only: Directories::local_only(),
+            device_uri: None,
         }
+    }
+
+    /// Device authorizations (`ostena login --device`), confirmed on the
+    /// portal page `uri`.
+    #[must_use]
+    pub fn with_device_flow(mut self, uri: String) -> Self {
+        self.device_uri = Some(uri);
+        self
     }
 
     /// The identity sources whose users may log in (ADR-0021).
@@ -823,6 +840,8 @@ impl PgAuthenticator {
                     now: s.now,
                     rehashed,
                     second_factor: s.second_factor,
+                    auth_method: "password",
+                    device: None,
                 };
                 self.open_cli(tx, granted, &public, ttl_secs)
                     .await
@@ -1008,7 +1027,12 @@ impl PgAuthenticator {
             .u64(field::EXPIRES_AT, valid_before)
             .text(field::CLIENT_ADDR, s.peer.to_string())
             .text(field::CHANNEL, Channel::Cli.as_str())
+            .text(field::AUTH_METHOD, s.auth_method)
             .text(field::SECOND_FACTOR, s.second_factor);
+        let event = match s.device {
+            Some(device) => event.uuid(field::DEVICE_AUTHORIZATION, device.to_bytes()),
+            None => event,
+        };
         self.commit_granting(tx, event).await?;
         tracing::info!(
             event = "login.succeeded",
@@ -1278,6 +1302,10 @@ struct Granted {
     now: u64,
     rehashed: bool,
     second_factor: &'static str,
+    /// `password`, or `device` for an approved device authorization.
+    auth_method: &'static str,
+    /// The device authorization that opened it, if any.
+    device: Option<Uuid>,
 }
 
 /// Asks `radius` whether `code` is the second factor of `login`.
@@ -1423,6 +1451,22 @@ impl PgAuthenticator {
 }
 
 impl Authenticator for PgAuthenticator {
+    async fn device_authorize(
+        &self,
+        request: DeviceAuthorizeRequest,
+        peer: SocketAddr,
+    ) -> Result<DeviceAuthorizeResponse, ApiError> {
+        self.device_start(request, peer).await
+    }
+
+    async fn device_token(
+        &self,
+        request: DeviceTokenRequest,
+        peer: SocketAddr,
+    ) -> Result<LoginResponse, ApiError> {
+        self.device_poll(request, peer).await
+    }
+
     async fn login(
         &self,
         request: LoginRequest,

@@ -82,6 +82,10 @@ pub enum Handler {
     Access,
     /// The WebSocket of the browser gateway.
     Gateway,
+    /// The pending device authorization of a user code.
+    DeviceLookup,
+    /// Approves or denies a device authorization.
+    DeviceDecision,
 }
 
 /// One route.
@@ -195,6 +199,21 @@ pub static ROUTES: &[Route] = &[
         Access::Session,
         Handler::Gateway,
     ),
+    route(
+        Verb::Post,
+        "/api/v1/device/lookup",
+        Access::Session,
+        Handler::DeviceLookup,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/device/decision",
+            Access::Session,
+            Handler::DeviceDecision,
+        )
+    },
 ];
 
 /// The typed parameters of a matched path.

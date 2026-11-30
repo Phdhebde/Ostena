@@ -35,6 +35,10 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("app_user", &["INSERT", "SELECT", "UPDATE"]),
     ("audit_head", &["INSERT", "SELECT"]),
     ("audit_record", &["INSERT", "SELECT"]),
+    (
+        "device_authorization",
+        &["DELETE", "INSERT", "SELECT", "UPDATE"],
+    ),
     ("enrollment_token", &["INSERT", "SELECT", "UPDATE"]),
     ("gateway_group", &["INSERT", "SELECT", "UPDATE"]),
     ("grant_key", &["INSERT", "SELECT", "UPDATE"]),

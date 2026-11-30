@@ -734,3 +734,108 @@ fn idle_browser_sessions_are_swept() {
         f.end().await;
     });
 }
+
+/// A pending device authorization of `user_code`, as `ostena login
+/// --device` leaves it.
+async fn pending_device(pool: &PgPool, user_code: &str) {
+    let public = SigningKey::generate().unwrap().0.verifying_key().to_bytes();
+    let digest: [u8; 32] = ostena_crypto::rand::array().unwrap();
+    let now = i64::try_from(now()).unwrap();
+    sqlx::query(
+        "INSERT INTO device_authorization
+             (id, device_code_sha256, user_code, p256_public, client_addr,
+              requested_at, expires_at, next_poll_at)
+         VALUES (gen_random_uuid(), $1, $2, $3, '192.0.2.20', $4, $4 + 600, $4)",
+    )
+    .bind(&digest[..])
+    .bind(user_code)
+    .bind(&public[..])
+    .bind(now)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[test]
+fn devices_are_confirmed_in_the_portal() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_device").await else {
+            return;
+        };
+        let (cookie, _) = f.login("alice", "127.0.0.1").await;
+        pending_device(&f.pool, "BCDFGHJK").await;
+        let post = |path: &'static str, body: &'static str| {
+            let cookie = cookie.clone();
+            let f = &f;
+            async move {
+                f.connect("127.0.0.1")
+                    .await
+                    .send(request("POST", path, Some(&cookie), body))
+                    .await
+            }
+        };
+        // Shown as typed, then approved by a fresh session.
+        let reply = post("/api/v1/device/lookup", r#"{"user_code":"bcdf ghjk"}"#).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let info: ostena_common::api::device::DeviceInfo =
+            serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(info.user_code, "BCDF-GHJK");
+        assert_eq!(info.client_addr, "192.0.2.20");
+        assert!(info.key_fingerprint.starts_with("SHA256:"));
+        let reply = post(
+            "/api/v1/device/decision",
+            r#"{"user_code":"BCDF-GHJK","approve":true}"#,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let (state, user): (String, String) = sqlx::query_as(
+            "SELECT d.state, u.name FROM device_authorization d JOIN app_user u ON u.id = d.user_id",
+        )
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!((state.as_str(), user.as_str()), ("approved", "alice"));
+        assert_eq!(audit_count(&f.pool, "device.approved").await, 1);
+        // Decided: unknown from now on.
+        let reply = post("/api/v1/device/lookup", r#"{"user_code":"BCDF-GHJK"}"#).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::NOT_FOUND, "WEB-E005".into())
+        );
+        // Not a user code: a bad body, not counted.
+        let reply = post("/api/v1/device/lookup", r#"{"user_code":"1234-5678"}"#).await;
+        assert_eq!(reply.code(), "WEB-E006");
+        // Five tries (three above), then one every 30 s.
+        for _ in 0..2 {
+            let reply = post("/api/v1/device/lookup", r#"{"user_code":"CCCC-CCCC"}"#).await;
+            assert_eq!(reply.code(), "WEB-E005");
+        }
+        let reply = post("/api/v1/device/lookup", r#"{"user_code":"CCCC-CCCC"}"#).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::TOO_MANY_REQUESTS, "AUTH-E002".into())
+        );
+
+        // A decision needs an authentication of less than five minutes.
+        let (stale, _) = f.login("root", "127.0.0.1").await;
+        pending_device(&f.pool, "DDDDDDDD").await;
+        sqlx::query("UPDATE web_session SET authenticated_at = $1 WHERE cookie_sha256 = $2")
+            .bind(i64::try_from(now() - 600).unwrap())
+            .bind(digest_of(&stale))
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let reply = f
+            .connect("127.0.0.1")
+            .await
+            .send(request(
+                "POST",
+                "/api/v1/device/decision",
+                Some(&stale),
+                r#"{"user_code":"DDDD-DDDD","approve":false}"#,
+            ))
+            .await;
+        assert_eq!(reply.code(), "WEB-E007");
+        f.end().await;
+    });
+}
