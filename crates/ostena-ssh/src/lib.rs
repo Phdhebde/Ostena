@@ -2,7 +2,8 @@
 //! that refuses a peer without strict KEX or without a common algorithm
 //! before the SSH library reads it, the library configuration, the OpenSSH
 //! certificates of `ostena login` and of the agent, and the session path:
-//! the agent server ([`server`]) and the driver to the targets ([`driver`]).
+//! the agent server ([`server`]), the driver to the targets ([`driver`])
+//! and the terminal of the portal ([`web`]).
 //!
 //! The SSH library brings its own cryptography: an exception accepted for
 //! this crate only (ADR-0009, `deny.toml`). Certificates are signed and
@@ -24,6 +25,8 @@ pub mod precheck;
 pub mod server;
 pub mod transcript;
 pub mod transfer;
+#[cfg(feature = "russh")]
+pub mod web;
 
 pub use error::SshError;
 

@@ -14,7 +14,8 @@ use alloc::vec::Vec;
 use crate::codec::encode;
 use crate::error::{Code, FrameError};
 use crate::header::{
-    Class, Direction, Flags, FrameType, HEADER_LEN, MAX_FRAGMENT, NEGOTIATION_VERSION,
+    Class, Direction, Flags, FrameType, HEADER_LEN, MAX_FRAGMENT, MAX_TERMINAL_INPUT,
+    NEGOTIATION_VERSION,
 };
 use crate::payload::{Opaque, Payload};
 
@@ -62,8 +63,10 @@ impl Outgoing {
         })
     }
 
-    /// Splits a display update or clipboard data into fragments of at most
-    /// `fragment` bytes of data (capped at 16 KiB), `MORE` on all but the last.
+    /// Splits a display update, clipboard data, terminal input or terminal
+    /// output into fragments of at most `fragment` bytes of data (capped at
+    /// the type maximum: 16 KiB, 1 KiB for terminal input), `MORE` on all
+    /// but the last.
     ///
     /// # Errors
     ///
@@ -75,7 +78,11 @@ impl Outgoing {
         channel: u16,
         fragment: usize,
     ) -> Result<Vec<Self>, FrameError> {
-        let size = fragment.min(MAX_FRAGMENT);
+        let cap = match payload {
+            Payload::TerminalInput(_) => MAX_TERMINAL_INPUT,
+            _ => MAX_FRAGMENT,
+        };
+        let size = fragment.min(cap);
         if size == 0 {
             return Err(FrameError::new(
                 Code::Fragmentation,
@@ -83,9 +90,10 @@ impl Outgoing {
             ));
         }
         let data = match payload {
-            Payload::DisplayUpdate { data, .. } | Payload::ClipboardData { data, .. } => {
-                data.as_bytes()
-            }
+            Payload::DisplayUpdate { data, .. }
+            | Payload::ClipboardData { data, .. }
+            | Payload::TerminalInput(data)
+            | Payload::TerminalOutput(data) => data.as_bytes(),
             _ => {
                 return Err(FrameError::new(
                     Code::Fragmentation,
@@ -113,6 +121,8 @@ impl Outgoing {
                         format,
                         data: Opaque::new(piece),
                     },
+                    Payload::TerminalInput(_) => Payload::TerminalInput(Opaque::new(piece)),
+                    Payload::TerminalOutput(_) => Payload::TerminalOutput(Opaque::new(piece)),
                     _ => *payload,
                 };
                 let flags = if i < last { Flags::MORE } else { Flags::NONE };
@@ -188,8 +198,9 @@ impl Scheduler {
     }
 
     /// Queues a frame. A pointer move replaces the last queued pointer frame
-    /// when the buttons did not change, and a resize request replaces any
-    /// queued one: only the latest state matters and inputs stay fresh.
+    /// when the buttons did not change, and a resize request or a terminal
+    /// size replaces any queued one of its type: only the latest state
+    /// matters and inputs stay fresh.
     ///
     /// # Errors
     ///
@@ -208,11 +219,8 @@ impl Scheduler {
                     return Ok(());
                 }
             }
-            FrameType::ResizeRequest => {
-                if let Some(queued) = q
-                    .iter_mut()
-                    .find(|f| f.frame_type == FrameType::ResizeRequest)
-                {
+            FrameType::ResizeRequest | FrameType::TerminalSize => {
+                if let Some(queued) = q.iter_mut().find(|f| f.frame_type == frame.frame_type) {
                     *queued = frame;
                     return Ok(());
                 }

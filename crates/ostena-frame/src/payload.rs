@@ -1,4 +1,4 @@
-//! Typed payloads of v1, read at fixed offsets without copying.
+//! Typed payloads of v1 and v2, read at fixed offsets without copying.
 //!
 //! No payload carries a secret or free text (ADR-0006): errors are codes, and
 //! user data (keys, clipboard, files) is wrapped in types whose `Debug` does
@@ -8,7 +8,10 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::error::{Code, FrameError};
-use crate::header::{FrameType, MAX_FRAGMENT};
+use crate::header::{FrameType, MAX_FRAGMENT, MAX_TERMINAL_INPUT};
+
+/// Largest terminal side, in characters (as the transcripts, ADR-0016).
+pub const MAX_TERMINAL_CELLS: u16 = 10_000;
 
 fn invalid(reason: &'static str) -> FrameError {
     FrameError::new(Code::InvalidField, reason)
@@ -260,7 +263,37 @@ pub enum ClipboardFormat {
     Png = 2,
 }
 
-/// Every v1 payload, borrowing the frame buffer.
+/// The reasons of the `Close` that ends a terminal session (v2), from the
+/// gateway: the portal tells the user why.
+pub mod close_reason {
+    /// Closed by the user or by the target.
+    pub const CLOSED: u16 = 1;
+    /// The maximum length of the session was reached.
+    pub const EXPIRED: u16 = 2;
+    /// No input for the idle delay.
+    pub const IDLE: u16 = 3;
+    /// The login session or the right was revoked.
+    pub const REVOKED: u16 = 4;
+    /// The agent stopped.
+    pub const SHUTDOWN: u16 = 5;
+    /// An error, the loss of the transcript among them.
+    pub const ERROR: u16 = 6;
+    /// A frame was refused.
+    pub const REFUSED: u16 = 7;
+    /// The target could not be joined.
+    pub const UNREACHABLE: u16 = 8;
+}
+
+/// A terminal size, in characters (v2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalSize {
+    /// Columns, 1 to [`MAX_TERMINAL_CELLS`].
+    pub cols: u16,
+    /// Rows, 1 to [`MAX_TERMINAL_CELLS`].
+    pub rows: u16,
+}
+
+/// Every payload, borrowing the frame buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Payload<'a> {
     /// Supported versions (bit `v - 1` for version `v`) and capabilities.
@@ -376,6 +409,15 @@ pub enum Payload<'a> {
         /// The session is recorded.
         recording: bool,
     },
+    /// Terminal input (v2): what the user typed or pasted, 1 byte to
+    /// 1 KiB per fragment. Not checked as UTF-8: a sequence may span two
+    /// fragments, and the target receives it as from an SSH client.
+    TerminalInput(Opaque<'a>),
+    /// Terminal output (v2): bytes from the target, 1 byte to 16 KiB per
+    /// fragment.
+    TerminalOutput(Opaque<'a>),
+    /// Terminal size asked by the browser (v2).
+    TerminalSize(TerminalSize),
 }
 
 /// Bounds-checked big-endian reader over a payload.
@@ -429,10 +471,12 @@ const fn fixed_len(t: FrameType) -> usize {
         FrameType::Close
         | FrameType::Error
         | FrameType::ClipboardOffer
-        | FrameType::ObserverPresence => 4,
+        | FrameType::ObserverPresence
+        | FrameType::TerminalSize => 4,
         FrameType::Pointer | FrameType::Touch | FrameType::DisplayUpdate => 9,
         FrameType::DisplaySize | FrameType::ResizeRequest | FrameType::FileCancel => 6,
         FrameType::ClipboardData => 1,
+        FrameType::TerminalInput | FrameType::TerminalOutput => 0,
         FrameType::FileOffer => 13,
         FrameType::FileChunk => 12,
         FrameType::FileEnd => 36,
@@ -477,6 +521,9 @@ impl<'a> Payload<'a> {
             Self::FileEnd { .. } => FrameType::FileEnd,
             Self::FileCancel { .. } => FrameType::FileCancel,
             Self::ObserverPresence { .. } => FrameType::ObserverPresence,
+            Self::TerminalInput(_) => FrameType::TerminalInput,
+            Self::TerminalOutput(_) => FrameType::TerminalOutput,
+            Self::TerminalSize(_) => FrameType::TerminalSize,
         }
     }
 
@@ -499,6 +546,8 @@ impl<'a> Payload<'a> {
                 | FrameType::ClipboardData
                 | FrameType::FileOffer
                 | FrameType::FileChunk
+                | FrameType::TerminalInput
+                | FrameType::TerminalOutput
         );
         if buf.len() < fixed || (!variable && buf.len() != fixed) {
             return Err(length("longueur de charge utile incorrecte pour le type"));
@@ -699,6 +748,31 @@ impl<'a> Payload<'a> {
                     recording: flags & 1 == 1,
                 }
             }
+            FrameType::TerminalInput => {
+                let data = r.rest();
+                if data.is_empty() || data.len() > MAX_TERMINAL_INPUT {
+                    return Err(length("entrée de terminal vide ou au-delà de 1 Kio"));
+                }
+                Self::TerminalInput(Opaque(data))
+            }
+            FrameType::TerminalOutput => {
+                let data = r.rest();
+                if data.is_empty() || data.len() > MAX_FRAGMENT {
+                    return Err(length("sortie de terminal vide ou au-delà de 16 Kio"));
+                }
+                Self::TerminalOutput(Opaque(data))
+            }
+            FrameType::TerminalSize => {
+                let size = TerminalSize {
+                    cols: r.u16(),
+                    rows: r.u16(),
+                };
+                let cells = 1..=MAX_TERMINAL_CELLS;
+                if !cells.contains(&size.cols) || !cells.contains(&size.rows) {
+                    return Err(invalid("taille de terminal hors bornes"));
+                }
+                Self::TerminalSize(size)
+            }
         })
     }
 
@@ -709,13 +783,16 @@ impl<'a> Payload<'a> {
             + match self {
                 Self::DisplayUpdate { data, .. }
                 | Self::ClipboardData { data, .. }
-                | Self::FileChunk { data, .. } => data.len(),
+                | Self::FileChunk { data, .. }
+                | Self::TerminalInput(data)
+                | Self::TerminalOutput(data) => data.len(),
                 Self::FileOffer { name, .. } => name.as_str().len(),
                 _ => 0,
             }
     }
 
     /// Appends the encoded payload to `out`.
+    #[expect(clippy::too_many_lines, reason = "one arm per frame type")]
     pub fn write(&self, out: &mut Vec<u8>) {
         match *self {
             Self::Hello {
@@ -817,6 +894,13 @@ impl<'a> Payload<'a> {
                 out.extend_from_slice(&observers.to_be_bytes());
                 out.extend_from_slice(&[u8::from(recording), 0]);
             }
+            Self::TerminalInput(data) | Self::TerminalOutput(data) => {
+                out.extend_from_slice(data.as_bytes());
+            }
+            Self::TerminalSize(size) => {
+                out.extend_from_slice(&size.cols.to_be_bytes());
+                out.extend_from_slice(&size.rows.to_be_bytes());
+            }
         }
     }
 }
@@ -887,5 +971,49 @@ mod tests {
         assert_eq!(format!("{key:?}"), "KeyInput([REDACTED])");
         let data = Opaque::new(b"hunter2");
         assert_eq!(format!("{data:?}"), "Opaque(7 octets)");
+        let typed = Payload::TerminalInput(Opaque::new(b"hunter2"));
+        assert_eq!(format!("{typed:?}"), "TerminalInput(Opaque(7 octets))");
+    }
+
+    #[test]
+    fn terminal_payloads() {
+        fn ok(t: FrameType, b: &[u8]) -> Payload<'_> {
+            Payload::parse(t, b).unwrap()
+        }
+        assert_eq!(
+            ok(FrameType::TerminalSize, &[0, 80, 0, 24]),
+            Payload::TerminalSize(TerminalSize { cols: 80, rows: 24 })
+        );
+        assert_eq!(
+            ok(FrameType::TerminalSize, &[0x27, 0x10, 0, 1]),
+            Payload::TerminalSize(TerminalSize {
+                cols: 10_000,
+                rows: 1
+            })
+        );
+        for bad in [[0, 0, 0, 24], [0, 80, 0, 0], [0x27, 0x11, 0, 24]] {
+            let e = Payload::parse(FrameType::TerminalSize, &bad).unwrap_err();
+            assert_eq!(e.code, Code::InvalidField);
+        }
+        assert_eq!(
+            Payload::parse(FrameType::TerminalSize, &[0, 80, 0])
+                .unwrap_err()
+                .code,
+            Code::Length
+        );
+        let input = [b'a'; MAX_TERMINAL_INPUT];
+        assert!(Payload::parse(FrameType::TerminalInput, &input).is_ok());
+        let output = [b'a'; MAX_FRAGMENT];
+        assert!(Payload::parse(FrameType::TerminalOutput, &output).is_ok());
+        for t in [FrameType::TerminalInput, FrameType::TerminalOutput] {
+            assert_eq!(Payload::parse(t, &[]).unwrap_err().code, Code::Length);
+        }
+        let mut out = Vec::new();
+        Payload::TerminalSize(TerminalSize {
+            cols: 132,
+            rows: 43,
+        })
+        .write(&mut out);
+        assert_eq!(out, [0, 132, 0, 43]);
     }
 }
