@@ -729,7 +729,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 86);
+        assert_eq!(names.len(), 88);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
