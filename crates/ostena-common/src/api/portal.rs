@@ -228,16 +228,19 @@ pub enum SessionEnd {
 }
 
 impl SessionEnd {
-    /// The end of a reason reported by an agent (the names of
-    /// `ostena-session`); anything else is [`Self::Other`].
+    /// The end of a reason reported by an agent: the words of its SSH
+    /// server and browser terminal (`fermée`, `expirée`, `inactive`,
+    /// `révoquée`, `arrêt`, `coupée`, `refusée`, `injoignable`), or the names
+    /// of `ostena-session` (`closed`, `expired`…); anything else is
+    /// [`Self::Other`].
     pub fn of_reason(reason: &str) -> Self {
         match reason {
-            "closed" => Self::Closed,
-            "expired" => Self::Expired,
-            "idle" => Self::Idle,
-            "revoked" => Self::Revoked,
-            "shutdown" => Self::Shutdown,
-            "error" => Self::Error,
+            "closed" | "fermée" => Self::Closed,
+            "expired" | "expirée" => Self::Expired,
+            "idle" | "inactive" => Self::Idle,
+            "revoked" | "révoquée" => Self::Revoked,
+            "shutdown" | "arrêt" => Self::Shutdown,
+            "error" | "coupée" | "refusée" | "injoignable" => Self::Error,
             _ => Self::Other,
         }
     }
@@ -472,6 +475,9 @@ mod tests {
             assert!(AccessSessionList::parse(&body).is_err());
         }
         assert_eq!(SessionEnd::of_reason("idle"), SessionEnd::Idle);
+        assert_eq!(SessionEnd::of_reason("fermée"), SessionEnd::Closed);
+        assert_eq!(SessionEnd::of_reason("révoquée"), SessionEnd::Revoked);
+        assert_eq!(SessionEnd::of_reason("inactive"), SessionEnd::Idle);
         assert_eq!(SessionEnd::of_reason("fin normale"), SessionEnd::Other);
         assert_eq!(Recording::parse("sealed"), Some(Recording::Sealed));
         assert_eq!(Recording::parse("x"), None);
