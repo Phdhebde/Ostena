@@ -66,6 +66,60 @@ pub struct CoreIdentityConfig {
     /// The LDAPS directories, 0 to 16.
     #[serde(default)]
     pub ldap: Vec<LdapSourceConfig>,
+    /// The Kerberos realms whose tickets open a portal session (SPNEGO),
+    /// 0 to 16, each tied to a directory.
+    #[serde(default)]
+    pub kerberos: Vec<KerberosRealmConfig>,
+}
+
+/// Default clock skew of a Kerberos realm, s.
+pub const DEFAULT_KERBEROS_SKEW_SECS: u32 = 300;
+
+const fn default_skew() -> u32 {
+    DEFAULT_KERBEROS_SKEW_SECS
+}
+
+/// `[[core.identity.kerberos]]`: one Kerberos realm accepted by the portal
+/// (HTTP `Negotiate`, ADR-0021, amendment of 2026-11-30).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KerberosRealmConfig {
+    /// The directory (`[[core.identity.ldap]]`) whose users the tickets
+    /// name: `jdupont@CORP.EXAMPLE` is the user `corp/jdupont`, read and
+    /// checked in this source.
+    pub directory: String,
+    /// The realm of the service principal, upper case (`CORP.EXAMPLE`).
+    pub realm: String,
+    /// The service principal without its realm (`HTTP/bastion.corp.example`).
+    pub service_principal: String,
+    /// The keytab of the service principal: a systemd credential, or a file
+    /// readable by the service account only. Only its
+    /// `aes256-cts-hmac-sha384-192` keys are used.
+    pub keytab: KeySource,
+    /// Realms whose clients are admitted; empty: `realm` only.
+    #[serde(default)]
+    pub client_realms: Vec<String>,
+    /// Clock skew tolerated, 30 to 600 s.
+    #[serde(default = "default_skew")]
+    pub max_skew_secs: u32,
+}
+
+impl KerberosRealmConfig {
+    /// The admitted client realms, `realm` if none is listed.
+    pub fn admitted_realms(&self) -> Vec<String> {
+        if self.client_realms.is_empty() {
+            vec![self.realm.clone()]
+        } else {
+            self.client_realms.clone()
+        }
+    }
+}
+
+/// A Kerberos realm name: upper-case letters, digits, `.` and `-`.
+pub fn is_realm_name(s: &str) -> bool {
+    (1..=253).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
 }
 
 /// The kind of a directory: the attributes the core reads depend on it.
@@ -298,6 +352,85 @@ pub(crate) fn rules(identity: &CoreIdentityConfig, out: &mut Vec<Violation>) {
     for i in 0..identity.ldap.len() {
         source_rules(identity, i, &mut suffixes, out);
     }
+    kerberos_rules(identity, out);
+}
+
+/// Rules of the Kerberos realms.
+fn kerberos_rules(identity: &CoreIdentityConfig, out: &mut Vec<Violation>) {
+    if identity.kerberos.len() > 16 {
+        violation(out, "core.identity.kerberos : 16 royaumes au plus.".into());
+    }
+    for (i, realm) in identity.kerberos.iter().enumerate() {
+        let at = format!("core.identity.kerberos[{i}]");
+        if !identity.ldap.iter().any(|s| s.name == realm.directory) {
+            violation(
+                out,
+                format!(
+                    "{at}.directory = « {} » : aucune source [[core.identity.ldap]] de ce nom.",
+                    realm.directory.escape_debug()
+                ),
+            );
+        }
+        if !is_realm_name(&realm.realm) {
+            violation(
+                out,
+                format!(
+                    "{at}.realm = « {} » : royaume en majuscules attendu (CORP.EXAMPLE).",
+                    realm.realm.escape_debug()
+                ),
+            );
+        }
+        let parts: Vec<&str> = realm.service_principal.split('/').collect();
+        let principal_ok = (1..=8).contains(&parts.len())
+            && parts.iter().all(|p| {
+                !p.is_empty()
+                    && p.len() <= 255
+                    && p.bytes().all(|b| b.is_ascii_graphic() && b != b'@')
+            });
+        if !principal_ok {
+            violation(
+                out,
+                format!(
+                    "{at}.service_principal = « {} » : principal sans royaume attendu \
+                     (HTTP/bastion.corp.example).",
+                    realm.service_principal.escape_debug()
+                ),
+            );
+        }
+        if identity.kerberos[..i]
+            .iter()
+            .any(|r| r.realm == realm.realm && r.service_principal == realm.service_principal)
+        {
+            violation(
+                out,
+                format!("{at} : même royaume et même principal qu'un royaume précédent."),
+            );
+        }
+        if realm.client_realms.len() > 16 {
+            violation(out, format!("{at}.client_realms : 16 au plus."));
+        }
+        for client in &realm.client_realms {
+            if !is_realm_name(client) {
+                violation(
+                    out,
+                    format!(
+                        "{at}.client_realms : « {} » n'est pas un royaume en majuscules.",
+                        client.escape_debug()
+                    ),
+                );
+            }
+        }
+        if let KeySource::File(path) = &realm.keytab {
+            path_rule(out, &format!("{at}.keytab"), path);
+        }
+        bounds(
+            out,
+            &format!("{at}.max_skew_secs"),
+            realm.max_skew_secs,
+            30,
+            600,
+        );
+    }
 }
 
 /// Rules of one source.
@@ -437,9 +570,10 @@ fn group_rules(source: &LdapSourceConfig, at: &str, out: &mut Vec<Violation>) {
     }
 }
 
-/// The password files of the sources, for the permission rule (`CFG-P020`).
+/// The password and keytab files of the sources, for the permission rule
+/// (`CFG-P020`).
 pub(crate) fn secret_paths(identity: &CoreIdentityConfig) -> Vec<(String, &Path)> {
-    identity
+    let passwords = identity
         .ldap
         .iter()
         .enumerate()
@@ -449,8 +583,19 @@ pub(crate) fn secret_paths(identity: &CoreIdentityConfig) -> Vec<(String, &Path)
                 path.as_path(),
             )),
             KeySource::Credential(_) => None,
-        })
-        .collect()
+        });
+    let keytabs = identity
+        .kerberos
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| match &r.keytab {
+            KeySource::File(path) => Some((
+                format!("core.identity.kerberos[{i}].keytab"),
+                path.as_path(),
+            )),
+            KeySource::Credential(_) => None,
+        });
+    passwords.chain(keytabs).collect()
 }
 
 #[cfg(test)]

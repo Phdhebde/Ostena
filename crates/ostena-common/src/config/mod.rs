@@ -34,8 +34,8 @@ pub use agent::{
     SshPaths, TunnelTransport,
 };
 pub use identity::{
-    CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion, GroupRule, LOCAL_SOURCE,
-    LdapSourceConfig, LdapsServer,
+    CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion, GroupRule, KerberosRealmConfig,
+    LOCAL_SOURCE, LdapSourceConfig, LdapsServer,
 };
 pub use permissions::{DefaultPermissions, PermissionChecker};
 pub use validation::{
@@ -576,7 +576,7 @@ fn file_rules(
                 ));
             }
         }
-        // The password files of the identity sources (ADR-0021).
+        // The password and keytab files of the identity sources (ADR-0021).
         if let Some(identity) = &core.identity {
             for (field, file) in identity::secret_paths(identity) {
                 if let Err(reason) = checker.private(file) {
