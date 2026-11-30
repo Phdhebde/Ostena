@@ -23,6 +23,8 @@ hyper = { workspace = true, features = ["server", "client"] }
 hyper-util = { workspace = true, features = ["server", "http1", "service"] }
 idna_adapter.workspace = true
 ostena-audit.workspace = true
+# Federated sources (ADR-0021): JOSE and OIDC token checks, no I/O.
+ostena-authn.workspace = true
 ostena-common.workspace = true
 ostena-crypto.workspace = true
 # Grants issued and consumed by the core (ADR-0004).
@@ -60,6 +62,8 @@ ostena-core = { path = ".", features = ["testing"] }
 # The end-to-end test: a test PKI, and the agent side (link and gateway)
 # with its private files.
 ostena-crypto = { workspace = true, features = ["testing"] }
+# The federated tests: tokens signed by a test provider.
+ostena-authn = { workspace = true, features = ["testing"] }
 # The identity tests: a directory served by the test LDAP server.
 ostena-ldap = { workspace = true, features = ["testing"] }
 toml.workspace = true

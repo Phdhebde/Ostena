@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_group_member (group_id, user_id, source)\n             SELECT id, $2::text::uuid, $3 FROM user_group WHERE name = $1\n             ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ae9d442914a7639309bf1d0c05406995ec673476649c31ee17aba11b08bb8481"
+}

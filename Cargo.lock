@@ -2060,6 +2060,7 @@ dependencies = [
  "hyper-util",
  "idna_adapter",
  "ostena-audit",
+ "ostena-authn",
  "ostena-common",
  "ostena-core",
  "ostena-crypto",
