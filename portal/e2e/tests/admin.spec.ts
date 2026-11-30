@@ -2,25 +2,16 @@
 // administrator creates a group of accounts, is asked the two factors again
 // once the authentication is older than five minutes (WEB-E007), then adds
 // and removes a member. Zero request elsewhere, zero CSP violation, axe.
-import { execFileSync } from "node:child_process";
 import { expect, test, type Page } from "@playwright/test";
-import { axe, clean, login, userFor, watch } from "./common";
+import { axe, clean, database, login, sql, userFor, watch } from "./common";
 import { totp } from "./totp.mjs";
 
 const resource = process.env.OSTENA_E2E_SSH_RESOURCE ?? "";
 const account = process.env.OSTENA_E2E_SSH_ACCOUNT ?? "";
-/** psql and its arguments for the database of the core (tests/portal/e2e.sh). */
-const psql = JSON.parse(process.env.OSTENA_E2E_PSQL ?? "[]") as string[];
 
 test.beforeEach(async ({ context, page }) => {
   await watch(context, page);
 });
-
-/** Runs `sql` in the database of the core. */
-function sql(statement: string) {
-  const [command = "psql", ...args] = psql;
-  execFileSync(command, [...args, "-q", "-c", statement]);
-}
 
 /** The login session of the page, as the core gives it. */
 async function loginSession(page: Page): Promise<string> {
@@ -35,7 +26,7 @@ async function loginSession(page: Page): Promise<string> {
 }
 
 test("administration : groupe de comptes, authentification récente, membres", async ({ page }, info) => {
-  test.skip(psql.length === 0, "pas d'accès à la base (OSTENA_E2E_PSQL)");
+  test.skip(!database, "pas d'accès à la base (OSTENA_E2E_PSQL)");
   const user = userFor(info, 12);
   const group = `e2e-${info.project.name}`;
   await page.goto("/");
