@@ -70,6 +70,88 @@ pub struct CoreIdentityConfig {
     /// 0 to 16, each tied to a directory.
     #[serde(default)]
     pub kerberos: Vec<KerberosRealmConfig>,
+    /// The RADIUS sources of the second factor, 0 to 16, each serving
+    /// directories whose users then give a RADIUS code instead of a TOTP
+    /// code.
+    #[serde(default)]
+    pub radius: Vec<RadiusSourceConfig>,
+}
+
+/// Default `RadSec` port (RFC 6614).
+pub const RADSEC_PORT: u16 = 2083;
+/// Default timeout of one RADIUS server, s.
+pub const DEFAULT_RADIUS_TIMEOUT_SECS: u32 = 5;
+
+const fn default_radius_timeout() -> u32 {
+    DEFAULT_RADIUS_TIMEOUT_SECS
+}
+
+fn default_nas_identifier() -> String {
+    "ostena".into()
+}
+
+/// `[[core.identity.radius]]`: RADIUS servers checking the second factor
+/// of the users of some directories (ADR-0021, amendment of 2026-11-30).
+/// RADIUS/1.1 (RFC 9765) over `RadSec` (RFC 6614) only: classic RADIUS
+/// (UDP, MD5) does not exist here.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RadiusSourceConfig {
+    /// Name of the RADIUS source, `[a-z0-9][a-z0-9-]{0,31}` (logs, audit).
+    pub name: String,
+    /// The directories (`[[core.identity.ldap]]`) whose users give their
+    /// second factor to these servers; a directory in one RADIUS source at
+    /// most. The `User-Name` sent is the login of the user in its
+    /// directory (`jdupont`).
+    pub directories: Vec<String>,
+    /// `radsec://host[:port]` (port 2083 by default), 1 to 8, tried in
+    /// order while unreachable.
+    pub servers: Vec<String>,
+    /// CA bundle (PEM) of the server certificates: the only trust.
+    pub ca_bundle: PathBuf,
+    /// Name checked in every server certificate, the host of each server
+    /// by default.
+    #[serde(default)]
+    pub server_name: Option<String>,
+    /// Certificate chain (PEM) presented by the core (mutual TLS, always).
+    pub certificate: PathBuf,
+    /// Its ECDSA P-256 private key: a systemd credential, or a file
+    /// readable by the service account only.
+    pub private_key: KeySource,
+    /// `NAS-Identifier` of the requests.
+    #[serde(default = "default_nas_identifier")]
+    pub nas_identifier: String,
+    /// Time allowed to one server (connection, TLS, answer), 1 to 30 s.
+    #[serde(default = "default_radius_timeout")]
+    pub timeout_secs: u32,
+}
+
+/// A server address of a RADIUS source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RadsecServer {
+    /// Host name or IP address (without brackets).
+    pub host: String,
+    /// Port.
+    pub port: u16,
+}
+
+impl RadsecServer {
+    /// Reads `radsec://host[:port][/]`.
+    ///
+    /// # Errors
+    ///
+    /// A message in French: another scheme (classic RADIUS is refused), no
+    /// host, a bad port, a path.
+    pub fn parse(url: &str) -> Result<Self, String> {
+        let lower = url.to_ascii_lowercase();
+        let Some(rest) = lower.strip_prefix("radsec://").map(|_| &url[9..]) else {
+            return Err(
+                "radsec://hôte[:port] attendu (RADIUS/1.1 sur TLS ; RADIUS UDP refusé)".into(),
+            );
+        };
+        let (host, port) = host_port(rest, RADSEC_PORT, "radsec")?;
+        Ok(Self { host, port })
+    }
 }
 
 /// Default clock skew of a Kerberos realm, s.
@@ -238,42 +320,47 @@ impl LdapsServer {
                 "ldaps://hôte[:port] attendu".into()
             });
         };
-        let rest = rest.strip_suffix('/').unwrap_or(rest);
-        if rest.contains(['/', '?', '#', '@']) || rest.is_empty() {
-            return Err("ldaps://hôte[:port] attendu, sans chemin ni identifiant".into());
-        }
-        let (host, port) = if let Some(v6) = rest.strip_prefix('[') {
-            let (host, after) = v6
-                .split_once(']')
-                .ok_or_else(|| "adresse IPv6 sans « ] »".to_owned())?;
-            (host, after.strip_prefix(':'))
-        } else {
-            match rest.rsplit_once(':') {
-                Some((h, p)) => (h, Some(p)),
-                None => (rest, None),
-            }
-        };
-        let port = match port {
-            None => LDAPS_PORT,
-            Some(p) => p
-                .parse::<u16>()
-                .ok()
-                .filter(|p| *p != 0)
-                .ok_or_else(|| format!("port « {p} » invalide"))?,
-        };
-        let ok_host = !host.is_empty()
-            && host.len() <= 253
-            && host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'));
-        if !ok_host {
-            return Err(format!("hôte « {} » invalide", host.escape_debug()));
-        }
-        Ok(Self {
-            host: host.to_ascii_lowercase(),
-            port,
-        })
+        let (host, port) = host_port(rest, LDAPS_PORT, "ldaps")?;
+        Ok(Self { host, port })
     }
+}
+
+/// `host[:port][/]` after a scheme, the host in lower case.
+fn host_port(rest: &str, default: u16, scheme: &str) -> Result<(String, u16), String> {
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    if rest.contains(['/', '?', '#', '@']) || rest.is_empty() {
+        return Err(format!(
+            "{scheme}://hôte[:port] attendu, sans chemin ni identifiant"
+        ));
+    }
+    let (host, port) = if let Some(v6) = rest.strip_prefix('[') {
+        let (host, after) = v6
+            .split_once(']')
+            .ok_or_else(|| "adresse IPv6 sans « ] »".to_owned())?;
+        (host, after.strip_prefix(':'))
+    } else {
+        match rest.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (rest, None),
+        }
+    };
+    let port = match port {
+        None => default,
+        Some(p) => p
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p != 0)
+            .ok_or_else(|| format!("port « {p} » invalide"))?,
+    };
+    let ok_host = !host.is_empty()
+        && host.len() <= 253
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'));
+    if !ok_host {
+        return Err(format!("hôte « {} » invalide", host.escape_debug()));
+    }
+    Ok((host.to_ascii_lowercase(), port))
 }
 
 /// A source name: `[a-z0-9][a-z0-9-]{0,31}`.
@@ -353,6 +440,103 @@ pub(crate) fn rules(identity: &CoreIdentityConfig, out: &mut Vec<Violation>) {
         source_rules(identity, i, &mut suffixes, out);
     }
     kerberos_rules(identity, out);
+    radius_rules(identity, out);
+}
+
+/// Rules of the RADIUS sources.
+fn radius_rules(identity: &CoreIdentityConfig, out: &mut Vec<Violation>) {
+    if identity.radius.len() > 16 {
+        violation(out, "core.identity.radius : 16 sources au plus.".into());
+    }
+    for (i, source) in identity.radius.iter().enumerate() {
+        let at = format!("core.identity.radius[{i}]");
+        if !is_source_name(&source.name)
+            || identity.radius[..i].iter().any(|r| r.name == source.name)
+        {
+            violation(
+                out,
+                format!(
+                    "{at}.name = « {} » : nom [a-z0-9][a-z0-9-]{{0,31}} unique attendu.",
+                    source.name.escape_debug()
+                ),
+            );
+        }
+        if source.directories.is_empty() {
+            violation(
+                out,
+                format!("{at}.directories : au moins une source attendue."),
+            );
+        }
+        for (j, directory) in source.directories.iter().enumerate() {
+            if !identity.ldap.iter().any(|s| &s.name == directory) {
+                violation(
+                    out,
+                    format!(
+                        "{at}.directories : « {} » n'est pas une source [[core.identity.ldap]].",
+                        directory.escape_debug()
+                    ),
+                );
+            }
+            let earlier = identity.radius[..i]
+                .iter()
+                .flat_map(|r| &r.directories)
+                .chain(&source.directories[..j]);
+            if earlier.into_iter().any(|d| d == directory) {
+                violation(
+                    out,
+                    format!(
+                        "{at}.directories : « {} » est déjà servie par une source RADIUS.",
+                        directory.escape_debug()
+                    ),
+                );
+            }
+        }
+        if !(1..=8).contains(&source.servers.len()) {
+            violation(out, format!("{at}.servers : 1 à 8 serveurs attendus."));
+        }
+        for server in &source.servers {
+            if let Err(e) = RadsecServer::parse(server) {
+                violation(
+                    out,
+                    format!("{at}.servers : « {} » : {e}.", server.escape_debug()),
+                );
+            }
+        }
+        if let Some(name) = &source.server_name
+            && (name.is_empty()
+                || name.len() > 253
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')))
+        {
+            violation(
+                out,
+                format!(
+                    "{at}.server_name = « {} » : nom DNS attendu.",
+                    name.escape_debug()
+                ),
+            );
+        }
+        path_rule(out, &format!("{at}.ca_bundle"), &source.ca_bundle);
+        path_rule(out, &format!("{at}.certificate"), &source.certificate);
+        if let KeySource::File(path) = &source.private_key {
+            path_rule(out, &format!("{at}.private_key"), path);
+        }
+        let nas = &source.nas_identifier;
+        if nas.is_empty() || nas.len() > 253 || !nas.bytes().all(|b| b.is_ascii_graphic()) {
+            violation(
+                out,
+                format!("{at}.nas_identifier : 1 à 253 caractères ASCII visibles attendus."),
+            );
+        }
+        bounds(
+            out,
+            &format!("{at}.timeout_secs"),
+            source.timeout_secs,
+            1,
+            30,
+        );
+    }
 }
 
 /// Rules of the Kerberos realms.
@@ -595,7 +779,18 @@ pub(crate) fn secret_paths(identity: &CoreIdentityConfig) -> Vec<(String, &Path)
             )),
             KeySource::Credential(_) => None,
         });
-    passwords.chain(keytabs).collect()
+    let keys = identity
+        .radius
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| match &r.private_key {
+            KeySource::File(path) => Some((
+                format!("core.identity.radius[{i}].private_key"),
+                path.as_path(),
+            )),
+            KeySource::Credential(_) => None,
+        });
+    passwords.chain(keytabs).chain(keys).collect()
 }
 
 #[cfg(test)]

@@ -35,7 +35,7 @@ pub use agent::{
 };
 pub use identity::{
     CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion, GroupRule, KerberosRealmConfig,
-    LOCAL_SOURCE, LdapSourceConfig, LdapsServer,
+    LOCAL_SOURCE, LdapSourceConfig, LdapsServer, RadiusSourceConfig, RadsecServer,
 };
 pub use permissions::{DefaultPermissions, PermissionChecker};
 pub use validation::{
