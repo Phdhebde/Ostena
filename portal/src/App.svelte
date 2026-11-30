@@ -11,7 +11,7 @@
     secondFactor,
     sessionEnded,
   } from "./api";
-  import type { AccessGrant, Provider, SessionInfo } from "./api";
+  import type { AccessGrant, Desktop, Provider, SessionInfo } from "./api";
   import { LANGS, lang, refusalMessage, setLang, t } from "./i18n.svelte";
   import type { Lang } from "./i18n.svelte";
   import { setTheme, theme } from "./prefs.svelte";
@@ -20,6 +20,7 @@
   import DeviceView from "./DeviceView.svelte";
   import SessionsView from "./SessionsView.svelte";
   import AdminView from "./AdminView.svelte";
+  import RdpView from "./RdpView.svelte";
   import TerminalView from "./TerminalView.svelte";
 
   type View = "catalog" | "sessions" | "device" | "admin";
@@ -39,6 +40,8 @@
   let open = $derived(session !== null && !session.second_factor_pending);
   let clientError = $state(false);
   let access = $state<AccessGrant | null>(null);
+  /** The desktop of an RDP access, null for a terminal. */
+  let desktop = $state<Desktop | null>(null);
   let screenReader = $state(false);
   let isAdmin = $derived(session?.roles.includes("admin") ?? false);
   // The views of the session: the administration for the role admin only
@@ -356,6 +359,8 @@
         </button>
       </form>
     </section>
+  {:else if open && access && desktop}
+    <RdpView {access} {desktop} onLeave={leaveTerminal} />
   {:else if open && access}
     <TerminalView {access} {screenReader} onLeave={leaveTerminal} />
   {:else if open && session}
@@ -365,8 +370,9 @@
         {clientError}
         {screenReader}
         {setReader}
-        onOpen={(grant) => {
+        onOpen={(grant, size) => {
           access = grant;
+          desktop = size;
         }}
         onFailure={failed}
       />

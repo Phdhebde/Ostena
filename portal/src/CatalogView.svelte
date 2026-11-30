@@ -1,10 +1,11 @@
 <script lang="ts">
   // The catalogue (ADR-0020, PR 16): the accounts the user may open now, as
   // the access decision point of the core decides them. A terminal opens in
-  // one click from here; nothing is decided in the browser.
+  // one click from here, an RDP desktop too (ADR-0019); nothing is decided
+  // in the browser.
   import { onMount } from "svelte";
-  import { catalog, requestAccess } from "./api";
-  import type { AccessGrant, Catalog, CatalogItem, Protocol } from "./api";
+  import { DESKTOP_MAX, DESKTOP_MIN, catalog, requestAccess } from "./api";
+  import type { AccessGrant, AccessProtocol, Catalog, CatalogItem, Desktop, Protocol } from "./api";
   import { formatDate, refusalMessage, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
 
@@ -13,7 +14,8 @@
     clientError: boolean;
     screenReader: boolean;
     setReader: (on: boolean) => void;
-    onOpen: (grant: AccessGrant) => void;
+    /** An access granted; `desktop` for RDP, null for SSH. */
+    onOpen: (grant: AccessGrant, desktop: Desktop | null) => void;
     /** A refusal: the code to show, or null when the session ended. */
     onFailure: (e: unknown) => string | null;
   }
@@ -50,14 +52,25 @@
   const keyOf = (item: CatalogItem) => `${item.account}@${item.resource}`;
   const protocolName = (p: Protocol) => t(`protocol.${p}` as Key);
 
-  async function open(item: CatalogItem) {
+  /** The desktop asked for RDP: the room the page gives it, in CSS
+   *  pixels, within the bounds of the core (even width). */
+  function desktopSize(): Desktop {
+    const clamp = (v: number) => Math.max(DESKTOP_MIN, Math.min(DESKTOP_MAX, Math.floor(v)));
+    return {
+      width: clamp(document.documentElement.clientWidth - 48) & ~1,
+      height: clamp(window.innerHeight - 160),
+    };
+  }
+
+  async function open(item: CatalogItem, protocol: AccessProtocol) {
     if (opening !== null) {
       return;
     }
     opening = keyOf(item);
     openError = null;
     try {
-      onOpen(await requestAccess(item.resource, item.account));
+      const desktop = protocol === "rdp" ? desktopSize() : null;
+      onOpen(await requestAccess(item.resource, item.account, protocol, desktop), desktop);
     } catch (e) {
       const code = onFailure(e);
       if (code !== null) {
@@ -149,7 +162,19 @@
                             resource: item.resource,
                           })}
                           aria-describedby={openError?.key === keyOf(item) ? `erreur-${keyOf(item)}` : undefined}
-                          onclick={() => open(item)}>{t("catalog.open.ssh")}</button
+                          onclick={() => open(item, "ssh")}>{t("catalog.open.ssh")}</button
+                        >
+                      {:else if a.browser && a.protocol === "rdp"}
+                        <button
+                          type="button"
+                          class="inline"
+                          disabled={clientVersion === null || opening !== null}
+                          aria-label={t("catalog.openRdpLabel", {
+                            account: item.account,
+                            resource: item.resource,
+                          })}
+                          aria-describedby={openError?.key === keyOf(item) ? `erreur-${keyOf(item)}` : undefined}
+                          onclick={() => open(item, "rdp")}>{t("catalog.open.rdp")}</button
                         >
                       {:else}
                         <span class="native">{t("catalog.native", { protocol: protocolName(a.protocol) })}</span>
