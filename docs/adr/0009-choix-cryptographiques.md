@@ -13,6 +13,7 @@
 - **Révision** : 2026-11-26, écart des annuaires LDAPS : profil TLS 1.3 à échange classique et certificats RSA, TLS 1.2 en option par source (amendement accepté, décision du responsable du projet, 2026-11-26, ADR-0021)
 - **Révision** : 2026-11-26, PR 8b : module `ostena-crypto::websocket` livré, seul usage de SHA-1 dans `ostena-crypto` hors TOTP
 - **Révision** : 2026-11-27, audit scellé (ADR-0012, PR 11) : jetons d'horodatage RFC 3161 en ECDSA P-256 / SHA-256, profil du tunnel sans écart vers les collecteurs syslog
+- **Révision** : 2026-11-30, second facteur RADIUS (ADR-0021, PR 15b) : RADIUS/1.1 sur `RadSec`, profil TLS figé du tunnel, sans MD5 ni écart ; RADIUS classique décrit, non implémenté
 - **Révision** : 2026-11-30, Kerberos du portail (ADR-0021, PR 15b) : `aes256-cts-hmac-sha384-192` (RFC 8009) dans `ostena-crypto::kerberos`, sans écart ; les types SHA-1 d'Active Directory restent hors du core (option décrite, non implémentée)
 - **Révision** : 2026-11-30, assertions des fournisseurs d'identité et des authentificateurs (ADR-0021, PR 15) : vérification RSA (RS256, PS256) admise fournisseur par fournisseur, ES256 par défaut ; EdDSA non retenu (amendement **proposé**, à accepter par le responsable du projet)
 
@@ -426,6 +427,14 @@ Toutes ces primitives sont dans la liste figée : **ce n'est pas un écart**. `o
 **Portée du risque.** RSA-2048 n'a pas de sécurité post-quantique, pas plus qu'ECDSA P-256 : un attaquant doté d'un ordinateur quantique pourrait forger une assertion de l'IdP et ouvrir une session au nom d'un utilisateur. Le second facteur du core (TOTP ou WebAuthn, exigé sauf attestation d'authentification forte par la source) et la durée de vie courte des jetons (dix minutes au plus) bornent ce risque aujourd'hui.
 
 **Conditions de sortie.** Retirer RS256 et PS256 d'un fournisseur dès qu'il signe en ES256 (Keycloak, Okta et AD FS 2019+ le permettent déjà) ; revoir l'ensemble quand les IdP proposeront ML-DSA en hybride.
+
+#### Second facteur RADIUS : RADIUS/1.1 sur `RadSec` (2026-11-30, sans écart)
+
+**Contexte.** Le core confie le second facteur des utilisateurs de certains annuaires à des serveurs RADIUS (ADR-0021). RADIUS classique (RFC 2865) repose sur MD5 : authentificateur de réponse, obscurcissement de `User-Password`, `Message-Authenticator` en HMAC-MD5 ; l'attaque BlastRADIUS (2024) contrefait l'authentificateur MD5 des réponses.
+
+**Décision.** RADIUS/1.1 (RFC 9765) sur TLS (`RadSec`, RFC 6614), et lui seul : la configuration TLS est `ostena-crypto::tls::radius`, le **profil figé du tunnel** (TLS 1.3, `TLS_AES_256_GCM_SHA384`, `SecP256r1MLKEM768`, ECDSA P-256 / SHA-256, sans reprise ni 0-RTT), TLS mutuel obligatoire, confiance limitée au bundle de la source, ALPN `radius/1.1` seul. RADIUS/1.1 retire tout usage de MD5 : aucun secret partagé, aucun attribut obscurci ni signé. **Ce n'est pas un écart.**
+
+**Option non implémentée : RADIUS classique ou `RadSec` sans RADIUS/1.1.** Beaucoup de serveurs en place ne parlent que RADIUS sur UDP (MD5) ou `RadSec` avec MD5 dans le tunnel. Les admettre ferait entrer MD5 dans `ostena-crypto` : un nouvel écart, à décider par le responsable du projet. L'option serait : par source, `transport = "udp"` refusé en production (comme les écarts `CFG-P…`), `Message-Authenticator` exigé dans chaque réponse (contre BlastRADIUS), secret partagé d'au moins 32 octets en *credential*. De même, un serveur sans groupe hybride (`SecP256r1MLKEM768`) ou à certificat RSA n'est pas joignable : lui appliquer le profil des annuaires (ADR-0021, accepté pour les seules sources LDAPS) étendrait un écart existant à un nouvel usage, également à décider.
 
 #### Question ouverte : échange de clés SSH hybride post-quantique
 
