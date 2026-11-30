@@ -29,6 +29,7 @@ use ostena_crypto::tls::target::{TargetTrust, target_client_config};
 use serde::Serialize;
 use tokio::net::TcpStream;
 
+use crate::channels::{DRDYNVC, Declared};
 use crate::credssp::{self, Authentication};
 use crate::error::RdpError;
 use crate::guard::{self, Confirmed};
@@ -58,6 +59,10 @@ pub struct ConnectParams {
     pub license: Option<StoredLicense>,
     /// Names the target in events (sanitised by the caller).
     pub label: String,
+    /// A browser decodes the graphics pipeline: the connector announces it
+    /// and joins `drdynvc` (ADR-0019 section 5). False for a native client
+    /// and for the probes.
+    pub graphics: bool,
 }
 
 impl std::fmt::Debug for ConnectParams {
@@ -67,6 +72,7 @@ impl std::fmt::Debug for ConnectParams {
             .field("auth", &self.auth)
             .field("desktop", &self.desktop)
             .field("label", &self.label)
+            .field("graphics", &self.graphics)
             .finish_non_exhaustive()
     }
 }
@@ -223,7 +229,7 @@ fn millis(d: std::time::Duration) -> u64 {
 }
 
 /// The connector configuration: NLA only, no password (CredSSP carries the
-/// credentials), no channel, no compression, no audio, no multitransport.
+/// credentials), no channel but `drdynvc` for the graphics, no compression, no audio, no multitransport.
 fn connector_config(params: &ConnectParams, licenses: Arc<Licenses>) -> Config {
     Config {
         desktop_size: params.desktop,
@@ -272,7 +278,7 @@ fn connector_config(params: &ConnectParams, licenses: Arc<Licenses>) -> Config {
         enable_server_pointer: false,
         pointer_software_rendering: false,
         multitransport_flags: None,
-        support_dyn_vc_gfx_protocol: false,
+        support_dyn_vc_gfx_protocol: params.graphics,
     }
 }
 
@@ -363,6 +369,9 @@ pub async fn establish(addr: SocketAddr, params: ConnectParams) -> Result<Establ
     let licenses = Licenses::new(params.license.clone());
     let mut connector =
         ClientConnector::new(connector_config(&params, licenses.clone()), client_addr);
+    if params.graphics {
+        connector = connector.with_static_channel(Declared::new(DRDYNVC)?);
+    }
     let restricted_admin = params.auth.restricted_admin;
     let mut observed = Observed::default();
     let mut buf = WriteBuf::new();
@@ -411,8 +420,14 @@ pub async fn establish(addr: SocketAddr, params: ConnectParams) -> Result<Establ
     clock.round_trips = clock.round_trips.saturating_add(outcome.rounds);
     connector.mark_credssp_as_done();
 
-    let result =
-        run_to_connected(&mut connector, &mut transport, &mut clock, &mut observed).await?;
+    let result = run_to_connected(
+        &mut connector,
+        &mut transport,
+        &mut clock,
+        &mut observed,
+        params.graphics,
+    )
+    .await?;
 
     let profile = observe(&observed, &check, &result);
     let profile_changed = params
@@ -444,6 +459,7 @@ async fn run_to_connected(
     transport: &mut Transport,
     clock: &mut Clock,
     observed: &mut Observed,
+    graphics: bool,
 ) -> Result<ConnectionResult, RdpError> {
     let mut buf = WriteBuf::new();
     loop {
@@ -492,7 +508,7 @@ async fn run_to_connected(
             if initial && !buf.filled().is_empty() {
                 let (pdu, removed) = guard::rewrite_connect_initial(
                     buf.filled(),
-                    guard::allowed_early_capabilities(),
+                    guard::allowed_early_capabilities_for(graphics),
                 )?;
                 observed.removed = u32::from(removed.bits());
                 transport.write_all(&pdu).await?;

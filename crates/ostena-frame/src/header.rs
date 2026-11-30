@@ -1,5 +1,5 @@
 //! Fixed 16-byte header and the type table (ADR-0006): the v1 types, and
-//! the terminal types of v2.
+//! the terminal and graphics types of v2.
 //!
 //! | Offset | Size | Field |
 //! |---|---|---|
@@ -168,12 +168,20 @@ frame_types! {
     Pointer = 0x11, since 1, TO_GATEWAY, Input, 9, false;
     /// Touch point.
     Touch = 0x12, since 1, TO_GATEWAY, Input, 9, false;
+    /// Acknowledgement of a decoded graphics frame (v2, RDP EGFX
+    /// `FRAME_ACKNOWLEDGE` or `QOE_FRAME_ACKNOWLEDGE`), sent by the browser
+    /// after decoding: the target paces itself on what the browser absorbs.
+    GraphicsAck = 0x14, since 2, TO_GATEWAY, Control, 16, false;
     /// Screen update (video or image), fragmentable.
     DisplayUpdate = 0x20, since 1, TO_BROWSER, Display, 9 + MAX_FRAGMENT, true;
     /// Size imposed by the gateway.
     DisplaySize = 0x21, since 1, TO_BROWSER, Display, 6, false;
     /// Size requested by the browser.
     ResizeRequest = 0x22, since 1, TO_GATEWAY, Display, 6, false;
+    /// Graphics PDUs of the target relayed as they are (v2, RDP EGFX
+    /// decompressed and validated by the agent, or a bitmap update),
+    /// fragmentable.
+    GraphicsPdu = 0x25, since 2, TO_BROWSER, Display, 1 + MAX_FRAGMENT, true;
     /// Available clipboard formats.
     ClipboardOffer = 0x30, since 1, BOTH, Clipboard, 4, false;
     /// Clipboard content, fragmentable.
@@ -341,14 +349,20 @@ mod tests {
         assert!(!FrameType::TerminalOutput.allowed(Direction::ToGateway));
         assert!(FrameType::TerminalSize.allowed(Direction::ToGateway));
         assert!(!FrameType::TerminalSize.allowed(Direction::ToBrowser));
+        assert!(FrameType::GraphicsPdu.allowed(Direction::ToBrowser));
+        assert!(!FrameType::GraphicsPdu.allowed(Direction::ToGateway));
+        assert!(FrameType::GraphicsAck.allowed(Direction::ToGateway));
+        assert!(!FrameType::GraphicsAck.allowed(Direction::ToBrowser));
     }
 
     #[test]
-    fn terminal_types_are_v2_only() {
+    fn v2_types_are_v2_only() {
         for t in [
             FrameType::TerminalInput,
             FrameType::TerminalOutput,
             FrameType::TerminalSize,
+            FrameType::GraphicsAck,
+            FrameType::GraphicsPdu,
         ] {
             assert_eq!(t.since(), 2);
             let direction = if t.allowed(Direction::ToGateway) {
@@ -375,6 +389,20 @@ mod tests {
         }
         for t in FrameType::ALL {
             assert!(t.since() <= CURRENT_VERSION);
+        }
+        // Error and Close keep any negotiated version.
+        for version in [1, 2] {
+            let mut h = [0u8; HEADER_LEN];
+            Header {
+                version,
+                frame_type: FrameType::Close,
+                flags: Flags::NONE,
+                channel: 0,
+                length: 4,
+                sequence: 3,
+            }
+            .write(&mut h);
+            assert!(Header::parse(&h, Direction::ToBrowser).is_ok());
         }
     }
 

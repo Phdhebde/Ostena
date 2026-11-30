@@ -153,6 +153,7 @@ fn params(lab: &Lab, mode: RdpMode, sha256: &str) -> TargetParams {
             license: None,
         },
         label: format!("{}@windows", lab.user),
+        graphics: None,
     }
 }
 

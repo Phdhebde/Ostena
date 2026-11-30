@@ -13,7 +13,7 @@ use crate::payload::Payload;
 
 /// Version bit set supported by this crate (bit `v - 1` for version `v`):
 /// every version up to [`CURRENT_VERSION`]. A peer that only speaks v1
-/// still negotiates v1, without the terminal types.
+/// still negotiates v1, without the terminal and graphics types.
 pub const SUPPORTED_VERSIONS: u32 = (1 << CURRENT_VERSION) - 1;
 
 /// Highest version present in both bit sets.

@@ -1,0 +1,349 @@
+//! The switch of the virtual channels of a browser session (ADR-0019
+//! section 5): static channel chunks are reassembled by channel, `drdynvc`
+//! carries the dynamic channels, and the graphics channel goes through the
+//! EGFX validation before its relay to the browser.
+//!
+//! **Extension point** (channels, PR 17): a static or dynamic channel is
+//! served only when listed here — [`SERVED_DYNAMIC`] for the dynamic ones,
+//! the connector's declared channels for the static ones; anything else is
+//! refused by the target side (`NO_LISTENER`) or ignored. A new channel
+//! adds its route to [`GraphicsPipeline::feed`] and its policy check.
+
+use ironrdp_svc::StaticChannelSet;
+use ostena_frame::GraphicsAck;
+
+use crate::channels::{DRDYNVC, StaticChannels, encode_static};
+use crate::drdynvc::{Drdynvc, DvcEvent};
+use crate::egfx::{self, Egfx, EgfxCounters};
+use crate::error::RdpError;
+
+/// The dynamic channels a browser session serves.
+pub const SERVED_DYNAMIC: &[&str] = &[egfx::CHANNEL];
+
+/// A message validated for the browser.
+#[derive(Debug, Clone)]
+pub struct Relayed {
+    /// EGFX PDUs, decompressed, concatenated.
+    pub data: Vec<u8>,
+    /// Frames this message ends.
+    pub end_frames: Vec<u32>,
+    /// When the agent had the complete message: the start of the latency
+    /// added by the agent (bench, `rdp.graphics_latency`).
+    pub received: std::time::Instant,
+}
+
+/// What a chunk gave.
+#[derive(Debug, Default)]
+pub struct Output {
+    /// Frames to write to the target, already wrapped in MCS.
+    pub to_target: Vec<Vec<u8>>,
+    /// Messages for the browser.
+    pub to_browser: Vec<Relayed>,
+}
+
+/// The channels and the graphics pipeline of one session.
+#[derive(Debug)]
+pub struct GraphicsPipeline {
+    user: u16,
+    drdynvc: u16,
+    channels: StaticChannels,
+    dvc: Drdynvc,
+    egfx: Egfx,
+    opened: bool,
+}
+
+impl GraphicsPipeline {
+    /// A pipeline over the static channels the connector joined.
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::Channel`] if `drdynvc` was not joined.
+    pub fn new(user: u16, set: &StaticChannelSet, egfx: Egfx) -> Result<Self, RdpError> {
+        Self::with_channels(user, StaticChannels::from_set(set), egfx)
+    }
+
+    /// A pipeline over `channels` (tests, fuzzing).
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::Channel`] if `drdynvc` is not in `channels`.
+    pub fn with_channels(
+        user: u16,
+        channels: StaticChannels,
+        egfx: Egfx,
+    ) -> Result<Self, RdpError> {
+        let drdynvc = channels
+            .id_of(DRDYNVC)
+            .ok_or_else(|| RdpError::Channel("drdynvc non joint par la cible".into()))?;
+        Ok(Self {
+            user,
+            drdynvc,
+            channels,
+            dvc: Drdynvc::new(SERVED_DYNAMIC),
+            egfx,
+            opened: false,
+        })
+    }
+
+    /// Whether `channel` is a static channel of this pipeline.
+    pub fn handles(&self, channel: u16) -> bool {
+        self.channels.knows(channel)
+    }
+
+    /// Whether the target opened the graphics channel.
+    pub fn graphics_open(&self) -> bool {
+        self.opened
+    }
+
+    /// What the graphics pipeline counted.
+    pub fn counters(&self) -> EgfxCounters {
+        self.egfx.counters()
+    }
+
+    /// The graphics pipeline, to install an observer.
+    pub fn egfx_mut(&mut self) -> &mut Egfx {
+        &mut self.egfx
+    }
+
+    fn send_dynamic(&self, id: u32, message: &[u8], out: &mut Output) -> Result<(), RdpError> {
+        for pdu in self.dvc.encode_message(id, message)? {
+            out.to_target
+                .push(encode_static(self.user, self.drdynvc, &pdu)?);
+        }
+        Ok(())
+    }
+
+    /// Handles one chunk received on static channel `channel`.
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::Channel`] or [`RdpError::Graphics`]: the session ends.
+    pub fn feed(&mut self, channel: u16, chunk: &[u8], out: &mut Output) -> Result<(), RdpError> {
+        let Some((name, message)) = self.channels.feed(channel, chunk)? else {
+            return Ok(());
+        };
+        if name != DRDYNVC {
+            // No other static channel is declared yet (PR 17).
+            return Ok(());
+        }
+        let (mut replies, mut events) = (Vec::new(), Vec::new());
+        self.dvc.process(&message, &mut replies, &mut events)?;
+        for reply in replies {
+            out.to_target
+                .push(encode_static(self.user, self.drdynvc, &reply)?);
+        }
+        for event in events {
+            match event {
+                DvcEvent::Opened { id, name } if name == egfx::CHANNEL => {
+                    if self.opened {
+                        return Err(RdpError::Graphics("canal graphique rouvert".into()));
+                    }
+                    self.opened = true;
+                    let advertise = self.egfx.advertise()?;
+                    self.send_dynamic(id, &advertise, out)?;
+                }
+                DvcEvent::Message { name, data, .. } if name == egfx::CHANNEL => {
+                    let processed = self.egfx.process(&data)?;
+                    if !processed.relay.is_empty() {
+                        out.to_browser.push(Relayed {
+                            data: processed.relay,
+                            end_frames: processed.end_frames,
+                            received: std::time::Instant::now(),
+                        });
+                    }
+                }
+                DvcEvent::Closed { name, .. } if name == egfx::CHANNEL => {
+                    return Err(RdpError::Graphics(
+                        "canal graphique fermé par la cible".into(),
+                    ));
+                }
+                DvcEvent::Opened { .. } | DvcEvent::Message { .. } | DvcEvent::Closed { .. } => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The frames that carry an acknowledgement of the browser.
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::Graphics`] before the graphics channel is open and
+    /// confirmed.
+    pub fn acknowledge(&mut self, ack: &GraphicsAck) -> Result<Vec<Vec<u8>>, RdpError> {
+        let id = self
+            .dvc
+            .id_of(egfx::CHANNEL)
+            .ok_or_else(|| RdpError::Graphics("acquittement sans canal graphique".into()))?;
+        let pdu = self.egfx.acknowledge(ack)?;
+        let mut out = Output::default();
+        self.send_dynamic(id, &pdu, &mut out)?;
+        Ok(out.to_target)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use ironrdp_core::{decode, encode_vec};
+    use ironrdp_dvc::pdu::{
+        CapabilitiesRequestPdu, CapsVersion, CreateRequestPdu, DataPdu, DrdynvcClientPdu,
+        DrdynvcDataPdu, DrdynvcServerPdu,
+    };
+    use ironrdp_egfx::pdu::{CapabilitiesV81Flags, CapabilitySet, GfxPdu};
+    use ironrdp_pdu::mcs::McsMessage;
+    use ironrdp_pdu::rdp::vc::{ChannelControlFlags, ChannelPduHeader};
+    use ironrdp_pdu::x224::X224;
+    use ostena_frame::DecoderCapabilities;
+
+    use super::*;
+    use crate::testing::egfx::{avc420_wire, confirm, create, end, start, wrap};
+
+    const USER: u16 = 1007;
+    const DRDYNVC_ID: u16 = 1004;
+    const GFX_ID: u32 = 5;
+
+    /// One chunk of a static message, as the target sends it.
+    fn chunk(message: &[u8]) -> Vec<u8> {
+        let mut out = encode_vec(&ChannelPduHeader {
+            length: u32::try_from(message.len()).unwrap(),
+            flags: ChannelControlFlags::FLAG_FIRST | ChannelControlFlags::FLAG_LAST,
+        })
+        .unwrap();
+        out.extend_from_slice(message);
+        out
+    }
+
+    fn server(pdu: &DrdynvcServerPdu) -> Vec<u8> {
+        chunk(&encode_vec(pdu).unwrap())
+    }
+
+    /// What the agent sent on `drdynvc`, decoded.
+    fn sent(frames: &[Vec<u8>]) -> Vec<DrdynvcClientPdu> {
+        frames
+            .iter()
+            .map(|f| {
+                let X224(McsMessage::SendDataRequest(req)) =
+                    decode::<X224<McsMessage<'_>>>(f).unwrap()
+                else {
+                    panic!("not a send data request");
+                };
+                assert_eq!((req.initiator_id, req.channel_id), (USER, DRDYNVC_ID));
+                let data: Cow<'_, [u8]> = req.user_data;
+                decode::<DrdynvcClientPdu>(&data[8..]).unwrap()
+            })
+            .collect()
+    }
+
+    fn gfx_of(pdu: &DrdynvcClientPdu) -> GfxPdu {
+        let DrdynvcClientPdu::Data(DrdynvcDataPdu::Data(data)) = pdu else {
+            panic!("not a data PDU: {pdu:?}");
+        };
+        decode(data.data()).unwrap()
+    }
+
+    fn pipeline() -> GraphicsPipeline {
+        let egfx = Egfx::new(
+            DecoderCapabilities::AVC420.union(DecoderCapabilities::TILES),
+            false,
+        );
+        GraphicsPipeline::with_channels(USER, StaticChannels::with(&[(DRDYNVC, DRDYNVC_ID)]), egfx)
+            .unwrap()
+    }
+
+    /// The whole path: capabilities of the dynamic channels, opening of the
+    /// graphics channel (the agent advertises), confirmation and a frame
+    /// relayed, then the acknowledgement of the browser back to the target.
+    #[test]
+    fn graphics_flow_from_target_to_browser_and_back() {
+        let mut p = pipeline();
+        let mut out = Output::default();
+        p.feed(
+            DRDYNVC_ID,
+            &server(&DrdynvcServerPdu::Capabilities(
+                CapabilitiesRequestPdu::new(CapsVersion::V2, Some([0; 4])),
+            )),
+            &mut out,
+        )
+        .unwrap();
+        p.feed(
+            DRDYNVC_ID,
+            &server(&DrdynvcServerPdu::Create(CreateRequestPdu::new(
+                GFX_ID,
+                egfx::CHANNEL.into(),
+            ))),
+            &mut out,
+        )
+        .unwrap();
+        assert!(p.graphics_open());
+        let pdus = sent(&out.to_target);
+        assert_eq!(pdus.len(), 3, "caps, create response, advertise");
+        assert!(matches!(gfx_of(&pdus[2]), GfxPdu::CapabilitiesAdvertise(_)));
+        assert!(out.to_browser.is_empty());
+
+        let set = CapabilitySet::V8_1 {
+            flags: CapabilitiesV81Flags::SMALL_CACHE | CapabilitiesV81Flags::AVC420_ENABLED,
+        };
+        let (message, raw) = wrap(&[
+            confirm(&set),
+            create(1, 64, 64),
+            start(1),
+            avc420_wire(1, 64, 64),
+            end(1),
+        ]);
+        let mut out = Output::default();
+        let data = DrdynvcServerPdu::Data(DrdynvcDataPdu::Data(DataPdu::new(GFX_ID, message)));
+        p.feed(DRDYNVC_ID, &server(&data), &mut out).unwrap();
+        assert!(out.to_target.is_empty(), "the agent never acknowledges");
+        assert_eq!(out.to_browser.len(), 1);
+        assert_eq!(out.to_browser[0].data, raw);
+        assert_eq!(out.to_browser[0].end_frames, [1]);
+
+        let frames = p
+            .acknowledge(&GraphicsAck::Frame {
+                frame_id: 1,
+                queue_depth: 0,
+                total_decoded: 1,
+            })
+            .unwrap();
+        let pdus = sent(&frames);
+        assert!(matches!(gfx_of(&pdus[0]), GfxPdu::FrameAcknowledge(_)));
+        assert_eq!(p.counters().acks, 1);
+    }
+
+    #[test]
+    fn graphics_channel_misuse_ends_the_session() {
+        // Without drdynvc joined.
+        assert!(
+            GraphicsPipeline::with_channels(
+                USER,
+                StaticChannels::with(&[("cliprdr", 1005)]),
+                Egfx::new(DecoderCapabilities::TILES, false),
+            )
+            .is_err()
+        );
+        // An acknowledgement before the channel is open.
+        let mut p = pipeline();
+        assert!(matches!(
+            p.acknowledge(&GraphicsAck::Frame {
+                frame_id: 1,
+                queue_depth: 0,
+                total_decoded: 0,
+            }),
+            Err(RdpError::Graphics(_))
+        ));
+        // The target closing the graphics channel.
+        let mut out = Output::default();
+        for pdu in [
+            DrdynvcServerPdu::Capabilities(CapabilitiesRequestPdu::new(CapsVersion::V1, None)),
+            DrdynvcServerPdu::Create(CreateRequestPdu::new(GFX_ID, egfx::CHANNEL.into())),
+        ] {
+            p.feed(DRDYNVC_ID, &server(&pdu), &mut out).unwrap();
+        }
+        let close = DrdynvcServerPdu::Close(ironrdp_dvc::pdu::ClosePdu::new(GFX_ID));
+        assert!(matches!(
+            p.feed(DRDYNVC_ID, &server(&close), &mut out),
+            Err(RdpError::Graphics(_))
+        ));
+    }
+}
