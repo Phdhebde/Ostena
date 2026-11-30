@@ -2103,6 +2103,7 @@ dependencies = [
  "ostena-grant",
  "ostena-platform",
  "ostena-policy",
+ "ostena-rdp",
  "ostena-scope",
  "ostena-session",
  "ostena-ssh",

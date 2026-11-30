@@ -71,6 +71,80 @@ pub struct AgentConfig {
     /// Quotas and delays of the sessions, every protocol (ADR-0018).
     #[serde(default)]
     pub sessions: AgentSessionsConfig,
+    /// RDP sessions opened by the agent (ADR-0019); absent: no RDP.
+    #[serde(default)]
+    pub rdp: Option<AgentRdpConfig>,
+}
+
+/// Default delay to establish an RDP session, in seconds.
+pub const DEFAULT_RDP_CONNECT_TIMEOUT_SECS: u64 = 15;
+
+const fn default_rdp_connect_timeout() -> u64 {
+    DEFAULT_RDP_CONNECT_TIMEOUT_SECS
+}
+
+/// `[agent.rdp]`: the RDP driver of the agent (ADR-0019). The bounds that
+/// apply to every RDP session (certificate validation, delegation, NTLM,
+/// Windows sessions of the account) stay in the root `[rdp]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRdpConfig {
+    /// Directory of the secrets of the resource accounts, one file per
+    /// account (`ostena agent rdp-secret`), protected like the agent key
+    /// (`CFG-P008`).
+    pub accounts_dir: PathBuf,
+    /// How the secrets are protected at rest: `platform` (default: DPAPI
+    /// with the machine scope on Windows, systemd credential bound to the
+    /// TPM on Linux) or `plain` (`CFG-P028`, refused in production).
+    #[serde(default)]
+    pub secret_storage: SecretStorage,
+    /// Name of the agent as a workstation (NTLM, Kerberos), 1 to 15
+    /// characters `[A-Za-z0-9-]`; default: `OSTENA`.
+    #[serde(default)]
+    pub workstation: Option<String>,
+    /// Delay to establish a session, Windows sessions of the account
+    /// included (ADR-0026), 5 to 60 s.
+    #[serde(default = "default_rdp_connect_timeout")]
+    pub connect_timeout_secs: u64,
+    /// The Kerberos realms of the target accounts and their KDCs,
+    /// configured, never discovered (ADR-0019 section 2).
+    #[serde(default)]
+    pub kerberos: Vec<RdpKerberosRealm>,
+}
+
+/// How the secrets of the resource accounts are protected at rest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SecretStorage {
+    /// DPAPI (machine scope) on Windows, systemd credential on Linux.
+    #[default]
+    Platform,
+    /// In clear in a private file (`CFG-P028` in production).
+    Plain,
+}
+
+/// One Kerberos realm of `[[agent.rdp.kerberos]]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RdpKerberosRealm {
+    /// The realm, e.g. `CORP.EXAMPLE.TEST` (compared without case; an
+    /// account `CORP\user` matches the realm whose first label is `CORP`).
+    pub realm: String,
+    /// Its KDCs, `host:port` (port 88 usually), in order of preference; each
+    /// pinned by the scope control at every session.
+    pub kdcs: Vec<String>,
+}
+
+/// Default workstation name of the agent.
+pub const DEFAULT_RDP_WORKSTATION: &str = "OSTENA";
+
+impl AgentRdpConfig {
+    /// The workstation name, default applied.
+    pub fn workstation(&self) -> &str {
+        self.workstation
+            .as_deref()
+            .unwrap_or(DEFAULT_RDP_WORKSTATION)
+    }
 }
 
 /// Default bound of the sessions of an agent, every protocol.
@@ -582,6 +656,7 @@ pub(crate) fn consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
     }
     ssh_consistency(agent, out);
     sessions_consistency(&agent.sessions, out);
+    agent.rdp.iter().for_each(|rdp| rdp_consistency(rdp, out));
     for (i, endpoint) in agent.infrastructure.iter().enumerate() {
         if endpoint.addresses.is_empty() {
             out.push(Violation::new(
@@ -600,8 +675,82 @@ pub(crate) fn consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
     }
 }
 
+/// Rules of `[agent.rdp]` (`CFG-V022`, `CFG-V008` for a relative path).
+fn rdp_consistency(rdp: &AgentRdpConfig, out: &mut Vec<Violation>) {
+    path_rule(out, "agent.rdp.accounts_dir", &rdp.accounts_dir);
+    if !(5..=60).contains(&rdp.connect_timeout_secs) {
+        out.push(Violation::new(
+            Code::AgentRdp,
+            format!(
+                "agent.rdp.connect_timeout_secs = {} : attendu de 5 à 60.",
+                rdp.connect_timeout_secs
+            ),
+        ));
+    }
+    if let Some(name) = &rdp.workstation
+        && (name.is_empty()
+            || name.len() > 15
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    {
+        out.push(Violation::new(
+            Code::AgentRdp,
+            format!(
+                "agent.rdp.workstation = « {name} » : 1 à 15 caractères [A-Za-z0-9-] attendus \
+                 (nom NetBIOS)."
+            ),
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (i, realm) in rdp.kerberos.iter().enumerate() {
+        let valid = !realm.realm.is_empty()
+            && realm.realm.len() <= 253
+            && realm
+                .realm
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            && !realm.realm.starts_with('.')
+            && !realm.realm.ends_with('.');
+        if !valid {
+            out.push(Violation::new(
+                Code::AgentRdp,
+                format!(
+                    "agent.rdp.kerberos[{i}].realm = « {} » : nom de domaine attendu \
+                     (CORP.EXAMPLE.TEST).",
+                    realm.realm
+                ),
+            ));
+        }
+        if !seen.insert(realm.realm.to_ascii_uppercase()) {
+            out.push(Violation::new(
+                Code::AgentRdp,
+                format!(
+                    "agent.rdp.kerberos[{i}].realm = « {} » : royaume déclaré deux fois.",
+                    realm.realm
+                ),
+            ));
+        }
+        if realm.kdcs.is_empty() || realm.kdcs.len() > 8 {
+            out.push(Violation::new(
+                Code::AgentRdp,
+                format!("agent.rdp.kerberos[{i}].kdcs : 1 à 8 KDC attendus (hôte:port)."),
+            ));
+        }
+        for (j, kdc) in realm.kdcs.iter().enumerate() {
+            if parse_host_port(kdc).is_none() {
+                out.push(Violation::new(
+                    Code::AgentRdp,
+                    format!(
+                        "agent.rdp.kerberos[{i}].kdcs[{j}] = « {kdc} » : attendu hôte:port, \
+                         ipv4:port ou [ipv6]:port."
+                    ),
+                ));
+            }
+        }
+    }
+}
+
 /// Production refusals of the agent section that do not need the file
-/// system (`CFG-P007`).
+/// system (`CFG-P007`, `CFG-P017`, `CFG-P028`).
 pub(crate) fn weakenings(agent: &AgentConfig, out: &mut Vec<Violation>) {
     if agent.tls_core_ca.is_none() {
         out.push(Violation::new(
@@ -615,6 +764,18 @@ pub(crate) fn weakenings(agent: &AgentConfig, out: &mut Vec<Violation>) {
             Code::IdleTimeoutDisabled,
             "agent.sessions.idle_timeout_secs = 0 : une session laissée ouverte sans activité \
              n'est jamais coupée ; choisissez un délai de 60 à 86 400 s en production.",
+        ));
+    }
+    if agent
+        .rdp
+        .as_ref()
+        .is_some_and(|r| r.secret_storage == SecretStorage::Plain)
+    {
+        out.push(Violation::new(
+            Code::RdpSecretsInClear,
+            "agent.rdp.secret_storage = \"plain\" : les mots de passe des comptes de ressource \
+             sont en clair sur le disque de l'agent ; en production, ils sont chiffrés (DPAPI \
+             sous Windows, credential systemd lié au TPM sous Linux).",
         ));
     }
 }

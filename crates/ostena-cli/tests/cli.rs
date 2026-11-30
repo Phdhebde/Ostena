@@ -341,3 +341,105 @@ fn agent_setup_accepts_empty_values() {
     assert!(stderr.contains("AGT-E012"), "{stderr}");
     assert!(!dir.exists(), "nothing written");
 }
+
+/// `agent_config` with an `[agent.rdp]` section whose secrets are in clear
+/// (development).
+fn rdp_agent_config(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let (dir, file) = agent_config(name, "development");
+    let accounts = dir.join("rdp-accounts");
+    std::fs::create_dir_all(&accounts).unwrap();
+    let text = format!(
+        "{}\n[agent.rdp]\naccounts_dir = \"{}\"\nsecret_storage = \"plain\"\n",
+        std::fs::read_to_string(&file).unwrap(),
+        accounts.display().to_string().replace('\\', "\\\\"),
+    );
+    std::fs::write(&file, text).unwrap();
+    (dir, file)
+}
+
+/// `ostena agent rdp-secret set --stdin` with `secret` on its standard input.
+fn rdp_secret_set(file: &std::path::Path, account: &str, secret: &[u8]) -> std::process::Output {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ostena"))
+        .args([
+            "agent",
+            "rdp-secret",
+            "set",
+            "--account",
+            account,
+            "--stdin",
+        ])
+        .arg("--config")
+        .arg(file)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The command may refuse before reading.
+    let _ = child.stdin.take().unwrap().write_all(secret);
+    child.wait_with_output().unwrap()
+}
+
+/// The secret of an account is read from the standard input, never from the
+/// command line, and written to the file named after the account.
+#[cfg(windows)]
+#[test]
+fn rdp_secret_set_reads_the_standard_input() {
+    let (dir, file) = rdp_agent_config("rdp-secret");
+    let output = rdp_secret_set(&file, r"CORP\Adm-Srv01", b"Secret-du-compte\n");
+    assert!(output.status.success(), "{output:?}");
+    let written = dir.join("rdp-accounts").join("corp%5cadm-srv01.cred");
+    assert_eq!(std::fs::read(&written).unwrap(), b"Secret-du-compte");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(!stdout.contains("Secret-du-compte"), "{stdout}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Without `[agent.rdp]`, the command does not know where to write.
+#[cfg(windows)]
+#[test]
+fn rdp_secret_set_needs_the_rdp_section() {
+    let (dir, file) = agent_config("rdp-secret-none", "development");
+    let output = rdp_secret_set(&file, "admin", b"x\n");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("[agent.rdp]"), "{stderr}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// RDP is served by the Windows agent only (ADR-0019, decision of
+/// 2026-11-30): elsewhere, the command refuses and writes nothing.
+#[cfg(not(windows))]
+#[test]
+fn rdp_secret_set_is_refused_off_windows() {
+    let (dir, file) = rdp_agent_config("rdp-secret-linux");
+    let output = rdp_secret_set(&file, "admin", b"x\n");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("AGT-E016"), "{stderr}");
+    assert_eq!(
+        std::fs::read_dir(dir.join("rdp-accounts")).unwrap().count(),
+        0
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The Linux agent does not link the RDP driver: with `[agent.rdp]`, it
+/// refuses to start (AGT-E016).
+#[cfg(not(windows))]
+#[test]
+fn a_linux_agent_refuses_rdp() {
+    let (dir, file) = rdp_agent_config("rdp-linux");
+    let output = Command::new(env!("CARGO_BIN_EXE_ostena"))
+        .args(["agent", "run", "--config"])
+        .arg(&file)
+        .output()
+        .expect("binary must run");
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("agent.config_refused"), "{stdout}");
+    assert!(stdout.contains("AGT-E016"), "{stdout}");
+    let _ = std::fs::remove_dir_all(dir);
+}

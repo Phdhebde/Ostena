@@ -19,11 +19,14 @@ mod core_link;
 mod enroll;
 mod keyset_state;
 mod login;
+mod rdp_secret;
 mod release;
 mod sessions;
 mod setup;
 #[cfg(feature = "ssh")]
 mod ssh;
+#[cfg(all(windows, feature = "rdp"))]
+mod web_rdp;
 #[cfg(feature = "ssh")]
 mod web_ssh;
 
@@ -1080,6 +1083,31 @@ enum AgentCommand {
         #[command(subcommand)]
         command: KeysetStateCommand,
     },
+    /// Secrets of the resource accounts of the RDP sessions (ADR-0019).
+    RdpSecret {
+        #[command(subcommand)]
+        command: RdpSecretCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RdpSecretCommand {
+    /// Deposit or change the password of an account on the targets: typed
+    /// twice without echo (never on the command line), written encrypted
+    /// for the agent service only in `[agent.rdp] accounts_dir`.
+    Set {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = agent::default_config())]
+        config: PathBuf,
+        /// The account, as in the inventory of the core: `user`,
+        /// `DOMAIN\user` or `user@realm`.
+        #[arg(long)]
+        account: String,
+        /// Read one line from the standard input instead of the terminal
+        /// (deployment scripts).
+        #[arg(long)]
+        stdin: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1182,6 +1210,14 @@ fn run_agent(command: AgentCommand) -> ExitCode {
         AgentCommand::KeysetState {
             command: KeysetStateCommand::Repair { config, yes },
         } => keyset_state::repair(&config, yes),
+        AgentCommand::RdpSecret {
+            command:
+                RdpSecretCommand::Set {
+                    config,
+                    account,
+                    stdin,
+                },
+        } => rdp_secret::set(&config, &account, stdin),
     }
 }
 

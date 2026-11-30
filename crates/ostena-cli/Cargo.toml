@@ -16,8 +16,13 @@ path = "src/main.rs"
 # The native SSH server of the agent (ADR-0010). Always on in a release
 # binary (`cargo xtask check-release` refuses one without it); turned off
 # only by `cargo xtask footprint`, to measure an agent without SSH.
-default = ["ssh"]
+default = ["ssh", "rdp"]
 ssh = ["ostena-ssh/russh", "dep:ostena-session"]
+# The RDP sessions of the portal (ADR-0019), with the SSH server: on in a
+# release binary, off for the references of `cargo xtask footprint`. The
+# driver is linked into the Windows agent only (decision of the project
+# lead, 2026-11-30): on Linux, this feature links nothing.
+rdp = ["ssh", "dep:ostena-rdp"]
 
 [dependencies]
 base64.workspace = true
@@ -56,6 +61,13 @@ zeroize.workspace = true
 ostena-core.workspace = true
 # The protocols of an access rule (ADR-0022), with the core.
 ostena-policy.workspace = true
+
+# The RDP driver of the agent (ADR-0019), in the Windows agent only: +3.23
+# MiB of binary (decision of the project lead, 2026-11-30 19:29 UTC) and up
+# to +5 MiB resident at rest (2026-11-30) accepted; the Debian agent does
+# not link it.
+[target.'cfg(windows)'.dependencies]
+ostena-rdp = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The demonstration test creates its own database.

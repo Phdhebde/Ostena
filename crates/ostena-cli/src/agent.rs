@@ -421,6 +421,30 @@ struct Running {
     journal: Arc<FileReplayStore>,
 }
 
+/// Whether this binary serves the sections of `agent`: a build for the
+/// footprint has neither SSH nor RDP, and RDP is linked into the Windows
+/// agent only (ADR-0019, decision of 2026-11-30).
+fn binary_serves(agent: &AgentConfig) -> bool {
+    if cfg!(not(all(windows, feature = "rdp"))) && agent.rdp.is_some() {
+        tracing::error!(
+            event = "agent.config_refused",
+            code = crate::rdp_secret::RDP_UNAVAILABLE,
+            "{}",
+            crate::rdp_secret::unavailable()
+        );
+        return false;
+    }
+    if cfg!(not(feature = "ssh")) && agent.ssh.is_some() {
+        tracing::error!(
+            event = "agent.config_refused",
+            "[agent.ssh] présent, mais ce binaire est construit sans le serveur SSH (mesure \
+             d'empreinte seulement) : utilisez le binaire de release"
+        );
+        return false;
+    }
+    true
+}
+
 /// The agent itself. Returns the process exit code.
 fn agent_main(config_path: &Path, stop: StopSource, ready: Box<dyn FnOnce() + Send>) -> u32 {
     let started = Instant::now();
@@ -445,12 +469,7 @@ fn agent_main(config_path: &Path, stop: StopSource, ready: Box<dyn FnOnce() + Se
         );
         return 1;
     };
-    if cfg!(not(feature = "ssh")) && agent.ssh.is_some() {
-        tracing::error!(
-            event = "agent.config_refused",
-            "[agent.ssh] présent, mais ce binaire est construit sans le serveur SSH (mesure \
-             d'empreinte seulement) : utilisez le binaire de release"
-        );
+    if !binary_serves(&agent) {
         return 1;
     }
     let journal = match FileReplayStore::open(&agent.replay_journal) {
@@ -487,10 +506,9 @@ fn agent_main(config_path: &Path, stop: StopSource, ready: Box<dyn FnOnce() + Se
         ssh: std::sync::OnceLock::new(),
     });
     let grace = Duration::from_secs(agent.shutdown_grace_secs);
-    let mode = loaded.config.mode;
     let served = runtime.block_on(serve_until_stopped(
         &agent,
-        mode,
+        &loaded.config,
         &endpoint,
         Running {
             info,
@@ -617,9 +635,13 @@ async fn start_ssh(
 /// Control plane and idle footprint until the stop request, then the bounded
 /// shutdown of the sessions. Returns `false` when the control plane cannot
 /// start (`AGT-E006`: another agent or a squat).
+#[allow(
+    clippy::too_many_lines,
+    reason = "the start and the stop of every part, in order"
+)]
 async fn serve_until_stopped(
     agent: &AgentConfig,
-    mode: config::Mode,
+    loaded: &Config,
     endpoint: &str,
     running: Running,
     grace: Duration,
@@ -627,6 +649,7 @@ async fn serve_until_stopped(
     ready: Box<dyn FnOnce() + Send>,
 ) -> bool {
     let Running { info, journal } = running;
+    let mode = loaded.mode;
     let listener = match ControlListener::bind(endpoint) {
         Ok(l) => Arc::new(l),
         Err(e) => {
@@ -652,10 +675,43 @@ async fn serve_until_stopped(
         refresher.abort();
         return false;
     };
+    // The RDP sessions of the portal (ADR-0019), in the manager of the SSH
+    // server when it runs: the same quotas for every protocol (ADR-0018).
+    #[cfg(all(windows, feature = "rdp"))]
+    let rdp_sessions = ssh.as_ref().map_or_else(
+        || {
+            let bounds = agent.session_bounds();
+            ostena_session::SessionManager::new(
+                ostena_session::Limits {
+                    max_per_user: Some(bounds.max_sessions_per_user as usize),
+                    max_per_target: Some(bounds.max_sessions_per_target as usize),
+                    idle_timeout: bounds.idle_timeout_secs.map(Duration::from_secs),
+                    ..ostena_session::Limits::new(bounds.max_sessions as usize)
+                },
+                Vec::new(),
+            )
+        },
+        crate::ssh::SshService::sessions_manager,
+    );
+    #[cfg(all(windows, feature = "rdp"))]
+    let rdp = match crate::web_rdp::start(loaded, agent, info.gateway.clone(), rdp_sessions.clone())
+    {
+        Ok(rdp) => rdp,
+        Err(e) => {
+            tracing::error!(event = "agent.rdp_unavailable", "{e}");
+            refresher.abort();
+            if let Some(link) = info.link.get() {
+                link.stop().await;
+            }
+            return false;
+        }
+    };
     // The terminal of the portal when the SSH server runs (ADR-0020).
     #[cfg(feature = "ssh")]
     let drivers = crate::web_ssh::Drivers {
         ssh: ssh.as_ref().map(crate::ssh::SshService::web),
+        #[cfg(all(windows, feature = "rdp"))]
+        rdp,
     };
     #[cfg(not(feature = "ssh"))]
     let drivers = ostena_tunnel::browser::NoDriver;
@@ -696,7 +752,17 @@ async fn serve_until_stopped(
                 ssh.stop(deadline).await;
             }
         };
-        tokio::join!(ssh, info.sessions.shutdown(grace)).1
+        // The RDP sessions: their manager is the SSH one when it runs
+        // (stopped with it), else their own; each logs its Windows session
+        // off (ADR-0026) within the grace.
+        #[cfg(all(windows, feature = "rdp"))]
+        let rdp = async {
+            rdp_sessions.shutdown();
+            let _ = tokio::time::timeout_at(deadline.into(), rdp_sessions.drained()).await;
+        };
+        #[cfg(not(all(windows, feature = "rdp")))]
+        let rdp = async {};
+        tokio::join!(ssh, rdp, info.sessions.shutdown(grace)).2
     };
     #[cfg(not(feature = "ssh"))]
     let report = info.sessions.shutdown(grace).await;

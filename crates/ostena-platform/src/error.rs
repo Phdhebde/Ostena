@@ -27,6 +27,9 @@ pub enum Code {
     /// Kerberos is required and impossible towards the session management
     /// service of a target (ADR-0026).
     Kerberos,
+    /// The secret of a resource account cannot be read, decrypted or
+    /// written (ADR-0019, before the vault).
+    AccountSecret,
 }
 
 impl Code {
@@ -44,6 +47,7 @@ impl Code {
             Self::ControlDenied => "AGT-E009",
             Self::RemoteSessions => "AGT-E013",
             Self::Kerberos => "AGT-E014",
+            Self::AccountSecret => "AGT-E015",
         }
     }
 }

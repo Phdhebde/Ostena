@@ -14,6 +14,7 @@
 - **Révisé** : 2026-11-30 — `CFG-P025` et `CFG-P026`, fournisseurs d'identité fédérés (ADR-0021, sources fédérées)
 - **Révisé** : 2026-11-30 — `CFG-P025` accepté (ADR-0009) et étendu à `core.web.webauthn_rs256`
 - **Révisé** : 2026-11-30 — `CFG-P027`, types AES-SHA1 des royaumes Kerberos (ADR-0009, ADR-0021)
+- **Révisé** : 2026-11-30 — `CFG-V022` et `CFG-P028`, section `[agent.rdp]` et secrets des comptes de ressource (ADR-0019, raccordement)
 
 ## Contexte
 
@@ -93,6 +94,8 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-P025` | production, **écart accepté** (2026-11-30) | un fournisseur d'identité admet des signatures RSA (`core.identity.oidc.algorithms` avec `RS256` ou `PS256`, `core.identity.saml.algorithms` avec `RS256`), ou `core.web.webauthn_rs256 = true` admet les authentificateurs WebAuthn RS256 : jamais refusé, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage ; l'algorithme de chaque connexion est dans `login.federated`, celui de chaque authentificateur dans `webauthn.credential_registered` (ADR-0009, amendement des assertions des fournisseurs d'identité) |
 | `CFG-P026` | production, **toléré avec justification** | `core.identity.saml.allow_idp_initiated = true` : un fournisseur SAML peut envoyer des réponses qui ne répondent à aucune demande du core (ADR-0021). Refusé en production sans `idp_initiated_justification` d'au moins 20 caractères. Avec elle, accepté, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage, avec la justification |
 | `CFG-P027` | production, **écart accepté** | un royaume Kerberos admet les types `aes256-cts-hmac-sha1-96` et `aes128-cts-hmac-sha1-96` d'Active Directory (`[[core.identity.kerberos]]` sans `require_sha2 = true`, la valeur par défaut) : jamais refusé, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage (ADR-0009, ADR-0021) |
+| `CFG-V022` | cohérence | section `[agent.rdp]` (ADR-0019) : `connect_timeout_secs` hors de 5 à 60, `workstation` vide, de plus de 15 caractères ou hors de `[A-Za-z0-9-]`, royaume Kerberos invalide ou en double (sans tenir compte de la casse), aucun KDC ou plus de 8, KDC qui n'est pas de la forme `hôte:port` ; un `accounts_dir` relatif donne `CFG-V008` |
+| `CFG-P028` | production | `agent.rdp.secret_storage = "plain"` : les secrets des comptes de ressource sont écrits en clair sur le disque de l'agent, protégés par les seuls droits du fichier (ADR-0019, décision du 2026-11-30). Le répertoire `accounts_dir` et chaque fichier `*.cred` modifiables ou lisibles par d'autres que le service donnent `CFG-P008` |
 
 `CFG-P013` (credential non lié au TPM 2.0, ADR-0008) est réservé : il n'est pas encore contrôlé, ce qui sera fait avec la lecture des credentials chiffrés après M1.
 

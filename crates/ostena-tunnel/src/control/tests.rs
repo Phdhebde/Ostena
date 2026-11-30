@@ -62,6 +62,7 @@ fn valid_core_messages() -> Vec<CoreMessage> {
             max_session_secs: 3600,
             account: None,
             target_p256_public: None,
+            rdp: Some(serde_json::json!({"mode": "restricted_admin", "width": 1280})),
         },
         CoreMessage::SessionRefused {
             request_id: 7,
@@ -319,6 +320,7 @@ fn session_params_are_checked() {
         max_session_secs: max,
         account: Some("root".into()),
         target_p256_public: Some(point()),
+        rdp: None,
     };
     assert!(params("10.0.0.1", 22, 60, GROUP).validate().is_ok());
     assert!(refused_core(&params("", 22, 60, GROUP)));
@@ -436,6 +438,7 @@ fn ssh_messages_round_trip() {
             max_session_secs: 60,
             account: Some("root".into()),
             target_p256_public: Some(point()),
+            rdp: None,
         },
     ];
     for m in core {
@@ -569,6 +572,7 @@ fn ssh_session_params_need_account_and_host_key() {
             max_session_secs: 60,
             account: account.map(str::to_owned),
             target_p256_public: target,
+            rdp: None,
         };
     assert!(
         params(SessionProtocol::Ssh, Some("root"), Some(point()))
@@ -600,12 +604,51 @@ fn ssh_session_params_need_account_and_host_key() {
         Some("root"),
         Some(point())
     )));
-    assert!(params(SessionProtocol::Rdp, None, None).validate().is_ok());
+    // RDP without its parameters: refused (rdp_session_params_are_an_object).
+    assert!(refused_core(&params(SessionProtocol::Rdp, None, None)));
     // A missing field decodes as absent, then is refused for SSH.
     let json = br#"{"type":"session_params","request_id":1,"session_id":"2f6c9a4e-1b2c-4d5e-8f90-a1b2c3d4e5f6","protocol":"ssh","host":"10.0.0.1","port":22,"max_session_secs":60}"#;
     assert!(matches!(
         decode::<CoreMessage>(json),
         Err(TunnelError::Protocol(_))
+    ));
+}
+
+#[test]
+fn rdp_session_params_are_an_object_for_rdp_only() {
+    let params = |protocol, rdp: Option<serde_json::Value>| CoreMessage::SessionParams {
+        request_id: 1,
+        session_id: GROUP.into(),
+        protocol,
+        host: "srv-01.example.test".into(),
+        port: 3389,
+        max_session_secs: 60,
+        account: None,
+        target_p256_public: None,
+        rdp,
+    };
+    let object = serde_json::json!({"account": "CORP\\admin", "mode": "restricted_admin"});
+    assert!(
+        params(SessionProtocol::Rdp, Some(object.clone()))
+            .validate()
+            .is_ok()
+    );
+    assert!(refused_core(&params(SessionProtocol::Rdp, None)));
+    assert!(refused_core(&params(
+        SessionProtocol::Rdp,
+        Some(serde_json::json!("x"))
+    )));
+    assert!(refused_core(&params(SessionProtocol::Ssh, Some(object))));
+    let big = serde_json::json!({ "account": "a".repeat(MAX_RDP_PARAMS) });
+    assert!(refused_core(&params(SessionProtocol::Rdp, Some(big))));
+    let decoded = decode::<CoreMessage>(&payload(&params(
+        SessionProtocol::Rdp,
+        Some(serde_json::json!({"width": 1280})),
+    )))
+    .unwrap();
+    assert!(matches!(
+        decoded,
+        CoreMessage::SessionParams { rdp: Some(_), .. }
     ));
 }
 
