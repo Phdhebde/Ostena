@@ -198,9 +198,9 @@ sep=""
 for project in chromium firefox; do
   # 1 to 3: login page; 4 and 5: terminal; 6 to 11: catalogue, language,
   # keyboard, expiry, revocation and its administrator; 12: administration
-  # of the inventory (portal.spec.ts, terminal.spec.ts, catalog.spec.ts,
-  # admin.spec.ts).
-  for slot in $(seq 1 12); do
+  # of the inventory; 13: security keys (portal.spec.ts, terminal.spec.ts,
+  # catalog.spec.ts, admin.spec.ts, keys.spec.ts).
+  for slot in $(seq 1 13); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
