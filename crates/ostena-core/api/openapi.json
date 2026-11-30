@@ -709,6 +709,75 @@
           }
         }
       }
+    },
+    "/api/v1/catalog": {
+      "get": {
+        "operationId": "catalog",
+        "summary": "Le catalogue de l'utilisateur : les comptes et protocoles qu'il peut ouvrir maintenant.",
+        "description": "Décidé par le point de décision (ADR-0022) comme une demande d'accès sans fonction demandée : une interdiction retire l'entrée. Les comptes et ressources désactivés n'y figurent pas. Trié par ressource puis compte, 500 entrées au plus (`truncated` au-delà : l'utilisateur affine avec `q`). Lister n'ouvre rien : aucun enregistrement d'audit ; l'ouverture qui suit (`POST /api/v1/access`) est auditée. `browser` vaut vrai quand le portail sait ouvrir l'accès : le terminal SSH, cible à la clé d'hôte épinglée ; le RDP dans le navigateur arrive avec la PR 13.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Filtre : 1 à 64 caractères, sans caractère de contrôle, cherché sans casse dans « compte@ressource ». Seul paramètre admis, une fois.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Le catalogue.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Catalog"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "503": {
+            "description": "POL-E003 : politique d'accès indisponible (non chargée, ou invalidée par un rechargement en échec).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/access-sessions": {
+      "get": {
+        "operationId": "listAccessSessions",
+        "summary": "Les sessions de l'utilisateur (accès natif et portail), les plus récentes d'abord.",
+        "description": "100 au plus. La raison de fin est celle que l'agent a rapportée, ramenée à une liste fermée (`other` sinon). `recording` est l'état de l'enregistrement (ADR-0016) ; le rejeu dans le portail arrive avec la PR 14.",
+        "responses": {
+          "200": {
+            "description": "Les sessions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessSessionList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1449,6 +1518,347 @@
         "examples": [
           {
             "logout_url": "https://login.corp.example/logout?client_id=ostena&post_logout_redirect_uri=https%3A%2F%2Fbastion.corp.example%2F"
+          }
+        ]
+      },
+      "Protocol": {
+        "type": "string",
+        "enum": [
+          "ssh",
+          "rdp",
+          "vnc",
+          "web"
+        ],
+        "description": "Protocole d'un accès, comme le nomment les règles (ADR-0022).",
+        "examples": [
+          "ssh",
+          "rdp"
+        ]
+      },
+      "CatalogAccess": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol",
+          "browser",
+          "max_session_secs",
+          "valid_until"
+        ],
+        "properties": {
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "browser": {
+            "type": "boolean",
+            "description": "Le portail sait l'ouvrir dans le navigateur maintenant ; sinon, client natif seulement."
+          },
+          "max_session_secs": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Durée maximale d'une session ouverte maintenant, en secondes."
+          },
+          "valid_until": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Fin de l'autorisation, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "protocol": "ssh",
+            "browser": true,
+            "max_session_secs": 3600,
+            "valid_until": 1800086400
+          },
+          {
+            "protocol": "rdp",
+            "browser": false,
+            "max_session_secs": 7200,
+            "valid_until": 1800086400
+          }
+        ]
+      },
+      "CatalogItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "account",
+          "accesses"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "accesses": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "description": "Triés dans l'ordre ssh, rdp, vnc, web, sans doublon.",
+            "items": {
+              "$ref": "#/components/schemas/CatalogAccess"
+            }
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-lab01",
+            "account": "root",
+            "accesses": [
+              {
+                "protocol": "ssh",
+                "browser": true,
+                "max_session_secs": 3600,
+                "valid_until": 1800086400
+              },
+              {
+                "protocol": "rdp",
+                "browser": false,
+                "max_session_secs": 7200,
+                "valid_until": 1800086400
+              }
+            ]
+          }
+        ]
+      },
+      "Catalog": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "truncated",
+          "policy_version"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/CatalogItem"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "D'autres entrées correspondent au-delà des 500 listées."
+          },
+          "policy_version": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Version de la politique d'accès qui a décidé."
+          }
+        },
+        "examples": [
+          {
+            "items": [
+              {
+                "resource": "srv-lab01",
+                "account": "root",
+                "accesses": [
+                  {
+                    "protocol": "ssh",
+                    "browser": true,
+                    "max_session_secs": 3600,
+                    "valid_until": 1800086400
+                  },
+                  {
+                    "protocol": "rdp",
+                    "browser": false,
+                    "max_session_secs": 7200,
+                    "valid_until": 1800086400
+                  }
+                ]
+              }
+            ],
+            "truncated": false,
+            "policy_version": 42
+          },
+          {
+            "items": [],
+            "truncated": false,
+            "policy_version": 42
+          }
+        ]
+      },
+      "SessionChannel": {
+        "type": "string",
+        "enum": [
+          "cli",
+          "web"
+        ],
+        "description": "Client natif ou portail.",
+        "examples": [
+          "web"
+        ]
+      },
+      "SessionEnd": {
+        "type": "string",
+        "enum": [
+          "closed",
+          "expired",
+          "idle",
+          "revoked",
+          "shutdown",
+          "error",
+          "other"
+        ],
+        "description": "Raison de fin rapportée par l'agent.",
+        "examples": [
+          "closed",
+          "revoked"
+        ]
+      },
+      "Recording": {
+        "type": "string",
+        "enum": [
+          "recording",
+          "sealed",
+          "incomplete"
+        ],
+        "description": "État de l'enregistrement (ADR-0016).",
+        "examples": [
+          "sealed"
+        ]
+      },
+      "AccessSessionItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "resource",
+          "account",
+          "protocol",
+          "channel",
+          "opened_at",
+          "closed_at",
+          "end",
+          "recording"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/SessionChannel"
+          },
+          "opened_at": {
+            "type": "integer",
+            "description": "Ouverture, secondes Unix."
+          },
+          "closed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Fin, secondes Unix ; null tant qu'elle est ouverte."
+          },
+          "end": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SessionEnd"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recording": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Recording"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "channel": "web",
+            "opened_at": 1800000000,
+            "closed_at": null,
+            "end": null,
+            "recording": "recording"
+          },
+          {
+            "id": "5a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "channel": "cli",
+            "opened_at": 1799990000,
+            "closed_at": 1799990600,
+            "end": "closed",
+            "recording": "sealed"
+          }
+        ]
+      },
+      "AccessSessionList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sessions"
+        ],
+        "properties": {
+          "sessions": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/AccessSessionItem"
+            }
+          }
+        },
+        "examples": [
+          {
+            "sessions": [
+              {
+                "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "resource": "srv-lab01",
+                "account": "root",
+                "protocol": "ssh",
+                "channel": "web",
+                "opened_at": 1800000000,
+                "closed_at": null,
+                "end": null,
+                "recording": "recording"
+              },
+              {
+                "id": "5a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+                "resource": "srv-lab01",
+                "account": "root",
+                "protocol": "ssh",
+                "channel": "cli",
+                "opened_at": 1799990000,
+                "closed_at": 1799990600,
+                "end": "closed",
+                "recording": "sealed"
+              }
+            ]
+          },
+          {
+            "sessions": []
           }
         ]
       }

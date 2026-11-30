@@ -8,6 +8,10 @@
 
 use std::collections::BTreeSet;
 
+use ostena_common::api::portal::{
+    AccessSessionItem, AccessSessionList, Catalog, CatalogAccess, CatalogItem, Protocol, Recording,
+    SessionChannel, SessionEnd,
+};
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, Channel, ErrorBody, LoginSessionItem,
     LoginSessionList, LogoutRedirect, NegotiateRequest, ProviderItem, ProviderKind, ProviderList,
@@ -152,6 +156,49 @@ fn round_trip(name: &str, example: &Value) -> Value {
         "Role" => serde_json::to_value(serde_json::from_slice::<Role>(&bytes).unwrap()).unwrap(),
         "Channel" => {
             serde_json::to_value(serde_json::from_slice::<Channel>(&bytes).unwrap()).unwrap()
+        }
+        "Catalog" => serde_json::to_value(Catalog::parse(&bytes).unwrap()).unwrap(),
+        "CatalogItem" => {
+            let item: CatalogItem = serde_json::from_slice(&bytes).unwrap();
+            Catalog::parse(
+                &serde_json::to_vec(&Catalog {
+                    items: vec![item.clone()],
+                    truncated: false,
+                    policy_version: 1,
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "CatalogAccess" => {
+            serde_json::to_value(serde_json::from_slice::<CatalogAccess>(&bytes).unwrap()).unwrap()
+        }
+        "Protocol" => {
+            serde_json::to_value(serde_json::from_slice::<Protocol>(&bytes).unwrap()).unwrap()
+        }
+        "AccessSessionList" => {
+            serde_json::to_value(AccessSessionList::parse(&bytes).unwrap()).unwrap()
+        }
+        "AccessSessionItem" => {
+            let item: AccessSessionItem = serde_json::from_slice(&bytes).unwrap();
+            AccessSessionList::parse(
+                &serde_json::to_vec(&AccessSessionList {
+                    sessions: vec![item.clone()],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "SessionChannel" => {
+            serde_json::to_value(serde_json::from_slice::<SessionChannel>(&bytes).unwrap()).unwrap()
+        }
+        "SessionEnd" => {
+            serde_json::to_value(serde_json::from_slice::<SessionEnd>(&bytes).unwrap()).unwrap()
+        }
+        "Recording" => {
+            serde_json::to_value(serde_json::from_slice::<Recording>(&bytes).unwrap()).unwrap()
         }
         "Uuid" => {
             let text: String = serde_json::from_slice(&bytes).unwrap();

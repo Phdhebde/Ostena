@@ -1071,6 +1071,16 @@ async fn run<B: WebBackend>(
                 .await?;
             Ok(json(StatusCode::OK, &grant))
         }
+        Handler::Catalog => {
+            let filter = ostena_common::api::portal::catalog_filter(c.query.as_deref())
+                .map_err(|e| WebError::body(&e))?;
+            let catalog = c.shared.backend.catalog(c.session()?, filter).await?;
+            Ok(json(StatusCode::OK, &catalog))
+        }
+        Handler::AccessSessions => {
+            let list = c.shared.backend.access_sessions(c.session()?).await?;
+            Ok(json(StatusCode::OK, &list))
+        }
         Handler::RevokeLoginSession => {
             let request = RevokeRequest::parse(body).map_err(|e| WebError::body(&e))?;
             let id = c
