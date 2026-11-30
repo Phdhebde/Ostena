@@ -60,7 +60,7 @@ struct TunnelAuthorizer {
 /// Session reports (`SessionClosed`) being sent to the core by detached
 /// tasks, counted so that a stop waits for them before closing the link.
 #[derive(Debug, Default, Clone)]
-struct Reports(Arc<AtomicUsize>);
+pub(crate) struct Reports(Arc<AtomicUsize>);
 
 /// One report being sent; counted until dropped.
 struct Sending(Arc<AtomicUsize>);
@@ -112,6 +112,40 @@ impl TunnelAuthorizer {
     }
 }
 
+/// The transcript of session `session_id`, written to its `recording`
+/// stream by a task of its own (ADR-0016), counted like a report: a stop
+/// closes the link only once the transcript is acknowledged by the core.
+pub(crate) fn record(
+    core: &CoreSide,
+    reports: &Reports,
+    grace: Duration,
+    session_id: Uuid,
+    recording: ostena_tunnel::Channel,
+) -> Transcript {
+    let (transcript, frames) = Transcript::channel(recording::QUEUE);
+    let sending = reports.sending();
+    let options = recording::Options {
+        resume: core.link.get().map(|link| recording::Resume {
+            link: link.clone(),
+            session: session_id,
+            grace,
+        }),
+        ..recording::Options::default()
+    };
+    tokio::spawn(async move {
+        let _sending = sending;
+        if let Err(e) = recording::run(frames, recording, options).await {
+            tracing::warn!(
+                event = "agent.transcript_lost",
+                session = %session_id,
+                code = e.code(),
+                "{e}"
+            );
+        }
+    });
+    transcript
+}
+
 fn refusal(code: &str, message: &str) -> Refusal {
     Refusal {
         code: code.to_owned(),
@@ -139,29 +173,13 @@ impl Authorizer for TunnelAuthorizer {
             Ok(session) => {
                 // The transcript stream (ADR-0016): its loss cuts the session.
                 let session_id = session.session.session_id;
-                let (transcript, frames) = Transcript::channel(recording::QUEUE);
-                // Counted like a report: a stop closes the link only once
-                // the transcript is acknowledged by the core.
-                let sending = self.reports.sending();
-                let options = recording::Options {
-                    resume: self.core.link.get().map(|link| recording::Resume {
-                        link: link.clone(),
-                        session: session_id,
-                        grace: self.grace,
-                    }),
-                    ..recording::Options::default()
-                };
-                tokio::spawn(async move {
-                    let _sending = sending;
-                    if let Err(e) = recording::run(frames, session.recording, options).await {
-                        tracing::warn!(
-                            event = "agent.transcript_lost",
-                            session = %session_id,
-                            code = e.code(),
-                            "{e}"
-                        );
-                    }
-                });
+                let transcript = record(
+                    &self.core,
+                    &self.reports,
+                    self.grace,
+                    session_id,
+                    session.recording,
+                );
                 Ok(Authorized {
                     session_id: session_id.to_bytes(),
                     target: session.session.target,
@@ -609,6 +627,8 @@ pub(crate) struct SshService {
     stop: watch::Sender<bool>,
     listeners: Vec<JoinHandle<()>>,
     helpers: Vec<JoinHandle<()>>,
+    web: crate::web_ssh::WebSsh,
+    sessions: ostena_session::SessionManager,
 }
 
 /// What `ostena agent status` shows of the SSH server.
@@ -664,6 +684,23 @@ fn settings(
     }
 }
 
+/// Binds every address of `agent.ssh.listen` (`AGT-E010`).
+async fn bind(listen: &[String]) -> Result<Vec<tokio::net::TcpListener>, (String, &'static str)> {
+    let mut bound = Vec::with_capacity(listen.len());
+    for address in listen {
+        let listener = tokio::net::TcpListener::bind(address.as_str())
+            .await
+            .map_err(|e| {
+                (
+                    format!("[{LISTEN_FAILED}] agent.ssh.listen « {address} » : {e}"),
+                    LISTEN_FAILED,
+                )
+            })?;
+        bound.push(listener);
+    }
+    Ok(bound)
+}
+
 /// Starts the SSH server when `[agent.ssh]` is configured: keys, listeners,
 /// identity, host key sent to the core, revocations.
 ///
@@ -699,24 +736,26 @@ pub(crate) async fn start(
     let target = Arc::new(keys::load(&target).map_err(|e| key_error(e.to_string()))?);
     let (signing, _) = keys::decode(&host).map_err(|e| key_error(e.to_string()))?;
 
-    let mut bound = Vec::with_capacity(ssh.listen.len());
-    for address in &ssh.listen {
-        let listener = tokio::net::TcpListener::bind(address.as_str())
-            .await
-            .map_err(|e| {
-                (
-                    format!("[{LISTEN_FAILED}] agent.ssh.listen « {address} » : {e}"),
-                    LISTEN_FAILED,
-                )
-            })?;
-        bound.push(listener);
-    }
+    let bound = bind(&ssh.listen).await?;
 
     let (identity_tx, identity) = watch::channel(None);
     let reports = Reports::default();
     let authorizer = TunnelAuthorizer::new(core.clone(), journal, reports.clone(), ssh);
-    let server = SshServer::new(
-        settings(ssh, agent.session_bounds()),
+    let settings = settings(ssh, agent.session_bounds());
+    // One manager for the native access and the terminal of the portal:
+    // the same quotas, idle delay and stop (ADR-0018).
+    let sessions = ostena_session::SessionManager::new(settings.limits(), Vec::new());
+    let web = crate::web_ssh::WebSsh {
+        driver: ostena_ssh::driver::SshDriver::new(target.clone()),
+        sessions: sessions.clone(),
+        core: core.clone(),
+        reports: reports.clone(),
+        grace: Duration::from_secs(ssh.reconnect_grace_secs),
+        connect_timeout: settings.target_connect_timeout,
+    };
+    let server = SshServer::with_sessions(
+        settings,
+        sessions.clone(),
         identity.clone(),
         target,
         Arc::new(authorizer),
@@ -773,6 +812,8 @@ pub(crate) async fn start(
         stop,
         listeners,
         helpers,
+        web,
+        sessions,
     }))
 }
 
@@ -780,6 +821,11 @@ impl SshService {
     /// What the status shows, shared with the control plane.
     pub(crate) fn report(&self) -> Arc<Report> {
         self.report.clone()
+    }
+
+    /// The terminal of the portal, on the same sessions and key.
+    pub(crate) fn web(&self) -> crate::web_ssh::WebSsh {
+        self.web.clone()
     }
 
     /// Stops listening, disconnects the sessions, and waits until
@@ -790,6 +836,11 @@ impl SshService {
         let server = &self.report.server;
         let open = server.in_progress();
         self.stop.send_replace(true);
+        // The terminals of the portal, which no listener holds.
+        self.sessions.cut_where(
+            |s| s.claim.protocol == ostena_session::Protocol::Ssh,
+            ostena_session::EndReason::Shutdown,
+        );
         for listener in self.listeners {
             let _ = listener.await;
         }

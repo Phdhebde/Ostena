@@ -2008,6 +2008,7 @@ dependencies = [
  "ostena-platform",
  "ostena-policy",
  "ostena-scope",
+ "ostena-session",
  "ostena-ssh",
  "ostena-tunnel",
  "serde",
