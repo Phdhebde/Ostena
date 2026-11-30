@@ -14,6 +14,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4.13"
 ostena-audit = { path = "../crates/ostena-audit" }
+ostena-authn = { path = "../crates/ostena-authn" }
 ostena-common = { path = "../crates/ostena-common" }
 ostena-crypto = { path = "../crates/ostena-crypto" }
 ostena-frame = { path = "../crates/ostena-frame" }
@@ -253,6 +254,20 @@ bench = false
 [[bin]]
 name = "ws_frame"
 path = "fuzz_targets/ws_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc_jws"
+path = "fuzz_targets/oidc_jws.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc_jwks"
+path = "fuzz_targets/oidc_jwks.rs"
 test = false
 doc = false
 bench = false

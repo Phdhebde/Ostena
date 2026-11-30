@@ -120,7 +120,7 @@ for (const scheme of ["light", "dark"] as const) {
 
       await login(page, user);
       await expect(page.getByRole("heading", { name: "Connecté" })).toBeVisible();
-      await expect(page.getByText("Client de session prêt (protocole ostena-frame v1).")).toBeVisible();
+      await expect(page.getByText("Client de session prêt (protocole ostena-frame v2).")).toBeVisible();
       await axe(page);
 
       await page.getByRole("button", { name: "Se déconnecter" }).click();

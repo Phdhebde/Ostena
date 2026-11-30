@@ -1,0 +1,30 @@
+[package]
+name = "ostena-authn"
+description = "Identity assertions of the federated sources: JOSE and OIDC tokens, SAML 2.0, WebAuthn; parsing and checks only, fuzzed (ADR-0021)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[features]
+# Signed tokens and key sets for the tests of the core (never in a release
+# binary).
+testing = ["ostena-crypto/testing"]
+
+# No network, no database: the core fetches the documents and hands the
+# bytes over; signatures are verified by ostena-crypto::assertion.
+[dependencies]
+base64.workspace = true
+ostena-crypto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+ostena-authn = { path = ".", features = ["testing"] }
+proptest.workspace = true
+
+[lints]
+workspace = true
