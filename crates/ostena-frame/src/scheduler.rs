@@ -62,7 +62,7 @@ impl Outgoing {
         })
     }
 
-    /// Splits a display update or clipboard data into fragments of at most
+    /// Splits a display update, clipboard data or graphics PDUs into fragments of at most
     /// `fragment` bytes of data (capped at 16 KiB), `MORE` on all but the last.
     ///
     /// # Errors
@@ -83,9 +83,9 @@ impl Outgoing {
             ));
         }
         let data = match payload {
-            Payload::DisplayUpdate { data, .. } | Payload::ClipboardData { data, .. } => {
-                data.as_bytes()
-            }
+            Payload::DisplayUpdate { data, .. }
+            | Payload::ClipboardData { data, .. }
+            | Payload::GraphicsPdu { data, .. } => data.as_bytes(),
             _ => {
                 return Err(FrameError::new(
                     Code::Fragmentation,
@@ -111,6 +111,10 @@ impl Outgoing {
                     },
                     Payload::ClipboardData { format, .. } => Payload::ClipboardData {
                         format,
+                        data: Opaque::new(piece),
+                    },
+                    Payload::GraphicsPdu { kind, .. } => Payload::GraphicsPdu {
+                        kind,
                         data: Opaque::new(piece),
                     },
                     _ => *payload,
