@@ -13,8 +13,8 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hyper::header::{COOKIE, HeaderMap};
 use ostena_common::api::web::{
-    AccessGrant, AccessRequest, LoginSessionList, ProviderList, ReauthenticateRequest, Role,
-    SecondFactorRequest, SessionInfo, SessionRequest,
+    AccessGrant, AccessRequest, LoginSessionList, NegotiateRequest, ProviderList,
+    ReauthenticateRequest, Role, SecondFactorRequest, SessionInfo, SessionRequest,
 };
 use ostena_common::secret::SecretBytes;
 use ostena_tunnel::Uuid;
@@ -220,6 +220,20 @@ pub trait WebBackend: Send + Sync + 'static {
         session_secs: u64,
         peer: SocketAddr,
     ) -> impl Future<Output = Result<SessionRecord, ApiError>> + Send;
+
+    /// Accepts the Kerberos ticket `token`, then checks the TOTP code of
+    /// `request` for the user it names, and opens a browser session as
+    /// [`Self::open`] does. Returns the answer token of the acceptor, if
+    /// any. Every refusal is `AUTH-E001`.
+    fn negotiate(
+        &self,
+        token: &[u8],
+        request: NegotiateRequest,
+        cookie_sha256: [u8; 32],
+        source: IpAddr,
+        session_secs: u64,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<(SessionRecord, Option<Vec<u8>>), ApiError>> + Send;
 
     /// Checks the two factors of the user of `session` again and gives the
     /// session the cookie `cookie_sha256`: the old value stops working.

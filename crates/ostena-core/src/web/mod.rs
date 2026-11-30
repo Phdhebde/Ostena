@@ -39,16 +39,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{
-    CACHE_CONTROL, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, ORIGIN, SET_COOKIE,
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, ORIGIN,
+    SET_COOKIE, WWW_AUTHENTICATE,
 };
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use ostena_common::api::web::{
-    AccessRequest, ErrorBody, LogoutRedirect, ReauthenticateRequest, RevokeRequest, SessionRequest,
-    WireError,
+    AccessRequest, ErrorBody, LogoutRedirect, NegotiateRequest, ReauthenticateRequest,
+    RevokeRequest, SessionRequest, WireError,
 };
 use ostena_common::config::CoreWebConfig;
 use ostena_crypto::tls::ServerConfig;
@@ -123,11 +126,14 @@ pub enum WebCode {
     NoPortal,
     /// Second factor due (a session opened by an identity provider).
     SecondFactor,
+    /// `Authorization: Negotiate` absent or not base64: answered with
+    /// `WWW-Authenticate: Negotiate`, so that the browser sends its ticket.
+    Negotiate,
 }
 
 impl WebCode {
     /// Every code.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::NoSession,
         Self::Origin,
         Self::CrossSite,
@@ -137,6 +143,7 @@ impl WebCode {
         Self::Reauthenticate,
         Self::NoPortal,
         Self::SecondFactor,
+        Self::Negotiate,
     ];
 
     /// The code, e.g. `WEB-E001`.
@@ -151,13 +158,16 @@ impl WebCode {
             Self::Reauthenticate => "WEB-E007",
             Self::NoPortal => "WEB-E008",
             Self::SecondFactor => "WEB-E009",
+            Self::Negotiate => "WEB-E010",
         }
     }
 
     /// Its HTTP status (`WEB-E006` is 413 for a body too large).
     pub fn status(self) -> StatusCode {
         match self {
-            Self::NoSession | Self::Reauthenticate | Self::SecondFactor => StatusCode::UNAUTHORIZED,
+            Self::NoSession | Self::Reauthenticate | Self::SecondFactor | Self::Negotiate => {
+                StatusCode::UNAUTHORIZED
+            }
             Self::Origin | Self::CrossSite | Self::Role => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Body => StatusCode::BAD_REQUEST,
@@ -176,6 +186,7 @@ impl WebCode {
             Self::Reauthenticate => "authentification de moins de 5 minutes exigée",
             Self::NoPortal => "portail absent de ce binaire",
             Self::SecondFactor => "second facteur exigé avant cette action",
+            Self::Negotiate => "ticket Kerberos attendu (Authorization: Negotiate)",
         }
     }
 }
@@ -222,7 +233,13 @@ impl WebError {
             code: self.code.to_owned(),
             message: self.message.clone(),
         };
-        json(self.status, &body)
+        let mut response = json(self.status, &body);
+        if self.code == WebCode::Negotiate.as_str() {
+            response
+                .headers_mut()
+                .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Negotiate"));
+        }
+        response
     }
 }
 
@@ -311,8 +328,10 @@ impl WebSettings {
 
 /// Most request headers.
 const MAX_HEADERS: usize = 48;
-/// Read buffer of a connection.
-const MAX_BUFFER: usize = 16 * 1024;
+/// Read buffer of a connection, which bounds the request head: room for
+/// an `Authorization: Negotiate` token of 64 KiB (Windows tickets carry
+/// their group list), grown only when a request needs it.
+const MAX_BUFFER: usize = 96 * 1024;
 
 struct Shared<B> {
     backend: Arc<B>,
@@ -749,7 +768,7 @@ async fn handle<B: WebBackend>(
     }
     let secrets = matches!(
         route.handler,
-        Handler::Login | Handler::Reauthenticate | Handler::SecondFactor
+        Handler::Login | Handler::Reauthenticate | Handler::SecondFactor | Handler::Negotiate
     );
     let headers = request.headers().clone();
     let query = request.uri().query().map(str::to_owned);
@@ -1010,6 +1029,7 @@ async fn run<B: WebBackend>(
             let response = json(StatusCode::OK, &record.info(idle));
             Ok(with_cookie(response, &session::set_cookie(&cookie)))
         }
+        Handler::Negotiate => negotiate(&c, body).await,
         Handler::WhoAmI => Ok(json(StatusCode::OK, &c.session()?.info(idle))),
         Handler::Logout => logout(&c).await,
         Handler::Reauthenticate => {
@@ -1072,6 +1092,61 @@ async fn run<B: WebBackend>(
             }
         }
     }
+}
+
+/// `POST /api/v1/session/negotiate`: a Kerberos ticket and a TOTP code.
+async fn negotiate<B: WebBackend>(
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let idle = c.shared.settings.idle_secs;
+    // The token first: without one, the browser is asked for it
+    // before anything is counted.
+    let token = negotiate_token(c.headers)?;
+    c.admit()?;
+    let request = NegotiateRequest::parse(body).map_err(|e| WebError::body(&e))?;
+    let (cookie, digest) = session::new_cookie()?;
+    let (record, answer) = c
+        .shared
+        .backend
+        .negotiate(
+            &token,
+            request,
+            digest,
+            source_of(c.peer.ip()),
+            c.shared.settings.session_secs,
+            c.peer,
+        )
+        .await?;
+    let mut response = json(StatusCode::OK, &record.info(idle));
+    if let Some(answer) = answer {
+        let value = format!("Negotiate {}", STANDARD.encode(answer));
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            response.headers_mut().insert(WWW_AUTHENTICATE, value);
+        }
+    }
+    Ok(with_cookie(response, &session::set_cookie(&cookie)))
+}
+
+/// The token of the only `Authorization: Negotiate` header, decoded
+/// (`WEB-E010` otherwise).
+fn negotiate_token(headers: &HeaderMap) -> Result<zeroize::Zeroizing<Vec<u8>>, WebError> {
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return Err(WebCode::Negotiate.into());
+    };
+    let text = value.as_bytes();
+    let max = ostena_kerberos::MAX_TOKEN.div_ceil(3) * 4;
+    let Some(encoded) = text.strip_prefix(b"Negotiate ") else {
+        return Err(WebCode::Negotiate.into());
+    };
+    if encoded.is_empty() || encoded.len() > max {
+        return Err(WebCode::Negotiate.into());
+    }
+    STANDARD
+        .decode(encoded)
+        .map(zeroize::Zeroizing::new)
+        .map_err(|_| WebCode::Negotiate.into())
 }
 
 /// `DELETE /api/v1/session`: `204`, or `200` with the logout URL of the
@@ -1154,11 +1229,11 @@ mod tests {
             codes,
             [
                 "WEB-E001", "WEB-E002", "WEB-E003", "WEB-E004", "WEB-E005", "WEB-E006", "WEB-E007",
-                "WEB-E008", "WEB-E009"
+                "WEB-E008", "WEB-E009", "WEB-E010"
             ]
         );
         let statuses: Vec<_> = WebCode::ALL.iter().map(|c| c.status().as_u16()).collect();
-        assert_eq!(statuses, [401, 403, 403, 403, 404, 400, 401, 503, 401]);
+        assert_eq!(statuses, [401, 403, 403, 403, 404, 400, 401, 503, 401, 401]);
     }
 
     #[test]

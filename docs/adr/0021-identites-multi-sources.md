@@ -2,6 +2,7 @@
 
 - **Statut** : Proposé (jalon M2, PR 9, lot L3)
 - **Date** : 2026-11-26
+- **Amendement** : 2026-11-30, Kerberos SPNEGO pour le portail (PR 15b, section « Kerberos »)
 - **Révision** : 2026-11-30, sources fédérées : fournisseurs OIDC et SAML 2.0, WebAuthn, second facteur selon l'attestation de la source (jalon M2, PR 15)
 
 ## Contexte
@@ -157,6 +158,57 @@ Journal seul (pas d'audit) : `identity.tls12`, avertissement à chaque connexion
 - Sur PostgreSQL : création, connexion d'un utilisateur d'annuaire avec TOTP, désactivation coupée en moins de 60 s, suppression, sortie des groupes, désactivation par un administrateur jamais levée, mot de passe changé.
 - De bout en bout, chaque nuit, contre l'AD du laboratoire (ADR-0025, `identities-lab.yml`) : lecture en TLS 1.3, liaison, compte désactivé vu en moins de 60 s, refus du port 389 et d'une autre autorité.
 
+### Kerberos : SPNEGO pour le portail (amendement du 2026-11-30, PR 15b)
+
+Un administrateur déjà connecté à son domaine ouvre le portail sans retaper son mot de passe : le navigateur présente un ticket Kerberos (`Authorization: Negotiate`, RFC 4559). Le ticket remplace le **mot de passe** ; le second facteur reste exigé.
+
+```toml
+[[core.identity.kerberos]]
+directory = "corp"                          # source [[core.identity.ldap]] des utilisateurs
+realm = "CORP.EXAMPLE"
+service_principal = "HTTP/bastion.corp.example"
+keytab = { credential = "corp-http.keytab" }
+# client_realms = ["CORP.EXAMPLE", "FILIALE.EXAMPLE"]   # défaut : realm seul
+# max_skew_secs = 300                                  # 30 à 600
+```
+
+- **Plusieurs royaumes**, 16 au plus, chacun avec son principal de service et **son keytab**, lu une fois au démarrage dans un `SecretBytes` (*credential* systemd, ou fichier lisible du seul service : `CFG-P020` sinon). Le royaume qui accepte est celui que nomme le ticket (royaume et principal de service).
+- **Rattachement** : chaque royaume est lié à une source LDAPS (`directory`). Le client `jdupont@CORP.EXAMPLE` est l'utilisateur `corp/jdupont` : le core le lit dans l'annuaire avec le compte de service (création, mise à jour, désactivation, groupes, comme à une connexion par mot de passe), **sans liaison**. Un compte désactivé dans l'annuaire, hors des groupes ou inconnu est refusé même avec un ticket valide, et la coupure en moins de 60 s s'applique aux sessions ouvertes ainsi. Un royaume sans annuaire n'existe pas : le core n'aurait aucun moyen de savoir qu'un compte est désactivé avant l'expiration du ticket (10 h).
+- **Second facteur** : TOTP, comme pour le mot de passe (le second facteur venu d'une autre source est l'affaire de la PR 15 et de RADIUS, PR 15b-b).
+- **NTLM refusé**, brut (`NTLMSSP`) ou proposé en premier dans SPNEGO (`KRB-E002`). Le core n'accepte qu'un `NegTokenInit` dont le **premier** mécanisme est Kerberos (OID standard ou celui des clients Windows) avec son jeton optimiste, ou un jeton Kerberos nu ; il ne demande jamais de second aller-retour.
+- **Contrôles** (RFC 4120 § 3.2.3) : royaume et principal de service ; type de chiffrement et version de clé (`kvno`) présents dans le keytab ; ticket déchiffré et intègre, ni marqué invalide, ni expiré, ni pas encore valide (tolérance d'horloge, 5 min par défaut) ; clé de session d'un type admis ; authentifiant déchiffré, au nom du client du ticket, dans la tolérance d'horloge, avec la somme GSS (`0x8003`) ; authentifiant jamais vu (**cache anti-rejeu** en mémoire, 65 536 entrées au plus, chaque entrée gardée deux fois la tolérance) ; royaume du client admis (`client_realms`) ; client d'un seul composant (un utilisateur, pas un service) dont le nom en minuscules est un identifiant valide.
+- **Authentification mutuelle** : si le client la demande, la réponse `200` porte `WWW-Authenticate: Negotiate <NegTokenResp>` avec l'`AP-REP` (`ctime`, `cusec`, numéro de séquence aléatoire, chiffré par la clé de session).
+- **Cryptographie** : `aes256-cts-hmac-sha384-192` (RFC 8009) seul, dans `ostena-crypto::kerberos`, sans écart (ADR-0009). Les types SHA-1 et RC4 d'Active Directory sont refusés : tant que le responsable du projet n'a pas tranché l'option décrite dans l'ADR-0009, l'authentification unique par Kerberos fonctionne avec les KDC qui délivrent des tickets RFC 8009 (MIT Kerberos, FreeIPA, Heimdal), pas avec Active Directory.
+- **Pas de liaison de canal TLS** : le champ `Bnd` de la somme GSS n'est pas vérifié (les navigateurs ne le remplissent pas en HTTP). Un ticket intercepté ne sert pas deux fois (anti-rejeu), et TLS 1.3 protège le transport.
+
+**Choix d'implémentation : une crate maison, `ostena-kerberos`.** Un accepteur minimal, sans dépendance hors de l'espace de travail : DER strict (étiquettes d'un octet, longueurs minimales sur quatre octets au plus), SPNEGO, `AP-REQ`, `Ticket`, `EncTicketPart`, `Authenticator`, `AP-REP`, keytabs au format `0x0502`, jeton de 64 Kio au plus. Deux cibles de fuzzing, `kerberos_token` et `kerberos_keytab`, avec un corpus rejoué en test (dont un jeton et un keytab réels de MIT Kerberos). Un KDC simulé (fonctionnalité `testing`) délivre keytabs et jetons pour les tests.
+
+Alternatives écartées :
+
+- **`sspi`** (déjà utilisée par le driver RDP) : elle sait jouer l'accepteur Kerberos, mais apporte sa propre cryptographie (`picky-krb`, RustCrypto, SHA-1, DES, RC4), dont l'usage est un écart confiné à `ostena-rdp` (ADR-0009, ADR-0019) ; l'étendre au core, qui détient les keytabs, élargirait cet écart. Elle tire aussi `picky`, une version préliminaire, et un client complet (NTLM, CredSSP, cartes à puce) dont l'accepteur HTTP n'a pas l'usage.
+- **GSSAPI du système** (MIT ou Heimdal, par FFI) : du code C et du `unsafe` dans le core, une dépendance du système à l'exécution, et une cryptographie hors d'`ostena-crypto`.
+
+**Route** : `POST /api/v1/session/negotiate` (publique, contrôles CSRF de toute méthode non `GET`), corps `{"totp": "…"}`. Sans en-tête `Authorization: Negotiate` (ou illisible, ou de plus de 64 Kio décodés) : `401` `WEB-E010` avec `WWW-Authenticate: Negotiate`, sans compter de tentative. Ensuite, la limite des tentatives de la connexion par mot de passe s'applique, et tout refus est `AUTH-E001` après le même plancher de durée, sans défi `Negotiate` (le navigateur ne boucle pas). Le tampon d'en-têtes de l'écouteur web passe de 16 à 96 Kio pour les tickets Windows qui portent beaucoup de groupes ; il ne grandit qu'à la demande.
+
+**Événements d'audit.** `login.succeeded` porte désormais `auth_method` (`password` ou `kerberos`) pour le canal `web`, et `principal` (`nom@ROYAUME`) pour Kerberos. Un ticket refusé donne `login.refused` (au mieux, sans utilisateur connu) avec la cause et le code `KRB-…` dans `reason` ; un code TOTP faux après un ticket valide compte comme un échec du compte, comme pour le mot de passe.
+
+| Code | Sens |
+|---|---|
+| `KRB-E001` | jeton mal formé (DER, SPNEGO, GSS, `AP-REQ`, parties déchiffrées) |
+| `KRB-E002` | NTLM, ou aucun mécanisme Kerberos en premier |
+| `KRB-E003` | royaume ou principal de service inconnu |
+| `KRB-E004` | type de chiffrement non admis, ou clé de cette version absente du keytab |
+| `KRB-E005` | ticket ou authentifiant indéchiffrable ou altéré |
+| `KRB-E006` | ticket expiré, pas encore valide, invalide, ou horloge du client hors tolérance |
+| `KRB-E007` | authentifiant rejoué |
+| `KRB-E008` | client refusé : royaume non admis, service, nom hors syntaxe |
+| `KRB-E009` | keytab inutilisable (version, troncature, aucune clé du principal) : le core ne démarre pas (`CORE-E006`, qui porte le code `KRB-E009`) |
+| `KRB-E010` | cache anti-rejeu plein |
+| `WEB-E010` | ticket attendu (`WWW-Authenticate: Negotiate`) |
+
+**Tests.** KDC simulé : jeton accepté (SPNEGO standard, OID Windows, jeton nu, avec et sans authentification mutuelle), plusieurs royaumes, NTLM, rejeu, validité et tolérance, royaume du client, client de deux composants, clé de session SHA-1, autre `kvno`, somme GSS absente, autre clé de service, chaque octet altéré, keytab sans la clé. Sur PostgreSQL avec l'annuaire de test : `corp/jdupont` ouvre une session par ticket et TOTP ; code faux, rejeu, NTLM, utilisateur inconnu ou hors groupes, utilisateur désactivé dans l'annuaire refusés, avec leurs causes dans l'audit. Contre un vrai KDC MIT Kerberos 1.20 (test `real_kdc`, sur demande, procédure dans `docs/exploitation/kerberos.md`) : jeton de `curl --negotiate` accepté ; `AP-REP` accepté par la GSS-API MIT du client, en SPNEGO et en Kerberos nu, et refusé une fois altéré.
+
+**Reste à prouver au laboratoire.** Le contrôleur de domaine AD du laboratoire (ADR-0025) ne délivre que des types SHA-1 : un test Kerberos réel contre lui n'a de sens qu'une fois l'option de l'ADR-0009 tranchée. En attendant, la preuve contre un vrai KDC est faite avec MIT Kerberos ; ajouter un KDC MIT ou FreeIPA au laboratoire est la suite naturelle.
 ### Sources fédérées : OIDC, SAML 2.0 et WebAuthn (amendement du 2026-11-30, PR 15)
 
 Le portail accepte aussi les fournisseurs d'identité du client : plusieurs fournisseurs OpenID Connect et SAML 2.0 à la fois, à côté des annuaires et des comptes locaux. `ostena login` (CLI) n'en profite pas encore : le *device flow* est l'objet de la PR 15b.
@@ -260,3 +312,4 @@ Second facteur au même titre que le TOTP : enregistrement d'authentificateurs d
 - Le TOTP reste administré dans le core, utilisateur par utilisateur. Une source fédérée peut en dispenser ses utilisateurs en attestant d'une authentification forte (`acr`, `amr`, `AuthnContextClassRef`), selon une liste écrite dans la configuration (amendement du 2026-11-30).
 - Les utilisateurs fédérés ne sont relus qu'à leur connexion : sans synchronisation, un compte supprimé chez le fournisseur garde ses sessions ouvertes jusqu'à leur fin, sauf déconnexion propagée. Rattacher une source fédérée à un annuaire synchronisé (même `external_id`) est une évolution possible.
 - Les groupes du core existent avant la décision d'accès qui les lira (PR 10).
+- **Kerberos** (amendement du 2026-11-30) : l'authentification unique du portail repose sur un accepteur maison de moins de 2 000 lignes, tests et KDC simulé compris, fuzzé, sans dépendance nouvelle. Elle exige des tickets RFC 8009 : Active Directory n'en délivre pas, et son admission est une décision d'écart cryptographique laissée ouverte (ADR-0009).

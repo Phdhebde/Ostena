@@ -35,7 +35,8 @@ pub use agent::{
 };
 pub use identity::{
     ASSERTION_ALGORITHMS, ClaimGroupRule, CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion,
-    GroupRule, LOCAL_SOURCE, LdapSourceConfig, LdapsServer, OidcSourceConfig, parse_https_url,
+    GroupRule, KerberosRealmConfig, LOCAL_SOURCE, LdapSourceConfig, LdapsServer, OidcSourceConfig,
+    parse_https_url,
 };
 pub use permissions::{DefaultPermissions, PermissionChecker};
 pub use validation::{
@@ -576,7 +577,7 @@ fn file_rules(
                 ));
             }
         }
-        // The password files of the identity sources (ADR-0021).
+        // The password and keytab files of the identity sources (ADR-0021).
         if let Some(identity) = &core.identity {
             for (field, file) in identity::secret_paths(identity) {
                 if let Err(reason) = checker.private(file) {

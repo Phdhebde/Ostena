@@ -437,6 +437,10 @@ pub mod field {
     pub const ROLES: &str = "roles";
     /// The route of the API used, e.g. `DELETE /api/v1/login-sessions/{id}`.
     pub const ROUTE: &str = "route";
+    /// The first factor of a login: `password`, `kerberos`.
+    pub const AUTH_METHOD: &str = "auth_method";
+    /// A Kerberos client principal, `name@REALM`.
+    pub const PRINCIPAL: &str = "principal";
     /// The algorithm that signed an assertion of an identity provider
     /// (`ES256`, `RS256`, `PS256`; ADR-0009).
     pub const SIGNATURE_ALGORITHM: &str = "signature_algorithm";
@@ -542,6 +546,8 @@ pub mod field {
         PROTOCOLS,
         ROLES,
         ROUTE,
+        AUTH_METHOD,
+        PRINCIPAL,
         SIGNATURE_ALGORITHM,
         SECOND_FACTOR,
     ];

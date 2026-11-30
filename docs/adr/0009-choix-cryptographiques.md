@@ -13,6 +13,7 @@
 - **Révision** : 2026-11-26, écart des annuaires LDAPS : profil TLS 1.3 à échange classique et certificats RSA, TLS 1.2 en option par source (amendement accepté, décision du responsable du projet, 2026-11-26, ADR-0021)
 - **Révision** : 2026-11-26, PR 8b : module `ostena-crypto::websocket` livré, seul usage de SHA-1 dans `ostena-crypto` hors TOTP
 - **Révision** : 2026-11-27, audit scellé (ADR-0012, PR 11) : jetons d'horodatage RFC 3161 en ECDSA P-256 / SHA-256, profil du tunnel sans écart vers les collecteurs syslog
+- **Révision** : 2026-11-30, Kerberos du portail (ADR-0021, PR 15b) : `aes256-cts-hmac-sha384-192` (RFC 8009) dans `ostena-crypto::kerberos`, sans écart ; les types SHA-1 d'Active Directory restent hors du core (option décrite, non implémentée)
 - **Révision** : 2026-11-30, assertions des fournisseurs d'identité et des authentificateurs (ADR-0021, PR 15) : vérification RSA (RS256, PS256) admise fournisseur par fournisseur, ES256 par défaut ; EdDSA non retenu (amendement **proposé**, à accepter par le responsable du projet)
 
 ## Contexte
@@ -385,6 +386,22 @@ La fonctionnalité `tls12` de rustls, déjà activée pour les cibles RDP, sert 
 
 **Conditions de sortie.** Passer au profil du tunnel quand les annuaires proposeront un groupe hybride avec ML-KEM ; le client le propose déjà en premier. Retirer l'option TLS 1.2 quand les contrôleurs de domaine antérieurs à Windows Server 2022 auront disparu des parcs suivis.
 
+#### Kerberos du portail : `aes256-cts-hmac-sha384-192` seul (2026-11-30, sans écart)
+
+**Contexte.** Le core accepte les tickets Kerberos des navigateurs (SPNEGO, ADR-0021). Il déchiffre le ticket avec la clé longue du principal de service (keytab), puis l'authentifiant avec la clé de session, et chiffre la réponse `AP-REP`.
+
+**Décision.** Un seul type de chiffrement, `aes256-cts-hmac-sha384-192` (RFC 8009, numéro 20), dans le module `ostena-crypto::kerberos` :
+
+- AES-256 en CBC avec vol de texte chiffré (CS3, celui de RFC 3962), construit sur les modes CBC et ECB sans bourrage d'aws-lc-rs, qui n'offre pas ce mode ;
+- intégrité par HMAC-SHA-384 tronqué à 192 bits sur l'IV nul et le chiffré (chiffrer puis authentifier), vérifié en temps constant avant tout déchiffrement ;
+- clés dérivées par la KDF en mode compteur de SP 800-108 sur HMAC-SHA-384 ;
+- vecteurs de l'annexe A de RFC 8009 rejoués en test, et interopérabilité vérifiée contre MIT Kerberos 1.20 (ticket accepté, `AP-REP` accepté par la bibliothèque GSS-API du client, `AP-REP` altéré refusé).
+
+Toutes ces primitives sont dans la liste figée : **ce n'est pas un écart**. `ostena-kerberos` ne fait aucune cryptographie lui-même, et aucune crate de Kerberos tierce (`sspi`, `picky-krb`) n'entre dans le core : l'écart RDP reste confiné à `ostena-rdp`.
+
+**Types refusés.** Un ticket, une clé de session ou une clé de keytab d'un autre type (`aes256-cts-hmac-sha1-96` et `aes128-cts-hmac-sha1-96`, 17 et 18 ; RC4, 23 ; DES) est refusé (`KRB-E004`) ou ignoré (keytab).
+
+**Option non implémentée : Active Directory.** Les contrôleurs de domaine Windows ne délivrent que des types SHA-1 (17, 18) et RC4 : leurs tickets sont donc refusés aujourd'hui. Les admettre demanderait HMAC-SHA-1 et la dérivation de RFC 3961 dans `ostena-crypto`, pour un troisième usage de SHA-1 hors du TOTP et de `Sec-WebSocket-Accept`, et sur le core, alors que l'écart Kerberos accepté le 2026-11-26 est confiné à l'agent (`ostena-rdp`). C'est un nouvel écart, à décider par le responsable du projet ; l'option serait : type 18 seul, par royaume (`enctypes = ["aes256-cts-hmac-sha1-96"]`), désactivé par défaut, journalisé à chaque démarrage comme `CFG-P021`, RC4 et DES toujours refusés.
 #### Assertions des fournisseurs d'identité et des authentificateurs (amendement proposé du 2026-11-30)
 
 - **Statut** : Proposé (ADR-0021, PR 15) ; à accepter par le responsable du projet. Il étend l'écart des annuaires LDAPS (RSA admis côté annuaire) aux signatures que le core **vérifie** sans jamais les produire.
