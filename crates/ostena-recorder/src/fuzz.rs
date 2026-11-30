@@ -101,3 +101,67 @@ pub fn cast(data: &[u8]) {
         assert!(line.starts_with(first), "line {i} starts with {first}");
     }
 }
+
+/// Small limits for the recording reader, so that the fuzzer reaches them.
+fn graphics_limits() -> crate::graphics::Limits {
+    crate::graphics::Limits {
+        max_bytes: 1 << 20,
+        max_duration_ms: 60_000,
+    }
+}
+
+/// Reads `stream` fed in chunks of `chunk` bytes: the units, then the
+/// outcome.
+fn read_graphics_chunked(
+    stream: &[u8],
+    chunk: usize,
+) -> (Vec<crate::graphics::Unit>, Result<(), RecorderError>) {
+    let mut reader = crate::graphics::GraphicsReader::new(graphics_limits());
+    let mut units = Vec::new();
+    for piece in stream.chunks(chunk.max(1)) {
+        reader.feed(piece);
+        loop {
+            match reader.next_unit() {
+                Ok(Some(unit)) => units.push(unit),
+                Ok(None) => break,
+                Err(e) => return (units, Err(e)),
+            }
+        }
+    }
+    let end = reader.finish();
+    (units, end)
+}
+
+/// The reader of an RDP recording (ADR-0023) on untrusted input: the first
+/// byte sets the chunk size, the rest is the stream. Must never panic; the
+/// outcome must not depend on the chunking; the units are the bytes read,
+/// in order; a message rebuilt from a spliced PDU keeps its own length.
+pub fn graphics(data: &[u8]) {
+    use crate::graphics::{Content, Message};
+    let Some((&chunk, stream)) = data.split_first() else {
+        return;
+    };
+    let (units, end) = read_graphics_chunked(stream, usize::from(chunk));
+    let (whole, whole_end) = read_graphics_chunked(stream, stream.len());
+    assert_eq!(units, whole, "units independent of the chunking");
+    assert_eq!(
+        end.as_ref().map_err(RecorderError::code),
+        whole_end.as_ref().map_err(RecorderError::code),
+        "outcome independent of the chunking"
+    );
+    let raw: Vec<u8> = units.iter().flat_map(|u| u.raw.iter().copied()).collect();
+    assert_eq!(&stream[..raw.len()], raw.as_slice(), "units are the stream");
+    if end.is_ok() {
+        assert_eq!(raw.len(), stream.len(), "a complete stream is all units");
+    }
+    for unit in &units {
+        if let Content::Message {
+            message: Message::Egfx(pdu),
+            ..
+        } = &unit.content
+        {
+            let len = u32::from_le_bytes([pdu[4], pdu[5], pdu[6], pdu[7]]) as usize;
+            assert_eq!(len, pdu.len(), "a PDU of its own length");
+        }
+    }
+}

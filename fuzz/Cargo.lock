@@ -1601,6 +1601,7 @@ dependencies = [
  "ostena-crypto",
  "ostena-frame",
  "ostena-platform",
+ "ostena-recorder",
  "ostena-scope",
  "ostena-session",
  "serde",
