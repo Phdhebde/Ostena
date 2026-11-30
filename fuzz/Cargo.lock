@@ -1440,6 +1440,7 @@ dependencies = [
  "ostena-grant",
  "ostena-kerberos",
  "ostena-ldap",
+ "ostena-radius",
  "ostena-rdp",
  "ostena-recorder",
  "ostena-scope",
@@ -1490,6 +1491,17 @@ dependencies = [
  "windows-service",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "ostena-radius"
+version = "0.0.0"
+dependencies = [
+ "ostena-common",
+ "ostena-crypto",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

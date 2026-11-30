@@ -1,0 +1,31 @@
+[package]
+name = "ostena-radius"
+description = "RADIUS/1.1 (RFC 9765) client over RadSec (RFC 6614), the RADIUS second factor of the core, without MD5 (ADR-0021)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[features]
+# A RadSec server answering from a table, for the tests of the core, never
+# in a release binary.
+testing = ["ostena-crypto/testing"]
+
+# The TLS configuration comes from ostena-crypto (frozen tunnel profile,
+# ALPN radius/1.1); tokio-rustls only carries it, as in the core.
+[dependencies]
+ostena-common.workspace = true
+ostena-crypto.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+
+[dev-dependencies]
+ostena-radius = { path = ".", features = ["testing"] }
+proptest.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true
