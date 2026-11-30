@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { ApiError, UNREACHABLE, currentSession, login, logout } from "./api";
-  import type { SessionInfo } from "./api";
+  import { ApiError, UNREACHABLE, currentSession, login, logout, requestAccess } from "./api";
+  import type { AccessGrant, SessionInfo } from "./api";
   import { refusalMessage } from "./messages";
+  import TerminalView from "./TerminalView.svelte";
 
   let session = $state<SessionInfo | null>(null);
   let ready = $state(false);
@@ -13,6 +14,11 @@
   let totp = $state("");
   let clientVersion = $state<number | null>(null);
   let clientError = $state(false);
+  let resource = $state("");
+  let account = $state("");
+  let access = $state<AccessGrant | null>(null);
+  let accessError = $state<string | null>(null);
+  let screenReader = $state(false);
 
   // The WebAssembly client, loaded once a session is open.
   $effect(() => {
@@ -55,7 +61,39 @@
     }
   }
 
+  // The screen reader mode of the terminal: a local preference.
+  const READER = "ostena.screen-reader";
+  function setReader(on: boolean) {
+    screenReader = on;
+    try {
+      window.localStorage.setItem(READER, on ? "1" : "0");
+    } catch {
+      // Storage refused: the choice holds for this page only.
+    }
+  }
+
+  async function openTerminal(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy) {
+      return;
+    }
+    busy = true;
+    accessError = null;
+    try {
+      access = await requestAccess(resource.trim(), account.trim());
+    } catch (e) {
+      accessError = codeOf(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   onMount(async () => {
+    try {
+      screenReader = window.localStorage.getItem(READER) === "1";
+    } catch {
+      screenReader = false;
+    }
     try {
       session = hinted() ? await currentSession() : null;
       hint(session !== null);
@@ -113,6 +151,14 @@
 <main id="contenu" tabindex="-1">
   {#if !ready}
     <p class="status" role="status">Chargement…</p>
+  {:else if session && access}
+    <TerminalView
+      {access}
+      {screenReader}
+      onLeave={() => {
+        access = null;
+      }}
+    />
   {:else if session}
     <section class="card" aria-labelledby="titre-session">
       <h1 id="titre-session">Connecté</h1>
@@ -130,6 +176,53 @@
         {/if}
       </p>
       <button type="button" onclick={signOut} disabled={busy}>Se déconnecter</button>
+    </section>
+    <section class="card" aria-labelledby="titre-terminal-ssh">
+      <h2 id="titre-terminal-ssh">Terminal SSH</h2>
+      <form onsubmit={openTerminal}>
+        <div class="field">
+          <label for="resource">Ressource</label>
+          <input
+            id="resource"
+            name="resource"
+            autocapitalize="none"
+            spellcheck="false"
+            required
+            maxlength="63"
+            pattern="[a-z0-9][a-z0-9.\-]*"
+            bind:value={resource}
+            aria-describedby={accessError ? "erreur-acces" : undefined}
+          />
+        </div>
+        <div class="field">
+          <label for="account">Compte</label>
+          <input
+            id="account"
+            name="account"
+            autocapitalize="none"
+            spellcheck="false"
+            required
+            maxlength="64"
+            bind:value={account}
+            aria-describedby={accessError ? "erreur-acces" : undefined}
+          />
+        </div>
+        <div class="field check">
+          <input
+            id="screen-reader"
+            type="checkbox"
+            checked={screenReader}
+            onchange={(e) => setReader(e.currentTarget.checked)}
+          />
+          <label for="screen-reader">Mode lecteur d'écran du terminal</label>
+        </div>
+        {#if accessError}
+          <p id="erreur-acces" class="error" role="alert">
+            {refusalMessage(accessError)} <span class="code">({accessError})</span>
+          </p>
+        {/if}
+        <button type="submit" disabled={busy || clientVersion === null}>Ouvrir le terminal</button>
+      </form>
     </section>
   {:else}
     <section class="card" aria-labelledby="titre-connexion">

@@ -111,3 +111,27 @@ export async function logout(): Promise<void> {
     throw await refusal(response);
   }
 }
+
+/** A grant for the gateway, as `POST /api/v1/access` returns it. */
+export interface AccessGrant {
+  grant: string;
+  resource: string;
+  account: string;
+  protocol: "ssh";
+  expires_at: number;
+  max_session_secs: number;
+}
+
+/** Asks an SSH terminal to `account@resource`: the core decides, and
+ *  signs a grant valid one minute, used once by the gateway. */
+export async function requestAccess(resource: string, account: string): Promise<AccessGrant> {
+  const response = await call("POST", "/api/v1/access", {
+    resource,
+    account,
+    protocol: "ssh",
+  });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as AccessGrant;
+}
