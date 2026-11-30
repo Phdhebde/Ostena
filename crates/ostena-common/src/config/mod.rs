@@ -35,7 +35,8 @@ pub use agent::{
 };
 pub use identity::{
     ASSERTION_ALGORITHMS, ClaimGroupRule, CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion,
-    GroupRule, LOCAL_SOURCE, LdapSourceConfig, LdapsServer, OidcSourceConfig, parse_https_url,
+    GroupRule, LOCAL_SOURCE, LdapSourceConfig, LdapsServer, MIN_IDP_INITIATED_JUSTIFICATION,
+    OidcSourceConfig, SAML_ALGORITHMS, SamlSourceConfig, parse_https_url,
 };
 pub use permissions::{DefaultPermissions, PermissionChecker};
 pub use validation::{

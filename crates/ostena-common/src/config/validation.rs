@@ -137,11 +137,15 @@ pub enum Code {
     /// `PS256`); an accepted deviation (ADR-0009), logged at every start
     /// and never refused.
     IdentityRsaAssertions,
+    /// Core: a SAML provider may send responses that answer no request
+    /// of the core (`allow_idp_initiated`), without justification; logged
+    /// at every start with its justification.
+    IdpInitiated,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -189,6 +193,7 @@ impl Code {
         Self::SyslogTls,
         Self::RoleCumulation,
         Self::IdentityRsaAssertions,
+        Self::IdpInitiated,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -241,6 +246,7 @@ impl Code {
             Self::SyslogTls => "CFG-V021",
             Self::RoleCumulation => "CFG-P023",
             Self::IdentityRsaAssertions => "CFG-P025",
+            Self::IdpInitiated => "CFG-P026",
         }
     }
 
@@ -272,6 +278,7 @@ impl Code {
                 | Self::WormDisabled
                 | Self::RoleCumulation
                 | Self::IdentityRsaAssertions
+                | Self::IdpInitiated
         )
     }
 }
