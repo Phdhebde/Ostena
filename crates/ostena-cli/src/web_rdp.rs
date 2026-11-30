@@ -21,6 +21,13 @@
 //! - The clipboard (ADR-0019, section 11) follows the functions of the
 //!   verified grant, bounded by `[rdp] clipboard_max_size`: without a
 //!   clipboard function, the channel is not declared to the target.
+//! - Every session is recorded (ADR-0023): its `Recording` stream to the
+//!   core is opened before the browser is answered and before anything
+//!   reaches the target, the observer of the graphics pipeline writes the
+//!   Matroska stream, and the transcript pump of the tunnel sends it, as
+//!   for SSH (ADR-0016). A recording that cannot start refuses the
+//!   session, one lost on the way cuts it (`RDP-E026`,
+//!   `rdp.recording_unavailable`). Nothing of it exists before a session.
 
 use std::future::Future;
 use std::net::IpAddr;
@@ -40,12 +47,15 @@ use ostena_rdp::credssp::Kdcs;
 use ostena_rdp::driver::{
     Graphics, RdpDriver, RdpPolicy, RdpSessionParams, SecretSource, TargetParams, Validation,
 };
+use ostena_rdp::egfx::GraphicsObserver;
+use ostena_rdp::recording::{self as rdp_recording, Recording};
 use ostena_rdp::session::{BrowserLink, ClipboardLink};
 use ostena_rdp::target_sessions::TargetNames;
 use ostena_session::{Claim, Driver as _, DriverConnection as _, EndReason, SessionManager};
 use ostena_tunnel::browser::Ended;
 use ostena_tunnel::gateway::{Gateway, Session};
-use ostena_tunnel::{Channel, Uuid};
+use ostena_tunnel::recording;
+use ostena_tunnel::{Channel, TunnelError, Uuid};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 
@@ -305,6 +315,95 @@ fn ended(reason: impl Into<String>) -> Ended {
     }
 }
 
+/// The end of a session as the recording writes it.
+fn recorded_end(end: EndReason) -> rdp_recording::EndReason {
+    match end {
+        EndReason::Closed => rdp_recording::EndReason::Closed,
+        EndReason::Revoked => rdp_recording::EndReason::Revoked,
+        EndReason::Expired | EndReason::Idle => rdp_recording::EndReason::Expired,
+        EndReason::Shutdown => rdp_recording::EndReason::Shutdown,
+        EndReason::Error => rdp_recording::EndReason::Error,
+    }
+}
+
+/// The transcript pump of a recording (ADR-0016), in a task of its own.
+struct Pump {
+    task: tokio::task::JoinHandle<Result<(), TunnelError>>,
+    /// Its result, once it returned: `Err` with what was lost.
+    result: Option<Result<(), String>>,
+}
+
+impl Pump {
+    /// Sends what `feed` takes from the observer on `channel`, the
+    /// recording stream of the session. Without grace: the browser stream
+    /// goes through the same tunnel connection, and does not survive its
+    /// loss either.
+    fn start(feed: rdp_recording::Feed, channel: Channel) -> Self {
+        let (to_pump, pieces) = mpsc::channel(recording::QUEUE);
+        tokio::spawn(feed.forward(to_pump));
+        let task = tokio::spawn(recording::run(
+            pieces,
+            channel,
+            recording::Options::default(),
+        ));
+        Self { task, result: None }
+    }
+
+    /// Waits for the end of the pump: every byte acknowledged by the core
+    /// once the recording is finished, or the loss.
+    async fn wait(&mut self) -> &Result<(), String> {
+        if self.result.is_none() {
+            let result = match (&mut self.task).await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(e)) => Err(format!("{} : {e}", e.code())),
+                Err(_) => Err("pompe de l'enregistrement arrêtée".to_owned()),
+            };
+            self.result = Some(result);
+        }
+        self.result.get_or_insert(Ok(()))
+    }
+
+    /// Resolves only when the recording is lost while the session runs.
+    async fn lost(&mut self) -> RdpError {
+        if let Err(e) = self.wait().await {
+            return RdpError::Recording(e.clone());
+        }
+        std::future::pending().await
+    }
+}
+
+/// The recording of one session: the handle that ends it, and its pump.
+struct SessionRecording {
+    handle: Recording,
+    pump: Pump,
+}
+
+impl SessionRecording {
+    /// Writes the end block, then waits until the core acknowledged every
+    /// byte (bounded by the pump, ADR-0016).
+    async fn end(&mut self, session_id: Uuid, end: EndReason) {
+        self.handle.finish(recorded_end(end));
+        let counters = self.handle.counters();
+        if let Err(e) = self.pump.wait().await {
+            tracing::warn!(
+                event = "agent.transcript_lost",
+                session = %session_id,
+                code = "RDP-E026",
+                "enregistrement incomplet : {e}"
+            );
+        }
+        tracing::info!(
+            event = "rdp.recording_ended",
+            session = %session_id,
+            pdus = counters.pdus,
+            spliced = counters.spliced,
+            bitmaps = counters.bitmaps,
+            bytes = counters.bytes,
+            peak_queued = counters.peak_queued,
+        );
+    }
+}
+
 impl WebRdp {
     /// The KDCs of every configured realm, pinned now by the scope control
     /// (a KDC refused by the scope is left out, logged).
@@ -401,6 +500,15 @@ impl WebRdp {
             managed.finish(EndReason::Error);
             return ended("pas de lien avec le core");
         };
+        // The recording first (ADR-0023): without it, nothing reaches the
+        // target nor the browser.
+        let (mut recorder, observer) = match open_recording(gateway, session_id, &params).await {
+            Ok(opened) => opened,
+            Err(e) => {
+                managed.finish(EndReason::Error);
+                return refused(session_id, &e);
+            }
+        };
 
         let (bridge_side, inbound, outbound) = pipe(channel);
         let (reader, writer) = tokio::io::split(bridge_side);
@@ -412,18 +520,31 @@ impl WebRdp {
             .session(
                 gateway,
                 &session,
-                params,
-                label,
+                (params, label, observer),
                 (bridge, clipboard),
                 &mut managed,
+                &mut recorder.pump,
             )
             .await;
         inbound.abort();
         let to_browser = outbound.await.unwrap_or(0);
         let (reason, end) = match outcome {
             Ok((reason, end)) => (reason, end),
-            Err(e) => (format!("{} : {e}", e.code()), EndReason::Error),
+            Err(e) => {
+                if matches!(e, RdpError::Recording(_)) {
+                    tracing::warn!(
+                        event = e.event(),
+                        code = e.code(),
+                        session = %session_id,
+                        "{e} : session coupée"
+                    );
+                }
+                (format!("{} : {e}", e.code()), EndReason::Error)
+            }
         };
+        // Before the session leaves the manager: a stop of the agent waits
+        // for the recording before closing the link.
+        recorder.end(session_id, end).await;
         managed.finish(end);
         Ended {
             reason,
@@ -438,10 +559,10 @@ impl WebRdp {
         &self,
         gateway: &Gateway,
         session: &Session,
-        params: RdpSessionParams,
-        label: String,
+        (params, label, observer): (RdpSessionParams, String, Box<dyn GraphicsObserver>),
         (mut bridge, clipboard): (Bridge<R, W>, ClipboardPolicy),
         managed: &mut ostena_session::Session,
+        pump: &mut Pump,
     ) -> Result<(String, EndReason), RdpError>
     where
         R: tokio::io::AsyncRead + Unpin + Send,
@@ -465,10 +586,19 @@ impl WebRdp {
                     acks,
                     clipboard: session_clipboard,
                 },
-                observer: None,
+                observer: Some(observer),
                 clipboard,
             }),
         };
+        // A recording already refused by the core: nothing reaches the
+        // target.
+        if pump.task.is_finished()
+            && let Err(e) = pump.wait().await
+        {
+            return Err(RdpError::Recording(e.clone()));
+        }
+        // Bounded by its delay; a recording lost meanwhile cuts the
+        // session right after, once the connection can be closed cleanly.
         let connection = driver
             .connect(&session.target, target, self.0.connect_timeout)
             .await?;
@@ -507,12 +637,38 @@ impl WebRdp {
                 }
             }
             reason = managed.ended() => Ok((format!("coupée ({})", reason.as_str()), reason)),
+            lost = pump.lost() => Err(lost),
         };
         forward.abort();
         // Logs the Windows session off (ADR-0026) before the report.
         connection.close().await;
         result
     }
+}
+
+/// Opens the recording stream of `session_id` and starts its recording:
+/// the handle and the pump, and the observer for the graphics pipeline.
+async fn open_recording(
+    gateway: &Gateway,
+    session_id: Uuid,
+    params: &RdpSessionParams,
+) -> Result<(SessionRecording, Box<dyn GraphicsObserver>), RdpError> {
+    let channel = gateway
+        .open_recording(session_id)
+        .await
+        .map_err(|e| RdpError::Recording(format!("flux refusé ({}) : {e}", e.code())))?;
+    let started_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let (handle, observer, feed) = Recording::start(rdp_recording::Options {
+        session: session_id.to_bytes(),
+        started_ms,
+        width: params.width,
+        height: params.height,
+        budget: rdp_recording::BUDGET,
+    });
+    let pump = Pump::start(feed, channel);
+    Ok((SessionRecording { handle, pump }, observer))
 }
 
 fn refused(session: Uuid, e: &RdpError) -> Ended {
@@ -530,6 +686,24 @@ mod tests {
     use ostena_common::api::portal::RdpMode as CoreMode;
     use ostena_rdp::driver::{RdpMode, RdpSessionParams};
     use ostena_tunnel::control::RdpTargetParams;
+
+    /// Every end of a session has its reason in the recording; an idle
+    /// session is written as expired, as for SSH.
+    #[test]
+    fn every_end_is_written_in_the_recording() {
+        use ostena_rdp::recording::EndReason as Recorded;
+        use ostena_session::EndReason;
+        for (end, recorded) in [
+            (EndReason::Closed, Recorded::Closed),
+            (EndReason::Revoked, Recorded::Revoked),
+            (EndReason::Expired, Recorded::Expired),
+            (EndReason::Idle, Recorded::Expired),
+            (EndReason::Shutdown, Recorded::Shutdown),
+            (EndReason::Error, Recorded::Error),
+        ] {
+            assert_eq!(super::recorded_end(end), recorded);
+        }
+    }
 
     /// What the core sends (its own form, without the driver) is what the
     /// driver reads, field for field.
