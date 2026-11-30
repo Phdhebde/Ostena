@@ -150,7 +150,9 @@ impl PublicKey {
     pub fn rsa(n: &[u8], e: &[u8]) -> Result<Self, CryptoError> {
         let n = strip_zeros(n);
         let e = strip_zeros(e);
-        let bits = n.len() * 8 - n.first().map_or(8, |b| b.leading_zeros() as usize);
+        // An empty modulus has no bit (and must not underflow).
+        let bits =
+            (n.len() * 8).saturating_sub(n.first().map_or(8, |b| b.leading_zeros() as usize));
         let odd = |v: &[u8]| v.last().is_some_and(|b| b & 1 == 1);
         let e_ok = !e.is_empty()
             && e.len() <= 5
@@ -535,6 +537,14 @@ pub mod testing {
 mod tests {
     use super::testing::IssuerKey;
     use super::*;
+
+    #[test]
+    fn empty_or_zero_rsa_parts_are_refused() {
+        for n in [&[][..], &[0, 0][..]] {
+            assert!(PublicKey::rsa(n, &[1, 0, 1]).is_err());
+        }
+        assert!(PublicKey::rsa(&[0xff; 256], &[]).is_err());
+    }
 
     #[test]
     fn keys_of_certificates_and_pem_blocks() {
