@@ -330,10 +330,12 @@ const SSH_ACCEPTED_BYTES: u64 = 11 * 1024 * 1024 / 4;
 const SSH_ACCEPTED_BYTES: u64 = 1280 * 1024;
 
 /// Accepted cost of the RDP driver in the idle Windows agent, over the agent
-/// with SSH only: about +5 MiB accepted by the project lead on 2026-11-30
+/// with SSH only. The project lead accepted about +5 MiB on 2026-11-30
 /// (ADR-0019, section 12), the RDP driver being linked into the Windows
-/// agent only. Ceiling: the CI measure plus 10 %.
-const RDP_ACCEPTED_BYTES: u64 = 5 * 1024 * 1024;
+/// agent only; the ceiling is the highest CI measure with the DLLs of the
+/// driver delay-loaded (217 088 bytes, connected, Windows Server 2022) plus
+/// 10 %, in whole pages: 236 KiB.
+const RDP_ACCEPTED_BYTES: u64 = 236 * 1024;
 
 /// A component whose resident cost at rest is bounded.
 struct Cost {

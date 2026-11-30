@@ -60,6 +60,69 @@ const QUEUE: usize = 64;
 /// Clipboard texts queued in each direction.
 const CLIPBOARD_QUEUE: usize = 4;
 
+/// The tunnel stream as the byte stream of the bridge: the bridge side,
+/// the copy towards it and the copy towards the browser (bytes sent).
+fn pipe(
+    channel: Channel,
+) -> (
+    tokio::io::DuplexStream,
+    tokio::task::JoinHandle<()>,
+    tokio::task::JoinHandle<u64>,
+) {
+    let Channel {
+        mut send, mut recv, ..
+    } = channel;
+    let (bridge_side, pipe_side) = tokio::io::duplex(PIPE);
+    let (mut pipe_read, mut pipe_write) = tokio::io::split(pipe_side);
+    let inbound = tokio::spawn(async move {
+        let mut buf = vec![0u8; 16 * 1024];
+        while let Ok(Some(n)) = recv.read(&mut buf).await {
+            if pipe_write.write_all(&buf[..n]).await.is_err() {
+                break;
+            }
+        }
+        let _ = pipe_write.shutdown().await;
+    });
+    let outbound = tokio::spawn(async move {
+        let mut buf = vec![0u8; 32 * 1024];
+        let mut sent = 0u64;
+        loop {
+            match pipe_read.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if send.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                    sent += u64::try_from(n).unwrap_or(0);
+                }
+            }
+        }
+        let _ = send.finish();
+        sent
+    });
+    (bridge_side, inbound, outbound)
+}
+
+/// The clipboard texts between the session loop and the bridge, only when
+/// a direction is allowed.
+fn clipboard_links(policy: ClipboardPolicy) -> (Option<ClipboardLink>, Option<BridgeClipboard>) {
+    if !policy.any() {
+        return (None, None);
+    }
+    let (copied_tx, copied_rx) = mpsc::channel(CLIPBOARD_QUEUE);
+    let (pasted_tx, pasted_rx) = mpsc::channel(CLIPBOARD_QUEUE);
+    (
+        Some(ClipboardLink {
+            to_browser: copied_tx,
+            from_browser: pasted_rx,
+        }),
+        Some(BridgeClipboard {
+            to_session: pasted_tx,
+            from_session: copied_rx,
+        }),
+    )
+}
+
 /// The secrets of the accounts, read at each use.
 struct AccountSecrets {
     dir: PathBuf,
@@ -339,38 +402,7 @@ impl WebRdp {
             return ended("pas de lien avec le core");
         };
 
-        // The tunnel stream as the byte stream of the bridge.
-        let Channel {
-            mut send, mut recv, ..
-        } = channel;
-        let (bridge_side, pipe_side) = tokio::io::duplex(PIPE);
-        let (mut pipe_read, mut pipe_write) = tokio::io::split(pipe_side);
-        let inbound = tokio::spawn(async move {
-            let mut buf = vec![0u8; 16 * 1024];
-            while let Ok(Some(n)) = recv.read(&mut buf).await {
-                if pipe_write.write_all(&buf[..n]).await.is_err() {
-                    break;
-                }
-            }
-            let _ = pipe_write.shutdown().await;
-        });
-        let outbound = tokio::spawn(async move {
-            let mut buf = vec![0u8; 32 * 1024];
-            let mut sent = 0u64;
-            loop {
-                match pipe_read.read(&mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if send.write_all(&buf[..n]).await.is_err() {
-                            break;
-                        }
-                        sent += u64::try_from(n).unwrap_or(0);
-                    }
-                }
-            }
-            let _ = send.finish();
-            sent
-        });
+        let (bridge_side, inbound, outbound) = pipe(channel);
         let (reader, writer) = tokio::io::split(bridge_side);
         let clipboard =
             ClipboardPolicy::new(session.grant.claims.rights, self.0.clipboard_max_size);
@@ -420,24 +452,7 @@ impl WebRdp {
         let (to_browser, relayed) = mpsc::channel(QUEUE);
         let (acks_tx, acks) = mpsc::channel(QUEUE);
         let (width, height) = (params.width, params.height);
-        // The texts between the session loop and the bridge, only when a
-        // direction is allowed.
-        let (session_clipboard, bridge_clipboard) = if clipboard.any() {
-            let (copied_tx, copied_rx) = mpsc::channel(CLIPBOARD_QUEUE);
-            let (pasted_tx, pasted_rx) = mpsc::channel(CLIPBOARD_QUEUE);
-            (
-                Some(ClipboardLink {
-                    to_browser: copied_tx,
-                    from_browser: pasted_rx,
-                }),
-                Some(BridgeClipboard {
-                    to_session: pasted_tx,
-                    from_session: copied_rx,
-                }),
-            )
-        } else {
-            (None, None)
-        };
+        let (session_clipboard, bridge_clipboard) = clipboard_links(clipboard);
         let target = TargetParams {
             session: params,
             label,
