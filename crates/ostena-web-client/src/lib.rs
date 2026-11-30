@@ -391,6 +391,66 @@ impl Session {
     pub fn take_graphics(&mut self) -> Option<(u8, Vec<u8>)> {
         self.graphics_done.take()
     }
+
+    /// Queues a key of an RDP session: a PC scancode (`0xE0` or `0xE1` in
+    /// the high byte for the extended keys), pressed or released. Inputs
+    /// go ahead of everything else (ADR-0006).
+    ///
+    /// # Errors
+    ///
+    /// Before the `HelloAck` (`FRM-E013`); the scheduler is full
+    /// (`FRM-E012`).
+    pub fn key(&mut self, scancode: u32, pressed: bool) -> Result<(), FrameError> {
+        self.negotiated("touche avant la négociation")?;
+        self.push(&Payload::Key(ostena_frame::payload::KeyInput {
+            code: scancode,
+            kind: ostena_frame::payload::KeyKind::Scancode,
+            pressed,
+            modifiers: 0,
+        }))
+    }
+
+    /// Queues the state of the pointer of an RDP session: its position on
+    /// the desktop, the buttons held (bit 0 left, 1 right, 2 middle) and
+    /// the wheel turns.
+    ///
+    /// # Errors
+    ///
+    /// Before the `HelloAck` (`FRM-E013`), an unknown button
+    /// (`FRM-E008`); the scheduler is full (`FRM-E012`).
+    pub fn pointer(
+        &mut self,
+        x: u16,
+        y: u16,
+        buttons: u8,
+        wheel_x: i16,
+        wheel_y: i16,
+    ) -> Result<(), FrameError> {
+        self.negotiated("pointeur avant la négociation")?;
+        if buttons & !0b1_1111 != 0 {
+            return Err(FrameError {
+                code: Code::InvalidField,
+                reason: "bouton de pointeur inconnu",
+            });
+        }
+        self.push(&Payload::Pointer(ostena_frame::payload::PointerInput {
+            x,
+            y,
+            buttons,
+            wheel_x,
+            wheel_y,
+        }))
+    }
+
+    fn negotiated(&self, reason: &'static str) -> Result<(), FrameError> {
+        if self.receiver.version().is_none() {
+            return Err(FrameError {
+                code: Code::NotNegotiated,
+                reason,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// The highest version of `ostena-frame` this client speaks.
@@ -614,6 +674,33 @@ impl Client {
     #[wasm_bindgen(js_name = takeGraphics)]
     pub fn take_graphics(&mut self) -> Option<Vec<u8>> {
         self.session.take_graphics().map(|(_, data)| data)
+    }
+
+    /// Queues a key of an RDP session (PC scancode, `0xE0xx` extended).
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    pub fn key(&mut self, scancode: u32, pressed: bool) -> Result<(), String> {
+        self.session.key(scancode, pressed).map_err(code)
+    }
+
+    /// Queues the pointer state of an RDP session.
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    pub fn pointer(
+        &mut self,
+        x: u16,
+        y: u16,
+        buttons: u8,
+        wheel_x: i16,
+        wheel_y: i16,
+    ) -> Result<(), String> {
+        self.session
+            .pointer(x, y, buttons, wheel_x, wheel_y)
+            .map_err(code)
     }
 }
 

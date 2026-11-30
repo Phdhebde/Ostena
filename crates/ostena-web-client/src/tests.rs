@@ -404,3 +404,39 @@ proptest! {
         prop_assert!(client.version() <= CURRENT_VERSION);
     }
 }
+
+#[test]
+fn keys_and_pointer_of_an_rdp_session() {
+    let mut early = Session::new();
+    assert_eq!(early.key(0x1E, true).unwrap_err().code, Code::NotNegotiated);
+    assert_eq!(
+        early.pointer(0, 0, 0, 0, 0).unwrap_err().code,
+        Code::NotNegotiated
+    );
+    let (mut client, mut gateway) = negotiated(2);
+    client.key(0x1E, true).unwrap();
+    client.key(0xE04B, false).unwrap();
+    client.pointer(640, 360, 0b101, 0, -120).unwrap();
+    assert_eq!(
+        client.pointer(0, 0, 1 << 5, 0, 0).unwrap_err().code,
+        Code::InvalidField
+    );
+    let mut keys = Vec::new();
+    let mut pointers = Vec::new();
+    while let Some(frame) = client.next_frame().unwrap() {
+        let decoded = decode_message(&frame, Direction::ToGateway).unwrap();
+        gateway.receiver.accept(&decoded).unwrap();
+        match decoded.payload {
+            Payload::Key(k) => {
+                assert_eq!(k.kind, ostena_frame::payload::KeyKind::Scancode);
+                keys.push((k.code, k.pressed));
+            }
+            Payload::Pointer(p) => {
+                pointers.push((p.x, p.y, p.buttons, p.wheel_x, p.wheel_y));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(keys, [(0x1E, true), (0xE04B, false)]);
+    assert_eq!(pointers, [(640, 360, 0b101, 0, -120)]);
+}
