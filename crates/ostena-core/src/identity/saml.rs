@@ -20,6 +20,7 @@ use ostena_authn::saml::{self, Assertion, LogoutRequest, Rules, SamlError};
 use ostena_common::config::SamlSourceConfig;
 use ostena_common::secret::SecretBytes;
 use ostena_crypto::assertion::PublicKey;
+use ostena_crypto::p256::SigningKey;
 
 use super::federated::{Asserted, SsoCode, SsoError, display_of, login_of};
 use crate::error::CoreError;
@@ -96,6 +97,9 @@ pub struct SamlProvider {
     /// Responses that answer no request of the core are admitted.
     pub allow_idp_initiated: bool,
     skew: u64,
+    /// The key of the core that signs the requests sent to this provider,
+    /// if it requires signed requests.
+    signer: Option<Arc<SigningKey>>,
 }
 
 impl std::fmt::Debug for SamlProvider {
@@ -108,13 +112,18 @@ impl std::fmt::Debug for SamlProvider {
 }
 
 impl SamlProvider {
-    /// The provider of `config`, its signing keys read.
+    /// The provider of `config`, its signing keys read; `signer` is the
+    /// key of the core (`core.identity.saml_signing_key`), used when the
+    /// provider requires signed requests.
     ///
     /// # Errors
     ///
     /// [`CoreError::Keys`] for a key file that cannot be read or holds no
-    /// usable key.
-    pub fn new(config: &SamlSourceConfig) -> Result<Self, CoreError> {
+    /// usable key, or signed requests without the key of the core.
+    pub fn new(
+        config: &SamlSourceConfig,
+        signer: Option<&Arc<SigningKey>>,
+    ) -> Result<Self, CoreError> {
         let path = &config.idp_certificate;
         let field = || {
             format!(
@@ -138,6 +147,17 @@ impl SamlProvider {
                 config.algorithms.join(", ")
             )));
         }
+        let signer = if config.sign_requests {
+            Some(Arc::clone(signer.ok_or_else(|| {
+                CoreError::Keys(format!(
+                    "core.identity.saml « {} » : sign_requests sans \
+                     core.identity.saml_signing_key",
+                    config.name
+                ))
+            })?))
+        } else {
+            None
+        };
         Ok(Self {
             name: config.name.clone(),
             label: config.label.clone().unwrap_or_else(|| config.name.clone()),
@@ -159,7 +179,33 @@ impl SamlProvider {
             strong_contexts: config.strong_authn_contexts.clone(),
             allow_idp_initiated: config.allow_idp_initiated,
             skew: u64::from(config.clock_skew_secs),
+            signer,
         })
+    }
+
+    /// Requests to this provider are signed.
+    pub fn signs_requests(&self) -> bool {
+        self.signer.is_some()
+    }
+
+    /// The HTTP-Redirect URL of `message`, signed if the provider requires
+    /// it.
+    fn redirect(
+        &self,
+        endpoint: &str,
+        field: &str,
+        message: &str,
+        relay_state: Option<&str>,
+    ) -> Result<String, CoreError> {
+        match &self.signer {
+            None => Ok(saml::redirect_url(endpoint, field, message, relay_state)),
+            Some(key) => saml::signed_redirect_url(endpoint, field, message, relay_state, key)
+                .map_err(|e| {
+                    CoreError::Keys(format!(
+                        "core.identity.saml_signing_key : signature de la demande refusée : {e}"
+                    ))
+                }),
+        }
     }
 
     /// The entity ID of the core at this provider.
@@ -189,8 +235,12 @@ impl SamlProvider {
     }
 
     /// The URL of the authentication request `request_id`
-    /// (HTTP-Redirect).
-    pub fn authn_url(&self, origin: &str, request_id: &str, now: u64) -> String {
+    /// (HTTP-Redirect), signed if the provider requires it.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Keys`] when the signature fails.
+    pub fn authn_url(&self, origin: &str, request_id: &str, now: u64) -> Result<String, CoreError> {
         let request = saml::authn_request(
             request_id,
             now,
@@ -198,7 +248,7 @@ impl SamlProvider {
             &Self::acs_url(origin),
             &self.sso_url,
         );
-        saml::redirect_url(&self.sso_url, "SAMLRequest", &request, None)
+        self.redirect(&self.sso_url, "SAMLRequest", &request, None)
     }
 
     /// Checks a response (base64-decoded) at `now`: the assertion it
@@ -297,7 +347,8 @@ impl SamlProvider {
     }
 
     /// The URL of a logout request of the core for the session `name_id`,
-    /// `session_index` at the provider, if it has a logout service.
+    /// `session_index` at the provider, if it has a logout service (and,
+    /// for signed requests, the signature succeeds: logged otherwise).
     pub fn logout_url(
         &self,
         origin: &str,
@@ -315,11 +366,14 @@ impl SamlProvider {
             name_id,
             session_index,
         );
-        Some(saml::redirect_url(slo, "SAMLRequest", &request, None))
+        self.redirect(slo, "SAMLRequest", &request, None)
+            .inspect_err(|e| tracing::error!(identity_source = %self.name, error = %e, "demande de déconnexion SAML non émise"))
+            .ok()
     }
 
     /// The URL of the answer of the core to the logout request
-    /// `in_response_to`, if the provider has a logout service.
+    /// `in_response_to`, if the provider has a logout service (and, for
+    /// signed requests, the signature succeeds: logged otherwise).
     pub fn logout_response_url(
         &self,
         origin: &str,
@@ -331,12 +385,9 @@ impl SamlProvider {
         let slo = self.slo_url.as_deref()?;
         let response =
             saml::logout_response(id, now, &self.sp_entity_id(origin), slo, in_response_to);
-        Some(saml::redirect_url(
-            slo,
-            "SAMLResponse",
-            &response,
-            relay_state,
-        ))
+        self.redirect(slo, "SAMLResponse", &response, relay_state)
+            .inspect_err(|e| tracing::error!(identity_source = %self.name, error = %e, "réponse de déconnexion SAML non émise"))
+            .ok()
     }
 }
 
@@ -347,15 +398,19 @@ pub struct SamlProviders {
 }
 
 impl SamlProviders {
-    /// The providers of `configs`.
+    /// The providers of `configs`; `signer` signs the requests of those
+    /// that require it.
     ///
     /// # Errors
     ///
     /// As [`SamlProvider::new`].
-    pub fn load(configs: &[SamlSourceConfig]) -> Result<Self, CoreError> {
+    pub fn load(
+        configs: &[SamlSourceConfig],
+        signer: Option<&Arc<SigningKey>>,
+    ) -> Result<Self, CoreError> {
         let providers = configs
             .iter()
-            .map(|c| SamlProvider::new(c).map(Arc::new))
+            .map(|c| SamlProvider::new(c, signer).map(Arc::new))
             .collect::<Result<_, _>>()?;
         Ok(Self { providers })
     }
@@ -412,7 +467,7 @@ mod tests {
     fn provider(key: &IssuerKey, configure: impl FnOnce(&mut SamlSourceConfig)) -> SamlProvider {
         let mut config = config(&key.public_pem());
         configure(&mut config);
-        let provider = SamlProvider::new(&config).unwrap();
+        let provider = SamlProvider::new(&config, None).unwrap();
         let _ = std::fs::remove_file(&config.idp_certificate);
         provider
     }
@@ -495,7 +550,8 @@ mod tests {
     fn redirections_carry_the_messages() {
         let key = IssuerKey::p256();
         let p = provider(&key, |_| {});
-        let url = p.authn_url(ORIGIN, "_req1", NOW);
+        let url = p.authn_url(ORIGIN, "_req1", NOW).unwrap();
+        assert!(!p.signs_requests() && !url.contains("Signature="));
         assert!(url.starts_with("https://idp.test/sso?SAMLRequest="));
         let out = p
             .logout_url(ORIGIN, "_l1", "nid", Some("_s1"), NOW)
@@ -515,13 +571,38 @@ mod tests {
         assert!(providers.by_issuer("https://other").is_none());
     }
 
+    /// A provider that requires signed requests: every redirection carries
+    /// `SigAlg` and `Signature`; without the key of the core, refused.
+    #[test]
+    fn signed_requests_use_the_core_key() {
+        let key = IssuerKey::p256();
+        let mut config = config(&key.public_pem());
+        config.sign_requests = true;
+        assert!(SamlProvider::new(&config, None).is_err());
+        let (core, _) = SigningKey::generate().unwrap();
+        let core = Arc::new(core);
+        let p = SamlProvider::new(&config, Some(&core)).unwrap();
+        let _ = std::fs::remove_file(&config.idp_certificate);
+        assert!(p.signs_requests());
+        let urls = [
+            p.authn_url(ORIGIN, "_req1", NOW).unwrap(),
+            p.logout_url(ORIGIN, "_l1", "nid", Some("_s1"), NOW)
+                .unwrap(),
+            p.logout_response_url(ORIGIN, "_a1", "_lr1", Some("r"), NOW)
+                .unwrap(),
+        ];
+        for url in urls {
+            assert!(url.contains("&SigAlg=http%3A%2F%2Fwww.w3.org%2F2001%2F04%2Fxmldsig-more%23ecdsa-sha256&Signature="), "{url}");
+        }
+    }
+
     #[test]
     fn keys_must_fit_the_algorithms() {
         let rsa = IssuerKey::rsa();
         let mut config = config(&rsa.public_pem());
-        assert!(SamlProvider::new(&config).is_err());
+        assert!(SamlProvider::new(&config, None).is_err());
         config.algorithms = vec!["RS256".into()];
-        assert!(SamlProvider::new(&config).is_ok());
+        assert!(SamlProvider::new(&config, None).is_ok());
         let _ = std::fs::remove_file(&config.idp_certificate);
     }
 }
