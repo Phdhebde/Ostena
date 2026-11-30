@@ -345,6 +345,7 @@ fn a_grant_opens_one_session_once() {
             max_session_secs,
             account,
             target_p256_public,
+            rdp,
         } = &opened.params
         else {
             panic!("pas des paramètres de session");
@@ -352,6 +353,7 @@ fn a_grant_opens_one_session_once() {
         opened.params.validate().unwrap();
         assert_eq!(*request_id, 7);
         assert_eq!(session_id, &opened.session.to_string());
+        assert_eq!(*rdp, None);
         assert_eq!(*protocol, SessionProtocol::Ssh);
         assert_eq!((host.as_str(), *port), ("10.20.0.5", 22));
         assert_eq!(*max_session_secs, 3600);
