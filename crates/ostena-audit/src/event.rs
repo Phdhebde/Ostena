@@ -235,6 +235,12 @@ event_kinds! {
     /// A logout was propagated to an identity provider, or received from
     /// it (best effort).
     IdentityLogoutPropagated => "identity.logout_propagated",
+    /// A WebAuthn authenticator was registered by its user (ADR-0021):
+    /// granting, with its algorithm.
+    WebAuthnCredentialRegistered => "webauthn.credential_registered",
+    /// A WebAuthn authenticator was removed by its user, or disabled by the
+    /// core for a signature counter that went back: protective.
+    WebAuthnCredentialDisabled => "webauthn.credential_disabled",
     /// A workstation asked for a device authorization (`ostena login
     /// --device`, ADR-0021).
     DeviceRequested => "device.requested",
@@ -459,6 +465,9 @@ pub mod field {
     /// The second factor of a login: `totp`, `webauthn`, `source` (attested
     /// by the identity provider), `radius` or `pending`.
     pub const SECOND_FACTOR: &str = "second_factor";
+    /// A WebAuthn authenticator registered in the core (its UUID, not the
+    /// credential ID of the authenticator).
+    pub const AUTHENTICATOR_ID: &str = "authenticator_id";
     /// A device authorization (`ostena login --device`), its identifier.
     pub const DEVICE_REQUEST: &str = "device_request";
     /// The encryption type of an accepted Kerberos ticket
@@ -570,6 +579,7 @@ pub mod field {
         PRINCIPAL,
         SIGNATURE_ALGORITHM,
         SECOND_FACTOR,
+        AUTHENTICATOR_ID,
         DEVICE_REQUEST,
         ENCTYPE,
     ];
@@ -741,7 +751,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 90);
+        assert_eq!(names.len(), 92);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

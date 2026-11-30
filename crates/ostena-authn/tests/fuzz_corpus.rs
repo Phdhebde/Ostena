@@ -1,4 +1,5 @@
-//! Replays the cargo-fuzz corpora (`fuzz/corpus/oidc_*`, `saml_xml`) on the stable
+//! Replays the cargo-fuzz corpora (`fuzz/corpus/oidc_*`, `saml_xml`,
+//! `webauthn_cbor`) on the stable
 //! toolchain: every seed goes through the fuzzing entry point, and the
 //! seeds of real documents must parse.
 
@@ -92,6 +93,19 @@ fn replay_saml_xml_corpus() {
         if name == "seed-logout-request" {
             let refused = saml::validate_logout_request(&data, &rules, 1_800_000_000).err();
             assert_eq!(refused, unknown_key, "{name}");
+        }
+    }
+}
+
+#[test]
+fn replay_webauthn_cbor_corpus() {
+    let seeds = corpus("webauthn_cbor");
+    assert!(seeds.len() >= 6);
+    for (name, data) in seeds {
+        ostena_authn::fuzz::webauthn(&data);
+        // The seeds of real structures decode.
+        if name.starts_with("seed-cose") || name.starts_with("seed-attestation") {
+            assert!(ostena_authn::cbor::parse(&data[1..]).is_ok(), "{name}");
         }
     }
 }

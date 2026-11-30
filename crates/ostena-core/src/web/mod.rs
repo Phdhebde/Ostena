@@ -32,6 +32,7 @@ pub mod portal;
 pub mod routes;
 pub mod session;
 pub mod sso;
+pub mod webauthn;
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -77,16 +78,16 @@ pub const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval';
     manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; \
     require-trusted-types-for 'script'; trusted-types svelte-trusted-html; report-to csp";
 
-/// Every browser feature refused, except the clipboard, full screen and
-/// the keyboard map, for the portal itself.
+/// Every browser feature refused, except the clipboard, full screen, the
+/// keyboard map and WebAuthn (ADR-0021), for the portal itself.
 pub const PERMISSIONS_POLICY: &str = "accelerometer=(), ambient-light-sensor=(), \
     autoplay=(), battery=(), bluetooth=(), camera=(), display-capture=(), \
     document-domain=(), encrypted-media=(), gamepad=(), geolocation=(), gyroscope=(), \
     hid=(), idle-detection=(), local-fonts=(), magnetometer=(), microphone=(), midi=(), \
-    payment=(), picture-in-picture=(), publickey-credentials-create=(), \
-    publickey-credentials-get=(), screen-wake-lock=(), serial=(), usb=(), web-share=(), \
-    xr-spatial-tracking=(), clipboard-read=(self), clipboard-write=(self), \
-    fullscreen=(self), keyboard-map=(self)";
+    payment=(), picture-in-picture=(), screen-wake-lock=(), serial=(), usb=(), \
+    web-share=(), xr-spatial-tracking=(), clipboard-read=(self), clipboard-write=(self), \
+    fullscreen=(self), keyboard-map=(self), publickey-credentials-create=(self), \
+    publickey-credentials-get=(self)";
 
 /// The headers of every response.
 pub const SECURITY_HEADERS: &[(&str, &str)] = &[
@@ -1026,6 +1027,31 @@ fn with_cookie(mut response: Response<Full<Bytes>>, cookie: &str) -> Response<Fu
     response
 }
 
+/// `POST /api/v1/session`: the two factors, then a new browser session.
+async fn login<B: WebBackend>(
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let idle = c.shared.settings.idle_secs;
+    c.admit()?;
+    let mut request = SessionRequest::parse(body).map_err(|e| WebError::body(&e))?;
+    webauthn::bind(request.webauthn.as_mut(), c.headers);
+    let (cookie, digest) = session::new_cookie()?;
+    let record = c
+        .shared
+        .backend
+        .open(
+            request,
+            digest,
+            source_of(c.peer.ip()),
+            c.shared.settings.session_secs,
+            c.peer,
+        )
+        .await?;
+    let response = json(StatusCode::OK, &record.info(idle));
+    Ok(with_cookie(response, &session::set_cookie(&cookie)))
+}
+
 async fn run<B: WebBackend>(
     route: &Route,
     c: Context<'_, B>,
@@ -1036,24 +1062,7 @@ async fn run<B: WebBackend>(
         Handler::Portal => serve_portal(&c.shared.settings, &Method::GET, "/", c.headers),
         Handler::Health => Ok(empty(StatusCode::NO_CONTENT)),
         Handler::CspReport => csp_report(&c, body),
-        Handler::Login => {
-            c.admit()?;
-            let request = SessionRequest::parse(body).map_err(|e| WebError::body(&e))?;
-            let (cookie, digest) = session::new_cookie()?;
-            let record = c
-                .shared
-                .backend
-                .open(
-                    request,
-                    digest,
-                    source_of(c.peer.ip()),
-                    c.shared.settings.session_secs,
-                    c.peer,
-                )
-                .await?;
-            let response = json(StatusCode::OK, &record.info(idle));
-            Ok(with_cookie(response, &session::set_cookie(&cookie)))
-        }
+        Handler::Login => login(&c, body).await,
         Handler::Negotiate => negotiate(&c, body).await,
         Handler::WhoAmI => Ok(json(StatusCode::OK, &c.session()?.info(idle))),
         Handler::Logout => logout(&c).await,
@@ -1062,7 +1071,8 @@ async fn run<B: WebBackend>(
                 return Err(WebCode::SourceReauthenticate.into());
             }
             c.admit()?;
-            let request = ReauthenticateRequest::parse(body).map_err(|e| WebError::body(&e))?;
+            let mut request = ReauthenticateRequest::parse(body).map_err(|e| WebError::body(&e))?;
+            webauthn::bind(request.webauthn.as_mut(), c.headers);
             let (cookie, digest) = session::new_cookie()?;
             let record = c
                 .shared
@@ -1088,6 +1098,11 @@ async fn run<B: WebBackend>(
         Handler::OidcCallback => Ok(sso::callback(&c).await),
         Handler::BackchannelLogout => sso::backchannel_logout(&c, body).await,
         Handler::SecondFactor => sso::second_factor(&c, body).await,
+        Handler::WebAuthnChallenge => webauthn::challenge(&c).await,
+        Handler::WebAuthnCreation => webauthn::creation(&c).await,
+        Handler::WebAuthnRegister => webauthn::register(&c, body).await,
+        Handler::WebAuthnList => webauthn::list(&c).await,
+        Handler::WebAuthnDisable => webauthn::disable(&c).await,
         Handler::ListLoginSessions => {
             let list = c.shared.backend.login_sessions().await?;
             Ok(json(StatusCode::OK, &list))

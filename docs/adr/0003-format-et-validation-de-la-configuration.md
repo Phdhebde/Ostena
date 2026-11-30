@@ -12,6 +12,7 @@
 - **Révisé** : 2026-11-27 — `CFG-P022`, sessions Windows des cibles RDP laissées déconnectées (ADR-0026)
 - **Révisé** : 2026-11-27 — `CFG-P023`, cumul des rôles d'administration (`[core.admin]`, ADR-0022)
 - **Révisé** : 2026-11-30 — `CFG-P025` et `CFG-P026`, fournisseurs d'identité fédérés (ADR-0021, sources fédérées)
+- **Révisé** : 2026-11-30 — `CFG-P025` accepté (ADR-0009) et étendu à `core.web.webauthn_rs256`
 - **Révisé** : 2026-11-30 — `CFG-P027`, types AES-SHA1 des royaumes Kerberos (ADR-0009, ADR-0021)
 
 ## Contexte
@@ -89,7 +90,7 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-V021` | cohérence | réglages `tls` d'une destination syslog (`[[audit.outputs]]`, ADR-0012) : `tls` avec un transport en clair, `certificate` sans `private_key` ou l'inverse, `private_key` en fichier au lieu d'un credential systemd, chemin vide, `server_name` qui n'est ni un nom d'hôte ni une adresse IP |
 | `CFG-P023` | production, **toléré avec justification** | `core.admin.allow_role_cumulation = true` : un même compte peut cumuler le rôle d'audit et un rôle qui élargit les accès (ADR-0022). Refusé en production sans `core.admin.role_cumulation_justification` d'au moins 20 caractères. Avec elle, accepté, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage, avec la justification |
 | `CFG-P024` | production | `core.audit.worm = "disabled"` : transcripts et enregistrements scellés sans les attributs « ajout seul » puis « immuable » (ADR-0012, stockage en ajout seul) |
-| `CFG-P025` | production, **écart proposé** | un fournisseur d'identité admet des signatures RSA (`core.identity.oidc.algorithms` avec `RS256` ou `PS256`, `core.identity.saml.algorithms` avec `RS256`) : jamais refusé, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage ; l'algorithme de chaque connexion est dans `login.federated` (ADR-0009, amendement des assertions des fournisseurs d'identité) |
+| `CFG-P025` | production, **écart accepté** (2026-11-30) | un fournisseur d'identité admet des signatures RSA (`core.identity.oidc.algorithms` avec `RS256` ou `PS256`, `core.identity.saml.algorithms` avec `RS256`), ou `core.web.webauthn_rs256 = true` admet les authentificateurs WebAuthn RS256 : jamais refusé, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage ; l'algorithme de chaque connexion est dans `login.federated`, celui de chaque authentificateur dans `webauthn.credential_registered` (ADR-0009, amendement des assertions des fournisseurs d'identité) |
 | `CFG-P026` | production, **toléré avec justification** | `core.identity.saml.allow_idp_initiated = true` : un fournisseur SAML peut envoyer des réponses qui ne répondent à aucune demande du core (ADR-0021). Refusé en production sans `idp_initiated_justification` d'au moins 20 caractères. Avec elle, accepté, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage, avec la justification |
 | `CFG-P027` | production, **écart accepté** | un royaume Kerberos admet les types `aes256-cts-hmac-sha1-96` et `aes128-cts-hmac-sha1-96` d'Active Directory (`[[core.identity.kerberos]]` sans `require_sha2 = true`, la valeur par défaut) : jamais refusé, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage (ADR-0009, ADR-0021) |
 

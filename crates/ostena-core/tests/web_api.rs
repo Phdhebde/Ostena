@@ -90,6 +90,7 @@ fn public_routes_are_a_closed_list() {
             (Verb::Post, "/api/v1/sso/saml/slo"),
             (Verb::Get, "/api/v1/sso/saml/slo"),
             (Verb::Post, "/api/v1/sso/oidc/backchannel-logout"),
+            (Verb::Post, "/api/v1/webauthn/challenge"),
         ]
     );
 }

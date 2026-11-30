@@ -184,7 +184,7 @@ report-to csp
 | `Cross-Origin-Resource-Policy` | `same-origin` |
 | `Origin-Agent-Cluster` | `?1` |
 | `X-Frame-Options` | `DENY` (navigateurs anciens ; `frame-ancestors` fait foi) |
-| `Permissions-Policy` | tout refusé (`camera=(), microphone=(), geolocation=(), usb=(), …`), sauf `clipboard-read=(self), clipboard-write=(self), fullscreen=(self), keyboard-map=(self)` |
+| `Permissions-Policy` | tout refusé (`camera=(), microphone=(), geolocation=(), usb=(), …`), sauf `clipboard-read=(self), clipboard-write=(self), fullscreen=(self), keyboard-map=(self), publickey-credentials-create=(self), publickey-credentials-get=(self)` (WebAuthn, ADR-0021) |
 | `Cache-Control` | `no-store` pour l'API et `index.html` ; `public, max-age=31536000, immutable` pour les fichiers nommés par leur empreinte |
 
 Aucun en-tête `Server`. Les journaux du core n'écrivent jamais `Cookie`, `Set-Cookie` ni `Sec-WebSocket-Protocol`.
@@ -370,7 +370,7 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 
 **Écouteur.** Plafond global de connexions (`core.web.max_connections`, 256) et par source (`core.web.connections_per_source`, 16), connexions persistantes bornées à 300 s. L'origine (`core.web.origin`) est une URL `https://` sans chemin. Les groupes TLS actifs sont journalisés au démarrage (`web.tls_groups`). Codes de configuration : `CFG-V019` (section `[core.web]` invalide), `CFG-P018` (`bind_source = false`) et `CFG-P019` (`tls_classic_fallback = true`), ces deux derniers refusés en production.
 
-**En-têtes.** Ceux du tableau plus haut, plus `Reporting-Endpoints: csp="/api/v1/csp-report"` pour la directive `report-to csp`. `Permissions-Policy` refuse aussi `publickey-credentials-create` et `publickey-credentials-get` : la PR 15 (WebAuthn) les ouvrira à `self`.
+**En-têtes.** Ceux du tableau plus haut, plus `Reporting-Endpoints: csp="/api/v1/csp-report"` pour la directive `report-to csp`. `Permissions-Policy` ouvre `publickey-credentials-create` et `publickey-credentials-get` à `self` depuis la PR 15 (WebAuthn, ADR-0021) ; tout autre contexte reste refusé.
 
 **Tests.** Le test d'énumération et les tests de la CSRF tournent sur une mémoire de sessions en processus, qui implémente le même trait que PostgreSQL (`WebBackend`) : la décision sur la session est celle de l'écouteur, quelle que soit la mémoire. Des tests contre PostgreSQL couvrent le chemin réel (connexion, ré-authentification, inactivité, changement de source, révocation par un administrateur, désactivation du compte).
 

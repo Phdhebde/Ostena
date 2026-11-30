@@ -9,6 +9,7 @@
 mod saml;
 mod sso;
 mod views;
+mod webauthn;
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -20,7 +21,11 @@ use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryV
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem, LoginSessionList,
     MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest, Role,
-    SecondFactorRequest, SessionRequest,
+    SecondFactorRequest, SecondProof, SessionRequest,
+};
+use ostena_common::api::webauthn::{
+    WebAuthnChallenge, WebAuthnCreation, WebAuthnCredentialItem, WebAuthnCredentialList,
+    WebAuthnRegistration,
 };
 use ostena_common::secret::SecretBytes;
 use ostena_tunnel::{CoreTunnel, Uuid};
@@ -332,6 +337,7 @@ impl WebBackend for PgWebBackend {
             username,
             password,
             totp,
+            webauthn,
         } = request;
         let opening = Opening::Web {
             cookie_sha256,
@@ -339,11 +345,16 @@ impl WebBackend for PgWebBackend {
             session_secs,
             kerberos: None,
         };
+        let proof = match (&totp, &webauthn) {
+            (Some(code), None) => SecondProof::Totp(code),
+            (None, Some(assertion)) => SecondProof::WebAuthn(assertion),
+            _ => return Err(ApiError::invalid_credentials()),
+        };
         self.auth
             .authenticate(
                 &username,
                 FirstFactor::Password(password),
-                &totp,
+                proof,
                 opening,
                 peer,
                 start,
@@ -388,11 +399,21 @@ impl WebBackend for PgWebBackend {
             user: session.user,
             cookie_sha256,
         };
+        let ReauthenticateRequest {
+            password,
+            totp,
+            webauthn,
+        } = request;
+        let proof = match (&totp, &webauthn) {
+            (Some(code), None) => SecondProof::Totp(code),
+            (None, Some(assertion)) => SecondProof::WebAuthn(assertion),
+            _ => return Err(ApiError::invalid_credentials()),
+        };
         self.auth
             .authenticate(
                 &session.username,
-                FirstFactor::Password(request.password),
-                &request.totp,
+                FirstFactor::Password(password),
+                proof,
                 opening,
                 peer,
                 start,
@@ -457,6 +478,48 @@ impl WebBackend for PgWebBackend {
 
     fn logout_url(&self, session: &SessionRecord, origin: &str) -> Option<String> {
         self.provider_logout(session, origin)
+    }
+
+    async fn webauthn_challenge(
+        &self,
+        browser_sha256: [u8; 32],
+    ) -> Result<WebAuthnChallenge, WebError> {
+        self.assertion_challenge(browser_sha256).await
+    }
+
+    async fn webauthn_creation(
+        &self,
+        session: &SessionRecord,
+        browser_sha256: [u8; 32],
+    ) -> Result<WebAuthnCreation, WebError> {
+        self.creation_challenge(session, browser_sha256).await
+    }
+
+    async fn webauthn_register(
+        &self,
+        session: &SessionRecord,
+        registration: WebAuthnRegistration,
+        cookie_sha256: [u8; 32],
+        peer: SocketAddr,
+    ) -> Result<WebAuthnCredentialItem, WebError> {
+        self.register_credential(session, &registration, cookie_sha256, peer)
+            .await
+    }
+
+    async fn webauthn_credentials(
+        &self,
+        session: &SessionRecord,
+    ) -> Result<WebAuthnCredentialList, WebError> {
+        self.credentials(session).await
+    }
+
+    async fn webauthn_disable(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        peer: SocketAddr,
+    ) -> Result<bool, WebError> {
+        self.disable_credential(session, id, peer).await
     }
 
     async fn find(&self, cookie_sha256: [u8; 32]) -> Result<Option<SessionRecord>, ApiError> {
