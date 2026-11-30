@@ -623,11 +623,24 @@ async fn start_login(
     };
     let tls = tls::web_server_config(&keys.server, groups)
         .map_err(|e| CoreError::Startup(e.to_string()))?;
+    // The OIDC providers of the portal (ADR-0021): their secrets and keys
+    // read now, so that a wrong file stops the start.
+    let oidc = Arc::new(match &config.identity {
+        Some(identity) => crate::identity::oidc::OidcProviders::load(
+            &identity.oidc,
+            credentials_directory().as_deref(),
+        )?,
+        None => crate::identity::oidc::OidcProviders::default(),
+    });
     let listener = WebListener::bind(
         web.listen,
         tls,
         WebSettings::from_config(web),
-        Arc::new(PgWebBackend::new(authenticator).with_access(web_access(shared))),
+        Arc::new(
+            PgWebBackend::new(authenticator)
+                .with_access(web_access(shared))
+                .with_oidc(oidc),
+        ),
         attempts,
     )
     .await?;

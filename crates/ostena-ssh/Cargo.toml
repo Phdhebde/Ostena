@@ -14,6 +14,8 @@ ostena-common.workspace = true
 # Generates the SSH keys (ADR-0010); also brings aws-lc-rs with
 # prebuilt-nasm (offline Windows build, ADR-0002) when built alone.
 ostena-crypto.workspace = true
+# The frames of the terminal of the portal (ADR-0006, v2): no dependency.
+ostena-frame = { workspace = true, optional = true }
 # Kid of a certificate authority, computed as for the grant keys.
 ostena-grant.workspace = true
 # Transcript frames (ADR-0016): pure codec, no runtime.
@@ -35,7 +37,7 @@ tracing.workspace = true
 default = ["russh"]
 # tokio/macros (select!) is already enabled by russh-util, a dependency of
 # russh: declared here rather than relied upon.
-russh = ["dep:russh", "dep:ssh-key", "dep:ostena-scope", "dep:ostena-session", "tokio/macros"]
+russh = ["dep:russh", "dep:ssh-key", "dep:ostena-scope", "dep:ostena-session", "dep:ostena-frame", "tokio/macros"]
 
 [dev-dependencies]
 # The gateway tests and the end-to-end example run against the in-process
@@ -73,6 +75,10 @@ required-features = ["russh"]
 
 [[test]]
 name = "gateway"
+required-features = ["russh"]
+
+[[test]]
+name = "web"
 required-features = ["russh"]
 
 [[bench]]

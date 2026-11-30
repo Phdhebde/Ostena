@@ -159,6 +159,10 @@ struct Attempt<'a> {
     channel: Channel,
 }
 
+mod federated;
+
+pub(crate) use federated::{FederatedOpening, SecondFactor};
+
 /// What a successful authentication opens.
 pub(crate) enum Opening {
     /// `ostena login`: a login session and its user certificate.
@@ -181,13 +185,21 @@ pub(crate) enum Opening {
         user: Uuid,
         cookie_sha256: [u8; 32],
     },
+    /// The portal, the second factor of a browser session opened by an
+    /// identity provider: a new cookie value, the wait lifted.
+    SecondFactor {
+        session: Uuid,
+        cookie_sha256: [u8; 32],
+    },
 }
 
 impl Opening {
     fn channel(&self) -> Channel {
         match self {
             Self::Cli { .. } => Channel::Cli,
-            Self::Web { .. } | Self::Reauthenticate { .. } => Channel::Web,
+            Self::Web { .. } | Self::Reauthenticate { .. } | Self::SecondFactor { .. } => {
+                Channel::Web
+            }
         }
     }
 }
@@ -767,6 +779,13 @@ impl PgAuthenticator {
                 ..
             } => {
                 self.renew_web(tx, s.user, s.peer, s.now, session, cookie_sha256)
+                    .await
+            }
+            Opening::SecondFactor {
+                session,
+                cookie_sha256,
+            } => {
+                self.lift_web(tx, s.user, (s.peer, s.now), session, cookie_sha256)
                     .await
             }
         }

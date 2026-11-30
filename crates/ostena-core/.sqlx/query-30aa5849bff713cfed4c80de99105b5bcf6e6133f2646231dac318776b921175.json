@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM federated_flow WHERE id IN\n                 (SELECT id FROM federated_flow WHERE expires_at < $1 LIMIT $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "30aa5849bff713cfed4c80de99105b5bcf6e6133f2646231dac318776b921175"
+}
