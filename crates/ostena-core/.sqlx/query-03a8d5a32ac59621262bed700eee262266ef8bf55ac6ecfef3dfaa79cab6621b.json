@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT w.login_session_id::text AS \"id!\"\n               FROM web_session w JOIN login_session s ON s.id = w.login_session_id\n               WHERE w.login_session_id = $1::text::uuid AND s.user_id = $2::text::uuid\n                 AND w.identity_source = $3 AND w.idp_subject = $4\n                 AND NOT w.second_factor_pending\n                 AND s.revoked_at IS NULL AND s.expires_at > $5\n               FOR UPDATE OF w",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "03a8d5a32ac59621262bed700eee262266ef8bf55ac6ecfef3dfaa79cab6621b"
+}
