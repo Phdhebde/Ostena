@@ -472,6 +472,7 @@ struct StateMeasures {
 /// - one of them loads a library or DLL the references load in no state;
 /// - one of them loads a GUI or COM DLL (`user32`, `gdi32`, `win32u`,
 ///   `combase`, `ole32`, `oleaut32`).
+#[allow(clippy::too_many_lines)]
 fn footprint(args: &[String]) -> Result<()> {
     use std::io::BufRead;
     use std::process::Stdio;
