@@ -14,6 +14,14 @@
 //!   ([`crate::input`]), sent ahead of everything else (the session loop
 //!   writes inputs as they come); acknowledgements of the frames to the
 //!   graphics pipeline; `Close` ends the session.
+//! - **Clipboard** (ADR-0019 section 11): the `HelloAck` announces the
+//!   directions the functions of the right allow ([`ostena_frame::SessionFunctions`]), so
+//!   that the portal touches its clipboard only for them. `ClipboardText`
+//!   frames carry the text both ways; from the browser, a message is
+//!   reassembled up to the size bound, only when `clipboard-to-target` is
+//!   granted, and must be UTF-8. A refused text is logged
+//!   (`rdp.clipboard_refused`) and answered by `Error` (code
+//!   [`CLIPBOARD_REFUSED`], the type in detail); the session goes on.
 //!
 //! The bridge measures the latency it adds: from the complete message of
 //! the target to the last byte written to the browser stream
@@ -21,6 +29,7 @@
 
 use std::time::Duration;
 
+use ostena_common::secret::SecretString;
 use ostena_frame::header::{Direction, Flags, FrameType};
 use ostena_frame::payload::{Opaque, Payload};
 use ostena_frame::{
@@ -30,6 +39,7 @@ use ostena_frame::{
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 
+use crate::cliprdr::{ClipboardPolicy, Direction as ClipDirection};
 use crate::error::RdpError;
 use crate::input::InputEncoder;
 use crate::pipeline::Relayed;
@@ -47,6 +57,11 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Close reason of an orderly end by the agent.
 const CLOSE_NORMAL: u16 = 1;
+
+/// Code of the `Error` frame that refuses a clipboard text (the session
+/// goes on); its detail is the type `ClipboardText`. Outside the numbers
+/// of the `FRM-E0xx` codes, which close the session.
+pub const CLIPBOARD_REFUSED: u16 = 0x0100;
 
 fn frame_error(e: &FrameError) -> RdpError {
     RdpError::Protocol(format!("flux navigateur : {e}"))
@@ -114,6 +129,22 @@ pub struct BridgeLink {
     pub relayed: mpsc::Receiver<Relayed>,
     /// Acknowledgements of the browser, towards the session loop.
     pub acks: mpsc::Sender<ostena_frame::GraphicsAck>,
+    /// The clipboard, when the functions of the right allow it.
+    pub clipboard: Option<BridgeClipboard>,
+}
+
+/// The clipboard texts between the bridge and the session loop.
+pub struct BridgeClipboard {
+    /// Text the browser copied, towards the session.
+    pub to_session: mpsc::Sender<SecretString>,
+    /// Text the target copied, from the session.
+    pub from_session: mpsc::Receiver<SecretString>,
+}
+
+impl std::fmt::Debug for BridgeClipboard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BridgeClipboard").finish_non_exhaustive()
+    }
 }
 
 /// How the bridge ended.
@@ -137,6 +168,11 @@ pub struct Bridge<R, W> {
     receiver: Receiver,
     sender: Sender,
     out: Vec<u8>,
+    clipboard: ClipboardPolicy,
+    /// The clipboard text of the browser being reassembled.
+    clip_in: Vec<u8>,
+    /// The text in progress went over the bound: dropped at its end.
+    clip_over: bool,
 }
 
 impl<R, W> std::fmt::Debug for Bridge<R, W> {
@@ -155,7 +191,18 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
             receiver: Receiver::new(),
             sender: Sender::new(Direction::ToBrowser),
             out: Vec::with_capacity(32 * 1024),
+            clipboard: ClipboardPolicy::DENIED,
+            clip_in: Vec::new(),
+            clip_over: false,
         }
+    }
+
+    /// The same bridge with the clipboard the functions of the right allow
+    /// (announced in the `HelloAck`); refused by default.
+    #[must_use]
+    pub fn with_clipboard(mut self, policy: ClipboardPolicy) -> Self {
+        self.clipboard = policy;
+        self
     }
 
     async fn write(&mut self, payload: &Payload<'_>, channel: u16) -> Result<(), RdpError> {
@@ -249,7 +296,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
         self.write(
             &Payload::HelloAck {
                 version,
-                capabilities: 0,
+                capabilities: self.clipboard.functions().bits(),
             },
             0,
         )
@@ -284,6 +331,106 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
         self.writer.flush().await.map_err(|e| io_error(&e))
     }
 
+    /// Writes the text the target copied as clipboard frames.
+    async fn copy_to_browser(&mut self, text: &SecretString) -> Result<(), RdpError> {
+        if !self.clipboard.from_target {
+            return Ok(());
+        }
+        // SECRET-EXPOSURE: the text the target copied, framed for the
+        // browser of the user; the frame buffer is wiped once written.
+        #[expect(clippy::disallowed_methods)]
+        let bytes = text.expose_secret().as_bytes();
+        let payload = Payload::ClipboardText(Opaque::new(bytes));
+        let fragments = Outgoing::fragments(
+            &payload,
+            Direction::ToBrowser,
+            0,
+            ostena_frame::header::MAX_FRAGMENT,
+        )
+        .map_err(|e| frame_error(&e))?;
+        self.out.clear();
+        for fragment in &fragments {
+            self.sender
+                .encode(fragment, &mut self.out)
+                .map_err(|e| frame_error(&e))?;
+        }
+        let written = self.writer.write_all(&self.out).await;
+        self.out.fill(0);
+        written.map_err(|e| io_error(&e))?;
+        self.writer.flush().await.map_err(|e| io_error(&e))
+    }
+
+    /// Refuses the clipboard text of the browser: logged, answered by
+    /// `Error`, the session goes on.
+    async fn refuse_clipboard(&mut self, reason: &str) -> Result<(), RdpError> {
+        let error = RdpError::ClipboardRefused(reason.to_owned());
+        tracing::info!(
+            event = error.event(),
+            code = error.code(),
+            direction = ClipDirection::ToTarget.name(),
+            reason,
+            "transfert de presse-papiers refusé"
+        );
+        self.write(
+            &Payload::Error {
+                code: CLIPBOARD_REFUSED,
+                detail: u16::from(FrameType::ClipboardText as u8),
+            },
+            0,
+        )
+        .await
+    }
+
+    /// One fragment of a clipboard text of the browser.
+    async fn clipboard_fragment(
+        &mut self,
+        data: &mut [u8],
+        last: bool,
+        link: &BridgeLink,
+    ) -> Result<(), RdpError> {
+        let bound = usize::try_from(self.clipboard.max_size).unwrap_or(usize::MAX);
+        if self.clipboard.to_target && !self.clip_over {
+            if self.clip_in.len() + data.len() > bound {
+                self.clip_over = true;
+                self.clip_in.fill(0);
+                self.clip_in.clear();
+            } else {
+                self.clip_in.extend_from_slice(data);
+            }
+        }
+        data.fill(0);
+        if !last {
+            return Ok(());
+        }
+        if !self.clipboard.to_target {
+            return self
+                .refuse_clipboard("fonction clipboard-to-target absente du droit")
+                .await;
+        }
+        if std::mem::take(&mut self.clip_over) {
+            return self
+                .refuse_clipboard("texte au-delà de la taille maximale")
+                .await;
+        }
+        let bytes = std::mem::take(&mut self.clip_in);
+        let text = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(e) => {
+                let mut bytes = e.into_bytes();
+                bytes.fill(0);
+                return self.refuse_clipboard("texte non UTF-8").await;
+            }
+        };
+        if text.is_empty() {
+            return Ok(());
+        }
+        if let Some(clip) = &link.clipboard {
+            // The session ended or no longer serves the clipboard: dropped.
+            let _ = clip.to_session.send(SecretString::from(text)).await;
+        }
+        Ok(())
+    }
+
     /// Handles the frames buffered from the browser; `true` once it closed.
     async fn handle_browser(
         &mut self,
@@ -294,12 +441,16 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
             let (payload, frame_type, used) = match decode_stream(&self.buf, Direction::ToGateway) {
                 Ok(Decoded::Frame(frame, used)) => {
                     self.receiver.accept(&frame).map_err(|e| frame_error(&e))?;
-                    // Nothing the bridge serves is fragmented: fragments
-                    // are dropped with the frames ignored.
-                    let payload = if frame.header.flags.more() {
-                        FromBrowser::Ignored
-                    } else {
-                        to_owned(&frame.payload)
+                    // Only the clipboard text is fragmented; other
+                    // fragments are dropped with the frames ignored.
+                    let more = frame.header.flags.more();
+                    let payload = match frame.payload {
+                        Payload::ClipboardText(data) => FromBrowser::Clipboard {
+                            data: data.as_bytes().to_vec(),
+                            last: !more,
+                        },
+                        _ if more => FromBrowser::Ignored,
+                        ref p => to_owned(p),
                     };
                     (payload, frame.header.frame_type, used)
                 }
@@ -321,6 +472,9 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
                         .send(ack)
                         .await
                         .map_err(|_| RdpError::Graphics("session terminée".into()))?;
+                }
+                FromBrowser::Clipboard { mut data, last } => {
+                    self.clipboard_fragment(&mut data, last, link).await?;
                 }
                 FromBrowser::Ping(token) => self.write(&Payload::Pong { token }, 0).await?,
                 FromBrowser::Close => return Ok(true),
@@ -353,6 +507,11 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
                     Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
                     Err(e) => break Err(io_error(&e)),
                 },
+                Some(text) = next_copied(&mut link.clipboard) => {
+                    if let Err(e) = self.copy_to_browser(&text).await {
+                        break Err(e);
+                    }
+                }
                 relayed = link.relayed.recv() => {
                     let Some(relayed) = relayed else {
                         // The session loop ended.
@@ -379,6 +538,13 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
     }
 }
 
+async fn next_copied(clipboard: &mut Option<BridgeClipboard>) -> Option<SecretString> {
+    match clipboard {
+        Some(c) => c.from_session.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn send_input(link: &BridgeLink, frame: Vec<u8>) -> Result<(), RdpError> {
     link.inputs
         .send(frame)
@@ -392,6 +558,7 @@ enum FromBrowser {
     Key(ostena_frame::payload::KeyInput),
     Pointer(ostena_frame::payload::PointerInput),
     Ack(ostena_frame::GraphicsAck),
+    Clipboard { data: Vec<u8>, last: bool },
     Ping(u64),
     Close,
     Ignored,

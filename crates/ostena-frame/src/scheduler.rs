@@ -63,8 +63,8 @@ impl Outgoing {
         })
     }
 
-    /// Splits a display update, clipboard data, graphics PDUs, terminal
-    /// input or terminal output into fragments of at most `fragment` bytes of
+    /// Splits a display update, clipboard data or text, graphics PDUs,
+    /// terminal input or terminal output into fragments of at most `fragment` bytes of
     /// data (capped at the type maximum: 16 KiB, 1 KiB for terminal input),
     /// `MORE` on all but the last.
     ///
@@ -94,7 +94,8 @@ impl Outgoing {
             | Payload::ClipboardData { data, .. }
             | Payload::GraphicsPdu { data, .. }
             | Payload::TerminalInput(data)
-            | Payload::TerminalOutput(data) => data.as_bytes(),
+            | Payload::TerminalOutput(data)
+            | Payload::ClipboardText(data) => data.as_bytes(),
             _ => {
                 return Err(FrameError::new(
                     Code::Fragmentation,
@@ -128,6 +129,7 @@ impl Outgoing {
                     },
                     Payload::TerminalInput(_) => Payload::TerminalInput(Opaque::new(piece)),
                     Payload::TerminalOutput(_) => Payload::TerminalOutput(Opaque::new(piece)),
+                    Payload::ClipboardText(_) => Payload::ClipboardText(Opaque::new(piece)),
                     _ => *payload,
                 };
                 let flags = if i < last { Flags::MORE } else { Flags::NONE };

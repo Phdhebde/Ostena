@@ -94,6 +94,11 @@ pub enum RdpError {
     /// chunks, DRDYNVC): malformed, out of bounds or out of sequence.
     #[error("[RDP-E024] PDU de canal virtuel de la cible refusée : {0}")]
     Channel(String),
+    /// A clipboard transfer refused (ADR-0019 section 11): direction not
+    /// granted by the functions of the right, text over the size bound, or
+    /// not text. Only the transfer is refused; the session goes on.
+    #[error("[RDP-E025] transfert de presse-papiers refusé : {0}")]
+    ClipboardRefused(String),
     /// A dependency panicked; the session is cut, the agent goes on.
     #[error("[RDP-E099] erreur interne du driver RDP : session coupée")]
     Internal,
@@ -127,6 +132,7 @@ impl RdpError {
             Self::SmbSigning => "RDP-E023",
             Self::Graphics(_) => "RDP-E020",
             Self::Channel(_) => "RDP-E024",
+            Self::ClipboardRefused(_) => "RDP-E025",
             Self::Internal => "RDP-E099",
         }
     }
@@ -157,6 +163,7 @@ impl RdpError {
             Self::SmbSigning => "rdp.smb_signing_refused",
             Self::Graphics(_) => "rdp.graphics_refused",
             Self::Channel(_) => "rdp.channel_refused",
+            Self::ClipboardRefused(_) => "rdp.clipboard_refused",
             Self::Internal => "rdp.internal_error",
         }
     }
@@ -193,6 +200,7 @@ mod tests {
             RdpError::SmbSigning,
             RdpError::Graphics("x".into()),
             RdpError::Channel("x".into()),
+            RdpError::ClipboardRefused("x".into()),
             RdpError::Internal,
         ];
         let mut codes = std::collections::HashSet::new();

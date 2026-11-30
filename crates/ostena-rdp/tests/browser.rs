@@ -26,22 +26,25 @@ use ostena_common::config::DisconnectedSessions;
 use ostena_common::secret::SecretString;
 use ostena_crypto::hmac::HmacKey;
 use ostena_frame::header::{Direction, Flags};
-use ostena_frame::payload::{KeyInput, KeyKind, PointerInput};
+use ostena_frame::payload::{KeyInput, KeyKind, Opaque, PointerInput};
 use ostena_frame::{
     Decoded, DecoderCapabilities, GraphicsAck, GraphicsKind, Outgoing, Payload, Receiver,
     SUPPORTED_VERSIONS, Sender, decode_stream,
 };
 use ostena_rdp::RdpError;
-use ostena_rdp::browser::{Bridge, BridgeLink};
+use ostena_rdp::browser::{Bridge, BridgeClipboard, BridgeLink, CLIPBOARD_REFUSED};
+use ostena_rdp::cliprdr::ClipboardPolicy;
 use ostena_rdp::driver::{
     Graphics, RdpDriver, RdpMode, RdpPolicy, RdpSessionParams, SecretSource, TargetParams,
     Validation,
 };
 use ostena_rdp::profile::to_hex;
-use ostena_rdp::session::BrowserLink;
+use ostena_rdp::session::{BrowserLink, ClipboardLink};
 use ostena_rdp::target_sessions::TargetNames;
 use ostena_session::{Driver, DriverConnection};
-use support::{GRAPHICS_FRAMES, Options, PASSWORD, Script, Target, USER, loopback};
+use support::{
+    GRAPHICS_FRAMES, Options, PASSWORD, Script, Seen, TARGET_TEXT, Target, USER, loopback,
+};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 use tokio::sync::mpsc;
 
@@ -124,6 +127,13 @@ impl Browser {
                         ),
                         Payload::Close { reason } => (Payload::Close { reason }, Vec::new()),
                         Payload::Pong { token } => (Payload::Pong { token }, Vec::new()),
+                        Payload::ClipboardText(text) => (
+                            Payload::ClipboardText(Opaque::new(&[])),
+                            text.as_bytes().to_vec(),
+                        ),
+                        Payload::Error { code, detail } => {
+                            (Payload::Error { code, detail }, Vec::new())
+                        }
                         other => panic!("unexpected frame {other:?}"),
                     };
                     self.buf.drain(..used);
@@ -221,8 +231,13 @@ async fn graphics_pipeline_reaches_the_browser_and_inputs_the_target() {
         graphics: Some(Graphics {
             decoder: negotiated.decoder,
             avc444: false,
-            link: BrowserLink { to_browser, acks },
+            link: BrowserLink {
+                to_browser,
+                acks,
+                clipboard: None,
+            },
             observer: None,
+            clipboard: ClipboardPolicy::DENIED,
         }),
     };
     let connection = driver()
@@ -234,6 +249,7 @@ async fn graphics_pipeline_reaches_the_browser_and_inputs_the_target() {
             inputs: connection.inputs(),
             relayed,
             acks: acks_tx,
+            clipboard: None,
         },
         1280,
         720,
@@ -306,4 +322,247 @@ async fn graphics_pipeline_reaches_the_browser_and_inputs_the_target() {
         FastPathInputEvent::KeyboardEvent(KeyboardFlags::empty(), 0x1E)
     );
     assert_eq!(inputs.len(), 3, "key, move, left button");
+}
+
+/// What a clipboard session gave.
+struct ClipRun {
+    seen: Seen,
+    /// The functions of the `HelloAck`.
+    functions: u32,
+    /// The texts the browser received.
+    received: Vec<String>,
+    /// The `Error` frames the browser received.
+    errors: Vec<(u16, u16)>,
+    /// What the clipboard of the session counted.
+    counters: ostena_rdp::cliprdr::ClipboardCounters,
+}
+
+/// A browser session against the clipboard script of the target: the
+/// browser waits for the copy of the target when `from_target` is expected,
+/// sends `text` (in fragments of 7 bytes) if any, then a key that ends the
+/// session.
+async fn clipboard_session(
+    policy: ClipboardPolicy,
+    paste: bool,
+    from_target: bool,
+    text: Option<&str>,
+) -> ClipRun {
+    let target = Target::start(Options {
+        restricted_admin: true,
+        script: Script::Clipboard,
+        clipboard_paste: paste,
+        ..Options::default()
+    });
+    let pinned = loopback(target.addr.port()).await;
+    let (agent_side, browser_side) = tokio::io::duplex(256 * 1024);
+    let (reader, writer) = tokio::io::split(agent_side);
+    let mut bridge = Bridge::new(reader, writer).with_clipboard(policy);
+    let mut browser = Browser {
+        stream: browser_side,
+        sender: Sender::new(Direction::ToGateway),
+        receiver: Receiver::new(),
+        buf: Vec::new(),
+    };
+    browser
+        .send(&Payload::Hello {
+            versions: SUPPORTED_VERSIONS,
+            capabilities: DecoderCapabilities::AVC420.bits(),
+        })
+        .await;
+    let negotiated = bridge.negotiate().await.unwrap();
+    let (
+        Payload::HelloAck {
+            version,
+            capabilities,
+        },
+        _,
+        _,
+    ) = browser.next().await.unwrap()
+    else {
+        panic!("HelloAck expected");
+    };
+    browser.sender.set_version(version);
+    browser.receiver.set_version(version);
+
+    let (to_browser, relayed) = mpsc::channel(16);
+    let (acks_tx, acks) = mpsc::channel(16);
+    let (copied_tx, copied_rx) = mpsc::channel(4);
+    let (pasted_tx, pasted_rx) = mpsc::channel(4);
+    let params = TargetParams {
+        session: RdpSessionParams {
+            account: USER.into(),
+            target_name: Some("target.example.test".into()),
+            certificate_sha256: Some(to_hex(&target.fingerprint())),
+            mode: RdpMode::RestrictedAdmin,
+            width: 1280,
+            height: 720,
+            profile: None,
+            license: None,
+        },
+        label: "admin@target".into(),
+        graphics: Some(Graphics {
+            decoder: negotiated.decoder,
+            avc444: false,
+            link: BrowserLink {
+                to_browser,
+                acks,
+                clipboard: Some(ClipboardLink {
+                    to_browser: copied_tx,
+                    from_browser: pasted_rx,
+                }),
+            },
+            observer: None,
+            clipboard: policy,
+        }),
+    };
+    let connection = driver()
+        .connect(&pinned, params, Duration::from_secs(20))
+        .await
+        .unwrap();
+    let bridged = tokio::spawn(bridge.run(
+        BridgeLink {
+            inputs: connection.inputs(),
+            relayed,
+            acks: acks_tx,
+            clipboard: Some(BridgeClipboard {
+                to_session: pasted_tx,
+                from_session: copied_rx,
+            }),
+        },
+        1280,
+        720,
+    ));
+
+    let mut received = Vec::new();
+    let mut errors = Vec::new();
+    let mut message = Vec::new();
+    let mut take = |frame: (Payload<'static>, Flags, Vec<u8>),
+                    received: &mut Vec<String>,
+                    errors: &mut Vec<(u16, u16)>| {
+        match frame {
+            (Payload::ClipboardText(_), flags, data) => {
+                message.extend_from_slice(&data);
+                if !flags.more() {
+                    received.push(String::from_utf8(std::mem::take(&mut message)).unwrap());
+                }
+            }
+            (Payload::Error { code, detail }, _, _) => errors.push((code, detail)),
+            _ => {}
+        }
+    };
+    while from_target && received.is_empty() {
+        let frame = browser.next().await.expect("clipboard text");
+        take(frame, &mut received, &mut errors);
+    }
+    if let Some(text) = text {
+        let payload = Payload::ClipboardText(Opaque::new(text.as_bytes()));
+        for fragment in Outgoing::fragments(&payload, Direction::ToGateway, 0, 7).unwrap() {
+            let mut out = Vec::new();
+            browser.sender.encode(&fragment, &mut out).unwrap();
+            browser.stream.write_all(&out).await.unwrap();
+        }
+    }
+    browser
+        .send(&Payload::Key(KeyInput {
+            code: 0x1E,
+            kind: KeyKind::Scancode,
+            pressed: true,
+            modifiers: 0,
+        }))
+        .await;
+    while let Some(frame) = tokio::time::timeout(Duration::from_secs(10), browser.next())
+        .await
+        .unwrap()
+    {
+        take(frame, &mut received, &mut errors);
+    }
+    tokio::time::timeout(Duration::from_secs(10), bridged)
+        .await
+        .unwrap()
+        .unwrap()
+        .result
+        .unwrap();
+    let ended = connection.ended().await.unwrap();
+    connection.close().await;
+    let seen = target.join();
+    assert_eq!(seen.error, None);
+    ClipRun {
+        seen,
+        functions: capabilities,
+        received,
+        errors,
+        counters: ended.counters.clipboard,
+    }
+}
+
+fn policy(to_target: bool, from_target: bool, max_size: u32) -> ClipboardPolicy {
+    ClipboardPolicy {
+        to_target,
+        from_target,
+        max_size,
+    }
+}
+
+const REFUSED: (u16, u16) = (CLIPBOARD_REFUSED, 0x32);
+
+#[tokio::test]
+async fn clipboard_text_goes_both_ways_with_both_functions() {
+    let text = "net user /domain — copié du navigateur";
+    let run = clipboard_session(policy(true, true, 1024), true, true, Some(text)).await;
+    assert_eq!(run.functions, 3);
+    assert!(run.seen.cliprdr_joined);
+    // Long names only: no file stream, whatever the target offers.
+    assert_eq!(run.seen.clipboard_caps, Some(0x2));
+    // Text only is requested from the target, never the image.
+    assert_eq!(run.seen.clipboard_requests, [13]);
+    assert_eq!(run.received, [TARGET_TEXT]);
+    assert_eq!(run.seen.clipboard_offers, [vec![], vec![13]]);
+    assert_eq!(run.seen.clipboard_pasted.as_deref(), Some(text));
+    assert_eq!(run.errors, []);
+    assert_eq!(run.counters.from_target, 1);
+    assert_eq!(run.counters.to_target, 1);
+    assert_eq!(run.counters.bytes_to_target, text.len() as u64);
+    assert_eq!(run.counters.refused, 0);
+}
+
+#[tokio::test]
+async fn clipboard_from_the_target_needs_its_function() {
+    let run = clipboard_session(policy(true, false, 1024), false, false, None).await;
+    assert_eq!(run.functions, 1);
+    // The copy of the target is acknowledged, never fetched.
+    assert_eq!(run.seen.clipboard_requests, Vec::<u32>::new());
+    assert_eq!(run.received, Vec::<String>::new());
+    assert_eq!(run.counters.refused, 1);
+}
+
+#[tokio::test]
+async fn clipboard_to_the_target_needs_its_function() {
+    let run = clipboard_session(policy(false, true, 1024), false, true, Some("secret")).await;
+    assert_eq!(run.functions, 2);
+    assert_eq!(run.received, [TARGET_TEXT]);
+    // Refused by the bridge: never offered to the target.
+    assert_eq!(run.errors, [REFUSED]);
+    assert_eq!(run.seen.clipboard_offers, [Vec::<u32>::new()]);
+    assert_eq!(run.seen.clipboard_pasted, None);
+}
+
+#[tokio::test]
+async fn clipboard_channel_is_not_offered_without_a_function() {
+    let run = clipboard_session(ClipboardPolicy::DENIED, false, false, Some("x")).await;
+    assert_eq!(run.functions, 0);
+    assert!(!run.seen.cliprdr_joined, "cliprdr never requested");
+    assert_eq!(run.errors, [REFUSED]);
+    assert_eq!(run.received, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn clipboard_text_over_the_bound_is_refused_both_ways() {
+    let run = clipboard_session(policy(true, true, 8), false, false, Some("0123456789")).await;
+    assert_eq!(run.functions, 3);
+    // The text of the target is fetched, then refused by its size.
+    assert_eq!(run.seen.clipboard_requests, [13]);
+    assert_eq!(run.received, Vec::<String>::new());
+    assert_eq!(run.errors, [REFUSED]);
+    assert_eq!(run.seen.clipboard_offers, [Vec::<u32>::new()]);
+    assert_eq!(run.counters.refused, 1);
 }
