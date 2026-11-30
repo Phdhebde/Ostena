@@ -497,13 +497,14 @@ impl RevokeRequest {
 /// without padding. It travels as the subprotocol `ostena-grant.<grant>`.
 pub const GRANT_TEXT_LEN: usize = 246;
 
-/// The protocols a browser session may ask for. RDP comes with the display
-/// of PR 13 (ADR-0020, § 7).
+/// The protocols a browser session may ask for (ADR-0020, § 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AccessProtocol {
     /// An SSH terminal.
     Ssh,
+    /// An RDP desktop (ADR-0019), served by a Windows agent.
+    Rdp,
 }
 
 impl AccessProtocol {
@@ -511,8 +512,25 @@ impl AccessProtocol {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Ssh => "ssh",
+            Self::Rdp => "rdp",
         }
     }
+}
+
+/// Smallest side of an RDP desktop, pixels ([MS-RDPBCGR] 2.2.1.3.2).
+pub const DESKTOP_MIN: u16 = 200;
+/// Largest side of an RDP desktop, pixels.
+pub const DESKTOP_MAX: u16 = 8192;
+
+/// The size of the desktop an RDP access asks for: the size of the viewer
+/// in the browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Desktop {
+    /// Width, [`DESKTOP_MIN`] to [`DESKTOP_MAX`] pixels.
+    pub width: u16,
+    /// Height, same bounds.
+    pub height: u16,
 }
 
 /// Browser → core: `POST /api/v1/access`, an access to `account@resource`
@@ -526,6 +544,9 @@ pub struct AccessRequest {
     pub account: String,
     /// The protocol.
     pub protocol: AccessProtocol,
+    /// RDP only, and then required: the size of the desktop.
+    #[serde(default)]
+    pub desktop: Option<Desktop>,
 }
 
 impl AccessRequest {
@@ -547,6 +568,21 @@ impl AccessRequest {
                 "account",
                 "1 à 256 octets, sans caractère de contrôle ni espace aux extrémités",
             ));
+        }
+        match (request.protocol, request.desktop) {
+            (AccessProtocol::Rdp, Some(d))
+                if (DESKTOP_MIN..=DESKTOP_MAX).contains(&d.width)
+                    && (DESKTOP_MIN..=DESKTOP_MAX).contains(&d.height) => {}
+            (AccessProtocol::Rdp, _) => {
+                return Err(WireError::Field(
+                    "desktop",
+                    "largeur et hauteur de 200 à 8192 pixels, requises pour RDP",
+                ));
+            }
+            (AccessProtocol::Ssh, Some(_)) => {
+                return Err(WireError::Field("desktop", "réservé à RDP"));
+            }
+            (AccessProtocol::Ssh, None) => {}
         }
         Ok(request)
     }
@@ -781,9 +817,26 @@ mod tests {
             (r.resource.as_str(), r.account.as_str(), r.protocol),
             ("srv-01", "root", AccessProtocol::Ssh)
         );
+        let rdp = AccessRequest::parse(
+            br#"{"resource":"win-01","account":"CORP\\adm","protocol":"rdp","desktop":{"width":1280,"height":720}}"#,
+        )
+        .unwrap();
+        assert_eq!(rdp.account, r"CORP\adm");
+        assert_eq!(
+            rdp.desktop,
+            Some(Desktop {
+                width: 1280,
+                height: 720
+            })
+        );
         for bad in [
             &br#"{"resource":"srv-01","account":"root"}"#[..],
+            // RDP needs the size of the desktop, within bounds; SSH has none.
             br#"{"resource":"srv-01","account":"root","protocol":"rdp"}"#,
+            br#"{"resource":"srv-01","account":"root","protocol":"rdp","desktop":{"width":199,"height":720}}"#,
+            br#"{"resource":"srv-01","account":"root","protocol":"rdp","desktop":{"width":1280,"height":8193}}"#,
+            br#"{"resource":"srv-01","account":"root","protocol":"rdp","desktop":{"width":1280}}"#,
+            br#"{"resource":"srv-01","account":"root","protocol":"ssh","desktop":{"width":1280,"height":720}}"#,
             br#"{"resource":"Srv","account":"root","protocol":"ssh"}"#,
             br#"{"resource":"srv-01","account":" root","protocol":"ssh"}"#,
             br#"{"resource":"srv-01","account":"root","protocol":"ssh","x":1}"#,

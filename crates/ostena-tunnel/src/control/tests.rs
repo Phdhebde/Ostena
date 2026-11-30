@@ -652,6 +652,42 @@ fn rdp_session_params_are_an_object_for_rdp_only() {
     ));
 }
 
+/// The form of the core of `SessionParams.rdp`: optional fields left out,
+/// the mode in snake case, and strict decoding.
+#[test]
+fn rdp_target_params_round_trip() {
+    use ostena_common::api::portal::RdpMode;
+    let params = RdpTargetParams {
+        account: r"CORP\adm".into(),
+        target_name: Some("win01.corp.example".into()),
+        certificate_sha256: None,
+        mode: RdpMode::RestrictedAdmin,
+        width: 1280,
+        height: 720,
+    };
+    let value = params.to_value();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "account": "CORP\\adm",
+            "target_name": "win01.corp.example",
+            "mode": "restricted_admin",
+            "width": 1280,
+            "height": 720,
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<RdpTargetParams>(value).unwrap(),
+        params
+    );
+    assert!(
+        serde_json::from_value::<RdpTargetParams>(serde_json::json!({
+            "account": "a", "mode": "delegation", "width": 1, "height": 1, "x": 1
+        }))
+        .is_err()
+    );
+}
+
 /// REG-SEC-03: an SSH session whose parameters would loosen the host key
 /// verification of the target is refused. There is no way to ask for it:
 /// the pinned key is mandatory (no key means no session, never "accept

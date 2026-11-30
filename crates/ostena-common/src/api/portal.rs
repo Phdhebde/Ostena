@@ -359,6 +359,97 @@ pub fn is_host(s: &str) -> bool {
     !s.is_empty() && s.len() <= 253 && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// How the agent authenticates on an RDP target (ADR-0019): it delegates
+/// the password of the account, or uses Restricted Admin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RdpMode {
+    /// CredSSP with the password of the account, delegated to the target.
+    Delegation,
+    /// Restricted Admin: no password reaches the target.
+    RestrictedAdmin,
+}
+
+impl RdpMode {
+    /// The name stored and sent, e.g. `restricted_admin`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Delegation => "delegation",
+            Self::RestrictedAdmin => "restricted_admin",
+        }
+    }
+
+    /// The mode of `name`.
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Delegation, Self::RestrictedAdmin]
+            .into_iter()
+            .find(|m| m.as_str() == name)
+    }
+}
+
+/// A DNS name of an RDP target: 1 to 253 bytes of letters, digits, dots
+/// and hyphens, neither starting nor ending with a dot or a hyphen.
+pub fn is_dns_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 253
+        && b.first().is_some_and(u8::is_ascii_alphanumeric)
+        && b.last().is_some_and(u8::is_ascii_alphanumeric)
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || b".-".contains(c))
+}
+
+/// A SHA-256 in lower-case hexadecimal (64 characters).
+pub fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The RDP settings of a resource (ADR-0019): its port, its DNS name
+/// (Kerberos, TLS name, management channel of ADR-0026), the pinned SHA-256
+/// of its certificate (absent when the agents validate by PKI) and the
+/// authentication mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceRdp {
+    /// The RDP port, 1 to 65 535 (3389 usually).
+    pub port: u16,
+    /// The DNS name of the target.
+    #[serde(default)]
+    pub target_name: Option<String>,
+    /// SHA-256 of the DER certificate of the target, lower-case hex.
+    #[serde(default)]
+    pub certificate_sha256: Option<String>,
+    /// The authentication mode.
+    pub mode: RdpMode,
+}
+
+impl ResourceRdp {
+    /// Checks the fields.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::Field`].
+    pub fn check(&self) -> Result<(), WireError> {
+        if self.port == 0 {
+            return Err(WireError::Field("rdp.port", "1 à 65535"));
+        }
+        if self.target_name.as_deref().is_some_and(|n| !is_dns_name(n)) {
+            return Err(WireError::Field("rdp.target_name", "nom DNS attendu"));
+        }
+        if self
+            .certificate_sha256
+            .as_deref()
+            .is_some_and(|f| !is_sha256_hex(f))
+        {
+            return Err(WireError::Field(
+                "rdp.certificate_sha256",
+                "SHA-256 en hexadécimal minuscule (64 caractères)",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// One account, by its resource and its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -401,6 +492,9 @@ pub struct ResourceItem {
     pub group: String,
     /// The SSH host key of the target is pinned.
     pub host_key_pinned: bool,
+    /// Its RDP settings, when it is served by RDP.
+    #[serde(default)]
+    pub rdp: Option<ResourceRdp>,
     /// Its accounts, by name.
     pub accounts: Vec<String>,
 }
@@ -455,6 +549,7 @@ impl InventoryView {
                 || r.port == 0
                 || !is_group(&r.group)
                 || !r.accounts.iter().all(|a| is_account(a))
+                || r.rdp.as_ref().is_some_and(|rdp| rdp.check().is_err())
             {
                 return Err(WireError::Field("resources", "ressource invalide"));
             }
@@ -472,8 +567,8 @@ impl InventoryView {
 }
 
 /// Browser → core: `POST /api/v1/admin/resources`, a resource reached
-/// through the agents of `group`, with the pinned SSH host key of the
-/// target.
+/// through the agents of `group`: with the pinned SSH host key of the
+/// target, its RDP settings, or both.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewResource {
@@ -481,13 +576,18 @@ pub struct NewResource {
     pub name: String,
     /// The host of the target.
     pub host: String,
-    /// The port of the target, 1 to 65 535.
+    /// The SSH port of the target, 1 to 65 535.
     pub port: u16,
     /// The gateway group.
     pub group: String,
     /// The OpenSSH public key line of the target
-    /// (`ecdsa-sha2-nistp256 AAAA…`, the content of `ssh_host_ecdsa_key.pub`).
-    pub ssh_host_key: String,
+    /// (`ecdsa-sha2-nistp256 AAAA…`, the content of `ssh_host_ecdsa_key.pub`);
+    /// absent for a target without SSH.
+    #[serde(default)]
+    pub ssh_host_key: Option<String>,
+    /// Its RDP settings (ADR-0019), for a target served by RDP.
+    #[serde(default)]
+    pub rdp: Option<ResourceRdp>,
 }
 
 impl NewResource {
@@ -513,13 +613,21 @@ impl NewResource {
         if !is_group(&r.group) {
             return Err(WireError::Field("group", "nom de groupe attendu"));
         }
-        if r.ssh_host_key.is_empty()
-            || r.ssh_host_key.len() > MAX_HOST_KEY_LINE
-            || r.ssh_host_key.chars().any(char::is_control)
-        {
+        if r.ssh_host_key.as_deref().is_some_and(|k| {
+            k.is_empty() || k.len() > MAX_HOST_KEY_LINE || k.chars().any(char::is_control)
+        }) {
             return Err(WireError::Field(
                 "ssh_host_key",
                 "une ligne de clé publique OpenSSH, 1024 octets au plus",
+            ));
+        }
+        if let Some(rdp) = &r.rdp {
+            rdp.check()?;
+        }
+        if r.ssh_host_key.is_none() && r.rdp.is_none() {
+            return Err(WireError::Field(
+                "ssh_host_key",
+                "clé d'hôte SSH, réglages RDP, ou les deux",
             ));
         }
         Ok(r)
@@ -738,6 +846,32 @@ mod tests {
     fn administration_messages_are_checked() {
         let ok = br#"{"name":"srv-lab02","host":"10.20.0.6","port":22,"group":"lab","ssh_host_key":"ecdsa-sha2-nistp256 AAAA"}"#;
         assert!(NewResource::parse(ok).is_ok());
+        // A Windows target without SSH, pinned or validated by PKI.
+        let fp = "ab".repeat(32);
+        let rdp = format!(
+            r#"{{"name":"win01","host":"10.20.0.7","port":22,"group":"lab","rdp":{{"port":3389,"target_name":"win01.corp.example","certificate_sha256":"{fp}","mode":"restricted_admin"}}}}"#
+        );
+        let parsed = NewResource::parse(rdp.as_bytes()).unwrap();
+        assert_eq!(parsed.rdp.unwrap().mode, RdpMode::RestrictedAdmin);
+        assert!(
+            NewResource::parse(
+                br#"{"name":"w","host":"h","port":22,"group":"lab","rdp":{"port":3389,"mode":"delegation"}}"#
+            )
+            .is_ok()
+        );
+        for bad in [
+            // Neither SSH nor RDP.
+            r#"{"name":"w","host":"h","port":22,"group":"lab"}"#.to_owned(),
+            r#"{"name":"w","host":"h","port":22,"group":"lab","rdp":{"port":0,"mode":"delegation"}}"#.to_owned(),
+            r#"{"name":"w","host":"h","port":22,"group":"lab","rdp":{"port":3389,"mode":"none"}}"#.to_owned(),
+            r#"{"name":"w","host":"h","port":22,"group":"lab","rdp":{"port":3389,"mode":"delegation","target_name":"-w"}}"#.to_owned(),
+            format!(r#"{{"name":"w","host":"h","port":22,"group":"lab","rdp":{{"port":3389,"mode":"delegation","certificate_sha256":"{}"}}}}"#, "AB".repeat(32)),
+        ] {
+            assert!(NewResource::parse(bad.as_bytes()).is_err(), "{bad}");
+        }
+        for m in [RdpMode::Delegation, RdpMode::RestrictedAdmin] {
+            assert_eq!(RdpMode::parse(m.as_str()), Some(m));
+        }
         for bad in [
             br#"{"name":"Srv","host":"h","port":22,"group":"lab","ssh_host_key":"k"}"#.as_slice(),
             br#"{"name":"srv","host":"a b","port":22,"group":"lab","ssh_host_key":"k"}"#,
@@ -775,6 +909,12 @@ mod tests {
                 port: 22,
                 group: "lab".into(),
                 host_key_pinned: true,
+                rdp: Some(ResourceRdp {
+                    port: 3389,
+                    target_name: Some("srv-lab01.corp.example".into()),
+                    certificate_sha256: None,
+                    mode: RdpMode::Delegation,
+                }),
                 accounts: vec!["root".into()],
             }],
             account_groups: vec![AccountGroupItem {

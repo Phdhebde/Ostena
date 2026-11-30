@@ -495,6 +495,38 @@ impl GrantKey {
 /// included).
 pub const MAX_RDP_PARAMS: usize = 32 * 1024;
 
+/// What the core sends of an RDP session in `SessionParams.rdp`
+/// (ADR-0019): the driver of the Windows agent reads it as its
+/// `RdpSessionParams`, which also admits a profile and a licence the core
+/// does not keep yet. The core does not link the driver: this is its own
+/// form of the same JSON object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RdpTargetParams {
+    /// Account on the target: `user`, `DOMAIN\user` or `user@realm`.
+    pub account: String,
+    /// DNS name of the target, when the inventory has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
+    /// Pinned SHA-256 of the DER certificate of the target, lower-case hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_sha256: Option<String>,
+    /// Authentication mode.
+    pub mode: ostena_common::api::portal::RdpMode,
+    /// Desktop width asked by the portal.
+    pub width: u16,
+    /// Desktop height.
+    pub height: u16,
+}
+
+impl RdpTargetParams {
+    /// The JSON object of `SessionParams.rdp`.
+    pub fn to_value(&self) -> serde_json::Value {
+        // A struct of strings and integers always serializes.
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+    }
+}
+
 /// The RDP parameters of session parameters: a bounded JSON object for RDP,
 /// nothing otherwise.
 fn rdp_session_fields(
