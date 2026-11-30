@@ -120,7 +120,7 @@ groups = [{{ claim = "g-admins", group = "admins" }}]
         key_file.display()
     ))
     .unwrap();
-    let provider = SamlProvider::new(&config).unwrap();
+    let provider = SamlProvider::new(&config, None).unwrap();
     let providers = Arc::new(SamlProviders::from_providers(vec![Arc::new(provider)]));
 
     let pki = TestPki::new("web-saml").unwrap();

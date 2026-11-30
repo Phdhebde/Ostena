@@ -380,3 +380,51 @@ fn reseal_gives_new_shares_and_retires_the_old_ones() {
     assert!(!sign(&a, [&old[0], &old[1]], "old.pem").status.success());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `ca key new --certificate-out`: the key and a self-signed certificate of
+/// it, for a SAML provider; the name is required with the file.
+#[test]
+fn key_new_writes_a_self_signed_certificate_on_demand() {
+    let dir = temp("saml-cert");
+    let cert = dir.join("saml.pem");
+    let out = ostena(
+        &[
+            "ca",
+            "key",
+            "new",
+            "--key-out",
+            s(&dir.join("saml.key")),
+            "--public-out",
+            s(&dir.join("saml.pub")),
+            "--certificate-out",
+            s(&cert),
+            "--certificate-name",
+            "Ostena SAML",
+        ],
+        "",
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pem = std::fs::read_to_string(&cert).unwrap();
+    assert!(pem.starts_with("-----BEGIN CERTIFICATE-----"));
+    let out = ostena(
+        &[
+            "ca",
+            "key",
+            "new",
+            "--key-out",
+            s(&dir.join("other.key")),
+            "--public-out",
+            s(&dir.join("other.pub")),
+            "--certificate-out",
+            s(&dir.join("other.pem")),
+        ],
+        "",
+    );
+    assert!(!out.status.success());
+    assert!(!dir.join("other.key").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
