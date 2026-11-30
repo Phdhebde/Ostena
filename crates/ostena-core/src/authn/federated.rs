@@ -6,10 +6,10 @@
 use std::net::{IpAddr, SocketAddr};
 
 use ostena_audit::{EventKind, Outcome, field};
-use ostena_common::api::web::Channel;
-use ostena_common::secret::SecretString;
+use ostena_common::api::web::{Channel, SecondProof};
 use ostena_tunnel::Uuid;
 
+use super::webauthn::Refusal;
 use super::{
     Attempt, Cause, Failure, Opened, Opening, PgAuthenticator, Success, enrolled, lock_user,
     user_event,
@@ -51,7 +51,7 @@ pub(crate) struct SecondFactor<'a> {
     pub session: Uuid,
     pub user: Uuid,
     pub name: &'a str,
-    pub totp: &'a SecretString,
+    pub proof: SecondProof<'a>,
     pub cookie_sha256: [u8; 32],
     pub peer: SocketAddr,
 }
@@ -233,9 +233,15 @@ impl PgAuthenticator {
             return Err(self.refuse(tx, cause, &attempt).await);
         };
         let last_step = u64::try_from(row.totp_last_step).unwrap_or(0);
-        let step = match self.check_code(f.user, algorithm, &sealed, f.totp, now, last_step) {
-            Ok(step) => step,
-            Err(cause) => {
+        let checked = self
+            .check_second(&mut tx, f.user, f.proof, (algorithm, &sealed, last_step), now)
+            .await?;
+        let (step, second_factor) = match checked {
+            Ok(done) => done,
+            Err(Refusal::Cloned(credential)) => {
+                return Err(self.disable_cloned(tx, &attempt, credential).await);
+            }
+            Err(Refusal::Count(cause)) => {
                 let failures = self.failures_after(row.failed_attempts, row.last_failure_at, now);
                 self.count_failure(tx, &attempt, cause, failures, now)
                     .await?;
@@ -249,6 +255,7 @@ impl PgAuthenticator {
                 cookie_sha256: f.cookie_sha256,
             },
             step,
+            second_factor,
             rehash: None,
             peer: f.peer,
             now,
@@ -264,8 +271,8 @@ impl PgAuthenticator {
         mut tx: Tx<'_>,
         user: Uuid,
         (peer, now): (SocketAddr, u64),
-        session: Uuid,
-        cookie_sha256: [u8; 32],
+        (session, cookie_sha256): (Uuid, [u8; 32]),
+        second_factor: &'static str,
     ) -> Result<Opened, Failure> {
         let current = sqlx::query!(
             r#"SELECT w.second_factor_pending, w.identity_source AS "identity_source!",
@@ -317,7 +324,7 @@ impl PgAuthenticator {
                 .text(field::SOURCE, current.source)
                 .text(field::CHANNEL, Channel::Web.as_str())
                 .text(field::IDENTITY_SOURCE, current.identity_source.as_str())
-                .text(field::SECOND_FACTOR, "totp");
+                .text(field::SECOND_FACTOR, second_factor);
         }
         self.commit_granting(tx, event).await?;
         tracing::info!(

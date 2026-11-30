@@ -102,6 +102,17 @@ pub enum Handler {
     BackchannelLogout,
     /// The second factor of a session opened by a provider.
     SecondFactor,
+    /// The options of a WebAuthn assertion, its challenge bound to the
+    /// browser.
+    WebAuthnChallenge,
+    /// The options of a WebAuthn registration.
+    WebAuthnCreation,
+    /// Registers a WebAuthn authenticator.
+    WebAuthnRegister,
+    /// The WebAuthn authenticators of the user.
+    WebAuthnList,
+    /// Removes a WebAuthn authenticator.
+    WebAuthnDisable,
 }
 
 /// One route.
@@ -282,6 +293,45 @@ pub static ROUTES: &[Route] = &[
         Access::Session,
         Handler::SecondFactor,
     ),
+    route(
+        Verb::Post,
+        "/api/v1/webauthn/challenge",
+        Access::Public,
+        Handler::WebAuthnChallenge,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/webauthn/credentials",
+        Access::Session,
+        Handler::WebAuthnList,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/webauthn/credentials/challenge",
+            Access::Session,
+            Handler::WebAuthnCreation,
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/webauthn/credentials",
+            Access::Session,
+            Handler::WebAuthnRegister,
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Delete,
+            "/api/v1/webauthn/credentials/{id}",
+            Access::Session,
+            Handler::WebAuthnDisable,
+        )
+    },
 ];
 
 /// The typed parameters of a matched path.
