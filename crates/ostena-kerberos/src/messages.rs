@@ -64,6 +64,7 @@ impl PrincipalName {
         })
     }
 
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn encode(&self) -> Vec<u8> {
         let names: Vec<Vec<u8>> = self
             .components
@@ -138,6 +139,7 @@ impl<'a> Ticket<'a> {
         })
     }
 
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn encode(&self) -> Vec<u8> {
         tlv(
             app(1),
@@ -189,6 +191,7 @@ impl<'a> ApReq<'a> {
         })
     }
 
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn encode(&self) -> Vec<u8> {
         tlv(
             app(14),
@@ -207,6 +210,7 @@ impl<'a> ApReq<'a> {
 }
 
 /// A 32-bit `BIT STRING`.
+#[cfg(any(test, feature = "testing"))]
 pub(crate) fn write_flags(flags: u32) -> Vec<u8> {
     let mut content = vec![0u8];
     content.extend_from_slice(&flags.to_be_bytes());
