@@ -58,7 +58,8 @@ async fn an_unreachable_server_is_skipped() {
     let up = pki.serve(true, |_, _| Reply::Accept).await;
     let c = client(&pki, &[down, silent, up], Duration::from_millis(500));
     assert_eq!(c.verify("x", &code("1")).await, Ok(Verdict::Accept));
-    let c = client(&pki, &[down], Duration::from_millis(500));
+    // Windows retries a refused connection for about 2 s before failing.
+    let c = client(&pki, &[down], Duration::from_secs(10));
     assert!(matches!(
         c.verify("x", &code("1")).await,
         Err(RadiusError::Unreachable(_))
