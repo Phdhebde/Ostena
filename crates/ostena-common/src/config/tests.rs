@@ -2426,3 +2426,92 @@ fn kerberos_rules() {
     let text = format!("{IDENTITY}{KERBEROS}allow_ntlm = true\n");
     assert!(Config::from_toml_str(&format!("{CORE}{text}")).is_err());
 }
+
+const RADIUS: &str = r#"
+[[core.identity.radius]]
+name = "otp"
+directories = ["corp"]
+servers = ["radsec://otp1.corp.example", "radsec://[2001:db8::5]:2084"]
+ca_bundle = "/etc/ostena/otp-ca.pem"
+certificate = "/etc/ostena/otp-client.pem"
+private_key = { credential = "otp-client.key" }
+"#;
+
+#[test]
+fn radius_sources_are_read_with_safe_defaults() {
+    let c = core_with(&format!("{IDENTITY}{RADIUS}"));
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    assert_eq!(c.tolerated(), Vec::new());
+    let identity = c.core.unwrap().identity.unwrap();
+    let source = &identity.radius[0];
+    assert_eq!(source.timeout_secs, 5);
+    assert_eq!(source.nas_identifier, "ostena");
+    assert_eq!(
+        RadsecServer::parse(&source.servers[0]).unwrap(),
+        RadsecServer {
+            host: "otp1.corp.example".into(),
+            port: 2083
+        }
+    );
+    assert_eq!(RadsecServer::parse(&source.servers[1]).unwrap().port, 2084);
+}
+
+#[test]
+fn radius_rules() {
+    for (from, to) in [
+        ("name = \"otp\"", "name = \"OTP\""),
+        ("directories = [\"corp\"]", "directories = []"),
+        ("directories = [\"corp\"]", "directories = [\"nowhere\"]"),
+        (
+            "directories = [\"corp\"]",
+            "directories = [\"corp\", \"corp\"]",
+        ),
+        (
+            "servers = [\"radsec://otp1.corp.example\", \"radsec://[2001:db8::5]:2084\"]",
+            "servers = [\"radius://otp1.corp.example:1812\"]",
+        ),
+        (
+            "servers = [\"radsec://otp1.corp.example\", \"radsec://[2001:db8::5]:2084\"]",
+            "servers = []",
+        ),
+        (
+            "servers = [\"radsec://otp1.corp.example\", \"radsec://[2001:db8::5]:2084\"]",
+            "servers = [\"radsec://otp1.corp.example:0\"]",
+        ),
+        (
+            "private_key = { credential = \"otp-client.key\" }",
+            "private_key = { credential = \"otp-client.key\" }\ntimeout_secs = 60",
+        ),
+        (
+            "private_key = { credential = \"otp-client.key\" }",
+            "private_key = { credential = \"otp-client.key\" }\nnas_identifier = \"a b\"",
+        ),
+        (
+            "private_key = { credential = \"otp-client.key\" }",
+            "private_key = { credential = \"otp-client.key\" }\nserver_name = \"x/y\"",
+        ),
+    ] {
+        let text = format!("{IDENTITY}{}", RADIUS.replace(from, to));
+        assert_eq!(
+            core_codes(&core_with(&text)),
+            vec![Code::CoreIdentity],
+            "{to}"
+        );
+    }
+    // A relative path.
+    let text = format!(
+        "{IDENTITY}{}",
+        RADIUS.replace("/etc/ostena/otp-ca.pem", "otp-ca.pem")
+    );
+    assert_eq!(core_codes(&core_with(&text)), vec![Code::RelativePath]);
+    // The same directory in two sources.
+    let text = format!(
+        "{IDENTITY}{RADIUS}{}",
+        RADIUS.replace("\"otp\"", "\"otp2\"")
+    );
+    assert_eq!(core_codes(&core_with(&text)), vec![Code::CoreIdentity]);
+    // No shared secret exists: an unknown field.
+    let text = format!("{IDENTITY}{RADIUS}secret = \"testing123\"\n");
+    assert!(Config::from_toml_str(&format!("{CORE}{text}")).is_err());
+}

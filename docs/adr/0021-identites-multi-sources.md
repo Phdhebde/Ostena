@@ -3,6 +3,7 @@
 - **Statut** : Proposé (jalon M2, PR 9, lot L3)
 - **Date** : 2026-11-26
 - **Amendement** : 2026-11-30, Kerberos SPNEGO pour le portail (PR 15b, section « Kerberos »)
+- **Amendement** : 2026-11-30, second facteur RADIUS (PR 15b, section « RADIUS »)
 - **Révision** : 2026-11-30, sources fédérées : fournisseurs OIDC et SAML 2.0, WebAuthn, second facteur selon l'attestation de la source (jalon M2, PR 15)
 
 ## Contexte
@@ -174,7 +175,7 @@ keytab = { credential = "corp-http.keytab" }
 
 - **Plusieurs royaumes**, 16 au plus, chacun avec son principal de service et **son keytab**, lu une fois au démarrage dans un `SecretBytes` (*credential* systemd, ou fichier lisible du seul service : `CFG-P020` sinon). Le royaume qui accepte est celui que nomme le ticket (royaume et principal de service).
 - **Rattachement** : chaque royaume est lié à une source LDAPS (`directory`). Le client `jdupont@CORP.EXAMPLE` est l'utilisateur `corp/jdupont` : le core le lit dans l'annuaire avec le compte de service (création, mise à jour, désactivation, groupes, comme à une connexion par mot de passe), **sans liaison**. Un compte désactivé dans l'annuaire, hors des groupes ou inconnu est refusé même avec un ticket valide, et la coupure en moins de 60 s s'applique aux sessions ouvertes ainsi. Un royaume sans annuaire n'existe pas : le core n'aurait aucun moyen de savoir qu'un compte est désactivé avant l'expiration du ticket (10 h).
-- **Second facteur** : TOTP, comme pour le mot de passe (le second facteur venu d'une autre source est l'affaire de la PR 15 et de RADIUS, PR 15b-b).
+- **Second facteur** : celui de l'utilisateur, comme pour le mot de passe : TOTP, ou code RADIUS si son annuaire est servi par une source RADIUS (section suivante).
 - **NTLM refusé**, brut (`NTLMSSP`) ou proposé en premier dans SPNEGO (`KRB-E002`). Le core n'accepte qu'un `NegTokenInit` dont le **premier** mécanisme est Kerberos (OID standard ou celui des clients Windows) avec son jeton optimiste, ou un jeton Kerberos nu ; il ne demande jamais de second aller-retour.
 - **Contrôles** (RFC 4120 § 3.2.3) : royaume et principal de service ; type de chiffrement et version de clé (`kvno`) présents dans le keytab ; ticket déchiffré et intègre, ni marqué invalide, ni expiré, ni pas encore valide (tolérance d'horloge, 5 min par défaut) ; clé de session d'un type admis ; authentifiant déchiffré, au nom du client du ticket, dans la tolérance d'horloge, avec la somme GSS (`0x8003`) ; authentifiant jamais vu (**cache anti-rejeu** en mémoire, 65 536 entrées au plus, chaque entrée gardée deux fois la tolérance) ; royaume du client admis (`client_realms`) ; client d'un seul composant (un utilisateur, pas un service) dont le nom en minuscules est un identifiant valide.
 - **Authentification mutuelle** : si le client la demande, la réponse `200` porte `WWW-Authenticate: Negotiate <NegTokenResp>` avec l'`AP-REP` (`ctime`, `cusec`, numéro de séquence aléatoire, chiffré par la clé de session).
@@ -321,6 +322,52 @@ Second facteur au même titre que le TOTP : enregistrement d'authentificateurs d
 | `CFG-P025` | un fournisseur admet des assertions RSA, écart proposé, journalisé à chaque démarrage (ADR-0009) |
 | `CFG-P026` | parcours SAML initié par l'IdP sans justification, refusé en production ; avec elle, journalisé à chaque démarrage |
 
+### RADIUS : second facteur (amendement du 2026-11-30, PR 15b)
+
+Beaucoup de clients ont déjà un serveur d'OTP (jetons matériels, application mobile, notification) joignable en RADIUS. Pour les utilisateurs des annuaires qu'une source RADIUS sert, le core lui confie le **second facteur** : le code saisi à la place du code TOTP lui est envoyé, et son verdict décide. Le premier facteur ne change pas (mot de passe de l'annuaire ou ticket Kerberos).
+
+```toml
+[[core.identity.radius]]
+name = "otp"
+directories = ["corp"]                           # annuaires dont les utilisateurs passent par RADIUS
+servers = ["radsec://otp1.corp.example", "radsec://otp2.corp.example:2083"]
+ca_bundle = "/etc/ostena/otp-ca.pem"             # seule confiance pour les serveurs
+certificate = "/etc/ostena/otp-client.pem"       # certificat présenté par le core (TLS mutuel)
+private_key = { credential = "otp-client.key" }
+# server_name = "otp.corp.example"               # nom vérifié, défaut : l'hôte de chaque serveur
+# nas_identifier = "ostena"
+# timeout_secs = 5                               # par serveur, 1 à 30
+```
+
+- **RADIUS/1.1 (RFC 9765) sur `RadSec` (RFC 6614), et rien d'autre.** TLS 1.3 sur le profil figé du tunnel (`SecP256r1MLKEM768`, ECDSA P-256, AES-256-GCM, ni reprise ni 0-RTT), comme l'export syslog : c'est au serveur de s'adapter. Le core présente toujours son certificat (RFC 6614 § 2.3) et n'offre que l'ALPN `radius/1.1` ; un serveur qui ne le choisit pas est refusé (`RAD-E003`). Il n'y a donc **ni secret partagé, ni MD5** : pas d'authentificateur de réponse, pas d'obscurcissement de `User-Password` (envoyé en clair dans TLS, RFC 9765 § 5.1), pas de `Message-Authenticator` (jamais envoyé, ignoré s'il est reçu, § 5.2). L'attaque BlastRADIUS (contrefaçon de l'authentificateur MD5) n'a rien à contrefaire, et TLS protège l'intégrité de chaque paquet.
+- **RADIUS classique (UDP, MD5) n'existe pas** dans le core : une adresse doit être `radsec://` (`CFG-V020` sinon, en tout mode), et le champ `secret` est inconnu. L'admettre serait un nouvel écart cryptographique (MD5), non décidé (ADR-0009).
+- **Requête** : `Access-Request` avec `User-Name` (l'identifiant de l'utilisateur dans son annuaire, `jdupont`), `User-Password` (le code), `NAS-Identifier` ; un jeton aléatoire de 32 bits, que la réponse doit reprendre. Une connexion TLS par requête : aucun état entre deux connexions, une poignée de main de quelques millisecondes face à un budget de connexion en secondes.
+- **Verdict** : `Access-Accept` valide le second facteur ; `Access-Reject` est un code faux, compté comme un échec du compte (verrouillage après `max_failures`) ; `Access-Challenge` n'est pas pris en charge (`RAD-E005`, refus non compté). Un serveur injoignable, muet dans le délai ou sans RADIUS/1.1 laisse la place au suivant ; une réponse mal formée ou `Protocol-Error` est finale. Quand aucun serveur ne décide, la connexion est refusée (`AUTH-E001`) **sans compter d'échec** : la panne n'est pas celle de l'utilisateur.
+- **Ordre** : le code part vers RADIUS seulement quand le premier facteur tient (mot de passe lié à l'annuaire, ou ticket accepté et compte actif), hors de toute transaction et de tout créneau de hachage. Le verrouillage et l'état du compte sont ensuite vérifiés sous verrou, comme pour le TOTP ; un compte verrouillé est refusé même si RADIUS accepte, sans que la réponse le distingue.
+- **Pas d'enrôlement** : un utilisateur servi par RADIUS n'a pas besoin de TOTP ; sa ligne `user_credential` (sans secret) est créée à la première tentative pour porter les compteurs d'échec. Un TOTP enrôlé auparavant est ignoré tant que la source RADIUS le sert.
+- **Comptes locaux** : toujours TOTP. Une source RADIUS ne sert que des annuaires (16 sources au plus, un annuaire dans une source au plus, 8 serveurs par source).
+
+**Choix d'implémentation : une crate maison, `ostena-radius`.** Codec de paquets RADIUS/1.1 (longueurs strictes, 4 096 octets au plus), client asynchrone sur `tokio-rustls` avec la configuration TLS d'`ostena-crypto::tls::radius`, aucune dépendance nouvelle. Une cible de fuzzing, `radius_packet`, avec un corpus rejoué en test, et un serveur `RadSec` de test (fonctionnalité `testing`). Les crates RADIUS existantes implémentent RADIUS classique (MD5) et non RADIUS/1.1.
+
+**RADIUS comme source d'identités** (premier facteur, attributs de groupe) : non retenu. Un serveur RADIUS ne permet ni de lire un utilisateur hors connexion ni de savoir qu'il est désactivé : la coupure en moins de 60 s (ADR-0021) n'y aurait pas de prise. Les utilisateurs restent ceux d'un annuaire LDAPS.
+
+**Événements d'audit.** `login.succeeded` porte `second_factor` (`totp` ou `radius`), pour les canaux `cli` et `web`. Un code refusé donne `login.refused` avec la raison « code refusé par le serveur RADIUS » ; un serveur qui ne décide pas, la raison et le code `RAD-…`. Le journal porte `login.radius_unavailable` avec le code et le serveur.
+
+| Code | Sens |
+|---|---|
+| `RAD-E001` | réponse mal formée, autre jeton ou code inattendu |
+| `RAD-E002` | aucun serveur joignable (TCP, TLS, certificat) |
+| `RAD-E003` | le serveur ne propose pas RADIUS/1.1 |
+| `RAD-E004` | pas de réponse dans le délai |
+| `RAD-E005` | `Access-Challenge`, non pris en charge |
+| `RAD-E006` | `Protocol-Error` du serveur |
+| `RAD-E007` | réglages inutilisables (au démarrage) |
+| `RAD-E008` | requête impossible : nom ou code vide ou trop long (128 octets) |
+
+**Tests.** Serveur `RadSec` de test : verdicts, repli sur le serveur suivant (fermé, muet), RADIUS classique refusé, réponse finale mal formée, autre jeton, `Protocol-Error`, autre autorité, poignée de main du profil (TLS mutuel, ALPN, clé RSA refusée). Sur PostgreSQL avec l'annuaire de test : `corp/mmartin`, sans TOTP, se connecte avec son mot de passe et un code accepté ; mot de passe faux sans requête RADIUS, code refusé compté, défi refusé sans être compté, `second_factor = radius` dans l'audit.
+
+**Reste à prouver.** Aucun serveur RADIUS/1.1 n'était disponible pour un test réel (FreeRADIUS 3.2.5 installé sur le poste de développement ne connaît pas RFC 9765, et son OpenSSL n'offre pas `SecP256r1MLKEM768`). L'interopérabilité est à vérifier au laboratoire avec un serveur qui implémente RADIUS/1.1 sur TLS 1.3 avec le groupe hybride.
+
 ## Conséquences
 
 - Le bastion se branche sur plusieurs annuaires sans fusionner leurs comptes. Les comptes locaux restent le recours quand les annuaires tombent.
@@ -332,3 +379,4 @@ Second facteur au même titre que le TOTP : enregistrement d'authentificateurs d
 - Les utilisateurs fédérés ne sont relus qu'à leur connexion : sans synchronisation, un compte supprimé chez le fournisseur garde ses sessions ouvertes jusqu'à leur fin, sauf déconnexion propagée. Rattacher une source fédérée à un annuaire synchronisé (même `external_id`) est une évolution possible.
 - Les groupes du core existent avant la décision d'accès qui les lira (PR 10).
 - **Kerberos** (amendement du 2026-11-30) : l'authentification unique du portail repose sur un accepteur maison de moins de 2 000 lignes, tests et KDC simulé compris, fuzzé, sans dépendance nouvelle. Elle exige des tickets RFC 8009 : Active Directory n'en délivre pas, et son admission est une décision d'écart cryptographique laissée ouverte (ADR-0009).
+- **RADIUS** (amendement du 2026-11-30) : second facteur confié aux serveurs d'OTP des clients, en RADIUS/1.1 sur `RadSec` seulement, sans écart. Les serveurs qui ne parlent que RADIUS classique (UDP, MD5) ou TLS sans groupe hybride ne sont pas joignables ; les admettre serait un écart à décider (ADR-0009).
