@@ -44,6 +44,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::cliprdr::{Clipboard, ClipboardPolicy};
 use crate::connect::PhaseMeasure;
 use crate::connect::{ConnectParams, ConnectReport, establish};
 use crate::credssp::{Authentication, Kdcs, Mechanism};
@@ -273,6 +274,9 @@ pub struct Graphics {
     pub link: BrowserLink,
     /// Sees the validated pipeline (the recording, PR 14).
     pub observer: Option<Box<dyn GraphicsObserver>>,
+    /// The clipboard the functions of the right allow (ADR-0019 section
+    /// 11): served only with a [`crate::session::ClipboardLink`] in `link`.
+    pub clipboard: ClipboardPolicy,
 }
 
 impl std::fmt::Debug for Graphics {
@@ -281,17 +285,27 @@ impl std::fmt::Debug for Graphics {
             .field("decoder", &self.decoder)
             .field("avc444", &self.avc444)
             .field("observer", &self.observer.is_some())
+            .field("clipboard", &self.clipboard)
             .finish_non_exhaustive()
     }
 }
 
 impl Graphics {
-    fn pipeline(self) -> (Egfx, BrowserLink) {
+    /// Whether the clipboard is served: a direction allowed and a link to
+    /// the browser for it.
+    fn serves_clipboard(&self) -> bool {
+        self.clipboard.any() && self.link.clipboard.is_some()
+    }
+
+    fn pipeline(self, label: &str) -> (Egfx, BrowserLink, Option<Clipboard>) {
+        let clipboard = self
+            .serves_clipboard()
+            .then(|| Clipboard::new(self.clipboard, label));
         let mut egfx = Egfx::new(self.decoder, self.avc444);
         if let Some(observer) = self.observer {
             egfx.set_observer(observer);
         }
-        (egfx, self.link)
+        (egfx, self.link, clipboard)
     }
 }
 
@@ -454,6 +468,10 @@ impl RdpDriver {
             license: session.license,
             label: params.label,
             graphics: params.graphics.is_some(),
+            clipboard: params
+                .graphics
+                .as_ref()
+                .is_some_and(Graphics::serves_clipboard),
         })
     }
 }
@@ -618,8 +636,10 @@ impl Driver for RdpDriver {
         let mut params = params;
         let graphics = params.graphics.take();
         let wants_graphics = graphics.is_some();
+        let wants_clipboard = graphics.as_ref().is_some_and(Graphics::serves_clipboard);
         let planned = self.plan(target, params).and_then(|mut planned| {
             planned.graphics = wants_graphics;
+            planned.clipboard = wants_clipboard;
             let cleanup = self.cleanup(target, &session, &label)?;
             Ok((planned, cleanup))
         });
@@ -721,10 +741,13 @@ impl RdpConnection {
         } = established;
         let mut session_loop = SessionLoop::new(transport, result);
         if let Some(graphics) = graphics {
-            let (egfx, link) = graphics.pipeline();
+            let (egfx, link, clipboard) = graphics.pipeline(&label);
             session_loop = session_loop.with_graphics(egfx, link).inspect_err(|e| {
                 log_failure(&label, e);
             })?;
+            if let Some(clipboard) = clipboard {
+                session_loop = session_loop.with_clipboard(clipboard);
+            }
         }
         let (inputs, input_rx) = mpsc::channel(INPUT_QUEUE);
         let (stop, stop_rx) = watch::channel(false);

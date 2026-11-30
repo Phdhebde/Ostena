@@ -63,6 +63,10 @@ pub struct ConnectParams {
     /// and joins `drdynvc` (ADR-0019 section 5). False for a native client
     /// and for the probes.
     pub graphics: bool,
+    /// The functions of the right allow the clipboard: `cliprdr` is
+    /// declared (browser sessions only, ADR-0019 section 11). Without it,
+    /// the target is never offered the channel.
+    pub clipboard: bool,
 }
 
 impl std::fmt::Debug for ConnectParams {
@@ -73,6 +77,7 @@ impl std::fmt::Debug for ConnectParams {
             .field("desktop", &self.desktop)
             .field("label", &self.label)
             .field("graphics", &self.graphics)
+            .field("clipboard", &self.clipboard)
             .finish_non_exhaustive()
     }
 }
@@ -229,7 +234,8 @@ fn millis(d: std::time::Duration) -> u64 {
 }
 
 /// The connector configuration: NLA only, no password (CredSSP carries the
-/// credentials), no channel but `drdynvc` for the graphics, no compression, no audio, no multitransport.
+/// credentials), no channel but `drdynvc` for the graphics and `cliprdr`
+/// when the right allows the clipboard, no compression, no audio, no multitransport.
 fn connector_config(params: &ConnectParams, licenses: Arc<Licenses>) -> Config {
     Config {
         desktop_size: params.desktop,
@@ -346,6 +352,29 @@ struct Observed {
     removed: u32,
 }
 
+/// Declares the static channels of a browser session: DRDYNVC, and
+/// `cliprdr` only with a clipboard function (refused by default).
+fn declare_channels(
+    connector: &mut ClientConnector,
+    params: &ConnectParams,
+) -> Result<(), RdpError> {
+    if !params.graphics {
+        return Ok(());
+    }
+    // One processor type for every declared channel: each instance is
+    // attached under its own key (a typed attach would replace it).
+    let mut names = vec![DRDYNVC];
+    if params.clipboard {
+        names.push(crate::cliprdr::CHANNEL);
+    }
+    for name in names {
+        if !connector.attach_dynamic_static_channel(Declared::new(name)?) {
+            return Err(RdpError::Params(format!("canal statique « {name} »")));
+        }
+    }
+    Ok(())
+}
+
 /// Runs the whole sequence towards `addr`.
 ///
 /// # Errors
@@ -369,9 +398,7 @@ pub async fn establish(addr: SocketAddr, params: ConnectParams) -> Result<Establ
     let licenses = Licenses::new(params.license.clone());
     let mut connector =
         ClientConnector::new(connector_config(&params, licenses.clone()), client_addr);
-    if params.graphics {
-        connector = connector.with_static_channel(Declared::new(DRDYNVC)?);
-    }
+    declare_channels(&mut connector, &params)?;
     let restricted_admin = params.auth.restricted_admin;
     let mut observed = Observed::default();
     let mut buf = WriteBuf::new();
@@ -531,7 +558,7 @@ fn observe(
     let early = server.as_ref().map_or(0, |s| s.early_capabilities);
     let mut static_channels: Vec<(String, u16)> = result
         .static_channels
-        .iter()
+        .iter_by_key()
         .filter_map(|(_, channel)| {
             let name = channel.channel_name();
             let id = result

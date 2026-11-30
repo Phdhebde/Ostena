@@ -9,6 +9,7 @@
 pub mod bitmap;
 pub mod browser;
 pub mod channels;
+pub mod cliprdr;
 pub mod connect;
 pub mod credssp;
 pub mod drdynvc;

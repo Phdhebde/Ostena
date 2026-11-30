@@ -100,7 +100,15 @@ pub enum Script {
     /// `AVC420` frames, each after the acknowledgement of the previous
     /// one, counts the inputs, then logs off.
     Graphics,
+    /// Offers `drdynvc` and `cliprdr`; on `cliprdr`, Monitor Ready, then
+    /// copies [`TARGET_TEXT`] (text and an image), serves it when asked,
+    /// pastes what the client offers ([`Options::clipboard_paste`]), and
+    /// logs off at the first fast-path input.
+    Clipboard,
 }
+
+/// The text the clipboard script copies on the target.
+pub const TARGET_TEXT: &str = "Get-Service | Where Status -eq 'Running' ✓";
 
 /// Frames the graphics script sends.
 pub const GRAPHICS_FRAMES: u32 = 3;
@@ -120,6 +128,9 @@ pub struct Options {
     pub script: Script,
     /// Announce `RESTRICTED_ADMIN_MODE_SUPPORTED`.
     pub restricted_admin: bool,
+    /// The clipboard script waits for a text of the client to paste before
+    /// it logs off.
+    pub clipboard_paste: bool,
 }
 
 impl Default for Options {
@@ -128,6 +139,7 @@ impl Default for Options {
             misbehave: Misbehave::None,
             script: Script::Logoff,
             restricted_admin: false,
+            clipboard_paste: false,
         }
     }
 }
@@ -163,6 +175,16 @@ pub struct Seen {
     pub frame_acks: Vec<u32>,
     /// Fast-path input frames received.
     pub fast_path_inputs: Vec<Vec<u8>>,
+    /// The client joined `cliprdr`.
+    pub cliprdr_joined: bool,
+    /// The general capability flags of the client on `cliprdr`.
+    pub clipboard_caps: Option<u32>,
+    /// The formats of each Format List of the client.
+    pub clipboard_offers: Vec<Vec<u32>>,
+    /// The formats the client requested from the target.
+    pub clipboard_requests: Vec<u32>,
+    /// The text the target pasted from the client.
+    pub clipboard_pasted: Option<String>,
 }
 
 /// A running target.
@@ -422,8 +444,15 @@ fn serve(
         SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX
     };
     let mut acceptor = Acceptor::new(security, size, capabilities(size), None);
-    if options.script == Script::Graphics {
-        acceptor.attach_static_channel(Declared::new(DRDYNVC).unwrap());
+    if matches!(options.script, Script::Graphics | Script::Clipboard) {
+        assert!(acceptor.attach_dynamic_static_channel(Declared::new(DRDYNVC).unwrap()));
+    }
+    if options.script == Script::Clipboard {
+        assert!(
+            acceptor.attach_dynamic_static_channel(
+                Declared::new(ostena_rdp::cliprdr::CHANNEL).unwrap()
+            )
+        );
     }
     let mut buf = WriteBuf::new();
 
@@ -623,6 +652,21 @@ fn serve(
                 .id_of(DRDYNVC)
                 .ok_or("drdynvc non joint")?;
             graphics(stream, seen, user, drdynvc)?;
+            send(
+                stream,
+                io,
+                error_info(ProtocolIndependentCode::LogoffByUser),
+            )?;
+            stream.write_all(&ultimatum()).map_err(|e| err("fin", e))?;
+        }
+        Script::Clipboard => {
+            let cliprdr = ostena_rdp::channels::StaticChannels::from_set(&result.static_channels)
+                .id_of(ostena_rdp::cliprdr::CHANNEL);
+            seen.cliprdr_joined = cliprdr.is_some();
+            match cliprdr {
+                Some(id) => clipboard(stream, seen, user, id, options.clipboard_paste)?,
+                None => wait_input(stream, seen)?,
+            }
             send(
                 stream,
                 io,
@@ -831,6 +875,195 @@ fn graphics(stream: &mut Stream, seen: &mut Seen, user: u16, drdynvc: u16) -> Re
         match next_gfx(stream, seen)? {
             GfxPdu::FrameAcknowledge(ack) => seen.frame_acks.push(ack.frame_id),
             other => return Err(format!("acquittement attendu : {other:?}")),
+        }
+    }
+    Ok(())
+}
+
+/// Whether `frame` is a fast-path input frame of the client.
+fn is_fast_path(frame: &[u8]) -> bool {
+    frame.first().is_some_and(|b| b.trailing_zeros() >= 2)
+}
+
+/// Reads until a fast-path input frame of the client.
+fn wait_input(stream: &mut Stream, seen: &mut Seen) -> Result<(), String> {
+    loop {
+        let frame = stream.read_frame().map_err(|e| err("entrée", e))?;
+        if is_fast_path(&frame) {
+            seen.fast_path_inputs.push(frame);
+            return Ok(());
+        }
+    }
+}
+
+/// Sends one clipboard PDU on channel `to.1`, from user `to.0`.
+fn cliprdr_send(
+    stream: &mut Stream,
+    to: (u16, u16),
+    pdu: &ironrdp_cliprdr::pdu::ClipboardPdu<'_>,
+) -> Result<(), String> {
+    let message = encode_vec(pdu).unwrap();
+    let mut chunk = encode_vec(&ChannelPduHeader {
+        length: u32::try_from(message.len()).unwrap(),
+        flags: ChannelControlFlags::FLAG_FIRST | ChannelControlFlags::FLAG_LAST,
+    })
+    .unwrap();
+    chunk.extend_from_slice(&message);
+    let frame = X224(McsMessage::SendDataIndication(SendDataIndication {
+        initiator_id: to.0,
+        channel_id: to.1,
+        user_data: Cow::Owned(chunk),
+    }));
+    stream
+        .write_all(&encode_vec(&frame).unwrap())
+        .map_err(|e| err("cliprdr", e))
+}
+
+/// The next complete clipboard message of the client on channel `id`, or
+/// a fast-path input (`None`).
+fn cliprdr_next(
+    stream: &mut Stream,
+    seen: &mut Seen,
+    id: u16,
+    pending: &mut Vec<u8>,
+) -> Result<Option<Vec<u8>>, String> {
+    loop {
+        let frame = stream.read_frame().map_err(|e| err("cliprdr", e))?;
+        if is_fast_path(&frame) {
+            seen.fast_path_inputs.push(frame);
+            return Ok(None);
+        }
+        let Ok(X224(McsMessage::SendDataRequest(data))) = decode::<X224<McsMessage<'_>>>(&frame)
+        else {
+            continue;
+        };
+        if data.channel_id != id || data.user_data.len() < 8 {
+            continue;
+        }
+        let header: ChannelPduHeader = decode(&data.user_data[..8]).unwrap();
+        pending.extend_from_slice(&data.user_data[8..]);
+        if header.flags.contains(ChannelControlFlags::FLAG_LAST) {
+            return Ok(Some(std::mem::take(pending)));
+        }
+    }
+}
+
+/// The format identifiers of a Format List.
+fn cliprdr_formats(list: &ironrdp_cliprdr::pdu::FormatList<'_>) -> Vec<u32> {
+    list.get_formats(true)
+        .unwrap()
+        .iter()
+        .map(|f| f.id().value())
+        .collect()
+}
+
+/// The clipboard script ([`Script::Clipboard`]) on channel `id`.
+fn clipboard(
+    stream: &mut Stream,
+    seen: &mut Seen,
+    user: u16,
+    id: u16,
+    paste: bool,
+) -> Result<(), String> {
+    use ironrdp_cliprdr::pdu::{
+        Capabilities, ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags,
+        ClipboardPdu, ClipboardProtocolVersion, FormatDataRequest, FormatDataResponse, FormatList,
+    };
+
+    let mut pending: Vec<u8> = Vec::new();
+
+    cliprdr_send(
+        stream,
+        (user, id),
+        &ClipboardPdu::Capabilities(Capabilities::new(
+            ClipboardProtocolVersion::V2,
+            ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES
+                | ClipboardGeneralCapabilityFlags::STREAM_FILECLIP_ENABLED,
+        )),
+    )?;
+    cliprdr_send(stream, (user, id), &ClipboardPdu::MonitorReady)?;
+    // The capabilities and the first Format List of the client.
+    loop {
+        let Some(message) = cliprdr_next(stream, seen, id, &mut pending)? else {
+            return Err("entrée avant la liste de formats".into());
+        };
+        match decode::<ClipboardPdu<'_>>(&message).map_err(|e| err("cliprdr", e))? {
+            ClipboardPdu::Capabilities(c) => seen.clipboard_caps = Some(c.flags().bits()),
+            ClipboardPdu::FormatList(list) => {
+                seen.clipboard_offers.push(cliprdr_formats(&list));
+                break;
+            }
+            other => return Err(format!("cliprdr inattendu : {other:?}")),
+        }
+    }
+    // The user copies on the target: text and an image.
+    let list = FormatList::new_unicode(
+        &[
+            ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT),
+            ClipboardFormat::new(ClipboardFormatId::CF_DIB),
+        ],
+        true,
+    )
+    .unwrap();
+    cliprdr_send(stream, (user, id), &ClipboardPdu::FormatList(list))?;
+    let mut input = false;
+    let mut pasted = !paste;
+    let mut acked = false;
+    let mut draining = false;
+    loop {
+        if input && pasted && acked && !draining {
+            // What the client wrote right after its acknowledgement (a
+            // data request) is read before the end.
+            stream
+                .tcp
+                .set_read_timeout(Some(Duration::from_millis(300)))
+                .map_err(|e| err("cliprdr", e))?;
+            draining = true;
+        }
+        let message = match cliprdr_next(stream, seen, id, &mut pending) {
+            Ok(Some(message)) => message,
+            Ok(None) => {
+                input = true;
+                continue;
+            }
+            Err(_) if draining => break,
+            Err(e) => return Err(e),
+        };
+        match decode::<ClipboardPdu<'_>>(&message).map_err(|e| err("cliprdr", e))? {
+            ClipboardPdu::FormatListResponse(_) => acked = true,
+            ClipboardPdu::FormatDataRequest(r) => {
+                seen.clipboard_requests.push(r.format.value());
+                let data = ostena_rdp::cliprdr::encode_unicode_text(TARGET_TEXT);
+                cliprdr_send(
+                    stream,
+                    (user, id),
+                    &ClipboardPdu::FormatDataResponse(FormatDataResponse::new_data(data)),
+                )?;
+            }
+            ClipboardPdu::FormatList(list) => {
+                let offered = cliprdr_formats(&list);
+                seen.clipboard_offers.push(offered.clone());
+                cliprdr_send(
+                    stream,
+                    (user, id),
+                    &ClipboardPdu::FormatListResponse(ironrdp_cliprdr::pdu::FormatListResponse::Ok),
+                )?;
+                if offered.contains(&13) {
+                    // The user pastes on the target.
+                    cliprdr_send(
+                        stream,
+                        (user, id),
+                        &ClipboardPdu::FormatDataRequest(FormatDataRequest {
+                            format: ClipboardFormatId::CF_UNICODETEXT,
+                        }),
+                    )?;
+                }
+            }
+            ClipboardPdu::FormatDataResponse(r) if !r.is_error() => {
+                seen.clipboard_pasted = ostena_rdp::cliprdr::decode_unicode_text(r.data());
+                pasted = true;
+            }
+            _ => {}
         }
     }
     Ok(())

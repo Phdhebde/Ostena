@@ -3,16 +3,20 @@
 //! carries the dynamic channels, and the graphics channel goes through the
 //! EGFX validation before its relay to the browser.
 //!
-//! **Extension point** (channels, PR 17): a static or dynamic channel is
-//! served only when listed here — [`SERVED_DYNAMIC`] for the dynamic ones,
-//! the connector's declared channels for the static ones; anything else is
-//! refused by the target side (`NO_LISTENER`) or ignored. A new channel
-//! adds its route to [`GraphicsPipeline::feed`] and its policy check.
+//! A static or dynamic channel is served only when listed here —
+//! [`SERVED_DYNAMIC`] for the dynamic ones, the connector's declared
+//! channels for the static ones; anything else is refused by the target
+//! side (`NO_LISTENER`) or ignored. The clipboard (`cliprdr`, ADR-0019
+//! section 11) is a static channel, declared only when the functions of the
+//! right allow it, and served by [`crate::cliprdr`].
 
 use ironrdp_svc::StaticChannelSet;
 use ostena_frame::{GraphicsAck, GraphicsKind};
 
+use ostena_common::secret::SecretString;
+
 use crate::channels::{DRDYNVC, StaticChannels, encode_static};
+use crate::cliprdr::{self, ClipOutput, Clipboard, ClipboardCounters};
 use crate::drdynvc::{Drdynvc, DvcEvent};
 use crate::egfx::{self, Egfx, EgfxCounters};
 use crate::error::RdpError;
@@ -36,12 +40,24 @@ pub struct Relayed {
 }
 
 /// What a chunk gave.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Output {
     /// Frames to write to the target, already wrapped in MCS.
     pub to_target: Vec<Vec<u8>>,
     /// Messages for the browser.
     pub to_browser: Vec<Relayed>,
+    /// Text the target copied, for the clipboard of the browser.
+    pub clipboard: Option<SecretString>,
+}
+
+impl std::fmt::Debug for Output {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Output")
+            .field("to_target", &self.to_target.len())
+            .field("to_browser", &self.to_browser)
+            .field("clipboard", &self.clipboard.is_some())
+            .finish()
+    }
 }
 
 /// The channels and the graphics pipeline of one session.
@@ -53,6 +69,8 @@ pub struct GraphicsPipeline {
     dvc: Drdynvc,
     egfx: Egfx,
     opened: bool,
+    /// The clipboard and the identifier of its static channel.
+    clipboard: Option<(u16, Clipboard)>,
 }
 
 impl GraphicsPipeline {
@@ -85,7 +103,49 @@ impl GraphicsPipeline {
             dvc: Drdynvc::new(SERVED_DYNAMIC),
             egfx,
             opened: false,
+            clipboard: None,
         })
+    }
+
+    /// Serves the clipboard on the `cliprdr` channel; `false` (and nothing
+    /// served) when the target did not join it.
+    pub fn set_clipboard(&mut self, clipboard: Clipboard) -> bool {
+        match self.channels.id_of(cliprdr::CHANNEL) {
+            Some(id) => {
+                self.clipboard = Some((id, clipboard));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// What the clipboard counted, if served.
+    pub fn clipboard_counters(&self) -> Option<ClipboardCounters> {
+        self.clipboard.as_ref().map(|(_, c)| c.counters())
+    }
+
+    /// The frames that offer the text the browser copied to the target;
+    /// none when the clipboard refuses it (logged, the session goes on) or
+    /// is not served.
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::Channel`] when the PDUs cannot be encoded.
+    pub fn clipboard_from_browser(&mut self, text: SecretString) -> Result<Vec<Vec<u8>>, RdpError> {
+        let Some((id, clipboard)) = self.clipboard.as_mut() else {
+            tracing::debug!("presse-papiers du navigateur sans canal cliprdr : ignoré");
+            return Ok(Vec::new());
+        };
+        let mut out = ClipOutput::default();
+        match clipboard.from_browser(text, &mut out) {
+            Ok(()) => {}
+            Err(RdpError::ClipboardRefused(_)) => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        }
+        out.to_target
+            .iter()
+            .map(|pdu| encode_static(self.user, *id, pdu))
+            .collect()
     }
 
     /// Whether `channel` is a static channel of this pipeline.
@@ -125,8 +185,19 @@ impl GraphicsPipeline {
         let Some((name, message)) = self.channels.feed(channel, chunk)? else {
             return Ok(());
         };
+        if name == cliprdr::CHANNEL {
+            let Some((id, clipboard)) = self.clipboard.as_mut() else {
+                return Ok(());
+            };
+            let mut clip = ClipOutput::default();
+            clipboard.process(&message, &mut clip)?;
+            for pdu in clip.to_target {
+                out.to_target.push(encode_static(self.user, *id, &pdu)?);
+            }
+            out.clipboard = clip.to_browser;
+            return Ok(());
+        }
         if name != DRDYNVC {
-            // No other static channel is declared yet (PR 17).
             return Ok(());
         }
         let (mut replies, mut events) = (Vec::new(), Vec::new());
