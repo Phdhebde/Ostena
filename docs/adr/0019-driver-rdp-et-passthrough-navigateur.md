@@ -398,7 +398,7 @@ Le transfert de fichiers depuis le navigateur reste donc pour un jalon suivant, 
 
 **Correctif de l'aiguillage** : `StaticChannelSet` d'IronRDP indexe les canaux par type ; déclarer deux canaux du même type (DRDYNVC et `cliprdr`, tous deux opaques pour l'agent) remplaçait le premier. Les canaux sont désormais attachés par `attach_dynamic_static_channel` et parcourus par `iter_by_key`, côté agent comme côté cible de test.
 
-**Pas encore raccordé** : comme la section 10, le presse-papiers n'est atteignable depuis le portail qu'au raccordement de l'agent (PR 13c) et du lancement RDP (PR 16).
+**Raccordement** : l'agent Windows sert le presse-papiers depuis la PR 13c (section 12) ; le lancement RDP depuis le portail suit (PR 16).
 
 ### 12. Mise en œuvre (PR 13c) : raccordement à l'agent
 
@@ -427,6 +427,7 @@ Le transfert de fichiers depuis le navigateur reste donc pour un jalon suivant, 
 - Le driver est construit au démarrage (`agent.rdp_started`, `AGT-E017` en cas d'échec) ; la validation des certificats vient de `[rdp]` (`pinned` ou `pki`). Une clé d'identité HMAC propre à l'agent (`rdp_identity_key`, dans le dossier d'état) dérive l'identité du client présentée à chaque cible (nom et identifiant matériel, licences).
 - **Agent Debian** : il ne lie pas le driver (et ne saurait pas fermer les sessions Windows, ADR-0026). Avec `[agent.rdp]`, il refuse de démarrer (`AGT-E016`, « RDP non pris en charge sur cet agent ») ; `ostena agent rdp-secret set` y refuse de même. Une session RDP qui lui parviendrait quand même est refusée par le tunnel avant tout accès à la cible (`GTW-E006`, protocole non servi par cet agent).
 - Session navigateur : les paramètres de l'ADR-0019 (`RdpSessionParams`) arrivent du core dans `SessionParams.rdp` (objet JSON borné à 32 Kio, exigé pour RDP et interdit aux autres protocoles), analysés en mode strict par l'agent (`RDP-E017` sinon). La session compte dans les quotas `agent.sessions`, avec le même délai d'inactivité (chaque entrée du navigateur la rafraîchit) et la durée maximale du grant. À la fin, l'agent ferme la session Windows (ADR-0026). Événements `rdp.web_refused`, `rdp.web_ended` (octets, entrées relayées, p99 de la latence ajoutée par l'agent).
+- Presse-papiers (section 11) : la politique vient des fonctions du grant vérifié (`clipboard-to-target`, `clipboard-from-target`) et de `[rdp] clipboard_max_size` ; sans aucune de ces fonctions, le canal `cliprdr` n'est pas déclaré à la cible et le HelloAck n'annonce rien.
 - AVC444 n'est pas annoncé : le portail ne le décode pas.
 
 **Core (partie b).** Le core, Linux, ne lie pas le driver : il décide, signe et transmet les paramètres de la cible.
