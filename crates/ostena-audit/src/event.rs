@@ -434,6 +434,8 @@ pub mod field {
     pub const AUTH_METHOD: &str = "auth_method";
     /// A Kerberos client principal, `name@REALM`.
     pub const PRINCIPAL: &str = "principal";
+    /// Second factor of a login: `totp` or `radius`.
+    pub const SECOND_FACTOR: &str = "second_factor";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -535,6 +537,7 @@ pub mod field {
         ROUTE,
         AUTH_METHOD,
         PRINCIPAL,
+        SECOND_FACTOR,
     ];
 }
 

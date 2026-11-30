@@ -17,6 +17,7 @@
 
 pub mod directory;
 pub mod kerberos;
+pub mod radius;
 pub mod sync;
 
 use std::path::Path;
@@ -28,6 +29,7 @@ use ostena_common::secret::SecretString;
 
 pub use directory::{DirUser, DirectorySource, IdentityError, Listing};
 pub use kerberos::{KerberosRealm, Negotiated};
+pub use radius::RadiusFactor;
 pub use sync::Identity;
 
 use crate::error::CoreError;
@@ -39,6 +41,8 @@ pub struct Directories {
     default_source: Option<String>,
     /// The Kerberos realms of the portal, each tied to a source.
     realms: Vec<KerberosRealm>,
+    /// The RADIUS sources of the second factor, each serving sources.
+    radius: Vec<Arc<RadiusFactor>>,
     /// Interval of the check of the users with an open session.
     pub check_interval: Duration,
     /// Interval of the full synchronisation.
@@ -122,13 +126,19 @@ impl Directories {
             let field = format!("core.identity.kerberos[{i}]");
             realms.push(KerberosRealm::load(&field, realm, credentials)?);
         }
+        let mut radius = Vec::with_capacity(config.radius.len());
+        for (i, source) in config.radius.iter().enumerate() {
+            let field = format!("core.identity.radius[{i}]");
+            radius.push(Arc::new(RadiusFactor::load(&field, source, credentials)?));
+        }
         Ok(Self::from_sources(
             sources,
             config.default_source.clone(),
             Duration::from_secs(u64::from(config.check_interval_secs)),
             Duration::from_secs(u64::from(config.sync_interval_secs)),
         )
-        .with_kerberos(realms))
+        .with_kerberos(realms)
+        .with_radius(radius))
     }
 
     /// No source: local accounts only.
@@ -147,6 +157,7 @@ impl Directories {
             sources,
             default_source: default_source.filter(|s| s != LOCAL_SOURCE),
             realms: Vec::new(),
+            radius: Vec::new(),
             check_interval,
             sync_interval,
         }
@@ -157,6 +168,21 @@ impl Directories {
     pub fn with_kerberos(mut self, realms: Vec<KerberosRealm>) -> Self {
         self.realms = realms;
         self
+    }
+
+    /// The same, with the RADIUS sources `radius`.
+    #[must_use]
+    pub fn with_radius(mut self, radius: Vec<Arc<RadiusFactor>>) -> Self {
+        self.radius = radius;
+        self
+    }
+
+    /// The RADIUS source of the second factor of the users of `source`,
+    /// if any.
+    pub fn radius_for(&self, source: &str) -> Option<&Arc<RadiusFactor>> {
+        self.radius
+            .iter()
+            .find(|r| r.directories.iter().any(|d| d == source))
     }
 
     /// The Kerberos realms of the portal.

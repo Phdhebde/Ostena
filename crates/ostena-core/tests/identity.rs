@@ -920,3 +920,154 @@ fn kerberos_ticket_opens_a_portal_session() {
         f.close().await;
     });
 }
+
+/// The RADIUS second factor (ADR-0021, amendment of 2026-11-30), against
+/// the test `RadSec` server: the users of `corp` give a RADIUS code instead
+/// of a TOTP code, without enrolment; the code is sent only once the
+/// password holds; a rejected code counts as a failure, a server that
+/// cannot decide does not.
+#[test]
+fn radius_code_replaces_the_totp() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use ostena_core::identity::RadiusFactor;
+    use ostena_radius::Client;
+    use ostena_radius::testing::{Reply, TestPki, settings};
+
+    block_on(async {
+        let Some(f) = fixture("radius_code_replaces_the_totp").await else {
+            return;
+        };
+        let pki = TestPki::new();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = asked.clone();
+        let addr = pki
+            .serve(true, move |user, code| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                match (user, code) {
+                    ("mmartin", b"424242") => Reply::Accept,
+                    ("mmartin", b"challenge") => Reply::Challenge,
+                    _ => Reply::Reject,
+                }
+            })
+            .await;
+        let client = Client::new(
+            pki.client_config(),
+            settings(&[addr], Duration::from_secs(5)),
+        )
+        .unwrap();
+        let identity = Arc::new(Identity::new(
+            Arc::new(
+                Directories::from_sources(
+                    vec![f.corp.clone()],
+                    None,
+                    Duration::from_secs(20),
+                    Duration::from_mins(15),
+                )
+                .with_radius(vec![Arc::new(RadiusFactor::new(
+                    "otp".into(),
+                    vec!["corp".into()],
+                    client,
+                ))]),
+            ),
+            f.pool.clone(),
+            f.recorder.clone(),
+        ));
+        identity.sync(&f.corp).await.unwrap();
+        let ssh = Arc::new(
+            SshAuthorities::new(
+                SigningKey::generate().unwrap().0,
+                SigningKey::generate().unwrap().0,
+                30,
+            )
+            .unwrap(),
+        );
+        let authenticator = PgAuthenticator::new(
+            f.pool.clone(),
+            f.recorder.clone(),
+            ssh,
+            Arc::new(totp_key()),
+            &login_settings(),
+        )
+        .with_refusal_floor(Duration::from_millis(1))
+        .with_identity(identity.clone());
+        let device = SigningKey::generate().unwrap().0;
+        let login = |password: &str, code: &str| {
+            authenticator.login(
+                LoginRequest {
+                    protocol: 1,
+                    username: "corp/mmartin".into(),
+                    password: secret(password),
+                    totp: secret(code),
+                    p256_public: URL_SAFE_NO_PAD.encode(device.verifying_key().to_bytes()),
+                    ttl_secs: None,
+                },
+                "192.0.2.7:50123".parse().unwrap(),
+            )
+        };
+        let failures = || {
+            let pool = f.pool.clone();
+            async move {
+                let n: i32 = sqlx::query_scalar(
+                    "SELECT c.failed_attempts FROM user_credential c
+                     JOIN app_user u ON u.id = c.user_id WHERE u.name = 'corp/mmartin'",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                n
+            }
+        };
+
+        // A wrong password: refused before RADIUS is asked.
+        let refused = login("wrong password", "424242").await.unwrap_err();
+        assert_eq!(refused.code, ApiCode::InvalidCredentials);
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        // A rejected code: a failure of the account.
+        let refused = login("mmartin password", "000000").await.unwrap_err();
+        assert_eq!(refused.code, ApiCode::InvalidCredentials);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(failures().await, 2);
+        // A challenge: refused, not counted.
+        let refused = login("mmartin password", "challenge").await.unwrap_err();
+        assert_eq!(refused.code, ApiCode::InvalidCredentials);
+        assert_eq!(failures().await, 2);
+        // The right code, no TOTP ever enrolled.
+        let response = login("mmartin password", "424242").await.unwrap();
+        let (id, _, _) = user_state(&f.pool, "corp/mmartin").await.unwrap();
+        assert_eq!(response.user, id);
+        assert_eq!(failures().await, 0);
+
+        assert!(f.recorder.flush(Duration::from_secs(5)).await);
+        let texts = |event: &'static str, name: &'static str| {
+            let pool = f.pool.clone();
+            async move {
+                let bodies: Vec<Vec<u8>> = sqlx::query_scalar(
+                    "SELECT body FROM audit_record WHERE event = $1 ORDER BY seq",
+                )
+                .bind(event)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                bodies
+                    .iter()
+                    .map(
+                        |b| match ostena_audit::Record::decode(b).unwrap().field(name) {
+                            Some(ostena_audit::Value::Text(t)) => t.clone(),
+                            other => format!("{other:?}"),
+                        },
+                    )
+                    .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(texts("login.succeeded", "second_factor").await, ["radius"]);
+        let reasons = texts("login.refused", "reason").await;
+        assert_eq!(reasons.len(), 3, "{reasons:?}");
+        assert!(reasons[0].contains("mot de passe faux"), "{reasons:?}");
+        assert!(reasons[1].contains("RADIUS"), "{reasons:?}");
+        assert!(reasons[2].contains("RAD-E005"), "{reasons:?}");
+        drop(authenticator);
+        drop(identity);
+        f.close().await;
+    });
+}

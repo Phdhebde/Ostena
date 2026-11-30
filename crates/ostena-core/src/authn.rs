@@ -60,6 +60,7 @@ use ostena_common::secret::SecretString;
 use ostena_crypto::p256::{Signature, VerifyingKey};
 use ostena_crypto::password::{self, PasswordHash};
 use ostena_crypto::totp::{TotpAlgorithm, TotpError};
+use ostena_radius::Verdict;
 use ostena_ssh::cert;
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
@@ -69,7 +70,7 @@ use crate::api::{ApiCode, ApiError, Authenticator};
 use crate::audit::{self, Recorder, Tx};
 use crate::credential::TotpKey;
 use crate::error::CoreError;
-use crate::identity::{Directories, Identity, Route};
+use crate::identity::{Directories, Identity, RadiusFactor, Route};
 use crate::login as sessions;
 use crate::ssh_ca::SshAuthorities;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
@@ -99,6 +100,11 @@ enum Cause {
     Unreadable,
     /// The Kerberos ticket is refused (its `KRB-E0nn` code).
     Kerberos(&'static str),
+    /// The RADIUS server refused the code (`Access-Reject`).
+    RadiusRejected,
+    /// The RADIUS second factor could not be checked (its `RAD-E0nn`
+    /// code): not counted as a failure of the account.
+    Radius(&'static str),
 }
 
 impl Cause {
@@ -114,6 +120,8 @@ impl Cause {
             Self::Changed => "compte modifié pendant la vérification du mot de passe",
             Self::Unreadable => "secret TOTP illisible",
             Self::Kerberos(code) => kerberos_reason(code),
+            Self::RadiusRejected => "code refusé par le serveur RADIUS",
+            Self::Radius(code) => radius_reason(code),
         }
     }
 }
@@ -131,6 +139,20 @@ fn kerberos_reason(code: &str) -> &'static str {
         "KRB-E008" => "ticket Kerberos refusé : client non admis (KRB-E008)",
         "KRB-E010" => "ticket Kerberos refusé : cache anti-rejeu plein (KRB-E010)",
         _ => "ticket Kerberos refusé",
+    }
+}
+
+/// The reason recorded when RADIUS could not check a code, with its code.
+fn radius_reason(code: &str) -> &'static str {
+    match code {
+        "RAD-E001" => "second facteur RADIUS : réponse mal formée (RAD-E001)",
+        "RAD-E002" => "second facteur RADIUS : aucun serveur joignable (RAD-E002)",
+        "RAD-E003" => "second facteur RADIUS : serveur sans RADIUS/1.1 (RAD-E003)",
+        "RAD-E004" => "second facteur RADIUS : pas de réponse dans le délai (RAD-E004)",
+        "RAD-E005" => "second facteur RADIUS : défi non pris en charge (RAD-E005)",
+        "RAD-E006" => "second facteur RADIUS : erreur de protocole (RAD-E006)",
+        "RAD-E008" => "second facteur RADIUS : code ou nom trop long (RAD-E008)",
+        _ => "second facteur RADIUS indisponible",
     }
 }
 
@@ -298,18 +320,37 @@ async fn lock_user(tx: &mut Tx<'_>, name: &str) -> Result<Option<(Uuid, bool)>, 
         .transpose()
 }
 
+/// Creates the empty credential row of `user` if absent: a user whose
+/// second factor is RADIUS needs no enrolment, the row only holds the
+/// failure counters and the lockout.
+async fn credential_row(tx: &mut Tx<'_>, user: Uuid) -> Result<(), Failure> {
+    sqlx::query!(
+        "INSERT INTO user_credential (user_id) VALUES ($1::text::uuid)
+         ON CONFLICT (user_id) DO NOTHING",
+        user.to_string(),
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// The sealed TOTP secret and its algorithm, if the user is fully
 /// enrolled: a confirmed TOTP secret, and a password digest unless the
 /// password is the one of a directory (`directory`).
+///
+/// With `radius` (the verdict for a directory user whose second factor is
+/// RADIUS), no TOTP is needed, only the absence of a password digest.
 fn enrolled(
     user: Uuid,
     directory: bool,
+    radius: Option<Result<(), Cause>>,
     digest: Option<String>,
-    sealed: Option<Vec<u8>>,
-    algorithm: Option<String>,
-    pending: bool,
-) -> Option<(Vec<u8>, TotpAlgorithm)> {
-    let (Some(sealed), Some(algorithm), false) = (sealed, algorithm, pending) else {
+    totp: (Option<Vec<u8>>, Option<String>, bool),
+) -> Option<Second> {
+    if let Some(verdict) = radius {
+        return digest.is_none().then_some(Second::Radius(verdict));
+    }
+    let (Some(sealed), Some(algorithm), false) = totp else {
         return None;
     };
     let digest_ok = match digest {
@@ -324,7 +365,25 @@ fn enrolled(
         );
         return None;
     };
-    Some((sealed, algorithm))
+    Some(Second::Totp(sealed, algorithm))
+}
+
+/// The second factor of an enrolled user.
+enum Second {
+    /// A sealed TOTP secret and its algorithm.
+    Totp(Vec<u8>, TotpAlgorithm),
+    /// The verdict of RADIUS, asked in phase 1.
+    Radius(Result<(), Cause>),
+}
+
+impl Second {
+    /// `totp` or `radius`, for the records.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Totp(..) => "totp",
+            Self::Radius(_) => "radius",
+        }
+    }
 }
 
 fn decode_public(text: &str) -> Option<VerifyingKey> {
@@ -382,7 +441,12 @@ impl PgAuthenticator {
     /// directory: the user read from the source and applied to the core,
     /// then a bind as the user, holding a hashing slot. An unknown source
     /// or user is refused.
-    async fn phase_one(&self, username: &str, factor: FirstFactor) -> Result<PhaseOne, Failure> {
+    async fn phase_one(
+        &self,
+        username: &str,
+        factor: FirstFactor,
+        code: &SecretString,
+    ) -> Result<PhaseOne, Failure> {
         let unknown = || Failure::Refused(Cause::UnknownUser, None);
         let route = self.route(username);
         let name = route.user_name().ok_or_else(unknown)?;
@@ -401,24 +465,36 @@ impl PgAuthenticator {
                 digest,
                 password_ok,
                 rehash,
+                radius: None,
             });
         };
         let identity = self.identity.as_ref().ok_or_else(unknown)?;
-        let _slot = self.hashing.acquire().await.map_err(|e| {
-            Failure::Broken(CoreError::Keys(format!("vérification indisponible : {e}")))
-        })?;
-        let password = match &factor {
-            FirstFactor::Password(password) => Some(password),
-            FirstFactor::Kerberos => None,
+        let found = {
+            let _slot = self.hashing.acquire().await.map_err(|e| {
+                Failure::Broken(CoreError::Keys(format!("vérification indisponible : {e}")))
+            })?;
+            let password = match &factor {
+                FirstFactor::Password(password) => Some(password),
+                FirstFactor::Kerberos => None,
+            };
+            identity.authenticate(source, login, password).await?
         };
-        let found = identity.authenticate(source, login, password).await?;
+        let user = found.user.ok_or_else(unknown)?;
+        // The code goes to RADIUS only once the first factor holds, outside
+        // any hashing slot and any transaction.
+        let radius = match identity.directories().radius_for(&source.name) {
+            Some(radius) if found.password_ok => Some(ask_radius(radius, login, code).await),
+            Some(_) => Some(Err(Cause::Password)),
+            None => None,
+        };
         Ok(PhaseOne {
             name,
             directory: true,
-            user: found.user.ok_or_else(unknown)?,
+            user,
             digest: None,
             password_ok: found.password_ok,
             rehash: None,
+            radius,
         })
     }
 
@@ -495,7 +571,8 @@ impl PgAuthenticator {
             digest,
             password_ok,
             rehash,
-        } = self.phase_one(username, factor).await?;
+            radius,
+        } = self.phase_one(username, factor, totp).await?;
         let username = name.as_str();
         let attempt = Attempt {
             user,
@@ -515,6 +592,9 @@ impl PgAuthenticator {
         if locked_user != user {
             return Err(self.refuse(tx, Cause::Changed, &attempt).await);
         }
+        if radius.is_some() {
+            credential_row(&mut tx, user).await?;
+        }
         let row = sqlx::query!(
             r#"SELECT password_hash, totp_secret, totp_algorithm, totp_pending,
                       totp_last_step, failed_attempts, last_failure_at, locked_until
@@ -532,37 +612,37 @@ impl PgAuthenticator {
             .locked_until
             .is_some_and(|t| u64::try_from(t).unwrap_or(0) > now);
         let unchanged = row.password_hash == digest;
-        let enrolled = enrolled(
-            user,
-            directory,
-            row.password_hash,
-            row.totp_secret,
-            row.totp_algorithm,
-            row.totp_pending,
-        );
-        let early = if locked {
-            Some(Cause::Locked)
-        } else if !active {
-            Some(Cause::Disabled)
-        } else if enrolled.is_none() {
-            Some(Cause::NotEnrolled)
-        } else if !unchanged {
-            Some(Cause::Changed)
-        } else {
-            None
-        };
-        let (Some((sealed, algorithm)), None) = (enrolled, early) else {
+        let totp_row = (row.totp_secret, row.totp_algorithm, row.totp_pending);
+        let enrolled = enrolled(user, directory, radius, row.password_hash, totp_row);
+        // The refusals decided before any factor is checked, in this order.
+        let early = [
+            (locked, Cause::Locked),
+            (!active, Cause::Disabled),
+            (enrolled.is_none(), Cause::NotEnrolled),
+            (!unchanged, Cause::Changed),
+        ]
+        .into_iter()
+        .find_map(|(hit, cause)| hit.then_some(cause));
+        let (Some(second), None) = (enrolled, early) else {
             let cause = early.unwrap_or(Cause::NotEnrolled);
             return Err(self.refuse(tx, cause, &attempt).await);
         };
         let last_step = u64::try_from(row.totp_last_step).unwrap_or(0);
-        let checked = if password_ok {
-            self.check_code(user, algorithm, &sealed, totp, now, last_step)
-        } else {
-            Err(Cause::Password)
+        let second_factor = second.name();
+        let checked = match second {
+            _ if !password_ok => Err(Cause::Password),
+            Second::Totp(sealed, algorithm) => {
+                self.check_code(user, algorithm, &sealed, totp, now, last_step)
+            }
+            // The TOTP step is left as it is.
+            Second::Radius(verdict) => verdict.map(|()| last_step),
         };
         let step = match checked {
             Ok(step) => step,
+            // The RADIUS server failed, not the user: refused, not counted.
+            Err(cause @ Cause::Radius(_)) => {
+                return Err(self.refuse(tx, cause, &attempt).await);
+            }
             Err(cause) => {
                 let failures = self.failures_after(row.failed_attempts, row.last_failure_at, now);
                 self.count_failure(tx, &attempt, cause, failures, now)
@@ -579,6 +659,7 @@ impl PgAuthenticator {
                 rehash,
                 peer,
                 now,
+                second_factor,
             },
         )
         .await
@@ -741,6 +822,7 @@ impl PgAuthenticator {
                     peer: s.peer,
                     now: s.now,
                     rehashed,
+                    second_factor: s.second_factor,
                 };
                 self.open_cli(tx, granted, &public, ttl_secs)
                     .await
@@ -757,6 +839,7 @@ impl PgAuthenticator {
                     source,
                     session_secs,
                     kerberos,
+                    second_factor: s.second_factor,
                 };
                 self.open_web(tx, s.user, s.peer, s.now, web, rehashed)
                     .await
@@ -787,6 +870,7 @@ impl PgAuthenticator {
             source,
             session_secs,
             kerberos,
+            second_factor,
         } = web;
         let session = sessions::new_session_id()?;
         let expires_at = now + session_secs.clamp(60, sessions::MAX_LOGIN_SECS);
@@ -817,7 +901,8 @@ impl PgAuthenticator {
                 } else {
                     "password"
                 },
-            );
+            )
+            .text(field::SECOND_FACTOR, second_factor);
         let event = match &kerberos {
             Some(principal) => event.text(field::PRINCIPAL, truncate(principal)),
             None => event,
@@ -922,7 +1007,8 @@ impl PgAuthenticator {
             .bytes(field::P256_PUBLIC, public.to_bytes())
             .u64(field::EXPIRES_AT, valid_before)
             .text(field::CLIENT_ADDR, s.peer.to_string())
-            .text(field::CHANNEL, Channel::Cli.as_str());
+            .text(field::CHANNEL, Channel::Cli.as_str())
+            .text(field::SECOND_FACTOR, s.second_factor);
         self.commit_granting(tx, event).await?;
         tracing::info!(
             event = "login.succeeded",
@@ -1160,6 +1246,9 @@ struct PhaseOne {
     digest: Option<String>,
     password_ok: bool,
     rehash: Option<String>,
+    /// The verdict of the RADIUS source of the user's directory, if it
+    /// has one: its second factor.
+    radius: Option<Result<(), Cause>>,
 }
 
 struct Success {
@@ -1169,6 +1258,8 @@ struct Success {
     rehash: Option<String>,
     peer: SocketAddr,
     now: u64,
+    /// `totp` or `radius`, for the records.
+    second_factor: &'static str,
 }
 
 /// What a browser login opens.
@@ -1177,6 +1268,7 @@ struct WebOpening {
     source: IpAddr,
     session_secs: u64,
     kerberos: Option<String>,
+    second_factor: &'static str,
 }
 
 /// A granted `ostena login`, for its certificate.
@@ -1185,6 +1277,25 @@ struct Granted {
     peer: SocketAddr,
     now: u64,
     rehashed: bool,
+    second_factor: &'static str,
+}
+
+/// Asks `radius` whether `code` is the second factor of `login`.
+async fn ask_radius(radius: &RadiusFactor, login: &str, code: &SecretString) -> Result<(), Cause> {
+    match radius.client().verify(login, code).await {
+        Ok(Verdict::Accept) => Ok(()),
+        Ok(Verdict::Reject) => Err(Cause::RadiusRejected),
+        Ok(Verdict::Challenge) => Err(Cause::Radius("RAD-E005")),
+        Err(e) => {
+            tracing::warn!(
+                event = "login.radius_unavailable",
+                radius = radius.name,
+                code = e.code(),
+                "{e}"
+            );
+            Err(Cause::Radius(e.code()))
+        }
+    }
 }
 
 fn broken(e: &CoreError) -> ApiError {

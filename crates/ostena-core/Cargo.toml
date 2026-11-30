@@ -31,6 +31,7 @@ ostena-grant.workspace = true
 ostena-ldap.workspace = true
 # Kerberos single sign-on of the portal (ADR-0021): SPNEGO acceptor.
 ostena-kerberos.workspace = true
+ostena-radius.workspace = true
 # The decision point of the accesses (ADR-0022): pure, thiserror only.
 ostena-policy.workspace = true
 # Session transcripts (ADR-0016): strict decoder and asciicast writer.
@@ -66,6 +67,7 @@ ostena-crypto = { workspace = true, features = ["testing"] }
 ostena-ldap = { workspace = true, features = ["testing"] }
 # The Kerberos tests: a simulated KDC.
 ostena-kerberos = { workspace = true, features = ["testing"] }
+ostena-radius = { workspace = true, features = ["testing"] }
 toml.workspace = true
 # The property test of the login rate limiter.
 proptest.workspace = true
