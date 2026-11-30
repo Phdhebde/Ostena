@@ -111,7 +111,7 @@ Le certificat est celui du core, signé par la racine Ostena, que l'administrate
 - méthode qui modifie l'état, avec une session valide mais une `Origin` absente ou étrangère, ou `Sec-Fetch-Site: cross-site` : `403` `WEB-E002` ou `WEB-E003` ;
 - chaque réponse, y compris d'erreur, porte les en-têtes de sécurité ci-dessous.
 
-Le test énumère la table elle-même : une route ajoutée sans test reste couverte. Les routes `Public` sont une liste fermée, vérifiée par le test : la racine du portail et ses fichiers, `POST /api/v1/session` (connexion), `GET /api/v1/health` (`204`, sans corps) et `POST /api/v1/csp-report` (8 Kio au plus, débit limité).
+Le test énumère la table elle-même : une route ajoutée sans test reste couverte. Les routes `Public` sont une liste fermée, vérifiée par le test : la racine du portail et ses fichiers, `POST /api/v1/session` (connexion), `GET /api/v1/health` (`204`, sans corps) et `POST /api/v1/csp-report` (8 Kio au plus, débit limité). Les routes des sources fédérées s'y ajoutent (ADR-0021, amendement du 2026-11-30) : liste des fournisseurs, début et retour des connexions OIDC et SAML, déconnexions propagées.
 
 **WebSocket à nous.** Un crate `ostena-ws` (RFC 6455, côté serveur) : poignée de main sur la requête hyper (`upgrade`), trames masquées exigées du client, extensions jamais négociées (pas de `permessage-deflate`), messages texte refusés, message de 32 Kio au plus. Le crate est sans dépendance, `#![forbid(unsafe_code)]`, avec des tests de propriétés et une cible de fuzz `ws_frame`. Le RD Gateway (`ostena-tsgu`, transport WebSocket) le réutilisera. La poignée de main calcule `Sec-WebSocket-Accept` par SHA-1 (RFC 6455, § 4.2.2), par le seul module `ostena-crypto::websocket` (ADR-0009, amendement du 2026-11-26).
 
@@ -149,6 +149,8 @@ L'analyseur des données d'authentificateur a sa cible de fuzz.
 - `Content-Type: application/json` exigé, ce qui force une requête préliminaire CORS depuis une autre origine. Le core ne répond jamais aux requêtes CORS.
 
 Les `GET` n'ont jamais d'effet. La connexion elle-même vérifie `Origin`, contre la connexion forcée (*login CSRF*).
+
+Les exemptions de ces contrôles sont une liste fermée, vérifiée par le test de la table : `POST /api/v1/csp-report` (sans effet) et, pour les sources fédérées (ADR-0021), les messages que le fournisseur envoie lui-même ou fait poster par sa page, signés et à usage unique : `POST /api/v1/sso/oidc/backchannel-logout`, `POST /api/v1/sso/saml/acs` et `POST /api/v1/sso/saml/slo`. Le retour OIDC (`GET /api/v1/sso/oidc/callback`) est la seule route `GET` qui a un effet : le fournisseur y renvoie le navigateur par une navigation. Une connexion forcée par ces routes est déjouée par le flux lié au navigateur (ADR-0021) : une réponse qui ne répond pas à la demande de ce navigateur est refusée.
 
 **CSP**, identique sur toutes les réponses :
 
