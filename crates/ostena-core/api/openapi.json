@@ -85,7 +85,7 @@
     "/api/v1/session": {
       "post": {
         "operationId": "login",
-        "summary": "Connexion : nom, mot de passe et code TOTP en une requête.",
+        "summary": "Connexion : nom, mot de passe et second facteur (code TOTP ou clé WebAuthn) en une requête.",
         "description": "Le succès ouvre une session de connexion de type web et pose le cookie `__Host-ostena_session` (Secure, HttpOnly, SameSite=Strict, Path=/), d'une valeur neuve. Le refus est toujours AUTH-E001, sans dire pourquoi. Les tentatives sont limitées par source avec le même compteur que `ostena login` (AUTH-E002).",
         "security": [],
         "requestBody": {
@@ -866,6 +866,305 @@
         }
       }
     },
+    "/api/v1/webauthn/challenge": {
+      "post": {
+        "operationId": "webauthnChallenge",
+        "summary": "Défi d'une assertion WebAuthn (connexion, second facteur, ré-authentification).",
+        "description": "Sans corps. Pose le cookie de la cérémonie ; l'assertion part ensuite dans POST /api/v1/session, /api/v1/session/reauthenticate ou /api/v1/session/second-factor, champ `webauthn`. Chaque défi écrit une ligne : compté par le limiteur de tentatives (AUTH-E002).",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Options de l'assertion.",
+            "headers": {
+              "Set-Cookie": {
+                "$ref": "#/components/headers/SetWebAuthnCookie"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebAuthnChallenge"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSite"
+          },
+          "409": {
+            "$ref": "#/components/responses/WebAuthnUnavailable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/webauthn/credentials": {
+      "get": {
+        "operationId": "listWebAuthnCredentials",
+        "summary": "Les authentificateurs WebAuthn actifs de l'utilisateur de la session.",
+        "responses": {
+          "200": {
+            "description": "La liste.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebAuthnCredentialList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          }
+        }
+      },
+      "post": {
+        "operationId": "registerWebAuthnCredential",
+        "summary": "Enregistre un authentificateur WebAuthn.",
+        "description": "Après POST /api/v1/webauthn/credentials/challenge, avec le cookie de la cérémonie. Attestation `none`, vérification de l'utilisateur exigée, origine et RP ID exacts ; ES256, et RS256 si core.web.webauthn_rs256. Le cookie de session change de valeur (nouveau moyen d'authentification). Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebAuthnRegistration"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Authentificateur enregistré.",
+            "headers": {
+              "Set-Cookie": {
+                "$ref": "#/components/headers/SetSessionCookie"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebAuthnCredentialItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/WebAuthnRefused"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSite"
+          },
+          "409": {
+            "$ref": "#/components/responses/WebAuthnUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/webauthn/credentials/challenge": {
+      "post": {
+        "operationId": "webauthnCreation",
+        "summary": "Défi d'un enregistrement WebAuthn pour l'utilisateur de la session.",
+        "description": "Sans corps. Pose le cookie de la cérémonie. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-fresh-authentication": true,
+        "responses": {
+          "200": {
+            "description": "Options de l'enregistrement.",
+            "headers": {
+              "Set-Cookie": {
+                "$ref": "#/components/headers/SetWebAuthnCookie"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebAuthnCreation"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSite"
+          },
+          "409": {
+            "$ref": "#/components/responses/WebAuthnUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/webauthn/credentials/{id}": {
+      "delete": {
+        "operationId": "disableWebAuthnCredential",
+        "summary": "Retire un authentificateur WebAuthn de l'utilisateur de la session.",
+        "description": "L'authentificateur est désactivé, pas effacé (webauthn.credential_disabled). Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "L'authentificateur, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Authentificateur retiré."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSite"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/catalog": {
+      "get": {
+        "operationId": "catalog",
+        "summary": "Le catalogue de l'utilisateur : les comptes et protocoles qu'il peut ouvrir maintenant.",
+        "description": "Décidé par le point de décision (ADR-0022) comme une demande d'accès sans fonction demandée : une interdiction retire l'entrée. Les comptes et ressources désactivés n'y figurent pas. Trié par ressource puis compte, 500 entrées au plus (`truncated` au-delà : l'utilisateur affine avec `q`). Lister n'ouvre rien : aucun enregistrement d'audit ; l'ouverture qui suit (`POST /api/v1/access`) est auditée. `browser` vaut vrai quand le portail sait ouvrir l'accès : le terminal SSH, cible à la clé d'hôte épinglée ; le RDP dans le navigateur arrive avec la PR 13.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Filtre : 1 à 64 caractères, sans caractère de contrôle, cherché sans casse dans « compte@ressource ». Seul paramètre admis, une fois.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Le catalogue.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Catalog"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "503": {
+            "description": "POL-E003 : politique d'accès indisponible (non chargée, ou invalidée par un rechargement en échec).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/access-sessions": {
+      "get": {
+        "operationId": "listAccessSessions",
+        "summary": "Les sessions de l'utilisateur (accès natif et portail), les plus récentes d'abord.",
+        "description": "100 au plus. La raison de fin est celle que l'agent a rapportée, ramenée à une liste fermée (`other` sinon). `recording` est l'état de l'enregistrement (ADR-0016) ; rejouable dans le portail par GET /api/v1/access-sessions/{id}/recording une fois scellé (ADR-0023).",
+        "responses": {
+          "200": {
+            "description": "Les sessions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessSessionList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          }
+        }
+      }
+    },
+    "/api/v1/access-sessions/{id}/recording": {
+      "get": {
+        "operationId": "getRecording",
+        "summary": "L'enregistrement scellé d'une session, pour le lecteur du portail (ADR-0023).",
+        "description": "D'une session de l'utilisateur, ou de toute session pour le rôle audit. Seuls les enregistrements scellés, complets ou non, sont servis, après vérification de leur taille et de leur SHA-256 contre le sceau, et une fois l'événement recording.viewed écrit dans la chaîne d'audit (sinon 503). 256 Mio au plus. Une session inconnue, d'un autre utilisateur hors du rôle audit, en cours d'enregistrement ou sans fichier donne la même réponse 404.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La session d'accès, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Le fichier tel que scellé : Matroska pour une session RDP, asciicast v2 pour une session SSH.",
+            "content": {
+              "video/x-matroska": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "video/x-matroska"
+                }
+              },
+              "application/x-asciicast": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "application/x-asciicast"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "description": "WEB-E012 : enregistrement trop grand pour le portail (plus de 256 Mio), ou différent de son sceau (à vérifier avec ostena audit verify).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "AUTH-E006 : la consultation n'a pas pu être écrite dans la chaîne d'audit ; rien n'est servi.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/device/lookup": {
       "post": {
         "operationId": "lookupDevice",
@@ -945,75 +1244,6 @@
           },
           "429": {
             "$ref": "#/components/responses/DeviceRateLimited"
-          }
-        }
-      }
-    },
-    "/api/v1/catalog": {
-      "get": {
-        "operationId": "catalog",
-        "summary": "Le catalogue de l'utilisateur : les comptes et protocoles qu'il peut ouvrir maintenant.",
-        "description": "Décidé par le point de décision (ADR-0022) comme une demande d'accès sans fonction demandée : une interdiction retire l'entrée. Les comptes et ressources désactivés n'y figurent pas. Trié par ressource puis compte, 500 entrées au plus (`truncated` au-delà : l'utilisateur affine avec `q`). Lister n'ouvre rien : aucun enregistrement d'audit ; l'ouverture qui suit (`POST /api/v1/access`) est auditée. `browser` vaut vrai quand le portail sait ouvrir l'accès : le terminal SSH, cible à la clé d'hôte épinglée ; le RDP dans le navigateur arrive avec la PR 13.",
-        "parameters": [
-          {
-            "name": "q",
-            "in": "query",
-            "required": false,
-            "description": "Filtre : 1 à 64 caractères, sans caractère de contrôle, cherché sans casse dans « compte@ressource ». Seul paramètre admis, une fois.",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Le catalogue.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Catalog"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadBody"
-          },
-          "401": {
-            "$ref": "#/components/responses/NoSession"
-          },
-          "503": {
-            "description": "POL-E003 : politique d'accès indisponible (non chargée, ou invalidée par un rechargement en échec).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/access-sessions": {
-      "get": {
-        "operationId": "listAccessSessions",
-        "summary": "Les sessions de l'utilisateur (accès natif et portail), les plus récentes d'abord.",
-        "description": "100 au plus. La raison de fin est celle que l'agent a rapportée, ramenée à une liste fermée (`other` sinon). `recording` est l'état de l'enregistrement (ADR-0016) ; le rejeu dans le portail arrive avec la PR 14.",
-        "responses": {
-          "200": {
-            "description": "Les sessions.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccessSessionList"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/NoSession"
           }
         }
       }
@@ -1324,6 +1554,12 @@
         "schema": {
           "type": "string"
         }
+      },
+      "SetWebAuthnCookie": {
+        "description": "`__Host-ostena_webauthn` : 256 bits aléatoires liant le défi à ce navigateur (Secure, HttpOnly, SameSite=Strict, Path=/, Max-Age=120). Le core n'en garde que l'empreinte SHA-256.",
+        "schema": {
+          "type": "string"
+        }
       }
     },
     "responses": {
@@ -1467,6 +1703,26 @@
           }
         }
       },
+      "WebAuthnRefused": {
+        "description": "Enregistrement refusé, avec son code : WAN-E001 (défi absent, inconnu, expiré ou déjà consommé), WAN-E002 (origine ou RP ID étrangers), WAN-E003 (algorithme non admis), WAN-E004 (données ou signature invalides, présence ou vérification de l'utilisateur absente) ; WEB-E006 : corps invalide.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "WebAuthnUnavailable": {
+        "description": "WAN-E006 : WebAuthn inactif sur ce core, authentificateur déjà enregistré, ou 16 authentificateurs déjà actifs.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
       "DeviceUnknown": {
         "description": "WEB-E005 : code de poste inconnu, expiré ou déjà décidé.",
         "content": {
@@ -1560,8 +1816,7 @@
         "additionalProperties": false,
         "required": [
           "username",
-          "password",
-          "totp"
+          "password"
         ],
         "properties": {
           "username": {
@@ -1578,6 +1833,9 @@
             "minLength": 1,
             "maxLength": 16,
             "description": "Le code à 6 chiffres de l'application d'authentification."
+          },
+          "webauthn": {
+            "$ref": "#/components/schemas/WebAuthnAssertion"
           }
         },
         "examples": [
@@ -1585,15 +1843,37 @@
             "username": "alice",
             "password": "correct horse battery staple",
             "totp": "123456"
+          },
+          {
+            "username": "alice",
+            "password": "correct horse battery staple",
+            "webauthn": {
+              "credential_id": "q83vEjRWeJA",
+              "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0In0",
+              "authenticator_data": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ",
+              "signature": "MEUCIQ"
+            }
           }
-        ]
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "totp"
+            ]
+          },
+          {
+            "required": [
+              "webauthn"
+            ]
+          }
+        ],
+        "description": "Le second facteur : exactement un de `totp` (code TOTP) et `webauthn` (assertion d'une clé de sécurité, après POST /api/v1/webauthn/challenge)."
       },
       "ReauthenticateRequest": {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "password",
-          "totp"
+          "password"
         ],
         "properties": {
           "password": {
@@ -1605,6 +1885,9 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 16
+          },
+          "webauthn": {
+            "$ref": "#/components/schemas/WebAuthnAssertion"
           }
         },
         "examples": [
@@ -1612,7 +1895,20 @@
             "password": "correct horse battery staple",
             "totp": "654321"
           }
-        ]
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "totp"
+            ]
+          },
+          {
+            "required": [
+              "webauthn"
+            ]
+          }
+        ],
+        "description": "Le second facteur : exactement un de `totp` (code TOTP) et `webauthn` (assertion d'une clé de sécurité, après POST /api/v1/webauthn/challenge)."
       },
       "NegotiateRequest": {
         "type": "object",
@@ -1963,21 +2259,44 @@
       "SecondFactorRequest": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "totp"
-        ],
+        "required": [],
         "properties": {
           "totp": {
             "type": "string",
             "minLength": 1,
             "maxLength": 16
+          },
+          "webauthn": {
+            "$ref": "#/components/schemas/WebAuthnAssertion"
           }
         },
         "examples": [
           {
             "totp": "654321"
+          },
+          {
+            "webauthn": {
+              "credential_id": "q83vEjRWeJA",
+              "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0In0",
+              "authenticator_data": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ",
+              "signature": "MEUCIQ",
+              "user_handle": "C49MHnpSTQ6fOyxtGp6PcA"
+            }
           }
-        ]
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "totp"
+            ]
+          },
+          {
+            "required": [
+              "webauthn"
+            ]
+          }
+        ],
+        "description": "Le second facteur : exactement un de `totp` (code TOTP) et `webauthn` (assertion d'une clé de sécurité, après POST /api/v1/webauthn/challenge)."
       },
       "ProviderKind": {
         "type": "string",
@@ -2070,93 +2389,314 @@
           }
         ]
       },
-      "DeviceLookupRequest": {
+      "WebAuthnAssertion": {
         "type": "object",
         "additionalProperties": false,
+        "description": "Une assertion (navigator.credentials.get), champs binaires en base64url sans remplissage, comme les donne PublicKeyCredential.toJSON(). Le défi est celui lié au cookie `__Host-ostena_webauthn` du navigateur, consommé par la première requête qui le présente.",
         "required": [
-          "user_code"
+          "credential_id",
+          "client_data_json",
+          "authenticator_data",
+          "signature"
+        ],
+        "x-ostena-optional": [
+          "user_handle"
         ],
         "properties": {
-          "user_code": {
+          "credential_id": {
             "type": "string",
-            "minLength": 8,
-            "maxLength": 32,
-            "description": "Le code affiché par ostena login --device : 8 lettres de BCDFGHJKLMNPQRSTVWXZ ; la casse, les espaces et les tirets sont ignorés."
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 2,
+            "maxLength": 16384,
+            "description": "rawId."
+          },
+          "client_data_json": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 2,
+            "maxLength": 16384,
+            "description": "response.clientDataJSON."
+          },
+          "authenticator_data": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 2,
+            "maxLength": 16384,
+            "description": "response.authenticatorData."
+          },
+          "signature": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 2,
+            "maxLength": 16384,
+            "description": "response.signature."
+          },
+          "user_handle": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 2,
+            "maxLength": 16384,
+            "description": "response.userHandle, s'il est donné : l'identifiant de l'utilisateur (16 octets)."
           }
         },
         "examples": [
           {
-            "user_code": "BCDF-GHJK"
+            "credential_id": "q83vEjRWeJA",
+            "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0In0",
+            "authenticator_data": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ",
+            "signature": "MEUCIQ"
           }
         ]
       },
-      "DeviceDecisionRequest": {
+      "WebAuthnChallenge": {
         "type": "object",
         "additionalProperties": false,
+        "description": "Les options d'une assertion. Les authentificateurs sont découvrables : aucune liste n'est envoyée, la réponse ne dit rien d'aucun compte.",
         "required": [
-          "user_code",
-          "approve"
+          "challenge",
+          "rp_id",
+          "timeout_ms"
         ],
         "properties": {
-          "user_code": {
+          "challenge": {
             "type": "string",
-            "minLength": 8,
-            "maxLength": 32,
-            "description": "Le code affiché par ostena login --device : 8 lettres de BCDFGHJKLMNPQRSTVWXZ ; la casse, les espaces et les tirets sont ignorés."
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 2,
+            "maxLength": 64,
+            "description": "32 octets aléatoires."
           },
-          "approve": {
-            "type": "boolean",
-            "description": "true approuve, false refuse."
+          "rp_id": {
+            "type": "string",
+            "description": "L'hôte du portail (RP ID)."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "examples": [
           {
-            "user_code": "BCDF-GHJK",
-            "approve": true
+            "challenge": "3q2-7wABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGho",
+            "rp_id": "bastion.example",
+            "timeout_ms": 60000
           }
         ]
       },
-      "DeviceInfo": {
+      "WebAuthnCreation": {
         "type": "object",
         "additionalProperties": false,
+        "description": "Les options d'un enregistrement : attestation `none`, vérification de l'utilisateur exigée, clé découvrable.",
         "required": [
-          "user_code",
-          "client_addr",
-          "requested_at",
-          "expires_at",
-          "key_fingerprint"
+          "challenge",
+          "rp_id",
+          "rp_name",
+          "user_id",
+          "user_name",
+          "user_display_name",
+          "algorithms",
+          "exclude_credentials",
+          "timeout_ms"
         ],
         "properties": {
-          "user_code": {
+          "challenge": {
             "type": "string",
-            "description": "Le code, sous la forme BCDF-GHJK."
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 2,
+            "maxLength": 64,
+            "description": "32 octets aléatoires."
           },
-          "client_addr": {
+          "rp_id": {
+            "type": "string"
+          },
+          "rp_name": {
+            "type": "string"
+          },
+          "user_id": {
             "type": "string",
-            "description": "L'adresse IP d'où le poste a demandé le code, vue par le core."
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 2,
+            "maxLength": 64,
+            "description": "Les 16 octets de l'identifiant de l'utilisateur."
           },
-          "requested_at": {
+          "user_name": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "user_display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "algorithms": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "enum": [
+                -7,
+                -257
+              ]
+            },
+            "minItems": 1,
+            "description": "Algorithmes COSE admis, préféré d'abord : −7 (ES256), puis −257 (RS256) si core.web.webauthn_rs256 (écart CFG-P025)."
+          },
+          "exclude_credentials": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "minLength": 2,
+              "maxLength": 1368,
+              "description": "Un identifiant d'authentificateur déjà enregistré."
+            }
+          },
+          "timeout_ms": {
             "type": "integer",
-            "minimum": 0,
-            "description": "Demande, secondes Unix."
-          },
-          "expires_at": {
-            "type": "integer",
-            "minimum": 0,
-            "description": "Expiration du code, secondes Unix (10 minutes après la demande)."
-          },
-          "key_fingerprint": {
-            "type": "string",
-            "description": "Empreinte de la clé de session du poste, comme ssh-keygen -l l'affiche (SHA256:…) : ostena login --device l'affiche aussi."
+            "minimum": 0
           }
         },
         "examples": [
           {
-            "user_code": "BCDF-GHJK",
-            "client_addr": "192.0.2.10",
-            "requested_at": 1796040000,
-            "expires_at": 1796040600,
-            "key_fingerprint": "SHA256:wXZfSs32vj9zZtmSLU3xpoLs33+ZSnjntR8MnfzDEtc"
+            "challenge": "3q2-7wABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGho",
+            "rp_id": "bastion.example",
+            "rp_name": "Ostena",
+            "user_id": "C49MHnpSTQ6fOyxtGp6PcA",
+            "user_name": "alice",
+            "user_display_name": "Alice Martin",
+            "algorithms": [
+              -7
+            ],
+            "exclude_credentials": [
+              "q83vEjRWeJA"
+            ],
+            "timeout_ms": 60000
+          }
+        ]
+      },
+      "WebAuthnRegistration": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un nouvel authentificateur (navigator.credentials.create).",
+        "required": [
+          "name",
+          "credential_id",
+          "client_data_json",
+          "attestation_object"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "De 1 à 64 caractères, sans caractère de contrôle."
+          },
+          "credential_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 2,
+            "maxLength": 16384,
+            "description": "rawId."
+          },
+          "client_data_json": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 2,
+            "maxLength": 16384,
+            "description": "response.clientDataJSON."
+          },
+          "attestation_object": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 2,
+            "maxLength": 16384,
+            "description": "response.attestationObject (format `none`)."
+          }
+        },
+        "examples": [
+          {
+            "name": "Clé bleue",
+            "credential_id": "q83vEjRWeJA",
+            "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIn0",
+            "attestation_object": "o2NmbXRkbm9uZQ"
+          }
+        ]
+      },
+      "WebAuthnCredentialItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "algorithm",
+          "created_at",
+          "last_used_at"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "algorithm": {
+            "type": "string",
+            "enum": [
+              "ES256",
+              "RS256"
+            ]
+          },
+          "created_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Secondes Unix."
+          },
+          "last_used_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Dernière assertion acceptée, secondes Unix ; null sinon."
+          }
+        },
+        "examples": [
+          {
+            "id": "5d1c0a7e-3f2b-4c8d-9e6f-1a2b3c4d5e6f",
+            "name": "Clé bleue",
+            "algorithm": "ES256",
+            "created_at": 1764460800,
+            "last_used_at": null
+          }
+        ]
+      },
+      "WebAuthnCredentialList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "credentials"
+        ],
+        "properties": {
+          "credentials": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "$ref": "#/components/schemas/WebAuthnCredentialItem"
+            },
+            "description": "Les authentificateurs actifs, les plus anciens d'abord."
+          }
+        },
+        "examples": [
+          {
+            "credentials": [
+              {
+                "id": "5d1c0a7e-3f2b-4c8d-9e6f-1a2b3c4d5e6f",
+                "name": "Clé bleue",
+                "algorithm": "ES256",
+                "created_at": 1764460800,
+                "last_used_at": null
+              }
+            ]
           }
         ]
       },
@@ -2498,6 +3038,96 @@
           },
           {
             "sessions": []
+          }
+        ]
+      },
+      "DeviceLookupRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "user_code"
+        ],
+        "properties": {
+          "user_code": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 32,
+            "description": "Le code affiché par ostena login --device : 8 lettres de BCDFGHJKLMNPQRSTVWXZ ; la casse, les espaces et les tirets sont ignorés."
+          }
+        },
+        "examples": [
+          {
+            "user_code": "BCDF-GHJK"
+          }
+        ]
+      },
+      "DeviceDecisionRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "user_code",
+          "approve"
+        ],
+        "properties": {
+          "user_code": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 32,
+            "description": "Le code affiché par ostena login --device : 8 lettres de BCDFGHJKLMNPQRSTVWXZ ; la casse, les espaces et les tirets sont ignorés."
+          },
+          "approve": {
+            "type": "boolean",
+            "description": "true approuve, false refuse."
+          }
+        },
+        "examples": [
+          {
+            "user_code": "BCDF-GHJK",
+            "approve": true
+          }
+        ]
+      },
+      "DeviceInfo": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "user_code",
+          "client_addr",
+          "requested_at",
+          "expires_at",
+          "key_fingerprint"
+        ],
+        "properties": {
+          "user_code": {
+            "type": "string",
+            "description": "Le code, sous la forme BCDF-GHJK."
+          },
+          "client_addr": {
+            "type": "string",
+            "description": "L'adresse IP d'où le poste a demandé le code, vue par le core."
+          },
+          "requested_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Demande, secondes Unix."
+          },
+          "expires_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Expiration du code, secondes Unix (10 minutes après la demande)."
+          },
+          "key_fingerprint": {
+            "type": "string",
+            "description": "Empreinte de la clé de session du poste, comme ssh-keygen -l l'affiche (SHA256:…) : ostena login --device l'affiche aussi."
+          }
+        },
+        "examples": [
+          {
+            "user_code": "BCDF-GHJK",
+            "client_addr": "192.0.2.10",
+            "requested_at": 1796040000,
+            "expires_at": 1796040600,
+            "key_fingerprint": "SHA256:wXZfSs32vj9zZtmSLU3xpoLs33+ZSnjntR8MnfzDEtc"
           }
         ]
       },

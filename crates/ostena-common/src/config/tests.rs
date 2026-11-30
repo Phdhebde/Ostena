@@ -2191,6 +2191,30 @@ fn p026_idp_initiated_needs_a_justification() {
     assert!(waived[0].message.contains("« adfs »"));
 }
 
+/// RS256 authenticators: the same accepted deviation, off by default.
+#[test]
+fn p025_webauthn_rs256_is_a_logged_deviation() {
+    let c = core_with(&format!("{LOGIN}{WEB}"));
+    assert!(
+        !c.core
+            .as_ref()
+            .unwrap()
+            .web
+            .as_ref()
+            .unwrap()
+            .webauthn_rs256
+    );
+    let c = core_with(&format!("{LOGIN}{WEB}webauthn_rs256 = true\n"));
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    let waived = provider_tolerated(&c);
+    assert_eq!(
+        waived.iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::IdentityRsaAssertions]
+    );
+    assert!(waived[0].message.contains("webauthn_rs256"));
+}
+
 /// RSA tokens: a deviation tolerated per provider, logged at every start.
 #[test]
 fn p025_rsa_assertions_are_a_logged_deviation() {

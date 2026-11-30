@@ -102,6 +102,17 @@ pub enum Handler {
     BackchannelLogout,
     /// The second factor of a session opened by a provider.
     SecondFactor,
+    /// The options of a WebAuthn assertion, its challenge bound to the
+    /// browser.
+    WebAuthnChallenge,
+    /// The options of a WebAuthn registration.
+    WebAuthnCreation,
+    /// Registers a WebAuthn authenticator.
+    WebAuthnRegister,
+    /// The WebAuthn authenticators of the user.
+    WebAuthnList,
+    /// Removes a WebAuthn authenticator.
+    WebAuthnDisable,
     /// The pending device authorization of a user code.
     DeviceLookup,
     /// Approves or denies a device authorization.
@@ -110,6 +121,8 @@ pub enum Handler {
     Catalog,
     /// The sessions of the user.
     AccessSessions,
+    /// The sealed recording of a session, for the player (ADR-0023).
+    Recording,
     /// The minimal inventory, for its administration.
     AdminInventory,
     /// Adds a resource.
@@ -304,6 +317,45 @@ pub static ROUTES: &[Route] = &[
     ),
     route(
         Verb::Post,
+        "/api/v1/webauthn/challenge",
+        Access::Public,
+        Handler::WebAuthnChallenge,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/webauthn/credentials",
+        Access::Session,
+        Handler::WebAuthnList,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/webauthn/credentials/challenge",
+            Access::Session,
+            Handler::WebAuthnCreation,
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/webauthn/credentials",
+            Access::Session,
+            Handler::WebAuthnRegister,
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Delete,
+            "/api/v1/webauthn/credentials/{id}",
+            Access::Session,
+            Handler::WebAuthnDisable,
+        )
+    },
+    route(
+        Verb::Post,
         "/api/v1/device/lookup",
         Access::Session,
         Handler::DeviceLookup,
@@ -328,6 +380,14 @@ pub static ROUTES: &[Route] = &[
         "/api/v1/access-sessions",
         Access::Session,
         Handler::AccessSessions,
+    ),
+    // Of a session of the user, or of any session for the audit role: the
+    // backend decides, and answers 404 alike for a session it hides.
+    route(
+        Verb::Get,
+        "/api/v1/access-sessions/{id}/recording",
+        Access::Session,
+        Handler::Recording,
     ),
     route(
         Verb::Get,

@@ -29,12 +29,13 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use ostena_authn::Algorithm;
 use ostena_authn::jose::testing::{jwks, sign};
+use ostena_authn::webauthn::testing::Authenticator;
 use ostena_common::api::web::{LogoutRedirect, ProviderList, SessionInfo};
 use ostena_common::config::{CoreLoginConfig, OidcSourceConfig};
 use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_core::api::Attempts;
 use ostena_core::audit::{self, Recorder};
-use ostena_core::authn::PgAuthenticator;
+use ostena_core::authn::{PgAuthenticator, WebAuthnRp};
 use ostena_core::credential::{self, TotpKey};
 use ostena_core::identity::oidc::{OidcProvider, OidcProviders};
 use ostena_core::ssh_ca::SshAuthorities;
@@ -214,7 +215,8 @@ async fn fixture(test: &str) -> Option<Fixture> {
         totp_key.clone(),
         &login_settings(),
     )
-    .with_refusal_floor(Duration::ZERO);
+    .with_refusal_floor(Duration::ZERO)
+    .with_webauthn(WebAuthnRp::new(ORIGIN, false));
 
     let idp = Arc::new(Mutex::new(Idp::default()));
     let key = Arc::new(IssuerKey::p256());
@@ -576,6 +578,83 @@ fn an_oidc_login_with_the_second_factor() {
         assert_eq!(f.session(&lifted).await.code(), "WEB-E001");
         assert_eq!(f.count("identity.logout_propagated").await, 1);
         assert_eq!(f.idp.lock().unwrap().refused, Vec::<String>::new());
+        f.end().await;
+    });
+}
+
+#[test]
+fn a_security_key_lifts_the_wait_of_a_provider_session() {
+    block_on(async {
+        let Some(f) = fixture("web_sso_webauthn").await else {
+            return;
+        };
+        // Provisioned at the first login, then enrolled.
+        let reply = f.login("sub-1", ADMITTED).await;
+        assert_eq!(location(&reply), "/?sso_error=SSO-E010");
+        let _totp = f.enroll("idp/jdupont").await;
+        let reply = f.login("sub-1", ADMITTED).await;
+        assert_eq!(location(&reply), "/?sso=ok");
+        let cookie = set_cookie(&reply, "__Host-ostena_session").unwrap();
+        // A key of the user (registered earlier from another session).
+        let mut key = Authenticator::p256();
+        sqlx::query(
+            "INSERT INTO webauthn_credential
+                 (id, user_id, credential_id, public_key, algorithm, sign_count, name)
+             SELECT gen_random_uuid(), id, $1, $2, -7, 0, 'Clé' FROM app_user
+             WHERE name = 'idp/jdupont'",
+        )
+        .bind(&key.id)
+        .bind(key.cose_key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+
+        // The challenge, bound to this browser.
+        let reply = f
+            .connect()
+            .await
+            .send(request("POST", "/api/v1/webauthn/challenge", None, ""))
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let ceremony = set_cookie(&reply, "__Host-ostena_webauthn").unwrap();
+        let options: ostena_common::api::webauthn::WebAuthnChallenge =
+            serde_json::from_slice(&reply.body).unwrap();
+        let challenge = URL_SAFE_NO_PAD.decode(&options.challenge).unwrap();
+        let (client, data, signature) = key.assert(&challenge, ORIGIN, "core.test");
+        let body = format!(
+            r#"{{"webauthn":{{"credential_id":"{}","client_data_json":"{}","authenticator_data":"{}","signature":"{}"}}}}"#,
+            URL_SAFE_NO_PAD.encode(&key.id),
+            URL_SAFE_NO_PAD.encode(&client),
+            URL_SAFE_NO_PAD.encode(&data),
+            URL_SAFE_NO_PAD.encode(&signature),
+        );
+        let mut second = request(
+            "POST",
+            "/api/v1/session/second-factor",
+            Some(&cookie),
+            &body,
+        );
+        second.headers_mut().append(
+            "cookie",
+            format!("__Host-ostena_webauthn={ceremony}")
+                .parse()
+                .unwrap(),
+        );
+        let reply = f.connect().await.send(second).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let lifted = reply.cookie().unwrap();
+        assert!(
+            !SessionInfo::parse(&reply.body)
+                .unwrap()
+                .second_factor_pending
+        );
+        assert_ne!(lifted, cookie);
+        assert_eq!(f.count("login.succeeded").await, 1);
+        let counter: i64 = sqlx::query_scalar("SELECT sign_count FROM webauthn_credential")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(counter, 1);
         f.end().await;
     });
 }

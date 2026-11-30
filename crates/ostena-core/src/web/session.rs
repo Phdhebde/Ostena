@@ -20,6 +20,10 @@ use ostena_common::api::web::{
     AccessGrant, AccessRequest, LoginSessionList, NegotiateRequest, ProviderList,
     ReauthenticateRequest, Role, SecondFactorRequest, SessionInfo, SessionRequest,
 };
+use ostena_common::api::webauthn::{
+    WebAuthnChallenge, WebAuthnCreation, WebAuthnCredentialItem, WebAuthnCredentialList,
+    WebAuthnRegistration,
+};
 use ostena_common::secret::SecretBytes;
 use ostena_tunnel::Uuid;
 use zeroize::Zeroizing;
@@ -30,6 +34,18 @@ use super::WebError;
 use super::gateway::{GatewayStream, Relayed};
 use super::sso::{self, Callback, SamlPost};
 use crate::api::ApiError;
+
+/// A sealed recording served to the portal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingFile {
+    /// Its media type: `video/x-matroska` (RDP) or
+    /// `application/x-asciicast` (SSH).
+    pub content_type: &'static str,
+    /// The file, as sealed.
+    pub bytes: Vec<u8>,
+    /// The audit role was used: the session is not of the user.
+    pub by_audit: bool,
+}
 
 /// Name of the session cookie. The `__Host-` prefix makes the browser
 /// require `Secure`, `Path=/` and no `Domain`.
@@ -217,6 +233,15 @@ pub enum SessionEnd {
     SourceChanged,
 }
 
+/// `WAN-E006`: WebAuthn is not on in this store.
+fn webauthn_off() -> WebError {
+    WebError::refused(
+        hyper::StatusCode::CONFLICT,
+        "WAN-E006",
+        "WebAuthn n'est pas actif sur ce core",
+    )
+}
+
 /// A change of the inventory asked from the portal (ADR-0020, PR 16).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InventoryChange {
@@ -354,6 +379,22 @@ pub trait WebBackend: Send + Sync + 'static {
     ) -> impl Future<Output = Result<AccessSessionList, ApiError>> + Send {
         let _ = session;
         std::future::ready(Ok(AccessSessionList { sessions: vec![] }))
+    }
+
+    /// The sealed recording of session `id` (`GET
+    /// /api/v1/access-sessions/{id}/recording`, ADR-0023): of a session of
+    /// the user of `session`, or of any session for the audit role. It is
+    /// served once `recording.viewed` is written. A session unknown,
+    /// hidden, or without a sealed file is `WEB-E005` alike. A store
+    /// without recordings has none.
+    fn recording(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<RecordingFile, WebError>> + Send {
+        let _ = (session, id, peer);
+        std::future::ready(Err(super::recording_unknown()))
     }
 
     /// The minimal inventory (`GET /api/v1/admin/inventory`, role
@@ -528,6 +569,62 @@ pub trait WebBackend: Send + Sync + 'static {
     ) -> impl Future<Output = Result<SessionRecord, ApiError>> + Send {
         let _ = (session, request, cookie_sha256, peer);
         std::future::ready(Err(ApiError::invalid_credentials()))
+    }
+
+    /// The options of a WebAuthn assertion, the challenge bound to the
+    /// browser whose ceremony cookie has the SHA-256 `browser_sha256`.
+    fn webauthn_challenge(
+        &self,
+        browser_sha256: [u8; 32],
+    ) -> impl Future<Output = Result<WebAuthnChallenge, WebError>> + Send {
+        let _ = browser_sha256;
+        std::future::ready(Err(webauthn_off()))
+    }
+
+    /// The options of a WebAuthn registration for the user of `session`.
+    fn webauthn_creation(
+        &self,
+        session: &SessionRecord,
+        browser_sha256: [u8; 32],
+    ) -> impl Future<Output = Result<WebAuthnCreation, WebError>> + Send {
+        let _ = (session, browser_sha256);
+        std::future::ready(Err(webauthn_off()))
+    }
+
+    /// Registers a WebAuthn authenticator for the user of `session`, and
+    /// gives the session the cookie `cookie_sha256`.
+    fn webauthn_register(
+        &self,
+        session: &SessionRecord,
+        registration: WebAuthnRegistration,
+        cookie_sha256: [u8; 32],
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<WebAuthnCredentialItem, WebError>> + Send {
+        let _ = (session, registration, cookie_sha256, peer);
+        std::future::ready(Err(webauthn_off()))
+    }
+
+    /// The active WebAuthn authenticators of the user of `session`.
+    fn webauthn_credentials(
+        &self,
+        session: &SessionRecord,
+    ) -> impl Future<Output = Result<WebAuthnCredentialList, WebError>> + Send {
+        let _ = session;
+        std::future::ready(Ok(WebAuthnCredentialList {
+            credentials: Vec::new(),
+        }))
+    }
+
+    /// Disables the authenticator `id` of the user of `session`; `false`
+    /// if the user has none of that ID.
+    fn webauthn_disable(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<bool, WebError>> + Send {
+        let _ = (session, id, peer);
+        std::future::ready(Ok(false))
     }
 
     /// Where to send the browser at the logout of `session`: the logout

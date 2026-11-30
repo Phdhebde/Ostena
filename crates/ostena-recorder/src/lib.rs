@@ -18,6 +18,7 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "seal")]
 pub mod cast;
 mod error;
 pub mod event;
@@ -28,6 +29,7 @@ pub mod wire;
 #[doc(hidden)]
 pub mod fuzz;
 
+#[cfg(feature = "seal")]
 pub use cast::{CastWriter, Sealed};
 pub use error::RecorderError;
 pub use event::{EndReason, Event, Exit, Frame, NoteKind};

@@ -19,7 +19,7 @@ ostena-frame = { workspace = true, optional = true }
 # Kid of a certificate authority, computed as for the grant keys.
 ostena-grant.workspace = true
 # Transcript frames (ADR-0016): pure codec, no runtime.
-ostena-recorder.workspace = true
+ostena-recorder = { workspace = true, features = ["seal"] }
 # PinnedTarget: the driver dials nothing else (anti-SSRF by type).
 ostena-scope = { workspace = true, optional = true }
 # The session manager (ADR-0018): quotas, lengths, cuts; the Driver trait.
