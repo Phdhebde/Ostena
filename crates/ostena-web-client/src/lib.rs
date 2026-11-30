@@ -163,6 +163,27 @@ impl Session {
         })
     }
 
+    /// Queues the acknowledgement of graphics frame `frame_id`, decoded
+    /// and drawn (the target paces itself on it).
+    ///
+    /// # Errors
+    ///
+    /// Before the `HelloAck` (`FRM-E013`); the scheduler is full
+    /// (`FRM-E012`).
+    pub fn ack_frame(&mut self, frame_id: u32, total_decoded: u32) -> Result<(), FrameError> {
+        if self.receiver.version().is_none() {
+            return Err(FrameError {
+                code: Code::NotNegotiated,
+                reason: "acquittement avant la négociation",
+            });
+        }
+        self.push(&Payload::GraphicsAck(ostena_frame::GraphicsAck::Frame {
+            frame_id,
+            queue_depth: 0,
+            total_decoded,
+        }))
+    }
+
     /// The last complete graphics message (kind, data), once.
     pub fn take_graphics(&mut self) -> Option<(u8, Vec<u8>)> {
         self.graphics_done.take()
@@ -263,13 +284,27 @@ impl Client {
         self.session.hello_graphics(capabilities).map_err(code)
     }
 
-    /// The last complete bitmap update received, or `undefined`.
-    #[wasm_bindgen(js_name = takeBitmap)]
-    pub fn take_bitmap(&mut self) -> Option<Vec<u8>> {
-        match self.session.take_graphics() {
-            Some((kind, data)) if kind == ostena_frame::GraphicsKind::Bitmap as u8 => Some(data),
-            _ => None,
-        }
+    /// Queues the acknowledgement of a graphics frame drawn.
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    #[wasm_bindgen(js_name = ackFrame)]
+    pub fn ack_frame(&mut self, frame_id: u32, total_decoded: u32) -> Result<(), String> {
+        self.session.ack_frame(frame_id, total_decoded).map_err(code)
+    }
+
+    /// The kind of the last complete graphics message (1: EGFX, 2:
+    /// bitmap), 0 when none waits; [`Client::take_graphics`] gives it.
+    #[wasm_bindgen(js_name = graphicsKind)]
+    pub fn graphics_kind(&self) -> u8 {
+        self.session.graphics_done.as_ref().map_or(0, |(k, _)| *k)
+    }
+
+    /// The last complete graphics message, or `undefined`.
+    #[wasm_bindgen(js_name = takeGraphics)]
+    pub fn take_graphics(&mut self) -> Option<Vec<u8>> {
+        self.session.take_graphics().map(|(_, data)| data)
     }
 }
 
