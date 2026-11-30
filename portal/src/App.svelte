@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import {
     ApiError,
     UNREACHABLE,
@@ -8,12 +8,20 @@
     logout,
     providerStart,
     providers,
-    requestAccess,
     secondFactor,
+    sessionEnded,
   } from "./api";
   import type { AccessGrant, Provider, SessionInfo } from "./api";
-  import { refusalMessage } from "./messages";
+  import { LANGS, lang, refusalMessage, setLang, t } from "./i18n.svelte";
+  import type { Lang } from "./i18n.svelte";
+  import { setTheme, theme } from "./prefs.svelte";
+  import type { Theme } from "./prefs.svelte";
+  import CatalogView from "./CatalogView.svelte";
+  import SessionsView from "./SessionsView.svelte";
   import TerminalView from "./TerminalView.svelte";
+
+  type View = "catalog" | "sessions";
+  const VIEWS: readonly View[] = ["catalog", "sessions"];
 
   let session = $state<SessionInfo | null>(null);
   let ready = $state(false);
@@ -28,11 +36,10 @@
   // A session waiting for its second factor is not open yet.
   let open = $derived(session !== null && !session.second_factor_pending);
   let clientError = $state(false);
-  let resource = $state("");
-  let account = $state("");
   let access = $state<AccessGrant | null>(null);
-  let accessError = $state<string | null>(null);
   let screenReader = $state(false);
+  let view = $state<View>(viewOfHash());
+  let watch: number | undefined;
 
   // The WebAssembly client, loaded once a session is open.
   $effect(() => {
@@ -50,6 +57,11 @@
 
   function codeOf(e: unknown): string {
     return e instanceof ApiError ? e.code : UNREACHABLE;
+  }
+
+  function viewOfHash(): View {
+    const wanted = window.location.hash.replace(/^#/, "");
+    return (VIEWS as readonly string[]).includes(wanted) ? (wanted as View) : "catalog";
   }
 
   // A hint that a session may be open (never the session itself, which is
@@ -86,19 +98,56 @@
     }
   }
 
-  async function openTerminal(event: SubmitEvent) {
-    event.preventDefault();
-    if (busy) {
+  /** The session of the portal ended (expired, revoked): back to the login
+   *  page, which says why. */
+  async function ended() {
+    hint(false);
+    session = null;
+    access = null;
+    error = "WEB-E001";
+    sources = await providers().catch(() => []);
+    await tick();
+    document.getElementById("username")?.focus();
+  }
+
+  /** Every refusal of a view: the end of the session, or its own code. */
+  function failed(e: unknown): string | null {
+    if (sessionEnded(e)) {
+      void ended();
+      return null;
+    }
+    return codeOf(e);
+  }
+
+  // The session can end without the user doing anything (expiry,
+  // revocation by an administrator): checked every 30 s without counting
+  // as an activity, and when the tab comes back.
+  async function check() {
+    if (!open || access !== null) {
       return;
     }
-    busy = true;
-    accessError = null;
     try {
-      access = await requestAccess(resource.trim(), account.trim());
-    } catch (e) {
-      accessError = codeOf(e);
-    } finally {
-      busy = false;
+      if ((await currentSession()) === null) {
+        await ended();
+      }
+    } catch {
+      // Unreachable: the next action will say it.
+    }
+  }
+  function visible() {
+    if (document.visibilityState === "visible") {
+      void check();
+    }
+  }
+
+  async function navigate(next: View) {
+    view = next;
+    await tick();
+    document.getElementById(`titre-${next}`)?.focus();
+  }
+  function hashChanged() {
+    if (open && access === null) {
+      void navigate(viewOfHash());
     }
   }
 
@@ -118,6 +167,9 @@
   onMount(async () => {
     const returned = ssoReturn();
     error = returned.code;
+    window.addEventListener("hashchange", hashChanged);
+    document.addEventListener("visibilitychange", visible);
+    watch = window.setInterval(() => void check(), 30_000);
     try {
       screenReader = window.localStorage.getItem(READER) === "1";
     } catch {
@@ -134,6 +186,12 @@
     } finally {
       ready = true;
     }
+  });
+
+  onDestroy(() => {
+    window.removeEventListener("hashchange", hashChanged);
+    document.removeEventListener("visibilitychange", visible);
+    window.clearInterval(watch);
   });
 
   async function submitFactor(event: SubmitEvent) {
@@ -163,6 +221,7 @@
     try {
       session = await login(username.trim(), password, totp.trim());
       hint(true);
+      view = viewOfHash();
     } catch (e) {
       error = codeOf(e);
     } finally {
@@ -193,30 +252,79 @@
       busy = false;
     }
   }
+
+  async function leaveTerminal() {
+    access = null;
+    // The session may have ended with the terminal (revocation).
+    await check();
+    if (open) {
+      await navigate(view);
+    }
+  }
 </script>
 
-<a class="skip" href="#contenu">Aller au contenu</a>
+<a class="skip" href="#contenu">{t("app.skip")}</a>
 <header class="banner">
-  <svg class="symbol" viewBox="0 0 128 128" aria-hidden="true" focusable="false">
-    <path class="arc" d="M83.08 90.53 A36 36 0 1 0 44.92 90.53" />
-    <rect class="bar" x="59" y="70" width="10" height="38" rx="5" />
-  </svg>
-  <span class="name">ostena</span>
+  <div class="brand">
+    <svg class="symbol" viewBox="0 0 128 128" aria-hidden="true" focusable="false">
+      <path class="arc" d="M83.08 90.53 A36 36 0 1 0 44.92 90.53" />
+      <rect class="bar" x="59" y="70" width="10" height="38" rx="5" />
+    </svg>
+    <span class="name">ostena</span>
+  </div>
+  {#if ready && open && session && access === null}
+    <nav aria-label={t("app.nav")}>
+      <ul>
+        {#each VIEWS as v (v)}
+          <li>
+            <a href={`#${v}`} aria-current={view === v ? "page" : undefined}>
+              {v === "catalog" ? t("nav.catalog") : t("nav.sessions")}
+            </a>
+          </li>
+        {/each}
+      </ul>
+    </nav>
+  {/if}
+  <div class="tools">
+    <div class="prefs" role="group" aria-label={t("app.preferences")}>
+      <label>
+        <span>{t("app.language")}</span>
+        <select value={lang()} onchange={(e) => setLang(e.currentTarget.value as Lang)}>
+          {#each LANGS as l (l)}
+            <option value={l} lang={l}>{l === "fr" ? "Français" : "English"}</option>
+          {/each}
+        </select>
+      </label>
+      <label>
+        <span>{t("app.theme")}</span>
+        <select value={theme()} onchange={(e) => setTheme(e.currentTarget.value as Theme)}>
+          <option value="system">{t("app.theme.system")}</option>
+          <option value="light">{t("app.theme.light")}</option>
+          <option value="dark">{t("app.theme.dark")}</option>
+        </select>
+      </label>
+    </div>
+    {#if ready && open && session}
+      <p class="who">
+        {t("app.signedInAs", { name: session.display_name, username: session.username })}
+      </p>
+      <button type="button" class="secondary small" onclick={signOut} disabled={busy}>
+        {t("app.signOut")}
+      </button>
+    {/if}
+  </div>
 </header>
 
 <main id="contenu" tabindex="-1">
   {#if !ready}
-    <p class="status" role="status">Chargement…</p>
+    <p class="status" role="status">{t("app.loading")}</p>
   {:else if session && session.second_factor_pending}
     <section class="card" aria-labelledby="titre-facteur">
-      <h1 id="titre-facteur">Second facteur</h1>
-      <p>
-        Connecté par votre source d'identité en tant que <strong>{session.display_name}</strong>
-        (<span class="mono">{session.username}</span>).
-      </p>
+      <h1 id="titre-facteur">{t("factor.title")}</h1>
+      <p>{t("factor.intro", { name: session.display_name, username: session.username })}</p>
       <form onsubmit={submitFactor}>
         <div class="field">
-          <label for="factor">Code à usage unique</label>
+          <label for="factor">{t("login.totp")}</label>
           <input
             id="factor"
             name="factor"
@@ -228,96 +336,42 @@
             bind:value={factor}
             aria-describedby={error ? "erreur facteur-aide" : "facteur-aide"}
           />
-          <p id="facteur-aide" class="hint">Six chiffres, affichés par votre application d'authentification.</p>
+          <p id="facteur-aide" class="hint">{t("login.totpHint")}</p>
         </div>
         {#if error}
           <p id="erreur" class="error" role="alert">
             {refusalMessage(error)} <span class="code">({error})</span>
           </p>
         {/if}
-        <button type="submit" disabled={busy}>Valider</button>
-        <button type="button" class="secondary" onclick={signOut} disabled={busy}>Annuler</button>
+        <button type="submit" disabled={busy}>{t("factor.submit")}</button>
+        <button type="button" class="secondary" onclick={signOut} disabled={busy}>
+          {t("factor.cancel")}
+        </button>
       </form>
     </section>
   {:else if open && access}
-    <TerminalView
-      {access}
-      {screenReader}
-      onLeave={() => {
-        access = null;
-      }}
-    />
-  {:else if session}
-    <section class="card" aria-labelledby="titre-session">
-      <h1 id="titre-session">Connecté</h1>
-      <p>
-        Vous êtes connecté en tant que <strong>{session.display_name}</strong>
-        (<span class="mono">{session.username}</span>).
-      </p>
-      <p class="status" role="status">
-        {#if clientVersion !== null}
-          Client de session prêt (protocole ostena-frame v{clientVersion}).
-        {:else if clientError}
-          Client de session indisponible. <span class="code">(PORTAL-E002)</span>
-        {:else}
-          Chargement du client de session…
-        {/if}
-      </p>
-      <button type="button" onclick={signOut} disabled={busy}>Se déconnecter</button>
-    </section>
-    <section class="card" aria-labelledby="titre-terminal-ssh">
-      <h2 id="titre-terminal-ssh">Terminal SSH</h2>
-      <form onsubmit={openTerminal}>
-        <div class="field">
-          <label for="resource">Ressource</label>
-          <input
-            id="resource"
-            name="resource"
-            autocapitalize="none"
-            spellcheck="false"
-            required
-            maxlength="63"
-            pattern="[a-z0-9][a-z0-9.\-]*"
-            bind:value={resource}
-            aria-describedby={accessError ? "erreur-acces" : undefined}
-          />
-        </div>
-        <div class="field">
-          <label for="account">Compte</label>
-          <input
-            id="account"
-            name="account"
-            autocapitalize="none"
-            spellcheck="false"
-            required
-            maxlength="64"
-            bind:value={account}
-            aria-describedby={accessError ? "erreur-acces" : undefined}
-          />
-        </div>
-        <div class="field check">
-          <input
-            id="screen-reader"
-            type="checkbox"
-            checked={screenReader}
-            onchange={(e) => setReader(e.currentTarget.checked)}
-          />
-          <label for="screen-reader">Mode lecteur d'écran du terminal</label>
-        </div>
-        {#if accessError}
-          <p id="erreur-acces" class="error" role="alert">
-            {refusalMessage(accessError)} <span class="code">({accessError})</span>
-          </p>
-        {/if}
-        <button type="submit" disabled={busy || clientVersion === null}>Ouvrir le terminal</button>
-      </form>
-    </section>
+    <TerminalView {access} {screenReader} onLeave={leaveTerminal} />
+  {:else if open && session}
+    {#if view === "catalog"}
+      <CatalogView
+        {clientVersion}
+        {clientError}
+        {screenReader}
+        {setReader}
+        onOpen={(grant) => {
+          access = grant;
+        }}
+        onFailure={failed}
+      />
+    {:else}
+      <SessionsView onFailure={failed} />
+    {/if}
   {:else}
     <section class="card" aria-labelledby="titre-connexion">
-      <h1 id="titre-connexion">Connexion au bastion</h1>
+      <h1 id="titre-connexion">{t("login.title")}</h1>
       <form onsubmit={submit} novalidate={false}>
         <div class="field">
-          <label for="username">Identifiant</label>
+          <label for="username">{t("login.username")}</label>
           <input
             id="username"
             name="username"
@@ -331,7 +385,7 @@
           />
         </div>
         <div class="field">
-          <label for="password">Mot de passe</label>
+          <label for="password">{t("login.password")}</label>
           <input
             id="password"
             name="password"
@@ -344,7 +398,7 @@
           />
         </div>
         <div class="field">
-          <label for="totp">Code à usage unique</label>
+          <label for="totp">{t("login.totp")}</label>
           <input
             id="totp"
             name="totp"
@@ -356,18 +410,18 @@
             bind:value={totp}
             aria-describedby={error ? "erreur totp-aide" : "totp-aide"}
           />
-          <p id="totp-aide" class="hint">Six chiffres, affichés par votre application d'authentification.</p>
+          <p id="totp-aide" class="hint">{t("login.totpHint")}</p>
         </div>
         {#if error}
           <p id="erreur" class="error" role="alert">
             {refusalMessage(error)} <span class="code">({error})</span>
           </p>
         {/if}
-        <button type="submit" disabled={busy}>Se connecter</button>
+        <button type="submit" disabled={busy}>{t("login.submit")}</button>
       </form>
       {#if sources.length > 0}
-        <div class="providers" role="group" aria-label="Sources d'identité">
-          <p class="hint">Ou connectez-vous avec :</p>
+        <div class="providers" role="group" aria-label={t("login.providers")}>
+          <p class="hint">{t("login.providersHint")}</p>
           {#each sources as provider (provider.source)}
             <a class="button secondary" href={providerStart(provider)}>{provider.label}</a>
           {/each}

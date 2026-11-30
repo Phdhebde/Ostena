@@ -24,8 +24,8 @@ use std::time::Duration;
 use ostena_frame::header::{Direction, Flags, FrameType};
 use ostena_frame::payload::{Opaque, Payload};
 use ostena_frame::{
-    Decoded, DecoderCapabilities, FrameError, GraphicsKind, Outgoing, Receiver, SUPPORTED_VERSIONS,
-    Sender, decode_stream, negotiate,
+    Decoded, DecoderCapabilities, FrameError, Outgoing, Receiver, SUPPORTED_VERSIONS, Sender,
+    decode_stream, negotiate,
 };
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc;
@@ -261,7 +261,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
     /// Writes one EGFX message as graphics frames.
     async fn relay(&mut self, relayed: &Relayed) -> Result<(), RdpError> {
         let payload = Payload::GraphicsPdu {
-            kind: GraphicsKind::Egfx,
+            kind: relayed.kind,
             data: Opaque::new(&relayed.data),
         };
         let fragments = Outgoing::fragments(

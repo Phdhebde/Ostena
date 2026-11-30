@@ -3,7 +3,8 @@
 //! accounts. Times each decision through [`Pdp::decide`] (lock and policy
 //! clone included) and prints p50, p99 and the maximum, the compilation
 //! time, and the heap held by the compiled policy (dhat). The criterion is
-//! p99 < 1 ms; not a gate in CI (ADR-0005).
+//! p99 < 1 ms; not a gate in CI (ADR-0005). Then times the catalogue of the
+//! portal (every account and protocol a user may open) for 1 000 users.
 //!
 //! `cargo bench -p ostena-policy --bench decision`.
 
@@ -202,5 +203,26 @@ fn main() {
         micros(percentile(&samples, 500)),
         micros(percentile(&samples, 990)),
         micros(samples[samples.len() - 1])
+    );
+
+    // The catalogue of the portal (ADR-0020, PR 16).
+    let mut catalog = Vec::with_capacity(1_000);
+    let mut entries = 0usize;
+    for _ in 0..1_000 {
+        let user = UserId(rng.below(USERS).into());
+        let start = Instant::now();
+        let found = pdp
+            .catalog(black_box(user), NOW)
+            .map_or(0, |(_, e)| e.len());
+        catalog.push(start.elapsed());
+        entries += found;
+    }
+    catalog.sort_unstable();
+    println!(
+        "catalogue: {} entries on average, p50 {:.0} µs, p99 {:.0} µs, max {:.0} µs",
+        entries / 1_000,
+        micros(percentile(&catalog, 500)),
+        micros(percentile(&catalog, 990)),
+        micros(catalog[catalog.len() - 1])
     );
 }

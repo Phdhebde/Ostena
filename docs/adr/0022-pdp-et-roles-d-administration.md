@@ -4,6 +4,7 @@
   - PR 10a : crate `ostena-policy` (modèle, compilation, décision, installation, rôles), banc.
   - PR 10b : le core décide des accès SSH par le PDP, chargé depuis les droits, avec le rechargement, l'invalidation et les événements d'audit. S'y ajoutent l'option de cumul des rôles (`CFG-P023`) et les contrôles de séparation, au démarrage et à l'attribution d'un rôle.
   - PR 10c : migration 11 (groupes de comptes, règles sur des groupes, interdictions, rôles `policy` et `audit`, ligne de version de la politique), commandes d'administration, `admin.role_cumulation_used` et le champ `restricted_by`.
+  - PR 16a (ADR-0020) : catalogue de l'utilisateur pour le portail.
 - **Date** : 2026-11-26
 
 ## Contexte
@@ -148,6 +149,8 @@ Comme pour l'ADR-0014, l'utilisateur refusé ne reçoit que le libellé généri
 **PR 10c.** `access_rule.created` (accordant ; une interdiction est protectrice), `access_rule.revoked` (protecteur), `account_group.created` et `account_group.member_added` (accordants), `account_group.member_removed` (protecteur), `admin.role_cumulation_used` (au mieux), et le champ `restricted_by`.
 
 Une décision du portail qui ne fait que lister le catalogue n'est pas auditée une par une (elle n'ouvre rien) ; l'ouverture qui suit l'est.
+
+**Catalogue (PR 16a, ADR-0020).** `CompiledPolicy::catalog(utilisateur, maintenant)` donne les couples compte × protocole que l'utilisateur peut ouvrir : les candidats sont les comptes nommés par les règles d'autorisation valides de l'utilisateur et de ses groupes (directement ou par un groupe de comptes), puis chaque couple est décidé par `decide`, sans fonction demandée. Trois relations s'ajoutent à la politique compilée (règles par utilisateur, règles par groupe d'utilisateurs, comptes par groupe de comptes), et les comptes deviennent un tableau trié par identifiant (l'indice est la position, cherchée par dichotomie) au lieu d'une table de hachage. Banc (10 000 règles, 100 000 comptes) : politique compilée 4,4 Mio au lieu de 6,5, décision 0,87 µs au p99, catalogue de 35 000 entrées en 9,8 ms au p50. Un test de propriétés compare le catalogue à toutes les décisions possibles.
 
 ### Rôles d'administration séparés
 

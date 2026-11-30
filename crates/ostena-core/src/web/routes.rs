@@ -113,6 +113,10 @@ pub enum Handler {
     WebAuthnList,
     /// Removes a WebAuthn authenticator.
     WebAuthnDisable,
+    /// The catalogue of the accesses of the user.
+    Catalog,
+    /// The sessions of the user.
+    AccessSessions,
 }
 
 /// One route.
@@ -332,6 +336,18 @@ pub static ROUTES: &[Route] = &[
             Handler::WebAuthnDisable,
         )
     },
+    route(
+        Verb::Get,
+        "/api/v1/catalog",
+        Access::Session,
+        Handler::Catalog,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/access-sessions",
+        Access::Session,
+        Handler::AccessSessions,
+    ),
 ];
 
 /// The typed parameters of a matched path.

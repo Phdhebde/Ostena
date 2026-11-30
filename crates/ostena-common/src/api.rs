@@ -2,5 +2,6 @@
 //! parsers, no I/O: fuzzed alone.
 
 pub mod login;
+pub mod portal;
 pub mod web;
 pub mod webauthn;

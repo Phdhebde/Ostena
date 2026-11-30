@@ -1528,6 +1528,7 @@ dependencies = [
  "ostena-scope",
  "ostena-ssh",
  "ostena-tunnel",
+ "ostena-web-client",
  "ostena-ws",
 ]
 
@@ -1669,6 +1670,14 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+]
+
+[[package]]
+name = "ostena-web-client"
+version = "0.0.0"
+dependencies = [
+ "ostena-frame",
+ "wasm-bindgen",
 ]
 
 [[package]]

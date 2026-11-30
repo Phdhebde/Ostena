@@ -8,6 +8,7 @@
 
 mod saml;
 mod sso;
+mod views;
 mod webauthn;
 
 use std::net::{IpAddr, SocketAddr};
@@ -15,6 +16,7 @@ use std::sync::Arc;
 
 use hyper::StatusCode;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
+use ostena_common::api::portal::{AccessSessionList, Catalog};
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem, LoginSessionList,
     MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest, Role,
@@ -785,6 +787,21 @@ impl WebBackend for PgWebBackend {
         self.revoke_with(id, revocation)
             .await
             .map_err(|e| broken(&e))
+    }
+
+    async fn catalog(
+        &self,
+        session: &SessionRecord,
+        filter: Option<String>,
+    ) -> Result<Catalog, WebError> {
+        self.catalog_of(session, filter).await
+    }
+
+    async fn access_sessions(
+        &self,
+        session: &SessionRecord,
+    ) -> Result<AccessSessionList, ApiError> {
+        self.access_sessions_of(session).await
     }
 
     async fn grant_access(

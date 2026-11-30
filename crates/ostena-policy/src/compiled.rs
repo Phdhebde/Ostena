@@ -13,8 +13,8 @@ use std::hash::Hash;
 use crate::decision::{Allowed, Decision, Denied, Request};
 use crate::error::{Code, PolicyError};
 use crate::model::{
-    AccountGroupId, AccountId, Effect, Functions, Protocols, Rule, RuleId, Snapshot, Subject,
-    Target, UserGroupId, UserId,
+    AccountGroupId, AccountId, Effect, Functions, Protocol, Protocols, Rule, RuleId, Snapshot,
+    Subject, Target, UserGroupId, UserId,
 };
 
 /// Longest validity of an allowing rule: 366 days, as a right (ADR-0014).
@@ -98,9 +98,16 @@ enum CompiledSubject {
 }
 
 #[derive(Debug, Clone, Copy)]
+enum CompiledTarget {
+    Account(u32),
+    Group(u32),
+}
+
+#[derive(Debug, Clone, Copy)]
 struct CompiledRule {
     id: RuleId,
     subject: CompiledSubject,
+    target: CompiledTarget,
     protocols: Protocols,
     effect: Effect,
     valid_from: u64,
@@ -128,7 +135,6 @@ pub struct Stats {
 pub struct CompiledPolicy {
     version: u64,
     users: HashMap<UserId, u32>,
-    accounts: HashMap<AccountId, u32>,
     user_group_count: usize,
     account_group_count: usize,
     /// Sorted by identifier: the index order is the identifier order.
@@ -141,6 +147,15 @@ pub struct CompiledPolicy {
     rules_of_account: Relation,
     /// Group of accounts → the rules that name it.
     rules_of_account_group: Relation,
+    /// The accounts, sorted: the index of an account is its position, so
+    /// the catalogue reads the account of an index without a second table.
+    account_ids: Box<[AccountId]>,
+    /// Group of accounts → its accounts.
+    accounts_of_group: Relation,
+    /// User → the rules that name them.
+    rules_of_user: Relation,
+    /// Group of users → the rules that name it.
+    rules_of_user_group: Relation,
 }
 
 impl std::fmt::Debug for CompiledPolicy {
@@ -209,16 +224,7 @@ impl CompiledPolicy {
             snapshot.account_groups.len(),
         )?;
 
-        let mut rules: Vec<&Rule> = snapshot.rules.iter().collect();
-        rules.sort_unstable_by_key(|r| r.id);
-        for pair in rules.windows(2) {
-            if pair[0].id == pair[1].id {
-                return Err(PolicyError::DuplicateRule(pair[0].id));
-            }
-        }
-        for rule in &rules {
-            validate(rule)?;
-        }
+        let rules = sorted_rules(snapshot)?;
 
         let mut users = Interner::<UserId>::new();
         let mut user_groups = Interner::<UserGroupId>::new();
@@ -238,23 +244,40 @@ impl CompiledPolicy {
 
         let mut by_account = Vec::new();
         let mut by_account_group = Vec::new();
+        let mut by_user = Vec::new();
+        let mut by_user_group = Vec::new();
         let mut compiled = Vec::with_capacity(rules.len());
         for (index, rule) in rules.iter().enumerate() {
             // At most MAX_ITEMS rules: the index fits.
             let index = u32::try_from(index).unwrap_or(u32::MAX);
             let subject = match rule.subject {
-                Subject::User(u) => CompiledSubject::User(users.intern(u)),
-                Subject::Group(g) => CompiledSubject::Group(user_groups.intern(g)),
-            };
-            match rule.target {
-                Target::Account(a) => by_account.push((accounts.intern(a), index)),
-                Target::AccountGroup(g) => {
-                    by_account_group.push((account_groups.intern(g), index));
+                Subject::User(u) => {
+                    let u = users.intern(u);
+                    by_user.push((u, index));
+                    CompiledSubject::User(u)
                 }
-            }
+                Subject::Group(g) => {
+                    let g = user_groups.intern(g);
+                    by_user_group.push((g, index));
+                    CompiledSubject::Group(g)
+                }
+            };
+            let target = match rule.target {
+                Target::Account(a) => {
+                    let a = accounts.intern(a);
+                    by_account.push((a, index));
+                    CompiledTarget::Account(a)
+                }
+                Target::AccountGroup(g) => {
+                    let g = account_groups.intern(g);
+                    by_account_group.push((g, index));
+                    CompiledTarget::Group(g)
+                }
+            };
             compiled.push(CompiledRule {
                 id: rule.id,
                 subject,
+                target,
                 protocols: rule.protocols,
                 effect: rule.effect,
                 valid_from: rule.valid_from,
@@ -263,17 +286,29 @@ impl CompiledPolicy {
         }
 
         let users = users.finish();
-        let accounts = accounts.finish();
         let user_group_count = user_groups.finish().len();
         let account_group_count = account_groups.finish().len();
+        // The accounts are renumbered in identifier order.
+        let (account_ids, renumber) = sorted_accounts(accounts.finish());
+        let account_pairs = renumbered(account_pairs, &renumber);
+        let by_account = renumbered(by_account, &renumber);
+        for rule in &mut compiled {
+            if let CompiledTarget::Account(a) = &mut rule.target {
+                *a = renumber.get(*a as usize).copied().unwrap_or(u32::MAX);
+            }
+        }
+        let members: Vec<(u32, u32)> = account_pairs.iter().map(|&(a, g)| (g, a)).collect();
         Ok(Self {
             version: snapshot.version,
             groups_of_user: Relation::build(users.len(), user_pairs),
-            groups_of_account: Relation::build(accounts.len(), account_pairs),
-            rules_of_account: Relation::build(accounts.len(), by_account),
+            groups_of_account: Relation::build(account_ids.len(), account_pairs),
+            rules_of_account: Relation::build(account_ids.len(), by_account),
             rules_of_account_group: Relation::build(account_group_count, by_account_group),
+            accounts_of_group: Relation::build(account_group_count, members),
+            rules_of_user: Relation::build(users.len(), by_user),
+            rules_of_user_group: Relation::build(user_group_count, by_user_group),
+            account_ids,
             users,
-            accounts,
             user_group_count,
             account_group_count,
             rules: compiled.into_boxed_slice(),
@@ -291,9 +326,15 @@ impl CompiledPolicy {
             rules: self.rules.len(),
             users: self.users.len(),
             user_groups: self.user_group_count,
-            accounts: self.accounts.len(),
+            accounts: self.account_ids.len(),
             account_groups: self.account_group_count,
         }
+    }
+
+    /// The index of `account`: its position among the sorted accounts.
+    fn account_index(&self, account: AccountId) -> Option<u32> {
+        let index = self.account_ids.binary_search(&account).ok()?;
+        u32::try_from(index).ok()
     }
 
     fn denied(&self, code: Code, rule: Option<RuleId>) -> Decision {
@@ -311,9 +352,9 @@ impl CompiledPolicy {
     /// identifier: the functions of several rules never add up. The
     /// refused functions are then taken away. Does not allocate.
     pub fn decide(&self, request: &Request) -> Decision {
-        let (Some(&user), Some(&account)) = (
+        let (Some(&user), Some(account)) = (
             self.users.get(&request.user),
-            self.accounts.get(&request.account),
+            self.account_index(request.account),
         ) else {
             return self.denied(Code::NoRule, None);
         };
@@ -396,6 +437,134 @@ impl CompiledPolicy {
             valid_until: rule.valid_until,
         })
     }
+
+    /// The catalogue of `user` at `now`: every account and protocol the
+    /// user may open, each decided as [`Self::decide`] decides it (no
+    /// function wanted), so a refusing rule takes an entry away. Sorted by
+    /// account, then protocol. The candidates are the accounts named by the
+    /// allowing rules of the user and of their groups, valid at `now`;
+    /// their number bounds the work.
+    pub fn catalog(&self, user: UserId, now: u64) -> Vec<CatalogEntry> {
+        let Some(&u) = self.users.get(&user) else {
+            return Vec::new();
+        };
+        let direct = self.rules_of_user.get(u).iter();
+        let via_groups = self
+            .groups_of_user
+            .get(u)
+            .iter()
+            .flat_map(|&g| self.rules_of_user_group.get(g));
+        let mut candidates: Vec<(u32, Protocols)> = Vec::new();
+        for &index in direct.chain(via_groups) {
+            let Some(rule) = self.rules.get(index as usize) else {
+                continue;
+            };
+            if !matches!(rule.effect, Effect::Allow { .. })
+                || now < rule.valid_from
+                || now >= rule.valid_until
+            {
+                continue;
+            }
+            match rule.target {
+                CompiledTarget::Account(a) => candidates.push((a, rule.protocols)),
+                CompiledTarget::Group(g) => candidates.extend(
+                    self.accounts_of_group
+                        .get(g)
+                        .iter()
+                        .map(|&a| (a, rule.protocols)),
+                ),
+            }
+        }
+        candidates.sort_unstable_by_key(|&(a, _)| a);
+        let mut entries = Vec::new();
+        let mut i = 0;
+        while let Some(&(account, _)) = candidates.get(i) {
+            let mut protocols = Protocols::NONE;
+            while let Some(&(a, p)) = candidates.get(i) {
+                if a != account {
+                    break;
+                }
+                protocols = protocols.union(p);
+                i += 1;
+            }
+            let Some(&id) = self.account_ids.get(account as usize) else {
+                continue;
+            };
+            for protocol in Protocol::ALL {
+                if !protocols.contains(protocol) {
+                    continue;
+                }
+                let request = Request {
+                    user,
+                    account: id,
+                    protocol,
+                    wanted: Functions::NONE,
+                    now,
+                };
+                if let Decision::Allow(allowed) = self.decide(&request) {
+                    entries.push(CatalogEntry {
+                        account: id,
+                        protocol,
+                        max_session_secs: allowed.max_session_secs,
+                        valid_until: allowed.valid_until,
+                    });
+                }
+            }
+        }
+        entries.sort_unstable_by_key(|e| (e.account, e.protocol));
+        entries
+    }
+}
+
+/// One entry of [`CompiledPolicy::catalog`]: an account and a protocol the
+/// user may open now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CatalogEntry {
+    /// The account.
+    pub account: AccountId,
+    /// The protocol.
+    pub protocol: Protocol,
+    /// Longest session now, as the decision gives it.
+    pub max_session_secs: u32,
+    /// End of validity of the allowing rule retained.
+    pub valid_until: u64,
+}
+
+/// The rules of `snapshot` by identifier, each checked.
+fn sorted_rules(snapshot: &Snapshot) -> Result<Vec<&Rule>, PolicyError> {
+    let mut rules: Vec<&Rule> = snapshot.rules.iter().collect();
+    rules.sort_unstable_by_key(|r| r.id);
+    for pair in rules.windows(2) {
+        if pair[0].id == pair[1].id {
+            return Err(PolicyError::DuplicateRule(pair[0].id));
+        }
+    }
+    for rule in &rules {
+        validate(rule)?;
+    }
+    Ok(rules)
+}
+
+/// The accounts sorted by identifier, and the new index of each old one.
+fn sorted_accounts(accounts: HashMap<AccountId, u32>) -> (Box<[AccountId]>, Vec<u32>) {
+    let mut sorted: Vec<(AccountId, u32)> = accounts.into_iter().collect();
+    sorted.sort_unstable();
+    let mut renumber = vec![0u32; sorted.len()];
+    for (new, &(_, old)) in sorted.iter().enumerate() {
+        // At most MAX_ITEMS * 2 accounts: the index fits.
+        if let Some(slot) = renumber.get_mut(old as usize) {
+            *slot = u32::try_from(new).unwrap_or(u32::MAX);
+        }
+    }
+    (sorted.into_iter().map(|(id, _)| id).collect(), renumber)
+}
+
+/// `pairs` with their first index renumbered.
+fn renumbered(pairs: Vec<(u32, u32)>, renumber: &[u32]) -> Vec<(u32, u32)> {
+    pairs
+        .into_iter()
+        .map(|(a, v)| (renumber.get(a as usize).copied().unwrap_or(u32::MAX), v))
+        .collect()
 }
 
 /// Whether `rule` beats the current best allowing rule.

@@ -31,7 +31,8 @@ mod pdp;
 pub mod roles;
 
 pub use compiled::{
-    CompiledPolicy, MAX_ALLOW_SECS, MAX_ITEMS, MAX_SESSION_SECS, MIN_SESSION_SECS, Stats,
+    CatalogEntry, CompiledPolicy, MAX_ALLOW_SECS, MAX_ITEMS, MAX_SESSION_SECS, MIN_SESSION_SECS,
+    Stats,
 };
 pub use decision::{Allowed, Decision, Denied, Request};
 pub use error::{Code, PolicyError};

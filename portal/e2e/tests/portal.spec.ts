@@ -32,8 +32,14 @@ for (const scheme of ["light", "dark"] as const) {
       await axe(page);
 
       await login(page, user);
-      await expect(page.getByRole("heading", { name: "Connecté" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
       await expect(page.getByText("Client de session prêt (protocole ostena-frame v2).")).toBeVisible();
+      // No right: an empty catalogue, said in words.
+      await expect(page.getByText("Aucun accès autorisé.")).toBeVisible();
+      await axe(page);
+      await page.getByRole("link", { name: "Mes sessions" }).click();
+      await expect(page.getByRole("heading", { name: "Mes sessions" })).toBeFocused();
+      await expect(page.getByText("Aucune session.")).toBeVisible();
       await axe(page);
 
       await page.getByRole("button", { name: "Se déconnecter" }).click();

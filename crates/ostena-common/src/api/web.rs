@@ -762,6 +762,7 @@ pub fn fuzz(data: &[u8]) {
         let again = serde_json::to_vec(&r).ok();
         assert!(again.is_some_and(|b| NegotiateRequest::parse(&b).is_ok()));
     }
+    super::portal::fuzz(data);
 }
 
 #[cfg(test)]
