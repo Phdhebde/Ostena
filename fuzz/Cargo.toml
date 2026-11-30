@@ -23,6 +23,7 @@ ostena-kerberos = { path = "../crates/ostena-kerberos" }
 ostena-ldap = { path = "../crates/ostena-ldap" }
 ostena-radius = { path = "../crates/ostena-radius" }
 ostena-rdp = { path = "../crates/ostena-rdp" }
+ostena-web-client = { path = "../crates/ostena-web-client" }
 ostena-recorder = { path = "../crates/ostena-recorder" }
 ostena-scope = { path = "../crates/ostena-scope" }
 ostena-ssh = { path = "../crates/ostena-ssh", default-features = false }
@@ -241,6 +242,13 @@ bench = false
 [[bin]]
 name = "rdp_smb_negotiate"
 path = "fuzz_targets/rdp_smb_negotiate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "web_rdp_bitmap"
+path = "fuzz_targets/web_rdp_bitmap.rs"
 test = false
 doc = false
 bench = false

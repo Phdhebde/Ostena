@@ -6,6 +6,7 @@
 //! passthrough towards the browser.
 #![forbid(unsafe_code)]
 
+pub mod bitmap;
 pub mod browser;
 pub mod channels;
 pub mod connect;

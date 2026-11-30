@@ -31,13 +31,21 @@ pub const TERMINAL_VERSION: u8 = 2;
 pub const MAX_INPUT: usize = 64 * 1024;
 use wasm_bindgen::prelude::wasm_bindgen;
 
+pub mod rdp;
+
 /// The browser end of one gateway session.
 #[derive(Debug)]
 pub struct Session {
     scheduler: Scheduler,
     sender: Sender,
     receiver: Receiver,
+    /// Graphics fragments being joined, then the last complete message.
+    graphics: Vec<u8>,
+    graphics_done: Option<(u8, Vec<u8>)>,
 }
+
+/// Largest graphics message joined from fragments (as the agent's bound).
+pub const MAX_GRAPHICS: usize = 4 * 1024 * 1024;
 
 impl Default for Session {
     fn default() -> Self {
@@ -65,6 +73,8 @@ impl Session {
             scheduler: Scheduler::new(Limits::default()),
             sender: Sender::new(Direction::ToGateway),
             receiver: Receiver::new(),
+            graphics: Vec::new(),
+            graphics_done: None,
         }
     }
 
@@ -209,6 +219,18 @@ impl Session {
             Payload::Close { reason } => received.code = reason,
             Payload::Error { code, .. } => received.code = code,
             Payload::TerminalOutput(data) => received.data = data.as_bytes().to_vec(),
+            Payload::GraphicsPdu { kind, data } => {
+                if self.graphics.len() + data.as_bytes().len() > MAX_GRAPHICS {
+                    return Err(FrameError {
+                        code: Code::Length,
+                        reason: "message graphique trop long",
+                    });
+                }
+                self.graphics.extend_from_slice(data.as_bytes());
+                if !frame.header.flags.more() {
+                    self.graphics_done = Some((kind as u8, std::mem::take(&mut self.graphics)));
+                }
+            }
             _ => {}
         }
         Ok(received)
@@ -217,6 +239,45 @@ impl Session {
     /// The negotiated version, 0 before the `HelloAck`.
     pub fn version(&self) -> u8 {
         self.receiver.version().unwrap_or(0)
+    }
+
+    /// Queues the `Hello` of an RDP session: every version, and what this
+    /// browser decodes (bits of [`ostena_frame::DecoderCapabilities`]).
+    ///
+    /// # Errors
+    ///
+    /// The scheduler is full (`FRM-E012`).
+    pub fn hello_graphics(&mut self, capabilities: u32) -> Result<(), FrameError> {
+        self.push(&Payload::Hello {
+            versions: SUPPORTED_VERSIONS,
+            capabilities,
+        })
+    }
+
+    /// Queues the acknowledgement of graphics frame `frame_id`, decoded
+    /// and drawn (the target paces itself on it).
+    ///
+    /// # Errors
+    ///
+    /// Before the `HelloAck` (`FRM-E013`); the scheduler is full
+    /// (`FRM-E012`).
+    pub fn ack_frame(&mut self, frame_id: u32, total_decoded: u32) -> Result<(), FrameError> {
+        if self.receiver.version().is_none() {
+            return Err(FrameError {
+                code: Code::NotNegotiated,
+                reason: "acquittement avant la négociation",
+            });
+        }
+        self.push(&Payload::GraphicsAck(ostena_frame::GraphicsAck::Frame {
+            frame_id,
+            queue_depth: 0,
+            total_decoded,
+        }))
+    }
+
+    /// The last complete graphics message (kind, data), once.
+    pub fn take_graphics(&mut self) -> Option<(u8, Vec<u8>)> {
+        self.graphics_done.take()
     }
 }
 
@@ -366,6 +427,76 @@ impl Client {
     /// The negotiated version, 0 before the `HelloAck`.
     pub fn version(&self) -> u8 {
         self.session.version()
+    }
+
+    /// Queues the `Hello` of an RDP session with the decoder capabilities.
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    #[wasm_bindgen(js_name = helloGraphics)]
+    pub fn hello_graphics(&mut self, capabilities: u32) -> Result<(), String> {
+        self.session.hello_graphics(capabilities).map_err(code)
+    }
+
+    /// Queues the acknowledgement of a graphics frame drawn.
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    #[wasm_bindgen(js_name = ackFrame)]
+    pub fn ack_frame(&mut self, frame_id: u32, total_decoded: u32) -> Result<(), String> {
+        self.session
+            .ack_frame(frame_id, total_decoded)
+            .map_err(code)
+    }
+
+    /// The kind of the last complete graphics message (1: EGFX, 2:
+    /// bitmap), 0 when none waits; [`Client::take_graphics`] gives it.
+    #[wasm_bindgen(js_name = graphicsKind)]
+    pub fn graphics_kind(&self) -> u8 {
+        self.session.graphics_done.as_ref().map_or(0, |(k, _)| *k)
+    }
+
+    /// The last complete graphics message, or `undefined`.
+    #[wasm_bindgen(js_name = takeGraphics)]
+    pub fn take_graphics(&mut self) -> Option<Vec<u8>> {
+        self.session.take_graphics().map(|(_, data)| data)
+    }
+}
+
+/// The screen of an RDP session painted with bitmaps (tile fallback).
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct RdpScreen {
+    screen: rdp::Screen,
+}
+
+#[wasm_bindgen]
+impl RdpScreen {
+    /// A black screen of `width` × `height`.
+    #[wasm_bindgen(constructor)]
+    pub fn new(width: u16, height: u16) -> Self {
+        Self {
+            screen: rdp::Screen::new(width, height),
+        }
+    }
+
+    /// Applies a bitmap update; returns the number of rectangles drawn.
+    ///
+    /// # Errors
+    ///
+    /// The update is refused: the portal closes the session.
+    pub fn apply(&mut self, update: &[u8]) -> Result<u32, String> {
+        self.screen
+            .apply_update(update)
+            .map(|d| u32::try_from(d.len()).unwrap_or(u32::MAX))
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    /// The RGBA pixels, top-down, for an `ImageData`.
+    pub fn rgba(&self) -> Vec<u8> {
+        self.screen.rgba().to_vec()
     }
 }
 
