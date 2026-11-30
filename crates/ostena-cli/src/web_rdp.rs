@@ -18,6 +18,9 @@
 //! - Windows agent only (decision of the project lead, 2026-11-30): the
 //!   Debian agent does not link the driver and refuses `[agent.rdp]`
 //!   (`AGT-E016`).
+//! - The clipboard (ADR-0019, section 11) follows the functions of the
+//!   verified grant, bounded by `[rdp] clipboard_max_size`: without a
+//!   clipboard function, the channel is not declared to the target.
 
 use std::future::Future;
 use std::net::IpAddr;
@@ -31,12 +34,13 @@ use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_crypto::hmac::HmacKey;
 use ostena_platform::account_secrets::{self, Protection};
 use ostena_rdp::RdpError;
-use ostena_rdp::browser::{Bridge, BridgeLink};
+use ostena_rdp::browser::{Bridge, BridgeClipboard, BridgeLink};
+use ostena_rdp::cliprdr::ClipboardPolicy;
 use ostena_rdp::credssp::Kdcs;
 use ostena_rdp::driver::{
     Graphics, RdpDriver, RdpPolicy, RdpSessionParams, SecretSource, TargetParams, Validation,
 };
-use ostena_rdp::session::BrowserLink;
+use ostena_rdp::session::{BrowserLink, ClipboardLink};
 use ostena_rdp::target_sessions::TargetNames;
 use ostena_session::{Claim, Driver as _, DriverConnection as _, EndReason, SessionManager};
 use ostena_tunnel::browser::Ended;
@@ -53,6 +57,8 @@ const IDENTITY_KEY: &str = "rdp_identity_key";
 const PIPE: usize = 256 * 1024;
 /// Frames of the pipeline queued towards the browser, and acknowledgements.
 const QUEUE: usize = 64;
+/// Clipboard texts queued in each direction.
+const CLIPBOARD_QUEUE: usize = 4;
 
 /// The secrets of the accounts, read at each use.
 struct AccountSecrets {
@@ -114,6 +120,7 @@ struct Shared {
     gateway: Arc<OnceLock<Gateway>>,
     sessions: SessionManager,
     connect_timeout: Duration,
+    clipboard_max_size: u32,
 }
 
 /// The RDP sessions of the portal on this agent.
@@ -204,6 +211,7 @@ pub(crate) fn start(
         gateway,
         sessions,
         connect_timeout: Duration::from_secs(rdp.connect_timeout_secs),
+        clipboard_max_size: bounds.clipboard_max_size,
     };
     tracing::info!(
         event = "agent.rdp_started",
@@ -364,10 +372,19 @@ impl WebRdp {
             sent
         });
         let (reader, writer) = tokio::io::split(bridge_side);
-        let bridge = Bridge::new(reader, writer);
+        let clipboard =
+            ClipboardPolicy::new(session.grant.claims.rights, self.0.clipboard_max_size);
+        let bridge = Bridge::new(reader, writer).with_clipboard(clipboard);
 
         let outcome = self
-            .session(gateway, &session, params, label, bridge, &mut managed)
+            .session(
+                gateway,
+                &session,
+                params,
+                label,
+                (bridge, clipboard),
+                &mut managed,
+            )
             .await;
         inbound.abort();
         let to_browser = outbound.await.unwrap_or(0);
@@ -391,7 +408,7 @@ impl WebRdp {
         session: &Session,
         params: RdpSessionParams,
         label: String,
-        mut bridge: Bridge<R, W>,
+        (mut bridge, clipboard): (Bridge<R, W>, ClipboardPolicy),
         managed: &mut ostena_session::Session,
     ) -> Result<(String, EndReason), RdpError>
     where
@@ -403,6 +420,24 @@ impl WebRdp {
         let (to_browser, relayed) = mpsc::channel(QUEUE);
         let (acks_tx, acks) = mpsc::channel(QUEUE);
         let (width, height) = (params.width, params.height);
+        // The texts between the session loop and the bridge, only when a
+        // direction is allowed.
+        let (session_clipboard, bridge_clipboard) = if clipboard.any() {
+            let (copied_tx, copied_rx) = mpsc::channel(CLIPBOARD_QUEUE);
+            let (pasted_tx, pasted_rx) = mpsc::channel(CLIPBOARD_QUEUE);
+            (
+                Some(ClipboardLink {
+                    to_browser: copied_tx,
+                    from_browser: pasted_rx,
+                }),
+                Some(BridgeClipboard {
+                    to_session: pasted_tx,
+                    from_session: copied_rx,
+                }),
+            )
+        } else {
+            (None, None)
+        };
         let target = TargetParams {
             session: params,
             label,
@@ -410,8 +445,13 @@ impl WebRdp {
                 decoder: negotiated.decoder,
                 // AVC444 is not decoded by the portal yet (ADR-0019, 13b).
                 avc444: false,
-                link: BrowserLink { to_browser, acks },
+                link: BrowserLink {
+                    to_browser,
+                    acks,
+                    clipboard: session_clipboard,
+                },
                 observer: None,
+                clipboard,
             }),
         };
         let connection = driver
@@ -434,6 +474,7 @@ impl WebRdp {
             inputs,
             relayed,
             acks: acks_tx,
+            clipboard: bridge_clipboard,
         };
         let result = tokio::select! {
             end = bridge.run(link, width, height) => {
