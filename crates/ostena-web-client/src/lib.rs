@@ -32,6 +32,7 @@ pub const MAX_INPUT: usize = 64 * 1024;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 pub mod rdp;
+pub mod replay;
 
 /// The browser end of one gateway session.
 #[derive(Debug)]
