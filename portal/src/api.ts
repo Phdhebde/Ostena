@@ -12,6 +12,17 @@ export interface SessionInfo {
   authenticated_at: number;
   expires_at: number;
   idle_expires_at: number;
+  /** Opened by an identity provider, the second factor still due. */
+  second_factor_pending: boolean;
+  /** The identity provider that opened the session, or `null`. */
+  identity_source: string | null;
+}
+
+/** An identity provider of the login page. */
+export interface Provider {
+  source: string;
+  label: string;
+  kind: "oidc" | "saml";
 }
 
 /** A refusal: the stable code of the core, or a local one. */
@@ -104,12 +115,43 @@ export async function login(
   return (await response.json()) as SessionInfo;
 }
 
-/** Closes the session. */
-export async function logout(): Promise<void> {
+/** The identity providers offered on the login page. */
+export async function providers(): Promise<Provider[]> {
+  const response = await call("GET", "/api/v1/sso/providers", undefined, true);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const body = (await response.json()) as { providers: Provider[] };
+  return body.providers;
+}
+
+/** Where the browser starts a login at `provider`: a navigation, not a
+ * call (the core answers with a redirection to the provider). */
+export function providerStart(provider: Provider): string {
+  return `/api/v1/sso/oidc/start?source=${encodeURIComponent(provider.source)}`;
+}
+
+/** The second factor of a session opened by an identity provider. */
+export async function secondFactor(totp: string): Promise<SessionInfo> {
+  const response = await call("POST", "/api/v1/session/second-factor", { totp });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as SessionInfo;
+}
+
+/** Closes the session; for a session of an identity provider that has a
+ * logout endpoint, the URL where the browser goes next. */
+export async function logout(): Promise<string | null> {
   const response = await call("DELETE", "/api/v1/session");
+  if (response.status === 200) {
+    const body = (await response.json()) as { logout_url: string };
+    return body.logout_url.startsWith("https://") ? body.logout_url : null;
+  }
   if (!response.ok && response.status !== 401) {
     throw await refusal(response);
   }
+  return null;
 }
 
 /** A grant for the gateway, as `POST /api/v1/access` returns it. */
