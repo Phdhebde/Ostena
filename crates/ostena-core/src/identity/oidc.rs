@@ -496,6 +496,7 @@ mod tests {
         let b = flow_secrets(&browser).unwrap();
         assert_eq!(a.nonce, b.nonce);
         assert_eq!(a.nonce.len(), 43);
+        // SECRET-EXPOSURE: test compares derived values.
         #[expect(clippy::disallowed_methods)]
         let (va, vb) = (a.verifier.expose_secret(), b.verifier.expose_secret());
         assert_eq!(va, vb);
@@ -507,6 +508,7 @@ mod tests {
     #[test]
     fn basic_authorization_encodes_both_parts() {
         let value = basic_authorization("client:1", &SecretString::from("p@ss w".to_owned()));
+        // SECRET-EXPOSURE: test decodes the header it built.
         #[expect(clippy::disallowed_methods)]
         let text = value.expose_secret().to_owned();
         let decoded = STANDARD

@@ -285,6 +285,7 @@ mod tests {
             HeaderValue::from_str(&format!("{FLOW_COOKIE}={}", *value)).unwrap(),
         );
         let raw = session::cookie_secret(&headers, FLOW_COOKIE).unwrap();
+        // SECRET-EXPOSURE: test compares the cookie secret.
         #[expect(clippy::disallowed_methods)]
         let expected = secret.expose_secret().to_vec();
         assert_eq!(*raw, expected);
