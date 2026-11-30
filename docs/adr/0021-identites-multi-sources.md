@@ -221,7 +221,7 @@ Livraison en quatre parties (branches `m2/identities-sso-a` à `-d`) : **partie 
 - **Une source fédérée est une source** : un nom (`[a-z0-9][a-z0-9-]{0,31}`, pas `local`, unique parmi toutes les sources), des utilisateurs `source/identifiant`, un identifiant stable (`external_id`) : `sub` pour OIDC, le `NameID` persistant pour SAML. Un renommage chez le fournisseur renomme l'utilisateur, comme pour un annuaire ; deux sources ne fusionnent jamais leurs utilisateurs.
 - **Création à la première connexion** (`identity.user_provisioned`), mise à jour à chaque connexion (nom d'affichage, groupes). Les **règles de groupes** associent une valeur de la revendication ou de l'attribut de groupes (un nom ou un identifiant d'objet) à un groupe du core ; `require_group` (par défaut) refuse un utilisateur sans groupe admis. Un fournisseur ne dit rien entre deux connexions : la désactivation passe par le refus du fournisseur à la connexion suivante, par la déconnexion propagée, par l'administrateur, et par la durée bornée des sessions (8 h au plus).
 - **Aucune découverte imposée** : chaque point d'accès est écrit dans la configuration (`authorization_endpoint`, `token_endpoint`, `jwks_uri` ou `jwks_file` ; pour SAML, l'entité, les services et les clés de signature en fichier, sans métadonnées lues ni servies). Une installation hors ligne fournit les clés en fichier. Les points d'accès joints par le core (jeton, JWKS) sont des URL `https://` de la configuration, validées par le profil TLS des annuaires et par le seul fichier d'autorités du fournisseur (`ca_bundle`).
-- **Algorithmes** : ES256 par défaut ; RS256 et PS256 par fournisseur, écart proposé de l'ADR-0009 (« Assertions des fournisseurs d'identité »), `CFG-P025` à chaque démarrage. L'algorithme d'un jeton est contrôlé contre la liste du fournisseur avant toute vérification.
+- **Algorithmes** : ES256 par défaut ; RS256 et PS256 par fournisseur, écart accepté de l'ADR-0009 (décision du 2026-11-30) (« Assertions des fournisseurs d'identité »), `CFG-P025` à chaque démarrage. L'algorithme d'un jeton est contrôlé contre la liste du fournisseur avant toute vérification.
 - **Analyseurs** : JWS compact (16 Kio), JWKS (256 Kio, 64 clés), réponses du point de jeton (64 Kio), XML SAML et CBOR/COSE WebAuthn sont dans `ostena-authn`, sans réseau ni base, bornés, stricts (un membre JSON en double est refusé à toute profondeur), *fuzzés* : `oidc_jws`, `oidc_jwks`, puis `saml_xml` et `webauthn_cbor`.
 
 #### OIDC : flux du code avec PKCE
@@ -251,7 +251,7 @@ groups = [{ claim = "5f2c…", group = "admins" }]
 
 #### Second facteur selon l'attestation de la source
 
-Le core exige son second facteur (TOTP, ou WebAuthn après la partie 4) **sauf** si la source atteste d'une authentification forte : `acr` dans `strong_acr` ou une valeur d'`amr` dans `strong_amr` (OIDC), `AuthnContextClassRef` dans `strong_authn_contexts` (SAML). Les listes sont vides par défaut : sans configuration, le second facteur est toujours exigé. Quand il l'est, la session du portail s'ouvre **en attente** : seules `GET /api/v1/session`, `DELETE /api/v1/session` et `POST /api/v1/session/second-factor` lui répondent (`WEB-E009` sinon) ; le code TOTP est vérifié comme à la connexion par mot de passe (verrouillage du compte après `max_failures` échecs, pas de rejeu d'un pas), et le cookie de session change de valeur quand l'attente est levée. Un utilisateur fédéré sans second facteur enrôlé ne peut pas lever l'attente : il est enrôlé comme un utilisateur d'annuaire, une fois créé (`ostena core user totp-enroll`). Un utilisateur fédéré sans second facteur enrôlé alors qu'il est dû est refusé dès le retour du fournisseur (`SSO-E010`), avant toute session. Une action sensible (`WEB-E007`) se confirme par le second facteur sur la même route : l'utilisateur fédéré n'a pas de mot de passe pour `reauthenticate`, et une session sans source d'identité n'y a pas accès (`WEB-E006`).
+Le core exige son second facteur (TOTP ou WebAuthn) **sauf** si la source atteste d'une authentification forte : `acr` dans `strong_acr` ou une valeur d'`amr` dans `strong_amr` (OIDC), `AuthnContextClassRef` dans `strong_authn_contexts` (SAML). Les listes sont vides par défaut : sans configuration, le second facteur est toujours exigé. Quand il l'est, la session du portail s'ouvre **en attente** : seules `GET /api/v1/session`, `DELETE /api/v1/session` et `POST /api/v1/session/second-factor` lui répondent (`WEB-E009` sinon) ; le code TOTP est vérifié comme à la connexion par mot de passe (verrouillage du compte après `max_failures` échecs, pas de rejeu d'un pas), et le cookie de session change de valeur quand l'attente est levée. Un utilisateur fédéré sans second facteur enrôlé ne peut pas lever l'attente : il est enrôlé comme un utilisateur d'annuaire, une fois créé (`ostena core user totp-enroll`). Un utilisateur fédéré sans second facteur enrôlé alors qu'il est dû est refusé dès le retour du fournisseur (`SSO-E010`), avant toute session. Une action sensible (`WEB-E007`) se confirme par le second facteur sur la même route : l'utilisateur fédéré n'a pas de mot de passe pour `reauthenticate`, et une session sans source d'identité n'y a pas accès (`WEB-E006`).
 
 #### SAML 2.0 (PR 15, partie 3)
 
@@ -281,7 +281,15 @@ strong_authn_contexts = ["urn:oasis:names:tc:SAML:2.0:ac:classes:MultiFactor"]
 
 #### WebAuthn/FIDO2 (PR 15, partie 4)
 
-Second facteur au même titre que le TOTP : enregistrement d'authentificateurs depuis une session du portail fraîchement authentifiée, assertion vérifiée contre la clé enregistrée (ES256, RS256 si `allow_rs256`), défi à usage unique, `rpId` égal à l'hôte de `core.web.origin`, origine exacte, présence de l'utilisateur exigée, vérification de l'utilisateur exigée par défaut, compteur de signatures contrôlé (un compteur qui recule désactive l'authentificateur). L'attestation n'est pas exigée (`none`) : l'authentificateur est rattaché à un compte déjà authentifié. La `Permissions-Policy` du portail passe `publickey-credentials-get` et `publickey-credentials-create` à `(self)`.
+Second facteur au même titre que le TOTP : une clé de sécurité (ou un authentificateur de plateforme) remplace le code TOTP dans la même requête, sans rien changer au premier facteur ni au verrouillage du compte.
+
+- **Enregistrement** depuis une session du portail fraîchement authentifiée (`WEB-E007` sinon) : `POST /api/v1/webauthn/credentials/challenge` donne les options (défi de 32 octets, `rpId`, identifiant de l'utilisateur, algorithmes admis, authentificateurs déjà enregistrés à exclure), puis `POST /api/v1/webauthn/credentials` porte la réponse de `navigator.credentials.create`. Attestation `none` : l'authentificateur est rattaché à un compte déjà authentifié, aucune chaîne de fabricant n'est vérifiée. Le cookie de session change de valeur (nouveau moyen d'authentification), `webauthn.credential_registered` est écrit avec l'algorithme. 16 authentificateurs actifs au plus par utilisateur, nommés de 1 à 64 caractères. La liste (`GET /api/v1/webauthn/credentials`) et le retrait (`DELETE /api/v1/webauthn/credentials/{id}`, frais) ne montrent et ne touchent que ceux de l'utilisateur de la session ; un retrait désactive sans effacer.
+- **Assertion** : `POST /api/v1/webauthn/challenge` (public, compté par le limiteur de tentatives) donne un défi sans aucune liste d'authentificateurs : les clés sont découvrables, et la réponse ne dit rien d'aucun compte. L'assertion part ensuite dans le champ `webauthn` de `POST /api/v1/session`, de `POST /api/v1/session/reauthenticate` ou de `POST /api/v1/session/second-factor`, à la place de `totp` (exactement l'un des deux, `WEB-E006` sinon). Elle est vérifiée dans la transaction de la connexion, verrous pris : défi consommé quel que soit le résultat (y compris avec un mauvais mot de passe), authentificateur actif **de cet utilisateur** (`userHandle`, s'il est donné, égal à son identifiant), `type`, défi et origine exacts dans `clientDataJSON`, empreinte du `rpId` (l'hôte de `core.web.origin`), présence **et** vérification de l'utilisateur (`UP` et `UV`), signature, compteur qui avance. Le champ `second_factor` de `login.succeeded` vaut `webauthn`.
+- **Défi lié au navigateur** : comme un flux OIDC, un défi n'est valable qu'avec le cookie `__Host-ostena_webauthn` posé par la route qui l'a émis (256 bits, `SameSite=Strict`, deux minutes) ; le core ne garde que l'empreinte SHA-256 du cookie, dans `federated_flow` (`webauthn-login`, `webauthn-register` lié à l'utilisateur). Le premier usage le consomme.
+- **Algorithmes** : ES256 ; RS256 en plus avec `core.web.webauthn_rs256 = true`, écart accepté `CFG-P025` de l'ADR-0009, journalisé à chaque démarrage et à chaque enregistrement RSA. EdDSA est refusé (`WAN-E003`).
+- **Clone** : un compteur qui ne progresse pas (alors que l'un des deux n'est pas nul) désactive l'authentificateur (`webauthn.credential_disabled`, protecteur, motif `WAN-E005`) ; la connexion est refusée, sans compter un échec du compte : rien n'a été deviné.
+- **Le TOTP reste la base** : WebAuthn s'ajoute, il ne remplace pas l'enrôlement TOTP (ni le second facteur RADIUS d'un annuaire, pour lequel une assertion tient lieu de code : RADIUS n'est alors pas interrogé). Un utilisateur qui perd ses clés se connecte avec son code. La connexion Kerberos (`/api/v1/session/negotiate`) reste au code TOTP.
+- **Origine** : la `Permissions-Policy` du portail passe `publickey-credentials-get` et `publickey-credentials-create` à `(self)`.
 
 #### Base (migration `0012_federated_identities`, PR 15, partie 2)
 
@@ -300,8 +308,8 @@ Second facteur au même titre que le TOTP : enregistrement d'authentificateurs d
 | `login.refused` | protecteur ou au mieux | assertion refusée (motif et code `SSO-…` dans l'audit seul), second facteur faux |
 | `login_session.revoked` | protecteur | déconnexion propagée par la source (`revoked_by` `idp:<source>`) |
 | `identity.logout_propagated` | au mieux | déconnexion envoyée à la source |
-| `webauthn.credential_registered` | accordant | authentificateur enregistré |
-| `webauthn.credential_disabled` | protecteur | authentificateur retiré ou compteur qui recule |
+| `webauthn.credential_registered` | accordant | authentificateur enregistré (`authenticator_id`, `signature_algorithm`) |
+| `webauthn.credential_disabled` | protecteur | authentificateur retiré par son utilisateur, ou compteur qui recule (`authenticator_id`, `reason`) |
 
 #### Codes
 
@@ -316,10 +324,15 @@ Second facteur au même titre que le TOTP : enregistrement d'authentificateurs d
 | `SSO-E007` | revendication refusée : émetteur, audience, `nonce`, période de validité, destinataire |
 | `SSO-E008` | rejeu d'un identifiant d'assertion ou de jeton |
 | `SSO-E009` | utilisateur refusé : hors des groupes admis, désactivé, verrouillé, nom invalide ou déjà pris |
-| `SSO-E010` | second facteur exigé et aucun enrôlé (TOTP, puis WebAuthn) |
+| `SSO-E010` | second facteur exigé et aucun TOTP enrôlé |
 | `WEB-E009` | second facteur exigé avant cette action |
-| `WAN-E001` à `WAN-E005` | WebAuthn : défi, origine ou `rpId`, algorithme, signature, compteur |
-| `CFG-P025` | un fournisseur admet des assertions RSA, écart proposé, journalisé à chaque démarrage (ADR-0009) |
+| `WAN-E001` | WebAuthn : défi absent, inconnu, expiré, déjà consommé ou lié à un autre navigateur |
+| `WAN-E002` | WebAuthn : type de cérémonie, origine ou `rpId` étrangers |
+| `WAN-E003` | WebAuthn : algorithme non admis (EdDSA, RS256 sans `webauthn_rs256`) ou clé COSE invalide |
+| `WAN-E004` | WebAuthn : données mal formées, signature invalide, présence ou vérification de l'utilisateur absente |
+| `WAN-E005` | WebAuthn : compteur de signatures qui recule (clone possible) : authentificateur désactivé |
+| `WAN-E006` | WebAuthn inactif sur ce core, authentificateur déjà enregistré, ou 16 déjà actifs (409) |
+| `CFG-P025` | un fournisseur admet des assertions RSA, ou `core.web.webauthn_rs256` : écart accepté, journalisé à chaque démarrage (ADR-0009) |
 | `CFG-P026` | parcours SAML initié par l'IdP sans justification, refusé en production ; avec elle, journalisé à chaque démarrage |
 
 ### RADIUS : second facteur (amendement du 2026-11-30, PR 15b)
