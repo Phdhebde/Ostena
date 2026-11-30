@@ -454,8 +454,10 @@ pub struct KerberosRealmConfig {
     /// The service principal without its realm (`HTTP/bastion.corp.example`).
     pub service_principal: String,
     /// The keytab of the service principal: a systemd credential, or a file
-    /// readable by the service account only. Only its
-    /// `aes256-cts-hmac-sha384-192` keys are used.
+    /// readable by the service account only. Only its keys of an admitted
+    /// type are used (`aes256-cts-hmac-sha384-192`, and the SHA-1 types of
+    /// RFC 3962 unless [`Self::require_sha2`]); RC4 and DES keys are
+    /// ignored.
     pub keytab: KeySource,
     /// Realms whose clients are admitted; empty: `realm` only.
     #[serde(default)]
@@ -463,6 +465,12 @@ pub struct KerberosRealmConfig {
     /// Clock skew tolerated, 30 to 600 s.
     #[serde(default = "default_kerberos_skew")]
     pub max_skew_secs: u32,
+    /// Refuse the SHA-1 types of RFC 3962 (`aes256-cts-hmac-sha1-96`,
+    /// `aes128-cts-hmac-sha1-96`), the types of Active Directory: RFC 8009
+    /// only. Off by default: they are admitted, an accepted deviation of
+    /// ADR-0009 logged at every start (`CFG-P027`).
+    #[serde(default)]
+    pub require_sha2: bool,
 }
 
 impl KerberosRealmConfig {

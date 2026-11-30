@@ -11,6 +11,7 @@ use std::path::Path;
 
 use ostena_common::api::login::is_username;
 use ostena_common::config::KerberosRealmConfig;
+use ostena_crypto::kerberos;
 use ostena_kerberos::{Accepted, Acceptor, AcceptorConfig, KerberosError, Keytab};
 
 use crate::error::CoreError;
@@ -57,10 +58,24 @@ impl KerberosRealm {
                     .collect(),
                 client_realms: config.admitted_realms(),
                 max_skew_secs: u64::from(config.max_skew_secs),
+                require_sha2: config.require_sha2,
             },
             keytab,
         )
         .map_err(|e| CoreError::Keys(format!("{field} : {e}")))?;
+        let etypes: Vec<&str> = acceptor
+            .etypes()
+            .into_iter()
+            .filter_map(kerberos::name)
+            .collect();
+        tracing::info!(
+            event = "identity.kerberos_realm",
+            realm = %config.realm,
+            service = %config.service_principal,
+            require_sha2 = config.require_sha2,
+            enctypes = %etypes.join(","),
+            "royaume Kerberos chargé"
+        );
         Ok(Self::new(acceptor, config.directory.clone()))
     }
 }
@@ -72,6 +87,10 @@ pub struct Negotiated {
     pub username: String,
     /// The client principal, `name@REALM`, for the records.
     pub principal: String,
+    /// The encryption type of the ticket, `ticket/session` when the
+    /// session key is of another type, for the records: a SHA-1 type is
+    /// the deviation of ADR-0009.
+    pub enctype: String,
     /// The answer token (`WWW-Authenticate: Negotiate …`), if any.
     pub response: Option<Vec<u8>>,
 }
@@ -97,6 +116,8 @@ pub fn negotiate(
         client,
         client_realm,
         response,
+        ticket_etype,
+        session_etype,
         ..
     } = realm.acceptor.accept(&initial, &ap_req, now)?;
     let login = client.to_ascii_lowercase();
@@ -108,8 +129,19 @@ pub fn negotiate(
     Ok(Negotiated {
         username: format!("{}/{login}", realm.directory),
         principal: format!("{client}@{client_realm}"),
+        enctype: enctype_of(ticket_etype, session_etype),
         response,
     })
+}
+
+/// `ticket` or `ticket/session`, by their names.
+fn enctype_of(ticket: i32, session: i32) -> String {
+    let name = |etype| kerberos::name(etype).unwrap_or("?");
+    if ticket == session {
+        name(ticket).to_owned()
+    } else {
+        format!("{}/{}", name(ticket), name(session))
+    }
 }
 
 #[cfg(test)]
@@ -126,6 +158,7 @@ mod tests {
                 service: kdc.service.clone(),
                 client_realms: vec![kdc.realm.clone()],
                 max_skew_secs: 300,
+                require_sha2: false,
             },
             kdc.keytab(),
         )
@@ -142,6 +175,7 @@ mod tests {
         let n = negotiate(&realms, &token, NOW).unwrap();
         assert_eq!(n.username, "lab/jdupont");
         assert_eq!(n.principal, "JDupont@LAB.EXAMPLE");
+        assert_eq!(n.enctype, "aes256-cts-hmac-sha384-192");
         assert!(n.response.is_some());
         assert_eq!(
             negotiate(&realms, &ntlm_token(), NOW).unwrap_err(),
@@ -160,6 +194,32 @@ mod tests {
             )
             .unwrap_err(),
             KerberosError::UnknownService
+        );
+    }
+
+    #[test]
+    fn the_type_of_the_ticket_is_named() {
+        let ad = TestKdc::with_etype("AD.EXAMPLE", &["HTTP", "bastion.ad.example"], 18);
+        let realms = [realm(&ad, "ad")];
+        let (token, _) = ad.token(&TokenRequest {
+            session_etype: 18,
+            ..TokenRequest::new("jdupont", "AD.EXAMPLE", NOW)
+        });
+        let n = negotiate(&realms, &token, NOW).unwrap();
+        assert_eq!(n.enctype, "aes256-cts-hmac-sha1-96");
+        let (token, _) = ad.token(&TokenRequest {
+            session_etype: 17,
+            ..TokenRequest::new("jdupont", "AD.EXAMPLE", NOW + 1)
+        });
+        let n = negotiate(&realms, &token, NOW + 1).unwrap();
+        assert_eq!(n.enctype, "aes256-cts-hmac-sha1-96/aes128-cts-hmac-sha1-96");
+        let (token, _) = ad.token(&TokenRequest {
+            session_etype: 23,
+            ..TokenRequest::new("jdupont", "AD.EXAMPLE", NOW + 2)
+        });
+        assert_eq!(
+            negotiate(&realms, &token, NOW + 2).unwrap_err(),
+            KerberosError::Etype
         );
     }
 }
