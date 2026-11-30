@@ -18,10 +18,16 @@
   import type { Theme } from "./prefs.svelte";
   import CatalogView from "./CatalogView.svelte";
   import SessionsView from "./SessionsView.svelte";
+  import AdminView from "./AdminView.svelte";
   import TerminalView from "./TerminalView.svelte";
 
-  type View = "catalog" | "sessions";
-  const VIEWS: readonly View[] = ["catalog", "sessions"];
+  type View = "catalog" | "sessions" | "admin";
+  const VIEWS: readonly View[] = ["catalog", "sessions", "admin"];
+  const NAV: Record<View, "nav.catalog" | "nav.sessions" | "nav.admin"> = {
+    catalog: "nav.catalog",
+    sessions: "nav.sessions",
+    admin: "nav.admin",
+  };
 
   let session = $state<SessionInfo | null>(null);
   let ready = $state(false);
@@ -38,7 +44,12 @@
   let clientError = $state(false);
   let access = $state<AccessGrant | null>(null);
   let screenReader = $state(false);
+  let isAdmin = $derived(session?.roles.includes("admin") ?? false);
+  // The views of the session: the administration for the role admin only
+  // (the core refuses it anyway, WEB-E004).
+  let views = $derived(VIEWS.filter((v) => v !== "admin" || isAdmin));
   let view = $state<View>(viewOfHash());
+  let shown = $derived<View>(views.includes(view) ? view : "catalog");
   let watch: number | undefined;
 
   // The WebAssembly client, loaded once a session is open.
@@ -143,7 +154,7 @@
   async function navigate(next: View) {
     view = next;
     await tick();
-    document.getElementById(`titre-${next}`)?.focus();
+    document.getElementById(`titre-${shown}`)?.focus();
   }
   function hashChanged() {
     if (open && access === null) {
@@ -275,10 +286,10 @@
   {#if ready && open && session && access === null}
     <nav aria-label={t("app.nav")}>
       <ul>
-        {#each VIEWS as v (v)}
+        {#each views as v (v)}
           <li>
-            <a href={`#${v}`} aria-current={view === v ? "page" : undefined}>
-              {v === "catalog" ? t("nav.catalog") : t("nav.sessions")}
+            <a href={`#${v}`} aria-current={shown === v ? "page" : undefined}>
+              {t(NAV[v])}
             </a>
           </li>
         {/each}
@@ -352,7 +363,7 @@
   {:else if open && access}
     <TerminalView {access} {screenReader} onLeave={leaveTerminal} />
   {:else if open && session}
-    {#if view === "catalog"}
+    {#if shown === "catalog"}
       <CatalogView
         {clientVersion}
         {clientError}
@@ -363,8 +374,10 @@
         }}
         onFailure={failed}
       />
-    {:else}
+    {:else if shown === "sessions"}
       <SessionsView onFailure={failed} />
+    {:else}
+      <AdminView onFailure={failed} />
     {/if}
   {:else}
     <section class="card" aria-labelledby="titre-connexion">

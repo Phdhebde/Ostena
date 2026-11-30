@@ -49,6 +49,8 @@ test("catalogue : lancement en deux clics, puis mes sessions", async ({ page }, 
   await login(page, user);
   // First click: the catalogue is the page after the login.
   await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
+  // Not an administrator: no administration in the navigation.
+  await expect(page.getByRole("link", { name: "Administration" })).toHaveCount(0);
   const row = page.getByRole("row", { name: new RegExp(`${resource}`) });
   await expect(row).toContainText(account);
   await expect(row).toContainText("Terminal SSH");

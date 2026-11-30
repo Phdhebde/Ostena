@@ -191,9 +191,10 @@ printf '[' > "$users"
 sep=""
 for project in chromium firefox; do
   # 1 to 3: login page; 4 and 5: terminal; 6 to 11: catalogue, language,
-  # keyboard, expiry, revocation and its administrator (portal.spec.ts,
-  # terminal.spec.ts, catalog.spec.ts).
-  for slot in $(seq 1 11); do
+  # keyboard, expiry, revocation and its administrator; 12: administration
+  # of the inventory (portal.spec.ts, terminal.spec.ts, catalog.spec.ts,
+  # admin.spec.ts).
+  for slot in $(seq 1 12); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -208,9 +209,11 @@ for project in chromium firefox; do
 done
 printf ']\n' >> "$users"
 chmod 600 "$users"
-# The administrator who revokes a login session.
+# The administrator who revokes a login session, the one who changes the
+# inventory.
 for project in chromium firefox; do
   core user role-grant "e2e-$project-11" admin > /dev/null
+  core user role-grant "e2e-$project-12" admin > /dev/null
 done
 
 # The terminal: an agent with [agent.ssh] (development mode, like the
@@ -321,7 +324,8 @@ echo "core : $origin (journal : $work/core.log)"
 status=0
 (
   cd "$repo/portal/e2e"
-  # The expiry test ages a browser session in the database of the core.
+  # The expiry and administration tests age a browser session in the
+  # database of the core.
   psql_args="[\"psql\",\"-h\",\"$db_socket\",\"-U\",\"$db_user\",\"-d\",\"$db\"]"
   env OSTENA_E2E_ORIGIN="$origin" OSTENA_E2E_USERS="$users" OSTENA_E2E_RESULTS="$work/results" \
     OSTENA_E2E_PSQL="$psql_args" \

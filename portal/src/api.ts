@@ -245,3 +245,83 @@ export async function accessSessions(): Promise<AccessSession[]> {
 export function sessionEnded(e: unknown): boolean {
   return e instanceof ApiError && e.code === "WEB-E001";
 }
+
+/** Asks the two factors again: an action that grants needs an
+ *  authentication of less than five minutes (WEB-E007). */
+export async function reauthenticate(password: string, totp: string): Promise<SessionInfo> {
+  const response = await call("POST", "/api/v1/session/reauthenticate", { password, totp });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as SessionInfo;
+}
+
+/** One account, by its resource and its name. */
+export interface AccountRef {
+  resource: string;
+  account: string;
+}
+
+/** One resource of the inventory and its accounts. */
+export interface ResourceItem {
+  name: string;
+  host: string;
+  port: number;
+  group: string;
+  host_key_pinned: boolean;
+  accounts: string[];
+}
+
+/** One group of accounts and its members. */
+export interface AccountGroupItem {
+  name: string;
+  members: AccountRef[];
+}
+
+/** The minimal inventory, as `GET /api/v1/admin/inventory` returns it. */
+export interface InventoryView {
+  gateway_groups: string[];
+  resources: ResourceItem[];
+  account_groups: AccountGroupItem[];
+  truncated: boolean;
+}
+
+/** A resource to add, with the pinned SSH host key of the target. */
+export interface NewResource {
+  name: string;
+  host: string;
+  port: number;
+  group: string;
+  ssh_host_key: string;
+}
+
+/** An account added to, or removed from, a group of accounts. */
+export interface AccountGroupMember extends AccountRef {
+  group: string;
+}
+
+/** The inventory (role admin). */
+export async function inventory(): Promise<InventoryView> {
+  const response = await call("GET", "/api/v1/admin/inventory");
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as InventoryView;
+}
+
+async function change(method: string, path: string, body: unknown): Promise<void> {
+  const response = await call(method, path, body);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+}
+
+/** The changes of the inventory: each one is audited by the core. */
+export const admin = {
+  addResource: (r: NewResource) => change("POST", "/api/v1/admin/resources", r),
+  addAccount: (a: AccountRef) => change("POST", "/api/v1/admin/accounts", a),
+  addAccountGroup: (name: string) => change("POST", "/api/v1/admin/account-groups", { name }),
+  addMember: (m: AccountGroupMember) => change("POST", "/api/v1/admin/account-group-members", m),
+  removeMember: (m: AccountGroupMember) =>
+    change("DELETE", "/api/v1/admin/account-group-members", m),
+};
