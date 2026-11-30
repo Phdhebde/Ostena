@@ -1,0 +1,90 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id::text AS \"id!\", state, user_id::text AS \"user?\", p256_public,\n                      ttl_secs, expires_at, next_poll_at\n               FROM device_authorization WHERE device_code_sha256 = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_authorization",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "user?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "p256_public",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "device_authorization",
+            "name": "p256_public"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "ttl_secs",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "device_authorization",
+            "name": "ttl_secs"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "expires_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "device_authorization",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "next_poll_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "device_authorization",
+            "name": "next_poll_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "68be9d9881e8c9300f2f01fa58c38cec8ac4201932c8df03b916fc754368d561"
+}

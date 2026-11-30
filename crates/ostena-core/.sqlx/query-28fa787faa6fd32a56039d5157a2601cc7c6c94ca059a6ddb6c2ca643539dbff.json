@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO device_authorization\n                       (id, device_code_sha256, user_code, p256_public, ttl_secs, client_addr,\n                        requested_at, expires_at, next_poll_at)\n                   VALUES ($1::text::uuid, $2, $3, $4, $5, $6, $7, $8, $7)\n                   ON CONFLICT (user_code) DO NOTHING\n                   RETURNING true AS \"inserted!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "inserted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Bytea",
+        "Text",
+        "Bytea",
+        "Int8",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "28fa787faa6fd32a56039d5157a2601cc7c6c94ca059a6ddb6c2ca643539dbff"
+}

@@ -49,6 +49,7 @@ use hyper::header::{
 };
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use ostena_common::api::device::{DeviceDecisionRequest, DeviceLookupRequest};
 use ostena_common::api::web::{
     AccessRequest, ErrorBody, LogoutRedirect, NegotiateRequest, ReauthenticateRequest,
     RevokeRequest, SessionRequest, WireError,
@@ -1075,6 +1076,8 @@ async fn run<B: WebBackend>(
                 .await?;
             Ok(json(StatusCode::OK, &grant))
         }
+        Handler::DeviceLookup => device(&c, body, false).await,
+        Handler::DeviceDecision => device(&c, body, true).await,
         Handler::Catalog | Handler::AccessSessions => portal_view(route.handler, &c).await,
         Handler::RevokeLoginSession => {
             let request = RevokeRequest::parse(body).map_err(|e| WebError::body(&e))?;
@@ -1096,6 +1099,36 @@ async fn run<B: WebBackend>(
                 })
             }
         }
+    }
+}
+
+/// `POST /api/v1/device/lookup` and, if `decide`, `/api/v1/device/decision`.
+async fn device<B: WebBackend>(
+    c: &Context<'_, B>,
+    body: &[u8],
+    decide: bool,
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let backend = &c.shared.backend;
+    let info = if decide {
+        let request = DeviceDecisionRequest::parse(body).map_err(|e| WebError::body(&e))?;
+        backend
+            .device_decide(c.session()?, &request, c.peer)
+            .await?
+    } else {
+        let request = DeviceLookupRequest::parse(body).map_err(|e| WebError::body(&e))?;
+        backend
+            .device_lookup(c.session()?, &request.user_code)
+            .await?
+    };
+    Ok(json(StatusCode::OK, &info))
+}
+
+/// `404` `WEB-E005` for a user code unknown, expired or already decided.
+pub(crate) fn device_unknown() -> WebError {
+    WebError {
+        status: StatusCode::NOT_FOUND,
+        code: WebCode::NotFound.as_str(),
+        message: "code de poste inconnu, expiré ou déjà utilisé".into(),
     }
 }
 

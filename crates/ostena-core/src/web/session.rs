@@ -21,6 +21,8 @@ use ostena_common::secret::SecretBytes;
 use ostena_tunnel::Uuid;
 use zeroize::Zeroizing;
 
+use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo};
+
 use super::WebError;
 use super::gateway::{GatewayStream, Relayed};
 use super::sso::{self, Callback, SamlPost};
@@ -366,6 +368,30 @@ pub trait WebBackend: Send + Sync + 'static {
     ) -> impl Future<Output = ()> + Send {
         let _ = (session, peer, opened, ended);
         std::future::ready(())
+    }
+
+    /// The pending device authorization of `user_code` (as typed), for
+    /// `session` to confirm (`ostena login --device`). Unknown, expired or
+    /// decided: `404` `WEB-E005`.
+    fn device_lookup(
+        &self,
+        session: &SessionRecord,
+        user_code: &str,
+    ) -> impl Future<Output = Result<DeviceInfo, WebError>> + Send {
+        let _ = (session, user_code);
+        std::future::ready(Err(super::device_unknown()))
+    }
+
+    /// Approves or denies, as the user of `session` seen from `peer`, the
+    /// pending device authorization of `request`.
+    fn device_decide(
+        &self,
+        session: &SessionRecord,
+        request: &DeviceDecisionRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<DeviceInfo, WebError>> + Send {
+        let _ = (session, request, peer);
+        std::future::ready(Err(super::device_unknown()))
     }
 
     /// The identity providers offered on the login page, in the order of

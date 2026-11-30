@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use hyper::StatusCode;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
+use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, user_code_from};
 use ostena_common::api::portal::{AccessSessionList, Catalog};
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem, LoginSessionList,
@@ -29,7 +30,7 @@ use super::gateway::{self, GatewayStream, Opening as StreamOpening, Relayed, Rel
 use super::session::{SessionEnd, SessionRecord, WebBackend};
 use super::sso::{Callback, SamlPost};
 use crate::access::{self, Refusal, WebRequest};
-use crate::api::ApiError;
+use crate::api::{ApiCode, ApiError};
 use crate::audit::{self, CORE_ACTOR};
 use crate::authn::{FirstFactor, Opening, PgAuthenticator};
 use crate::error::CoreError;
@@ -75,12 +76,21 @@ pub const ACCESS_REQUESTS: rate::Rate = rate::Rate {
     refill: std::time::Duration::from_secs(6),
 };
 
+/// Device code lookups and decisions of one user: 5 at once, then one
+/// every 30 s. With at most 1024 codes pending among about 2^34.6, a user
+/// who guesses finds one in 2^24 tries on average: years at this rate.
+pub const DEVICE_REQUESTS: rate::Rate = rate::Rate {
+    burst: 5,
+    refill: std::time::Duration::from_secs(30),
+};
+
 /// The browser sessions in PostgreSQL.
 #[derive(Debug)]
 pub struct PgWebBackend {
     auth: Arc<PgAuthenticator>,
     access: Option<WebAccess>,
     requests: rate::Limiter,
+    devices: rate::Limiter,
     /// The OIDC providers of the portal (ADR-0021).
     oidc: Arc<OidcProviders>,
     /// The SAML providers of the portal (ADR-0021).
@@ -95,6 +105,7 @@ impl PgWebBackend {
             auth,
             access: None,
             requests: rate::Limiter::new(ACCESS_REQUESTS),
+            devices: rate::Limiter::new(DEVICE_REQUESTS),
             oidc: Arc::default(),
             saml: Arc::default(),
         }
@@ -167,6 +178,28 @@ struct Revocation<'a> {
 }
 
 impl PgWebBackend {
+    /// The canonical form of `user_code`, if `session` is within its rate.
+    fn device_code(&self, session: &SessionRecord, user_code: &str) -> Result<String, WebError> {
+        if let rate::Decision::Refused { log } =
+            self.devices.check(session.user, std::time::Instant::now())
+        {
+            if let Some(refused) = log {
+                tracing::warn!(
+                    event = "device.rate_limited",
+                    user = %session.user,
+                    refused,
+                    "codes de poste demandés au-delà de la limite"
+                );
+            }
+            return Err(ApiError::new(
+                ApiCode::RateLimited,
+                "trop de codes de poste essayés : réessayez dans 30 s",
+            )
+            .into());
+        }
+        user_code_from(user_code).ok_or_else(super::device_unknown)
+    }
+
     /// Revokes `session` if it is still open, with its protective record.
     /// `false` if the session does not exist.
     async fn revoke_with(&self, session: Uuid, r: Revocation<'_>) -> Result<bool, CoreError> {
@@ -724,6 +757,33 @@ impl WebBackend for PgWebBackend {
         self.revoke_with(id, revocation)
             .await
             .map_err(|e| broken(&e))
+    }
+
+    async fn device_lookup(
+        &self,
+        session: &SessionRecord,
+        user_code: &str,
+    ) -> Result<DeviceInfo, WebError> {
+        let code = self.device_code(session, user_code)?;
+        self.auth
+            .device_lookup(&code)
+            .await
+            .map_err(|e| WebError::from(broken(&e)))?
+            .ok_or_else(super::device_unknown)
+    }
+
+    async fn device_decide(
+        &self,
+        session: &SessionRecord,
+        request: &DeviceDecisionRequest,
+        peer: SocketAddr,
+    ) -> Result<DeviceInfo, WebError> {
+        let code = self.device_code(session, &request.user_code)?;
+        self.auth
+            .device_decide(session.user, &code, request.approve, peer)
+            .await
+            .map_err(|e| WebError::from(broken(&e)))?
+            .ok_or_else(super::device_unknown)
     }
 
     async fn catalog(

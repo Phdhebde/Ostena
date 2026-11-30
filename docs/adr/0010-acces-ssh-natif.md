@@ -9,6 +9,7 @@
 - **Révision** : 2026-11-25, `ostena login` et `ostena logout` : fichiers, API, codes `AUTH-E001` à `AUTH-E006` et `LOGIN-E001` à `LOGIN-E006`, événements (jalon M1, PR 7)
 - **Révision** : 2026-11-25, transcripts (ADR-0016) : `ssh.exec` ne porte plus que la longueur, l'empreinte à clé est consignée par le core (`access.ssh_exec`) ; session coupée quand le transcript est perdu, y compris à la coupure du tunnel et au redémarrage du core (`SSH-E021`, `ssh.transcript_lost`) ; crochet `SessionObserver` retiré (jalon M1, PR 8)
 - **Révision** : 2026-11-26, sessions tenues par le gestionnaire de sessions de l'agent (ADR-0018) : quotas par utilisateur et par ressource, identifiant de session unique, délai d'inactivité, `ssh.session_idle` (jalon M2, PR 1)
+- **Révision** : 2026-11-30, `ostena login --device` (RFC 8628) : `POST /v1/device/authorize` et `POST /v1/device/token`, codes `AUTH-E007` à `AUTH-E010` (ADR-0021, amendement du 2026-11-30)
 - **Révision** : 2026-11-26, `ostena config ssh` : alias `Host` des accès de l'utilisateur, liste signée par la clé de la session (`POST /v1/ssh-hosts`) (jalon M2, PR 4b)
 - **Révision** : 2026-11-26, fonctions du droit (transfert, redirection de ports, d'agent, X11) portées par le grant ; transferts et `direct-tcpip` relayés sous leur fonction, noms de fichiers dans le transcript ; refus journalisés (`SSH-E022`, `ssh.request_refused`) ; flux SFTP illisible (`SSH-E023`) ; vérification des algorithmes offerts (jalon M2, PR 4a)
 - **Révision** : 2026-11-26, relais de la redirection distante, de l'agent et de X11 : demande transmise à la cible (`ssh.forward_requested`), canaux ouverts par la cible acceptés seulement pour ce qu'elle a accordé, notés avant d'être relayés (jalon M2, PR 4c)
@@ -74,7 +75,11 @@ Le transport est décrit par l'ADR-0015, les mots de passe et le TOTP par l'ADR-
 | `AUTH-E003` | 400, 404, 405, 413, 415 | requête mal formée (route, méthode, type, taille, JSON, champ) |
 | `AUTH-E004` | 400 | clé publique refusée |
 | `AUTH-E005` | 400 | version du protocole non prise en charge |
-| `AUTH-E006` | 503 | le core ne peut pas décider (base indisponible) |
+| `AUTH-E006` | 503 | le core ne peut pas décider (base indisponible) ; autorisation de poste sans portail configuré |
+| `AUTH-E007` | 400 | autorisation de poste en attente de décision (`authorization_pending`, RFC 8628) |
+| `AUTH-E008` | 400 | interrogation avant l'intervalle (`slow_down`) : attendre 5 s de plus |
+| `AUTH-E009` | 400 | code de poste inconnu, expiré ou déjà utilisé (`expired_token`) |
+| `AUTH-E010` | 403 | autorisation refusée dans le portail, ou compte désactivé depuis l'approbation (`access_denied`) |
 
 **Codes du client** :
 
