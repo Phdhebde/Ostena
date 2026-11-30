@@ -1,7 +1,7 @@
 // The protocol core of the gateway sessions, in WebAssembly (ADR-0020, § 4):
 // ostena-web-client, the same Rust code as the gateway. Loaded on demand,
 // after the login: the login page never downloads it.
-import init, { Client, frameVersion } from "./wasm/ostena_web_client.js";
+import init, { Client, RdpScreen, Replay, frameVersion } from "./wasm/ostena_web_client.js";
 import wasmUrl from "./wasm/ostena_web_client_bg.wasm?url";
 
 /** Loads the module and checks that it encodes a Hello; returns the
@@ -19,4 +19,14 @@ export async function loadClient(): Promise<number> {
     client.free();
   }
   return frameVersion();
+}
+
+/** The player of the RDP recordings and the bitmap screen, from the same
+ *  module (ADR-0023, § 7). */
+export async function loadPlayer(): Promise<{
+  Replay: typeof Replay;
+  RdpScreen: typeof RdpScreen;
+}> {
+  await init({ module_or_path: wasmUrl });
+  return { Replay, RdpScreen };
 }
