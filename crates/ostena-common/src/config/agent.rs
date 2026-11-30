@@ -95,7 +95,7 @@ pub struct AgentRdpConfig {
     pub accounts_dir: PathBuf,
     /// How the secrets are protected at rest: `platform` (default: DPAPI
     /// with the machine scope on Windows, systemd credential bound to the
-    /// TPM on Linux) or `plain` (`CFG-P027`, refused in production).
+    /// TPM on Linux) or `plain` (`CFG-P028`, refused in production).
     #[serde(default)]
     pub secret_storage: SecretStorage,
     /// Name of the agent as a workstation (NTLM, Kerberos), 1 to 15
@@ -119,7 +119,7 @@ pub enum SecretStorage {
     /// DPAPI (machine scope) on Windows, systemd credential on Linux.
     #[default]
     Platform,
-    /// In clear in a private file (`CFG-P027` in production).
+    /// In clear in a private file (`CFG-P028` in production).
     Plain,
 }
 
@@ -750,7 +750,7 @@ fn rdp_consistency(rdp: &AgentRdpConfig, out: &mut Vec<Violation>) {
 }
 
 /// Production refusals of the agent section that do not need the file
-/// system (`CFG-P007`, `CFG-P017`, `CFG-P027`).
+/// system (`CFG-P007`, `CFG-P017`, `CFG-P028`).
 pub(crate) fn weakenings(agent: &AgentConfig, out: &mut Vec<Violation>) {
     if agent.tls_core_ca.is_none() {
         out.push(Violation::new(

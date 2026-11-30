@@ -391,7 +391,7 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 - **Debian** : sans objet en M2 (RDP n'est lié qu'à l'agent Windows). Le module garde l'implémentation prévue par la décision, testée sous Linux, pour le jour où l'agent Debian servira RDP : `systemd-creds encrypt --with-key=tpm2` (comme `CFG-P011` à `P013`), nom du credential `rdp_<fichier>` intégré et vérifié par systemd, lu dans `$CREDENTIALS_DIRECTORY` (`LoadCredentialEncrypted=rdp:<accounts_dir>`) ; la clé de l'hôte n'est admise qu'en développement.
 - Le secret est lu à l'ouverture de chaque session dans un `SecretString`, passé à CredSSP et effacé à la fin de l'authentification ; il n'est ni mis en cache ni journalisé.
 - `ostena agent rdp-secret set --account <compte> [--stdin]` dépose ou change le secret : saisi deux fois sans écho, ou une ligne de l'entrée standard pour un script ; jamais sur la ligne de commande. Événement `agent.rdp_secret_written`.
-- `agent.rdp.secret_storage = "plain"` (fichier en clair protégé par ses droits) n'existe que pour le développement : `CFG-P027` en production. Les droits du dossier et des fichiers sont contrôlés comme ceux de la clé de l'agent (`CFG-P008`).
+- `agent.rdp.secret_storage = "plain"` (fichier en clair protégé par ses droits) n'existe que pour le développement : `CFG-P028` en production. Les droits du dossier et des fichiers sont contrôlés comme ceux de la clé de l'agent (`CFG-P008`).
 
 **Agent.**
 

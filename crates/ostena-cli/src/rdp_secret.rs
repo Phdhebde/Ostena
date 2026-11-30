@@ -73,7 +73,7 @@ pub(crate) fn set(config: &Path, account: &str, stdin: bool) -> ExitCode {
         SecretStorage::Platform => Protection::Platform,
         SecretStorage::Plain if loaded.mode == Mode::Production => {
             return fail(
-                "[CFG-P027] agent.rdp.secret_storage = \"plain\" est refusé en production : \
+                "[CFG-P028] agent.rdp.secret_storage = \"plain\" est refusé en production : \
                  les secrets des comptes sont chiffrés au repos",
             );
         }

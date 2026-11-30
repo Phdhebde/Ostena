@@ -1,5 +1,5 @@
-//! A token issued by a real KDC (MIT Kerberos, or the domain controller of
-//! the laboratory once it offers RFC 8009 types), accepted with the keytab
+//! A token issued by a real KDC (MIT Kerberos with RFC 8009 or AES-SHA1
+//! keys, or the domain controller of the laboratory), accepted with the keytab
 //! that KDC exported. Opt-in: the test runs when `OSTENA_TEST_KRB_KEYTAB`
 //! (keytab file), `OSTENA_TEST_KRB_TOKEN` (file holding the base64 of the
 //! `Negotiate` token, as `curl --negotiate` sends it),
@@ -33,6 +33,7 @@ fn a_token_of_a_real_kdc_is_accepted() {
             service: principal.split('/').map(str::to_owned).collect(),
             client_realms: vec![client_realm.into()],
             max_skew_secs: 300,
+            require_sha2: false,
         },
         keytab,
     )

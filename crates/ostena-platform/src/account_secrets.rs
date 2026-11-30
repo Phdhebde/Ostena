@@ -14,7 +14,7 @@
 //!   <accounts_dir>`): the agent reads `$CREDENTIALS_DIRECTORY/rdp_<file>`
 //!   and never touches the TPM itself (`PrivateDevices=yes`).
 //! - **Plain** ([`Protection::Plain`]): the secret in clear in a private
-//!   file, development only (`CFG-P027`).
+//!   file, development only (`CFG-P028`).
 //!
 //! The secret is read at each use into a [`SecretString`], erased when it
 //! is dropped; the intermediate buffers are erased too.

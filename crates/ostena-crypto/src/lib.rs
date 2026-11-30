@@ -15,12 +15,13 @@
 //! - [`rand`] — operating system randomness;
 //! - [`hkdf`] — HKDF-SHA-256;
 //! - [`hmac`] — HMAC-SHA-256 under a 256-bit key;
-//! - [`kerberos`] — `aes256-cts-hmac-sha384-192` (RFC 8009), for the tickets
-//!   accepted by the core (SPNEGO);
+//! - [`kerberos`] — `aes256-cts-hmac-sha384-192` (RFC 8009), and the
+//!   AES-SHA1 types of RFC 3962 (HMAC-SHA-1, ADR-0009, amendment of
+//!   2026-11-30), for the tickets accepted by the core (SPNEGO);
 //! - [`sha256`] — digests;
 //! - [`release`] — signed release manifests (ADR-0017);
-//! - [`websocket`] — the `Sec-WebSocket-Accept` value, the only SHA-1 besides
-//!   the TOTP (ADR-0009, amendment of 2026-11-26).
+//! - [`websocket`] — the `Sec-WebSocket-Accept` value; with the TOTP and
+//!   the Kerberos AES-SHA1 types, the only SHA-1 (ADR-0009).
 
 #![forbid(unsafe_code)]
 
