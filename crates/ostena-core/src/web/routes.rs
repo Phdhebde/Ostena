@@ -13,7 +13,9 @@ use ostena_tunnel::Uuid;
 /// The methods of the API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
-    /// `GET`, never an effect.
+    /// `GET`, never an effect, but for the return of a provider
+    /// (`/api/v1/sso/oidc/callback`), which the provider sends as a
+    /// navigation.
     Get,
     /// `POST`.
     Post,
@@ -82,6 +84,16 @@ pub enum Handler {
     Access,
     /// The WebSocket of the browser gateway.
     Gateway,
+    /// The identity providers of the login page.
+    Providers,
+    /// Starts a login at an OIDC provider.
+    OidcStart,
+    /// The return of an OIDC provider.
+    OidcCallback,
+    /// A back-channel logout sent by an OIDC provider.
+    BackchannelLogout,
+    /// The second factor of a session opened by a provider.
+    SecondFactor,
 }
 
 /// One route.
@@ -94,7 +106,8 @@ pub struct Route {
     /// Who may call it.
     pub access: Access,
     /// The CSRF checks apply to it when its method changes state: only the
-    /// CSP reports, sent by the browser itself, are exempt.
+    /// CSP reports, sent by the browser itself, and the back-channel
+    /// logouts, sent by a provider and signed, are exempt.
     pub csrf: bool,
     /// It needs an authentication of less than five minutes (`WEB-E007`).
     pub fresh: bool,
@@ -195,6 +208,40 @@ pub static ROUTES: &[Route] = &[
         Access::Session,
         Handler::Gateway,
     ),
+    route(
+        Verb::Get,
+        "/api/v1/sso/providers",
+        Access::Public,
+        Handler::Providers,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/sso/oidc/start",
+        Access::Public,
+        Handler::OidcStart,
+    ),
+    route(
+        Verb::Get,
+        crate::identity::oidc::CALLBACK_PATH,
+        Access::Public,
+        Handler::OidcCallback,
+    ),
+    Route {
+        csrf: false,
+        max_body: super::sso::MAX_LOGOUT_BODY,
+        ..route(
+            Verb::Post,
+            "/api/v1/sso/oidc/backchannel-logout",
+            Access::Public,
+            Handler::BackchannelLogout,
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/session/second-factor",
+        Access::Session,
+        Handler::SecondFactor,
+    ),
 ];
 
 /// The typed parameters of a matched path.
@@ -280,7 +327,11 @@ mod tests {
                 r.path
             );
             // The CSRF exemption is a closed list.
-            assert!(r.csrf || r.handler == Handler::CspReport, "{}", r.path);
+            assert!(
+                r.csrf || matches!(r.handler, Handler::CspReport | Handler::BackchannelLogout),
+                "{}",
+                r.path
+            );
             // A fresh authentication only makes sense with a session.
             assert!(!r.fresh || r.access != Access::Public, "{}", r.path);
             // Every route but the portal root is under /api/v1.

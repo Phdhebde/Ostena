@@ -157,6 +157,27 @@
         "operationId": "logout",
         "summary": "Déconnexion : révoque la session et efface le cookie.",
         "responses": {
+          "200": {
+            "description": "Session d'une source fédérée qui a un point de déconnexion : révoquée, et le portail renvoie le navigateur vers `logout_url`.",
+            "headers": {
+              "Set-Cookie": {
+                "$ref": "#/components/headers/ClearSessionCookie"
+              },
+              "Clear-Site-Data": {
+                "schema": {
+                  "type": "string",
+                  "const": "\"cookies\", \"storage\""
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogoutRedirect"
+                }
+              }
+            }
+          },
           "204": {
             "description": "Session révoquée ; `Clear-Site-Data: \"cookies\", \"storage\"`.",
             "headers": {
@@ -279,10 +300,10 @@
             "$ref": "#/components/responses/BadBody"
           },
           "401": {
-            "description": "WEB-E009 : ticket attendu, avec `WWW-Authenticate: Negotiate` ; ou AUTH-E001 : ticket, compte ou code refusés, sans autre détail.",
+            "description": "WEB-E010 : ticket attendu, avec `WWW-Authenticate: Negotiate` ; ou AUTH-E001 : ticket, compte ou code refusés, sans autre détail.",
             "headers": {
               "WWW-Authenticate": {
-                "description": "`Negotiate`, pour WEB-E009 seulement.",
+                "description": "`Negotiate`, pour WEB-E010 seulement.",
                 "schema": {
                   "type": "string"
                 }
@@ -472,6 +493,222 @@
           }
         }
       }
+    },
+    "/api/v1/session/second-factor": {
+      "post": {
+        "operationId": "secondFactor",
+        "summary": "Second facteur d'une session ouverte par une source fédérée.",
+        "description": "Lève l'attente du second facteur (session ouverte sans attestation d'authentification forte), ou authentifie de nouveau une session fédérée pour une action sensible : l'utilisateur fédéré n'a pas de mot de passe. Le code TOTP est vérifié comme à la connexion (verrouillage, pas de rejeu) ; le cookie de session change de valeur. Refus : AUTH-E001. Une session sans source d'identité reçoit WEB-E006.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecondFactorRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Session pleinement authentifiée.",
+            "headers": {
+              "Set-Cookie": {
+                "$ref": "#/components/headers/SetSessionCookie"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSite"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/sso/providers": {
+      "get": {
+        "operationId": "ssoProviders",
+        "summary": "Les sources fédérées proposées sur la page de connexion.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Les sources.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sso/oidc/start": {
+      "get": {
+        "operationId": "oidcStart",
+        "summary": "Début d'une connexion auprès d'un fournisseur OIDC.",
+        "description": "Tire le secret du flux (cookie `__Host-ostena_sso`), enregistre le flux (dix minutes) et renvoie le navigateur vers le point d'autorisation du fournisseur : flux du code avec PKCE S256, `state`, `nonce`. Limité comme les connexions (AUTH-E002).",
+        "security": [],
+        "parameters": [
+          {
+            "name": "source",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Vers le point d'autorisation du fournisseur.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              },
+              "Set-Cookie": {
+                "$ref": "#/components/headers/SetFlowCookie"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "404": {
+            "$ref": "#/components/responses/SsoRefused"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/sso/oidc/callback": {
+      "get": {
+        "operationId": "oidcCallback",
+        "summary": "Retour du fournisseur OIDC (redirect_uri).",
+        "description": "Consomme le flux de `state`, lié au cookie du flux ; échange le code au point de jeton, vérifie le jeton d'identité, crée ou met à jour l'utilisateur `source/identifiant` et ouvre la session, en attente du second facteur sauf attestation d'authentification forte. Répond toujours 303 : vers `/?sso=ok` avec le cookie de session, ou vers `/?sso_error=<code>` (SSO-E001 à SSO-E010, AUTH-E002, WEB-E006). Seule route GET qui a un effet : le fournisseur y renvoie le navigateur par une navigation.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Vers le portail.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "description": "Le cookie de session (succès) et l'effacement du cookie du flux.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sso/oidc/backchannel-logout": {
+      "post": {
+        "operationId": "oidcBackchannelLogout",
+        "summary": "Déconnexion propagée par le fournisseur (Back-Channel Logout 1.0).",
+        "description": "Corps `application/x-www-form-urlencoded` : `logout_token`, jeton signé vérifié comme un jeton d'identité (émetteur, audience, algorithme admis, événement de déconnexion, pas de `nonce`, `jti` à usage unique). Révoque les sessions de ce `sid`, ou de ce `sub`. Exemptée des contrôles CSRF : envoyée par le serveur du fournisseur, sans cookie, et signée.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "source",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "logout_token"
+                ],
+                "properties": {
+                  "logout_token": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sessions révoquées."
+          },
+          "400": {
+            "description": "Jeton refusé (SSO-E001 à SSO-E008) ou corps invalide (WEB-E006).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/BadBody"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -507,11 +744,23 @@
         "schema": {
           "type": "string"
         }
+      },
+      "SetFlowCookie": {
+        "description": "`__Host-ostena_sso=<256 bits base64url>; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600` : le secret du flux, dont le core ne garde que le SHA-256.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ClearFlowCookie": {
+        "description": "`__Host-ostena_sso=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`.",
+        "schema": {
+          "type": "string"
+        }
       }
     },
     "responses": {
       "NoSession": {
-        "description": "WEB-E001 : session absente, inconnue, expirée ou révoquée ; WEB-E007 : authentification de moins de 5 minutes exigée.",
+        "description": "WEB-E001 : session absente, inconnue, expirée ou révoquée ; WEB-E007 : authentification de moins de 5 minutes exigée ; WEB-E009 : second facteur exigé (session ouverte par une source fédérée).",
         "content": {
           "application/json": {
             "schema": {
@@ -632,6 +881,16 @@
       },
       "GatewayHandshake": {
         "description": "GTW-E002 : poignée de main WebSocket invalide, ou sous-protocole ostena-frame.v1 absent.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "SsoRefused": {
+        "description": "SSO-E001 à SSO-E010 (ADR-0021) : source inconnue (404), source injoignable (502), assertion refusée (403). Le motif détaillé va au seul journal d'audit.",
         "content": {
           "application/json": {
             "schema": {
@@ -767,7 +1026,9 @@
           "roles",
           "authenticated_at",
           "expires_at",
-          "idle_expires_at"
+          "idle_expires_at",
+          "second_factor_pending",
+          "identity_source"
         ],
         "properties": {
           "login_session": {
@@ -806,6 +1067,18 @@
             "type": "integer",
             "minimum": 0,
             "description": "Fin de la session sans activité, secondes Unix ; jamais après expires_at."
+          },
+          "second_factor_pending": {
+            "type": "boolean",
+            "description": "Session ouverte par une source fédérée, en attente du second facteur (POST /api/v1/session/second-factor) : seules la session courante, la déconnexion et le second facteur lui répondent (WEB-E009)."
+          },
+          "identity_source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "La source fédérée qui a ouvert la session, null sinon."
           }
         },
         "examples": [
@@ -819,7 +1092,9 @@
             ],
             "authenticated_at": 1800000000,
             "expires_at": 1800028800,
-            "idle_expires_at": 1800000900
+            "idle_expires_at": 1800000900,
+            "second_factor_pending": false,
+            "identity_source": null
           },
           {
             "login_session": "7c3e2a10-9b4d-4f6e-8a21-3d5c7e9f0b12",
@@ -829,7 +1104,21 @@
             "roles": [],
             "authenticated_at": 1800000000,
             "expires_at": 1800003600,
-            "idle_expires_at": 1800000900
+            "idle_expires_at": 1800000900,
+            "second_factor_pending": false,
+            "identity_source": null
+          },
+          {
+            "login_session": "2d4f6a8c-1e3b-4c5d-9f70-8a1b2c3d4e5f",
+            "user": "3e5a7c9b-2d4f-4a6b-8c1d-9e0f1a2b3c4d",
+            "username": "entra/jdupont",
+            "display_name": "Jean Dupont",
+            "roles": [],
+            "authenticated_at": 1800000000,
+            "expires_at": 1800028800,
+            "idle_expires_at": 1800000900,
+            "second_factor_pending": true,
+            "identity_source": "entra"
           }
         ]
       },
@@ -1050,6 +1339,116 @@
             "protocol": "ssh",
             "expires_at": 1800000060,
             "max_session_secs": 3600
+          }
+        ]
+      },
+      "SecondFactorRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "totp"
+        ],
+        "properties": {
+          "totp": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          }
+        },
+        "examples": [
+          {
+            "totp": "654321"
+          }
+        ]
+      },
+      "ProviderKind": {
+        "type": "string",
+        "enum": [
+          "oidc",
+          "saml"
+        ],
+        "examples": [
+          "oidc"
+        ]
+      },
+      "ProviderItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "label",
+          "kind"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ProviderKind"
+          }
+        },
+        "examples": [
+          {
+            "source": "entra",
+            "label": "Compte de l'entreprise",
+            "kind": "oidc"
+          }
+        ]
+      },
+      "ProviderList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "providers"
+        ],
+        "properties": {
+          "providers": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "$ref": "#/components/schemas/ProviderItem"
+            },
+            "description": "Dans l'ordre de la configuration."
+          }
+        },
+        "examples": [
+          {
+            "providers": [
+              {
+                "source": "entra",
+                "label": "Compte de l'entreprise",
+                "kind": "oidc"
+              }
+            ]
+          },
+          {
+            "providers": []
+          }
+        ]
+      },
+      "LogoutRedirect": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "logout_url"
+        ],
+        "properties": {
+          "logout_url": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https://",
+            "maxLength": 4096
+          }
+        },
+        "examples": [
+          {
+            "logout_url": "https://login.corp.example/logout?client_id=ostena&post_logout_redirect_uri=https%3A%2F%2Fbastion.corp.example%2F"
           }
         ]
       }

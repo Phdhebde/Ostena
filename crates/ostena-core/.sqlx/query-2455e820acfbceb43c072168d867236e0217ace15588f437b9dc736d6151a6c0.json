@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT g.name FROM user_group_member m JOIN user_group g ON g.id = m.group_id\n               WHERE m.user_id = $1::text::uuid AND m.source = $2",
+  "query": "SELECT g.name FROM user_group_member m JOIN user_group g ON g.id = m.group_id\n           WHERE m.user_id = $1::text::uuid AND m.source = $2",
   "describe": {
     "columns": [
       {
@@ -25,5 +25,5 @@
       false
     ]
   },
-  "hash": "88363ab7f9f1e60f62914b6e975ce63303aec5c2718a80b0886e64167e4d7c49"
+  "hash": "2455e820acfbceb43c072168d867236e0217ace15588f437b9dc736d6151a6c0"
 }

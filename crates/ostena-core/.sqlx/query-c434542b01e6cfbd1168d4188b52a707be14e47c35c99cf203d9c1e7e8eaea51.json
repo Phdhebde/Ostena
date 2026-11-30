@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM user_group_member m USING user_group g\n             WHERE g.id = m.group_id AND m.user_id = $1::text::uuid AND m.source = $2\n               AND g.name = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c434542b01e6cfbd1168d4188b52a707be14e47c35c99cf203d9c1e7e8eaea51"
+}

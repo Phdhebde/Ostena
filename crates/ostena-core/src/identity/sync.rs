@@ -528,100 +528,7 @@ impl Identity {
         user: Uuid,
         groups: &[String],
     ) -> Result<(), CoreError> {
-        let mut tx = self.pool.begin().await?;
-        let current = sqlx::query_scalar!(
-            r#"SELECT g.name FROM user_group_member m JOIN user_group g ON g.id = m.group_id
-               WHERE m.user_id = $1::text::uuid AND m.source = $2"#,
-            user.to_string(),
-            source.name,
-        )
-        .fetch_all(&mut *tx)
-        .await?;
-        let added: Vec<&String> = groups.iter().filter(|g| !current.contains(g)).collect();
-        let removed: Vec<&String> = current.iter().filter(|g| !groups.contains(g)).collect();
-        if added.is_empty() && removed.is_empty() {
-            tx.rollback().await?;
-            return Ok(());
-        }
-        notify_audit(&mut tx).await?;
-        let mut appended = Vec::new();
-        for group in &added {
-            let id = Uuid::random().map_err(|e| CoreError::Keys(format!("aléa : {e}")))?;
-            let created = sqlx::query_scalar!(
-                r#"INSERT INTO user_group (id, name) VALUES ($1::text::uuid, $2)
-                   ON CONFLICT (name) DO NOTHING RETURNING id::text AS "id!""#,
-                id.to_string(),
-                group.as_str(),
-            )
-            .fetch_optional(&mut *tx)
-            .await?;
-            if created.is_some() {
-                appended.push(
-                    audit::append(
-                        &mut tx,
-                        core_event(EventKind::UserGroupCreated, Outcome::Success, &source.name)
-                            .text(field::USER_GROUP, group.as_str()),
-                    )
-                    .await?,
-                );
-            }
-            sqlx::query!(
-                "INSERT INTO user_group_member (group_id, user_id, source)
-                 SELECT id, $2::text::uuid, $3 FROM user_group WHERE name = $1
-                 ON CONFLICT DO NOTHING",
-                group.as_str(),
-                user.to_string(),
-                source.name,
-            )
-            .execute(&mut *tx)
-            .await?;
-            appended.push(
-                audit::append(
-                    &mut tx,
-                    core_event(
-                        EventKind::UserGroupMemberAdded,
-                        Outcome::Success,
-                        &source.name,
-                    )
-                    .uuid(field::USER_ID, user.to_bytes())
-                    .text(field::USER_GROUP, group.as_str()),
-                )
-                .await?,
-            );
-        }
-        for group in &removed {
-            sqlx::query!(
-                "DELETE FROM user_group_member m USING user_group g
-                 WHERE g.id = m.group_id AND m.user_id = $1::text::uuid AND m.source = $2
-                   AND g.name = $3",
-                user.to_string(),
-                source.name,
-                group.as_str(),
-            )
-            .execute(&mut *tx)
-            .await?;
-        }
-        // Protective, last statements before the commit.
-        for group in &removed {
-            appended.extend(
-                audit::append_protective(
-                    &mut tx,
-                    core_event(
-                        EventKind::UserGroupMemberRemoved,
-                        Outcome::Success,
-                        &source.name,
-                    )
-                    .uuid(field::USER_ID, user.to_bytes())
-                    .text(field::USER_GROUP, group.as_str()),
-                )
-                .await,
-            );
-        }
-        tx.commit()
-            .await
-            .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
-        self.recorder.critical(&appended);
-        Ok(())
+        set_groups(&self.pool, &self.recorder, &source.name, user, groups).await
     }
 
     /// One task per source: a full pass at start and every
@@ -660,13 +567,109 @@ impl Identity {
     }
 }
 
-fn is_unique_violation(e: &sqlx::Error) -> bool {
+/// Makes the memberships given by `source` to `user` exactly `groups`.
+pub(super) async fn set_groups(
+    pool: &PgPool,
+    recorder: &Recorder,
+    source: &str,
+    user: Uuid,
+    groups: &[String],
+) -> Result<(), CoreError> {
+    let mut tx = pool.begin().await?;
+    let current = sqlx::query_scalar!(
+        r#"SELECT g.name FROM user_group_member m JOIN user_group g ON g.id = m.group_id
+           WHERE m.user_id = $1::text::uuid AND m.source = $2"#,
+        user.to_string(),
+        source,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let added: Vec<&String> = groups.iter().filter(|g| !current.contains(g)).collect();
+    let removed: Vec<&String> = current.iter().filter(|g| !groups.contains(g)).collect();
+    if added.is_empty() && removed.is_empty() {
+        tx.rollback().await?;
+        return Ok(());
+    }
+    notify_audit(&mut tx).await?;
+    let mut appended = Vec::new();
+    for group in &added {
+        let id = Uuid::random().map_err(|e| CoreError::Keys(format!("aléa : {e}")))?;
+        let created = sqlx::query_scalar!(
+            r#"INSERT INTO user_group (id, name) VALUES ($1::text::uuid, $2)
+               ON CONFLICT (name) DO NOTHING RETURNING id::text AS "id!""#,
+            id.to_string(),
+            group.as_str(),
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if created.is_some() {
+            appended.push(
+                audit::append(
+                    &mut tx,
+                    core_event(EventKind::UserGroupCreated, Outcome::Success, source)
+                        .text(field::USER_GROUP, group.as_str()),
+                )
+                .await?,
+            );
+        }
+        sqlx::query!(
+            "INSERT INTO user_group_member (group_id, user_id, source)
+             SELECT id, $2::text::uuid, $3 FROM user_group WHERE name = $1
+             ON CONFLICT DO NOTHING",
+            group.as_str(),
+            user.to_string(),
+            source,
+        )
+        .execute(&mut *tx)
+        .await?;
+        appended.push(
+            audit::append(
+                &mut tx,
+                core_event(EventKind::UserGroupMemberAdded, Outcome::Success, source)
+                    .uuid(field::USER_ID, user.to_bytes())
+                    .text(field::USER_GROUP, group.as_str()),
+            )
+            .await?,
+        );
+    }
+    for group in &removed {
+        sqlx::query!(
+            "DELETE FROM user_group_member m USING user_group g
+             WHERE g.id = m.group_id AND m.user_id = $1::text::uuid AND m.source = $2
+               AND g.name = $3",
+            user.to_string(),
+            source,
+            group.as_str(),
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    // Protective, last statements before the commit.
+    for group in &removed {
+        appended.extend(
+            audit::append_protective(
+                &mut tx,
+                core_event(EventKind::UserGroupMemberRemoved, Outcome::Success, source)
+                    .uuid(field::USER_ID, user.to_bytes())
+                    .text(field::USER_GROUP, group.as_str()),
+            )
+            .await,
+        );
+    }
+    tx.commit()
+        .await
+        .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
+    recorder.critical(&appended);
+    Ok(())
+}
+
+pub(super) fn is_unique_violation(e: &sqlx::Error) -> bool {
     matches!(e, sqlx::Error::Database(d) if d.code().as_deref() == Some("23505"))
 }
 
 /// Enables again `id`, disabled by its source `source`
 /// (`identity.user_reenabled`, granting).
-async fn reenable(
+pub(super) async fn reenable(
     tx: &mut Tx<'_>,
     id: Uuid,
     name: &str,
@@ -691,7 +694,7 @@ async fn reenable(
 
 /// Disables `id` (locked by the caller) for `reason` given by its source
 /// and revokes its open login sessions. Returns how many.
-async fn disable(
+pub(super) async fn disable(
     tx: &mut Tx<'_>,
     id: Uuid,
     name: &str,

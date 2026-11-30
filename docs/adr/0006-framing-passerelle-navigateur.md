@@ -2,6 +2,7 @@
 
 - **Statut** : Accepté
 - **Date** : 2026-11-11
+- **Révision** : 2026-11-30, PR 12 (SSH web) : version 2, trois types pour le terminal (« Types v2 »)
 
 ## Contexte
 
@@ -63,6 +64,21 @@ Tout est en big-endian. **Cet en-tête est figé pour toutes les versions** ; se
 - **Sens** : chaque type indique les sens où il est permis. Le décodeur refuse un type reçu dans un sens interdit (`FRM-E005`), et l'encodeur refuse de le produire.
 - **Canaux** : le contrôle et l'audit sont toujours sur le canal 0.
 - **Champs** : tous ont un domaine. Les valeurs inconnues (codec, phase, bouton, format) et les champs réservés non nuls sont refusés. Décoder puis réencoder une trame acceptée redonne exactement les mêmes octets.
+
+### Types v2 (terminal)
+
+La version 2 ajoute le terminal du SSH web (ADR-0020, § 4). Les trames v1 ne portent pas de terminal : leurs trames clavier sont des scancodes ou des keysyms, alors que le terminal du navigateur produit du texte, collages et saisie IME compris. L'en-tête ne change pas ; la v1 reste négociable.
+
+| Code | Type | Sens | Charge maximale | Classe |
+|---|---|---|---|---|
+| `0x13` | Entrée de terminal : octets tapés ou collés (fragmentable) | navigateur → passerelle | 1 Kio par fragment, 1 o au moins | entrées |
+| `0x23` | Sortie de terminal : octets de la cible (fragmentable) | passerelle → navigateur | 16 Kio par fragment, 1 o au moins | affichage (masse) |
+| `0x24` | Taille du terminal : colonnes, lignes (u16 chacune, de 1 à 10 000) | navigateur → passerelle | 4 o | entrées |
+
+- **Version d'apparition** : chaque type porte la première version qui le connaît. Une trame de version 1 qui porte un type v2 est refusée (`FRM-E003`), à la lecture comme à l'écriture. Le masque des versions annoncées par le crate couvre toutes les versions jusqu'à la sienne (`0b11`) : un pair qui ne parle que la v1 négocie la v1, sans terminal.
+- **Entrée** : les fragments de 1 Kio au plus bornent l'attente d'une frappe derrière un long collage. Les octets ne sont pas vérifiés en UTF-8 : une séquence peut être coupée entre deux fragments, et la cible les reçoit comme d'un client SSH. La passerelle transmet chaque fragment dès sa réception, sans réassemblage.
+- **Taille** : une taille en attente est remplacée par la plus récente, comme `0x22`. Les bornes sont celles des transcripts (ADR-0016).
+- **Fermeture** : une session de terminal se termine par `Close`, dont la raison dit pourquoi : 1 fermée (par l'utilisateur ou la cible), 2 durée maximale atteinte, 3 inactivité, 4 révoquée, 5 arrêt de l'agent, 6 erreur (dont la perte du transcript), 7 trame refusée, 8 cible injoignable. Un type que la session ne sert pas (clavier, souris, presse-papiers, fichiers) est refusé par `Error` (code 4, détail : le type), puis `Close` 7.
 
 **Presse-papiers et fichiers dans les deux sens** : le format permet le presse-papiers et le transfert de fichiers dans les deux sens. **Le filtrage selon les droits du grant (presse-papiers vers ou depuis la cible, dépôt ou récupération de fichiers) relève de la couche session, pas de ce crate.** Le décodeur accepte une trame bien formée ; c'est la session qui décide de la transmettre ou de la refuser, selon les droits portés par le grant.
 
@@ -138,6 +154,7 @@ Tout est en big-endian. **Cet en-tête est figé pour toutes les versions** ; se
 ## Conséquences
 
 - La passerelle et le client web partagent le même code de format : une divergence entre les deux est impossible.
+- La version 2 (terminal) est négociée comme prévu, sans changer l'en-tête : les trames v1 restent valides en v2.
 - Faire évoluer le format exige une nouvelle version, négociée. L'en-tête ne change jamais.
 - Le contrôle des droits (presse-papiers, fichiers) et la reprise de session restent à écrire dans la couche session.
 - **Vérification** :
