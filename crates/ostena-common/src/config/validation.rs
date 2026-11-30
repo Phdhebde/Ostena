@@ -141,11 +141,16 @@ pub enum Code {
     /// of the core (`allow_idp_initiated`), without justification; logged
     /// at every start with its justification.
     IdpInitiated,
+    /// Core: a Kerberos realm admits the SHA-1 types of RFC 3962
+    /// (`aes256-cts-hmac-sha1-96`, `aes128-cts-hmac-sha1-96`), without
+    /// `require_sha2`; an accepted deviation (ADR-0009, 2026-11-30),
+    /// logged at every start and never refused.
+    KerberosSha1,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 49] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -194,6 +199,7 @@ impl Code {
         Self::RoleCumulation,
         Self::IdentityRsaAssertions,
         Self::IdpInitiated,
+        Self::KerberosSha1,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -247,6 +253,7 @@ impl Code {
             Self::RoleCumulation => "CFG-P023",
             Self::IdentityRsaAssertions => "CFG-P025",
             Self::IdpInitiated => "CFG-P026",
+            Self::KerberosSha1 => "CFG-P027",
         }
     }
 
@@ -279,6 +286,7 @@ impl Code {
                 | Self::RoleCumulation
                 | Self::IdentityRsaAssertions
                 | Self::IdpInitiated
+                | Self::KerberosSha1
         )
     }
 }

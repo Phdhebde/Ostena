@@ -128,7 +128,7 @@ fn codes_are_stable_and_unique() {
         "CFG-P010", "CFG-V011", "CFG-V012", "CFG-V013", "CFG-V014", "CFG-P011", "CFG-P012",
         "CFG-P014", "CFG-V015", "CFG-V016", "CFG-V017", "CFG-P015", "CFG-P016", "CFG-V018",
         "CFG-P017", "CFG-V019", "CFG-P018", "CFG-P019", "CFG-V020", "CFG-P020", "CFG-P021",
-        "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026",
+        "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -2420,11 +2420,25 @@ fn kerberos_realms_are_read_with_safe_defaults() {
     let c = core_with(&format!("{IDENTITY}{KERBEROS}"));
     assert_eq!(core_codes(&c), Vec::new());
     assert_eq!(production_codes(&c), Vec::new());
-    assert_eq!(c.tolerated(), Vec::new());
+    // The SHA-1 types of Active Directory are admitted: a deviation
+    // logged at every start, never refused (ADR-0009, 2026-11-30).
+    let waived = c.tolerated();
+    assert_eq!(
+        waived.iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::KerberosSha1]
+    );
+    assert!(waived[0].message.contains("« CORP.EXAMPLE »"));
     let identity = c.core.unwrap().identity.unwrap();
     let realm = &identity.kerberos[0];
     assert_eq!(realm.max_skew_secs, 300);
+    assert!(!realm.require_sha2);
     assert_eq!(realm.admitted_realms(), vec!["CORP.EXAMPLE".to_owned()]);
+    // `require_sha2`: RFC 8009 only, nothing to log.
+    let c = core_with(&format!("{IDENTITY}{KERBEROS}require_sha2 = true\n"));
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    assert_eq!(c.tolerated(), Vec::new());
+    assert!(c.core.unwrap().identity.unwrap().kerberos[0].require_sha2);
 }
 
 #[test]

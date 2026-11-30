@@ -25,8 +25,9 @@ mod rules;
 
 pub use rules::{
     NewRule, RuleEffect, RuleRow, RuleSubject, RuleTarget, add_account_group_member,
-    create_account_group, create_rule, list_account_groups, list_rules,
-    remove_account_group_member, revoke_rule,
+    add_account_group_member_by, create_account_group, create_account_group_by, create_rule,
+    list_account_groups, list_rules, remove_account_group_member, remove_account_group_member_by,
+    revoke_rule,
 };
 
 /// Longest validity of a right, seconds (366 days).
@@ -42,6 +43,35 @@ fn invalid(message: impl Into<String>) -> CoreError {
 
 fn admin_event(kind: EventKind, actor: String) -> Event {
     Event::new(kind, Outcome::Success, ActorKind::Admin, actor)
+}
+
+/// Who makes a change of the inventory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admin {
+    /// An administration command: the database user is the actor.
+    Database,
+    /// A user of the portal with the role `admin` (ADR-0020, PR 16): the
+    /// actor is `user:<id>`, and the record carries `channel = web`.
+    Portal(Uuid),
+}
+
+impl Admin {
+    /// The actor of the record and of the `created_by` columns.
+    async fn actor(self, tx: &mut Tx<'_>) -> Result<String, CoreError> {
+        match self {
+            Self::Database => audit::admin_actor(tx).await,
+            Self::Portal(user) => Ok(format!("user:{user}")),
+        }
+    }
+
+    /// The record of a change made by `self` as `actor`.
+    fn event(self, kind: EventKind, actor: String) -> Event {
+        let event = admin_event(kind, actor);
+        match self {
+            Self::Database => event,
+            Self::Portal(_) => event.text(field::CHANNEL, "web"),
+        }
+    }
 }
 
 fn new_id() -> Result<Uuid, CoreError> {
@@ -621,6 +651,23 @@ pub async fn add_resource(
     group: &str,
     ssh_host_key: &VerifyingKey,
 ) -> Result<Uuid, CoreError> {
+    add_resource_by(pool, Admin::Database, name, host, port, group, ssh_host_key).await
+}
+
+/// [`add_resource`], made by `by`.
+///
+/// # Errors
+///
+/// As [`add_resource`].
+pub async fn add_resource_by(
+    pool: &PgPool,
+    by: Admin,
+    name: &str,
+    host: &str,
+    port: u16,
+    group: &str,
+    ssh_host_key: &VerifyingKey,
+) -> Result<Uuid, CoreError> {
     if !is_resource_name(name) {
         return Err(invalid(
             "nom de ressource : [a-z0-9][a-z0-9.-]{0,62} attendu",
@@ -632,7 +679,7 @@ pub async fn add_resource(
     }
     let id = new_id()?;
     let mut tx = pool.begin().await?;
-    let actor = audit::admin_actor(&mut tx).await?;
+    let actor = by.actor(&mut tx).await?;
     let group_id = group_id(&mut tx, group).await?;
     sqlx::query!(
         "INSERT INTO resource (id, name, host, port, ssh_host_p256_public, gateway_group)
@@ -647,7 +694,8 @@ pub async fn add_resource(
     .execute(&mut *tx)
     .await
     .map_err(unique("cette ressource"))?;
-    let event = admin_event(EventKind::ResourceCreated, actor)
+    let event = by
+        .event(EventKind::ResourceCreated, actor)
         .uuid(field::RESOURCE_ID, id.to_bytes())
         .text(field::NAME, name)
         .text(field::HOST, truncate(host))
@@ -665,6 +713,20 @@ pub async fn add_resource(
 /// [`CoreError::Invalid`], [`CoreError::NotFound`],
 /// [`CoreError::AuditWrite`].
 pub async fn add_account(pool: &PgPool, resource: &str, account: &str) -> Result<Uuid, CoreError> {
+    add_account_by(pool, Admin::Database, resource, account).await
+}
+
+/// [`add_account`], made by `by`.
+///
+/// # Errors
+///
+/// As [`add_account`].
+pub async fn add_account_by(
+    pool: &PgPool,
+    by: Admin,
+    resource: &str,
+    account: &str,
+) -> Result<Uuid, CoreError> {
     if !is_account(account) {
         return Err(invalid(
             "compte : 1 à 256 octets, sans caractère de contrôle ni espace au bord",
@@ -672,7 +734,7 @@ pub async fn add_account(pool: &PgPool, resource: &str, account: &str) -> Result
     }
     let id = new_id()?;
     let mut tx = pool.begin().await?;
-    let actor = audit::admin_actor(&mut tx).await?;
+    let actor = by.actor(&mut tx).await?;
     let resource_id = sqlx::query_scalar!(
         r#"SELECT id::text AS "id!" FROM resource WHERE name = $1 AND disabled_at IS NULL"#,
         resource
@@ -690,7 +752,8 @@ pub async fn add_account(pool: &PgPool, resource: &str, account: &str) -> Result
     .execute(&mut *tx)
     .await
     .map_err(unique("ce compte"))?;
-    let event = admin_event(EventKind::TargetAccountCreated, actor)
+    let event = by
+        .event(EventKind::TargetAccountCreated, actor)
         .uuid(field::ACCOUNT_ID, id.to_bytes())
         .uuid(field::RESOURCE_ID, uuid(&resource_id)?.to_bytes())
         .text(field::ACCOUNT, truncate(account));

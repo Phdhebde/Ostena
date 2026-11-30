@@ -3,7 +3,7 @@
 //! every field under the test's control. Never in a release binary.
 
 use ostena_common::secret::SecretBytes;
-use ostena_crypto::kerberos::{AES256_CTS_HMAC_SHA384_192, KerberosKey};
+use ostena_crypto::kerberos::{self, AES256_CTS_HMAC_SHA384_192, KerberosKey};
 
 use crate::KerberosError;
 use crate::der::{GENERAL_STRING, OCTET_STRING, SEQUENCE, app, constructed, ctx, tlv};
@@ -46,8 +46,12 @@ pub struct TokenRequest {
     pub mutual: bool,
     /// SPNEGO mechanisms, in order; empty for a bare Kerberos token.
     pub mechs: Vec<&'static [u8]>,
-    /// Type written for the session key.
+    /// Type of the session key: a key of that type when it is offered,
+    /// otherwise (RC4, DES) a key of type 20 written under that number.
     pub session_etype: i32,
+    /// Type written for the ticket's encryption, if not the service key's
+    /// (a ticket of a type the keytab does not hold).
+    pub ticket_etype: Option<i32>,
     /// The GSS checksum is present.
     pub checksum: bool,
     /// The `kvno` written in the ticket.
@@ -71,6 +75,7 @@ impl TokenRequest {
             mutual: true,
             mechs: vec![KRB5_OID],
             session_etype: AES256_CTS_HMAC_SHA384_192,
+            ticket_etype: None,
             checksum: true,
             kvno: None,
             service: None,
@@ -93,18 +98,28 @@ fn name(components: &[String]) -> PrincipalName {
 }
 
 impl TestKdc {
-    /// A KDC for `service@realm` with a fresh key of version 2.
+    /// A KDC for `service@realm` with a fresh key of version 2, of type
+    /// `aes256-cts-hmac-sha384-192`.
     ///
     /// # Panics
     ///
     /// If the system random generator fails.
-    #[expect(clippy::expect_used, reason = "test helper")]
     pub fn new(realm: &str, service: &[&str]) -> Self {
+        Self::with_etype(realm, service, AES256_CTS_HMAC_SHA384_192)
+    }
+
+    /// The same with a service key of type `etype` (17, 18 or 20).
+    ///
+    /// # Panics
+    ///
+    /// If `etype` is not offered or the system random generator fails.
+    #[expect(clippy::expect_used, reason = "test helper")]
+    pub fn with_etype(realm: &str, service: &[&str], etype: i32) -> Self {
         Self {
             realm: realm.to_owned(),
             service: service.iter().map(|s| (*s).to_owned()).collect(),
             kvno: 2,
-            key: KerberosKey::generate(AES256_CTS_HMAC_SHA384_192).expect("random key"),
+            key: KerberosKey::generate(etype).expect("offered type"),
         }
     }
 
@@ -117,7 +132,7 @@ impl TestKdc {
             components: self.service.clone(),
             realm: self.realm.clone(),
             kvno: self.kvno,
-            etype: AES256_CTS_HMAC_SHA384_192,
+            etype: self.key.etype(),
             key,
         }])
     }
@@ -139,7 +154,12 @@ impl TestKdc {
     /// If the system random generator fails.
     #[expect(clippy::expect_used, reason = "test helper")]
     pub fn token(&self, r: &TokenRequest) -> (Vec<u8>, KerberosKey) {
-        let session = KerberosKey::generate(AES256_CTS_HMAC_SHA384_192).expect("random key");
+        let session = KerberosKey::generate(if kerberos::is_supported(r.session_etype) {
+            r.session_etype
+        } else {
+            AES256_CTS_HMAC_SHA384_192
+        })
+        .expect("random key");
         // SECRET-EXPOSURE: the session key is written into the test ticket.
         #[expect(clippy::disallowed_methods)]
         let session_bytes = session.bytes().expose_secret().to_vec();
@@ -210,13 +230,13 @@ impl TestKdc {
                 realm: self.realm.clone(),
                 sname: name(r.service.as_ref().unwrap_or(&self.service)),
                 enc_part: EncryptedData {
-                    etype: AES256_CTS_HMAC_SHA384_192,
+                    etype: r.ticket_etype.unwrap_or(self.key.etype()),
                     kvno: r.kvno.or(Some(self.kvno)),
                     cipher: &ticket_cipher,
                 },
             },
             authenticator: EncryptedData {
-                etype: AES256_CTS_HMAC_SHA384_192,
+                etype: r.session_etype,
                 kvno: None,
                 cipher: &auth_cipher,
             },

@@ -2,9 +2,11 @@
 //! with the keys of the service principal from its keytab.
 //!
 //! In order: the ticket names this realm and this service; its key type is
-//! offered and the keytab has the key of its version; the ticket opens
+//! admitted (`aes256-cts-hmac-sha384-192`, and the SHA-1 types of RFC 3962
+//! unless the realm requires SHA-2; never RC4 or DES) and the keytab has
+//! the key of its version; the ticket opens
 //! (usage 2) and is valid (start and end, within the clock skew, flag
-//! `invalid` clear); its session key is of an offered type; the
+//! `invalid` clear); its session key is of an admitted type; the
 //! authenticator opens (usage 11), names the client of the ticket, is
 //! within the skew and carries the GSS checksum (type `0x8003`); it was
 //! never seen (replay cache); the client realm is admitted and the client
@@ -48,6 +50,11 @@ pub struct AcceptorConfig {
     pub client_realms: Vec<String>,
     /// Clock skew tolerated, seconds.
     pub max_skew_secs: u64,
+    /// Refuse the SHA-1 types of RFC 3962 (`aes256-cts-hmac-sha1-96`,
+    /// `aes128-cts-hmac-sha1-96`): RFC 8009 only, for the ticket and the
+    /// session key. Without it they are admitted, a deviation of ADR-0009
+    /// that [`Accepted`] names for the records.
+    pub require_sha2: bool,
 }
 
 /// An accepted token.
@@ -59,6 +66,10 @@ pub struct Accepted {
     pub client_realm: String,
     /// End of the ticket.
     pub ticket_end: u64,
+    /// Encryption type of the ticket (service key).
+    pub ticket_etype: i32,
+    /// Encryption type of the session key (authenticator, `AP-REP`).
+    pub session_etype: i32,
     /// The answer token (`WWW-Authenticate: Negotiate …`), if any.
     pub response: Option<Vec<u8>>,
 }
@@ -97,7 +108,7 @@ impl Acceptor {
         for entry in keytab.entries {
             if entry.realm == config.realm
                 && entry.components == config.service
-                && kerberos::is_supported(entry.etype)
+                && admits(&config, entry.etype)
             {
                 let key = KerberosKey::new(entry.etype, entry.key)
                     .map_err(|_| KerberosError::Keytab("clé de longueur invalide".into()))?;
@@ -106,11 +117,19 @@ impl Acceptor {
         }
         if keys.is_empty() {
             return Err(KerberosError::Keytab(format!(
-                "aucune clé aes256-cts-hmac-sha384-192 pour {}@{}",
+                "aucune clé d'un type admis ({}) pour {}@{}",
+                if config.require_sha2 {
+                    "aes256-cts-hmac-sha384-192"
+                } else {
+                    "aes256-cts-hmac-sha384-192, aes256-cts-hmac-sha1-96 ou \
+                     aes128-cts-hmac-sha1-96"
+                },
                 config.service.join("/"),
                 config.realm
             )));
         }
+        // The preferred type first (RFC 8009, then AES-256, AES-128).
+        keys.sort_by_key(|(_, k)| std::cmp::Reverse(kerberos::preference(k.etype())));
         Ok(Self {
             config,
             keys,
@@ -124,6 +143,14 @@ impl Acceptor {
     /// Its settings.
     pub fn config(&self) -> &AcceptorConfig {
         &self.config
+    }
+
+    /// The types of the keys kept from the keytab, preferred first, without
+    /// repetition (for the start-up log).
+    pub fn etypes(&self) -> Vec<i32> {
+        let mut etypes: Vec<i32> = self.keys.iter().map(|(_, k)| k.etype()).collect();
+        etypes.dedup();
+        etypes
     }
 
     /// Whether the ticket of `ap_req` is for this acceptor.
@@ -177,8 +204,7 @@ impl Acceptor {
         if now > ticket.endtime.saturating_add(skew) {
             return Err(KerberosError::Time("ticket expiré"));
         }
-        if !kerberos::is_supported(ticket.key.etype)
-            || ap_req.authenticator.etype != ticket.key.etype
+        if !admits(&self.config, ticket.key.etype) || ap_req.authenticator.etype != ticket.key.etype
         {
             return Err(KerberosError::Etype);
         }
@@ -237,6 +263,8 @@ impl Acceptor {
             client: client.clone(),
             client_realm: ticket.crealm,
             ticket_end: ticket.endtime,
+            ticket_etype: service_key.etype(),
+            session_etype: session.etype(),
             response: spnego::accept_completed(token.spnego_mech, answer.as_deref()),
         })
     }
@@ -260,6 +288,13 @@ impl Acceptor {
         cache.seen.insert(digest, until);
         Ok(())
     }
+}
+
+/// Whether a key of type `etype` is admitted by `config`: RFC 8009
+/// always, the SHA-1 types of RFC 3962 unless SHA-2 is required, nothing
+/// else (RC4, DES).
+fn admits(config: &AcceptorConfig, etype: i32) -> bool {
+    kerberos::is_supported(etype) && !(config.require_sha2 && kerberos::is_sha1(etype))
 }
 
 /// Parses `token` and accepts it with the acceptor of its ticket among

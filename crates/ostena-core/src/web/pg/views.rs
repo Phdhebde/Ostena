@@ -1,24 +1,28 @@
 //! The views of the portal in the PostgreSQL store (ADR-0020, PR 16): the
 //! catalogue of the user, decided by the access decision point and named
-//! from the inventory, and the sessions of the user.
+//! from the inventory, the sessions of the user, and the minimal
+//! administration of the inventory (role `admin`).
 
 use std::collections::BTreeMap;
 
 use hyper::StatusCode;
 use ostena_common::api::portal::{
-    AccessSessionItem, AccessSessionList, Catalog, CatalogAccess, CatalogItem, MAX_ACCESS_SESSIONS,
-    MAX_CATALOG_ITEMS, Protocol, Recording, SessionChannel, SessionEnd,
+    AccessSessionItem, AccessSessionList, AccountGroupItem, AccountRef, Catalog, CatalogAccess,
+    CatalogItem, Created, InventoryView, MAX_ACCESS_SESSIONS, MAX_CATALOG_ITEMS,
+    MAX_INVENTORY_ITEMS, Protocol, Recording, ResourceItem, SessionChannel, SessionEnd,
 };
+use ostena_common::api::web::WireError;
 use ostena_policy::{CatalogEntry, Protocol as PolicyProtocol};
 
 use super::{PgWebBackend, broken, u64_of};
 use crate::access;
 use crate::api::ApiError;
 use crate::error::CoreError;
+use crate::inventory::{self, Admin};
 use crate::policy;
 use crate::store::{i64_of, unix_now, uuid};
 use crate::web::WebError;
-use crate::web::session::SessionRecord;
+use crate::web::session::{InventoryChange, SessionRecord};
 
 const fn protocol_of(p: PolicyProtocol) -> Protocol {
     match p {
@@ -196,5 +200,125 @@ impl PgWebBackend {
             .collect::<Result<Vec<_>, CoreError>>()
             .map_err(|e| broken(&e))?;
         Ok(AccessSessionList { sessions })
+    }
+}
+
+/// A refusal of a change of the inventory: the code of the core, never its
+/// message (the portal translates the code).
+fn inventory_refused(e: &CoreError) -> WebError {
+    let status = match e {
+        CoreError::Invalid(_) => StatusCode::CONFLICT,
+        CoreError::NotFound(_) => StatusCode::NOT_FOUND,
+        CoreError::AuditWrite(_) => StatusCode::SERVICE_UNAVAILABLE,
+        _ => return WebError::from(broken(e)),
+    };
+    tracing::warn!(event = "inventory.web_refused", code = e.code(), "{e}");
+    let label = match e {
+        CoreError::Invalid(_) => "demande refusée par l'inventaire",
+        CoreError::NotFound(_) => "groupe, ressource ou compte inconnu",
+        _ => "chaîne d'audit indisponible",
+    };
+    WebError::refused(status, e.code(), label)
+}
+
+impl PgWebBackend {
+    /// `GET /api/v1/admin/inventory`.
+    pub(super) async fn inventory_view(&self) -> Result<InventoryView, WebError> {
+        let pool = self.auth.pool();
+        let fail = |e: CoreError| WebError::from(broken(&e));
+        let groups = inventory::list_groups(pool).await.map_err(fail)?;
+        let resources = inventory::list_resources(pool).await.map_err(fail)?;
+        let account_groups = inventory::list_account_groups(pool).await.map_err(fail)?;
+        let truncated = groups.len() > MAX_INVENTORY_ITEMS
+            || resources.len() > MAX_INVENTORY_ITEMS
+            || account_groups.len() > MAX_INVENTORY_ITEMS;
+        Ok(InventoryView {
+            gateway_groups: groups
+                .into_iter()
+                .take(MAX_INVENTORY_ITEMS)
+                .map(|g| g.name)
+                .collect(),
+            resources: resources
+                .into_iter()
+                .take(MAX_INVENTORY_ITEMS)
+                .map(|r| ResourceItem {
+                    name: r.name,
+                    host: r.host,
+                    port: r.port,
+                    group: r.group,
+                    host_key_pinned: r.host_key_pinned,
+                    accounts: r.accounts,
+                })
+                .collect(),
+            account_groups: account_groups
+                .into_iter()
+                .take(MAX_INVENTORY_ITEMS)
+                .map(|(name, members)| AccountGroupItem {
+                    name,
+                    // `account@resource`: a resource name has no `@`.
+                    members: members
+                        .into_iter()
+                        .filter_map(|m| {
+                            let (account, resource) = m.rsplit_once('@')?;
+                            Some(AccountRef {
+                                resource: resource.to_owned(),
+                                account: account.to_owned(),
+                            })
+                        })
+                        .collect(),
+                })
+                .collect(),
+            truncated,
+        })
+    }
+
+    /// The changes of the inventory from the portal: the functions of the
+    /// administration commands, with the user as the actor.
+    pub(super) async fn change(
+        &self,
+        session: &SessionRecord,
+        change: InventoryChange,
+    ) -> Result<Option<Created>, WebError> {
+        let pool = self.auth.pool();
+        let by = Admin::Portal(session.user);
+        let created = |id: ostena_tunnel::Uuid| Some(Created { id: id.to_string() });
+        let result = match change {
+            InventoryChange::Resource(r) => {
+                let bad = |field| {
+                    WebError::body(&WireError::Field(field, "valeur refusée par l'inventaire"))
+                };
+                ostena_scope::parse_host(&r.host).map_err(|_| bad("host"))?;
+                let key =
+                    inventory::parse_host_key(&r.ssh_host_key).map_err(|_| bad("ssh_host_key"))?;
+                inventory::add_resource_by(pool, by, &r.name, &r.host, r.port, &r.group, &key)
+                    .await
+                    .map(created)
+            }
+            InventoryChange::Account(a) => {
+                inventory::add_account_by(pool, by, &a.resource, &a.account)
+                    .await
+                    .map(created)
+            }
+            InventoryChange::AccountGroup(g) => {
+                inventory::create_account_group_by(pool, by, &g.name)
+                    .await
+                    .map(created)
+            }
+            InventoryChange::AddMember(m) => {
+                inventory::add_account_group_member_by(pool, by, &m.group, &m.resource, &m.account)
+                    .await
+                    .map(|_| None)
+            }
+            InventoryChange::RemoveMember(m) => inventory::remove_account_group_member_by(
+                pool,
+                by,
+                &m.group,
+                &m.resource,
+                &m.account,
+            )
+            .await
+            .map(|_| None),
+        };
+        result.map_err(|e| inventory_refused(&e))
     }
 }
