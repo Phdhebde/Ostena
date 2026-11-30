@@ -2062,6 +2062,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ostena-authn"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "ostena-authn",
+ "ostena-crypto",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "ostena-cli"
 version = "0.0.0"
 dependencies = [
