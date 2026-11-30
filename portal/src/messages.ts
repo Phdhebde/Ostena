@@ -21,9 +21,43 @@ const REFUSALS: Record<string, string> = {
   "SSO-E010": "Aucun code à usage unique n'est enrôlé pour votre compte. Contactez votre administrateur.",
   "PORTAL-E001": "Le bastion est injoignable. Réessayez plus tard.",
   "PORTAL-E002": "Le client de session n'a pas pu être chargé.",
+  "PORTAL-E003": "Le terminal n'a pas pu être chargé.",
+  "ACC-E005": "Votre compte est désactivé.",
+  "ACC-E006": "Vous n'avez pas de droit valide sur ce compte de cette ressource.",
+  "ACC-E007": "L'accès SSH n'est pas activé sur le bastion.",
+  "ACC-E009": "Trop de demandes d'accès. Réessayez dans une minute.",
+  "INV-E001": "Ressource inconnue.",
+  "INV-E003": "Compte inconnu sur cette ressource.",
+  "INV-E004": "La clé d'hôte de cette ressource n'est pas enregistrée.",
+  "POL-E002": "La politique d'accès refuse cette demande.",
+  "POL-E003": "La politique d'accès est indisponible. Réessayez plus tard.",
+  "GTW-E001": "La passerelle a refusé l'autorisation de session.",
+  "GTW-E003": "Aucune passerelle de ce groupe de ressources n'est connectée.",
+  "GTW-E004": "La connexion est trop lente : la session a été coupée.",
+  "GTW-E005": "La passerelle a refusé un message de la session.",
+  "GTW-E006": "La passerelle ne sert pas ce protocole dans le navigateur.",
 };
 
 /** The message shown for a refusal code; the code is always shown too. */
 export function refusalMessage(code: string): string {
   return REFUSALS[code] ?? "La demande a été refusée.";
+}
+
+/** Why a terminal session ended: the reason of the agent's Close frame
+ *  (ADR-0006, v2), 0 when the connection was lost without one. */
+const ENDINGS: Record<number, string> = {
+  0: "La connexion avec la passerelle a été perdue.",
+  1: "La session est terminée.",
+  2: "La durée maximale de la session est atteinte.",
+  3: "La session a été fermée après une période d'inactivité.",
+  4: "L'accès a été révoqué.",
+  5: "La passerelle s'est arrêtée.",
+  6: "La session a été coupée par une erreur (enregistrement compris).",
+  7: "La passerelle a refusé la session.",
+  8: "La ressource est injoignable.",
+};
+
+/** The message shown at the end of a terminal session. */
+export function endingMessage(reason: number): string {
+  return ENDINGS[reason] ?? "La session est terminée.";
 }

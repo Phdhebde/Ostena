@@ -342,6 +342,26 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 
 **Avis `RUSTSEC-2023-0071` (attaque Marvin) ignoré, décision du responsable du projet du 2026-11-26.** L'avis vise `rsa` 0.10.0-rc.18, tirée sans option par `picky`, `sspi` et `winscard` aux versions épinglées ; aucune version corrigée n'existe. L'attaque est un canal auxiliaire temporel sur les opérations RSA **à clé privée** (déchiffrement, signature) : il faut un oracle chez la victime. L'agent n'en fait aucune : les licences RDS sont chiffrées avec la clé publique de la cible, les signatures ne sont que vérifiées avec des clés publiques, Kerberos (AES) et NTLM n'emploient pas RSA, PKINIT, PKU2U et la carte à puce ne sont jamais construits, et la TLS vers la cible passe par rustls et aws-lc-rs. L'exception figure dans `deny.toml` avec cette raison, la référence à cette section et une date de réexamen : **2027-03-31**, ou plus tôt à toute montée d'IronRDP ou de `sspi`. Contrôles : `ostena-rdp` ne dépend pas de `rsa` (enveloppes de `deny.toml`), et le test `no_rsa_private_key_in_ostena_rdp` échoue si le code de la crate nomme un type ou un chemin qui construit ou emploie une clé privée (identité de carte à puce, PKINIT, PKU2U, clé privée de `picky` ou de `rsa`).
 
+### 10. Mise en œuvre (PR 13a) : passthrough EGFX côté agent
+
+**Modules** (`ostena-rdp`) : `zgfx` (décompression bornée), `channels` (canaux statiques), `drdynvc` (canaux dynamiques côté client), `egfx` (capacités et validation), `pipeline` (aiguillage des canaux), `input` (entrées en fast-path), `browser` (pont `ostena-frame`). Le connecteur n'annonce `SUPPORT_DYN_VC_GFX_PROTOCOL` et ne rejoint `drdynvc` que pour une session navigateur (`TargetParams::graphics`) : la table du garde garde ce drapeau hors de la liste par défaut (`allowed_early_capabilities_for`).
+
+**Écarts et choix** :
+
+- **ZGFX et DRDYNVC écrits dans le crate**, sur les codecs de PDU d'`ironrdp-dvc` et d'`ironrdp-egfx` (module `pdu` seul, sans `openh264`). Le décompresseur d'IronRDP admet 64 Mio par segment et 256 Mio par message, et son réassemblage DRDYNVC croit la longueur totale annoncée : les nôtres bornent la sortie à 4 Mio par message, vérifiée avant chaque copie, et un message dynamique à 4 Mio. L'historique ZGFX de 2,5 Mo par session est imposé par [MS-RDPEGFX] 3.1.9.1 : c'est le premier poste mémoire d'une session navigateur.
+- **AVC420 seul : 8.1 au lieu de 10.x.** Les capacités 10.x n'ont aucun moyen d'admettre AVC420 en refusant AVC444. Un navigateur sans AVC444 (ou une cible où l'inventaire ne l'admet pas) se voit donc proposer 8.1 (`AVC420_ENABLED`, `SMALL_CACHE`) puis 8.0 ; 10.7 à 10.0 ne sont annoncées que si AVC444 est admis des deux côtés, ou avec `AVC_DISABLED` pour le repli tuiles.
+- **Ni compression ni *soft-sync*** sur les canaux dynamiques : les capacités DRDYNVC sont répondues en version 2 au plus ; un canal dynamique non servi reçoit `NO_LISTENER` (seul le canal graphique est servi, l'aiguillage accueillera ceux de la PR 17).
+- **HelloAck** : ses capacités restent réservées, le navigateur sait ce qu'il décode ; une version 1 ou un navigateur qui ne décode rien est refusé (`RDP-E020`).
+- **Point d'extension de l'enregistrement** (PR 14) : `GraphicsObserver` voit les surfaces, chaque échantillon H.264 typé (codec, rectangle, flux principal et auxiliaire) et chaque PDU validée, et peut refuser (`pdu()` rend `false` : échec fermé).
+
+**Codes** : `RDP-E020` (`rdp.graphics_refused`) pour une PDU graphique refusée ou un usage invalide du canal graphique, `RDP-E024` (`rdp.channel_refused`) pour un canal statique ou dynamique invalide (morceaux hors séquence, compression, message trop long).
+
+**Fuzz** : `rdp_egfx` (ZGFX, validation, acquittements) et `rdp_drdynvc` (morceaux statiques, canaux dynamiques, aiguillage), avec leurs graines rejouées en CI stable.
+
+**Mesure** (banc `cargo bench -p ostena-rdp --bench graphics`, en mémoire, sans réseau ni décodage navigateur) : de la trame MCS complète de la cible au dernier octet lu côté navigateur, p99 ajouté de 11 µs pour une trame P de 2 macroblocs (879 octets) et de 115 µs pour une rangée de 80 macroblocs (31 Ko), pour un budget agent de 0,5 ms.
+
+**Pas encore raccordé** : le core n'a ni inventaire ni décision d'accès RDP, et l'agent ne lie pas encore `ostena-rdp` (décision d'empreinte de la section 1 à prendre au raccordement). Le pont est donc testé de bout en bout contre la cible de test (`tests/browser.rs`), pas encore depuis le portail.
+
 ## Conséquences
 
 - L'agent ouvre des sessions RDP authentifiées par Kerberos sans qu'aucun secret ne traverse le grant, le core ou le navigateur ; le Restricted Admin évite même d'en envoyer un à la cible.

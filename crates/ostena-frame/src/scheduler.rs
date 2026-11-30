@@ -63,10 +63,10 @@ impl Outgoing {
         })
     }
 
-    /// Splits a display update, clipboard data, terminal input or terminal
-    /// output into fragments of at most `fragment` bytes of data (capped at
-    /// the type maximum: 16 KiB, 1 KiB for terminal input), `MORE` on all
-    /// but the last.
+    /// Splits a display update, clipboard data, graphics PDUs, terminal
+    /// input or terminal output into fragments of at most `fragment` bytes of
+    /// data (capped at the type maximum: 16 KiB, 1 KiB for terminal input),
+    /// `MORE` on all but the last.
     ///
     /// # Errors
     ///
@@ -92,6 +92,7 @@ impl Outgoing {
         let data = match payload {
             Payload::DisplayUpdate { data, .. }
             | Payload::ClipboardData { data, .. }
+            | Payload::GraphicsPdu { data, .. }
             | Payload::TerminalInput(data)
             | Payload::TerminalOutput(data) => data.as_bytes(),
             _ => {
@@ -119,6 +120,10 @@ impl Outgoing {
                     },
                     Payload::ClipboardData { format, .. } => Payload::ClipboardData {
                         format,
+                        data: Opaque::new(piece),
+                    },
+                    Payload::GraphicsPdu { kind, .. } => Payload::GraphicsPdu {
+                        kind,
                         data: Opaque::new(piece),
                     },
                     Payload::TerminalInput(_) => Payload::TerminalInput(Opaque::new(piece)),

@@ -11,7 +11,7 @@ use crate::session::{Receiver, SUPPORTED_VERSIONS, negotiate};
 static DATA: [u8; 64] = [0xab; 64];
 static BIG: [u8; MAX_FRAGMENT] = [7; MAX_FRAGMENT];
 
-/// One payload of every v1 type.
+/// One payload of every type of v1 and v2.
 pub(crate) fn samples() -> Vec<Payload<'static>> {
     let size = Size {
         width: 1920,
@@ -21,7 +21,9 @@ pub(crate) fn samples() -> Vec<Payload<'static>> {
     vec![
         Payload::Hello {
             versions: SUPPORTED_VERSIONS,
-            capabilities: 0,
+            capabilities: DecoderCapabilities::AVC420
+                .union(DecoderCapabilities::TILES)
+                .bits(),
         },
         Payload::HelloAck {
             version: 1,
@@ -95,6 +97,16 @@ pub(crate) fn samples() -> Vec<Payload<'static>> {
             observers: 1,
             recording: true,
         },
+        Payload::GraphicsPdu {
+            kind: GraphicsKind::Egfx,
+            data: Opaque::new(&BIG),
+        },
+        Payload::GraphicsAck(GraphicsAck::Qoe {
+            frame_id: 7,
+            timestamp: 1_000,
+            time_diff_se: 3,
+            time_diff_edr: 0xfffe,
+        }),
         Payload::TerminalInput(Opaque::new(b"ls -l\r")),
         Payload::TerminalOutput(Opaque::new(&DATA)),
         Payload::TerminalSize(TerminalSize { cols: 80, rows: 24 }),
@@ -203,7 +215,7 @@ fn e003_versions() {
 #[test]
 fn e004_unknown_type() {
     let mut b = bytes(&samples()[4], Direction::ToBrowser);
-    for t in [0x00, 0x09, 0x14, 0x25, 0x60, 0xff] {
+    for t in [0x00, 0x09, 0x15, 0x26, 0x60, 0xff] {
         b[1] = t;
         assert_eq!(code(&b, Direction::ToBrowser), Code::UnknownType, "{t:#x}");
     }
@@ -241,7 +253,7 @@ fn e007_reserved() {
     close[HEADER_LEN + 3] = 1;
     assert_eq!(code(&close, Direction::ToBrowser), Code::Reserved);
     let mut hello = bytes(&samples()[0], Direction::ToGateway);
-    hello[HEADER_LEN + 7] = 1; // capabilities reserved in v1
+    hello[HEADER_LEN + 7] = 0x80; // unknown capability bit
     assert_eq!(code(&hello, Direction::ToGateway), Code::Reserved);
 }
 
@@ -352,7 +364,7 @@ fn stream_decoding() {
         .iter()
         .filter(|t| t.allowed(Direction::ToBrowser))
         .count();
-    assert_eq!((count, expected), (17, 17));
+    assert_eq!((count, expected), (18, 18));
     // An oversized header is refused before its payload arrives.
     let mut b = bytes(&samples()[4], Direction::ToBrowser);
     b[6..8].copy_from_slice(&u16::MAX.to_be_bytes());
@@ -382,7 +394,14 @@ fn receiver_negotiation_and_sequence() {
     let all = samples();
     let mut gateway = Receiver::new();
     // E013: an input before negotiation.
-    let key = frame_bytes(&all[8], Direction::ToGateway, 1, 0, Flags::NONE, 0);
+    let key = frame_bytes(
+        &all[8],
+        Direction::ToGateway,
+        CURRENT_VERSION,
+        0,
+        Flags::NONE,
+        0,
+    );
     let f = decode_message(&key, Direction::ToGateway).unwrap();
     assert_eq!(gateway.accept(&f).unwrap_err().code, Code::NotNegotiated);
     // Hello at sequence 0, then the gateway negotiates.

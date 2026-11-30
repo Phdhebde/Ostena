@@ -52,8 +52,8 @@ Reports de M1 repris ici : rôles séparés de la base, transcripts en stockage 
 
 | PR | Branche | Lot | Contenu | ADR | Dépend de | État |
 |----|---------|-----|---------|-----|-----------|------|
-| 12 | `m2/web-ssh` | L4 | Client SSH web (xterm.js) sur `ostena-frame`, même transcript que le SSH natif. | — | 8 | à faire |
-| 13 | `m2/rdp-egfx` | L5 | Passthrough EGFX vers le navigateur et décodage WebCodecs, repli tuiles, entrées clavier et souris prioritaires ; `REG-RDP-02` ; cibles de fuzz EGFX, DRDYNVC ; banc de latence navigateur. | 0019 | 7, 8 | à faire |
+| 12 | `m2/web-ssh` | L4 | Client SSH web (xterm.js) sur `ostena-frame`, même transcript que le SSH natif. | 0006, 0020 | 8 | fusionnée (#93, #97) |
+| 13 | `m2/rdp-egfx` | L5 | Passthrough EGFX vers le navigateur et décodage WebCodecs, repli tuiles, entrées clavier et souris prioritaires ; `REG-RDP-02` ; cibles de fuzz EGFX, DRDYNVC ; banc de latence navigateur. | 0019 | 7, 8 | en cours (13a : agent) |
 | 14 | `m2/rdp-recording` | L5, L6 | Enregistrement MKV du flux H.264 tel quel, scellé par la chaîne d'audit, lecteur dans le portail ; `REG-RDP-07`. | 0023 | 11, 13 | à faire |
 | 15 | `m2/identities-sso` | L3 | Plusieurs fournisseurs OIDC (code + PKCE) et SAML 2.0 simultanés (SAML initié par l'IdP désactivé par défaut, déconnexion propagée), WebAuthn/FIDO2, second facteur exigé si la source n'atteste pas d'une authentification forte. | 0021 | 8, 9 | à faire |
 | 15b | `m2/identities-kerberos` | L3 | Kerberos SPNEGO (plusieurs royaumes), RADIUS, *device flow* pour la CLI. | 0021 | 8, 9, 21 | à faire |

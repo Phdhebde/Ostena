@@ -85,6 +85,15 @@ pub enum RdpError {
         "[RDP-E023] la cible n'exige pas la signature SMB : canal de gestion des sessions refusé"
     )]
     SmbSigning,
+    /// A graphics PDU of the target is refused by the validation of the
+    /// agent before any relay (ADR-0019, section 5): malformed, unknown
+    /// surface, out of bounds, too large, or a codec not negotiated.
+    #[error("[RDP-E020] PDU graphique de la cible refusée : {0}")]
+    Graphics(String),
+    /// A virtual channel PDU of the target is refused (static channel
+    /// chunks, DRDYNVC): malformed, out of bounds or out of sequence.
+    #[error("[RDP-E024] PDU de canal virtuel de la cible refusée : {0}")]
+    Channel(String),
     /// A dependency panicked; the session is cut, the agent goes on.
     #[error("[RDP-E099] erreur interne du driver RDP : session coupée")]
     Internal,
@@ -116,6 +125,8 @@ impl RdpError {
             Self::SessionChannel(_) => "RDP-E021",
             Self::SessionChannelNtlm(_) => "RDP-E022",
             Self::SmbSigning => "RDP-E023",
+            Self::Graphics(_) => "RDP-E020",
+            Self::Channel(_) => "RDP-E024",
             Self::Internal => "RDP-E099",
         }
     }
@@ -144,6 +155,8 @@ impl RdpError {
             Self::SessionChannel(_) => "rdp.session_channel_refused",
             Self::SessionChannelNtlm(_) => "rdp.session_channel_ntlm_refused",
             Self::SmbSigning => "rdp.smb_signing_refused",
+            Self::Graphics(_) => "rdp.graphics_refused",
+            Self::Channel(_) => "rdp.channel_refused",
             Self::Internal => "rdp.internal_error",
         }
     }
@@ -178,6 +191,8 @@ mod tests {
             RdpError::SessionChannel("x".into()),
             RdpError::SessionChannelNtlm("x".into()),
             RdpError::SmbSigning,
+            RdpError::Graphics("x".into()),
+            RdpError::Channel("x".into()),
             RdpError::Internal,
         ];
         let mut codes = std::collections::HashSet::new();

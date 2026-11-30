@@ -2,7 +2,7 @@
 
 - **Statut** : Accepté
 - **Date** : 2026-11-11
-- **Révision** : 2026-11-30, PR 12 (SSH web) : version 2, trois types pour le terminal (« Types v2 »)
+- **Révision** : 2026-11-30, PR 12 (SSH web) et PR 13 (RDP navigateur) : version 2, trois types pour le terminal et deux pour le graphique (« Types v2 »)
 
 ## Contexte
 
@@ -82,6 +82,17 @@ La version 2 ajoute le terminal du SSH web (ADR-0020, § 4). Les trames v1 ne po
 
 **Presse-papiers et fichiers dans les deux sens** : le format permet le presse-papiers et le transfert de fichiers dans les deux sens. **Le filtrage selon les droits du grant (presse-papiers vers ou depuis la cible, dépôt ou récupération de fichiers) relève de la couche session, pas de ce crate.** Le décodeur accepte une trame bien formée ; c'est la session qui décide de la transmettre ou de la refuser, selon les droits portés par le grant.
 
+### Types v2 (graphique RDP)
+
+La version 2 ajoute aussi le relais graphique du RDP dans le navigateur (ADR-0019, § 5), avec les mêmes règles de version d'apparition (`FRM-E003` pour un type v2 dans une trame v1).
+
+| Code | Type | Sens | Charge maximale | Classe |
+|---|---|---|---|---|
+| `0x14` | Acquittement graphique : `FRAME_ACKNOWLEDGE` (trame, profondeur de file, trames décodées) ou `QOE_FRAME_ACKNOWLEDGE` (trame, horodatage, écarts) du navigateur | navigateur → passerelle | 16 o | contrôle |
+| `0x25` | PDU graphique : nature (EGFX, bitmap), puis PDU décompressées et validées par l'agent (fragmentable) | passerelle → navigateur | 1 o + 16 Kio | affichage |
+
+- **Capacités de décodage** : en v2, le champ capacités du Hello porte ce que le navigateur décode (bit 0 : AVC420 par WebCodecs, bit 1 : AVC444, bit 2 : tuiles en WebAssembly) ; un autre bit est refusé (`FRM-E007`). Celui du HelloAck reste réservé (0).
+
 ### Fragmentation
 
 - **16 Kio est un maximum, pas une taille fixe.** La taille des fragments est un paramètre de l'émetteur, par exemple 4 Kio sur un lien lent, sans changement de format ; le décodeur accepte toute taille jusqu'à 16 Kio.
@@ -154,7 +165,7 @@ La version 2 ajoute le terminal du SSH web (ADR-0020, § 4). Les trames v1 ne po
 ## Conséquences
 
 - La passerelle et le client web partagent le même code de format : une divergence entre les deux est impossible.
-- La version 2 (terminal) est négociée comme prévu, sans changer l'en-tête : les trames v1 restent valides en v2.
+- La version 2 (terminal, graphique RDP) est négociée comme prévu, sans changer l'en-tête : les trames v1 restent valides en v2.
 - Faire évoluer le format exige une nouvelle version, négociée. L'en-tête ne change jamais.
 - Le contrôle des droits (presse-papiers, fichiers) et la reprise de session restent à écrire dans la couche session.
 - **Vérification** :
