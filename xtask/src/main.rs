@@ -952,7 +952,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Fuzz target run by `cargo xtask fuzz`.
-const FUZZ_TARGETS: [&str; 36] = [
+const FUZZ_TARGETS: [&str; 37] = [
     "grant_decode",
     "scope_target",
     "scope_policy",
@@ -989,6 +989,7 @@ const FUZZ_TARGETS: [&str; 36] = [
     "syslog_frame",
     "oidc_jws",
     "oidc_jwks",
+    "saml_xml",
 ];
 
 /// Runs each fuzz target (all by default) for `SECS` seconds with the nightly

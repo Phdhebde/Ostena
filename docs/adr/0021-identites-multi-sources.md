@@ -221,7 +221,7 @@ Livraison en quatre parties (branches `m2/identities-sso-a` à `-d`) : **partie 
 
 - **Une source fédérée est une source** : un nom (`[a-z0-9][a-z0-9-]{0,31}`, pas `local`, unique parmi toutes les sources), des utilisateurs `source/identifiant`, un identifiant stable (`external_id`) : `sub` pour OIDC, le `NameID` persistant pour SAML. Un renommage chez le fournisseur renomme l'utilisateur, comme pour un annuaire ; deux sources ne fusionnent jamais leurs utilisateurs.
 - **Création à la première connexion** (`identity.user_provisioned`), mise à jour à chaque connexion (nom d'affichage, groupes). Les **règles de groupes** associent une valeur de la revendication ou de l'attribut de groupes (un nom ou un identifiant d'objet) à un groupe du core ; `require_group` (par défaut) refuse un utilisateur sans groupe admis. Un fournisseur ne dit rien entre deux connexions : la désactivation passe par le refus du fournisseur à la connexion suivante, par la déconnexion propagée, par l'administrateur, et par la durée bornée des sessions (8 h au plus).
-- **Aucune découverte imposée** : chaque point d'accès est écrit dans la configuration (`authorization_endpoint`, `token_endpoint`, `jwks_uri` ou `jwks_file`, métadonnées SAML en fichier). Une installation hors ligne fournit les clés en fichier. Les points d'accès joints par le core (jeton, JWKS) sont des URL `https://` de la configuration, validées par le profil TLS des annuaires et par le seul fichier d'autorités du fournisseur (`ca_bundle`).
+- **Aucune découverte imposée** : chaque point d'accès est écrit dans la configuration (`authorization_endpoint`, `token_endpoint`, `jwks_uri` ou `jwks_file` ; pour SAML, l'entité, les services et les clés de signature en fichier, sans métadonnées lues ni servies). Une installation hors ligne fournit les clés en fichier. Les points d'accès joints par le core (jeton, JWKS) sont des URL `https://` de la configuration, validées par le profil TLS des annuaires et par le seul fichier d'autorités du fournisseur (`ca_bundle`).
 - **Algorithmes** : ES256 par défaut ; RS256 et PS256 par fournisseur, écart proposé de l'ADR-0009 (« Assertions des fournisseurs d'identité »), `CFG-P025` à chaque démarrage. L'algorithme d'un jeton est contrôlé contre la liste du fournisseur avant toute vérification.
 - **Analyseurs** : JWS compact (16 Kio), JWKS (256 Kio, 64 clés), réponses du point de jeton (64 Kio), XML SAML et CBOR/COSE WebAuthn sont dans `ostena-authn`, sans réseau ni base, bornés, stricts (un membre JSON en double est refusé à toute profondeur), *fuzzés* : `oidc_jws`, `oidc_jwks`, puis `saml_xml` et `webauthn_cbor`.
 
@@ -256,10 +256,29 @@ Le core exige son second facteur (TOTP, ou WebAuthn après la partie 4) **sauf**
 
 #### SAML 2.0 (PR 15, partie 3)
 
-- *Web Browser SSO* : `AuthnRequest` par redirection HTTP, réponse par POST HTTP sur `/api/v1/sso/saml/acs`. Une réponse doit répondre à une requête du core (`InResponseTo` lié au flux et au cookie, comme pour OIDC). **Le parcours initié par l'IdP est désactivé par défaut** ; l'activer (`allow_idp_initiated = true`) exige une justification écrite (`idp_initiated_justification`) et reste refusé en production sans elle (`CFG-P026`).
-- **Signature XML exigée** sur l'assertion (ou sur la réponse qui la contient), RSA-SHA256 ou ECDSA-SHA256, empreinte SHA-256, canonicalisation exclusive (`xml-exc-c14n#`, avec ou sans commentaires retirés) et la seule transformation *enveloped-signature* ; la clé est celle de la configuration (certificat de l'IdP en fichier), jamais la `KeyInfo` du message.
-- **Pas d'emballage de signature (XSW)** : l'analyseur XML est maison et minimal (pas de DTD, pas d'entité autre que les cinq prédéfinies et les références numériques, pas d'instruction de traitement hors du prologue, profondeur et taille bornées) ; la référence signée doit désigner par son `ID` l'élément même qui est ensuite lu, cet `ID` doit être unique dans le document, et le core ne lit que l'arbre vérifié, jamais le document d'origine. L'assertion est ensuite contrôlée : émetteur, audience, `Recipient`, `NotBefore`/`NotOnOrAfter` à la tolérance près, `InResponseTo`, identifiant d'assertion refusé s'il a déjà servi.
-- **Déconnexion propagée** (*Single Logout*) : `LogoutRequest` signé reçu de l'IdP (redirection ou POST) qui révoque les sessions du `NameID` et de la `SessionIndex` ; `LogoutRequest` envoyé à l'IdP à la déconnexion d'une session SAML.
+```toml
+[[core.identity.saml]]
+name = "adfs"
+label = "Annuaire de l'entreprise"
+idp_entity_id = "https://sts.corp.example/adfs/services/trust"   # unique parmi les fournisseurs SAML
+sso_url = "https://sts.corp.example/adfs/ls/"                    # HTTP-Redirect
+slo_url = "https://sts.corp.example/adfs/ls/"                    # facultatif : déconnexion propagée
+idp_certificate = "/etc/ostena/adfs-signing.pem"                 # certificats ou clés publiques PEM
+algorithms = ["ES256", "RS256"]       # RS256 : écart, CFG-P025 ; défaut ["ES256"]
+# username_attribute = "…"           # défaut : le NameID
+groups_attribute = "http://schemas.xmlsoap.org/claims/Group"
+groups = [{ claim = "Ostena-Admins", group = "admins" }]
+strong_authn_contexts = ["urn:oasis:names:tc:SAML:2.0:ac:classes:MultiFactor"]
+# allow_idp_initiated = false        # true : CFG-P026, justification exigée en production
+```
+
+- *Web Browser SSO* : `GET /api/v1/sso/saml/start?source=…` tire 256 bits pour le navigateur, posés dans le cookie `__Host-ostena_saml` (`Secure`, `HttpOnly`, dix minutes, **`SameSite=None`** : la réponse revient par un POST intersite, qui ne porte pas un cookie `Lax`) ; le core ne garde que leur SHA-256. L'`ID` de l'`AuthnRequest` est dérivé du secret du cookie par HKDF-SHA-256 : le core ne le stocke pas. La demande part par HTTP-Redirect (DEFLATE en blocs stockés, sans dépendance), la réponse revient par HTTP-POST sur `POST /api/v1/sso/saml/acs`, service unique du core : le fournisseur est désigné par l'`Issuer` du message, d'où l'unicité d'`idp_entity_id`, puis tout est vérifié avec ses clés et ses règles. Une réponse doit répondre à la demande du flux de **ce** navigateur (`InResponseTo`, flux consommé une fois). L'entité du core est `<core.web.origin>/api/v1/sso/saml/metadata` par défaut (`sp_entity_id` sinon) ; le service de consommation est `<core.web.origin>/api/v1/sso/saml/acs`.
+- **Le parcours initié par l'IdP est désactivé par défaut** : une réponse sans `InResponseTo` est refusée (`SSO-E002`). L'activer (`allow_idp_initiated = true`) exige une justification écrite d'au moins vingt caractères (`idp_initiated_justification`), journalisée à chaque démarrage (`CFG-P026`, toléré) ; sans elle, refus en production (`CFG-P026`). Même activé, une réponse qui porte un `InResponseTo` exige le flux de son navigateur.
+- **Signature XML exigée** sur l'assertion ou sur la réponse qui la contient : ECDSA-SHA256 (signature au format fixe *r‖s*) ou, en écart `CFG-P025`, RSA-SHA256 ; empreinte SHA-256 ; canonicalisation exclusive sans commentaires (`xml-exc-c14n#`, avec `InclusiveNamespaces`) ; transformations exactement *enveloped-signature* puis exc-c14n. La clé est celle du fichier de la configuration (certificats, dont seule la clé compte, ou clés publiques), jamais la `KeyInfo` du message ; au démarrage, une clé au moins doit convenir à un algorithme admis.
+- **Pas d'emballage de signature (XSW)** : l'analyseur XML est maison et minimal (`ostena-authn::xml` : pas de DTD, pas d'entité autre que les cinq prédéfinies et les références numériques, pas de CDATA ni d'instruction de traitement, 256 Kio, profondeur 48, 4 096 éléments, 64 attributs) ; la signature doit être un enfant direct de l'élément signé, une seule par élément, avec une seule référence qui désigne par son `ID` cet élément même ; les `ID` sont uniques dans le document ; le core ne lit que l'arbre vérifié, jamais le document d'origine. L'assertion est ensuite contrôlée : statut `Success`, `Destination`, émetteur, audience (chaque `AudienceRestriction`), confirmation *bearer* avec `Recipient`, `NotOnOrAfter` et `InResponseTo`, `NotBefore`/`NotOnOrAfter` des conditions à la tolérance près ; l'`ID` de l'assertion est gardé dans `federated_replay` jusqu'à son échéance plus cinq minutes et refusé s'il revient (`SSO-E008`). Une assertion chiffrée (`EncryptedAssertion`) est refusée (`SSO-E005`) : le canal est TLS jusqu'au navigateur, et le core n'a pas de clé de déchiffrement.
+- **Déconnexion propagée** (*Single Logout*) : une `LogoutRequest` signée de l'IdP, **par HTTP-POST** sur `POST /api/v1/sso/saml/slo`, à usage unique, révoque les sessions de son `NameID` (et de ses `SessionIndex`, s'il en nomme) (`login_session.revoked`, `revoked_by` `idp:<source>`) ; le navigateur repart vers `slo_url` avec la `LogoutResponse` du core. La liaison HTTP-Redirect d'une demande de l'IdP (signature dans la requête, message compressé) n'est pas prise en charge. À la déconnexion d'une session SAML, le portail envoie le navigateur vers `slo_url` avec une `LogoutRequest` (`NameID`, `SessionIndex`) ; la réponse de l'IdP revient sur `/api/v1/sso/saml/slo` (`GET` ou `POST`) et mène au portail, sans contrôle : la session est déjà fermée.
+- **Demandes du core non signées** : `AuthnRequest`, `LogoutRequest` et `LogoutResponse` partent sans signature, le core n'ayant pas de clé de signature SAML. Un IdP qui exige des demandes signées les refusera ; ajouter une clé de signature du core (ECDSA P-256, dans un credential systemd) est une évolution possible.
+- Sous les routes du portail, `POST /api/v1/sso/saml/acs` et `POST /api/v1/sso/saml/slo` sont exemptées des contrôles CSRF (ADR-0020) : postées par la page de l'IdP, signées, à usage unique, et liées au navigateur pour la connexion.
 
 #### WebAuthn/FIDO2 (PR 15, partie 4)
 
@@ -290,7 +309,7 @@ Second facteur au même titre que le TOTP : enregistrement d'authentificateurs d
 | Code | Sens |
 |---|---|
 | `SSO-E001` | source inconnue ou non fédérée |
-| `SSO-E002` | flux inconnu, expiré, déjà consommé ou lié à un autre navigateur |
+| `SSO-E002` | flux inconnu, expiré, déjà consommé ou lié à un autre navigateur ; réponse SAML non sollicitée sans `allow_idp_initiated` |
 | `SSO-E003` | erreur renvoyée par la source (`error`, statut SAML) |
 | `SSO-E004` | point d'accès de la source injoignable ou en erreur (jeton, JWKS) |
 | `SSO-E005` | assertion mal formée (JWS, JSON, XML) |
@@ -302,7 +321,7 @@ Second facteur au même titre que le TOTP : enregistrement d'authentificateurs d
 | `WEB-E009` | second facteur exigé avant cette action |
 | `WAN-E001` à `WAN-E005` | WebAuthn : défi, origine ou `rpId`, algorithme, signature, compteur |
 | `CFG-P025` | un fournisseur admet des assertions RSA, écart proposé, journalisé à chaque démarrage (ADR-0009) |
-| `CFG-P026` | parcours SAML initié par l'IdP sans justification, refusé en production |
+| `CFG-P026` | parcours SAML initié par l'IdP sans justification, refusé en production ; avec elle, journalisé à chaque démarrage |
 
 ### Autorisation de poste : `ostena login --device` (amendement du 2026-11-30, PR 15b)
 

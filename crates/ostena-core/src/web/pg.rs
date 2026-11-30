@@ -6,6 +6,7 @@
 //! protective: it commits even if its audit record cannot be written, and
 //! the running core tells the agents concerned, as for `ostena login`.
 
+mod saml;
 mod sso;
 
 use std::net::{IpAddr, SocketAddr};
@@ -25,7 +26,7 @@ use ostena_tunnel::{CoreTunnel, Uuid};
 use super::WebError;
 use super::gateway::{self, GatewayStream, Opening as StreamOpening, Relayed, Relays};
 use super::session::{SessionEnd, SessionRecord, WebBackend};
-use super::sso::Callback;
+use super::sso::{Callback, SamlPost};
 use crate::access::{self, Refusal, WebRequest};
 use crate::api::{ApiCode, ApiError};
 use crate::audit::{self, CORE_ACTOR};
@@ -33,6 +34,7 @@ use crate::authn::{FirstFactor, Opening, PgAuthenticator};
 use crate::error::CoreError;
 use crate::grant_keys::GrantAuthority;
 use crate::identity::oidc::OidcProviders;
+use crate::identity::saml::SamlProviders;
 use crate::policy::Policies;
 use crate::rate;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
@@ -89,6 +91,8 @@ pub struct PgWebBackend {
     devices: rate::Limiter,
     /// The OIDC providers of the portal (ADR-0021).
     oidc: Arc<OidcProviders>,
+    /// The SAML providers of the portal (ADR-0021).
+    saml: Arc<SamlProviders>,
 }
 
 impl PgWebBackend {
@@ -101,6 +105,7 @@ impl PgWebBackend {
             requests: rate::Limiter::new(ACCESS_REQUESTS),
             devices: rate::Limiter::new(DEVICE_REQUESTS),
             oidc: Arc::default(),
+            saml: Arc::default(),
         }
     }
 
@@ -108,6 +113,13 @@ impl PgWebBackend {
     #[must_use]
     pub fn with_oidc(mut self, oidc: Arc<OidcProviders>) -> Self {
         self.oidc = oidc;
+        self
+    }
+
+    /// The same store, with the SAML providers of `[[core.identity.saml]]`.
+    #[must_use]
+    pub fn with_saml(mut self, saml: Arc<SamlProviders>) -> Self {
+        self.saml = saml;
         self
     }
 
@@ -242,7 +254,7 @@ impl PgWebBackend {
                       u.state = 'active' AS "active!", s.expires_at,
                       s.revoked_at IS NOT NULL AS "revoked!",
                       w.source, w.authenticated_at, w.last_activity_at,
-                      w.second_factor_pending, w.identity_source,
+                      w.second_factor_pending, w.identity_source, w.idp_subject, w.idp_session,
                       ARRAY(SELECT role FROM user_role r WHERE r.user_id = s.user_id
                             ORDER BY role) AS "roles!"
                FROM web_session w
@@ -276,6 +288,8 @@ impl PgWebBackend {
             user_active: row.active,
             second_factor_pending: row.second_factor_pending,
             identity_source: row.identity_source,
+            idp_subject: row.idp_subject,
+            idp_session: row.idp_session,
         }))
     }
 
@@ -389,6 +403,23 @@ impl WebBackend for PgWebBackend {
 
     async fn sso_callback(&self, callback: Callback<'_>) -> Result<SessionRecord, WebError> {
         self.callback(callback).await
+    }
+
+    async fn saml_start(
+        &self,
+        source: &str,
+        browser: &SecretBytes,
+        origin: &str,
+    ) -> Result<String, WebError> {
+        self.start_saml(source, browser, origin).await
+    }
+
+    async fn saml_acs(&self, post: SamlPost<'_>) -> Result<SessionRecord, WebError> {
+        self.acs(post).await
+    }
+
+    async fn saml_logout(&self, post: SamlPost<'_>) -> Result<String, WebError> {
+        self.slo(post).await
     }
 
     async fn sso_backchannel_logout(
