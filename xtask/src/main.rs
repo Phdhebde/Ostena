@@ -655,7 +655,11 @@ fn print_cost(state: &str, cost: &Cost, without: &Measure, with: &Measure) {
         .map(String::as_str)
         .collect();
     if !added.is_empty() {
-        println!("    loaded with {} in this state: {}", cost.name, added.join(", "));
+        println!(
+            "    loaded with {} in this state: {}",
+            cost.name,
+            added.join(", ")
+        );
     }
 }
 
