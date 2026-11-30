@@ -92,6 +92,8 @@ impl Stub {
             last_activity_at: now,
             revoked: false,
             user_active: true,
+            second_factor_pending: false,
+            identity_source: None,
         };
         edit(&mut record);
         self.sessions.lock().unwrap().insert(digest, record);

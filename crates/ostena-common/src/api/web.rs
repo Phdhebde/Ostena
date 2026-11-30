@@ -140,6 +140,115 @@ impl ReauthenticateRequest {
     }
 }
 
+/// Browser → core: `POST /api/v1/session/second-factor`, the TOTP code of
+/// a session opened by an identity provider (or again, for a sensitive
+/// action). No `Debug`: it holds a secret.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecondFactorRequest {
+    /// The TOTP code.
+    #[serde(
+        deserialize_with = "secret_from_string",
+        serialize_with = "secret_to_string"
+    )]
+    pub totp: SecretString,
+}
+
+impl SecondFactorRequest {
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let request: Self = parse_json(body)?;
+        let totp = secret_len(&request.totp);
+        if totp == 0 || totp > MAX_TOTP {
+            return Err(WireError::Field("totp", "1 à 16 octets"));
+        }
+        Ok(request)
+    }
+}
+
+/// The kind of an identity provider of the portal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderKind {
+    /// `OpenID` Connect.
+    Oidc,
+    /// SAML 2.0.
+    Saml,
+}
+
+/// One identity provider offered on the login page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderItem {
+    /// The name of the source (`source=` of the start route).
+    pub source: String,
+    /// The label of the button.
+    pub label: String,
+    /// Its kind.
+    pub kind: ProviderKind,
+}
+
+/// Core → browser: `GET /api/v1/sso/providers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderList {
+    /// The providers, in the order of the configuration.
+    pub providers: Vec<ProviderItem>,
+}
+
+impl ProviderList {
+    /// Parses and checks a response body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let list: Self = parse_json(body)?;
+        if list.providers.len() > 32 {
+            return Err(WireError::Field("providers", "32 au plus"));
+        }
+        for p in &list.providers {
+            if !crate::config::identity::is_source_name(&p.source) {
+                return Err(WireError::Field("source", "nom de source attendu"));
+            }
+            if !is_clean_text(&p.label, 64) {
+                return Err(WireError::Field("label", "1 à 64 caractères"));
+            }
+        }
+        Ok(list)
+    }
+}
+
+/// Core → browser: the answer to `DELETE /api/v1/session` for a session of
+/// an identity provider that ends its own session too: where to send the
+/// browser.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogoutRedirect {
+    /// The logout URL of the provider (`https://`).
+    pub logout_url: String,
+}
+
+impl LogoutRedirect {
+    /// Parses and checks a response body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let redirect: Self = parse_json(body)?;
+        let url = &redirect.logout_url;
+        if !url.starts_with("https://") || url.len() > 4096 || url.chars().any(char::is_control) {
+            return Err(WireError::Field("logout_url", "URL https:// attendue"));
+        }
+        Ok(redirect)
+    }
+}
+
 /// A role of a user in the portal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -193,6 +302,13 @@ pub struct SessionInfo {
     /// End of the session without activity, Unix seconds (never after
     /// `expires_at`).
     pub idle_expires_at: u64,
+    /// The session was opened by an identity provider and waits for the
+    /// second factor (`POST /api/v1/session/second-factor`): nothing else
+    /// answers it until then (`WEB-E009`).
+    pub second_factor_pending: bool,
+    /// The identity provider that opened the session, if any (`null`
+    /// otherwise).
+    pub identity_source: Option<String>,
 }
 
 impl SessionInfo {
@@ -217,6 +333,13 @@ impl SessionInfo {
                 "display_name",
                 "1 à 128 caractères, sans caractère de contrôle",
             ));
+        }
+        if info
+            .identity_source
+            .as_deref()
+            .is_some_and(|s| !crate::config::identity::is_source_name(s))
+        {
+            return Err(WireError::Field("identity_source", "nom de source attendu"));
         }
         if !info.roles.windows(2).all(|w| w[0] < w[1]) {
             return Err(WireError::Field("roles", "rôles triés, sans doublon"));
@@ -576,6 +699,8 @@ mod tests {
             authenticated_at: 100,
             expires_at: 200,
             idle_expires_at: 150,
+            second_factor_pending: false,
+            identity_source: None,
         };
         let body = serde_json::to_vec(&info).unwrap();
         assert_eq!(SessionInfo::parse(&body).unwrap(), info);

@@ -1,4 +1,5 @@
-//! Fixed 16-byte header and the type table of v1 and v2 (ADR-0006).
+//! Fixed 16-byte header and the type table (ADR-0006): the v1 types, and
+//! the terminal and graphics types of v2.
 //!
 //! | Offset | Size | Field |
 //! |---|---|---|
@@ -26,6 +27,10 @@ pub const NEGOTIATION_VERSION: u8 = 0;
 
 /// Highest version this crate implements.
 pub const CURRENT_VERSION: u8 = 2;
+
+/// Largest terminal input fragment (v2, `TerminalInput`): a paste is split
+/// so that a keystroke never waits behind more than this.
+pub const MAX_TERMINAL_INPUT: usize = 1024;
 
 /// Which way a frame travels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -87,8 +92,8 @@ const TO_GATEWAY: [bool; 2] = [true, false];
 const TO_BROWSER: [bool; 2] = [false, true];
 
 macro_rules! frame_types {
-    ($($(#[$doc:meta])* $name:ident = $code:literal, $dirs:ident, $class:ident, $max:expr, $frag:literal;)*) => {
-        /// Frame types of v1 and v2.
+    ($($(#[$doc:meta])* $name:ident = $code:literal, since $since:literal, $dirs:ident, $class:ident, $max:expr, $frag:literal;)*) => {
+        /// Frame types, with the version that introduced each.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[repr(u8)]
         pub enum FrameType {
@@ -130,73 +135,76 @@ macro_rules! frame_types {
             pub const fn fragmentable(self) -> bool {
                 match self { $(Self::$name => $frag,)* }
             }
+
+            /// The first version that has this type: a frame of an older
+            /// negotiated version cannot carry it.
+            pub const fn since(self) -> u8 {
+                match self { $(Self::$name => $since,)* }
+            }
         }
     };
 }
 
 frame_types! {
     /// Supported versions and capabilities (browser opens).
-    Hello = 0x01, TO_GATEWAY, Control, 8, false;
+    Hello = 0x01, since 1, TO_GATEWAY, Control, 8, false;
     /// Version chosen by the gateway.
-    HelloAck = 0x02, TO_BROWSER, Control, 8, false;
+    HelloAck = 0x02, since 1, TO_BROWSER, Control, 8, false;
     /// Orderly close, with a reason code.
-    Close = 0x03, BOTH, Control, 4, false;
+    Close = 0x03, since 1, BOTH, Control, 4, false;
     /// Error code, no text.
-    Error = 0x04, BOTH, Control, 4, false;
+    Error = 0x04, since 1, BOTH, Control, 4, false;
     /// Keep-alive request.
-    Ping = 0x05, BOTH, Control, 8, false;
+    Ping = 0x05, since 1, BOTH, Control, 8, false;
     /// Keep-alive answer.
-    Pong = 0x06, BOTH, Control, 8, false;
+    Pong = 0x06, since 1, BOTH, Control, 8, false;
     /// Highest sequence number received without gap.
-    Ack = 0x07, BOTH, Control, 8, false;
+    Ack = 0x07, since 1, BOTH, Control, 8, false;
     /// Resume after a reconnection: highest sequence number received.
-    Resume = 0x08, BOTH, Control, 8, false;
+    Resume = 0x08, since 1, BOTH, Control, 8, false;
     /// Key press or release.
-    Key = 0x10, TO_GATEWAY, Input, 8, false;
+    Key = 0x10, since 1, TO_GATEWAY, Input, 8, false;
     /// Pointer position, buttons and wheel.
-    Pointer = 0x11, TO_GATEWAY, Input, 9, false;
+    Pointer = 0x11, since 1, TO_GATEWAY, Input, 9, false;
     /// Touch point.
-    Touch = 0x12, TO_GATEWAY, Input, 9, false;
-    /// v2: acknowledgement of a decoded graphics frame (RDP EGFX
+    Touch = 0x12, since 1, TO_GATEWAY, Input, 9, false;
+    /// Acknowledgement of a decoded graphics frame (v2, RDP EGFX
     /// `FRAME_ACKNOWLEDGE` or `QOE_FRAME_ACKNOWLEDGE`), sent by the browser
     /// after decoding: the target paces itself on what the browser absorbs.
-    GraphicsAck = 0x14, TO_GATEWAY, Control, 16, false;
+    GraphicsAck = 0x14, since 2, TO_GATEWAY, Control, 16, false;
     /// Screen update (video or image), fragmentable.
-    DisplayUpdate = 0x20, TO_BROWSER, Display, 9 + MAX_FRAGMENT, true;
+    DisplayUpdate = 0x20, since 1, TO_BROWSER, Display, 9 + MAX_FRAGMENT, true;
     /// Size imposed by the gateway.
-    DisplaySize = 0x21, TO_BROWSER, Display, 6, false;
+    DisplaySize = 0x21, since 1, TO_BROWSER, Display, 6, false;
     /// Size requested by the browser.
-    ResizeRequest = 0x22, TO_GATEWAY, Display, 6, false;
-    /// v2: graphics PDUs of the target relayed as they are (RDP EGFX
+    ResizeRequest = 0x22, since 1, TO_GATEWAY, Display, 6, false;
+    /// Graphics PDUs of the target relayed as they are (v2, RDP EGFX
     /// decompressed and validated by the agent, or a bitmap update),
     /// fragmentable.
-    GraphicsPdu = 0x25, TO_BROWSER, Display, 1 + MAX_FRAGMENT, true;
+    GraphicsPdu = 0x25, since 2, TO_BROWSER, Display, 1 + MAX_FRAGMENT, true;
     /// Available clipboard formats.
-    ClipboardOffer = 0x30, BOTH, Clipboard, 4, false;
+    ClipboardOffer = 0x30, since 1, BOTH, Clipboard, 4, false;
     /// Clipboard content, fragmentable.
-    ClipboardData = 0x31, BOTH, Clipboard, 1 + MAX_FRAGMENT, true;
+    ClipboardData = 0x31, since 1, BOTH, Clipboard, 1 + MAX_FRAGMENT, true;
     /// File transfer announcement: identifier, size, name.
-    FileOffer = 0x40, BOTH, File, 13 + 255, false;
+    FileOffer = 0x40, since 1, BOTH, File, 13 + 255, false;
     /// File data at an offset.
-    FileChunk = 0x41, BOTH, File, 12 + MAX_FRAGMENT, false;
+    FileChunk = 0x41, since 1, BOTH, File, 12 + MAX_FRAGMENT, false;
     /// End of file, with a digest computed outside this crate.
-    FileEnd = 0x42, BOTH, File, 36, false;
+    FileEnd = 0x42, since 1, BOTH, File, 36, false;
     /// Transfer cancelled.
-    FileCancel = 0x43, BOTH, File, 6, false;
+    FileCancel = 0x43, since 1, BOTH, File, 6, false;
     /// Number of live observers and recording state.
-    ObserverPresence = 0x50, TO_BROWSER, Audit, 4, false;
+    ObserverPresence = 0x50, since 1, TO_BROWSER, Audit, 4, false;
+    /// Terminal input (v2): bytes typed or pasted, fragmentable.
+    TerminalInput = 0x13, since 2, TO_GATEWAY, Input, MAX_TERMINAL_INPUT, true;
+    /// Terminal output (v2): bytes from the target, fragmentable.
+    TerminalOutput = 0x23, since 2, TO_BROWSER, Display, MAX_FRAGMENT, true;
+    /// Terminal size (v2): columns and rows, the latest replaces a queued one.
+    TerminalSize = 0x24, since 2, TO_GATEWAY, Input, 4, false;
 }
 
 impl FrameType {
-    /// First version that knows the type: a frame of a later type in a
-    /// session of an earlier version is unknown (`FRM-E004`).
-    pub const fn since(self) -> u8 {
-        match self {
-            Self::GraphicsAck | Self::GraphicsPdu => 2,
-            _ => 1,
-        }
-    }
-
     /// Types valid before negotiation (header version 0).
     pub const fn negotiation(self) -> bool {
         matches!(
@@ -245,12 +253,6 @@ impl Header {
         if version > CURRENT_VERSION {
             return Err(FrameError::new(Code::Version, "version inconnue"));
         }
-        if version != NEGOTIATION_VERSION && version < frame_type.since() {
-            return Err(FrameError::new(
-                Code::UnknownType,
-                "type inconnu dans cette version",
-            ));
-        }
         if (version == NEGOTIATION_VERSION) != frame_type.negotiation()
             && !(version != NEGOTIATION_VERSION
                 && matches!(frame_type, FrameType::Error | FrameType::Close))
@@ -258,6 +260,12 @@ impl Header {
             return Err(FrameError::new(
                 Code::Version,
                 "version incompatible avec le type (0 réservé à la négociation)",
+            ));
+        }
+        if version != NEGOTIATION_VERSION && version < frame_type.since() {
+            return Err(FrameError::new(
+                Code::Version,
+                "type absent de cette version",
             ));
         }
         if !frame_type.allowed(direction) {
@@ -335,6 +343,12 @@ mod tests {
         assert!(FrameType::FileChunk.allowed(Direction::ToBrowser));
         assert!(!FrameType::ObserverPresence.allowed(Direction::ToGateway));
         assert_eq!(FrameType::from_code(0x99), None);
+        assert!(FrameType::TerminalInput.allowed(Direction::ToGateway));
+        assert!(!FrameType::TerminalInput.allowed(Direction::ToBrowser));
+        assert!(FrameType::TerminalOutput.allowed(Direction::ToBrowser));
+        assert!(!FrameType::TerminalOutput.allowed(Direction::ToGateway));
+        assert!(FrameType::TerminalSize.allowed(Direction::ToGateway));
+        assert!(!FrameType::TerminalSize.allowed(Direction::ToBrowser));
         assert!(FrameType::GraphicsPdu.allowed(Direction::ToBrowser));
         assert!(!FrameType::GraphicsPdu.allowed(Direction::ToGateway));
         assert!(FrameType::GraphicsAck.allowed(Direction::ToGateway));
@@ -342,28 +356,52 @@ mod tests {
     }
 
     #[test]
-    fn v2_types_are_unknown_in_v1() {
-        let mut h = [0u8; HEADER_LEN];
-        let header = |frame_type, version| Header {
-            version,
-            frame_type,
-            flags: Flags::NONE,
-            channel: 0,
-            length: 1,
-            sequence: 3,
-        };
-        header(FrameType::GraphicsPdu, 1).write(&mut h);
-        assert_eq!(
-            Header::parse(&h, Direction::ToBrowser).unwrap_err().code,
-            Code::UnknownType
-        );
-        header(FrameType::GraphicsPdu, 2).write(&mut h);
-        assert!(Header::parse(&h, Direction::ToBrowser).is_ok());
+    fn v2_types_are_v2_only() {
+        for t in [
+            FrameType::TerminalInput,
+            FrameType::TerminalOutput,
+            FrameType::TerminalSize,
+            FrameType::GraphicsAck,
+            FrameType::GraphicsPdu,
+        ] {
+            assert_eq!(t.since(), 2);
+            let direction = if t.allowed(Direction::ToGateway) {
+                Direction::ToGateway
+            } else {
+                Direction::ToBrowser
+            };
+            let mut h = [0u8; HEADER_LEN];
+            Header {
+                version: 1,
+                frame_type: t,
+                flags: Flags::NONE,
+                channel: 0,
+                length: 4,
+                sequence: 0,
+            }
+            .write(&mut h);
+            assert_eq!(
+                Header::parse(&h, direction).unwrap_err().code,
+                Code::Version
+            );
+            h[0] = 2;
+            assert!(Header::parse(&h, direction).is_ok());
+        }
+        for t in FrameType::ALL {
+            assert!(t.since() <= CURRENT_VERSION);
+        }
         // Error and Close keep any negotiated version.
         for version in [1, 2] {
-            let mut close = header(FrameType::Close, version);
-            close.length = 4;
-            close.write(&mut h);
+            let mut h = [0u8; HEADER_LEN];
+            Header {
+                version,
+                frame_type: FrameType::Close,
+                flags: Flags::NONE,
+                channel: 0,
+                length: 4,
+                sequence: 3,
+            }
+            .write(&mut h);
             assert!(Header::parse(&h, Direction::ToBrowser).is_ok());
         }
     }

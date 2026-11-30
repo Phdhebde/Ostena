@@ -36,6 +36,8 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("audit_head", &["INSERT", "SELECT"]),
     ("audit_record", &["INSERT", "SELECT"]),
     ("enrollment_token", &["INSERT", "SELECT", "UPDATE"]),
+    ("federated_flow", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
+    ("federated_replay", &["DELETE", "INSERT", "SELECT"]),
     ("gateway_group", &["INSERT", "SELECT", "UPDATE"]),
     ("grant_key", &["INSERT", "SELECT", "UPDATE"]),
     ("grant_key_set", &["INSERT", "SELECT", "UPDATE"]),
@@ -52,6 +54,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("user_group_member", &["DELETE", "INSERT", "SELECT"]),
     ("user_role", &["DELETE", "INSERT", "SELECT"]),
     ("web_session", &["INSERT", "SELECT", "UPDATE"]),
+    ("webauthn_credential", &["INSERT", "SELECT", "UPDATE"]),
 ];
 
 /// The privileges of `grantee` (a role name, or `PUBLIC`) on the objects of

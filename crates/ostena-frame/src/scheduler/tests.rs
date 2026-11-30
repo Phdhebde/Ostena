@@ -203,3 +203,67 @@ fn sender_numbers_from_zero_and_requires_negotiation() {
     assert_eq!((frame.header.version, frame.header.sequence), (1, 1));
     assert_eq!(sender.next_sequence(), 2);
 }
+
+#[test]
+fn terminal_sizes_coalesce_and_inputs_keep_their_order() {
+    use crate::payload::TerminalSize;
+    let mut s = Scheduler::default();
+    let size = |cols| {
+        out(
+            &Payload::TerminalSize(TerminalSize { cols, rows: 24 }),
+            TO_GATEWAY,
+        )
+    };
+    let typed = |b: &'static [u8]| out(&Payload::TerminalInput(Opaque::new(b)), TO_GATEWAY);
+    s.push(typed(b"l")).unwrap();
+    s.push(size(80)).unwrap();
+    s.push(typed(b"s")).unwrap();
+    s.push(size(120)).unwrap();
+    let frames: Vec<Outgoing> = core::iter::from_fn(|| s.pop()).collect();
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[0], typed(b"l"));
+    assert_eq!(frames[1], size(120));
+    assert_eq!(frames[2], typed(b"s"));
+}
+
+#[test]
+fn terminal_data_is_fragmented_at_the_type_maximum() {
+    let paste = alloc::vec![b'x'; 2500];
+    let parts = Outgoing::fragments(
+        &Payload::TerminalInput(Opaque::new(&paste)),
+        TO_GATEWAY,
+        0,
+        4096,
+    )
+    .unwrap();
+    assert_eq!(parts.len(), 3);
+    assert!(
+        parts
+            .iter()
+            .all(|p| p.wire_len() <= HEADER_LEN + MAX_TERMINAL_INPUT)
+    );
+    assert_eq!(parts[0].flags, Flags::MORE);
+    assert_eq!(parts[2].flags, Flags::NONE);
+    let screen = alloc::vec![b'y'; 20_000];
+    let parts = Outgoing::fragments(
+        &Payload::TerminalOutput(Opaque::new(&screen)),
+        TO_BROWSER,
+        0,
+        64 * 1024,
+    )
+    .unwrap();
+    assert_eq!(parts.len(), 2);
+    let mut sender = Sender::new(TO_BROWSER);
+    sender.set_version(2);
+    let mut wire = Vec::new();
+    sender.encode(&parts[0], &mut wire).unwrap();
+    let frame = decode_message(&wire, TO_BROWSER).unwrap();
+    assert!(frame.header.flags.more());
+    // Never on a v1 session: the type does not exist there.
+    let mut old = Sender::new(TO_BROWSER);
+    old.set_version(1);
+    assert_eq!(
+        old.encode(&parts[1], &mut Vec::new()).unwrap_err().code,
+        Code::Version
+    );
+}

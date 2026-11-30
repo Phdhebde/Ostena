@@ -551,14 +551,15 @@ async fn start_core_link(
 }
 
 /// Serves the browser streams the core opens (ADR-0020, § 4): each grant
-/// is verified and consumed in the journal, then refused with `GTW-E006`
-/// as long as no browser driver ships (the SSH terminal and the RDP display
-/// come with PR 13). `None` without link to the core.
-fn serve_browser_streams(
+/// is verified and consumed in the journal, then the session is run by
+/// `drivers` (the SSH terminal), or refused with `GTW-E006` for a protocol
+/// it does not serve. `None` without link to the core.
+fn serve_browser_streams<D: ostena_tunnel::browser::BrowserDriver + Clone>(
     gateway: Arc<std::sync::OnceLock<ostena_tunnel::gateway::Gateway>>,
     journal: Arc<FileReplayStore>,
+    drivers: D,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    use ostena_tunnel::browser::{self, NoDriver};
+    use ostena_tunnel::browser;
     let mut incoming = gateway.get()?.link().take_incoming()?;
     Some(tokio::spawn(async move {
         while let Some((_, class, channel)) = incoming.recv().await {
@@ -567,14 +568,14 @@ fn serve_browser_streams(
                 tracing::warn!(event = "agent.channel_refused", class = ?class);
                 continue;
             }
-            let (gateway, journal) = (gateway.clone(), journal.clone());
+            let (gateway, journal, drivers) = (gateway.clone(), journal.clone(), drivers.clone());
             tokio::spawn(async move {
                 if let Some(gateway) = gateway.get() {
                     browser::serve(
                         gateway,
                         channel,
                         &*journal,
-                        &NoDriver,
+                        &drivers,
                         ostena_grant::unix_now(),
                     )
                     .await;
@@ -646,17 +647,19 @@ async fn serve_until_stopped(
         refresher.abort();
         return false;
     }
-    let browsers = serve_browser_streams(info.gateway.clone(), journal.clone());
     #[cfg(feature = "ssh")]
-    let Ok(ssh) = start_ssh(agent, &info, journal).await else {
+    let Ok(ssh) = start_ssh(agent, &info, journal.clone()).await else {
         refresher.abort();
-        if let Some(browsers) = browsers {
-            browsers.abort();
-        }
         return false;
     };
+    // The terminal of the portal when the SSH server runs (ADR-0020).
+    #[cfg(feature = "ssh")]
+    let drivers = crate::web_ssh::Drivers {
+        ssh: ssh.as_ref().map(crate::ssh::SshService::web),
+    };
     #[cfg(not(feature = "ssh"))]
-    drop(journal);
+    let drivers = ostena_tunnel::browser::NoDriver;
+    let browsers = serve_browser_streams(info.gateway.clone(), journal, drivers);
     let server = tokio::spawn(control::serve(Arc::clone(&listener), Arc::clone(&info)));
     let footprint = tokio::spawn(async {
         tokio::time::sleep(IDLE_FOOTPRINT_DELAY).await;

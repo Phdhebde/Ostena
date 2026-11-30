@@ -15,6 +15,9 @@
 //!   sessions are revoked: the agents cut their sessions.
 
 pub mod directory;
+pub mod federated;
+pub mod https;
+pub mod oidc;
 pub mod sync;
 
 use std::path::Path;
