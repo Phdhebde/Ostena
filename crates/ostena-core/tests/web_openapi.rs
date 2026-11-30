@@ -13,6 +13,10 @@ use ostena_common::api::web::{
     LoginSessionList, LogoutRedirect, NegotiateRequest, ProviderItem, ProviderKind, ProviderList,
     ReauthenticateRequest, RevokeRequest, Role, SecondFactorRequest, SessionInfo, SessionRequest,
 };
+use ostena_common::api::webauthn::{
+    WebAuthnAssertion, WebAuthnChallenge, WebAuthnCreation, WebAuthnCredentialItem,
+    WebAuthnCredentialList, WebAuthnRegistration,
+};
 use ostena_core::web::OPENAPI;
 use ostena_core::web::routes::{Access, ROUTES};
 use serde_json::Value;
@@ -163,8 +167,47 @@ fn round_trip(name: &str, example: &Value) -> Value {
             assert!(ostena_common::api::login::is_username(&text), "{text}");
             Value::String(text)
         }
-        other => panic!("schema {other} has no Rust type in this test"),
+        other => webauthn_round_trip(other, &bytes)
+            .unwrap_or_else(|| panic!("schema {other} has no Rust type in this test")),
     }
+}
+
+/// [`round_trip`] for the WebAuthn schemas.
+fn webauthn_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    Some(match name {
+        "WebAuthnAssertion" => {
+            let parsed: WebAuthnAssertion = serde_json::from_slice(bytes).unwrap();
+            parsed.check().unwrap();
+            serde_json::to_value(parsed).unwrap()
+        }
+        "WebAuthnRegistration" => {
+            serde_json::to_value(WebAuthnRegistration::parse(bytes).unwrap()).unwrap()
+        }
+        "WebAuthnChallenge" => {
+            let parsed: WebAuthnChallenge = serde_json::from_slice(bytes).unwrap();
+            serde_json::to_value(parsed).unwrap()
+        }
+        "WebAuthnCreation" => {
+            let parsed: WebAuthnCreation = serde_json::from_slice(bytes).unwrap();
+            serde_json::to_value(parsed).unwrap()
+        }
+        "WebAuthnCredentialList" => {
+            serde_json::to_value(WebAuthnCredentialList::parse(bytes).unwrap()).unwrap()
+        }
+        "WebAuthnCredentialItem" => {
+            let item: WebAuthnCredentialItem = serde_json::from_slice(bytes).unwrap();
+            // Checked as a list of one.
+            WebAuthnCredentialList::parse(
+                &serde_json::to_vec(&WebAuthnCredentialList {
+                    credentials: vec![item.clone()],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        _ => return None,
+    })
 }
 
 #[test]
@@ -181,19 +224,28 @@ fn every_example_goes_through_its_rust_type() {
             assert_eq!(&round_trip(name, example), example, "{name}");
         }
         // Objects are closed, as the Rust types (deny_unknown_fields).
+        // Every field is required, but those of exclusive alternatives
+        // (`oneOf`) and those declared optional (`x-ostena-optional`).
         if schema["type"] == "object" {
             assert_eq!(schema["additionalProperties"], false, "{name}");
-            let required: BTreeSet<_> = schema["required"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_str().unwrap())
-                .collect();
-            let properties: BTreeSet<_> = schema["properties"]
+            let names = |v: &Value| -> Vec<String> {
+                v.as_array().map_or_else(Vec::new, |a| {
+                    a.iter().map(|n| n.as_str().unwrap().to_owned()).collect()
+                })
+            };
+            let mut required: BTreeSet<String> = names(&schema["required"]).into_iter().collect();
+            let alternatives = schema["oneOf"].as_array().map_or(&[][..], Vec::as_slice);
+            for alternative in alternatives {
+                for field in names(&alternative["required"]) {
+                    assert!(required.insert(field), "{name}: an alternative is required");
+                }
+            }
+            required.extend(names(&schema["x-ostena-optional"]));
+            let properties: BTreeSet<String> = schema["properties"]
                 .as_object()
                 .unwrap()
                 .keys()
-                .map(String::as_str)
+                .cloned()
                 .collect();
             assert_eq!(required, properties, "{name}: every field is required");
         }
