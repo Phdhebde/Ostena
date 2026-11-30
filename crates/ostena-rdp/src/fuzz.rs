@@ -96,8 +96,8 @@ pub fn drdynvc(data: &[u8]) {
     use crate::channels::{DRDYNVC, StaticChannels};
     use crate::pipeline::{GraphicsPipeline, Output};
 
-    let decoder = ostena_frame::DecoderCapabilities::AVC420
-        .union(ostena_frame::DecoderCapabilities::TILES);
+    let decoder =
+        ostena_frame::DecoderCapabilities::AVC420.union(ostena_frame::DecoderCapabilities::TILES);
     let Ok(mut pipeline) = GraphicsPipeline::with_channels(
         1002,
         StaticChannels::with(&[(DRDYNVC, 1004)]),

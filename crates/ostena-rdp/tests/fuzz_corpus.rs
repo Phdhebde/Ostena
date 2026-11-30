@@ -161,26 +161,40 @@ fn write_graphics_seeds() {
     };
     let gfx = ironrdp_egfx::CHANNEL_NAME;
     let mut chunks = vec![
-        chunk(&DrdynvcServerPdu::Capabilities(CapabilitiesRequestPdu::new(
-            CapsVersion::V2,
-            Some([0; 4]),
+        chunk(&DrdynvcServerPdu::Capabilities(
+            CapabilitiesRequestPdu::new(CapsVersion::V2, Some([0; 4])),
+        )),
+        chunk(&DrdynvcServerPdu::Create(CreateRequestPdu::new(
+            5,
+            gfx.into(),
         ))),
-        chunk(&DrdynvcServerPdu::Create(CreateRequestPdu::new(5, gfx.into()))),
-        chunk(&DrdynvcServerPdu::Create(CreateRequestPdu::new(6, "cliprdr".into()))),
-        chunk(&DrdynvcServerPdu::Data(DrdynvcDataPdu::Data(DataPdu::new(5, setup)))),
+        chunk(&DrdynvcServerPdu::Create(CreateRequestPdu::new(
+            6,
+            "cliprdr".into(),
+        ))),
+        chunk(&DrdynvcServerPdu::Data(DrdynvcDataPdu::Data(DataPdu::new(
+            5, setup,
+        )))),
     ];
     // The frame in two fragments.
     let half = frame.len() / 2;
     chunks.push(chunk(&DrdynvcServerPdu::Data(DrdynvcDataPdu::DataFirst(
-        DataFirstPdu::new(5, u32::try_from(frame.len()).unwrap(), frame[..half].to_vec()),
+        DataFirstPdu::new(
+            5,
+            u32::try_from(frame.len()).unwrap(),
+            frame[..half].to_vec(),
+        ),
     ))));
-    chunks.push(chunk(&DrdynvcServerPdu::Data(DrdynvcDataPdu::Data(DataPdu::new(
-        5,
-        frame[half..].to_vec(),
-    )))));
+    chunks.push(chunk(&DrdynvcServerPdu::Data(DrdynvcDataPdu::Data(
+        DataPdu::new(5, frame[half..].to_vec()),
+    ))));
     chunks.push(chunk(&DrdynvcServerPdu::Close(ClosePdu::new(6))));
     std::fs::create_dir_all(dir.join("rdp_drdynvc")).unwrap();
-    std::fs::write(dir.join("rdp_drdynvc/seed-open-frames-close"), prefixed(&chunks)).unwrap();
+    std::fs::write(
+        dir.join("rdp_drdynvc/seed-open-frames-close"),
+        prefixed(&chunks),
+    )
+    .unwrap();
 }
 
 /// Regenerates the seed inputs (identical files are then removed by hand) from what the test target sends, in clear,
