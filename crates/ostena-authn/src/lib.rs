@@ -5,7 +5,11 @@
 //!   algorithms of [`ostena_crypto::assertion`] only;
 //! - [`oidc`]: the ID tokens and back-channel logout tokens of `OpenID`
 //!   Connect, the token response, PKCE (RFC 7636);
-//! - [`form`]: the URL encoding of the redirections and of the form bodies.
+//! - [`form`]: the URL encoding of the redirections and of the form bodies;
+//! - [`xml`]: a minimal XML parser (no DTD, no entity but the five
+//!   predefined ones) and exclusive canonicalization (exc-c14n);
+//! - [`saml`]: the responses, assertions and logout messages of SAML 2.0,
+//!   with their enveloped XML signature.
 //!
 //! Every parser here reads data from the network: bounded, strict (a
 //! duplicated JSON member is refused), and fuzzed (`fuzz/fuzz_targets/`).
@@ -18,6 +22,8 @@ pub mod form;
 pub mod jose;
 mod json;
 pub mod oidc;
+pub mod saml;
+pub mod xml;
 
 /// Entry points of the fuzz targets (`fuzz/fuzz_targets/`), also replayed
 /// on the corpora by the tests.
