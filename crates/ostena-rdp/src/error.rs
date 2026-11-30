@@ -99,6 +99,10 @@ pub enum RdpError {
     /// not text. Only the transfer is refused; the session goes on.
     #[error("[RDP-E025] transfert de presse-papiers refusé : {0}")]
     ClipboardRefused(String),
+    /// The recording of the session cannot start, or is lost while it
+    /// runs (ADR-0023): the session is refused, or cut.
+    #[error("[RDP-E026] enregistrement de la session impossible : {0}")]
+    Recording(String),
     /// A dependency panicked; the session is cut, the agent goes on.
     #[error("[RDP-E099] erreur interne du driver RDP : session coupée")]
     Internal,
@@ -133,6 +137,7 @@ impl RdpError {
             Self::Graphics(_) => "RDP-E020",
             Self::Channel(_) => "RDP-E024",
             Self::ClipboardRefused(_) => "RDP-E025",
+            Self::Recording(_) => "RDP-E026",
             Self::Internal => "RDP-E099",
         }
     }
@@ -164,6 +169,7 @@ impl RdpError {
             Self::Graphics(_) => "rdp.graphics_refused",
             Self::Channel(_) => "rdp.channel_refused",
             Self::ClipboardRefused(_) => "rdp.clipboard_refused",
+            Self::Recording(_) => "rdp.recording_unavailable",
             Self::Internal => "rdp.internal_error",
         }
     }
@@ -201,6 +207,7 @@ mod tests {
             RdpError::Graphics("x".into()),
             RdpError::Channel("x".into()),
             RdpError::ClipboardRefused("x".into()),
+            RdpError::Recording("x".into()),
             RdpError::Internal,
         ];
         let mut codes = std::collections::HashSet::new();

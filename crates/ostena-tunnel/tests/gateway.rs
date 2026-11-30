@@ -15,11 +15,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ostena_common::api::portal::RdpMode;
 use ostena_common::config::Mode;
 use ostena_grant::{FileReplayStore, MemoryReplayStore, Protocol};
 use ostena_platform::private_file::{self, Reader};
 use ostena_scope::{AllowRuleSpec, LocalAddresses, PolicySpec, SharedLocalAddresses};
-use ostena_tunnel::control::CoreMessage;
+use ostena_tunnel::control::{CoreMessage, RdpTargetParams};
 use ostena_tunnel::gateway::{Gateway, GatewayParams, GatewayState};
 use ostena_tunnel::link::{AgentLink, Backoff, LinkParams, LinkState, SystemClock};
 use ostena_tunnel::testing::{Behaviour, TestCore, valid};
@@ -233,6 +234,109 @@ fn session_opens_through_the_intersection() {
             .unwrap_err();
         assert!(refused.code().starts_with("SCP-E"), "{refused}");
     });
+}
+
+/// An RDP resource of the test core answers its session parameters, as the
+/// core takes them from its inventory; without them, an empty object.
+#[test]
+fn rdp_sessions_carry_the_parameters_of_their_resource() {
+    run(async {
+        let core = TestCore::start(Limits::default(), Behaviour::default()).unwrap();
+        let dir = dir("rdp");
+        let rdp = |networks: &[&str]| PolicySpec {
+            gateway_group: group().to_string(),
+            allow: vec![AllowRuleSpec {
+                label: None,
+                networks: networks.iter().map(|n| (*n).to_owned()).collect(),
+                ports: vec!["3389".into()],
+            }],
+            ..PolicySpec::default()
+        };
+        let gateway = agent(&core, &dir, "a", "a.version", rdp(&["10.0.0.0/8"])).await;
+        push_all(&core, &gateway, rdp(&["10.20.0.0/16"])).await;
+        let store = MemoryReplayStore::new();
+        let params = RdpTargetParams {
+            account: r"CORP\adm".into(),
+            target_name: Some("win01.corp.example".into()),
+            certificate_sha256: Some("ab".repeat(32)),
+            mode: RdpMode::RestrictedAdmin,
+            width: 1280,
+            height: 720,
+        };
+        let grant = core
+            .issue_rdp_grant(group(), "10.20.0.7", 3389, &params)
+            .unwrap();
+        let session = gateway.open_session(&grant, now(), &store).await.unwrap();
+        assert_eq!(session.rdp, Some(params.to_value()));
+        assert_eq!(session.grant.claims.protocol, Protocol::Rdp);
+
+        let grant = core
+            .issue_grant(group(), Protocol::Rdp, "10.20.0.8", 3389)
+            .unwrap();
+        let session = gateway.open_session(&grant, now(), &store).await.unwrap();
+        assert_eq!(session.rdp, Some(serde_json::json!({})));
+    });
+}
+
+/// The recording stream of an RDP session reaches the test core as sent,
+/// finished; a test core that refuses recordings stops the stream and the
+/// pump reports the loss (the agent cuts the session, `RDP-E026`).
+#[test]
+fn rdp_recordings_are_kept_or_refused_by_the_test_core() {
+    use ostena_tunnel::recording;
+    for refuse in [false, true] {
+        run(async move {
+            let core = TestCore::start(
+                Limits::default(),
+                Behaviour {
+                    refuse_recordings: refuse,
+                    ..Behaviour::default()
+                },
+            )
+            .unwrap();
+            let dir = dir(&format!("rdp-recording-{refuse}"));
+            let rdp = PolicySpec {
+                gateway_group: group().to_string(),
+                allow: vec![AllowRuleSpec {
+                    label: None,
+                    networks: vec!["10.0.0.0/8".into()],
+                    ports: vec!["3389".into()],
+                }],
+                ..PolicySpec::default()
+            };
+            let gateway = agent(&core, &dir, "a", "a.version", rdp.clone()).await;
+            push_all(&core, &gateway, rdp).await;
+            let grant = core
+                .issue_grant(group(), Protocol::Rdp, "10.20.0.9", 3389)
+                .unwrap();
+            let store = MemoryReplayStore::new();
+            let session = gateway.open_session(&grant, now(), &store).await.unwrap();
+            let channel = gateway.open_recording(session.session_id).await.unwrap();
+            let (tx, rx) = tokio::sync::mpsc::channel(recording::QUEUE);
+            let pumped = tokio::spawn(recording::pump(rx, channel));
+            let sent = tx.send(b"matroska".to_vec()).await;
+            drop(tx);
+            let pumped = tokio::time::timeout(Duration::from_secs(10), pumped)
+                .await
+                .unwrap()
+                .unwrap();
+            if refuse {
+                let _ = sent;
+                assert!(pumped.is_err());
+                assert_eq!(core.refused_recordings(), [session.session_id]);
+                assert!(core.recording(session.session_id).is_none());
+            } else {
+                sent.unwrap();
+                pumped.unwrap();
+                let (bytes, finished) = core
+                    .finished_recording(session.session_id, Duration::from_secs(5))
+                    .await
+                    .unwrap();
+                assert_eq!((bytes.as_slice(), finished), (&b"matroska"[..], true));
+                assert_eq!(core.refused_recordings(), Vec::<Uuid>::new());
+            }
+        });
+    }
 }
 
 #[test]

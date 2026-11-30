@@ -2,7 +2,7 @@
 
 - **Statut** : Accepté. L'écart cryptographique propre à RDP et le profil TLS des cibles Windows sont décidés (amendement de l'ADR-0009 du 2026-11-26, PR 7). L'écart d'empreinte est tranché : RDP n'est lié qu'à l'agent Windows (décision du 2026-11-30, section 12), et le stockage des secrets des comptes de ressource sur l'agent est décidé (décision du 2026-11-30) : voir « Points à trancher ». Mise en œuvre : sections 9 (PR 7), 10 (PR 13a et 13b), 11 (PR 17a, presse-papiers) et 12 (PR 13c, raccordement).
 - **Date** : 2026-11-26
-- **Révisé** : 2026-11-30 — décisions sur l'empreinte (RDP dans l'agent Windows seul) et les secrets des comptes ; raccordement à l'agent (section 12)
+- **Révisé** : 2026-11-30 — décisions sur l'empreinte (RDP dans l'agent Windows seul) et les secrets des comptes ; raccordement à l'agent (section 12) ; enregistrement des sessions du portail dans l'agent (PR 13d, ADR-0023 section 9)
 
 ## Contexte
 
@@ -310,6 +310,7 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 | `RDP-E021` | canal de gestion des sessions refusé : nom DNS absent ou qui ne résout pas vers l'adresse épinglée (ADR-0026) | `rdp.session_channel_refused` |
 | `RDP-E022` | Kerberos impossible sur le canal de gestion, NTLM refusé (ADR-0026) | `rdp.session_channel_ntlm_refused` |
 | `RDP-E023` | la cible n'exige pas la signature SMB, en production (ADR-0026) | `rdp.smb_signing_refused` |
+| `RDP-E026` | enregistrement de la session impossible à démarrer (session refusée avant tout contact avec la cible) ou perdu en cours de session (session coupée) (ADR-0023, section 9) | `rdp.recording_unavailable` |
 | `RDP-E099` | panique d'une dépendance, session coupée | `rdp.internal_error` |
 
 Événements de succès : `rdp.connect_phases` (durée et allers-retours par phase : `tcp`, `x224`, `tls`, `credssp`, `mcs`, `licensing`, `activation`), `rdp.ntlm_used`, `rdp.profile_changed`, et depuis l'ADR-0026 `rdp.session_logged_off`, `rdp.session_cleanup_skipped`, `rdp.session_channel_ntlm` et `rdp.smb_signing_not_required` (avertissements du développement), `rdp.session_closed` (debug, raison d'une fermeture vue par le transport).
@@ -433,6 +434,7 @@ Le transfert de fichiers depuis le navigateur reste donc pour un jalon suivant, 
 - Le driver est construit au démarrage (`agent.rdp_started`, `AGT-E017` en cas d'échec) ; la validation des certificats vient de `[rdp]` (`pinned` ou `pki`). Une clé d'identité HMAC propre à l'agent (`rdp_identity_key`, dans le dossier d'état) dérive l'identité du client présentée à chaque cible (nom et identifiant matériel, licences).
 - **Agent Debian** : il ne lie pas le driver (et ne saurait pas fermer les sessions Windows, ADR-0026). Avec `[agent.rdp]`, il refuse de démarrer (`AGT-E016`, « RDP non pris en charge sur cet agent ») ; `ostena agent rdp-secret set` y refuse de même. Une session RDP qui lui parviendrait quand même est refusée par le tunnel avant tout accès à la cible (`GTW-E006`, protocole non servi par cet agent).
 - Session navigateur : les paramètres de l'ADR-0019 (`RdpSessionParams`) arrivent du core dans `SessionParams.rdp` (objet JSON borné à 32 Kio, exigé pour RDP et interdit aux autres protocoles), analysés en mode strict par l'agent (`RDP-E017` sinon). La session compte dans les quotas `agent.sessions`, avec le même délai d'inactivité (chaque entrée du navigateur la rafraîchit) et la durée maximale du grant. À la fin, l'agent ferme la session Windows (ADR-0026). Événements `rdp.web_refused`, `rdp.web_ended` (octets, entrées relayées, p99 de la latence ajoutée par l'agent).
+- Enregistrement (PR 13d, ADR-0023 section 9) : chaque session est enregistrée par l'agent. Le flux `Recording` est ouvert avant la négociation avec le navigateur et avant tout contact avec la cible ; sans lui, la session est refusée, et sa perte la coupe (`RDP-E026`, `rdp.recording_unavailable`).
 - Presse-papiers (section 11) : la politique vient des fonctions du grant vérifié (`clipboard-to-target`, `clipboard-from-target`) et de `[rdp] clipboard_max_size` ; sans aucune de ces fonctions, le canal `cliprdr` n'est pas déclaré à la cible et le HelloAck n'annonce rien.
 - AVC444 n'est pas annoncé : le portail ne le décode pas.
 

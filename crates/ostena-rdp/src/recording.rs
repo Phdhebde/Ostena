@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use ostena_recorder::EndReason;
+pub use ostena_recorder::EndReason;
 use ostena_recorder::graphics::{GraphicsWriter, Header};
 use tokio::sync::mpsc;
 
