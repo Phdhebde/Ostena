@@ -13,8 +13,11 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+#[cfg(all(windows, feature = "rdp"))]
 use ostena_common::config::{Mode, SecretStorage};
+#[cfg(all(windows, feature = "rdp"))]
 use ostena_common::secret::SecretString;
+#[cfg(all(windows, feature = "rdp"))]
 use ostena_platform::account_secrets::{self, Protection, Sealing};
 
 /// `AGT-E016`: RDP is not served by this agent (Windows agent only).
@@ -38,6 +41,7 @@ fn fail(text: &str) -> ExitCode {
 
 /// Reads the secret: twice without echo on a terminal, or one line of the
 /// standard input.
+#[cfg(all(windows, feature = "rdp"))]
 fn secret(stdin: bool) -> Result<SecretString, String> {
     if stdin {
         return ostena_platform::tty::read_stdin_line().map_err(|e| e.to_string());
@@ -55,10 +59,23 @@ fn secret(stdin: bool) -> Result<SecretString, String> {
 }
 
 /// `ostena agent rdp-secret set --account <account>`.
+///
+/// Compiled into the Windows agent with RDP only: elsewhere, DPAPI and its
+/// DLLs are not even linked (ADR-0019, section 12).
 pub(crate) fn set(config: &Path, account: &str, stdin: bool) -> ExitCode {
-    if cfg!(not(all(windows, feature = "rdp"))) {
-        return fail(&unavailable());
+    #[cfg(all(windows, feature = "rdp"))]
+    {
+        write_secret(config, account, stdin)
     }
+    #[cfg(not(all(windows, feature = "rdp")))]
+    {
+        let _ = (config, account, stdin);
+        fail(&unavailable())
+    }
+}
+
+#[cfg(all(windows, feature = "rdp"))]
+fn write_secret(config: &Path, account: &str, stdin: bool) -> ExitCode {
     let loaded = match crate::agent::read(config) {
         Ok(c) => c,
         Err(e) => return fail(&e),
