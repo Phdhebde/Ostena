@@ -82,6 +82,10 @@ fn public_routes_are_a_closed_list() {
             (Verb::Get, "/api/v1/sso/providers"),
             (Verb::Get, "/api/v1/sso/oidc/start"),
             (Verb::Get, "/api/v1/sso/oidc/callback"),
+            (Verb::Get, "/api/v1/sso/saml/start"),
+            (Verb::Post, "/api/v1/sso/saml/acs"),
+            (Verb::Post, "/api/v1/sso/saml/slo"),
+            (Verb::Get, "/api/v1/sso/saml/slo"),
             (Verb::Post, "/api/v1/sso/oidc/backchannel-logout"),
         ]
     );

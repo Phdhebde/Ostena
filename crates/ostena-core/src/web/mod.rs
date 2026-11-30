@@ -1032,7 +1032,11 @@ async fn run<B: WebBackend>(
             Ok(response)
         }
         Handler::Providers => Ok(json(StatusCode::OK, &c.shared.backend.sso_providers())),
-        Handler::OidcStart => sso::start(&c).await,
+        Handler::OidcStart => sso::start(&c, false).await,
+        Handler::SamlStart => sso::start(&c, true).await,
+        Handler::SamlAcs => Ok(sso::saml_acs(&c, body).await),
+        Handler::SamlLogout => Ok(sso::saml_slo(&c, body).await),
+        Handler::SamlLogoutReturn => Ok(sso::saml_slo_return()),
         Handler::OidcCallback => Ok(sso::callback(&c).await),
         Handler::BackchannelLogout => sso::backchannel_logout(&c, body).await,
         Handler::SecondFactor => sso::second_factor(&c, body).await,
