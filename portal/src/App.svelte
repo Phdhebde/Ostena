@@ -4,6 +4,7 @@
     ApiError,
     UNREACHABLE,
     currentSession,
+    keyProof,
     login,
     logout,
     providerStart,
@@ -11,7 +12,7 @@
     secondFactor,
     sessionEnded,
   } from "./api";
-  import type { AccessGrant, Provider, SessionInfo } from "./api";
+  import type { AccessGrant, Provider, SecondProof, SessionInfo } from "./api";
   import { LANGS, lang, refusalMessage, setLang, t } from "./i18n.svelte";
   import type { Lang } from "./i18n.svelte";
   import { setTheme, theme } from "./prefs.svelte";
@@ -20,10 +21,12 @@
   import DeviceView from "./DeviceView.svelte";
   import SessionsView from "./SessionsView.svelte";
   import AdminView from "./AdminView.svelte";
+  import KeysView from "./KeysView.svelte";
+  import { supported as keysSupported } from "./webauthn";
   import TerminalView from "./TerminalView.svelte";
 
-  type View = "catalog" | "sessions" | "device" | "admin";
-  const VIEWS: readonly View[] = ["catalog", "sessions", "device", "admin"];
+  type View = "catalog" | "sessions" | "device" | "keys" | "admin";
+  const VIEWS: readonly View[] = ["catalog", "sessions", "device", "keys", "admin"];
 
   let session = $state<SessionInfo | null>(null);
   let ready = $state(false);
@@ -33,6 +36,9 @@
   let password = $state("");
   let totp = $state("");
   let factor = $state("");
+  // The second factor of the login form: the code, or a security key.
+  let method = $state<"totp" | "key">("totp");
+  const keys = keysSupported();
   let sources = $state<Provider[]>([]);
   let clientVersion = $state<number | null>(null);
   // A session waiting for its second factor is not open yet.
@@ -166,7 +172,15 @@
     const code = query.get("sso_error");
     const back = query.get("sso") === "ok";
     if (code !== null || back) {
-      window.history.replaceState(null, "", "/");
+      // The view left for the provider (a re-authentication), if any.
+      let hash = "";
+      try {
+        hash = window.sessionStorage.getItem("ostena.return") ?? "";
+        window.sessionStorage.removeItem("ostena.return");
+      } catch {
+        hash = "";
+      }
+      window.history.replaceState(null, "", /^#[a-z]+$/.test(hash) ? `/${hash}` : "/");
     }
     return { back, code: code !== null && SSO_CODE.test(code) ? code : null };
   }
@@ -174,6 +188,7 @@
   onMount(async () => {
     const returned = ssoReturn();
     error = returned.code;
+    view = viewOfHash();
     window.addEventListener("hashchange", hashChanged);
     document.addEventListener("visibilitychange", visible);
     watch = window.setInterval(() => void check(), 30_000);
@@ -203,13 +218,18 @@
 
   async function submitFactor(event: SubmitEvent) {
     event.preventDefault();
+    const code = factor.trim();
+    await lift(async () => ({ totp: code }));
+  }
+
+  async function lift(proof: () => Promise<SecondProof>) {
     if (busy) {
       return;
     }
     busy = true;
     error = null;
     try {
-      session = await secondFactor(factor.trim());
+      session = await secondFactor(await proof());
     } catch (e) {
       error = codeOf(e);
     } finally {
@@ -226,7 +246,8 @@
     busy = true;
     error = null;
     try {
-      session = await login(username.trim(), password, totp.trim());
+      const proof: SecondProof = method === "key" ? await keyProof() : { totp: totp.trim() };
+      session = await login(username.trim(), password, proof);
       hint(true);
       view = viewOfHash();
     } catch (e) {
@@ -351,6 +372,11 @@
           </p>
         {/if}
         <button type="submit" disabled={busy}>{t("factor.submit")}</button>
+        {#if keys}
+          <button type="button" class="secondary" onclick={() => lift(keyProof)} disabled={busy}>
+            {t("factor.key")}
+          </button>
+        {/if}
         <button type="button" class="secondary" onclick={signOut} disabled={busy}>
           {t("factor.cancel")}
         </button>
@@ -374,8 +400,10 @@
       <SessionsView onFailure={failed} />
     {:else if shown === "device"}
       <DeviceView onFailure={failed} />
+    {:else if shown === "keys"}
+      <KeysView {session} onFailure={failed} />
     {:else}
-      <AdminView onFailure={failed} />
+      <AdminView {session} onFailure={failed} />
     {/if}
   {:else}
     <section class="card" aria-labelledby="titre-connexion">
@@ -408,21 +436,30 @@
             aria-describedby={error ? "erreur" : undefined}
           />
         </div>
-        <div class="field">
-          <label for="totp">{t("login.totp")}</label>
-          <input
-            id="totp"
-            name="totp"
-            autocomplete="one-time-code"
-            inputmode="numeric"
-            pattern="[0-9]{'{'}6{'}'}"
-            required
-            maxlength="6"
-            bind:value={totp}
-            aria-describedby={error ? "erreur totp-aide" : "totp-aide"}
-          />
-          <p id="totp-aide" class="hint">{t("login.totpHint")}</p>
-        </div>
+        {#if keys}
+          <fieldset class="factor-choice">
+            <legend>{t("login.factor")}</legend>
+            <label><input type="radio" name="method" value="totp" bind:group={method} />{t("login.factor.totp")}</label>
+            <label><input type="radio" name="method" value="key" bind:group={method} />{t("login.factor.key")}</label>
+          </fieldset>
+        {/if}
+        {#if method === "totp"}
+          <div class="field">
+            <label for="totp">{t("login.totp")}</label>
+            <input
+              id="totp"
+              name="totp"
+              autocomplete="one-time-code"
+              inputmode="numeric"
+              pattern="[0-9]{'{'}6{'}'}"
+              required
+              maxlength="6"
+              bind:value={totp}
+              aria-describedby={error ? "erreur totp-aide" : "totp-aide"}
+            />
+            <p id="totp-aide" class="hint">{t("login.totpHint")}</p>
+          </div>
+        {/if}
         {#if error}
           <p id="erreur" class="error" role="alert">
             {refusalMessage(error)} <span class="code">({error})</span>
