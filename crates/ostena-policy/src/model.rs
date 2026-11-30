@@ -108,6 +108,12 @@ impl Protocols {
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
+
+    /// Both sets.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
 }
 
 impl FromIterator<Protocol> for Protocols {

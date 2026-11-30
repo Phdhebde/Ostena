@@ -3,7 +3,7 @@
   // JetBrains Mono) is loaded here, on demand.
   import { onDestroy, onMount } from "svelte";
   import type { AccessGrant } from "./api";
-  import { endingMessage, refusalMessage } from "./messages";
+  import { endingMessage, refusalMessage, t } from "./i18n.svelte";
   import type { Ending, TerminalHandle } from "./terminal";
 
   interface Props {
@@ -67,16 +67,16 @@
 
 <section class="terminal-view" aria-labelledby="titre-terminal">
   <div class="terminal-bar">
-    <h1 id="titre-terminal">Terminal SSH <span class="mono">{label}</span></h1>
+    <h1 id="titre-terminal">{t("terminal.title")} <span class="mono">{label}</span></h1>
     <button type="button" bind:this={closeButton} onclick={close}>
-      {phase === "ended" ? "Retour" : "Fermer la session"}
+      {phase === "ended" ? t("terminal.back") : t("terminal.close")}
     </button>
   </div>
   <p class="status" role="status" data-state={phase}>
     {#if phase === "opening"}
-      Ouverture de la session…
+      {t("terminal.opening")}
     {:else if phase === "open"}
-      Session ouverte. Elle est enregistrée. Ctrl+Alt+Maj+F12 rend le focus au portail.
+      {t("terminal.open")}
     {:else if failure}
       {refusalMessage(failure)} <span class="code">({failure})</span>
     {:else if ending}

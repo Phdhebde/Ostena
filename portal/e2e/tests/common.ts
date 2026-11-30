@@ -1,6 +1,7 @@
 // What the end-to-end tests share (ADR-0020, § 6): the users made by
 // tests/portal/e2e.sh, the watch of every page (zero request to another
 // origin, zero CSP violation, no console error) and axe.
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type BrowserContext, type Page, type TestInfo } from "@playwright/test";
@@ -13,6 +14,17 @@ export interface User {
 }
 
 export const origin = process.env.OSTENA_E2E_ORIGIN ?? "";
+/** psql and its arguments for the database of the core (tests/portal/e2e.sh). */
+const psql = JSON.parse(process.env.OSTENA_E2E_PSQL ?? "[]") as string[];
+/** The database of the core can be changed by a test. */
+export const database = psql.length > 0;
+
+/** Runs `statement` in the database of the core, as the owner of its
+ *  tables (ADR-0011): the test role is a member of it, not a superuser. */
+export function sql(statement: string) {
+  const [command = "psql", ...args] = psql;
+  execFileSync(command, [...args, "-q", "-v", "ON_ERROR_STOP=1", "-c", `SET ROLE ostena_owner; ${statement}`]);
+}
 const users: User[] = JSON.parse(readFileSync(process.env.OSTENA_E2E_USERS ?? "", "utf8"));
 
 /** A user of its own for each test and browser: a TOTP step is accepted
