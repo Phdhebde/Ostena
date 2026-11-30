@@ -182,7 +182,10 @@ impl Identity {
 
     /// The directory part of a login on `source`: the user is read (and
     /// created, updated or disabled in the core as the directory says),
-    /// then the password is checked by a bind as the user.
+    /// then the password is checked by a bind as the user. Without a
+    /// password (the first factor was a Kerberos ticket, already checked),
+    /// no bind: `password_ok` says that the directory does not refuse the
+    /// account.
     ///
     /// # Errors
     ///
@@ -192,18 +195,19 @@ impl Identity {
         &self,
         source: &DirectorySource,
         login: &str,
-        password: &SecretString,
+        password: Option<&SecretString>,
     ) -> Result<DirectoryLogin, CoreError> {
         let now = unix_now();
-        let found = self.reached(
-            source,
-            source.authenticate(login, Some(password), now).await,
-        )?;
-        let Some((user, password_ok)) = found else {
+        let found = self.reached(source, source.authenticate(login, password, now).await)?;
+        let Some((user, bound)) = found else {
             return Ok(DirectoryLogin {
                 user: None,
                 password_ok: false,
             });
+        };
+        let password_ok = match password {
+            Some(_) => bound,
+            None => user.disabled.is_none(),
         };
         let change = self.apply(source, &user, now).await?;
         if let Some(id) = change.user() {

@@ -46,7 +46,9 @@ fn body_for(path: &str, method: Verb) -> String {
             r#"{"password":"good","totp":"123456"}"#.into()
         }
         (Verb::Delete, "/api/v1/login-sessions/{id}") => r#"{"reason":"test"}"#.into(),
-        (Verb::Post, "/api/v1/session/second-factor") => r#"{"totp":"123456"}"#.into(),
+        (Verb::Post, "/api/v1/session/negotiate" | "/api/v1/session/second-factor") => {
+            r#"{"totp":"123456"}"#.into()
+        }
         _ => String::new(),
     }
 }
@@ -79,6 +81,7 @@ fn public_routes_are_a_closed_list() {
             (Verb::Get, "/api/v1/health"),
             (Verb::Post, "/api/v1/csp-report"),
             (Verb::Post, "/api/v1/session"),
+            (Verb::Post, "/api/v1/session/negotiate"),
             (Verb::Get, "/api/v1/sso/providers"),
             (Verb::Get, "/api/v1/sso/oidc/start"),
             (Verb::Get, "/api/v1/sso/oidc/callback"),
@@ -358,6 +361,71 @@ fn a_session_lives_rotates_and_ends() {
         assert!(cleared.starts_with("__Host-ostena_session=;") && cleared.contains("Max-Age=0"));
         let reply = f.send(bare("GET", "/api/v1/session", Some(&second))).await;
         assert_eq!(reply.code(), "WEB-E001");
+        f.listener.close();
+    });
+}
+
+/// `Negotiate`: without a ticket, `WEB-E010` and `WWW-Authenticate:
+/// Negotiate` (no attempt counted); with one, the session and the answer
+/// token; a wrong ticket or code, `AUTH-E001` without a challenge.
+#[test]
+fn negotiate_asks_for_a_ticket_then_opens_a_session() {
+    use base64::Engine;
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    runtime().block_on(async {
+        let f = Fixture::start(settings(), 600).await;
+        let path = "/api/v1/session/negotiate";
+        let body = r#"{"totp":"123456"}"#;
+        for authorization in [
+            None,
+            Some("Basic YWxpY2U6Z29vZA==".to_owned()),
+            Some("Negotiate ".to_owned()),
+            Some("Negotiate !!!".to_owned()),
+            Some(format!("Negotiate {}", "A".repeat(88_000))),
+        ] {
+            let mut req = request("POST", path, None, body);
+            if let Some(a) = &authorization {
+                req.headers_mut()
+                    .insert("authorization", a.parse().unwrap());
+            }
+            let reply = f.send(req).await;
+            assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{authorization:?}");
+            assert_eq!(reply.code(), "WEB-E010");
+            assert_eq!(reply.headers["www-authenticate"], "Negotiate");
+            assert!(reply.cookie().is_none());
+            assert_secured(&reply, path);
+        }
+        assert_eq!(f.stub.effects(), 0, "no attempt without a ticket");
+
+        let with = |ticket: &[u8], body: &str| {
+            let mut req = request("POST", path, None, body);
+            let value = format!("Negotiate {}", b64(ticket));
+            req.headers_mut()
+                .insert("authorization", value.parse().unwrap());
+            req
+        };
+        for (ticket, body) in [
+            (&b"other"[..], r#"{"totp":"123456"}"#),
+            (web_stub::TICKET, r#"{"totp":"000000"}"#),
+        ] {
+            let reply = f.send(with(ticket, body)).await;
+            assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+            assert_eq!(reply.code(), "AUTH-E001");
+            assert!(reply.headers.get("www-authenticate").is_none());
+            assert!(reply.cookie().is_none());
+        }
+        let reply = f.send(with(web_stub::TICKET, body)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        assert_secured(&reply, path);
+        assert_eq!(
+            reply.headers["www-authenticate"].to_str().unwrap(),
+            format!("Negotiate {}", b64(web_stub::ANSWER))
+        );
+        let info = SessionInfo::parse(&reply.body).unwrap();
+        assert_eq!(info.username, "alice");
+        let cookie = reply.cookie().unwrap();
+        let reply = f.send(bare("GET", "/api/v1/session", Some(&cookie))).await;
+        assert_eq!(reply.status, StatusCode::OK);
         f.listener.close();
     });
 }

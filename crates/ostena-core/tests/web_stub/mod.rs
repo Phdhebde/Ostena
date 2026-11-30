@@ -21,7 +21,8 @@ use hyper::body::Bytes;
 use hyper::{HeaderMap, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use ostena_common::api::web::{
-    Channel, LoginSessionItem, LoginSessionList, ReauthenticateRequest, Role, SessionRequest,
+    Channel, LoginSessionItem, LoginSessionList, NegotiateRequest, ReauthenticateRequest, Role,
+    SessionRequest,
 };
 use ostena_core::api::{ApiError, Attempts};
 use ostena_core::web::session::{SessionEnd, SessionRecord, WebBackend};
@@ -40,6 +41,10 @@ pub const ORIGIN: &str = "https://core.test";
 pub const PASSWORD: &str = "good";
 /// The TOTP code of every stub user.
 pub const TOTP: &str = "123456";
+/// The only Kerberos token the stub accepts, for `alice`.
+pub const TICKET: &[u8] = b"stub-ticket";
+/// The answer token the stub sends back.
+pub const ANSWER: &[u8] = b"stub-answer";
 
 /// Users: `alice` (no role) and `root` (admin).
 #[derive(Default)]
@@ -127,6 +132,27 @@ impl WebBackend for Stub {
             r.expires_at = now() + session_secs;
         });
         Ok(self.sessions.lock().unwrap()[&cookie_sha256].clone())
+    }
+
+    async fn negotiate(
+        &self,
+        token: &[u8],
+        request: NegotiateRequest,
+        cookie_sha256: [u8; 32],
+        source: IpAddr,
+        session_secs: u64,
+        _peer: SocketAddr,
+    ) -> Result<(SessionRecord, Option<Vec<u8>>), ApiError> {
+        self.effect();
+        if token != TICKET || exposed(&request.totp) != TOTP {
+            return Err(ApiError::invalid_credentials());
+        }
+        self.insert(cookie_sha256, "alice", |r| {
+            r.source = source;
+            r.expires_at = now() + session_secs;
+        });
+        let record = self.sessions.lock().unwrap()[&cookie_sha256].clone();
+        Ok((record, Some(ANSWER.to_vec())))
     }
 
     async fn reauthenticate(

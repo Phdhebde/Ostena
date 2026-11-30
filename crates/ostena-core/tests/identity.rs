@@ -755,3 +755,168 @@ fn deleted_or_ungrouped_users_are_disabled() {
         f.close().await;
     });
 }
+
+/// Kerberos single sign-on of the portal (ADR-0021, amendment of
+/// 2026-11-30), against the simulated KDC: a ticket of the realm tied to
+/// `corp` names `corp/jdupont`, read in the directory without a bind; the
+/// TOTP is still asked; replays, NTLM, users refused by the directory and
+/// unknown users are refused, each cause in `login.refused`.
+#[test]
+fn kerberos_ticket_opens_a_portal_session() {
+    use ostena_common::api::web::NegotiateRequest;
+    use ostena_core::identity::KerberosRealm;
+    use ostena_core::web::pg::PgWebBackend;
+    use ostena_core::web::session::WebBackend;
+    use ostena_kerberos::testing::{TestKdc, TokenRequest, ntlm_token, open_response};
+    use ostena_kerberos::{Acceptor, AcceptorConfig};
+
+    block_on(async {
+        let Some(f) = fixture("kerberos_ticket_opens_a_portal_session").await else {
+            return;
+        };
+        let kdc = TestKdc::new("CORP.TEST", &["HTTP", "bastion.corp.test"]);
+        let acceptor = Acceptor::new(
+            AcceptorConfig {
+                realm: kdc.realm.clone(),
+                service: kdc.service.clone(),
+                client_realms: vec![kdc.realm.clone()],
+                max_skew_secs: 300,
+            },
+            kdc.keytab(),
+        )
+        .unwrap();
+        let identity = Arc::new(Identity::new(
+            Arc::new(
+                Directories::from_sources(
+                    vec![f.corp.clone()],
+                    None,
+                    Duration::from_secs(20),
+                    Duration::from_mins(15),
+                )
+                .with_kerberos(vec![KerberosRealm::new(acceptor, "corp".into())]),
+            ),
+            f.pool.clone(),
+            f.recorder.clone(),
+        ));
+        identity.sync(&f.corp).await.unwrap();
+        let key = Arc::new(totp_key());
+        let totp = credential::enroll_totp(&f.pool, &key, "corp/jdupont", TotpAlgorithm::Sha1)
+            .await
+            .unwrap();
+        credential::confirm_totp(&f.pool, &key, "corp/jdupont", &totp.code(step_at(now())))
+            .await
+            .unwrap();
+        let ssh = Arc::new(
+            SshAuthorities::new(
+                SigningKey::generate().unwrap().0,
+                SigningKey::generate().unwrap().0,
+                30,
+            )
+            .unwrap(),
+        );
+        let authenticator = PgAuthenticator::new(
+            f.pool.clone(),
+            f.recorder.clone(),
+            ssh,
+            key,
+            &login_settings(),
+        )
+        .with_refusal_floor(Duration::from_millis(1))
+        .with_identity(identity.clone());
+        let backend = PgWebBackend::new(Arc::new(authenticator));
+        let peer: SocketAddr = "192.0.2.7:50123".parse().unwrap();
+        let negotiate = |token: Vec<u8>, code: SecretString| {
+            let backend = &backend;
+            async move {
+                let (_, digest) = ostena_core::web::session::new_cookie().unwrap();
+                backend
+                    .negotiate(
+                        &token,
+                        NegotiateRequest { totp: code },
+                        digest,
+                        peer.ip(),
+                        3600,
+                        peer,
+                    )
+                    .await
+            }
+        };
+        let (id, _, _) = user_state(&f.pool, "corp/jdupont").await.unwrap();
+        let step = step_at(now());
+
+        // A wrong code with a good ticket: refused, the ticket is spent.
+        let (token, _) = kdc.token(&TokenRequest::new("jdupont", "CORP.TEST", now()));
+        let refused = negotiate(token.clone(), secret("000000"))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ApiCode::InvalidCredentials);
+        // The same ticket again: a replay.
+        let refused = negotiate(token, totp.code(step + 1)).await.unwrap_err();
+        assert_eq!(refused.code, ApiCode::InvalidCredentials);
+        // NTLM, an unknown user, a user outside the ruled groups.
+        for token in [
+            ntlm_token(),
+            kdc.token(&TokenRequest::new("nobody", "CORP.TEST", now()))
+                .0,
+            kdc.token(&TokenRequest::new("outsider", "CORP.TEST", now()))
+                .0,
+        ] {
+            let refused = negotiate(token, totp.code(step + 1)).await.unwrap_err();
+            assert_eq!(refused.code, ApiCode::InvalidCredentials);
+        }
+
+        // A fresh ticket (the principal in any case) and the right code.
+        let (token, session) = kdc.token(&TokenRequest::new("JDupont", "CORP.TEST", now()));
+        let (record, answer) = negotiate(token, totp.code(step + 1)).await.unwrap();
+        assert_eq!(record.username, "corp/jdupont");
+        assert_eq!(record.user.to_string(), id);
+        open_response(&answer.unwrap(), &session).unwrap();
+
+        // Disabled in the directory: a valid ticket no longer opens anything.
+        f.directory
+            .lock()
+            .unwrap()
+            .set(JDUPONT_AD, "userAccountControl", &[b"514"]);
+        let (token, _) = kdc.token(&TokenRequest::new("jdupont", "CORP.TEST", now()));
+        let refused = negotiate(token, totp.code(step + 2)).await.unwrap_err();
+        assert_eq!(refused.code, ApiCode::InvalidCredentials);
+        let (_, state, by_source) = user_state(&f.pool, "corp/jdupont").await.unwrap();
+        assert_eq!((state.as_str(), by_source), ("disabled", true));
+
+        assert!(f.recorder.flush(Duration::from_secs(5)).await);
+        let texts = |event: &'static str, name: &'static str| {
+            let pool = f.pool.clone();
+            async move {
+                let bodies: Vec<Vec<u8>> = sqlx::query_scalar(
+                    "SELECT body FROM audit_record WHERE event = $1 ORDER BY seq",
+                )
+                .bind(event)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                bodies
+                    .iter()
+                    .map(
+                        |b| match ostena_audit::Record::decode(b).unwrap().field(name) {
+                            Some(ostena_audit::Value::Text(t)) => t.clone(),
+                            other => format!("{other:?}"),
+                        },
+                    )
+                    .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(texts("login.succeeded", "auth_method").await, ["kerberos"]);
+        assert_eq!(
+            texts("login.succeeded", "principal").await,
+            ["JDupont@CORP.TEST"]
+        );
+        let reasons = texts("login.refused", "reason").await;
+        assert_eq!(reasons.len(), 6, "{reasons:?}");
+        assert!(reasons[0].contains("code TOTP faux"), "{reasons:?}");
+        assert!(reasons[1].contains("KRB-E007"), "{reasons:?}");
+        assert!(reasons[2].contains("KRB-E002"), "{reasons:?}");
+        drop(backend);
+        drop(identity);
+        f.close().await;
+    });
+}

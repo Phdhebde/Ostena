@@ -1520,6 +1520,7 @@ dependencies = [
  "ostena-crypto",
  "ostena-frame",
  "ostena-grant",
+ "ostena-kerberos",
  "ostena-ldap",
  "ostena-rdp",
  "ostena-recorder",
@@ -1537,6 +1538,16 @@ dependencies = [
  "ostena-crypto",
  "thiserror",
  "tracing",
+]
+
+[[package]]
+name = "ostena-kerberos"
+version = "0.0.0"
+dependencies = [
+ "ostena-common",
+ "ostena-crypto",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]
