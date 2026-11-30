@@ -18,13 +18,21 @@ use ostena_frame::{
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 
+pub mod rdp;
+
 /// The browser end of one gateway session.
 #[derive(Debug)]
 pub struct Session {
     scheduler: Scheduler,
     sender: Sender,
     receiver: Receiver,
+    /// Graphics fragments being joined, then the last complete message.
+    graphics: Vec<u8>,
+    graphics_done: Option<(u8, Vec<u8>)>,
 }
+
+/// Largest graphics message joined from fragments (as the agent's bound).
+pub const MAX_GRAPHICS: usize = 4 * 1024 * 1024;
 
 impl Default for Session {
     fn default() -> Self {
@@ -48,6 +56,8 @@ impl Session {
             scheduler: Scheduler::new(Limits::default()),
             sender: Sender::new(Direction::ToGateway),
             receiver: Receiver::new(),
+            graphics: Vec::new(),
+            graphics_done: None,
         }
     }
 
@@ -114,6 +124,19 @@ impl Session {
         }
         let token = match frame.payload {
             Payload::Pong { token } => token,
+            Payload::GraphicsPdu { kind, data } => {
+                if self.graphics.len() + data.as_bytes().len() > MAX_GRAPHICS {
+                    return Err(FrameError {
+                        code: Code::Length,
+                        reason: "message graphique trop long",
+                    });
+                }
+                self.graphics.extend_from_slice(data.as_bytes());
+                if !frame.header.flags.more() {
+                    self.graphics_done = Some((kind as u8, std::mem::take(&mut self.graphics)));
+                }
+                0
+            }
             _ => 0,
         };
         Ok(Received {
@@ -125,6 +148,24 @@ impl Session {
     /// The negotiated version, 0 before the `HelloAck`.
     pub fn version(&self) -> u8 {
         self.receiver.version().unwrap_or(0)
+    }
+
+    /// Queues the `Hello` of an RDP session: every version, and what this
+    /// browser decodes (bits of [`ostena_frame::DecoderCapabilities`]).
+    ///
+    /// # Errors
+    ///
+    /// The scheduler is full (`FRM-E012`).
+    pub fn hello_graphics(&mut self, capabilities: u32) -> Result<(), FrameError> {
+        self.push(&Payload::Hello {
+            versions: SUPPORTED_VERSIONS,
+            capabilities,
+        })
+    }
+
+    /// The last complete graphics message (kind, data), once.
+    pub fn take_graphics(&mut self) -> Option<(u8, Vec<u8>)> {
+        self.graphics_done.take()
     }
 }
 
@@ -210,6 +251,60 @@ impl Client {
     /// The negotiated version, 0 before the `HelloAck`.
     pub fn version(&self) -> u8 {
         self.session.version()
+    }
+
+    /// Queues the `Hello` of an RDP session with the decoder capabilities.
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    #[wasm_bindgen(js_name = helloGraphics)]
+    pub fn hello_graphics(&mut self, capabilities: u32) -> Result<(), String> {
+        self.session.hello_graphics(capabilities).map_err(code)
+    }
+
+    /// The last complete bitmap update received, or `undefined`.
+    #[wasm_bindgen(js_name = takeBitmap)]
+    pub fn take_bitmap(&mut self) -> Option<Vec<u8>> {
+        match self.session.take_graphics() {
+            Some((kind, data)) if kind == ostena_frame::GraphicsKind::Bitmap as u8 => Some(data),
+            _ => None,
+        }
+    }
+}
+
+/// The screen of an RDP session painted with bitmaps (tile fallback).
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct RdpScreen {
+    screen: rdp::Screen,
+}
+
+#[wasm_bindgen]
+impl RdpScreen {
+    /// A black screen of `width` × `height`.
+    #[wasm_bindgen(constructor)]
+    pub fn new(width: u16, height: u16) -> Self {
+        Self {
+            screen: rdp::Screen::new(width, height),
+        }
+    }
+
+    /// Applies a bitmap update; returns the number of rectangles drawn.
+    ///
+    /// # Errors
+    ///
+    /// The update is refused: the portal closes the session.
+    pub fn apply(&mut self, update: &[u8]) -> Result<u32, String> {
+        self.screen
+            .apply_update(update)
+            .map(|d| u32::try_from(d.len()).unwrap_or(u32::MAX))
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    /// The RGBA pixels, top-down, for an `ImageData`.
+    pub fn rgba(&self) -> Vec<u8> {
+        self.screen.rgba().to_vec()
     }
 }
 
