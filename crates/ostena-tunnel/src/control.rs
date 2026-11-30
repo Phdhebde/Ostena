@@ -211,6 +211,13 @@ pub enum CoreMessage {
         /// base64url): required for SSH, absent otherwise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_p256_public: Option<String>,
+        /// RDP parameters of the session (ADR-0019: account, DNS name of
+        /// the target, pinned fingerprint, mode, desktop size): a JSON
+        /// object, required for RDP, absent otherwise. Its fields are
+        /// checked by the RDP driver of the agent, which refuses unknown
+        /// ones.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rdp: Option<serde_json::Value>,
     },
     /// The session is refused.
     SessionRefused {
@@ -484,6 +491,29 @@ impl GrantKey {
     }
 }
 
+/// Longest RDP parameters, serialized (a target profile and a licence
+/// included).
+pub const MAX_RDP_PARAMS: usize = 32 * 1024;
+
+/// The RDP parameters of session parameters: a bounded JSON object for RDP,
+/// nothing otherwise.
+fn rdp_session_fields(
+    protocol: SessionProtocol,
+    rdp: Option<&serde_json::Value>,
+) -> Result<(), TunnelError> {
+    match (protocol, rdp) {
+        (SessionProtocol::Rdp, Some(value @ serde_json::Value::Object(_))) => {
+            if serde_json::to_vec(value).map_or(true, |v| v.len() > MAX_RDP_PARAMS) {
+                return Err(invalid("paramètres RDP trop grands"));
+            }
+            Ok(())
+        }
+        (SessionProtocol::Rdp, _) => Err(invalid("rdp (objet) est requis pour RDP")),
+        (_, None) => Ok(()),
+        (_, Some(_)) => Err(invalid("rdp est réservé à RDP")),
+    }
+}
+
 impl CoreMessage {
     /// Checks every value. A policy is compiled as for production: the core
     /// cannot push floor exceptions or unjustified weakenings.
@@ -540,6 +570,7 @@ impl CoreMessage {
                 max_session_secs,
                 account: name,
                 target_p256_public,
+                rdp,
                 ..
             } => {
                 uuid("session_id", session_id)?;
@@ -547,7 +578,8 @@ impl CoreMessage {
                 if *port == 0 || *max_session_secs == 0 {
                     return Err(invalid("port ou durée de session nuls"));
                 }
-                ssh_session_fields(*protocol, name.as_deref(), target_p256_public.as_deref())
+                ssh_session_fields(*protocol, name.as_deref(), target_p256_public.as_deref())?;
+                rdp_session_fields(*protocol, rdp.as_ref())
             }
             Self::SessionRefused { code, message, .. } => {
                 if !is_code(code) {

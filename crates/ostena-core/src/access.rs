@@ -1277,6 +1277,7 @@ pub async fn open_session(
             max_session_secs,
             account: Some(row.account),
             target_p256_public: Some(URL_SAFE_NO_PAD.encode(allowed.target_p256_public)),
+            rdp: None,
         },
         appended,
     })

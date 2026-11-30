@@ -482,6 +482,9 @@ pub struct Session {
     /// SSH only (the browser terminal joins the target with it, as the
     /// native access does).
     pub target_host_key: Option<VerifyingKey>,
+    /// RDP parameters as the core answered them (ADR-0019): for RDP only,
+    /// checked by the RDP driver.
+    pub rdp: Option<serde_json::Value>,
 }
 
 /// A native SSH access, as the agent SSH server authenticated it
@@ -680,6 +683,7 @@ impl Gateway {
                 max_session_secs,
                 account,
                 target_p256_public,
+                rdp,
                 ..
             } => {
                 if !same_protocol(protocol, verified.claims.protocol) {
@@ -714,6 +718,7 @@ impl Gateway {
                         max_session_secs,
                         account: account.clone(),
                         target_host_key,
+                        rdp,
                     },
                     account,
                     target_p256_public,

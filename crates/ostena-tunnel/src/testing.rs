@@ -1242,5 +1242,7 @@ async fn session(
         target_p256_public: ssh
             .and_then(|s| s.1)
             .filter(|_| protocol == SessionProtocol::Ssh),
+        // The test core has no inventory: the RDP driver refuses them.
+        rdp: (protocol == SessionProtocol::Rdp).then(|| serde_json::json!({})),
     }
 }
