@@ -66,6 +66,18 @@ Tout est en big-endian. **Cet en-tête est figé pour toutes les versions** ; se
 
 **Presse-papiers et fichiers dans les deux sens** : le format permet le presse-papiers et le transfert de fichiers dans les deux sens. **Le filtrage selon les droits du grant (presse-papiers vers ou depuis la cible, dépôt ou récupération de fichiers) relève de la couche session, pas de ce crate.** Le décodeur accepte une trame bien formée ; c'est la session qui décide de la transmettre ou de la refuser, selon les droits portés par le grant.
 
+### Types v2 (PR 13, ADR-0019 section 5)
+
+La version 2 ajoute deux types ; l'en-tête ne change pas. Un type v2 reçu dans une trame de version 1 est refusé comme inconnu (`FRM-E004`) : chaque type porte la version qui l'introduit.
+
+| Code | Type | Sens | Charge maximale |
+|---|---|---|---|
+| `0x14` | Acquittement graphique : `FRAME_ACKNOWLEDGE` (trame, profondeur de file, trames décodées) ou `QOE_FRAME_ACKNOWLEDGE` (trame, horodatage, écarts) du navigateur | navigateur → passerelle | 16 o |
+| `0x25` | PDU graphique : nature (EGFX, bitmap), puis PDU décompressées et validées par l'agent (fragmentable) | passerelle → navigateur | 1 o + 16 Kio |
+
+- **Capacités de décodage** : en v2, le champ capacités du Hello porte ce que le navigateur décode (bit 0 : AVC420 par WebCodecs, bit 1 : AVC444, bit 2 : tuiles en WebAssembly) ; un autre bit est refusé (`FRM-E007`). Celui du HelloAck reste réservé (0).
+- **Codes réservés** par la PR 12 pour le terminal web : `0x13`, `0x23`, `0x24`.
+
 ### Fragmentation
 
 - **16 Kio est un maximum, pas une taille fixe.** La taille des fragments est un paramètre de l'émetteur, par exemple 4 Kio sur un lien lent, sans changement de format ; le décodeur accepte toute taille jusqu'à 16 Kio.
