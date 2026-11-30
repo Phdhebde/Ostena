@@ -76,6 +76,11 @@ pub struct CoreIdentityConfig {
     /// 0 to 16, each tied to a directory.
     #[serde(default)]
     pub kerberos: Vec<KerberosRealmConfig>,
+    /// The signing key of the SAML requests of the core (ECDSA P-256,
+    /// PKCS#8 PEM, `ostena ca key new`), required as soon as a provider
+    /// sets `sign_requests`; its public key is given to these providers.
+    #[serde(default)]
+    pub saml_signing_key: Option<KeySource>,
     /// The RADIUS sources of the second factor, 0 to 16, each serving
     /// directories whose users then give a RADIUS code instead of a TOTP
     /// code.
@@ -351,6 +356,12 @@ pub struct SamlSourceConfig {
     /// Clock tolerance, 0 to 300 s.
     #[serde(default = "default_skew")]
     pub clock_skew_secs: u32,
+    /// Signs the requests sent to this provider (`AuthnRequest`,
+    /// `LogoutRequest`, `LogoutResponse`) with
+    /// [`CoreIdentityConfig::saml_signing_key`], for a provider that
+    /// requires it.
+    #[serde(default)]
+    pub sign_requests: bool,
 }
 
 impl SamlSourceConfig {
@@ -745,6 +756,18 @@ pub(crate) fn rules(identity: &CoreIdentityConfig, has_web: bool, out: &mut Vec<
     }
     for i in 0..identity.saml.len() {
         saml_rules(identity, i, out);
+    }
+    for (i, source) in identity.saml.iter().enumerate() {
+        if source.sign_requests && identity.saml_signing_key.is_none() {
+            violation(
+                out,
+                format!(
+                    "core.identity.saml[{i}].sign_requests = true sans \
+                     core.identity.saml_signing_key : les demandes envoyées au fournisseur ne \
+                     pourraient pas être signées."
+                ),
+            );
+        }
     }
     kerberos_rules(identity, out);
     radius_rules(identity, out);

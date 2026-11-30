@@ -20,6 +20,7 @@ pub mod guard;
 pub mod input;
 pub mod pipeline;
 pub mod profile;
+pub mod recording;
 pub mod session;
 pub mod smb;
 pub mod target_sessions;

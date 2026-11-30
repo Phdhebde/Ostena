@@ -698,6 +698,10 @@ pub fn deflate_stored(data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The `SigAlg` of the requests that the core signs: ECDSA P-256 with
+/// SHA-256 (RFC 4051), the signature being `r‖s` (64 bytes).
+pub const SIG_ALG_ECDSA_SHA256: &str = "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256";
+
 /// The HTTP-Redirect URL of `message` (`SAMLRequest` or `SAMLResponse`) to
 /// `endpoint`, unsigned.
 pub fn redirect_url(
@@ -712,6 +716,38 @@ pub fn redirect_url(
         fields.push(("RelayState", r));
     }
     crate::form::url(endpoint, &fields)
+}
+
+/// The HTTP-Redirect URL of `message` to `endpoint`, signed with `key`
+/// (SAML bindings, 3.4.4.1): the signed octets are the query
+/// `field=…[&RelayState=…]&SigAlg=…`, URL-encoded as sent, and the
+/// signature (`r‖s`, base64) follows in `Signature`.
+///
+/// # Errors
+///
+/// When the signature fails ([`CryptoError`](ostena_crypto::CryptoError)).
+pub fn signed_redirect_url(
+    endpoint: &str,
+    field: &str,
+    message: &str,
+    relay_state: Option<&str>,
+    key: &ostena_crypto::p256::SigningKey,
+) -> Result<String, ostena_crypto::CryptoError> {
+    let encoded = STANDARD.encode(deflate_stored(message.as_bytes()));
+    let mut fields = vec![(field, encoded.as_str())];
+    if let Some(r) = relay_state {
+        fields.push(("RelayState", r));
+    }
+    fields.push(("SigAlg", SIG_ALG_ECDSA_SHA256));
+    let signed = crate::form::body(&fields);
+    let signature = STANDARD.encode(key.sign(signed.as_bytes())?.to_bytes());
+    let mut out = String::with_capacity(endpoint.len() + signed.len() + 128);
+    out.push_str(endpoint);
+    out.push(if endpoint.contains('?') { '&' } else { '?' });
+    out.push_str(&signed);
+    out.push_str("&Signature=");
+    crate::form::encode_into(&mut out, &signature);
+    Ok(out)
 }
 
 /// Test messages (tests and feature `testing` only): responses signed as
@@ -1041,6 +1077,43 @@ mod tests {
         assert_eq!(d[0], 0);
         assert_eq!(d.len(), 70_000 + 10);
     }
+
+    /// The signed redirection: the provider verifies the query as sent,
+    /// up to `Signature`, with the public key of the core.
+    #[test]
+    fn signed_redirections_verify_with_the_core_key() {
+        use ostena_crypto::p256::{Signature, SigningKey};
+        let (key, _) = SigningKey::generate().unwrap();
+        let sent = authn_request("_r1", NOW, SP, ACS, "https://idp.test/sso");
+        for (endpoint, relay) in [
+            ("https://idp.test/sso", Some("a b")),
+            ("https://idp.test/sso?wa=1", None),
+        ] {
+            let url = signed_redirect_url(endpoint, "SAMLRequest", &sent, relay, &key).unwrap();
+            let query = url.strip_prefix(endpoint).unwrap();
+            let query = &query[1..];
+            let (signed, _) = query.split_once("&Signature=").unwrap();
+            assert!(signed.starts_with("SAMLRequest="));
+            assert!(signed.ends_with(
+                "&SigAlg=http%3A%2F%2Fwww.w3.org%2F2001%2F04%2Fxmldsig-more%23ecdsa-sha256"
+            ));
+            assert_eq!(relay.is_some(), signed.contains("&RelayState=a%20b&"));
+            let fields = crate::form::parse(query, 1 << 20).unwrap();
+            let raw = &fields.iter().find(|(n, _)| n == "Signature").unwrap().1;
+            assert_eq!(fields.last().unwrap().0, "Signature");
+            let bytes: [u8; 64] = STANDARD.decode(raw).unwrap().try_into().unwrap();
+            let signature_value = Signature::from_bytes(&bytes);
+            key.verifying_key()
+                .verify(signed.as_bytes(), &signature_value)
+                .unwrap();
+            assert!(
+                key.verifying_key()
+                    .verify(query.as_bytes(), &signature_value)
+                    .is_err()
+            );
+        }
+    }
+
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
         /// A signed response with one byte changed, cut, or a slice

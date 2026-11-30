@@ -206,6 +206,8 @@ Les capacités ne changent pas en cours de session ; un navigateur qui se reconn
 
 ### 6. Enregistrement : écrit par le core, à partir du flux relayé
 
+> **Remplacé par l'ADR-0023** (2026-11-30) : l'enregistrement est écrit par l'agent, sur `GraphicsObserver`, et transporté comme un transcript SSH ; le format ci-dessous y est précisé (piste privée exacte, piste H.264 découpée de ses PDU, sceau `transcript.sealed` avec `format`).
+
 Le navigateur reçoit l'image **au travers du core** (ADR-0020). Le core enregistre donc **ce qu'il relaie** : chaque PDU graphique est remise à l'enregistreur avant d'être écrite sur la WebSocket. On ne double pas le flux vidéo sur le tunnel (un flux `Recording` séparé, comme pour SSH, doublerait de 1 à 10 Mbit/s par session le lien montant de l'agent), et ce qui est enregistré est, par construction, ce que l'utilisateur a vu.
 
 - **Échec fermé**, comme l'ADR-0016 : une PDU n'est jamais relayée au navigateur sans avoir été remise à la file de l'enregistreur ; un enregistrement impossible coupe la session.

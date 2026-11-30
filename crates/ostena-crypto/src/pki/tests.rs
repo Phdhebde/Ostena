@@ -253,3 +253,23 @@ proptest::proptest! {
         let _ = certificate_subject(&bytes);
     }
 }
+
+#[test]
+fn self_signed_signing_certificate_carries_the_key() {
+    let (key, pkcs8) = p256::SigningKey::generate().unwrap();
+    let cert = self_signed_signing(&pkcs8, "Ostena SAML", validity()).unwrap();
+    assert!(contains(&cert, b"Ostena SAML"));
+    assert!(contains(&cert, &key.verifying_key().to_bytes()));
+    assert_eq!(
+        certificate_validity(&cert),
+        Some((validity().not_before, validity().not_after))
+    );
+    let pem = pem_certificate(&cert);
+    let keys = crate::assertion::PublicKey::all_from_pem(pem.as_bytes()).unwrap();
+    assert_eq!(keys.len(), 1);
+    assert!(keys[0].fits(crate::assertion::Algorithm::Es256));
+    // No basic constraints: not a CA.
+    assert!(!contains(&cert, &[0x55, 0x1d, 0x13]));
+    let rsa_like = SecretBytes::from(vec![0u8; 16]);
+    assert!(self_signed_signing(&rsa_like, "x", validity()).is_err());
+}
