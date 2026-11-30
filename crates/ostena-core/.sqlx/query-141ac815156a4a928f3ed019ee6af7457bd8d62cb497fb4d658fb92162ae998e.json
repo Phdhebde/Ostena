@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT a.id::text AS \"id!\", a.name AS account, r.name AS resource,\n                      r.ssh_host_p256_public IS NOT NULL AS \"pinned!\"\n               FROM target_account a JOIN resource r ON r.id = a.resource_id\n               WHERE a.id = ANY($1::text[]::uuid[])\n                 AND a.disabled_at IS NULL AND r.disabled_at IS NULL\n                 AND ($2::text IS NULL\n                      OR strpos(lower(a.name || '@' || r.name), lower($2)) > 0)\n               ORDER BY r.name, a.name\n               LIMIT $3",
+  "query": "SELECT a.id::text AS \"id!\", a.name AS account, r.name AS resource,\n                      r.ssh_host_p256_public IS NOT NULL AS \"pinned!\",\n                      r.rdp_port IS NOT NULL AS \"rdp!\"\n               FROM target_account a JOIN resource r ON r.id = a.resource_id\n               WHERE a.id = ANY($1::text[]::uuid[])\n                 AND a.disabled_at IS NULL AND r.disabled_at IS NULL\n                 AND ($2::text IS NULL\n                      OR strpos(lower(a.name || '@' || r.name), lower($2)) > 0)\n               ORDER BY r.name, a.name\n               LIMIT $3",
   "describe": {
     "columns": [
       {
@@ -36,6 +36,12 @@
         "name": "pinned!",
         "type_info": "Bool",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "rdp!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -49,8 +55,9 @@
       null,
       false,
       false,
+      null,
       null
     ]
   },
-  "hash": "fad42960221fd8c1e46ef0c4b5b519e21d558a4b65f0ebd806346cba60a190d6"
+  "hash": "141ac815156a4a928f3ed019ee6af7457bd8d62cb497fb4d658fb92162ae998e"
 }

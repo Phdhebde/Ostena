@@ -1,0 +1,114 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id::text AS \"id!\", gateway_group::text AS \"group!\", host, port,\n                  ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,\n                  rdp_mode\n           FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "group!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "host"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "port",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "port"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "ssh_host_p256_public",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "ssh_host_p256_public"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "rdp_port",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_port"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "rdp_target_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_target_name"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "rdp_certificate_sha256",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_certificate_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "rdp_mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_mode"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "70cff2d46d085b9c72cf4dc96cb7ab3f8190a24d9837fd6278b697e7d089947a"
+}

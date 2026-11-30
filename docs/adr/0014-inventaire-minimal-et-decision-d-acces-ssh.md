@@ -2,6 +2,7 @@
 
 - **Statut** : Accepté. Implémenté dans le lot M1, PR 5b.
 - **Date** : 2026-11-25
+- **Révision** : 2026-11-30, réglages RDP d'une ressource (migration `0016_rdp_targets`, réversible) et `INV-E006` (jalon M2, PR 13c, ADR-0019)
 - **Révision** : 2026-11-27, le droit retenu est choisi par le point de décision des accès, chargé depuis les droits et confirmé dans la transaction (ADR-0022, jalon M2, PR 10b)
 - **Révision** : 2026-11-26, fonctions d'un droit SSH (`--allow`, migration `0008_ssh_functions`, réversible), portées par le grant, `ACC-E010` (jalon M2, PR 4a)
 
@@ -47,7 +48,7 @@ Le but du jalon M1 est un inventaire **minimal**, administré en ligne de comman
 | `user add <nom> --display-name <texte>` | crée un utilisateur |
 | `user list` | utilisateurs et état |
 | `user disable <nom>` | désactive l'utilisateur et révoque ses sessions de connexion |
-| `resource add <nom> --host <hôte> [--port 22] --group <groupe> --host-key <ssh_host_ecdsa_key.pub>` | ajoute une ressource ; la clé d'hôte est lue dans le fichier public de la cible |
+| `resource add <nom> --host <hôte> [--port 22] --group <groupe> --host-key <ssh_host_ecdsa_key.pub>` | ajoute une ressource ; la clé d'hôte est lue dans le fichier public de la cible ; `--rdp-port`, `--rdp-name`, `--rdp-certificate-sha256` et `--rdp-mode` ajoutent les réglages RDP (ADR-0019, section 12), `--host-key` n'étant alors plus exigé |
 | `resource list` | ressources, adresse, groupe, clé épinglée, comptes |
 | `account add --resource <ressource> <compte>` | ajoute un compte |
 | `right grant --user --resource --account --days <1–366> [--max-session-mins 60] [--allow <fonction>]…` | accorde un droit SSH ; `--days` est obligatoire ; `--allow` ajoute une fonction (`transfer`, `port-forwarding`, `agent-forwarding`, `x11-forwarding`), aucune par défaut |
@@ -116,6 +117,7 @@ Un droit porte la liste de ses **fonctions** au-delà du terminal et des command
 | `INV-E003` | compte inconnu sur la ressource |
 | `INV-E004` | clé d'hôte de la cible non épinglée |
 | `INV-E005` | aucun nom d'hôte SSH pour le groupe : pas de certificat d'hôte |
+| `INV-E006` | ressource sans réglages RDP (ADR-0019) |
 | `CORE-E012` | requête d'administration invalide |
 | `CFG-V016` | deux clés du core ont la même source (ADR-0003) |
 

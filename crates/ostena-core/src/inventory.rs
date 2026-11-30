@@ -8,6 +8,7 @@
 //! user, as for the agent commands.
 
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
+use ostena_common::api::portal::{RdpMode, ResourceRdp, is_sha256_hex};
 use ostena_common::api::web::Role;
 use ostena_common::config::Mode;
 use ostena_common::config::scope::PolicySpec;
@@ -625,14 +626,91 @@ pub struct ResourceRow {
     pub name: String,
     /// Target host.
     pub host: String,
-    /// Target port.
+    /// Target port (SSH).
     pub port: u16,
     /// Name of its gateway group.
     pub group: String,
     /// Its SSH host key is pinned.
     pub host_key_pinned: bool,
+    /// Its RDP settings, when it is served by RDP (ADR-0019).
+    pub rdp: Option<ResourceRdp>,
     /// Its accounts, by name.
     pub accounts: Vec<String>,
+}
+
+/// The RDP settings of a resource (ADR-0019), checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RdpSettings {
+    /// RDP port.
+    pub port: u16,
+    /// DNS name of the target.
+    pub target_name: Option<String>,
+    /// Pinned SHA-256 of the DER certificate of the target.
+    pub certificate_sha256: Option<[u8; 32]>,
+    /// Authentication mode.
+    pub mode: RdpMode,
+}
+
+impl RdpSettings {
+    /// The settings of `rdp`, checked.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Invalid`].
+    pub fn of(rdp: &ResourceRdp) -> Result<Self, CoreError> {
+        rdp.check()
+            .map_err(|e| invalid(format!("réglages RDP : {e}")))?;
+        let certificate_sha256 = match &rdp.certificate_sha256 {
+            None => None,
+            Some(hex) => Some(sha256_of_hex(hex).ok_or_else(|| {
+                invalid("empreinte du certificat : SHA-256 en hexadécimal minuscule attendu")
+            })?),
+        };
+        Ok(Self {
+            port: rdp.port,
+            target_name: rdp.target_name.clone(),
+            certificate_sha256,
+            mode: rdp.mode,
+        })
+    }
+}
+
+/// 32 bytes from 64 lower-case hexadecimal characters.
+fn sha256_of_hex(hex: &str) -> Option<[u8; 32]> {
+    if !is_sha256_hex(hex) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (byte, pair) in out.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Lower-case hexadecimal of a SHA-256.
+fn hex_of(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::with_capacity(64), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+/// A new resource: its SSH host key, its RDP settings, or both.
+#[derive(Debug, Clone, Copy)]
+pub struct NewTarget<'a> {
+    /// Name, as users type it.
+    pub name: &'a str,
+    /// Target host.
+    pub host: &'a str,
+    /// SSH port.
+    pub port: u16,
+    /// Gateway group.
+    pub group: &'a str,
+    /// The pinned SSH host key of the target.
+    pub ssh_host_key: Option<&'a VerifyingKey>,
+    /// The RDP settings of the target.
+    pub rdp: Option<&'a RdpSettings>,
 }
 
 /// Adds a resource reached through the agents of the group `group`, with
@@ -651,58 +729,97 @@ pub async fn add_resource(
     group: &str,
     ssh_host_key: &VerifyingKey,
 ) -> Result<Uuid, CoreError> {
-    add_resource_by(pool, Admin::Database, name, host, port, group, ssh_host_key).await
+    add_resource_by(
+        pool,
+        Admin::Database,
+        &NewTarget {
+            name,
+            host,
+            port,
+            group,
+            ssh_host_key: Some(ssh_host_key),
+            rdp: None,
+        },
+    )
+    .await
 }
 
-/// [`add_resource`], made by `by`.
+/// Adds `target`, made by `by`: with its SSH host key, its RDP settings
+/// (ADR-0019), or both.
 ///
 /// # Errors
 ///
-/// As [`add_resource`].
+/// As [`add_resource`]; [`CoreError::Invalid`] without SSH host key nor RDP
+/// settings.
 pub async fn add_resource_by(
     pool: &PgPool,
     by: Admin,
-    name: &str,
-    host: &str,
-    port: u16,
-    group: &str,
-    ssh_host_key: &VerifyingKey,
+    target: &NewTarget<'_>,
 ) -> Result<Uuid, CoreError> {
+    let NewTarget {
+        name,
+        host,
+        port,
+        group,
+        ssh_host_key,
+        rdp,
+    } = *target;
     if !is_resource_name(name) {
         return Err(invalid(
             "nom de ressource : [a-z0-9][a-z0-9.-]{0,62} attendu",
         ));
     }
     ostena_scope::parse_host(host).map_err(|e| invalid(format!("hôte : {e}")))?;
-    if port == 0 {
+    if port == 0 || rdp.is_some_and(|r| r.port == 0) {
         return Err(invalid("port nul"));
+    }
+    if ssh_host_key.is_none() && rdp.is_none() {
+        return Err(invalid(
+            "une ressource a une clé d'hôte SSH, des réglages RDP, ou les deux",
+        ));
     }
     let id = new_id()?;
     let mut tx = pool.begin().await?;
     let actor = by.actor(&mut tx).await?;
     let group_id = group_id(&mut tx, group).await?;
     sqlx::query!(
-        "INSERT INTO resource (id, name, host, port, ssh_host_p256_public, gateway_group)
-         VALUES ($1::text::uuid, $2, $3, $4, $5, $6::text::uuid)",
+        "INSERT INTO resource (id, name, host, port, ssh_host_p256_public, gateway_group,
+                               rdp_port, rdp_target_name, rdp_certificate_sha256, rdp_mode)
+         VALUES ($1::text::uuid, $2, $3, $4, $5, $6::text::uuid, $7, $8, $9, $10)",
         id.to_string(),
         name,
         host,
         i32::from(port),
-        &ssh_host_key.to_bytes()[..],
+        ssh_host_key.map(|k| k.to_bytes().to_vec()),
         group_id.to_string(),
+        rdp.map(|r| i32::from(r.port)),
+        rdp.and_then(|r| r.target_name.as_deref()),
+        rdp.and_then(|r| r.certificate_sha256).map(|c| c.to_vec()),
+        rdp.map(|r| r.mode.as_str()),
     )
     .execute(&mut *tx)
     .await
     .map_err(unique("cette ressource"))?;
-    let event = by
+    let mut event = by
         .event(EventKind::ResourceCreated, actor)
         .uuid(field::RESOURCE_ID, id.to_bytes())
         .text(field::NAME, name)
         .text(field::HOST, truncate(host))
         .u64(field::PORT, u64::from(port))
         .uuid(field::GROUP_ID, group_id.to_bytes());
+    if let Some(rdp) = rdp {
+        event = event
+            .u64(field::RDP_PORT, u64::from(rdp.port))
+            .text(field::RDP_MODE, rdp.mode.as_str());
+        if let Some(name) = &rdp.target_name {
+            event = event.text(field::RDP_TARGET_NAME, truncate(name));
+        }
+        if let Some(fp) = rdp.certificate_sha256 {
+            event = event.bytes(field::CERTIFICATE_SHA256, fp);
+        }
+    }
     commit_granting(tx, event).await?;
-    tracing::info!(event = "resource.created", resource = %id, name);
+    tracing::info!(event = "resource.created", resource = %id, name, rdp = rdp.is_some());
     Ok(id)
 }
 
@@ -770,6 +887,7 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
     let rows = sqlx::query!(
         r#"SELECT r.id::text AS "id!", r.name, r.host, r.port, g.name AS "group!",
                   r.ssh_host_p256_public IS NOT NULL AS "pinned!",
+                  r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,
                   coalesce(array_agg(a.name ORDER BY a.name)
                            FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),
                            '{}') AS "accounts!"
@@ -789,6 +907,15 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                 port: u16::try_from(r.port).unwrap_or(0),
                 group: r.group,
                 host_key_pinned: r.pinned,
+                rdp: match (r.rdp_port, r.rdp_mode.as_deref().and_then(RdpMode::parse)) {
+                    (Some(port), Some(mode)) => Some(ResourceRdp {
+                        port: u16::try_from(port).unwrap_or(0),
+                        target_name: r.rdp_target_name,
+                        certificate_sha256: r.rdp_certificate_sha256.as_deref().map(hex_of),
+                        mode,
+                    }),
+                    _ => None,
+                },
                 accounts: r.accounts,
             })
         })

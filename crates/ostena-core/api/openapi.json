@@ -2208,11 +2208,13 @@
       "AccessProtocol": {
         "type": "string",
         "enum": [
-          "ssh"
+          "ssh",
+          "rdp"
         ],
-        "description": "Protocole demandé ; RDP viendra avec l'affichage de la PR 13.",
+        "description": "Protocole demandé : terminal SSH, ou bureau RDP servi par un agent Windows (ADR-0019).",
         "examples": [
-          "ssh"
+          "ssh",
+          "rdp"
         ]
       },
       "AccessRequest": {
@@ -2221,7 +2223,8 @@
         "required": [
           "resource",
           "account",
-          "protocol"
+          "protocol",
+          "desktop"
         ],
         "properties": {
           "resource": {
@@ -2237,15 +2240,37 @@
           },
           "protocol": {
             "$ref": "#/components/schemas/AccessProtocol"
+          },
+          "desktop": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Desktop"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exigé pour RDP, null pour SSH."
           }
         },
         "examples": [
           {
             "resource": "srv-web-01",
             "account": "root",
-            "protocol": "ssh"
+            "protocol": "ssh",
+            "desktop": null
+          },
+          {
+            "resource": "win-lab01",
+            "account": "CORP\\adm",
+            "protocol": "rdp",
+            "desktop": {
+              "width": 1280,
+              "height": 720
+            }
           }
-        ]
+        ],
+        "description": "Le bureau (`desktop`) est exigé pour RDP et refusé pour SSH."
       },
       "AccessGrant": {
         "type": "object",
@@ -3208,7 +3233,8 @@
           "port",
           "group",
           "host_key_pinned",
-          "accounts"
+          "accounts",
+          "rdp"
         ],
         "properties": {
           "name": {
@@ -3241,6 +3267,17 @@
               "maxLength": 256
             },
             "description": "Triés par nom."
+          },
+          "rdp": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResourceRdp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Réglages RDP ; null pour une cible sans RDP."
           }
         },
         "examples": [
@@ -3253,7 +3290,24 @@
             "accounts": [
               "admin",
               "root"
-            ]
+            ],
+            "rdp": null
+          },
+          {
+            "name": "win-lab01",
+            "host": "10.0.0.31",
+            "port": 22,
+            "group": "lab",
+            "host_key_pinned": false,
+            "accounts": [
+              "CORP\\adm"
+            ],
+            "rdp": {
+              "port": 3389,
+              "target_name": "win-lab01.corp.example",
+              "certificate_sha256": null,
+              "mode": "restricted_admin"
+            }
           }
         ]
       },
@@ -3338,7 +3392,8 @@
                 "host_key_pinned": true,
                 "accounts": [
                   "root"
-                ]
+                ],
+                "rdp": null
               }
             ],
             "account_groups": [
@@ -3364,7 +3419,8 @@
           "host",
           "port",
           "group",
-          "ssh_host_key"
+          "ssh_host_key",
+          "rdp"
         ],
         "properties": {
           "name": {
@@ -3380,17 +3436,32 @@
           "port": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 65535
+            "maximum": 65535,
+            "description": "Port SSH de la cible."
           },
           "group": {
             "type": "string",
             "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
           },
           "ssh_host_key": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "minLength": 1,
             "maxLength": 1024,
-            "description": "Ligne de clé publique OpenSSH ecdsa-sha2-nistp256."
+            "description": "Ligne de clé publique OpenSSH ecdsa-sha2-nistp256 ; null pour une cible sans SSH."
+          },
+          "rdp": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResourceRdp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Réglages RDP ; null pour une cible sans RDP."
           }
         },
         "examples": [
@@ -3399,9 +3470,24 @@
             "host": "10.0.0.22",
             "port": 22,
             "group": "lab",
-            "ssh_host_key": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEXAMPLE= root@srv-lab02"
+            "ssh_host_key": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEXAMPLE= root@srv-lab02",
+            "rdp": null
+          },
+          {
+            "name": "win-lab01",
+            "host": "10.0.0.31",
+            "port": 22,
+            "group": "lab",
+            "rdp": {
+              "port": 3389,
+              "target_name": "win-lab01.corp.example",
+              "mode": "restricted_admin",
+              "certificate_sha256": null
+            },
+            "ssh_host_key": null
           }
-        ]
+        ],
+        "description": "Une clé d'hôte SSH, des réglages RDP, ou les deux."
       },
       "NewAccountGroup": {
         "type": "object",
@@ -3466,6 +3552,98 @@
         "examples": [
           {
             "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70"
+          }
+        ]
+      },
+      "Desktop": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "width",
+          "height"
+        ],
+        "properties": {
+          "width": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 8192
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 8192
+          }
+        },
+        "description": "Taille du bureau RDP demandée : celle de la visionneuse du portail, en pixels.",
+        "examples": [
+          {
+            "width": 1280,
+            "height": 720
+          }
+        ]
+      },
+      "RdpMode": {
+        "type": "string",
+        "enum": [
+          "delegation",
+          "restricted_admin"
+        ],
+        "description": "Authentification de l'agent sur la cible RDP : délégation du mot de passe du compte, ou Restricted Admin (aucun mot de passe ne parvient à la cible).",
+        "examples": [
+          "delegation",
+          "restricted_admin"
+        ]
+      },
+      "ResourceRdp": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "port",
+          "target_name",
+          "certificate_sha256",
+          "mode"
+        ],
+        "properties": {
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "target_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$",
+            "description": "Nom DNS de la cible (Kerberos, nom TLS, fermeture des sessions Windows) ; null pour une cible connue par sa seule adresse, sans Kerberos."
+          },
+          "certificate_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 du certificat DER de la cible, épinglé ; null quand les agents valident par PKI."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/RdpMode"
+          }
+        },
+        "description": "Réglages RDP d'une ressource (ADR-0019).",
+        "examples": [
+          {
+            "port": 3389,
+            "target_name": "win-lab01.corp.example",
+            "mode": "restricted_admin",
+            "certificate_sha256": null
+          },
+          {
+            "port": 3389,
+            "target_name": null,
+            "certificate_sha256": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+            "mode": "delegation"
           }
         ]
       },

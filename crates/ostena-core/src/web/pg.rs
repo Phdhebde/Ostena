@@ -17,7 +17,7 @@ use std::sync::Arc;
 use hyper::StatusCode;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, user_code_from};
-use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView};
+use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView, Protocol};
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem, LoginSessionList,
     MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest, Role,
@@ -924,6 +924,11 @@ impl WebBackend for PgWebBackend {
             login_session: session.login_session,
             account: request.account,
             resource: request.resource,
+            protocol: match request.protocol {
+                AccessProtocol::Ssh => Protocol::Ssh,
+                AccessProtocol::Rdp => Protocol::Rdp,
+            },
+            desktop: request.desktop,
             client_address: peer.to_string(),
         };
         let decided = match &self.access {
@@ -969,7 +974,7 @@ impl WebBackend for PgWebBackend {
                     grant: issued.grant,
                     resource: request_of.resource,
                     account: request_of.account,
-                    protocol: AccessProtocol::Ssh,
+                    protocol: request.protocol,
                     expires_at: issued.content.expires_at,
                     max_session_secs: issued.content.claims.max_session_secs,
                 })

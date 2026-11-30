@@ -12,6 +12,7 @@
 - **Révision** : 2026-11-27, demande d'accès du portail : `access.web_granted` (accordant), `access.web_refused` (au mieux) (jalon M2, PR 8b, ADR-0020)
 - **Révision** : 2026-11-30, autorisation de poste : `device.requested` et `device.approved` (accordants), `device.denied` (protecteur), champ `device_request` (jalon M2, PR 15b, ADR-0021)
 - **Révision** : 2026-11-27, passerelle du portail : `gateway.opened` (accordant), `gateway.refused` et `gateway.closed` (au mieux) (jalon M2, PR 8b, ADR-0020)
+- **Révision** : 2026-11-30, cibles RDP : champs `rdp_port`, `rdp_mode` et `rdp_target_name` de `resource.created` (avec `certificate_sha256`), champ `protocol` de `access.web_granted` et `access.web_refused` (jalon M2, PR 13c, ADR-0019)
 - **Révision** : 2026-11-30, Kerberos du portail : champ `enctype` de `login.succeeded` (type du ticket, écart AES-SHA1 de l'ADR-0009 visible connexion par connexion)
 
 ## Contexte

@@ -22,12 +22,14 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
+use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode};
+use ostena_common::api::web::Desktop;
 use ostena_grant::{
     Binding, Claims, GatewayGroupId, Grant, Protocol, ResourceId, Rights, SignedGrant, SubjectId,
     Verifier,
 };
 use ostena_tunnel::Uuid;
-use ostena_tunnel::control::{CoreMessage, SessionProtocol};
+use ostena_tunnel::control::{CoreMessage, RdpTargetParams, SessionProtocol};
 use sqlx::PgPool;
 
 use crate::audit::{self, Appended, Tx};
@@ -103,6 +105,7 @@ pub fn label(code: &str) -> &'static str {
         ACCOUNT_UNKNOWN => "compte inconnu sur la ressource",
         HOST_KEY_MISSING => "clé d'hôte de la cible non épinglée",
         NO_HOST_NAME => "aucun nom d'hôte SSH pour le groupe",
+        RDP_NOT_CONFIGURED => "ressource non servie par RDP",
         RATE_LIMITED => "trop de demandes de cet agent",
         FUNCTIONS_REDUCED => "fonctions du droit réduites depuis le grant",
         NO_AGENT => "aucun agent du groupe joignable",
@@ -154,6 +157,8 @@ pub const ACCOUNT_UNKNOWN: &str = "INV-E003";
 pub const HOST_KEY_MISSING: &str = "INV-E004";
 /// `INV-E005`: no SSH host name for the group (no host certificate).
 pub const NO_HOST_NAME: &str = "INV-E005";
+/// `INV-E006`: the resource has no RDP settings (ADR-0019).
+pub const RDP_NOT_CONFIGURED: &str = "INV-E006";
 
 /// What an agent asks for a native SSH user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,10 +194,10 @@ pub struct Allowed {
     pub account: Uuid,
     /// Target host.
     pub host: String,
-    /// Target port.
+    /// Target port, for the protocol asked.
     pub port: u16,
-    /// Pinned host key of the target.
-    pub target_p256_public: [u8; 65],
+    /// What the agent needs of the target, for the protocol asked.
+    pub target: Target,
     /// Longest session the right allows now: its maximum, and no later
     /// than its end.
     pub max_session_secs: u32,
@@ -217,6 +222,35 @@ impl Allowed {
             Some(rule) => event.uuid(field::RESTRICTED_BY, rule.to_bytes()),
             None => event,
         }
+    }
+}
+
+/// What the agent needs of a target, by protocol.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// SSH: the pinned host key of the target.
+    Ssh {
+        /// Uncompressed SEC1 point.
+        host_p256_public: [u8; 65],
+    },
+    /// RDP (ADR-0019).
+    Rdp {
+        /// DNS name of the target.
+        target_name: Option<String>,
+        /// Pinned SHA-256 of its certificate.
+        certificate_sha256: Option<[u8; 32]>,
+        /// Authentication mode.
+        mode: RdpMode,
+    },
+}
+
+/// The protocol of the access policy (ADR-0022) for `protocol`.
+const fn policy_protocol(protocol: AccessProtocol) -> PolicyProtocol {
+    match protocol {
+        AccessProtocol::Ssh => PolicyProtocol::Ssh,
+        AccessProtocol::Rdp => PolicyProtocol::Rdp,
+        AccessProtocol::Vnc => PolicyProtocol::Vnc,
+        AccessProtocol::Web => PolicyProtocol::Web,
     }
 }
 
@@ -270,12 +304,14 @@ async fn allowed(
     resource: &str,
     account: &str,
     group: Option<Uuid>,
+    protocol: AccessProtocol,
     wanted: Functions,
     now: u64,
 ) -> Result<Allowed, Refusal> {
     let Some(r) = sqlx::query!(
         r#"SELECT id::text AS "id!", gateway_group::text AS "group!", host, port,
-                  ssh_host_p256_public
+                  ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,
+                  rdp_mode
            FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE"#,
         resource,
     )
@@ -301,15 +337,18 @@ async fn allowed(
             ),
         ));
     }
-    let Some(target_p256_public) = r
-        .ssh_host_p256_public
-        .and_then(|k| <[u8; 65]>::try_from(k.as_slice()).ok())
-    else {
-        return Err(Refusal::new(
-            HOST_KEY_MISSING,
-            format!("clé d'hôte de « {resource} » non épinglée"),
-        ));
-    };
+    let (port, target) = target_of(
+        protocol,
+        resource,
+        r.port,
+        r.ssh_host_p256_public,
+        TargetRdp {
+            port: r.rdp_port,
+            target_name: r.rdp_target_name,
+            certificate_sha256: r.rdp_certificate_sha256,
+            mode: r.rdp_mode,
+        },
+    )?;
     let Some(account_id) = sqlx::query_scalar!(
         r#"SELECT id::text AS "id!" FROM target_account
            WHERE resource_id = $1::text::uuid AND name = $2 AND disabled_at IS NULL FOR SHARE"#,
@@ -334,6 +373,7 @@ async fn allowed(
         pool,
         user,
         account_uuid,
+        protocol,
         wanted,
         now,
         &format!("{}@{resource}", truncate(account)),
@@ -350,12 +390,68 @@ async fn allowed(
         group: resource_group,
         account: account_uuid,
         host: r.host,
-        port: u16::try_from(r.port).unwrap_or(0),
-        target_p256_public,
+        port: u16::try_from(port).unwrap_or(0),
+        target,
         max_session_secs: u32::try_from(max).unwrap_or(u32::MAX),
         functions: right.functions,
         pdp_version: right.pdp_version,
     })
+}
+
+/// The RDP columns of a resource, as read.
+struct TargetRdp {
+    port: Option<i32>,
+    target_name: Option<String>,
+    certificate_sha256: Option<Vec<u8>>,
+    mode: Option<String>,
+}
+
+/// The port and what the agent needs of `resource` for `protocol`: the
+/// pinned SSH host key (`INV-E004` without), or the RDP settings
+/// (`INV-E006` without).
+fn target_of(
+    protocol: AccessProtocol,
+    resource: &str,
+    port: i32,
+    ssh_host_p256_public: Option<Vec<u8>>,
+    rdp: TargetRdp,
+) -> Result<(i32, Target), Refusal> {
+    match protocol {
+        AccessProtocol::Ssh => {
+            let Some(host_p256_public) =
+                ssh_host_p256_public.and_then(|k| <[u8; 65]>::try_from(k.as_slice()).ok())
+            else {
+                return Err(Refusal::new(
+                    HOST_KEY_MISSING,
+                    format!("clé d'hôte de « {resource} » non épinglée"),
+                ));
+            };
+            Ok((port, Target::Ssh { host_p256_public }))
+        }
+        AccessProtocol::Rdp => {
+            let (Some(port), Some(mode)) = (rdp.port, rdp.mode.as_deref().and_then(RdpMode::parse))
+            else {
+                return Err(Refusal::new(
+                    RDP_NOT_CONFIGURED,
+                    format!("« {resource} » sans réglages RDP"),
+                ));
+            };
+            Ok((
+                port,
+                Target::Rdp {
+                    target_name: rdp.target_name,
+                    certificate_sha256: rdp
+                        .certificate_sha256
+                        .and_then(|c| <[u8; 32]>::try_from(c.as_slice()).ok()),
+                    mode,
+                },
+            ))
+        }
+        AccessProtocol::Vnc | AccessProtocol::Web => Err(Refusal::new(
+            GRANT_UNKNOWN,
+            format!("protocole {} non servi", protocol.as_str()),
+        )),
+    }
 }
 
 /// The rule the decision point retained, confirmed in the database.
@@ -379,7 +475,7 @@ enum Confirmed {
 }
 
 /// The decision of the access policy (ADR-0022) for `user` on `account`
-/// with SSH, confirmed in `tx`: the version of the policy in the database
+/// with `protocol`, confirmed in `tx`: the version of the policy in the database
 /// is read with `FOR SHARE` and must be the one that decided. A change of
 /// the rules raises it, so it waits for the grant, then the next decision
 /// sees it. A policy behind the database is reloaded once and asked again,
@@ -391,6 +487,7 @@ async fn decided(
     pool: &PgPool,
     user: Uuid,
     account: Uuid,
+    protocol: AccessProtocol,
     wanted: Functions,
     now: u64,
     target: &str,
@@ -398,7 +495,7 @@ async fn decided(
     let request = Request {
         user: UserId(policy::id128(user)),
         account: AccountId(policy::id128(account)),
-        protocol: PolicyProtocol::Ssh,
+        protocol: policy_protocol(protocol),
         wanted: policy::functions(wanted),
         now,
     };
@@ -409,7 +506,7 @@ async fn decided(
     let mut reloaded = false;
     loop {
         let decision = policies.decide(&request);
-        match confirm(tx, decision, stored, user, target).await? {
+        match confirm(tx, decision, stored, user, protocol, target).await? {
             Confirmed::Right(right) => return Ok(right),
             Confirmed::Refused(refusal) => return Err(refusal),
             Confirmed::Stale if !reloaded => {
@@ -436,8 +533,10 @@ async fn confirm(
     decision: Decision,
     stored: u64,
     user: Uuid,
+    protocol: AccessProtocol,
     target: &str,
 ) -> Result<Confirmed, Refusal> {
+    let name = protocol.as_str().to_uppercase();
     // Another version than the one of the database: the policy in place is
     // behind (or ahead of a change rolled back), or there is none.
     if decision.version() != Some(stored) {
@@ -468,7 +567,7 @@ async fn confirm(
             Refusal::new(
                 NO_RIGHT,
                 format!(
-                    "{} : aucun droit SSH valide de {user} sur « {target} »",
+                    "{} : aucun droit {name} valide de {user} sur « {target} »",
                     d.code.as_str()
                 ),
             )
@@ -479,7 +578,7 @@ async fn confirm(
             Refusal::new(
                 POLICY_DENIED,
                 format!(
-                    "{} : accès SSH de {user} sur « {target} » interdit par la règle {}",
+                    "{} : accès {name} de {user} sur « {target} » interdit par la règle {}",
                     d.code.as_str(),
                     d.rule
                         .map_or_else(|| "?".to_owned(), |r| policy::uuid_of(r.0).to_string())
@@ -578,6 +677,7 @@ pub async fn check(
                 resource,
                 account,
                 None,
+                AccessProtocol::Ssh,
                 Functions::NONE,
                 now,
             )
@@ -671,6 +771,7 @@ pub async fn ssh_grant(
         &request.resource,
         &request.account,
         Some(group),
+        AccessProtocol::Ssh,
         Functions::NONE,
         now,
     )
@@ -753,8 +854,22 @@ pub struct WebRequest {
     pub account: String,
     /// Resource name.
     pub resource: String,
+    /// The protocol: SSH, or RDP (ADR-0019).
+    pub protocol: AccessProtocol,
+    /// RDP: the size of the desktop of the portal.
+    pub desktop: Option<Desktop>,
     /// Address of the browser.
     pub client_address: String,
+}
+
+/// The protocol of a grant (ADR-0004) for `protocol`.
+const fn grant_protocol(protocol: AccessProtocol) -> Protocol {
+    match protocol {
+        AccessProtocol::Ssh => Protocol::Ssh,
+        AccessProtocol::Rdp => Protocol::Rdp,
+        AccessProtocol::Vnc => Protocol::Vnc,
+        AccessProtocol::Web => Protocol::Web,
+    }
 }
 
 /// A grant issued for a browser session.
@@ -776,6 +891,7 @@ fn web_event(kind: EventKind, outcome: Outcome, request: &WebRequest) -> Event {
         .uuid(field::USER_ID, request.subject.to_bytes())
         .uuid(field::LOGIN_SESSION, request.login_session.to_bytes())
         .text(field::CHANNEL, "web")
+        .text(field::PROTOCOL, request.protocol.as_str())
         .text(field::RESOURCE, truncate(&request.resource))
         .text(field::ACCOUNT, truncate(&request.account))
         .text(field::CLIENT_ADDR, truncate(&request.client_address))
@@ -793,8 +909,9 @@ pub fn web_refused_event(request: &WebRequest, refusal: &Refusal) -> Event {
 }
 
 /// Decides `request` at `now` as for native SSH ([`ssh_grant`]): the user,
-/// its login session, the resource, the account and a valid SSH right are
-/// read and locked in one transaction. On success, a grant for the group of
+/// its login session, the resource, the account and a valid right for the
+/// protocol asked (SSH, or RDP with the size of the desktop) are read and
+/// locked in one transaction. On success, a grant for the group of
 /// the resource, bound to the login session and the account, is recorded
 /// by jti with channel `web` and its granting `access.web_granted` record.
 /// `pick` chooses a connected agent of the group: without one, nothing is
@@ -826,11 +943,23 @@ pub async fn web_grant(
         &request.resource,
         &request.account,
         None,
-        // The browser gateway carries no function beyond the terminal yet.
+        request.protocol,
+        // The browser gateway carries no function beyond the session yet.
         Functions::NONE,
         now,
     )
     .await?;
+    // RDP: the size of the desktop is part of the grant (ADR-0019).
+    let desktop = match (request.protocol, request.desktop) {
+        (AccessProtocol::Rdp, Some(d)) => Some(d),
+        (AccessProtocol::Rdp, None) => {
+            return Err(Refusal::new(
+                GRANT_UNKNOWN,
+                "taille du bureau absente d'une demande RDP".to_owned(),
+            ));
+        }
+        _ => None,
+    };
     let group = allowed.group;
     let agent = pick(group).ok_or_else(|| {
         Refusal::new(
@@ -846,7 +975,7 @@ pub async fn web_grant(
         subject: SubjectId::from_bytes(request.subject.to_bytes()),
         resource: ResourceId::from_bytes(allowed.resource.to_bytes()),
         audience: GatewayGroupId::from_bytes(group.to_bytes()),
-        protocol: Protocol::Ssh,
+        protocol: grant_protocol(request.protocol),
         rights: Rights::NONE,
         max_session_secs,
         binding: Binding::of(request.login_session.to_bytes(), &request.account),
@@ -858,9 +987,10 @@ pub async fn web_grant(
     sqlx::query!(
         "INSERT INTO access_grant (jti, login_session_id, right_id, agent_id, gateway_group,
                                    resource_id, account, protocol, max_session_secs,
-                                   issued_at, expires_at, channel, rule_id)
+                                   issued_at, expires_at, channel, rule_id,
+                                   desktop_width, desktop_height)
          VALUES ($1, $2::text::uuid, $3::text::uuid, $4::text::uuid, $5::text::uuid,
-                 $6::text::uuid, $7, 'ssh', $8, $9, $10, 'web', $11::text::uuid)",
+                 $6::text::uuid, $7, $8, $9, $10, $11, 'web', $12::text::uuid, $13, $14)",
         &content.jti.to_bytes()[..],
         request.login_session.to_string(),
         allowed.right.map(|r| r.to_string()),
@@ -868,15 +998,17 @@ pub async fn web_grant(
         group.to_string(),
         allowed.resource.to_string(),
         request.account,
+        request.protocol.as_str(),
         i32::try_from(max_session_secs).unwrap_or(i32::MAX),
         i64_of(content.issued_at),
         i64_of(content.expires_at),
         allowed.right.is_none().then(|| allowed.rule.to_string()),
+        desktop.map(|d| i32::from(d.width)),
+        desktop.map(|d| i32::from(d.height)),
     )
     .execute(&mut *tx)
     .await?;
     let event = web_event(EventKind::AccessWebGranted, Outcome::Success, request)
-        .text(field::PROTOCOL, "ssh")
         .bytes(field::JTI, content.jti.to_bytes())
         .uuid(field::RESOURCE_ID, allowed.resource.to_bytes())
         .uuid(field::GROUP_ID, group.to_bytes())
@@ -1066,21 +1198,27 @@ fn verify(
 }
 
 /// A grant of the registry must not be consumed yet (`GRT-E010`) and must
-/// be for SSH.
-fn unused_ssh_grant(consumed: bool, protocol: &str, checked: &Grant) -> Result<(), Refusal> {
+/// be for SSH, or for RDP from the portal (ADR-0019); returns its protocol.
+fn unused_grant(
+    consumed: bool,
+    protocol: &str,
+    web: bool,
+    checked: &Grant,
+) -> Result<AccessProtocol, Refusal> {
     if consumed {
         return Err(Refusal::new(
             "GRT-E010",
             format!("grant {} déjà consommé", checked.jti),
         ));
     }
-    if protocol != "ssh" {
-        return Err(Refusal::new(
+    match AccessProtocol::parse(protocol) {
+        Some(AccessProtocol::Ssh) => Ok(AccessProtocol::Ssh),
+        Some(AccessProtocol::Rdp) if web => Ok(AccessProtocol::Rdp),
+        _ => Err(Refusal::new(
             GRANT_UNKNOWN,
             format!("grant {} d'un protocole non servi", checked.jti),
-        ));
+        )),
     }
-    Ok(())
 }
 
 /// The right retained at the opening must keep every function of the grant,
@@ -1182,8 +1320,9 @@ pub async fn open_session(
     let Some(row) = sqlx::query!(
         r#"SELECT login_session_id::text AS "login!",
                   resource_id::text AS "resource!", account, protocol, max_session_secs,
-                  consumed_at IS NOT NULL AS "consumed!",
-                  (channel = 'web' AND presented_at IS NULL) AS "unpresented!"
+                  consumed_at IS NOT NULL AS "consumed!", channel = 'web' AS "web!",
+                  (channel = 'web' AND presented_at IS NULL) AS "unpresented!",
+                  desktop_width, desktop_height
            FROM access_grant WHERE jti = $1 AND gateway_group = $2::text::uuid FOR UPDATE"#,
         &jti[..],
         group.to_string(),
@@ -1196,7 +1335,7 @@ pub async fn open_session(
             format!("grant {} non émis par le core pour ce groupe", checked.jti),
         ));
     };
-    unused_ssh_grant(row.consumed, &row.protocol, &checked)?;
+    let protocol = unused_grant(row.consumed, &row.protocol, row.web, &checked)?;
     presented_if_web(row.unpresented, &checked)?;
     let subject = Uuid::from_bytes(checked.claims.subject.to_bytes());
     let login = uuid(&row.login)?;
@@ -1220,6 +1359,7 @@ pub async fn open_session(
         &resource_name,
         &row.account,
         Some(group),
+        protocol,
         functions_of(checked.claims.rights),
         now,
     )
@@ -1251,7 +1391,7 @@ pub async fn open_session(
     .uuid(field::USER_ID, subject.to_bytes())
     .uuid(field::LOGIN_SESSION, login.to_bytes())
     .uuid(field::RESOURCE_ID, allowed.resource.to_bytes())
-    .text(field::PROTOCOL, "ssh")
+    .text(field::PROTOCOL, protocol.as_str())
     .text(field::ACCOUNT, truncate(&row.account))
     .text(field::HOST, truncate(&allowed.host))
     .u64(field::PORT, u64::from(allowed.port))
@@ -1266,21 +1406,86 @@ pub async fn open_session(
     tx.commit()
         .await
         .map_err(|e| Refusal::new("CORE-E010", e.to_string()))?;
+    let params = session_params(
+        request_id,
+        session,
+        allowed,
+        max_session_secs,
+        row.account,
+        (row.desktop_width, row.desktop_height),
+    );
     Ok(Opened {
         session,
-        params: CoreMessage::SessionParams {
+        params,
+        appended,
+    })
+}
+
+/// The session parameters of an opened session (ADR-0008): the pinned host
+/// key for SSH, the RDP part for RDP (ADR-0019).
+fn session_params(
+    request_id: u64,
+    session: Uuid,
+    allowed: Allowed,
+    max_session_secs: u32,
+    account: String,
+    desktop: (Option<i32>, Option<i32>),
+) -> CoreMessage {
+    match allowed.target {
+        Target::Ssh { host_p256_public } => CoreMessage::SessionParams {
             request_id,
             session_id: session.to_string(),
             protocol: SessionProtocol::Ssh,
             host: allowed.host,
             port: allowed.port,
             max_session_secs,
-            account: Some(row.account),
-            target_p256_public: Some(URL_SAFE_NO_PAD.encode(allowed.target_p256_public)),
+            account: Some(account),
+            target_p256_public: Some(URL_SAFE_NO_PAD.encode(host_p256_public)),
             rdp: None,
         },
-        appended,
+        // The account and the target travel in the RDP part, which the
+        // driver of the Windows agent reads (ADR-0019); never a secret.
+        Target::Rdp {
+            target_name,
+            certificate_sha256,
+            mode,
+        } => CoreMessage::SessionParams {
+            request_id,
+            session_id: session.to_string(),
+            protocol: SessionProtocol::Rdp,
+            host: allowed.host,
+            port: allowed.port,
+            max_session_secs,
+            account: None,
+            target_p256_public: None,
+            rdp: Some(
+                RdpTargetParams {
+                    account,
+                    target_name,
+                    certificate_sha256: certificate_sha256.map(hex),
+                    mode,
+                    width: desktop_side(desktop.0),
+                    height: desktop_side(desktop.1),
+                }
+                .to_value(),
+            ),
+        },
+    }
+}
+
+/// Lower-case hexadecimal.
+fn hex(bytes: [u8; 32]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::with_capacity(64), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
     })
+}
+
+/// A side of the desktop of an RDP grant: the database bounds it (200 to
+/// 8192), the agent checks it again.
+fn desktop_side(side: Option<i32>) -> u16 {
+    side.and_then(|s| u16::try_from(s).ok()).unwrap_or(0)
 }
 
 /// Records the end of `session` of `agent` at `closed_at` (never before its

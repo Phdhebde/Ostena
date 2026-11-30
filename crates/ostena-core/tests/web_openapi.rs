@@ -12,10 +12,10 @@ use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, DeviceLookup
 use ostena_common::api::portal::{
     AccessSessionItem, AccessSessionList, AccountGroupItem, AccountGroupMember, Catalog,
     CatalogAccess, CatalogItem, Created, InventoryView, NewAccountGroup, NewResource, Protocol,
-    Recording, ResourceItem, SessionChannel, SessionEnd, parse_account,
+    RdpMode, Recording, ResourceItem, ResourceRdp, SessionChannel, SessionEnd, parse_account,
 };
 use ostena_common::api::web::{
-    AccessGrant, AccessProtocol, AccessRequest, Channel, ErrorBody, LoginSessionItem,
+    AccessGrant, AccessProtocol, AccessRequest, Channel, Desktop, ErrorBody, LoginSessionItem,
     LoginSessionList, LogoutRedirect, NegotiateRequest, ProviderItem, ProviderKind, ProviderList,
     ReauthenticateRequest, RevokeRequest, Role, SecondFactorRequest, SessionInfo, SessionRequest,
     SsoRedirect,
@@ -180,6 +180,29 @@ fn admin_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
             serde_json::to_value(AccountGroupMember::parse(bytes).unwrap()).unwrap()
         }
         "Created" => serde_json::to_value(Created::parse(bytes).unwrap()).unwrap(),
+        "ResourceRdp" => {
+            let rdp: ResourceRdp = serde_json::from_slice(bytes).unwrap();
+            rdp.check().unwrap();
+            serde_json::to_value(rdp).unwrap()
+        }
+        "RdpMode" => {
+            serde_json::to_value(serde_json::from_slice::<RdpMode>(bytes).unwrap()).unwrap()
+        }
+        "Desktop" => {
+            let desktop: Desktop = serde_json::from_slice(bytes).unwrap();
+            // Checked as part of an RDP access request.
+            AccessRequest::parse(
+                &serde_json::to_vec(&AccessRequest {
+                    resource: "win-lab01".to_owned(),
+                    account: "adm".to_owned(),
+                    protocol: AccessProtocol::Rdp,
+                    desktop: Some(desktop),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(desktop).unwrap()
+        }
         _ => return None,
     })
 }
