@@ -2647,7 +2647,8 @@ fn p008_rdp_secrets_through_the_injected_checker() {
     std::fs::write(accounts.join("corp%5cadmin.cred"), b"x").unwrap();
     std::fs::write(accounts.join("notes.txt"), b"x").unwrap();
     let text = format!(
-        "{AGENT}\n[agent.rdp]\naccounts_dir = \"{}\"\n",
+        // A literal string: a Windows path keeps its backslashes.
+        "{AGENT}\n[agent.rdp]\naccounts_dir = '{}'\n",
         accounts.display()
     );
     let path = dir.write(&text);
