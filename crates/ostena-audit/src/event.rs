@@ -383,6 +383,8 @@ pub mod field {
     pub const COMPLETE: &str = "complete";
     /// Whether a sealed file is immutable on disk (write-once storage).
     pub const IMMUTABLE: &str = "immutable";
+    /// Format of a sealed recording file (`mkv`; absent: asciicast).
+    pub const FORMAT: &str = "format";
     /// How a login session is opened: `cli` (`ostena login`) or `web` (the
     /// portal).
     pub const CHANNEL: &str = "channel";
@@ -526,6 +528,7 @@ pub mod field {
         LENGTH,
         COMPLETE,
         IMMUTABLE,
+        FORMAT,
         CHANNEL,
         ROLE,
         SOURCE,
