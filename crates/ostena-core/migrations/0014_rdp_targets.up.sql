@@ -7,7 +7,8 @@
 -- `rdp_certificate_sha256` the pinned SHA-256 of its DER certificate, absent
 -- when the agents validate by PKI; `rdp_mode` delegation of the password or
 -- Restricted Admin. The SSH host key stays optional: a Windows target may
--- have no SSH.
+-- have no SSH. The settings are written with the resource: the service role
+-- gets no new privilege.
 --
 -- A browser grant for RDP carries the size of the desktop the portal asked
 -- for, which the core sends in `session_params`.
@@ -23,9 +24,6 @@ ALTER TABLE resource
         CHECK ((rdp_port IS NULL) = (rdp_mode IS NULL)
                AND (rdp_port IS NOT NULL
                     OR (rdp_target_name IS NULL AND rdp_certificate_sha256 IS NULL)));
-
-GRANT UPDATE (rdp_port, rdp_target_name, rdp_certificate_sha256, rdp_mode)
-    ON resource TO ostena_app;
 
 ALTER TABLE access_grant
     ADD COLUMN desktop_width integer CHECK (desktop_width BETWEEN 200 AND 8192),

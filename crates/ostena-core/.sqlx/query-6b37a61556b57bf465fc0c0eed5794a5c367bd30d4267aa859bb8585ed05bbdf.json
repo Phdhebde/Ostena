@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO access_grant (jti, login_session_id, right_id, agent_id, gateway_group,\n                                   resource_id, account, protocol, max_session_secs,\n                                   issued_at, expires_at, channel, rule_id,\n                                   desktop_width, desktop_height)\n         VALUES ($1, $2::text::uuid, $3::text::uuid, $4::text::uuid, $5::text::uuid,\n                 $6::text::uuid, $7, $8, $9, $10, $11, 'web', $12::text::uuid, $13, $14)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int4",
+        "Int8",
+        "Int8",
+        "Text",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6b37a61556b57bf465fc0c0eed5794a5c367bd30d4267aa859bb8585ed05bbdf"
+}

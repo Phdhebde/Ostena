@@ -1333,3 +1333,214 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
         f.db.drop_database().await;
     });
 }
+
+/// An RDP access of the portal (ADR-0019): a resource with RDP settings and
+/// no SSH key, an access rule for RDP, a grant with the size of the
+/// desktop, and the session parameters the Windows agent reads; never a
+/// secret.
+#[test]
+fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
+    use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode, ResourceRdp};
+    use ostena_common::api::web::Desktop;
+    use ostena_core::inventory::{
+        Admin, NewRule, NewTarget, RdpSettings, RuleEffect, RuleSubject, RuleTarget,
+    };
+    use ostena_tunnel::control::RdpTargetParams;
+
+    block_on(async {
+        let Some(f) = fixture("an_rdp_access_of_the_portal_carries_the_rdp_parameters").await
+        else {
+            return;
+        };
+        let fingerprint = "ab".repeat(32);
+        let rdp = RdpSettings::of(&ResourceRdp {
+            port: 3389,
+            target_name: Some("win-lab01.corp.example".into()),
+            certificate_sha256: Some(fingerprint.clone()),
+            mode: RdpMode::RestrictedAdmin,
+        })
+        .unwrap();
+        inventory::add_resource_by(
+            &f.pool,
+            Admin::Database,
+            &NewTarget {
+                name: "win-lab01",
+                host: "10.20.0.9",
+                port: 22,
+                group: "lab",
+                ssh_host_key: None,
+                rdp: Some(&rdp),
+            },
+        )
+        .await
+        .unwrap();
+        // Neither SSH key nor RDP: refused.
+        assert!(
+            inventory::add_resource_by(
+                &f.pool,
+                Admin::Database,
+                &NewTarget {
+                    name: "bare",
+                    host: "10.20.0.10",
+                    port: 22,
+                    group: "lab",
+                    ssh_host_key: None,
+                    rdp: None,
+                },
+            )
+            .await
+            .is_err()
+        );
+        inventory::add_account(&f.pool, "win-lab01", r"CORP\adm")
+            .await
+            .unwrap();
+        let listed = inventory::list_resources(&f.pool).await.unwrap();
+        let win = listed.iter().find(|r| r.name == "win-lab01").unwrap();
+        assert!(!win.host_key_pinned);
+        assert_eq!(
+            win.rdp.as_ref().unwrap().certificate_sha256.as_deref(),
+            Some(fingerprint.as_str())
+        );
+        let text = |record: &Record, name: &str| match record.field(name) {
+            Some(ostena_audit::Value::Text(t)) => t.clone(),
+            other => panic!("{name} : {other:?}"),
+        };
+        let record = last_record(&f.pool, "resource.created").await;
+        assert_eq!(text(&record, "rdp_mode"), "restricted_admin");
+        assert_eq!(text(&record, "rdp_target_name"), "win-lab01.corp.example");
+
+        let request = |resource: &str, protocol, desktop| access::WebRequest {
+            subject: f.user,
+            login_session: f.login,
+            account: r"CORP\adm".into(),
+            resource: resource.into(),
+            protocol,
+            desktop,
+            client_address: "192.0.2.7:443".into(),
+        };
+        let desktop = Some(Desktop {
+            width: 1280,
+            height: 720,
+        });
+        let web_grant = |r: access::WebRequest| {
+            let f = &f;
+            async move {
+                access::web_grant(
+                    &f.pool,
+                    &f.policies,
+                    &f.authority,
+                    &r,
+                    |_| Some(AGENT),
+                    now(),
+                )
+                .await
+            }
+        };
+        // No rule for RDP yet.
+        let refused = web_grant(request("win-lab01", AccessProtocol::Rdp, desktop))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "ACC-E006");
+        inventory::create_rule(
+            &f.pool,
+            &NewRule {
+                subject: RuleSubject::User("alice"),
+                target: RuleTarget::Account {
+                    resource: "win-lab01",
+                    account: r"CORP\adm",
+                },
+                protocols: vec![ostena_policy::Protocol::Rdp],
+                effect: RuleEffect::Allow {
+                    functions: Functions::NONE,
+                    max_session_secs: 1800,
+                },
+                valid_until: Some(now() + 86_400),
+            },
+        )
+        .await
+        .unwrap();
+        // RDP on a resource without RDP settings; SSH on a resource without
+        // SSH key; RDP without the size of the desktop.
+        let mut no_rdp = request("srv-lab01", AccessProtocol::Rdp, desktop);
+        no_rdp.account = "root".into();
+        assert_eq!(web_grant(no_rdp).await.unwrap_err().code, "INV-E006");
+        assert_eq!(
+            web_grant(request("win-lab01", AccessProtocol::Ssh, None))
+                .await
+                .unwrap_err()
+                .code,
+            "INV-E004"
+        );
+        assert!(
+            web_grant(request("win-lab01", AccessProtocol::Rdp, None))
+                .await
+                .is_err()
+        );
+
+        let issued = web_grant(request("win-lab01", AccessProtocol::Rdp, desktop))
+            .await
+            .unwrap();
+        assert_eq!(issued.content.claims.protocol, Protocol::Rdp);
+        let (protocol, width, height): (String, Option<i32>, Option<i32>) = sqlx::query_as(
+            "SELECT protocol, desktop_width, desktop_height FROM access_grant WHERE jti = $1",
+        )
+        .bind(&issued.content.jti.to_bytes()[..])
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (protocol.as_str(), width, height),
+            ("rdp", Some(1280), Some(720))
+        );
+        let granted = last_record(&f.pool, "access.web_granted").await;
+        assert_eq!(text(&granted, "protocol"), "rdp");
+
+        access::present_web_grant(
+            &f.pool,
+            &f.authority,
+            &access::Presenter {
+                subject: f.user,
+                login_session: f.login,
+                client_address: "192.0.2.7:443",
+            },
+            &issued.grant,
+            now(),
+        )
+        .await
+        .unwrap();
+        let opened = f.open(&issued.grant).await.unwrap();
+        opened.params.validate().unwrap();
+        let CoreMessage::SessionParams {
+            protocol,
+            host,
+            port,
+            max_session_secs,
+            account,
+            target_p256_public,
+            rdp,
+            ..
+        } = &opened.params
+        else {
+            panic!("pas des paramètres de session");
+        };
+        assert_eq!(*protocol, SessionProtocol::Rdp);
+        assert_eq!((host.as_str(), *port), ("10.20.0.9", 3389));
+        assert!(*max_session_secs <= 1800);
+        assert_eq!((account, target_p256_public), (&None, &None));
+        let rdp: RdpTargetParams = serde_json::from_value(rdp.clone().unwrap()).unwrap();
+        assert_eq!(
+            rdp,
+            RdpTargetParams {
+                account: r"CORP\adm".into(),
+                target_name: Some("win-lab01.corp.example".into()),
+                certificate_sha256: Some(fingerprint),
+                mode: RdpMode::RestrictedAdmin,
+                width: 1280,
+                height: 720,
+            }
+        );
+        let record = last_record(&f.pool, "access.session_opened").await;
+        assert_eq!(text(&record, "protocol"), "rdp");
+        f.db.drop_database().await;
+    });
+}

@@ -1,0 +1,131 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id::text AS \"id!\", r.name, r.host, r.port, g.name AS \"group!\",\n                  r.ssh_host_p256_public IS NOT NULL AS \"pinned!\",\n                  r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,\n                  coalesce(array_agg(a.name ORDER BY a.name)\n                           FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),\n                           '{}') AS \"accounts!\"\n           FROM resource r JOIN gateway_group g ON g.id = r.gateway_group\n           LEFT JOIN target_account a ON a.resource_id = r.id\n           WHERE r.disabled_at IS NULL\n           GROUP BY r.id, g.name ORDER BY r.name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "host"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "port",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "port"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "group!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "gateway_group",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "pinned!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "rdp_port",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_port"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "rdp_target_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_target_name"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "rdp_certificate_sha256",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_certificate_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "rdp_mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_mode"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "accounts!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      false,
+      null,
+      true,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "304e00782d3a93417cd9b53d5c3c9d9afe0565f0a7394287ad164db4c984a927"
+}

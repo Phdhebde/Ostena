@@ -461,6 +461,13 @@ pub mod field {
     /// deviation of ADR-0009); `ticket/session` when the session key is of
     /// another type.
     pub const ENCTYPE: &str = "enctype";
+    /// The RDP port of a resource (ADR-0019).
+    pub const RDP_PORT: &str = "rdp_port";
+    /// The RDP authentication mode of a resource: `delegation` or
+    /// `restricted_admin` (ADR-0019).
+    pub const RDP_MODE: &str = "rdp_mode";
+    /// The DNS name of an RDP target (ADR-0019).
+    pub const RDP_TARGET_NAME: &str = "rdp_target_name";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -566,6 +573,9 @@ pub mod field {
         SECOND_FACTOR,
         DEVICE_REQUEST,
         ENCTYPE,
+        RDP_PORT,
+        RDP_MODE,
+        RDP_TARGET_NAME,
     ];
 }
 

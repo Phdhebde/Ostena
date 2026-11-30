@@ -39,6 +39,8 @@ struct Named {
     account: String,
     /// The SSH host key of the target is pinned: the terminal can open.
     pinned: bool,
+    /// The resource has RDP settings: the desktop can open (ADR-0019).
+    rdp: bool,
 }
 
 impl PgWebBackend {
@@ -86,9 +88,14 @@ impl PgWebBackend {
                         let protocol = protocol_of(e.protocol);
                         CatalogAccess {
                             protocol,
-                            // The browser serves the SSH terminal; RDP
-                            // comes with its display (PR 13).
-                            browser: protocol == Protocol::Ssh && n.pinned,
+                            // The browser serves the SSH terminal of a
+                            // pinned target and the RDP desktop of a target
+                            // with RDP settings (ADR-0019).
+                            browser: match protocol {
+                                Protocol::Ssh => n.pinned,
+                                Protocol::Rdp => n.rdp,
+                                Protocol::Vnc | Protocol::Web => false,
+                            },
                             max_session_secs: e.max_session_secs,
                             valid_until: e.valid_until,
                         }
@@ -121,7 +128,8 @@ impl PgWebBackend {
         }
         let rows = sqlx::query!(
             r#"SELECT a.id::text AS "id!", a.name AS account, r.name AS resource,
-                      r.ssh_host_p256_public IS NOT NULL AS "pinned!"
+                      r.ssh_host_p256_public IS NOT NULL AS "pinned!",
+                      r.rdp_port IS NOT NULL AS "rdp!"
                FROM target_account a JOIN resource r ON r.id = a.resource_id
                WHERE a.id = ANY($1::text[]::uuid[])
                  AND a.disabled_at IS NULL AND r.disabled_at IS NULL
@@ -143,6 +151,7 @@ impl PgWebBackend {
                         resource: r.resource,
                         account: r.account,
                         pinned: r.pinned,
+                        rdp: r.rdp,
                     },
                 ))
             })
@@ -247,6 +256,7 @@ impl PgWebBackend {
                     port: r.port,
                     group: r.group,
                     host_key_pinned: r.host_key_pinned,
+                    rdp: r.rdp,
                     accounts: r.accounts,
                 })
                 .collect(),
@@ -288,11 +298,32 @@ impl PgWebBackend {
                     WebError::body(&WireError::Field(field, "valeur refusée par l'inventaire"))
                 };
                 ostena_scope::parse_host(&r.host).map_err(|_| bad("host"))?;
-                let key =
-                    inventory::parse_host_key(&r.ssh_host_key).map_err(|_| bad("ssh_host_key"))?;
-                inventory::add_resource_by(pool, by, &r.name, &r.host, r.port, &r.group, &key)
-                    .await
-                    .map(created)
+                let key = r
+                    .ssh_host_key
+                    .as_deref()
+                    .map(inventory::parse_host_key)
+                    .transpose()
+                    .map_err(|_| bad("ssh_host_key"))?;
+                let rdp = r
+                    .rdp
+                    .as_ref()
+                    .map(inventory::RdpSettings::of)
+                    .transpose()
+                    .map_err(|_| bad("rdp"))?;
+                inventory::add_resource_by(
+                    pool,
+                    by,
+                    &inventory::NewTarget {
+                        name: &r.name,
+                        host: &r.host,
+                        port: r.port,
+                        group: &r.group,
+                        ssh_host_key: key.as_ref(),
+                        rdp: rdp.as_ref(),
+                    },
+                )
+                .await
+                .map(created)
             }
             InventoryChange::Account(a) => {
                 inventory::add_account_by(pool, by, &a.resource, &a.account)
