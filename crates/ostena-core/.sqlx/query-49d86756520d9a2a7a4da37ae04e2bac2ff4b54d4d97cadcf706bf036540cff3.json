@@ -1,0 +1,74 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE device_authorization\n               SET state = CASE WHEN $3 THEN 'approved' ELSE 'denied' END,\n                   user_id = $4::text::uuid, decided_at = $2\n               WHERE user_code = $1 AND state = 'pending' AND expires_at > $2\n               RETURNING id::text AS \"id!\", client_addr, requested_at, expires_at,\n                         p256_public",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "client_addr",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_authorization",
+            "name": "client_addr"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "requested_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "device_authorization",
+            "name": "requested_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "expires_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "device_authorization",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "p256_public",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "device_authorization",
+            "name": "p256_public"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Bool",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "49d86756520d9a2a7a4da37ae04e2bac2ff4b54d4d97cadcf706bf036540cff3"
+}
