@@ -60,6 +60,26 @@ const QUEUE: usize = 64;
 /// Clipboard texts queued in each direction.
 const CLIPBOARD_QUEUE: usize = 4;
 
+/// The clipboard texts between the session loop and the bridge, only when
+/// a direction is allowed.
+fn clipboard_links(policy: ClipboardPolicy) -> (Option<ClipboardLink>, Option<BridgeClipboard>) {
+    if !policy.any() {
+        return (None, None);
+    }
+    let (copied_tx, copied_rx) = mpsc::channel(CLIPBOARD_QUEUE);
+    let (pasted_tx, pasted_rx) = mpsc::channel(CLIPBOARD_QUEUE);
+    (
+        Some(ClipboardLink {
+            to_browser: copied_tx,
+            from_browser: pasted_rx,
+        }),
+        Some(BridgeClipboard {
+            to_session: pasted_tx,
+            from_session: copied_rx,
+        }),
+    )
+}
+
 /// The secrets of the accounts, read at each use.
 struct AccountSecrets {
     dir: PathBuf,
@@ -420,24 +440,7 @@ impl WebRdp {
         let (to_browser, relayed) = mpsc::channel(QUEUE);
         let (acks_tx, acks) = mpsc::channel(QUEUE);
         let (width, height) = (params.width, params.height);
-        // The texts between the session loop and the bridge, only when a
-        // direction is allowed.
-        let (session_clipboard, bridge_clipboard) = if clipboard.any() {
-            let (copied_tx, copied_rx) = mpsc::channel(CLIPBOARD_QUEUE);
-            let (pasted_tx, pasted_rx) = mpsc::channel(CLIPBOARD_QUEUE);
-            (
-                Some(ClipboardLink {
-                    to_browser: copied_tx,
-                    from_browser: pasted_rx,
-                }),
-                Some(BridgeClipboard {
-                    to_session: pasted_tx,
-                    from_session: copied_rx,
-                }),
-            )
-        } else {
-            (None, None)
-        };
+        let (session_clipboard, bridge_clipboard) = clipboard_links(clipboard);
         let target = TargetParams {
             session: params,
             label,
