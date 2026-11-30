@@ -69,10 +69,8 @@ test("clé de sécurité : enregistrement, connexion, retrait après ré-authent
   await expect(page.getByRole("heading", { name: "Connexion au bastion" })).toBeVisible();
   await page.getByLabel("Identifiant").fill(user.name);
   await page.getByLabel("Mot de passe").fill(user.password);
-  await page.getByRole("radio", { name: "Clé de sécurité" }).check();
-  await expect(page.getByLabel("Code à usage unique")).toHaveCount(0);
   await axe(page);
-  await page.getByRole("button", { name: "Se connecter" }).click();
+  await page.getByRole("button", { name: "Se connecter avec une clé de sécurité" }).click();
   // Back on the view of the address (#keys), the key now used.
   await expect(page.getByRole("heading", { name: "Clés de sécurité", level: 1 })).toBeVisible();
   await expect(row).not.toContainText("Jamais");

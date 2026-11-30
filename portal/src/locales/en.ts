@@ -23,9 +23,7 @@ export const en: Record<Key, string> = {
   "login.submit": "Sign in",
   "login.providers": "Identity sources",
   "login.providersHint": "Or sign in with:",
-  "login.factor": "Second factor",
-  "login.factor.totp": "Authenticator app code",
-  "login.factor.key": "Security key",
+  "login.key": "Sign in with a security key",
 
   "factor.title": "Second factor",
   "factor.intro": "Signed in by your identity source as {name} ({username}).",

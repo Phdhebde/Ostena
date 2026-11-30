@@ -547,24 +547,6 @@ textarea {
   gap: 0.75rem;
 }
 
-.factor-choice {
-  margin: 0 0 1rem;
-  padding: 0;
-  border: 0;
-}
-
-.factor-choice legend {
-  margin-bottom: 0.35rem;
-  font-weight: 600;
-}
-
-.factor-choice label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  margin-right: 1rem;
-}
-
 .members {
   margin: 0;
   padding: 0;

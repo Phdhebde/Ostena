@@ -23,9 +23,7 @@ export const fr = {
   "login.submit": "Se connecter",
   "login.providers": "Sources d'identité",
   "login.providersHint": "Ou connectez-vous avec :",
-  "login.factor": "Second facteur",
-  "login.factor.totp": "Code de l'application",
-  "login.factor.key": "Clé de sécurité",
+  "login.key": "Se connecter avec une clé de sécurité",
 
   "factor.title": "Second facteur",
   "factor.intro": "Connecté par votre source d'identité en tant que {name} ({username}).",

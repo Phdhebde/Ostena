@@ -36,9 +36,10 @@
   let password = $state("");
   let totp = $state("");
   let factor = $state("");
-  // The second factor of the login form: the code, or a security key.
-  let method = $state<"totp" | "key">("totp");
+  // A security key in place of the code, where the browser has WebAuthn.
   const keys = keysSupported();
+  let passwordField = $state<HTMLInputElement | null>(null);
+  let usernameField = $state<HTMLInputElement | null>(null);
   let sources = $state<Provider[]>([]);
   let clientVersion = $state<number | null>(null);
   // A session waiting for its second factor is not open yet.
@@ -240,14 +241,26 @@
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
+    const code = totp.trim();
+    await signIn(async () => ({ totp: code }));
+  }
+
+  /** The password and a security key: the code is not needed. */
+  async function signInWithKey() {
+    if (!(usernameField?.reportValidity() ?? false) || !(passwordField?.reportValidity() ?? false)) {
+      return;
+    }
+    await signIn(keyProof);
+  }
+
+  async function signIn(second: () => Promise<SecondProof>) {
     if (busy) {
       return;
     }
     busy = true;
     error = null;
     try {
-      const proof: SecondProof = method === "key" ? await keyProof() : { totp: totp.trim() };
-      session = await login(username.trim(), password, proof);
+      session = await login(username.trim(), password, await second());
       hint(true);
       view = viewOfHash();
     } catch (e) {
@@ -419,6 +432,7 @@
             spellcheck="false"
             required
             maxlength="64"
+            bind:this={usernameField}
             bind:value={username}
             aria-describedby={error ? "erreur" : undefined}
           />
@@ -432,40 +446,37 @@
             autocomplete="current-password"
             required
             maxlength="1024"
+            bind:this={passwordField}
             bind:value={password}
             aria-describedby={error ? "erreur" : undefined}
           />
         </div>
-        {#if keys}
-          <fieldset class="factor-choice">
-            <legend>{t("login.factor")}</legend>
-            <label><input type="radio" name="method" value="totp" bind:group={method} />{t("login.factor.totp")}</label>
-            <label><input type="radio" name="method" value="key" bind:group={method} />{t("login.factor.key")}</label>
-          </fieldset>
-        {/if}
-        {#if method === "totp"}
-          <div class="field">
-            <label for="totp">{t("login.totp")}</label>
-            <input
-              id="totp"
-              name="totp"
-              autocomplete="one-time-code"
-              inputmode="numeric"
-              pattern="[0-9]{'{'}6{'}'}"
-              required
-              maxlength="6"
-              bind:value={totp}
-              aria-describedby={error ? "erreur totp-aide" : "totp-aide"}
-            />
-            <p id="totp-aide" class="hint">{t("login.totpHint")}</p>
-          </div>
-        {/if}
+        <div class="field">
+          <label for="totp">{t("login.totp")}</label>
+          <input
+            id="totp"
+            name="totp"
+            autocomplete="one-time-code"
+            inputmode="numeric"
+            pattern="[0-9]{'{'}6{'}'}"
+            required
+            maxlength="6"
+            bind:value={totp}
+            aria-describedby={error ? "erreur totp-aide" : "totp-aide"}
+          />
+          <p id="totp-aide" class="hint">{t("login.totpHint")}</p>
+        </div>
         {#if error}
           <p id="erreur" class="error" role="alert">
             {refusalMessage(error)} <span class="code">({error})</span>
           </p>
         {/if}
         <button type="submit" disabled={busy}>{t("login.submit")}</button>
+        {#if keys}
+          <button type="button" class="secondary" onclick={signInWithKey} disabled={busy}>
+            {t("login.key")}
+          </button>
+        {/if}
       </form>
       {#if sources.length > 0}
         <div class="providers" role="group" aria-label={t("login.providers")}>
