@@ -828,6 +828,13 @@ impl SshService {
         self.web.clone()
     }
 
+    /// The session manager of the agent, shared with the RDP sessions of
+    /// the portal (ADR-0018).
+    #[cfg(feature = "rdp")]
+    pub(crate) fn sessions_manager(&self) -> ostena_session::SessionManager {
+        self.web.sessions.clone()
+    }
+
     /// Stops listening, disconnects the sessions, and waits until
     /// `deadline` for the sessions, those being authorised included, to end
     /// and for their reports to be sent to the core (the link is closed

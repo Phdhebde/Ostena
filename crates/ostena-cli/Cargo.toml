@@ -16,8 +16,11 @@ path = "src/main.rs"
 # The native SSH server of the agent (ADR-0010). Always on in a release
 # binary (`cargo xtask check-release` refuses one without it); turned off
 # only by `cargo xtask footprint`, to measure an agent without SSH.
-default = ["ssh"]
+default = ["ssh", "rdp"]
 ssh = ["ostena-ssh/russh", "dep:ostena-session"]
+# The RDP sessions of the portal (ADR-0019), with the SSH server: on in a
+# release binary, off with it for the reference of `cargo xtask footprint`.
+rdp = ["ssh", "dep:ostena-rdp"]
 
 [dependencies]
 base64.workspace = true
@@ -31,6 +34,9 @@ ostena-common.workspace = true
 ostena-crypto.workspace = true
 ostena-grant.workspace = true
 ostena-platform.workspace = true
+# The RDP driver of the agent (ADR-0019): its cost on the binary (+2.42 MiB)
+# accepted by the project lead on 2026-11-26.
+ostena-rdp = { workspace = true, optional = true }
 ostena-scope.workspace = true
 # The session manager shared by the native SSH server and the terminal of
 # the portal (ADR-0018); already linked by ostena-ssh with `ssh`.

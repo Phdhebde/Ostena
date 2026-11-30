@@ -1,6 +1,7 @@
 //! The browser streams of the agent (ADR-0020, § 4): the SSH terminal of
-//! the portal when `[agent.ssh]` is configured, nothing otherwise
-//! (`GTW-E006` once the grant is consumed).
+//! the portal when `[agent.ssh]` is configured, the RDP sessions when
+//! `[agent.rdp]` is ([`crate::web_rdp`]), nothing otherwise (`GTW-E006`
+//! once the grant is consumed).
 //!
 //! A terminal session is one of the agent's sessions, in the manager shared
 //! with the native SSH server: the same quotas (the user is the subject of
@@ -133,22 +134,36 @@ impl WebSsh {
     }
 }
 
-/// The browser drivers of the agent.
+/// The browser drivers of the agent: the SSH terminal, and the RDP
+/// sessions (ADR-0019) when `[agent.rdp]` is configured.
 #[derive(Clone, Default)]
 pub(crate) struct Drivers {
     pub ssh: Option<WebSsh>,
+    #[cfg(feature = "rdp")]
+    pub rdp: Option<crate::web_rdp::WebRdp>,
 }
 
 impl BrowserDriver for Drivers {
     fn serves(&self, protocol: Protocol) -> bool {
-        protocol == Protocol::Ssh && self.ssh.is_some()
+        match protocol {
+            Protocol::Ssh => self.ssh.is_some(),
+            #[cfg(feature = "rdp")]
+            Protocol::Rdp => self.rdp.is_some(),
+            _ => false,
+        }
     }
 
     async fn run(&self, session: Session, channel: Channel) -> Ended {
-        match &self.ssh {
-            Some(ssh) if session.grant.claims.protocol == Protocol::Ssh => {
-                ssh.run(session, channel).await
-            }
+        match session.grant.claims.protocol {
+            Protocol::Ssh => match &self.ssh {
+                Some(ssh) => ssh.run(session, channel).await,
+                None => ended("protocole non servi dans le navigateur"),
+            },
+            #[cfg(feature = "rdp")]
+            Protocol::Rdp => match &self.rdp {
+                Some(rdp) => rdp.run(session, channel).await,
+                None => ended("protocole non servi dans le navigateur"),
+            },
             _ => ended("protocole non servi dans le navigateur"),
         }
     }

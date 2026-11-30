@@ -396,8 +396,9 @@ fn footprint_binaries(target: Option<&str>) -> Result<(PathBuf, PathBuf, PathBuf
 /// Measures the idle footprint of a release agent in three states: without
 /// a link to the core, with a link that cannot connect, and connected to a
 /// test core (the `test_core` example, in its own process). Each state is
-/// measured twice: an agent built without SSH (feature `ssh` off: the
-/// reference), and the release agent with `[agent.ssh]` listening. Each
+/// measured twice: an agent built without SSH (features `ssh` and `rdp`
+/// off: the reference; the RDP driver needs the SSH feature and is idle
+/// until a session), and the release agent with `[agent.ssh]` listening. Each
 /// agent runs in the foreground with a development configuration; its
 /// `agent.idle_footprint` event (5 s after start) gives the resident
 /// memory.
@@ -418,6 +419,13 @@ fn footprint(args: &[String]) -> Result<()> {
         _ => return Err(format!("footprint takes [--target TRIPLE]\n\n{USAGE}").into()),
     };
     let (exe, reference, test_core) = footprint_binaries(target)?;
+    // The size of the binaries, for the record (ADR-0009, ADR-0019): the
+    // gate is on the resident memory.
+    let (size, reference_size) = (fs::metadata(&exe)?.len(), fs::metadata(&reference)?.len());
+    println!(
+        "binary: {size} bytes with SSH and RDP, {reference_size} without ({:+.2} MiB)",
+        mib(size) - mib(reference_size)
+    );
 
     let dir = std::env::temp_dir().join(format!("ostena-footprint-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -790,8 +798,8 @@ const TESTING_MARKER: &[u8] = b"ostena-testing-core";
 const SSH_MARKER: &[u8] = b"SSH-2.0-Ostena";
 
 /// Fails if a test-only feature (`testing`) of an Ostena crate is enabled in
-/// the release build of ostena-cli, if the SSH server is not linked into
-/// it, or, for `binary`: if it contains the test core, lacks the SSH server,
+/// the release build of ostena-cli, if the SSH server or the RDP driver is
+/// not linked into it, or, for `binary`: if it contains the test core, lacks the SSH server,
 /// or (Windows) imports a GUI or COM DLL statically (ADR-0009).
 fn check_release(binary: Option<&str>) -> Result<()> {
     let root = workspace_root()?;
@@ -838,6 +846,17 @@ fn check_release(binary: Option<&str>) -> Result<()> {
             );
         }
     }
+    if !String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .any(|l| l.trim().starts_with("ostena-rdp v"))
+    {
+        return Err(
+            "ostena-rdp is not in the release build of ostena-cli (feature `rdp` off?): the \
+             agent would serve no RDP session (ADR-0019)"
+                .into(),
+        );
+    }
+    eprintln!("ostena-rdp linked (RDP sessions of the portal)");
     if let Some(path) = binary {
         let bytes = fs::read(path)?;
         if contains(&bytes, TESTING_MARKER) {
