@@ -21,6 +21,13 @@
 //! A transcript left unsealed by a stop of the core is sealed as
 //! incomplete at the next start ([`recover`]), from the file as it is.
 //!
+//! **RDP recordings** (ADR-0023) take the same path: a stream for an RDP
+//! session of the agent is read by the strict Matroska reader
+//! (`ostena_recorder::graphics`), its units written as received to
+//! `<session>.mkv`, and sealed by the same `transcript.sealed` record with
+//! `format = "mkv"`; the counts are its messages (`events`) and its bytes
+//! on the video track (`output_bytes`).
+//!
 //! **Acknowledgements and resumption.** The core acknowledges on the
 //! stream the transcript bytes written to the file (flushed to the kernel,
 //! synced at the end). When the stream of a session is lost with its
@@ -48,6 +55,7 @@ use ostena_audit::{Event, EventKind, Outcome, field};
 use ostena_common::config::WormSetting;
 use ostena_crypto::hmac::HmacKey;
 use ostena_platform::worm::{self, Protection};
+use ostena_recorder::graphics::{self, Content, GraphicsReader};
 use ostena_recorder::{
     CastWriter, Decoder, EndReason, Frame, Limits, NoteKind, RecorderError, Sealed,
 };
@@ -91,12 +99,58 @@ const WRITE_BUFFER: usize = 64 * 1024;
 /// Frames queued between the stream and the file writer.
 const WRITE_QUEUE: usize = 16;
 
+/// The format of a recorded file, from the protocol of its session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// SSH: asciicast v2, written by the core (ADR-0016).
+    Asciicast,
+    /// RDP: Matroska, written by the agent (ADR-0023).
+    Mkv,
+}
+
+impl Format {
+    /// Its name, in the row and in the seal.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Asciicast => "asciicast",
+            Self::Mkv => "mkv",
+        }
+    }
+
+    /// The extension of its file.
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Asciicast => "cast",
+            Self::Mkv => "mkv",
+        }
+    }
+
+    /// The format of a name.
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Asciicast, Self::Mkv]
+            .into_iter()
+            .find(|f| f.name() == name)
+    }
+}
+
+/// A sealed file read for the portal ([`Transcripts::read_sealed`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Served {
+    /// Its bytes, as sealed.
+    Bytes(Vec<u8>),
+    /// Larger than the portal serves: its size.
+    TooLarge(u64),
+    /// Not the file that was sealed (size or digest).
+    Altered,
+}
+
 /// The transcript directory and the key of the command hashes.
 pub struct Transcripts {
     dir: PathBuf,
     mac: HmacKey,
     key_id: String,
     limits: Limits,
+    graphics_limits: graphics::Limits,
     /// Files append only while written, immutable once sealed.
     worm: bool,
     /// The transcripts being recorded, by session: their agent, and where
@@ -121,6 +175,9 @@ impl Drop for Recording<'_> {
 /// What the reading loop hands to the file writer.
 enum Item {
     Frame(Frame),
+    /// Validated bytes of a recording, written as they are; `true` for a
+    /// message (counted in the seal).
+    Unit(Vec<u8>, bool),
     /// The transcript bytes up to here are complete frames, queued before.
     Mark(u64),
 }
@@ -274,6 +331,7 @@ impl Transcripts {
             mac,
             key_id,
             limits: Limits::default(),
+            graphics_limits: graphics::Limits::default(),
             worm,
             recording: Mutex::default(),
         })
@@ -286,9 +344,43 @@ impl Transcripts {
         self
     }
 
+    /// The same, with other recording limits (tests).
+    #[must_use]
+    pub fn with_graphics_limits(mut self, limits: graphics::Limits) -> Self {
+        self.graphics_limits = limits;
+        self
+    }
+
     /// The file of the transcript of `session`.
-    pub fn path(&self, session: Uuid) -> PathBuf {
-        self.dir.join(format!("{session}.cast"))
+    pub fn path(&self, session: Uuid, format: Format) -> PathBuf {
+        self.dir.join(format!("{session}.{}", format.extension()))
+    }
+
+    /// The sealed file of `session` as its seal describes it (`sha256`,
+    /// `size`), for the player of the portal (ADR-0023, § 7): read whole,
+    /// up to `max` bytes, and checked against the seal.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read.
+    pub fn read_sealed(
+        &self,
+        session: Uuid,
+        format: Format,
+        (sha256, size): ([u8; 32], u64),
+        max: u64,
+    ) -> std::io::Result<Served> {
+        if size > max {
+            return Ok(Served::TooLarge(size));
+        }
+        let file = File::open(self.path(session, format))?;
+        let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+        // One byte more than the seal says: a longer file is altered.
+        file.take(size.saturating_add(1)).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != size || ostena_crypto::sha256::digest(&bytes) != sha256 {
+            return Ok(Served::Altered);
+        }
+        Ok(Served::Bytes(bytes))
     }
 
     /// The keyed hash of the command of `session`.
@@ -354,6 +446,7 @@ struct Ending {
     command: Option<Command>,
     /// The file is immutable (`core.audit.worm`).
     immutable: bool,
+    format: Format,
 }
 
 /// Seals the transcript of `session`: row and `transcript.sealed` record in
@@ -433,6 +526,10 @@ async fn seal(
     if let Some(code) = ending.code {
         event = event.text(field::CODE, code);
     }
+    // Absent for asciicast, the format of the jalon M1.
+    if ending.format != Format::Asciicast {
+        event = event.text(field::FORMAT, ending.format.name());
+    }
     let appended = audit::append(&mut tx, event).await?;
     tx.commit()
         .await
@@ -441,24 +538,31 @@ async fn seal(
     Ok(())
 }
 
-/// Registers the transcript of `session` for `agent`: an open SSH session
-/// of this agent, not yet recorded.
-async fn register(pool: &PgPool, agent: Uuid, session: Uuid, now: u64) -> Result<bool, CoreError> {
-    let inserted = sqlx::query!(
-        "INSERT INTO session_transcript (session_id, agent_id, started_at)
-         SELECT s.id, s.agent_id, $3
+/// Registers the transcript of `session` for `agent`: an open SSH or RDP
+/// session of this agent, not yet recorded; its format follows the
+/// protocol. `None`: not recordable.
+async fn register(
+    pool: &PgPool,
+    agent: Uuid,
+    session: Uuid,
+    now: u64,
+) -> Result<Option<Format>, CoreError> {
+    let inserted = sqlx::query_scalar!(
+        "INSERT INTO session_transcript (session_id, agent_id, started_at, format)
+         SELECT s.id, s.agent_id, $3,
+                CASE g.protocol WHEN 'ssh' THEN 'asciicast' ELSE 'mkv' END
          FROM access_session s JOIN access_grant g ON g.jti = s.jti
          WHERE s.id = $1::text::uuid AND s.agent_id = $2::text::uuid
-           AND s.closed_at IS NULL AND g.protocol = 'ssh'
-         ON CONFLICT (session_id) DO NOTHING",
+           AND s.closed_at IS NULL AND g.protocol IN ('ssh', 'rdp')
+         ON CONFLICT (session_id) DO NOTHING
+         RETURNING format",
         session.to_string(),
         agent.to_string(),
         i64_of(now.max(1)),
     )
-    .execute(pool)
-    .await?
-    .rows_affected();
-    Ok(inserted == 1)
+    .fetch_optional(pool)
+    .await?;
+    Ok(inserted.as_deref().and_then(Format::parse))
 }
 
 /// Creates the file of a transcript, never over another, opened for
@@ -515,19 +619,25 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 fn write_file(
     file: File,
     path: &Path,
-    worm: bool,
+    (worm, format): (bool, Format),
     session: Uuid,
     mut items: mpsc::Receiver<Item>,
     written: &watch::Sender<u64>,
 ) -> Result<Sealed, RecorderError> {
-    let mut writer = CastWriter::new(
-        BufWriter::with_capacity(WRITE_BUFFER, file),
-        session.to_bytes(),
-    );
+    let out = BufWriter::with_capacity(WRITE_BUFFER, file);
+    let mut writer = match format {
+        Format::Asciicast => FileWriter::Cast(CastWriter::new(out, session.to_bytes())),
+        Format::Mkv => FileWriter::Raw {
+            out,
+            hasher: ostena_crypto::sha256::Hasher::new(),
+            messages: 0,
+        },
+    };
     let mut mark = 0;
     while let Some(item) = items.blocking_recv() {
         match item {
             Item::Frame(frame) => writer.push(&frame)?,
+            Item::Unit(bytes, message) => writer.unit(&bytes, message)?,
             Item::Mark(at) => mark = at,
         }
         if items.is_empty() {
@@ -544,6 +654,82 @@ fn write_file(
     seal_rights(path, worm).map_err(|e| RecorderError::Io(e.to_string()))?;
     written.send_replace(mark);
     Ok(sealed)
+}
+
+/// Writes the file: asciicast from the frames, or the units of a
+/// recording as they are, hashed as written.
+enum FileWriter {
+    Cast(CastWriter<BufWriter<File>>),
+    Raw {
+        out: BufWriter<File>,
+        hasher: ostena_crypto::sha256::Hasher,
+        messages: u64,
+    },
+}
+
+fn io_error(e: &std::io::Error) -> RecorderError {
+    RecorderError::Io(e.to_string())
+}
+
+impl FileWriter {
+    fn push(&mut self, frame: &Frame) -> Result<(), RecorderError> {
+        match self {
+            Self::Cast(w) => w.push(frame),
+            Self::Raw { .. } => Err(RecorderError::Malformed(
+                "trame de transcript dans un enregistrement",
+            )),
+        }
+    }
+
+    fn unit(&mut self, bytes: &[u8], message: bool) -> Result<(), RecorderError> {
+        use std::io::Write as _;
+        match self {
+            Self::Cast(_) => Err(RecorderError::Malformed(
+                "enregistrement dans un transcript",
+            )),
+            Self::Raw {
+                out,
+                hasher,
+                messages,
+            } => {
+                out.write_all(bytes).map_err(|e| io_error(&e))?;
+                hasher.update(bytes);
+                *messages += u64::from(message);
+                Ok(())
+            }
+        }
+    }
+
+    fn flush(&mut self) -> Result<(), RecorderError> {
+        use std::io::Write as _;
+        match self {
+            Self::Cast(w) => w.flush(),
+            Self::Raw { out, .. } => out.flush().map_err(|e| io_error(&e)),
+        }
+    }
+
+    fn finish(self) -> Result<(Sealed, BufWriter<File>), RecorderError> {
+        use std::io::Write as _;
+        match self {
+            Self::Cast(w) => w.finish(),
+            Self::Raw {
+                mut out,
+                hasher,
+                messages,
+            } => {
+                out.flush().map_err(|e| io_error(&e))?;
+                Ok((
+                    Sealed {
+                        size: hasher.len(),
+                        sha256: hasher.finish(),
+                        events: messages,
+                        invalid_utf8: 0,
+                    },
+                    out,
+                ))
+            }
+        }
+    }
 }
 
 /// What the reading loop ended on.
@@ -630,6 +816,50 @@ async fn remember_command(pool: &PgPool, session: Uuid, command: &Command) {
             session = %session,
             "empreinte de la commande non gardée avant le scellement : {e}"
         );
+    }
+}
+
+/// The strict reader of a stream, by format.
+enum StreamReader {
+    Cast(Decoder),
+    Mkv(GraphicsReader),
+}
+
+impl StreamReader {
+    fn new(format: Format, store: &Transcripts) -> Self {
+        match format {
+            Format::Asciicast => Self::Cast(Decoder::new(store.limits)),
+            Format::Mkv => Self::Mkv(GraphicsReader::new(store.graphics_limits)),
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Cast(d) => d.feed(bytes),
+            Self::Mkv(r) => r.feed(bytes),
+        }
+    }
+
+    fn pending(&self) -> usize {
+        match self {
+            Self::Cast(d) => d.pending(),
+            Self::Mkv(r) => r.pending(),
+        }
+    }
+
+    fn finish(&self) -> Result<(), RecorderError> {
+        match self {
+            Self::Cast(d) => d.finish(),
+            Self::Mkv(r) => r.finish(),
+        }
+    }
+
+    /// Output bytes (asciicast), or bytes on the video track (Matroska).
+    fn output_bytes(&self) -> u64 {
+        match self {
+            Self::Cast(d) => d.output_bytes(),
+            Self::Mkv(r) => r.counts().video_bytes,
+        }
     }
 }
 
@@ -737,9 +967,10 @@ async fn read_stream(
     writer: &mpsc::Sender<Item>,
     written: &mut watch::Receiver<u64>,
     resumption: Resumption<'_>,
+    format: Format,
 ) -> Received {
     let Resumption { streams, wait } = resumption;
-    let mut decoder = Decoder::new(store.limits);
+    let mut decoder = StreamReader::new(format, store);
     let mut buf = vec![0u8; READ_CHUNK];
     let mut received = 0u64;
     let mut out = Received {
@@ -769,17 +1000,35 @@ async fn read_stream(
                 received += n as u64;
                 decoder.feed(&buf[..n]);
                 loop {
-                    let frame = match decoder.next_frame() {
-                        Ok(Some(frame)) => frame,
-                        Ok(None) => break,
-                        Err(e) => {
-                            out.failure = Some(e);
-                            break 'stream;
-                        }
+                    let item = match &mut decoder {
+                        StreamReader::Cast(d) => match d.next_frame() {
+                            Ok(Some(frame)) => {
+                                note(pool, store, recorder, agent, session, &frame, &mut out).await;
+                                Item::Frame(frame)
+                            }
+                            Ok(None) => break,
+                            Err(e) => {
+                                out.failure = Some(e);
+                                break 'stream;
+                            }
+                        },
+                        StreamReader::Mkv(r) => match r.next_unit() {
+                            Ok(Some(unit)) => {
+                                if let Content::End { reason, .. } = unit.content {
+                                    out.reason = Some(reason);
+                                }
+                                let message = matches!(unit.content, Content::Message { .. });
+                                Item::Unit(unit.raw, message)
+                            }
+                            Ok(None) => break,
+                            Err(e) => {
+                                out.failure = Some(e);
+                                break 'stream;
+                            }
+                        },
                     };
-                    note(pool, store, recorder, agent, session, &frame, &mut out).await;
                     // Stopped on an error: it is told at the end.
-                    if writer.send(Item::Frame(frame)).await.is_err() {
+                    if writer.send(item).await.is_err() {
                         break 'stream;
                     }
                 }
@@ -831,15 +1080,17 @@ async fn record(
     agent: Uuid,
     session: Uuid,
     channel: &mut Channel,
-    file: File,
+    (file, format): (File, Format),
     resumption: Resumption<'_>,
 ) -> (Received, Result<Sealed, RecorderError>, u64) {
     let (items, queued) = mpsc::channel(WRITE_QUEUE);
     let (acked, mut written) = watch::channel(0u64);
     let writing = {
-        let path = store.path(session);
+        let path = store.path(session, format);
         let worm = store.worm;
-        tokio::task::spawn_blocking(move || write_file(file, &path, worm, session, queued, &acked))
+        tokio::task::spawn_blocking(move || {
+            write_file(file, &path, (worm, format), session, queued, &acked)
+        })
     };
     let mut read = read_stream(
         pool,
@@ -851,6 +1102,7 @@ async fn record(
         &items,
         &mut written,
         resumption,
+        format,
     )
     .await;
     drop(items);
@@ -933,25 +1185,29 @@ pub async fn receive(
             return;
         }
     };
-    let refusal = match register(pool, agent, session, now()).await {
-        Ok(true) => None,
-        Ok(false) => Some(refuse(
-            &mut channel,
-            REFUSED,
-            "session inconnue, d'un autre agent, close, pas SSH ou déjà enregistrée",
-        )),
-        Err(e) => Some(refuse(&mut channel, REFUSED, &e.to_string())),
+    let format = match register(pool, agent, session, now()).await {
+        Ok(Some(format)) => format,
+        Ok(None) => {
+            let event = refuse(
+                &mut channel,
+                REFUSED,
+                "session inconnue, d'un autre agent, close, ni SSH ni RDP, ou déjà enregistrée",
+            );
+            protect(pool, recorder, event).await;
+            return;
+        }
+        Err(e) => {
+            let event = refuse(&mut channel, REFUSED, &e.to_string());
+            protect(pool, recorder, event).await;
+            return;
+        }
     };
-    if let Some(event) = refusal {
-        protect(pool, recorder, event).await;
-        return;
-    }
     let (resume_to, mut resumed) = mpsc::channel(1);
     if let Ok(mut recording) = store.recording.lock() {
         recording.insert(session, (agent, resume_to));
     }
     let registered = Recording { store, session };
-    let path = store.path(session);
+    let path = store.path(session, format);
     let created = {
         let path = path.clone();
         let worm = store.worm;
@@ -977,6 +1233,7 @@ pub async fn receive(
                 code: Some(WRITE_FAILED),
                 command: None,
                 immutable: false,
+                format,
             };
             if let Err(e) = seal(pool, recorder, agent, session, &ending, now()).await {
                 tracing::warn!(event = "transcript.seal_failed", session = %session, code = e.code(), "{e}");
@@ -999,7 +1256,7 @@ pub async fn receive(
         agent,
         session,
         &mut channel,
-        file,
+        (file, format),
         resumption,
     )
     .await;
@@ -1037,6 +1294,7 @@ pub async fn receive(
         reason: read.reason,
         code,
         command: read.command,
+        format,
     };
     match seal(pool, recorder, agent, session, &ending, now()).await {
         Ok(()) => tracing::info!(
@@ -1103,7 +1361,7 @@ pub async fn recover(
 ) -> Result<usize, CoreError> {
     let rows = sqlx::query!(
         r#"SELECT session_id::text AS "session!", agent_id::text AS "agent!",
-                  command_hmac, command_len, command_kid
+                  command_hmac, command_len, command_kid, format
            FROM session_transcript WHERE state = 'recording'"#
     )
     .fetch_all(pool)
@@ -1122,7 +1380,10 @@ pub async fn recover(
             }),
             _ => None,
         };
-        let path = store.path(session);
+        let format = Format::parse(&row.format).ok_or_else(|| {
+            CoreError::Database(format!("format d'enregistrement inconnu ({session})"))
+        })?;
+        let path = store.path(session, format);
         let on_disk =
             measure(&path).map_err(|e| CoreError::Startup(format!("{} : {e}", path.display())))?;
         if on_disk.is_some() {
@@ -1137,6 +1398,7 @@ pub async fn recover(
             code: Some(INCOMPLETE),
             command,
             immutable: on_disk.is_some() && is_immutable(&path),
+            format,
         };
         seal(pool, recorder, agent, session, &ending, now).await?;
         tracing::warn!(
@@ -1164,6 +1426,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn sealed_files_are_served_only_as_sealed() {
+        let dir = dir("served");
+        let t = Transcripts::open(
+            &dir,
+            HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
+            WormSetting::Disabled,
+        )
+        .unwrap();
+        let session = Uuid::from_bytes([3; 16]);
+        let bytes = b"sealed bytes".to_vec();
+        std::fs::write(t.path(session, Format::Mkv), &bytes).unwrap();
+        let seal = (ostena_crypto::sha256::digest(&bytes), bytes.len() as u64);
+        let read = |seal, max| t.read_sealed(session, Format::Mkv, seal, max).unwrap();
+        assert_eq!(read(seal, 64), Served::Bytes(bytes.clone()));
+        assert_eq!(read(seal, 4), Served::TooLarge(12));
+        assert_eq!(read((seal.0, 11), 64), Served::Altered);
+        assert_eq!(read(([0; 32], 12), 64), Served::Altered);
+        assert!(t.read_sealed(session, Format::Asciicast, seal, 64).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn frames() -> Vec<Frame> {
@@ -1210,7 +1494,7 @@ mod tests {
             let written = {
                 let path = path.clone();
                 tokio::task::spawn_blocking(move || {
-                    write_file(file, &path, false, session, rx, &acked)
+                    write_file(file, &path, (false, Format::Asciicast), session, rx, &acked)
                 })
             };
             for (i, frame) in frames().into_iter().enumerate() {
@@ -1308,7 +1592,7 @@ mod tests {
             let written = {
                 let path = path.clone();
                 tokio::task::spawn_blocking(move || {
-                    write_file(file, &path, true, session, rx, &acked)
+                    write_file(file, &path, (true, Format::Asciicast), session, rx, &acked)
                 })
             };
             for frame in frames() {

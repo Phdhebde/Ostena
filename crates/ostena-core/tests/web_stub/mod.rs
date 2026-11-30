@@ -125,7 +125,8 @@ impl WebBackend for Stub {
         _peer: SocketAddr,
     ) -> Result<SessionRecord, ApiError> {
         self.effect();
-        let ok = exposed(&request.password) == PASSWORD && exposed(&request.totp) == TOTP;
+        let ok = exposed(&request.password) == PASSWORD
+            && request.totp.as_ref().map(exposed).as_deref() == Some(TOTP);
         if !ok || user_of(&request.username).is_none() {
             return Err(ApiError::invalid_credentials());
         }
@@ -165,7 +166,9 @@ impl WebBackend for Stub {
         _peer: SocketAddr,
     ) -> Result<SessionRecord, ApiError> {
         self.effect();
-        if exposed(&request.password) != PASSWORD || exposed(&request.totp) != TOTP {
+        if exposed(&request.password) != PASSWORD
+            || request.totp.as_ref().map(exposed).as_deref() != Some(TOTP)
+        {
             return Err(ApiError::invalid_credentials());
         }
         let mut map = self.sessions.lock().unwrap();

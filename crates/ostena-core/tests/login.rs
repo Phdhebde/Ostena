@@ -203,8 +203,10 @@ fn login_issues_a_certificate_and_opens_a_session() {
             return;
         };
         let key = SigningKey::generate().unwrap().0;
+        // The step of the accepted code, kept to replay that very code.
+        let accepted = step_at(now()) + 1;
         let response = f
-            .login("alice", PASSWORD, f.next_code(), &key)
+            .login("alice", PASSWORD, f.totp.code(accepted), &key)
             .await
             .unwrap();
 
@@ -246,9 +248,10 @@ fn login_issues_a_certificate_and_opens_a_session() {
         assert_eq!(expires, i64::try_from(response.valid_before).unwrap());
         assert_eq!(audit_count(&f.pool, "login.succeeded").await, 1);
 
-        // The same code again: replayed, refused like anything else.
+        // The same code again: replayed, refused like anything else (the
+        // code of the accepted step, whatever the clock says now).
         assert_eq!(
-            f.login("alice", PASSWORD, f.next_code(), &key)
+            f.login("alice", PASSWORD, f.totp.code(accepted), &key)
                 .await
                 .unwrap_err(),
             ApiCode::InvalidCredentials

@@ -272,6 +272,16 @@ export async function accessSessions(): Promise<AccessSession[]> {
   return body.sessions;
 }
 
+/** The sealed recording of session `id`, for the player (ADR-0023): the
+ *  file as sealed. Each call is recorded in the audit chain. */
+export async function recording(id: string): Promise<Uint8Array> {
+  const response = await call("GET", `/api/v1/access-sessions/${encodeURIComponent(id)}/recording`);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return new Uint8Array(await response.arrayBuffer());
+}
+
 /** Whether the session of the portal ended (expired, revoked, logged out
  *  elsewhere): the portal goes back to its login page. */
 export function sessionEnded(e: unknown): boolean {
