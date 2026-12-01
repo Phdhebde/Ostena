@@ -49,8 +49,11 @@ try {
     foreach ($u in $updates) {
         $kb = ([regex]::Match($u.Name, 'kb\d+', 'IgnoreCase')).Value.ToUpperInvariant()
         if (Get-HotFix -Id $kb -ErrorAction SilentlyContinue) { Write-Log "base: $kb installed"; continue }
+        # Staged and restarted: a servicing stack update is no longer listed
+        # once the cumulative update has replaced it; the last one listed is
+        # checked below.
         $marker = Join-Path $root "update-$kb.staged"
-        if (Test-Path -LiteralPath $marker) { throw "$kb not installed after the restart" }
+        if (Test-Path -LiteralPath $marker) { Write-Log "base: $kb staged before the restart"; continue }
         Set-Content -LiteralPath $marker -Value $kb
         Write-Log "base: installing $kb ($([math]::Round($u.Length / 1MB)) MiB)"
         # DISM of 14393 does not take an .msu (exit code 50): its update
@@ -74,6 +77,20 @@ try {
         Write-Log "base: $kb staged (DISM $code), restarting"
         Restart-Computer -Force
         exit 0
+    }
+    # Servicing may ask for one more restart to finish (sysprep refuses to
+    # run while one is pending); at most two.
+    $pending = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
+    $count = Join-Path $root 'update-restarts.staged'
+    if ($updates -and (Test-Path $pending) -and @(Get-Content -LiteralPath $count -ErrorAction SilentlyContinue).Count -lt 2) {
+        Add-Content -LiteralPath $count -Value 'restart'
+        Write-Log 'base: servicing restart pending, restarting'
+        Restart-Computer -Force
+        exit 0
+    }
+    if ($updates) {
+        $last = ([regex]::Match($updates[-1].Name, 'kb\d+', 'IgnoreCase')).Value.ToUpperInvariant()
+        if (-not (Get-HotFix -Id $last -ErrorAction SilentlyContinue)) { throw "$last not installed after the restart" }
     }
     Unregister-ScheduledTask -TaskName $resume -Confirm:$false -ErrorAction SilentlyContinue
     Remove-Item -Path (Join-Path $root 'update-*.staged') -Force -ErrorAction SilentlyContinue
