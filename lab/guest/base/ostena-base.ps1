@@ -8,6 +8,10 @@
 param([Parameter(Mandatory = $true)][string]$Media)
 
 $ErrorActionPreference = 'Stop'
+# The root of the configuration medium (D:\), without quotes: a quoted
+# "D:\" on a command line ends with an escaped quote.
+$Media = $Media.Trim('"')
+if ($Media -match '^[A-Za-z]:$') { $Media += '\' }
 $root = 'C:\Ostena'
 New-Item -ItemType Directory -Force -Path $root | Out-Null
 $log = Join-Path $root 'base.log'
@@ -62,7 +66,7 @@ try {
         Remove-Item -LiteralPath $expanded -Recurse -Force -ErrorAction SilentlyContinue
         if ($code -ne 0 -and $code -ne 3010) { throw "DISM $kb : exit code $code" }
         $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-            -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $Media 'ostena-base.ps1')`" -Media `"$Media`""
+            -Argument "-NoProfile -ExecutionPolicy Bypass -File $(Join-Path $Media 'ostena-base.ps1') -Media $Media"
         $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
         $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero)
         Register-ScheduledTask -TaskName $resume -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) `
