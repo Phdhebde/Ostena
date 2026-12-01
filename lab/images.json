@@ -9,18 +9,18 @@
       "edition": "Standard",
       "updates": [
         {
-          "kb": "SSU",
-          "purpose": "servicing stack update, required before the cumulative update",
-          "url": "catalog:Servicing Stack Update Windows Server 2016 x64|Servicing Stack Update for Windows Server 2016 for x64",
-          "file": "ssu-ws2016-x64.msu",
-          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+          "kb": "KB5131083",
+          "purpose": "servicing stack update 2026-11, installed before the cumulative update",
+          "url": "https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/11/windows10.0-kb5131083-x64_e58efc0fc4de2972bf79a59ba35dc0e533b68728.msu",
+          "file": "windows10.0-kb5131083-x64_e58efc0fc4de2972bf79a59ba35dc0e533b68728.msu",
+          "sha256": "ce6d155fdb0af2dba824fd5f81ba31cdf7934125d1fac69d3730c558a771b851"
         },
         {
-          "kb": "LCU",
-          "purpose": "cumulative update: CredSSP version 6 (CVE-2018-0886), which the RDP driver requires (RDP-E007, ADR-0019); the evaluation ISO is 14393.0",
-          "url": "catalog:Cumulative Update Windows Server 2016 x64|Cumulative Update for Windows Server 2016 for x64",
-          "file": "lcu-ws2016-x64.msu",
-          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+          "kb": "KB5131291",
+          "purpose": "cumulative update 2026-11: CredSSP version 6 (CVE-2018-0886, fixed since 2018-05), which the RDP driver requires (RDP-E007, ADR-0019); the evaluation ISO is 14393.0 with CredSSP 4",
+          "url": "https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2026/11/windows10.0-kb5131291-x64_d8d8e50d7311255186cfec29c7851d690d50dc06.msu",
+          "file": "windows10.0-kb5131291-x64_d8d8e50d7311255186cfec29c7851d690d50dc06.msu",
+          "sha256": "8eb9e9b6db41d10d71f1b868304fddd7e86c23cae6c0f88b64818222e696a2f5"
         }
       ]
     },

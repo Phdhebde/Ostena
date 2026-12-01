@@ -32,6 +32,14 @@ fetch() {
   fi
   got=$(sha256sum "$path" | cut -d' ' -f1)
   size=$(( $(stat -c %s "$path") / 1024 / 1024 ))
+  # A package of download.windowsupdate.com is named after its SHA-1, as
+  # the Microsoft Update Catalog publishes it: checked too, so that the
+  # pinned SHA-256 is the one of the file Microsoft lists.
+  if [[ $file =~ _([0-9a-f]{40})\.msu$ ]] && [[ $(sha1sum "$path" | cut -d' ' -f1) != "${BASH_REMATCH[1]}" ]]; then
+    rm -f "$path"
+    printf '::error title=Checksum::%s: SHA-1 differs from the catalog name %s\n' "$label" "$file"
+    return 1
+  fi
   if [[ "$got" != "$want" ]]; then
     rm -f "$path"
     printf '::error title=Checksum::%s: SHA-256 %s, expected %s (%s MiB)\n' "$label" "$got" "$want" "$size"

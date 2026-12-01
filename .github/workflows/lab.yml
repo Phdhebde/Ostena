@@ -56,9 +56,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     env:
-      # The 2016 base installs a cumulative update before sysprep
-      # (lab/images.json): DISM and its restart add tens of minutes.
-      LAB_BASE_TIMEOUT_MIN: "120"
+      # The 2016 base installs the servicing stack and cumulative updates
+      # before sysprep (lab/images.json): on 14393.0, DISM and the
+      # restarts take up to about an hour more.
+      LAB_BASE_TIMEOUT_MIN: "180"
       LAB_UP_TIMEOUT_MIN: "150"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
