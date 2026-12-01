@@ -380,6 +380,24 @@ function Step-Gateway {
     # Workgroup machine, Remote Desktop and file sharing off (defaults);
     # the Windows firewall keeps blocking inbound traffic.
     Set-NetFirewallProfile -All -DefaultInboundAction Block -DefaultOutboundAction Allow
+    # Out of the domain, Windows finds a domain controller through the
+    # locator (LDAP ping on UDP 389), which the isolated zone does not
+    # open: the KDC of the realm, and of its NetBIOS name (accounts written
+    # DOMAIN\user), is declared instead, as krb5.conf does on Linux. The
+    # agent asks its cifs/<target> tickets through SSPI (ADR-0026). The
+    # Kerberos client reads these entries at boot.
+    $realm = $Cfg.domain.realm
+    foreach ($name in @($realm, $Cfg.domain.netbios)) {
+        & ksetup.exe /addkdc $name $Cfg.kdc | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "ksetup /addkdc ${name}: code $LASTEXITCODE" }
+    }
+    & ksetup.exe /addhosttorealmmap ".$($Cfg.domain.fqdn)" $realm | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "ksetup /addhosttorealmmap: code $LASTEXITCODE" }
+    Write-Log "gateway: KDC $($Cfg.kdc) for $realm and $($Cfg.domain.netbios)"
+    Restart-Self 'gateway-ready'
+}
+
+function Step-GatewayReady {
     Send-Report 'ready' 'gateway ready' @{
         os = [Environment]::OSVersion.Version.ToString()
     }
@@ -434,6 +452,7 @@ try {
             'member-join' { Step-MemberJoin }
             'member-finalize' { Step-MemberFinalize }
             'gateway' { Step-Gateway }
+            'gateway-ready' { Step-GatewayReady }
             'done' { break }
             default { throw "unknown step $step" }
         }
