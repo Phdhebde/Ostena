@@ -57,8 +57,8 @@
   function desktopSize(): Desktop {
     const clamp = (v: number) => Math.max(DESKTOP_MIN, Math.min(DESKTOP_MAX, Math.floor(v)));
     return {
-      width: clamp(document.documentElement.clientWidth - 48) & ~1,
-      height: clamp(window.innerHeight - 160),
+      width: clamp(document.documentElement.clientWidth - 48) & ~15,
+      height: clamp(window.innerHeight - 160) & ~15,
     };
   }
 
