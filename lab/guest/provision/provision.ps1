@@ -134,9 +134,25 @@ function Step-Init {
 function Enable-RemoteDesktop {
     $ts = 'HKLM:\System\CurrentControlSet\Control\Terminal Server'
     Set-ItemProperty -Path $ts -Name fDenyTSConnections -Value 0
-    # Network Level Authentication (CredSSP) required, as in production.
+    # Network Level Authentication (CredSSP) required, as in production;
+    # TLS, the only security layer the agent accepts (ADR-0019).
     Set-ItemProperty -Path "$ts\WinStations\RDP-Tcp" -Name UserAuthentication -Value 1
+    Set-ItemProperty -Path "$ts\WinStations\RDP-Tcp" -Name SecurityLayer -Value 2
     Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'
+    # What the agent requires of an RDP target (ADR-0019, ADR-0026):
+    # Restricted Admin allowed, remote session management (WTS API over the
+    # named pipes, SMB on 445) to log the sessions off, SMB signing
+    # required; and the session time limits recommended in
+    # docs/exploitation/agent-installation.md, in defence in depth.
+    Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Lsa' -Name DisableRestrictedAdmin -Value 0 -Type DWord
+    Set-ItemProperty -Path $ts -Name AllowRemoteRPC -Value 1 -Type DWord
+    Set-SmbServerConfiguration -RequireSecuritySignature $true -EnableSecuritySignature $true -Force
+    Enable-NetFirewallRule -Name 'FPS-SMB-In-TCP'
+    $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+    if (-not (Test-Path $policy)) { New-Item -Path $policy -Force | Out-Null }
+    Set-ItemProperty -Path $policy -Name MaxDisconnectionTime -Value 60000 -Type DWord
+    Set-ItemProperty -Path $policy -Name fResetBroken -Value 1 -Type DWord
+    Set-ItemProperty -Path $policy -Name fSingleSessionPerUser -Value 1 -Type DWord
 }
 
 # ---------------------------------------------------------------- dc

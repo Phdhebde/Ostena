@@ -17,14 +17,14 @@
       "isolated": false
     },
     "dmz": {
-      "comment": "Isolated zone of the Windows gateway agent: no inbound flow at all, outbound only to the core on the host and to the targets.",
+      "comment": "Isolated zone of the Windows gateway agent: no inbound flow at all, outbound only to the core on the host and to the targets (RDP, and SMB for the logoff of the Windows sessions, ADR-0026), Kerberos and DNS of the domain controller.",
       "cidr": "10.20.1.0/24",
       "gateway": "10.20.1.1",
       "isolated": true,
       "egress": [
         { "to": "host", "proto": "udp", "ports": [8443, 8444] },
         { "to": "host", "proto": "tcp", "ports": [8443, 8444, 8445] },
-        { "to": "role:member", "proto": "tcp", "ports": [3389] },
+        { "to": "role:member", "proto": "tcp", "ports": [3389, 445] },
         { "to": "role:dc", "proto": "tcp", "ports": [53, 88, 464] },
         { "to": "role:dc", "proto": "udp", "ports": [53, 88, 464] }
       ]

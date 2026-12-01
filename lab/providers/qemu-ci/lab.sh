@@ -222,6 +222,9 @@ cmd_smoke() {
       check test "$got" = "$want"
       CHECK="$name is joined to the domain (secure channel)"
       check bash -c "printf '%s\n' 'if (Test-ComputerSecureChannel) { exit 0 } else { exit 1 }' | '$SELF' exec '$name' - >/dev/null"
+      # What the agent requires of an RDP target in production (ADR-0026).
+      CHECK="$name requires SMB signing, allows Restricted Admin and remote session management"
+      check bash -c "'$SELF' exec '$name' '$QEMU_CI_DIR/rdp-target-check.ps1'"
     fi
     if [[ $role == dc ]]; then
       local want got
@@ -238,8 +241,10 @@ cmd_smoke() {
   dc=$(json_get domain.dc_ip)
   host_dmz=$(json_get host.addresses.dmz)
   for member_ip in $(vms | awk -F'\t' '$2 == "member" {print $5}'); do
-    allowed+="@('$member_ip', 3389, \$true), "
-    refused+="@('$member_ip', 445, \$false), "
+    # 445: the agent logs the Windows sessions off over SMB (ADR-0026);
+    # 135, the RPC endpoint mapper, stays closed.
+    allowed+="@('$member_ip', 3389, \$true), @('$member_ip', 445, \$true), "
+    refused+="@('$member_ip', 135, \$false), "
   done
   cat >"$LAB_RUN/probe.ps1" <<EOF
 \$ErrorActionPreference = 'Continue'
