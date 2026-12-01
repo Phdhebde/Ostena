@@ -1,0 +1,67 @@
+# ADR-0027 : Images conteneurs du core et de PostgreSQL
+
+- **Statut** : Proposé
+- **Date** : 2026-12-01
+
+## Contexte
+
+L'installation de référence du core est native : binaire unique, unité systemd, PostgreSQL 16 local, clés en credentials systemd liés au TPM ([ADR-0011](0011-socle-du-core-et-postgresql.md), [installation du core](../exploitation/core-installation.md)). Elle demande un Debian ou un Ubuntu dédié et une demi-journée de préparation. Deux publics veulent plus court :
+
+- les contributeurs et les évaluateurs, qui montent et détruisent un laboratoire plusieurs fois par jour ;
+- les RSSI et les équipes d'exploitation dont le socle standard est déjà Docker ou Podman, et qui veulent évaluer Ostena, ou l'exploiter, sans installer un serveur de plus.
+
+Contraintes à tenir, sans les affaiblir pour les conteneurs :
+
+- **PostgreSQL par le socket Unix et `peer` seulement** : TCP est refusé en production (`CFG-P014`), et le core vérifie que le serveur l'a authentifié par `peer` (`CORE-E003`). Deux comptes système distincts, service et migrations (`CORE-E014`).
+- **Fichiers scellés immuables** (`core.audit.worm = "required"`, [ADR-0012](0012-chaine-d-audit-du-core.md)) : le service doit détenir `CAP_LINUX_IMMUTABLE`, sa seule capacité. Docker ne donne aucune capacité *ambiante* à un compte non root : `cap_add` seul ne suffit pas.
+- **Clés privées** : credential systemd recommandé, fichier en clair toléré jusqu'au 2027-04-30 (`CFG-P012`).
+- **Hors ligne** : aucune image ni aucun paquet tiré du réseau pour construire l'image du core ; empreinte minimale ; build reproductible et artefact signable ([ADR-0017](0017-signature-des-livrables.md)).
+- **L'agent reste natif** : il joue l'authentification Windows (Kerberos, CredSSP, DPAPI, sessions WTS) sur un Windows Server ou un Debian dédié à un groupe de cibles. Il n'a pas d'image.
+
+## Décision
+
+### Deux images, construites par le projet
+
+1. **`ostena/core`**, `FROM scratch` : le binaire musl statique de la version publiée (portail embarqué), et rien d'autre. Ni shell, ni gestionnaire de paquets, ni libc. Le système de fichiers de l'image est une seule archive construite par `packaging/docker/build-image.sh` (propriétaires, modes et dates exacts) :
+   - `/usr/local/bin/ostena`, root `0555`, capacité de fichier `cap_linux_immutable=p` ;
+   - `/etc/passwd` et `/etc/group` : `ostena` (10001), `ostena_admin` (10002), groupe `ostena_db` (10000) ;
+   - `/etc/ostena` root `0755` (configuration, montée en lecture seule), `/etc/ostena/keys` et `/var/lib/ostena` au compte `ostena` en `0700` : un volume nommé monté là prend ces droits à sa création.
+   - L'image tourne sous `10001:10000`. Elle pèse 7 Mio compressée.
+2. **`ostena/postgres`** : l'image officielle `postgres:16-alpine`, **épinglée par empreinte**, plus une couche : les mêmes comptes avec les mêmes uid, un `pg_hba.conf` à trois lignes `local … peer`, aucun écouteur TCP (`listen_addresses = ''`), le socket en `0770` au groupe `ostena_db`, un point d'entrée de 40 lignes qui refuse root. Reconstruire PostgreSQL nous-mêmes ne réduirait pas la surface et nous ferait porter ses correctifs de sécurité : on ne garde de l'image officielle que le serveur, et on retire ses scripts d'initialisation (mot de passe, lignes `host`).
+
+L'image du core se construit **à partir du binaire publié**, pas depuis les sources dans un `Dockerfile` : le binaire est celui que la CI construit, mesure et signe, et la construction de l'image ne tire rien du réseau (`--network none`, base `scratch`). Les deux images sont **reproductibles** : dates ramenées à `SOURCE_DATE_EPOCH` (date du dernier commit), archive triée, aucune date dans `/etc/shadow`. Deux constructions donnent la même archive OCI, octet pour octet ; la CI le vérifie.
+
+### PostgreSQL : le socket partagé par un volume, `peer` conservé
+
+Le socket de PostgreSQL vit dans un volume (`pg-socket`) monté dans le conteneur PostgreSQL et dans ceux du core. Le noyau donne au serveur l'uid du client (`SO_PEERCRED`) ; le serveur le traduit en nom dans **son** `/etc/passwd`, d'où les uid identiques dans les deux images. Résultat vérifié : `system_user = peer:ostena`, `CORE-E003` satisfait en mode production, et un uid 10002 qui se présente comme `ostena` est refusé. Le conteneur PostgreSQL n'a **aucun réseau** (`network_mode: none`). Aucune exception à `CFG-P014` n'est nécessaire.
+
+`ostena core db init` tourne sous l'uid 70 (`postgres` de l'image), `ostena core migrate` sous 10002, le service sous 10001 : la séparation des rôles de l'ADR-0011 est la même qu'en natif.
+
+### `CAP_LINUX_IMMUTABLE` : une capacité de fichier, levée au moment du besoin
+
+Le binaire de l'image porte la capacité **permise, non effective** (`=p`). Un conteneur qui la garde dans son ensemble limite (`cap_drop: [ALL]`, `cap_add: [LINUX_IMMUTABLE]`) et tourne sans `no-new-privileges` la reçoit dans son ensemble permis à `execve`. `ostena-platform::worm` la rend effective, **sur le seul thread** qui pose `+a` ou `+i`, juste avant l'appel (`capget`/`capset`). Sans effectif, un conteneur sans cette capacité lance toujours le binaire (une capacité `=ep` le ferait refuser par le noyau) ; le core refuse alors de démarrer avec `worm = "required"` (`REC-E006`), comme en natif. Les autres conteneurs (outils, `db init`, migrations) tournent avec `no-new-privileges`, qui annule la capacité de fichier.
+
+Sous systemd, rien ne change : la capacité ambiante est déjà effective, et l'appel est sans effet.
+
+### Clés : fichiers en conteneur, credentials systemd quand le conteneur est piloté par systemd
+
+- **Laboratoire** (`compose.yaml`, `lab.sh`) : clés en fichiers `0600` au compte `ostena`, dans un volume ; `CFG-P012`, journalisé à chaque démarrage.
+- **Production en conteneur, recommandé** : un conteneur piloté par systemd (Podman Quadlet, ou une unité qui lance `docker run`) reçoit les clés par `LoadCredentialEncrypted=` liés au TPM de l'hôte. Le dossier `$CREDENTIALS_DIRECTORY` de l'unité est monté en lecture seule dans le conteneur, et `CREDENTIALS_DIRECTORY` y pointe : la configuration garde `{ credential = "…" }`. Les clés restent chiffrées au repos, comme en natif.
+- **Production en conteneur, toléré** : secrets Docker ou fichiers sur l'hôte, `{ file = "…" }`, `CFG-P012` jusqu'au 2027-04-30, puis refus. Définir `CREDENTIALS_DIRECTORY` à la main vers des fichiers en clair contournerait ce garde-fou : la documentation l'interdit, et le core ne peut pas le distinguer (pas plus qu'en natif).
+
+### Ce que fournit le dépôt
+
+- `packaging/docker/build-image.sh` : `core <binaire musl>` et `postgres`, chargées localement ou exportées en archive OCI (`--oci`), à transporter en environnement isolé (`docker load`).
+- `packaging/docker/compose.yaml` et `lab.sh` : laboratoire complet en quatre commandes (construction, `init`, `up`, `admin`). La cérémonie de la racine y est simulée dans un volume ; en production, elle reste hors ligne et hors conteneur.
+- Un job CI `docker` : construit les deux images deux fois et compare les archives OCI, signe l'archive du core avec la clé de test éphémère de l'ADR-0017, monte le laboratoire, démarre le core en mode production et vérifie le portail.
+- Aucune image n'est publiée dans un registre sans décision du mainteneur : la CI garde les archives comme artefacts.
+
+## Conséquences
+
+- Un laboratoire complet démarre en moins de deux minutes sur une machine qui n'a que Docker, sans affaiblir `peer`, le WORM ni la séparation des rôles PostgreSQL. Le core tourne en mode production en conteneur.
+- L'installation native reste la voie de référence et la seule décrite pour l'agent.
+- Ports publiés par Docker : derrière la traduction d'adresses du pont, le core voit l'adresse du pont pour les connexions locales ; les limites par source et le lien de la session web à la source s'appliquent alors à cette adresse. Pour les postes distants, Docker conserve l'adresse source. Un frontal qui termine TLS est exclu (TLS hybride et liaison à la source).
+- Le stockage WORM suppose que le volume `state` repose sur un système de fichiers qui accepte `+a`/`+i` (ext4, XFS, Btrfs) : pas Docker rootless, ni un volume réseau qui ne les gère pas (`REC-E006`).
+- `ostena/postgres` suit l'image officielle : chaque mise à jour mineure de PostgreSQL change l'empreinte épinglée dans `packaging/docker/postgres/Dockerfile`, par une PR.
+- Le 2027-04-30, le laboratoire en mode production et le job CI échoueront sur `CFG-P012` tant que la production en conteneur n'aura pas de chemin credentials outillé et testé (Quadlet). C'est voulu : la date est un garde-fou, pas une échéance à repousser en silence.
+- Une seule architecture (x86_64) tant que la CI ne publie pas le binaire aarch64.
