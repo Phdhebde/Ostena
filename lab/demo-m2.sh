@@ -9,16 +9,16 @@
 #   3. agent Debian/Linux de l'hôte (groupe lab-ssh) : SSH natif et terminal
 #      du portail vers un vrai sshd dans un espace de noms réseau ;
 #   4. agent Windows installé par le MSI signé, sans intervention, sur la
-#      passerelle gw2016 (Windows Server 2016) de la zone isolée : enrôlé
+#      passerelle gw2022 (Windows Server 2022, hors domaine) de la zone isolée : enrôlé
 #      par jeton, il se connecte au core en dial-back (aucun flux entrant) ;
 #   5. RDP sur cet agent : section [agent.rdp], royaume Kerberos du domaine,
-#      secret du compte chiffré par DPAPI ; cibles srv2016 et srv2022,
+#      secret du compte chiffré par DPAPI ; cible srv2022,
 #      membres du domaine, certificats épinglés ;
 #   6. inventaire et droits : alice (portail), bob (SSH natif) ;
 #   7. SSH natif : `ostena login` (mot de passe et TOTP), puis
 #      `ssh compte@ressource@bastion` ;
-#   8. portail piloté par Playwright, filmé : terminal SSH, bureaux RDP 2016
-#      et 2022, rejeu de la session RDP enregistrée ;
+#   8. portail piloté par Playwright, filmé : terminal SSH, bureau RDP de
+#      Windows Server 2022, rejeu de la session RDP enregistrée ;
 #   9. enregistrements scellés, export de l'audit, `ostena audit verify`
 #      hors ligne (code 0) ;
 #  10. mesures (non bloquantes) dans results.md et measures.json.
@@ -115,7 +115,7 @@ foreach ($f in 'C:\ProgramData\Ostena\setup.log', 'C:\ProgramData\Ostena\state\a
   if (Test-Path $f) { Write-Output "--- $f"; Get-Content $f -Tail 60 -Encoding UTF8 }
 }
 EOF
-  on_vm gw2016 "$work/winlogs.ps1" 120 2>&1 || true
+  on_vm gw2022 "$work/winlogs.ps1" 120 2>&1 || true
 }
 
 cleanup() {
@@ -128,7 +128,7 @@ cleanup() {
       fi
     done
     if [ -n "$win_installed" ]; then
-      printf '\n--- agent Windows (gw2016) ---\n' >&2
+      printf '\n--- agent Windows (gw2022) ---\n' >&2
       win_logs >&2
     fi
   fi
@@ -184,7 +184,7 @@ dc_fqdn=$(lab_get --arg m "$dc" '.machines[$m].fqdn')
 dc_ip=$(lab_get '.domain.dc_ip')
 rdp_account=$(lab_get '.accounts.domain[] | select(.user | endswith("\\ostena-admin")) | .user')
 rdp_password=$(lab_get '.accounts.domain[] | select(.user | endswith("\\ostena-admin")) | .password')
-rdp_targets=(srv2016 srv2022)
+rdp_targets=(srv2022)
 tunnel_port=8443
 enroll_port=8444
 login_port=8445
@@ -193,7 +193,7 @@ ssh_port=2222
 origin="https://localhost:$web_port"
 
 echo "Ostena, démonstration M2 : $("$bin" --version)"
-echo "Laboratoire : domaine $(lab_get '.domain.fqdn'), passerelle gw2016 (zone isolée), cibles ${rdp_targets[*]}"
+echo "Laboratoire : domaine $(lab_get '.domain.fqdn'), passerelle gw2022 (zone isolée), cibles ${rdp_targets[*]}"
 
 # --- 1. PKI ----------------------------------------------------------------
 step "Signature des livrables, cérémonie de la racine et clés du core"
@@ -374,7 +374,7 @@ wait_log "$work/agent.log" agent.ssh_identity_ready
 ok "agent Linux connecté au core ; cible $target_user@$target_host:$target_port (netns)"
 
 # --- 4. Agent Windows : MSI dans la zone isolée --------------------------------
-step "Agent Windows : MSI silencieux sur gw2016 (Windows Server 2016, zone isolée), enrôlement, dial-back"
+step "Agent Windows : MSI silencieux sur gw2022 (Windows Server 2022, zone isolée), enrôlement, dial-back"
 win_group="$(cat /proc/sys/kernel/random/uuid)"
 core group add lab-win --id "$win_group" > /dev/null
 core agent token --group "$win_group" --out - > "$work/token-win"
@@ -415,7 +415,7 @@ Write-Output "aucun port en écoute (dial-back)"
 EOF
 win_installed=1
 t0=$(date +%s%N)
-on_vm gw2016 "$work/msi.ps1" 900 | sed 's/^/      /' || die "installation du MSI"
+on_vm gw2022 "$work/msi.ps1" 900 | sed 's/^/      /' || die "installation du MSI"
 rm -f "$files/demo-token.txt"
 # The agent opens the tunnel itself: nothing enters the isolated zone.
 for i in $(seq 1 120); do
@@ -479,7 +479,7 @@ Write-Output \$status
 if (\$status -notmatch 'Core : connecté') { exit 1 }
 Select-String -Path 'C:\ProgramData\Ostena\state\agent.log' -Pattern 'agent.rdp_started' | Select-Object -Last 1 | ForEach-Object { \$_.Line }
 EOF
-on_vm gw2016 "$work/rdp.ps1" 300 | sed 's/^/      /' || die "configuration RDP de l'agent Windows"
+on_vm gw2022 "$work/rdp.ps1" 300 | sed 's/^/      /' || die "configuration RDP de l'agent Windows"
 rm -f "$work/rdp.ps1"
 ok "agent Windows en production avec [agent.rdp], reconnecté ; politique : cibles 3389 et 445, KDC 88"
 
@@ -625,7 +625,7 @@ step "Mesures (non bloquantes)"
 cat > "$work/web-ended.ps1" <<'EOF'
 Select-String -Path 'C:\ProgramData\Ostena\state\agent.log' -Pattern '"rdp.web_ended"' | ForEach-Object { $_.Line }
 EOF
-on_vm gw2016 "$work/web-ended.ps1" 120 > "$work/rdp-web-ended.log" 2>&1 || true
+on_vm gw2022 "$work/web-ended.ps1" 120 > "$work/rdp-web-ended.log" 2>&1 || true
 while IFS= read -r line; do
   v=$(printf '%s' "$line" | jq -r '[.fields // . | to_entries[] | select(.key | test("p99")) | .value][0] // empty' 2>/dev/null || true)
   [ -z "$v" ] || measure "RDP : latence de relais de l'agent Windows, p99 (rdp.web_ended)" "$v" "—" "≤ 5 ms (RDP passthrough)"
@@ -634,7 +634,7 @@ cp "$work/rdp-web-ended.log" "$out/rdp-web-ended.jsonl"
 {
   echo "## Démonstration M2 (lab/demo-m2.sh)"
   echo
-  echo "Binaire : \`$("$bin" --version)\`. Agent Windows : MSI \`$(basename "$msi")\` sur gw2016 (Windows Server 2016, zone isolée)."
+  echo "Binaire : \`$("$bin" --version)\`. Agent Windows : MSI \`$(basename "$msi")\` sur gw2022 (Windows Server 2022, zone isolée)."
   echo
   echo "| Étape | Résultat |"
   echo "|---|---|"

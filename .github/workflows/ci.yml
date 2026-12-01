@@ -923,11 +923,12 @@ jobs:
           path: ${{ runner.temp }}/agent-rdp-test/
           retention-days: 1
 
-  # The agent on Windows Server 2016 in the lab (ADR-0024, ADR-0025): the
-  # gateway gw2016 of the isolated zone installs the signed MSI silently and
-  # runs the checks of install-windows, without a core (lab/agent-msi.sh);
-  # then the real agent opens RDP sessions of the portal towards the members
-  # srv2016 and srv2022 of the domain, recorded and received by a test core
+  # The agent in the lab (ADR-0024, ADR-0025): the workgroup gateway gw2022
+  # of the isolated zone installs the signed MSI silently and runs the
+  # checks of install-windows, without a core (lab/agent-msi.sh); then the
+  # real agent opens RDP sessions of the portal towards the member srv2022
+  # of the domain, recorded and received by a test core. Windows Server
+  # 2016 is out of the M2 lab tests (decision of 2026-12-01)
   # (lab/agent-rdp.sh). The lab takes about half an hour: weekly run and
   # manual runs only, outside ci-ok.
   lab-agent:
@@ -942,8 +943,8 @@ jobs:
       # Both parts run, whatever the result of the first.
       command: |
         status=0
-        bash lab/agent-msi.sh "$LAB_ARTIFACTS/ostena-test-signed" gw2016 || status=1
-        bash lab/agent-rdp.sh "$LAB_ARTIFACTS/agent-rdp-test" gw2016 srv2016 srv2022 || status=1
+        bash lab/agent-msi.sh "$LAB_ARTIFACTS/ostena-test-signed" gw2022 || status=1
+        bash lab/agent-rdp.sh "$LAB_ARTIFACTS/agent-rdp-test" gw2022 srv2022 || status=1
         exit $status
 
   # The M2 demonstration in the lab (lab/demo-m2.sh, docs/demo-m2.md): core

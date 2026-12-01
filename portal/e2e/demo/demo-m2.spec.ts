@@ -1,6 +1,6 @@
 // The M2 demonstration (lab/demo-m2.sh), filmed: from the portal, an SSH
-// terminal to a Linux target, then RDP desktops of Windows Server 2016 and
-// 2022, members of the domain of the lab, through the Windows agent of the
+// terminal to a Linux target, then the RDP desktop of each target given
+// (Windows Server 2022, member of the domain of the lab), through the Windows agent of the
 // isolated zone; then the replay of a recorded RDP session. One page, one
 // video. Each step stops the journey at the first failure.
 //
@@ -149,7 +149,7 @@ async function keyToImage(page: Page, count: number): Promise<number[]> {
   return samples.sort((a, b) => a - b);
 }
 
-test("démonstration M2 : terminal SSH, bureaux RDP 2016 et 2022, rejeu", async ({ page }) => {
+test("démonstration M2 : terminal SSH, bureau RDP, rejeu", async ({ page }) => {
   page.on("console", (m) => {
     if (m.type() === "error") {
       console.log(`console : ${m.text()}`);

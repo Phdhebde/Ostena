@@ -32,10 +32,16 @@
   },
   "machines": [
     { "name": "dc01", "role": "dc", "image": "ws2022", "segment": "lab", "ip": "10.20.0.10", "memory_mb": 2560, "cpus": 2 },
-    { "name": "srv2016", "role": "member", "image": "ws2016", "segment": "lab", "ip": "10.20.0.16", "memory_mb": 2048, "cpus": 2 },
     { "name": "srv2022", "role": "member", "image": "ws2022", "segment": "lab", "ip": "10.20.0.22", "memory_mb": 2048, "cpus": 2 },
-    { "name": "gw2016", "role": "gateway", "image": "ws2016", "segment": "dmz", "ip": "10.20.1.10", "memory_mb": 2048, "cpus": 2 }
+    { "name": "gw2022", "role": "gateway", "image": "ws2022", "segment": "dmz", "ip": "10.20.1.10", "memory_mb": 2048, "cpus": 2 }
   ],
+  "machines_2016": {
+    "comment": "Windows Server 2016 is out of the M2 demonstration and lab tests (decision of the project lead, 2026-12-01). To run it again, move these machines into 'machines' (the ws2016 base image is then built, with the updates of lab/images.json).",
+    "machines": [
+      { "name": "srv2016", "role": "member", "image": "ws2016", "segment": "lab", "ip": "10.20.0.16", "memory_mb": 2048, "cpus": 2 },
+      { "name": "gw2016", "role": "gateway", "image": "ws2016", "segment": "dmz", "ip": "10.20.1.10", "memory_mb": 2048, "cpus": 2 }
+    ]
+  },
   "accounts": {
     "comment": "Test accounts created at each run, with generated passwords.",
     "domain": [

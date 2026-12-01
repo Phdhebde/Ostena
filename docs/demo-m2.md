@@ -14,7 +14,7 @@ Rien n'est arrondi en faveur du jalon : ce qui n'est pas mesuré est écrit « n
 |---|---|---|
 | 1. L2, L3 (tous les modes d'authentification), L4 terminés | **prouvé**, avec deux réserves | LDAPS contre un vrai Active Directory et Kerberos contre un vrai KDC : tests écrits, jamais lancés en CI (section 1.2) |
 | 2. L5, L6, L7 fonctionnels, performances mesurées | **partiel** | parcours RDP complet portail → core → agent Windows → cible non joué ; latence navigateur RDP et première image non mesurées ; latence navigateur SSH au-dessus de 10 ms dans Chromium (mesure dans la page) |
-| 3. Installation de l'agent sur Windows Server 2016+ et Debian 12+ | **partiel** | Windows Server 2016 : job écrit (`lab-agent`), jamais exécuté |
+| 3. Installation de l'agent sur Windows Server 2016+ et Debian 12+ | **partiel** | **écart** : Windows Server 2016 retiré de la démo M2 et des tests du laboratoire (décision du chef de projet, 2026-12-01) ; le périmètre supporté reste Windows Server 2016+, non testé sur 2016 en M2 |
 | 4. Tests `REG-RDP-*`, `REG-SEC-*`, `REG-PERF-*` en place et verts | **prouvé** pour le périmètre M2 | `REG-RDP-01` et `REG-RDP-05` hors M2 (RDPDR reporté), partie AVC444 de `REG-RDP-07` non traitée, `REG-SEC-04` jamais défini |
 | 5. 72 h de fuzzing sans plantage | **manquant** | campagne non lancée (décision du 2026-12-01) |
 
@@ -156,7 +156,7 @@ Toutes les mesures restent sous la cible indicative de 20 Mio. Binaire : RDP co�
 | Windows Server 2025 | `install-windows` (exécuteur `windows-2025`) | idem | vert |
 | Debian 12 | `install-debian` (`debian:12`, conteneur dont le PID 1 est systemd) | `.deb` : postinst, configuration, service, état, aucun port TCP en écoute, socket de contrôle refusée à un non-root, réinstallation, suppression, purge (`tests/packaging/debian-install.sh`) | vert |
 | Debian 13 | `install-debian` (`debian:13`) | idem | vert |
-| **Windows Server 2016** | `lab-agent` : MSI installé en silence sur la passerelle `gw2016` de la zone isolée du laboratoire (`lab/agent-msi.sh`) | **jamais exécuté** : le job ne tourne qu'en planifié ou à la demande, et un workflow planifié part de `main`, qui ne le contient pas encore. Le laboratoire démarre bien `srv2016` et `gw2016` (passage sur `m2/lab` du 2026-11-26, contrôles de fumée verts), sans installer l'agent | **À COMPLÉTER** |
+| **Windows Server 2016** | aucun | **écart** : Windows Server 2016 retiré de la démo M2 et des tests du laboratoire (décision du chef de projet, 2026-12-01) ; le périmètre supporté reste Windows Server 2016+, non testé sur 2016 en M2. L'ISO d'évaluation (14393) porte CredSSP 4, que le driver RDP refuse (`RDP-E007`) ; les machines 2016 restent décrites dans `lab/machines.json` (bloc `machines_2016`), avec les mises à jour qu'elles demanderaient (`lab/images.json`) | **écart** |
 
 > **À COMPLÉTER (laboratoire, Windows Server 2016).** Lien de l'exécution du job `lab-agent` (ou de son équivalent dans `lab.yml`) sur `gw2016`, avec le commit testé et le résultat de `lab/agent-msi.sh`. Ajouter ici si Windows Server 2022 du laboratoire est couvert dans la même exécution.
 
@@ -206,7 +206,11 @@ Cibles concernées par le critère :
 
 ## 6. Démonstration
 
-Parcours prévu par le plan : depuis le portail, connexion RDP en navigateur à Windows Server 2016 et 2022 membres d'un domaine ; connexion SSH native et web ; agent Windows en dial-back dans la zone isolée du laboratoire ; rejeu de la session RDP enregistrée. Playwright pilote le portail et enregistre la vidéo, publiée avec le rapport du job.
+Parcours prévu par le plan : depuis le portail, connexion RDP en navigateur à Windows Server 2016 et 2022 membres d'un domaine ; connexion SSH native et web ; agent Windows en dial-back dans la zone isolée du laboratoire ; rejeu de la session RDP enregistrée.
+
+**Écart** : Windows Server 2016 retiré de la démo M2 et des tests du laboratoire (décision du chef de projet, 2026-12-01) ; le périmètre supporté reste Windows Server 2016+, non testé sur 2016 en M2. La démonstration joue Windows Server 2022 seul : passerelle de l'agent `gw2022` (hors domaine, zone isolée), cible RDP `srv2022`, contrôleur de domaine `dc01`.
+
+Playwright pilote le portail et enregistre la vidéo, publiée avec le rapport du job.
 
 > **À COMPLÉTER (PR 20, `lab/demo-m2.sh`).** Lien du job de démonstration (exécution, commit), tableau de ses étapes et résultats, lien de la vidéo, temps mesuré jusqu'à la première image RDP dans le navigateur.
 
