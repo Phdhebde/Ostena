@@ -1,0 +1,115 @@
+# Ostena laboratory in containers (ADR-0027): PostgreSQL 16 and the core
+# (portal included). The agents are not in containers: they run on their
+# own Windows Server or Debian machine and connect to port 8443.
+#
+# Images built beforehand by build-image.sh (no pull). Started by lab.sh,
+# which first draws the PKI and the keys and writes the configuration
+# (docs/exploitation/docker.md).
+#
+#   packaging/docker/lab.sh init     # PKI, keys, configuration
+#   packaging/docker/lab.sh up       # database, schema, core
+#
+# Development mode: keys are plain files (CFG-P012), which production
+# tolerates only until 2027-04-30. See the documentation for production.
+name: ostena-lab
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pull_policy: never
+
+services:
+  # PostgreSQL on its Unix socket only, without any network: the socket is
+  # shared with the core through the volume pg-socket, peer authentication.
+  postgres:
+    <<: *hardening
+    image: ostena/postgres:${OSTENA_POSTGRES_TAG:-16}
+    network_mode: none
+    tmpfs: ["/tmp"]
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - pg-socket:/var/run/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-h", "/var/run/postgresql", "-U", "postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # Roles and database, as the PostgreSQL superuser (uid 70 of the image),
+  # then the schema as the migration account (ADR-0011). Idempotent.
+  db-init:
+    <<: *hardening
+    image: ostena/core:${OSTENA_TAG:-0.0.0}
+    network_mode: none
+    user: "70:10000"
+    command: ["core", "db", "init", "--superuser", "postgres", "--config", "/etc/ostena/ostena.toml"]
+    volumes:
+      - config:/etc/ostena:ro
+      - pg-socket:/var/run/postgresql
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  migrate:
+    <<: *hardening
+    image: ostena/core:${OSTENA_TAG:-0.0.0}
+    network_mode: none
+    user: "10002:10000"
+    command: ["core", "migrate", "--config", "/etc/ostena/ostena.toml"]
+    volumes:
+      - config:/etc/ostena:ro
+      - pg-socket:/var/run/postgresql
+    depends_on:
+      db-init: { condition: service_completed_successfully }
+
+  core:
+    image: ostena/core:${OSTENA_TAG:-0.0.0}
+    pull_policy: never
+    read_only: true
+    # Only CAP_LINUX_IMMUTABLE, for write-once sealed files (core.audit.worm,
+    # ADR-0012): the binary holds it as a file capability, which
+    # no-new-privileges would cancel.
+    cap_drop: [ALL]
+    cap_add: [LINUX_IMMUTABLE]
+    user: "10001:10000"
+    tmpfs: ["/tmp"]
+    volumes:
+      - config:/etc/ostena:ro
+      - keys:/etc/ostena/keys:ro
+      - state:/var/lib/ostena
+      - pg-socket:/var/run/postgresql
+    ports:
+      - "${OSTENA_TUNNEL_PORT:-8443}:8443/udp"   # agents: QUIC tunnel
+      - "${OSTENA_TUNNEL_PORT:-8443}:8443/tcp"   # agents: TLS 1.3 over TCP fallback
+      - "${OSTENA_ENROLL_PORT:-8444}:8444/udp"   # agents: enrollment
+      - "${OSTENA_LOGIN_PORT:-8445}:8445/tcp"    # ostena login
+      - "${OSTENA_WEB_PORT:-8446}:8446/tcp"      # portal and REST API
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  # The ostena commands of lab.sh (ceremony, keys), without network.
+  tools:
+    <<: *hardening
+    image: ostena/core:${OSTENA_TAG:-0.0.0}
+    profiles: [tools]
+    network_mode: none
+    user: "10001:10000"
+    working_dir: /var/lib/ostena
+    entrypoint: ["/usr/local/bin/ostena"]
+    volumes:
+      - config:/etc/ostena
+      - keys:/etc/ostena/keys
+      - ceremony:/var/lib/ostena
+
+volumes:
+  pg-data:
+  pg-socket:
+  config:
+  keys:
+  state:
+  # Root of the laboratory PKI: in production, the ceremony happens offline,
+  # outside the bastion and outside containers (ceremonie-racine.md).
+  ceremony:

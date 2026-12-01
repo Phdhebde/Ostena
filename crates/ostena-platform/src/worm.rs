@@ -13,6 +13,11 @@
 //! that holds `CAP_LINUX_IMMUTABLE` itself (root, or the service), which
 //! can clear them: they stop every other account, and mistakes.
 //!
+//! In a container, the capability can come from the binary itself (a file
+//! capability, permitted but not effective, ADR-0027) instead of the
+//! service manager: [`protect`] then raises it in the effective set of the
+//! calling thread, just before the change, if it is permitted.
+//!
 //! Other systems have no equivalent: every function returns
 //! [`io::ErrorKind::Unsupported`].
 
@@ -156,6 +161,7 @@ mod imp {
             Protection::AppendOnly => APPEND,
             Protection::Immutable => IMMUTABLE,
         };
+        super::caps::raise_linux_immutable();
         // SAFETY: as in `flags`: the kernel reads one `int` from a live
         // local; the descriptor is open for the lifetime of `file`.
         let rc = unsafe { libc::ioctl(file.as_raw_fd(), libc::FS_IOC_SETFLAGS, &raw const flags) };
@@ -164,6 +170,83 @@ mod imp {
         } else {
             Err(unsupported(io::Error::last_os_error()))
         }
+    }
+}
+
+/// `CAP_LINUX_IMMUTABLE` held as a file capability (ADR-0027): permitted
+/// after `execve`, but not effective, so that a container without it in its
+/// bounding set can still run the binary. Raised here, thread by thread
+/// (capabilities belong to a thread), only for the threads that change the
+/// attributes.
+#[cfg(target_os = "linux")]
+#[allow(
+    unsafe_code,
+    reason = "capget and capset on the calling thread; documented and tested"
+)]
+pub(crate) mod caps {
+    /// `_LINUX_CAPABILITY_VERSION_3` of `linux/capability.h`.
+    const VERSION_3: u32 = 0x2008_0522;
+    /// `CAP_LINUX_IMMUTABLE` of `linux/capability.h`, in the first word.
+    pub(crate) const LINUX_IMMUTABLE: u32 = 1 << 9;
+
+    /// `struct __user_cap_header_struct`.
+    #[repr(C)]
+    struct Header {
+        version: u32,
+        pid: libc::c_int,
+    }
+
+    /// `struct __user_cap_data_struct`.
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub(crate) struct Data {
+        pub(crate) effective: u32,
+        pub(crate) permitted: u32,
+        pub(crate) inheritable: u32,
+    }
+
+    /// The two words of capabilities of the calling thread.
+    pub(crate) fn get() -> Option<[Data; 2]> {
+        let mut header = Header {
+            version: VERSION_3,
+            pid: 0,
+        };
+        let mut data = [Data::default(); 2];
+        // SAFETY: version 3 of the ABI reads one header and writes two
+        // data structures, laid out as in `linux/capability.h` (repr(C),
+        // three `u32` each); both point to live locals; pid 0 is the
+        // calling thread.
+        let rc = unsafe { libc::syscall(libc::SYS_capget, &raw mut header, data.as_mut_ptr()) };
+        (rc == 0).then_some(data)
+    }
+
+    /// Makes `CAP_LINUX_IMMUTABLE` effective on the calling thread if it is
+    /// permitted. Without it, nothing changes: the change of attributes
+    /// then fails with `EPERM`, as before.
+    pub(crate) fn raise_linux_immutable() {
+        let Some(mut data) = get() else {
+            return;
+        };
+        if data[0].permitted & LINUX_IMMUTABLE == 0 || data[0].effective & LINUX_IMMUTABLE != 0 {
+            return;
+        }
+        data[0].effective |= LINUX_IMMUTABLE;
+        // Raising a permitted capability in the effective set of the
+        // calling thread is always allowed; a failure leaves the EPERM of
+        // the change to tell.
+        let _ = set(&data);
+    }
+
+    /// Sets the capabilities of the calling thread.
+    pub(crate) fn set(data: &[Data; 2]) -> bool {
+        let mut header = Header {
+            version: VERSION_3,
+            pid: 0,
+        };
+        // SAFETY: as in `get`, the kernel reads the header and two data
+        // structures from live locals (version 3, pid 0: calling thread).
+        let rc = unsafe { libc::syscall(libc::SYS_capset, &raw mut header, data.as_ptr()) };
+        rc == 0
     }
 }
 
