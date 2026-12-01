@@ -101,6 +101,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo fmt --manifest-path tools/wasm-bindgen/Cargo.toml --check
       - run: cargo xtask check-secrets
+      # The tests cited by the evidence of the M2 exit criteria exist.
+      - run: bash tests/docs/demo-m2-refs.sh
       - run: cargo deny --locked check
       - run: cargo deny --manifest-path fuzz/Cargo.toml --locked check
       # The glue tool of ostena-web-client: its own lockfile (ADR-0020).
