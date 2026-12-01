@@ -226,9 +226,14 @@ jobs:
             echo "| Heures cumulées | Exécutions | cov | ft | Corpus (commité / en entrée / en sortie) | Plantage |"
             echo "|---|---|---|---|---|---|"
             crash="non"
-            [[ "$(get crashed)" == 1 ]] && crash="oui, tranche $(get crash_slice) : \`$(get crash_file)\`"
+            if [[ "$(get crashed)" == 1 ]]; then
+              crash="oui, tranche $(get crash_slice) : \`$(get crash_file)\`"
+            fi
             echo "| $hours | $(get execs) | $(get cov) | $(get ft) | $SEEDS / $RESTORED / $(get corpus) | $crash |"
-            [[ "$SKIP" == true ]] && echo && echo "Cible arrêtée par un plantage antérieur : non relancée."
+            if [[ "$SKIP" == true ]]; then
+              echo
+              echo "Cible arrêtée par un plantage antérieur : non relancée."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
       # The first crash fails the job of its target.
       - if: steps.run.outputs.status != '' && steps.run.outputs.status != '0'
