@@ -63,6 +63,8 @@ def main(argv):
             x224_negotiate(sock)
         with ctx.wrap_socket(sock, server_hostname=None) as tls:
             der = tls.getpeercert(binary_form=True)
+            # Diagnostics: the version and suite the server chose.
+            print(f"{host}:{port} {tls.version()} {tls.cipher()[0]}", file=sys.stderr)
     print(hashlib.sha256(der).hexdigest())
 
 
