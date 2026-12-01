@@ -9,8 +9,9 @@ name: Lab
 # Other workflows reuse it with `uses: ./.github/workflows/lab.yml` and a
 # `command` run in the same job once the lab is up, with LAB_JSON naming the
 # entry point (addresses, accounts, certificate fingerprints). The caller's
-# artifacts named by the input `artifacts` are downloaded first, under
-# LAB_ARTIFACTS (lab/agent-msi.sh installs the agent package that way).
+# artifacts named by the input `artifacts` are downloaded first, each under
+# $LAB_ARTIFACTS/<name> (lab/agent-msi.sh installs the agent package that
+# way).
 on:
   workflow_dispatch:
     inputs:
@@ -29,8 +30,9 @@ on:
         default: ""
       artifacts:
         description: >-
-          Artifacts of the calling run to download before the command, as a
-          name pattern; each lands in $LAB_ARTIFACTS/<name> (agent packages)
+          Artifacts of the calling run to download before the command: exact
+          names separated by spaces; each lands in $LAB_ARTIFACTS/<name>
+          (agent packages, test binaries)
         type: string
         default: ""
       rebuild-base:
@@ -132,12 +134,52 @@ jobs:
       - name: Smoke checks
         run: lab/providers/qemu-ci/lab.sh smoke
 
+      # download-artifact extracts a single matching artifact straight into
+      # `path`, and several into `path/<name>`: the names become one
+      # pattern, then a single artifact is moved into its own directory, so
+      # that the caller always finds $LAB_ARTIFACTS/<name>.
+      - id: artifacts
+        name: Names of the caller's artifacts
+        if: inputs.artifacts != ''
+        env:
+          NAMES: ${{ inputs.artifacts }}
+        run: |
+          read -ra names <<<"$NAMES"
+          for n in "${names[@]}"; do
+            [[ "$n" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::artifact name '$n': letters, digits, . _ - only"; exit 1; }
+          done
+          if (( ${#names[@]} == 1 )); then
+            pattern=${names[0]}
+          else
+            pattern="{$(IFS=,; echo "${names[*]}")}"
+          fi
+          echo "pattern=$pattern" >>"$GITHUB_OUTPUT"
+          echo "count=${#names[@]}" >>"$GITHUB_OUTPUT"
       - name: Caller's artifacts
         if: inputs.artifacts != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: ${{ inputs.artifacts }}
-          path: ${{ runner.temp }}/lab-artifacts
+          pattern: ${{ steps.artifacts.outputs.pattern }}
+          path: ${{ runner.temp }}/lab-artifacts-download
+      - name: One directory per artifact
+        if: inputs.artifacts != ''
+        env:
+          NAMES: ${{ inputs.artifacts }}
+          COUNT: ${{ steps.artifacts.outputs.count }}
+          DOWNLOAD: ${{ runner.temp }}/lab-artifacts-download
+          LAB_ARTIFACTS: ${{ runner.temp }}/lab-artifacts
+        run: |
+          read -ra names <<<"$NAMES"
+          mkdir -p "$LAB_ARTIFACTS"
+          if (( COUNT == 1 )); then
+            mv "$DOWNLOAD" "$LAB_ARTIFACTS/${names[0]}"
+          else
+            mv "$DOWNLOAD"/* "$LAB_ARTIFACTS/"
+          fi
+          for n in "${names[@]}"; do
+            [[ -d "$LAB_ARTIFACTS/$n" ]] || { echo "::error::artifact $n missing"; exit 1; }
+            echo "$n: $(find "$LAB_ARTIFACTS/$n" -type f | wc -l) file(s)"
+          done
       - name: Caller's command
         if: inputs.command != ''
         env:
