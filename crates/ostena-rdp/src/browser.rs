@@ -147,11 +147,39 @@ impl std::fmt::Debug for BridgeClipboard {
     }
 }
 
+/// What ended the bridge, for the journal of the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeCause {
+    /// The browser sent a Close frame, with its reason code.
+    BrowserClosed(u16),
+    /// The stream of the browser ended without a Close frame.
+    BrowserLeft,
+    /// The session loop ended (the target, the agent or an error there).
+    SessionEnded,
+    /// An error of the bridge itself (`result` holds it).
+    Error,
+}
+
+impl BridgeCause {
+    /// The name written in the journal.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BrowserClosed(_) => "browser_closed",
+            Self::BrowserLeft => "browser_left",
+            Self::SessionEnded => "session_ended",
+            Self::Error => "error",
+        }
+    }
+}
+
 /// How the bridge ended.
 #[derive(Debug)]
 pub struct BridgeEnd {
     /// Why; `Ok` for a close by the browser or the end of the session.
     pub result: Result<(), RdpError>,
+    /// What ended it.
+    pub cause: BridgeCause,
     /// The latencies added.
     pub latency: Latency,
     /// Bytes written to the browser.
@@ -431,12 +459,13 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
         Ok(())
     }
 
-    /// Handles the frames buffered from the browser; `true` once it closed.
+    /// Handles the frames buffered from the browser; the reason of its
+    /// Close frame once it closed.
     async fn handle_browser(
         &mut self,
         link: &BridgeLink,
         encoder: &mut InputEncoder,
-    ) -> Result<bool, RdpError> {
+    ) -> Result<Option<u16>, RdpError> {
         loop {
             let (payload, frame_type, used) = match decode_stream(&self.buf, Direction::ToGateway) {
                 Ok(Decoded::Frame(frame, used)) => {
@@ -454,7 +483,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
                     };
                     (payload, frame.header.frame_type, used)
                 }
-                Ok(Decoded::Incomplete { .. }) => return Ok(false),
+                Ok(Decoded::Incomplete { .. }) => return Ok(None),
                 Err(e) => return Err(frame_error(&e)),
             };
             self.buf.drain(..used);
@@ -477,7 +506,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
                     self.clipboard_fragment(&mut data, last, link).await?;
                 }
                 FromBrowser::Ping(token) => self.write(&Payload::Pong { token }, 0).await?,
-                FromBrowser::Close => return Ok(true),
+                FromBrowser::Close(reason) => return Ok(Some(reason)),
                 FromBrowser::Ignored => {
                     tracing::trace!(frame = ?frame_type, "trame du navigateur ignorée");
                 }
@@ -493,33 +522,33 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
         let mut latency = Latency::default();
         let mut relayed_count = 0u64;
         let mut bytes = 0u64;
-        let result = loop {
+        let (result, cause) = loop {
             match self.handle_browser(&link, &mut encoder).await {
-                Ok(true) => break Ok(()),
-                Ok(false) => {}
-                Err(e) => break Err(e),
+                Ok(Some(reason)) => break (Ok(()), BridgeCause::BrowserClosed(reason)),
+                Ok(None) => {}
+                Err(e) => break (Err(e), BridgeCause::Error),
             }
             let mut chunk = [0u8; 4096];
             tokio::select! {
                 biased;
                 read = self.reader.read(&mut chunk) => match read {
-                    Ok(0) => break Ok(()),
+                    Ok(0) => break (Ok(()), BridgeCause::BrowserLeft),
                     Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
-                    Err(e) => break Err(io_error(&e)),
+                    Err(e) => break (Err(io_error(&e)), BridgeCause::Error),
                 },
                 Some(text) = next_copied(&mut link.clipboard) => {
                     if let Err(e) = self.copy_to_browser(&text).await {
-                        break Err(e);
+                        break (Err(e), BridgeCause::Error);
                     }
                 }
                 relayed = link.relayed.recv() => {
                     let Some(relayed) = relayed else {
                         // The session loop ended.
                         let _ = self.write(&Payload::Close { reason: CLOSE_NORMAL }, 0).await;
-                        break Ok(());
+                        break (Ok(()), BridgeCause::SessionEnded);
                     };
                     if let Err(e) = self.relay(&relayed).await {
-                        break Err(e);
+                        break (Err(e), BridgeCause::Error);
                     }
                     latency.record(relayed.received.elapsed());
                     relayed_count += 1;
@@ -531,6 +560,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
         link.relayed.close();
         BridgeEnd {
             result,
+            cause,
             latency,
             bytes_to_browser: bytes,
             relayed: relayed_count,
@@ -560,7 +590,7 @@ enum FromBrowser {
     Ack(ostena_frame::GraphicsAck),
     Clipboard { data: Vec<u8>, last: bool },
     Ping(u64),
-    Close,
+    Close(u16),
     Ignored,
 }
 
@@ -570,7 +600,7 @@ fn to_owned(payload: &Payload<'_>) -> FromBrowser {
         Payload::Pointer(p) => FromBrowser::Pointer(p),
         Payload::GraphicsAck(a) => FromBrowser::Ack(a),
         Payload::Ping { token } => FromBrowser::Ping(token),
-        Payload::Close { .. } => FromBrowser::Close,
+        Payload::Close { reason } => FromBrowser::Close(reason),
         _ => FromBrowser::Ignored,
     }
 }

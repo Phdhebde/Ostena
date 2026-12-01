@@ -41,7 +41,7 @@ use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_crypto::hmac::HmacKey;
 use ostena_platform::account_secrets::{self, Protection};
 use ostena_rdp::RdpError;
-use ostena_rdp::browser::{Bridge, BridgeClipboard, BridgeLink};
+use ostena_rdp::browser::{Bridge, BridgeCause, BridgeClipboard, BridgeLink};
 use ostena_rdp::cliprdr::ClipboardPolicy;
 use ostena_rdp::credssp::Kdcs;
 use ostena_rdp::driver::{
@@ -627,6 +627,11 @@ impl WebRdp {
                 tracing::info!(
                     event = "rdp.web_ended",
                     session = %session.session_id,
+                    cause = end.cause.as_str(),
+                    close_reason = match end.cause {
+                        BridgeCause::BrowserClosed(reason) => Some(reason),
+                        _ => None,
+                    },
                     relayed = end.relayed,
                     bytes_to_browser = end.bytes_to_browser,
                     latency_p99_us = p99,
