@@ -67,7 +67,7 @@ Reports de M1 repris ici : rôles séparés de la base, transcripts en stockage 
 | PR | Branche | Lot | Contenu | ADR | Dépend de | État |
 |----|---------|-----|---------|-----|-----------|------|
 | 18 | `m2/packaging` | L2 | MSI (installation silencieuse, paramètres en ligne de commande, déployable par GPO) et `.deb` signés avec la clé de test ; matrice d'installation en CI (Windows Server 2022 et 2025, Debian 12 et 13) ; aucun port en écoute en dial-back (scan) ; IPC refusé à un non-administrateur. | 0024 | 2 | fait (#64) |
-| 19 | `m2/fuzz-campaign` | — | Workflow de campagne : 72 h cumulées par cible (corpus repris d'un run à l'autre), rapport par cible ; plantages ajoutés au corpus de régression. | — | 7, 13, 17 | à faire |
+| 19 | `m2/fuzz-campaign` | — | Workflow de campagne : 72 h cumulées par cible (corpus repris d'un run à l'autre), rapport par cible ; plantages ajoutés au corpus de régression. | — | 7, 13, 17 | workflow prêt, campagne non lancée (décision du 2026-12-01) ; voir [la campagne de fuzzing](exploitation/campagne-fuzz.md) |
 | 20 | `m2/demo` | — | `lab/demo-m2.sh`, job CI, `docs/demo-m2.md` avec les critères de sortie et leurs preuves ; puis fusion de `dev` dans `main`. | — | toutes | à faire |
 
 ## Parallélisme
