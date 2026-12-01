@@ -594,7 +594,6 @@ impl Cleanup {
     }
 }
 
-/// Emits the event of a failed connection.
 /// How the session loop ended, with what it counted: why a session ends
 /// is in the journal whatever the end (a normal close is otherwise silent).
 fn log_end(label: &str, end: &SessionEnd, counters: &Counters) {
@@ -615,6 +614,7 @@ fn log_end(label: &str, end: &SessionEnd, counters: &Counters) {
     );
 }
 
+/// Emits the event of a failed connection.
 fn log_failure(label: &str, error: &RdpError) {
     tracing::warn!(
         event = error.event(),
