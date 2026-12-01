@@ -73,6 +73,9 @@ struct Lab {
     user: String,
     password: String,
     sha256: String,
+    /// Kerberos (`OSTENA_AGENT_RDP_TARGET_REALM`, `_KDC` as `host:port`,
+    /// `_KDC_NETWORK`): the agent authenticates with Kerberos, NTLM refused.
+    kerberos: Option<(String, String, String)>,
 }
 
 fn var(name: &str) -> Option<String> {
@@ -88,6 +91,13 @@ fn lab() -> Option<Lab> {
             user: var("OSTENA_AGENT_RDP_TARGET_USER")?,
             password: var("OSTENA_AGENT_RDP_TARGET_PASSWORD")?,
             sha256: var("OSTENA_AGENT_RDP_TARGET_SHA256")?.to_ascii_lowercase(),
+            kerberos: var("OSTENA_AGENT_RDP_TARGET_REALM").and_then(|realm| {
+                Some((
+                    realm,
+                    var("OSTENA_AGENT_RDP_TARGET_KDC")?,
+                    var("OSTENA_AGENT_RDP_TARGET_KDC_NETWORK")?,
+                ))
+            }),
         })
     })();
     if found.is_none() {
@@ -148,7 +158,7 @@ impl Agent {
              control_endpoint = \"\\\\\\\\.\\\\pipe\\\\ostena-cli-{name}-{}\"\n\n\
              [[agent.scope.allow]]\nnetworks = [\"{}\"]\nports = [\"{}\", \"{SMB}\"]\n\n\
              [agent.rdp]\naccounts_dir = \"{}\"\nsecret_storage = \"plain\"\n\n\
-             [rdp]\nntlm_fallback = true\n",
+             [rdp]\nntlm_fallback = {}\n{}",
             core.addr(),
             path("agent.crt"),
             path("agent.key"),
@@ -158,6 +168,13 @@ impl Agent {
             lab.network,
             lab.port,
             path("accounts"),
+            lab.kerberos.is_none(),
+            lab.kerberos
+                .as_ref()
+                .map_or_else(String::new, |(realm, kdc, network)| format!(
+                    "\n[[agent.rdp.kerberos]]\nrealm = \"{realm}\"\nkdcs = [\"{kdc}\"]\n\n\
+                     [[agent.scope.allow]]\nnetworks = [\"{network}\"]\nports = [\"88\"]\n"
+                )),
         );
         let config_path = dir.join("ostena.toml");
         std::fs::write(&config_path, config).unwrap();

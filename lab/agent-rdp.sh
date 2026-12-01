@@ -46,6 +46,10 @@ user=$(lab_get --arg a "$ACCOUNT" '.accounts.domain[] | select(.user | endswith(
 password=$(lab_get --arg a "$ACCOUNT" '.accounts.domain[] | select(.user | endswith("\\" + $a)) | .password')
 [ -n "$user" ] && [ -n "$password" ] || { echo "account $ACCOUNT missing from lab.json" >&2; exit 1; }
 gateway=$(lab_get --arg m "$GW" '.segments[.machines[$m].segment].gateway')
+# Kerberos (experiment): the realm of the domain and its KDC.
+realm=$(lab_get '.domain.realm')
+dc_ip=$(lab_get '.domain.dc_ip')
+dc_fqdn=$(lab_get '.machines[.domain.dc].fqdn')
 
 tmp=$(mktemp -d)
 chmod 700 "$tmp"
@@ -103,6 +107,9 @@ Write-Output "agent: Windows \$((Get-CimInstance Win32_OperatingSystem).Caption)
 \$env:OSTENA_AGENT_RDP_TARGET_USER = '$user'
 \$env:OSTENA_AGENT_RDP_TARGET_PASSWORD = '$password'
 \$env:OSTENA_AGENT_RDP_TARGET_SHA256 = '$sha256'
+\$env:OSTENA_AGENT_RDP_TARGET_REALM = '$realm'
+\$env:OSTENA_AGENT_RDP_TARGET_KDC = '$dc_fqdn:88'
+\$env:OSTENA_AGENT_RDP_TARGET_KDC_NETWORK = '$dc_ip/32'
 \$env:RUST_BACKTRACE = '1'
 # Through cmd: in Windows PowerShell 5.1, native stderr redirected under
 # ErrorActionPreference=Stop would become a terminating error.
@@ -113,6 +120,9 @@ EOF
   out=$(LAB_EXEC_TIMEOUT_S=${LAB_EXEC_TIMEOUT_S:-900} "$lab" exec "$GW" "$tmp/run.ps1") || code=$?
   rm -f "$tmp/run.ps1"
   printf '%s\n' "$out"
+  # Why the target ended the sessions: its Remote Desktop journals.
+  echo "=== $target: Remote Desktop journals"
+  "$lab" exec "$target" "$here/rdp-target-events.ps1" || true
   if [ "$code" -eq 0 ]; then
     while IFS= read -r line; do
       summary "| $target ($os) | ${line#| }"
