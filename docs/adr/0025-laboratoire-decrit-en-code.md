@@ -77,10 +77,10 @@ Le service de contrôle (`labhost.py`, HTTP sur les ponts du laboratoire) ne fai
 L'isolement est appliqué par une table nftables `inet ostena_lab` générée depuis `machines.json` :
 
 - vers la zone `dmz` : tout nouveau flux est rejeté, qu'il vienne du segment `lab` ou de l'hôte lui-même (chaîne `output`) ; seuls passent les retours de connexions ouvertes depuis la zone ;
-- depuis la zone `dmz` : vers l'hôte, le core (UDP 8443-8444, TCP 8443-8445) et le service de contrôle ; vers les membres, TCP 3389 ; vers le contrôleur de domaine, DNS et Kerberos (53, 88, 464) ; tout le reste est rejeté et compté ;
+- depuis la zone `dmz` : vers l'hôte, le core (UDP 8443-8444, TCP 8443-8445) et le service de contrôle ; vers les membres, TCP 3389 et 445 (fermeture des sessions Windows par l'agent, ADR-0026, révision du 2026-12-01) ; vers le contrôleur de domaine, DNS et Kerberos (53, 88, 464) ; tout le reste est rejeté et compté ;
 - aucun segment n'est routé vers Internet.
 
-Les contrôles de fumée le vérifient à chaque exécution : depuis la passerelle, 3389 des membres, 88 du DC et le service de contrôle sont joignables, 445 et 389 ne le sont pas, ni Internet ; depuis l'hôte, une connexion vers la passerelle échoue et le compteur de rejets entrants augmente.
+Les contrôles de fumée le vérifient à chaque exécution : depuis la passerelle, 3389 et 445 des membres, 88 du DC et le service de contrôle sont joignables, 135 des membres, 445 et 389 du DC ne le sont pas, ni Internet ; depuis l'hôte, une connexion vers la passerelle échoue et le compteur de rejets entrants augmente.
 
 ### Point d'entrée : `lab.json`
 
