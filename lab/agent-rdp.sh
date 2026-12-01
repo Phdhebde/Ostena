@@ -106,7 +106,7 @@ Write-Output "agent: Windows \$((Get-CimInstance Win32_OperatingSystem).Caption)
 \$env:RUST_BACKTRACE = '1'
 # Through cmd: in Windows PowerShell 5.1, native stderr redirected under
 # ErrorActionPreference=Stop would become a terminating error.
-& cmd.exe /c "`"\$test`" --nocapture --test-threads=1 2>&1"
+& cmd.exe /c ('"' + \$test + '" --nocapture --test-threads=1 2>&1')
 exit \$LASTEXITCODE
 EOF
   code=0
