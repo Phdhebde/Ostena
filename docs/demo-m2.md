@@ -158,7 +158,12 @@ Toutes les mesures restent sous la cible indicative de 20 Mio. Binaire : RDP co�
 | Debian 13 | `install-debian` (`debian:13`) | idem | vert |
 | **Windows Server 2016** | aucun | **écart** : Windows Server 2016 retiré de la démo M2 et des tests du laboratoire (décision du chef de projet, 2026-12-01) ; le périmètre supporté reste Windows Server 2016+, non testé sur 2016 en M2. L'ISO d'évaluation (14393) porte CredSSP 4, que le driver RDP refuse (`RDP-E007`) ; les machines 2016 restent décrites dans `lab/machines.json` (bloc `machines_2016`), avec les mises à jour qu'elles demanderaient (`lab/images.json`) | **écart** |
 
-> **À COMPLÉTER (laboratoire, Windows Server 2016).** Lien de l'exécution du job `lab-agent` (ou de son équivalent dans `lab.yml`) sur `gw2016`, avec le commit testé et le résultat de `lab/agent-msi.sh`. Ajouter ici si Windows Server 2022 du laboratoire est couvert dans la même exécution.
+> **Laboratoire (Windows Server 2022, à la place de 2016).** [Exécution 46656723607](https://github.com/Phdhebde/Ostena/actions/runs/46656723607), job `lab-agent`, passerelle `gw2022` hors domaine dans la zone isolée, cible `srv2022` membre du domaine :
+>
+> - `lab/agent-rdp.sh` (`crates/ostena-cli/tests/agent_rdp.rs`) : **2 réussis sur 2**, session RDP du portail enregistrée et reçue par le core de test ;
+> - `lab/agent-msi.sh` sans jeton : **échec**, deux défauts du produit corrigés depuis : MSI en 1603 (#123), service d'un agent non enrôlé relancé en boucle (#126).
+>
+> Le MSI **avec** jeton, enrôlé et en *dial-back* sans port en écoute, est joué par la démonstration (section 6).
 
 Les exécuteurs Windows de la CI ne sont pas membres d'un domaine : l'installation y est validée, pas Kerberos.
 
@@ -212,7 +217,24 @@ Parcours prévu par le plan : depuis le portail, connexion RDP en navigateur à 
 
 Playwright pilote le portail et enregistre la vidéo, publiée avec le rapport du job.
 
-> **À COMPLÉTER (PR 20, `lab/demo-m2.sh`).** Lien du job de démonstration (exécution, commit), tableau de ses étapes et résultats, lien de la vidéo, temps mesuré jusqu'à la première image RDP dans le navigateur.
+> **Démonstration (`lab/demo-m2.sh`, job `demo-m2`) : non verte au 2026-12-01.**
+>
+> | Étape | Résultat |
+> |---|---|
+> | 1-3 : signature, core en production, agent Linux, SSH | vert |
+> | 4 : MSI signé installé en silence sur `gw2022`, enrôlé par jeton, *dial-back*, aucun port en écoute | vert (4 à 7 s jusqu'à la connexion) |
+> | 5 : RDP de l'agent (Kerberos, secret chiffré par DPAPI) | vert |
+> | 7 : SSH natif | vert (130 ms) |
+> | 8 : terminal SSH du portail | vert, transcript scellé |
+> | 8 : bureau RDP de `srv2022` dans le navigateur | **rouge** |
+> | 9-10 : audit, mesures | non atteints |
+>
+> Causes de l'échec de l'étape 8 :
+>
+> 1. Premier passage réel du chemin Kerberos de CredSSP. `sspi` 0.23.0 refuse le `mechListMIC` de Windows Server 2022, signé avec le numéro de séquence 0 (`RDP-E005`, [exécution 46656723607](https://github.com/Phdhebde/Ostena/actions/runs/46656723607)). Une correction d'une ligne, dans une copie de `sspi` (branche `m2/sspi-mic-seq`, non fusionnée : décision du chef de projet), fait aboutir CredSSP et toute la séquence de connexion (`credssp=50ms`, activation 132 ms) : [exécution 46669112942](https://github.com/Phdhebde/Ostena/actions/runs/46669112942).
+> 2. La session s'arrête alors 7 ms après l'activation, sans image (`rdp.web_ended`, 2 messages relayés), et sans raison journalisée. Cause non trouvée.
+>
+> Non mesurés à ce jour : temps jusqu'à la première image RDP dans le navigateur, latence navigateur RDP. Pas de vidéo du bureau RDP.
 
 Jusqu'à ce job, la démonstration M1 (`demo-m1`, [demo-m1.md](demo-m1.md)) reste jouée à chaque PR et couvre l'accès SSH natif tracé de bout en bout.
 
