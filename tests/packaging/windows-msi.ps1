@@ -121,7 +121,12 @@ $arguments = @('/i', "`"$Msi`"", '/qn', '/norestart', '/l*v', "`"$MsiLog`"",
 if ($TokenFile) { $arguments += "ENROLLTOKENFILE=`"$TokenFile`"" }
 $code = Invoke-Msiexec $arguments
 if ($code -ne 0) { Fail "msiexec /i: exit $code" }
-if (-not (Wait-State 'Running' 30)) { Fail 'the service did not start' }
+# Without an identity nor a token, the agent is not enrolled: setup
+# installs the service without starting it (it would refuse its
+# configuration, CFG-P008, and restart in a loop).
+$enrolled = [bool]($IdentityDir -or $TokenFile)
+$expected = if ($enrolled) { 'Running' } else { 'Stopped' }
+if (-not (Wait-State $expected 30)) { Fail "the service is not $expected after installation" }
 
 Write-Host '=== files and service'
 if (-not (Test-Path $Exe)) { Fail "$Exe not installed" }
@@ -143,6 +148,13 @@ if (([regex]::Matches($failure, 'RESTART')).Count -ne 3) { Fail "failure actions
 if ((sc.exe qsidtype $Service | Out-String) -notmatch 'RESTRICTED') { Fail 'SID type' }
 $setupLog = Get-Content -Raw -Encoding UTF8 (Join-Path $Data 'setup.log')
 if ($setupLog -notmatch 'Certificat de la racine install') { Fail "setup.log: $setupLog" }
+if (-not $enrolled) {
+    if ($setupLog -notmatch 'sans .{1,2}tre d.{1,2}marr') { Fail "setup.log does not say the service is not started: $setupLog" }
+    Start-Sleep -Seconds 10
+    if ((Get-Service $Service).Status -ne 'Stopped') { Fail 'the service of an agent not enrolled was started' }
+}
+
+if ($enrolled) {
 
 Write-Host '=== status (administrator)'
 $connected = $false
@@ -180,12 +192,14 @@ switch ($LASTEXITCODE) {
 
 # A repair with properties: /i with REINSTALL (msiexec /f ignores the
 # properties of its command line).
+}
+
 Write-Host '=== repair: setup again, nothing changes'
 $configBefore = Get-FileHash (Join-Path $Data 'ostena.toml')
 $code = Invoke-Msiexec @('/i', "`"$Msi`"", 'REINSTALL=ALL', 'REINSTALLMODE=omus', '/qn', '/norestart', '/l*v', "`"$MsiLog`"",
     "COREADDRESS=$CoreAddress", "GATEWAYGROUP=$Group")
 if ($code -ne 0) { Fail "msiexec /f: exit $code" }
-if (-not (Wait-State 'Running' 30)) { Fail 'the service is not running after a repair' }
+if (-not (Wait-State $expected 30)) { Fail "the service is not $expected after a repair" }
 if ((Get-FileHash (Join-Path $Data 'ostena.toml')).Hash -ne $configBefore.Hash) { Fail 'the repair rewrote the configuration' }
 
 Write-Host '=== a conflicting core address is refused, the agent is left as it was'
@@ -194,7 +208,7 @@ $code = Invoke-Msiexec @('/i', "`"$Msi`"", 'REINSTALL=ALL', 'REINSTALLMODE=omus'
 if ($code -eq 0) { Fail 'a repair with another core address succeeded' }
 Write-Host "refused as expected (exit $code)"
 if (-not (Test-Path $Exe)) { Fail 'the failed repair removed ostena.exe' }
-if (-not (Wait-State 'Running' 30)) { Fail 'the failed repair stopped or removed the service' }
+if (-not (Wait-State $expected 30)) { Fail "the failed repair changed the state of the service (not $expected)" }
 
 Write-Host '=== silent removal'
 $code = Invoke-Msiexec @('/x', "`"$Msi`"", '/qn', '/norestart', '/l*v', "`"$MsiLog`"")
