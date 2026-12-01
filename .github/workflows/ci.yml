@@ -18,6 +18,8 @@ on:
   pull_request:
   push:
     branches: [main, dev]
+    # A version tag also publishes the container images (job docker-publish).
+    tags: ["v*"]
   merge_group:
   schedule:
     - cron: "0 3 * * 1"
@@ -995,6 +997,90 @@ jobs:
           name: ostena-images-test-signed
           path: images/
           retention-days: 7
+
+  # Publication of the container images on the registry of the repository
+  # (ghcr.io), decided by the maintainer on 2026-12-01: from main and from
+  # version tags only, never from dev or a pull request, and only once every
+  # job is green (ci-ok). The OCI archives pushed are those the job docker
+  # built twice, compared and signed: skopeo copies them as they are, so the
+  # digest in the registry is the reproducible digest, which anyone can
+  # rebuild from the release binary and compare (ADR-0027).
+  docker-publish:
+    needs: [ci-ok, docker, release-linux]
+    if: >-
+      github.event_name == 'push'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+      && needs.docker.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-images-test-signed
+          path: images
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      - name: Verify the signed manifest of the archives
+        run: |
+          chmod +x bin/ostena
+          bin/ostena release verify images/ostena-images.manifest --key images/images-test.pub
+      - name: Tags
+        id: tags
+        env:
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          version="$(bin/ostena --version | awk '{print $2}')"
+          short="sha-${SHA:0:12}"
+          case "$REF" in
+            refs/tags/v*)
+              tag="${REF#refs/tags/v}"
+              [ "$tag" = "$version" ] || { echo "::error::tag v$tag, binaire $version"; exit 1; }
+              core_tags="$version $short latest"
+              pg_tags="16-$version 16"
+              ;;
+            *)
+              core_tags="main $short"
+              pg_tags="16-main 16-$short"
+              ;;
+          esac
+          echo "registry=ghcr.io/${OWNER,,}" >> "$GITHUB_OUTPUT"
+          echo "core_tags=$core_tags" >> "$GITHUB_OUTPUT"
+          echo "pg_tags=$pg_tags" >> "$GITHUB_OUTPUT"
+      - name: Push the archives as they are
+        env:
+          REGISTRY: ${{ steps.tags.outputs.registry }}
+          CORE_TAGS: ${{ steps.tags.outputs.core_tags }}
+          PG_TAGS: ${{ steps.tags.outputs.pg_tags }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | skopeo login ghcr.io --username "$ACTOR" --password-stdin
+          echo "## Images publiées (ADR-0027)" >> "$GITHUB_STEP_SUMMARY"
+          push() {
+            local archive="$1" name="$2"; shift 2
+            # Digest of the image in the archive: the one the registry must keep.
+            local want
+            want="$(tar -xOf "$archive" index.json | jq -r '.manifests[0].digest')"
+            for t in "$@"; do
+              skopeo copy --preserve-digests "oci-archive:$archive" "docker://$REGISTRY/$name:$t"
+            done
+            local got
+            got="sha256:$(skopeo inspect --raw "docker://$REGISTRY/$name:$1" | sha256sum | cut -d' ' -f1)"
+            [ "$got" = "$want" ] || { echo "::error::$name : $got au lieu de $want"; exit 1; }
+            echo "- \`$REGISTRY/$name@$want\` ($*)" >> "$GITHUB_STEP_SUMMARY"
+          }
+          # shellcheck disable=SC2086 # tags split on purpose
+          push images/ostena-core.oci.tar ostena-core $CORE_TAGS
+          # shellcheck disable=SC2086
+          push images/ostena-postgres.oci.tar ostena-postgres $PG_TAGS
+          skopeo logout ghcr.io
 
   # The single required check of the branch protection: every job must have
   # succeeded, or been skipped by `changes` for a documentation-only change.
