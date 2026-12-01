@@ -58,6 +58,23 @@ function Restart-Self([string]$NextStep) {
     exit 0
 }
 
+# Windows sometimes leaves a servicing operation pending after the first
+# boots of a fresh image: adding a role then fails with "the server requires
+# a restart". The step reboots first then (twice at most, counted on disk).
+function Restart-IfPending([string]$Step, [switch]$Force) {
+    $pending = $Force -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+        (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
+        ((Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations)
+    if (-not $pending) { return }
+    $counter = Join-Path $Root "pending-reboots-$Step.txt"
+    $done = 0
+    if (Test-Path -LiteralPath $counter) { $done = [int](Get-Content -LiteralPath $counter) }
+    if ($done -ge 2) { Write-Log "${Step}: restart still pending after $done reboots, going on"; return }
+    Set-Content -LiteralPath $counter -Value ($done + 1)
+    Write-Log "${Step}: a restart is pending (servicing), rebooting first"
+    Restart-Self $Step
+}
+
 function ConvertTo-Secure([string]$Text) { ConvertTo-SecureString -String $Text -AsPlainText -Force }
 
 function Wait-Until([string]$What, [int]$Minutes, [scriptblock]$Test) {
@@ -159,8 +176,18 @@ function Enable-RemoteDesktop {
 
 function Step-DcPromote {
     # AD CS comes after the promotion: its presence blocks the prerequisites.
+    Restart-IfPending 'dc-promote'
     Send-Report 'running' 'installing AD DS'
-    Install-WindowsFeature -Name AD-Domain-Services -IncludeManagementTools | Out-Null
+    try {
+        Install-WindowsFeature -Name AD-Domain-Services -IncludeManagementTools | Out-Null
+    } catch {
+        # Not every pending operation leaves a marker in the registry.
+        if ("$_ $($_.Exception.Message) $($_.ErrorDetails)" -match 'restart') {
+            Write-Log "dc-promote: $($_.Exception.Message)"
+            Restart-IfPending 'dc-promote' -Force
+        }
+        throw
+    }
     Import-Module ADDSDeployment
     Send-Report 'running' "creating the forest $($Cfg.domain.fqdn)"
     Install-ADDSForest -DomainName $Cfg.domain.fqdn -DomainNetbiosName $Cfg.domain.netbios `
