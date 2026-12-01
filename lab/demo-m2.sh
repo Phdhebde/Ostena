@@ -112,7 +112,7 @@ win_logs() {
   cat > "$work/winlogs.ps1" <<'EOF'
 $ErrorActionPreference = 'Continue'
 foreach ($f in 'C:\ProgramData\Ostena\setup.log', 'C:\ProgramData\Ostena\state\agent.log') {
-  if (Test-Path $f) { Write-Output "--- $f"; Get-Content $f -Tail 40 }
+  if (Test-Path $f) { Write-Output "--- $f"; Get-Content $f -Tail 60 -Encoding UTF8 }
 }
 EOF
   on_vm gw2016 "$work/winlogs.ps1" 120 2>&1 || true
@@ -459,6 +459,14 @@ accounts_dir = 'C:\ProgramData\Ostena\rdp-accounts'
 realm = "$realm"
 kdcs = ["$dc_fqdn:88"]
 '@
+# Native commands write to stderr: their exit codes are checked instead.
+\$ErrorActionPreference = 'Continue'
+# The directory of the secrets: SYSTEM and the administrators, the
+# service reads (rdp-secret set does not create it).
+\$accounts = 'C:\ProgramData\Ostena\rdp-accounts'
+New-Item -ItemType Directory -Force \$accounts | Out-Null
+& icacls.exe \$accounts /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' 'NT SERVICE\OstenaAgent:(OI)(CI)RX' | Out-Null
+if (\$LASTEXITCODE -ne 0) { Write-Output "icacls : code \$LASTEXITCODE"; exit 1 }
 '$rdp_password' | & \$exe agent rdp-secret set --account '$rdp_account' --stdin --config \$config
 if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
 Start-Service OstenaAgent
