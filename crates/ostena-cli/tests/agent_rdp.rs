@@ -557,13 +557,18 @@ fn a_portal_session_is_recorded_and_reaches_the_core() {
     let ended = agent.wait_event("rdp.recording_ended");
     assert!(ended[0].contains(&session.to_string()), "{}", ended[0]);
     agent.wait_event("agent.browser_closed");
-    assert!(
-        core.sessions_closed()
-            .iter()
-            .any(|(s, reason)| *s == session.to_string() && reason.contains("fermée")),
-        "bilan : {:?}",
-        core.sessions_closed()
-    );
+    // The report of the session reaches the core after the agent logs the
+    // close of the browser stream: waited for, within a bound.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let closed = core.sessions_closed();
+        if let Some((_, reason)) = closed.iter().find(|(s, _)| *s == session.to_string()) {
+            assert!(reason.contains("fermée"), "{reason}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "bilan absent : {closed:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert_eq!(core.refused_recordings(), Vec::<Uuid>::new());
 
     let line = format!(
