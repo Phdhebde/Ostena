@@ -33,6 +33,8 @@ Machines (Server Core, Standard, évaluation) :
 
 Mémoire totale des invités : 8,5 Gio. La passerelle tourne sous 2016, la version la plus ancienne de la matrice de l'agent.
 
+**Amendement du 2026-12-01.** Windows Server 2016 est retiré de la démonstration et des tests du laboratoire de M2 (décision du chef de projet) : `srv2016` n'est plus démarré, et la passerelle devient `gw2022` (Windows Server 2022, même adresse, même zone). Les deux machines 2016 restent décrites dans `lab/machines.json` (bloc `machines_2016`) ; le workflow ne construit que les images des machines listées. Le périmètre pris en charge reste Windows Server 2016 et suivants, sans test sur 2016 en M2.
+
 Matériel virtuel identique pour toutes : q35, disque AHCI avec TRIM, carte Intel e1000 (pilotes inclus dans Windows Server 2016 et 2022 : aucun pilote virtio à télécharger), horloge en UTC et « enlightenments » Hyper-V.
 
 ### Images de base, différentielles, en cache privé

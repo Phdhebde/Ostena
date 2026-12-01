@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Silent installation of the agent MSI on a lab machine (ADR-0024), by
-# default the gateway gw2016 (Windows Server 2016, isolated zone without any
+# default the gateway gw2022 (Windows Server 2022, isolated zone without any
 # inbound flow): the same checks as on the CI runners
-# (tests/packaging/windows-msi.ps1), on the oldest supported Windows.
+# (tests/packaging/windows-msi.ps1), from an isolated workgroup machine.
 #
 #   lab/agent-msi.sh <directory of the ostena-test-signed artifact> [machine]
 #
@@ -15,7 +15,7 @@
 set -euo pipefail
 
 SIGNED=$(cd "${1:?directory of the ostena-test-signed artifact}" && pwd)
-VM=${2:-gw2016}
+VM=${2:-gw2022}
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
 : "${LAB_WORK:?LAB_WORK must name the lab work directory (lab.yml sets it)}"

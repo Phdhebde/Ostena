@@ -2,7 +2,7 @@
 # RDP sessions of the portal through the real Windows agent, in the lab
 # (ADR-0019, ADR-0023, ADR-0025): the test crates/ostena-cli/tests/agent_rdp.rs,
 # built on a Windows runner (artifact agent-rdp-test), runs on the gateway
-# gw2016 of the isolated zone. It starts its test core on the loopback of
+# gw2022 of the isolated zone. It starts its test core on the loopback of
 # the gateway and the real agent (`ostena agent run`), which opens the
 # sessions towards a member of the domain: a machine distinct from the
 # agent, as the scope control requires (it refuses the loopback and the
@@ -10,7 +10,7 @@
 #
 #   lab/agent-rdp.sh <directory of the agent-rdp-test artifact> [gateway] [target...]
 #
-# Defaults: gateway gw2016, targets srv2016 and srv2022. Run on the lab host
+# Defaults: gateway gw2022, target srv2022. Run on the lab host
 # once the lab is up (lab.yml, input `command`), with LAB_WORK and LAB_JSON
 # set. The account is LAB\ostena-admin (domain administrator: Restricted
 # Admin and the logoff of its sessions need an administrator of the
@@ -20,10 +20,10 @@
 set -euo pipefail
 
 TESTS=$(cd "${1:?directory of the agent-rdp-test artifact}" && pwd)
-GW=${2:-gw2016}
+GW=${2:-gw2022}
 shift 2 2>/dev/null || shift $#
 TARGETS=("$@")
-[ ${#TARGETS[@]} -gt 0 ] || TARGETS=(srv2016 srv2022)
+[ ${#TARGETS[@]} -gt 0 ] || TARGETS=(srv2022)
 here=$(cd "$(dirname "$0")" && pwd)
 lab="$here/providers/qemu-ci/lab.sh"
 : "${LAB_WORK:?LAB_WORK must name the lab work directory (lab.yml sets it)}"
@@ -52,7 +52,7 @@ chmod 700 "$tmp"
 trap 'rm -rf "$tmp"' EXIT
 
 summary() { [ -z "${GITHUB_STEP_SUMMARY:-}" ] || printf '%s\n' "$@" >>"$GITHUB_STEP_SUMMARY"; }
-summary "### Agent Windows réel ($GW, Windows Server 2016), sessions RDP du portail" "" \
+summary "### Agent Windows réel ($GW, zone isolée), sessions RDP du portail" "" \
   "| Cible | Mesure |" "|---|---|"
 
 status=0
