@@ -89,9 +89,13 @@ function Get-AgentPid {
 
 Write-Host '=== Authenticode signatures (test certificates of this CI run)'
 foreach ($cer in $TrustCertificate) {
-    # LocalMachine: no confirmation dialog, unlike CurrentUser\Root.
-    Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
-    Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+    # LocalMachine: no confirmation dialog, unlike CurrentUser\Root. With
+    # certutil: Import-Certificate of Windows PowerShell 5.1 is refused
+    # (access denied) to SYSTEM in the lab channel on Windows Server 2016.
+    foreach ($store in 'Root', 'TrustedPublisher') {
+        $out = & certutil.exe -f -addstore $store $cer 2>&1
+        if ($LASTEXITCODE -ne 0) { Fail "certutil -addstore $store ${cer}: $out" }
+    }
 }
 if ($TrustCertificate.Count -gt 0) {
     $sig = Get-AuthenticodeSignature $Msi
