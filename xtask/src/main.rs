@@ -1408,6 +1408,36 @@ mod tests {
         );
     }
 
+    /// The campaign of the M2 exit criterion 5 covers ostena-frame, SSH and
+    /// every RDP parser: a new `frame_`, `ssh_` or `rdp_` target joins its
+    /// default list.
+    #[test]
+    fn fuzz_campaign_covers_frame_ssh_and_rdp() {
+        let text = fs::read_to_string(
+            workspace_root()
+                .unwrap()
+                .join(".github/workflows/fuzz-campaign.yml"),
+        )
+        .unwrap();
+        let mut lines = text.lines().map(str::trim);
+        lines.find(|l| *l == "targets:").expect("no targets input");
+        let defaults = lines
+            .find_map(|l| l.strip_prefix("default: "))
+            .expect("no default targets");
+        let mut listed: Vec<&str> = defaults.trim_matches('"').split(' ').collect();
+        let mut expected: Vec<&str> = FUZZ_TARGETS
+            .iter()
+            .copied()
+            .filter(|t| ["frame_", "ssh_", "rdp_"].iter().any(|p| t.starts_with(p)))
+            .collect();
+        listed.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(
+            listed, expected,
+            "fuzz-campaign.yml default targets out of sync"
+        );
+    }
+
     #[test]
     fn finds_testing_features_in_a_cargo_tree() {
         let clean = "ostena-cli v0.0.0 (C:\\x)\nostena-tunnel feature \"default\"\nquinn feature \"testing\"\n";
