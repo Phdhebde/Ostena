@@ -459,6 +459,21 @@ Le transfert de fichiers depuis le navigateur reste donc pour un jalon suivant, 
 
 Un parcours complet portail → core → agent Windows → cible demande deux machines reliées (core Linux, agent et cible Windows) : il est laissé au laboratoire (`lab/`) et à un jalon suivant.
 
+### 13. Copie corrigée de sspi (2026-12-01)
+
+**Copie corrigée de sspi admise, décision du responsable du projet du 2026-12-01.**
+
+Contexte : au premier passage réel de CredSSP sur Kerberos dans le laboratoire (cible Windows Server 2022, domaine Active Directory), `sspi` 0.23.0 refuse le `mechListMIC` de SPNEGO signé par la cible : il exige le numéro de séquence de l'AP-REP, la cible signe avec 0. L'agent répond `RDP-E005` et aucune session RDP par Kerberos n'aboutit. Le repli sur NTLM reste exclu (section 2).
+
+Décision :
+
+- `third_party/sspi` est une copie de `sspi` 0.23.0 (licence `MIT OR Apache-2.0`, licences conservées), substituée par `[patch.crates-io]` ; la version épinglée (`=0.23.0`, section 1) ne change pas ;
+- un seul changement de code : le numéro 0 est admis en plus du numéro attendu pour le `mechListMIC` de l'accepteur ; la somme de contrôle, calculée avec la sous-clé de session, reste vérifiée ;
+- tests de régression dans la copie (jeton de l'accepteur au numéro 0 accepté, autre numéro refusé, somme de contrôle fausse refusée, jeton de l'initiateur au numéro 0 refusé), joués par le job `linux` ;
+- `third_party/sspi/OSTENA-PATCH.md` décrit le changement, la référence amont (signalement déposé par le responsable du projet) et la condition de retrait : une version publiée de `sspi` qui corrige le défaut et reste compatible avec `ironrdp-connector`.
+
+Conséquences : aucun écart cryptographique nouveau (aucun algorithme ajouté, ADR-0009 inchangé) ; les avis de sécurité visant `sspi` 0.23.0 sont à suivre à la main, `cargo deny` ne les rapprochant pas d'une crate locale ; la SBOM désigne `sspi` par son chemin local.
+
 ## Conséquences
 
 - L'agent ouvre des sessions RDP authentifiées par Kerberos sans qu'aucun secret ne traverse le grant, le core ou le navigateur ; le Restricted Admin évite même d'en envoyer un à la cible.
