@@ -177,8 +177,53 @@ fn an_unreadable_queue_is_set_aside_and_reported() {
     assert!(ReportQueue::open(&d.0, write).is_err());
 }
 
+#[test]
+fn a_long_accented_reason_is_cut_to_what_the_core_accepts() {
+    let d = dir();
+    let queue = ReportQueue::open(&d.0, write).unwrap();
+    // 128 characters, more than 128 bytes: what the RDP driver may report.
+    let reason = format!(
+        "[RDP-E022] Kerberos impossible sur le canal de gestion des sessions, NTLM refusé : {}",
+        "é".repeat(60)
+    );
+    assert!(reason.chars().count() > 100 && reason.len() > MAX_REASON);
+    queue.push(session(1), &reason, 0, 24);
+    let messages = queue.due(Instant::now());
+    let AgentMessage::SessionClosed { reason: sent, .. } = &messages[0] else {
+        panic!("{messages:?}");
+    };
+    assert!(sent.len() <= MAX_REASON, "{} octets", sent.len());
+    assert!(reason.starts_with(sent.as_str()));
+    messages[0].validate().unwrap();
+}
+
+#[test]
+fn a_report_queued_too_long_by_an_older_agent_is_sent_valid() {
+    let d = dir();
+    let queue = ReportQueue::open(&d.0, write).unwrap();
+    queue.push(session(1), "x", 0, 0);
+    queue.state.lock().unwrap().stored.reports[0].reason = "é".repeat(128);
+    let messages = queue.due(Instant::now());
+    messages[0].validate().unwrap();
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
+
+    /// Whatever the reason, the report sent passes the checks of the core.
+    #[test]
+    fn prop_any_reason_is_sent_valid(reason in ".{0,300}") {
+        prop_assert!(fit_reason(&reason).len() <= MAX_REASON);
+        let message = AgentMessage::SessionClosed {
+            report_id: 1,
+            session_id: session(1).to_string(),
+            reason: fit_reason(&reason),
+            bytes_to_target: 0,
+            bytes_from_target: 0,
+            closed_at: 1_800_000_000,
+        };
+        prop_assert!(message.validate().is_ok());
+    }
 
     /// Whatever is pushed and acknowledged, the queue stays bounded, every
     /// drop is counted, and a restart reads back the same queue.
