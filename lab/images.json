@@ -11,8 +11,8 @@
         {
           "kb": "KB4103723",
           "purpose": "cumulative update 2018-05 (14393.2248): CredSSP version 6 (CVE-2018-0886), which the RDP driver requires (RDP-E007, ADR-0019); the evaluation ISO is 14393.0",
-          "url": "https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2018/05/windows10.0-kb4103723-x64_2adf2ea2d09b3052d241c40ba55e89741121e07e.msu",
-          "file": "windows10.0-kb4103723-x64_2adf2ea2d09b3052d241c40ba55e89741121e07e.msu",
+          "url": "catalog:KB4103723|Windows Server 2016 for x64",
+          "file": "windows10.0-kb4103723-x64.msu",
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
         }
       ]

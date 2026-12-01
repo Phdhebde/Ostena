@@ -18,6 +18,13 @@ fetch() {
   local url=$1 file=$2 want=$3 label=$4 start got size path
   path="$dest/$file"
   start=$(date +%s)
+  if [[ $url == catalog:* ]]; then
+    # Not pinned yet: resolve from the Microsoft Update Catalog, print the
+    # URL to pin (lab/tools/catalog_url.py), then check as usual.
+    local spec=${url#catalog:}
+    url=$(python3 "$lab/tools/catalog_url.py" "${spec%%|*}" "${spec#*|}" | head -1)
+    echo "::notice title=Update URL::$label: $url"
+  fi
   if [[ ! -f "$path" ]]; then
     curl --fail --location --silent --show-error --retry 5 --retry-delay 10 \
       --connect-timeout 30 --output "$path.part" "$url"
@@ -38,7 +45,7 @@ fetch "$(field url)" "$(field file)" "$(field sha256)" "$image"
 python3 -c '
 import json, sys
 for u in json.load(open(sys.argv[1]))["images"][sys.argv[2]].get("updates", []):
-    print(u["url"], u["file"], u["sha256"], u["kb"])
-' "$lab/images.json" "$image" | while read -r url file sha kb; do
+    print("\t".join((u["url"], u["file"], u["sha256"], u["kb"])))
+' "$lab/images.json" "$image" | while IFS=$'\t' read -r url file sha kb; do
   fetch "$url" "$file" "$sha" "$image $kb"
 done
