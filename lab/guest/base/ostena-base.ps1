@@ -35,6 +35,38 @@ try {
     New-Item -Path $wu -Force | Out-Null
     Set-ItemProperty -Path $wu -Name NoAutoUpdate -Value 1 -Type DWord
 
+    # Update packages listed in lab/images.json (SHA-256 checked on the
+    # host; DISM checks the Microsoft signatures), one per boot: a package
+    # installed asks for a restart, after which this script runs again
+    # from the OstenaBase startup task, as SYSTEM, until none is left.
+    $resume = 'OstenaBase'
+    $updates = @(Get-ChildItem -Path (Join-Path $Media 'updates') -Filter '*.msu' -ErrorAction SilentlyContinue |
+        Sort-Object { [int]($_.Name -split '-')[0] })
+    foreach ($u in $updates) {
+        $kb = ([regex]::Match($u.Name, 'kb\d+', 'IgnoreCase')).Value.ToUpperInvariant()
+        if (Get-HotFix -Id $kb -ErrorAction SilentlyContinue) { Write-Log "base: $kb installed"; continue }
+        $marker = Join-Path $root "update-$kb.staged"
+        if (Test-Path -LiteralPath $marker) { throw "$kb not installed after the restart" }
+        Set-Content -LiteralPath $marker -Value $kb
+        Write-Log "base: installing $kb ($([math]::Round($u.Length / 1MB)) MiB)"
+        & dism.exe /English /Online /Add-Package "/PackagePath:$($u.FullName)" /Quiet /NoRestart | Out-Null
+        $code = $LASTEXITCODE
+        if ($code -ne 0 -and $code -ne 3010) { throw "DISM $kb : exit code $code" }
+        $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+            -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $Media 'ostena-base.ps1')`" -Media `"$Media`""
+        $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero)
+        Register-ScheduledTask -TaskName $resume -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+            -Settings $settings -Principal $principal -Force | Out-Null
+        Write-Log "base: $kb staged (DISM $code), restarting"
+        Restart-Computer -Force
+        exit 0
+    }
+    Unregister-ScheduledTask -TaskName $resume -Confirm:$false -ErrorAction SilentlyContinue
+    Remove-Item -Path (Join-Path $root 'update-*.staged') -Force -ErrorAction SilentlyContinue
+    $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    Write-Log "base: build $($cv.CurrentBuildNumber).$($cv.UBR)"
+
     Copy-Item -Path (Join-Path $Media 'boot.ps1') -Destination (Join-Path $root 'boot.ps1') -Force
 
     # Startup task, as SYSTEM, without time limit: boot.ps1 waits for the end

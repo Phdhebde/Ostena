@@ -43,8 +43,25 @@ pub const QUEUE_FILE: &str = "reports.queue";
 pub const KEY_FILE: &str = "reports.key";
 /// A report not acknowledged is sent again after this delay.
 pub const RESEND: Duration = Duration::from_secs(30);
-/// Longest reason kept (as the core reads it).
+/// Longest reason kept, in bytes of UTF-8, as the core checks it
+/// (`AgentMessage::validate`).
 const MAX_REASON: usize = 128;
+
+/// The reason as the core accepts it: no control character, at most
+/// [`MAX_REASON`] bytes, cut on a character boundary. Counting characters
+/// instead of bytes let an accented reason through, which the core refused
+/// as a protocol violation (`TUN-E010`), closing the tunnel at every
+/// resend of the report.
+fn fit_reason(reason: &str) -> String {
+    let mut out = String::new();
+    for c in reason.chars().filter(|c| !c.is_control()) {
+        if out.len() + c.len_utf8() > MAX_REASON {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
 /// Associated data of the envelope: the format of the file.
 const AAD: &[u8] = b"ostena-report-queue-v1";
 
@@ -286,11 +303,7 @@ impl ReportQueue {
             state.stored.reports.push(Report {
                 id,
                 session_id: session_id.to_string(),
-                reason: reason
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(MAX_REASON)
-                    .collect(),
+                reason: fit_reason(reason),
                 bytes_to_target,
                 bytes_from_target,
                 closed_at: now,
@@ -404,7 +417,8 @@ impl ReportQueue {
                 out.push(AgentMessage::SessionClosed {
                     report_id: report.id,
                     session_id: report.session_id.clone(),
-                    reason: report.reason.clone(),
+                    // Also a report queued by an older agent.
+                    reason: fit_reason(&report.reason),
                     bytes_to_target: report.bytes_to_target,
                     bytes_from_target: report.bytes_from_target,
                     closed_at: report.closed_at,

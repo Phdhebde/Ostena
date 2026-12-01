@@ -1,0 +1,244 @@
+name: Fuzz campaign slice
+
+# One slice of the fuzz campaign (fuzz-campaign.yml): every target of the
+# matrix fuzzes for its share of the slice, starting from the corpus left by
+# the previous slice, then hands its corpus and cumulated statistics to the
+# next slice as an artifact. A target that crashed stops: its job fails, and
+# the following slices only carry its state along.
+on:
+  workflow_call:
+    inputs:
+      slice:
+        description: Index of this slice, from 1
+        type: string
+        required: true
+      targets:
+        description: JSON array of fuzz targets
+        type: string
+        required: true
+      total-minutes:
+        description: Minutes of fuzzing per target, over the whole campaign
+        type: string
+        required: true
+      slice-minutes:
+        description: Minutes of fuzzing per target and full slice
+        type: string
+        required: true
+      max-parallel:
+        description: Targets fuzzed at once
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  fuzz:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max-parallel) }}
+      matrix:
+        target: ${{ fromJSON(inputs.targets) }}
+    runs-on: ubuntu-24.04
+    # GitHub stops a job at 6 h: the slice is at most 330 min of fuzzing,
+    # plus the build, the minimization of a crash and the uploads.
+    timeout-minutes: 355
+    env:
+      TARGET: ${{ matrix.target }}
+      SLICE: ${{ inputs.slice }}
+      TOTAL_MINUTES: ${{ inputs.total-minutes }}
+      SLICE_MINUTES: ${{ inputs.slice-minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: budget
+        run: |
+          start=$(( (SLICE - 1) * SLICE_MINUTES ))
+          minutes=$(( TOTAL_MINUTES - start ))
+          if (( minutes > SLICE_MINUTES )); then minutes=$SLICE_MINUTES; fi
+          echo "previous=$(( SLICE - 1 ))" >> "$GITHUB_OUTPUT"
+          echo "seconds=$(( minutes * 60 ))" >> "$GITHUB_OUTPUT"
+      # The corpus and the statistics of the previous slice. A missing
+      # artifact means the chain broke for this target: the job fails rather
+      # than start again from the seeds and undercount the hours.
+      - if: inputs.slice != '1'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fuzz-campaign-corpus-${{ matrix.target }}-s${{ steps.budget.outputs.previous }}
+          path: campaign-in
+      - id: state
+        run: |
+          mkdir -p "fuzz/corpus/$TARGET" campaign-out
+          seeds=$(find "fuzz/corpus/$TARGET" -type f | wc -l)
+          if [[ -f campaign-in/campaign.tar.gz ]]; then
+            tar -xzf campaign-in/campaign.tar.gz -C campaign-in
+            cp -r campaign-in/corpus/. "fuzz/corpus/$TARGET/"
+            cp campaign-in/state.env campaign-out/state.env
+          else
+            printf 'target=%s\nslices=0\nseconds=0\nexecs=0\ncrashed=0\n' "$TARGET" \
+              > campaign-out/state.env
+          fi
+          restored=$(find "fuzz/corpus/$TARGET" -type f | wc -l)
+          crashed=$(sed -n 's/^crashed=//p' campaign-out/state.env)
+          echo "Corpus of $TARGET: $seeds committed files, $restored after restoring slice $(( SLICE - 1 ))."
+          echo "seeds=$seeds" >> "$GITHUB_OUTPUT"
+          echo "restored=$restored" >> "$GITHUB_OUTPUT"
+          if [[ "$crashed" == 1 ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice title=$TARGET stopped::crashed in an earlier slice, not fuzzed again"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.state.outputs.skip == 'false'
+        run: rustup toolchain install
+      # The dated nightly pinned in fuzz/rust-toolchain.toml.
+      - if: steps.state.outputs.skip == 'false'
+        run: rustup toolchain install
+        working-directory: fuzz
+      - if: steps.state.outputs.skip == 'false'
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-fuzz
+      - if: steps.state.outputs.skip == 'false'
+        uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          shared-key: fuzz
+          save-if: false
+          workspaces: |
+            . -> target
+            fuzz -> target
+      # Same toolchain and host target as `cargo xtask fuzz`, which cannot
+      # pass libFuzzer options; the build is kept out of the fuzzing time.
+      - id: toolchain
+        if: steps.state.outputs.skip == 'false'
+        run: |
+          channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' fuzz/rust-toolchain.toml)
+          host=$(rustc "+$channel" -vV | sed -n 's/^host: //p')
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "host=$host" >> "$GITHUB_OUTPUT"
+          cargo "+$channel" fuzz build --target "$host" "$TARGET"
+      - id: run
+        if: steps.state.outputs.skip == 'false'
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+          HOST: ${{ steps.toolchain.outputs.host }}
+          SECONDS_THIS_SLICE: ${{ steps.budget.outputs.seconds }}
+        run: |
+          begin=$(date +%s)
+          set +e
+          cargo "+$CHANNEL" fuzz run --target "$HOST" "$TARGET" -- \
+            "-max_total_time=$SECONDS_THIS_SLICE" -print_final_stats=1 2>&1 | tee fuzz.log
+          status=${PIPESTATUS[0]}
+          set -e
+          elapsed=$(( $(date +%s) - begin ))
+          # libFuzzer: `stat::number_of_executed_units: N` (final stats, also
+          # printed on a crash) and `#N ... cov: C ft: F corp: U/...` lines.
+          execs=$(sed -n 's/^stat::number_of_executed_units: *//p' fuzz.log | tail -n1)
+          last=$(grep -E '^#[0-9]+.*cov: [0-9]+' fuzz.log | tail -n1 || true)
+          if [[ -z "$execs" ]]; then execs=$(sed -E -n 's/^#([0-9]+).*/\1/p' <<< "$last"); fi
+          cov=$(sed -E -n 's/.*cov: ([0-9]+).*/\1/p' <<< "$last")
+          ft=$(sed -E -n 's/.*ft: ([0-9]+).*/\1/p' <<< "$last")
+          prev_seconds=$(sed -n 's/^seconds=//p' campaign-out/state.env)
+          prev_execs=$(sed -n 's/^execs=//p' campaign-out/state.env)
+          prev_slices=$(sed -n 's/^slices=//p' campaign-out/state.env)
+          corpus=$(find "fuzz/corpus/$TARGET" -type f | wc -l)
+          crashed=0
+          crash_file=
+          if (( status != 0 )); then
+            crashed=1
+            crash_file=$(find "fuzz/artifacts/$TARGET" -maxdepth 1 -type f \
+              \( -name 'crash-*' -o -name 'leak-*' -o -name 'timeout-*' -o -name 'oom-*' \) \
+              -printf '%f\n' 2>/dev/null | head -n1)
+          fi
+          {
+            echo "target=$TARGET"
+            echo "slices=$(( prev_slices + 1 ))"
+            echo "seconds=$(( prev_seconds + elapsed ))"
+            echo "execs=$(( prev_execs + ${execs:-0} ))"
+            echo "cov=${cov:-}"
+            echo "ft=${ft:-}"
+            echo "corpus=$corpus"
+            echo "crashed=$crashed"
+            echo "crash_slice=$( (( crashed )) && echo "$SLICE" )"
+            echo "crash_file=$crash_file"
+          } > campaign-out/state.env
+          cat campaign-out/state.env
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          echo "crash_file=$crash_file" >> "$GITHUB_OUTPUT"
+      # The failing input, minimized; it goes into the regression corpus
+      # (fuzz/corpus/<target>/) by a pull request that fixes the bug.
+      - if: steps.run.outputs.status != '0' && steps.run.outputs.crash_file != ''
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+          HOST: ${{ steps.toolchain.outputs.host }}
+          CRASH_FILE: ${{ steps.run.outputs.crash_file }}
+        run: |
+          timeout 20m cargo "+$CHANNEL" fuzz tmin --target "$HOST" "$TARGET" \
+            "fuzz/artifacts/$TARGET/$CRASH_FILE" 2>&1 | tail -n 40 || true
+          tail -n 200 fuzz.log > "fuzz/artifacts/$TARGET/fuzz-log-tail.txt"
+          ls -l "fuzz/artifacts/$TARGET"
+      - if: steps.state.outputs.skip == 'false' && steps.run.outcome == 'success'
+        run: |
+          tar -czf campaign-out/campaign.tar.gz -C campaign-out state.env \
+            --transform "s|^fuzz/corpus/$TARGET|corpus|" -C "$GITHUB_WORKSPACE" "fuzz/corpus/$TARGET"
+      # A stopped target carries its last corpus and state along.
+      - if: steps.state.outputs.skip == 'true'
+        run: cp campaign-in/campaign.tar.gz campaign-out/campaign.tar.gz
+      - if: steps.state.outputs.skip == 'true' || steps.run.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-campaign-corpus-${{ matrix.target }}-s${{ inputs.slice }}
+          path: campaign-out/campaign.tar.gz
+          compression-level: 0
+          retention-days: 30
+      - if: steps.state.outputs.skip == 'true' || steps.run.outcome == 'success'
+        run: cp campaign-out/state.env "state-$TARGET-s$SLICE.env"
+      - if: steps.state.outputs.skip == 'true' || steps.run.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-campaign-state-${{ matrix.target }}-s${{ inputs.slice }}
+          path: state-${{ matrix.target }}-s${{ inputs.slice }}.env
+          retention-days: 90
+      - if: steps.run.outputs.status != '' && steps.run.outputs.status != '0'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-campaign-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore
+          retention-days: 90
+      - if: steps.state.outputs.skip == 'true' || steps.run.outcome == 'success'
+        env:
+          SEEDS: ${{ steps.state.outputs.seeds }}
+          RESTORED: ${{ steps.state.outputs.restored }}
+          SKIP: ${{ steps.state.outputs.skip }}
+        run: |
+          get() { sed -n "s/^$1=//p" campaign-out/state.env; }
+          hours=$(awk -v s="$(get seconds)" 'BEGIN { printf "%.2f", s / 3600 }')
+          {
+            echo "### $TARGET, tranche $SLICE"
+            echo
+            echo "| Heures cumulées | Exécutions | cov | ft | Corpus (commité / en entrée / en sortie) | Plantage |"
+            echo "|---|---|---|---|---|---|"
+            crash="non"
+            if [[ "$(get crashed)" == 1 ]]; then
+              crash="oui, tranche $(get crash_slice) : \`$(get crash_file)\`"
+            fi
+            echo "| $hours | $(get execs) | $(get cov) | $(get ft) | $SEEDS / $RESTORED / $(get corpus) | $crash |"
+            if [[ "$SKIP" == true ]]; then
+              echo
+              echo "Cible arrêtée par un plantage antérieur : non relancée."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      # The first crash fails the job of its target.
+      - if: steps.run.outputs.status != '' && steps.run.outputs.status != '0'
+        env:
+          CRASH_FILE: ${{ steps.run.outputs.crash_file }}
+        run: |
+          echo "::error title=$TARGET crashed::slice $SLICE, input ${CRASH_FILE:-unknown} in artifact fuzz-campaign-crash-$TARGET"
+          exit 1

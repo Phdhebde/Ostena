@@ -104,6 +104,10 @@ cargo xtask <tâche>        # build reproductible, SBOM, etc.
 # ADR-0011) ; seul compte de test, il joue le service et les migrations :
 # les tests du binaire tournent en mode development et vérifient le refus
 # en production (CORE-E014).
+# Images conteneurs du core et de PostgreSQL, laboratoire (ADR-0027) :
+packaging/docker/build-image.sh core target/x86_64-unknown-linux-musl/release/ostena
+packaging/docker/build-image.sh postgres
+packaging/docker/lab.sh init && packaging/docker/lab.sh up
 ```
 
 (À compléter au fil de l'eau quand des commandes s'ajoutent.)

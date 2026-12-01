@@ -37,7 +37,7 @@ Matériel virtuel identique pour toutes : q35, disque AHCI avec TRIM, carte Inte
 
 ### Images de base, différentielles, en cache privé
 
-1. `fetch-iso.sh` télécharge l'ISO par le lien `fwlink` du centre d'évaluation de Microsoft (`lab/images.json`) et vérifie son **SHA-256** : un écart supprime le fichier et arrête le job.
+1. `fetch-iso.sh` télécharge l'ISO par le lien `fwlink` du centre d'évaluation de Microsoft (`lab/images.json`) et vérifie son **SHA-256** : un écart supprime le fichier et arrête le job. Il télécharge de même, et vérifie de la même façon, les paquets de mise à jour Microsoft (`.msu`) que l'image liste (`updates`) ; `ostena-base.ps1` les installe par DISM avant la généralisation, un par démarrage. Windows Server 2016 en a besoin : l'ISO d'évaluation est en 14393.0, avec CredSSP 4, et le driver RDP exige la version 6 (`RDP-E007`, ADR-0019), apportée par les mises à jour cumulatives depuis mai 2018. Le catalogue Microsoft ne garde de ces anciennes mises à jour que les paquets différentiels : l'image prend la pile de maintenance et la mise à jour cumulative complètes les plus récentes, épinglées par leur lien et leur SHA-256 ; le SHA-1 que porte le nom du fichier, celui que publie le catalogue, est vérifié aussi. `lab/tools/catalog_url.py` retrouve le lien des paquets suivants.
 2. `build-base.sh` choisit dans `install.wim` l'image *Server Core* Standard (index lu par `wiminfo`, pas codé en dur), construit un support de configuration (`autounattend.xml`, `ostena-base.ps1`, `boot.ps1`, `sysprep-unattend.xml`) et démarre l'installation sans intervention. À la première ouverture de session, `ostena-base.ps1` installe la tâche de démarrage `OstenaProvision`, efface le mot de passe d'ouverture automatique, puis **généralise** le système avec `sysprep /generalize /oobe /shutdown` : chaque machine créée depuis l'image reçoit un SID, un nom et un mot de passe propres. La généralisation est indispensable : un membre cloné d'un contrôleur de domaine sans elle aurait le SID du domaine et ne pourrait pas le joindre.
 3. Le disque est compressé (qcow2, zstd) et **mis en cache par `actions/cache`**, une entrée par version de Windows. La clé dépend des entrées de la construction (ISO, scripts de base, matériel virtuel) et du trimestre : l'image est reconstruite au moins tous les trois mois, bien avant la fin des 180 jours d'évaluation. Le cache d'Actions n'est lisible que par les workflows du dépôt ; aucune image n'est publiée ni téléversée en artefact.
 4. Chaque machine du laboratoire démarre sur un **disque différentiel** qcow2 adossé à l'image de base : création instantanée, quelques Gio d'écriture au plus.
@@ -49,7 +49,7 @@ Le mot de passe de construction est tiré pour une construction, ne sort que dan
 ```text
 lab/
   machines.json            domaine, segments, règles de sortie de la zone isolée, machines, comptes
-  images.json              ISO d'évaluation : lien fwlink, SHA-256, édition
+  images.json              ISO d'évaluation : lien fwlink, SHA-256, édition ; mises à jour
   guest/base/              fichiers de l'image de base (réponses sysprep, tâche de démarrage)
   guest/provision/         provision.ps1 : rôles dc, member, gateway
   tools/labconfig.py       secrets de l'exécution, configuration de chaque machine, règles nftables, lab.json
