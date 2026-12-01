@@ -1,8 +1,9 @@
 """Resolves the download URL of a Microsoft update package from the
-Microsoft Update Catalog, by its KB number and a title filter. Used to
-find the URL to pin in lab/images.json; the file is still SHA-256 checked.
+Microsoft Update Catalog: the newest full package (not a delta) whose
+title contains a filter, among the results of a search. Used to find the
+URL to pin in lab/images.json; the file is still SHA-256 checked.
 
-Usage: python3 catalog_url.py KB4103723 "Windows Server 2016 for x64"
+Usage: python3 catalog_url.py <search> <title filter>
 """
 
 import json
@@ -21,21 +22,27 @@ def get(url, data=None):
 
 
 def main():
-    kb, title = sys.argv[1], sys.argv[2]
-    page = get(f"{BASE}/Search.aspx?q={urllib.parse.quote(kb)}")
+    query, title = sys.argv[1], sys.argv[2]
+    page = get(f"{BASE}/Search.aspx?q={urllib.parse.quote(query)}")
     found = []
     for m in re.finditer(r"id='([0-9a-f-]{36})_link'[^>]*>\s*([^<]+?)\s*<", page):
         guid, name = m.group(1), m.group(2)
-        print(f"catalog: {guid} {name}", file=sys.stderr)
-        if title.lower() in name.lower():
-            found.append(guid)
+        d = re.search(re.escape(guid) + r'_C4_R\d+"?[^>]*>\s*([0-9/]+)', page)
+        date = d.group(1) if d else "?"
+        print(f"catalog: {guid} {date} {name}", file=sys.stderr)
+        if title.lower() in name.lower() and "delta" not in name.lower() and d:
+            month, day, year = (int(x) for x in date.split("/"))
+            found.append(((year, month, day), guid, name))
     if not found:
-        sys.exit(f"{kb}: no update titled '{title}'")
-    ids = json.dumps([{"size": 0, "languages": "", "uidInfo": found[0], "updateID": found[0]}])
+        sys.exit(f"{query}: no full package titled '{title}'")
+    found.sort(reverse=True)
+    _, guid, name = found[0]
+    print(f"catalog: chosen {name}", file=sys.stderr)
+    ids = json.dumps([{"size": 0, "languages": "", "uidInfo": guid, "updateID": guid}])
     dialog = get(f"{BASE}/DownloadDialog.aspx", urllib.parse.urlencode({"updateIDs": ids}).encode())
     urls = re.findall(r"\.url = '([^']+)'", dialog)
     if not urls:
-        sys.exit(f"{kb}: no download URL")
+        sys.exit(f"{query}: no download URL")
     for u in urls:
         print(u)
 

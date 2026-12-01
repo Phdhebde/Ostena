@@ -42,10 +42,14 @@ fetch() {
 
 mkdir -p "$dest"
 fetch "$(field url)" "$(field file)" "$(field sha256)" "$image"
-python3 -c '
+mapfile -t updates < <(python3 -c '
 import json, sys
 for u in json.load(open(sys.argv[1]))["images"][sys.argv[2]].get("updates", []):
     print("\t".join((u["url"], u["file"], u["sha256"], u["kb"])))
-' "$lab/images.json" "$image" | while IFS=$'\t' read -r url file sha kb; do
-  fetch "$url" "$file" "$sha" "$image $kb"
+' "$lab/images.json" "$image")
+status=0
+for line in "${updates[@]}"; do
+  IFS=$'\t' read -r url file sha kb <<<"$line"
+  fetch "$url" "$file" "$sha" "$image $kb" || status=1
 done
+exit $status
