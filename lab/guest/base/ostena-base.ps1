@@ -49,8 +49,17 @@ try {
         if (Test-Path -LiteralPath $marker) { throw "$kb not installed after the restart" }
         Set-Content -LiteralPath $marker -Value $kb
         Write-Log "base: installing $kb ($([math]::Round($u.Length / 1MB)) MiB)"
-        & dism.exe /English /Online /Add-Package "/PackagePath:$($u.FullName)" /Quiet /NoRestart | Out-Null
+        # DISM of 14393 does not take an .msu (exit code 50): its update
+        # cabinet is expanded first (the other cabinet is WSUS metadata).
+        $expanded = Join-Path $root "update-$kb"
+        New-Item -ItemType Directory -Force -Path $expanded | Out-Null
+        & expand.exe -F:* $u.FullName $expanded | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "expand $kb : exit code $LASTEXITCODE" }
+        $cab = Get-ChildItem -Path $expanded -Filter '*.cab' | Where-Object Name -match $kb | Select-Object -First 1
+        if (-not $cab) { throw "$kb : no update cabinet in $($u.Name)" }
+        & dism.exe /English /Online /Add-Package "/PackagePath:$($cab.FullName)" /Quiet /NoRestart | Out-Null
         $code = $LASTEXITCODE
+        Remove-Item -LiteralPath $expanded -Recurse -Force -ErrorAction SilentlyContinue
         if ($code -ne 0 -and $code -ne 3010) { throw "DISM $kb : exit code $code" }
         $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
             -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $Media 'ostena-base.ps1')`" -Media `"$Media`""
