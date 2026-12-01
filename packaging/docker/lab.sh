@@ -43,6 +43,13 @@ tools_container() {
   [ -n "$id" ] || die "conteneur tools introuvable"
   echo "$id"
 }
+# Copies a host file into the tools container, owned by root whatever the
+# account running lab.sh (docker cp would keep the host uid: CFG-P006).
+cp_in() {
+  local ctr="$1" src="$2" dest_dir="$3"
+  tar --owner=0 --group=0 --numeric-owner -C "$(dirname "$src")" -cf - "$(basename "$src")" \
+    | docker cp -q - "$ctr:$dest_dir"
+}
 # ostena in the tools container, without network; standard input passed.
 ostena_tool() { "${compose[@]}" --profile tools run --rm -T --no-deps tools "$@"; }
 
@@ -95,7 +102,7 @@ cmd_init() {
     docker cp -q "$ctr:/var/lib/ostena/$pub.pub" "$run/$pub.pub"
   done
   chmod 644 "$run/root.pem"
-  docker cp -q "$run/root.pem" "$ctr:/etc/ostena/keys/root.pem"
+  cp_in "$ctr" "$run/root.pem" /etc/ostena/keys/
 
   echo "== Configuration"
   local hosts="" origin_host="${names[0]}"
@@ -135,7 +142,7 @@ origin = "https://$origin_host:${OSTENA_WEB_PORT:-8446}"
 socket_dir = "/var/run/postgresql"
 TOML
   chmod 644 "$run/ostena.toml"
-  docker cp -q "$run/ostena.toml" "$ctr:/etc/ostena/ostena.toml"
+  cp_in "$ctr" "$run/ostena.toml" /etc/ostena/
 
   cat <<TXT
 
