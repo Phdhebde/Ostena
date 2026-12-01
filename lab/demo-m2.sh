@@ -445,6 +445,9 @@ try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 \$exe = Join-Path \$env:ProgramFiles 'Ostena\ostena.exe'
 \$config = 'C:\ProgramData\Ostena\ostena.toml'
 Stop-Service OstenaAgent
+# EXPERIMENT (lab only): the Windows agent in development mode.
+[IO.File]::WriteAllText(\$config, ([IO.File]::ReadAllText(\$config) -replace '(?m)^mode = "production"', 'mode = "development"'), (New-Object Text.UTF8Encoding(\$false)))
+Select-String -Path \$config -Pattern '^mode' | ForEach-Object { \$_.Line }
 Add-Content -Path \$config -Encoding UTF8 -Value @'
 
 # Démonstration M2 (lab/demo-m2.sh) : plafond local du périmètre et RDP.
