@@ -149,6 +149,8 @@ def cmd_vm_config(state, name, out_dir):
             "password": sec["service"],
         }
         cfg["bastion"] = {"name": lab["host"]["name"], "ip": seg["gateway"]}
+    elif m["role"] == "gateway":
+        cfg["kdc"] = f"{dc['name']}.{lab['domain']['fqdn']}"
     elif m["role"] == "member":
         cfg["local_account"] = {"name": lab["accounts"]["local"]["name"], "password": sec["local"]}
     write_private(Path(out_dir) / "ostena-vm.json", cfg)

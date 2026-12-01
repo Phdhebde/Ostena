@@ -884,17 +884,65 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The MSI on Windows Server 2016 in the lab (ADR-0024, ADR-0025): the gateway
-  # gw2016 of the isolated zone installs the signed package silently and runs
-  # the checks of install-windows, without a core (lab/agent-msi.sh). The lab
-  # takes hours: weekly run and manual runs only, outside ci-ok.
+  # The test of the real Windows agent with RDP (crates/ostena-cli/tests/
+  # agent_rdp.rs), built here and run in the lab by lab-agent: its target
+  # must be a machine distinct from the agent, which no runner offers. Built
+  # in a fixed directory: the test starts the agent from the path it was
+  # built with (CARGO_BIN_EXE_ostena), where lab/agent-rdp.sh puts it.
+  agent-rdp-build:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: C:\ostena-lab
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Build the agent_rdp test and the agent
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'agent-rdp-test')
+          $json = cargo test --locked -p ostena-cli --test agent_rdp --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = $json | ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'agent_rdp' -and $_.executable } |
+            Select-Object -Last 1 -ExpandProperty executable
+          $bin = Join-Path $env:CARGO_TARGET_DIR 'debug\ostena.exe'
+          if (-not $exe -or -not (Test-Path $bin)) { Write-Host "::error::test binary or agent missing"; exit 1 }
+          Copy-Item $exe, $bin $out
+          Set-Content -Path (Join-Path $out 'bin-path.txt') -Value $bin -Encoding ascii
+          Get-ChildItem $out | Format-Table Name, Length
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-rdp-test
+          path: ${{ runner.temp }}/agent-rdp-test/
+          retention-days: 1
+
+  # The agent in the lab (ADR-0024, ADR-0025): the workgroup gateway gw2022
+  # of the isolated zone installs the signed MSI silently and runs the
+  # checks of install-windows, without a core (lab/agent-msi.sh); then the
+  # real agent opens RDP sessions of the portal towards the member srv2022
+  # of the domain, recorded and received by a test core. Windows Server
+  # 2016 is out of the M2 lab tests (decision of 2026-12-01)
+  # (lab/agent-rdp.sh). The lab takes about half an hour: weekly run and
+  # manual runs only, outside ci-ok.
   lab-agent:
-    needs: [changes, release-sign]
+    needs: [changes, release-sign, agent-rdp-build]
     if: needs.changes.outputs.code == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     uses: ./.github/workflows/lab.yml
     with:
-      artifacts: ostena-test-signed
-      command: bash lab/agent-msi.sh "$LAB_ARTIFACTS/ostena-test-signed" gw2016
+      artifacts: ostena-test-signed agent-rdp-test
+      # Both parts run, whatever the result of the first.
+      command: |
+        status=0
+        bash lab/agent-msi.sh "$LAB_ARTIFACTS/ostena-test-signed" gw2022 || status=1
+        bash lab/agent-rdp.sh "$LAB_ARTIFACTS/agent-rdp-test" gw2022 srv2022 || status=1
+        exit $status
 
   # Container images of the core and of PostgreSQL (ADR-0027): built twice
   # from the release binary and compared (reproducible OCI archives), signed

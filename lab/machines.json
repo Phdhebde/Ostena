@@ -17,14 +17,14 @@
       "isolated": false
     },
     "dmz": {
-      "comment": "Isolated zone of the Windows gateway agent: no inbound flow at all, outbound only to the core on the host and to the targets.",
+      "comment": "Isolated zone of the Windows gateway agent: no inbound flow at all, outbound only to the core on the host and to the targets (RDP, and SMB for the logoff of the Windows sessions, ADR-0026), Kerberos and DNS of the domain controller.",
       "cidr": "10.20.1.0/24",
       "gateway": "10.20.1.1",
       "isolated": true,
       "egress": [
         { "to": "host", "proto": "udp", "ports": [8443, 8444] },
         { "to": "host", "proto": "tcp", "ports": [8443, 8444, 8445] },
-        { "to": "role:member", "proto": "tcp", "ports": [3389] },
+        { "to": "role:member", "proto": "tcp", "ports": [3389, 445] },
         { "to": "role:dc", "proto": "tcp", "ports": [53, 88, 464] },
         { "to": "role:dc", "proto": "udp", "ports": [53, 88, 464] }
       ]
@@ -32,10 +32,16 @@
   },
   "machines": [
     { "name": "dc01", "role": "dc", "image": "ws2022", "segment": "lab", "ip": "10.20.0.10", "memory_mb": 2560, "cpus": 2 },
-    { "name": "srv2016", "role": "member", "image": "ws2016", "segment": "lab", "ip": "10.20.0.16", "memory_mb": 2048, "cpus": 2 },
     { "name": "srv2022", "role": "member", "image": "ws2022", "segment": "lab", "ip": "10.20.0.22", "memory_mb": 2048, "cpus": 2 },
-    { "name": "gw2016", "role": "gateway", "image": "ws2016", "segment": "dmz", "ip": "10.20.1.10", "memory_mb": 2048, "cpus": 2 }
+    { "name": "gw2022", "role": "gateway", "image": "ws2022", "segment": "dmz", "ip": "10.20.1.10", "memory_mb": 2048, "cpus": 2 }
   ],
+  "machines_2016": {
+    "comment": "Windows Server 2016 is out of the M2 demonstration and lab tests (decision of the project lead, 2026-12-01). To run it again, move these machines into 'machines' (the ws2016 base image is then built, with the updates of lab/images.json).",
+    "machines": [
+      { "name": "srv2016", "role": "member", "image": "ws2016", "segment": "lab", "ip": "10.20.0.16", "memory_mb": 2048, "cpus": 2 },
+      { "name": "gw2016", "role": "gateway", "image": "ws2016", "segment": "dmz", "ip": "10.20.1.10", "memory_mb": 2048, "cpus": 2 }
+    ]
+  },
   "accounts": {
     "comment": "Test accounts created at each run, with generated passwords.",
     "domain": [

@@ -6,7 +6,8 @@
 # guest log on the first serial port and takes screenshots.
 #
 # Usage: lab/providers/qemu-ci/build-base.sh <image>
-# Variables: LAB_WORK (see preflight.sh), LAB_BASE_TIMEOUT_MIN (default 90).
+# Variables: LAB_WORK (see preflight.sh), LAB_BASE_TIMEOUT_MIN (default 90;
+# the base with an update to install takes longer, see lab.yml).
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
@@ -57,7 +58,21 @@ sed -e "s/@IMAGE_INDEX@/$index/" -e "s/@BUILD_PASSWORD@/$build_password/g" \
 sed -e "s/@BUILD_PASSWORD@/$build_password/g" \
   "$LAB_DIR/guest/base/sysprep-unattend.xml" >"$cfg/sysprep-unattend.xml"
 cp "$LAB_DIR/guest/base/ostena-base.ps1" "$LAB_DIR/guest/base/boot.ps1" "$cfg/"
-xorriso -as mkisofs -quiet -V OSTENA_BASE -J -R -o "$build/cfg.iso" "$cfg"
+# Update packages of the image (checked by fetch-iso.sh), installed by
+# ostena-base.ps1 in the order listed.
+updates=$(python3 -c '
+import json, sys
+for i, u in enumerate(json.load(open(sys.argv[1]))["images"][sys.argv[2]].get("updates", [])):
+    print(i, u["file"])
+' "$LAB_DIR/images.json" "$image")
+if [[ -n "$updates" ]]; then
+  mkdir -p "$cfg/updates"
+  while read -r i f; do
+    [[ -f "$iso_dir/$f" ]] || fail "$iso_dir/$f missing: run fetch-iso.sh $image first"
+    ln "$iso_dir/$f" "$cfg/updates/$i-$f" 2>/dev/null || cp "$iso_dir/$f" "$cfg/updates/$i-$f"
+  done <<<"$updates"
+fi
+xorriso -as mkisofs -quiet -V OSTENA_BASE -J -joliet-long -R -iso-level 3 -o "$build/cfg.iso" "$cfg"
 rm -rf "$cfg"
 
 disk=$build/install.qcow2

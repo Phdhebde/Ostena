@@ -33,11 +33,13 @@ Machines (Server Core, Standard, évaluation) :
 
 Mémoire totale des invités : 8,5 Gio. La passerelle tourne sous 2016, la version la plus ancienne de la matrice de l'agent.
 
+**Amendement du 2026-12-01.** Windows Server 2016 est retiré de la démonstration et des tests du laboratoire de M2 (décision du chef de projet) : `srv2016` n'est plus démarré, et la passerelle devient `gw2022` (Windows Server 2022, même adresse, même zone). Les deux machines 2016 restent décrites dans `lab/machines.json` (bloc `machines_2016`) ; le workflow ne construit que les images des machines listées. Le périmètre pris en charge reste Windows Server 2016 et suivants, sans test sur 2016 en M2.
+
 Matériel virtuel identique pour toutes : q35, disque AHCI avec TRIM, carte Intel e1000 (pilotes inclus dans Windows Server 2016 et 2022 : aucun pilote virtio à télécharger), horloge en UTC et « enlightenments » Hyper-V.
 
 ### Images de base, différentielles, en cache privé
 
-1. `fetch-iso.sh` télécharge l'ISO par le lien `fwlink` du centre d'évaluation de Microsoft (`lab/images.json`) et vérifie son **SHA-256** : un écart supprime le fichier et arrête le job.
+1. `fetch-iso.sh` télécharge l'ISO par le lien `fwlink` du centre d'évaluation de Microsoft (`lab/images.json`) et vérifie son **SHA-256** : un écart supprime le fichier et arrête le job. Il télécharge de même, et vérifie de la même façon, les paquets de mise à jour Microsoft (`.msu`) que l'image liste (`updates`) ; `ostena-base.ps1` les installe par DISM avant la généralisation, un par démarrage. Windows Server 2016 en a besoin : l'ISO d'évaluation est en 14393.0, avec CredSSP 4, et le driver RDP exige la version 6 (`RDP-E007`, ADR-0019), apportée par les mises à jour cumulatives depuis mai 2018. Le catalogue Microsoft ne garde de ces anciennes mises à jour que les paquets différentiels : l'image prend la pile de maintenance et la mise à jour cumulative complètes les plus récentes, épinglées par leur lien et leur SHA-256 ; le SHA-1 que porte le nom du fichier, celui que publie le catalogue, est vérifié aussi. `lab/tools/catalog_url.py` retrouve le lien des paquets suivants.
 2. `build-base.sh` choisit dans `install.wim` l'image *Server Core* Standard (index lu par `wiminfo`, pas codé en dur), construit un support de configuration (`autounattend.xml`, `ostena-base.ps1`, `boot.ps1`, `sysprep-unattend.xml`) et démarre l'installation sans intervention. À la première ouverture de session, `ostena-base.ps1` installe la tâche de démarrage `OstenaProvision`, efface le mot de passe d'ouverture automatique, puis **généralise** le système avec `sysprep /generalize /oobe /shutdown` : chaque machine créée depuis l'image reçoit un SID, un nom et un mot de passe propres. La généralisation est indispensable : un membre cloné d'un contrôleur de domaine sans elle aurait le SID du domaine et ne pourrait pas le joindre.
 3. Le disque est compressé (qcow2, zstd) et **mis en cache par `actions/cache`**, une entrée par version de Windows. La clé dépend des entrées de la construction (ISO, scripts de base, matériel virtuel) et du trimestre : l'image est reconstruite au moins tous les trois mois, bien avant la fin des 180 jours d'évaluation. Le cache d'Actions n'est lisible que par les workflows du dépôt ; aucune image n'est publiée ni téléversée en artefact.
 4. Chaque machine du laboratoire démarre sur un **disque différentiel** qcow2 adossé à l'image de base : création instantanée, quelques Gio d'écriture au plus.
@@ -49,7 +51,7 @@ Le mot de passe de construction est tiré pour une construction, ne sort que dan
 ```text
 lab/
   machines.json            domaine, segments, règles de sortie de la zone isolée, machines, comptes
-  images.json              ISO d'évaluation : lien fwlink, SHA-256, édition
+  images.json              ISO d'évaluation : lien fwlink, SHA-256, édition ; mises à jour
   guest/base/              fichiers de l'image de base (réponses sysprep, tâche de démarrage)
   guest/provision/         provision.ps1 : rôles dc, member, gateway
   tools/labconfig.py       secrets de l'exécution, configuration de chaque machine, règles nftables, lab.json
@@ -77,10 +79,10 @@ Le service de contrôle (`labhost.py`, HTTP sur les ponts du laboratoire) ne fai
 L'isolement est appliqué par une table nftables `inet ostena_lab` générée depuis `machines.json` :
 
 - vers la zone `dmz` : tout nouveau flux est rejeté, qu'il vienne du segment `lab` ou de l'hôte lui-même (chaîne `output`) ; seuls passent les retours de connexions ouvertes depuis la zone ;
-- depuis la zone `dmz` : vers l'hôte, le core (UDP 8443-8444, TCP 8443-8445) et le service de contrôle ; vers les membres, TCP 3389 ; vers le contrôleur de domaine, DNS et Kerberos (53, 88, 464) ; tout le reste est rejeté et compté ;
+- depuis la zone `dmz` : vers l'hôte, le core (UDP 8443-8444, TCP 8443-8445) et le service de contrôle ; vers les membres, TCP 3389 et 445 (fermeture des sessions Windows par l'agent, ADR-0026, révision du 2026-12-01) ; vers le contrôleur de domaine, DNS et Kerberos (53, 88, 464) ; tout le reste est rejeté et compté ;
 - aucun segment n'est routé vers Internet.
 
-Les contrôles de fumée le vérifient à chaque exécution : depuis la passerelle, 3389 des membres, 88 du DC et le service de contrôle sont joignables, 445 et 389 ne le sont pas, ni Internet ; depuis l'hôte, une connexion vers la passerelle échoue et le compteur de rejets entrants augmente.
+Les contrôles de fumée le vérifient à chaque exécution : depuis la passerelle, 3389 et 445 des membres, 88 du DC et le service de contrôle sont joignables, 135 des membres, 445 et 389 du DC ne le sont pas, ni Internet ; depuis l'hôte, une connexion vers la passerelle échoue et le compteur de rejets entrants augmente.
 
 ### Point d'entrée : `lab.json`
 

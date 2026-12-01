@@ -58,6 +58,23 @@ function Restart-Self([string]$NextStep) {
     exit 0
 }
 
+# Windows sometimes leaves a servicing operation pending after the first
+# boots of a fresh image: adding a role then fails with "the server requires
+# a restart". The step reboots first then (twice at most, counted on disk).
+function Restart-IfPending([string]$Step, [switch]$Force) {
+    $pending = $Force -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+        (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
+        ((Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations)
+    if (-not $pending) { return }
+    $counter = Join-Path $Root "pending-reboots-$Step.txt"
+    $done = 0
+    if (Test-Path -LiteralPath $counter) { $done = [int](Get-Content -LiteralPath $counter) }
+    if ($done -ge 2) { Write-Log "${Step}: restart still pending after $done reboots, going on"; return }
+    Set-Content -LiteralPath $counter -Value ($done + 1)
+    Write-Log "${Step}: a restart is pending (servicing), rebooting first"
+    Restart-Self $Step
+}
+
 function ConvertTo-Secure([string]$Text) { ConvertTo-SecureString -String $Text -AsPlainText -Force }
 
 function Wait-Until([string]$What, [int]$Minutes, [scriptblock]$Test) {
@@ -134,17 +151,43 @@ function Step-Init {
 function Enable-RemoteDesktop {
     $ts = 'HKLM:\System\CurrentControlSet\Control\Terminal Server'
     Set-ItemProperty -Path $ts -Name fDenyTSConnections -Value 0
-    # Network Level Authentication (CredSSP) required, as in production.
+    # Network Level Authentication (CredSSP) required, as in production;
+    # TLS, the only security layer the agent accepts (ADR-0019).
     Set-ItemProperty -Path "$ts\WinStations\RDP-Tcp" -Name UserAuthentication -Value 1
+    Set-ItemProperty -Path "$ts\WinStations\RDP-Tcp" -Name SecurityLayer -Value 2
     Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'
+    # What the agent requires of an RDP target (ADR-0019, ADR-0026):
+    # Restricted Admin allowed, remote session management (WTS API over the
+    # named pipes, SMB on 445) to log the sessions off, SMB signing
+    # required; and the session time limits recommended in
+    # docs/exploitation/agent-installation.md, in defence in depth.
+    Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Lsa' -Name DisableRestrictedAdmin -Value 0 -Type DWord
+    Set-ItemProperty -Path $ts -Name AllowRemoteRPC -Value 1 -Type DWord
+    Set-SmbServerConfiguration -RequireSecuritySignature $true -EnableSecuritySignature $true -Force
+    Enable-NetFirewallRule -Name 'FPS-SMB-In-TCP'
+    $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+    if (-not (Test-Path $policy)) { New-Item -Path $policy -Force | Out-Null }
+    Set-ItemProperty -Path $policy -Name MaxDisconnectionTime -Value 60000 -Type DWord
+    Set-ItemProperty -Path $policy -Name fResetBroken -Value 1 -Type DWord
+    Set-ItemProperty -Path $policy -Name fSingleSessionPerUser -Value 1 -Type DWord
 }
 
 # ---------------------------------------------------------------- dc
 
 function Step-DcPromote {
     # AD CS comes after the promotion: its presence blocks the prerequisites.
+    Restart-IfPending 'dc-promote'
     Send-Report 'running' 'installing AD DS'
-    Install-WindowsFeature -Name AD-Domain-Services -IncludeManagementTools | Out-Null
+    try {
+        Install-WindowsFeature -Name AD-Domain-Services -IncludeManagementTools | Out-Null
+    } catch {
+        # Not every pending operation leaves a marker in the registry.
+        if ("$_ $($_.Exception.Message) $($_.ErrorDetails)" -match 'restart') {
+            Write-Log "dc-promote: $($_.Exception.Message)"
+            Restart-IfPending 'dc-promote' -Force
+        }
+        throw
+    }
     Import-Module ADDSDeployment
     Send-Report 'running' "creating the forest $($Cfg.domain.fqdn)"
     Install-ADDSForest -DomainName $Cfg.domain.fqdn -DomainNetbiosName $Cfg.domain.netbios `
@@ -337,6 +380,24 @@ function Step-Gateway {
     # Workgroup machine, Remote Desktop and file sharing off (defaults);
     # the Windows firewall keeps blocking inbound traffic.
     Set-NetFirewallProfile -All -DefaultInboundAction Block -DefaultOutboundAction Allow
+    # Out of the domain, Windows finds a domain controller through the
+    # locator (LDAP ping on UDP 389), which the isolated zone does not
+    # open: the KDC of the realm, and of its NetBIOS name (accounts written
+    # DOMAIN\user), is declared instead, as krb5.conf does on Linux. The
+    # agent asks its cifs/<target> tickets through SSPI (ADR-0026). The
+    # Kerberos client reads these entries at boot.
+    $realm = $Cfg.domain.realm
+    foreach ($name in @($realm, $Cfg.domain.netbios)) {
+        & ksetup.exe /addkdc $name $Cfg.kdc | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "ksetup /addkdc ${name}: code $LASTEXITCODE" }
+    }
+    & ksetup.exe /addhosttorealmmap ".$($Cfg.domain.fqdn)" $realm | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "ksetup /addhosttorealmmap: code $LASTEXITCODE" }
+    Write-Log "gateway: KDC $($Cfg.kdc) for $realm and $($Cfg.domain.netbios)"
+    Restart-Self 'gateway-ready'
+}
+
+function Step-GatewayReady {
     Send-Report 'ready' 'gateway ready' @{
         os = [Environment]::OSVersion.Version.ToString()
     }
@@ -391,6 +452,7 @@ try {
             'member-join' { Step-MemberJoin }
             'member-finalize' { Step-MemberFinalize }
             'gateway' { Step-Gateway }
+            'gateway-ready' { Step-GatewayReady }
             'done' { break }
             default { throw "unknown step $step" }
         }

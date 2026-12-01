@@ -2,8 +2,9 @@
 //! (ADR-0021, ADR-0025): nightly only, through `identities-lab.yml`, with
 //! `LAB_JSON` naming the entry point of the lab. Skipped without it.
 //!
-//! The users and their groups are read over TLS 1.3 from the domain
-//! controller, a password is checked by a bind, an account disabled in the
+//! The users and their groups are read over LDAPS from the domain
+//! controller (TLS 1.2 admitted for this source, `CFG-P021`: the LDAPS
+//! service of the domain controller resets a hello offering TLS 1.3 only), a password is checked by a bind, an account disabled in the
 //! directory is seen disabled within the 60 s of ADR-0021, and plain LDAP,
 //! another CA and another name are refused.
 
@@ -20,7 +21,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ostena_common::config::LdapSourceConfig;
+use ostena_common::config::{DirectoryTlsVersion, LdapSourceConfig};
 use ostena_common::secret::SecretString;
 use ostena_core::identity::DirectorySource;
 use ostena_core::testing::block_on;
@@ -84,6 +85,11 @@ groups = [{{ directory = "CN=Domain Admins,CN=Users,{base}", group = "admins" }}
     ))
     .unwrap();
     config.connect_timeout_secs = 10;
+    // The LDAPS service of the domain controller resets a hello offering
+    // TLS 1.3 only (`connection reset`; the lab smoke check prints the
+    // version it negotiates). TLS 1.2 is the accepted deviation of
+    // ADR-0009 (CFG-P021), per source; nothing else is relaxed.
+    config.tls_min_version = DirectoryTlsVersion::Tls12;
     config
 }
 
@@ -126,7 +132,7 @@ fn active_directory_of_the_lab() {
         let ca_pem = text(&lab, "ca.pem").as_bytes().to_vec();
         let ad = source(&lab, &format!("ldaps://{dc_fqdn}:636"), &ca_pem);
 
-        // The users of the domain and their groups, over TLS 1.3.
+        // The users of the domain and their groups, over LDAPS.
         let started = Instant::now();
         let listing = ad.list(now()).await.unwrap();
         println!(
