@@ -274,15 +274,23 @@ fn ready_agent(runtime: &tokio::runtime::Runtime, core: &TestCore, name: &str, l
             keys: vec![core.grant_key()],
         })
         .await;
+        let mut allow = vec![AllowRuleSpec {
+            label: Some("cible RDP du laboratoire".into()),
+            networks: vec![lab.network.clone()],
+            ports: vec![lab.port.to_string(), SMB.to_string()],
+        }];
+        if let Some((_, _, network)) = &lab.kerberos {
+            allow.push(AllowRuleSpec {
+                label: Some("KDC du laboratoire".into()),
+                networks: vec![network.clone()],
+                ports: vec!["88".into()],
+            });
+        }
         core.push(&CoreMessage::Policy {
             version: 1,
             policy: PolicySpec {
                 gateway_group: GROUP.into(),
-                allow: vec![AllowRuleSpec {
-                    label: Some("cible RDP du laboratoire".into()),
-                    networks: vec![lab.network.clone()],
-                    ports: vec![lab.port.to_string(), SMB.to_string()],
-                }],
+                allow,
                 ..PolicySpec::default()
             },
         })
