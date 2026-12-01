@@ -101,3 +101,57 @@ fn append_only_then_immutable_forbid_rewriting_and_removal() {
     drop((file, reader));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_capabilities_of_the_thread_can_be_read() {
+    let data = caps::get().expect("capget");
+    // The effective set is always within the permitted set.
+    assert_eq!(data[0].effective & !data[0].permitted, 0);
+    assert_eq!(data[1].effective & !data[1].permitted, 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn raising_is_a_no_op_without_the_permitted_capability() {
+    // In a thread of its own: capabilities belong to a thread.
+    std::thread::spawn(|| {
+        let mut data = caps::get().unwrap();
+        if data[0].permitted & caps::LINUX_IMMUTABLE != 0 {
+            // Root or a granted test runner: drop it from this thread.
+            data[0].effective &= !caps::LINUX_IMMUTABLE;
+            data[0].permitted &= !caps::LINUX_IMMUTABLE;
+            data[0].inheritable &= !caps::LINUX_IMMUTABLE;
+            assert!(caps::set(&data));
+        }
+        caps::raise_linux_immutable();
+        let after = caps::get().unwrap();
+        assert_eq!(after[0].effective & caps::LINUX_IMMUTABLE, 0);
+        assert_eq!(after[0].permitted & caps::LINUX_IMMUTABLE, 0);
+    })
+    .join()
+    .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_permitted_capability_is_raised_on_the_calling_thread_only() {
+    std::thread::spawn(|| {
+        let mut data = caps::get().unwrap();
+        if data[0].permitted & caps::LINUX_IMMUTABLE == 0 {
+            return; // an ordinary account: nothing to raise
+        }
+        // Permitted but not effective, as after execve of a binary with
+        // the file capability cap_linux_immutable=p.
+        data[0].effective &= !caps::LINUX_IMMUTABLE;
+        assert!(caps::set(&data));
+        assert_eq!(caps::get().unwrap()[0].effective & caps::LINUX_IMMUTABLE, 0);
+        caps::raise_linux_immutable();
+        assert_ne!(caps::get().unwrap()[0].effective & caps::LINUX_IMMUTABLE, 0);
+        // Idempotent.
+        caps::raise_linux_immutable();
+        assert_ne!(caps::get().unwrap()[0].effective & caps::LINUX_IMMUTABLE, 0);
+    })
+    .join()
+    .unwrap();
+}

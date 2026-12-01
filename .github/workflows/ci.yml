@@ -18,6 +18,8 @@ on:
   pull_request:
   push:
     branches: [main, dev]
+    # A version tag also publishes the container images (job docker-publish).
+    tags: ["v*"]
   merge_group:
   schedule:
     - cron: "0 3 * * 1"
@@ -894,6 +896,192 @@ jobs:
       artifacts: ostena-test-signed
       command: bash lab/agent-msi.sh "$LAB_ARTIFACTS/ostena-test-signed" gw2016
 
+  # Container images of the core and of PostgreSQL (ADR-0027): built twice
+  # from the release binary and compared (reproducible OCI archives), signed
+  # with an ephemeral test key (ADR-0017), then the laboratory of
+  # packaging/docker started in production mode: PostgreSQL without network
+  # (peer on the shared socket), roles, schema, core with write-once files,
+  # and the portal loaded by a browser (hybrid post-quantum TLS). No image
+  # is pushed to a registry.
+  docker:
+    needs: [changes, release-linux]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      # OCI archives need the containerd image store of Docker.
+      - name: Containerd image store
+        run: |
+          conf=/etc/docker/daemon.json
+          [ -s "$conf" ] || echo '{}' | sudo tee "$conf" > /dev/null
+          jq '.features["containerd-snapshotter"] = true' "$conf" | sudo tee "$conf.new" > /dev/null
+          sudo mv "$conf.new" "$conf"
+          sudo systemctl restart docker
+          docker info --format '{{.DriverStatus}}'
+      - name: Build twice, compare
+        run: |
+          chmod +x bin/ostena
+          mkdir -p out
+          for i in 1 2; do
+            packaging/docker/build-image.sh core bin/ostena --oci "out/core-$i.oci.tar"
+            packaging/docker/build-image.sh postgres --oci "out/postgres-$i.oci.tar"
+          done
+          cmp out/core-1.oci.tar out/core-2.oci.tar
+          cmp out/postgres-1.oci.tar out/postgres-2.oci.tar
+          mkdir -p images
+          mv out/core-1.oci.tar images/ostena-core.oci.tar
+          mv out/postgres-1.oci.tar images/ostena-postgres.oci.tar
+          {
+            echo "## Images conteneurs (ADR-0027)"
+            echo "Deux constructions identiques, octet pour octet :"
+            echo '```'
+            (cd images && sha256sum ./*.oci.tar && ls -l ./*.oci.tar)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Sign with a test key, verify, refuse a modified copy
+        run: |
+          key="$RUNNER_TEMP/images-test.key"
+          bin/ostena ca key new --key-out "$key" --public-out images/images-test.pub
+          bin/ostena release sign --key "$key" --out images/ostena-images.manifest \
+            images/ostena-core.oci.tar images/ostena-postgres.oci.tar
+          shred -u "$key"
+          bin/ostena release verify images/ostena-images.manifest --key images/images-test.pub
+          mkdir -p "$RUNNER_TEMP/bad"
+          cp images/* "$RUNNER_TEMP/bad/"
+          printf 'x' >> "$RUNNER_TEMP/bad/ostena-core.oci.tar"
+          code=0
+          bin/ostena release verify "$RUNNER_TEMP/bad/ostena-images.manifest" \
+            --key images/images-test.pub || code=$?
+          [ "$code" -eq 1 ]
+      # The images as an isolated site gets them: from the archives.
+      - name: Load the archives
+        run: |
+          docker load -i images/ostena-core.oci.tar
+          docker load -i images/ostena-postgres.oci.tar
+      - name: Laboratory in production mode
+        env:
+          OSTENA_LAB_MODE: production
+        run: |
+          packaging/docker/lab.sh init localhost 127.0.0.1
+          packaging/docker/lab.sh up
+          dc() { docker compose -f packaging/docker/compose.yaml "$@"; }
+          dc logs core | grep -q '"authentication":"peer"'
+          # Not weakened: write-once files (no CFG-P024), roles separated.
+          if dc logs core | grep -q 'CFG-P024\|core.database_role_weak'; then exit 1; fi
+          dc exec -T core ostena core user add --display-name Alice alice
+          dc exec -T core ostena core user role-grant alice admin
+          dc exec -T core ostena core user list
+          # The portal, over hybrid post-quantum TLS, in a browser.
+          timeout 60 google-chrome --headless=new --no-sandbox --ignore-certificate-errors \
+            --virtual-time-budget=5000 --dump-dom https://localhost:8446/ > "$RUNNER_TEMP/portal.html"
+          grep -q 'id="totp"' "$RUNNER_TEMP/portal.html"
+          # Without CAP_LINUX_IMMUTABLE, the core refuses to start (REC-E006).
+          code=0
+          timeout 60 docker compose -f packaging/docker/compose.yaml run --rm --no-deps -T \
+            --cap-drop LINUX_IMMUTABLE core > "$RUNNER_TEMP/nocap.log" 2>&1 || code=$?
+          [ "$code" -ne 0 ] && grep -q REC-E006 "$RUNNER_TEMP/nocap.log"
+          # Stop and start again: db init and migrate are idempotent.
+          packaging/docker/lab.sh down
+          packaging/docker/lab.sh up
+      - if: failure()
+        run: docker compose -f packaging/docker/compose.yaml logs --tail 80 || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ostena-images-test-signed
+          path: images/
+          retention-days: 7
+
+  # Publication of the container images on the registry of the repository
+  # (ghcr.io), decided by the maintainer on 2026-12-01: from main and from
+  # version tags only, never from dev or a pull request, and only once every
+  # job is green (ci-ok). The OCI archives pushed are those the job docker
+  # built twice, compared and signed: skopeo copies them as they are, so the
+  # digest in the registry is the reproducible digest, which anyone can
+  # rebuild from the release binary and compare (ADR-0027).
+  docker-publish:
+    needs: [ci-ok, docker, release-linux]
+    if: >-
+      github.event_name == 'push'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+      && needs.docker.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-images-test-signed
+          path: images
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      - name: Verify the signed manifest of the archives
+        run: |
+          chmod +x bin/ostena
+          bin/ostena release verify images/ostena-images.manifest --key images/images-test.pub
+      - name: Tags
+        id: tags
+        env:
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          version="$(bin/ostena --version | awk '{print $2}')"
+          short="sha-${SHA:0:12}"
+          case "$REF" in
+            refs/tags/v*)
+              tag="${REF#refs/tags/v}"
+              [ "$tag" = "$version" ] || { echo "::error::tag v$tag, binaire $version"; exit 1; }
+              core_tags="$version $short latest"
+              pg_tags="16-$version 16"
+              ;;
+            *)
+              core_tags="main $short"
+              pg_tags="16-main 16-$short"
+              ;;
+          esac
+          echo "registry=ghcr.io/${OWNER,,}" >> "$GITHUB_OUTPUT"
+          echo "core_tags=$core_tags" >> "$GITHUB_OUTPUT"
+          echo "pg_tags=$pg_tags" >> "$GITHUB_OUTPUT"
+      - name: Push the archives as they are
+        env:
+          REGISTRY: ${{ steps.tags.outputs.registry }}
+          CORE_TAGS: ${{ steps.tags.outputs.core_tags }}
+          PG_TAGS: ${{ steps.tags.outputs.pg_tags }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | skopeo login ghcr.io --username "$ACTOR" --password-stdin
+          echo "## Images publiées (ADR-0027)" >> "$GITHUB_STEP_SUMMARY"
+          push() {
+            local archive="$1" name="$2"; shift 2
+            # Digest of the image in the archive: the one the registry must keep.
+            local want
+            want="$(tar -xOf "$archive" index.json | jq -r '.manifests[0].digest')"
+            for t in "$@"; do
+              skopeo copy --preserve-digests "oci-archive:$archive" "docker://$REGISTRY/$name:$t"
+            done
+            local got
+            got="sha256:$(skopeo inspect --raw "docker://$REGISTRY/$name:$1" | sha256sum | cut -d' ' -f1)"
+            [ "$got" = "$want" ] || { echo "::error::$name : $got au lieu de $want"; exit 1; }
+            echo "- \`$REGISTRY/$name@$want\` ($*)" >> "$GITHUB_STEP_SUMMARY"
+          }
+          # shellcheck disable=SC2086 # tags split on purpose
+          push images/ostena-core.oci.tar ostena-core $CORE_TAGS
+          # shellcheck disable=SC2086
+          push images/ostena-postgres.oci.tar ostena-postgres $PG_TAGS
+          skopeo logout ghcr.io
+
   # The single required check of the branch protection: every job must have
   # succeeded, or been skipped by `changes` for a documentation-only change.
   ci-ok:
@@ -917,6 +1105,7 @@ jobs:
       - install-debian
       - release-sign
       - demo-m1
+      - docker
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
