@@ -935,10 +935,12 @@ jobs:
     uses: ./.github/workflows/lab.yml
     with:
       artifacts: ostena-test-signed agent-rdp-test
+      # Both parts run, whatever the result of the first.
       command: |
-        set -euo pipefail
-        bash lab/agent-msi.sh "$LAB_ARTIFACTS/ostena-test-signed" gw2016
-        bash lab/agent-rdp.sh "$LAB_ARTIFACTS/agent-rdp-test" gw2016 srv2016 srv2022
+        status=0
+        bash lab/agent-msi.sh "$LAB_ARTIFACTS/ostena-test-signed" gw2016 || status=1
+        bash lab/agent-rdp.sh "$LAB_ARTIFACTS/agent-rdp-test" gw2016 srv2016 srv2022 || status=1
+        exit $status
 
   # The M2 demonstration in the lab (lab/demo-m2.sh, docs/demo-m2.md): core
   # in production on the lab host, the signed MSI installed silently on the
