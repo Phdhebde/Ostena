@@ -414,7 +414,7 @@ Le transfert de fichiers depuis le navigateur reste donc pour un jalon suivant, 
 - **Mesure Windows** (CI du 2026-11-30, release MSVC, Windows Server 2022 et 2025) :
   - binaire : 11 196 928 octets avec SSH seul, 14 578 688 avec SSH et RDP, soit **+3 381 760 octets (+3,23 Mio)**, 15 % au-delà des « environ +2,8 Mio » acceptés (mesure Linux). Avant la fusion du presse-papiers (PR 17a), la première mesure Windows donnait déjà +3 310 592 octets (+3,16 Mio). **Écart accepté par le responsable du projet le 2026-11-30 à 19 h 29 UTC** : +3,23 Mio de binaire pour l'agent Windows avec RDP ;
   - mémoire résidente au repos, coût de RDP par rapport à l'agent SSH seul, DLL du driver chargées en différé : de 0 à 512 000 octets (+0,49 Mio) selon l'état (sans lien, non connecté, connecté) et l'exécuteur, loin des +5 Mio acceptés ; sans lien, `dnsapi.dll` et `nsi.dll` sont chargées, que les références chargent déjà dans les autres états ;
-  - plafond de `xtask footprint` (`RDP_ACCEPTED_BYTES`, Windows seulement) : la mesure la plus haute (512 000 octets, sans lien, Windows Server 2025) plus 10 %, **550 Kio** ; la mesure varie de plus de 0,3 Mio d'une exécution à l'autre ; le plafond Linux ne bouge pas (pas de RDP sous Linux).
+  - plafond de `xtask footprint` (`RDP_ACCEPTED_BYTES`, Windows seulement) : **1 Mio** depuis le 2026-12-01 (550 Kio auparavant, soit la mesure la plus haute de 512 000 octets plus 10 %) : la mesure varie de plus de 0,3 Mio d'une exécution à l'autre (602 112 octets sans lien sur Windows Server 2025, le 2026-12-01), et 1 Mio est le seuil absolu de la règle d'empreinte du projet, loin sous le coût accepté de +5 Mio ; le plafond Linux ne bouge pas (pas de RDP sous Linux).
 - **Première exécution d'un binaire** : Windows charge la couche de compatibilité des applications (`apphelp.dll`) dans le premier processus d'un exécutable qu'il n'a encore jamais lancé, puis plus jamais. Selon les binaires déjà lancés plus tôt dans le job, la référence ou l'agent mesuré la portait. `xtask footprint` lance désormais chaque binaire une fois (`--version`) avant les mesures, pour qu'aucune ne la paie.
 - **Coût de SSH sans lien (Windows)** : avec ce raccordement, l'agent SSH seul mesure de +1,20 à +1,34 Mio sans lien (contre +0,83 à +0,96 Mio sur `dev`), au-dessus du plafond de 1,25 Mio de l'ADR-0009, et charge `mswsock.dll` que la référence ne charge pas dans cet état. Ni la compilation conditionnelle de `rdp-secret` et des secrets de comptes (sonde de la CI), ni la première exécution n'expliquent l'écart. Le plafond Windows de SSH est relevé à la mesure la plus haute plus 10 %, sur décision du responsable du projet du 2026-11-30 (ADR-0009, révision du 2026-11-30) ; la cause reste un point ouvert.
 - Le core, Linux, ne dépend pas d'`ostena-rdp` : il n'en a besoin que des types de `session_params.rdp` (raccordement du core : PR 13c, partie b).
@@ -458,6 +458,21 @@ Le transfert de fichiers depuis le navigateur reste donc pour un jalon suivant, 
 - core : `an_rdp_access_of_the_portal_carries_the_rdp_parameters` (règle RDP, grant, `SessionParams.rdp`) ; agent Windows : les paramètres du core se lisent comme ceux du driver ; driver et pont navigateur : `tests/browser.rs` et `windows_target` contre la cible Windows (`rdp-windows`).
 
 Un parcours complet portail → core → agent Windows → cible demande deux machines reliées (core Linux, agent et cible Windows) : il est laissé au laboratoire (`lab/`) et à un jalon suivant.
+
+### 13. Copie corrigée de sspi (2026-12-01)
+
+**Copie corrigée de sspi admise, décision du responsable du projet du 2026-12-01.**
+
+Contexte : au premier passage réel de CredSSP sur Kerberos dans le laboratoire (cible Windows Server 2022, domaine Active Directory), `sspi` 0.23.0 refuse le `mechListMIC` de SPNEGO signé par la cible : il exige le numéro de séquence de l'AP-REP, la cible signe avec 0. L'agent répond `RDP-E005` et aucune session RDP par Kerberos n'aboutit. Le repli sur NTLM reste exclu (section 2).
+
+Décision :
+
+- `third_party/sspi` est une copie de `sspi` 0.23.0 (licence `MIT OR Apache-2.0`, licences conservées), substituée par `[patch.crates-io]` ; la version épinglée (`=0.23.0`, section 1) ne change pas ;
+- un seul changement de code : le numéro 0 est admis en plus du numéro attendu pour le `mechListMIC` de l'accepteur ; la somme de contrôle, calculée avec la sous-clé de session, reste vérifiée ;
+- tests de régression dans la copie (jeton de l'accepteur au numéro 0 accepté, autre numéro refusé, somme de contrôle fausse refusée, jeton de l'initiateur au numéro 0 refusé), joués par le job `linux` ;
+- `third_party/sspi/OSTENA-PATCH.md` décrit le changement, la référence amont (signalement déposé par le responsable du projet) et la condition de retrait : une version publiée de `sspi` qui corrige le défaut et reste compatible avec `ironrdp-connector`.
+
+Conséquences : aucun écart cryptographique nouveau (aucun algorithme ajouté, ADR-0009 inchangé) ; les avis de sécurité visant `sspi` 0.23.0 sont à suivre à la main, `cargo deny` ne les rapprochant pas d'une crate locale ; la SBOM désigne `sspi` par son chemin local.
 
 ## Conséquences
 

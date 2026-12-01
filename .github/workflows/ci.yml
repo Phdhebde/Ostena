@@ -146,6 +146,9 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # The patched copy of sspi (third_party/sspi/OSTENA-PATCH.md, ADR-0019
+      # section 13): its regression tests, outside the workspace.
+      - run: cargo test --locked --manifest-path third_party/sspi/Cargo.toml --lib ostena_patch
       # The protocol core of the browser client (ADR-0020): ostena-frame and
       # its WebAssembly binding; their tests run natively above.
       - run: cargo build --locked --release -p ostena-frame -p ostena-web-client --target wasm32-unknown-unknown
