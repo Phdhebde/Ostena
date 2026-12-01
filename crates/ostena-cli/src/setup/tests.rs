@@ -290,3 +290,21 @@ fn empty_values_count_as_absent() {
     assert!(args.root_ca.is_none() && args.token_file.is_none());
     assert!(args.root_fingerprint.is_none() && args.log.is_none());
 }
+
+#[test]
+fn an_agent_not_enrolled_is_not_started() {
+    let d = Dir::new("start");
+    let layout = d.layout();
+    let config = d.0.join("ostena.toml");
+    let text = render_config("core.example.test:8443", GROUP, None, &layout).unwrap();
+    fs::write(&config, text).unwrap();
+    // No certificate nor key yet: installed, not started.
+    assert!(!start_after_setup(false, &config).unwrap());
+    fs::create_dir_all(&layout.state).unwrap();
+    fs::write(layout.state.join("agent.crt"), b"crt").unwrap();
+    assert!(!start_after_setup(false, &config).unwrap());
+    fs::write(layout.state.join("agent.key"), b"key").unwrap();
+    // Enrolled: started, unless asked not to.
+    assert!(start_after_setup(false, &config).unwrap());
+    assert!(!start_after_setup(true, &config).unwrap());
+}

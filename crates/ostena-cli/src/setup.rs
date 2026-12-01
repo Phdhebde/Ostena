@@ -157,15 +157,17 @@ pub(crate) fn setup(args: SetupArgs) -> ExitCode {
         args.config.display()
     ));
     let layout = Layout::for_config(&args.config);
+    let mut start = false;
     let result = prepare(&args, &layout, &mut |m| report.info(m)).and_then(|()| {
-        agent::install_service(&args.config, args.executable.clone(), !args.no_start)
+        start = start_after_setup(args.no_start, &args.config)?;
+        agent::install_service(&args.config, args.executable.clone(), start)
     });
     match result {
         Ok(()) => {
-            report.info(if args.no_start {
-                "Agent installé."
-            } else {
+            report.info(if start {
                 "Agent installé et démarré."
+            } else {
+                "Agent installé."
             });
             ExitCode::SUCCESS
         }
@@ -284,11 +286,25 @@ pub(crate) fn prepare(
         say(&text);
     } else {
         say(
-            "AVERTISSEMENT : agent non enrôlé (aucun jeton donné). Il démarre sans lien avec le \
-             core ; enrôlez-le avec `ostena agent enroll` puis redémarrez le service.",
+            "AVERTISSEMENT : agent non enrôlé (aucun jeton donné). Le service est installé sans \
+             être démarré : enrôlez l'agent avec `ostena agent enroll`, puis démarrez le service.",
         );
     }
     Ok(())
+}
+
+/// Whether the service starts once installed: not when asked, and not
+/// before enrolment. Without its certificate and key, the agent refuses its
+/// configuration (`CFG-P008`) and the service manager would restart it in a
+/// loop.
+fn start_after_setup(no_start: bool, config: &Path) -> Result<bool, String> {
+    if no_start {
+        return Ok(false);
+    }
+    let agent = agent::read(config)?
+        .agent
+        .ok_or_else(|| format!("{} : section [agent] absente", config.display()))?;
+    Ok(agent.tls_certificate.exists() && agent.tls_private_key.exists())
 }
 
 /// A parameter given again must agree with the configuration in place.
