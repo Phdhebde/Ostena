@@ -62,23 +62,7 @@ for target in "${TARGETS[@]}"; do
   sha256=$(lab_get --arg m "$target" '.machines[$m].rdp.certificate.sha256')
   os=$(lab_get --arg m "$target" '.machines[$m].os')
   echo "=== $target ($os): profile of $user"
-  cat >"$tmp/profile.ps1" <<EOF
-\$ErrorActionPreference = 'Stop'
-\$sid = (New-Object System.Security.Principal.NTAccount('$user')).Translate([System.Security.Principal.SecurityIdentifier]).Value
-function Get-Profile { Get-CimInstance Win32_UserProfile -Filter "SID='\$sid'" | Where-Object { \$_.LocalPath -and (Test-Path -LiteralPath (Join-Path \$_.LocalPath 'NTUSER.DAT')) } }
-if (-not (Get-Profile)) {
-    # A logon that loads the profile: a task run once as the account.
-    \$action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit 0'
-    Register-ScheduledTask -TaskName OstenaLabProfile -Action \$action -User '$user' -Password '$password' -RunLevel Highest -Force | Out-Null
-    Start-ScheduledTask -TaskName OstenaLabProfile
-    for (\$i = 0; \$i -lt 180 -and -not (Get-Profile); \$i++) { Start-Sleep -Seconds 1 }
-    Unregister-ScheduledTask -TaskName OstenaLabProfile -Confirm:\$false
-}
-\$p = Get-Profile
-if (-not \$p) { Write-Output 'profile missing after 180 s'; exit 1 }
-Write-Output "profile: \$(\$p.LocalPath)"
-EOF
-  "$lab" exec "$target" "$tmp/profile.ps1"
+  bash "$here/rdp-profile.sh" "$target" "$user" "$password"
 
   echo "=== $target ($os): agent_rdp from $GW"
   cat >"$tmp/run.ps1" <<EOF
