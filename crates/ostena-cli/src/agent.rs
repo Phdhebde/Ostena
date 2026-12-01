@@ -106,13 +106,22 @@ pub(crate) fn install_service(
     let options = InstallOptions {
         executable,
         config: config.to_path_buf(),
-        private_key: Some(agent.tls_private_key.clone()),
+        private_key: key_to_protect(&agent.tls_private_key),
         state_dir: agent.replay_journal.parent().map(Path::to_path_buf),
         start,
     };
     service_manager()
         .and_then(|m| m.install(&options))
         .map_err(|e| e.to_string())
+}
+
+/// The private key whose rights `install` sets: only an existing one. An
+/// agent set up without an enrollment token has no key yet, and
+/// `agent enroll` creates it with its final rights
+/// (`ostena_platform::private_file`): there is nothing to protect, and
+/// asking would fail the installation (`AGT-E002`).
+fn key_to_protect(key: &Path) -> Option<PathBuf> {
+    key.exists().then(|| key.to_path_buf())
 }
 
 pub(crate) fn uninstall(quiet: bool) -> ExitCode {
@@ -810,5 +819,23 @@ mod tests {
                     .await
                     .expect("SIGTERM seen by the armed wait");
             });
+    }
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::key_to_protect;
+
+    #[test]
+    fn only_an_existing_key_is_protected() {
+        let dir = std::env::temp_dir().join(format!("ostena-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = dir.join("agent.key");
+        let _ = std::fs::remove_file(&key);
+        // Set up without a token: not enrolled, no key yet.
+        assert_eq!(key_to_protect(&key), None);
+        std::fs::write(&key, b"key").unwrap();
+        assert_eq!(key_to_protect(&key), Some(key.clone()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
