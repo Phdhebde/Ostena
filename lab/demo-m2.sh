@@ -569,6 +569,13 @@ for t in "${rdp_targets[@]}"; do
     [ -z "$v" ] || measure "RDP navigateur $t : clic → $([ $k = open ] && echo 'session ouverte' || echo 'première image')" "$v" ms "< 5 000 ms (établissement)"
   done
 done
+for t in "${rdp_targets[@]}"; do
+  n=$(jq -r --arg k "rdp_${t}_key_to_image_samples" '.[$k] // empty' "$out/portal-measures.json")
+  [ -z "$n" ] || for p in p50 p99; do
+    measure "RDP navigateur $t : frappe → image suivante, $p ($n échantillons, aller-retour complet jusqu'à la cible)" \
+      "$(jq -r --arg k "rdp_${t}_key_to_image_${p}_ms" '.[$k]' "$out/portal-measures.json")" ms "≤ 10 ms ajoutés (navigateur) : non isolés ici"
+  done
+done
 for k in ssh_web_open_ms recording_sealed_after_close_ms; do
   v=$(jq -r --arg k "$k" '.[$k] // empty' "$out/portal-measures.json")
   [ -z "$v" ] || measure "portail : $k" "$v" ms "$([ $k = ssh_web_open_ms ] && echo '< 5 000 ms' || echo '—')"

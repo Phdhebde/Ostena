@@ -56,6 +56,99 @@ async function screen(page: Page): Promise<string> {
   return (await page.locator(".xterm-rows").textContent()) ?? "";
 }
 
+/** Frame types (ADR-0006, v2), at byte 1 of the header. */
+const KEY = 0x10;
+const GRAPHICS_PDU = 0x25;
+
+interface Recorded {
+  keys: number[];
+  graphics: number[];
+}
+
+async function recorded(page: Page): Promise<Recorded> {
+  return page.evaluate(() => (window as unknown as { __rdp: Recorded }).__rdp);
+}
+
+function percentile(sorted: number[], p: number): number {
+  return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)] ?? NaN;
+}
+
+test.beforeEach(async ({ context }) => {
+  // The times of the key frames sent and of the graphics frames received,
+  // in the page: keystroke to the next image of the desktop.
+  await context.addInitScript(
+    ([key, graphics]) => {
+      const record = { keys: [] as number[], graphics: [] as number[] };
+      (window as unknown as { __rdp: typeof record }).__rdp = record;
+      const byte1 = (data: unknown): number | undefined => {
+        if (data instanceof ArrayBuffer) {
+          return new Uint8Array(data)[1];
+        }
+        if (ArrayBuffer.isView(data)) {
+          return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)[1];
+        }
+        return undefined;
+      };
+      const Native = window.WebSocket;
+      class Watched extends Native {
+        constructor(url: string | URL, protocols?: string | string[]) {
+          super(url, protocols);
+          this.addEventListener("message", (event: MessageEvent) => {
+            if (byte1(event.data) === graphics) {
+              record.graphics.push(performance.now());
+            }
+          });
+        }
+        override send(data: string | ArrayBufferLike | Blob | ArrayBufferView) {
+          if (byte1(data) === key) {
+            record.keys.push(performance.now());
+          }
+          super.send(data);
+        }
+      }
+      window.WebSocket = Watched;
+    },
+    [KEY, GRAPHICS_PDU],
+  );
+});
+
+/** Keystroke to the next graphics frame of the desktop, `count` times: a
+ *  character typed at the prompt of the target, then erased. The whole
+ *  round trip (portal, core, tunnel, agent, target, its encoder and back),
+ *  not the latency added by the bastion alone. */
+async function keyToImage(page: Page, count: number): Promise<number[]> {
+  const samples: number[] = [];
+  for (let i = 0; i < count; i += 1) {
+    for (const k of ["x", "Backspace"]) {
+      const before = await recorded(page);
+      const t = before.keys.length;
+      await page.keyboard.press(k);
+      const ok = await page
+        .waitForFunction(
+          ([n, g]) => {
+            const r = (window as unknown as { __rdp: Recorded }).__rdp;
+            return r.keys.length > n && r.graphics.length > g;
+          },
+          [t, before.graphics.length],
+          { timeout: 5000 },
+        )
+        .then(() => true)
+        .catch(() => false);
+      if (!ok) {
+        continue;
+      }
+      const r = await recorded(page);
+      const sent = r.keys[t] ?? NaN;
+      const image = r.graphics.find((g) => g >= sent) ?? NaN;
+      if (Number.isFinite(image - sent)) {
+        samples.push(image - sent);
+      }
+      await page.waitForTimeout(100);
+    }
+  }
+  return samples.sort((a, b) => a - b);
+}
+
 test("démonstration M2 : terminal SSH, bureaux RDP 2016 et 2022, rejeu", async ({ page }) => {
   page.on("console", (m) => {
     if (m.type() === "error") {
@@ -117,6 +210,12 @@ test("démonstration M2 : terminal SSH, bureaux RDP 2016 et 2022, rejeu", async 
       await page.keyboard.press("Enter");
       await page.waitForTimeout(3000);
       await shot(page, `0${n}-bureau-${resource}`);
+      const samples = await keyToImage(page, 25);
+      if (samples.length > 0) {
+        measure(`rdp_${resource}_key_to_image_samples`, samples.length);
+        measure(`rdp_${resource}_key_to_image_p50_ms`, Number(percentile(samples, 50).toFixed(1)));
+        measure(`rdp_${resource}_key_to_image_p99_ms`, Number(percentile(samples, 99).toFixed(1)));
+      }
       await expect(status).toHaveAttribute("data-state", "open");
       await page.keyboard.press("Control+Alt+Shift+F12");
       await page.getByRole("button", { name: "Fermer la session" }).click();
