@@ -32,7 +32,7 @@ use ostena_frame::{
     SUPPORTED_VERSIONS, Sender, decode_stream,
 };
 use ostena_rdp::RdpError;
-use ostena_rdp::browser::{Bridge, BridgeClipboard, BridgeLink, CLIPBOARD_REFUSED};
+use ostena_rdp::browser::{Bridge, BridgeCause, BridgeClipboard, BridgeLink, CLIPBOARD_REFUSED};
 use ostena_rdp::cliprdr::ClipboardPolicy;
 use ostena_rdp::driver::{
     Graphics, RdpDriver, RdpMode, RdpPolicy, RdpSessionParams, SecretSource, TargetParams,
@@ -301,6 +301,7 @@ async fn graphics_pipeline_reaches_the_browser_and_inputs_the_target() {
         .unwrap()
         .unwrap();
     ended.result.unwrap();
+    assert_eq!(ended.cause, BridgeCause::SessionEnded);
     assert_eq!(ended.relayed, u64::from(GRAPHICS_FRAMES) + 1);
     assert_eq!(
         ended.latency.len(),
@@ -565,4 +566,82 @@ async fn clipboard_text_over_the_bound_is_refused_both_ways() {
     assert_eq!(run.errors, [REFUSED]);
     assert_eq!(run.seen.clipboard_offers, [Vec::<u32>::new()]);
     assert_eq!(run.counters.refused, 1);
+}
+
+/// A bridge opened on a negotiated stream, without target: the session
+/// side is played by the channels.
+async fn bridge_alone() -> (
+    tokio::task::JoinHandle<ostena_rdp::browser::BridgeEnd>,
+    Browser,
+    mpsc::Sender<ostena_rdp::pipeline::Relayed>,
+) {
+    let (agent_side, browser_side) = tokio::io::duplex(64 * 1024);
+    let (reader, writer) = tokio::io::split(agent_side);
+    let mut bridge = Bridge::new(reader, writer);
+    let mut browser = Browser {
+        stream: browser_side,
+        sender: Sender::new(Direction::ToGateway),
+        receiver: Receiver::new(),
+        buf: Vec::new(),
+    };
+    browser
+        .send(&Payload::Hello {
+            versions: SUPPORTED_VERSIONS,
+            capabilities: DecoderCapabilities::AVC420.bits(),
+        })
+        .await;
+    bridge.negotiate().await.unwrap();
+    let (Payload::HelloAck { version, .. }, _, _) = browser.next().await.unwrap() else {
+        panic!("HelloAck expected");
+    };
+    browser.sender.set_version(version);
+    browser.receiver.set_version(version);
+    let (inputs, _) = mpsc::channel(4);
+    let (to_bridge, relayed) = mpsc::channel(4);
+    let (acks, _) = mpsc::channel(4);
+    let bridged = tokio::spawn(bridge.run(
+        BridgeLink {
+            inputs,
+            relayed,
+            acks,
+            clipboard: None,
+        },
+        1280,
+        720,
+    ));
+    (bridged, browser, to_bridge)
+}
+
+/// What ended the bridge is told apart: a Close frame of the browser (with
+/// its reason), the stream of the browser ending, the session ending.
+#[tokio::test]
+async fn the_bridge_tells_what_ended_it() {
+    let (bridged, mut browser, _session) = bridge_alone().await;
+    browser.send(&Payload::Close { reason: 6 }).await;
+    let ended = tokio::time::timeout(Duration::from_secs(10), bridged)
+        .await
+        .unwrap()
+        .unwrap();
+    ended.result.unwrap();
+    assert_eq!(ended.cause, BridgeCause::BrowserClosed(6));
+
+    let (bridged, browser, _session) = bridge_alone().await;
+    drop(browser);
+    let ended = tokio::time::timeout(Duration::from_secs(10), bridged)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended.cause, BridgeCause::BrowserLeft);
+
+    let (bridged, mut browser, session) = bridge_alone().await;
+    drop(session);
+    let (Payload::Close { .. }, _, _) = browser.next().await.unwrap() else {
+        panic!("Close expected");
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(10), bridged)
+        .await
+        .unwrap()
+        .unwrap();
+    ended.result.unwrap();
+    assert_eq!(ended.cause, BridgeCause::SessionEnded);
 }

@@ -595,6 +595,26 @@ impl Cleanup {
 }
 
 /// Emits the event of a failed connection.
+/// How the session loop ended, with what it counted: why a session ends
+/// is in the journal whatever the end (a normal close is otherwise silent).
+fn log_end(label: &str, end: &SessionEnd, counters: &Counters) {
+    let end = match end {
+        SessionEnd::Closed => "closed",
+        SessionEnd::Stopped => "stopped",
+        SessionEnd::Failed(e) => e.code(),
+    };
+    tracing::info!(
+        event = "rdp.session_ended",
+        target = label,
+        end,
+        error_info = counters.error_info,
+        frames = counters.frames,
+        fast_path = counters.fast_path,
+        reactivations = counters.reactivations,
+        inputs = counters.inputs,
+    );
+}
+
 fn log_failure(label: &str, error: &RdpError) {
     tracing::warn!(
         event = error.event(),
@@ -769,6 +789,7 @@ impl RdpConnection {
             if let SessionEnd::Failed(e) = &end {
                 log_failure(&task_label, e);
             }
+            log_end(&task_label, &end, &counters);
             // Logged off, never left disconnected (ADR-0026).
             let (logged_off, logoff_error) = match &cleanup {
                 Some(c) => match c.after(counters.logon_session).await {
