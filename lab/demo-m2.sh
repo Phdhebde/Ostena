@@ -592,9 +592,17 @@ ok "terminal SSH, bureaux RDP et rejeu dans le navigateur (vidéo demo-m2.webm)"
 
 # --- 9. Audit ---------------------------------------------------------------------------
 step "Enregistrements scellés, export de l'audit et vérification hors ligne"
-for event in access.ssh_granted access.web_granted transcript.sealed rdp.recording_ended; do
+for event in access.ssh_granted access.web_granted transcript.sealed recording.viewed; do
   grep -q "$event" "$work/core.log" || die "événement $event absent du journal du core"
 done
+# The end of an RDP recording is logged by the agent that recorded it.
+cat > "$work/recording-ended.ps1" <<'EOF'
+Select-String -Path 'C:\ProgramData\Ostena\state\agent.log' -Pattern '"rdp.recording_ended"' | ForEach-Object { $_.Line }
+EOF
+on_vm gw2022 "$work/recording-ended.ps1" 120 > "$work/rdp-recording-ended.log" 2>&1 || true
+ended=$(grep -c '^{.*"rdp.recording_ended"' "$work/rdp-recording-ended.log" || true)
+[ "$ended" -ge "${#rdp_targets[@]}" ] \
+  || die "rdp.recording_ended : $ended dans le journal de l'agent Windows, ${#rdp_targets[@]} attendus"
 mkv=$($SUDO find "$core_dir/transcripts" -name '*.mkv' | wc -l)
 cast=$($SUDO find "$core_dir/transcripts" -name '*.cast' | wc -l)
 [ "$mkv" -ge "${#rdp_targets[@]}" ] || die "$mkv enregistrement(s) RDP, ${#rdp_targets[@]} attendus"
