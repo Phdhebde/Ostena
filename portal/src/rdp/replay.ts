@@ -77,6 +77,7 @@ export class Player {
 
   private start(): [ReplaySource, FreeableScreen, FreeableSurfaces, RdpViewer] {
     const source = this.open();
+    console.log(`rdpdiag replay start ${source.width()}x${source.height()}`);
     this.canvas.width = source.width();
     this.canvas.height = source.height();
     const screen = this.makeScreen(source.width(), source.height());
@@ -172,6 +173,9 @@ export class Player {
           return true;
         }
         this.ahead = { time: this.source.time(), kind: this.source.kind() };
+        if (this.diagCount < 10) {
+          console.log(`rdpdiag replay read t=${this.ahead.time} kind=${this.ahead.kind} target=${target}`);
+        }
       }
       if (this.ahead.time > target) {
         return true;
@@ -210,6 +214,7 @@ export class Player {
       return;
     }
     this.ended = { complete: this.source.complete(), error: this.source.error() };
+    console.log(`rdpdiag replay end complete=${this.ended.complete} error=${this.ended.error} count=${this.diagCount} position=${this.position}`);
     this.pause();
     this.onEnd(this.ended);
   }
