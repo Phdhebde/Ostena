@@ -285,9 +285,14 @@ test("démonstration M2 : terminal SSH, bureau RDP, rejeu", async ({ page }) => 
       await replay.click();
       await expect(page.getByRole("heading", { name: /Rejeu/ })).toBeVisible();
       await expect(page.getByRole("button", { name: "Lecture" }).or(page.getByRole("button", { name: "Pause" }))).toBeVisible();
-      if ((await page.getByRole("button", { name: "Lecture" }).count()) > 0) {
-        await page.getByRole("button", { name: "Lecture" }).click();
-      }
+      // The player starts by itself: its button turns to « Pause ». A click
+      // on « Lecture » while it starts would pause it; click only if it did
+      // not start.
+      await expect(page.getByRole("button", { name: "Pause" }))
+        .toBeVisible({ timeout: 15_000 })
+        .catch(async () => {
+          await page.getByRole("button", { name: "Lecture" }).click();
+        });
       await expect
         .poll(async () => painted(page, ".replay-view canvas"), { timeout: 60_000, intervals: [500] })
         .toBe(true);
