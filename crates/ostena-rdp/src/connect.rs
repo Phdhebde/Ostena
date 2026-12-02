@@ -446,6 +446,8 @@ pub async fn establish(addr: SocketAddr, params: ConnectParams) -> Result<Establ
     .await?;
     clock.round_trips = clock.round_trips.saturating_add(outcome.rounds);
     connector.mark_credssp_as_done();
+    // EXPERIMENT (lab only): after CredSSP, no credential goes through.
+    transport.exp_trace(120);
 
     let result = run_to_connected(
         &mut connector,

@@ -578,6 +578,11 @@ for t in "${rdp_targets[@]}"; do
   echo "=== $t : journaux Bureau à distance"
   on_vm "$t" "$repo/lab/rdp-target-events.ps1" 120 || true
 done
+# EXPERIMENT (lab only): the PDUs the agent traced after CredSSP.
+cat > "$work/exp-trace.ps1" <<'EOF'
+Select-String -Path 'C:\ProgramData\Ostena\state\agent.log' -Pattern 'rdp.exp_' | ForEach-Object { 'EXP ' + $_.Line }
+EOF
+on_vm gw2022 "$work/exp-trace.ps1" 300 || true
 [ "$pw" -eq 0 ] || die "parcours du portail : playwright code $pw (vidéo : ${video:-absente})"
 for t in "${rdp_targets[@]}"; do
   for k in open first_image; do

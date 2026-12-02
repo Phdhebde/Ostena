@@ -29,6 +29,19 @@ pub struct Transport {
     /// The target closed TLS after plain bytes still pending: the next
     /// [`Transport::fill`] reports the end, once those bytes are handled.
     closed: bool,
+    /// EXPERIMENT (lab only): PDUs left to trace in each direction.
+    exp_out: u32,
+    exp_in: u32,
+}
+
+/// EXPERIMENT (lab only): the first bytes of `data` in hexadecimal.
+fn exp_hex(data: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::with_capacity(2 * data.len().min(768));
+    for b in data.iter().take(768) {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
 }
 
 impl std::fmt::Debug for Transport {
@@ -84,12 +97,20 @@ impl Transport {
             pending: Vec::new(),
             received: 0,
             closed: false,
+            exp_out: 0,
+            exp_in: 0,
         }
     }
 
     /// The local address of the connection (Client Info PDU).
     pub fn local_addr(&self) -> Option<std::net::SocketAddr> {
         self.tcp.local_addr().ok()
+    }
+
+    /// EXPERIMENT (lab only): traces the next `n` PDUs in each direction.
+    pub fn exp_trace(&mut self, n: u32) {
+        self.exp_out = n;
+        self.exp_in = n;
     }
 
     /// Bytes received since the last call (Auto-Detect bandwidth).
@@ -103,6 +124,14 @@ impl Transport {
     ///
     /// [`RdpError::Unreachable`] on an I/O error.
     pub async fn write_all(&mut self, data: &[u8]) -> Result<(), RdpError> {
+        if self.exp_out > 0 {
+            self.exp_out -= 1;
+            if data.first() == Some(&0x03) {
+                tracing::info!(event = "rdp.exp_out", len = data.len(), hex = %exp_hex(data), "trace");
+            } else {
+                tracing::info!(event = "rdp.exp_out", len = data.len(), "trace fast-path");
+            }
+        }
         match &mut self.tls {
             None => self.tcp.write_all(data).await.map_err(|e| io_error(&e)),
             Some(tls) => {
@@ -195,7 +224,12 @@ impl Transport {
     /// Consumes the first `n` pending bytes.
     pub fn consume(&mut self, n: usize) -> Vec<u8> {
         let n = n.min(self.pending.len());
-        self.pending.drain(..n).collect()
+        let out: Vec<u8> = self.pending.drain(..n).collect();
+        if self.exp_in > 0 {
+            self.exp_in -= 1;
+            tracing::info!(event = "rdp.exp_in", len = out.len(), hex = %exp_hex(&out), "trace");
+        }
+        out
     }
 
     /// Runs the TLS handshake towards `name` with `config`; the certificate

@@ -122,6 +122,12 @@ impl Drop for Agent {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // EXPERIMENT (lab only): the PDUs traced after CredSSP.
+        if let Ok(l) = self.log.lock() {
+            for line in l.iter().filter(|l| l.contains("rdp.exp_")) {
+                eprintln!("EXP {line}");
+            }
+        }
         if std::thread::panicking() {
             eprintln!(
                 "journal de l'agent :\n{}",

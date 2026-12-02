@@ -936,8 +936,7 @@ jobs:
   # manual runs only, outside ci-ok.
   lab-agent:
     needs: [changes, release-sign, agent-rdp-build]
-    # EXPERIMENT branch: only the demo runs in the lab.
-    if: false
+    if: needs.changes.outputs.code == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     permissions:
       contents: read
       actions: read
