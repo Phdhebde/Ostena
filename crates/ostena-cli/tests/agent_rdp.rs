@@ -375,7 +375,13 @@ impl Browser {
     /// The `Hello` of the portal (AVC420 and the tile codecs), then its
     /// answer.
     async fn negotiate(&mut self) -> bool {
-        let decoder = DecoderCapabilities::AVC420.union(DecoderCapabilities::TILES);
+        // EXPERIMENT: `none` plays a portal without WebCodecs (no decoder
+        // announced), as the portal does when H.264 is not supported.
+        let decoder = if var("OSTENA_AGENT_RDP_DECODER").as_deref() == Some("none") {
+            DecoderCapabilities::default()
+        } else {
+            DecoderCapabilities::AVC420.union(DecoderCapabilities::TILES)
+        };
         self.send(&Payload::Hello {
             versions: SUPPORTED_VERSIONS,
             capabilities: decoder.bits(),
