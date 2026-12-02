@@ -211,7 +211,87 @@ fn web_client(root: &Path, offline: bool) -> Result<()> {
             .join("ostena_web_client.wasm"),
     )
     .arg(&out);
-    run_in(glue, root)
+    run_in(glue, root)?;
+    let module = fs::read(out.join("ostena_web_client_bg.wasm"))?;
+    let found = crypto_constants(&module);
+    if !found.is_empty() {
+        return Err(format!(
+            "ostena-web-client: cryptographic code in the WebAssembly module ({}): the module \
+             must carry none (ADR-0009, ADR-0019 section 5)",
+            found.join(", ")
+        )
+        .into());
+    }
+    eprintln!(
+        "ostena-web-client: no SHA-1, MD5, SHA-256, HMAC constant nor RSA, ECDSA, X.509 OID in \
+         the WebAssembly module"
+    );
+    Ok(())
+}
+
+/// Constants of the hash functions and of HMAC that `ironrdp-pdu` carries
+/// (`sha1`, `md-5`, `hmac`) and of SHA-256: the module of the portal links
+/// `ironrdp-graphics`, whose dependency `ironrdp-pdu` holds them. The
+/// project lead admitted `ironrdp-graphics` in the module on 2026-12-02 on
+/// the condition that none of this code reaches it (ADR-0019 section 5,
+/// ADR-0009).
+const CRYPTO_CONSTANTS: &[(&str, u32)] = &[
+    ("SHA-1/MD5 h0", 0x6745_2301),
+    ("SHA-1/MD5 h1", 0xEFCD_AB89),
+    ("SHA-1 K1", 0x5A82_7999),
+    ("SHA-1 K2", 0x6ED9_EBA1),
+    ("SHA-1 K3", 0x8F1B_BCDC),
+    ("SHA-1 K4", 0xCA62_C1D6),
+    ("MD5 T1", 0xD76A_A478),
+    ("MD5 T2", 0xE8C7_B756),
+    ("MD5 T64", 0xEB86_D391),
+    ("SHA-256 K0", 0x428A_2F98),
+    ("SHA-256 h0", 0x6A09_E667),
+    ("HMAC ipad", 0x3636_3636),
+    ("HMAC opad", 0x5C5C_5C5C),
+];
+
+/// Encoded object identifiers of RSA and PKCS (`pkcs1`, 1.2.840.113549),
+/// of elliptic curves and ECDSA (X9.62, 1.2.840.10045) and of the X.509
+/// certificate extensions (`x509-cert`, 2.5.29, with the OID tag), as
+/// `const-oid` stores them.
+const CRYPTO_OIDS: &[(&str, &[u8])] = &[
+    ("PKCS OID", &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D]),
+    ("X9.62 OID", &[0x2A, 0x86, 0x48, 0xCE, 0x3D]),
+    ("X.509 extension OID", &[0x06, 0x03, 0x55, 0x1D]),
+];
+
+/// The names of the [`CRYPTO_CONSTANTS`] found in a WebAssembly module, as
+/// `i32.const` immediates (signed LEB128) or as little-endian words, and of
+/// the [`CRYPTO_OIDS`] found in it.
+fn crypto_constants(module: &[u8]) -> Vec<&'static str> {
+    let constants = CRYPTO_CONSTANTS.iter().filter(|(_, v)| {
+        let mut immediate = vec![0x41];
+        immediate.extend(sleb128(i64::from(i32::from_le_bytes(v.to_le_bytes()))));
+        contains(module, &immediate) || contains(module, &v.to_le_bytes())
+    });
+    let oids = CRYPTO_OIDS.iter().filter(|(_, b)| contains(module, b));
+    constants
+        .map(|(name, _)| *name)
+        .chain(oids.map(|(name, _)| *name))
+        .collect()
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn sleb128(mut v: i64) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let byte = u8::try_from(v & 0x7F).unwrap_or(0);
+        v >>= 7;
+        if (v == 0 && byte & 0x40 == 0) || (v == -1 && byte & 0x40 != 0) {
+            out.push(byte);
+            return out;
+        }
+        out.push(byte | 0x80);
+    }
 }
 
 /// `.node-version` holds the exact version of Node, which must be the one
@@ -569,6 +649,35 @@ mod tests {
         let e2e = root.join("portal").join(E2E_DIR);
         check_lockfile(&e2e).unwrap();
         check_manifest(&e2e).unwrap();
+    }
+
+    /// The SHA-1 constants as a compiler writes them, `i32.const` and in
+    /// a table, are found; a module without them passes.
+    #[test]
+    fn cryptographic_constants_are_found() {
+        assert_eq!(
+            sleb128(i64::from(i32::from_le_bytes(0x5A82_7999_u32.to_le_bytes()))),
+            [0x99, 0xF3, 0x89, 0xD4, 0x05]
+        );
+        assert_eq!(
+            sleb128(i64::from(i32::from_le_bytes(0xCA62_C1D6_u32.to_le_bytes()))),
+            [0xD6, 0x83, 0x8B, 0xD3, 0x7C]
+        );
+        let mut code = vec![0x20, 0x00, 0x41];
+        code.extend(sleb128(i64::from(i32::from_le_bytes(
+            0x8F1B_BCDC_u32.to_le_bytes(),
+        ))));
+        code.push(0x6A);
+        assert_eq!(crypto_constants(&code), ["SHA-1 K3"]);
+        let table = 0xD76A_A478_u32.to_le_bytes();
+        assert_eq!(crypto_constants(&table), ["MD5 T1"]);
+        // rsaEncryption, 1.2.840.113549.1.1.1, as `const-oid` stores it.
+        let oid = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01];
+        assert_eq!(crypto_constants(&oid), ["PKCS OID"]);
+        assert_eq!(
+            crypto_constants(&[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]),
+            Vec::<&str>::new()
+        );
     }
 
     #[test]

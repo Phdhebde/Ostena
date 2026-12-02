@@ -740,5 +740,101 @@ impl RdpScreen {
     }
 }
 
+/// The surfaces of an RDP session painted with tiles (EGFX without
+/// H.264, ADR-0019 section 5): the portal hands each graphics message
+/// over, draws the rectangles [`EgfxScreen::take_changed`] gives, and
+/// writes its H.264 pictures back with [`EgfxScreen::blit`].
+#[wasm_bindgen]
+#[derive(Debug, Default)]
+pub struct EgfxScreen {
+    graphics: rdp::egfx::Graphics,
+}
+
+#[wasm_bindgen]
+impl EgfxScreen {
+    /// No surface, an empty cache.
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Applies EGFX PDUs, concatenated (H.264 bitmaps are skipped).
+    ///
+    /// # Errors
+    ///
+    /// A PDU is refused: the portal closes the session.
+    pub fn apply(&mut self, pdus: &[u8]) -> Result<(), String> {
+        self.graphics.apply(pdus).map_err(|e| format!("{e:?}"))
+    }
+
+    /// The rectangles to draw since the last call, seven numbers each:
+    /// surface, x, y, width, height in the surface, then the origin of the
+    /// surface in the output.
+    #[wasm_bindgen(js_name = takeChanged)]
+    pub fn take_changed(&mut self) -> Vec<u32> {
+        self.graphics
+            .take_changed()
+            .iter()
+            .flat_map(|c| {
+                [
+                    c.surface, c.x, c.y, c.width, c.height, c.origin.0, c.origin.1,
+                ]
+                .map(u32::from)
+            })
+            .collect()
+    }
+
+    /// The RGBA pixels of a rectangle of a surface, for an `ImageData`.
+    ///
+    /// # Errors
+    ///
+    /// Unknown surface or rectangle out of it.
+    pub fn region(
+        &self,
+        surface: u16,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+    ) -> Result<Vec<u8>, String> {
+        self.graphics
+            .region(surface, x, y, width, height)
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    /// Writes an H.264 picture the portal drew back into its surface.
+    ///
+    /// # Errors
+    ///
+    /// Unknown surface, rectangle out of it, or pixels of another size.
+    pub fn blit(
+        &mut self,
+        surface: u16,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+        rgba: &[u8],
+    ) -> Result<(), String> {
+        self.graphics
+            .blit(surface, x, y, width, height, rgba)
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    /// The origin of a surface in the output, `[x, y]`; empty if the
+    /// surface is not mapped.
+    pub fn origin(&self, surface: u16) -> Vec<u32> {
+        self.graphics
+            .origin(surface)
+            .map(|(x, y)| vec![u32::from(x), u32::from(y)])
+            .unwrap_or_default()
+    }
+
+    /// Bitmaps skipped (`RemoteFX`, `RemoteFX` progressive: not decoded).
+    pub fn skipped(&self) -> u32 {
+        self.graphics.skipped()
+    }
+}
+
 #[cfg(test)]
 mod tests;

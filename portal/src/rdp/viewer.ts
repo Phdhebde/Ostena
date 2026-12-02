@@ -1,10 +1,17 @@
 // The screen of an RDP session in the portal (ADR-0019, section 5): the
 // agent relays the graphics pipeline of the target as it is; this module
 // decodes it. H.264 (AVC420) goes to WebCodecs with the latency
-// optimisation, solid fills are drawn directly, bitmap updates (target
-// without graphics pipeline) are decoded in WebAssembly (RdpScreen). Each
-// frame is acknowledged once drawn: the target paces itself on what the
-// browser absorbs.
+// optimisation; everything else of the pipeline (solid fills, ClearCodec,
+// Planar, uncompressed and alpha bitmaps, copies between surfaces, the
+// cache of surfaces) goes to the surfaces of the WebAssembly module
+// (EgfxScreen), which tell which rectangles changed. Bitmap updates
+// (target without graphics pipeline) are decoded in WebAssembly too
+// (RdpScreen). Each frame is acknowledged once drawn: the target paces
+// itself on what the browser absorbs.
+//
+// Order is kept: while an H.264 picture is being decoded, the PDUs after
+// it wait, so that a copy or a cache entry reads the picture, which is
+// written back into its surface once drawn.
 //
 // The protocol core (ostena-web-client) stays the only parser of the
 // frames; this module reads the EGFX PDUs it hands over, bounded by their
@@ -23,22 +30,31 @@ export interface BitmapScreen {
   rgba(): Uint8Array;
 }
 
+/** What the viewer needs from the WebAssembly EGFX surfaces. */
+export interface EgfxSurfaces {
+  apply(pdus: Uint8Array): void;
+  takeChanged(): Uint32Array;
+  region(surface: number, x: number, y: number, width: number, height: number): Uint8Array;
+  blit(surface: number, x: number, y: number, width: number, height: number, rgba: Uint8Array): void;
+  origin(surface: number): Uint32Array;
+  skipped(): number;
+}
+
 /** The decoder capability bits of the Hello (ostena-frame v2). */
 export const AVC420 = 1;
+export const TILES = 4;
 
 const CMD_WIRE_TO_SURFACE_1 = 0x0001;
-const CMD_SOLID_FILL = 0x0004;
-const CMD_CREATE_SURFACE = 0x0009;
 const CMD_START_FRAME = 0x000b;
 const CMD_END_FRAME = 0x000c;
-const CMD_RESET_GRAPHICS = 0x000e;
 const CODEC_AVC420 = 0x000b;
 
-/** What the browser decodes: AVC420 when WebCodecs accepts a Constrained
- *  Baseline stream of the screen size, optimised for latency. */
+/** What the browser decodes: the tiles always (WebAssembly), AVC420 when
+ *  WebCodecs accepts a Constrained Baseline stream of the screen size,
+ *  optimised for latency. */
 export async function decoderCapabilities(width: number, height: number): Promise<number> {
   if (typeof VideoDecoder === "undefined") {
-    return 0;
+    return TILES;
   }
   const support = await VideoDecoder.isConfigSupported({
     codec: "avc1.42E033",
@@ -46,18 +62,25 @@ export async function decoderCapabilities(width: number, height: number): Promis
     codedHeight: height,
     optimizeForLatency: true,
   });
-  return support.supported === true ? AVC420 : 0;
+  return support.supported === true ? AVC420 | TILES : TILES;
 }
 
 interface Pending {
+  surface: number;
   x: number;
   y: number;
+  width: number;
+  height: number;
 }
+
+/** A step that waits for the H.264 pictures before it. */
+type Step = { pdu: Uint8Array } | { end: number };
 
 export class RdpViewer {
   private readonly ctx: CanvasRenderingContext2D;
   private decoder: VideoDecoder | undefined;
   private readonly pending: Pending[] = [];
+  private waiting: Step[] = [];
   private frameId = 0;
   private readonly acks = new FrameAcks();
   /** Latency of each frame, from its EndFrame to its drawing (ms). */
@@ -68,6 +91,7 @@ export class RdpViewer {
     private readonly canvas: HTMLCanvasElement,
     private readonly link: GraphicsLink,
     private readonly bitmaps: BitmapScreen,
+    private readonly surfaces: EgfxSurfaces,
   ) {
     const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
     if (ctx === null) {
@@ -89,11 +113,68 @@ export class RdpViewer {
     return this.decoder;
   }
 
+  /** Draws a decoded picture in its rectangle and writes it back into its
+   *  surface, then runs what waited for it. */
   private draw(frame: VideoFrame): void {
-    const at = this.pending.shift() ?? { x: 0, y: 0 };
-    this.ctx.drawImage(frame, at.x, at.y);
+    const at = this.pending.shift();
+    if (at !== undefined) {
+      const [ox, oy] = this.originOf(at.surface);
+      const [x, y] = [ox + at.x, oy + at.y];
+      this.ctx.drawImage(frame, 0, 0, at.width, at.height, x, y, at.width, at.height);
+      if (at.width > 0 && at.height > 0) {
+        const back = this.ctx.getImageData(x, y, at.width, at.height);
+        this.surfaces.blit(at.surface, at.x, at.y, at.width, at.height, new Uint8Array(back.data.buffer));
+      }
+    }
     frame.close();
+    this.resume();
+  }
+
+  private originOf(surface: number): [number, number] {
+    const o = this.surfaces.origin(surface);
+    return [o[0] ?? 0, o[1] ?? 0];
+  }
+
+  /** Runs the steps that waited, until the next H.264 picture. */
+  private resume(): void {
+    while (this.pending.length === 0 && this.waiting.length > 0) {
+      const step = this.waiting.shift();
+      if (step === undefined) {
+        break;
+      }
+      if ("end" in step) {
+        this.endFrame(step.end);
+      } else {
+        this.run(step.pdu);
+      }
+    }
     this.flushAcks();
+  }
+
+  /** Draws the rectangles of the surfaces that changed. */
+  private paint(): void {
+    const changed = this.surfaces.takeChanged();
+    for (let i = 0; i + 7 <= changed.length; i += 7) {
+      const [surface, x, y, w, h, ox, oy] = [
+        changed[i] ?? 0,
+        changed[i + 1] ?? 0,
+        changed[i + 2] ?? 0,
+        changed[i + 3] ?? 0,
+        changed[i + 4] ?? 0,
+        changed[i + 5] ?? 0,
+        changed[i + 6] ?? 0,
+      ];
+      const pixels = this.surfaces.region(surface, x, y, w, h);
+      // A fresh copy out of the WebAssembly memory: never shared.
+      const data = new Uint8ClampedArray(pixels.buffer as ArrayBuffer, pixels.byteOffset, pixels.byteLength);
+      this.ctx.putImageData(new ImageData(data, w, h), ox + x, oy + y);
+    }
+  }
+
+  private endFrame(id: number): void {
+    this.paint();
+    this.endedAt.set(id, performance.now());
+    this.acks.ended(id);
   }
 
   /** Acknowledges the frames whose pictures are all drawn. */
@@ -124,70 +205,79 @@ export class RdpViewer {
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
     let offset = 0;
     while (offset + 8 <= data.byteLength) {
-      const cmd = view.getUint16(offset, true);
       const length = view.getUint32(offset + 4, true);
       if (length < 8 || offset + length > data.byteLength) {
         throw new Error("PDU graphique tronquée");
       }
-      this.pdu(cmd, new DataView(data.buffer, data.byteOffset + offset + 8, length - 8));
+      const pdu = data.subarray(offset, offset + length);
+      const cmd = view.getUint16(offset, true);
+      if (cmd === CMD_END_FRAME) {
+        const id = view.getUint32(offset + 8, true);
+        if (this.pending.length > 0) {
+          this.waiting.push({ end: id });
+        } else {
+          this.endFrame(id);
+        }
+      } else if (this.pending.length > 0) {
+        this.waiting.push({ pdu });
+      } else {
+        this.run(pdu);
+      }
       offset += length;
     }
+    this.flushAcks();
   }
 
-  private pdu(cmd: number, body: DataView): void {
-    switch (cmd) {
-      case CMD_RESET_GRAPHICS:
-      case CMD_CREATE_SURFACE:
-        return;
-      case CMD_START_FRAME:
-        this.frameId = body.getUint32(4, true);
-        return;
-      case CMD_END_FRAME: {
-        const id = body.getUint32(0, true);
-        this.endedAt.set(id, performance.now());
-        this.acks.ended(id);
-        this.flushAcks();
-        return;
-      }
-      case CMD_SOLID_FILL: {
-        const [b, g, r] = [body.getUint8(2), body.getUint8(3), body.getUint8(4)];
-        this.ctx.fillStyle = `rgb(${r} ${g} ${b})`;
-        const count = body.getUint16(6, true);
-        for (let i = 0; i < count; i++) {
-          const at = 8 + i * 8;
-          const [left, top] = [body.getUint16(at, true), body.getUint16(at + 2, true)];
-          const [right, bottom] = [body.getUint16(at + 4, true), body.getUint16(at + 6, true)];
-          this.ctx.fillRect(left, top, right - left, bottom - top);
-        }
-        return;
-      }
-      case CMD_WIRE_TO_SURFACE_1: {
-        if (body.getUint16(2, true) !== CODEC_AVC420) {
-          return;
-        }
-        const [left, top] = [body.getUint16(5, true), body.getUint16(7, true)];
-        const length = body.getUint32(13, true);
-        const stream = new DataView(body.buffer, body.byteOffset + 17, length);
-        // RFX_AVC420_METABLOCK: rectangles and quantisation, then H.264.
-        const regions = stream.getUint32(0, true);
-        const h264 = new Uint8Array(
-          stream.buffer,
-          stream.byteOffset + 4 + regions * 10,
-          length - 4 - regions * 10,
-        );
-        this.pending.push({ x: left, y: top });
-        this.videoDecoder().decode(
-          new EncodedVideoChunk({
-            type: isKey(h264) ? "key" : "delta",
-            timestamp: this.frameId,
-            data: h264,
-          }),
-        );
-        return;
-      }
-      default:
-        return;
+  /** One PDU, nothing waiting before it. */
+  private run(pdu: Uint8Array): void {
+    const view = new DataView(pdu.buffer, pdu.byteOffset, pdu.byteLength);
+    const cmd = view.getUint16(0, true);
+    if (cmd === CMD_START_FRAME) {
+      this.frameId = view.getUint32(12, true);
+      return;
     }
+    if (cmd === CMD_WIRE_TO_SURFACE_1 && view.getUint16(10, true) === CODEC_AVC420) {
+      this.avc420(view);
+      return;
+    }
+    this.surfaces.apply(pdu);
+  }
+
+  /** An AVC420 bitmap (RDPGFX_WIRE_TO_SURFACE_PDU_1 and its metablock). */
+  private avc420(view: DataView): void {
+    // What the surfaces painted so far goes first.
+    this.paint();
+    const surface = view.getUint16(8, true);
+    const [left, top] = [view.getUint16(13, true), view.getUint16(15, true)];
+    const [right, bottom] = [view.getUint16(17, true), view.getUint16(19, true)];
+    const length = view.getUint32(21, true);
+    const stream = new DataView(view.buffer, view.byteOffset + 25, length);
+    // RFX_AVC420_METABLOCK: rectangles and quantisation, then H.264.
+    const regions = stream.getUint32(0, true);
+    const h264 = new Uint8Array(
+      stream.buffer,
+      stream.byteOffset + 4 + regions * 10,
+      length - 4 - regions * 10,
+    );
+    this.pending.push({
+      surface,
+      x: left,
+      y: top,
+      width: Math.max(0, right - left),
+      height: Math.max(0, bottom - top),
+    });
+    this.videoDecoder().decode(
+      new EncodedVideoChunk({
+        type: isKey(h264) ? "key" : "delta",
+        timestamp: this.frameId,
+        data: h264,
+      }),
+    );
+  }
+
+  /** Bitmaps the surfaces skipped (RemoteFX, RemoteFX progressive). */
+  get skipped(): number {
+    return this.surfaces.skipped();
   }
 
   close(): void {

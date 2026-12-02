@@ -2388,6 +2388,7 @@ dependencies = [
 name = "ostena-web-client"
 version = "0.0.0"
 dependencies = [
+ "ironrdp-graphics",
  "ostena-frame",
  "ostena-recorder",
  "proptest",
