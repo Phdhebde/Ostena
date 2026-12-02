@@ -191,6 +191,14 @@ test("démonstration M2 : terminal SSH, bureau RDP, rejeu", async ({ page }) => 
   let n = 3;
   for (const { resource, account } of rdp) {
     await test.step(`bureau RDP : ${account}@${resource}`, async () => {
+      // EXPERIMENT: what the browser can decode (the portal announces AVC420
+      // only when WebCodecs accepts this configuration).
+      const avc = await page.evaluate(async () => {
+        if (typeof VideoDecoder === "undefined") return "VideoDecoder absent";
+        const s = await VideoDecoder.isConfigSupported({ codec: "avc1.42E033", codedWidth: 1232, codedHeight: 740, optimizeForLatency: true });
+        return `avc1.42E033 supported=${String(s.supported)} ua=${navigator.userAgent}`;
+      });
+      console.log(`décodeur du navigateur : ${avc}`);
       const t0 = Date.now();
       await page.getByRole("button", { name: `Ouvrir un bureau RDP sur ${account}@${resource}` }).click();
       await expect(page.getByRole("heading", { name: /Bureau RDP/ })).toBeVisible();
