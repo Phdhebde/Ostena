@@ -8,6 +8,7 @@
 // To go back, the player starts again from the beginning (no key frame in
 // the file, ADR-0023, § 3); forward, it draws without waiting.
 
+import { Ticker } from "./ticker";
 import { RdpViewer } from "./viewer";
 import type { BitmapScreen, EgfxSurfaces } from "./viewer";
 
@@ -58,7 +59,11 @@ export class Player {
   /** `performance.now()` at position 0, at the current speed. */
   private origin = 0;
   private speed = 1;
-  private frame: number | undefined;
+  private readonly ticker = new Ticker(
+    () => this.tick(),
+    (callback) => requestAnimationFrame(callback),
+    (handle) => cancelAnimationFrame(handle),
+  );
   private ended: Ending | null = null;
   /** Called with the position at each animation frame, and at the end. */
   onProgress: (position: number) => void = () => {};
@@ -89,7 +94,7 @@ export class Player {
   }
 
   get playing(): boolean {
-    return this.frame !== undefined;
+    return this.ticker.running;
   }
 
   get width(): number {
@@ -105,14 +110,11 @@ export class Player {
       return;
     }
     this.origin = performance.now() - this.position / this.speed;
-    this.frame = requestAnimationFrame(() => this.tick());
+    this.ticker.start();
   }
 
   pause(): void {
-    if (this.frame !== undefined) {
-      cancelAnimationFrame(this.frame);
-      this.frame = undefined;
-    }
+    this.ticker.stop();
   }
 
   /** Plays `speed` times faster (1, 2, 4, 8…). */
@@ -147,17 +149,15 @@ export class Player {
     }
   }
 
-  private tick(): void {
-    this.frame = undefined;
+  /** One animation frame of drawing; whether to go on. */
+  private tick(): boolean {
     const target = (performance.now() - this.origin) * this.speed;
     const caughtUp = this.drawUntil(target, performance.now() + SLICE_MS);
     if (caughtUp) {
       this.position = target;
     }
     this.onProgress(this.position);
-    if (this.ended === null) {
-      this.frame = requestAnimationFrame(() => this.tick());
-    }
+    return this.ended === null;
   }
 
   /** Draws the messages up to `target` ms, until `deadline`; whether it
