@@ -373,6 +373,30 @@ wait_log "$work/agent.log" agent.ssh_identity_ready
   > "$work/target/authorized_keys"
 ok "agent Linux connecté au core ; cible $target_user@$target_host:$target_port (netns)"
 
+# EXPERIMENT (lab only): the H.264 encoder of the target. Server Core
+# reports "AVC available: 0" (event 162): Media Foundation, then the AVC
+# policies, then a restart if the feature asks for one.
+cat > "$work/avc-target.ps1" <<'EOF'
+$ErrorActionPreference = 'Continue'
+$f = Get-WindowsFeature Server-Media-Foundation
+"Server-Media-Foundation avant : $($f.InstallState)"
+$r = Install-WindowsFeature Server-Media-Foundation
+"installation : succès=$($r.Success) redémarrage=$($r.RestartNeeded) code=$($r.ExitCode)"
+$k = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+New-Item -Path $k -Force | Out-Null
+New-ItemProperty -Path $k -Name AVC444ModePreferred -Value 1 -PropertyType DWord -Force | Out-Null
+New-ItemProperty -Path $k -Name AVCHardwareEncodePreferred -Value 1 -PropertyType DWord -Force | Out-Null
+Get-ItemProperty $k | Format-List AVC444ModePreferred, AVCHardwareEncodePreferred
+if ("$($r.RestartNeeded)" -eq 'Yes') { 'redémarrage de la cible'; shutdown.exe /r /t 10 /f }
+EOF
+echo "=== srv2022 : encodeur H.264"
+on_vm srv2022 "$work/avc-target.ps1" 900 || true
+cat > "$work/avc-check.ps1" <<'EOF'
+"srv2022 prête : $((Get-WindowsFeature Server-Media-Foundation).InstallState), démarrée $((Get-CimInstance Win32_OperatingSystem).LastBootUpTime)"
+EOF
+sleep 90
+on_vm srv2022 "$work/avc-check.ps1" 900 || true
+
 # --- 4. Agent Windows : MSI dans la zone isolée --------------------------------
 step "Agent Windows : MSI silencieux sur gw2022 (Windows Server 2022, zone isolée), enrôlement, dial-back"
 win_group="$(cat /proc/sys/kernel/random/uuid)"
