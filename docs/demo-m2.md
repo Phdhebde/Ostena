@@ -205,7 +205,7 @@ Cibles concernées par le critère :
 | `ostena-frame` | `frame_decode`, `frame_reassembly` |
 | SSH | `ssh_precheck`, `ssh_certificate`, `ssh_login`, `ssh_sftp` |
 | RDP côté client (agent) | `rdp_x224`, `rdp_mcs_gcc`, `rdp_tsrequest`, `rdp_license`, `rdp_session`, `rdp_smb_negotiate`, `rdp_egfx`, `rdp_drdynvc`, `rdp_cliprdr` |
-| RDP dans le navigateur et enregistrement | `web_rdp_bitmap`, `recorder_graphics` (utiles, hors de la lettre du critère) |
+| RDP dans le navigateur et enregistrement | `web_rdp_bitmap`, `web_rdp_egfx`, `recorder_graphics` (utiles, hors de la lettre du critère) |
 
 > **À COMPLÉTER (PR 19).** Lien du rapport de campagne : durée cumulée par cible (≥ 72 h), nombre d'exécutions, couverture, plantages trouvés et corrigés (ajoutés au corpus de régression), commit testé.
 
@@ -217,7 +217,7 @@ Parcours prévu par le plan : depuis le portail, connexion RDP en navigateur à 
 
 Playwright pilote le portail et enregistre la vidéo, publiée avec le rapport du job.
 
-> **Démonstration (`lab/demo-m2.sh`, job `demo-m2`) : non verte au 2026-12-01.**
+> **Démonstration (`lab/demo-m2.sh`, job `demo-m2`) : non verte au 2026-12-02.**
 >
 > | Étape | Résultat |
 > |---|---|
@@ -232,7 +232,8 @@ Playwright pilote le portail et enregistre la vidéo, publiée avec le rapport d
 > Causes de l'échec de l'étape 8 :
 >
 > 1. Premier passage réel du chemin Kerberos de CredSSP. `sspi` 0.23.0 refuse le `mechListMIC` de Windows Server 2022, signé avec le numéro de séquence 0 (`RDP-E005`, [exécution 46656723607](https://github.com/Phdhebde/Ostena/actions/runs/46656723607)). Une correction d'une ligne, dans une copie de `sspi` (`third_party/sspi`, admise par le chef de projet le 2026-12-01, #129, ADR-0019 § 13), fait aboutir CredSSP et toute la séquence de connexion (`credssp=50ms`, activation 132 ms) : [exécution 46669112942](https://github.com/Phdhebde/Ostena/actions/runs/46669112942).
-> 2. La session s'arrête alors 13 ms après l'activation, sans image : la cible envoie le code d'erreur `0x112F` (`ERRINFO_GRAPHICSSUBSYSTEMFAILED`, [MS-RDPBCGR] 2.2.5.1.1 : le sous-système graphique du serveur ne peut plus encoder), puis ferme (`RDP-E014`, `rdp.session_ended`, 6 trames, 2 messages EGFX relayés ; journal de fin de session ajouté par #130) : [exécution 46720527101](https://github.com/Phdhebde/Ostena/actions/runs/46720527101). Le même pipeline graphique (AVC420, jeu 8.1) passe contre la même cible dans `lab-agent` (`agent_rdp.rs`, Restricted Admin, 1024 × 768). Différences restant à départager : authentification Kerberos (Restricted Admin dans les deux cas) au lieu de NTLM, taille du bureau (1232 × 740 dans le portail), navigateur (Chrome et WebCodecs) ; la cible est un Server Core, commun aux deux cas.
+> 2. La session s'arrêtait alors 13 ms après l'activation, sans image : la cible envoyait le code d'erreur `0x112F` (`ERRINFO_GRAPHICSSUBSYSTEMFAILED`, [MS-RDPBCGR] 2.2.5.1.1), puis fermait (`RDP-E014`) : [exécution 46720527101](https://github.com/Phdhebde/Ostena/actions/runs/46720527101). **Cause trouvée et corrigée (#133)**. Une trace des PDU échangées avec la cible après CredSSP, prise dans les deux chemins au cours de la même exécution ([46812231612](https://github.com/Phdhebde/Ostena/actions/runs/46812231612), branche d'essai `m2/exp-demo-agent-dev`), montre que tout est identique jusqu'au premier acquittement : Client Info, Confirm Active (seule la taille diffère), ordre des canaux, `CapsAdvertise` (8.1 avec AVC420, puis 8.0). Seul l'acquittement de la trame 1 diffère : `totalFramesDecoded` = 1 pour `agent_rdp`, 0 pour le portail, et la cible envoie `0x112F` 2 ms plus tard. Le portail comptait les images H.264 dessinées et non les trames ([MS-RDPEGFX] 2.2.2.13) ; or la première trame ne porte aucune image. Les hypothèses écartées en chemin : taille du bureau, Kerberos contre NTLM, mode development de l'agent, binaire release, décodeur de Chrome.
+> 3. Avec #133, la session reste ouverte et les trames sont acquittées ([exécution 46824226963](https://github.com/Phdhebde/Ostena/actions/runs/46824226963)), mais le bureau reste noir. La cible annonce « AVC available: 0 » (événement 162 de RdpCoreTS) et n'envoie aucun H.264 : ClearCodec (`codecId` 8), mises en cache et copies depuis le cache (`SurfaceToCache`, `CacheToSurface`) ([exécution 46831234818](https://github.com/Phdhebde/Ostena/actions/runs/46831234818), console du navigateur). L'agent les valide et les relaie, mais le portail ne décode encore que AVC420 et les remplissages : c'est le « repli tuiles » de l'ADR-0019 (§ 5), resté à faire (PR 13c). `agent_rdp` passait parce que son navigateur simulé compte les trames sans décoder les images. Installer Media Foundation (`Server-Media-Foundation`) et les stratégies AVC sur `srv2022` ne change pas « AVC available: 0 », que la cible redémarre ensuite ou non ([exécutions 46836389885](https://github.com/Phdhebde/Ostena/actions/runs/46836389885) et [46845094769](https://github.com/Phdhebde/Ostena/actions/runs/46845094769)). Une cible sans H.264, comme celle-ci, est un cas réel chez les clients : la démonstration RDP dans le navigateur attend le décodage des tuiles.
 >
 > Non mesurés à ce jour : temps jusqu'à la première image RDP dans le navigateur, latence navigateur RDP. Pas de vidéo du bureau RDP.
 

@@ -9,7 +9,7 @@
 // the file, ADR-0023, § 3); forward, it draws without waiting.
 
 import { RdpViewer } from "./viewer";
-import type { BitmapScreen } from "./viewer";
+import type { BitmapScreen, EgfxSurfaces } from "./viewer";
 
 /** What the player needs from the WebAssembly reader. */
 export interface ReplaySource {
@@ -29,6 +29,11 @@ export interface FreeableScreen extends BitmapScreen {
   free(): void;
 }
 
+/** What the player needs from the WebAssembly EGFX surfaces. */
+export interface FreeableSurfaces extends EgfxSurfaces {
+  free(): void;
+}
+
 const KIND_EGFX = 1;
 const KIND_BITMAP = 2;
 /** Longest run of drawing in one animation frame, ms: the page stays
@@ -44,6 +49,7 @@ export interface Ending {
 export class Player {
   private source: ReplaySource;
   private screen: FreeableScreen;
+  private surfaces: FreeableSurfaces;
   private viewer: RdpViewer;
   /** The message read and not yet drawn: its time and kind. */
   private ahead: { time: number; kind: number } | null = null;
@@ -54,6 +60,8 @@ export class Player {
   private speed = 1;
   private frame: number | undefined;
   private ended: Ending | null = null;
+  private diagErrors = 0;
+  private diagCount = 0;
   /** Called with the position at each animation frame, and at the end. */
   onProgress: (position: number) => void = () => {};
   onEnd: (ending: Ending) => void = () => {};
@@ -62,22 +70,24 @@ export class Player {
     private readonly canvas: HTMLCanvasElement,
     private readonly open: () => ReplaySource,
     private readonly makeScreen: (width: number, height: number) => FreeableScreen,
+    private readonly makeSurfaces: () => FreeableSurfaces,
   ) {
-    [this.source, this.screen, this.viewer] = this.start();
+    [this.source, this.screen, this.surfaces, this.viewer] = this.start();
   }
 
-  private start(): [ReplaySource, FreeableScreen, RdpViewer] {
+  private start(): [ReplaySource, FreeableScreen, FreeableSurfaces, RdpViewer] {
     const source = this.open();
     this.canvas.width = source.width();
     this.canvas.height = source.height();
     const screen = this.makeScreen(source.width(), source.height());
-    const viewer = new RdpViewer(this.canvas, { ackFrame: () => {} }, screen);
+    const surfaces = this.makeSurfaces();
+    const viewer = new RdpViewer(this.canvas, { ackFrame: () => {} }, screen, surfaces);
     const ctx = this.canvas.getContext("2d");
     if (ctx !== null) {
       ctx.fillStyle = "#000";
       ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
     }
-    return [source, screen, viewer];
+    return [source, screen, surfaces, viewer];
   }
 
   get playing(): boolean {
@@ -117,7 +127,7 @@ export class Player {
   restart(): void {
     this.pause();
     this.release();
-    [this.source, this.screen, this.viewer] = this.start();
+    [this.source, this.screen, this.surfaces, this.viewer] = this.start();
     this.ahead = null;
     this.position = 0;
     this.ended = null;
@@ -177,9 +187,18 @@ export class Player {
         } else if (this.ahead.kind === KIND_BITMAP) {
           this.viewer.bitmap(data);
         }
-      } catch {
+      } catch (e) {
         // A message the viewer cannot draw: the recording goes on, as the
         // live session would have shown it.
+        this.diagErrors += 1;
+        if (this.diagErrors <= 20) {
+          console.log(`rdpdiag replay error kind=${this.ahead?.kind} ${String(e)}`);
+        }
+      }
+      this.diagCount += 1;
+      if (this.diagCount <= 40 || this.diagCount % 500 === 0) {
+        const head = Array.from(data.subarray(0, 12)).join(",");
+        console.log(`rdpdiag replay #${this.diagCount} t=${this.ahead?.time} kind=${this.ahead?.kind} len=${data.length} head=${head}`);
       }
       this.position = this.ahead.time;
       this.ahead = null;
@@ -198,6 +217,7 @@ export class Player {
   private release(): void {
     this.viewer.close();
     this.screen.free();
+    this.surfaces.free();
     this.source.free();
   }
 

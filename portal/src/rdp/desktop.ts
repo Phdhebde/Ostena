@@ -9,6 +9,7 @@ import "./desktop.css";
 import { loadClient } from "../client";
 import {
   Client,
+  EgfxScreen,
   RdpScreen,
   clipboardTextType,
   closeType,
@@ -74,6 +75,7 @@ export async function openDesktop(
   const capabilities = await decoderCapabilities(width, height);
   const client = new Client();
   const screen = new RdpScreen(width, height);
+  const surfaces = new EgfxScreen();
   const viewer = new RdpViewer(
     canvas,
     {
@@ -87,6 +89,7 @@ export async function openDesktop(
       },
     },
     screen,
+    surfaces,
   );
   const clipboard = new RdpClipboard(client);
   const socket = new WebSocket(gatewayUrl(), [FRAME_PROTOCOL, GRANT_PREFIX + grant]);
@@ -219,6 +222,7 @@ export async function openDesktop(
     viewer.close();
     client.free();
     screen.free();
+    surfaces.free();
     options.onEnd({ reason, code });
   }
 

@@ -51,6 +51,7 @@
         canvas,
         () => new wasm.Replay(bytes),
         (width, height) => new wasm.RdpScreen(width, height),
+        () => new wasm.EgfxScreen(),
       );
       player.onProgress = (p) => {
         position = p;

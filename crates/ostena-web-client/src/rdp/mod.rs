@@ -6,6 +6,7 @@
 //! Written for this client, with no RDP library: the decoders stay small,
 //! bounded and free of the cryptography the RDP libraries carry.
 
+pub mod egfx;
 pub mod rle;
 
 use rle::RleError;
