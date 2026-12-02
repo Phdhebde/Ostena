@@ -46,9 +46,43 @@ async function shot(page: Page, name: string) {
 }
 
 /** A screen showing more than a plain colour: its PNG is not tiny. */
+/**
+ * Whether the canvas shows a picture: some lit pixels and a few colours.
+ * The size of a screenshot is not enough: a Server Core desktop (black
+ * background, a console window) compresses into a small PNG.
+ */
+let lastStats = 0;
 async function painted(page: Page, selector: string): Promise<boolean> {
-  const png = await page.locator(selector).screenshot();
-  return png.length > 15_000;
+  const stats = await page.locator(selector).evaluate((canvas: HTMLCanvasElement) => {
+    const ctx = canvas.getContext("2d");
+    if (ctx === null || canvas.width === 0 || canvas.height === 0) {
+      return null;
+    }
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const colours = new Set<number>();
+    let lit = 0;
+    let samples = 0;
+    for (let i = 0; i < data.length; i += 4 * 7) {
+      samples += 1;
+      const [r, g, b] = [data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0];
+      if (r > 40 || g > 40 || b > 40) {
+        lit += 1;
+      }
+      if (colours.size < 64) {
+        colours.add(((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
+      }
+    }
+    return { lit: lit / samples, colours: colours.size, w: canvas.width, h: canvas.height };
+  });
+  if (Date.now() - lastStats > 5_000) {
+    lastStats = Date.now();
+    console.log(`canvas ${selector} : ${JSON.stringify(stats)}`);
+  }
+  if (stats === null) {
+    const png = await page.locator(selector).screenshot();
+    return png.length > 15_000;
+  }
+  return stats.lit > 0.002 && stats.colours >= 4;
 }
 
 /** The text shown by the terminal. */
