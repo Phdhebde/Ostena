@@ -4,7 +4,7 @@ Ce document découpe le jalon M2 en PR, avec leurs dépendances et ce qui peut a
 
 ## Objectif
 
-**Démonstration.** Depuis le portail, connexion RDP en navigateur à Windows Server 2016 et 2022 membres d'un domaine ; connexion SSH native et web ; agent Windows en mode dial-back dans une zone isolée du laboratoire ; rejeu de la session RDP enregistrée.
+**Démonstration.** Depuis le portail, connexion RDP en navigateur à Windows Server 2022 membre d'un domaine (2016 retiré de la démo le 2026-12-01, support affiché inchangé) ; connexion SSH native et web ; agent Windows en mode dial-back dans une zone isolée du laboratoire ; rejeu de la session RDP enregistrée.
 
 **Critères de sortie.**
 
@@ -55,12 +55,14 @@ Reports de M1 repris ici : rôles séparés de la base, transcripts en stockage 
 | PR | Branche | Lot | Contenu | ADR | Dépend de | État |
 |----|---------|-----|---------|-----|-----------|------|
 | 12 | `m2/web-ssh` | L4 | Client SSH web (xterm.js) sur `ostena-frame`, même transcript que le SSH natif. | 0006, 0020 | 8 | fusionnée (#93, #97) |
-| 13 | `m2/rdp-egfx` | L5 | Passthrough EGFX vers le navigateur et décodage WebCodecs, repli tuiles, entrées clavier et souris prioritaires ; `REG-RDP-02` ; cibles de fuzz EGFX, DRDYNVC ; banc de latence navigateur. | 0019 | 7, 8 | fait (13a agent #95, 13b navigateur #101 ; 13c raccordement agent, core et portail #110, #112, #113, RDP lié au seul agent Windows) ; 13d (enregistrement des sessions RDP du portail dans l'agent, test de l'agent Windows) en cours |
+| 13 | `m2/rdp-egfx` | L5 | Passthrough EGFX vers le navigateur et décodage WebCodecs, repli tuiles, entrées clavier et souris prioritaires ; `REG-RDP-02` ; cibles de fuzz EGFX, DRDYNVC ; banc de latence navigateur. | 0019 | 7, 8 | fait (13a agent #95, 13b navigateur #101 ; 13c raccordement agent, core et portail #110, #112, #113, RDP lié au seul agent Windows) ; 13d (enregistrement des sessions RDP du portail dans l'agent) fait (#117) ; acquittement des trames (#133) et repli tuiles ClearCodec, Planar, cache de surfaces (#134) faits pendant la démo ; RemoteFX progressif et AVC444 restent à faire |
 | 14 | `m2/rdp-recording` | L5, L6 | Enregistrement MKV du flux H.264 tel quel, scellé par la chaîne d'audit, lecteur dans le portail ; `REG-RDP-07`. | 0023 | 11, 13 | fait (14a #106 : format, capture par l'agent, fuzz ; 14b #109 : core, vérification, route REST et lecteur du portail, migration 0014) ; rejeu SSH dans le portail et enregistrements de plus de 256 Mio dans le lecteur : après M2 |
 | 15 | `m2/identities-sso` | L3 | Plusieurs fournisseurs OIDC (code + PKCE) et SAML 2.0 simultanés (SAML initié par l'IdP désactivé par défaut, déconnexion propagée), WebAuthn/FIDO2, second facteur exigé si la source n'atteste pas d'une authentification forte. | 0021 | 8, 9 | fait (#92, #96 OIDC, #98 SAML, #103 requêtes SAML signées, #105 WebAuthn, #114 ré-authentification auprès du fournisseur, #115 portail ; migrations 0012 et 0015) ; écart RSA admis (CFG-P025) |
 | 15b | `m2/identities-kerberos` | L3 | Kerberos SPNEGO (plusieurs royaumes), RADIUS, *device flow* pour la CLI. | 0021 | 8, 9, 21 | fait (#94 Kerberos, #99 RADIUS, #104 *device flow*, #108 Kerberos AES-SHA1, migration 0013) ; AES-SHA1 admis, RC4 et DES refusés (CFG-P027) |
 | 16 | `m2/portal-v0` | L7 | Portail Svelte embarqué : connexion, catalogue des cibles autorisées, lancement en 2 clics (RDP et SSH), sessions et rejeu, administration minimale de l'inventaire ; thèmes clair et sombre, français et anglais ; E2E Playwright, aucune requête externe, axe. | 0020 | 8 (puis 12, 13, 14) | fait (16a #100 : catalogue, sessions, langues, E2E ; 16b #102 : administration de l'inventaire) |
 | 17 | `m2/rdp-channels` | L5 | Presse-papiers et RDPDR soumis aux droits ; `REG-RDP-01`, `REG-RDP-05` ; cibles de fuzz CLIPRDR, RDPDR. | 0019 | 7 | 17a presse-papiers fait (#107) ; RDPDR reporté après M2 avec le RDP natif, `REG-RDP-01` sort des critères M2 (décision du 2026-11-30) |
+
+**État au 2026-12-02** : vague 3 et vague 4 fusionnées dans `dev` ; démonstration M2 verte au laboratoire (Windows Server 2022, Kerberos, enregistrement et rejeu). Écarts aux critères de sortie : la campagne de fuzzing de 72 h (critère 5) n'est pas lancée, elle ne peut tourner qu'une fois le workflow présent sur `main` ; Windows Server 2016 est retiré de la démo et des tests du laboratoire (critère 3 validé sur 2022, 2025 et Debian 12, 13). Décision du 2026-12-02 : `ironrdp-graphics` admis dans le WebAssembly du portail, sans code cryptographique dans le `.wasm` (contrôle dans `cargo xtask portal`, ADR-0019 et ADR-0009).
 
 ### Vague 4 : installation, campagne et démonstration
 
@@ -68,7 +70,7 @@ Reports de M1 repris ici : rôles séparés de la base, transcripts en stockage 
 |----|---------|-----|---------|-----|-----------|------|
 | 18 | `m2/packaging` | L2 | MSI (installation silencieuse, paramètres en ligne de commande, déployable par GPO) et `.deb` signés avec la clé de test ; matrice d'installation en CI (Windows Server 2022 et 2025, Debian 12 et 13) ; aucun port en écoute en dial-back (scan) ; IPC refusé à un non-administrateur. | 0024 | 2 | fait (#64) |
 | 19 | `m2/fuzz-campaign` | — | Workflow de campagne : 72 h cumulées par cible (corpus repris d'un run à l'autre), rapport par cible ; plantages ajoutés au corpus de régression. | — | 7, 13, 17 | workflow prêt, campagne non lancée (décision du 2026-12-01) ; voir [la campagne de fuzzing](exploitation/campagne-fuzz.md) |
-| 20 | `m2/demo` | — | `lab/demo-m2.sh`, job CI, `docs/demo-m2.md` avec les critères de sortie et leurs preuves ; puis fusion de `dev` dans `main`. | — | toutes | à faire |
+| 20 | `m2/demo` | — | `lab/demo-m2.sh`, job CI, `docs/demo-m2.md` avec les critères de sortie et leurs preuves ; puis fusion de `dev` dans `main`. | — | toutes | fait (#127, avec #121, #126, #129, #130, #131, #133, #134, #135) : démo verte, exécution 46925407163, preuves dans [docs/demo-m2.md](demo-m2.md) ; fusion de `dev` dans `main` soumise au mainteneur |
 
 ## Parallélisme
 
