@@ -387,14 +387,14 @@ New-Item -Path $k -Force | Out-Null
 New-ItemProperty -Path $k -Name AVC444ModePreferred -Value 1 -PropertyType DWord -Force | Out-Null
 New-ItemProperty -Path $k -Name AVCHardwareEncodePreferred -Value 1 -PropertyType DWord -Force | Out-Null
 Get-ItemProperty $k | Format-List AVC444ModePreferred, AVCHardwareEncodePreferred
-if ("$($r.RestartNeeded)" -eq 'Yes') { 'redémarrage de la cible'; shutdown.exe /r /t 10 /f }
+'redémarrage de la cible (TermService et Media Foundation)'; shutdown.exe /r /t 10 /f
 EOF
 echo "=== srv2022 : encodeur H.264"
 on_vm srv2022 "$work/avc-target.ps1" 900 || true
 cat > "$work/avc-check.ps1" <<'EOF'
 "srv2022 prête : $((Get-WindowsFeature Server-Media-Foundation).InstallState), démarrée $((Get-CimInstance Win32_OperatingSystem).LastBootUpTime)"
 EOF
-sleep 90
+sleep 120
 on_vm srv2022 "$work/avc-check.ps1" 900 || true
 
 # --- 4. Agent Windows : MSI dans la zone isolée --------------------------------
