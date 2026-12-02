@@ -18,6 +18,7 @@
 - **Révision** : 2026-11-30, Kerberos du portail : types `aes256-cts-hmac-sha1-96` et `aes128-cts-hmac-sha1-96` (RFC 3962) d'Active Directory admis, RC4 et DES toujours refusés, `require_sha2` par royaume, `CFG-P027` (amendement accepté, décision du responsable du projet, 2026-11-30)
 - **Révision** : 2026-11-30, assertions des fournisseurs d'identité et des authentificateurs (ADR-0021, PR 15) : vérification RSA (RS256, PS256) admise fournisseur par fournisseur, ES256 par défaut ; EdDSA non retenu (amendement accepté, décision du responsable du projet, 2026-11-30)
 - **Révision** : 2026-11-30, WebAuthn second facteur (ADR-0021, PR 15, partie 4) : assertions ES256, et RS256 sous `core.web.webauthn_rs256` (`CFG-P025`) ; décodeur CBOR strict dans `ostena-authn`, signatures vérifiées par `ostena-crypto::assertion`, sans nouvel algorithme
+- **Révision** : 2026-12-02, repli tuiles du portail (ADR-0019 section 5) : `ironrdp-graphics` admis dans le module WebAssembly du portail (`ostena-web-client`), à condition qu'aucun code cryptographique d'`ironrdp-pdu` n'atteigne le module, vérifié à chaque construction (amendement accepté, décision du responsable du projet, 2026-12-02)
 
 ## Contexte
 
@@ -366,6 +367,8 @@ La fonctionnalité `tls12` de rustls est activée **dans `ostena-crypto` seuleme
 **Conditions de sortie.** Aucune pour Kerberos et les licences, imposés par Windows. Pour TLS : passer au profil du tunnel quand les cibles proposeront TLS 1.3 et un groupe hybride avec ML-KEM.
 
 **Réexamen** à chaque montée d'IronRDP ou de `sspi`, à la sortie de `picky` 7 stable, et à tout avis RustSec sur ces crates.
+
+**Amendement du 2026-12-02 : `ironrdp-graphics` dans le module WebAssembly du portail.** Le repli tuiles (ADR-0019 section 5) décode ClearCodec, Planar et l'alpha dans le navigateur avec `ironrdp-graphics`, qui dépend d'`ironrdp-pdu`, donc, dans le graphe des dépendances, de `hmac`, `md-5`, `sha1`, `pkcs1` et `x509-cert`. Le responsable du projet l'admet (décision du 2026-12-02) à une condition : **aucun code cryptographique (MD5, SHA-1, HMAC, RSA et PKCS #1, X.509) ne figure dans le `.wasm` livré**. Le module n'appelle aucune de ces fonctions ; l'éditeur de liens les retire. `cargo xtask portal` le vérifie à chaque construction, en CI comme hors ligne : il échoue si le module contient une constante de SHA-1, MD5, SHA-256 ou HMAC (immédiat `i32.const` ou mot de données) ou un identifiant d'objet PKCS, X9.62 ou d'extension X.509. Le contrôle est validé par un témoin positif : un module de 7 Kio qui appelle `sha1`, `md-5` et un OID `const-oid` y donne 9 constantes et l'OID. Dans `deny.toml`, `ostena-web-client` devient un parent admis d'`ironrdp-graphics`, et de lui seul : aucune autre crate d'IronRDP n'est admise dans le module. Hors de ce module, l'écart reste confiné à `ostena-rdp`.
 
 #### Annuaires LDAPS : profil TLS des sources d'identités (amendement du 2026-11-26)
 
