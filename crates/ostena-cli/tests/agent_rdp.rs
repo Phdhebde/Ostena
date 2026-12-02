@@ -73,6 +73,9 @@ struct Lab {
     user: String,
     password: String,
     sha256: String,
+    /// Kerberos (`OSTENA_AGENT_RDP_TARGET_REALM`, `_KDC` as `host:port`,
+    /// `_KDC_NETWORK`): the agent authenticates with Kerberos, NTLM refused.
+    kerberos: Option<(String, String, String)>,
 }
 
 fn var(name: &str) -> Option<String> {
@@ -88,6 +91,13 @@ fn lab() -> Option<Lab> {
             user: var("OSTENA_AGENT_RDP_TARGET_USER")?,
             password: var("OSTENA_AGENT_RDP_TARGET_PASSWORD")?,
             sha256: var("OSTENA_AGENT_RDP_TARGET_SHA256")?.to_ascii_lowercase(),
+            kerberos: var("OSTENA_AGENT_RDP_TARGET_REALM").and_then(|realm| {
+                Some((
+                    realm,
+                    var("OSTENA_AGENT_RDP_TARGET_KDC")?,
+                    var("OSTENA_AGENT_RDP_TARGET_KDC_NETWORK")?,
+                ))
+            }),
         })
     })();
     if found.is_none() {
@@ -148,7 +158,7 @@ impl Agent {
              control_endpoint = \"\\\\\\\\.\\\\pipe\\\\ostena-cli-{name}-{}\"\n\n\
              [[agent.scope.allow]]\nnetworks = [\"{}\"]\nports = [\"{}\", \"{SMB}\"]\n\n\
              [agent.rdp]\naccounts_dir = \"{}\"\nsecret_storage = \"plain\"\n\n\
-             [rdp]\nntlm_fallback = true\n",
+             [rdp]\nntlm_fallback = {}\n{}",
             core.addr(),
             path("agent.crt"),
             path("agent.key"),
@@ -158,6 +168,13 @@ impl Agent {
             lab.network,
             lab.port,
             path("accounts"),
+            lab.kerberos.is_none(),
+            lab.kerberos
+                .as_ref()
+                .map_or_else(String::new, |(realm, kdc, network)| format!(
+                    "\n[[agent.rdp.kerberos]]\nrealm = \"{realm}\"\nkdcs = [\"{kdc}\"]\n\n\
+                     [[agent.scope.allow]]\nnetworks = [\"{network}\"]\nports = [\"88\"]\n"
+                )),
         );
         let config_path = dir.join("ostena.toml");
         std::fs::write(&config_path, config).unwrap();
@@ -257,15 +274,23 @@ fn ready_agent(runtime: &tokio::runtime::Runtime, core: &TestCore, name: &str, l
             keys: vec![core.grant_key()],
         })
         .await;
+        let mut allow = vec![AllowRuleSpec {
+            label: Some("cible RDP du laboratoire".into()),
+            networks: vec![lab.network.clone()],
+            ports: vec![lab.port.to_string(), SMB.to_string()],
+        }];
+        if let Some((_, _, network)) = &lab.kerberos {
+            allow.push(AllowRuleSpec {
+                label: Some("KDC du laboratoire".into()),
+                networks: vec![network.clone()],
+                ports: vec!["88".into()],
+            });
+        }
         core.push(&CoreMessage::Policy {
             version: 1,
             policy: PolicySpec {
                 gateway_group: GROUP.into(),
-                allow: vec![AllowRuleSpec {
-                    label: Some("cible RDP du laboratoire".into()),
-                    networks: vec![lab.network.clone()],
-                    ports: vec![lab.port.to_string(), SMB.to_string()],
-                }],
+                allow,
                 ..PolicySpec::default()
             },
         })
@@ -350,7 +375,13 @@ impl Browser {
     /// The `Hello` of the portal (AVC420 and the tile codecs), then its
     /// answer.
     async fn negotiate(&mut self) -> bool {
-        let decoder = DecoderCapabilities::AVC420.union(DecoderCapabilities::TILES);
+        // EXPERIMENT: `none` plays a portal without WebCodecs (no decoder
+        // announced), as the portal does when H.264 is not supported.
+        let decoder = if var("OSTENA_AGENT_RDP_DECODER").as_deref() == Some("none") {
+            DecoderCapabilities::default()
+        } else {
+            DecoderCapabilities::AVC420.union(DecoderCapabilities::TILES)
+        };
         self.send(&Payload::Hello {
             versions: SUPPORTED_VERSIONS,
             capabilities: decoder.bits(),
@@ -557,13 +588,18 @@ fn a_portal_session_is_recorded_and_reaches_the_core() {
     let ended = agent.wait_event("rdp.recording_ended");
     assert!(ended[0].contains(&session.to_string()), "{}", ended[0]);
     agent.wait_event("agent.browser_closed");
-    assert!(
-        core.sessions_closed()
-            .iter()
-            .any(|(s, reason)| *s == session.to_string() && reason.contains("fermée")),
-        "bilan : {:?}",
-        core.sessions_closed()
-    );
+    // The report of the session reaches the core after the agent logs the
+    // close of the browser stream: waited for, within a bound.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let closed = core.sessions_closed();
+        if let Some((_, reason)) = closed.iter().find(|(s, _)| *s == session.to_string()) {
+            assert!(reason.contains("fermée"), "{reason}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "bilan absent : {closed:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert_eq!(core.refused_recordings(), Vec::<Uuid>::new());
 
     let line = format!(
