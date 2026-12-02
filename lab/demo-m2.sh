@@ -573,6 +573,11 @@ pw=0
 ) || pw=$?
 video=$(find "$out/playwright" -name '*.webm' 2>/dev/null | head -1)
 [ -z "$video" ] || cp "$video" "$out/demo-m2.webm"
+# EXPERIMENT (lab only): why the target ended the RDP sessions.
+for t in "${rdp_targets[@]}"; do
+  echo "=== $t : journaux Bureau à distance"
+  on_vm "$t" "$repo/lab/rdp-target-events.ps1" 120 || true
+done
 [ "$pw" -eq 0 ] || die "parcours du portail : playwright code $pw (vidéo : ${video:-absente})"
 for t in "${rdp_targets[@]}"; do
   for k in open first_image; do
