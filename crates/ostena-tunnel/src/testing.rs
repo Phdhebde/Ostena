@@ -4,7 +4,10 @@
 //! It plays the core side of the tunnel: its own PKI, a registry of agent
 //! certificates, the enrolment service, hello checks, heartbeat answers,
 //! certificate renewal, revocation that closes live tunnels, and echo of every
-//! session channel. Policy and key pushes come with the next lots.
+//! session channel. Policy and key pushes come with the next lots. RDP
+//! resources answer the RDP parameters of the session
+//! ([`TestCore::issue_rdp_grant`]); transcripts and RDP recordings are kept
+//! as received ([`TestCore::recording`]).
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -39,6 +42,7 @@ use crate::ids::Uuid;
 use crate::limits::Limits;
 use crate::link::{Clock, SystemClock};
 use crate::renewal;
+use crate::transport::Transport;
 use crate::tunnel::{ALPN, AgentConfig, Channel, CoreListener, CoreTunnel, Hello};
 
 /// Text present in any binary that links the test core.
@@ -99,6 +103,10 @@ impl Registry {
 
 /// How the test core behaves.
 #[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent knobs of the test core"
+)]
 pub struct Behaviour {
     /// Stop answering heartbeats once connected (QUIC stays up).
     pub mute: bool,
@@ -108,6 +116,12 @@ pub struct Behaviour {
     /// Accept transcript streams but never read them, as a core that no
     /// longer reads.
     pub stall_recordings: bool,
+    /// Refuse every transcript stream (`STOP_REFUSED`), as a core that
+    /// cannot record: the agent cuts the session.
+    pub refuse_recordings: bool,
+    /// Drop QUIC connection attempts unanswered, as a firewall that blocks
+    /// UDP: only the TCP fallback gets through.
+    pub udp_blocked: bool,
 }
 
 /// What the test inventory answers for a granted resource.
@@ -117,6 +131,8 @@ struct Target {
     port: u16,
     /// For SSH: the account and the target host key answered.
     ssh: Option<(Option<String>, Option<String>)>,
+    /// For RDP: the `rdp` object of the session parameters.
+    rdp: Option<serde_json::Value>,
 }
 
 /// An SSH resource of the test inventory, reached by its name
@@ -259,6 +275,7 @@ impl Grants {
                 (!found.omit_target_key)
                     .then(|| URL_SAFE_NO_PAD.encode(found.target_p256_public.to_bytes())),
             )),
+            rdp: None,
         };
         match self.issue(
             group,
@@ -298,8 +315,13 @@ struct State {
     /// Transcript streams received, by session, and whether each ended
     /// cleanly (finished by the agent).
     recordings: Mutex<HashMap<Uuid, (Vec<u8>, bool)>>,
+    /// Stream generation of each transcript: a resumed stream replaces the
+    /// previous one.
+    recording_streams: Mutex<HashMap<Uuid, u64>>,
     /// Session reports received: session and reason.
     closed: Mutex<Vec<(String, String)>>,
+    /// Sessions whose transcript stream was refused.
+    refused_recordings: Mutex<Vec<Uuid>>,
 }
 
 impl State {
@@ -313,7 +335,9 @@ impl State {
             errors: Mutex::default(),
             tunnels: Mutex::default(),
             recordings: Mutex::default(),
+            recording_streams: Mutex::default(),
             closed: Mutex::default(),
+            refused_recordings: Mutex::default(),
             grants: Grants {
                 issuer: Issuer::new(generate()?),
                 replay: MemoryReplayStore::new(),
@@ -398,11 +422,26 @@ impl TestCore {
             &[ALPN],
         )
         .map_err(|e| TunnelError::Config(e.to_string()))?;
-        let listener = Arc::new(CoreListener::bind(
-            (Ipv4Addr::LOCALHOST, 0).into(),
-            tls.clone(),
-            limits,
-        )?);
+        // QUIC takes a free UDP port, TCP the same port number: retry on the
+        // rare collision with a TCP port already taken. Windows hands out the
+        // UDP ports in order and may reserve whole TCP ranges among them
+        // (`os error 10013`): after three tries, a random port below its
+        // dynamic range.
+        let mut bound = CoreListener::bind((Ipv4Addr::LOCALHOST, 0).into(), tls.clone(), limits);
+        for attempt in 0..20 {
+            if bound.is_ok() {
+                break;
+            }
+            let port = if attempt < 2 {
+                0
+            } else {
+                let [a, b] = ostena_crypto::rand::array::<2>()
+                    .map_err(|e| TunnelError::Io(e.to_string()))?;
+                20_000 + u16::from_be_bytes([a, b]) % 25_000
+            };
+            bound = CoreListener::bind((Ipv4Addr::LOCALHOST, port).into(), tls.clone(), limits);
+        }
+        let listener = Arc::new(bound?);
         let addr = listener.local_addr()?;
         let issuer = Arc::new(
             IssuingAuthority::from_parts(
@@ -412,14 +451,14 @@ impl TestCore {
             )
             .map_err(config)?,
         );
-        // The enrolment listener is bound only while a token is valid: reserve
-        // a free port now, so that the agents know where to go.
-        let enroll_port = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-            .and_then(|s| s.local_addr())
-            .map_err(|e| TunnelError::Io(e.to_string()))?
-            .port();
+        // The enrolment listener opens only while a token is valid, but the
+        // agents must know where to go now: keep a free port bound for the
+        // life of the core. Releasing it until the first token let a parallel
+        // test take it (`os error 10048` on Windows).
+        let enroll_socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .map_err(|e| TunnelError::Io(e.to_string()))?;
         let enrollment = EnrollmentService::new(
-            (Ipv4Addr::LOCALHOST, enroll_port).into(),
+            (Ipv4Addr::LOCALHOST, 0).into(),
             &server,
             issuer.clone(),
             registry.clone(),
@@ -427,7 +466,8 @@ impl TestCore {
             DEFAULT_CERTIFICATE_LIFETIME,
             Duration::from_secs(5),
         )?
-        .with_clock(clock);
+        .with_clock(clock)
+        .with_socket(enroll_socket)?;
         let core = Self {
             pki,
             registry,
@@ -547,6 +587,7 @@ impl TestCore {
             server_name: "localhost".into(),
             tls: tls::client_config(&self.trust_anchor(), Some(identity), &[ALPN])
                 .map_err(|e| TunnelError::Config(e.to_string()))?,
+            transport: Transport::Quic,
             limits,
             hello: Hello {
                 agent_version: "test".into(),
@@ -585,6 +626,36 @@ impl TestCore {
         self.state.recordings.lock().ok()?.get(&session).cloned()
     }
 
+    /// The transcript stream of `session` once the test core has read it
+    /// to its end, waiting up to `within`; `None` past it. The agent's pump
+    /// returns once the transport acknowledged every byte and the end
+    /// (ADR-0016): the core has received them, not necessarily read them
+    /// yet.
+    pub async fn finished_recording(
+        &self,
+        session: Uuid,
+        within: Duration,
+    ) -> Option<(Vec<u8>, bool)> {
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            match self.recording(session) {
+                Some(recorded) if recorded.1 => return Some(recorded),
+                _ if tokio::time::Instant::now() >= deadline => return None,
+                _ => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    }
+
+    /// The sessions whose transcript stream was refused
+    /// ([`Behaviour::refuse_recordings`]).
+    pub fn refused_recordings(&self) -> Vec<Uuid> {
+        self.state
+            .refused_recordings
+            .lock()
+            .map(|r| r.clone())
+            .unwrap_or_default()
+    }
+
     /// Open tunnels.
     pub fn tunnels(&self) -> usize {
         self.state
@@ -607,6 +678,9 @@ impl TestCore {
     }
 
     fn listen(&self, listener: Arc<CoreListener>) {
+        if self.behaviour.udp_blocked {
+            listener.drop_quic_for_tests();
+        }
         let task = tokio::spawn(serve(
             listener.clone(),
             self.registry.clone(),
@@ -731,12 +805,41 @@ impl TestCore {
             host: host.to_owned(),
             port,
             ssh,
+            rdp: None,
         };
         // No login session here: bound to the subject and the account.
         let binding = Binding::of(subject.to_bytes(), "ostena");
         self.state
             .grants
             .issue(group, subject, protocol, 3600, binding, target)
+    }
+
+    /// An RDP grant for `group` to reach `host:port`, as the core issues it
+    /// for a session of the portal (ADR-0019): the session parameters
+    /// answered to the agent carry `params`, as the core takes them from
+    /// its inventory. Text form.
+    ///
+    /// # Errors
+    ///
+    /// If the random generator fails.
+    pub fn issue_rdp_grant(
+        &self,
+        group: Uuid,
+        host: &str,
+        port: u16,
+        params: &crate::control::RdpTargetParams,
+    ) -> Result<String, TunnelError> {
+        let subject = Uuid::random().map_err(|e| TunnelError::Config(e.to_string()))?;
+        let target = Target {
+            host: host.to_owned(),
+            port,
+            ssh: None,
+            rdp: Some(params.to_value()),
+        };
+        let binding = Binding::of(subject.to_bytes(), &params.account);
+        self.state
+            .grants
+            .issue(group, subject, Protocol::Rdp, 3600, binding, target)
     }
 
     /// The authority of the user certificates, pushed in
@@ -823,6 +926,41 @@ impl TestCore {
             .unwrap_or_default()
     }
 
+    /// Opens a browser stream (ADR-0020, § 4) on the first open tunnel and
+    /// presents `grant`, as the core does for a WebSocket of the portal;
+    /// returns the answer of the agent and the channel.
+    ///
+    /// # Errors
+    ///
+    /// No open tunnel, or the stream fails.
+    pub async fn open_browser(
+        &self,
+        grant: &str,
+    ) -> Result<(crate::browser::Answer, Channel), TunnelError> {
+        let tunnel = self
+            .state
+            .tunnels
+            .lock()
+            .ok()
+            .and_then(|t| {
+                t.iter()
+                    .find(|(_, t)| !t.is_closed())
+                    .map(|(_, t)| t.clone())
+            })
+            .ok_or_else(|| TunnelError::ConnectionLost("aucun agent connecté".into()))?;
+        let session = Uuid::random().map_err(|e| TunnelError::Config(e.to_string()))?;
+        let mut channel = tunnel
+            .open_channel(session, StreamClass::Interactive)
+            .await?;
+        channel
+            .send
+            .write_all(&crate::browser::encode_open(grant)?)
+            .await
+            .map_err(|e| TunnelError::ConnectionLost(e.to_string()))?;
+        let answer = crate::browser::read_answer(&mut channel.recv).await?;
+        Ok((answer, channel))
+    }
+
     /// Sends `message` to every connected agent; returns how many.
     pub async fn push(&self, message: &CoreMessage) -> usize {
         let tunnels: Vec<Arc<CoreTunnel>> = self
@@ -899,18 +1037,23 @@ async fn serve(
             issuer.clone(),
             state.clone(),
         ));
-        tokio::spawn(echo_channels(
-            tunnel,
-            state.clone(),
-            behaviour.stall_recordings,
-        ));
+        tokio::spawn(echo_channels(tunnel, state.clone(), behaviour));
     }
 }
 
-async fn echo_channels(tunnel: Arc<CoreTunnel>, state: Arc<State>, stall_recordings: bool) {
+async fn echo_channels(tunnel: Arc<CoreTunnel>, state: Arc<State>, behaviour: Behaviour) {
     while let Ok((session, class, mut channel)) = tunnel.accept_channel().await {
         if class == StreamClass::Recording {
-            if stall_recordings {
+            if behaviour.refuse_recordings {
+                if let Ok(mut refused) = state.refused_recordings.lock() {
+                    refused.push(session);
+                }
+                crate::recording::refuse(&mut channel);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    drop(channel);
+                });
+            } else if behaviour.stall_recordings {
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_secs(120)).await;
                     drop(channel);
@@ -932,23 +1075,72 @@ async fn echo_channels(tunnel: Arc<CoreTunnel>, state: Arc<State>, stall_recordi
     }
 }
 
-/// Keeps what a transcript stream carries, without decoding it.
+/// Keeps what a transcript stream carries, without decoding it, and
+/// acknowledges each read at once (ADR-0016); a resumed stream goes on
+/// from what was received.
 async fn keep_recording(session: Uuid, mut channel: Channel, state: Arc<State>) {
+    use crate::recording::{Preamble, refuse, send_offset};
+    let Ok(preamble) = Preamble::read(&mut channel).await else {
+        refuse(&mut channel);
+        return;
+    };
+    let generation = {
+        let Ok(mut streams) = state.recording_streams.lock() else {
+            return;
+        };
+        let known = streams.contains_key(&session);
+        if preamble == Preamble::Resume && !known {
+            drop(streams);
+            refuse(&mut channel);
+            return;
+        }
+        let generation = streams.get(&session).map_or(0, |g| g + 1);
+        streams.insert(session, generation);
+        generation
+    };
+    let current = |state: &State| {
+        state
+            .recording_streams
+            .lock()
+            .is_ok_and(|s| s.get(&session) == Some(&generation))
+    };
+    let mut received = state
+        .recordings
+        .lock()
+        .ok()
+        .and_then(|r| r.get(&session).map(|(b, _)| b.len() as u64))
+        .unwrap_or(0);
+    if preamble == Preamble::Resume {
+        if send_offset(&mut channel, received).await.is_err() {
+            return;
+        }
+    } else if let Ok(mut r) = state.recordings.lock() {
+        r.insert(session, (Vec::new(), false));
+    }
     let mut buf = vec![0u8; 16 * 1024];
     let clean = loop {
         match channel.recv.read(&mut buf).await {
             Ok(Some(n)) => {
+                if !current(&state) {
+                    return;
+                }
                 if let Ok(mut r) = state.recordings.lock() {
                     r.entry(session).or_default().0.extend_from_slice(&buf[..n]);
                 }
+                received += n as u64;
+                let _ = send_offset(&mut channel, received).await;
             }
             Ok(None) => break true,
             Err(_) => break false,
         }
     };
+    if !current(&state) {
+        return;
+    }
     if let Ok(mut r) = state.recordings.lock() {
         r.entry(session).or_default().1 = clean;
     }
+    let _ = channel.send.finish();
 }
 
 /// Control messages from one agent: certificate renewal, session requests.
@@ -975,11 +1167,19 @@ async fn control(
                 continue;
             }
             AgentMessage::SessionClosed {
-                session_id, reason, ..
+                report_id,
+                session_id,
+                reason,
+                ..
             } => {
                 if let Ok(mut closed) = state.closed.lock() {
                     closed.push((session_id, reason));
                 }
+                let _ = tunnel.send(&CoreMessage::ReportAck { report_id }).await;
+                continue;
+            }
+            AgentMessage::ReportsLost { report_id, .. } => {
+                let _ = tunnel.send(&CoreMessage::ReportAck { report_id }).await;
                 continue;
             }
             AgentMessage::SshHostKey { p256_public, proof } => {
@@ -1071,7 +1271,13 @@ async fn session(
         .lock()
         .ok()
         .and_then(|r| r.get(&accepted.claims.resource.to_bytes()).cloned());
-    let Some(Target { host, port, ssh }) = target else {
+    let Some(Target {
+        host,
+        port,
+        ssh,
+        rdp,
+    }) = target
+    else {
         // Test core only: the real core answers from its inventory.
         return refused("INV-E001", "ressource inconnue de l'inventaire".into());
     };
@@ -1098,5 +1304,9 @@ async fn session(
         target_p256_public: ssh
             .and_then(|s| s.1)
             .filter(|_| protocol == SessionProtocol::Ssh),
+        // Without the parameters of an RDP resource, an empty object: the
+        // RDP driver refuses it.
+        rdp: (protocol == SessionProtocol::Rdp)
+            .then(|| rdp.unwrap_or_else(|| serde_json::json!({}))),
     }
 }

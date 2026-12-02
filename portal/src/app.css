@@ -1,0 +1,577 @@
+/* Ostena charter (ADR-0020, § 5): bordeaux palette, light and dark themes of
+   equal rank. prefers-color-scheme decides unless theme.js forced one. */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #faf7f8;
+  --surface: #ffffff;
+  --text: #1a1214;
+  --muted: #5c4f53;
+  --accent: #8c1d40;
+  --accent-text: #ffffff;
+  --border: #8a7b80;
+  --focus: #8c1d40;
+  --error: #a3122a;
+  --error-bg: #fbe9ec;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #151012;
+    --surface: #211a1c;
+    --text: #f3eef0;
+    --muted: #c4b6bb;
+    --accent: #e07a98;
+    --accent-text: #1a1214;
+    --border: #9a8a90;
+    --focus: #f0a3ba;
+    --error: #ff9aac;
+    --error-bg: #3a1a21;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #151012;
+  --surface: #211a1c;
+  --text: #f3eef0;
+  --muted: #c4b6bb;
+  --accent: #e07a98;
+  --accent-text: #1a1214;
+  --border: #9a8a90;
+  --focus: #f0a3ba;
+  --error: #ff9aac;
+  --error-bg: #3a1a21;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-family: "Inter", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  font-size: 100%;
+  line-height: 1.5;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.skip {
+  position: absolute;
+  left: 1rem;
+  top: -3rem;
+  padding: 0.5rem 1rem;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.skip:focus {
+  top: 1rem;
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1rem 1.5rem;
+}
+
+.symbol {
+  width: 2.5rem;
+  height: 2.5rem;
+}
+
+.symbol .arc {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 10;
+  stroke-linecap: round;
+}
+
+.symbol .bar {
+  fill: var(--accent);
+}
+
+.name {
+  font-size: 1.5rem;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 2rem 1rem;
+}
+
+main:focus {
+  outline: none;
+}
+
+.card {
+  width: 100%;
+  max-width: 26rem;
+  padding: 2rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+h1 {
+  margin: 0 0 1.5rem;
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+.field {
+  margin-bottom: 1.25rem;
+}
+
+label {
+  display: block;
+  margin-bottom: 0.25rem;
+  font-weight: 500;
+}
+
+input {
+  width: 100%;
+  padding: 0.6rem 0.75rem;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+
+.hint {
+  margin: 0.25rem 0 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+button {
+  width: 100%;
+  padding: 0.7rem 1rem;
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent-text);
+  background: var(--accent);
+  border: 2px solid var(--accent);
+  border-radius: 0.375rem;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: progress;
+  opacity: 0.8;
+}
+
+a.button {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 0.75rem;
+  padding: 0.7rem 1rem;
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+  border-radius: 0.375rem;
+}
+
+button.secondary,
+a.button.secondary {
+  margin-top: 0.75rem;
+  color: var(--accent);
+  background: var(--surface);
+  border: 2px solid var(--accent);
+}
+
+.providers {
+  margin-top: 1.5rem;
+}
+
+.device {
+  margin: 1rem 0;
+}
+
+.device dt {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.device dd {
+  margin: 0 0 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.error {
+  margin: 0 0 1.25rem;
+  padding: 0.75rem;
+  color: var(--error);
+  background: var(--error-bg);
+  border-left: 4px solid var(--error);
+}
+
+.code,
+.mono {
+  font-family: ui-monospace, "Cascadia Mono", "Liberation Mono", monospace;
+}
+
+.status {
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+h2 {
+  margin: 0 0 1.25rem;
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+main > .card + .card {
+  margin-top: 1.5rem;
+}
+
+.field.check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.field.check input {
+  width: auto;
+  margin: 0;
+}
+
+.field.check label {
+  margin: 0;
+  font-weight: 400;
+}
+
+/* The signed-in portal (PR 16): header with navigation and preferences,
+   pages with tables. */
+.banner {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.banner nav ul {
+  display: flex;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.banner nav a {
+  display: inline-block;
+  padding: 0.4rem 0.75rem;
+  color: var(--text);
+  text-decoration: none;
+  border-bottom: 3px solid transparent;
+}
+
+.banner nav a:hover {
+  text-decoration: underline;
+}
+
+/* The current page is marked by its weight and its border, not by colour
+   alone. */
+.banner nav a[aria-current="page"] {
+  font-weight: 600;
+  border-bottom-color: var(--accent);
+}
+
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.prefs {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.prefs label {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+  font-weight: 400;
+  font-size: 0.875rem;
+}
+
+select {
+  padding: 0.3rem 0.5rem;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+
+.who {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+button.inline,
+button.small {
+  width: auto;
+  margin-top: 0;
+  padding: 0.4rem 0.9rem;
+}
+
+.page {
+  width: 100%;
+  max-width: 64rem;
+}
+
+.page h1:focus {
+  outline: none;
+}
+
+.page h1:focus-visible {
+  outline: 3px solid var(--focus);
+}
+
+.page > button.secondary {
+  margin-top: 1rem;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0 0.75rem;
+}
+
+.toolbar .field {
+  flex: 1 1 18rem;
+  margin-bottom: 0.75rem;
+}
+
+.toolbar button {
+  margin-top: 1.85rem;
+}
+
+.table-wrap {
+  overflow-x: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+caption {
+  padding: 0.75rem 1rem 0;
+  text-align: left;
+  font-weight: 600;
+}
+
+th,
+td {
+  padding: 0.6rem 1rem;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+}
+
+tbody tr:last-child > * {
+  border-bottom: none;
+}
+
+thead th {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+tbody th {
+  font-weight: 500;
+}
+
+ul.accesses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.native,
+.muted {
+  color: var(--muted);
+}
+
+td .error {
+  margin: 0.5rem 0 0;
+}
+
+.empty {
+  padding: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+/* The replay of a recording (ADR-0023). */
+.replay-view {
+  display: grid;
+  gap: 0.75rem;
+}
+.replay-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.replay-bar h1 {
+  margin: 0;
+}
+.replay-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+.replay-controls[hidden],
+.replay-screen[hidden] {
+  display: none;
+}
+.replay-controls progress {
+  flex: 1 1 12rem;
+}
+.replay-screen canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  background: #000;
+}
+
+h2 {
+  margin: 2rem 0 0.75rem;
+  font-size: 1.2rem;
+  font-weight: 600;
+}
+
+h3 {
+  margin: 0 0 1rem;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+textarea {
+  width: 100%;
+  padding: 0.6rem 0.75rem;
+  font: inherit;
+  font-family: ui-monospace, "Cascadia Mono", "Liberation Mono", monospace;
+  font-size: 0.875rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  resize: vertical;
+}
+
+.admin .field select {
+  width: 100%;
+  padding: 0.6rem 0.75rem;
+}
+
+.admin .forms {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+.admin .forms .card {
+  max-width: none;
+  margin: 0;
+}
+
+.page .reauth {
+  max-width: 28rem;
+  margin: 1rem 0;
+}
+
+.admin .actions,
+.reauth .actions,
+.keys .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.members {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.members li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  margin-bottom: 0.35rem;
+}
+
+/* Read by screen readers only. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.keys .card {
+  max-width: 28rem;
+  margin: 1rem 0;
+}

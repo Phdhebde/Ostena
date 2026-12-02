@@ -6,6 +6,8 @@
 //!
 //! - `POST /v1/login`: [`LoginRequest`] → [`LoginResponse`];
 //! - `POST /v1/logout`: [`LogoutRequest`] → `204`.
+//! - `POST /v1/ssh-hosts`: [`SshHostsRequest`] → [`SshHostsResponse`], the
+//!   SSH accesses of the session's user (`ostena config ssh`).
 //!
 //! The listener bounds connections (in all and per source from `accept`),
 //! handshake, headers, body and the whole exchange, and limits attempts per
@@ -32,8 +34,13 @@ use hyper::body::{Bytes, Incoming};
 use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use ostena_common::api::device::{
+    DEVICE_AUTHORIZE_PATH, DEVICE_TOKEN_PATH, DeviceAuthorizeRequest, DeviceAuthorizeResponse,
+    DeviceTokenRequest,
+};
 use ostena_common::api::login::{
-    self, ErrorResponse, LoginRequest, LoginResponse, LogoutRequest, WireError,
+    self, ErrorResponse, LoginRequest, LoginResponse, LogoutRequest, SshHostsRequest,
+    SshHostsResponse, WireError,
 };
 use ostena_common::config::CoreLoginConfig;
 use ostena_crypto::tls::ServerConfig;
@@ -61,6 +68,15 @@ pub enum ApiCode {
     Protocol,
     /// The core cannot decide now (database unavailable).
     Unavailable,
+    /// Device authorization not decided yet: poll again
+    /// (`authorization_pending`, RFC 8628).
+    DevicePending,
+    /// Polled before the interval: wait 5 s more (`slow_down`).
+    DeviceSlowDown,
+    /// Unknown, expired or already used device code (`expired_token`).
+    DeviceExpired,
+    /// The user denied the authorization (`access_denied`).
+    DeviceDenied,
 }
 
 impl ApiCode {
@@ -73,6 +89,10 @@ impl ApiCode {
             Self::PublicKey => "AUTH-E004",
             Self::Protocol => "AUTH-E005",
             Self::Unavailable => "AUTH-E006",
+            Self::DevicePending => "AUTH-E007",
+            Self::DeviceSlowDown => "AUTH-E008",
+            Self::DeviceExpired => "AUTH-E009",
+            Self::DeviceDenied => "AUTH-E010",
         }
     }
 
@@ -80,7 +100,13 @@ impl ApiCode {
         match self {
             Self::InvalidCredentials => StatusCode::UNAUTHORIZED,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-            Self::BadRequest | Self::PublicKey | Self::Protocol => StatusCode::BAD_REQUEST,
+            Self::BadRequest
+            | Self::PublicKey
+            | Self::Protocol
+            | Self::DevicePending
+            | Self::DeviceSlowDown
+            | Self::DeviceExpired => StatusCode::BAD_REQUEST,
+            Self::DeviceDenied => StatusCode::FORBIDDEN,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
@@ -128,7 +154,7 @@ impl ApiError {
         self
     }
 
-    fn status(&self) -> StatusCode {
+    pub(crate) fn status(&self) -> StatusCode {
         self.status.unwrap_or_else(|| self.code.status())
     }
 }
@@ -149,6 +175,35 @@ pub trait Authenticator: Send + Sync + 'static {
         request: LogoutRequest,
         peer: SocketAddr,
     ) -> impl Future<Output = Result<(), ApiError>> + Send;
+
+    /// Lists the SSH accesses of the user of a signed `request` from
+    /// `peer`.
+    fn ssh_hosts(
+        &self,
+        request: SshHostsRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<SshHostsResponse, ApiError>> + Send;
+
+    /// Starts a device authorization for `request` from `peer` (`ostena
+    /// login --device`). Without a portal to confirm it: `AUTH-E006`.
+    fn device_authorize(
+        &self,
+        request: DeviceAuthorizeRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<DeviceAuthorizeResponse, ApiError>> + Send {
+        let _ = (request, peer);
+        std::future::ready(Err(ApiError::unavailable()))
+    }
+
+    /// Polls a device authorization: the login of an approved one.
+    fn device_token(
+        &self,
+        request: DeviceTokenRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<LoginResponse, ApiError>> + Send {
+        let _ = (request, peer);
+        std::future::ready(Err(ApiError::unavailable()))
+    }
 }
 
 /// Bounds of the listener (ADR-0015).
@@ -219,17 +274,17 @@ pub fn source_of(ip: IpAddr) -> IpAddr {
 
 /// Open connections per source.
 #[derive(Debug, Default)]
-struct Sources(Mutex<HashMap<IpAddr, usize>>);
+pub(crate) struct Sources(Mutex<HashMap<IpAddr, usize>>);
 
 /// A connection counted for its source until dropped.
-struct SourceSlot {
+pub(crate) struct SourceSlot {
     sources: Arc<Sources>,
     source: IpAddr,
 }
 
 impl Sources {
     /// Counts a connection from `ip`, or `None` at `limit`.
-    fn take(self: &Arc<Self>, ip: IpAddr, limit: usize) -> Option<SourceSlot> {
+    pub(crate) fn take(self: &Arc<Self>, ip: IpAddr, limit: usize) -> Option<SourceSlot> {
         let source = source_of(ip);
         let mut map = self.0.lock().ok()?;
         let open = map.entry(source).or_insert(0);
@@ -414,7 +469,7 @@ impl Attempts {
 
 struct Shared<A> {
     authenticator: Arc<A>,
-    attempts: Attempts,
+    attempts: Arc<Attempts>,
     limits: Limits,
     sources: Arc<Sources>,
     connection_logs: LogBudget,
@@ -442,13 +497,31 @@ impl LoginListener {
         limits: Limits,
         authenticator: Arc<A>,
     ) -> Result<Self, CoreError> {
+        let attempts = Arc::new(Attempts::new(limits.attempts_per_minute));
+        Self::bind_sharing(addr, tls, limits, authenticator, attempts).await
+    }
+
+    /// As [`LoginListener::bind`], counting the attempts in `attempts`,
+    /// shared with the web listener (ADR-0020): one counter per source for
+    /// both.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Startup`] if the address cannot be bound.
+    pub async fn bind_sharing<A: Authenticator>(
+        addr: SocketAddr,
+        tls: Arc<ServerConfig>,
+        limits: Limits,
+        authenticator: Arc<A>,
+        attempts: Arc<Attempts>,
+    ) -> Result<Self, CoreError> {
         let startup =
             |e: std::io::Error| CoreError::Startup(format!("écouteur de connexion {addr} : {e}"));
         let listener = TcpListener::bind(addr).await.map_err(startup)?;
         let addr = listener.local_addr().map_err(startup)?;
         let shared = Arc::new(Shared {
             authenticator,
-            attempts: Attempts::new(limits.attempts_per_minute),
+            attempts,
             limits,
             sources: Arc::default(),
             connection_logs: LogBudget::default(),
@@ -644,6 +717,35 @@ async fn route<A: Authenticator>(
     }
 }
 
+/// `200` with `response` as JSON.
+fn ok_json<T: serde::Serialize>(response: &T) -> Result<Response<Full<Bytes>>, ApiError> {
+    serde_json::to_vec(response)
+        .map(|b| json_response(StatusCode::OK, b))
+        .map_err(|_| ApiError::unavailable())
+}
+
+/// `POST /v1/device/token`.
+async fn poll<A: Authenticator>(
+    request: Request<Incoming>,
+    peer: SocketAddr,
+    shared: &Shared<A>,
+) -> Result<Response<Full<Bytes>>, ApiError> {
+    let mut body = Vec::with_capacity(login::MAX_BODY);
+    let result = match read_body(request.into_body(), &mut body).await {
+        Err(e) => Err(e),
+        Ok(()) => match DeviceTokenRequest::parse(&body) {
+            Ok(request) => shared
+                .authenticator
+                .device_token(request, peer)
+                .await
+                .and_then(|response| ok_json(&response)),
+            Err(e) => Err(wire_error(&e)),
+        },
+    };
+    body.zeroize();
+    result
+}
+
 async fn handle<A: Authenticator>(
     request: Request<Incoming>,
     peer: SocketAddr,
@@ -651,7 +753,12 @@ async fn handle<A: Authenticator>(
 ) -> Result<Response<Full<Bytes>>, ApiError> {
     let path = request.uri().path();
     let is_login = path == login::LOGIN_PATH;
-    if !is_login && path != login::LOGOUT_PATH {
+    let is_hosts = path == login::SSH_HOSTS_PATH;
+    let is_authorize = path == DEVICE_AUTHORIZE_PATH;
+    // A poll carries a random device code of 256 bits, and the core makes
+    // it wait its interval: it does not spend the attempts of the address.
+    let is_poll = path == DEVICE_TOKEN_PATH;
+    if !is_login && !is_hosts && !is_authorize && !is_poll && path != login::LOGOUT_PATH {
         return Err(bad_request("route inconnue", StatusCode::NOT_FOUND));
     }
     if request.method() != Method::POST {
@@ -674,6 +781,9 @@ async fn handle<A: Authenticator>(
             "type de contenu application/json attendu",
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
         ));
+    }
+    if is_poll {
+        return poll(request, peer, shared).await;
     }
     if let Admission::Refused { first } = shared.attempts.admit(peer.ip(), unix_now()) {
         if first {
@@ -698,11 +808,23 @@ async fn handle<A: Authenticator>(
                 .authenticator
                 .login(request, peer)
                 .await
-                .and_then(|response| {
-                    serde_json::to_vec(&response)
-                        .map(|b| json_response(StatusCode::OK, b))
-                        .map_err(|_| ApiError::unavailable())
-                }),
+                .and_then(|response| ok_json(&response)),
+            Err(e) => Err(wire_error(&e)),
+        },
+        Ok(()) if is_authorize => match DeviceAuthorizeRequest::parse(&body) {
+            Ok(request) => shared
+                .authenticator
+                .device_authorize(request, peer)
+                .await
+                .and_then(|response| ok_json(&response)),
+            Err(e) => Err(wire_error(&e)),
+        },
+        Ok(()) if is_hosts => match SshHostsRequest::parse(&body) {
+            Ok(request) => shared
+                .authenticator
+                .ssh_hosts(request, peer)
+                .await
+                .and_then(|response| ok_json(&response)),
             Err(e) => Err(wire_error(&e)),
         },
         Ok(()) => match LogoutRequest::parse(&body) {
@@ -734,6 +856,10 @@ mod tests {
             ApiCode::PublicKey,
             ApiCode::Protocol,
             ApiCode::Unavailable,
+            ApiCode::DevicePending,
+            ApiCode::DeviceSlowDown,
+            ApiCode::DeviceExpired,
+            ApiCode::DeviceDenied,
         ];
         let codes: Vec<_> = all.iter().map(|c| c.as_str()).collect();
         assert_eq!(
@@ -744,7 +870,11 @@ mod tests {
                 "AUTH-E003",
                 "AUTH-E004",
                 "AUTH-E005",
-                "AUTH-E006"
+                "AUTH-E006",
+                "AUTH-E007",
+                "AUTH-E008",
+                "AUTH-E009",
+                "AUTH-E010"
             ]
         );
         assert_eq!(

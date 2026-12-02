@@ -8,6 +8,17 @@
 - **Révision** : 2026-11-25, profil de release compilé en taille, chemin chaud gardé à `opt-level = 3` (PR 6bis)
 - **Révision** : 2026-11-25, identités locales : mots de passe, TOTP et écart HMAC-SHA-1 (amendement accepté, décision du responsable du projet, 2026-11-25)
 - **Révision** : 2026-11-25, HMAC-SHA-256 pour les empreintes à clé de l'audit (ADR-0016)
+- **Révision** : 2026-11-26, écart RDP : cryptographie d'IronRDP et de `sspi` dans `ostena-rdp`, profil TLS 1.2 des cibles Windows, règle NTLM (amendement accepté, décision du responsable du projet, 2026-11-26)
+- **Révision** : 2026-11-26, portail web (ADR-0020) : groupes TLS de l'écouteur `core.web` et écart `X25519MLKEM768`, SHA-1 confiné à `Sec-WebSocket-Accept`, licence OFL-1.1 des polices embarquées (amendement accepté, décision du responsable du projet, 2026-11-26)
+- **Révision** : 2026-11-26, écart des annuaires LDAPS : profil TLS 1.3 à échange classique et certificats RSA, TLS 1.2 en option par source (amendement accepté, décision du responsable du projet, 2026-11-26, ADR-0021)
+- **Révision** : 2026-11-26, PR 8b : module `ostena-crypto::websocket` livré, seul usage de SHA-1 dans `ostena-crypto` hors TOTP
+- **Révision** : 2026-11-27, audit scellé (ADR-0012, PR 11) : jetons d'horodatage RFC 3161 en ECDSA P-256 / SHA-256, profil du tunnel sans écart vers les collecteurs syslog
+- **Révision** : 2026-11-30, second facteur RADIUS (ADR-0021, PR 15b) : RADIUS/1.1 sur `RadSec`, profil TLS figé du tunnel, sans MD5 ni écart ; RADIUS classique décrit, non implémenté
+- **Révision** : 2026-11-30, Kerberos du portail (ADR-0021, PR 15b) : `aes256-cts-hmac-sha384-192` (RFC 8009) dans `ostena-crypto::kerberos`, sans écart ; les types SHA-1 d'Active Directory restent hors du core (option décrite, non implémentée)
+- **Révision** : 2026-11-30, Kerberos du portail : types `aes256-cts-hmac-sha1-96` et `aes128-cts-hmac-sha1-96` (RFC 3962) d'Active Directory admis, RC4 et DES toujours refusés, `require_sha2` par royaume, `CFG-P027` (amendement accepté, décision du responsable du projet, 2026-11-30)
+- **Révision** : 2026-11-30, assertions des fournisseurs d'identité et des authentificateurs (ADR-0021, PR 15) : vérification RSA (RS256, PS256) admise fournisseur par fournisseur, ES256 par défaut ; EdDSA non retenu (amendement accepté, décision du responsable du projet, 2026-11-30)
+- **Révision** : 2026-11-30, WebAuthn second facteur (ADR-0021, PR 15, partie 4) : assertions ES256, et RS256 sous `core.web.webauthn_rs256` (`CFG-P025`) ; décodeur CBOR strict dans `ostena-authn`, signatures vérifiées par `ostena-crypto::assertion`, sans nouvel algorithme
+- **Révision** : 2026-12-02, repli tuiles du portail (ADR-0019 section 5) : `ironrdp-graphics` admis dans le module WebAssembly du portail (`ostena-web-client`), à condition qu'aucun code cryptographique d'`ironrdp-pdu` n'atteigne le module, vérifié à chaque construction (amendement accepté, décision du responsable du projet, 2026-12-02)
 
 ## Contexte
 
@@ -51,6 +62,16 @@ L'encadré « Attention » du § 2.2.3 rappelle qu'ECDSA n'est pas fortement ré
 - suite `TLS_AES_256_GCM_SHA384` seule ;
 - groupe d'échange de clés `SecP256r1MLKEM768` seul : une poignée de main qui ne le négocie pas échoue, avec un code `TUN` dédié ;
 - certificats ECDSA P-256 / SHA-256 pour la CA du core et pour les agents. P-256 garde ouverte une clé d'agent non exportable dans un TPM 2.0 (qui ne gère pas Ed25519) et la CA dans un HSM.
+
+**Écouteur du portail** (`core.web`, ADR-0020 ; amendement du 2026-11-26) :
+- TLS 1.3 seul, suite `TLS_AES_256_GCM_SHA384` seule, certificat ECDSA P-256 / SHA-256 du core, pas de certificat client, ALPN `http/1.1`, ni ticket de session ni données précoces ;
+- groupes `SecP256r1MLKEM768` puis `X25519MLKEM768`, ce dernier admis comme écart (plus bas, « Écarts ») parce qu'aucun navigateur ne propose aujourd'hui le premier ;
+- l'échange classique `secp256r1` n'est accepté qu'avec `core.web.tls_classic_fallback = true` (navigateur sans hybride) : affaiblissement journalisé à chaque démarrage, **refusé en mode production** (`CFG-P019`) ;
+- l'écouteur de `ostena login` et le tunnel gardent `SecP256r1MLKEM768` seul : l'écart ne vaut que pour les navigateurs.
+
+**Collecteurs syslog de l'export d'audit** (RFC 5425, ADR-0012 ; amendement du 2026-11-27) : le profil figé du tunnel, sans écart : TLS 1.3 seul, `TLS_AES_256_GCM_SHA384` seule, `SecP256r1MLKEM768` seul, certificats et signatures ECDSA P-256 / SHA-256, ni reprise de session ni données précoces (`ostena_crypto::tls::syslog`). Le collecteur est authentifié par le seul lot d'autorités de la destination (chaîne, nom, `serverAuth`) ; le core présente son certificat si la destination en configure un. Un collecteur qui ne propose pas ce profil est refusé (`SYS-E001`) : c'est au collecteur de s'adapter, faute d'écart décidé.
+
+**Jetons d'horodatage RFC 3161** (ADR-0012, PR 11b) : empreintes SHA-256, signature ECDSA P-256 / SHA-256, chaîne de l'autorité contrôlée par `rustls-webpki` ; une autorité RSA est refusée.
 
 **Aléa et dérivation** :
 - aléa du système d'exploitation via `aws-lc-rs` ;
@@ -140,9 +161,35 @@ Un mot de passe est un secret de faible entropie, attaquable hors ligne si le co
 - Le code n'est pas une signature : il vaut 30 s, n'est utilisable qu'une fois (anti-rejeu), avec le mot de passe, et sous la limitation des tentatives et le verrouillage. Deviner un code de 6 chiffres reste la meilleure attaque, quelle que soit la fonction.
 - Le secret est tiré au hasard (160 bits), jamais dérivé d'un mot de passe.
 
-**Confinement.** HMAC-SHA-1 n'est exposé par `ostena-crypto` que dans le module `totp`, par la constante `HMAC_SHA1_FOR_LEGACY_USE_ONLY` d'aws-lc-rs. Aucun autre usage de SHA-1 n'est permis. Le choix de SHA-256 vaut pour les nouveaux enrôlements ; un administrateur peut l'imposer (`totp_algorithm = "sha256"`). Tant que SHA-1 reste la valeur, chaque démarrage du core le signale comme affaiblissement accepté (`CFG-P015`, avertissement `config.waiver` et enregistrement d'audit), sans le refuser en production.
+**Confinement.** HMAC-SHA-1 n'est exposé par `ostena-crypto` que dans le module `totp`, par la constante `HMAC_SHA1_FOR_LEGACY_USE_ONLY` d'aws-lc-rs. Aucun autre usage de SHA-1 n'est permis, hormis la valeur `Sec-WebSocket-Accept` (amendement du 2026-11-26, plus bas). Le choix de SHA-256 vaut pour les nouveaux enrôlements ; un administrateur peut l'imposer (`totp_algorithm = "sha256"`). Tant que SHA-1 reste la valeur, chaque démarrage du core le signale comme affaiblissement accepté (`CFG-P015`, avertissement `config.waiver` et enregistrement d'audit), sans le refuser en production.
 
 **Conditions de sortie.** Passage à SHA-256 par défaut quand les applications d'authentification utilisées par les clients le prennent en charge, ou remplacement du TOTP par FIDO2/WebAuthn (après M1).
+
+#### Portail : `X25519MLKEM768` pour les navigateurs (décidé le 2026-11-26)
+
+**L'écart.** Le seul groupe de ce document est `SecP256r1MLKEM768`. Les navigateurs répandus ne proposent que `X25519MLKEM768` comme hybride post-quantique, et X25519 n'est plus cité parmi les mécanismes conformes de [PG-083] v3.00 (tableau plus haut). Sur l'écouteur `core.web` seulement, `X25519MLKEM768` est admis après `SecP256r1MLKEM768`.
+
+**Pourquoi le risque est faible.**
+- L'échange reste hybride : la clé de session dérive des deux secrets, et elle reste au moins aussi forte que ML-KEM-768 seul, que [PG-083] juge conforme en hybride (§ 2.2.2).
+- X25519 respecte `RègleCourbeElliptiqueGFp` (sous-groupe premier de 253 bits) et reste recommandé par [PA-079] (R18).
+- L'alternative réaliste n'est pas `SecP256r1MLKEM768`, mais un échange classique sans protection contre l'attaque rétroactive, que `RecoSécuLongTerme` demande d'éviter.
+
+**Ordre des groupes.** rustls retient le premier groupe de la liste du client que le serveur accepte : le serveur ne peut pas imposer sa préférence. L'ordre `SecP256r1MLKEM768` puis `X25519MLKEM768` ne sert donc que d'intention ; la garantie est que, sans l'option de repli, **tout échange accepté est hybride**. Le core journalise les groupes actifs au démarrage (`web.tls_groups`).
+
+**Repli classique.** `secp256r1` seul n'est accepté qu'avec `core.web.tls_classic_fallback = true`, journalisé, refusé en production (`CFG-P019`).
+
+**Conditions de sortie.** Retrait de `X25519MLKEM768` quand les navigateurs utilisés par les clients proposent `SecP256r1MLKEM768`.
+
+#### WebSocket : SHA-1 de `Sec-WebSocket-Accept` (décidé le 2026-11-26)
+
+**L'écart.** RFC 6455 (§ 4.2.2) impose `Sec-WebSocket-Accept = base64(SHA-1(clé ‖ GUID))` dans la réponse à la poignée de main. SHA-1 n'est pas une fonction de hachage conforme ([PG-083] § 2.1.4, [PA-079] R3).
+
+**Pourquoi ce n'est pas un usage de sécurité.** La clé du client et le GUID sont publics, et la valeur aussi : elle prouve seulement que le serveur a compris une demande WebSocket, contre les caches et les intermédiaires mal configurés. Ni l'authentification (cookie, grant) ni l'intégrité (TLS) n'en dépendent.
+
+**Confinement.**
+- SHA-1 est exposé par `ostena-crypto` dans le seul module `websocket`, par la constante `SHA1_FOR_LEGACY_USE_ONLY` d'aws-lc-rs, sur le modèle du TOTP. Le module ne rend que la valeur de `Sec-WebSocket-Accept` ; il n'offre pas de hachage SHA-1 générique.
+- Le crate `sha1` reste refusé par `deny.toml`.
+- Le module est livré par la PR 8b : `ostena_crypto::websocket::accept_key` rend la valeur pour la clé reçue, et rien d'autre ; son test vérifie l'exemple de la RFC 6455 (§ 1.3). Le crate `ostena-ws` ne fait que vérifier la forme de la clé (16 octets en base64) et ne dépend de rien. Le RD Gateway (`ostena-tsgu`, transport WebSocket) réutilisera ce module.
 
 #### SSH : la cryptographie de russh dans `ostena-ssh` (décidé le 2026-11-13)
 
@@ -241,6 +288,8 @@ Elles viennent de l'import statique d'`oleaut32` pour deux fonctions (`SysString
 
 **Révision du 2026-11-25 (responsable du projet), plafond Linux relevé à 2,75 Mio.** Avec l'autorisation SSH du core (PR 5b, ADR-0014), la CI mesure +2,31 Mio sans liaison, +2,04 Mio non connecté et +2,17 Mio connecté, contre +1,95, +1,62 et +1,49 Mio auparavant. Le code de l'agent n'a pas changé. La mémoire anonyme ne prend que +20 Kio. La hausse est faite de pages adossées au binaire : le binaire étant unique, le core y grossit (environ 4 000 lignes, dont l'autorité SSH qui appelle `ostena-ssh`), ce qui change la disposition du code et les pages lues autour de chaque défaut de page. Ces pages sont partagées et récupérables par le noyau. Le plafond devient 2,75 Mio sous Linux (mesure maximale +2,31 Mio, plus environ 0,4 Mio de bruit) ; il reste 1,25 Mio sous Windows. La PR qui mesure la compilation en taille reste ouverte pour réduire ce coût.
 
+**Révision du 2026-11-30 (responsable du projet), plafond Windows relevé à 1 509 Kio.** Avec le raccordement de RDP à l'agent Windows (PR 13c, ADR-0019 §12), la CI mesure pour l'agent SSH seul, sans lien, de +1 253 376 à +1 404 928 octets (+1,20 à +1,34 Mio) sous Windows Server 2022 et 2025, contre +0,83 à +0,96 Mio auparavant ; non connecté et connecté, le coût reste de +0,28 à +0,48 Mio. Sans lien, l'agent avec SSH charge `mswsock.dll`, que la référence ne charge pas dans cet état. Ni la compilation de `rdp-secret` et des secrets de comptes dans le seul agent avec RDP (vérifiée par une sonde de la CI), ni la première exécution d'un binaire (`apphelp.dll`, neutralisée par `xtask footprint`) n'expliquent l'écart. Le responsable du projet accepte quelques Mio de mémoire en plus si la cause n'est pas trouvée, et ne retient pas la taille du binaire comme critère. Le plafond Windows devient la mesure la plus haute plus 10 % : **1 509 Kio** (1 545 216 octets). Le plafond Linux ne change pas. **Point ouvert** : le chargement de `mswsock.dll` sans lien par l'agent avec SSH, et l'écart de mémoire qui l'accompagne.
+
 **Profil optimisé pour la taille (mesuré le 2026-11-25, PR 6bis).** Le binaire `ostena` est unique : un `opt-level` global touche aussi le core. Trois variantes ont été comparées au profil actuel (`opt-level = 3`, LTO complète, une unité de compilation). Critères de refus fixés d'avance : p99 de latence qui régresse de plus de 10 % ou dépasse 3 ms, ou débit du relais qui régresse de plus de 10 %.
 
 Méthode : conteneur de développement partagé (4 CPU, bruit d'autres compilations). `cargo bench -p ostena-ssh --bench relay` donne l'aller-retour de 64 octets et l'établissement de session à travers l'agent. Le débit est mesuré par une sonde locale ajoutée au même banc, non versionnée (32 Mio renvoyés par la cible en écho, 128 Kio en vol, 3 mesures par exécution). Les variantes sont exécutées en alternance, 6 fois chacune ; on donne la médiane et l'étendue. Empreinte : `cargo xtask footprint --target x86_64-unknown-linux-musl`.
@@ -279,13 +328,157 @@ Variantes refusées :
 
 **Réexamen** : avec la base distante en TLS épinglée (après M1), qui ramènera SCRAM en production.
 
+#### RDP : la cryptographie d'IronRDP et de `sspi` dans `ostena-rdp`, et le profil TLS des cibles (décidé le 2026-11-26)
+
+- **Statut** : Accepté (décision du responsable du projet, 2026-11-26), sur la proposition de l'ADR-0019.
+- **Portée** : le driver RDP de l'agent (`ostena-rdp`, jalon M2, PR 7 et suivantes), et seulement lui.
+
+**L'écart.** Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et Windows en impose une partie hors de la liste figée :
+
+| Usage | Mécanismes | Implémentation |
+|---|---|---|
+| Kerberos | AES256-CTS-HMAC-SHA1-96 puis AES128, PBKDF2-HMAC-SHA1 | `picky-krb` (RustCrypto) |
+| NTLM, seulement quand il est admis (ci-dessous) | MD4, MD5, HMAC-MD5, RC4 | `sspi` (RustCrypto, RC4 propre) |
+| CredSSP version 6 | SHA-256 (hachage du nonce), chiffrement GSS de Kerberos ou NTLM | `sspi` |
+| Licences RDS ([MS-RDPELE]) | RSA brut (sans bourrage, pas en temps constant), RC4, MD5, SHA-1 | `ironrdp-pdu` |
+| Présents mais jamais appelés par Ostena | DES et 3DES (Kerberos), RC2, AES-KW, Ed25519, X25519, P-384, P-521, RSA de `picky` | `picky`, `picky-krb` |
+| TLS vers la cible | profil ci-dessous | `ostena-crypto` (aws-lc-rs) |
+
+**Profil TLS vers les cibles Windows** (`ostena_crypto::tls::target`). Le profil du tunnel (TLS 1.3, `SecP256r1MLKEM768` seul) est inapplicable : Windows ne propose pas ML-KEM et, pour Windows Server 2016 et 2019, pas TLS 1.3 pour RDP. Profil figé, non négociable par une cible ni par un grant :
+
+- TLS 1.3 quand la cible le propose, sinon **TLS 1.2 avec *extended master secret* exigé** ; ni reprise de session, ni 0-RTT ;
+- suites : `TLS13_AES_256_GCM_SHA384`, `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`, `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384` ;
+- groupes : P-256 et P-384 (échange classique, sans ML-KEM : la cible ne sait pas mieux) ;
+- clés de certificat et signatures de la poignée de main : **RSA de 2 048 à 8 192 bits** (PKCS#1 v1.5 avec SHA-256, 384 ou 512 en TLS 1.2, PSS) ou ECDSA P-256 / SHA-256 ;
+- validation : empreinte SHA-256 épinglée (`pinned`, défaut) ou chaîne vers l'autorité du client (`pki`), avant tout envoi d'identifiant (ADR-0019, section 3).
+
+La fonctionnalité `tls12` de rustls est activée **dans `ostena-crypto` seulement**, pour ce profil et pour l'option TLS 1.2 des annuaires LDAPS (amendement plus bas). Toutes les autres configurations (tunnel, API du core) fixent explicitement TLS 1.3 ; un test vérifie qu'un client du tunnel refuse un serveur TLS 1.2.
+
+**Règle NTLM.** NTLM n'authentifie pas la cible par son nom : un relais qui obtient une réponse valide recevrait un mot de passe délégué. NTLM n'est donc admis **qu'en Restricted Admin** (aucun secret transmis à la cible), et seulement si `rdp.ntlm_fallback = true`, journalisé à chaque session (`rdp.ntlm_used`). Avec la délégation du mot de passe (`rdp.password_delegation = true`), le repli NTLM est **refusé en production** (`CFG-P003`) ; l'agent le refuse aussi à l'exécution, en contrôlant chaque jeton sortant (ADR-0019).
+
+**Confinement.**
+- IronRDP (`ironrdp-*`), `sspi`, `picky*` et les crates cryptographiques qu'ils tirent ne sont dépendances que d'`ostena-rdp`. `deny.toml` les enveloppe comme celles de russh : chaque crate n'est admise que sous ses parents directs dans cette chaîne, si bien qu'aucune autre crate d'Ostena ne peut les déclarer ni les importer.
+- **`des`**, interdite partout ailleurs, n'est admise que sous `picky-krb` (types de chiffrement Kerberos que `sspi` ne demande jamais : la liste offerte est AES256 puis AES128, et un KDC qui n'offre rien d'autre est refusé, `RDP-E006`). Les nouvelles crates `md4`, `rc2`, `rsa`, `aes-kw`, `x25519-dalek`, `crypto-mac` sont enveloppées de la même façon.
+- **Portée** : ces mécanismes ne protègent que le segment agent-cible, à l'intérieur de la TLS validée, et seulement parce que Windows les impose. Le secret des licences ne protège qu'une licence.
+- **Versions épinglées exactement** (`=`), voir l'ADR-0019 section 1 ; `picky` en version préliminaire, imposée exactement par `ironrdp-connector` et `sspi`.
+
+**Impact CSPN.** L'évaluateur doit examiner un deuxième écart, plus large que celui de SSH, et imposé par le protocole : RSA et RC4 des licences, Kerberos avec SHA-1, et une TLS 1.2 vers les cibles. Le périmètre de la cible de sécurité doit le dire. Aucune de ces primitives n'est atteignable hors du driver RDP.
+
+**Conditions de sortie.** Aucune pour Kerberos et les licences, imposés par Windows. Pour TLS : passer au profil du tunnel quand les cibles proposeront TLS 1.3 et un groupe hybride avec ML-KEM.
+
+**Réexamen** à chaque montée d'IronRDP ou de `sspi`, à la sortie de `picky` 7 stable, et à tout avis RustSec sur ces crates.
+
+**Amendement du 2026-12-02 : `ironrdp-graphics` dans le module WebAssembly du portail.** Le repli tuiles (ADR-0019 section 5) décode ClearCodec, Planar et l'alpha dans le navigateur avec `ironrdp-graphics`, qui dépend d'`ironrdp-pdu`, donc, dans le graphe des dépendances, de `hmac`, `md-5`, `sha1`, `pkcs1` et `x509-cert`. Le responsable du projet l'admet (décision du 2026-12-02) à une condition : **aucun code cryptographique (MD5, SHA-1, HMAC, RSA et PKCS #1, X.509) ne figure dans le `.wasm` livré**. Le module n'appelle aucune de ces fonctions ; l'éditeur de liens les retire. `cargo xtask portal` le vérifie à chaque construction, en CI comme hors ligne : il échoue si le module contient une constante de SHA-1, MD5, SHA-256 ou HMAC (immédiat `i32.const` ou mot de données) ou un identifiant d'objet PKCS, X9.62 ou d'extension X.509. Le contrôle est validé par un témoin positif : un module de 7 Kio qui appelle `sha1`, `md-5` et un OID `const-oid` y donne 9 constantes et l'OID. Dans `deny.toml`, `ostena-web-client` devient un parent admis d'`ironrdp-graphics`, et de lui seul : aucune autre crate d'IronRDP n'est admise dans le module. Hors de ce module, l'écart reste confiné à `ostena-rdp`.
+
+#### Annuaires LDAPS : profil TLS des sources d'identités (amendement du 2026-11-26)
+
+- **Statut** : Accepté, décision du responsable du projet le 2026-11-26, sur la proposition de l'ADR-0021.
+- **Portée** : les connexions du core vers les annuaires LDAPS de `[core.identity]` (`ostena_crypto::tls::directory`), et seulement elles.
+
+**L'écart.** Le profil du tunnel (`SecP256r1MLKEM768` seul) est inapplicable : les annuaires du client (Active Directory, OpenLDAP, FreeIPA) ne proposent pas ML-KEM, et leurs certificats sont émis par la PKI du client, le plus souvent en RSA. Profil figé, non négociable par l'annuaire :
+
+- **TLS 1.3 seulement**, `TLS13_AES_256_GCM_SHA384` seulement, ni reprise de session ni 0-RTT ;
+- groupes : `SecP256r1MLKEM768` proposé en premier, **puis P-256 et P-384** (échange classique) ;
+- certificat et signatures : **RSA de 2 048 à 8 192 bits** (PKCS#1 v1.5, PSS) ou ECDSA P-256 / SHA-256, la même liste que pour les cibles RDP ;
+- validation : chaîne vers le seul fichier d'autorités de la source, nom du serveur exigé, aucune autorité système.
+
+**TLS 1.2 en option, par source.** Active Directory sur Windows Server 2016 et 2019 ne propose que TLS 1.2 pour LDAPS. Par défaut, un tel annuaire est refusé (`IDN-E002`). Une source peut l'admettre avec `tls_min_version = "1.2"` (désactivé par défaut) :
+
+- le client propose alors TLS 1.3 puis TLS 1.2 ; un annuaire qui parle TLS 1.3 l'obtient toujours ;
+- en TLS 1.2, seulement `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` et `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`, *extended master secret* exigé, mêmes groupes et mêmes signatures : ce sont les suites du profil TLS 1.2 des cibles RDP ; ni AES-128, ni ChaCha20, ni échange RSA, ni CBC ;
+- l'option est **admise en production** (écart accepté), mais journalisée : `CFG-P021` au démarrage (`config.waiver`, écrit aussi dans l'audit), et un avertissement `identity.tls12` à chaque connexion qui négocie TLS 1.2.
+
+La fonctionnalité `tls12` de rustls, déjà activée pour les cibles RDP, sert donc aussi à ce profil, et à lui seul en dehors du driver RDP.
+
+**Portée du risque.** Le canal porte le mot de passe du compte de service et ceux des utilisateurs à la connexion (liaison simple). Un échange classique enregistré aujourd'hui pourrait être déchiffré par un ordinateur quantique futur : ces mots de passe seraient alors exposés, s'ils n'ont pas changé entre-temps.
+
+**Conditions de sortie.** Passer au profil du tunnel quand les annuaires proposeront un groupe hybride avec ML-KEM ; le client le propose déjà en premier. Retirer l'option TLS 1.2 quand les contrôleurs de domaine antérieurs à Windows Server 2022 auront disparu des parcs suivis.
+
+#### Kerberos du portail : RFC 8009, et types AES-SHA1 d'Active Directory (2026-11-30)
+
+- **Statut** : écart **accepté** pour les types AES-SHA1, décision du responsable du projet du 2026-11-30 (13 h 29 UTC) : admettre `aes256-cts-hmac-sha1-96` et `aes128-cts-hmac-sha1-96`, refuser RC4.
+
+**Contexte.** Le core accepte les tickets Kerberos des navigateurs (SPNEGO, ADR-0021). Il déchiffre le ticket avec la clé longue du principal de service (keytab), puis l'authentifiant avec la clé de session, et chiffre la réponse `AP-REP`. Les contrôleurs de domaine Windows ne délivrent pas de types RFC 8009 : sans les types SHA-1, l'authentification unique du portail est impossible avec Active Directory, le cas le plus courant chez les clients visés.
+
+**Décision.** Trois types de chiffrement, dans le module `ostena-crypto::kerberos`, préférés dans cet ordre, le même que celui de l'agent RDP (ADR-0019 et « Écart RDP » plus haut) précédé de RFC 8009 :
+
+1. `aes256-cts-hmac-sha384-192` (RFC 8009, numéro 20), sans écart :
+   - AES-256 en CBC avec vol de texte chiffré (CS3, celui de RFC 3962), construit sur les modes CBC et ECB sans bourrage d'aws-lc-rs, qui n'offre pas ce mode ;
+   - intégrité par HMAC-SHA-384 tronqué à 192 bits sur l'IV nul et le chiffré (chiffrer puis authentifier), vérifié en temps constant avant tout déchiffrement ;
+   - clés dérivées par la KDF en mode compteur de SP 800-108 sur HMAC-SHA-384 ;
+   - vecteurs de l'annexe A de RFC 8009 rejoués en test, et interopérabilité vérifiée contre MIT Kerberos 1.20 (ticket accepté, `AP-REP` accepté par la bibliothèque GSS-API du client, `AP-REP` altéré refusé).
+2. `aes256-cts-hmac-sha1-96` puis `aes128-cts-hmac-sha1-96` (RFC 3962, numéros 18 et 17), **en écart** :
+   - même chiffrement AES-CTS (AES-128 pour le type 17) ;
+   - intégrité par HMAC-SHA-1 tronqué à 96 bits sur le texte clair (déchiffrer puis vérifier, en temps constant) ;
+   - clés dérivées par la fonction `DK` de RFC 3961 (n-fold de la constante, puis chiffrements AES successifs sous la clé de base) ;
+   - vecteurs rejoués en test : n-fold (RFC 3961, annexe A.1), dérivation (RFC 3962, annexe B : clés tirées des sorties PBKDF2 par `DK(·, "kerberos")`), vol de texte chiffré (RFC 3962, annexe B) ; interopérabilité vérifiée contre MIT Kerberos 1.20.1 (tickets de types 18 et 17, clé de session 18, `AP-REP` accepté par le client GSS-API).
+
+**Types refusés.** RC4 (23, 24), DES et 3DES (1, 3, 16) ne sont jamais admis : `KerberosKey::new` les refuse, un ticket ou une clé de session de ces types est refusé (`KRB-E004`), leurs clés de keytab sont ignorées. Aucune option ne les ouvre.
+
+**L'écart.** HMAC-SHA-1 n'est pas une fonction d'intégrité conforme ([PG-083] § 2.1.4, [PA-079] R3) ; la dérivation de RFC 3961 n'est pas une KDF de la liste figée.
+
+**Pourquoi c'est acceptable.**
+
+- Comme pour le TOTP, la sécurité de HMAC-SHA-1 repose sur la fonction de compression comme fonction pseudo-aléatoire, pas sur la résistance aux collisions ; aucune attaque pratique contre HMAC-SHA-1 n'est connue. Le chiffrement reste AES-256 (ou AES-128) avec une clé de 256 (128) bits.
+- Le ticket n'ouvre qu'un premier facteur : le second facteur reste exigé (ADR-0021).
+- C'est le profil que l'agent RDP joue déjà vers les mêmes contrôleurs de domaine (écart RDP du 2026-11-26) ; ici sans `sspi` ni `picky-krb` : la cryptographie reste dans `ostena-crypto`, sur aws-lc-rs.
+
+**Confinement et traçabilité.**
+
+- HMAC-SHA-1 est atteint par la constante `HMAC_SHA1_FOR_LEGACY_USE_ONLY` d'aws-lc-rs dans le seul module `kerberos`, pour les seuls types 17 et 18, comme dans le module `totp` ; aucun SHA-1 générique n'est exposé.
+- Par royaume, `require_sha2 = true` (`[[core.identity.kerberos]]`) refuse les types SHA-1 : RFC 8009 seul pour le ticket et la clé de session. Sans cette option, le core écrit `CFG-P027` (`config.waiver`, journal et audit) à chaque démarrage, sans le refuser en production.
+- Chaque connexion par ticket porte son type dans l'audit : champ `enctype` de `login.succeeded` (`ticket/session` quand la clé de session est d'un autre type).
+
+**Impact CSPN.** L'évaluateur examine un troisième usage de SHA-1 dans `ostena-crypto`, borné à l'intégrité des messages Kerberos ; le périmètre de la cible doit dire si les royaumes évalués exigent SHA-2 (`require_sha2`).
+
+**Conditions de sortie.** Activer `require_sha2` quand les contrôleurs de domaine délivreront des types RFC 8009 ; retirer les types SHA-1 quand plus aucun parc suivi n'en dépendra.
+
+#### Assertions des fournisseurs d'identité et des authentificateurs (amendement accepté du 2026-11-30)
+
+- **Statut** : Accepté (décision du responsable du projet, 2026-11-30, sur la proposition de l'ADR-0021, PR 15) : l'écart RSA est accepté tel que décrit ci-dessous, RS256 et PS256 pour OIDC, RS256 pour SAML et RS256 pour WebAuthn ; ES256 reste préféré et seul admis par défaut ; EdDSA est refusé. Il étend l'écart des annuaires LDAPS (RSA admis côté annuaire) aux signatures que le core **vérifie** sans jamais les produire.
+- **Portée** : `ostena_crypto::assertion`, et seulement la vérification des jetons OIDC (jeton d'identité, jeton de déconnexion), des messages SAML 2.0 signés et des assertions WebAuthn. Les connexions du core vers les points d'accès d'un fournisseur (jeton, JWKS) reprennent le profil TLS des annuaires (`ostena_crypto::tls::directory`) : TLS 1.3, échange classique admis, certificats RSA, autorités de la seule source ; TLS 1.2 en option par fournisseur, aux mêmes conditions que pour un annuaire (`CFG-P021`).
+
+**L'écart.** Les fournisseurs d'identité du client signent le plus souvent en RSA (Entra ID n'émet ses jetons qu'en RS256 ; AD FS et la plupart des IdP SAML signent en RSA-SHA256), et des authentificateurs FIDO2 (Windows Hello sur TPM) n'offrent que RS256. Ni l'IdP ni l'authentificateur ne sont à nous ; refuser RSA rendrait le SSO inutilisable chez ces clients. Profil figé :
+
+| Algorithme | Usage | Admission |
+|---|---|---|
+| **ES256** (ECDSA P-256 / SHA-256) | JWS (`r ‖ s`), signature XML 1.1 (`ecdsa-sha256`), WebAuthn (DER) | par défaut, seul admis sans option |
+| **RS256** (RSASSA-PKCS1-v1_5 / SHA-256) | JWS, signature XML (`rsa-sha256`), WebAuthn (COSE −257) | par fournisseur (`algorithms = ["ES256", "RS256"]`) ou par l'option WebAuthn `core.web.webauthn_rs256` ; module de 2 048 à 8 192 bits, exposant impair de 3 à 2³³ |
+| **PS256** (RSASSA-PSS / SHA-256, MGF1 SHA-256, sel de 32 octets) | JWS | comme RS256 |
+
+- **Jamais** : SHA-1 (ni `rsa-sha1`, ni empreinte `sha1` dans une signature XML), RSA de moins de 2 048 bits, `none`, HMAC (`HS256` : un secret partagé avec l'IdP ne sert pas à signer), P-384, P-521.
+- **L'algorithme vient de la configuration** du fournisseur, jamais du seul jeton : un en-tête `RS256` sur un fournisseur qui n'admet qu'ES256 est refusé avant toute vérification, et une clé n'est essayée que pour un algorithme de sa famille (pas de confusion RSA/ECDSA).
+- **Journalisation** : `CFG-P025` à chaque démarrage pour chaque fournisseur qui admet RSA et pour `core.web.webauthn_rs256` (`config.waiver`, écrit aussi dans l'audit) ; le champ `signature_algorithm` de l'événement de connexion dit quel algorithme a signé chaque jeton, celui de `webauthn.credential_registered` l'algorithme de chaque authentificateur.
+- **Malléabilité** : contrairement aux grants (ADR-0004), une signature ECDSA à `s` haut est acceptée, car les IdP ne normalisent pas `s` ; aucune décision ne repose sur l'unicité d'une signature (les assertions portent leurs identifiants, contrôlés contre le rejeu).
+- **Admis en production** : c'est un écart imposé par l'existant, comme TLS 1.2 vers les annuaires ; l'option ne baisse que la vérification des assertions du fournisseur qui l'admet.
+
+**EdDSA refusé.** Des authentificateurs FIDO2 récents proposent Ed25519 (COSE −8). Ed25519 a été retiré d'`ostena-crypto` (absent de [PG-083] et de [PA-079], voir le tableau plus haut) : l'admettre ouvrirait une nouvelle catégorie d'écart, que le responsable du projet a refusée le 2026-11-30. Le core demande ES256 puis, si l'option l'admet, RS256 à l'enregistrement d'un authentificateur ; un authentificateur qui n'offre qu'Ed25519 est refusé (`WAN-E003`). Les clés de sécurité du marché offrent toutes ES256.
+
+**Portée du risque.** RSA-2048 n'a pas de sécurité post-quantique, pas plus qu'ECDSA P-256 : un attaquant doté d'un ordinateur quantique pourrait forger une assertion de l'IdP et ouvrir une session au nom d'un utilisateur. Le second facteur du core (TOTP ou WebAuthn, exigé sauf attestation d'authentification forte par la source) et la durée de vie courte des jetons (dix minutes au plus) bornent ce risque aujourd'hui.
+
+**Conditions de sortie.** Retirer RS256 et PS256 d'un fournisseur dès qu'il signe en ES256 (Keycloak, Okta et AD FS 2019+ le permettent déjà) ; revoir l'ensemble quand les IdP proposeront ML-DSA en hybride.
+
+#### Second facteur RADIUS : RADIUS/1.1 sur `RadSec` (2026-11-30, sans écart)
+
+**Contexte.** Le core confie le second facteur des utilisateurs de certains annuaires à des serveurs RADIUS (ADR-0021). RADIUS classique (RFC 2865) repose sur MD5 : authentificateur de réponse, obscurcissement de `User-Password`, `Message-Authenticator` en HMAC-MD5 ; l'attaque BlastRADIUS (2024) contrefait l'authentificateur MD5 des réponses.
+
+**Décision.** RADIUS/1.1 (RFC 9765) sur TLS (`RadSec`, RFC 6614), et lui seul : la configuration TLS est `ostena-crypto::tls::radius`, le **profil figé du tunnel** (TLS 1.3, `TLS_AES_256_GCM_SHA384`, `SecP256r1MLKEM768`, ECDSA P-256 / SHA-256, sans reprise ni 0-RTT), TLS mutuel obligatoire, confiance limitée au bundle de la source, ALPN `radius/1.1` seul. RADIUS/1.1 retire tout usage de MD5 : aucun secret partagé, aucun attribut obscurci ni signé. **Ce n'est pas un écart.**
+
+**Option non implémentée : RADIUS classique ou `RadSec` sans RADIUS/1.1.** Beaucoup de serveurs en place ne parlent que RADIUS sur UDP (MD5) ou `RadSec` avec MD5 dans le tunnel. Les admettre ferait entrer MD5 dans `ostena-crypto` : un nouvel écart, à décider par le responsable du projet. L'option serait : par source, `transport = "udp"` refusé en production (comme les écarts `CFG-P…`), `Message-Authenticator` exigé dans chaque réponse (contre BlastRADIUS), secret partagé d'au moins 32 octets en *credential*. De même, un serveur sans groupe hybride (`SecP256r1MLKEM768`) ou à certificat RSA n'est pas joignable : lui appliquer le profil des annuaires (ADR-0021, accepté pour les seules sources LDAPS) étendrait un écart existant à un nouvel usage, également à décider.
+
 #### Question ouverte : échange de clés SSH hybride post-quantique
 
 russh 0.65.1 ne propose qu'un hybride X25519 + ML-KEM-768 (`mlkem768x25519-sha256`), hors liste. Une variante P-256 + ML-KEM-768 est décrite par un brouillon de l'IETF (`mlkem768nistp256-sha256`). Sa prise en charge par russh et par OpenSSH reste à vérifier. En attendant, l'échange SSH reste classique (ECDH P-256), comme l'authentification du tunnel (voir le risque accepté plus haut).
 
+### Licence des polices embarquées (amendement du 2026-11-26)
+
+Inter et JetBrains Mono, choisies par la charte du portail (ADR-0020), sont sous SIL OFL-1.1, absente de la liste de licences de CLAUDE.md, qui vise les dépendances de code. **OFL-1.1 est admise pour les seules polices embarquées dans le portail.** Leur licence est livrée dans le paquet et déclarée dans la SBOM. Aucune crate ni aucun paquet npm sous OFL-1.1 n'est admis par cette exception.
+
 ## Conséquences
 
 - **`ostena-crypto`** n'expose plus Ed25519. Les algorithmes ne sont ni négociables ni configurables : `grant.signature_algorithm` n'accepte que `ecdsa-p256-sha256` en production (`CFG-P004`).
+- **Assertions des fournisseurs d'identité** : `ostena-crypto::assertion` vérifie ES256, et RS256 ou PS256 pour les seuls fournisseurs et authentificateurs qui les admettent (amendement accepté du 2026-11-30) ; rien n'y signe.
 - **Identités locales** : `ostena-crypto` expose PBKDF2-HMAC-SHA256 pour les mots de passe, le TOTP (HMAC-SHA-1 par défaut, écart ci-dessus) et AES-256-GCM pour les secrets au repos.
+- **Portail** : l'écouteur `core.web` est le seul à admettre `X25519MLKEM768`, et SHA-1 n'existe dans `ostena-crypto` que pour le TOTP et `Sec-WebSocket-Accept`.
 - **Interopérabilité** : les deux extrémités du tunnel sont à nous. N'accepter qu'un groupe et qu'une suite ne coûte rien en interopérabilité, et supprime toute rétrogradation.
 - **Veille des guides** : toute nouvelle version de [PG-083] ou de [PA-079] impose de revoir ce tableau. Les identifiants de règles cités permettent de vérifier rapidement ce qui a changé.

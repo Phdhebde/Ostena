@@ -2,18 +2,19 @@
 //! Ostena component names (`CFG-P010`), then the tunnel kept up for the life
 //! of the agent.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ostena_common::config::{AgentConfig, Mode};
+use ostena_common::config::{AgentConfig, Mode, TunnelTransport};
 use ostena_crypto::tls::TrustAnchor;
 use ostena_platform::private_file::{self, Reader};
 use ostena_scope::infrastructure::{self, Unresolved};
 use ostena_scope::{InfrastructureSpec, LocalAddresses, SharedLocalAddresses, SystemResolver};
 use ostena_tunnel::gateway::{Gateway, GatewayParams, GatewayState};
 use ostena_tunnel::link::{AgentLink, Backoff, LinkParams, SystemClock};
-use ostena_tunnel::{Hello, Limits, Uuid};
+use ostena_tunnel::reports::ReportQueue;
+use ostena_tunnel::{Hello, Limits, TransportMode, Uuid};
 
 /// How often the component names are resolved again.
 const INFRASTRUCTURE_REFRESH: Duration = Duration::from_mins(5);
@@ -138,6 +139,11 @@ pub(crate) fn start(agent: &AgentConfig, config_fingerprint: &str) -> Result<Age
             gateway_group,
             config_fingerprint: config_fingerprint.to_owned(),
         },
+        transport: match agent.transport {
+            TunnelTransport::Auto => TransportMode::Auto,
+            TunnelTransport::Quic => TransportMode::Quic,
+            TunnelTransport::Tcp => TransportMode::Tcp,
+        },
         limits: Limits::default(),
         backoff: Backoff::default(),
         clock: Arc::new(SystemClock),
@@ -183,7 +189,17 @@ pub(crate) fn start_gateway(
         grant_policy: ostena_grant::Policy::default(),
     })
     .map_err(|e| e.to_string())?;
-    Gateway::start(Arc::new(state), link).map_err(|e| e.to_string())
+    // The session reports wait in an encrypted queue, next to the replay
+    // journal, until the core acknowledges them (ADR-0012).
+    let dir = agent
+        .replay_journal
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let reports = ReportQueue::open(&dir, |path, bytes| {
+        private_file::create(path, bytes, Reader::CurrentProcess)
+    })
+    .map_err(|e| format!("file des bilans de session : {e}"))?;
+    Gateway::start_with(Arc::new(state), link, Some(Arc::new(reports))).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

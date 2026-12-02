@@ -16,6 +16,14 @@
 //!    the one derived against (else refused, not counted), then the TOTP
 //!    code (one step of tolerance, a step never accepted twice).
 //!
+//! A login name is routed first ([`Directories::route`], ADR-0021): a
+//! local account follows the steps above; for a user of a directory,
+//! phase 1 reads the user from the directory (created, updated or disabled
+//! in the core as it says) and checks the password by a bind as the user,
+//! holding a hashing slot too, so that the binds in flight are bounded;
+//! phase 2 is the same, without a stored digest. An unknown source or
+//! suffix is an unknown name.
+//!
 //! A failure counts; at `max_failures` failures, each within
 //! `lockout_minutes` of the previous one, the account is locked for
 //! `lockout_minutes` (`login.locked`, protective); an older count starts
@@ -32,21 +40,30 @@
 //! protective, in the transaction that counts the failure or reads the
 //! account, for a known account; best effort for an unknown name, which
 //! has no row to lock. A logout is a revocation by the user of their own
-//! session, signed by the session key (`login_session.revoked`).
+//! session, signed by the session key (`login_session.revoked`). A listing
+//! of the SSH accesses (`ostena config ssh`) is signed the same way, under
+//! another domain, and reads only.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
-use ostena_common::api::login::{self, LoginRequest, LoginResponse, LogoutRequest};
+use ostena_common::api::device::{
+    DeviceAuthorizeRequest, DeviceAuthorizeResponse, DeviceTokenRequest,
+};
+use ostena_common::api::login::{
+    self, LoginRequest, LoginResponse, LogoutRequest, SshAccess, SshHostsRequest, SshHostsResponse,
+};
+use ostena_common::api::web::{Channel, SecondProof};
 use ostena_common::config::CoreLoginConfig;
 use ostena_common::secret::SecretString;
 use ostena_crypto::p256::{Signature, VerifyingKey};
 use ostena_crypto::password::{self, PasswordHash};
 use ostena_crypto::totp::{TotpAlgorithm, TotpError};
+use ostena_radius::Verdict;
 use ostena_ssh::cert;
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
@@ -56,9 +73,13 @@ use crate::api::{ApiCode, ApiError, Authenticator};
 use crate::audit::{self, Recorder, Tx};
 use crate::credential::TotpKey;
 use crate::error::CoreError;
+use crate::identity::{Directories, Identity, RadiusFactor, Route};
 use crate::login as sessions;
 use crate::ssh_ca::SshAuthorities;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
+use webauthn::Refusal;
+
+pub mod device;
 
 /// PBKDF2 derivations run at the same time; the others wait. A slot is
 /// held only while deriving, never with a transaction open.
@@ -83,6 +104,17 @@ enum Cause {
     Changed,
     /// The stored TOTP secret cannot be opened (another key, altered row).
     Unreadable,
+    /// The Kerberos ticket is refused (its `KRB-E0nn` code).
+    Kerberos(&'static str),
+    /// The WebAuthn assertion is refused (its `WAN-E00n` code).
+    WebAuthn(&'static str),
+    /// The WebAuthn credential is not an active one of the user.
+    WebAuthnUnknown,
+    /// The RADIUS server refused the code (`Access-Reject`).
+    RadiusRejected,
+    /// The RADIUS second factor could not be checked (its `RAD-E0nn`
+    /// code): not counted as a failure of the account.
+    Radius(&'static str),
 }
 
 impl Cause {
@@ -97,8 +129,63 @@ impl Cause {
             Self::Replayed => "code TOTP déjà utilisé",
             Self::Changed => "compte modifié pendant la vérification du mot de passe",
             Self::Unreadable => "secret TOTP illisible",
+            Self::Kerberos(code) => kerberos_reason(code),
+            Self::WebAuthn(code) => webauthn_reason(code),
+            Self::WebAuthnUnknown => "authentificateur WebAuthn inconnu ou désactivé",
+            Self::RadiusRejected => "code refusé par le serveur RADIUS",
+            Self::Radius(code) => radius_reason(code),
         }
     }
+}
+
+/// The reason recorded for a refused WebAuthn assertion, with its code.
+fn webauthn_reason(code: &str) -> &'static str {
+    match code {
+        "WAN-E001" => "assertion WebAuthn refusée : défi inconnu, consommé ou expiré (WAN-E001)",
+        "WAN-E002" => "assertion WebAuthn refusée : origine ou RP ID (WAN-E002)",
+        "WAN-E003" => "assertion WebAuthn refusée : algorithme non admis (WAN-E003)",
+        "WAN-E005" => "assertion WebAuthn refusée : compteur qui recule (WAN-E005)",
+        _ => "assertion WebAuthn refusée : signature, drapeaux ou données (WAN-E004)",
+    }
+}
+
+/// The reason recorded for a refused Kerberos ticket, with its code.
+fn kerberos_reason(code: &str) -> &'static str {
+    match code {
+        "KRB-E001" => "ticket Kerberos refusé : jeton mal formé (KRB-E001)",
+        "KRB-E002" => "ticket Kerberos refusé : NTLM refusé (KRB-E002)",
+        "KRB-E003" => "ticket Kerberos refusé : royaume ou service inconnu (KRB-E003)",
+        "KRB-E004" => "ticket Kerberos refusé : type de chiffrement ou clé (KRB-E004)",
+        "KRB-E005" => "ticket Kerberos refusé : indéchiffrable ou altéré (KRB-E005)",
+        "KRB-E006" => "ticket Kerberos refusé : hors de sa validité (KRB-E006)",
+        "KRB-E007" => "ticket Kerberos refusé : authentifiant rejoué (KRB-E007)",
+        "KRB-E008" => "ticket Kerberos refusé : client non admis (KRB-E008)",
+        "KRB-E010" => "ticket Kerberos refusé : cache anti-rejeu plein (KRB-E010)",
+        _ => "ticket Kerberos refusé",
+    }
+}
+
+/// The reason recorded when RADIUS could not check a code, with its code.
+fn radius_reason(code: &str) -> &'static str {
+    match code {
+        "RAD-E001" => "second facteur RADIUS : réponse mal formée (RAD-E001)",
+        "RAD-E002" => "second facteur RADIUS : aucun serveur joignable (RAD-E002)",
+        "RAD-E003" => "second facteur RADIUS : serveur sans RADIUS/1.1 (RAD-E003)",
+        "RAD-E004" => "second facteur RADIUS : pas de réponse dans le délai (RAD-E004)",
+        "RAD-E005" => "second facteur RADIUS : défi non pris en charge (RAD-E005)",
+        "RAD-E006" => "second facteur RADIUS : erreur de protocole (RAD-E006)",
+        "RAD-E008" => "second facteur RADIUS : code ou nom trop long (RAD-E008)",
+        _ => "second facteur RADIUS indisponible",
+    }
+}
+
+/// The first factor of a login.
+pub(crate) enum FirstFactor {
+    /// A password, checked against the stored digest or by a bind.
+    Password(SecretString),
+    /// A Kerberos ticket of the realm tied to the user's directory, already
+    /// accepted: the directory is read without a bind.
+    Kerberos,
 }
 
 enum Failure {
@@ -114,10 +201,72 @@ struct Attempt<'a> {
     user: Uuid,
     name: &'a str,
     peer: SocketAddr,
+    channel: Channel,
+}
+
+mod federated;
+mod webauthn;
+
+pub(crate) use federated::{FederatedOpening, FederatedReauthentication, SecondFactor};
+pub use webauthn::WebAuthnRp;
+pub(crate) use webauthn::algorithm_of;
+
+/// What a successful authentication opens.
+pub(crate) enum Opening {
+    /// `ostena login`: a login session and its user certificate.
+    Cli {
+        public: VerifyingKey,
+        ttl_secs: Option<u64>,
+    },
+    /// The portal: a login session of channel `web` and its cookie
+    /// (ADR-0020).
+    Web {
+        cookie_sha256: [u8; 32],
+        source: IpAddr,
+        session_secs: u64,
+        /// The Kerberos ticket when it was the first factor.
+        kerberos: Option<KerberosLogin>,
+    },
+    /// The portal, again for an open browser session: a new cookie value.
+    Reauthenticate {
+        session: Uuid,
+        user: Uuid,
+        cookie_sha256: [u8; 32],
+    },
+    /// The portal, the second factor of a browser session opened by an
+    /// identity provider: a new cookie value, the wait lifted.
+    SecondFactor {
+        session: Uuid,
+        cookie_sha256: [u8; 32],
+    },
+}
+
+impl Opening {
+    fn channel(&self) -> Channel {
+        match self {
+            Self::Cli { .. } => Channel::Cli,
+            Self::Web { .. } | Self::Reauthenticate { .. } | Self::SecondFactor { .. } => {
+                Channel::Web
+            }
+        }
+    }
+}
+
+/// What a successful authentication opened.
+pub(crate) enum Opened {
+    Cli(LoginResponse),
+    /// A browser session opened or authenticated again.
+    Web,
 }
 
 /// `login.refused` with its cause, for the audit chain only.
-fn refusal_event(cause: Cause, user: Option<Uuid>, name: &str, peer: SocketAddr) -> Event {
+fn refusal_event(
+    cause: Cause,
+    user: Option<Uuid>,
+    name: &str,
+    peer: SocketAddr,
+    channel: Channel,
+) -> Event {
     let actor = user.map_or_else(|| peer.ip().to_string(), |u| u.to_string());
     let kind = if user.is_some() {
         ActorKind::User
@@ -128,7 +277,8 @@ fn refusal_event(cause: Cause, user: Option<Uuid>, name: &str, peer: SocketAddr)
         .text(field::NAME, truncate(name))
         .text(field::CODE, ApiCode::InvalidCredentials.as_str())
         .text(field::REASON, cause.as_str())
-        .text(field::CLIENT_ADDR, peer.to_string());
+        .text(field::CLIENT_ADDR, peer.to_string())
+        .text(field::CHANNEL, channel.as_str());
     if let Some(user) = user {
         event = event.uuid(field::USER_ID, user.to_bytes());
     }
@@ -166,6 +316,16 @@ pub struct PgAuthenticator {
     settings: Settings,
     hashing: Semaphore,
     refusal_floor: Duration,
+    /// The identity sources, if any (ADR-0021).
+    identity: Option<Arc<Identity>>,
+    /// The routing without sources: local accounts only.
+    local_only: Directories,
+    /// The relying party of the portal, if `[core.web]` is set: WebAuthn
+    /// as a second factor.
+    webauthn: Option<Arc<WebAuthnRp>>,
+    /// The portal page where device authorizations are confirmed; without
+    /// a portal, `ostena login --device` is refused.
+    device_uri: Option<String>,
 }
 
 impl std::fmt::Debug for PgAuthenticator {
@@ -176,7 +336,7 @@ impl std::fmt::Debug for PgAuthenticator {
     }
 }
 
-fn user_event(kind: EventKind, outcome: Outcome, user: Uuid) -> Event {
+pub(crate) fn user_event(kind: EventKind, outcome: Outcome, user: Uuid) -> Event {
     Event::new(kind, outcome, ActorKind::User, user.to_string())
 }
 
@@ -204,23 +364,44 @@ async fn lock_user(tx: &mut Tx<'_>, name: &str) -> Result<Option<(Uuid, bool)>, 
         .transpose()
 }
 
-/// The stored password digest, sealed TOTP secret and its HMAC, if the
-/// user is fully enrolled.
+/// Creates the empty credential row of `user` if absent: a user whose
+/// second factor is RADIUS needs no enrolment, the row only holds the
+/// failure counters and the lockout.
+async fn credential_row(tx: &mut Tx<'_>, user: Uuid) -> Result<(), Failure> {
+    sqlx::query!(
+        "INSERT INTO user_credential (user_id) VALUES ($1::text::uuid)
+         ON CONFLICT (user_id) DO NOTHING",
+        user.to_string(),
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// The sealed TOTP secret and its algorithm, if the user is fully
+/// enrolled: a confirmed TOTP secret, and a password digest unless the
+/// password is the one of a directory (`directory`).
+///
+/// With `radius` (the verdict for a directory user whose second factor is
+/// RADIUS), no TOTP is needed, only the absence of a password digest.
 fn enrolled(
     user: Uuid,
+    directory: bool,
+    radius: Option<Result<(), Cause>>,
     digest: Option<String>,
-    sealed: Option<Vec<u8>>,
-    algorithm: Option<String>,
-    pending: bool,
-) -> Option<(PasswordHash, Vec<u8>, TotpAlgorithm)> {
-    let (Some(digest), Some(sealed), Some(algorithm), false) = (digest, sealed, algorithm, pending)
-    else {
+    totp: (Option<Vec<u8>>, Option<String>, bool),
+) -> Option<Second> {
+    if let Some(verdict) = radius {
+        return digest.is_none().then_some(Second::Radius(verdict));
+    }
+    let (Some(sealed), Some(algorithm), false) = totp else {
         return None;
     };
-    let (Ok(digest), Some(algorithm)) = (
-        PasswordHash::parse(&digest),
-        TotpAlgorithm::parse(&algorithm),
-    ) else {
+    let digest_ok = match digest {
+        Some(digest) => !directory && PasswordHash::parse(&digest).is_ok(),
+        None => directory,
+    };
+    let (true, Some(algorithm)) = (digest_ok, TotpAlgorithm::parse(&algorithm)) else {
         tracing::error!(
             event = "login.credential_invalid",
             user = %user,
@@ -228,7 +409,15 @@ fn enrolled(
         );
         return None;
     };
-    Some((digest, sealed, algorithm))
+    Some(Second::Totp(sealed, algorithm))
+}
+
+/// The second factor of an enrolled user.
+enum Second {
+    /// A sealed TOTP secret and its algorithm.
+    Totp(Vec<u8>, TotpAlgorithm),
+    /// The verdict of RADIUS, asked in phase 1.
+    Radius(Result<(), Cause>),
 }
 
 fn decode_public(text: &str) -> Option<VerifyingKey> {
@@ -260,7 +449,114 @@ impl PgAuthenticator {
             },
             hashing: Semaphore::new(HASHING_SLOTS),
             refusal_floor: REFUSAL_FLOOR,
+            identity: None,
+            local_only: Directories::local_only(),
+            webauthn: None,
+            device_uri: None,
         }
+    }
+
+    /// Device authorizations (`ostena login --device`), confirmed on the
+    /// portal page `uri`.
+    #[must_use]
+    pub fn with_device_flow(mut self, uri: String) -> Self {
+        self.device_uri = Some(uri);
+        self
+    }
+
+    /// WebAuthn as a second factor, for the relying party `rp`.
+    #[must_use]
+    pub fn with_webauthn(mut self, rp: WebAuthnRp) -> Self {
+        self.webauthn = Some(Arc::new(rp));
+        self
+    }
+
+    /// The relying party of the portal, if WebAuthn is on.
+    pub(crate) fn webauthn(&self) -> Option<&WebAuthnRp> {
+        self.webauthn.as_deref()
+    }
+
+    /// The identity sources whose users may log in (ADR-0021).
+    #[must_use]
+    pub fn with_identity(mut self, identity: Arc<Identity>) -> Self {
+        self.identity = Some(identity);
+        self
+    }
+
+    /// Where `username` goes.
+    fn route(&self, username: &str) -> Route {
+        self.identity
+            .as_ref()
+            .map_or(&self.local_only, |i| i.directories())
+            .route(username)
+    }
+
+    /// Phase 1, without a lock, for the login name `username`, routed.
+    ///
+    /// A local account: its digest read, then PBKDF2. A user of a
+    /// directory: the user read from the source and applied to the core,
+    /// then a bind as the user, holding a hashing slot. An unknown source
+    /// or user is refused.
+    async fn phase_one(
+        &self,
+        username: &str,
+        factor: FirstFactor,
+        proof: SecondProof<'_>,
+    ) -> Result<PhaseOne, Failure> {
+        let unknown = || Failure::Refused(Cause::UnknownUser, None);
+        let route = self.route(username);
+        let name = route.user_name().ok_or_else(unknown)?;
+        let Route::Directory(source, login) = &route else {
+            // A ticket only ever names a user of a directory.
+            let FirstFactor::Password(password) = factor else {
+                return Err(unknown());
+            };
+            let (user, digest) = self.read_digest(&name).await?;
+            let stored = digest.as_deref().and_then(|d| PasswordHash::parse(d).ok());
+            let (password_ok, rehash) = self.derive(password, stored).await?;
+            return Ok(PhaseOne {
+                name,
+                directory: false,
+                user: user.ok_or_else(unknown)?,
+                digest,
+                password_ok,
+                rehash,
+                radius: None,
+            });
+        };
+        let identity = self.identity.as_ref().ok_or_else(unknown)?;
+        let found = {
+            let _slot = self.hashing.acquire().await.map_err(|e| {
+                Failure::Broken(CoreError::Keys(format!("vérification indisponible : {e}")))
+            })?;
+            let password = match &factor {
+                FirstFactor::Password(password) => Some(password),
+                FirstFactor::Kerberos => None,
+            };
+            identity.authenticate(source, login, password).await?
+        };
+        let user = found.user.ok_or_else(unknown)?;
+        // The code goes to RADIUS only once the first factor holds, outside
+        // any hashing slot and any transaction. A WebAuthn assertion stands
+        // instead of the code: RADIUS is not asked, the assertion is checked
+        // in phase 2.
+        let radius = match (identity.directories().radius_for(&source.name), proof) {
+            (Some(radius), SecondProof::Totp(code)) if found.password_ok => {
+                Some(ask_radius(radius, login, code).await)
+            }
+            (Some(_), SecondProof::WebAuthn(_)) if found.password_ok => Some(Ok(())),
+            (Some(_), _) => Some(Err(Cause::Password)),
+            (None, _) => None,
+        };
+        Ok(PhaseOne {
+            name,
+            directory: true,
+            user,
+            digest: None,
+            password_ok: found.password_ok,
+            rehash: None,
+            radius,
+        })
     }
 
     /// Another floor for the refusals than [`REFUSAL_FLOOR`] (tests).
@@ -321,37 +617,44 @@ impl PgAuthenticator {
 
     async fn decide(
         &self,
-        request: LoginRequest,
-        public: VerifyingKey,
+        username: &str,
+        factor: FirstFactor,
+        proof: SecondProof<'_>,
+        opening: Opening,
         peer: SocketAddr,
-    ) -> Result<LoginResponse, Failure> {
-        let LoginRequest {
-            username,
-            password,
-            totp,
-            ttl_secs,
-            ..
-        } = request;
+    ) -> Result<Opened, Failure> {
+        let channel = opening.channel();
         // Phase 1, no lock.
-        let (user, digest) = self.read_digest(&username).await?;
-        let stored = digest.as_deref().and_then(|d| PasswordHash::parse(d).ok());
-        let (password_ok, rehash) = self.derive(password, stored).await?;
-        let Some(user) = user else {
-            return Err(Failure::Refused(Cause::UnknownUser, None));
-        };
+        let PhaseOne {
+            name,
+            directory,
+            user,
+            digest,
+            password_ok,
+            rehash,
+            radius,
+        } = self.phase_one(username, factor, proof).await?;
+        let username = name.as_str();
         let attempt = Attempt {
             user,
-            name: &username,
+            name: username,
             peer,
+            channel,
         };
+        if let Opening::Reauthenticate { user: owner, .. } = &opening
+            && *owner != user
+        {
+            return Err(Failure::Refused(Cause::Changed, Some(user)));
+        }
 
         // Phase 2, the locks in the canonical order, everything checked again.
         let mut tx = self.pool.begin().await?;
-        let (locked_user, active) = lock_user(&mut tx, &username)
-            .await?
-            .unwrap_or((user, false));
+        let (locked_user, active) = lock_user(&mut tx, username).await?.unwrap_or((user, false));
         if locked_user != user {
             return Err(self.refuse(tx, Cause::Changed, &attempt).await);
+        }
+        if radius.is_some() {
+            credential_row(&mut tx, user).await?;
         }
         let row = sqlx::query!(
             r#"SELECT password_hash, totp_secret, totp_algorithm, totp_pending,
@@ -370,37 +673,34 @@ impl PgAuthenticator {
             .locked_until
             .is_some_and(|t| u64::try_from(t).unwrap_or(0) > now);
         let unchanged = row.password_hash == digest;
-        let enrolled = enrolled(
-            user,
-            row.password_hash,
-            row.totp_secret,
-            row.totp_algorithm,
-            row.totp_pending,
-        );
-        let early = if locked {
-            Some(Cause::Locked)
-        } else if !active {
-            Some(Cause::Disabled)
-        } else if enrolled.is_none() {
-            Some(Cause::NotEnrolled)
-        } else if !unchanged {
-            Some(Cause::Changed)
-        } else {
-            None
-        };
-        let (Some((_, sealed, algorithm)), None) = (enrolled, early) else {
+        let totp_row = (row.totp_secret, row.totp_algorithm, row.totp_pending);
+        let enrolled = enrolled(user, directory, radius, row.password_hash, totp_row);
+        // The refusals decided before any factor is checked, in this order.
+        let early = [
+            (locked, Cause::Locked),
+            (!active, Cause::Disabled),
+            (enrolled.is_none(), Cause::NotEnrolled),
+            (!unchanged, Cause::Changed),
+        ]
+        .into_iter()
+        .find_map(|(hit, cause)| hit.then_some(cause));
+        let (Some(second), None) = (enrolled, early) else {
             let cause = early.unwrap_or(Cause::NotEnrolled);
             return Err(self.refuse(tx, cause, &attempt).await);
         };
-        let last_step = u64::try_from(row.totp_last_step).unwrap_or(0);
-        let checked = if password_ok {
-            self.check_code(user, algorithm, &sealed, &totp, now, last_step)
-        } else {
-            Err(Cause::Password)
-        };
-        let step = match checked {
-            Ok(step) => step,
-            Err(cause) => {
+        let at = (u64::try_from(row.totp_last_step).unwrap_or(0), now);
+        let second = (second, password_ok);
+        let checked = self.check_second(&mut tx, user, proof, second, at).await?;
+        let (step, second_factor) = match checked {
+            Ok(done) => done,
+            Err(Refusal::Cloned(credential)) => {
+                return Err(self.disable_cloned(tx, &attempt, credential).await);
+            }
+            // The RADIUS server failed, not the user: refused, not counted.
+            Err(Refusal::Count(cause @ Cause::Radius(_))) => {
+                return Err(self.refuse(tx, cause, &attempt).await);
+            }
+            Err(Refusal::Count(cause)) => {
                 let failures = self.failures_after(row.failed_attempts, row.last_failure_at, now);
                 self.count_failure(tx, &attempt, cause, failures, now)
                     .await?;
@@ -411,15 +711,52 @@ impl PgAuthenticator {
             tx,
             Success {
                 user,
-                public,
+                opening,
                 step,
                 rehash,
-                ttl_secs,
                 peer,
                 now,
+                second_factor,
             },
         )
         .await
+    }
+
+    /// The second factor of `user` at `now`, `proof` against `second`,
+    /// once the first factor is known to hold or not (`password_ok`): the
+    /// TOTP code (the accepted step), the verdict of RADIUS or the WebAuthn
+    /// assertion (the step kept), with the name of the factor. A WebAuthn
+    /// challenge is consumed whatever the password.
+    async fn check_second(
+        &self,
+        tx: &mut Tx<'_>,
+        user: Uuid,
+        proof: SecondProof<'_>,
+        (second, password_ok): (Second, bool),
+        (last_step, now): (u64, u64),
+    ) -> Result<Result<(u64, &'static str), Refusal>, Failure> {
+        let password = Err(Refusal::Count(Cause::Password));
+        Ok(match proof {
+            SecondProof::WebAuthn(assertion) => {
+                match self.check_webauthn(tx, user, assertion, now).await? {
+                    Err(cloned @ Refusal::Cloned(_)) => Err(cloned),
+                    _ if !password_ok => password,
+                    Err(refusal) => Err(refusal),
+                    Ok(()) => Ok((last_step, "webauthn")),
+                }
+            }
+            SecondProof::Totp(_) if !password_ok => password,
+            SecondProof::Totp(code) => match second {
+                Second::Totp(sealed, algorithm) => self
+                    .check_code(user, algorithm, &sealed, code, now, last_step)
+                    .map(|step| (step, "totp"))
+                    .map_err(Refusal::Count),
+                // The TOTP step is left as it is.
+                Second::Radius(verdict) => verdict
+                    .map(|()| (last_step, "radius"))
+                    .map_err(Refusal::Count),
+            },
+        })
     }
 
     /// The TOTP code against the sealed secret of `user`: the accepted step.
@@ -468,9 +805,11 @@ impl PgAuthenticator {
     /// Refuses a known account without counting a failure: `login.refused`
     /// is written in `tx` (protective), then committed.
     async fn refuse(&self, mut tx: Tx<'_>, cause: Cause, a: &Attempt<'_>) -> Failure {
-        let appended =
-            audit::append_protective(&mut tx, refusal_event(cause, Some(a.user), a.name, a.peer))
-                .await;
+        let appended = audit::append_protective(
+            &mut tx,
+            refusal_event(cause, Some(a.user), a.name, a.peer, a.channel),
+        )
+        .await;
         if let Err(e) = tx.commit().await {
             return Failure::Broken(e.into());
         }
@@ -501,9 +840,11 @@ impl PgAuthenticator {
             )
             .execute(&mut *tx)
             .await?;
-            let appended =
-                audit::append_protective(&mut tx, refusal_event(cause, Some(user), name, a.peer))
-                    .await;
+            let appended = audit::append_protective(
+                &mut tx,
+                refusal_event(cause, Some(user), name, a.peer, a.channel),
+            )
+            .await;
             tx.commit().await?;
             if let Some(appended) = appended {
                 self.recorder.critical(&[appended]);
@@ -521,15 +862,19 @@ impl PgAuthenticator {
         .execute(&mut *tx)
         .await?;
         // Protective, last statements before the commit.
-        let refused =
-            audit::append_protective(&mut tx, refusal_event(cause, Some(user), name, a.peer)).await;
+        let refused = audit::append_protective(
+            &mut tx,
+            refusal_event(cause, Some(user), name, a.peer, a.channel),
+        )
+        .await;
         let locked = audit::append_protective(
             &mut tx,
             user_event(EventKind::LoginLocked, Outcome::Failure, user)
                 .uuid(field::USER_ID, user.to_bytes())
                 .text(field::NAME, name)
                 .u64(field::FAILURES, u64::from(failures))
-                .u64(field::LOCKED_UNTIL, until),
+                .u64(field::LOCKED_UNTIL, until)
+                .text(field::CHANNEL, a.channel.as_str()),
         )
         .await;
         tx.commit().await?;
@@ -547,22 +892,7 @@ impl PgAuthenticator {
         Ok(())
     }
 
-    async fn succeed(&self, mut tx: Tx<'_>, s: Success) -> Result<LoginResponse, Failure> {
-        let session = sessions::new_session_id()?;
-        let ttl = s
-            .ttl_secs
-            .unwrap_or(self.settings.session_secs)
-            .clamp(60, self.settings.session_secs);
-        let valid_after = s.now.saturating_sub(CERTIFICATE_SKEW);
-        let valid_before = s.now + ttl;
-        let issued = self.ssh.issue_user(
-            &s.public,
-            s.user.to_bytes(),
-            session.to_bytes(),
-            valid_after,
-            valid_before,
-            true,
-        )?;
+    async fn succeed(&self, mut tx: Tx<'_>, s: Success) -> Result<Opened, Failure> {
         sqlx::query!(
             "UPDATE user_credential
              SET failed_attempts = 0, last_failure_at = NULL, locked_until = NULL,
@@ -578,29 +908,235 @@ impl PgAuthenticator {
         )
         .execute(&mut *tx)
         .await?;
-        sessions::open_session(&mut tx, session, s.user, issued.sha256, valid_before).await?;
-        let appended = audit::append(
-            &mut tx,
-            user_event(EventKind::LoginSucceeded, Outcome::Success, s.user)
-                .uuid(field::USER_ID, s.user.to_bytes())
-                .uuid(field::LOGIN_SESSION, session.to_bytes())
-                .bytes(field::CERTIFICATE_SHA256, issued.sha256)
-                .bytes(field::P256_PUBLIC, s.public.to_bytes())
-                .u64(field::EXPIRES_AT, valid_before)
-                .text(field::CLIENT_ADDR, s.peer.to_string()),
+        let rehashed = s.rehash.is_some();
+        match s.opening {
+            Opening::Cli { public, ttl_secs } => {
+                let granted = Granted {
+                    user: s.user,
+                    peer: s.peer,
+                    now: s.now,
+                    rehashed,
+                    second_factor: s.second_factor,
+                    auth_method: "password",
+                    device: None,
+                };
+                self.open_cli(tx, granted, &public, ttl_secs)
+                    .await
+                    .map(Opened::Cli)
+            }
+            Opening::Web {
+                cookie_sha256,
+                source,
+                session_secs,
+                kerberos,
+            } => {
+                let web = WebOpening {
+                    cookie_sha256,
+                    source,
+                    session_secs,
+                    kerberos,
+                    second_factor: s.second_factor,
+                };
+                self.open_web(tx, s.user, s.peer, s.now, web, rehashed)
+                    .await
+            }
+            Opening::Reauthenticate {
+                session,
+                cookie_sha256,
+                ..
+            } => {
+                self.renew_web(tx, s.user, s.peer, s.now, session, cookie_sha256)
+                    .await
+            }
+            Opening::SecondFactor {
+                session,
+                cookie_sha256,
+            } => {
+                self.lift_web(
+                    tx,
+                    s.user,
+                    (s.peer, s.now),
+                    (session, cookie_sha256),
+                    s.second_factor,
+                )
+                .await
+            }
+        }
+    }
+
+    /// The browser: opens a login session of channel `web` and its cookie.
+    async fn open_web(
+        &self,
+        mut tx: Tx<'_>,
+        user: Uuid,
+        peer: SocketAddr,
+        now: u64,
+        web: WebOpening,
+        rehashed: bool,
+    ) -> Result<Opened, Failure> {
+        let WebOpening {
+            cookie_sha256,
+            source,
+            session_secs,
+            kerberos,
+            second_factor,
+        } = web;
+        let session = sessions::new_session_id()?;
+        let expires_at = now + session_secs.clamp(60, sessions::MAX_LOGIN_SECS);
+        sessions::open_web_session(&mut tx, session, user, now, expires_at).await?;
+        sqlx::query!(
+            "INSERT INTO web_session
+                 (login_session_id, cookie_sha256, source, authenticated_at,
+                  last_activity_at)
+             VALUES ($1::text::uuid, $2, $3, $4, $4)",
+            session.to_string(),
+            &cookie_sha256[..],
+            source.to_string(),
+            i64_of(now),
         )
+        .execute(&mut *tx)
         .await?;
+        let event = user_event(EventKind::LoginSucceeded, Outcome::Success, user)
+            .uuid(field::USER_ID, user.to_bytes())
+            .uuid(field::LOGIN_SESSION, session.to_bytes())
+            .u64(field::EXPIRES_AT, expires_at)
+            .text(field::CLIENT_ADDR, peer.to_string())
+            .text(field::SOURCE, source.to_string())
+            .text(field::CHANNEL, Channel::Web.as_str())
+            .text(
+                field::AUTH_METHOD,
+                if kerberos.is_some() {
+                    "kerberos"
+                } else {
+                    "password"
+                },
+            )
+            .text(field::SECOND_FACTOR, second_factor);
+        // The encryption type: a SHA-1 type of Active Directory is the
+        // deviation of ADR-0009, recorded with every login it opens.
+        let event = match &kerberos {
+            Some(k) => event
+                .text(field::PRINCIPAL, truncate(&k.principal))
+                .text(field::ENCTYPE, k.enctype.clone()),
+            None => event,
+        };
+        self.commit_granting(tx, event).await?;
+        tracing::info!(
+            event = "login.succeeded",
+            channel = "web",
+            user = %user,
+            login_session = %session,
+            expires_at,
+            client_addr = %peer,
+            rehashed,
+            kerberos = kerberos.as_ref().map_or("", |k| k.principal.as_str()),
+            enctype = kerberos.as_ref().map_or("", |k| k.enctype.as_str()),
+            "session du portail ouverte"
+        );
+        Ok(Opened::Web)
+    }
+
+    /// Re-authentication: a new cookie digest for a live web session.
+    async fn renew_web(
+        &self,
+        mut tx: Tx<'_>,
+        user: Uuid,
+        peer: SocketAddr,
+        now: u64,
+        session: Uuid,
+        cookie_sha256: [u8; 32],
+    ) -> Result<Opened, Failure> {
+        let renewed = sqlx::query_scalar!(
+            r#"UPDATE web_session w
+               SET cookie_sha256 = $2, authenticated_at = $3, last_activity_at = $3
+               FROM login_session s
+               WHERE w.login_session_id = $1::text::uuid AND s.id = w.login_session_id
+                 AND user_id = $4::text::uuid
+                 AND s.revoked_at IS NULL AND s.expires_at > $3
+               RETURNING true AS "renewed!""#,
+            session.to_string(),
+            &cookie_sha256[..],
+            i64_of(now),
+            user.to_string(),
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if renewed.is_none() {
+            // Revoked or expired meanwhile: nothing is renewed.
+            return Err(Failure::Refused(Cause::Changed, Some(user)));
+        }
+        let event = user_event(EventKind::WebSessionReauthenticated, Outcome::Success, user)
+            .uuid(field::USER_ID, user.to_bytes())
+            .uuid(field::LOGIN_SESSION, session.to_bytes())
+            .text(field::CLIENT_ADDR, peer.to_string());
+        self.commit_granting(tx, event).await?;
+        tracing::info!(
+            event = "web_session.reauthenticated",
+            user = %user,
+            login_session = %session,
+            client_addr = %peer,
+            "session du portail authentifiée de nouveau"
+        );
+        Ok(Opened::Web)
+    }
+
+    /// Appends the granting `event` and commits; a failed commit is an audit
+    /// failure (nothing is opened).
+    async fn commit_granting(&self, mut tx: Tx<'_>, event: Event) -> Result<(), Failure> {
+        let appended = audit::append(&mut tx, event).await?;
         tx.commit()
             .await
             .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
         self.recorder.critical(&[appended]);
+        Ok(())
+    }
+
+    /// `ostena login`: issues the user certificate and opens its session.
+    async fn open_cli(
+        &self,
+        mut tx: Tx<'_>,
+        s: Granted,
+        public: &VerifyingKey,
+        ttl_secs: Option<u64>,
+    ) -> Result<LoginResponse, Failure> {
+        let session = sessions::new_session_id()?;
+        let ttl = ttl_secs
+            .unwrap_or(self.settings.session_secs)
+            .clamp(60, self.settings.session_secs);
+        let valid_after = s.now.saturating_sub(CERTIFICATE_SKEW);
+        let valid_before = s.now + ttl;
+        let issued = self.ssh.issue_user(
+            public,
+            s.user.to_bytes(),
+            session.to_bytes(),
+            valid_after,
+            valid_before,
+            true,
+        )?;
+        sessions::open_session(&mut tx, session, s.user, issued.sha256, valid_before).await?;
+        let event = user_event(EventKind::LoginSucceeded, Outcome::Success, s.user)
+            .uuid(field::USER_ID, s.user.to_bytes())
+            .uuid(field::LOGIN_SESSION, session.to_bytes())
+            .bytes(field::CERTIFICATE_SHA256, issued.sha256)
+            .bytes(field::P256_PUBLIC, public.to_bytes())
+            .u64(field::EXPIRES_AT, valid_before)
+            .text(field::CLIENT_ADDR, s.peer.to_string())
+            .text(field::CHANNEL, Channel::Cli.as_str())
+            .text(field::AUTH_METHOD, s.auth_method)
+            .text(field::SECOND_FACTOR, s.second_factor);
+        let event = match s.device {
+            Some(device) => event.uuid(field::DEVICE_REQUEST, device.to_bytes()),
+            None => event,
+        };
+        self.commit_granting(tx, event).await?;
         tracing::info!(
             event = "login.succeeded",
+            channel = "cli",
             user = %s.user,
             login_session = %session,
             expires_at = valid_before,
             client_addr = %s.peer,
-            rehashed = s.rehash.is_some(),
+            rehashed = s.rehashed,
             "session de connexion ouverte"
         );
         Ok(LoginResponse {
@@ -619,7 +1155,15 @@ impl PgAuthenticator {
         })
     }
 
-    async fn revoke(&self, request: &LogoutRequest) -> Result<(), Failure> {
+    /// Checks a request signed by a session key over `message`: the
+    /// certificate of the user authority, the session it names, the
+    /// signature, the time. Returns the session, its user and the SHA-256
+    /// of the certificate.
+    fn signed(
+        &self,
+        request: &LogoutRequest,
+        message: &[u8],
+    ) -> Result<(Uuid, Uuid, [u8; 32]), Failure> {
         let refused = || Failure::Refused(Cause::UnknownUser, None);
         let blob = request
             .certificate
@@ -647,15 +1191,19 @@ impl PgAuthenticator {
             .ok_or_else(refused)?;
         parsed
             .public
-            .verify(
-                &login::logout_message(&request.login_session, request.issued_at),
-                &Signature::from_bytes(&signature),
-            )
+            .verify(message, &Signature::from_bytes(&signature))
             .map_err(|_| Failure::Refused(Cause::Code, Some(subject)))?;
         if request.issued_at.abs_diff(unix_now()) > login::LOGOUT_SKEW_SECS {
             return Err(Failure::Refused(Cause::Replayed, Some(subject)));
         }
-        let sha256 = ostena_crypto::sha256::digest(&blob);
+        Ok((session, subject, ostena_crypto::sha256::digest(&blob)))
+    }
+
+    async fn revoke(&self, request: &LogoutRequest) -> Result<(), Failure> {
+        let (session, subject, sha256) = self.signed(
+            request,
+            &login::logout_message(&request.login_session, request.issued_at),
+        )?;
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query!(
             r#"UPDATE login_session
@@ -706,21 +1254,98 @@ impl PgAuthenticator {
         Ok(())
     }
 
+    /// The SSH accesses of the user of a signed listing request: every
+    /// valid right of an active user, on an enabled account of an enabled
+    /// resource, while the session is valid. Reads only.
+    async fn list_hosts(&self, request: &SshHostsRequest) -> Result<SshHostsResponse, Failure> {
+        let (session, subject, sha256) = self.signed(
+            request,
+            &login::ssh_hosts_message(&request.login_session, request.issued_at),
+        )?;
+        let now = unix_now();
+        let mut tx = self.pool.begin().await?;
+        let valid = sqlx::query_scalar!(
+            r#"SELECT true AS "valid!" FROM login_session s JOIN app_user u ON u.id = s.user_id
+               WHERE s.id = $1::text::uuid AND s.certificate_sha256 = $2
+                 AND s.user_id = $3::text::uuid AND s.revoked_at IS NULL
+                 AND s.expires_at > $4 AND u.state = 'active'"#,
+            session.to_string(),
+            &sha256[..],
+            subject.to_string(),
+            i64_of(now),
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if valid.is_none() {
+            return Err(Failure::Refused(Cause::UnknownUser, Some(subject)));
+        }
+        let rows = sqlx::query!(
+            r#"SELECT r.name AS "resource!", a.name AS "account!",
+                      g.ssh_host_names AS "hosts!", max(ar.valid_until) AS "valid_until!"
+               FROM access_right ar
+               JOIN target_account a ON a.id = ar.account_id
+               JOIN resource r ON r.id = a.resource_id
+               JOIN gateway_group g ON g.id = r.gateway_group
+               WHERE ar.user_id = $1::text::uuid AND ar.protocol = 'ssh'
+                 AND ar.revoked_at IS NULL AND ar.valid_from <= $2 AND ar.valid_until > $2
+                 AND a.disabled_at IS NULL AND r.disabled_at IS NULL
+               GROUP BY r.name, a.name, g.ssh_host_names
+               ORDER BY r.name COLLATE "C", a.name COLLATE "C"
+               LIMIT $3"#,
+            subject.to_string(),
+            i64_of(now),
+            i64::try_from(login::MAX_SSH_ACCESSES).unwrap_or(i64::MAX) + 1,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let total = rows.len();
+        let accesses: Vec<SshAccess> = rows
+            .into_iter()
+            .take(login::MAX_SSH_ACCESSES)
+            .filter_map(|row| {
+                let host = bastion_host(&row.hosts, &self.settings.ssh_hosts)?;
+                (login::is_resource(&row.resource) && login::is_account(&row.account)).then(|| {
+                    SshAccess {
+                        resource: row.resource,
+                        account: row.account,
+                        host: host.to_owned(),
+                        valid_until: u64::try_from(row.valid_until).unwrap_or(0),
+                    }
+                })
+            })
+            .collect();
+        tracing::info!(
+            event = "login.ssh_hosts_listed",
+            login_session = %session,
+            user = %subject,
+            accesses = accesses.len(),
+            omitted = total - accesses.len(),
+            "accès SSH listés pour ostena config ssh"
+        );
+        Ok(SshHostsResponse {
+            protocol: login::PROTOCOL,
+            ssh_port: self.settings.ssh_port,
+            accesses,
+        })
+    }
+
     /// Logs a refusal; writes `login.refused` (best effort) unless the
     /// transaction already did.
     fn refused(
         &self,
         cause: Cause,
         user: Option<Uuid>,
-        name: &str,
-        peer: SocketAddr,
+        (name, peer, channel): (&str, SocketAddr, Channel),
         recorded: bool,
     ) {
         if !recorded {
-            self.recorder.emit(refusal_event(cause, user, name, peer));
+            self.recorder
+                .emit(refusal_event(cause, user, name, peer, channel));
         }
         tracing::info!(
             event = "login.refused",
+            channel = channel.as_str(),
             name = %truncate(name).escape_debug(),
             reason = cause.as_str(),
             client_addr = %peer,
@@ -729,14 +1354,81 @@ impl PgAuthenticator {
     }
 }
 
+/// What phase 1 learnt, without a lock.
+struct PhaseOne {
+    /// The canonical name: `alice`, `corp/jdupont`.
+    name: String,
+    /// Whether the password is the one of a directory.
+    directory: bool,
+    user: Uuid,
+    /// The stored digest derived against (local accounts).
+    digest: Option<String>,
+    password_ok: bool,
+    rehash: Option<String>,
+    /// The verdict of the RADIUS source of the user's directory, if it
+    /// has one: its second factor.
+    radius: Option<Result<(), Cause>>,
+}
+
 struct Success {
     user: Uuid,
-    public: VerifyingKey,
+    opening: Opening,
     step: u64,
     rehash: Option<String>,
-    ttl_secs: Option<u64>,
     peer: SocketAddr,
     now: u64,
+    /// `totp`, `radius` or `webauthn`, for the records.
+    second_factor: &'static str,
+}
+
+/// What a browser login opens.
+struct WebOpening {
+    cookie_sha256: [u8; 32],
+    source: IpAddr,
+    session_secs: u64,
+    kerberos: Option<KerberosLogin>,
+    second_factor: &'static str,
+}
+
+/// A Kerberos ticket that was the first factor of a browser login, for
+/// the records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KerberosLogin {
+    /// The client principal, `name@REALM`.
+    pub(crate) principal: String,
+    /// Its encryption type (`ticket` or `ticket/session`).
+    pub(crate) enctype: String,
+}
+
+/// A granted `ostena login`, for its certificate.
+struct Granted {
+    user: Uuid,
+    peer: SocketAddr,
+    now: u64,
+    rehashed: bool,
+    second_factor: &'static str,
+    /// `password`, or `device` for an approved device authorization.
+    auth_method: &'static str,
+    /// The device authorization that opened it, if any.
+    device: Option<Uuid>,
+}
+
+/// Asks `radius` whether `code` is the second factor of `login`.
+async fn ask_radius(radius: &RadiusFactor, login: &str, code: &SecretString) -> Result<(), Cause> {
+    match radius.client().verify(login, code).await {
+        Ok(Verdict::Accept) => Ok(()),
+        Ok(Verdict::Reject) => Err(Cause::RadiusRejected),
+        Ok(Verdict::Challenge) => Err(Cause::Radius("RAD-E005")),
+        Err(e) => {
+            tracing::warn!(
+                event = "login.radius_unavailable",
+                radius = radius.name,
+                code = e.code(),
+                "{e}"
+            );
+            Err(Cause::Radius(e.code()))
+        }
+    }
 }
 
 fn broken(e: &CoreError) -> ApiError {
@@ -744,7 +1436,145 @@ fn broken(e: &CoreError) -> ApiError {
     ApiError::unavailable()
 }
 
+/// Whether `name` matches the `ssh_config` `pattern` (`*` any run, `?` one
+/// character), as OpenSSH compares host names: ASCII, case-insensitive.
+fn host_matches(pattern: &[u8], name: &[u8]) -> bool {
+    match pattern.split_first() {
+        None => name.is_empty(),
+        Some((b'*', rest)) => (0..=name.len()).any(|i| host_matches(rest, &name[i..])),
+        Some((p, rest)) => name.split_first().is_some_and(|(n, tail)| {
+            (*p == b'?' || p.eq_ignore_ascii_case(n)) && host_matches(rest, tail)
+        }),
+    }
+}
+
+/// The bastion host to reach a resource through: the first host name of
+/// its group, without wildcard, that the patterns of `[core.login]` cover
+/// (the `known_hosts` line written by `ostena login` trusts only those).
+fn bastion_host<'a>(group_names: &'a [String], patterns: &[String]) -> Option<&'a str> {
+    group_names
+        .iter()
+        .filter(|n| login::is_host_pattern(n) && !n.contains(['*', '?']))
+        .find(|n| {
+            patterns
+                .iter()
+                .any(|p| host_matches(p.as_bytes(), n.as_bytes()))
+        })
+        .map(String::as_str)
+}
+
+impl PgAuthenticator {
+    /// Checks the password and the TOTP code of `username` and, on
+    /// success, opens what `opening` asks for. Every refusal is
+    /// `AUTH-E001` after the refusal floor, its cause in the audit chain.
+    pub(crate) async fn authenticate(
+        &self,
+        username: &str,
+        factor: FirstFactor,
+        proof: SecondProof<'_>,
+        opening: Opening,
+        peer: SocketAddr,
+        start: tokio::time::Instant,
+    ) -> Result<Opened, ApiError> {
+        let channel = opening.channel();
+        match self.decide(username, factor, proof, opening, peer).await {
+            Ok(opened) => Ok(opened),
+            Err(Failure::Refused(cause, user)) => {
+                self.refused(cause, user, (username, peer, channel), false);
+                Err(self.invalid_credentials(start).await)
+            }
+            Err(Failure::Recorded(cause, user)) => {
+                self.refused(cause, Some(user), (username, peer, channel), true);
+                Err(self.invalid_credentials(start).await)
+            }
+            Err(Failure::Broken(e)) => Err(broken(&e)),
+        }
+    }
+
+    /// A portal login whose first factor is the Kerberos ticket `token`
+    /// (`Authorization: Negotiate`, ADR-0021): the ticket names
+    /// `source/identifier`, then the login goes on as for a password
+    /// (directory read without a bind, TOTP). Returns the answer token to
+    /// send back. A refused ticket is `AUTH-E001` after the refusal floor,
+    /// its `KRB-E0nn` code in `login.refused`.
+    pub(crate) async fn negotiate(
+        &self,
+        token: &[u8],
+        totp: &SecretString,
+        opening: Opening,
+        peer: SocketAddr,
+        start: tokio::time::Instant,
+    ) -> Result<(Opened, Option<Vec<u8>>), ApiError> {
+        let channel = opening.channel();
+        let realms = self
+            .identity
+            .as_ref()
+            .map_or(&[][..], |i| i.directories().kerberos());
+        let negotiated = match crate::identity::kerberos::negotiate(realms, token, unix_now()) {
+            Ok(n) => n,
+            Err(e) => {
+                self.refused(Cause::Kerberos(e.code()), None, ("", peer, channel), false);
+                return Err(self.invalid_credentials(start).await);
+            }
+        };
+        let opening = match opening {
+            Opening::Web {
+                cookie_sha256,
+                source,
+                session_secs,
+                ..
+            } => Opening::Web {
+                cookie_sha256,
+                source,
+                session_secs,
+                kerberos: Some(KerberosLogin {
+                    principal: negotiated.principal,
+                    enctype: negotiated.enctype,
+                }),
+            },
+            other => other,
+        };
+        let opened = self
+            .authenticate(
+                &negotiated.username,
+                FirstFactor::Kerberos,
+                SecondProof::Totp(totp),
+                opening,
+                peer,
+                start,
+            )
+            .await?;
+        Ok((opened, negotiated.response))
+    }
+
+    /// The pool of the store.
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// The recorder of the audit chain.
+    pub(crate) fn recorder(&self) -> &Arc<Recorder> {
+        &self.recorder
+    }
+}
+
 impl Authenticator for PgAuthenticator {
+    async fn device_authorize(
+        &self,
+        request: DeviceAuthorizeRequest,
+        peer: SocketAddr,
+    ) -> Result<DeviceAuthorizeResponse, ApiError> {
+        self.device_start(request, peer).await
+    }
+
+    async fn device_token(
+        &self,
+        request: DeviceTokenRequest,
+        peer: SocketAddr,
+    ) -> Result<LoginResponse, ApiError> {
+        self.device_poll(request, peer).await
+    }
+
     async fn login(
         &self,
         request: LoginRequest,
@@ -757,18 +1587,27 @@ impl Authenticator for PgAuthenticator {
                 "clé publique refusée : point P-256 non compressé attendu",
             ));
         };
-        let name = request.username.clone();
-        match self.decide(request, public, peer).await {
-            Ok(response) => Ok(response),
-            Err(Failure::Refused(cause, user)) => {
-                self.refused(cause, user, &name, peer, false);
-                Err(self.invalid_credentials(start).await)
-            }
-            Err(Failure::Recorded(cause, user)) => {
-                self.refused(cause, Some(user), &name, peer, true);
-                Err(self.invalid_credentials(start).await)
-            }
-            Err(Failure::Broken(e)) => Err(broken(&e)),
+        let LoginRequest {
+            username,
+            password,
+            totp,
+            ttl_secs,
+            ..
+        } = request;
+        let opening = Opening::Cli { public, ttl_secs };
+        match self
+            .authenticate(
+                &username,
+                FirstFactor::Password(password),
+                SecondProof::Totp(&totp),
+                opening,
+                peer,
+                start,
+            )
+            .await?
+        {
+            Opened::Cli(response) => Ok(response),
+            Opened::Web => Err(ApiError::unavailable()),
         }
     }
 
@@ -788,5 +1627,65 @@ impl Authenticator for PgAuthenticator {
             "déconnexion refusée"
         );
         Err(self.invalid_credentials(start).await)
+    }
+
+    async fn ssh_hosts(
+        &self,
+        request: SshHostsRequest,
+        peer: SocketAddr,
+    ) -> Result<SshHostsResponse, ApiError> {
+        let start = tokio::time::Instant::now();
+        let (cause, user) = match self.list_hosts(&request).await {
+            Ok(response) => return Ok(response),
+            Err(Failure::Broken(e)) => return Err(broken(&e)),
+            Err(Failure::Refused(cause, user)) => (cause, user),
+            Err(Failure::Recorded(cause, user)) => (cause, Some(user)),
+        };
+        tracing::info!(
+            event = "login.ssh_hosts_refused",
+            user = ?user.map(|u| u.to_string()),
+            reason = cause.as_str(),
+            client_addr = %peer,
+            "liste des accès SSH refusée"
+        );
+        Err(self.invalid_credentials(start).await)
+    }
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::{bastion_host, host_matches};
+
+    #[test]
+    fn host_patterns_match_as_openssh() {
+        for (pattern, name, expected) in [
+            ("bastion.corp", "bastion.corp", true),
+            ("bastion.corp", "BASTION.corp", true),
+            ("*.corp", "bastion.corp", true),
+            ("*.corp", "corp", false),
+            ("bastion?.corp", "bastion1.corp", true),
+            ("bastion?.corp", "bastion.corp", false),
+            ("b*n*.corp", "bastion.corp", true),
+            ("bastion", "bastion.corp", false),
+        ] {
+            assert_eq!(
+                host_matches(pattern.as_bytes(), name.as_bytes()),
+                expected,
+                "{pattern} {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_bastion_host_is_a_covered_name_of_the_group() {
+        let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let group = names(&["gw*.corp", "gw1.other", "gw1.corp"]);
+        assert_eq!(bastion_host(&group, &names(&["*.corp"])), Some("gw1.corp"));
+        assert_eq!(
+            bastion_host(&group, &names(&["gw1.other"])),
+            Some("gw1.other")
+        );
+        assert_eq!(bastion_host(&group, &names(&["*.example"])), None);
+        assert_eq!(bastion_host(&[], &names(&["*.corp"])), None);
     }
 }

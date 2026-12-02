@@ -15,8 +15,10 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
+use ostena_common::api::device::{DEVICE_AUTHORIZE_PATH, DEVICE_TOKEN_PATH};
 use ostena_common::api::login::{
     ErrorResponse, LOGIN_PATH, LOGOUT_PATH, LoginRequest, LoginResponse, LogoutRequest,
+    SshHostsRequest, SshHostsResponse,
 };
 use ostena_core::api::{ApiError, Authenticator, Limits, LoginListener};
 use ostena_crypto::pki::testing::TestPki;
@@ -75,6 +77,22 @@ impl Authenticator for Stub {
     async fn logout(&self, request: LogoutRequest, _peer: SocketAddr) -> Result<(), ApiError> {
         self.logouts.lock().unwrap().push(request.login_session);
         Ok(())
+    }
+
+    async fn ssh_hosts(
+        &self,
+        request: SshHostsRequest,
+        _peer: SocketAddr,
+    ) -> Result<SshHostsResponse, ApiError> {
+        self.logouts
+            .lock()
+            .unwrap()
+            .push(format!("hosts {}", request.login_session));
+        Ok(SshHostsResponse {
+            protocol: 1,
+            ssh_port: 2222,
+            accesses: Vec::new(),
+        })
     }
 }
 
@@ -349,6 +367,36 @@ fn attempts_are_limited_per_address() {
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(code(&body), "AUTH-E002");
         assert_eq!(f.stub.seen.lock().unwrap().len(), 2);
+        // A device authorization request counts as an attempt; a poll does
+        // not (its code is 256 random bits and the core imposes the
+        // interval): it reaches the authenticator, here without a portal.
+        let (status, body) = send(
+            addr,
+            &root,
+            "POST",
+            DEVICE_AUTHORIZE_PATH,
+            JSON,
+            format!(r#"{{"protocol":1,"p256_public":"{KEY}"}}"#).into_bytes(),
+        )
+        .await;
+        assert_eq!(
+            (status, code(&body)),
+            (StatusCode::TOO_MANY_REQUESTS, "AUTH-E002".into())
+        );
+        let poll = format!(r#"{{"protocol":1,"device_code":"{}"}}"#, "d".repeat(43));
+        let (status, body) = send(
+            addr,
+            &root,
+            "POST",
+            DEVICE_TOKEN_PATH,
+            JSON,
+            poll.into_bytes(),
+        )
+        .await;
+        assert_eq!(
+            (status, code(&body)),
+            (StatusCode::SERVICE_UNAVAILABLE, "AUTH-E006".into())
+        );
     });
 }
 

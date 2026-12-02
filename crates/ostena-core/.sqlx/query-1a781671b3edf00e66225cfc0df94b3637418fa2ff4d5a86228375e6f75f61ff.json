@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM federated_replay WHERE source = $1 AND expires_at < $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1a781671b3edf00e66225cfc0df94b3637418fa2ff4d5a86228375e6f75f61ff"
+}

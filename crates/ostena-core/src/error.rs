@@ -52,6 +52,38 @@ pub enum CoreError {
     /// the inventory (ADR-0014).
     #[error("[CORE-E012] demande refusée : {0}")]
     Invalid(String),
+    /// The roles of the database are missing or wrongly assigned: a login
+    /// role cannot take its group role, or the service role owns the
+    /// schema (ADR-0011, separate roles).
+    #[error(
+        "[CORE-E013] rôles de la base absents ou mal attribués : {0} ; voir `ostena core db \
+         init` (docs/exploitation/core-installation.md)"
+    )]
+    Roles(String),
+    /// In production, the login roles weaken the separation: the service
+    /// role is a superuser, may take the owner role or create roles, or is
+    /// also the migration role (ADR-0011). Tolerated and logged in
+    /// development only.
+    #[error(
+        "[CORE-E014] séparation des rôles de la base affaiblie, refusée en production : {0} ; \
+         voir docs/exploitation/core-installation.md"
+    )]
+    RolesWeak(String),
+    /// An identity source cannot be read: no server answers, its TLS or
+    /// its service account is refused, a search fails (ADR-0021). The
+    /// message starts with the `IDN-` code of the cause.
+    #[error("[CORE-E015] source d'identités inutilisable : {0}")]
+    Directory(String),
+    /// The access policy cannot be compiled or installed, or a rule of the
+    /// separate administration roles is broken (ADR-0022): the code is the
+    /// one of the decision point (`POL-E004` to `POL-E006`).
+    #[error("[{code}] {message}")]
+    Policy {
+        /// Stable code of the decision point.
+        code: &'static str,
+        /// Explanation.
+        message: String,
+    },
 }
 
 impl CoreError {
@@ -70,6 +102,19 @@ impl CoreError {
             Self::AuditWrite(_) => "CORE-E010",
             Self::AuditChain(_) => "CORE-E011",
             Self::Invalid(_) => "CORE-E012",
+            Self::Roles(_) => "CORE-E013",
+            Self::RolesWeak(_) => "CORE-E014",
+            Self::Directory(_) => "CORE-E015",
+            Self::Policy { code, .. } => code,
+        }
+    }
+}
+
+impl From<ostena_policy::PolicyError> for CoreError {
+    fn from(e: ostena_policy::PolicyError) -> Self {
+        Self::Policy {
+            code: e.code().as_str(),
+            message: e.to_string(),
         }
     }
 }
@@ -99,11 +144,20 @@ mod tests {
             CoreError::AuditWrite("x".into()),
             CoreError::AuditChain("x".into()),
             CoreError::Invalid("x".into()),
+            CoreError::Roles("x".into()),
+            CoreError::RolesWeak("x".into()),
+            CoreError::Directory("x".into()),
         ];
         for (i, e) in samples.iter().enumerate() {
             let code = format!("CORE-E{:03}", i + 1);
             assert_eq!(e.code(), code);
             assert!(e.to_string().starts_with(&format!("[{code}]")), "{e}");
         }
+        let policy = CoreError::from(ostena_policy::PolicyError::Stale {
+            installed: 2,
+            offered: 1,
+        });
+        assert_eq!(policy.code(), "POL-E005");
+        assert!(policy.to_string().starts_with("[POL-E005]"), "{policy}");
     }
 }

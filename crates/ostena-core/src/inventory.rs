@@ -8,15 +8,28 @@
 //! user, as for the agent commands.
 
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
+use ostena_common::api::portal::{RdpMode, ResourceRdp, is_sha256_hex};
+use ostena_common::api::web::Role;
 use ostena_common::config::Mode;
 use ostena_common::config::scope::PolicySpec;
 use ostena_crypto::p256::VerifyingKey;
+use ostena_policy::roles::Separation;
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
 
 use crate::audit::{self, Tx};
 use crate::error::CoreError;
+use crate::functions::Functions;
 use crate::store::{Notice, i64_of, notify_audit, notify_notice, truncate, unix_now, uuid};
+
+mod rules;
+
+pub use rules::{
+    NewRule, RuleEffect, RuleRow, RuleSubject, RuleTarget, add_account_group_member,
+    add_account_group_member_by, create_account_group, create_account_group_by, create_rule,
+    list_account_groups, list_rules, remove_account_group_member, remove_account_group_member_by,
+    revoke_rule,
+};
 
 /// Longest validity of a right, seconds (366 days).
 pub const MAX_RIGHT_SECS: u64 = 366 * 86_400;
@@ -31,6 +44,35 @@ fn invalid(message: impl Into<String>) -> CoreError {
 
 fn admin_event(kind: EventKind, actor: String) -> Event {
     Event::new(kind, Outcome::Success, ActorKind::Admin, actor)
+}
+
+/// Who makes a change of the inventory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admin {
+    /// An administration command: the database user is the actor.
+    Database,
+    /// A user of the portal with the role `admin` (ADR-0020, PR 16): the
+    /// actor is `user:<id>`, and the record carries `channel = web`.
+    Portal(Uuid),
+}
+
+impl Admin {
+    /// The actor of the record and of the `created_by` columns.
+    async fn actor(self, tx: &mut Tx<'_>) -> Result<String, CoreError> {
+        match self {
+            Self::Database => audit::admin_actor(tx).await,
+            Self::Portal(user) => Ok(format!("user:{user}")),
+        }
+    }
+
+    /// The record of a change made by `self` as `actor`.
+    fn event(self, kind: EventKind, actor: String) -> Event {
+        let event = admin_event(kind, actor);
+        match self {
+            Self::Database => event,
+            Self::Portal(_) => event.text(field::CHANNEL, "web"),
+        }
+    }
 }
 
 fn new_id() -> Result<Uuid, CoreError> {
@@ -452,6 +494,115 @@ pub async fn disable_user(pool: &PgPool, name: &str) -> Result<usize, CoreError>
     Ok(sessions.len())
 }
 
+/// Gives `role` to the user `name` (portal, ADR-0020). Giving a role the
+/// user has changes nothing. Returns whether it was given now. A role
+/// incompatible with one the user holds is refused under strict
+/// `separation` (ADR-0022).
+///
+/// # Errors
+///
+/// [`CoreError::NotFound`], [`CoreError::Policy`] (`POL-E006`),
+/// [`CoreError::AuditWrite`], [`CoreError::Database`].
+pub async fn grant_role(
+    pool: &PgPool,
+    name: &str,
+    role: Role,
+    separation: Separation,
+) -> Result<bool, CoreError> {
+    let mut tx = pool.begin().await?;
+    let actor = audit::admin_actor(&mut tx).await?;
+    let id = user_id(&mut tx, name).await?;
+    // Separate administration roles (ADR-0022), `POL-E006`.
+    crate::policy::check_role_grant(&mut tx, id, role.as_str(), separation).await?;
+    let granted = sqlx::query!(
+        "INSERT INTO user_role (user_id, role, granted_by) VALUES ($1::text::uuid, $2, $3)
+         ON CONFLICT DO NOTHING",
+        id.to_string(),
+        role.as_str(),
+        actor,
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if !granted {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    let event = admin_event(EventKind::UserRoleGranted, actor)
+        .uuid(field::USER_ID, id.to_bytes())
+        .text(field::NAME, name)
+        .text(field::ROLE, role.as_str());
+    commit_granting(tx, event).await?;
+    tracing::info!(event = "user.role_granted", user = %id, role = role.as_str());
+    Ok(true)
+}
+
+/// Takes `role` from the user `name`; the browser sessions open see it at
+/// their next request. Returns whether the user had it.
+///
+/// # Errors
+///
+/// [`CoreError::NotFound`], [`CoreError::Database`].
+pub async fn revoke_role(pool: &PgPool, name: &str, role: Role) -> Result<bool, CoreError> {
+    let mut tx = pool.begin().await?;
+    let actor = audit::admin_actor(&mut tx).await?;
+    let id = user_id(&mut tx, name).await?;
+    let removed = sqlx::query!(
+        "DELETE FROM user_role WHERE user_id = $1::text::uuid AND role = $2",
+        id.to_string(),
+        role.as_str(),
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if !removed {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    notify_audit(&mut tx).await?;
+    // Protective, last statement before the commit.
+    audit::append_protective(
+        &mut tx,
+        admin_event(EventKind::UserRoleRevoked, actor)
+            .uuid(field::USER_ID, id.to_bytes())
+            .text(field::NAME, name)
+            .text(field::ROLE, role.as_str()),
+    )
+    .await;
+    tx.commit().await?;
+    tracing::warn!(event = "user.role_revoked", user = %id, role = role.as_str());
+    Ok(true)
+}
+
+/// The roles of the user `name`, sorted.
+///
+/// # Errors
+///
+/// [`CoreError::Database`].
+pub async fn user_roles(pool: &PgPool, name: &str) -> Result<Vec<Role>, CoreError> {
+    let rows = sqlx::query_scalar!(
+        "SELECT r.role FROM user_role r JOIN app_user u ON u.id = r.user_id
+         WHERE u.name = $1 ORDER BY r.role",
+        name,
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().filter_map(|r| Role::parse(r)).collect())
+}
+
+async fn user_id(tx: &mut Tx<'_>, name: &str) -> Result<Uuid, CoreError> {
+    let id = sqlx::query_scalar!(
+        r#"SELECT id::text AS "id!" FROM app_user WHERE name = $1"#,
+        name
+    )
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| CoreError::NotFound(format!("utilisateur {name}")))?;
+    uuid(&id)
+}
+
 // ------------------------------------------------------------- resources
 
 /// The pinned host key of a target, from its OpenSSH public key line (the
@@ -475,14 +626,91 @@ pub struct ResourceRow {
     pub name: String,
     /// Target host.
     pub host: String,
-    /// Target port.
+    /// Target port (SSH).
     pub port: u16,
     /// Name of its gateway group.
     pub group: String,
     /// Its SSH host key is pinned.
     pub host_key_pinned: bool,
+    /// Its RDP settings, when it is served by RDP (ADR-0019).
+    pub rdp: Option<ResourceRdp>,
     /// Its accounts, by name.
     pub accounts: Vec<String>,
+}
+
+/// The RDP settings of a resource (ADR-0019), checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RdpSettings {
+    /// RDP port.
+    pub port: u16,
+    /// DNS name of the target.
+    pub target_name: Option<String>,
+    /// Pinned SHA-256 of the DER certificate of the target.
+    pub certificate_sha256: Option<[u8; 32]>,
+    /// Authentication mode.
+    pub mode: RdpMode,
+}
+
+impl RdpSettings {
+    /// The settings of `rdp`, checked.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Invalid`].
+    pub fn of(rdp: &ResourceRdp) -> Result<Self, CoreError> {
+        rdp.check()
+            .map_err(|e| invalid(format!("réglages RDP : {e}")))?;
+        let certificate_sha256 = match &rdp.certificate_sha256 {
+            None => None,
+            Some(hex) => Some(sha256_of_hex(hex).ok_or_else(|| {
+                invalid("empreinte du certificat : SHA-256 en hexadécimal minuscule attendu")
+            })?),
+        };
+        Ok(Self {
+            port: rdp.port,
+            target_name: rdp.target_name.clone(),
+            certificate_sha256,
+            mode: rdp.mode,
+        })
+    }
+}
+
+/// 32 bytes from 64 lower-case hexadecimal characters.
+fn sha256_of_hex(hex: &str) -> Option<[u8; 32]> {
+    if !is_sha256_hex(hex) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (byte, pair) in out.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Lower-case hexadecimal of a SHA-256.
+fn hex_of(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::with_capacity(64), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+/// A new resource: its SSH host key, its RDP settings, or both.
+#[derive(Debug, Clone, Copy)]
+pub struct NewTarget<'a> {
+    /// Name, as users type it.
+    pub name: &'a str,
+    /// Target host.
+    pub host: &'a str,
+    /// SSH port.
+    pub port: u16,
+    /// Gateway group.
+    pub group: &'a str,
+    /// The pinned SSH host key of the target.
+    pub ssh_host_key: Option<&'a VerifyingKey>,
+    /// The RDP settings of the target.
+    pub rdp: Option<&'a RdpSettings>,
 }
 
 /// Adds a resource reached through the agents of the group `group`, with
@@ -501,40 +729,97 @@ pub async fn add_resource(
     group: &str,
     ssh_host_key: &VerifyingKey,
 ) -> Result<Uuid, CoreError> {
+    add_resource_by(
+        pool,
+        Admin::Database,
+        &NewTarget {
+            name,
+            host,
+            port,
+            group,
+            ssh_host_key: Some(ssh_host_key),
+            rdp: None,
+        },
+    )
+    .await
+}
+
+/// Adds `target`, made by `by`: with its SSH host key, its RDP settings
+/// (ADR-0019), or both.
+///
+/// # Errors
+///
+/// As [`add_resource`]; [`CoreError::Invalid`] without SSH host key nor RDP
+/// settings.
+pub async fn add_resource_by(
+    pool: &PgPool,
+    by: Admin,
+    target: &NewTarget<'_>,
+) -> Result<Uuid, CoreError> {
+    let NewTarget {
+        name,
+        host,
+        port,
+        group,
+        ssh_host_key,
+        rdp,
+    } = *target;
     if !is_resource_name(name) {
         return Err(invalid(
             "nom de ressource : [a-z0-9][a-z0-9.-]{0,62} attendu",
         ));
     }
     ostena_scope::parse_host(host).map_err(|e| invalid(format!("hôte : {e}")))?;
-    if port == 0 {
+    if port == 0 || rdp.is_some_and(|r| r.port == 0) {
         return Err(invalid("port nul"));
+    }
+    if ssh_host_key.is_none() && rdp.is_none() {
+        return Err(invalid(
+            "une ressource a une clé d'hôte SSH, des réglages RDP, ou les deux",
+        ));
     }
     let id = new_id()?;
     let mut tx = pool.begin().await?;
-    let actor = audit::admin_actor(&mut tx).await?;
+    let actor = by.actor(&mut tx).await?;
     let group_id = group_id(&mut tx, group).await?;
     sqlx::query!(
-        "INSERT INTO resource (id, name, host, port, ssh_host_p256_public, gateway_group)
-         VALUES ($1::text::uuid, $2, $3, $4, $5, $6::text::uuid)",
+        "INSERT INTO resource (id, name, host, port, ssh_host_p256_public, gateway_group,
+                               rdp_port, rdp_target_name, rdp_certificate_sha256, rdp_mode)
+         VALUES ($1::text::uuid, $2, $3, $4, $5, $6::text::uuid, $7, $8, $9, $10)",
         id.to_string(),
         name,
         host,
         i32::from(port),
-        &ssh_host_key.to_bytes()[..],
+        ssh_host_key.map(|k| k.to_bytes().to_vec()),
         group_id.to_string(),
+        rdp.map(|r| i32::from(r.port)),
+        rdp.and_then(|r| r.target_name.as_deref()),
+        rdp.and_then(|r| r.certificate_sha256).map(|c| c.to_vec()),
+        rdp.map(|r| r.mode.as_str()),
     )
     .execute(&mut *tx)
     .await
     .map_err(unique("cette ressource"))?;
-    let event = admin_event(EventKind::ResourceCreated, actor)
+    let mut event = by
+        .event(EventKind::ResourceCreated, actor)
         .uuid(field::RESOURCE_ID, id.to_bytes())
         .text(field::NAME, name)
         .text(field::HOST, truncate(host))
         .u64(field::PORT, u64::from(port))
         .uuid(field::GROUP_ID, group_id.to_bytes());
+    if let Some(rdp) = rdp {
+        event = event
+            .u64(field::RDP_PORT, u64::from(rdp.port))
+            .text(field::RDP_MODE, rdp.mode.as_str());
+        if let Some(name) = &rdp.target_name {
+            event = event.text(field::RDP_TARGET_NAME, truncate(name));
+        }
+        if let Some(fp) = rdp.certificate_sha256 {
+            event = event.bytes(field::CERTIFICATE_SHA256, fp);
+        }
+    }
     commit_granting(tx, event).await?;
-    tracing::info!(event = "resource.created", resource = %id, name);
+    tracing::info!(event = "resource.created", resource = %id, name, rdp = rdp.is_some());
     Ok(id)
 }
 
@@ -545,6 +830,20 @@ pub async fn add_resource(
 /// [`CoreError::Invalid`], [`CoreError::NotFound`],
 /// [`CoreError::AuditWrite`].
 pub async fn add_account(pool: &PgPool, resource: &str, account: &str) -> Result<Uuid, CoreError> {
+    add_account_by(pool, Admin::Database, resource, account).await
+}
+
+/// [`add_account`], made by `by`.
+///
+/// # Errors
+///
+/// As [`add_account`].
+pub async fn add_account_by(
+    pool: &PgPool,
+    by: Admin,
+    resource: &str,
+    account: &str,
+) -> Result<Uuid, CoreError> {
     if !is_account(account) {
         return Err(invalid(
             "compte : 1 à 256 octets, sans caractère de contrôle ni espace au bord",
@@ -552,7 +851,7 @@ pub async fn add_account(pool: &PgPool, resource: &str, account: &str) -> Result
     }
     let id = new_id()?;
     let mut tx = pool.begin().await?;
-    let actor = audit::admin_actor(&mut tx).await?;
+    let actor = by.actor(&mut tx).await?;
     let resource_id = sqlx::query_scalar!(
         r#"SELECT id::text AS "id!" FROM resource WHERE name = $1 AND disabled_at IS NULL"#,
         resource
@@ -570,7 +869,8 @@ pub async fn add_account(pool: &PgPool, resource: &str, account: &str) -> Result
     .execute(&mut *tx)
     .await
     .map_err(unique("ce compte"))?;
-    let event = admin_event(EventKind::TargetAccountCreated, actor)
+    let event = by
+        .event(EventKind::TargetAccountCreated, actor)
         .uuid(field::ACCOUNT_ID, id.to_bytes())
         .uuid(field::RESOURCE_ID, uuid(&resource_id)?.to_bytes())
         .text(field::ACCOUNT, truncate(account));
@@ -587,6 +887,7 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
     let rows = sqlx::query!(
         r#"SELECT r.id::text AS "id!", r.name, r.host, r.port, g.name AS "group!",
                   r.ssh_host_p256_public IS NOT NULL AS "pinned!",
+                  r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,
                   coalesce(array_agg(a.name ORDER BY a.name)
                            FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),
                            '{}') AS "accounts!"
@@ -606,6 +907,15 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                 port: u16::try_from(r.port).unwrap_or(0),
                 group: r.group,
                 host_key_pinned: r.pinned,
+                rdp: match (r.rdp_port, r.rdp_mode.as_deref().and_then(RdpMode::parse)) {
+                    (Some(port), Some(mode)) => Some(ResourceRdp {
+                        port: u16::try_from(port).unwrap_or(0),
+                        target_name: r.rdp_target_name,
+                        certificate_sha256: r.rdp_certificate_sha256.as_deref().map(hex_of),
+                        mode,
+                    }),
+                    _ => None,
+                },
                 accounts: r.accounts,
             })
         })
@@ -631,13 +941,16 @@ pub struct RightRow {
     pub valid_until: u64,
     /// Longest session, seconds.
     pub max_session_secs: u32,
+    /// Functions beyond the terminal and the commands.
+    pub functions: Functions,
     /// Revoked.
     pub revoked: bool,
 }
 
 /// Grants `user` SSH access to `account@resource` until `valid_until`
 /// (Unix seconds, at most 366 days ahead), sessions of at most
-/// `max_session_secs` (60 to 43 200).
+/// `max_session_secs` (60 to 43 200), with `functions` beyond the terminal
+/// and the commands (none by default: ADR-0010).
 ///
 /// # Errors
 ///
@@ -650,6 +963,7 @@ pub async fn grant_right(
     account: &str,
     valid_until: u64,
     max_session_secs: u32,
+    functions: Functions,
 ) -> Result<Uuid, CoreError> {
     let now = unix_now();
     if valid_until <= now || valid_until > now + MAX_RIGHT_SECS {
@@ -681,8 +995,8 @@ pub async fn grant_right(
     .ok_or_else(|| CoreError::NotFound(format!("compte {account}@{resource}")))?;
     sqlx::query!(
         "INSERT INTO access_right (id, user_id, account_id, protocol, valid_from, valid_until,
-                                   max_session_secs, created_by)
-         VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, 'ssh', $4, $5, $6, $7)",
+                                   max_session_secs, created_by, functions)
+         VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, 'ssh', $4, $5, $6, $7, $8)",
         id.to_string(),
         user_id,
         account_id,
@@ -690,6 +1004,7 @@ pub async fn grant_right(
         i64_of(valid_until),
         i32::try_from(max_session_secs).unwrap_or(i32::MAX),
         actor,
+        &functions.names(),
     )
     .execute(&mut *tx)
     .await?;
@@ -699,9 +1014,19 @@ pub async fn grant_right(
         .uuid(field::ACCOUNT_ID, uuid(&account_id)?.to_bytes())
         .text(field::PROTOCOL, "ssh")
         .u64(field::VALID_UNTIL, valid_until)
-        .u64(field::MAX_SESSION_SECS, u64::from(max_session_secs));
+        .u64(field::MAX_SESSION_SECS, u64::from(max_session_secs))
+        .text(field::FUNCTIONS, functions.label());
+    // The core reloads its access policy (ADR-0022).
+    notify_notice(&mut tx, &Notice::Policy).await?;
     commit_granting(tx, event).await?;
-    tracing::info!(event = "right.granted", right = %id, user, resource, account);
+    tracing::info!(
+        event = "right.granted",
+        right = %id,
+        user,
+        resource,
+        account,
+        functions = %functions.label()
+    );
     Ok(id)
 }
 
@@ -739,6 +1064,7 @@ pub async fn revoke_right(pool: &PgPool, right: Uuid) -> Result<(), CoreError> {
         };
     }
     notify_audit(&mut tx).await?;
+    notify_notice(&mut tx, &Notice::Policy).await?;
     // Protective, last statement before the commit.
     audit::append_protective(
         &mut tx,
@@ -759,7 +1085,7 @@ pub async fn list_rights(pool: &PgPool) -> Result<Vec<RightRow>, CoreError> {
     let rows = sqlx::query!(
         r#"SELECT ar.id::text AS "id!", u.name AS "user!", r.name AS "resource!",
                   a.name AS "account!", ar.protocol, ar.valid_until, ar.max_session_secs,
-                  ar.revoked_at IS NOT NULL AS "revoked!"
+                  ar.functions, ar.revoked_at IS NOT NULL AS "revoked!"
            FROM access_right ar JOIN app_user u ON u.id = ar.user_id
            JOIN target_account a ON a.id = ar.account_id JOIN resource r ON r.id = a.resource_id
            ORDER BY ar.created_at DESC, ar.id"#
@@ -776,6 +1102,7 @@ pub async fn list_rights(pool: &PgPool) -> Result<Vec<RightRow>, CoreError> {
                 protocol: r.protocol,
                 valid_until: u64::try_from(r.valid_until).unwrap_or(0),
                 max_session_secs: u32::try_from(r.max_session_secs).unwrap_or(0),
+                functions: Functions::from_stored(&r.functions),
                 revoked: r.revoked,
             })
         })

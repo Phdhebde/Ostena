@@ -62,8 +62,11 @@ pub enum AgentMessage {
         /// The grant, text form.
         grant: String,
     },
-    /// A session ended.
+    /// A session ended. Kept in the encrypted queue of the agent until the
+    /// core acknowledges it ([`CoreMessage::ReportAck`], ADR-0012).
     SessionClosed {
+        /// Identifies the report in the queue of the agent.
+        report_id: u64,
         /// Session (UUID).
         session_id: String,
         /// Why.
@@ -72,6 +75,24 @@ pub enum AgentMessage {
         bytes_to_target: u64,
         /// Bytes received from the target.
         bytes_from_target: u64,
+        /// When it ended, Unix seconds (clock of the agent): the report may
+        /// arrive later.
+        closed_at: u64,
+    },
+    /// Reports dropped because the queue of the agent was full, or lost
+    /// with an unreadable queue file (ADR-0012).
+    ReportsLost {
+        /// Identifies this notice in the queue of the agent.
+        report_id: u64,
+        /// Reports dropped (0 when unknown: unreadable queue).
+        count: u64,
+        /// First and last drop, Unix seconds (clock of the agent).
+        first_at: u64,
+        /// Last drop.
+        last_at: u64,
+        /// The queue file could not be read back: an unknown number of
+        /// reports was lost.
+        unreadable: bool,
     },
     /// Certificate renewal request (signed request, base64url).
     Renew {
@@ -190,6 +211,13 @@ pub enum CoreMessage {
         /// base64url): required for SSH, absent otherwise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_p256_public: Option<String>,
+        /// RDP parameters of the session (ADR-0019: account, DNS name of
+        /// the target, pinned fingerprint, mode, desktop size): a JSON
+        /// object, required for RDP, absent otherwise. Its fields are
+        /// checked by the RDP driver of the agent, which refuses unknown
+        /// ones.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rdp: Option<serde_json::Value>,
     },
     /// The session is refused.
     SessionRefused {
@@ -243,6 +271,13 @@ pub enum CoreMessage {
     LoginRevoked {
         /// The login session (UUID).
         login_session: String,
+    },
+    /// A report of the agent ([`AgentMessage::SessionClosed`],
+    /// [`AgentMessage::ReportsLost`]) is written: the agent drops it from
+    /// its queue.
+    ReportAck {
+        /// The report.
+        report_id: u64,
     },
 }
 
@@ -376,6 +411,14 @@ impl AgentMessage {
                 Ok(())
             }
             Self::Ping { .. } | Self::Pong { .. } => Ok(()),
+            Self::ReportsLost {
+                first_at, last_at, ..
+            } => {
+                if last_at < first_at {
+                    return Err(invalid("last_at antérieur à first_at"));
+                }
+                Ok(())
+            }
             Self::SessionRequest { grant, .. } => SignedGrant::from_text(grant)
                 .map(|_| ())
                 .map_err(|e| invalid(format!("grant : {e}"))),
@@ -448,6 +491,61 @@ impl GrantKey {
     }
 }
 
+/// Longest RDP parameters, serialized (a target profile and a licence
+/// included).
+pub const MAX_RDP_PARAMS: usize = 32 * 1024;
+
+/// What the core sends of an RDP session in `SessionParams.rdp`
+/// (ADR-0019): the driver of the Windows agent reads it as its
+/// `RdpSessionParams`, which also admits a profile and a licence the core
+/// does not keep yet. The core does not link the driver: this is its own
+/// form of the same JSON object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RdpTargetParams {
+    /// Account on the target: `user`, `DOMAIN\user` or `user@realm`.
+    pub account: String,
+    /// DNS name of the target, when the inventory has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
+    /// Pinned SHA-256 of the DER certificate of the target, lower-case hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_sha256: Option<String>,
+    /// Authentication mode.
+    pub mode: ostena_common::api::portal::RdpMode,
+    /// Desktop width asked by the portal.
+    pub width: u16,
+    /// Desktop height.
+    pub height: u16,
+}
+
+impl RdpTargetParams {
+    /// The JSON object of `SessionParams.rdp`.
+    pub fn to_value(&self) -> serde_json::Value {
+        // A struct of strings and integers always serializes.
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+    }
+}
+
+/// The RDP parameters of session parameters: a bounded JSON object for RDP,
+/// nothing otherwise.
+fn rdp_session_fields(
+    protocol: SessionProtocol,
+    rdp: Option<&serde_json::Value>,
+) -> Result<(), TunnelError> {
+    match (protocol, rdp) {
+        (SessionProtocol::Rdp, Some(value @ serde_json::Value::Object(_))) => {
+            if serde_json::to_vec(value).map_or(true, |v| v.len() > MAX_RDP_PARAMS) {
+                return Err(invalid("paramètres RDP trop grands"));
+            }
+            Ok(())
+        }
+        (SessionProtocol::Rdp, _) => Err(invalid("rdp (objet) est requis pour RDP")),
+        (_, None) => Ok(()),
+        (_, Some(_)) => Err(invalid("rdp est réservé à RDP")),
+    }
+}
+
 impl CoreMessage {
     /// Checks every value. A policy is compiled as for production: the core
     /// cannot push floor exceptions or unjustified weakenings.
@@ -472,7 +570,7 @@ impl CoreMessage {
                 }
                 Ok(())
             }
-            Self::Ping { .. } | Self::Pong { .. } => Ok(()),
+            Self::Ping { .. } | Self::Pong { .. } | Self::ReportAck { .. } => Ok(()),
             Self::Policy { policy, .. } => {
                 if !policy.floor_exceptions.is_empty() {
                     return Err(invalid(
@@ -504,6 +602,7 @@ impl CoreMessage {
                 max_session_secs,
                 account: name,
                 target_p256_public,
+                rdp,
                 ..
             } => {
                 uuid("session_id", session_id)?;
@@ -511,7 +610,8 @@ impl CoreMessage {
                 if *port == 0 || *max_session_secs == 0 {
                     return Err(invalid("port ou durée de session nuls"));
                 }
-                ssh_session_fields(*protocol, name.as_deref(), target_p256_public.as_deref())
+                ssh_session_fields(*protocol, name.as_deref(), target_p256_public.as_deref())?;
+                rdp_session_fields(*protocol, rdp.as_ref())
             }
             Self::SessionRefused { code, message, .. } => {
                 if !is_code(code) {

@@ -21,10 +21,13 @@ pub const PROTOCOL: u16 = 1;
 pub const LOGIN_PATH: &str = "/v1/login";
 /// Path of the logout request.
 pub const LOGOUT_PATH: &str = "/v1/logout";
+/// Path of the list of the user's SSH accesses (`ostena config ssh`).
+pub const SSH_HOSTS_PATH: &str = "/v1/ssh-hosts";
 /// Largest body, in either direction.
 pub const MAX_BODY: usize = 16 * 1024;
-/// Longest user name, in bytes.
-pub const MAX_USERNAME: usize = 64;
+/// Longest user name, in bytes: a name of 64 bytes and a domain suffix
+/// (ADR-0021).
+pub const MAX_USERNAME: usize = 320;
 /// Longest password, in bytes (as `ostena_crypto::password`).
 pub const MAX_PASSWORD: usize = 1024;
 /// Longest TOTP field accepted by the parser; the code itself has 6 digits.
@@ -40,6 +43,12 @@ pub const MAX_SSH_LINE: usize = 8192;
 pub const MAX_MESSAGE: usize = 512;
 /// Most host patterns.
 pub const MAX_SSH_HOSTS: usize = 16;
+/// Largest body of an [`SshHostsResponse`].
+pub const MAX_HOSTS_BODY: usize = 256 * 1024;
+/// Most accesses in an [`SshHostsResponse`].
+pub const MAX_SSH_ACCESSES: usize = 512;
+/// Longest target account, in bytes (as the inventory).
+pub const MAX_ACCOUNT: usize = 256;
 
 /// Why a message is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -47,8 +56,9 @@ pub enum WireError {
     /// Not the expected JSON (syntax, unknown or missing field, type).
     #[error("message JSON invalide : {0}")]
     Json(String),
-    /// Body larger than [`MAX_BODY`].
-    #[error("message de plus de 16 Kio")]
+    /// Body larger than [`MAX_BODY`] ([`MAX_HOSTS_BODY`] for a list of
+    /// accesses).
+    #[error("message trop long")]
     TooLarge,
     /// Another protocol version.
     #[error("version de protocole {0} non prise en charge (attendu : 1)")]
@@ -58,15 +68,37 @@ pub enum WireError {
     Field(&'static str, &'static str),
 }
 
-/// A user name: `[a-z0-9._-]`, 1 to 64 bytes, starting with a letter or
-/// a digit.
+/// A login name in lower case (ADR-0021): `name`, `source/name` or
+/// `name@domain`, where `name` is `[a-z0-9][a-z0-9._-]{0,63}`, `source`
+/// `[a-z0-9][a-z0-9-]{0,31}` and `domain` `[a-z0-9.-]{1,253}`. Clients put
+/// what the user typed in lower case before sending it.
 pub fn is_username(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= MAX_USERNAME
-        && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && s.bytes().all(|b| {
-            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
-        })
+    fn name(s: &str) -> bool {
+        (1..=64).contains(&s.len())
+            && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && s.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+            })
+    }
+    if s.len() > MAX_USERNAME {
+        return false;
+    }
+    if let Some((source, rest)) = s.split_once('/') {
+        return (1..=32).contains(&source.len())
+            && source.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && source
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && name(rest);
+    }
+    if let Some((rest, domain)) = s.split_once('@') {
+        return name(rest)
+            && (1..=253).contains(&domain.len())
+            && domain
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'));
+    }
+    name(s)
 }
 
 /// A canonical UUID: 36 lower-case characters, `8-4-4-4-12`.
@@ -83,39 +115,66 @@ fn is_printable(s: &str) -> bool {
     s.bytes().all(|b| (0x20..0x7f).contains(&b))
 }
 
-fn is_base64url(s: &str) -> bool {
+pub(super) fn is_base64url(s: &str) -> bool {
     s.bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn secret_from_string<'de, D: Deserializer<'de>>(d: D) -> Result<SecretString, D::Error> {
+pub(super) fn secret_from_string<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<SecretString, D::Error> {
     let text = String::deserialize(d)?;
     Ok(SecretString::from(text))
 }
 
-fn secret_to_string<S: Serializer>(value: &SecretString, s: S) -> Result<S::Ok, S::Error> {
+pub(super) fn secret_to_string<S: Serializer>(
+    value: &SecretString,
+    s: S,
+) -> Result<S::Ok, S::Error> {
     // SECRET-EXPOSURE: written into the request body, sent over TLS once.
     #[expect(clippy::disallowed_methods)]
     let text = value.expose_secret();
     s.serialize_str(text)
 }
 
-fn secret_len(value: &SecretString) -> usize {
+pub(super) fn opt_secret_from_string<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<SecretString>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.map(SecretString::from))
+}
+
+// The signature `serialize_with` asks for.
+#[expect(clippy::ref_option)]
+pub(super) fn opt_secret_to_string<S: Serializer>(
+    value: &Option<SecretString>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(v) => secret_to_string(v, s),
+        None => s.serialize_none(),
+    }
+}
+
+pub(super) fn secret_len(value: &SecretString) -> usize {
     // SECRET-EXPOSURE: only the length is read.
     #[expect(clippy::disallowed_methods)]
     let len = value.expose_secret().len();
     len
 }
 
-fn parse_json<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, WireError> {
-    if body.len() > MAX_BODY {
+pub(super) fn parse_json<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, WireError> {
+    parse_json_within(body, MAX_BODY)
+}
+
+fn parse_json_within<'a, T: Deserialize<'a>>(body: &'a [u8], max: usize) -> Result<T, WireError> {
+    if body.len() > max {
         return Err(WireError::TooLarge);
     }
     let value: T = serde_json::from_slice(body).map_err(|e| WireError::Json(e.to_string()))?;
     Ok(value)
 }
 
-fn check_protocol(protocol: u16) -> Result<(), WireError> {
+pub(super) fn check_protocol(protocol: u16) -> Result<(), WireError> {
     if protocol == PROTOCOL {
         Ok(())
     } else {
@@ -350,6 +409,111 @@ impl LogoutRequest {
     }
 }
 
+/// Client → core: `POST /v1/ssh-hosts`, the accesses of the session's user.
+/// The same fields as a [`LogoutRequest`], signed by the session key under
+/// another domain ([`ssh_hosts_message`]): a logout cannot be replayed as a
+/// listing, nor the reverse.
+pub type SshHostsRequest = LogoutRequest;
+
+/// Domain separation of the listing signature.
+const SSH_HOSTS_DOMAIN: &[u8] = b"ostena-ssh-hosts-v1\0";
+
+/// The bytes signed by an [`SshHostsRequest`].
+pub fn ssh_hosts_message(login_session: &str, issued_at: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(SSH_HOSTS_DOMAIN.len() + 36 + 8);
+    out.extend_from_slice(SSH_HOSTS_DOMAIN);
+    out.extend_from_slice(login_session.as_bytes());
+    out.extend_from_slice(&issued_at.to_be_bytes());
+    out
+}
+
+/// Core → client: the SSH accesses the user holds now, to write `Host`
+/// aliases (`ostena config ssh`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshHostsResponse {
+    /// [`PROTOCOL`].
+    pub protocol: u16,
+    /// Port of the agents' SSH servers.
+    pub ssh_port: u16,
+    /// At most [`MAX_SSH_ACCESSES`], sorted by resource then account, each
+    /// pair once.
+    pub accesses: Vec<SshAccess>,
+}
+
+/// One account of one resource the user may reach.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshAccess {
+    /// The resource, as typed after the account (`[a-z0-9][a-z0-9.-]{0,62}`).
+    pub resource: String,
+    /// The account on the resource.
+    pub account: String,
+    /// The bastion host name to join it through (no pattern).
+    pub host: String,
+    /// End of the longest right, Unix seconds.
+    pub valid_until: u64,
+}
+
+/// A resource name, as the inventory stores it.
+pub fn is_resource(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 63
+        && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+}
+
+/// A target account, as the inventory stores it: 1 to 256 bytes, no
+/// control character, no space at either end.
+pub fn is_account(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_ACCOUNT
+        && !s.chars().any(char::is_control)
+        && !s.starts_with(char::is_whitespace)
+        && !s.ends_with(char::is_whitespace)
+}
+
+impl SshHostsResponse {
+    /// Parses and checks a response body (up to [`MAX_HOSTS_BODY`]).
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let response: Self = parse_json_within(body, MAX_HOSTS_BODY)?;
+        check_protocol(response.protocol)?;
+        if response.ssh_port == 0 {
+            return Err(WireError::Field("ssh_port", "port non nul attendu"));
+        }
+        if response.accesses.len() > MAX_SSH_ACCESSES {
+            return Err(WireError::Field("accesses", "512 accès au plus"));
+        }
+        for access in &response.accesses {
+            if !is_resource(&access.resource) {
+                return Err(WireError::Field("resource", "nom de ressource invalide"));
+            }
+            if !is_account(&access.account) {
+                return Err(WireError::Field("account", "compte invalide"));
+            }
+            if !is_host_pattern(&access.host) || access.host.contains(['*', '?']) {
+                return Err(WireError::Field("host", "nom d'hôte sans motif attendu"));
+            }
+        }
+        let sorted = response.accesses.windows(2).all(|w| {
+            (w[0].resource.as_str(), w[0].account.as_str())
+                < (w[1].resource.as_str(), w[1].account.as_str())
+        });
+        if !sorted {
+            return Err(WireError::Field(
+                "accesses",
+                "triés par ressource puis compte, sans doublon",
+            ));
+        }
+        Ok(response)
+    }
+}
+
 /// Core → client: a refusal, with its stable code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -396,6 +560,7 @@ impl ErrorResponse {
 ///
 /// When an accepted message does not round-trip: a finding.
 pub fn fuzz(data: &[u8]) {
+    super::device::fuzz(data);
     if let Ok(r) = LoginResponse::parse(data) {
         let again = serde_json::to_vec(&r).ok();
         assert_eq!(
@@ -407,6 +572,13 @@ pub fn fuzz(data: &[u8]) {
     if let Ok(r) = LogoutRequest::parse(data) {
         let again = serde_json::to_vec(&r).ok();
         assert_eq!(again.and_then(|b| LogoutRequest::parse(&b).ok()), Some(r));
+    }
+    if let Ok(r) = SshHostsResponse::parse(data) {
+        let again = serde_json::to_vec(&r).ok();
+        assert_eq!(
+            again.and_then(|b| SshHostsResponse::parse(&b).ok()),
+            Some(r)
+        );
     }
     if let Ok(r) = ErrorResponse::parse(data) {
         let again = serde_json::to_vec(&r).ok();

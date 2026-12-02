@@ -1,0 +1,761 @@
+//! Browser sessions of the portal (ADR-0020, § 3): the cookie, the decision
+//! on a presented session, and the store behind them.
+//!
+//! The cookie `__Host-ostena_session` holds 256 random bits drawn by
+//! `ostena-crypto`, in base64url; the store keeps only their SHA-256. The
+//! decision ([`decide`]) is pure: every store (PostgreSQL, the in-memory
+//! store of the tests) goes through it.
+
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hyper::header::{COOKIE, HeaderMap};
+use ostena_common::api::portal::{
+    AccessSessionList, AccountGroupMember, AccountRef, Catalog, Created, InventoryView,
+    NewAccountGroup, NewResource,
+};
+use ostena_common::api::web::{
+    AccessGrant, AccessRequest, LoginSessionList, NegotiateRequest, ProviderList,
+    ReauthenticateRequest, Role, SecondFactorRequest, SessionInfo, SessionRequest,
+};
+use ostena_common::api::webauthn::{
+    WebAuthnChallenge, WebAuthnCreation, WebAuthnCredentialItem, WebAuthnCredentialList,
+    WebAuthnRegistration,
+};
+use ostena_common::secret::SecretBytes;
+use ostena_tunnel::Uuid;
+use zeroize::Zeroizing;
+
+use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo};
+
+use super::WebError;
+use super::gateway::{GatewayStream, Relayed};
+use super::sso::{self, Callback, SamlPost};
+use crate::api::ApiError;
+
+/// A sealed recording served to the portal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingFile {
+    /// Its media type: `video/x-matroska` (RDP) or
+    /// `application/x-asciicast` (SSH).
+    pub content_type: &'static str,
+    /// The file, as sealed.
+    pub bytes: Vec<u8>,
+    /// The audit role was used: the session is not of the user.
+    pub by_audit: bool,
+}
+
+/// Name of the session cookie. The `__Host-` prefix makes the browser
+/// require `Secure`, `Path=/` and no `Domain`.
+pub const COOKIE_NAME: &str = "__Host-ostena_session";
+/// Random bits of a cookie value, in bytes.
+pub const COOKIE_BYTES: usize = 32;
+/// Length of a cookie value in base64url without padding.
+pub const COOKIE_LEN: usize = 43;
+/// Header of the background requests of the portal, which do not push the
+/// idle deadline back.
+pub const BACKGROUND_HEADER: &str = "x-ostena-background";
+/// Most seconds since the last authentication for a sensitive action.
+pub const REAUTH_SECS: u64 = 300;
+/// The last activity is written at most this often, in seconds: the idle
+/// deadline is exact to this much, never later.
+pub const TOUCH_SECS: u64 = 10;
+
+/// A new cookie value: its text for `Set-Cookie`, and the SHA-256 the
+/// store keeps.
+///
+/// # Errors
+///
+/// [`ApiError::unavailable`] if the random generator fails.
+pub fn new_cookie() -> Result<(Zeroizing<String>, [u8; 32]), ApiError> {
+    let raw = Zeroizing::new(
+        ostena_crypto::rand::array::<COOKIE_BYTES>().map_err(|_| ApiError::unavailable())?,
+    );
+    let text = Zeroizing::new(URL_SAFE_NO_PAD.encode(&raw[..]));
+    Ok((text, ostena_crypto::sha256::digest(&raw[..])))
+}
+
+/// The `Set-Cookie` value for `value`: session cookie (no expiry), sent
+/// only over TLS, never to scripts, never on cross-site requests.
+pub fn set_cookie(value: &str) -> String {
+    format!("{COOKIE_NAME}={value}; Path=/; Secure; HttpOnly; SameSite=Strict")
+}
+
+/// The `Set-Cookie` value that removes the cookie.
+pub fn clear_cookie() -> String {
+    format!("{COOKIE_NAME}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0")
+}
+
+/// The SHA-256 of the session cookie of `headers`, if exactly one is
+/// present and well formed (43 base64url characters, 32 bytes). Several
+/// cookies of that name are refused: the browser would not send two.
+pub fn presented(headers: &HeaderMap) -> Option<[u8; 32]> {
+    cookie_secret(headers, COOKIE_NAME).map(|raw| ostena_crypto::sha256::digest(&raw))
+}
+
+/// The 32 random bytes of the cookie `name` of `headers`, if exactly one is
+/// present and well formed (43 base64url characters).
+pub(crate) fn cookie_secret(headers: &HeaderMap, name: &str) -> Option<Zeroizing<Vec<u8>>> {
+    let mut found = None;
+    for header in headers.get_all(COOKIE) {
+        let text = header.to_str().ok()?;
+        for pair in text.split(';') {
+            let Some((key, value)) = pair.trim().split_once('=') else {
+                continue;
+            };
+            if key != name {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(value);
+        }
+    }
+    let value = found?;
+    if value.len() != COOKIE_LEN {
+        return None;
+    }
+    let raw = Zeroizing::new(URL_SAFE_NO_PAD.decode(value).ok()?);
+    (raw.len() == COOKIE_BYTES).then_some(raw)
+}
+
+/// A browser session as the store holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRecord {
+    /// Its login session.
+    pub login_session: Uuid,
+    /// The user.
+    pub user: Uuid,
+    /// The user name.
+    pub username: String,
+    /// The display name.
+    pub display_name: String,
+    /// The roles of the user, sorted.
+    pub roles: Vec<Role>,
+    /// The source it is bound to ([`crate::api::source_of`]).
+    pub source: IpAddr,
+    /// End whatever the activity, Unix seconds.
+    pub expires_at: u64,
+    /// Last authentication with both factors, Unix seconds.
+    pub authenticated_at: u64,
+    /// Last request that was not a background one, Unix seconds.
+    pub last_activity_at: u64,
+    /// The login session is revoked.
+    pub revoked: bool,
+    /// The user is active.
+    pub user_active: bool,
+    /// Opened by an identity provider, the second factor still due
+    /// (`WEB-E009` on every route but the current session, the logout and
+    /// the second factor).
+    pub second_factor_pending: bool,
+    /// The identity provider that opened the session, if any.
+    pub identity_source: Option<String>,
+    /// The subject at that provider (`sub`, `NameID`).
+    pub idp_subject: Option<String>,
+    /// The session at that provider (`sid`, `SessionIndex`), if given.
+    pub idp_session: Option<String>,
+}
+
+impl SessionRecord {
+    /// End without activity, at `idle_secs` after the last activity, never
+    /// after the absolute end.
+    pub fn idle_expires_at(&self, idle_secs: u64) -> u64 {
+        self.last_activity_at
+            .saturating_add(idle_secs)
+            .min(self.expires_at)
+    }
+
+    /// What `GET /api/v1/session` answers.
+    pub fn info(&self, idle_secs: u64) -> SessionInfo {
+        SessionInfo {
+            login_session: self.login_session.to_string(),
+            user: self.user.to_string(),
+            username: self.username.clone(),
+            display_name: self.display_name.clone(),
+            roles: self.roles.clone(),
+            authenticated_at: self.authenticated_at,
+            expires_at: self.expires_at,
+            idle_expires_at: self.idle_expires_at(idle_secs),
+            second_factor_pending: self.second_factor_pending,
+            identity_source: self.identity_source.clone(),
+        }
+    }
+}
+
+/// The decision on a presented session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Valid: the request goes on.
+    Valid,
+    /// Revoked, or its user disabled.
+    Revoked,
+    /// Past its absolute end.
+    Expired,
+    /// Presented from another source: it is revoked.
+    SourceChanged,
+    /// No activity for the idle time: it is revoked.
+    Idle,
+}
+
+/// Decides on `record` presented at `now` from `source`. The deadlines are
+/// the server's: nothing the browser keeps can push them back.
+pub fn decide(
+    record: &SessionRecord,
+    now: u64,
+    idle_secs: u64,
+    bind_source: bool,
+    source: IpAddr,
+) -> Verdict {
+    if record.revoked || !record.user_active {
+        Verdict::Revoked
+    } else if now >= record.expires_at {
+        Verdict::Expired
+    } else if bind_source && record.source != source {
+        Verdict::SourceChanged
+    } else if now >= record.idle_expires_at(idle_secs) {
+        Verdict::Idle
+    } else {
+        Verdict::Valid
+    }
+}
+
+/// Why the core ends a browser session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionEnd {
+    /// `DELETE /api/v1/session`.
+    Logout,
+    /// No activity for the idle time (`web_session.expired`).
+    Idle,
+    /// Presented from another source (`web_session.source_changed`).
+    SourceChanged,
+}
+
+/// `WAN-E006`: WebAuthn is not on in this store.
+fn webauthn_off() -> WebError {
+    WebError::refused(
+        hyper::StatusCode::CONFLICT,
+        "WAN-E006",
+        "WebAuthn n'est pas actif sur ce core",
+    )
+}
+
+/// A change of the inventory asked from the portal (ADR-0020, PR 16).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InventoryChange {
+    /// A resource.
+    Resource(NewResource),
+    /// An account of a resource.
+    Account(AccountRef),
+    /// A group of accounts.
+    AccountGroup(NewAccountGroup),
+    /// An account added to a group of accounts.
+    AddMember(AccountGroupMember),
+    /// An account removed from a group of accounts.
+    RemoveMember(AccountGroupMember),
+}
+
+/// The store of the browser sessions, and the authentication behind them.
+pub trait WebBackend: Send + Sync + 'static {
+    /// Checks the two factors of `request` and opens a browser session of
+    /// `session_secs` bound to `source`, whose cookie has the SHA-256
+    /// `cookie_sha256`. Every refusal is `AUTH-E001`.
+    fn open(
+        &self,
+        request: SessionRequest,
+        cookie_sha256: [u8; 32],
+        source: IpAddr,
+        session_secs: u64,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<SessionRecord, ApiError>> + Send;
+
+    /// Accepts the Kerberos ticket `token`, then checks the TOTP code of
+    /// `request` for the user it names, and opens a browser session as
+    /// [`Self::open`] does. Returns the answer token of the acceptor, if
+    /// any. Every refusal is `AUTH-E001`.
+    fn negotiate(
+        &self,
+        token: &[u8],
+        request: NegotiateRequest,
+        cookie_sha256: [u8; 32],
+        source: IpAddr,
+        session_secs: u64,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<(SessionRecord, Option<Vec<u8>>), ApiError>> + Send;
+
+    /// Checks the two factors of the user of `session` again and gives the
+    /// session the cookie `cookie_sha256`: the old value stops working.
+    fn reauthenticate(
+        &self,
+        session: &SessionRecord,
+        request: ReauthenticateRequest,
+        cookie_sha256: [u8; 32],
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<SessionRecord, ApiError>> + Send;
+
+    /// The session whose cookie has the SHA-256 `cookie_sha256`.
+    fn find(
+        &self,
+        cookie_sha256: [u8; 32],
+    ) -> impl Future<Output = Result<Option<SessionRecord>, ApiError>> + Send;
+
+    /// Records an activity of `session` at `now`.
+    fn touch(&self, session: Uuid, now: u64) -> impl Future<Output = Result<(), ApiError>> + Send;
+
+    /// `session`, whose user holds incompatible administration roles
+    /// (allowed by `core.admin.allow_role_cumulation`, ADR-0022), calls
+    /// `route` under `role`: recorded at best (`admin.role_cumulation_used`).
+    fn role_cumulation_used(
+        &self,
+        session: &SessionRecord,
+        role: Role,
+        route: &str,
+        peer: SocketAddr,
+    ) {
+        let _ = (session, role, route, peer);
+    }
+
+    /// Revokes `session` for `end`, seen from `peer`, with its audit record.
+    fn end(
+        &self,
+        session: &SessionRecord,
+        end: SessionEnd,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<(), ApiError>> + Send;
+
+    /// The open login sessions, most recent first.
+    fn login_sessions(&self) -> impl Future<Output = Result<LoginSessionList, ApiError>> + Send;
+
+    /// Revokes the login session `id` for `reason`, by the administrator
+    /// of `by`. `false` if there is no such session; revoking a revoked
+    /// one changes nothing.
+    fn revoke(
+        &self,
+        by: &SessionRecord,
+        id: Uuid,
+        reason: &str,
+    ) -> impl Future<Output = Result<bool, ApiError>> + Send;
+
+    /// Decides an access to `account@resource` for `session`, asked from
+    /// `peer` (`POST /api/v1/access`): a grant for the browser gateway. A
+    /// store without access decision refuses (`GTW-E003`).
+    fn grant_access(
+        &self,
+        session: &SessionRecord,
+        request: AccessRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<AccessGrant, WebError>> + Send {
+        let _ = (session, request, peer);
+        std::future::ready(Err(WebError::refused(
+            hyper::StatusCode::SERVICE_UNAVAILABLE,
+            crate::access::NO_AGENT,
+            crate::access::label(crate::access::NO_AGENT),
+        )))
+    }
+
+    /// The catalogue of the user of `session` (`GET /api/v1/catalog`): the
+    /// accounts and protocols the decision point allows now, narrowed by
+    /// `filter`. A store without access decision has none.
+    fn catalog(
+        &self,
+        session: &SessionRecord,
+        filter: Option<String>,
+    ) -> impl Future<Output = Result<Catalog, WebError>> + Send {
+        let _ = (session, filter);
+        std::future::ready(Ok(Catalog {
+            items: vec![],
+            truncated: false,
+            policy_version: 0,
+        }))
+    }
+
+    /// The sessions of the user of `session`, most recent first
+    /// (`GET /api/v1/access-sessions`).
+    fn access_sessions(
+        &self,
+        session: &SessionRecord,
+    ) -> impl Future<Output = Result<AccessSessionList, ApiError>> + Send {
+        let _ = session;
+        std::future::ready(Ok(AccessSessionList { sessions: vec![] }))
+    }
+
+    /// The sealed recording of session `id` (`GET
+    /// /api/v1/access-sessions/{id}/recording`, ADR-0023): of a session of
+    /// the user of `session`, or of any session for the audit role. It is
+    /// served once `recording.viewed` is written. A session unknown,
+    /// hidden, or without a sealed file is `WEB-E005` alike. A store
+    /// without recordings has none.
+    fn recording(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<RecordingFile, WebError>> + Send {
+        let _ = (session, id, peer);
+        std::future::ready(Err(super::recording_unknown()))
+    }
+
+    /// The minimal inventory (`GET /api/v1/admin/inventory`, role
+    /// `admin`). A store without inventory has an empty one.
+    fn inventory(&self) -> impl Future<Output = Result<InventoryView, WebError>> + Send {
+        std::future::ready(Ok(InventoryView {
+            gateway_groups: vec![],
+            resources: vec![],
+            account_groups: vec![],
+            truncated: false,
+        }))
+    }
+
+    /// Applies `change` to the inventory for the administrator of
+    /// `session`, recorded in the audit chain; the identifier of what was
+    /// created, if anything. A store without inventory refuses (`503`).
+    fn change_inventory(
+        &self,
+        session: &SessionRecord,
+        change: InventoryChange,
+    ) -> impl Future<Output = Result<Option<Created>, WebError>> + Send {
+        let _ = (session, change);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Opens the gateway session of `grant`, presented by `session` from
+    /// `peer` on the WebSocket `/api/v1/gateway`: the grant is checked and
+    /// marked presented, then the agent opens the session on a browser
+    /// stream of the tunnel. A store without access decision refuses
+    /// (`GTW-E003`).
+    fn open_gateway(
+        &self,
+        session: &SessionRecord,
+        grant: &str,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<GatewayStream, WebError>> + Send {
+        let _ = (session, grant, peer);
+        std::future::ready(Err(WebError::refused(
+            hyper::StatusCode::SERVICE_UNAVAILABLE,
+            crate::access::NO_AGENT,
+            crate::access::label(crate::access::NO_AGENT),
+        )))
+    }
+
+    /// Records the end of the gateway session `opened` (session, jti) of
+    /// `session`.
+    fn gateway_closed(
+        &self,
+        session: &SessionRecord,
+        peer: SocketAddr,
+        opened: (Uuid, Uuid),
+        ended: &Relayed,
+    ) -> impl Future<Output = ()> + Send {
+        let _ = (session, peer, opened, ended);
+        std::future::ready(())
+    }
+
+    /// The pending device authorization of `user_code` (as typed), for
+    /// `session` to confirm (`ostena login --device`). Unknown, expired or
+    /// decided: `404` `WEB-E005`.
+    fn device_lookup(
+        &self,
+        session: &SessionRecord,
+        user_code: &str,
+    ) -> impl Future<Output = Result<DeviceInfo, WebError>> + Send {
+        let _ = (session, user_code);
+        std::future::ready(Err(super::device_unknown()))
+    }
+
+    /// Approves or denies, as the user of `session` seen from `peer`, the
+    /// pending device authorization of `request`.
+    fn device_decide(
+        &self,
+        session: &SessionRecord,
+        request: &DeviceDecisionRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<DeviceInfo, WebError>> + Send {
+        let _ = (session, request, peer);
+        std::future::ready(Err(super::device_unknown()))
+    }
+
+    /// The identity providers offered on the login page, in the order of
+    /// the configuration.
+    fn sso_providers(&self) -> ProviderList {
+        ProviderList { providers: vec![] }
+    }
+
+    /// Starts a login at the provider `source` for the browser whose flow
+    /// cookie holds `browser`: the URL of the provider to send it to. A
+    /// store without providers refuses (`SSO-E001`).
+    fn sso_start(
+        &self,
+        source: &str,
+        browser: &SecretBytes,
+        origin: &str,
+    ) -> impl Future<Output = Result<String, WebError>> + Send {
+        let _ = (source, browser, origin);
+        std::future::ready(Err(sso::unknown_source()))
+    }
+
+    /// Starts a new authentication of the user of `session` at its own
+    /// provider (`WEB-E007` for a federated session): the URL of the
+    /// provider, and whether it is a SAML one (its flow cookie). The
+    /// callback then confirms that session instead of opening one. A store
+    /// without providers refuses (`SSO-E001`).
+    fn sso_reauthenticate(
+        &self,
+        session: &SessionRecord,
+        browser: &SecretBytes,
+        origin: &str,
+    ) -> impl Future<Output = Result<(String, bool), WebError>> + Send {
+        let _ = (session, browser, origin);
+        std::future::ready(Err(sso::unknown_source()))
+    }
+
+    /// Ends a login at a provider: the flow is consumed, the assertion
+    /// checked and applied, and a browser session opened, the second
+    /// factor still due unless the provider attests a strong
+    /// authentication.
+    fn sso_callback(
+        &self,
+        callback: Callback<'_>,
+    ) -> impl Future<Output = Result<SessionRecord, WebError>> + Send {
+        let _ = callback;
+        std::future::ready(Err(sso::unknown_source()))
+    }
+
+    /// Starts a login at the SAML provider `source` for the browser whose
+    /// SAML flow cookie holds `browser`: the URL of the provider (the
+    /// request by HTTP-Redirect). A store without providers refuses
+    /// (`SSO-E001`).
+    fn saml_start(
+        &self,
+        source: &str,
+        browser: &SecretBytes,
+        origin: &str,
+    ) -> impl Future<Output = Result<String, WebError>> + Send {
+        let _ = (source, browser, origin);
+        std::future::ready(Err(sso::unknown_source()))
+    }
+
+    /// A response posted to the assertion consumer service: its provider
+    /// found by its `Issuer`, the flow of the browser consumed (or the
+    /// response admitted as unsolicited), the assertion checked and
+    /// applied, and a browser session opened as by [`Self::sso_callback`].
+    fn saml_acs(
+        &self,
+        post: SamlPost<'_>,
+    ) -> impl Future<Output = Result<SessionRecord, WebError>> + Send {
+        let _ = post;
+        std::future::ready(Err(sso::unknown_source()))
+    }
+
+    /// A logout request posted by a SAML provider: the sessions it names
+    /// are revoked; where to send the browser (the answer of the core to
+    /// the provider, or the portal).
+    fn saml_logout(
+        &self,
+        post: SamlPost<'_>,
+    ) -> impl Future<Output = Result<String, WebError>> + Send {
+        let _ = post;
+        std::future::ready(Err(sso::unknown_source()))
+    }
+
+    /// A back-channel logout of the provider `source`: the sessions of the
+    /// subject or provider session of `token` are revoked.
+    fn sso_backchannel_logout(
+        &self,
+        source: &str,
+        token: &str,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (source, token, peer);
+        std::future::ready(Err(sso::unknown_source()))
+    }
+
+    /// Checks the second factor of the user of `session`, opened by a
+    /// provider, and gives it the cookie `cookie_sha256`: the wait is
+    /// lifted, or the authentication is fresh again. Every refusal is
+    /// `AUTH-E001`.
+    fn second_factor(
+        &self,
+        session: &SessionRecord,
+        request: SecondFactorRequest,
+        cookie_sha256: [u8; 32],
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<SessionRecord, ApiError>> + Send {
+        let _ = (session, request, cookie_sha256, peer);
+        std::future::ready(Err(ApiError::invalid_credentials()))
+    }
+
+    /// The options of a WebAuthn assertion, the challenge bound to the
+    /// browser whose ceremony cookie has the SHA-256 `browser_sha256`.
+    fn webauthn_challenge(
+        &self,
+        browser_sha256: [u8; 32],
+    ) -> impl Future<Output = Result<WebAuthnChallenge, WebError>> + Send {
+        let _ = browser_sha256;
+        std::future::ready(Err(webauthn_off()))
+    }
+
+    /// The options of a WebAuthn registration for the user of `session`.
+    fn webauthn_creation(
+        &self,
+        session: &SessionRecord,
+        browser_sha256: [u8; 32],
+    ) -> impl Future<Output = Result<WebAuthnCreation, WebError>> + Send {
+        let _ = (session, browser_sha256);
+        std::future::ready(Err(webauthn_off()))
+    }
+
+    /// Registers a WebAuthn authenticator for the user of `session`, and
+    /// gives the session the cookie `cookie_sha256`.
+    fn webauthn_register(
+        &self,
+        session: &SessionRecord,
+        registration: WebAuthnRegistration,
+        cookie_sha256: [u8; 32],
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<WebAuthnCredentialItem, WebError>> + Send {
+        let _ = (session, registration, cookie_sha256, peer);
+        std::future::ready(Err(webauthn_off()))
+    }
+
+    /// The active WebAuthn authenticators of the user of `session`.
+    fn webauthn_credentials(
+        &self,
+        session: &SessionRecord,
+    ) -> impl Future<Output = Result<WebAuthnCredentialList, WebError>> + Send {
+        let _ = session;
+        std::future::ready(Ok(WebAuthnCredentialList {
+            credentials: Vec::new(),
+        }))
+    }
+
+    /// Disables the authenticator `id` of the user of `session`; `false`
+    /// if the user has none of that ID.
+    fn webauthn_disable(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<bool, WebError>> + Send {
+        let _ = (session, id, peer);
+        std::future::ready(Ok(false))
+    }
+
+    /// Where to send the browser at the logout of `session`: the logout
+    /// endpoint of its provider, if it has one. Recorded at best
+    /// (`identity.logout_propagated`).
+    fn logout_url(&self, session: &SessionRecord, origin: &str) -> Option<String> {
+        let _ = (session, origin);
+        None
+    }
+
+    /// Revokes the browser sessions idle since before `now - idle_secs`
+    /// (`web_session.expired`), so that their gateway sessions are cut
+    /// without waiting for a request; returns how many.
+    fn sweep(
+        &self,
+        now: u64,
+        idle_secs: u64,
+    ) -> impl Future<Output = Result<usize, ApiError>> + Send {
+        let _ = (now, idle_secs);
+        std::future::ready(Ok(0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hyper::header::HeaderValue;
+
+    use super::*;
+
+    fn record() -> SessionRecord {
+        SessionRecord {
+            login_session: Uuid::from_bytes([1; 16]),
+            user: Uuid::from_bytes([2; 16]),
+            username: "alice".into(),
+            display_name: "Alice".into(),
+            roles: vec![],
+            source: "192.0.2.1".parse().unwrap(),
+            expires_at: 10_000,
+            authenticated_at: 1_000,
+            last_activity_at: 1_000,
+            revoked: false,
+            user_active: true,
+            second_factor_pending: false,
+            identity_source: None,
+            idp_subject: None,
+            idp_session: None,
+        }
+    }
+
+    #[test]
+    fn decisions() {
+        let r = record();
+        let here: IpAddr = "192.0.2.1".parse().unwrap();
+        let there: IpAddr = "192.0.2.9".parse().unwrap();
+        assert_eq!(decide(&r, 1_899, 900, true, here), Verdict::Valid);
+        assert_eq!(decide(&r, 1_900, 900, true, here), Verdict::Idle);
+        assert_eq!(decide(&r, 1_100, 900, true, there), Verdict::SourceChanged);
+        assert_eq!(decide(&r, 1_100, 900, false, there), Verdict::Valid);
+        assert_eq!(decide(&r, 10_000, 900, true, here), Verdict::Expired);
+        let revoked = SessionRecord {
+            revoked: true,
+            ..r.clone()
+        };
+        assert_eq!(decide(&revoked, 1_100, 900, true, here), Verdict::Revoked);
+        let disabled = SessionRecord {
+            user_active: false,
+            ..r.clone()
+        };
+        assert_eq!(decide(&disabled, 1_100, 900, true, here), Verdict::Revoked);
+        // The idle deadline never passes the absolute end.
+        let late = SessionRecord {
+            last_activity_at: 9_500,
+            ..r
+        };
+        assert_eq!(late.idle_expires_at(900), 10_000);
+        assert_eq!(late.info(900).idle_expires_at, 10_000);
+    }
+
+    #[test]
+    fn cookies() {
+        let (value, digest) = new_cookie().unwrap();
+        assert_eq!(value.len(), COOKIE_LEN);
+        let (other, _) = new_cookie().unwrap();
+        assert_ne!(*value, *other);
+        let set = set_cookie(&value);
+        assert!(set.starts_with("__Host-ostena_session="));
+        for attribute in ["Path=/", "Secure", "HttpOnly", "SameSite=Strict"] {
+            assert!(set.contains(attribute), "{attribute}");
+        }
+        assert!(!set.contains("Domain") && !set.contains("Expires") && !set.contains("Max-Age"));
+        assert!(clear_cookie().contains("Max-Age=0"));
+
+        let headers = |values: &[&str]| {
+            let mut h = HeaderMap::new();
+            for v in values {
+                h.append(COOKIE, HeaderValue::from_str(v).unwrap());
+            }
+            h
+        };
+        let good = format!("theme=dark; {COOKIE_NAME}={}", *value);
+        assert_eq!(presented(&headers(&[&good])), Some(digest));
+        assert_eq!(
+            presented(&headers(&["a=b", &format!("{COOKIE_NAME}={}", *value)])),
+            Some(digest)
+        );
+        assert_eq!(presented(&headers(&[])), None);
+        assert_eq!(presented(&headers(&["ostena_session=x"])), None);
+        let twice = format!("{good}; {COOKIE_NAME}={}", *other);
+        assert_eq!(presented(&headers(&[&twice])), None);
+        for bad in [
+            format!("{COOKIE_NAME}="),
+            format!("{COOKIE_NAME}={}", &value[1..]),
+            format!("{COOKIE_NAME}={}=", &value[1..]),
+            format!("{COOKIE_NAME}={}+", &value[1..]),
+        ] {
+            assert_eq!(presented(&headers(&[&bad])), None, "{bad}");
+        }
+    }
+}

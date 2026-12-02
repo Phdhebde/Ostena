@@ -53,12 +53,14 @@ struct TunnelAuthorizer {
     core: CoreSide,
     journal: Arc<FileReplayStore>,
     reports: Reports,
+    /// How long a session survives a lost link (ADR-0016).
+    grace: Duration,
 }
 
 /// Session reports (`SessionClosed`) being sent to the core by detached
 /// tasks, counted so that a stop waits for them before closing the link.
 #[derive(Debug, Default, Clone)]
-struct Reports(Arc<AtomicUsize>);
+pub(crate) struct Reports(Arc<AtomicUsize>);
 
 /// One report being sent; counted until dropped.
 struct Sending(Arc<AtomicUsize>);
@@ -94,6 +96,56 @@ async fn wait_idle(deadline: Instant, busy: impl Fn() -> bool) -> bool {
     }
 }
 
+impl TunnelAuthorizer {
+    fn new(
+        core: CoreSide,
+        journal: Arc<FileReplayStore>,
+        reports: Reports,
+        ssh: &ostena_common::config::AgentSshConfig,
+    ) -> Self {
+        Self {
+            core,
+            journal,
+            reports,
+            grace: Duration::from_secs(ssh.reconnect_grace_secs),
+        }
+    }
+}
+
+/// The transcript of session `session_id`, written to its `recording`
+/// stream by a task of its own (ADR-0016), counted like a report: a stop
+/// closes the link only once the transcript is acknowledged by the core.
+pub(crate) fn record(
+    core: &CoreSide,
+    reports: &Reports,
+    grace: Duration,
+    session_id: Uuid,
+    recording: ostena_tunnel::Channel,
+) -> Transcript {
+    let (transcript, frames) = Transcript::channel(recording::QUEUE);
+    let sending = reports.sending();
+    let options = recording::Options {
+        resume: core.link.get().map(|link| recording::Resume {
+            link: link.clone(),
+            session: session_id,
+            grace,
+        }),
+        ..recording::Options::default()
+    };
+    tokio::spawn(async move {
+        let _sending = sending;
+        if let Err(e) = recording::run(frames, recording, options).await {
+            tracing::warn!(
+                event = "agent.transcript_lost",
+                session = %session_id,
+                code = e.code(),
+                "{e}"
+            );
+        }
+    });
+    transcript
+}
+
 fn refusal(code: &str, message: &str) -> Refusal {
     Refusal {
         code: code.to_owned(),
@@ -121,21 +173,13 @@ impl Authorizer for TunnelAuthorizer {
             Ok(session) => {
                 // The transcript stream (ADR-0016): its loss cuts the session.
                 let session_id = session.session.session_id;
-                let (transcript, frames) = Transcript::channel(recording::QUEUE);
-                // Counted like a report: a stop closes the link only once
-                // the transcript is acknowledged by the core.
-                let sending = self.reports.sending();
-                tokio::spawn(async move {
-                    let _sending = sending;
-                    if let Err(e) = recording::pump(frames, session.recording).await {
-                        tracing::warn!(
-                            event = "agent.transcript_lost",
-                            session = %session_id,
-                            code = e.code(),
-                            "{e}"
-                        );
-                    }
-                });
+                let transcript = record(
+                    &self.core,
+                    &self.reports,
+                    self.grace,
+                    session_id,
+                    session.recording,
+                );
                 Ok(Authorized {
                     session_id: session_id.to_bytes(),
                     target: session.session.target,
@@ -143,6 +187,8 @@ impl Authorizer for TunnelAuthorizer {
                     account: session.account,
                     max_session: Duration::from_secs(session.session.max_session_secs.into()),
                     transcript,
+                    // Signed by the core, verified by the gateway.
+                    rights: session.session.grant.claims.rights,
                 })
             }
             Err(e) => Err(Refusal {
@@ -153,20 +199,40 @@ impl Authorizer for TunnelAuthorizer {
     }
 
     fn closed(&self, summary: SessionSummary) {
+        let id = Uuid::from_bytes(summary.session_id);
+        // The encrypted queue keeps it until the core acknowledges it
+        // (ADR-0012).
+        if self.core.gateway.get().is_some_and(|gateway| {
+            gateway.queue_closed(
+                id,
+                summary.reason,
+                summary.bytes_to_target,
+                summary.bytes_from_target,
+            )
+        }) {
+            return;
+        }
         let Some(link) = self.core.link.get().cloned() else {
             return;
         };
-        let session_id = Uuid::from_bytes(summary.session_id).to_string();
+        let session_id = id.to_string();
         let message = AgentMessage::SessionClosed {
+            report_id: 0,
             session_id: session_id.clone(),
             reason: summary.reason.to_owned(),
             bytes_to_target: summary.bytes_to_target,
             bytes_from_target: summary.bytes_from_target,
+            closed_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
         };
         let sending = self.reports.sending();
+        let grace = self.grace;
         tokio::spawn(async move {
             let _sending = sending;
-            if let Err(e) = link.send(&message).await {
+            // Within the grace, a report waits for the link to come back,
+            // as the transcript does.
+            if let Err(e) = link.send_within(&message, grace).await {
                 tracing::warn!(
                     event = "agent.session_report_lost",
                     session = %session_id,
@@ -421,9 +487,9 @@ impl IdentitySink {
 
 /// Sleeps until the wall clock reaches `at` (Unix seconds), in steps of an
 /// hour at most so that a clock change is caught up.
-async fn sleep_until_unix(at: u64) {
+async fn sleep_until_unix(at: u64, clock: &impl Fn() -> u64) {
     loop {
-        let now = ostena_grant::unix_now();
+        let now = clock();
         if now >= at {
             return;
         }
@@ -437,20 +503,30 @@ async fn sleep_until_unix(at: u64) {
 /// the start of validity of a certificate not valid yet, without waiting
 /// for the next push.
 fn follow_trust(
+    trust: watch::Receiver<Option<Arc<ostena_tunnel::ssh::SshTrust>>>,
+    sink: IdentitySink,
+) -> JoinHandle<()> {
+    follow_trust_on(trust, sink, ostena_grant::unix_now)
+}
+
+/// [`follow_trust`] on the wall clock `clock` (Unix seconds): the tests
+/// drive it from the Tokio clock, paused.
+fn follow_trust_on(
     mut trust: watch::Receiver<Option<Arc<ostena_tunnel::ssh::SshTrust>>>,
     sink: IdentitySink,
+    clock: impl Fn() -> u64 + Send + Sync + 'static,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             let current = trust.borrow_and_update().clone();
-            let next = current.and_then(|trust| sink.apply(&trust, ostena_grant::unix_now()));
+            let next = current.and_then(|trust| sink.apply(&trust, clock()));
             tokio::select! {
                 changed = trust.changed() => {
                     if changed.is_err() {
                         return;
                     }
                 }
-                () = sleep_until_unix(next.unwrap_or_default()), if next.is_some() => {}
+                () = sleep_until_unix(next.unwrap_or_default(), &clock), if next.is_some() => {}
             }
         }
     })
@@ -551,6 +627,8 @@ pub(crate) struct SshService {
     stop: watch::Sender<bool>,
     listeners: Vec<JoinHandle<()>>,
     helpers: Vec<JoinHandle<()>>,
+    web: crate::web_ssh::WebSsh,
+    sessions: ostena_session::SessionManager,
 }
 
 /// What `ostena agent status` shows of the SSH server.
@@ -586,17 +664,41 @@ impl Report {
     }
 }
 
-/// Bounds of the server from `[agent.ssh]`.
-fn settings(ssh: &ostena_common::config::AgentSshConfig) -> ServerSettings {
+/// Bounds of the server from `[agent.ssh]`, and of the sessions from
+/// `[agent.sessions]` (common to every protocol, ADR-0018).
+fn settings(
+    ssh: &ostena_common::config::AgentSshConfig,
+    sessions: ostena_common::config::agent::SessionBounds,
+) -> ServerSettings {
     let size = |v: u32| usize::try_from(v).unwrap_or(usize::MAX);
     ServerSettings {
-        max_sessions: size(ssh.max_sessions),
+        max_sessions: size(sessions.max_sessions),
+        max_sessions_per_user: Some(size(sessions.max_sessions_per_user)),
+        max_sessions_per_target: Some(size(sessions.max_sessions_per_target)),
+        idle_timeout: sessions.idle_timeout_secs.map(Duration::from_secs),
         max_unauthenticated: size(ssh.max_unauthenticated),
         max_unauthenticated_per_source: size(ssh.max_unauthenticated_per_source),
         login_grace: Duration::from_secs(ssh.login_grace_secs),
         target_connect_timeout: Duration::from_secs(ssh.target_connect_timeout_secs),
         ..ServerSettings::default()
     }
+}
+
+/// Binds every address of `agent.ssh.listen` (`AGT-E010`).
+async fn bind(listen: &[String]) -> Result<Vec<tokio::net::TcpListener>, (String, &'static str)> {
+    let mut bound = Vec::with_capacity(listen.len());
+    for address in listen {
+        let listener = tokio::net::TcpListener::bind(address.as_str())
+            .await
+            .map_err(|e| {
+                (
+                    format!("[{LISTEN_FAILED}] agent.ssh.listen « {address} » : {e}"),
+                    LISTEN_FAILED,
+                )
+            })?;
+        bound.push(listener);
+    }
+    Ok(bound)
 }
 
 /// Starts the SSH server when `[agent.ssh]` is configured: keys, listeners,
@@ -634,30 +736,29 @@ pub(crate) async fn start(
     let target = Arc::new(keys::load(&target).map_err(|e| key_error(e.to_string()))?);
     let (signing, _) = keys::decode(&host).map_err(|e| key_error(e.to_string()))?;
 
-    let mut bound = Vec::with_capacity(ssh.listen.len());
-    for address in &ssh.listen {
-        let listener = tokio::net::TcpListener::bind(address.as_str())
-            .await
-            .map_err(|e| {
-                (
-                    format!("[{LISTEN_FAILED}] agent.ssh.listen « {address} » : {e}"),
-                    LISTEN_FAILED,
-                )
-            })?;
-        bound.push(listener);
-    }
+    let bound = bind(&ssh.listen).await?;
 
     let (identity_tx, identity) = watch::channel(None);
     let reports = Reports::default();
-    let server = SshServer::new(
-        settings(ssh),
+    let authorizer = TunnelAuthorizer::new(core.clone(), journal, reports.clone(), ssh);
+    let settings = settings(ssh, agent.session_bounds());
+    // One manager for the native access and the terminal of the portal:
+    // the same quotas, idle delay and stop (ADR-0018).
+    let sessions = ostena_session::SessionManager::new(settings.limits(), Vec::new());
+    let web = crate::web_ssh::WebSsh {
+        driver: ostena_ssh::driver::SshDriver::new(target.clone()),
+        sessions: sessions.clone(),
+        core: core.clone(),
+        reports: reports.clone(),
+        grace: Duration::from_secs(ssh.reconnect_grace_secs),
+        connect_timeout: settings.target_connect_timeout,
+    };
+    let server = SshServer::with_sessions(
+        settings,
+        sessions.clone(),
         identity.clone(),
         target,
-        Arc::new(TunnelAuthorizer {
-            core: core.clone(),
-            journal,
-            reports: reports.clone(),
-        }),
+        Arc::new(authorizer),
     );
     let (stop, stop_rx) = watch::channel(false);
     let mut listen = Vec::with_capacity(bound.len());
@@ -696,7 +797,7 @@ pub(crate) async fn start(
     tracing::info!(
         event = "agent.ssh_started",
         listen = ?listen,
-        max_sessions = ssh.max_sessions,
+        sessions = ?agent.session_bounds(),
         "serveur SSH natif à l'écoute"
     );
     Ok(Some(SshService {
@@ -711,6 +812,8 @@ pub(crate) async fn start(
         stop,
         listeners,
         helpers,
+        web,
+        sessions,
     }))
 }
 
@@ -718,6 +821,18 @@ impl SshService {
     /// What the status shows, shared with the control plane.
     pub(crate) fn report(&self) -> Arc<Report> {
         self.report.clone()
+    }
+
+    /// The terminal of the portal, on the same sessions and key.
+    pub(crate) fn web(&self) -> crate::web_ssh::WebSsh {
+        self.web.clone()
+    }
+
+    /// The session manager of the agent, shared with the RDP sessions of
+    /// the portal (ADR-0018).
+    #[cfg(all(windows, feature = "rdp"))]
+    pub(crate) fn sessions_manager(&self) -> ostena_session::SessionManager {
+        self.web.sessions.clone()
     }
 
     /// Stops listening, disconnects the sessions, and waits until
@@ -728,6 +843,11 @@ impl SshService {
         let server = &self.report.server;
         let open = server.in_progress();
         self.stop.send_replace(true);
+        // The terminals of the portal, which no listener holds.
+        self.sessions.cut_where(
+            |s| s.claim.protocol == ostena_session::Protocol::Ssh,
+            ostena_session::EndReason::Shutdown,
+        );
         for listener in self.listeners {
             let _ = listener.await;
         }
@@ -860,6 +980,29 @@ pub(crate) fn show_key(
 mod tests {
     use super::*;
 
+    #[test]
+    fn settings_carry_the_session_quotas_and_idle_delay() {
+        let ssh: ostena_common::config::AgentSshConfig =
+            toml::from_str("listen = [\"127.0.0.1:2222\"]\n").unwrap();
+        let bounds = ostena_common::config::agent::SessionBounds {
+            max_sessions: 8,
+            max_sessions_per_user: 2,
+            max_sessions_per_target: 3,
+            idle_timeout_secs: Some(900),
+        };
+        let limits = settings(&ssh, bounds).limits();
+        assert_eq!(limits.max_sessions, 8);
+        assert_eq!(limits.max_per_user, Some(2));
+        assert_eq!(limits.max_per_target, Some(3));
+        assert_eq!(limits.idle_timeout, Some(Duration::from_mins(15)));
+        assert_eq!(limits.max_duration, None);
+        let never = ostena_common::config::agent::SessionBounds {
+            idle_timeout_secs: None,
+            ..bounds
+        };
+        assert_eq!(settings(&ssh, never).limits().idle_timeout, None);
+    }
+
     #[derive(Default, Clone)]
     struct Counter(Arc<(AtomicUsize, AtomicUsize)>);
 
@@ -877,6 +1020,17 @@ mod tests {
     fn block_on<F: Future>(f: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    /// [`block_on`], Tokio time paused: sleeps end as soon as everything
+    /// is idle.
+    fn block_on_paused<F: Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
             .build()
             .unwrap()
             .block_on(f)
@@ -1269,10 +1423,16 @@ mod tests {
 
     #[test]
     fn follow_trust_acts_at_the_dates_without_a_new_push() {
-        block_on(async {
+        // Tokio time paused, and the wall clock of the certificates driven
+        // by it: the dates are reached exactly, whatever the load of the
+        // machine (on the real clock, a slow start found the first
+        // certificate already expired).
+        block_on_paused(async {
             let t = Trusted::new("trust-timer");
             let ca = SigningKey::generate().unwrap().0;
             let now = ostena_grant::unix_now();
+            let started = tokio::time::Instant::now();
+            let clock = move || now + started.elapsed().as_secs();
             // Expires in 2 s; the next one is accepted in 5 s.
             let first = t.trust(
                 1,
@@ -1297,7 +1457,7 @@ mod tests {
                 }
             };
             let (tx, rx) = watch::channel(Some(Arc::new(first)));
-            let task = follow_trust(rx, t.sink);
+            let task = follow_trust_on(rx, t.sink, clock);
             assert!(wait(true).await, "ready");
             assert!(wait(false).await, "withdrawn at expiry");
             tx.send_replace(Some(Arc::new(second)));

@@ -1,0 +1,494 @@
+//! The views of the portal in the PostgreSQL store (ADR-0020, PR 16): the
+//! catalogue of the user, decided by the access decision point and named
+//! from the inventory, the sessions of the user, and the minimal
+//! administration of the inventory (role `admin`).
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use hyper::StatusCode;
+use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
+use ostena_common::api::portal::{
+    AccessSessionItem, AccessSessionList, AccountGroupItem, AccountRef, Catalog, CatalogAccess,
+    CatalogItem, Created, InventoryView, MAX_ACCESS_SESSIONS, MAX_CATALOG_ITEMS,
+    MAX_INVENTORY_ITEMS, Protocol, Recording, ResourceItem, SessionChannel, SessionEnd,
+};
+use ostena_common::api::web::{Channel, Role, WireError};
+use ostena_policy::{CatalogEntry, Protocol as PolicyProtocol};
+use ostena_tunnel::Uuid;
+
+use super::{PgWebBackend, broken, u64_of};
+use crate::access;
+use crate::api::ApiError;
+use crate::audit;
+use crate::error::CoreError;
+use crate::inventory::{self, Admin};
+use crate::policy;
+use crate::store::{i64_of, unix_now, uuid};
+use crate::transcripts::{Format, Served, Transcripts};
+use crate::web::session::{InventoryChange, RecordingFile, SessionRecord};
+use crate::web::{WebCode, WebError, recording_unknown};
+
+const fn protocol_of(p: PolicyProtocol) -> Protocol {
+    match p {
+        PolicyProtocol::Ssh => Protocol::Ssh,
+        PolicyProtocol::Rdp => Protocol::Rdp,
+        PolicyProtocol::Vnc => Protocol::Vnc,
+        PolicyProtocol::Web => Protocol::Web,
+    }
+}
+
+/// One account of the catalogue, as the inventory names it.
+struct Named {
+    resource: String,
+    account: String,
+    /// The SSH host key of the target is pinned: the terminal can open.
+    pinned: bool,
+    /// The resource has RDP settings: the desktop can open (ADR-0019).
+    rdp: bool,
+}
+
+impl PgWebBackend {
+    /// `GET /api/v1/catalog`.
+    pub(super) async fn catalog_of(
+        &self,
+        session: &SessionRecord,
+        filter: Option<String>,
+    ) -> Result<Catalog, WebError> {
+        let Some(web) = &self.access else {
+            return Ok(Catalog {
+                items: vec![],
+                truncated: false,
+                policy_version: 0,
+            });
+        };
+        let Some((version, entries)) = web.policies.catalog(session.user, unix_now()) else {
+            return Err(WebError::refused(
+                StatusCode::SERVICE_UNAVAILABLE,
+                access::POLICY_UNAVAILABLE,
+                access::label(access::POLICY_UNAVAILABLE),
+            ));
+        };
+        let mut by_account: BTreeMap<u128, Vec<CatalogEntry>> = BTreeMap::new();
+        for entry in entries {
+            by_account.entry(entry.account.0).or_default().push(entry);
+        }
+        let ids: Vec<String> = by_account
+            .keys()
+            .map(|&a| policy::uuid_of(a).to_string())
+            .collect();
+        let named = self
+            .named(&ids, filter.as_deref())
+            .await
+            .map_err(|e| WebError::from(broken(&e)))?;
+        let truncated = named.len() > MAX_CATALOG_ITEMS;
+        let items = named
+            .into_iter()
+            .take(MAX_CATALOG_ITEMS)
+            .filter_map(|(id, n)| {
+                let entries = by_account.get(&policy::id128(id))?;
+                let accesses = entries
+                    .iter()
+                    .map(|e| {
+                        let protocol = protocol_of(e.protocol);
+                        CatalogAccess {
+                            protocol,
+                            // The browser serves the SSH terminal of a
+                            // pinned target and the RDP desktop of a target
+                            // with RDP settings (ADR-0019).
+                            browser: match protocol {
+                                Protocol::Ssh => n.pinned,
+                                Protocol::Rdp => n.rdp,
+                                Protocol::Vnc | Protocol::Web => false,
+                            },
+                            max_session_secs: e.max_session_secs,
+                            valid_until: e.valid_until,
+                        }
+                    })
+                    .collect();
+                Some(CatalogItem {
+                    resource: n.resource,
+                    account: n.account,
+                    accesses,
+                })
+            })
+            .collect();
+        Ok(Catalog {
+            items,
+            truncated,
+            policy_version: version,
+        })
+    }
+
+    /// The accounts `ids` still in the inventory (account and resource not
+    /// disabled), matching `filter`, by resource then account name: one
+    /// more than the catalogue holds, to tell it is truncated.
+    async fn named(
+        &self,
+        ids: &[String],
+        filter: Option<&str>,
+    ) -> Result<Vec<(Uuid, Named)>, CoreError> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let rows = sqlx::query!(
+            r#"SELECT a.id::text AS "id!", a.name AS account, r.name AS resource,
+                      r.ssh_host_p256_public IS NOT NULL AS "pinned!",
+                      r.rdp_port IS NOT NULL AS "rdp!"
+               FROM target_account a JOIN resource r ON r.id = a.resource_id
+               WHERE a.id = ANY($1::text[]::uuid[])
+                 AND a.disabled_at IS NULL AND r.disabled_at IS NULL
+                 AND ($2::text IS NULL
+                      OR strpos(lower(a.name || '@' || r.name), lower($2)) > 0)
+               ORDER BY r.name, a.name
+               LIMIT $3"#,
+            ids,
+            filter,
+            i64_of(MAX_CATALOG_ITEMS as u64 + 1),
+        )
+        .fetch_all(self.auth.pool())
+        .await?;
+        rows.into_iter()
+            .map(|r| {
+                Ok((
+                    uuid(&r.id)?,
+                    Named {
+                        resource: r.resource,
+                        account: r.account,
+                        pinned: r.pinned,
+                        rdp: r.rdp,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// `GET /api/v1/access-sessions`.
+    pub(super) async fn access_sessions_of(
+        &self,
+        session: &SessionRecord,
+    ) -> Result<AccessSessionList, ApiError> {
+        let rows = sqlx::query!(
+            r#"SELECT s.id::text AS "id!", r.name AS resource, g.account, g.protocol,
+                      g.channel, s.opened_at, s.closed_at, s.close_reason,
+                      t.state AS "recording?"
+               FROM access_session s
+               JOIN access_grant g ON g.jti = s.jti
+               JOIN login_session l ON l.id = g.login_session_id
+               JOIN resource r ON r.id = g.resource_id
+               LEFT JOIN session_transcript t ON t.session_id = s.id
+               WHERE l.user_id = $1::text::uuid
+               ORDER BY s.opened_at DESC, s.id
+               LIMIT $2"#,
+            session.user.to_string(),
+            i64_of(MAX_ACCESS_SESSIONS as u64),
+        )
+        .fetch_all(self.auth.pool())
+        .await
+        .map_err(|e| broken(&e.into()))?;
+        let sessions = rows
+            .into_iter()
+            .map(|r| {
+                let opened_at = u64_of(r.opened_at);
+                let closed_at = r.closed_at.map(|c| u64_of(c).max(opened_at));
+                Ok(AccessSessionItem {
+                    id: uuid(&r.id)?.to_string(),
+                    resource: r.resource,
+                    account: r.account,
+                    protocol: Protocol::parse(&r.protocol).unwrap_or(Protocol::Ssh),
+                    channel: if r.channel == "web" {
+                        SessionChannel::Web
+                    } else {
+                        SessionChannel::Cli
+                    },
+                    opened_at,
+                    closed_at,
+                    end: closed_at.map(|_| {
+                        r.close_reason
+                            .as_deref()
+                            .map_or(SessionEnd::Other, SessionEnd::of_reason)
+                    }),
+                    recording: r.recording.as_deref().and_then(Recording::parse),
+                })
+            })
+            .collect::<Result<Vec<_>, CoreError>>()
+            .map_err(|e| broken(&e))?;
+        Ok(AccessSessionList { sessions })
+    }
+
+    /// `GET /api/v1/access-sessions/{id}/recording` (ADR-0023, § 7).
+    pub(super) async fn recording_of(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        peer: SocketAddr,
+    ) -> Result<RecordingFile, WebError> {
+        let Some(transcripts) = self.transcripts.clone() else {
+            return Err(recording_unknown());
+        };
+        let row = sqlx::query!(
+            r#"SELECT l.user_id::text AS "owner!", t.format, t.sha256, t.size
+               FROM session_transcript t
+               JOIN access_session s ON s.id = t.session_id
+               JOIN access_grant g ON g.jti = s.jti
+               JOIN login_session l ON l.id = g.login_session_id
+               WHERE t.session_id = $1::text::uuid AND t.state IN ('sealed', 'incomplete')"#,
+            id.to_string(),
+        )
+        .fetch_optional(self.auth.pool())
+        .await
+        .map_err(|e| broken(&e.into()))?;
+        let Some(row) = row else {
+            return Err(recording_unknown());
+        };
+        let owner = uuid(&row.owner).map_err(|e| broken(&e))? == session.user;
+        // Hidden as if absent: the session of another user, out of the
+        // audit role.
+        if !owner && !session.roles.contains(&Role::Audit) {
+            return Err(recording_unknown());
+        }
+        let (Some(format), Some(sha256), Some(size)) = (
+            Format::parse(&row.format),
+            row.sha256.and_then(|d| <[u8; 32]>::try_from(d).ok()),
+            row.size.and_then(|s| u64::try_from(s).ok()),
+        ) else {
+            // An incomplete recording without its file.
+            return Err(recording_unknown());
+        };
+        let bytes = read_recording(transcripts, id, format, (sha256, size)).await?;
+        // Granting: nothing is served if the consultation is not recorded.
+        let mut event = Event::new(
+            EventKind::RecordingViewed,
+            Outcome::Success,
+            ActorKind::User,
+            session.user.to_string(),
+        )
+        .uuid(field::ACCESS_SESSION, id.to_bytes())
+        .uuid(field::LOGIN_SESSION, session.login_session.to_bytes())
+        .text(field::FORMAT, format.name())
+        .u64(field::SIZE, size)
+        .text(field::CHANNEL, Channel::Web.as_str())
+        .text(field::CLIENT_ADDR, peer.to_string());
+        if !owner {
+            event = event.text(field::ROLE, Role::Audit.as_str());
+        }
+        let appended = async {
+            let mut tx = self.auth.pool().begin().await?;
+            let appended = audit::append(&mut tx, event).await?;
+            tx.commit().await?;
+            Ok::<_, CoreError>(appended)
+        }
+        .await
+        .map_err(|e| broken(&e))?;
+        self.auth.recorder().critical(&[appended]);
+        tracing::info!(
+            event = "recording.viewed",
+            access_session = %id,
+            login_session = %session.login_session,
+            by_audit = !owner,
+        );
+        Ok(RecordingFile {
+            content_type: match format {
+                Format::Mkv => "video/x-matroska",
+                Format::Asciicast => "application/x-asciicast",
+            },
+            bytes,
+            by_audit: !owner,
+        })
+    }
+}
+
+/// The sealed file of `id`, read off the runtime and checked against its
+/// seal (`WEB-E012` otherwise).
+async fn read_recording(
+    transcripts: Arc<Transcripts>,
+    id: Uuid,
+    format: Format,
+    seal: ([u8; 32], u64),
+) -> Result<Vec<u8>, WebError> {
+    let read = tokio::task::spawn_blocking(move || {
+        transcripts.read_sealed(id, format, seal, MAX_SERVED_RECORDING)
+    })
+    .await;
+    match read {
+        Ok(Ok(Served::Bytes(bytes))) => Ok(bytes),
+        Ok(Ok(Served::TooLarge(size))) => {
+            tracing::warn!(
+                event = "web.recording_too_large",
+                access_session = %id,
+                size,
+                max = MAX_SERVED_RECORDING,
+                "enregistrement trop grand pour le lecteur du portail"
+            );
+            Err(WebCode::Recording.into())
+        }
+        Ok(Ok(Served::Altered)) => {
+            tracing::error!(
+                event = "web.recording_altered",
+                code = WebCode::Recording.as_str(),
+                access_session = %id,
+                "enregistrement différent de son sceau : non servi (ostena audit verify)"
+            );
+            Err(WebCode::Recording.into())
+        }
+        Ok(Err(e)) => {
+            tracing::error!(
+                event = "web.recording_unreadable",
+                access_session = %id,
+                "enregistrement illisible : {e}"
+            );
+            Err(recording_unknown())
+        }
+        Err(e) => {
+            tracing::error!(event = "web.unavailable", "lecture interrompue : {e}");
+            Err(recording_unknown())
+        }
+    }
+}
+
+/// Largest recording the player of the portal is served: read whole in
+/// the memory of the core (ADR-0023, § 7).
+pub(super) const MAX_SERVED_RECORDING: u64 = 256 << 20;
+
+/// A refusal of a change of the inventory: the code of the core, never its
+/// message (the portal translates the code).
+fn inventory_refused(e: &CoreError) -> WebError {
+    let status = match e {
+        CoreError::Invalid(_) => StatusCode::CONFLICT,
+        CoreError::NotFound(_) => StatusCode::NOT_FOUND,
+        CoreError::AuditWrite(_) => StatusCode::SERVICE_UNAVAILABLE,
+        _ => return WebError::from(broken(e)),
+    };
+    tracing::warn!(event = "inventory.web_refused", code = e.code(), "{e}");
+    let label = match e {
+        CoreError::Invalid(_) => "demande refusée par l'inventaire",
+        CoreError::NotFound(_) => "groupe, ressource ou compte inconnu",
+        _ => "chaîne d'audit indisponible",
+    };
+    WebError::refused(status, e.code(), label)
+}
+
+impl PgWebBackend {
+    /// `GET /api/v1/admin/inventory`.
+    pub(super) async fn inventory_view(&self) -> Result<InventoryView, WebError> {
+        let pool = self.auth.pool();
+        let fail = |e: CoreError| WebError::from(broken(&e));
+        let groups = inventory::list_groups(pool).await.map_err(fail)?;
+        let resources = inventory::list_resources(pool).await.map_err(fail)?;
+        let account_groups = inventory::list_account_groups(pool).await.map_err(fail)?;
+        let truncated = groups.len() > MAX_INVENTORY_ITEMS
+            || resources.len() > MAX_INVENTORY_ITEMS
+            || account_groups.len() > MAX_INVENTORY_ITEMS;
+        Ok(InventoryView {
+            gateway_groups: groups
+                .into_iter()
+                .take(MAX_INVENTORY_ITEMS)
+                .map(|g| g.name)
+                .collect(),
+            resources: resources
+                .into_iter()
+                .take(MAX_INVENTORY_ITEMS)
+                .map(|r| ResourceItem {
+                    name: r.name,
+                    host: r.host,
+                    port: r.port,
+                    group: r.group,
+                    host_key_pinned: r.host_key_pinned,
+                    rdp: r.rdp,
+                    accounts: r.accounts,
+                })
+                .collect(),
+            account_groups: account_groups
+                .into_iter()
+                .take(MAX_INVENTORY_ITEMS)
+                .map(|(name, members)| AccountGroupItem {
+                    name,
+                    // `account@resource`: a resource name has no `@`.
+                    members: members
+                        .into_iter()
+                        .filter_map(|m| {
+                            let (account, resource) = m.rsplit_once('@')?;
+                            Some(AccountRef {
+                                resource: resource.to_owned(),
+                                account: account.to_owned(),
+                            })
+                        })
+                        .collect(),
+                })
+                .collect(),
+            truncated,
+        })
+    }
+
+    /// The changes of the inventory from the portal: the functions of the
+    /// administration commands, with the user as the actor.
+    pub(super) async fn change(
+        &self,
+        session: &SessionRecord,
+        change: InventoryChange,
+    ) -> Result<Option<Created>, WebError> {
+        let pool = self.auth.pool();
+        let by = Admin::Portal(session.user);
+        let created = |id: Uuid| Some(Created { id: id.to_string() });
+        let result = match change {
+            InventoryChange::Resource(r) => {
+                let bad = |field| {
+                    WebError::body(&WireError::Field(field, "valeur refusée par l'inventaire"))
+                };
+                ostena_scope::parse_host(&r.host).map_err(|_| bad("host"))?;
+                let key = r
+                    .ssh_host_key
+                    .as_deref()
+                    .map(inventory::parse_host_key)
+                    .transpose()
+                    .map_err(|_| bad("ssh_host_key"))?;
+                let rdp = r
+                    .rdp
+                    .as_ref()
+                    .map(inventory::RdpSettings::of)
+                    .transpose()
+                    .map_err(|_| bad("rdp"))?;
+                inventory::add_resource_by(
+                    pool,
+                    by,
+                    &inventory::NewTarget {
+                        name: &r.name,
+                        host: &r.host,
+                        port: r.port,
+                        group: &r.group,
+                        ssh_host_key: key.as_ref(),
+                        rdp: rdp.as_ref(),
+                    },
+                )
+                .await
+                .map(created)
+            }
+            InventoryChange::Account(a) => {
+                inventory::add_account_by(pool, by, &a.resource, &a.account)
+                    .await
+                    .map(created)
+            }
+            InventoryChange::AccountGroup(g) => {
+                inventory::create_account_group_by(pool, by, &g.name)
+                    .await
+                    .map(created)
+            }
+            InventoryChange::AddMember(m) => {
+                inventory::add_account_group_member_by(pool, by, &m.group, &m.resource, &m.account)
+                    .await
+                    .map(|_| None)
+            }
+            InventoryChange::RemoveMember(m) => inventory::remove_account_group_member_by(
+                pool,
+                by,
+                &m.group,
+                &m.resource,
+                &m.account,
+            )
+            .await
+            .map(|_| None),
+        };
+        result.map_err(|e| inventory_refused(&e))
+    }
+}

@@ -18,10 +18,12 @@ use ostena_audit::{ActorKind, Record};
 use ostena_common::config::scope::{AllowRuleSpec, PolicySpec};
 use ostena_core::access::{self, Refusal, SshRequest};
 use ostena_core::cache::AgentCache;
+use ostena_core::functions::Functions;
 use ostena_core::grant_keys::GrantAuthority;
+use ostena_core::policy::Policies;
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::store::PgStore;
-use ostena_core::{inventory, login, pushes, schema};
+use ostena_core::{inventory, login, pushes};
 use ostena_crypto::p256::SigningKey;
 use ostena_grant::{
     Binding, Claims, GatewayGroupId, Issuer, Protocol, ResourceId, Rights, SignedGrant, SubjectId,
@@ -47,6 +49,9 @@ struct Fixture {
     db: TestDb,
     pool: PgPool,
     authority: GrantAuthority,
+    /// Never reloaded by the fixture: the first decision finds it empty and
+    /// reloads it (ADR-0022).
+    policies: Arc<Policies>,
     user: Uuid,
     login: Uuid,
     target_key: [u8; 65],
@@ -87,8 +92,8 @@ async fn open_login(pool: &PgPool, user: Uuid, cert: [u8; 32], secs: u64) -> Uui
 /// login session of alice.
 async fn fixture(test: &str) -> Option<Fixture> {
     let db = TestDb::create(test).await?;
+    db.migrate().await;
     let pool = db.pool().await;
-    schema::migrate(&pool).await.unwrap();
     ostena_core::audit::ensure_genesis(&pool).await.unwrap();
     let store = PgStore::new(pool.clone(), Arc::new(AgentCache::default()));
     store.register([1; 32], GROUP, AGENT).await.unwrap();
@@ -122,12 +127,28 @@ async fn fixture(test: &str) -> Option<Fixture> {
             .await
             .unwrap();
     }
-    inventory::grant_right(&pool, "alice", "srv-lab01", "root", now() + 86_400, 3600)
-        .await
-        .unwrap();
-    inventory::grant_right(&pool, "alice", "srv-other", "root", now() + 86_400, 3600)
-        .await
-        .unwrap();
+    inventory::grant_right(
+        &pool,
+        "alice",
+        "srv-lab01",
+        "root",
+        now() + 86_400,
+        3600,
+        Functions::NONE,
+    )
+    .await
+    .unwrap();
+    inventory::grant_right(
+        &pool,
+        "alice",
+        "srv-other",
+        "root",
+        now() + 86_400,
+        3600,
+        Functions::NONE,
+    )
+    .await
+    .unwrap();
     let issuer = Arc::new(Issuer::new(SigningKey::generate().unwrap().0));
     let (authority, activated) = GrantAuthority::load(&pool, issuer).await.unwrap();
     assert!(activated.is_some());
@@ -136,6 +157,7 @@ async fn fixture(test: &str) -> Option<Fixture> {
         db,
         pool,
         authority,
+        policies: Policies::new(),
         user,
         login,
         target_key: target.to_bytes(),
@@ -155,7 +177,16 @@ impl Fixture {
     }
 
     async fn grant(&self, request: &SshRequest) -> Result<access::Issued, Refusal> {
-        access::ssh_grant(&self.pool, &self.authority, AGENT, GROUP, request, now()).await
+        access::ssh_grant(
+            &self.pool,
+            &self.policies,
+            &self.authority,
+            AGENT,
+            GROUP,
+            request,
+            now(),
+        )
+        .await
     }
 
     async fn code(&self, request: &SshRequest) -> &'static str {
@@ -163,7 +194,17 @@ impl Fixture {
     }
 
     async fn open(&self, grant: &str) -> Result<access::Opened, Refusal> {
-        access::open_session(&self.pool, &self.authority, AGENT, GROUP, 7, grant, now()).await
+        access::open_session(
+            &self.pool,
+            &self.policies,
+            &self.authority,
+            AGENT,
+            GROUP,
+            7,
+            grant,
+            now(),
+        )
+        .await
     }
 }
 
@@ -304,6 +345,7 @@ fn a_grant_opens_one_session_once() {
             max_session_secs,
             account,
             target_p256_public,
+            rdp,
         } = &opened.params
         else {
             panic!("pas des paramètres de session");
@@ -311,6 +353,7 @@ fn a_grant_opens_one_session_once() {
         opened.params.validate().unwrap();
         assert_eq!(*request_id, 7);
         assert_eq!(session_id, &opened.session.to_string());
+        assert_eq!(*rdp, None);
         assert_eq!(*protocol, SessionProtocol::Ssh);
         assert_eq!((host.as_str(), *port), ("10.20.0.5", 22));
         assert_eq!(*max_session_secs, 3600);
@@ -333,6 +376,16 @@ fn a_grant_opens_one_session_once() {
                     .any(|field| field.name == ostena_audit::field::AGENT_ID),
                 "{event}"
             );
+            // The access policy that decided and its rule (ADR-0022).
+            for name in [
+                ostena_audit::field::PDP_VERSION,
+                ostena_audit::field::RULE_ID,
+            ] {
+                assert!(
+                    record.fields.iter().any(|field| field.name == name),
+                    "{event} {name}"
+                );
+            }
         }
 
         // Once only, for the whole group.
@@ -340,6 +393,7 @@ fn a_grant_opens_one_session_once() {
         // Not for another group.
         let refused = access::open_session(
             &f.pool,
+            &f.policies,
             &f.authority,
             OTHER_AGENT,
             OTHER_GROUP,
@@ -411,6 +465,71 @@ fn a_grant_opens_one_session_once() {
     });
 }
 
+/// The functions of the right go into the grant as its rights bits; the
+/// right retained at the opening must keep them (`ACC-E010`).
+#[test]
+fn the_functions_of_the_right_are_signed_and_kept() {
+    block_on(async {
+        let Some(f) = fixture("the_functions_of_the_right_are_signed_and_kept").await else {
+            return;
+        };
+        // None by default.
+        let issued = f.grant(&f.request("srv-lab01", "root")).await.unwrap();
+        assert_eq!(issued.content.claims.rights, Rights::NONE);
+        // A longer right with transfers and port forwarding: retained, signed.
+        let wider = inventory::grant_right(
+            &f.pool,
+            "alice",
+            "srv-lab01",
+            "root",
+            now() + 2 * 86_400,
+            3600,
+            Functions::parse(&["transfer", "port-forwarding"]).unwrap(),
+        )
+        .await
+        .unwrap();
+        // The version of the policy changed with it: the grant sees the
+        // policy behind the database, reloads it and retains the wider
+        // right, without the notice (ADR-0022).
+        let before = f.policies.version();
+        let issued = f.grant(&f.request("srv-lab01", "root")).await.unwrap();
+        assert_eq!(
+            issued.content.claims.rights,
+            Rights::FILE_UPLOAD
+                .with(Rights::FILE_DOWNLOAD)
+                .with(Rights::SSH_PORT_FORWARDING)
+        );
+        assert!(f.policies.version() > before);
+        let stored: i32 = sqlx::query_scalar("SELECT rights FROM access_grant WHERE jti = $1")
+            .bind(&issued.content.jti.to_bytes()[..])
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            u32::try_from(stored).unwrap(),
+            issued.content.claims.rights.bits()
+        );
+        let listed = inventory::list_rights(&f.pool).await.unwrap();
+        let right = listed.iter().find(|r| r.id == wider).unwrap();
+        assert_eq!(right.functions.label(), "transfer,port-forwarding");
+        let checked = access::check(&f.pool, "alice", "srv-lab01", "root", now())
+            .await
+            .unwrap();
+        assert_eq!(checked.right, Some(wider));
+        assert_eq!(checked.rule, wider);
+        // The wider right revoked before the opening: the right left does
+        // not keep the functions of the grant.
+        inventory::revoke_right(&f.pool, wider).await.unwrap();
+        assert_eq!(
+            f.open(&issued.grant).await.unwrap_err().code,
+            access::FUNCTIONS_REDUCED
+        );
+        // An unknown function is refused at the grant of the right.
+        assert!(Functions::parse(&["shell"]).is_err());
+        f.db.drop_database().await;
+    });
+}
+
 #[test]
 fn a_session_uses_any_valid_right_on_the_account() {
     block_on(async {
@@ -427,6 +546,7 @@ fn a_session_uses_any_valid_right_on_the_account() {
             "root",
             now() + 2 * 86_400,
             3600,
+            Functions::NONE,
         )
         .await
         .unwrap();
@@ -569,12 +689,16 @@ fn disabling_a_user_during_a_grant_request_does_not_deadlock() {
             let pool = f.pool.clone();
             tokio::spawn(async move { inventory::disable_user(&pool, "alice").await })
         };
-        lock_waiters(&f.pool, 1).await;
+        // pg_stat_activity shows the waits of the sessions of a login role
+        // to that login role only, not to ostena_app.
+        let watcher = f.db.login_pool().await;
+        lock_waiters(&watcher, 1).await;
         let grant = {
             let f = f.clone();
             tokio::spawn(async move { f.grant(&f.request("srv-lab01", "root")).await })
         };
-        lock_waiters(&f.pool, 2).await;
+        lock_waiters(&watcher, 2).await;
+        watcher.close().await;
         blocker.rollback().await.unwrap();
         assert_eq!(disable.await.unwrap().unwrap(), 1);
         let refused = grant.await.unwrap().unwrap_err();
@@ -692,6 +816,7 @@ fn revocations_reach_the_agent_that_consumed_the_grant() {
         let issued = f.grant(&f.request("srv-lab01", "root")).await.unwrap();
         access::open_session(
             &f.pool,
+            &f.policies,
             &f.authority,
             SIBLING,
             GROUP,
@@ -936,8 +1061,16 @@ fn administration_rules_and_dry_run() {
         ] {
             assert_eq!(
                 code(
-                    inventory::grant_right(&f.pool, "alice", "srv-lab01", "backup", until, max)
-                        .await
+                    inventory::grant_right(
+                        &f.pool,
+                        "alice",
+                        "srv-lab01",
+                        "backup",
+                        until,
+                        max,
+                        Functions::NONE
+                    )
+                    .await
                 ),
                 "CORE-E012",
                 "{until} {max}"
@@ -945,8 +1078,16 @@ fn administration_rules_and_dry_run() {
         }
         assert_eq!(
             code(
-                inventory::grant_right(&f.pool, "nobody", "srv-lab01", "root", now() + 60, 60)
-                    .await
+                inventory::grant_right(
+                    &f.pool,
+                    "nobody",
+                    "srv-lab01",
+                    "root",
+                    now() + 60,
+                    60,
+                    Functions::NONE
+                )
+                .await
             ),
             "CORE-E009"
         );
@@ -997,6 +1138,409 @@ fn administration_rules_and_dry_run() {
             .await
             .unwrap();
         assert_eq!(records, after);
+        f.db.drop_database().await;
+    });
+}
+
+/// The value of the UUID field `name` of `record`, if any.
+fn uuid_field(record: &Record, name: &str) -> Option<Vec<u8>> {
+    record
+        .fields
+        .iter()
+        .find(|f| f.name == name)
+        .map(|f| match &f.value {
+            ostena_audit::Value::Uuid(b) => b.to_vec(),
+            other => panic!("{name} : {other:?}"),
+        })
+}
+
+#[test]
+fn access_rules_on_groups_allow_refuse_and_narrow() {
+    use ostena_core::inventory::{NewRule, RuleEffect, RuleSubject, RuleTarget};
+    use ostena_policy::Protocol;
+
+    block_on(async {
+        let Some(f) = fixture("access_rules_on_groups_allow_refuse_and_narrow").await else {
+            return;
+        };
+        let backup = f.request("srv-lab01", "backup");
+        let root = f.request("srv-lab01", "root");
+        // No right on backup.
+        assert_eq!(f.code(&backup).await, access::NO_RIGHT);
+        // alice in the group ops, fed here as a source would.
+        let ops = Uuid::random().unwrap();
+        sqlx::query("INSERT INTO user_group (id, name) VALUES ($1::text::uuid, 'ops')")
+            .bind(ops.to_string())
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO user_group_member (group_id, user_id, source)
+             VALUES ($1::text::uuid, $2::text::uuid, 'local')",
+        )
+        .bind(ops.to_string())
+        .bind(f.user.to_string())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        inventory::create_account_group(&f.pool, "lab-backup")
+            .await
+            .unwrap();
+        assert!(
+            inventory::add_account_group_member(&f.pool, "lab-backup", "srv-lab01", "backup")
+                .await
+                .unwrap()
+        );
+        let allow = inventory::create_rule(
+            &f.pool,
+            &NewRule {
+                subject: RuleSubject::Group("ops"),
+                target: RuleTarget::Group("lab-backup"),
+                protocols: vec![Protocol::Ssh],
+                effect: RuleEffect::Allow {
+                    functions: Functions::parse(&["transfer"]).unwrap(),
+                    max_session_secs: 1800,
+                },
+                valid_until: Some(now() + 86_400),
+            },
+        )
+        .await
+        .unwrap();
+        // Seen at once: the version of the policy changed.
+        let issued = f.grant(&backup).await.unwrap();
+        assert_eq!(
+            issued.content.claims.rights,
+            Rights::FILE_UPLOAD.with(Rights::FILE_DOWNLOAD)
+        );
+        assert_eq!(issued.content.claims.max_session_secs, 1800);
+        let record = last_record(&f.pool, "access.ssh_granted").await;
+        assert_eq!(
+            uuid_field(&record, ostena_audit::field::RULE_ID),
+            Some(allow.to_bytes().to_vec())
+        );
+        assert_eq!(uuid_field(&record, ostena_audit::field::RIGHT_ID), None);
+        let rule_of_grant: Option<String> = sqlx::query_scalar(
+            "SELECT rule_id::text FROM access_grant WHERE jti = $1 AND right_id IS NULL",
+        )
+        .bind(&issued.content.jti.to_bytes()[..])
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(rule_of_grant, Some(allow.to_string()));
+        assert!(f.open(&issued.grant).await.is_ok());
+
+        // Transfers taken away from alice on backup: the access stays,
+        // narrowed, and the refusal is named.
+        let narrow = inventory::create_rule(
+            &f.pool,
+            &NewRule {
+                subject: RuleSubject::User("alice"),
+                target: RuleTarget::Account {
+                    resource: "srv-lab01",
+                    account: "backup",
+                },
+                protocols: vec![Protocol::Ssh],
+                effect: RuleEffect::DenyFunctions(Functions::parse(&["transfer"]).unwrap()),
+                valid_until: None,
+            },
+        )
+        .await
+        .unwrap();
+        let issued = f.grant(&backup).await.unwrap();
+        assert_eq!(issued.content.claims.rights, Rights::NONE);
+        let record = last_record(&f.pool, "access.ssh_granted").await;
+        assert_eq!(
+            uuid_field(&record, ostena_audit::field::RESTRICTED_BY),
+            Some(narrow.to_bytes().to_vec())
+        );
+
+        // A refusal of the group on root wins over the right of alice.
+        let deny = inventory::create_rule(
+            &f.pool,
+            &NewRule {
+                subject: RuleSubject::Group("ops"),
+                target: RuleTarget::Account {
+                    resource: "srv-lab01",
+                    account: "root",
+                },
+                protocols: vec![Protocol::Ssh],
+                effect: RuleEffect::Deny,
+                valid_until: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(f.code(&root).await, access::POLICY_DENIED);
+        // Revoked: the right applies again, at once.
+        inventory::revoke_rule(&f.pool, deny).await.unwrap();
+        inventory::revoke_rule(&f.pool, deny).await.unwrap();
+        assert!(f.grant(&root).await.is_ok());
+        assert!(matches!(
+            inventory::revoke_rule(&f.pool, Uuid::from_bytes([9; 16])).await,
+            Err(ostena_core::CoreError::NotFound(_))
+        ));
+
+        // backup out of the group: refused again.
+        assert!(
+            inventory::remove_account_group_member(&f.pool, "lab-backup", "srv-lab01", "backup")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !inventory::remove_account_group_member(&f.pool, "lab-backup", "srv-lab01", "backup")
+                .await
+                .unwrap()
+        );
+        assert_eq!(f.code(&backup).await, access::NO_RIGHT);
+
+        let rules = inventory::list_rules(&f.pool).await.unwrap();
+        assert_eq!(rules.len(), 3);
+        let listed = rules.iter().find(|r| r.id == deny).unwrap();
+        assert!(listed.revoked);
+        assert_eq!(listed.subject, "group:ops");
+        assert_eq!(listed.target, "root@srv-lab01");
+        assert_eq!(
+            inventory::list_account_groups(&f.pool).await.unwrap(),
+            [("lab-backup".to_owned(), Vec::<String>::new())]
+        );
+        for (event, count) in [
+            ("access_rule.created", 3),
+            ("access_rule.revoked", 1),
+            ("account_group.created", 1),
+            ("account_group.member_added", 1),
+            ("account_group.member_removed", 1),
+        ] {
+            assert_eq!(audit_count(&f.pool, event).await, count, "{event}");
+        }
+        // An allowing rule without an end, or on an unknown group.
+        let mut endless = NewRule {
+            subject: RuleSubject::Group("ops"),
+            target: RuleTarget::Group("lab-backup"),
+            protocols: vec![Protocol::Ssh],
+            effect: RuleEffect::Allow {
+                functions: Functions::NONE,
+                max_session_secs: 600,
+            },
+            valid_until: None,
+        };
+        assert!(inventory::create_rule(&f.pool, &endless).await.is_err());
+        endless.valid_until = Some(now() + 60);
+        endless.subject = RuleSubject::Group("nobody");
+        assert!(matches!(
+            inventory::create_rule(&f.pool, &endless).await,
+            Err(ostena_core::CoreError::NotFound(_))
+        ));
+        f.db.drop_database().await;
+    });
+}
+
+/// An RDP access of the portal (ADR-0019): a resource with RDP settings and
+/// no SSH key, an access rule for RDP, a grant with the size of the
+/// desktop, and the session parameters the Windows agent reads; never a
+/// secret.
+#[test]
+fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
+    use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode, ResourceRdp};
+    use ostena_common::api::web::Desktop;
+    use ostena_core::inventory::{
+        Admin, NewRule, NewTarget, RdpSettings, RuleEffect, RuleSubject, RuleTarget,
+    };
+    use ostena_tunnel::control::RdpTargetParams;
+
+    block_on(async {
+        let Some(f) = fixture("an_rdp_access_of_the_portal_carries_the_rdp_parameters").await
+        else {
+            return;
+        };
+        let fingerprint = "ab".repeat(32);
+        let rdp = RdpSettings::of(&ResourceRdp {
+            port: 3389,
+            target_name: Some("win-lab01.corp.example".into()),
+            certificate_sha256: Some(fingerprint.clone()),
+            mode: RdpMode::RestrictedAdmin,
+        })
+        .unwrap();
+        inventory::add_resource_by(
+            &f.pool,
+            Admin::Database,
+            &NewTarget {
+                name: "win-lab01",
+                host: "10.20.0.9",
+                port: 22,
+                group: "lab",
+                ssh_host_key: None,
+                rdp: Some(&rdp),
+            },
+        )
+        .await
+        .unwrap();
+        // Neither SSH key nor RDP: refused.
+        assert!(
+            inventory::add_resource_by(
+                &f.pool,
+                Admin::Database,
+                &NewTarget {
+                    name: "bare",
+                    host: "10.20.0.10",
+                    port: 22,
+                    group: "lab",
+                    ssh_host_key: None,
+                    rdp: None,
+                },
+            )
+            .await
+            .is_err()
+        );
+        inventory::add_account(&f.pool, "win-lab01", r"CORP\adm")
+            .await
+            .unwrap();
+        let listed = inventory::list_resources(&f.pool).await.unwrap();
+        let win = listed.iter().find(|r| r.name == "win-lab01").unwrap();
+        assert!(!win.host_key_pinned);
+        assert_eq!(
+            win.rdp.as_ref().unwrap().certificate_sha256.as_deref(),
+            Some(fingerprint.as_str())
+        );
+        let text = |record: &Record, name: &str| match record.field(name) {
+            Some(ostena_audit::Value::Text(t)) => t.clone(),
+            other => panic!("{name} : {other:?}"),
+        };
+        let record = last_record(&f.pool, "resource.created").await;
+        assert_eq!(text(&record, "rdp_mode"), "restricted_admin");
+        assert_eq!(text(&record, "rdp_target_name"), "win-lab01.corp.example");
+
+        let request = |resource: &str, protocol, desktop| access::WebRequest {
+            subject: f.user,
+            login_session: f.login,
+            account: r"CORP\adm".into(),
+            resource: resource.into(),
+            protocol,
+            desktop,
+            client_address: "192.0.2.7:443".into(),
+        };
+        let desktop = Some(Desktop {
+            width: 1280,
+            height: 720,
+        });
+        let web_grant = |r: access::WebRequest| {
+            let f = &f;
+            async move {
+                access::web_grant(
+                    &f.pool,
+                    &f.policies,
+                    &f.authority,
+                    &r,
+                    |_| Some(AGENT),
+                    now(),
+                )
+                .await
+            }
+        };
+        // No rule for RDP yet.
+        let refused = web_grant(request("win-lab01", AccessProtocol::Rdp, desktop))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "ACC-E006");
+        inventory::create_rule(
+            &f.pool,
+            &NewRule {
+                subject: RuleSubject::User("alice"),
+                target: RuleTarget::Account {
+                    resource: "win-lab01",
+                    account: r"CORP\adm",
+                },
+                protocols: vec![ostena_policy::Protocol::Rdp],
+                effect: RuleEffect::Allow {
+                    functions: Functions::NONE,
+                    max_session_secs: 1800,
+                },
+                valid_until: Some(now() + 86_400),
+            },
+        )
+        .await
+        .unwrap();
+        // RDP on a resource without RDP settings; SSH on a resource without
+        // SSH key; RDP without the size of the desktop.
+        let mut no_rdp = request("srv-lab01", AccessProtocol::Rdp, desktop);
+        no_rdp.account = "root".into();
+        assert_eq!(web_grant(no_rdp).await.unwrap_err().code, "INV-E006");
+        assert_eq!(
+            web_grant(request("win-lab01", AccessProtocol::Ssh, None))
+                .await
+                .unwrap_err()
+                .code,
+            "INV-E004"
+        );
+        assert!(
+            web_grant(request("win-lab01", AccessProtocol::Rdp, None))
+                .await
+                .is_err()
+        );
+
+        let issued = web_grant(request("win-lab01", AccessProtocol::Rdp, desktop))
+            .await
+            .unwrap();
+        assert_eq!(issued.content.claims.protocol, Protocol::Rdp);
+        let (protocol, width, height): (String, Option<i32>, Option<i32>) = sqlx::query_as(
+            "SELECT protocol, desktop_width, desktop_height FROM access_grant WHERE jti = $1",
+        )
+        .bind(&issued.content.jti.to_bytes()[..])
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (protocol.as_str(), width, height),
+            ("rdp", Some(1280), Some(720))
+        );
+        let granted = last_record(&f.pool, "access.web_granted").await;
+        assert_eq!(text(&granted, "protocol"), "rdp");
+
+        access::present_web_grant(
+            &f.pool,
+            &f.authority,
+            &access::Presenter {
+                subject: f.user,
+                login_session: f.login,
+                client_address: "192.0.2.7:443",
+            },
+            &issued.grant,
+            now(),
+        )
+        .await
+        .unwrap();
+        let opened = f.open(&issued.grant).await.unwrap();
+        opened.params.validate().unwrap();
+        let CoreMessage::SessionParams {
+            protocol,
+            host,
+            port,
+            max_session_secs,
+            account,
+            target_p256_public,
+            rdp,
+            ..
+        } = &opened.params
+        else {
+            panic!("pas des paramètres de session");
+        };
+        assert_eq!(*protocol, SessionProtocol::Rdp);
+        assert_eq!((host.as_str(), *port), ("10.20.0.9", 3389));
+        assert!(*max_session_secs <= 1800);
+        assert_eq!((account, target_p256_public), (&None, &None));
+        let rdp: RdpTargetParams = serde_json::from_value(rdp.clone().unwrap()).unwrap();
+        assert_eq!(
+            rdp,
+            RdpTargetParams {
+                account: r"CORP\adm".into(),
+                target_name: Some("win-lab01.corp.example".into()),
+                certificate_sha256: Some(fingerprint),
+                mode: RdpMode::RestrictedAdmin,
+                width: 1280,
+                height: 720,
+            }
+        );
+        let record = last_record(&f.pool, "access.session_opened").await;
+        assert_eq!(text(&record, "protocol"), "rdp");
         f.db.drop_database().await;
     });
 }

@@ -129,6 +129,7 @@ impl Authorizer for ViaGateway {
                     account: session.account,
                     max_session: Duration::from_secs(session.session.max_session_secs.into()),
                     transcript,
+                    rights: session.session.grant.claims.rights,
                 })
             }
             Err(e) => Err(Refusal {
@@ -167,6 +168,7 @@ async fn run(args: Args) {
             gateway_group: group,
             config_fingerprint: format!("sha256:{}", "0".repeat(64)),
         },
+        transport: ostena_tunnel::TransportMode::Auto,
         limits: Limits::default(),
         backoff: Backoff::default(),
         clock: Arc::new(SystemClock),

@@ -1,0 +1,48 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE federated_flow SET consumed_at = $2\n               WHERE id = (SELECT id FROM federated_flow\n                           WHERE kind = 'saml' AND browser_sha256 = $1\n                             AND consumed_at IS NULL AND expires_at > $2\n                           LIMIT 1 FOR UPDATE)\n               RETURNING source, created_at, login_session_id::text AS \"login_session?\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federated_flow",
+            "name": "source"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "created_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "federated_flow",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "login_session?",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "3fbd362889afdc91b5598f9d527755024b26e305925ba3853dbab6dc92f6e375"
+}

@@ -19,10 +19,16 @@ mod core_link;
 mod enroll;
 mod keyset_state;
 mod login;
+mod rdp_secret;
 mod release;
 mod sessions;
+mod setup;
 #[cfg(feature = "ssh")]
 mod ssh;
+#[cfg(all(windows, feature = "rdp"))]
+mod web_rdp;
+#[cfg(feature = "ssh")]
+mod web_ssh;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -75,10 +81,29 @@ enum Command {
         #[arg(long)]
         dir: Option<PathBuf>,
     },
+    /// Client configuration from the open session (administrator
+    /// workstation).
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
+}
+
+/// `ostena config`.
+#[derive(Debug, Subcommand)]
+enum ConfigCommand {
+    /// Write `Host` aliases for the SSH accesses held now (`~/.ostena/ssh_hosts`,
+    /// included by the fragment of `ostena login`).
+    Ssh {
+        /// The directory of the session files, ~/.ostena by default.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
 }
 
 /// `ostena login`.
 #[derive(Debug, clap::Args)]
+#[allow(clippy::struct_excessive_bools, reason = "independent flags of clap")]
 struct LoginArgs {
     /// The core, host:port (port 8445 if left out). Remembered.
     #[arg(long)]
@@ -103,8 +128,13 @@ struct LoginArgs {
     install_include: bool,
     /// Read the password, then the TOTP code, from standard input, one
     /// line each (scripts).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "device")]
     stdin: bool,
+    /// Confirm the login in the portal with a code shown here (RFC 8628),
+    /// instead of typing the password and the TOTP code: for the users who
+    /// sign in to the portal with Kerberos.
+    #[arg(long)]
+    device: bool,
 }
 
 impl From<LoginArgs> for login::Options {
@@ -117,7 +147,13 @@ impl From<LoginArgs> for login::Options {
             dir: a.dir,
             replace_root: a.replace_root,
             install_include: a.install_include,
-            stdin: a.stdin,
+            factors: if a.device {
+                login::Factors::Device
+            } else if a.stdin {
+                login::Factors::Stdin
+            } else {
+                login::Factors::Prompt
+            },
         }
     }
 }
@@ -127,24 +163,52 @@ const CORE_CONFIG: &str = "/etc/ostena/ostena.toml";
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, Subcommand)]
+enum CoreDbCommand {
+    /// Create the roles (schema owner, service role and the two login roles
+    /// of the configuration) and the database owned by the schema owner; take
+    /// over what an M1 installation left to the service account. Run as
+    /// the PostgreSQL superuser (sudo -u postgres). Idempotent.
+    Init {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+        /// The role allowed to create roles and databases, authenticated
+        /// as the configuration says (peer on the socket in production).
+        #[arg(long, default_value = "postgres")]
+        superuser: String,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
 enum CoreCommand {
-    /// Run the core (in the foreground, or as started by systemd): apply
-    /// the embedded migrations, then serve the tunnel and enrolment
-    /// listeners.
+    /// Run the core (in the foreground, or as started by systemd): check
+    /// that the schema is the one of this binary, then serve the tunnel and
+    /// enrolment listeners. Connects as `user`, with the service role.
     Run {
         /// Configuration file.
         #[arg(long, default_value = CORE_CONFIG)]
         config: PathBuf,
     },
     /// Apply the embedded migrations, or only check them (exit code 1 if
-    /// some are pending).
+    /// some are pending). Connects as `migration_user`, with the role
+    /// of the schema owner (run it under the administration account).
     Migrate {
         /// Configuration file.
         #[arg(long, default_value = CORE_CONFIG)]
         config: PathBuf,
         /// Check only, change nothing.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "revert_to")]
         check: bool,
+        /// Take the schema back to this version with the down migrations
+        /// (before an older binary is reinstalled).
+        #[arg(long, value_name = "VERSION")]
+        revert_to: Option<i64>,
+    },
+    /// The database: create its roles and the database itself.
+    Db {
+        #[command(subcommand)]
+        command: CoreDbCommand,
     },
     /// Administer the agents (the running core applies changes at once).
     Agent {
@@ -183,6 +247,17 @@ enum CoreCommand {
         #[command(subcommand)]
         command: CoreRightCommand,
     },
+    /// Access rules: users or groups, accounts or groups of accounts,
+    /// allowing or refusing (ADR-0022).
+    Rule {
+        #[command(subcommand)]
+        command: CoreRuleCommand,
+    },
+    /// Groups of target accounts (ADR-0022).
+    AccountGroup {
+        #[command(subcommand)]
+        command: CoreAccountGroupCommand,
+    },
     /// Login sessions (`ostena login`).
     Login {
         #[command(subcommand)]
@@ -193,6 +268,12 @@ enum CoreCommand {
         #[command(subcommand)]
         command: CoreAccessCommand,
     },
+    /// The portal embedded in this binary: checks every embedded file
+    /// against its SHA-256, then prints the digest of the manifest
+    /// (`SHA256SUMS`) and the manifest itself, to compare with a rebuild of
+    /// the portal from the sources (ADR-0020). Exit code 1 without a
+    /// portal or if a file differs.
+    PortalManifest,
 }
 
 #[cfg(target_os = "linux")]
@@ -315,6 +396,27 @@ enum CoreUserCommand {
         /// Login name.
         name: String,
     },
+    /// Give a role to a user: `admin`, `policy` or `audit` (incompatible
+    /// with the two others, ADR-0022).
+    RoleGrant {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+        /// Login name.
+        name: String,
+        /// Role: `admin`.
+        role: String,
+    },
+    /// Take a role of the portal from a user.
+    RoleRevoke {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+        /// Login name.
+        name: String,
+        /// Role: `admin`.
+        role: String,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -338,9 +440,25 @@ enum CoreResourceCommand {
         #[arg(long)]
         group: String,
         /// The `ssh_host_ecdsa_key.pub` file of the target: its pinned host
-        /// key.
+        /// key. Required unless the target is served by RDP only.
+        #[arg(long, required_unless_present = "rdp_port")]
+        host_key: Option<PathBuf>,
+        /// RDP port of the target (3389 usually): the target is served by
+        /// RDP through the Windows agents of the group (ADR-0019).
         #[arg(long)]
-        host_key: PathBuf,
+        rdp_port: Option<u16>,
+        /// DNS name of the RDP target (Kerberos, TLS name, closing of the
+        /// Windows sessions).
+        #[arg(long, requires = "rdp_port")]
+        rdp_name: Option<String>,
+        /// SHA-256 of the DER certificate of the RDP target, lower-case hex
+        /// (pinned validation); none when the agents validate by PKI.
+        #[arg(long, requires = "rdp_port")]
+        rdp_certificate_sha256: Option<String>,
+        /// RDP authentication: `restricted_admin` (no password reaches the
+        /// target) or `delegation`.
+        #[arg(long, requires = "rdp_port", default_value = "restricted_admin")]
+        rdp_mode: String,
     },
     /// List the resources and their accounts.
     List {
@@ -366,31 +484,41 @@ enum CoreAccountCommand {
     },
 }
 
+/// `ostena core right grant`.
+#[cfg(target_os = "linux")]
+#[derive(Debug, clap::Args)]
+struct RightGrant {
+    /// Configuration file.
+    #[arg(long, default_value = CORE_CONFIG)]
+    config: PathBuf,
+    /// Login name.
+    #[arg(long)]
+    user: String,
+    /// Resource name.
+    #[arg(long)]
+    resource: String,
+    /// Account on the resource.
+    #[arg(long)]
+    account: String,
+    /// Validity in days, 1 to 366 (required).
+    #[arg(long)]
+    days: u64,
+    /// Longest session in minutes, 1 to 720.
+    #[arg(long, default_value_t = 60)]
+    max_session_mins: u32,
+    /// A function beyond the terminal and the commands, none by default:
+    /// transfer (sftp, scp, rsync), port-forwarding (`-L`, `-R`, `-W`,
+    /// `ProxyJump`), agent-forwarding, x11-forwarding. Repeatable.
+    #[arg(long = "allow", value_name = "FUNCTION")]
+    allow: Vec<String>,
+}
+
 #[cfg(target_os = "linux")]
 #[derive(Debug, Subcommand)]
 enum CoreRightCommand {
     /// Grant a user SSH access to an account, for a number of days;
     /// prints the right identifier.
-    Grant {
-        /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
-        config: PathBuf,
-        /// Login name.
-        #[arg(long)]
-        user: String,
-        /// Resource name.
-        #[arg(long)]
-        resource: String,
-        /// Account on the resource.
-        #[arg(long)]
-        account: String,
-        /// Validity in days, 1 to 366 (required).
-        #[arg(long)]
-        days: u64,
-        /// Longest session in minutes, 1 to 720.
-        #[arg(long, default_value_t = 60)]
-        max_session_mins: u32,
-    },
+    Grant(RightGrant),
     /// List the rights.
     List {
         /// Configuration file.
@@ -404,6 +532,119 @@ enum CoreRightCommand {
         config: PathBuf,
         /// Right identifier (UUID).
         right: String,
+    },
+}
+
+/// `ostena core rule create`.
+#[cfg(target_os = "linux")]
+#[derive(Debug, clap::Args)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "mutually exclusive flags of clap"
+)]
+struct RuleCreate {
+    /// Configuration file.
+    #[arg(long, default_value = CORE_CONFIG)]
+    config: PathBuf,
+    /// One user (login name).
+    #[arg(
+        long,
+        conflicts_with = "user_group",
+        required_unless_present = "user_group"
+    )]
+    user: Option<String>,
+    /// The members of a group of users.
+    #[arg(long)]
+    user_group: Option<String>,
+    /// One account, `account@resource`.
+    #[arg(
+        long,
+        conflicts_with = "account_group",
+        required_unless_present = "account_group"
+    )]
+    account: Option<String>,
+    /// Every account of a group of accounts.
+    #[arg(long)]
+    account_group: Option<String>,
+    /// A protocol: ssh, rdp, vnc, web. Repeatable; ssh by default.
+    #[arg(long = "protocol", value_name = "PROTOCOL")]
+    protocols: Vec<String>,
+    /// Refuse the access, whatever the allowing rules.
+    #[arg(long, conflicts_with = "deny_function")]
+    deny: bool,
+    /// Take a function away, whatever the allowing rules. Repeatable.
+    #[arg(long = "deny-function", value_name = "FUNCTION")]
+    deny_function: Vec<String>,
+    /// Validity in days: 1 to 366, required for an allowing rule; a
+    /// refusal without it has no end.
+    #[arg(long)]
+    days: Option<u64>,
+    /// Longest session in minutes of an allowing rule, 1 to 720.
+    #[arg(long, default_value_t = 60)]
+    max_session_mins: u32,
+    /// A function granted by an allowing rule beyond the terminal and the
+    /// commands, none by default. Repeatable.
+    #[arg(long = "allow", value_name = "FUNCTION")]
+    allow: Vec<String>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreRuleCommand {
+    /// Create an access rule; prints its identifier.
+    Create(RuleCreate),
+    /// List the access rules.
+    List {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+    },
+    /// Revoke an access rule: no new grant under it.
+    Revoke {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+        /// Rule identifier (UUID).
+        rule: String,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreAccountGroupCommand {
+    /// Create a group of accounts; prints its identifier.
+    Create {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+        /// Group name.
+        name: String,
+    },
+    /// Add an account (`account@resource`) to a group.
+    Add {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+        /// Group name.
+        group: String,
+        /// `account@resource`.
+        account: String,
+    },
+    /// Remove an account (`account@resource`) from a group.
+    Remove {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+        /// Group name.
+        group: String,
+        /// `account@resource`.
+        account: String,
+    },
+    /// List the groups of accounts and their members.
+    List {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
     },
 }
 
@@ -511,6 +752,10 @@ enum CoreAuditCommand {
         /// Public key file of the head signer, once per trusted key.
         #[arg(long = "key", required = true)]
         keys: Vec<PathBuf>,
+        /// PEM file of the trusted certificates of the time-stamping
+        /// authority: the time-stamps of the heads are verified. Repeatable.
+        #[arg(long = "tsa-ca")]
+        tsa_ca: Vec<PathBuf>,
         /// Print the report as JSON.
         #[arg(long)]
         json: bool,
@@ -548,6 +793,11 @@ enum AuditCommand {
         /// the export must be there and match its seal (ADR-0016).
         #[arg(long)]
         transcripts: Option<PathBuf>,
+        /// PEM file of the trusted certificates of the time-stamping
+        /// authority (RFC 3161): every time-stamp of a head in the export is
+        /// then verified (ADR-0012). Repeatable.
+        #[arg(long = "tsa-ca")]
+        tsa_ca: Vec<PathBuf>,
         /// Print the report as JSON.
         #[arg(long)]
         json: bool,
@@ -654,6 +904,17 @@ enum KeyCommand {
         /// Public key file to carry to the ceremony.
         #[arg(long)]
         public_out: PathBuf,
+        /// Also write a self-signed certificate of the key (PEM), for a
+        /// SAML provider that takes the signing key of the core in a
+        /// certificate (`core.identity.saml_signing_key`).
+        #[arg(long, requires = "certificate_name")]
+        certificate_out: Option<PathBuf>,
+        /// Common name of that certificate.
+        #[arg(long, requires = "certificate_out")]
+        certificate_name: Option<String>,
+        /// Validity of that certificate in days, 1 to 3 660.
+        #[arg(long, default_value_t = 1095, value_parser = clap::value_parser!(u32).range(1..=3660))]
+        certificate_days: u32,
     },
     /// Generate the 256-bit key of the keyed hash of the commands
     /// (`core.ssh.command_mac_key`): 32 random bytes, mode 0600.
@@ -726,6 +987,51 @@ enum AgentCommand {
         #[arg(long)]
         quiet: bool,
     },
+    /// What an installation package (MSI, .deb) runs: check and install the
+    /// root certificate, write a configuration if none exists, enrol if a
+    /// token is given, then `install`. Non-interactive; can be run again.
+    /// Empty values count as absent.
+    Setup {
+        /// Configuration file (kept if it exists).
+        #[arg(long, default_value_os_t = agent::default_config())]
+        config: PathBuf,
+        /// Executable to register (default: this one).
+        #[arg(long, value_parser = path_or_empty())]
+        executable: Option<PathBuf>,
+        /// Core address, `host:port` (new configuration).
+        #[arg(long)]
+        core_address: Option<String>,
+        /// Gateway group, a UUID (new configuration).
+        #[arg(long)]
+        gateway_group: Option<String>,
+        /// Enrolment address, `host:port`, if not port 8444 of the core host
+        /// (new configuration).
+        #[arg(long)]
+        enrollment_address: Option<String>,
+        /// Root certificate (PEM) to install next to the configuration.
+        #[arg(long, value_parser = path_or_empty())]
+        root_ca: Option<PathBuf>,
+        /// SHA-256 fingerprint of the root certificate, from the ceremony
+        /// record (required with --root-ca).
+        #[arg(long)]
+        root_fingerprint: Option<String>,
+        /// Enrolment token file (never the token itself), used if the agent
+        /// has no certificate yet.
+        #[arg(long, value_parser = path_or_empty())]
+        token_file: Option<PathBuf>,
+        /// Deadline for the exchange with the core, in seconds.
+        #[arg(long, default_value_t = 15)]
+        timeout: u64,
+        /// Do not start the service.
+        #[arg(long)]
+        no_start: bool,
+        /// No output on success.
+        #[arg(long)]
+        quiet: bool,
+        /// Also append the messages to this file.
+        #[arg(long, value_parser = path_or_empty())]
+        log: Option<PathBuf>,
+    },
     /// Stop and unregister the service (configuration, data and account kept).
     Uninstall {
         /// No output on success.
@@ -793,6 +1099,31 @@ enum AgentCommand {
         #[command(subcommand)]
         command: KeysetStateCommand,
     },
+    /// Secrets of the resource accounts of the RDP sessions (ADR-0019).
+    RdpSecret {
+        #[command(subcommand)]
+        command: RdpSecretCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RdpSecretCommand {
+    /// Deposit or change the password of an account on the targets: typed
+    /// twice without echo (never on the command line), written encrypted
+    /// for the agent service only in `[agent.rdp] accounts_dir`.
+    Set {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = agent::default_config())]
+        config: PathBuf,
+        /// The account, as in the inventory of the core: `user`,
+        /// `DOMAIN\user` or `user@realm`.
+        #[arg(long)]
+        account: String,
+        /// Read one line from the standard input instead of the terminal
+        /// (deployment scripts).
+        #[arg(long)]
+        stdin: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -828,6 +1159,13 @@ enum ReplayStoreCommand {
     },
 }
 
+/// A path that may be empty: the MSI passes every property of
+/// `agent setup`, set or not (clap's path parser refuses an empty value).
+fn path_or_empty() -> impl clap::builder::TypedValueParser<Value = PathBuf> {
+    use clap::builder::TypedValueParser as _;
+    clap::builder::OsStringValueParser::new().map(PathBuf::from)
+}
+
 fn run_agent(command: AgentCommand) -> ExitCode {
     match command {
         AgentCommand::Install {
@@ -836,6 +1174,33 @@ fn run_agent(command: AgentCommand) -> ExitCode {
             no_start,
             quiet,
         } => agent::install(&config, executable, !no_start, quiet),
+        AgentCommand::Setup {
+            config,
+            executable,
+            core_address,
+            gateway_group,
+            enrollment_address,
+            root_ca,
+            root_fingerprint,
+            token_file,
+            timeout,
+            no_start,
+            quiet,
+            log,
+        } => setup::setup(setup::SetupArgs {
+            config,
+            executable,
+            core_address,
+            gateway_group,
+            enrollment_address,
+            root_ca,
+            root_fingerprint,
+            token_file,
+            timeout,
+            no_start,
+            quiet,
+            log,
+        }),
         AgentCommand::Uninstall { quiet } => agent::uninstall(quiet),
         AgentCommand::Run { config, service } => agent::run(&config, service),
         AgentCommand::Status { config, pid } => agent::status(&config, pid),
@@ -861,6 +1226,14 @@ fn run_agent(command: AgentCommand) -> ExitCode {
         AgentCommand::KeysetState {
             command: KeysetStateCommand::Repair { config, yes },
         } => keyset_state::repair(&config, yes),
+        AgentCommand::RdpSecret {
+            command:
+                RdpSecretCommand::Set {
+                    config,
+                    account,
+                    stdin,
+                },
+        } => rdp_secret::set(&config, &account, stdin),
     }
 }
 
@@ -888,6 +1261,9 @@ fn main() -> ExitCode {
         Some(Command::Audit { command }) => run_audit(command),
         Some(Command::Login(args)) => login::login(&args.into()),
         Some(Command::Logout { dir }) => login::logout(dir.as_deref()),
+        Some(Command::Config {
+            command: ConfigCommand::Ssh { dir },
+        }) => login::config_ssh(dir.as_deref()),
         Some(Command::Release { command }) => run_release(command),
         #[cfg(target_os = "linux")]
         Some(Command::Core { command }) => run_core(command),
@@ -924,8 +1300,18 @@ fn run_ca(command: CaCommand) -> ExitCode {
                 KeyCommand::New {
                     key_out,
                     public_out,
+                    certificate_out,
+                    certificate_name,
+                    certificate_days,
                 },
-        } => ca::key_new(&key_out, &public_out),
+        } => ca::key_new(
+            &key_out,
+            &public_out,
+            certificate_out
+                .as_deref()
+                .zip(certificate_name.as_deref())
+                .map(|(out, name)| (out, name, certificate_days)),
+        ),
         CaCommand::Key {
             command: KeyCommand::NewMac { out },
         } => ca::mac_key_new(&out),
@@ -976,6 +1362,7 @@ fn run_audit(command: AuditCommand) -> ExitCode {
             keys,
             heads,
             transcripts,
+            tsa_ca,
             json,
             clock_tolerance_ms,
             head_gap_tolerance_secs,
@@ -984,6 +1371,7 @@ fn run_audit(command: AuditCommand) -> ExitCode {
             keys: &keys,
             heads: &heads,
             transcripts: transcripts.as_deref(),
+            tsa_ca: &tsa_ca,
             json,
             clock_tolerance_ms,
             head_gap_tolerance_secs,
@@ -995,7 +1383,14 @@ fn run_audit(command: AuditCommand) -> ExitCode {
 fn run_core(command: CoreCommand) -> ExitCode {
     match command {
         CoreCommand::Run { config } => core::run(&config),
-        CoreCommand::Migrate { config, check } => core::migrate(&config, check),
+        CoreCommand::Migrate {
+            config,
+            check,
+            revert_to,
+        } => core::migrate(&config, check, revert_to),
+        CoreCommand::Db {
+            command: CoreDbCommand::Init { config, superuser },
+        } => core::db_init(&config, &superuser),
         CoreCommand::Agent { command } => match command {
             CoreAgentCommand::Token {
                 config,
@@ -1013,20 +1408,70 @@ fn run_core(command: CoreCommand) -> ExitCode {
                 from_head,
             } => core::audit_export(&config, &out, from_head),
             CoreAuditCommand::Head { config } => core::audit_head(&config),
-            CoreAuditCommand::Verify { config, keys, json } => {
-                core::audit_verify(&config, &keys, json)
-            }
+            CoreAuditCommand::Verify {
+                config,
+                keys,
+                tsa_ca,
+                json,
+            } => core::audit_verify(&config, &keys, &tsa_ca, json),
             CoreAuditCommand::AcknowledgeBreak { config, seq } => {
                 core::audit_acknowledge_break(&config, seq)
             }
         },
+        CoreCommand::PortalManifest => core::portal_manifest(),
         command => run_core_inventory(command),
+    }
+}
+
+/// `ostena core rule`.
+#[cfg(target_os = "linux")]
+fn run_rule(command: CoreRuleCommand) -> ExitCode {
+    use core_inventory as inv;
+    match command {
+        CoreRuleCommand::Create(rule) => inv::rule_create(&inv::RuleArgs {
+            config: &rule.config,
+            user: rule.user.as_deref(),
+            user_group: rule.user_group.as_deref(),
+            account: rule.account.as_deref(),
+            account_group: rule.account_group.as_deref(),
+            protocols: &rule.protocols,
+            deny: rule.deny,
+            deny_functions: &rule.deny_function,
+            days: rule.days,
+            max_session_mins: rule.max_session_mins,
+            allow: &rule.allow,
+        }),
+        CoreRuleCommand::List { config } => inv::rule_list(&config),
+        CoreRuleCommand::Revoke { config, rule } => inv::rule_revoke(&config, &rule),
+    }
+}
+
+/// `ostena core account-group`.
+#[cfg(target_os = "linux")]
+fn run_account_group(command: CoreAccountGroupCommand) -> ExitCode {
+    use core_inventory as inv;
+    match command {
+        CoreAccountGroupCommand::Create { config, name } => {
+            inv::account_group_create(&config, &name)
+        }
+        CoreAccountGroupCommand::Add {
+            config,
+            group,
+            account,
+        } => inv::account_group_member(&config, &group, &account, true),
+        CoreAccountGroupCommand::Remove {
+            config,
+            group,
+            account,
+        } => inv::account_group_member(&config, &group, &account, false),
+        CoreAccountGroupCommand::List { config } => inv::account_group_list(&config),
     }
 }
 
 #[cfg(target_os = "linux")]
 fn run_core_inventory(command: CoreCommand) -> ExitCode {
     use core_inventory as inv;
+    use ostena_common::api::portal::{RdpMode, ResourceRdp};
     match command {
         CoreCommand::Group { command } => match command {
             CoreGroupCommand::Add {
@@ -1045,30 +1490,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
             }
             CoreGroupCommand::List { config } => inv::group_list(&config),
         },
-        CoreCommand::User { command } => match command {
-            CoreUserCommand::Add {
-                config,
-                name,
-                display_name,
-            } => inv::user_add(&config, &name, &display_name),
-            CoreUserCommand::List { config } => inv::user_list(&config),
-            CoreUserCommand::Disable { config, name } => inv::user_disable(&config, &name),
-            CoreUserCommand::SetPassword {
-                config,
-                name,
-                stdin,
-            } => core_credential::set_password(&config, &name, stdin),
-            CoreUserCommand::TotpEnroll {
-                config,
-                name,
-                confirm,
-                stdin,
-            } => core_credential::totp_enroll(&config, &name, confirm, stdin),
-            CoreUserCommand::TotpReset { config, name } => {
-                core_credential::totp_reset(&config, &name)
-            }
-            CoreUserCommand::Unlock { config, name } => core_credential::unlock(&config, &name),
-        },
+        CoreCommand::User { command } => run_core_user(command),
         CoreCommand::Resource { command } => match command {
             CoreResourceCommand::Add {
                 config,
@@ -1077,7 +1499,27 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
                 port,
                 group,
                 host_key,
-            } => inv::resource_add(&config, &name, &host, port, &group, &host_key),
+                rdp_port,
+                rdp_name,
+                rdp_certificate_sha256,
+                rdp_mode,
+            } => inv::resource_add(
+                &config,
+                &inv::NewResourceArgs {
+                    name,
+                    host,
+                    port,
+                    group,
+                    host_key,
+                    rdp: rdp_port.map(|port| ResourceRdp {
+                        port,
+                        target_name: rdp_name,
+                        certificate_sha256: rdp_certificate_sha256,
+                        mode: RdpMode::parse(&rdp_mode).unwrap_or(RdpMode::RestrictedAdmin),
+                    }),
+                    rdp_mode,
+                },
+            ),
             CoreResourceCommand::List { config } => inv::resource_list(&config),
         },
         CoreCommand::Account {
@@ -1089,17 +1531,20 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
                 },
         } => inv::account_add(&config, &resource, &name),
         CoreCommand::Right { command } => match command {
-            CoreRightCommand::Grant {
-                config,
-                user,
-                resource,
-                account,
-                days,
-                max_session_mins,
-            } => inv::right_grant(&config, &user, &resource, &account, days, max_session_mins),
+            CoreRightCommand::Grant(grant) => inv::right_grant(
+                &grant.config,
+                &grant.user,
+                &grant.resource,
+                &grant.account,
+                grant.days,
+                grant.max_session_mins,
+                &grant.allow,
+            ),
             CoreRightCommand::List { config } => inv::right_list(&config),
             CoreRightCommand::Revoke { config, right } => inv::right_revoke(&config, &right),
         },
+        CoreCommand::Rule { command } => run_rule(command),
+        CoreCommand::AccountGroup { command } => run_account_group(command),
         CoreCommand::Login {
             command:
                 CoreLoginCommand::Revoke {
@@ -1119,8 +1564,44 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         } => inv::access_check(&config, &user, &resource, &account),
         CoreCommand::Run { .. }
         | CoreCommand::Migrate { .. }
+        | CoreCommand::Db { .. }
         | CoreCommand::Agent { .. }
-        | CoreCommand::Audit { .. } => ExitCode::FAILURE,
+        | CoreCommand::Audit { .. }
+        | CoreCommand::PortalManifest => ExitCode::FAILURE,
+    }
+}
+
+/// `ostena core user …`.
+#[cfg(target_os = "linux")]
+fn run_core_user(command: CoreUserCommand) -> ExitCode {
+    use core_inventory as inv;
+    match command {
+        CoreUserCommand::Add {
+            config,
+            name,
+            display_name,
+        } => inv::user_add(&config, &name, &display_name),
+        CoreUserCommand::List { config } => inv::user_list(&config),
+        CoreUserCommand::Disable { config, name } => inv::user_disable(&config, &name),
+        CoreUserCommand::SetPassword {
+            config,
+            name,
+            stdin,
+        } => core_credential::set_password(&config, &name, stdin),
+        CoreUserCommand::TotpEnroll {
+            config,
+            name,
+            confirm,
+            stdin,
+        } => core_credential::totp_enroll(&config, &name, confirm, stdin),
+        CoreUserCommand::TotpReset { config, name } => core_credential::totp_reset(&config, &name),
+        CoreUserCommand::Unlock { config, name } => core_credential::unlock(&config, &name),
+        CoreUserCommand::RoleGrant { config, name, role } => {
+            inv::user_role(&config, &name, &role, true)
+        }
+        CoreUserCommand::RoleRevoke { config, name, role } => {
+            inv::user_role(&config, &name, &role, false)
+        }
     }
 }
 

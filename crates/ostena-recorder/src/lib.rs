@@ -1,4 +1,4 @@
-//! Session recordings (ADR-0016).
+//! Session recordings (ADR-0016, ADR-0023).
 //!
 //! The agent captures what a session shows (terminal output and window
 //! sizes) and streams it to the core, which stores it as an asciicast v2
@@ -8,22 +8,29 @@
 //! - [`wire`] — the agent-to-core stream: canonical frames, strict
 //!   streaming decoder;
 //! - [`cast`] — the deterministic asciicast v2 writer of the core, hashed as
-//!   it is written.
+//!   it is written;
+//! - [`mkv`] and [`graphics`] — the recording of an RDP session (ADR-0023):
+//!   Matroska written live by the agent, read back strictly by the core,
+//!   the verifier and the player of the portal.
 //!
 //! No I/O of its own besides [`std::io::Write`], no runtime, no database:
 //! the decoder runs on untrusted input and is fuzzed on its own.
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "seal")]
 pub mod cast;
 mod error;
 pub mod event;
+pub mod graphics;
+pub mod mkv;
 pub mod wire;
 
 #[doc(hidden)]
 pub mod fuzz;
 
+#[cfg(feature = "seal")]
 pub use cast::{CastWriter, Sealed};
 pub use error::RecorderError;
-pub use event::{EndReason, Event, Exit, Frame};
+pub use event::{EndReason, Event, Exit, Frame, NoteKind};
 pub use wire::{Decoder, Limits, encode};

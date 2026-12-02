@@ -14,14 +14,21 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4.13"
 ostena-audit = { path = "../crates/ostena-audit" }
+ostena-authn = { path = "../crates/ostena-authn" }
 ostena-common = { path = "../crates/ostena-common" }
 ostena-crypto = { path = "../crates/ostena-crypto" }
 ostena-frame = { path = "../crates/ostena-frame" }
 ostena-grant = { path = "../crates/ostena-grant" }
+ostena-kerberos = { path = "../crates/ostena-kerberos" }
+ostena-ldap = { path = "../crates/ostena-ldap" }
+ostena-radius = { path = "../crates/ostena-radius" }
+ostena-rdp = { path = "../crates/ostena-rdp" }
+ostena-web-client = { path = "../crates/ostena-web-client" }
 ostena-recorder = { path = "../crates/ostena-recorder" }
 ostena-scope = { path = "../crates/ostena-scope" }
 ostena-ssh = { path = "../crates/ostena-ssh", default-features = false }
 ostena-tunnel = { path = "../crates/ostena-tunnel" }
+ostena-ws = { path = "../crates/ostena-ws", features = ["client"] }
 
 [[bin]]
 name = "grant_decode"
@@ -52,6 +59,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ssh_sftp"
+path = "fuzz_targets/ssh_sftp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "scope_target"
 path = "fuzz_targets/scope_target.rs"
 test = false
@@ -66,8 +80,36 @@ doc = false
 bench = false
 
 [[bin]]
+name = "syslog_frame"
+path = "fuzz_targets/syslog_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tsp_response"
+path = "fuzz_targets/tsp_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "release_manifest"
 path = "fuzz_targets/release_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ldap_message"
+path = "fuzz_targets/ldap_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ldap_filter"
+path = "fuzz_targets/ldap_filter.rs"
 test = false
 doc = false
 bench = false
@@ -121,6 +163,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "web_messages"
+path = "fuzz_targets/web_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "recorder_decode"
 path = "fuzz_targets/recorder_decode.rs"
 test = false
@@ -128,8 +177,155 @@ doc = false
 bench = false
 
 [[bin]]
+name = "recorder_graphics"
+path = "fuzz_targets/recorder_graphics.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "recorder_cast"
 path = "fuzz_targets/recorder_cast.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tunnel_mux_decode"
+path = "fuzz_targets/tunnel_mux_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_x224"
+path = "fuzz_targets/rdp_x224.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_mcs_gcc"
+path = "fuzz_targets/rdp_mcs_gcc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_tsrequest"
+path = "fuzz_targets/rdp_tsrequest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_drdynvc"
+path = "fuzz_targets/rdp_drdynvc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_cliprdr"
+path = "fuzz_targets/rdp_cliprdr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_egfx"
+path = "fuzz_targets/rdp_egfx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_license"
+path = "fuzz_targets/rdp_license.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_session"
+path = "fuzz_targets/rdp_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_smb_negotiate"
+path = "fuzz_targets/rdp_smb_negotiate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "web_rdp_bitmap"
+path = "fuzz_targets/web_rdp_bitmap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "web_rdp_egfx"
+path = "fuzz_targets/web_rdp_egfx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ws_frame"
+path = "fuzz_targets/ws_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kerberos_token"
+path = "fuzz_targets/kerberos_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kerberos_keytab"
+path = "fuzz_targets/kerberos_keytab.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc_jws"
+path = "fuzz_targets/oidc_jws.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc_jwks"
+path = "fuzz_targets/oidc_jwks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "radius_packet"
+path = "fuzz_targets/radius_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "saml_xml"
+path = "fuzz_targets/saml_xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webauthn_cbor"
+path = "fuzz_targets/webauthn_cbor.rs"
 test = false
 doc = false
 bench = false

@@ -74,15 +74,24 @@ fn addresses() {
 fn settings_round_trip_through_toml() {
     let settings = Settings {
         core: "core.example:8445".into(),
-        user: "jdupont".into(),
+        user: Some("jdupont".into()),
     };
     let back: Settings = toml::from_str(&settings.to_toml()).unwrap();
     assert_eq!(back, settings);
     // Quotes and backslashes survive.
     let odd = Settings {
         core: "a\"b\\c".into(),
-        user: "x".into(),
+        user: Some("x".into()),
     };
+    // After a device login without --user: the core only.
+    let core_only = Settings {
+        core: "c:1".into(),
+        user: None,
+    };
+    assert_eq!(
+        toml::from_str::<Settings>(&core_only.to_toml()).unwrap(),
+        core_only
+    );
     assert_eq!(toml::from_str::<Settings>(&odd.to_toml()).unwrap(), odd);
     assert!(toml::from_str::<Settings>("core = \"a\"\nuser = \"b\"\nother = 1\n").is_err());
 }
@@ -245,7 +254,11 @@ mod against_the_listener {
     use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
 
-    use ostena_core::api::{ApiError, Authenticator, Limits, LoginListener};
+    use ostena_common::api::device::{
+        DeviceAuthorizeRequest, DeviceAuthorizeResponse, DeviceTokenRequest,
+    };
+    use ostena_common::api::login::{SshAccess, SshHostsRequest, SshHostsResponse};
+    use ostena_core::api::{ApiCode, ApiError, Authenticator, Limits, LoginListener};
     use ostena_crypto::p256::{Signature, SigningKey, VerifyingKey};
     use ostena_crypto::pki::{pem_certificate, testing::TestPki};
     use ostena_crypto::tls::ClientAuth;
@@ -269,6 +282,56 @@ mod against_the_listener {
         mode: Mutex<Mode>,
         logged_out: Mutex<Vec<String>>,
         public: Mutex<Option<VerifyingKey>>,
+        device: Mutex<Option<([u8; 65], u32)>>,
+    }
+
+    impl Stub {
+        fn issue(&self, bytes: &[u8; 65], ttl_secs: Option<u64>) -> LoginResponse {
+            let mode = *self.mode.lock().unwrap();
+            let public = if mode == Mode::OtherKey {
+                SigningKey::generate().unwrap().0.verifying_key()
+            } else {
+                VerifyingKey::from_bytes(bytes).unwrap()
+            };
+            *self.public.lock().unwrap() = Some(public);
+            let valid_after = unix_now() - 60;
+            let ttl = ttl_secs.unwrap_or(login::MAX_SESSION_SECS);
+            let valid_before = valid_after + ttl;
+            let blob = cert::issue(
+                &Template {
+                    kind: Kind::User,
+                    public,
+                    serial: 1,
+                    key_id: SESSION.into(),
+                    principals: vec![USER.into()],
+                    valid_after,
+                    valid_before,
+                    critical_options: vec![],
+                    extensions: vec![(PERMIT_PTY.into(), vec![])],
+                },
+                &self.user_ca,
+            )
+            .unwrap();
+            LoginResponse {
+                protocol: 1,
+                login_session: SESSION.into(),
+                user: USER.into(),
+                certificate: format!(
+                    "ecdsa-sha2-nistp256-cert-v01@openssh.com {} {SESSION}",
+                    STANDARD.encode(blob)
+                ),
+                valid_after,
+                // The answer and the certificate disagree.
+                valid_before: if mode == Mode::OtherDates {
+                    valid_before - 60
+                } else {
+                    valid_before
+                },
+                host_ca: self.host_ca.clone(),
+                ssh_hosts: vec!["bastion.test".into()],
+                ssh_port: 2222,
+            }
+        }
     }
 
     impl Authenticator for Stub {
@@ -289,50 +352,49 @@ mod against_the_listener {
                 .unwrap()
                 .try_into()
                 .unwrap();
-            let mode = *self.mode.lock().unwrap();
-            let public = if mode == Mode::OtherKey {
-                SigningKey::generate().unwrap().0.verifying_key()
-            } else {
-                VerifyingKey::from_bytes(&bytes).unwrap()
-            };
-            *self.public.lock().unwrap() = Some(public);
-            let valid_after = unix_now() - 60;
-            let ttl = request.ttl_secs.unwrap_or(login::MAX_SESSION_SECS);
-            let valid_before = valid_after + ttl;
-            let blob = cert::issue(
-                &Template {
-                    kind: Kind::User,
-                    public,
-                    serial: 1,
-                    key_id: SESSION.into(),
-                    principals: vec![USER.into()],
-                    valid_after,
-                    valid_before,
-                    critical_options: vec![],
-                    extensions: vec![(PERMIT_PTY.into(), vec![])],
-                },
-                &self.user_ca,
-            )
-            .unwrap();
-            Ok(LoginResponse {
+            Ok(self.issue(&bytes, request.ttl_secs))
+        }
+
+        async fn device_authorize(
+            &self,
+            request: DeviceAuthorizeRequest,
+            _peer: SocketAddr,
+        ) -> Result<DeviceAuthorizeResponse, ApiError> {
+            let bytes: [u8; 65] = URL_SAFE_NO_PAD
+                .decode(&request.p256_public)
+                .unwrap()
+                .try_into()
+                .unwrap();
+            *self.device.lock().unwrap() = Some((bytes, 0));
+            Ok(DeviceAuthorizeResponse {
                 protocol: 1,
-                login_session: SESSION.into(),
-                user: USER.into(),
-                certificate: format!(
-                    "ecdsa-sha2-nistp256-cert-v01@openssh.com {} {SESSION}",
-                    STANDARD.encode(blob)
-                ),
-                valid_after,
-                // The answer and the certificate disagree.
-                valid_before: if mode == Mode::OtherDates {
-                    valid_before - 60
-                } else {
-                    valid_before
-                },
-                host_ca: self.host_ca.clone(),
-                ssh_hosts: vec!["bastion.test".into()],
-                ssh_port: 2222,
+                device_code: secret(&"d".repeat(43)),
+                user_code: "BCDF-GHJK".into(),
+                verification_uri: "https://portal.test/".into(),
+                expires_in: 60,
+                interval: 1,
             })
+        }
+
+        async fn device_token(
+            &self,
+            request: DeviceTokenRequest,
+            _peer: SocketAddr,
+        ) -> Result<LoginResponse, ApiError> {
+            // SECRET-EXPOSURE: test stub compares the device code.
+            #[expect(clippy::disallowed_methods)]
+            let known = request.device_code.expose_secret() == "d".repeat(43);
+            let mut device = self.device.lock().unwrap();
+            let Some((bytes, polls)) = device.as_mut().filter(|_| known) else {
+                return Err(ApiError::new(ApiCode::DeviceExpired, "inconnu"));
+            };
+            *polls += 1;
+            match *polls {
+                1 => Err(ApiError::new(ApiCode::DevicePending, "en attente")),
+                2 => Err(ApiError::new(ApiCode::DeviceSlowDown, "trop tôt")),
+                3 => Ok(self.issue(bytes, None)),
+                _ => Err(ApiError::new(ApiCode::DeviceExpired, "consommé")),
+            }
         }
 
         async fn logout(&self, request: LogoutRequest, _peer: SocketAddr) -> Result<(), ApiError> {
@@ -350,6 +412,41 @@ mod against_the_listener {
                 .map_err(|_| ApiError::invalid_credentials())?;
             self.logged_out.lock().unwrap().push(request.login_session);
             Ok(())
+        }
+
+        async fn ssh_hosts(
+            &self,
+            request: SshHostsRequest,
+            _peer: SocketAddr,
+        ) -> Result<SshHostsResponse, ApiError> {
+            let public = self.public.lock().unwrap().unwrap();
+            let signature: [u8; 64] = URL_SAFE_NO_PAD
+                .decode(&request.signature)
+                .unwrap()
+                .try_into()
+                .unwrap();
+            // Signed for a listing, not for a logout.
+            public
+                .verify(
+                    &login::ssh_hosts_message(&request.login_session, request.issued_at),
+                    &Signature::from_bytes(&signature),
+                )
+                .map_err(|_| ApiError::invalid_credentials())?;
+            let access = |resource: &str, account: &str| SshAccess {
+                resource: resource.into(),
+                account: account.into(),
+                host: "bastion.test".into(),
+                valid_until: 1_900_000_000,
+            };
+            Ok(SshHostsResponse {
+                protocol: login::PROTOCOL,
+                ssh_port: 2222,
+                accesses: vec![
+                    access("db01", "DOM\\svc ops"),
+                    access("db01", "postgres"),
+                    access("srv-lab01", "root"),
+                ],
+            })
         }
     }
 
@@ -373,6 +470,7 @@ mod against_the_listener {
                 mode: Mutex::new(Mode::Good),
                 logged_out: Mutex::new(Vec::new()),
                 public: Mutex::new(None),
+                device: Mutex::new(None),
             });
             let listener = LoginListener::bind(
                 "127.0.0.1:0".parse().unwrap(),
@@ -408,7 +506,7 @@ mod against_the_listener {
                 dir: Some(self.dir()),
                 replace_root: false,
                 install_include: false,
-                stdin: false,
+                factors: Factors::Prompt,
             }
         }
     }
@@ -469,7 +567,7 @@ mod against_the_listener {
                     .starts_with("@cert-authority [bastion.test]:2222 ecdsa-sha2-nistp256 ")
             );
             let settings = read_settings(&dir).unwrap().unwrap();
-            assert_eq!(settings.user, "jdupont");
+            assert_eq!(settings.user.as_deref(), Some("jdupont"));
 
             // A second login reuses the settings and the pinned root.
             let again = Options {
@@ -584,6 +682,62 @@ mod against_the_listener {
         });
     }
 
+    /// `ostena config ssh` writes the aliases, OpenSSH resolves them to
+    /// the bastion with the account and the options of the session, and
+    /// `ostena logout` removes them.
+    #[test]
+    fn config_ssh_writes_aliases_that_openssh_resolves() {
+        runtime().block_on(async {
+            let f = Fixture::start("aliases").await;
+            login_with(&f.options(), secret("good"), secret("123456"))
+                .await
+                .unwrap();
+            let dir = f.dir();
+            let written = hosts::config_ssh_in(&dir).await.unwrap();
+            assert_eq!(written.written, 2);
+            assert_eq!(written.skipped, ["DOM\\svc ops@db01"]);
+            #[cfg(unix)]
+            assert_eq!(mode_of(&dir.join(SSH_HOSTS)), 0o600);
+            let text = fs::read_to_string(dir.join(SSH_HOSTS)).unwrap();
+            // The only account of a resource gets the resource as alias too;
+            // an account among several gets only `account.resource`.
+            assert!(text.contains("Host srv-lab01 root.srv-lab01\n"), "{text}");
+            assert!(text.contains("Host postgres.db01\n"), "{text}");
+            assert!(!text.contains("Host db01"), "{text}");
+            assert!(!text.contains("svc"), "{text}");
+            if let Some(mut ssh) = openssh("ssh") {
+                let config = stdout(
+                    ssh.arg("-G")
+                        .arg("-F")
+                        .arg(dir.join(SSH_CONFIG))
+                        .arg("srv-lab01"),
+                );
+                for line in [
+                    "hostname bastion.test",
+                    "user root@srv-lab01",
+                    "port 2222",
+                    "stricthostkeychecking true",
+                    "forwardagent no",
+                    "kexalgorithms ecdh-sha2-nistp256",
+                ] {
+                    assert!(config.lines().any(|l| l == line), "{line}\n{config}");
+                }
+                let known = dir.join(KNOWN_HOSTS);
+                assert!(
+                    config
+                        .lines()
+                        .any(|l| l == format!("userknownhostsfile {}", known.display())),
+                    "{config}"
+                );
+            }
+            logout_in(&dir).await.unwrap();
+            assert!(!dir.join(SSH_HOSTS).exists());
+            // No session, no listing.
+            assert!(hosts::config_ssh_in(&dir).await.is_err());
+            f.listener.close();
+        });
+    }
+
     #[test]
     fn refusal_writes_nothing() {
         runtime().block_on(async {
@@ -669,6 +823,40 @@ mod against_the_listener {
             assert_eq!(fs::read(f.dir().join(ROOT)).unwrap(), pinned);
             drop(f.pki);
             f.listener.close();
+        });
+    }
+
+    #[test]
+    fn a_device_login_waits_for_the_portal() {
+        let rt = runtime();
+        rt.block_on(async {
+            let f = Fixture::start("device").await;
+            let options = Options {
+                user: None,
+                factors: Factors::Device,
+                ..f.options()
+            };
+            let mut shown = None;
+            let summary = device_with(&options, |p| shown = Some(p.clone()))
+                .await
+                .unwrap();
+            let shown = shown.unwrap();
+            assert_eq!(shown.user_code, "BCDF-GHJK");
+            assert_eq!(shown.verification_uri, "https://portal.test/");
+            // The fingerprint shown is the one of the certified key.
+            let dir = f.dir();
+            let (key, _) =
+                ostena_ssh::keys::decode(&SecretBytes::from(fs::read(dir.join(KEY)).unwrap()))
+                    .unwrap();
+            assert_eq!(
+                shown.fingerprint,
+                ostena_ssh::keys::fingerprint(&key.verifying_key())
+            );
+            assert_eq!(summary.login_session, SESSION);
+            // Pending, slow_down, then the certificate: three polls.
+            assert_eq!(f.stub.device.lock().unwrap().unwrap().1, 3);
+            let settings = read_settings(&dir).unwrap().unwrap();
+            assert_eq!(settings.user, None);
         });
     }
 }

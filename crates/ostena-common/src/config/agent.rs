@@ -28,6 +28,11 @@ pub struct AgentConfig {
     pub gateway_group: String,
     /// Core address, `host:port`.
     pub core_address: String,
+    /// Transport of the tunnel to the core (ADR-0008): `auto` (default,
+    /// QUIC, and TLS 1.3 over TCP on the same port if QUIC does not answer
+    /// within 1 s), `quic` or `tcp`.
+    #[serde(default)]
+    pub transport: TunnelTransport,
     /// Core enrolment address, `host:port`; default: the host of
     /// `core_address` on port 8444 (ADR-0008).
     #[serde(default)]
@@ -63,10 +68,164 @@ pub struct AgentConfig {
     /// Native SSH server of the agent (ADR-0010); absent: no SSH server.
     #[serde(default)]
     pub ssh: Option<AgentSshConfig>,
+    /// Quotas and delays of the sessions, every protocol (ADR-0018).
+    #[serde(default)]
+    pub sessions: AgentSessionsConfig,
+    /// RDP sessions opened by the agent (ADR-0019); absent: no RDP.
+    #[serde(default)]
+    pub rdp: Option<AgentRdpConfig>,
 }
 
-/// Default bound of the authenticated SSH sessions.
-pub const DEFAULT_SSH_MAX_SESSIONS: u32 = 64;
+/// Default delay to establish an RDP session, in seconds.
+pub const DEFAULT_RDP_CONNECT_TIMEOUT_SECS: u64 = 15;
+
+const fn default_rdp_connect_timeout() -> u64 {
+    DEFAULT_RDP_CONNECT_TIMEOUT_SECS
+}
+
+/// `[agent.rdp]`: the RDP driver of the agent (ADR-0019). The bounds that
+/// apply to every RDP session (certificate validation, delegation, NTLM,
+/// Windows sessions of the account) stay in the root `[rdp]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRdpConfig {
+    /// Directory of the secrets of the resource accounts, one file per
+    /// account (`ostena agent rdp-secret`), protected like the agent key
+    /// (`CFG-P008`).
+    pub accounts_dir: PathBuf,
+    /// How the secrets are protected at rest: `platform` (default: DPAPI
+    /// with the machine scope on Windows, systemd credential bound to the
+    /// TPM on Linux) or `plain` (`CFG-P028`, refused in production).
+    #[serde(default)]
+    pub secret_storage: SecretStorage,
+    /// Name of the agent as a workstation (NTLM, Kerberos), 1 to 15
+    /// characters `[A-Za-z0-9-]`; default: `OSTENA`.
+    #[serde(default)]
+    pub workstation: Option<String>,
+    /// Delay to establish a session, Windows sessions of the account
+    /// included (ADR-0026), 5 to 60 s.
+    #[serde(default = "default_rdp_connect_timeout")]
+    pub connect_timeout_secs: u64,
+    /// The Kerberos realms of the target accounts and their KDCs,
+    /// configured, never discovered (ADR-0019 section 2).
+    #[serde(default)]
+    pub kerberos: Vec<RdpKerberosRealm>,
+}
+
+/// How the secrets of the resource accounts are protected at rest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SecretStorage {
+    /// DPAPI (machine scope) on Windows, systemd credential on Linux.
+    #[default]
+    Platform,
+    /// In clear in a private file (`CFG-P028` in production).
+    Plain,
+}
+
+/// One Kerberos realm of `[[agent.rdp.kerberos]]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RdpKerberosRealm {
+    /// The realm, e.g. `CORP.EXAMPLE.TEST` (compared without case; an
+    /// account `CORP\user` matches the realm whose first label is `CORP`).
+    pub realm: String,
+    /// Its KDCs, `host:port` (port 88 usually), in order of preference; each
+    /// pinned by the scope control at every session.
+    pub kdcs: Vec<String>,
+}
+
+/// Default workstation name of the agent.
+pub const DEFAULT_RDP_WORKSTATION: &str = "OSTENA";
+
+impl AgentRdpConfig {
+    /// The workstation name, default applied.
+    pub fn workstation(&self) -> &str {
+        self.workstation
+            .as_deref()
+            .unwrap_or(DEFAULT_RDP_WORKSTATION)
+    }
+}
+
+/// Default bound of the sessions of an agent, every protocol.
+pub const DEFAULT_MAX_SESSIONS: u32 = 64;
+/// Default bound of the sessions of one user at once (ADR-0018).
+pub const DEFAULT_MAX_SESSIONS_PER_USER: u32 = 8;
+/// Default bound of the sessions towards one resource at once (ADR-0018).
+pub const DEFAULT_MAX_SESSIONS_PER_TARGET: u32 = 8;
+/// Default idle delay of a session, in seconds (ADR-0018).
+pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 900;
+
+const fn default_max_sessions_per_user() -> u32 {
+    DEFAULT_MAX_SESSIONS_PER_USER
+}
+const fn default_max_sessions_per_target() -> u32 {
+    DEFAULT_MAX_SESSIONS_PER_TARGET
+}
+const fn default_idle_timeout() -> u64 {
+    DEFAULT_IDLE_TIMEOUT_SECS
+}
+
+/// `[agent.sessions]`: the quotas and delays of the session manager of the
+/// agent, common to every protocol (SSH, RDP, web; ADR-0018).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSessionsConfig {
+    /// Sessions of the agent at once, every protocol, 1 to 1 024; default
+    /// `agent.ssh.max_sessions` if set (jalon M1), else 64.
+    #[serde(default)]
+    pub max_sessions: Option<u32>,
+    /// Sessions of one user at once, 1 to 256.
+    #[serde(default = "default_max_sessions_per_user")]
+    pub max_sessions_per_user: u32,
+    /// Sessions towards one resource at once, 1 to 256.
+    #[serde(default = "default_max_sessions_per_target")]
+    pub max_sessions_per_target: u32,
+    /// A session without activity of the user for this long is cut, 60 to
+    /// 86 400 s; 0: never (`CFG-P017` in production).
+    #[serde(default = "default_idle_timeout")]
+    pub idle_timeout_secs: u64,
+}
+
+impl Default for AgentSessionsConfig {
+    fn default() -> Self {
+        Self {
+            max_sessions: None,
+            max_sessions_per_user: DEFAULT_MAX_SESSIONS_PER_USER,
+            max_sessions_per_target: DEFAULT_MAX_SESSIONS_PER_TARGET,
+            idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
+        }
+    }
+}
+
+/// The bounds of the session manager, defaults applied (the agent builds
+/// its `ostena_session::Limits` from them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionBounds {
+    /// Sessions of the agent at once.
+    pub max_sessions: u32,
+    /// Sessions of one user at once.
+    pub max_sessions_per_user: u32,
+    /// Sessions towards one resource at once.
+    pub max_sessions_per_target: u32,
+    /// Idle delay; `None`: never (development only).
+    pub idle_timeout_secs: Option<u64>,
+}
+
+/// Transport of the tunnel to the core (ADR-0008). TCP is a performance
+/// downgrade, not a security one: TLS and its algorithms are the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TunnelTransport {
+    /// QUIC first, TLS 1.3 over TCP in parallel after 1 s without answer.
+    #[default]
+    Auto,
+    /// QUIC only.
+    Quic,
+    /// TLS 1.3 over TCP only (UDP blocked on the path).
+    Tcp,
+}
+
 /// Default bound of the SSH connections not yet authenticated.
 pub const DEFAULT_SSH_MAX_UNAUTHENTICATED: u32 = 16;
 /// Default bound of the SSH connections not yet authenticated from one
@@ -76,6 +235,11 @@ pub const DEFAULT_SSH_MAX_UNAUTHENTICATED_PER_SOURCE: u32 = 4;
 pub const DEFAULT_SSH_LOGIN_GRACE_SECS: u64 = 30;
 /// Default delay to reach a target, in seconds.
 pub const DEFAULT_SSH_TARGET_CONNECT_TIMEOUT_SECS: u64 = 5;
+/// Default grace of the SSH sessions while the link to the core is lost
+/// (ADR-0016).
+pub const DEFAULT_SSH_RECONNECT_GRACE_SECS: u64 = 60;
+/// Longest grace of the SSH sessions while the link to the core is lost.
+pub const MAX_SSH_RECONNECT_GRACE_SECS: u64 = 300;
 /// Default file names of the SSH identity, in the state directory (the
 /// directory of `agent.replay_journal`).
 pub const DEFAULT_SSH_HOST_KEY: &str = "ssh_host_key";
@@ -84,9 +248,6 @@ pub const DEFAULT_SSH_TARGET_KEY: &str = "ssh_target_key";
 /// See [`DEFAULT_SSH_HOST_KEY`].
 pub const DEFAULT_SSH_HOST_CERTIFICATE: &str = "ssh_host_certificate";
 
-const fn default_ssh_max_sessions() -> u32 {
-    DEFAULT_SSH_MAX_SESSIONS
-}
 const fn default_ssh_max_unauthenticated() -> u32 {
     DEFAULT_SSH_MAX_UNAUTHENTICATED
 }
@@ -98,6 +259,9 @@ const fn default_ssh_login_grace() -> u64 {
 }
 const fn default_ssh_connect_timeout() -> u64 {
     DEFAULT_SSH_TARGET_CONNECT_TIMEOUT_SECS
+}
+const fn default_ssh_reconnect_grace() -> u64 {
+    DEFAULT_SSH_RECONNECT_GRACE_SECS
 }
 
 /// `[agent.ssh]`: the native SSH server of the agent and its driver to the
@@ -119,9 +283,10 @@ pub struct AgentSshConfig {
     /// `ssh_host_certificate` in the state directory.
     #[serde(default)]
     pub host_certificate: Option<PathBuf>,
-    /// Authenticated sessions, 1 to 256.
-    #[serde(default = "default_ssh_max_sessions")]
-    pub max_sessions: u32,
+    /// Obsolete (jalon M1): the bound of the agent sessions when
+    /// `[agent.sessions] max_sessions` is not set, 1 to 256.
+    #[serde(default)]
+    pub max_sessions: Option<u32>,
     /// Connections not yet authenticated, 1 to 256.
     #[serde(default = "default_ssh_max_unauthenticated")]
     pub max_unauthenticated: u32,
@@ -135,6 +300,11 @@ pub struct AgentSshConfig {
     /// Delay to reach a target, 1 to 30 s.
     #[serde(default = "default_ssh_connect_timeout")]
     pub target_connect_timeout_secs: u64,
+    /// How long a session goes on while the link to the core is lost, its
+    /// transcript buffered until it is resumed, 0 to 300 s; 0 cuts the
+    /// sessions at once (ADR-0016).
+    #[serde(default = "default_ssh_reconnect_grace")]
+    pub reconnect_grace_secs: u64,
 }
 
 /// The paths of the SSH identity, defaults applied.
@@ -197,6 +367,21 @@ impl AgentConfig {
         std::fs::read(&self.tls_private_key).map(SecretBytes::from)
     }
 
+    /// The bounds of the session manager, defaults applied.
+    pub fn session_bounds(&self) -> SessionBounds {
+        let sessions = &self.sessions;
+        SessionBounds {
+            max_sessions: sessions
+                .max_sessions
+                .or_else(|| self.ssh.as_ref().and_then(|s| s.max_sessions))
+                .unwrap_or(DEFAULT_MAX_SESSIONS),
+            max_sessions_per_user: sessions.max_sessions_per_user,
+            max_sessions_per_target: sessions.max_sessions_per_target,
+            idle_timeout_secs: (sessions.idle_timeout_secs != 0)
+                .then_some(sessions.idle_timeout_secs),
+        }
+    }
+
     /// The state directory: the directory of the replay journal.
     pub fn state_dir(&self) -> &Path {
         self.replay_journal
@@ -240,8 +425,15 @@ fn ssh_consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
             ));
         }
     }
+    let optional = ssh
+        .max_sessions
+        .map(|v| ("max_sessions", u64::from(v), 1..=256));
     let bounds: [(&str, u64, std::ops::RangeInclusive<u64>); 5] = [
-        ("max_sessions", u64::from(ssh.max_sessions), 1..=256),
+        (
+            "reconnect_grace_secs",
+            ssh.reconnect_grace_secs,
+            0..=MAX_SSH_RECONNECT_GRACE_SECS,
+        ),
         (
             "max_unauthenticated",
             u64::from(ssh.max_unauthenticated),
@@ -259,7 +451,7 @@ fn ssh_consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
             1..=30,
         ),
     ];
-    for (field, value, range) in bounds {
+    for (field, value, range) in bounds.into_iter().chain(optional) {
         if !range.contains(&value) {
             out.push(Violation::new(
                 Code::AgentSsh,
@@ -285,6 +477,50 @@ fn ssh_consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
             Code::AgentSsh,
             "agent.ssh.host_key et agent.ssh.target_key désignent le même fichier : la clé \
              d'hôte de l'agent ne doit jamais servir à se connecter aux cibles.",
+        ));
+    }
+}
+
+/// Rules of `[agent.sessions]` (`CFG-V018`).
+fn sessions_consistency(sessions: &AgentSessionsConfig, out: &mut Vec<Violation>) {
+    let bounds = [
+        (
+            "max_sessions",
+            sessions.max_sessions.map(u64::from),
+            1..=1024,
+        ),
+        (
+            "max_sessions_per_user",
+            Some(u64::from(sessions.max_sessions_per_user)),
+            1..=256,
+        ),
+        (
+            "max_sessions_per_target",
+            Some(u64::from(sessions.max_sessions_per_target)),
+            1..=256,
+        ),
+    ];
+    for (field, value, range) in bounds {
+        if let Some(value) = value
+            && !range.contains(&value)
+        {
+            out.push(Violation::new(
+                Code::AgentSessions,
+                format!(
+                    "agent.sessions.{field} = {value} : attendu de {} à {}.",
+                    range.start(),
+                    range.end()
+                ),
+            ));
+        }
+    }
+    let idle = sessions.idle_timeout_secs;
+    if idle != 0 && !(60..=86_400).contains(&idle) {
+        out.push(Violation::new(
+            Code::AgentSessions,
+            format!(
+                "agent.sessions.idle_timeout_secs = {idle} : attendu 0 (jamais) ou de 60 à 86 400."
+            ),
         ));
     }
 }
@@ -419,6 +655,8 @@ pub(crate) fn consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
         ));
     }
     ssh_consistency(agent, out);
+    sessions_consistency(&agent.sessions, out);
+    agent.rdp.iter().for_each(|rdp| rdp_consistency(rdp, out));
     for (i, endpoint) in agent.infrastructure.iter().enumerate() {
         if endpoint.addresses.is_empty() {
             out.push(Violation::new(
@@ -437,14 +675,107 @@ pub(crate) fn consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
     }
 }
 
+/// Rules of `[agent.rdp]` (`CFG-V022`, `CFG-V008` for a relative path).
+fn rdp_consistency(rdp: &AgentRdpConfig, out: &mut Vec<Violation>) {
+    path_rule(out, "agent.rdp.accounts_dir", &rdp.accounts_dir);
+    if !(5..=60).contains(&rdp.connect_timeout_secs) {
+        out.push(Violation::new(
+            Code::AgentRdp,
+            format!(
+                "agent.rdp.connect_timeout_secs = {} : attendu de 5 à 60.",
+                rdp.connect_timeout_secs
+            ),
+        ));
+    }
+    if let Some(name) = &rdp.workstation
+        && (name.is_empty()
+            || name.len() > 15
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    {
+        out.push(Violation::new(
+            Code::AgentRdp,
+            format!(
+                "agent.rdp.workstation = « {name} » : 1 à 15 caractères [A-Za-z0-9-] attendus \
+                 (nom NetBIOS)."
+            ),
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (i, realm) in rdp.kerberos.iter().enumerate() {
+        let valid = !realm.realm.is_empty()
+            && realm.realm.len() <= 253
+            && realm
+                .realm
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            && !realm.realm.starts_with('.')
+            && !realm.realm.ends_with('.');
+        if !valid {
+            out.push(Violation::new(
+                Code::AgentRdp,
+                format!(
+                    "agent.rdp.kerberos[{i}].realm = « {} » : nom de domaine attendu \
+                     (CORP.EXAMPLE.TEST).",
+                    realm.realm
+                ),
+            ));
+        }
+        if !seen.insert(realm.realm.to_ascii_uppercase()) {
+            out.push(Violation::new(
+                Code::AgentRdp,
+                format!(
+                    "agent.rdp.kerberos[{i}].realm = « {} » : royaume déclaré deux fois.",
+                    realm.realm
+                ),
+            ));
+        }
+        if realm.kdcs.is_empty() || realm.kdcs.len() > 8 {
+            out.push(Violation::new(
+                Code::AgentRdp,
+                format!("agent.rdp.kerberos[{i}].kdcs : 1 à 8 KDC attendus (hôte:port)."),
+            ));
+        }
+        for (j, kdc) in realm.kdcs.iter().enumerate() {
+            if parse_host_port(kdc).is_none() {
+                out.push(Violation::new(
+                    Code::AgentRdp,
+                    format!(
+                        "agent.rdp.kerberos[{i}].kdcs[{j}] = « {kdc} » : attendu hôte:port, \
+                         ipv4:port ou [ipv6]:port."
+                    ),
+                ));
+            }
+        }
+    }
+}
+
 /// Production refusals of the agent section that do not need the file
-/// system (`CFG-P007`).
+/// system (`CFG-P007`, `CFG-P017`, `CFG-P028`).
 pub(crate) fn weakenings(agent: &AgentConfig, out: &mut Vec<Violation>) {
     if agent.tls_core_ca.is_none() {
         out.push(Violation::new(
             Code::CoreCaMissing,
             "agent.tls_core_ca absent : le certificat du core doit être validé par une CA dédiée, \
              jamais par les racines du système.",
+        ));
+    }
+    if agent.sessions.idle_timeout_secs == 0 {
+        out.push(Violation::new(
+            Code::IdleTimeoutDisabled,
+            "agent.sessions.idle_timeout_secs = 0 : une session laissée ouverte sans activité \
+             n'est jamais coupée ; choisissez un délai de 60 à 86 400 s en production.",
+        ));
+    }
+    if agent
+        .rdp
+        .as_ref()
+        .is_some_and(|r| r.secret_storage == SecretStorage::Plain)
+    {
+        out.push(Violation::new(
+            Code::RdpSecretsInClear,
+            "agent.rdp.secret_storage = \"plain\" : les mots de passe des comptes de ressource \
+             sont en clair sur le disque de l'agent ; en production, ils sont chiffrés (DPAPI \
+             sous Windows, credential systemd lié au TPM sous Linux).",
         ));
     }
 }

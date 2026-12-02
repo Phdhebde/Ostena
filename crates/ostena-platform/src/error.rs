@@ -21,6 +21,15 @@ pub enum Code {
     ControlIo,
     /// Control plane access refused to the caller.
     ControlDenied,
+    /// Remote Desktop sessions of a target cannot be listed or logged off
+    /// (WTS API, ADR-0026).
+    RemoteSessions,
+    /// Kerberos is required and impossible towards the session management
+    /// service of a target (ADR-0026).
+    Kerberos,
+    /// The secret of a resource account cannot be read, decrypted or
+    /// written (ADR-0019, before the vault).
+    AccountSecret,
 }
 
 impl Code {
@@ -36,6 +45,9 @@ impl Code {
             Self::ControlNotAuthentic => "AGT-E007",
             Self::ControlIo => "AGT-E008",
             Self::ControlDenied => "AGT-E009",
+            Self::RemoteSessions => "AGT-E013",
+            Self::Kerberos => "AGT-E014",
+            Self::AccountSecret => "AGT-E015",
         }
     }
 }

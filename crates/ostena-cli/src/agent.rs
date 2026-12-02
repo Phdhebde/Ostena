@@ -72,28 +72,7 @@ pub(crate) fn install(
     start: bool,
     quiet: bool,
 ) -> ExitCode {
-    let parsed = match read(config) {
-        Ok(c) => c,
-        Err(e) => return fail(&e),
-    };
-    if let Err(v) = parsed.validate() {
-        return fail(&v.to_string());
-    }
-    let Some(agent) = parsed.agent else {
-        return fail(&format!("{} : section [agent] absente", config.display()));
-    };
-    let executable = match executable.map_or_else(std::env::current_exe, Ok) {
-        Ok(p) => p,
-        Err(e) => return fail(&format!("exécutable introuvable : {e}")),
-    };
-    let options = InstallOptions {
-        executable,
-        config: config.to_path_buf(),
-        private_key: Some(agent.tls_private_key.clone()),
-        state_dir: agent.replay_journal.parent().map(Path::to_path_buf),
-        start,
-    };
-    match service_manager().and_then(|m| m.install(&options)) {
+    match install_service(config, executable, start) {
         Ok(()) => {
             say(
                 quiet,
@@ -105,8 +84,44 @@ pub(crate) fn install(
             );
             ExitCode::SUCCESS
         }
-        Err(e) => fail(&e.to_string()),
+        Err(e) => fail(&e),
     }
+}
+
+/// Registers the service, sets the permissions of its files and starts it
+/// if asked: `ostena agent install`, also the last step of `agent setup`.
+pub(crate) fn install_service(
+    config: &Path,
+    executable: Option<PathBuf>,
+    start: bool,
+) -> Result<(), String> {
+    let parsed = read(config)?;
+    parsed.validate().map_err(|v| v.to_string())?;
+    let agent = parsed
+        .agent
+        .ok_or_else(|| format!("{} : section [agent] absente", config.display()))?;
+    let executable = executable
+        .map_or_else(std::env::current_exe, Ok)
+        .map_err(|e| format!("exécutable introuvable : {e}"))?;
+    let options = InstallOptions {
+        executable,
+        config: config.to_path_buf(),
+        private_key: key_to_protect(&agent.tls_private_key),
+        state_dir: agent.replay_journal.parent().map(Path::to_path_buf),
+        start,
+    };
+    service_manager()
+        .and_then(|m| m.install(&options))
+        .map_err(|e| e.to_string())
+}
+
+/// The private key whose rights `install` sets: only an existing one. An
+/// agent set up without an enrollment token has no key yet, and
+/// `agent enroll` creates it with its final rights
+/// (`ostena_platform::private_file`): there is nothing to protect, and
+/// asking would fail the installation (`AGT-E002`).
+fn key_to_protect(key: &Path) -> Option<PathBuf> {
+    key.exists().then(|| key.to_path_buf())
 }
 
 pub(crate) fn uninstall(quiet: bool) -> ExitCode {
@@ -331,18 +346,22 @@ pub(crate) enum StopSource {
 }
 
 impl StopSource {
-    async fn wait(self) {
+    /// Starts listening now (the signal handlers are installed before the
+    /// agent says it started) and returns the wait for the stop request.
+    fn arm(self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
         match self {
-            Self::Service(rx) => {
+            Self::Service(rx) => Box::pin(async move {
                 let _ = tokio::task::spawn_blocking(move || rx.recv()).await;
-            }
-            Self::Signals => wait_for_signals().await,
+            }),
+            Self::Signals => Box::pin(wait_for_signals()),
         }
     }
 }
 
+/// Installs the stop signal handlers at once, then returns the wait for the
+/// first signal: a signal received in between is not lost.
 #[cfg(unix)]
-pub(crate) async fn wait_for_signals() {
+pub(crate) fn wait_for_signals() -> impl Future<Output = ()> + Send + 'static {
     use std::sync::Arc;
     use tokio::signal::unix::{SignalKind, signal};
     let notify = Arc::new(tokio::sync::Notify::new());
@@ -358,13 +377,23 @@ pub(crate) async fn wait_for_signals() {
             Err(e) => tracing::error!(event = "agent.signal_failed", "signal non installé : {e}"),
         }
     }
-    notify.notified().await;
+    async move { notify.notified().await }
 }
 
+/// Installs the Ctrl-C handler at once, then returns the wait for it.
 #[cfg(not(unix))]
-pub(crate) async fn wait_for_signals() {
-    if let Err(e) = tokio::signal::ctrl_c().await {
-        tracing::error!(event = "agent.signal_failed", "Ctrl-C non installé : {e}");
+pub(crate) fn wait_for_signals() -> impl Future<Output = ()> + Send + 'static {
+    let installed = tokio::signal::windows::ctrl_c();
+    async move {
+        match installed {
+            Ok(mut ctrl_c) => {
+                ctrl_c.recv().await;
+            }
+            Err(e) => {
+                tracing::error!(event = "agent.signal_failed", "Ctrl-C non installé : {e}");
+                std::future::pending::<()>().await;
+            }
+        }
     }
 }
 
@@ -401,6 +430,30 @@ struct Running {
     journal: Arc<FileReplayStore>,
 }
 
+/// Whether this binary serves the sections of `agent`: a build for the
+/// footprint has neither SSH nor RDP, and RDP is linked into the Windows
+/// agent only (ADR-0019, decision of 2026-11-30).
+fn binary_serves(agent: &AgentConfig) -> bool {
+    if cfg!(not(all(windows, feature = "rdp"))) && agent.rdp.is_some() {
+        tracing::error!(
+            event = "agent.config_refused",
+            code = crate::rdp_secret::RDP_UNAVAILABLE,
+            "{}",
+            crate::rdp_secret::unavailable()
+        );
+        return false;
+    }
+    if cfg!(not(feature = "ssh")) && agent.ssh.is_some() {
+        tracing::error!(
+            event = "agent.config_refused",
+            "[agent.ssh] présent, mais ce binaire est construit sans le serveur SSH (mesure \
+             d'empreinte seulement) : utilisez le binaire de release"
+        );
+        return false;
+    }
+    true
+}
+
 /// The agent itself. Returns the process exit code.
 fn agent_main(config_path: &Path, stop: StopSource, ready: Box<dyn FnOnce() + Send>) -> u32 {
     let started = Instant::now();
@@ -425,12 +478,7 @@ fn agent_main(config_path: &Path, stop: StopSource, ready: Box<dyn FnOnce() + Se
         );
         return 1;
     };
-    if cfg!(not(feature = "ssh")) && agent.ssh.is_some() {
-        tracing::error!(
-            event = "agent.config_refused",
-            "[agent.ssh] présent, mais ce binaire est construit sans le serveur SSH (mesure \
-             d'empreinte seulement) : utilisez le binaire de release"
-        );
+    if !binary_serves(&agent) {
         return 1;
     }
     let journal = match FileReplayStore::open(&agent.replay_journal) {
@@ -467,10 +515,9 @@ fn agent_main(config_path: &Path, stop: StopSource, ready: Box<dyn FnOnce() + Se
         ssh: std::sync::OnceLock::new(),
     });
     let grace = Duration::from_secs(agent.shutdown_grace_secs);
-    let mode = loaded.config.mode;
     let served = runtime.block_on(serve_until_stopped(
         &agent,
-        mode,
+        &loaded.config,
         &endpoint,
         Running {
             info,
@@ -530,6 +577,41 @@ async fn start_core_link(
     true
 }
 
+/// Serves the browser streams the core opens (ADR-0020, § 4): each grant
+/// is verified and consumed in the journal, then the session is run by
+/// `drivers` (the SSH terminal), or refused with `GTW-E006` for a protocol
+/// it does not serve. `None` without link to the core.
+fn serve_browser_streams<D: ostena_tunnel::browser::BrowserDriver + Clone>(
+    gateway: Arc<std::sync::OnceLock<ostena_tunnel::gateway::Gateway>>,
+    journal: Arc<FileReplayStore>,
+    drivers: D,
+) -> Option<tokio::task::JoinHandle<()>> {
+    use ostena_tunnel::browser;
+    let mut incoming = gateway.get()?.link().take_incoming()?;
+    Some(tokio::spawn(async move {
+        while let Some((_, class, channel)) = incoming.recv().await {
+            // Only the core opens channels, and only browser streams.
+            if class != ostena_tunnel::StreamClass::Interactive {
+                tracing::warn!(event = "agent.channel_refused", class = ?class);
+                continue;
+            }
+            let (gateway, journal, drivers) = (gateway.clone(), journal.clone(), drivers.clone());
+            tokio::spawn(async move {
+                if let Some(gateway) = gateway.get() {
+                    browser::serve(
+                        gateway,
+                        channel,
+                        &*journal,
+                        &drivers,
+                        ostena_grant::unix_now(),
+                    )
+                    .await;
+                }
+            });
+        }
+    }))
+}
+
 /// Starts the native SSH server when configured (ADR-0010): its keys and its
 /// addresses must be usable, or the agent does not start (`Err`).
 #[cfg(feature = "ssh")]
@@ -562,9 +644,13 @@ async fn start_ssh(
 /// Control plane and idle footprint until the stop request, then the bounded
 /// shutdown of the sessions. Returns `false` when the control plane cannot
 /// start (`AGT-E006`: another agent or a squat).
+#[allow(
+    clippy::too_many_lines,
+    reason = "the start and the stop of every part, in order"
+)]
 async fn serve_until_stopped(
     agent: &AgentConfig,
-    mode: config::Mode,
+    loaded: &Config,
     endpoint: &str,
     running: Running,
     grace: Duration,
@@ -572,8 +658,7 @@ async fn serve_until_stopped(
     ready: Box<dyn FnOnce() + Send>,
 ) -> bool {
     let Running { info, journal } = running;
-    #[cfg(not(feature = "ssh"))]
-    let _ = journal;
+    let mode = loaded.mode;
     let listener = match ControlListener::bind(endpoint) {
         Ok(l) => Arc::new(l),
         Err(e) => {
@@ -595,10 +680,51 @@ async fn serve_until_stopped(
         return false;
     }
     #[cfg(feature = "ssh")]
-    let Ok(ssh) = start_ssh(agent, &info, journal).await else {
+    let Ok(ssh) = start_ssh(agent, &info, journal.clone()).await else {
         refresher.abort();
         return false;
     };
+    // The RDP sessions of the portal (ADR-0019), in the manager of the SSH
+    // server when it runs: the same quotas for every protocol (ADR-0018).
+    #[cfg(all(windows, feature = "rdp"))]
+    let rdp_sessions = ssh.as_ref().map_or_else(
+        || {
+            let bounds = agent.session_bounds();
+            ostena_session::SessionManager::new(
+                ostena_session::Limits {
+                    max_per_user: Some(bounds.max_sessions_per_user as usize),
+                    max_per_target: Some(bounds.max_sessions_per_target as usize),
+                    idle_timeout: bounds.idle_timeout_secs.map(Duration::from_secs),
+                    ..ostena_session::Limits::new(bounds.max_sessions as usize)
+                },
+                Vec::new(),
+            )
+        },
+        crate::ssh::SshService::sessions_manager,
+    );
+    #[cfg(all(windows, feature = "rdp"))]
+    let rdp = match crate::web_rdp::start(loaded, agent, info.gateway.clone(), rdp_sessions.clone())
+    {
+        Ok(rdp) => rdp,
+        Err(e) => {
+            tracing::error!(event = "agent.rdp_unavailable", "{e}");
+            refresher.abort();
+            if let Some(link) = info.link.get() {
+                link.stop().await;
+            }
+            return false;
+        }
+    };
+    // The terminal of the portal when the SSH server runs (ADR-0020).
+    #[cfg(feature = "ssh")]
+    let drivers = crate::web_ssh::Drivers {
+        ssh: ssh.as_ref().map(crate::ssh::SshService::web),
+        #[cfg(all(windows, feature = "rdp"))]
+        rdp,
+    };
+    #[cfg(not(feature = "ssh"))]
+    let drivers = ostena_tunnel::browser::NoDriver;
+    let browsers = serve_browser_streams(info.gateway.clone(), journal, drivers);
     let server = tokio::spawn(control::serve(Arc::clone(&listener), Arc::clone(&info)));
     let footprint = tokio::spawn(async {
         tokio::time::sleep(IDLE_FOOTPRINT_DELAY).await;
@@ -607,6 +733,7 @@ async fn serve_until_stopped(
             resident_bytes = ostena_platform::memory::resident_bytes()
         );
     });
+    let stopped = stop.arm();
     ready();
     tracing::info!(
         event = "agent.started",
@@ -616,7 +743,7 @@ async fn serve_until_stopped(
         control_endpoint = %endpoint,
         pid = std::process::id(),
     );
-    stop.wait().await;
+    stopped.await;
     #[cfg(target_os = "linux")]
     ostena_platform::service::notify("STOPPING=1");
     tracing::info!(
@@ -634,7 +761,17 @@ async fn serve_until_stopped(
                 ssh.stop(deadline).await;
             }
         };
-        tokio::join!(ssh, info.sessions.shutdown(grace)).1
+        // The RDP sessions: their manager is the SSH one when it runs
+        // (stopped with it), else their own; each logs its Windows session
+        // off (ADR-0026) within the grace.
+        #[cfg(all(windows, feature = "rdp"))]
+        let rdp = async {
+            rdp_sessions.shutdown();
+            let _ = tokio::time::timeout_at(deadline.into(), rdp_sessions.drained()).await;
+        };
+        #[cfg(not(all(windows, feature = "rdp")))]
+        let rdp = async {};
+        tokio::join!(ssh, rdp, info.sessions.shutdown(grace)).2
     };
     #[cfg(not(feature = "ssh"))]
     let report = info.sessions.shutdown(grace).await;
@@ -647,10 +784,58 @@ async fn serve_until_stopped(
         link.stop().await;
     }
     refresher.abort();
+    if let Some(browsers) = browsers {
+        browsers.abort();
+    }
     footprint.abort();
     server.abort();
     let _ = server.await;
     // Dropping the listener removes the Unix socket.
     drop(listener);
     true
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::time::Duration;
+
+    /// A SIGTERM received after the handlers are armed but before the wait
+    /// is first polled (the agent has just logged `agent.started`) is not
+    /// lost and does not kill the process: the wait ends at once.
+    #[test]
+    fn a_signal_before_the_first_poll_is_not_lost() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let stopped = super::wait_for_signals();
+                let sent = std::process::Command::new("kill")
+                    .args(["-TERM", &std::process::id().to_string()])
+                    .status()
+                    .unwrap();
+                assert!(sent.success());
+                tokio::time::timeout(Duration::from_secs(10), stopped)
+                    .await
+                    .expect("SIGTERM seen by the armed wait");
+            });
+    }
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::key_to_protect;
+
+    #[test]
+    fn only_an_existing_key_is_protected() {
+        let dir = std::env::temp_dir().join(format!("ostena-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = dir.join("agent.key");
+        let _ = std::fs::remove_file(&key);
+        // Set up without a token: not enrolled, no key yet.
+        assert_eq!(key_to_protect(&key), None);
+        std::fs::write(&key, b"key").unwrap();
+        assert_eq!(key_to_protect(&key), Some(key.clone()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

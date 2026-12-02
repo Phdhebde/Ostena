@@ -14,6 +14,7 @@
 
 pub mod agent;
 pub mod core;
+pub mod identity;
 mod permissions;
 pub mod scope;
 mod validation;
@@ -24,10 +25,20 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 pub use self::core::{
-    CoreAuditConfig, CoreConfig, CoreLoginConfig, CoreSshConfig, DatabaseConfig, DatabaseTcp,
-    KeySource, TotpAlgorithmSetting,
+    APP_ROLE, CoreAdminConfig, CoreAuditConfig, CoreConfig, CoreLoginConfig, CoreSshConfig,
+    CoreWebConfig, DatabaseConfig, DatabaseTcp, GROUP_ROLES, HttpTarget, KeySource, OWNER_ROLE,
+    TimestampingConfig, TotpAlgorithmSetting, WormSetting, is_web_origin,
 };
-pub use agent::{AgentConfig, AgentSshConfig, InfrastructureEndpoint, SshPaths};
+pub use agent::{
+    AgentConfig, AgentRdpConfig, AgentSessionsConfig, AgentSshConfig, InfrastructureEndpoint,
+    RdpKerberosRealm, SecretStorage, SessionBounds, SshPaths, TunnelTransport,
+};
+pub use identity::{
+    ASSERTION_ALGORITHMS, ClaimGroupRule, CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion,
+    GroupRule, KerberosRealmConfig, LOCAL_SOURCE, LdapSourceConfig, LdapsServer,
+    MIN_IDP_INITIATED_JUSTIFICATION, OidcSourceConfig, RadiusSourceConfig, RadsecServer,
+    SAML_ALGORITHMS, SamlSourceConfig, parse_https_url,
+};
 pub use permissions::{DefaultPermissions, PermissionChecker};
 pub use validation::{
     Code, GRANT_SIGNATURE_ALGORITHM, KNOWN_SIGNATURE_ALGORITHMS, Violation, Violations,
@@ -86,7 +97,7 @@ pub enum HostKeyVerification {
 }
 
 /// RDP settings.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RdpConfig {
     /// How target certificates are validated.
@@ -97,6 +108,47 @@ pub struct RdpConfig {
     pub password_delegation: bool,
     /// Falling back to NTLM is allowed when Kerberos fails.
     pub ntlm_fallback: bool,
+    /// What the agent does with the Windows sessions of the target account
+    /// (ADR-0026): `logoff` (default), or `keep` (`CFG-P022` in production).
+    pub disconnected_sessions: DisconnectedSessions,
+    /// Largest clipboard transfer of a session, in bytes of UTF-8 text
+    /// (ADR-0019 section 11): 1 to [`RDP_CLIPBOARD_MAX_SIZE`], 64 KiB by
+    /// default. The directions come from the functions of the right.
+    pub clipboard_max_size: u32,
+}
+
+/// Default of `rdp.clipboard_max_size`.
+pub const RDP_CLIPBOARD_DEFAULT_SIZE: u32 = 64 * 1024;
+/// Highest `rdp.clipboard_max_size`: the text travels in UTF-16 in one
+/// static channel message, reassembled up to 1 MiB.
+pub const RDP_CLIPBOARD_MAX_SIZE: u32 = 256 * 1024;
+
+impl Default for RdpConfig {
+    fn default() -> Self {
+        Self {
+            certificate_validation: CertificateValidation::default(),
+            pki_ca_bundle: None,
+            password_delegation: false,
+            ntlm_fallback: false,
+            disconnected_sessions: DisconnectedSessions::default(),
+            clipboard_max_size: RDP_CLIPBOARD_DEFAULT_SIZE,
+        }
+    }
+}
+
+/// The Windows sessions of the target account, before and after an RDP
+/// session (ADR-0026).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DisconnectedSessions {
+    /// The agent logs its session off at the end, and logs off the
+    /// disconnected sessions of the account before a new session, or
+    /// refuses the session when it cannot.
+    #[default]
+    Logoff,
+    /// Sessions are left disconnected, and a new connection may attach to
+    /// one (`CFG-P022` in production).
+    Keep,
 }
 
 /// Target RDP certificate validation.
@@ -189,12 +241,36 @@ pub enum Output {
         /// Transport, TLS by default.
         #[serde(default)]
         transport: Transport,
+        /// TLS settings of the collector (RFC 5425): required for an audit
+        /// export of the core over TLS.
+        #[serde(default)]
+        tls: Option<SyslogTls>,
     },
     /// The local syslog Unix socket.
     SyslogUnix {
         /// Socket path, usually `/dev/log`.
         path: PathBuf,
     },
+}
+
+/// How the core authenticates a syslog collector over TLS, and is
+/// authenticated by it (RFC 5425 section 5; ADR-0012).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyslogTls {
+    /// CA bundle (PEM) of the collector certificate: the only trust.
+    pub ca: PathBuf,
+    /// Name checked in the collector certificate, the host of `address` by
+    /// default.
+    #[serde(default)]
+    pub server_name: Option<String>,
+    /// Certificate chain (PEM) presented by the core, with `private_key`
+    /// (mutual authentication).
+    #[serde(default)]
+    pub certificate: Option<PathBuf>,
+    /// Its ECDSA P-256 private key: a systemd credential only.
+    #[serde(default)]
+    pub private_key: Option<KeySource>,
 }
 
 /// Network transport of a syslog destination.
@@ -288,7 +364,8 @@ impl Config {
     }
 
     /// Weakenings tolerated in production, logged at every start:
-    /// `CFG-P012` until 2027-04-30, `CFG-P015` (TOTP HMAC-SHA-1) always.
+    /// `CFG-P012` until 2027-04-30, `CFG-P015` (TOTP HMAC-SHA-1) and
+    /// `CFG-P021` (TLS 1.2 towards a directory) always.
     pub fn tolerated(&self) -> Vec<Violation> {
         self.tolerated_at(unix_now())
     }
@@ -376,6 +453,38 @@ pub fn load_with(
     path: &Path,
     checker: &dyn PermissionChecker,
 ) -> Result<LoadedConfig, ConfigError> {
+    load_checked(path, checker, ServiceFiles::Checked)
+}
+
+/// [`load_with`] for the commands of the core database, `ostena core db
+/// init` and `ostena core migrate`, which run under the PostgreSQL
+/// superuser and the migration account (ADR-0011) and read none of the
+/// files of the service: its keys (`CFG-P011`) and its transcript directory
+/// (`CFG-P016`), private to the service account, are not checked; every
+/// other rule is, the configuration file (`CFG-P006`) included.
+///
+/// # Errors
+///
+/// [`ConfigError`] with every problem found.
+pub fn load_for_database(
+    path: &Path,
+    checker: &dyn PermissionChecker,
+) -> Result<LoadedConfig, ConfigError> {
+    load_checked(path, checker, ServiceFiles::Ignored)
+}
+
+/// Whether the rules on the files of the core service apply.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ServiceFiles {
+    Checked,
+    Ignored,
+}
+
+fn load_checked(
+    path: &Path,
+    checker: &dyn PermissionChecker,
+    service_files: ServiceFiles,
+) -> Result<LoadedConfig, ConfigError> {
     let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
         path: path.to_path_buf(),
         source,
@@ -383,7 +492,7 @@ pub fn load_with(
     let config = Config::from_toml_str(&text)?;
 
     let mut weakenings = config.weakenings();
-    weakenings.extend(file_rules(&config, path, checker));
+    weakenings.extend(file_rules(&config, path, checker, service_files));
     let mut errors = validation::consistency(&config);
     if config.mode == Mode::Production {
         errors.append(&mut weakenings);
@@ -417,9 +526,40 @@ pub fn load_for_enrollment(path: &Path) -> Result<Config, ConfigError> {
     Ok(config)
 }
 
+/// `CFG-P008` for the secrets of the resource accounts: the directory
+/// writable by the service and the administrators only, every `*.cred`
+/// file in it private.
+fn rdp_secret_rules(dir: &Path, checker: &dyn PermissionChecker, out: &mut Vec<Violation>) {
+    if let Err(reason) = checker.not_writable_by_others(dir) {
+        out.push(Violation::new(
+            Code::PrivateKeyExposed,
+            format!("agent.rdp.accounts_dir {} : {reason}", dir.display()),
+        ));
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|e| e.path()) {
+        if path.extension().is_some_and(|e| e == "cred")
+            && let Err(reason) = checker.private(&path)
+        {
+            out.push(Violation::new(
+                Code::PrivateKeyExposed,
+                format!("agent.rdp.accounts_dir {} : {reason}", path.display()),
+            ));
+        }
+    }
+}
+
 /// Rules that need the file system: `CFG-P006`, for an agent `CFG-P008` and
 /// `CFG-P009`, for the core `CFG-P011` and `CFG-P016`.
-fn file_rules(config: &Config, path: &Path, checker: &dyn PermissionChecker) -> Vec<Violation> {
+fn file_rules(
+    config: &Config,
+    path: &Path,
+    checker: &dyn PermissionChecker,
+    service_files: ServiceFiles,
+) -> Vec<Violation> {
     let mut out = Vec::new();
     if let Err(reason) = checker.not_writable_by_others(path) {
         out.push(Violation::new(
@@ -459,6 +599,11 @@ fn file_rules(config: &Config, path: &Path, checker: &dyn PermissionChecker) -> 
                 }
             }
         }
+        // The secrets of the resource accounts (ADR-0019): their directory
+        // and every file in it, as the agent key.
+        if let Some(rdp) = &agent.rdp {
+            rdp_secret_rules(&rdp.accounts_dir, checker, &mut out);
+        }
         // The journal may not exist yet: its directory must.
         let dir = agent
             .replay_journal
@@ -474,13 +619,28 @@ fn file_rules(config: &Config, path: &Path, checker: &dyn PermissionChecker) -> 
             ));
         }
     }
-    if let Some(core) = &config.core {
+    if let Some(core) = config
+        .core
+        .as_ref()
+        .filter(|_| service_files == ServiceFiles::Checked)
+    {
         for (field, key) in core::key_paths(core) {
             if let Err(reason) = checker.private(key) {
                 out.push(Violation::new(
                     Code::CoreKeyExposed,
                     format!("{field} {} : {reason}", key.display()),
                 ));
+            }
+        }
+        // The password and keytab files of the identity sources (ADR-0021).
+        if let Some(identity) = &core.identity {
+            for (field, file) in identity::secret_paths(identity) {
+                if let Err(reason) = checker.private(file) {
+                    out.push(Violation::new(
+                        Code::IdentitySecretExposed,
+                        format!("{field} {} : {reason}", file.display()),
+                    ));
+                }
             }
         }
         // The transcripts (ADR-0016): the directory is private (0700, owner

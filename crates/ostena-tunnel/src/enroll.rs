@@ -38,6 +38,7 @@ use crate::error::TunnelError;
 use crate::ids::Uuid;
 use crate::limits::Limits;
 use crate::link::{Clock, SystemClock};
+use crate::transport::ChannelRecv;
 use crate::tunnel::{check_protocol, peer_certificate, read_frame, within};
 
 /// Application protocol of the enrolment listener.
@@ -415,7 +416,8 @@ async fn exchange(conn: &Connection, params: &EnrollParams<'_>) -> Result<Enroll
         .ok_or(TunnelError::NoClientCertificate)?;
     let lost = |e: quinn::WriteError| TunnelError::ConnectionLost(e.to_string());
     // The core opens the stream and sends the challenge.
-    let (mut send, mut recv) = conn.accept_bi().await.map_err(TunnelError::from)?;
+    let (mut send, recv) = conn.accept_bi().await.map_err(TunnelError::from)?;
+    let mut recv = ChannelRecv::Quic(recv);
     let challenge = decode_server(&read_frame(&mut recv, MAX_ENROLL_MESSAGE).await?)?;
     let EnrollServer::Challenge { nonce, .. } = challenge else {
         return Err(invalid("défi attendu"));
@@ -593,6 +595,24 @@ impl TokenStore for MemoryTokenStore {
     }
 }
 
+/// Discards what reached the kept socket while the listener was closed:
+/// handshakes of agents that have given up since. At most 1024 datagrams, so
+/// that a flood cannot hold the caller.
+fn drain(socket: &std::net::UdpSocket) {
+    if socket.set_nonblocking(true).is_err() {
+        return;
+    }
+    let mut buf = [0u8; 1500];
+    for _ in 0..1024 {
+        match socket.recv_from(&mut buf) {
+            Ok(_) => {}
+            // Windows reports an ICMP "port unreachable" on the next read.
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            Err(_) => break,
+        }
+    }
+}
+
 /// Counts a failed attempt on a known token, whatever its cause, and burns
 /// the token at the third; raises `tunnel.enrollment_suspicious` for a token
 /// of another group, an invalid proof or a burned token. Never logs the
@@ -639,6 +659,10 @@ struct Inner {
     tokens: Arc<dyn TokenStore>,
     listener: Mutex<Option<(Endpoint, JoinHandle<()>)>>,
     clock: Arc<dyn Clock>,
+    /// A socket bound once for the life of the service: the listener opens
+    /// on a copy of it instead of binding `addr` again, so no other socket
+    /// can take the port while the listener is closed.
+    socket: Option<std::net::UdpSocket>,
 }
 
 /// The core enrolment service: tokens, listener lifecycle, issuance.
@@ -703,6 +727,7 @@ impl EnrollmentService {
                 tokens,
                 listener: Mutex::new(None),
                 clock: Arc::new(SystemClock),
+                socket: None,
             }),
         })
     }
@@ -715,6 +740,27 @@ impl EnrollmentService {
             inner.clock = clock;
         }
         self
+    }
+
+    /// The same service on `socket`, kept bound for the life of the
+    /// service: the listener opens on it and its address replaces the one
+    /// given to [`EnrollmentService::new`]. Binding a port, releasing it and
+    /// binding it again when the first token is issued lets another socket
+    /// take it in between (tests on an ephemeral port). Call it before any
+    /// token is issued.
+    ///
+    /// # Errors
+    ///
+    /// [`TunnelError::Io`] if the address of `socket` cannot be read.
+    pub fn with_socket(mut self, socket: std::net::UdpSocket) -> Result<Self, TunnelError> {
+        let addr = socket
+            .local_addr()
+            .map_err(|e| TunnelError::Io(e.to_string()))?;
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.addr = addr;
+            inner.socket = Some(socket);
+        }
+        Ok(self)
     }
 
     fn now(&self) -> u64 {
@@ -823,8 +869,22 @@ impl EnrollmentService {
             ..Limits::default()
         };
         server.transport_config(limits.transport()?);
-        let endpoint = Endpoint::server(server, self.inner.addr)
-            .map_err(|e| TunnelError::Io(e.to_string()))?;
+        let io = |e: std::io::Error| TunnelError::Io(e.to_string());
+        let endpoint = match &self.inner.socket {
+            Some(socket) => {
+                drain(socket);
+                let runtime = quinn::default_runtime()
+                    .ok_or_else(|| TunnelError::Io("pas de moteur Tokio".into()))?;
+                Endpoint::new(
+                    quinn::EndpointConfig::default(),
+                    Some(server),
+                    socket.try_clone().map_err(io)?,
+                    runtime,
+                )
+                .map_err(io)?
+            }
+            None => Endpoint::server(server, self.inner.addr).map_err(io)?,
+        };
         let service = self.clone();
         let accepting = endpoint.clone();
         let task = tokio::spawn(async move {
@@ -940,7 +1000,8 @@ impl EnrollmentService {
     /// than a well-formed request is refused (`TUN-E010`).
     async fn serve(&self, conn: &Connection) -> Result<Outcome, TunnelError> {
         let lost = |e: quinn::WriteError| TunnelError::ConnectionLost(e.to_string());
-        let (mut send, mut recv) = conn.open_bi().await.map_err(TunnelError::from)?;
+        let (mut send, recv) = conn.open_bi().await.map_err(TunnelError::from)?;
+        let mut recv = ChannelRecv::Quic(recv);
         let nonce =
             ostena_crypto::rand::array::<32>().map_err(|e| TunnelError::Io(e.to_string()))?;
         let challenge = EnrollServer::Challenge {
@@ -1081,6 +1142,7 @@ pub mod testing {
         QuicClientConfig, SocketAddr, TrustAnchor, TunnelError, VarInt, decode_server, read_frame,
         tls, within,
     };
+    use crate::transport::ChannelRecv;
 
     /// Connects to an enrolment listener offering `alpn`, waits for the
     /// challenge and sends `payload` as the request frame; returns the core
@@ -1109,7 +1171,8 @@ pub mod testing {
                 .map_err(|e| TunnelError::Config(e.to_string()))?
                 .await
                 .map_err(TunnelError::from)?;
-            let (mut send, mut recv) = conn.accept_bi().await.map_err(TunnelError::from)?;
+            let (mut send, recv) = conn.accept_bi().await.map_err(TunnelError::from)?;
+            let mut recv = ChannelRecv::Quic(recv);
             decode_server(&read_frame(&mut recv, MAX_ENROLL_MESSAGE).await?)?;
             let len = u32::try_from(payload.len()).unwrap_or(u32::MAX);
             let mut frame = len.to_be_bytes().to_vec();

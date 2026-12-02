@@ -1,0 +1,345 @@
+name: Fuzz campaign
+
+# Fuzz campaign of the M2 exit criterion 5 (docs/exploitation/campagne-fuzz.md):
+# HOURS of fuzzing per target, cumulated over slices that each fit in a
+# GitHub job (6 h at most). Manual only: it holds up to 15 runners for about
+# three and a half days.
+#
+# The slices are a fixed chain of jobs, slice-1 to slice-16, each calling
+# fuzz-campaign-slice.yml with a matrix over the targets: a matrix cannot wait
+# for itself, and one run (35 days at most) keeps the whole campaign, its
+# artifacts and its report on one page. Slice N+1 starts from the corpus and
+# statistics that slice N uploaded; slices beyond the plan are skipped. A
+# slice that failed (a target crashed) does not stop the next ones: only the
+# crashed target stops.
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: Fuzz targets, separated by spaces or commas
+        default: "frame_decode frame_reassembly ssh_certificate ssh_login ssh_precheck ssh_sftp rdp_x224 rdp_mcs_gcc rdp_tsrequest rdp_license rdp_session rdp_egfx rdp_drdynvc rdp_cliprdr rdp_smb_negotiate"
+      hours:
+        description: Hours of fuzzing per target, cumulated (decimals allowed)
+        default: "72"
+      slice_minutes:
+        description: Minutes of fuzzing per slice (1 to 330)
+        default: "330"
+      max_parallel:
+        description: Targets fuzzed at once (1 to 20; the account runs 20 jobs at once, CI included)
+        default: "15"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-campaign
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    # Not in forks: days of runners are this repository's decision.
+    if: github.repository == 'Phdhebde/Ostena'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+      slices: ${{ steps.plan.outputs.slices }}
+      total-minutes: ${{ steps.plan.outputs.total-minutes }}
+      slice-minutes: ${{ steps.plan.outputs.slice-minutes }}
+      max-parallel: ${{ steps.plan.outputs.max-parallel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: fuzz/fuzz_targets
+      - id: plan
+        env:
+          TARGETS: ${{ inputs.targets }}
+          HOURS: ${{ inputs.hours }}
+          SLICE_MINUTES: ${{ inputs.slice_minutes }}
+          MAX_PARALLEL: ${{ inputs.max_parallel }}
+          MAX_SLICES: "16"
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          read -r -a list <<< "${TARGETS//,/ }"
+          (( ${#list[@]} > 0 )) || fail "no fuzz target"
+          for t in "${list[@]}"; do
+            [[ "$t" =~ ^[a-z0-9_]+$ && -f "fuzz/fuzz_targets/$t.rs" ]] || fail "unknown fuzz target: $t"
+          done
+          [[ "$HOURS" =~ ^[0-9]+([.][0-9]+)?$ ]] || fail "hours: a positive number"
+          [[ "$SLICE_MINUTES" =~ ^[0-9]+$ ]] && (( SLICE_MINUTES >= 1 && SLICE_MINUTES <= 330 )) \
+            || fail "slice_minutes: 1 to 330 (a job stops at 6 h)"
+          [[ "$MAX_PARALLEL" =~ ^[0-9]+$ ]] && (( MAX_PARALLEL >= 1 && MAX_PARALLEL <= 20 )) \
+            || fail "max_parallel: 1 to 20"
+          total=$(awk -v h="$HOURS" 'BEGIN { printf "%d", h * 60 + 0.5 }')
+          (( total >= 1 )) || fail "hours: at least one minute"
+          slices=$(( (total + SLICE_MINUTES - 1) / SLICE_MINUTES ))
+          (( slices <= MAX_SLICES )) \
+            || fail "$slices slices needed, $MAX_SLICES at most: raise slice_minutes or lower hours"
+          json=$(printf '%s\n' "${list[@]}" | sort -u | jq -R . | jq -cs .)
+          {
+            echo "targets=$json"
+            echo "slices=$slices"
+            echo "total-minutes=$total"
+            echo "slice-minutes=$SLICE_MINUTES"
+            echo "max-parallel=$MAX_PARALLEL"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Plan de la campagne"
+            echo
+            echo "- Cibles : \`${list[*]}\`"
+            echo "- $total min par cible, en $slices tranche(s) de $SLICE_MINUTES min au plus"
+            echo "- $MAX_PARALLEL cible(s) à la fois"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  slice-1:
+    needs: plan
+    uses: ./.github/workflows/fuzz-campaign-slice.yml
+    with:
+      slice: "1"
+      targets: ${{ needs.plan.outputs.targets }}
+      total-minutes: ${{ needs.plan.outputs.total-minutes }}
+      slice-minutes: ${{ needs.plan.outputs.slice-minutes }}
+      max-parallel: ${{ needs.plan.outputs.max-parallel }}
+
+  slice-2:
+    needs: [plan, slice-1]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.slices) >= 2 }}
+    uses: ./.github/workflows/fuzz-campaign-slice.yml
+    with:
+      slice: "2"
+      targets: ${{ needs.plan.outputs.targets }}
+      total-minutes: ${{ needs.plan.outputs.total-minutes }}
+      slice-minutes: ${{ needs.plan.outputs.slice-minutes }}
+      max-parallel: ${{ needs.plan.outputs.max-parallel }}
+
+  slice-3:
+    needs: [plan, slice-2]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.slices) >= 3 }}
+    uses: ./.github/workflows/fuzz-campaign-slice.yml
+    with:
+      slice: "3"
+      targets: ${{ needs.plan.outputs.targets }}
+      total-minutes: ${{ needs.plan.outputs.total-minutes }}
+      slice-minutes: ${{ needs.plan.outputs.slice-minutes }}
+      max-parallel: ${{ needs.plan.outputs.max-parallel }}
+
+  slice-4:
+    needs: [plan, slice-3]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.slices) >= 4 }}
+    uses: ./.github/workflows/fuzz-campaign-slice.yml
+    with:
+      slice: "4"
+      targets: ${{ needs.plan.outputs.targets }}
+      total-minutes: ${{ needs.plan.outputs.total-minutes }}
+      slice-minutes: ${{ needs.plan.outputs.slice-minutes }}
+      max-parallel: ${{ needs.plan.outputs.max-parallel }}
+
+  slice-5:
+    needs: [plan, slice-4]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.slices) >= 5 }}
+    uses: ./.github/workflows/fuzz-campaign-slice.yml
+    with:
+      slice: "5"
+      targets: ${{ needs.plan.outputs.targets }}
+      total-minutes: ${{ needs.plan.outputs.total-minutes }}
+      slice-minutes: ${{ needs.plan.outputs.slice-minutes }}
+      max-parallel: ${{ needs.plan.outputs.max-parallel }}
+
+  slice-6:
+    needs: [plan, slice-5]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.slices) >= 6 }}
+    uses: ./.github/workflows/fuzz-campaign-slice.yml
+    with:
+      slice: "6"
+      targets: ${{ needs.plan.outputs.targets }}
+      total-minutes: ${{ needs.plan.outputs.total-minutes }}
+      slice-minutes: ${{ needs.plan.outputs.slice-minutes }}
+      max-parallel: ${{ needs.plan.outputs.max-parallel }}
+
+  slice-7:
+    needs: [plan, slice-6]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.slices) >= 7 }}
+    uses: ./.github/workflows/fuzz-campaign-slice.yml
+    with:
+      slice: "7"
+      targets: ${{ needs.plan.outputs.targets }}
+      total-minutes: ${{ needs.plan.outputs.total-minutes }}
+      slice-minutes: ${{ needs.plan.outputs.slice-minutes }}
+      max-parallel: ${{ needs.plan.outputs.max-parallel }}
+
+  slice-8:
+    needs: [plan, slice-7]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.slices) >= 8 }}
+    uses: ./.github/workflows/fuzz-campaign-slice.yml
+    with:
+      slice: "8"
+      targets: ${{ needs.plan.outputs.targets }}
+      total-minutes: ${{ needs.plan.outputs.total-minutes }}
+      slice-minutes: ${{ needs.plan.outputs.slice-minutes }}
+      max-parallel: ${{ needs.plan.outputs.max-parallel }}
+
+  slice-9:
+    needs: [plan, slice-8]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.slices) >= 9 }}
+    uses: ./.github/workflows/fuzz-campaign-slice.yml
+    with:
+      slice: "9"
+      targets: ${{ needs.plan.outputs.targets }}
+      total-minutes: ${{ needs.plan.outputs.total-minutes }}
+      slice-minutes: ${{ needs.plan.outputs.slice-minutes }}
+      max-parallel: ${{ needs.plan.outputs.max-parallel }}
+
+  slice-10:
+    needs: [plan, slice-9]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.slices) >= 10 }}
+    uses: ./.github/workflows/fuzz-campaign-slice.yml
+    with:
+      slice: "10"
+      targets: ${{ needs.plan.outputs.targets }}
+      total-minutes: ${{ needs.plan.outputs.total-minutes }}
+      slice-minutes: ${{ needs.plan.outputs.slice-minutes }}
+      max-parallel: ${{ needs.plan.outputs.max-parallel }}
+
+  slice-11:
+    needs: [plan, slice-10]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.slices) >= 11 }}
+    uses: ./.github/workflows/fuzz-campaign-slice.yml
+    with:
+      slice: "11"
+      targets: ${{ needs.plan.outputs.targets }}
+      total-minutes: ${{ needs.plan.outputs.total-minutes }}
+      slice-minutes: ${{ needs.plan.outputs.slice-minutes }}
+      max-parallel: ${{ needs.plan.outputs.max-parallel }}
+
+  slice-12:
+    needs: [plan, slice-11]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.slices) >= 12 }}
+    uses: ./.github/workflows/fuzz-campaign-slice.yml
+    with:
+      slice: "12"
+      targets: ${{ needs.plan.outputs.targets }}
+      total-minutes: ${{ needs.plan.outputs.total-minutes }}
+      slice-minutes: ${{ needs.plan.outputs.slice-minutes }}
+      max-parallel: ${{ needs.plan.outputs.max-parallel }}
+
+  slice-13:
+    needs: [plan, slice-12]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.slices) >= 13 }}
+    uses: ./.github/workflows/fuzz-campaign-slice.yml
+    with:
+      slice: "13"
+      targets: ${{ needs.plan.outputs.targets }}
+      total-minutes: ${{ needs.plan.outputs.total-minutes }}
+      slice-minutes: ${{ needs.plan.outputs.slice-minutes }}
+      max-parallel: ${{ needs.plan.outputs.max-parallel }}
+
+  slice-14:
+    needs: [plan, slice-13]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.slices) >= 14 }}
+    uses: ./.github/workflows/fuzz-campaign-slice.yml
+    with:
+      slice: "14"
+      targets: ${{ needs.plan.outputs.targets }}
+      total-minutes: ${{ needs.plan.outputs.total-minutes }}
+      slice-minutes: ${{ needs.plan.outputs.slice-minutes }}
+      max-parallel: ${{ needs.plan.outputs.max-parallel }}
+
+  slice-15:
+    needs: [plan, slice-14]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.slices) >= 15 }}
+    uses: ./.github/workflows/fuzz-campaign-slice.yml
+    with:
+      slice: "15"
+      targets: ${{ needs.plan.outputs.targets }}
+      total-minutes: ${{ needs.plan.outputs.total-minutes }}
+      slice-minutes: ${{ needs.plan.outputs.slice-minutes }}
+      max-parallel: ${{ needs.plan.outputs.max-parallel }}
+
+  slice-16:
+    needs: [plan, slice-15]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.slices) >= 16 }}
+    uses: ./.github/workflows/fuzz-campaign-slice.yml
+    with:
+      slice: "16"
+      targets: ${{ needs.plan.outputs.targets }}
+      total-minutes: ${{ needs.plan.outputs.total-minutes }}
+      slice-minutes: ${{ needs.plan.outputs.slice-minutes }}
+      max-parallel: ${{ needs.plan.outputs.max-parallel }}
+
+  # Report per target, from the last state each target uploaded: cumulated
+  # hours, executions, coverage (libFuzzer cov and ft) and crash. It fails
+  # when a target crashed or did not reach its hours.
+  report:
+    needs: [plan, slice-1, slice-2, slice-3, slice-4, slice-5, slice-6, slice-7, slice-8, slice-9, slice-10, slice-11, slice-12, slice-13, slice-14, slice-15, slice-16]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fuzz-campaign-state-*
+          path: states
+          merge-multiple: true
+      - env:
+          TARGETS: ${{ needs.plan.outputs.targets }}
+          TOTAL_MINUTES: ${{ needs.plan.outputs.total-minutes }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          mkdir -p report
+          goal=$(( TOTAL_MINUTES * 60 ))
+          bad=0
+          {
+            echo "# Campagne de fuzzing : rapport"
+            echo
+            echo "Exécution : $RUN_URL"
+            echo "Objectif : $(awk -v s="$goal" 'BEGIN { printf "%.2f", s / 3600 }') h par cible."
+            echo
+            echo "| Cible | Heures cumulées | Tranches | Exécutions | cov | ft | Corpus | Plantage | État |"
+            echo "|---|---|---|---|---|---|---|---|---|"
+          } > report/report.md
+          echo '[]' > report/report.json
+          for t in $(jq -r '.[]' <<< "$TARGETS"); do
+            f=
+            for k in $(seq 16 -1 1); do
+              if [[ -f "states/state-$t-s$k.env" ]]; then f="states/state-$t-s$k.env"; break; fi
+            done
+            if [[ -z "$f" ]]; then
+              echo "| $t | 0 | 0 | | | | | | aucun état : échec avant la première tranche |" >> report/report.md
+              bad=1
+              continue
+            fi
+            get() { sed -n "s/^$1=//p" "$f"; }
+            seconds=$(get seconds)
+            hours=$(awk -v s="$seconds" 'BEGIN { printf "%.2f", s / 3600 }')
+            crash=non
+            state=complète
+            if [[ "$(get crashed)" == 1 ]]; then
+              crash="tranche $(get crash_slice) : \`$(get crash_file)\`"
+              state="arrêtée (plantage)"
+              bad=1
+            elif (( seconds < goal )); then
+              state="incomplète"
+              bad=1
+            fi
+            echo "| $t | $hours | $(get slices) | $(get execs) | $(get cov) | $(get ft) | $(get corpus) | $crash | $state |" >> report/report.md
+            jq --arg target "$t" --argjson seconds "$seconds" --argjson slices "$(get slices)" \
+              --argjson execs "$(get execs)" --arg cov "$(get cov)" --arg ft "$(get ft)" \
+              --arg corpus "$(get corpus)" --arg crash_file "$(get crash_file)" \
+              --arg crash_slice "$(get crash_slice)" --arg state "$state" \
+              '. + [{target: $target, seconds: $seconds, slices: $slices, execs: $execs,
+                     cov: $cov, ft: $ft, corpus: $corpus, crash_file: $crash_file,
+                     crash_slice: $crash_slice, state: $state}]' \
+              report/report.json > report/tmp.json && mv report/tmp.json report/report.json
+          done
+          cat report/report.md >> "$GITHUB_STEP_SUMMARY"
+          echo "bad=$bad" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-campaign-report
+          path: report/
+          retention-days: 90
+      - if: env.bad != '0'
+        run: |
+          echo "::error::campaign not clean: a target crashed or fell short of its hours (see the report)"
+          exit 1

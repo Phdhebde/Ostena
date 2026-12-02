@@ -78,6 +78,7 @@ fn full_example_parses() {
         Output::Syslog {
             address: "siem.example:6514".to_owned(),
             transport: Transport::Tls,
+            tls: None,
         }
     );
     assert!(config.validate().is_ok());
@@ -125,7 +126,10 @@ fn codes_are_stable_and_unique() {
         "CFG-P001", "CFG-P002", "CFG-P003", "CFG-P004", "CFG-P005", "CFG-P006", "CFG-V006",
         "CFG-V007", "CFG-V008", "CFG-V009", "CFG-V010", "CFG-P007", "CFG-P008", "CFG-P009",
         "CFG-P010", "CFG-V011", "CFG-V012", "CFG-V013", "CFG-V014", "CFG-P011", "CFG-P012",
-        "CFG-P014", "CFG-V015", "CFG-V016", "CFG-V017", "CFG-P015", "CFG-P016",
+        "CFG-P014", "CFG-V015", "CFG-V016", "CFG-V017", "CFG-P015", "CFG-P016", "CFG-V018",
+        "CFG-P017", "CFG-V019", "CFG-P018", "CFG-P019", "CFG-V020", "CFG-P020", "CFG-P021",
+        "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
+        "CFG-V022", "CFG-P028",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -195,6 +199,7 @@ fn v005_invalid_syslog_address() {
                 outputs: vec![Output::Syslog {
                     address: address.to_owned(),
                     transport: Transport::Tls,
+                    tls: None,
                 }],
             },
             ..Config::default()
@@ -237,6 +242,29 @@ fn p003_ntlm_with_password_delegation() {
     );
     let ntlm_only = parse("[rdp]\nntlm_fallback = true");
     assert!(ntlm_only.validate_for_production().is_ok());
+}
+
+#[test]
+fn p022_disconnected_sessions_kept() {
+    let config = parse("[rdp]\ndisconnected_sessions = \"keep\"");
+    assert!(config.validate().is_ok());
+    assert_eq!(production_codes(&config), vec![Code::RdpSessionsKept]);
+    let logoff = parse("[rdp]\ndisconnected_sessions = \"logoff\"");
+    // The clipboard bound (ADR-0019 section 11).
+    assert_eq!(parse("").rdp.clipboard_max_size, 64 * 1024);
+    assert!(parse("[rdp]\nclipboard_max_size = 4096").validate().is_ok());
+    for bad in ["0", "262145"] {
+        let codes = parse(&format!("[rdp]\nclipboard_max_size = {bad}"))
+            .validate()
+            .unwrap_err()
+            .codes();
+        assert_eq!(codes, [Code::AgentBounds]);
+    }
+    assert!(logoff.validate_for_production().is_ok());
+    assert_eq!(
+        parse("").rdp.disconnected_sessions,
+        DisconnectedSessions::Logoff
+    );
 }
 
 #[test]
@@ -505,8 +533,11 @@ fn output() -> impl Strategy<Value = Output> {
     prop_oneof![
         Just(Output::Stdout {}),
         path().prop_map(|path| Output::File { path }),
-        (address(), transport())
-            .prop_map(|(address, transport)| Output::Syslog { address, transport }),
+        (address(), transport()).prop_map(|(address, transport)| Output::Syslog {
+            address,
+            transport,
+            tls: None,
+        }),
         path().prop_map(|path| Output::SyslogUnix { path }),
     ]
 }
@@ -519,12 +550,13 @@ fn config() -> impl Strategy<Value = Config> {
         proptest::option::of(path()),
         any::<bool>(),
         any::<bool>(),
+        any::<bool>(),
         algorithm(),
         proptest::collection::vec(output(), 0..4),
         proptest::collection::vec(output(), 0..4),
     )
         .prop_map(
-            |(mode, hk, cv, bundle, delegation, ntlm, algorithm, logging, audit)| Config {
+            |(mode, hk, cv, bundle, delegation, ntlm, keep, algorithm, logging, audit)| Config {
                 mode,
                 ssh: SshConfig {
                     host_key_verification: hk,
@@ -534,6 +566,12 @@ fn config() -> impl Strategy<Value = Config> {
                     pki_ca_bundle: bundle,
                     password_delegation: delegation,
                     ntlm_fallback: ntlm,
+                    disconnected_sessions: if keep {
+                        DisconnectedSessions::Keep
+                    } else {
+                        DisconnectedSessions::Logoff
+                    },
+                    clipboard_max_size: RDP_CLIPBOARD_DEFAULT_SIZE,
                 },
                 grant: GrantConfig {
                     signature_algorithm: algorithm,
@@ -579,6 +617,14 @@ proptest! {
     }
 
     #[test]
+    fn prop_p022_iff_sessions_kept(c in config()) {
+        prop_assert_eq!(
+            has(&c, Code::RdpSessionsKept),
+            c.rdp.disconnected_sessions == DisconnectedSessions::Keep
+        );
+    }
+
+    #[test]
     fn prop_p004_iff_known_non_ecdsa_p256(c in config()) {
         let a = c.grant.signature_algorithm.as_str();
         prop_assert_eq!(
@@ -591,7 +637,7 @@ proptest! {
     fn prop_p005_iff_clear_text_remote_syslog(c in config()) {
         let expected = all_outputs(&c).any(|o| matches!(
             o,
-            Output::Syslog { address, transport }
+            Output::Syslog { address, transport, .. }
                 if *transport != Transport::Tls && !is_local_address(address)
         ));
         prop_assert_eq!(has(&c, Code::UnencryptedRemoteOutput), expected);
@@ -800,6 +846,67 @@ fn p007_core_ca_required_in_production() {
     assert_eq!(production_codes(&c), vec![Code::CoreCaMissing]);
 }
 
+#[test]
+fn sessions_section_has_safe_defaults_and_bounds() {
+    let c = parse(AGENT);
+    let a = c.agent.as_ref().unwrap();
+    assert_eq!(a.sessions, AgentSessionsConfig::default());
+    assert_eq!(a.session_bounds().max_sessions_per_user, 8);
+    assert!(c.validate_for_production().is_ok());
+
+    // The obsolete SSH key is the agent bound unless the section sets one.
+    let c = parse(&format!("{AGENT}{SSH}max_sessions = 12\n"));
+    assert_eq!(c.agent.unwrap().session_bounds().max_sessions, 12);
+    let c = parse(&format!(
+        "{AGENT}\n[agent.sessions]\nmax_sessions = 100\n{SSH}max_sessions = 12\n"
+    ));
+    assert_eq!(c.agent.unwrap().session_bounds().max_sessions, 100);
+
+    for (field, bad, good) in [
+        ("max_sessions", 0, 1024),
+        ("max_sessions", 1025, 1),
+        ("max_sessions_per_user", 0, 1),
+        ("max_sessions_per_user", 257, 256),
+        ("max_sessions_per_target", 0, 1),
+        ("max_sessions_per_target", 257, 256),
+        ("idle_timeout_secs", 59, 60),
+        ("idle_timeout_secs", 86_401, 86_400),
+    ] {
+        let c = parse(&format!("{AGENT}\n[agent.sessions]\n{field} = {bad}\n"));
+        assert_eq!(
+            agent_codes(&c),
+            vec![Code::AgentSessions],
+            "{field} = {bad}"
+        );
+        let c = parse(&format!("{AGENT}\n[agent.sessions]\n{field} = {good}\n"));
+        assert!(c.validate().is_ok(), "{field} = {good}");
+    }
+    let text = format!("{AGENT}\n[agent.sessions]\nunknown = 1\n");
+    assert_eq!(
+        Config::from_toml_str(&text).unwrap_err().codes(),
+        vec![Code::Parse]
+    );
+    // The per-protocol keys of M2 moved to the common section.
+    let text = format!("{AGENT}{SSH}idle_timeout_secs = 900\n");
+    assert_eq!(
+        Config::from_toml_str(&text).unwrap_err().codes(),
+        vec![Code::Parse]
+    );
+}
+
+#[test]
+fn p017_idle_timeout_disabled() {
+    let c = parse(&format!(
+        "{AGENT}\n[agent.sessions]\nidle_timeout_secs = 0\n"
+    ));
+    assert!(c.validate().is_ok());
+    assert_eq!(
+        c.agent.as_ref().unwrap().session_bounds().idle_timeout_secs,
+        None
+    );
+    assert_eq!(production_codes(&c), vec![Code::IdleTimeoutDisabled]);
+}
+
 const SSH: &str = "\n[agent.ssh]\nlisten = [\"0.0.0.0:2222\", \"[::]:2222\"]\n";
 
 fn agent_ssh(extra: &str) -> Config {
@@ -813,11 +920,21 @@ fn ssh_section_parses_with_safe_defaults() {
     let a = c.agent.as_ref().unwrap();
     let ssh = a.ssh.as_ref().unwrap();
     assert_eq!(ssh.listen, ["0.0.0.0:2222", "[::]:2222"]);
-    assert_eq!(ssh.max_sessions, 64);
+    assert_eq!(ssh.max_sessions, None);
+    assert_eq!(
+        a.session_bounds(),
+        SessionBounds {
+            max_sessions: 64,
+            max_sessions_per_user: 8,
+            max_sessions_per_target: 8,
+            idle_timeout_secs: Some(900),
+        }
+    );
     assert_eq!(ssh.max_unauthenticated, 16);
     assert_eq!(ssh.max_unauthenticated_per_source, 4);
     assert_eq!(ssh.login_grace_secs, 30);
     assert_eq!(ssh.target_connect_timeout_secs, 5);
+    assert_eq!(ssh.reconnect_grace_secs, 60);
     let paths = a.ssh_paths().unwrap();
     let state = Path::new("/var/lib/ostena");
     assert_eq!(paths.host_key, state.join("ssh_host_key"));
@@ -860,6 +977,8 @@ fn v015_ssh_addresses_bounds_and_keys() {
         ("login_grace_secs", 121, 120),
         ("target_connect_timeout_secs", 0, 1),
         ("target_connect_timeout_secs", 31, 30),
+        ("reconnect_grace_secs", 301, 0),
+        ("reconnect_grace_secs", 1000, 300),
     ] {
         let c = agent_ssh(&format!("{field} = {bad}\n"));
         assert_eq!(agent_codes(&c), vec![Code::AgentSsh], "{field} = {bad}");
@@ -1102,6 +1221,7 @@ fn core_section_defaults_are_safe() {
     let db = &core.database;
     assert_eq!(db.socket_dir, PathBuf::from("/var/run/postgresql"));
     assert_eq!((db.name.as_str(), db.user.as_str()), ("ostena", "ostena"));
+    assert_eq!(db.migration_user, "ostena_admin");
     assert_eq!(db.max_connections, 8);
     assert!(db.tcp.is_none());
     let audit = &core.audit;
@@ -1305,6 +1425,15 @@ fn v013_database_identifiers() {
         core_codes(&c),
         vec![Code::DatabaseIdentifier, Code::DatabaseIdentifier]
     );
+    let c = core_with("[core.database]\nmigration_user = \"ostena-admin\"\n");
+    assert_eq!(core_codes(&c), vec![Code::DatabaseIdentifier]);
+    // The group roles of the schema are never login roles.
+    let c =
+        core_with("[core.database]\nuser = \"ostena_app\"\nmigration_user = \"ostena_owner\"\n");
+    assert_eq!(
+        core_codes(&c),
+        vec![Code::DatabaseIdentifier, Code::DatabaseIdentifier]
+    );
 }
 
 #[test]
@@ -1399,6 +1528,17 @@ fn p016_transcript_directory_through_the_injected_checker() {
     let err = load_with(&path, &exposed).unwrap_err();
     assert_eq!(err.codes(), vec![Code::TranscriptsExposed]);
     assert!(err.to_string().contains("core.ssh.transcripts_dir"));
+    // The database commands run under other accounts and read none of the
+    // service files (ADR-0011); the configuration file is still checked.
+    assert!(load_for_database(&path, &exposed).is_ok());
+    let file_open = FakeChecker {
+        writable: vec![path.clone()],
+        exposed: vec![transcripts.clone()],
+    };
+    assert_eq!(
+        load_for_database(&path, &file_open).unwrap_err().codes(),
+        vec![Code::ConfigFileWritableByOthers]
+    );
 }
 
 #[test]
@@ -1568,4 +1708,1007 @@ fn core_login_key_is_a_key_of_its_own() {
         vec![Code::CoreKeyInFile, Code::TotpSha1]
     );
     assert!(waived[0].message.contains("core.login.totp_key"));
+}
+
+// ---------------------------------------------------------------- core.web
+
+const WEB: &str = r#"
+[core.web]
+listen = "0.0.0.0:443"
+origin = "https://bastion.example"
+"#;
+
+#[test]
+fn core_web_defaults_are_safe() {
+    let c = core_with(&format!("{LOGIN}{WEB}"));
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    let web = c.core.unwrap().web.unwrap();
+    assert_eq!(
+        (
+            web.session_max_hours,
+            web.idle_minutes,
+            web.bind_source,
+            web.tls_classic_fallback,
+            web.max_connections,
+            web.connections_per_source
+        ),
+        (8, 15, true, false, 256, 16)
+    );
+    assert!(core_with(LOGIN).core.unwrap().web.is_none());
+    assert_eq!(
+        Config::from_toml_str(&format!("{CORE}{LOGIN}{WEB}unknown = 1\n"))
+            .unwrap_err()
+            .codes(),
+        vec![Code::Parse]
+    );
+}
+
+#[test]
+fn v018_core_web_rules() {
+    let ok = core_with(&format!(
+        "{LOGIN}{WEB}session_max_hours = 1\nidle_minutes = 60\nmax_connections = 4096\n\
+         connections_per_source = 1\n"
+    ));
+    assert_eq!(core_codes(&ok), Vec::new());
+    for extra in [
+        "session_max_hours = 0",
+        "session_max_hours = 9",
+        "idle_minutes = 4",
+        "idle_minutes = 61",
+        "max_connections = 0",
+        "max_connections = 4097",
+        "connections_per_source = 0",
+        "connections_per_source = 257",
+    ] {
+        let c = core_with(&format!("{LOGIN}{WEB}{extra}\n"));
+        assert_eq!(core_codes(&c), vec![Code::CoreWeb], "{extra}");
+    }
+    for listen in ["0.0.0.0:8443", "0.0.0.0:8444", "0.0.0.0:8445"] {
+        let c = core_with(&format!("{LOGIN}{}", WEB.replace("0.0.0.0:443", listen)));
+        assert_eq!(core_codes(&c), vec![Code::CoreWeb], "{listen}");
+    }
+    // The credentials and the lockout are those of [core.login].
+    assert_eq!(core_codes(&core_with(WEB)), vec![Code::CoreWeb]);
+}
+
+#[test]
+fn web_origins() {
+    for ok in [
+        "https://bastion.example",
+        "https://bastion.example:8443",
+        "https://10.0.0.1",
+        "https://[2001:db8::1]",
+        "https://[2001:db8::1]:443",
+        "https://b",
+    ] {
+        assert!(is_web_origin(ok), "{ok}");
+        let c = core_with(&format!(
+            "{LOGIN}{}",
+            WEB.replace("https://bastion.example", ok)
+        ));
+        assert_eq!(core_codes(&c), Vec::new(), "{ok}");
+    }
+    for bad in [
+        "",
+        "bastion.example",
+        "http://bastion.example",
+        "https://",
+        "https://Bastion.example",
+        "https://bastion.example/",
+        "https://bastion.example/portal",
+        "https://bastion.example:",
+        "https://bastion.example:0",
+        "https://bastion.example:08443",
+        "https://bastion.example:65536",
+        "https://user@bastion.example",
+        "https://-x.example",
+        "https://a..b",
+        "https://[2001:DB8::1]",
+        "https://[2001:db8::1",
+        "https://[2001:db8::1]x",
+        "https://bastion.example?x",
+    ] {
+        assert!(!is_web_origin(bad), "{bad}");
+    }
+    let c = core_with(&format!(
+        "{LOGIN}{}",
+        WEB.replace("https://bastion.example", "https://x/")
+    ));
+    assert_eq!(core_codes(&c), vec![Code::CoreWeb]);
+}
+
+#[test]
+fn p017_p018_web_weakenings_are_refused_in_production() {
+    let c = core_with(&format!(
+        "{LOGIN}{WEB}bind_source = false\ntls_classic_fallback = true\n"
+    ));
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(
+        production_codes(&c),
+        vec![Code::WebSourceNotBound, Code::WebTlsClassic]
+    );
+    // Development: logged, not refused.
+    let dev = parse(&format!(
+        "mode = \"development\"\n{CORE}{LOGIN}{WEB}bind_source = false\n"
+    ));
+    assert_eq!(
+        dev.weakenings().iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::WebSourceNotBound]
+    );
+}
+
+// ---------------------------------------------------------------- identity sources
+
+const IDENTITY: &str = r#"
+[core.identity]
+default_source = "corp"
+
+[[core.identity.ldap]]
+name = "corp"
+kind = "active-directory"
+servers = ["ldaps://dc01.corp.example", "ldaps://dc02.corp.example:636"]
+ca_bundle = "/etc/ostena/corp-ca.pem"
+bind_dn = "CN=svc-ostena,OU=Services,DC=corp,DC=example"
+bind_password = { credential = "corp-bind" }
+user_base = "OU=Users,DC=corp,DC=example"
+suffixes = ["corp.example"]
+
+[[core.identity.ldap.groups]]
+directory = "CN=Ostena-RDP,OU=Groups,DC=corp,DC=example"
+group = "rdp-users"
+
+[[core.identity.ldap]]
+name = "lab"
+kind = "openldap"
+servers = ["ldaps://ldap.lab.example"]
+ca_bundle = "/etc/ostena/lab-ca.pem"
+bind_dn = "cn=ostena,ou=services,dc=lab,dc=example"
+bind_password = { file = "/etc/ostena/lab-bind.secret" }
+user_base = "ou=people,dc=lab,dc=example"
+require_group = false
+"#;
+
+#[test]
+fn identity_sources_are_read_with_safe_defaults() {
+    let c = core_with(IDENTITY);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    let identity = c.core.clone().unwrap().identity.unwrap();
+    assert_eq!(identity.check_interval_secs, 20);
+    assert_eq!(identity.sync_interval_secs, 900);
+    let corp = &identity.ldap[0];
+    assert_eq!(corp.kind, DirectoryKind::ActiveDirectory);
+    assert!(corp.require_group);
+    assert_eq!(
+        (corp.connect_timeout_secs, corp.operation_timeout_secs),
+        (5, 10)
+    );
+    assert_eq!(identity.ldap[1].kind, DirectoryKind::Openldap);
+    // TLS 1.3 only by default: nothing tolerated.
+    assert_eq!(corp.tls_min_version, DirectoryTlsVersion::Tls13);
+    assert_eq!(c.tolerated(), Vec::new());
+}
+
+/// TLS 1.2 towards a source: an accepted deviation, tolerated in
+/// production and logged at every start, never refused.
+#[test]
+fn directory_tls12_is_an_accepted_deviation() {
+    let text = IDENTITY.replace(
+        "ca_bundle = \"/etc/ostena/lab-ca.pem\"",
+        "ca_bundle = \"/etc/ostena/lab-ca.pem\"\ntls_min_version = \"1.2\"",
+    );
+    let c = core_with(&text);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    let waived = c.tolerated();
+    assert_eq!(
+        waived.iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::DirectoryTls12]
+    );
+    assert!(waived[0].message.contains("« lab »"));
+    assert!(waived[0].message.contains("ADR-0009"));
+    let identity = c.core.unwrap().identity.unwrap();
+    assert_eq!(identity.ldap[0].tls_min_version, DirectoryTlsVersion::Tls13);
+    assert_eq!(identity.ldap[1].tls_min_version, DirectoryTlsVersion::Tls12);
+    // Neither TLS 1.1 nor a bare number.
+    for bad in ["\"1.1\"", "\"1.0\"", "1.2"] {
+        let text = IDENTITY.replace(
+            "ca_bundle = \"/etc/ostena/lab-ca.pem\"",
+            &format!("ca_bundle = \"/etc/ostena/lab-ca.pem\"\ntls_min_version = {bad}"),
+        );
+        assert!(
+            Config::from_toml_str(&format!("{CORE}{text}")).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+/// Plain LDAP (and so StartTLS) is refused in every mode, not only in
+/// production.
+#[test]
+fn plain_ldap_is_refused_everywhere() {
+    for (from, to) in [
+        ("ldaps://dc01.corp.example\"", "ldap://dc01.corp.example\""),
+        ("ldaps://ldap.lab.example", "ldap://ldap.lab.example:389"),
+        ("ldaps://ldap.lab.example", "starttls://ldap.lab.example"),
+    ] {
+        let text = IDENTITY.replace(from, to);
+        let c = core_with(&text);
+        assert_eq!(core_codes(&c), vec![Code::CoreIdentity], "{to}");
+        let dev = parse(&format!("mode = \"development\"\n{CORE}{text}"));
+        assert_eq!(core_codes(&dev), vec![Code::CoreIdentity], "{to}");
+    }
+}
+
+#[test]
+fn identity_rules() {
+    for (from, to) in [
+        ("name = \"lab\"", "name = \"local\""),
+        ("name = \"lab\"", "name = \"corp\""),
+        ("name = \"lab\"", "name = \"Lab\""),
+        ("default_source = \"corp\"", "default_source = \"nowhere\""),
+        ("require_group = false", "require_group = true"),
+        ("group = \"rdp-users\"", "group = \"RDP users\""),
+        (
+            "ca_bundle = \"/etc/ostena/lab-ca.pem\"",
+            "ca_bundle = \"lab-ca.pem\"",
+        ),
+        (
+            "suffixes = [\"corp.example\"]",
+            "suffixes = [\"corp example\"]",
+        ),
+        (
+            "[core.identity]",
+            "[core.identity]\ncheck_interval_secs = 60",
+        ),
+        (
+            "[core.identity]",
+            "[core.identity]\nsync_interval_secs = 10",
+        ),
+        (
+            "require_group = false",
+            "require_group = false\nconnect_timeout_secs = 0",
+        ),
+        (
+            "bind_dn = \"cn=ostena,ou=services,dc=lab,dc=example\"",
+            "bind_dn = \"\"",
+        ),
+    ] {
+        let text = IDENTITY.replace(from, to);
+        assert_ne!(text, IDENTITY, "{to}");
+        let codes = core_codes(&core_with(&text));
+        assert!(
+            !codes.is_empty()
+                && codes
+                    .iter()
+                    .all(|c| matches!(c, Code::CoreIdentity | Code::RelativePath)),
+            "{to}: {codes:?}"
+        );
+    }
+    // The same suffix routed to two sources.
+    let text = IDENTITY.replace(
+        "require_group = false",
+        "require_group = false\nsuffixes = [\"CORP.example\"]",
+    );
+    assert_eq!(core_codes(&core_with(&text)), vec![Code::CoreIdentity]);
+}
+
+// ---------------------------------------------------------------- identity providers
+
+const OIDC: &str = r#"
+[[core.identity.oidc]]
+name = "entra"
+label = "Compte de l'entreprise"
+issuer = "https://login.corp.example/tenant/v2.0"
+client_id = "0f6c-ostena"
+client_secret = { credential = "entra-client" }
+authorization_endpoint = "https://login.corp.example/tenant/oauth2/v2.0/authorize"
+token_endpoint = "https://login.corp.example/tenant/oauth2/v2.0/token"
+jwks_uri = "https://login.corp.example/tenant/discovery/v2.0/keys"
+ca_bundle = "/etc/ostena/entra-ca.pem"
+groups_claim = "groups"
+strong_amr = ["mfa"]
+
+[[core.identity.oidc.groups]]
+claim = "5f2c1a9e-admins"
+group = "admins"
+"#;
+
+fn with_oidc(oidc: &str) -> Config {
+    core_with(&format!("{LOGIN}{WEB}{IDENTITY}{oidc}"))
+}
+
+/// The tolerated codes, without `CFG-P015` (TOTP SHA-1 of `LOGIN`).
+fn provider_tolerated(c: &Config) -> Vec<Violation> {
+    c.tolerated()
+        .into_iter()
+        .filter(|v| v.code != Code::TotpSha1)
+        .collect()
+}
+
+#[test]
+fn oidc_providers_are_read_with_safe_defaults() {
+    let c = with_oidc(OIDC);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    assert_eq!(provider_tolerated(&c), Vec::new());
+    let identity = c.core.unwrap().identity.unwrap();
+    let entra = &identity.oidc[0];
+    assert_eq!(entra.algorithms, ["ES256"]);
+    assert_eq!(entra.scopes, ["openid", "profile"]);
+    assert_eq!(entra.username_claim, "preferred_username");
+    assert!(entra.require_group);
+    assert_eq!((entra.clock_skew_secs, entra.connect_timeout_secs), (60, 5));
+    assert_eq!(entra.tls_min_version, DirectoryTlsVersion::Tls13);
+}
+
+const SAML: &str = r#"
+[[core.identity.saml]]
+name = "adfs"
+label = "Annuaire de l'entreprise"
+idp_entity_id = "https://sts.corp.example/adfs/services/trust"
+sso_url = "https://sts.corp.example/adfs/ls/"
+slo_url = "https://sts.corp.example/adfs/ls/?wa=wsignout1.0"
+idp_certificate = "/etc/ostena/adfs-signing.pem"
+groups_attribute = "http://schemas.xmlsoap.org/claims/Group"
+strong_authn_contexts = ["urn:oasis:names:tc:SAML:2.0:ac:classes:MultiFactor"]
+
+[[core.identity.saml.groups]]
+claim = "Ostena-Admins"
+group = "admins"
+"#;
+
+#[test]
+fn saml_providers_are_read_with_safe_defaults() {
+    let c = with_oidc(SAML);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    assert_eq!(provider_tolerated(&c), Vec::new());
+    let identity = c.core.unwrap().identity.unwrap();
+    let adfs = &identity.saml[0];
+    assert_eq!(adfs.algorithms, ["ES256"]);
+    assert!(adfs.require_group && !adfs.allow_idp_initiated);
+    assert_eq!(adfs.username_attribute, None);
+    assert_eq!(adfs.clock_skew_secs, 60);
+    assert_eq!(identity.source_names().last(), Some("adfs"));
+}
+
+#[test]
+fn saml_providers_are_checked() {
+    for (from, to) in [
+        ("sso_url = \"https://", "sso_url = \"http://"),
+        ("slo_url = \"https://", "slo_url = \"ftp://"),
+        ("name = \"adfs\"", "name = \"corp\""),
+        ("name = \"adfs\"", "name = \"local\""),
+        (
+            "groups_attribute = \"http://schemas.xmlsoap.org/claims/Group\"",
+            "",
+        ),
+        (
+            "strong_authn_contexts",
+            "algorithms = [\"PS256\"]\nstrong_authn_contexts",
+        ),
+        (
+            "strong_authn_contexts",
+            "clock_skew_secs = 301\nstrong_authn_contexts",
+        ),
+    ] {
+        let text = SAML.replace(from, to);
+        assert_ne!(text, SAML, "{from}");
+        assert_eq!(
+            core_codes(&with_oidc(&text)),
+            vec![Code::CoreIdentity],
+            "{to}"
+        );
+    }
+    let twice = format!(
+        "{SAML}{}",
+        SAML.replace("name = \"adfs\"", "name = \"adfs2\"")
+    );
+    assert_eq!(core_codes(&with_oidc(&twice)), vec![Code::CoreIdentity]);
+    let without_web = core_with(&format!("{LOGIN}{IDENTITY}{SAML}"));
+    assert!(core_codes(&without_web).contains(&Code::CoreIdentity));
+}
+
+/// Signed requests: the key of the core is required, is a key of the core
+/// (sources, one use) and is listed with them.
+#[test]
+fn saml_signed_requests_need_the_core_key() {
+    let signed = SAML.replace(
+        "strong_authn_contexts",
+        "sign_requests = true\nstrong_authn_contexts",
+    );
+    assert_eq!(core_codes(&with_oidc(&signed)), vec![Code::CoreIdentity]);
+    let keyed = |key: &str| {
+        let identity = IDENTITY.replace(
+            "default_source = \"corp\"",
+            &format!("default_source = \"corp\"\nsaml_signing_key = {key}"),
+        );
+        core_with(&format!("{LOGIN}{WEB}{identity}{signed}"))
+    };
+    let c = keyed("{ credential = \"saml-signing\" }");
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    let core = c.core.as_ref().unwrap();
+    assert!(core.identity.as_ref().unwrap().saml[0].sign_requests);
+    assert_eq!(
+        core.keys().last().map(|(field, _)| *field),
+        Some("core.identity.saml_signing_key")
+    );
+    assert_eq!(
+        core_codes(&keyed("{ credential = \"../x\" }")),
+        vec![Code::CoreKeySource]
+    );
+    assert_eq!(
+        core_codes(&keyed("{ credential = \"grant.key\" }")),
+        vec![Code::CoreKeyReused]
+    );
+}
+
+/// The flow initiated by the provider: refused in production without a
+/// justification, logged at every start with one.
+#[test]
+fn p026_idp_initiated_needs_a_justification() {
+    let text = SAML.replace(
+        "strong_authn_contexts",
+        "allow_idp_initiated = true\nstrong_authn_contexts",
+    );
+    let c = with_oidc(&text);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), vec![Code::IdpInitiated]);
+    let short = text.replace(
+        "strong_authn_contexts",
+        "idp_initiated_justification = \"portail\"\nstrong_authn_contexts",
+    );
+    assert_eq!(
+        production_codes(&with_oidc(&short)),
+        vec![Code::IdpInitiated]
+    );
+    let justified = text.replace(
+        "strong_authn_contexts",
+        "idp_initiated_justification = \"lanceur d'applications de l'IdP\"\nstrong_authn_contexts",
+    );
+    let c = with_oidc(&justified);
+    assert_eq!(production_codes(&c), Vec::new());
+    let waived = provider_tolerated(&c);
+    assert_eq!(
+        waived.iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::IdpInitiated]
+    );
+    assert!(waived[0].message.contains("lanceur d'applications"));
+    assert_eq!(Code::IdpInitiated.as_str(), "CFG-P026");
+    assert!(Code::IdpInitiated.is_weakening());
+    let rsa = SAML.replace(
+        "strong_authn_contexts",
+        "algorithms = [\"ES256\", \"RS256\"]\nstrong_authn_contexts",
+    );
+    let waived = provider_tolerated(&with_oidc(&rsa));
+    assert_eq!(
+        waived.iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::IdentityRsaAssertions]
+    );
+    assert!(waived[0].message.contains("« adfs »"));
+}
+
+/// RS256 authenticators: the same accepted deviation, off by default.
+#[test]
+fn p025_webauthn_rs256_is_a_logged_deviation() {
+    let c = core_with(&format!("{LOGIN}{WEB}"));
+    assert!(
+        !c.core
+            .as_ref()
+            .unwrap()
+            .web
+            .as_ref()
+            .unwrap()
+            .webauthn_rs256
+    );
+    let c = core_with(&format!("{LOGIN}{WEB}webauthn_rs256 = true\n"));
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    let waived = provider_tolerated(&c);
+    assert_eq!(
+        waived.iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::IdentityRsaAssertions]
+    );
+    assert!(waived[0].message.contains("webauthn_rs256"));
+}
+
+/// RSA tokens: a deviation tolerated per provider, logged at every start.
+#[test]
+fn p025_rsa_assertions_are_a_logged_deviation() {
+    let text = OIDC.replace(
+        "strong_amr",
+        "algorithms = [\"ES256\", \"RS256\"]\nstrong_amr",
+    );
+    let c = with_oidc(&text);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    let waived = provider_tolerated(&c);
+    assert_eq!(
+        waived.iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::IdentityRsaAssertions]
+    );
+    assert!(waived[0].message.contains("« entra »") && waived[0].message.contains("RS256"));
+    let text = OIDC.replace("strong_amr", "tls_min_version = \"1.2\"\nstrong_amr");
+    assert_eq!(
+        provider_tolerated(&with_oidc(&text))
+            .iter()
+            .map(|v| v.code)
+            .collect::<Vec<_>>(),
+        vec![Code::DirectoryTls12]
+    );
+}
+
+#[test]
+fn oidc_rules() {
+    for (from, to) in [
+        ("name = \"entra\"", "name = \"corp\""),
+        ("name = \"entra\"", "name = \"local\""),
+        (
+            "https://login.corp.example/tenant/v2.0",
+            "http://login.corp.example/tenant/v2.0",
+        ),
+        (
+            "token_endpoint = \"https://login.corp.example/tenant/oauth2/v2.0/token\"",
+            "token_endpoint = \"https://user@login.corp.example/token\"",
+        ),
+        (
+            "jwks_uri = \"https://login.corp.example/tenant/discovery/v2.0/keys\"",
+            "",
+        ),
+        ("strong_amr", "algorithms = [\"HS256\"]\nstrong_amr"),
+        ("strong_amr", "algorithms = []\nstrong_amr"),
+        ("strong_amr", "scopes = [\"profile\"]\nstrong_amr"),
+        ("strong_amr", "clock_skew_secs = 3600\nstrong_amr"),
+        ("groups_claim = \"groups\"", ""),
+        ("group = \"admins\"", "group = \"Admins\""),
+        ("client_id = \"0f6c-ostena\"", "client_id = \"\""),
+    ] {
+        let text = OIDC.replace(from, to);
+        assert_ne!(text, OIDC, "{to}");
+        let codes = core_codes(&with_oidc(&text));
+        assert_eq!(codes, vec![Code::CoreIdentity], "{to}");
+    }
+    // A provider needs the portal.
+    let c = core_with(&format!("{LOGIN}{IDENTITY}{OIDC}"));
+    assert_eq!(core_codes(&c), vec![Code::CoreIdentity]);
+    // Unknown fields are refused.
+    let text = OIDC.replace("strong_amr", "discovery = true\nstrong_amr");
+    assert!(Config::from_toml_str(&format!("{CORE}{LOGIN}{WEB}{IDENTITY}{text}")).is_err());
+}
+
+// ---------------------------------------------------------------- write-once files
+
+#[test]
+fn p024_worm_disabled_is_refused_in_production() {
+    assert_eq!(parse(CORE).core.unwrap().audit.worm, WormSetting::Required);
+    let disabled = CORE.replace(
+        "audit = { signing_key = { credential = \"audit.key\" } }",
+        "audit = { signing_key = { credential = \"audit.key\" }, worm = \"disabled\" }",
+    );
+    let c = parse(&disabled);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), vec![Code::WormDisabled]);
+    let dev = parse(&format!("mode = \"development\"\n{disabled}"));
+    assert_eq!(
+        dev.weakenings().iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::WormDisabled]
+    );
+    let unknown = CORE.replace(
+        "audit = { signing_key = { credential = \"audit.key\" } }",
+        "audit = { signing_key = { credential = \"audit.key\" }, worm = \"maybe\" }",
+    );
+    assert!(Config::from_toml_str(&unknown).is_err());
+}
+
+// ---------------------------------------------------------------- time-stamps
+
+#[test]
+fn timestamping_is_checked() {
+    let with = |extra: &str| {
+        parse(&format!(
+            "{}\n[core.audit.timestamping]\n{extra}",
+            CORE.replace(
+                "audit = { signing_key = { credential = \"audit.key\" } }",
+                "[core.audit]\nsigning_key = { credential = \"audit.key\" }"
+            )
+        ))
+    };
+    let c = with("url = \"http://tsa.lab:318/tsr\"\nca = \"/etc/ostena/tsa.pem\"\n");
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    let ts = c.core.unwrap().audit.timestamping.unwrap();
+    assert_eq!((ts.interval_secs, ts.timeout_secs), (600, 10));
+    assert_eq!(
+        ts.target().unwrap(),
+        HttpTarget {
+            host: "tsa.lab".into(),
+            port: 318,
+            path: "/tsr".into()
+        }
+    );
+    for (url, ok) in [
+        ("http://10.0.0.5", true),
+        ("http://[fd00::5]:8080/a?b=c", true),
+        ("https://tsa.lab/", false),
+        ("http://user@tsa.lab/", false),
+        ("http://tsa.lab:0/", false),
+        ("http://tsa lab/", false),
+        ("http:///x", false),
+        ("http://[zz]/", false),
+    ] {
+        let c = with(&format!("url = \"{url}\"\nca = \"/a.pem\"\n"));
+        assert_eq!(core_codes(&c).is_empty(), ok, "{url}");
+    }
+    let c = with("url = \"http://t/\"\nca = \"rel.pem\"\ninterval_secs = 10\ntimeout_secs = 0\n");
+    assert_eq!(
+        core_codes(&c),
+        vec![Code::RelativePath, Code::CoreBounds, Code::CoreBounds]
+    );
+}
+
+#[test]
+fn v021_syslog_tls_settings_are_checked() {
+    let output = |rest: &str| {
+        parse(&format!(
+            "[[audit.outputs]]\nkind = \"syslog\"\naddress = \"siem.example:6514\"\n{rest}"
+        ))
+    };
+    let good = output(
+        "tls = { ca = \"/etc/ostena/siem-ca.pem\", server_name = \"siem.example\", \
+         certificate = \"/etc/ostena/core-siem.pem\", private_key = { credential = \"siem.key\" } }",
+    );
+    assert!(good.validate().is_ok());
+    let Output::Syslog { tls: Some(tls), .. } = &good.audit.outputs[0] else {
+        panic!("tls attendu");
+    };
+    assert_eq!(tls.server_name.as_deref(), Some("siem.example"));
+    assert!(output("tls = { ca = \"/ca.pem\" }").validate().is_ok());
+    for bad in [
+        "transport = \"tcp\"\ntls = { ca = \"/ca.pem\" }",
+        "tls = { ca = \"\" }",
+        "tls = { ca = \"/ca.pem\", certificate = \"/c.pem\" }",
+        "tls = { ca = \"/ca.pem\", private_key = { credential = \"k\" } }",
+        "tls = { ca = \"/ca.pem\", certificate = \"/c.pem\", private_key = { file = \"/k.pem\" } }",
+        "tls = { ca = \"/ca.pem\", server_name = \"a b\" }",
+    ] {
+        let codes = output(bad).validate().unwrap_err().codes();
+        assert!(codes.contains(&Code::SyslogTls), "{bad} : {codes:?}");
+    }
+    assert!(Config::from_toml_str(
+        "[[audit.outputs]]\nkind = \"syslog\"\naddress = \"a:1\"\ntls = { ca = \"/c\", unknown = 1 }"
+    )
+    .is_err());
+}
+
+#[test]
+fn p023_role_cumulation_needs_a_justification_in_production() {
+    // Default: separate roles, nothing to log.
+    let c = parse(CORE);
+    assert!(!c.core.as_ref().unwrap().admin.allow_role_cumulation);
+    // Without a justification, or too short: refused in production, logged
+    // in development.
+    for extra in [
+        "\n[core.admin]\nallow_role_cumulation = true\n",
+        "\n[core.admin]\nallow_role_cumulation = true\n\
+         role_cumulation_justification = \"  équipe de deux     \"\n",
+    ] {
+        let c = core_with(extra);
+        assert_eq!(core_codes(&c), Vec::new());
+        assert_eq!(production_codes(&c), vec![Code::RoleCumulation], "{extra}");
+        assert_eq!(c.tolerated(), Vec::new());
+        let dev = parse(&format!("mode = \"development\"\n{CORE}{extra}"));
+        assert_eq!(
+            dev.weakenings().iter().map(|v| v.code).collect::<Vec<_>>(),
+            vec![Code::RoleCumulation]
+        );
+    }
+    // Justified: accepted in production, logged at every start with its
+    // justification.
+    let c = core_with(
+        "\n[core.admin]\nallow_role_cumulation = true\n\
+         role_cumulation_justification = \"Deux administrateurs seulement sur ce site\"\n",
+    );
+    assert_eq!(production_codes(&c), Vec::new());
+    let waived = c.tolerated();
+    assert_eq!(
+        waived.iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::RoleCumulation]
+    );
+    assert!(waived[0].message.contains("Deux administrateurs"));
+    assert_eq!(Code::RoleCumulation.as_str(), "CFG-P023");
+    assert!(Code::RoleCumulation.is_weakening());
+    // A justification alone changes nothing.
+    let c = core_with(
+        "\n[core.admin]\nrole_cumulation_justification = \"Deux administrateurs seulement\"\n",
+    );
+    assert_eq!(production_codes(&c), Vec::new());
+    assert_eq!(c.tolerated(), Vec::new());
+    // An unknown field is refused.
+    assert!(Config::from_toml_str(&format!("{CORE}\n[core.admin]\nallow = true\n")).is_err());
+}
+
+// ---------------------------------------------------------------- Kerberos realms
+
+const KERBEROS: &str = r#"
+[[core.identity.kerberos]]
+directory = "corp"
+realm = "CORP.EXAMPLE"
+service_principal = "HTTP/bastion.corp.example"
+keytab = { credential = "corp-http.keytab" }
+"#;
+
+#[test]
+fn kerberos_realms_are_read_with_safe_defaults() {
+    let c = core_with(&format!("{IDENTITY}{KERBEROS}"));
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    // The SHA-1 types of Active Directory are admitted: a deviation
+    // logged at every start, never refused (ADR-0009, 2026-11-30).
+    let waived = c.tolerated();
+    assert_eq!(
+        waived.iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::KerberosSha1]
+    );
+    assert!(waived[0].message.contains("« CORP.EXAMPLE »"));
+    let identity = c.core.unwrap().identity.unwrap();
+    let realm = &identity.kerberos[0];
+    assert_eq!(realm.max_skew_secs, 300);
+    assert!(!realm.require_sha2);
+    assert_eq!(realm.admitted_realms(), vec!["CORP.EXAMPLE".to_owned()]);
+    // `require_sha2`: RFC 8009 only, nothing to log.
+    let c = core_with(&format!("{IDENTITY}{KERBEROS}require_sha2 = true\n"));
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    assert_eq!(c.tolerated(), Vec::new());
+    assert!(c.core.unwrap().identity.unwrap().kerberos[0].require_sha2);
+}
+
+#[test]
+fn kerberos_rules() {
+    for (from, to) in [
+        ("directory = \"corp\"", "directory = \"nowhere\""),
+        ("realm = \"CORP.EXAMPLE\"", "realm = \"corp.example\""),
+        (
+            "service_principal = \"HTTP/bastion.corp.example\"",
+            "service_principal = \"HTTP/bastion.corp.example@CORP.EXAMPLE\"",
+        ),
+        (
+            "service_principal = \"HTTP/bastion.corp.example\"",
+            "service_principal = \"HTTP//x\"",
+        ),
+        (
+            "keytab = { credential = \"corp-http.keytab\" }",
+            "keytab = { credential = \"corp-http.keytab\" }\nmax_skew_secs = 3600",
+        ),
+        (
+            "keytab = { credential = \"corp-http.keytab\" }",
+            "keytab = { credential = \"corp-http.keytab\" }\nclient_realms = [\"lab\"]",
+        ),
+    ] {
+        let text = format!("{IDENTITY}{}", KERBEROS.replace(from, to));
+        assert_eq!(
+            core_codes(&core_with(&text)),
+            vec![Code::CoreIdentity],
+            "{to}"
+        );
+    }
+    // A relative keytab path.
+    let text = format!(
+        "{IDENTITY}{}",
+        KERBEROS.replace(
+            "keytab = { credential = \"corp-http.keytab\" }",
+            "keytab = { file = \"http.keytab\" }"
+        )
+    );
+    assert_eq!(core_codes(&core_with(&text)), vec![Code::RelativePath]);
+    // The same realm and principal twice.
+    let text = format!("{IDENTITY}{KERBEROS}{KERBEROS}");
+    assert_eq!(core_codes(&core_with(&text)), vec![Code::CoreIdentity]);
+    // An unknown field.
+    let text = format!("{IDENTITY}{KERBEROS}allow_ntlm = true\n");
+    assert!(Config::from_toml_str(&format!("{CORE}{text}")).is_err());
+}
+
+const RADIUS: &str = r#"
+[[core.identity.radius]]
+name = "otp"
+directories = ["corp"]
+servers = ["radsec://otp1.corp.example", "radsec://[2001:db8::5]:2084"]
+ca_bundle = "/etc/ostena/otp-ca.pem"
+certificate = "/etc/ostena/otp-client.pem"
+private_key = { credential = "otp-client.key" }
+"#;
+
+#[test]
+fn radius_sources_are_read_with_safe_defaults() {
+    let c = core_with(&format!("{IDENTITY}{RADIUS}"));
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    assert_eq!(c.tolerated(), Vec::new());
+    let identity = c.core.unwrap().identity.unwrap();
+    let source = &identity.radius[0];
+    assert_eq!(source.timeout_secs, 5);
+    assert_eq!(source.nas_identifier, "ostena");
+    assert_eq!(
+        RadsecServer::parse(&source.servers[0]).unwrap(),
+        RadsecServer {
+            host: "otp1.corp.example".into(),
+            port: 2083
+        }
+    );
+    assert_eq!(RadsecServer::parse(&source.servers[1]).unwrap().port, 2084);
+}
+
+#[test]
+fn radius_rules() {
+    for (from, to) in [
+        ("name = \"otp\"", "name = \"OTP\""),
+        ("directories = [\"corp\"]", "directories = []"),
+        ("directories = [\"corp\"]", "directories = [\"nowhere\"]"),
+        (
+            "directories = [\"corp\"]",
+            "directories = [\"corp\", \"corp\"]",
+        ),
+        (
+            "servers = [\"radsec://otp1.corp.example\", \"radsec://[2001:db8::5]:2084\"]",
+            "servers = [\"radius://otp1.corp.example:1812\"]",
+        ),
+        (
+            "servers = [\"radsec://otp1.corp.example\", \"radsec://[2001:db8::5]:2084\"]",
+            "servers = []",
+        ),
+        (
+            "servers = [\"radsec://otp1.corp.example\", \"radsec://[2001:db8::5]:2084\"]",
+            "servers = [\"radsec://otp1.corp.example:0\"]",
+        ),
+        (
+            "private_key = { credential = \"otp-client.key\" }",
+            "private_key = { credential = \"otp-client.key\" }\ntimeout_secs = 60",
+        ),
+        (
+            "private_key = { credential = \"otp-client.key\" }",
+            "private_key = { credential = \"otp-client.key\" }\nnas_identifier = \"a b\"",
+        ),
+        (
+            "private_key = { credential = \"otp-client.key\" }",
+            "private_key = { credential = \"otp-client.key\" }\nserver_name = \"x/y\"",
+        ),
+    ] {
+        let text = format!("{IDENTITY}{}", RADIUS.replace(from, to));
+        assert_eq!(
+            core_codes(&core_with(&text)),
+            vec![Code::CoreIdentity],
+            "{to}"
+        );
+    }
+    // A relative path.
+    let text = format!(
+        "{IDENTITY}{}",
+        RADIUS.replace("/etc/ostena/otp-ca.pem", "otp-ca.pem")
+    );
+    assert_eq!(core_codes(&core_with(&text)), vec![Code::RelativePath]);
+    // The same directory in two sources.
+    let text = format!(
+        "{IDENTITY}{RADIUS}{}",
+        RADIUS.replace("\"otp\"", "\"otp2\"")
+    );
+    assert_eq!(core_codes(&core_with(&text)), vec![Code::CoreIdentity]);
+    // No shared secret exists: an unknown field.
+    let text = format!("{IDENTITY}{RADIUS}secret = \"testing123\"\n");
+    assert!(Config::from_toml_str(&format!("{CORE}{text}")).is_err());
+}
+
+// ---------------------------------------------------------------- [agent.rdp]
+
+const RDP: &str = "\n[agent.rdp]\naccounts_dir = \"/etc/ostena/rdp-accounts\"\n";
+
+fn agent_rdp(extra: &str) -> Config {
+    parse(&format!("{AGENT}{RDP}{extra}"))
+}
+
+#[test]
+fn rdp_section_parses_with_safe_defaults() {
+    let c = agent_rdp(
+        "\n[[agent.rdp.kerberos]]\nrealm = \"CORP.EXAMPLE.TEST\"\n\
+         kdcs = [\"dc1.corp.example.test:88\", \"[2001:db8::1]:88\"]\n",
+    );
+    assert!(c.validate_for_production().is_ok());
+    let rdp = c.agent.as_ref().unwrap().rdp.as_ref().unwrap();
+    assert_eq!(rdp.secret_storage, SecretStorage::Platform);
+    assert_eq!(rdp.workstation(), "OSTENA");
+    assert_eq!(rdp.connect_timeout_secs, 15);
+    assert_eq!(rdp.kerberos[0].kdcs.len(), 2);
+    // No [agent.rdp]: no RDP.
+    assert!(parse(AGENT).agent.unwrap().rdp.is_none());
+    // Unknown fields refused.
+    let text = format!("{AGENT}{RDP}password = \"x\"\n");
+    assert_eq!(
+        Config::from_toml_str(&text).unwrap_err().codes(),
+        vec![Code::Parse]
+    );
+}
+
+#[test]
+fn v022_rdp_bounds_realms_and_kdcs() {
+    for (extra, n) in [
+        ("connect_timeout_secs = 4\n", 1),
+        ("connect_timeout_secs = 61\n", 1),
+        ("workstation = \"\"\n", 1),
+        ("workstation = \"NOM-BIEN-TROP-LONG\"\n", 1),
+        ("workstation = \"a b\"\n", 1),
+        (
+            "[[agent.rdp.kerberos]]\nrealm = \"\"\nkdcs = [\"dc:88\"]\n",
+            1,
+        ),
+        ("[[agent.rdp.kerberos]]\nrealm = \"CORP\"\nkdcs = []\n", 1),
+        (
+            "[[agent.rdp.kerberos]]\nrealm = \"CORP\"\nkdcs = [\"dc\", \"dc:0\"]\n",
+            2,
+        ),
+        (
+            "[[agent.rdp.kerberos]]\nrealm = \"CORP\"\nkdcs = [\"dc:88\"]\n\
+             [[agent.rdp.kerberos]]\nrealm = \"corp\"\nkdcs = [\"dc:88\"]\n",
+            1,
+        ),
+    ] {
+        let c = agent_rdp(extra);
+        assert_eq!(agent_codes(&c), vec![Code::AgentRdp; n], "{extra}");
+    }
+    let c = agent_rdp("workstation = \"OST-GW01\"\nconnect_timeout_secs = 60\n");
+    assert!(c.validate().is_ok());
+    let c = parse(&format!(
+        "{AGENT}\n[agent.rdp]\naccounts_dir = \"relatif\"\n"
+    ));
+    assert_eq!(agent_codes(&c), vec![Code::RelativePath]);
+}
+
+#[test]
+fn p028_secrets_in_clear() {
+    let c = agent_rdp("secret_storage = \"plain\"\n");
+    assert!(c.validate().is_ok());
+    assert_eq!(production_codes(&c), vec![Code::RdpSecretsInClear]);
+    let c = agent_rdp("secret_storage = \"platform\"\n");
+    assert_eq!(production_codes(&c), Vec::new());
+}
+
+#[test]
+fn p008_rdp_secrets_through_the_injected_checker() {
+    let dir = TempDir::new("agent-rdp-perms");
+    let accounts = dir.0.join("rdp-accounts");
+    std::fs::create_dir(&accounts).unwrap();
+    std::fs::write(accounts.join("corp%5cadmin.cred"), b"x").unwrap();
+    std::fs::write(accounts.join("notes.txt"), b"x").unwrap();
+    let text = format!(
+        // A literal string: a Windows path keeps its backslashes.
+        "{AGENT}\n[agent.rdp]\naccounts_dir = '{}'\n",
+        accounts.display()
+    );
+    let path = dir.write(&text);
+    let ok = FakeChecker {
+        writable: vec![],
+        exposed: vec![],
+    };
+    assert!(load_with(&path, &ok).is_ok());
+    let exposed = FakeChecker {
+        writable: vec![],
+        exposed: vec![
+            accounts.join("corp%5cadmin.cred"),
+            accounts.join("notes.txt"),
+        ],
+    };
+    assert_eq!(
+        load_with(&path, &exposed).unwrap_err().codes(),
+        vec![Code::PrivateKeyExposed]
+    );
+    let open = FakeChecker {
+        writable: vec![accounts.clone()],
+        exposed: vec![],
+    };
+    assert_eq!(
+        load_with(&path, &open).unwrap_err().codes(),
+        vec![Code::PrivateKeyExposed]
+    );
 }

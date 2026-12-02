@@ -1,7 +1,7 @@
 //! The core (ADR-0011): agent registry and enrolment tokens in PostgreSQL,
 //! tunnel and enrolment listeners, audit chain (ADR-0012), minimal
 //! inventory and native SSH authorisation (ADR-0014), HTTPS login API
-//! (ADR-0015).
+//! (ADR-0015), identity sources (ADR-0021).
 
 #![forbid(unsafe_code)]
 
@@ -13,17 +13,24 @@ pub mod cache;
 pub mod credential;
 pub mod db;
 mod error;
+pub mod forwarding;
+pub mod functions;
 pub mod grant_keys;
+pub mod identity;
 pub mod inventory;
 pub mod login;
+pub mod policy;
 pub mod pushes;
 pub mod rate;
+pub mod roles;
 pub mod schema;
 pub mod server;
 pub mod ssh_ca;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod timestamping;
 pub mod transcripts;
+pub mod web;
 
 pub use error::CoreError;

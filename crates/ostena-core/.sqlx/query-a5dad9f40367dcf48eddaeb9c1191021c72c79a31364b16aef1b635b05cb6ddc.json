@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_credential (user_id) VALUES ($1::text::uuid)\n         ON CONFLICT (user_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a5dad9f40367dcf48eddaeb9c1191021c72c79a31364b16aef1b635b05cb6ddc"
+}

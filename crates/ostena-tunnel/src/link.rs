@@ -24,8 +24,10 @@ use tokio::task::JoinHandle;
 use crate::control::{AgentMessage, CoreMessage};
 use crate::error::TunnelError;
 use crate::limits::Limits;
+use crate::recording::Waiting;
 use crate::renewal;
-use crate::tunnel::{ALPN, AgentConfig, AgentTunnel, Hello, connect};
+use crate::transport::{Transport, TransportMode};
+use crate::tunnel::{ALPN, AgentConfig, AgentTunnel, Hello, connect_with};
 
 /// Reconnection delays: full jitter (a random delay between zero and the
 /// exponential bound), so that agents cut off together do not come back
@@ -64,6 +66,10 @@ impl Backoff {
         Duration::from_millis(random % bound.saturating_add(1))
     }
 }
+
+/// Longest delay before a retry while a session transcript waits for the
+/// link to resume (ADR-0016): the grace of the sessions runs.
+pub const URGENT_RETRY: Duration = Duration::from_secs(2);
 
 /// State of the link, as `ostena agent status` shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -183,6 +189,8 @@ pub struct LinkParams {
     pub root: TrustAnchor,
     /// Hello content.
     pub hello: Hello,
+    /// Transport to dial: `auto` (QUIC, then TCP), `quic` or `tcp`.
+    pub transport: TransportMode,
     /// Bounds.
     pub limits: Limits,
     /// Reconnection delays.
@@ -201,8 +209,18 @@ pub struct AgentLink {
     stop: watch::Sender<bool>,
     task: Mutex<Option<JoinHandle<()>>>,
     pushes: Mutex<Option<mpsc::Receiver<CoreMessage>>>,
+    incoming: Mutex<Option<mpsc::Receiver<Incoming>>>,
     connected: watch::Receiver<Option<Connection>>,
+    waiting: Arc<Waiting>,
 }
+
+/// A session channel opened by the core: its session, its class and the
+/// channel (browser streams, ADR-0020).
+pub type Incoming = (crate::Uuid, crate::StreamClass, crate::Channel);
+
+/// Channels opened by the core and not taken yet: past this, the accept
+/// loop waits (the core then waits on the stream limit of the tunnel).
+pub const INCOMING_QUEUE: usize = 16;
 
 /// A connection established, as [`AgentLink::subscribe_connected`] tells
 /// it: what a message bound to the tunnel needs (`ssh_host_key`).
@@ -238,15 +256,21 @@ impl AgentLink {
         let status = Arc::new(Mutex::new(initial_status()));
         let (stop, stop_rx) = watch::channel(false);
         let (push_tx, push_rx) = mpsc::channel(64);
+        let (incoming_tx, incoming_rx) = mpsc::channel(INCOMING_QUEUE);
         let current = Current::default();
         let (connected_tx, connected) = watch::channel(None);
+        let waiting = Arc::new(Waiting::default());
         let task = tokio::spawn(run(
             params,
             status.clone(),
             current.clone(),
             connected_tx,
             stop_rx,
-            push_tx,
+            Sinks {
+                pushes: push_tx,
+                incoming: incoming_tx,
+            },
+            waiting.clone(),
         ));
         Self {
             status,
@@ -254,8 +278,16 @@ impl AgentLink {
             stop,
             task: Mutex::new(Some(task)),
             pushes: Mutex::new(Some(push_rx)),
+            incoming: Mutex::new(Some(incoming_rx)),
             connected,
+            waiting,
         }
+    }
+
+    /// The transcripts waiting for a connection to resume (ADR-0016):
+    /// while there are some, the link retries within [`URGENT_RETRY`].
+    pub(crate) fn waiting(&self) -> &Waiting {
+        &self.waiting
     }
 
     /// Changes each time a connection is established, once it can carry
@@ -290,6 +322,33 @@ impl AgentLink {
         }
     }
 
+    /// Sends a control message on the connection in use; when there is
+    /// none, or the send fails, waits up to `within` for a new connection
+    /// and sends it there.
+    ///
+    /// # Errors
+    ///
+    /// The last failure, once `within` is over.
+    pub async fn send_within(
+        &self,
+        message: &AgentMessage,
+        within: Duration,
+    ) -> Result<(), TunnelError> {
+        let deadline = tokio::time::Instant::now() + within;
+        let mut connected = self.subscribe_connected();
+        connected.borrow_and_update();
+        loop {
+            let error = match self.send(message).await {
+                Ok(()) => return Ok(()),
+                Err(e) => e,
+            };
+            let wait = tokio::time::timeout(Duration::from_secs(1), connected.changed());
+            if tokio::time::timeout_at(deadline, wait).await.is_err() {
+                return Err(error);
+            }
+        }
+    }
+
     /// Opens a session channel of `class` on the connection in use. The
     /// channel belongs to that connection: it fails with it, and a
     /// reconnection does not bring it back.
@@ -315,6 +374,12 @@ impl AgentLink {
     /// answers…), once.
     pub fn take_pushes(&self) -> Option<mpsc::Receiver<CoreMessage>> {
         self.pushes.lock().ok()?.take()
+    }
+
+    /// The session channels the core opens, on every connection, once. A
+    /// channel belongs to the connection that carried it.
+    pub fn take_incoming(&self) -> Option<mpsc::Receiver<Incoming>> {
+        self.incoming.lock().ok()?.take()
     }
 
     /// Stops the link and waits for it.
@@ -445,7 +510,8 @@ async fn run(
     current: Current,
     connected: watch::Sender<Option<Connection>>,
     mut stop: watch::Receiver<bool>,
-    pushes: mpsc::Sender<CoreMessage>,
+    sinks: Sinks,
+    waiting: Arc<Waiting>,
 ) {
     let overdue = {
         let certificate = params.certificate.clone();
@@ -469,11 +535,15 @@ async fn run(
                 set(&status, |s| {
                     s.state = LinkState::Connected {
                         since: params.clock.now(),
-                        transport: "quic",
+                        transport: tunnel.transport().as_str(),
                     };
                     s.connections += 1;
                 });
-                tracing::info!(event = "agent.core_connected", core = %params.core_address);
+                tracing::info!(
+                    event = "agent.core_connected",
+                    core = %params.core_address,
+                    transport = tunnel.transport().as_str()
+                );
                 if let Ok(mut c) = current.lock() {
                     *c = Some(tunnel.clone());
                 }
@@ -482,7 +552,7 @@ async fn run(
                     count,
                     certificate_sha256: tls::fingerprint(&certificate),
                 }));
-                let ended = serve(&params, &tunnel, &certificate, &status, &stop, &pushes).await;
+                let ended = serve(&params, &tunnel, &certificate, &status, &stop, &sinks).await;
                 if let Ok(mut c) = current.lock() {
                     *c = None;
                 }
@@ -506,7 +576,10 @@ async fn run(
         if started.elapsed() >= params.backoff.stable_after {
             attempt = 0;
         }
-        let delay = params.backoff.delay(attempt);
+        let mut delay = params.backoff.delay(attempt);
+        if waiting.any() {
+            delay = delay.min(URGENT_RETRY);
+        }
         attempt = attempt.saturating_add(1);
         tracing::warn!(
             event = "agent.core_disconnected",
@@ -521,8 +594,22 @@ async fn run(
                 error: failure.to_string(),
             };
         });
-        // Wait for the delay, or for the stop request.
-        let _ = tokio::time::timeout(delay, stop.changed()).await;
+        // Wait for the delay, for the stop request, or for a transcript
+        // that starts waiting (then within URGENT_RETRY).
+        let sleep = tokio::time::sleep(delay);
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                () = &mut sleep => break,
+                _ = stop.changed() => break,
+                () = waiting.woken() => {
+                    let soon = tokio::time::Instant::now() + URGENT_RETRY;
+                    if soon < sleep.deadline() {
+                        sleep.as_mut().reset(soon);
+                    }
+                }
+            }
+        }
     }
     overdue.abort();
     set(&status, |s| s.state = LinkState::Stopped);
@@ -542,12 +629,42 @@ async fn open(
         server_name,
         tls: tls::client_config(&params.root, Some(&identity), &[ALPN])
             .map_err(|e| TunnelError::Config(e.to_string()))?,
+        transport: Transport::Quic,
         limits: params.limits,
         hello: params.hello.clone(),
     };
     drop(identity);
-    let (tunnel, _) = connect(&config).await?;
+    let (tunnel, _) = connect_with(&config, params.transport).await?;
     Ok((Arc::new(tunnel), certificate))
+}
+
+/// Hands the channels the core opens on `tunnel` to `incoming`, until the
+/// tunnel closes; a channel with a bad header is refused, the tunnel stays.
+async fn accept_channels(tunnel: Arc<AgentTunnel>, incoming: mpsc::Sender<Incoming>) {
+    loop {
+        match tunnel.accept_channel().await {
+            Ok(accepted) => {
+                if incoming.send(accepted).await.is_err() {
+                    return;
+                }
+            }
+            Err(TunnelError::ConnectionLost(_)) => return,
+            Err(e) => {
+                tracing::warn!(event = "agent.channel_refused", code = e.code(), "{e}");
+                if tunnel.is_closed() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Where the link hands what the core sends.
+struct Sinks {
+    /// The control messages.
+    pushes: mpsc::Sender<CoreMessage>,
+    /// The session channels.
+    incoming: mpsc::Sender<Incoming>,
 }
 
 enum Event {
@@ -565,8 +682,10 @@ async fn serve(
     certificate: &CertificateDer<'static>,
     status: &Mutex<LinkStatus>,
     stop: &watch::Receiver<bool>,
-    pushes: &mpsc::Sender<CoreMessage>,
+    sinks: &Sinks,
 ) -> Ended {
+    let pushes = &sinks.pushes;
+    let acceptor = tokio::spawn(accept_channels(tunnel.clone(), sinks.incoming.clone()));
     let (tx, mut events) = mpsc::channel::<Event>(16);
     let mut pending: Option<(SigningKey, SecretBytes)> = None;
     let mut renewed = false;
@@ -665,6 +784,7 @@ async fn serve(
     renewal_timer.abort();
     forwarder.abort();
     stopper.abort();
+    acceptor.abort();
     ended
 }
 

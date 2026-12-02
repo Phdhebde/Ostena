@@ -15,6 +15,12 @@
 //!
 //! The transports receive the [`ClientConfig`] and [`ServerConfig`] built
 //! here; no other crate depends on rustls directly (`deny.toml`).
+//!
+//! The RDP targets have their own profile, confined to the RDP driver
+//! ([`target`], ADR-0009 « écart RDP »). The LDAPS directories of the
+//! identity sources have theirs: TLS 1.3 with classic groups and RSA
+//! certificates, TLS 1.2 only if a source admits it ([`directory`],
+//! ADR-0009 « Annuaires LDAPS »). These two are the only uses of TLS 1.2.
 
 use std::fmt;
 use std::sync::Arc;
@@ -37,6 +43,8 @@ use rustls::{
     RootCertStore, SignatureScheme,
 };
 
+/// A handshake error of rustls, as returned by a connection.
+pub use rustls::Error as TlsHandshakeError;
 pub use rustls::pki_types::{CertificateDer, ServerName};
 pub use rustls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection};
 
@@ -143,6 +151,15 @@ pub fn classify_io(error: &std::io::Error) -> Option<HandshakeFailure> {
         .map(classify)
 }
 
+/// The TLS alert the peer sent, carried by an I/O error of a TLS stream
+/// (tokio-rustls), if any: over TCP it is all a refusal by the peer says.
+pub fn received_alert(error: &std::io::Error) -> Option<u8> {
+    match error.get_ref()?.downcast_ref::<rustls::Error>()? {
+        rustls::Error::AlertReceived(alert) => Some(u8::from(*alert)),
+        _ => None,
+    }
+}
+
 /// Classifies a handshake error, seen from either side.
 pub fn classify(error: &rustls::Error) -> HandshakeFailure {
     use rustls::Error as E;
@@ -161,7 +178,11 @@ pub fn classify(error: &rustls::Error) -> HandshakeFailure {
         )
         | E::AlertReceived(AlertDescription::ProtocolVersion) => HandshakeFailure::ProtocolVersion,
         E::InvalidCertificate(e) => match e {
-            CertificateError::UnknownIssuer => HandshakeFailure::UnknownIssuer,
+            // An issuer with the name of the pinned CA but another key:
+            // not vouched for by the pinned CA either.
+            CertificateError::UnknownIssuer | CertificateError::BadSignature => {
+                HandshakeFailure::UnknownIssuer
+            }
             CertificateError::Expired | CertificateError::ExpiredContext { .. } => {
                 HandshakeFailure::Expired
             }
@@ -224,7 +245,7 @@ impl SignatureVerificationAlgorithm for EcdsaP256Sha256 {
 
 static ECDSA_P256_SHA256: EcdsaP256Sha256 = EcdsaP256Sha256;
 
-static SIGNATURE_ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
+pub(crate) static SIGNATURE_ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
     all: &[&ECDSA_P256_SHA256],
     mapping: &[(
         SignatureScheme::ECDSA_NISTP256_SHA256,
@@ -581,11 +602,82 @@ pub fn server_config(
     Ok(Arc::new(config))
 }
 
+/// Key exchange groups of the web listener (`core.web`, ADR-0020; ADR-0009,
+/// amendment of 2026-11-26). Browsers do not offer `SecP256r1MLKEM768`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebGroups {
+    /// `SecP256r1MLKEM768`, then `X25519MLKEM768` (accepted deviation): the
+    /// only choice in production.
+    Hybrid,
+    /// The same, then classical `secp256r1` for browsers without a hybrid
+    /// group: a weakening refused in production (`core.web.tls_classic_fallback`).
+    HybridThenClassic,
+}
+
+impl WebGroups {
+    /// The IANA names of the groups, in the order of the server.
+    pub fn names(self) -> &'static [&'static str] {
+        match self {
+            Self::Hybrid => &["SecP256r1MLKEM768", "X25519MLKEM768"],
+            Self::HybridThenClassic => &["SecP256r1MLKEM768", "X25519MLKEM768", "secp256r1"],
+        }
+    }
+}
+
+/// The provider of the web listener: the fixed suite and signature
+/// algorithm, and the groups of `groups`.
+///
+/// rustls picks the first group of the client's list that the server
+/// accepts: with [`WebGroups::Hybrid`] the exchange is always hybrid.
+pub fn web_provider(groups: WebGroups) -> Arc<CryptoProvider> {
+    let base = provider();
+    let mut kx_groups = vec![
+        aws_lc_rs::kx_group::SECP256R1MLKEM768,
+        aws_lc_rs::kx_group::X25519MLKEM768,
+    ];
+    if groups == WebGroups::HybridThenClassic {
+        kx_groups.push(aws_lc_rs::kx_group::SECP256R1);
+    }
+    Arc::new(CryptoProvider {
+        kx_groups,
+        ..(*base).clone()
+    })
+}
+
+/// The web listener of the core (portal and REST API, ADR-0020): presents
+/// `identity`, no client certificate, ALPN `http/1.1` only, TLS 1.3 with
+/// `TLS_AES_256_GCM_SHA384`, groups per `groups`.
+///
+/// # Errors
+///
+/// [`TlsError::Config`] if rustls refuses the configuration.
+pub fn web_server_config(
+    identity: &Identity,
+    groups: WebGroups,
+) -> Result<Arc<ServerConfig>, TlsError> {
+    let mut config = ServerConfig::builder_with_provider(web_provider(groups))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| TlsError::Config(e.to_string()))?
+        .with_no_client_auth()
+        .with_single_cert(identity.chain.clone(), identity.rustls_key())
+        .map_err(|e| TlsError::Config(e.to_string()))?;
+    config.session_storage = Arc::new(NoServerSessionStorage {});
+    config.send_tls13_tickets = 0;
+    config.max_early_data_size = 0;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(config))
+}
+
+pub mod directory;
+pub mod radius;
+pub mod syslog;
+pub mod target;
+
 #[cfg(test)]
 mod tests;
 
 /// Deliberately non-compliant peers, to prove they are refused.
-#[cfg(feature = "testing")]
+#[cfg(any(test, feature = "testing"))]
 pub mod testing {
     use super::{
         Arc, ClientConfig, Identity, TlsError, TrustAnchor, WebPkiServerVerifier, aws_lc_rs,
@@ -641,6 +733,42 @@ pub mod testing {
             .with_client_auth_cert(identity.chain.clone(), identity.rustls_key())
             .map_err(|e| TlsError::Config(e.to_string()))?;
         config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+        Ok(Arc::new(config))
+    }
+
+    /// A browser-like client on the stock aws-lc-rs provider: no client
+    /// certificate, the groups of `offer` (`Aes128Suite` offers
+    /// `X25519MLKEM768` with the 128-bit suites), trusts `core_ca`.
+    ///
+    /// # Errors
+    ///
+    /// [`TlsError::Config`] if rustls refuses the configuration.
+    pub fn browser_client_config(
+        offer: Offer,
+        core_ca: &TrustAnchor,
+    ) -> Result<Arc<ClientConfig>, TlsError> {
+        let mut p = aws_lc_rs::default_provider();
+        p.kx_groups = match offer {
+            Offer::X25519 => vec![aws_lc_rs::kx_group::X25519],
+            Offer::Secp256r1 => vec![aws_lc_rs::kx_group::SECP256R1],
+            Offer::X25519MlKem768 | Offer::Aes128Suite => {
+                vec![aws_lc_rs::kx_group::X25519MLKEM768]
+            }
+        };
+        if offer == Offer::Aes128Suite {
+            p.cipher_suites = vec![aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256];
+        }
+        let p = Arc::new(p);
+        let verifier = WebPkiServerVerifier::builder_with_provider(core_ca.roots()?, p.clone())
+            .build()
+            .map_err(|e| TlsError::Config(e.to_string()))?;
+        let mut config = ClientConfig::builder_with_provider(p)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|e| TlsError::Config(e.to_string()))?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(Arc::new(config))
     }
 }

@@ -2,10 +2,12 @@
 //! (ADR-0016): `ostena audit verify --transcripts <directory>`.
 //!
 //! Each `transcript.sealed` record of a verified export names a file,
-//! `<session>.cast`, with its size and SHA-256. The file must be in the
+//! `<session>.cast`, or `<session>.mkv` for an RDP recording (ADR-0023),
+//! with its size and SHA-256. The file must be in the
 //! directory and match (`AUD-E017`, `AUD-E018`). A transcript sealed as
 //! incomplete is reported (`AUD-W006`), as is a `.cast` file the export does
-//! not seal (`AUD-W005`). Every SSH session opened in the export
+//! not seal (`AUD-W005`), and so is a `.mkv` file. Every SSH or RDP session
+//! opened in the export
 //! (`access.session_opened`) must have its transcript sealed in it
 //! (`AUD-E019`), unless it may still have been running at export time
 //! (`AUD-W007`). A seal after the last signed head is reported for each
@@ -106,19 +108,22 @@ pub fn check(report: &mut Report, dir: &Path) -> Result<(), AuditError> {
         .filter_map(Result::ok)
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|name| {
-            name.len() == 41
-                && Path::new(name)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("cast"))
-                && !sealed.contains(name)
+            let ext = Path::new(name).extension().and_then(|e| e.to_str());
+            let known = match ext {
+                Some(e) if e.eq_ignore_ascii_case("cast") => name.len() == 41,
+                Some(e) if e.eq_ignore_ascii_case("mkv") => name.len() == 40,
+                _ => false,
+            };
+            known && !sealed.contains(name)
         })
         .collect();
     unsealed.sort();
     for file in unsealed {
         report.add(Finding::TranscriptUnsealed { file });
     }
-    // Every SSH session opened in the export has its transcript sealed in
-    // it, unless it may still have been running at export time.
+    // Every SSH or RDP session opened in the export has its transcript or
+    // recording sealed in it, unless it may still have been running at
+    // export time.
     let export_ms = report.export_time_ms.unwrap_or(u64::MAX);
     let sessions = std::mem::take(&mut report.ssh_sessions);
     for opened in &sessions {
@@ -161,6 +166,9 @@ mod tests {
             transcripts: seals,
             ssh_sessions: Vec::new(),
             export_time_ms: Some(10_000_000),
+            timestamps: 0,
+            timestamps_verified: 0,
+            last_timestamp: None,
         }
     }
 
@@ -171,6 +179,7 @@ mod tests {
             digest: Some((content.len() as u64, ostena_crypto::sha256::digest(content))),
             complete,
             code: (!complete).then(|| "REC-E005".to_owned()),
+            extension: "cast",
         }
     }
 
@@ -242,6 +251,7 @@ mod tests {
             session: [session; 16],
             opened_ms,
             max_session_secs: 60,
+            extension: "cast",
         };
         let mut r = report(vec![sealed]);
         // Its seal is after the last head.
@@ -253,6 +263,57 @@ mod tests {
         assert_eq!(codes, ["AUD-W008", "AUD-E019", "AUD-W007"]);
         assert!(r.findings[1].to_string().contains("02020202-"));
         assert_eq!(r.exit_code(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `REG-RDP-07`, offline: an RDP recording is checked against its seal
+    /// like a transcript; any change to the file is found, an unsealed
+    /// `.mkv` is reported, and an RDP session without a sealed recording is
+    /// an error once it must have ended.
+    #[test]
+    fn reg_rdp_07_rdp_recordings_are_checked_against_their_seals() {
+        let dir =
+            std::env::temp_dir().join(format!("ostena-audit-recordings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mkv = |session: u8, content: &[u8]| TranscriptSeal {
+            extension: "mkv",
+            ..seal(session, content, true)
+        };
+        let content = b"\x1a\x45\xdf\xa3 matroska recording";
+        let ok = mkv(1, content);
+        assert_eq!(ok.file_name(), "01010101-0101-0101-0101-010101010101.mkv");
+        std::fs::write(dir.join(ok.file_name()), content).unwrap();
+        // One bit changed, one byte appended.
+        let flipped = mkv(2, content);
+        let mut altered = content.to_vec();
+        altered[10] ^= 1;
+        std::fs::write(dir.join(flipped.file_name()), &altered).unwrap();
+        let longer = mkv(3, content);
+        let mut appended = content.to_vec();
+        appended.push(0);
+        std::fs::write(dir.join(longer.file_name()), &appended).unwrap();
+        // Sealed as a transcript: its .mkv twin is not it.
+        let cast = seal(4, content, true);
+        std::fs::write(dir.join(mkv(4, content).file_name()), content).unwrap();
+        std::fs::write(dir.join(cast.file_name()), content).unwrap();
+        let mut r = report(vec![ok, flipped, longer, cast]);
+        r.ssh_sessions = vec![SshSession {
+            seq: 200,
+            session: [9; 16],
+            opened_ms: 0,
+            max_session_secs: 60,
+            extension: "mkv",
+        }];
+        check(&mut r, &dir).unwrap();
+        let codes: Vec<&str> = r.findings.iter().map(Finding::code).collect();
+        assert_eq!(codes, ["AUD-E018", "AUD-E018", "AUD-W005", "AUD-E019"]);
+        assert!(
+            r.findings[2]
+                .to_string()
+                .contains("04040404-0404-0404-0404-040404040404.mkv")
+        );
+        assert!(r.findings[3].to_string().contains(".mkv"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,6 +1,7 @@
 //! What the core pushes and the session requests, against the in-process
 //! test core: policy intersection, key set versions kept across a restart,
-//! jti consumed by the agent then by the core.
+//! jti consumed by the agent then by the core, a grant replayed after a
+//! restart (REG-SEC-05).
 
 #![allow(
     clippy::unwrap_used,
@@ -14,11 +15,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ostena_common::api::portal::RdpMode;
 use ostena_common::config::Mode;
-use ostena_grant::{MemoryReplayStore, Protocol};
+use ostena_grant::{FileReplayStore, MemoryReplayStore, Protocol};
 use ostena_platform::private_file::{self, Reader};
 use ostena_scope::{AllowRuleSpec, LocalAddresses, PolicySpec, SharedLocalAddresses};
-use ostena_tunnel::control::CoreMessage;
+use ostena_tunnel::control::{CoreMessage, RdpTargetParams};
 use ostena_tunnel::gateway::{Gateway, GatewayParams, GatewayState};
 use ostena_tunnel::link::{AgentLink, Backoff, LinkParams, LinkState, SystemClock};
 use ostena_tunnel::testing::{Behaviour, TestCore, valid};
@@ -108,6 +110,7 @@ async fn agent(
             gateway_group: group(),
             config_fingerprint: format!("sha256:{}", "0".repeat(64)),
         },
+        transport: ostena_tunnel::TransportMode::Auto,
         limits: Limits::default(),
         backoff: Backoff::default(),
         clock: Arc::new(SystemClock),
@@ -233,6 +236,109 @@ fn session_opens_through_the_intersection() {
     });
 }
 
+/// An RDP resource of the test core answers its session parameters, as the
+/// core takes them from its inventory; without them, an empty object.
+#[test]
+fn rdp_sessions_carry_the_parameters_of_their_resource() {
+    run(async {
+        let core = TestCore::start(Limits::default(), Behaviour::default()).unwrap();
+        let dir = dir("rdp");
+        let rdp = |networks: &[&str]| PolicySpec {
+            gateway_group: group().to_string(),
+            allow: vec![AllowRuleSpec {
+                label: None,
+                networks: networks.iter().map(|n| (*n).to_owned()).collect(),
+                ports: vec!["3389".into()],
+            }],
+            ..PolicySpec::default()
+        };
+        let gateway = agent(&core, &dir, "a", "a.version", rdp(&["10.0.0.0/8"])).await;
+        push_all(&core, &gateway, rdp(&["10.20.0.0/16"])).await;
+        let store = MemoryReplayStore::new();
+        let params = RdpTargetParams {
+            account: r"CORP\adm".into(),
+            target_name: Some("win01.corp.example".into()),
+            certificate_sha256: Some("ab".repeat(32)),
+            mode: RdpMode::RestrictedAdmin,
+            width: 1280,
+            height: 720,
+        };
+        let grant = core
+            .issue_rdp_grant(group(), "10.20.0.7", 3389, &params)
+            .unwrap();
+        let session = gateway.open_session(&grant, now(), &store).await.unwrap();
+        assert_eq!(session.rdp, Some(params.to_value()));
+        assert_eq!(session.grant.claims.protocol, Protocol::Rdp);
+
+        let grant = core
+            .issue_grant(group(), Protocol::Rdp, "10.20.0.8", 3389)
+            .unwrap();
+        let session = gateway.open_session(&grant, now(), &store).await.unwrap();
+        assert_eq!(session.rdp, Some(serde_json::json!({})));
+    });
+}
+
+/// The recording stream of an RDP session reaches the test core as sent,
+/// finished; a test core that refuses recordings stops the stream and the
+/// pump reports the loss (the agent cuts the session, `RDP-E026`).
+#[test]
+fn rdp_recordings_are_kept_or_refused_by_the_test_core() {
+    use ostena_tunnel::recording;
+    for refuse in [false, true] {
+        run(async move {
+            let core = TestCore::start(
+                Limits::default(),
+                Behaviour {
+                    refuse_recordings: refuse,
+                    ..Behaviour::default()
+                },
+            )
+            .unwrap();
+            let dir = dir(&format!("rdp-recording-{refuse}"));
+            let rdp = PolicySpec {
+                gateway_group: group().to_string(),
+                allow: vec![AllowRuleSpec {
+                    label: None,
+                    networks: vec!["10.0.0.0/8".into()],
+                    ports: vec!["3389".into()],
+                }],
+                ..PolicySpec::default()
+            };
+            let gateway = agent(&core, &dir, "a", "a.version", rdp.clone()).await;
+            push_all(&core, &gateway, rdp).await;
+            let grant = core
+                .issue_grant(group(), Protocol::Rdp, "10.20.0.9", 3389)
+                .unwrap();
+            let store = MemoryReplayStore::new();
+            let session = gateway.open_session(&grant, now(), &store).await.unwrap();
+            let channel = gateway.open_recording(session.session_id).await.unwrap();
+            let (tx, rx) = tokio::sync::mpsc::channel(recording::QUEUE);
+            let pumped = tokio::spawn(recording::pump(rx, channel));
+            let sent = tx.send(b"matroska".to_vec()).await;
+            drop(tx);
+            let pumped = tokio::time::timeout(Duration::from_secs(10), pumped)
+                .await
+                .unwrap()
+                .unwrap();
+            if refuse {
+                let _ = sent;
+                assert!(pumped.is_err());
+                assert_eq!(core.refused_recordings(), [session.session_id]);
+                assert!(core.recording(session.session_id).is_none());
+            } else {
+                sent.unwrap();
+                pumped.unwrap();
+                let (bytes, finished) = core
+                    .finished_recording(session.session_id, Duration::from_secs(5))
+                    .await
+                    .unwrap();
+                assert_eq!((bytes.as_slice(), finished), (&b"matroska"[..], true));
+                assert_eq!(core.refused_recordings(), Vec::<Uuid>::new());
+            }
+        });
+    }
+}
+
 #[test]
 fn empty_local_policy_lets_nothing_pass() {
     run(async {
@@ -273,6 +379,51 @@ fn the_core_consumes_the_jti() {
             .await
             .unwrap();
         let refused = b
+            .open_session(&grant, now(), &MemoryReplayStore::new())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), "GRT-E010");
+        assert!(
+            refused.to_string().contains("refusé par le core"),
+            "{refused}"
+        );
+    });
+}
+
+/// REG-SEC-05: a grant used once is refused when presented again after a
+/// restart of the agent. The agent's own journal (kept on disk) refuses it
+/// before the core is asked; the core refuses it too, whatever the agent
+/// remembers (`the_core_consumes_the_jti`).
+#[test]
+fn reg_sec_05_grant_replayed_after_an_agent_restart_is_refused() {
+    run(async {
+        let core = TestCore::start(Limits::default(), Behaviour::default()).unwrap();
+        let dir = dir("replay-restart");
+        let journal = dir.0.join("replay.journal");
+        let grant = core
+            .issue_grant(group(), Protocol::Ssh, "10.20.0.5", 22)
+            .unwrap();
+        {
+            let gateway = agent(&core, &dir, "a", "a.version", allow(&["10.0.0.0/8"])).await;
+            push_all(&core, &gateway, allow(&["10.0.0.0/8"])).await;
+            let store = FileReplayStore::open(&journal).unwrap();
+            gateway.open_session(&grant, now(), &store).await.unwrap();
+        }
+        // Restart: a new agent, the same state and journal files.
+        let restarted = agent(&core, &dir, "b", "a.version", allow(&["10.0.0.0/8"])).await;
+        push_all(&core, &restarted, allow(&["10.0.0.0/8"])).await;
+        let store = FileReplayStore::open(&journal).unwrap();
+        let refused = restarted
+            .open_session(&grant, now(), &store)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), "GRT-E010");
+        assert!(
+            !refused.to_string().contains("refusé par le core"),
+            "refused by the journal of the agent: {refused}"
+        );
+        // Even with its journal lost, the agent gets the core's refusal.
+        let refused = restarted
             .open_session(&grant, now(), &MemoryReplayStore::new())
             .await
             .unwrap_err();
@@ -378,4 +529,162 @@ fn policy_of_another_group_is_refused() {
         "TUN-E028"
     );
     assert_eq!(state.versions().policy, None);
+}
+
+/// Echoes the browser stream: what the core sends comes back, counted as
+/// sent to and received from the target.
+struct Echo;
+
+impl ostena_tunnel::browser::BrowserDriver for Echo {
+    fn serves(&self, protocol: Protocol) -> bool {
+        protocol == Protocol::Ssh
+    }
+
+    async fn run(
+        &self,
+        _: ostena_tunnel::gateway::Session,
+        mut channel: ostena_tunnel::Channel,
+    ) -> ostena_tunnel::browser::Ended {
+        let mut buf = vec![0u8; 4096];
+        let mut bytes = 0u64;
+        while let Ok(Some(n)) = channel.recv.read(&mut buf).await {
+            bytes += n as u64;
+            if channel.send.write_all(&buf[..n]).await.is_err() {
+                break;
+            }
+        }
+        let _ = channel.send.finish();
+        ostena_tunnel::browser::Ended {
+            reason: "fin du flux navigateur".into(),
+            bytes_to_target: bytes,
+            bytes_from_target: bytes,
+        }
+    }
+}
+
+/// Serves the browser streams the core opens towards `gateway` with
+/// `driver`, each with the replay store `store`.
+fn serve_browsers<D: ostena_tunnel::browser::BrowserDriver>(
+    gateway: &Arc<Gateway>,
+    driver: D,
+    store: Arc<MemoryReplayStore>,
+) {
+    let mut incoming = gateway.link().take_incoming().unwrap();
+    let gateway = gateway.clone();
+    let driver = Arc::new(driver);
+    tokio::spawn(async move {
+        while let Some((_, class, channel)) = incoming.recv().await {
+            assert_eq!(class, ostena_tunnel::StreamClass::Interactive);
+            let (gateway, driver, store) = (gateway.clone(), driver.clone(), store.clone());
+            tokio::spawn(async move {
+                ostena_tunnel::browser::serve(&gateway, channel, &*store, &*driver, now()).await;
+            });
+        }
+    });
+}
+
+#[test]
+fn a_browser_stream_opens_a_session_and_relays() {
+    use ostena_tunnel::browser::Answer;
+    run(async {
+        let core = TestCore::start(Limits::default(), Behaviour::default()).unwrap();
+        let dir = dir("browser");
+        let gateway = Arc::new(agent(&core, &dir, "a", "a.version", allow(&["10.0.0.0/8"])).await);
+        push_all(&core, &gateway, allow(&["10.0.0.0/8"])).await;
+        let store = Arc::new(MemoryReplayStore::new());
+        serve_browsers(&gateway, Echo, store.clone());
+
+        let grant = core
+            .issue_grant(group(), Protocol::Ssh, "10.20.0.5", 22)
+            .unwrap();
+        let (answer, mut channel) = core.open_browser(&grant).await.unwrap();
+        let Answer::Opened { session } = answer else {
+            panic!("{answer:?}");
+        };
+        // Frames go through in both directions, in order.
+        let sent: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+        channel.send.write_all(&sent).await.unwrap();
+        let mut back = vec![0u8; sent.len()];
+        channel.recv.read_exact(&mut back).await.unwrap();
+        assert_eq!(back, sent);
+        // Round trips on the stream alone (core → agent → core), the part
+        // of the tunnel in the gateway latency.
+        let mut rtts = Vec::with_capacity(500);
+        let mut small = [0u8; 24];
+        for i in 0..500u32 {
+            let started = std::time::Instant::now();
+            let sent = [(i % 251) as u8; 24];
+            channel.send.write_all(&sent).await.unwrap();
+            channel.recv.read_exact(&mut small).await.unwrap();
+            rtts.push(started.elapsed());
+            assert_eq!(small, sent);
+        }
+        rtts.sort();
+        eprintln!(
+            "browser_stream.rtt: 500 allers-retours core → agent → core, p50 {} µs, p99 {} µs",
+            rtts[250].as_micros(),
+            rtts[495].as_micros()
+        );
+        // The core finishes its half: the session ends and is reported.
+        channel.send.finish().unwrap();
+        let mut rest = [0u8; 1];
+        assert!(matches!(channel.recv.read(&mut rest).await, Ok(None)));
+        let reported = until(&gateway, |_| {
+            core.sessions_closed()
+                .iter()
+                .any(|(s, r)| *s == session.to_string() && r == "fin du flux navigateur")
+        })
+        .await;
+        assert!(reported, "{:?}", core.sessions_closed());
+
+        // The same grant again: refused by the store, with its code.
+        let (answer, _) = core.open_browser(&grant).await.unwrap();
+        assert_eq!(
+            answer,
+            Answer::Refused {
+                code: "GRT-E010".into()
+            }
+        );
+        // A protocol the agent does not serve: GTW-E006.
+        let grant = core
+            .issue_grant(group(), Protocol::Rdp, "10.20.0.6", 3389)
+            .unwrap();
+        let (answer, _) = core.open_browser(&grant).await.unwrap();
+        assert_eq!(
+            answer,
+            Answer::Refused {
+                code: "GTW-E006".into()
+            }
+        );
+    });
+}
+
+#[test]
+fn an_agent_without_browser_driver_refuses_and_burns_the_grant() {
+    use ostena_tunnel::browser::{Answer, NoDriver};
+    run(async {
+        let core = TestCore::start(Limits::default(), Behaviour::default()).unwrap();
+        let dir = dir("nodriver");
+        let gateway = Arc::new(agent(&core, &dir, "a", "a.version", allow(&["10.0.0.0/8"])).await);
+        push_all(&core, &gateway, allow(&["10.0.0.0/8"])).await;
+        let store = Arc::new(MemoryReplayStore::new());
+        serve_browsers(&gateway, NoDriver, store.clone());
+        let grant = core
+            .issue_grant(group(), Protocol::Ssh, "10.20.0.5", 22)
+            .unwrap();
+        let (answer, _) = core.open_browser(&grant).await.unwrap();
+        assert_eq!(
+            answer,
+            Answer::Refused {
+                code: "GTW-E006".into()
+            }
+        );
+        // Consumed by the agent, never sent to the core.
+        let again = gateway
+            .open_session(&grant, now(), &*store)
+            .await
+            .unwrap_err();
+        assert_eq!(again.code(), "GRT-E010");
+        assert_eq!(core.sessions_closed(), Vec::new());
+    });
 }

@@ -231,6 +231,44 @@ fn from_alert(alert: u8, reason: &str) -> TunnelError {
     }
 }
 
+impl TunnelError {
+    /// The error behind the reason of a close sent by the peer: the peer
+    /// closed on one of our errors, its code is kept.
+    pub(crate) fn from_peer_close(reason: &str) -> Self {
+        reason
+            .strip_prefix('[')
+            .and_then(|r| r.get(..8))
+            .and_then(Self::from_code)
+            .unwrap_or_else(|| Self::ConnectionLost(reason.to_owned()))
+    }
+
+    /// Maps an I/O error of a TLS stream over TCP: a handshake refused
+    /// here, an alert sent by the peer, or a plain loss.
+    pub(crate) fn from_tls_io(error: &std::io::Error) -> Self {
+        use ostena_crypto::tls::{HandshakeFailure as F, classify_io, received_alert};
+        let Some(failure) = classify_io(error) else {
+            return Self::ConnectionLost(error.to_string());
+        };
+        match failure {
+            F::NoCommonGroup => Self::NoCommonGroup,
+            F::NoCommonCipherSuite | F::ProtocolVersion => Self::Negotiation(error.to_string()),
+            F::UnknownIssuer => Self::UnknownIssuer,
+            F::Expired | F::NotYetValid => Self::CertificateValidity,
+            F::NameMismatch => Self::NameMismatch,
+            F::Revoked => Self::Revoked,
+            F::UnknownClient => Self::UnknownAgent,
+            F::NoClientCertificate => Self::NoClientCertificate,
+            F::NoApplicationProtocol => Self::ApplicationProtocol,
+            F::NotRootIssued => Self::NotRootIssued,
+            F::RegistryUnavailable => Self::RegistryUnavailable,
+            F::Other => match received_alert(error) {
+                Some(alert) => from_alert(alert, ""),
+                None => Self::Handshake(error.to_string()),
+            },
+        }
+    }
+}
+
 impl From<ConnectionError> for TunnelError {
     fn from(error: ConnectionError) -> Self {
         match &error {
@@ -243,13 +281,7 @@ impl From<ConnectionError> for TunnelError {
                 None => Self::ConnectionLost(error.to_string()),
             },
             ConnectionError::ApplicationClosed(frame) => {
-                let reason = String::from_utf8_lossy(&frame.reason).into_owned();
-                // The peer closed on one of our errors: keep its code.
-                reason
-                    .strip_prefix('[')
-                    .and_then(|r| r.get(..8))
-                    .and_then(Self::from_code)
-                    .unwrap_or(Self::ConnectionLost(reason))
+                Self::from_peer_close(&String::from_utf8_lossy(&frame.reason))
             }
             ConnectionError::VersionMismatch => Self::Negotiation(error.to_string()),
             _ => Self::ConnectionLost(error.to_string()),

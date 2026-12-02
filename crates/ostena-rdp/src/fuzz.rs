@@ -1,0 +1,172 @@
+//! Entry points for `cargo fuzz` (the `fuzz/` workspace) and for the stable
+//! tests that replay their corpora (ADR-0019 section 7). Each one takes
+//! arbitrary bytes from the target and must never panic.
+//!
+//! The answers of a KDC are not fuzzed here: `sspi` 0.23.0 panics on an
+//! empty encryption type list (`unwrap()` on KDC data, reported upstream),
+//! which a fuzzer finds at once. In the agent that panic is contained to
+//! the task of the connection (`RDP-E099`).
+
+use ironrdp_core::decode;
+use ironrdp_pdu::mcs::McsMessage;
+use ironrdp_pdu::nego::ConnectionConfirm;
+use ironrdp_pdu::rdp::server_license::LicensePdu;
+use ironrdp_pdu::x224::X224;
+use sspi::credssp::{EarlyUserAuthResult, TsRequest};
+
+use crate::session::Demux;
+use crate::{credssp, guard, profile};
+
+/// X.224 Connection Confirm, negotiation response or failure, through the
+/// guard in both modes.
+pub fn x224(data: &[u8]) {
+    let _ = decode::<X224<ConnectionConfirm>>(data);
+    let _ = guard::check_connection_confirm(data, false);
+    let _ = guard::check_connection_confirm(data, true);
+}
+
+/// MCS Connect Response with the server GCC blocks, channel join confirms
+/// and other MCS messages; the guard on a Connect Initial.
+pub fn mcs_gcc(data: &[u8]) {
+    let _ = profile::server_settings(data);
+    let _ = decode::<X224<McsMessage<'_>>>(data);
+    let _ = guard::early_capabilities_of(data);
+    let _ = guard::rewrite_connect_initial(data, guard::allowed_early_capabilities());
+}
+
+/// `TSRequest` (DER), with its SPNEGO tokens checked for NTLM, and the
+/// Early User Authorization Result.
+pub fn ts_request(data: &[u8]) {
+    if let Ok(Some(size)) = credssp::ts_request_size(data)
+        && let Some(bytes) = data.get(..size)
+        && let Ok(request) = TsRequest::from_buffer(bytes)
+    {
+        for token in [
+            &request.nego_tokens,
+            &request.pub_key_auth,
+            &request.auth_info,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let _ = credssp::carries_ntlm(token);
+        }
+    }
+    let _ = EarlyUserAuthResult::from_buffer(data);
+}
+
+/// Licensing PDUs (request, platform challenge, new or upgraded licence,
+/// error), raw and inside an MCS indication.
+pub fn license(data: &[u8]) {
+    let _ = decode::<LicensePdu>(data);
+    if let Ok(indication) = ironrdp_pdu::mcs::decode_send_data_indication(data) {
+        let _ = decode::<LicensePdu>(indication.user_data);
+    }
+}
+
+/// The session demultiplexer: fast-path and slow-path frames, I/O channel
+/// (error information, deactivation, redirection), message channel
+/// (Auto-Detect), bitmap updates of the tile fallback. The first two bytes
+/// choose the channels.
+pub fn session(data: &[u8]) {
+    let (head, frames) = data.split_at(data.len().min(2));
+    let io = 1003;
+    let message = head.first().map(|b| 1003 + u16::from(*b % 4));
+    let mut demux = Demux::new(io, message, 1002).with_bitmaps(1280, 720);
+    let _ = demux.feed(frames);
+}
+
+/// The SMB 2 NEGOTIATE response read by the signing probe (ADR-0026).
+pub fn smb_negotiate(data: &[u8]) {
+    let _ = crate::smb::signing_required(data);
+}
+
+/// The graphics pipeline in passthrough: the first byte chooses what the
+/// browser decodes (bits 0 to 2) and whether `AVC444` is admitted (bit 7),
+/// then each message of the graphics channel is prefixed by its length on
+/// two bytes (little endian): ZGFX, PDU validation, acknowledgements.
+pub fn egfx(data: &[u8]) {
+    crate::egfx::fuzz_messages(data);
+}
+
+/// The dynamic channels and the switch of the virtual channels: each chunk
+/// of the `drdynvc` static channel (`CHANNEL_PDU_HEADER` and data) is
+/// prefixed by its length on two bytes (little endian); the capabilities,
+/// openings, data, fragments and closings reach the graphics pipeline.
+pub fn drdynvc(data: &[u8]) {
+    use crate::channels::{DRDYNVC, StaticChannels};
+    use crate::pipeline::{GraphicsPipeline, Output};
+
+    let decoder =
+        ostena_frame::DecoderCapabilities::AVC420.union(ostena_frame::DecoderCapabilities::TILES);
+    let Ok(mut pipeline) = GraphicsPipeline::with_channels(
+        1002,
+        StaticChannels::with(&[(DRDYNVC, 1004)]),
+        crate::egfx::Egfx::new(decoder, false),
+    ) else {
+        return;
+    };
+    let mut rest = data;
+    while rest.len() >= 2 {
+        let len = usize::from(u16::from_le_bytes([rest[0], rest[1]]));
+        let end = (2 + len).min(rest.len());
+        let mut out = Output::default();
+        if pipeline.feed(1004, &rest[2..end], &mut out).is_err() {
+            return;
+        }
+        rest = &rest[end..];
+    }
+}
+
+/// The clipboard (`cliprdr`) through the switch of the channels: the first
+/// byte chooses the functions of the right (bit 0: to the target, bit 1:
+/// from the target); then each record is prefixed by its length on two
+/// bytes (little endian), whose high bit marks a text of the browser
+/// (UTF-8, lossy) instead of a chunk of the `cliprdr` static channel
+/// (`CHANNEL_PDU_HEADER` and data).
+pub fn cliprdr(data: &[u8]) {
+    use crate::channels::{DRDYNVC, StaticChannels};
+    use crate::cliprdr::{CHANNEL, Clipboard, ClipboardPolicy};
+    use crate::pipeline::{GraphicsPipeline, Output};
+
+    let Some((&head, mut rest)) = data.split_first() else {
+        return;
+    };
+    let decoder = ostena_frame::DecoderCapabilities::TILES;
+    let Ok(mut pipeline) = GraphicsPipeline::with_channels(
+        1002,
+        StaticChannels::with(&[(DRDYNVC, 1004), (CHANNEL, 1005)]),
+        crate::egfx::Egfx::new(decoder, false),
+    ) else {
+        return;
+    };
+    let policy = ClipboardPolicy {
+        to_target: head & 1 != 0,
+        from_target: head & 2 != 0,
+        max_size: 256,
+    };
+    if !pipeline.set_clipboard(Clipboard::new(policy, "fuzz")) {
+        return;
+    }
+    while rest.len() >= 2 {
+        let prefix = u16::from_le_bytes([rest[0], rest[1]]);
+        let len = usize::from(prefix & 0x7fff);
+        let end = (2 + len).min(rest.len());
+        let record = &rest[2..end];
+        if prefix & 0x8000 != 0 {
+            let text = String::from_utf8_lossy(record).into_owned();
+            if pipeline
+                .clipboard_from_browser(ostena_common::secret::SecretString::from(text))
+                .is_err()
+            {
+                return;
+            }
+        } else {
+            let mut out = Output::default();
+            if pipeline.feed(1005, record, &mut out).is_err() {
+                return;
+            }
+        }
+        rest = &rest[end..];
+    }
+}

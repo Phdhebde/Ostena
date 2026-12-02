@@ -62,6 +62,7 @@ fn valid_core_messages() -> Vec<CoreMessage> {
             max_session_secs: 3600,
             account: None,
             target_p256_public: None,
+            rdp: Some(serde_json::json!({"mode": "restricted_admin", "width": 1280})),
         },
         CoreMessage::SessionRefused {
             request_id: 7,
@@ -106,10 +107,19 @@ fn every_valid_agent_message_round_trips() {
             grant,
         },
         AgentMessage::SessionClosed {
+            report_id: 7,
             session_id: GROUP.into(),
             reason: "fin normale".into(),
             bytes_to_target: 10,
             bytes_from_target: 20,
+            closed_at: 1_800_000_000,
+        },
+        AgentMessage::ReportsLost {
+            report_id: 8,
+            count: 3,
+            first_at: 1_800_000_000,
+            last_at: 1_800_000_060,
+            unreadable: false,
         },
         AgentMessage::Renew {
             request: URL_SAFE_NO_PAD.encode([1u8; 100]),
@@ -310,6 +320,7 @@ fn session_params_are_checked() {
         max_session_secs: max,
         account: Some("root".into()),
         target_p256_public: Some(point()),
+        rdp: None,
     };
     assert!(params("10.0.0.1", 22, 60, GROUP).validate().is_ok());
     assert!(refused_core(&params("", 22, 60, GROUP)));
@@ -417,6 +428,7 @@ fn ssh_messages_round_trip() {
         CoreMessage::LoginRevoked {
             login_session: GROUP.into(),
         },
+        CoreMessage::ReportAck { report_id: 7 },
         CoreMessage::SessionParams {
             request_id: 3,
             session_id: GROUP.into(),
@@ -426,6 +438,7 @@ fn ssh_messages_round_trip() {
             max_session_secs: 60,
             account: Some("root".into()),
             target_p256_public: Some(point()),
+            rdp: None,
         },
     ];
     for m in core {
@@ -559,6 +572,7 @@ fn ssh_session_params_need_account_and_host_key() {
             max_session_secs: 60,
             account: account.map(str::to_owned),
             target_p256_public: target,
+            rdp: None,
         };
     assert!(
         params(SessionProtocol::Ssh, Some("root"), Some(point()))
@@ -590,13 +604,121 @@ fn ssh_session_params_need_account_and_host_key() {
         Some("root"),
         Some(point())
     )));
-    assert!(params(SessionProtocol::Rdp, None, None).validate().is_ok());
+    // RDP without its parameters: refused (rdp_session_params_are_an_object).
+    assert!(refused_core(&params(SessionProtocol::Rdp, None, None)));
     // A missing field decodes as absent, then is refused for SSH.
     let json = br#"{"type":"session_params","request_id":1,"session_id":"2f6c9a4e-1b2c-4d5e-8f90-a1b2c3d4e5f6","protocol":"ssh","host":"10.0.0.1","port":22,"max_session_secs":60}"#;
     assert!(matches!(
         decode::<CoreMessage>(json),
         Err(TunnelError::Protocol(_))
     ));
+}
+
+#[test]
+fn rdp_session_params_are_an_object_for_rdp_only() {
+    let params = |protocol, rdp: Option<serde_json::Value>| CoreMessage::SessionParams {
+        request_id: 1,
+        session_id: GROUP.into(),
+        protocol,
+        host: "srv-01.example.test".into(),
+        port: 3389,
+        max_session_secs: 60,
+        account: None,
+        target_p256_public: None,
+        rdp,
+    };
+    let object = serde_json::json!({"account": "CORP\\admin", "mode": "restricted_admin"});
+    assert!(
+        params(SessionProtocol::Rdp, Some(object.clone()))
+            .validate()
+            .is_ok()
+    );
+    assert!(refused_core(&params(SessionProtocol::Rdp, None)));
+    assert!(refused_core(&params(
+        SessionProtocol::Rdp,
+        Some(serde_json::json!("x"))
+    )));
+    assert!(refused_core(&params(SessionProtocol::Ssh, Some(object))));
+    let big = serde_json::json!({ "account": "a".repeat(MAX_RDP_PARAMS) });
+    assert!(refused_core(&params(SessionProtocol::Rdp, Some(big))));
+    let decoded = decode::<CoreMessage>(&payload(&params(
+        SessionProtocol::Rdp,
+        Some(serde_json::json!({"width": 1280})),
+    )))
+    .unwrap();
+    assert!(matches!(
+        decoded,
+        CoreMessage::SessionParams { rdp: Some(_), .. }
+    ));
+}
+
+/// The form of the core of `SessionParams.rdp`: optional fields left out,
+/// the mode in snake case, and strict decoding.
+#[test]
+fn rdp_target_params_round_trip() {
+    use ostena_common::api::portal::RdpMode;
+    let params = RdpTargetParams {
+        account: r"CORP\adm".into(),
+        target_name: Some("win01.corp.example".into()),
+        certificate_sha256: None,
+        mode: RdpMode::RestrictedAdmin,
+        width: 1280,
+        height: 720,
+    };
+    let value = params.to_value();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "account": "CORP\\adm",
+            "target_name": "win01.corp.example",
+            "mode": "restricted_admin",
+            "width": 1280,
+            "height": 720,
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<RdpTargetParams>(value).unwrap(),
+        params
+    );
+    assert!(
+        serde_json::from_value::<RdpTargetParams>(serde_json::json!({
+            "account": "a", "mode": "delegation", "width": 1, "height": 1, "x": 1
+        }))
+        .is_err()
+    );
+}
+
+/// REG-SEC-03: an SSH session whose parameters would loosen the host key
+/// verification of the target is refused. There is no way to ask for it:
+/// the pinned key is mandatory (no key means no session, never "accept
+/// what the target presents"), and any extra field, such as a request to
+/// skip or relax the check, is refused by the strict decoding. Then the
+/// driver compares the key exactly (`driver_pins_the_target_host_key_and_
+/// authenticates_with_the_agent_key`, `SSH-E014`), and the core issues no
+/// grant for a resource without a pinned key (`INV-E004`).
+#[test]
+fn reg_sec_03_session_params_cannot_loosen_the_host_key_check() {
+    let base = r#"{"type":"session_params","request_id":1,"session_id":"2f6c9a4e-1b2c-4d5e-8f90-a1b2c3d4e5f6","protocol":"ssh","host":"10.0.0.1","port":22,"max_session_secs":60,"account":"root""#;
+    let pinned = format!(r#"{base},"target_p256_public":"{}""#, point());
+    assert!(decode::<CoreMessage>(format!("{pinned}}}").as_bytes()).is_ok());
+    for json in [
+        // No pinned key, or an empty one.
+        format!("{base}}}"),
+        format!(r#"{base},"target_p256_public":null}}"#),
+        format!(r#"{base},"target_p256_public":""}}"#),
+        // A pinned key plus a request to relax the check.
+        format!(r#"{pinned},"strict_host_key_checking":false}}"#),
+        format!(r#"{pinned},"host_key_check":"accept-new"}}"#),
+        format!(r#"{pinned},"known_hosts":"none"}}"#),
+    ] {
+        assert!(
+            matches!(
+                decode::<CoreMessage>(json.as_bytes()),
+                Err(TunnelError::Protocol(_))
+            ),
+            "{json}"
+        );
+    }
 }
 
 #[test]

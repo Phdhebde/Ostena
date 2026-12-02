@@ -4,7 +4,10 @@ use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 
-use super::{CertificateValidation, Config, HostKeyVerification, Output, Transport};
+use super::{
+    CertificateValidation, Config, DisconnectedSessions, HostKeyVerification, Output, SyslogTls,
+    Transport,
+};
 
 /// The only grant signature algorithm accepted in production (ADR-0004).
 pub const GRANT_SIGNATURE_ALGORITHM: &str = "ecdsa-p256-sha256";
@@ -95,11 +98,64 @@ pub enum Code {
     /// Core: transcript directory readable beyond the service account, or
     /// its parent writable by another account (ADR-0016).
     TranscriptsExposed,
+    /// Agent: invalid `[agent.sessions]` (bound out of range).
+    AgentSessions,
+    /// Agent: sessions never cut for inactivity
+    /// (`agent.sessions.idle_timeout_secs = 0`).
+    IdleTimeoutDisabled,
+    /// Core: invalid `[core.web]` (bound, address, origin).
+    CoreWeb,
+    /// Core: a browser session is not bound to its source.
+    WebSourceNotBound,
+    /// Core: the web listener accepts a classical key exchange.
+    WebTlsClassic,
+    /// Core: invalid `[core.identity]` (plain LDAP or another scheme than
+    /// `ldaps://`, name, DN, bound, suffix routed twice).
+    CoreIdentity,
+    /// Core: password file of an identity source readable beyond the
+    /// service account, or its directory writable by another account.
+    IdentitySecretExposed,
+    /// Core: an identity source admits TLS 1.2 towards its directories; an
+    /// accepted deviation (ADR-0009), logged at every start and never
+    /// refused.
+    DirectoryTls12,
+    /// Agent: Windows sessions of the target account left disconnected
+    /// (`rdp.disconnected_sessions = "keep"`, ADR-0026).
+    RdpSessionsKept,
+    /// Core: sealed files (transcripts, recordings) written without the
+    /// append-only then immutable attributes (`core.audit.worm = "disabled"`).
+    WormDisabled,
+    /// Invalid TLS settings of a syslog output (`tls` with a clear-text
+    /// transport, certificate without its key or the reverse, key in a
+    /// file instead of a systemd credential, empty path, invalid server
+    /// name).
+    SyslogTls,
+    /// Core: one account may hold the audit role and a role that widens
+    /// accesses (`core.admin.allow_role_cumulation`, ADR-0022).
+    RoleCumulation,
+    /// Core: an identity provider may sign its assertions in RSA (`RS256`,
+    /// `PS256`); an accepted deviation (ADR-0009), logged at every start
+    /// and never refused.
+    IdentityRsaAssertions,
+    /// Core: a SAML provider may send responses that answer no request
+    /// of the core (`allow_idp_initiated`), without justification; logged
+    /// at every start with its justification.
+    IdpInitiated,
+    /// Core: a Kerberos realm admits the SHA-1 types of RFC 3962
+    /// (`aes256-cts-hmac-sha1-96`, `aes128-cts-hmac-sha1-96`), without
+    /// `require_sha2`; an accepted deviation (ADR-0009, 2026-11-30),
+    /// logged at every start and never refused.
+    KerberosSha1,
+    /// Agent: invalid `[agent.rdp]` (bound, workstation, realm, KDC).
+    AgentRdp,
+    /// Agent: secrets of the resource accounts in clear on disk
+    /// (`agent.rdp.secret_storage = "plain"`).
+    RdpSecretsInClear,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 51] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -134,6 +190,23 @@ impl Code {
         Self::CoreLogin,
         Self::TotpSha1,
         Self::TranscriptsExposed,
+        Self::AgentSessions,
+        Self::IdleTimeoutDisabled,
+        Self::CoreWeb,
+        Self::WebSourceNotBound,
+        Self::WebTlsClassic,
+        Self::CoreIdentity,
+        Self::IdentitySecretExposed,
+        Self::DirectoryTls12,
+        Self::RdpSessionsKept,
+        Self::WormDisabled,
+        Self::SyslogTls,
+        Self::RoleCumulation,
+        Self::IdentityRsaAssertions,
+        Self::IdpInitiated,
+        Self::KerberosSha1,
+        Self::AgentRdp,
+        Self::RdpSecretsInClear,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -173,6 +246,23 @@ impl Code {
             Self::CoreLogin => "CFG-V017",
             Self::TotpSha1 => "CFG-P015",
             Self::TranscriptsExposed => "CFG-P016",
+            Self::AgentSessions => "CFG-V018",
+            Self::IdleTimeoutDisabled => "CFG-P017",
+            Self::CoreWeb => "CFG-V019",
+            Self::WebSourceNotBound => "CFG-P018",
+            Self::WebTlsClassic => "CFG-P019",
+            Self::CoreIdentity => "CFG-V020",
+            Self::IdentitySecretExposed => "CFG-P020",
+            Self::DirectoryTls12 => "CFG-P021",
+            Self::RdpSessionsKept => "CFG-P022",
+            Self::WormDisabled => "CFG-P024",
+            Self::SyslogTls => "CFG-V021",
+            Self::RoleCumulation => "CFG-P023",
+            Self::IdentityRsaAssertions => "CFG-P025",
+            Self::IdpInitiated => "CFG-P026",
+            Self::KerberosSha1 => "CFG-P027",
+            Self::AgentRdp => "CFG-V022",
+            Self::RdpSecretsInClear => "CFG-P028",
         }
     }
 
@@ -195,6 +285,18 @@ impl Code {
                 | Self::InfrastructureUnresolved
                 | Self::TotpSha1
                 | Self::TranscriptsExposed
+                | Self::IdleTimeoutDisabled
+                | Self::WebSourceNotBound
+                | Self::WebTlsClassic
+                | Self::IdentitySecretExposed
+                | Self::DirectoryTls12
+                | Self::RdpSessionsKept
+                | Self::WormDisabled
+                | Self::RoleCumulation
+                | Self::IdentityRsaAssertions
+                | Self::IdpInitiated
+                | Self::KerberosSha1
+                | Self::RdpSecretsInClear
         )
     }
 }
@@ -294,6 +396,17 @@ pub(crate) fn consistency(config: &Config) -> Vec<Violation> {
         (_, None) => {}
     }
 
+    if !(1..=super::RDP_CLIPBOARD_MAX_SIZE).contains(&rdp.clipboard_max_size) {
+        out.push(Violation::new(
+            Code::AgentBounds,
+            format!(
+                "rdp.clipboard_max_size = {} hors bornes : de 1 à {} octets.",
+                rdp.clipboard_max_size,
+                super::RDP_CLIPBOARD_MAX_SIZE
+            ),
+        ));
+    }
+
     let algorithm = config.grant.signature_algorithm.as_str();
     if !KNOWN_SIGNATURE_ALGORITHMS.contains(&algorithm) {
         out.push(Violation::new(
@@ -311,7 +424,14 @@ pub(crate) fn consistency(config: &Config) -> Vec<Violation> {
             Output::File { path } | Output::SyslogUnix { path } => {
                 check_path(&mut out, &format!("{field}.path"), path);
             }
-            Output::Syslog { address, .. } => {
+            Output::Syslog {
+                address,
+                transport,
+                tls,
+            } => {
+                if let Some(tls) = tls {
+                    check_syslog_tls(&mut out, &field, *transport, tls);
+                }
                 if parse_host_port(address).is_none() {
                     out.push(Violation::new(
                         Code::InvalidSyslogAddress,
@@ -362,6 +482,16 @@ pub(crate) fn weakenings(config: &Config, now: u64) -> Vec<Violation> {
         ));
     }
 
+    if config.rdp.disconnected_sessions == DisconnectedSessions::Keep {
+        out.push(Violation::new(
+            Code::RdpSessionsKept,
+            "rdp.disconnected_sessions = \"keep\" : les sessions Windows du compte cible restent \
+             déconnectées et une connexion suivante peut s'y rattacher (mot de passe délégué \
+             en mémoire, fenêtres d'un autre administrateur) ; seul \"logoff\" est accepté \
+             en production.",
+        ));
+    }
+
     let algorithm = config.grant.signature_algorithm.as_str();
     if algorithm != GRANT_SIGNATURE_ALGORITHM && KNOWN_SIGNATURE_ALGORITHMS.contains(&algorithm) {
         out.push(Violation::new(
@@ -374,7 +504,9 @@ pub(crate) fn weakenings(config: &Config, now: u64) -> Vec<Violation> {
     }
 
     for (field, output) in outputs(config) {
-        if let Output::Syslog { address, transport } = output
+        if let Output::Syslog {
+            address, transport, ..
+        } = output
             && *transport != Transport::Tls
             && !is_local_address(address)
         {
@@ -398,6 +530,43 @@ fn outputs(config: &Config) -> impl Iterator<Item = (String, &Output)> {
     logging
         .map(|(i, o)| (format!("logging.outputs[{i}]"), o))
         .chain(audit.map(|(i, o)| (format!("audit.outputs[{i}]"), o)))
+}
+
+fn check_syslog_tls(out: &mut Vec<Violation>, field: &str, transport: Transport, tls: &SyslogTls) {
+    let mut refuse = |why: String| {
+        out.push(Violation::new(
+            Code::SyslogTls,
+            format!("{field}.tls : {why}"),
+        ));
+    };
+    if transport != Transport::Tls {
+        refuse(format!(
+            "réglages TLS avec transport = \"{transport}\" ; retirez-les ou passez à \"tls\"."
+        ));
+    }
+    if tls.ca.as_os_str().is_empty()
+        || tls
+            .certificate
+            .as_ref()
+            .is_some_and(|p| p.as_os_str().is_empty())
+    {
+        refuse("chemin vide.".into());
+    }
+    if matches!(tls.private_key, Some(super::KeySource::File(_))) {
+        refuse(
+            "private_key en clair dans un fichier : credential systemd chiffré seulement.".into(),
+        );
+    }
+    if tls.certificate.is_some() != tls.private_key.is_some() {
+        refuse("certificate et private_key vont ensemble (authentification mutuelle).".into());
+    }
+    if let Some(name) = &tls.server_name
+        && parse_host_port(&format!("{name}:1")).is_none()
+    {
+        refuse(format!(
+            "server_name = \"{name}\" n'est pas un nom d'hôte ni une adresse IP."
+        ));
+    }
 }
 
 fn check_path(out: &mut Vec<Violation>, field: &str, path: &Path) {

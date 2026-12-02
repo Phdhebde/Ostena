@@ -143,6 +143,32 @@ fn sign(
     Ok(cert.der().clone())
 }
 
+/// A self-signed certificate of the P-256 key `pkcs8`, digital signature
+/// only: the container in which a SAML provider takes the key that signs
+/// the requests of the core (ADR-0021). No authority: the provider pins the
+/// key it carries.
+///
+/// # Errors
+///
+/// [`PkiError::Issuance`] for a key that is not ECDSA P-256,
+/// [`PkiError::Validity`] for an invalid validity.
+pub fn self_signed_signing(
+    pkcs8: &SecretBytes,
+    common_name: &str,
+    validity: Validity,
+) -> Result<CertificateDer<'static>, PkiError> {
+    let key = load_key(pkcs8)?;
+    let mut params = named(common_name);
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    validity.apply(&mut params)?;
+    params.serial_number = Some(random_serial()?);
+    Ok(params
+        .self_signed(&key)
+        .map_err(|_| PkiError::Issuance)?
+        .der()
+        .clone())
+}
+
 /// The offline root. No `Debug`, no `Clone`.
 pub struct RootAuthority {
     params: CertificateParams,
@@ -542,7 +568,7 @@ fn certificate_subject(der: &[u8]) -> Option<Subject> {
 }
 
 /// `(content, rest)` of the element at the start of `input` with `tag`.
-fn der_element(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+pub(crate) fn der_element(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
     let (&first, input) = input.split_first()?;
     if first != tag {
         return None;

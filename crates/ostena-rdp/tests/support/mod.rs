@@ -1,0 +1,1113 @@
+//! A small RDP target for the tests (ADR-0019 section 7), built on
+//! `ironrdp-acceptor` of the same generation as the connector: X.224, TLS
+//! (test certificate of `ostena-crypto`), CredSSP server by `sspi` (NTLM),
+//! MCS, licences, capabilities, finalization, then a scripted session.
+//!
+//! It runs on a thread with blocking I/O, independent of the client
+//! runtime, and can misbehave on demand ([`Misbehave`]). What it saw is
+//! returned in a [`Seen`].
+
+#![allow(
+    dead_code,
+    unreachable_pub,
+    reason = "each test uses a part of the support"
+)]
+#![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
+
+use std::borrow::Cow;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use ironrdp_acceptor::{Acceptor, DesktopSize};
+use ironrdp_connector::Sequence as _;
+use ironrdp_connector::sspi::credssp::EarlyUserAuthResult;
+use ironrdp_connector::sspi::credssp::{
+    CredSspServer, CredentialsProxy, ServerMode, ServerState, TsRequest,
+};
+use ironrdp_connector::sspi::generator::GeneratorState;
+use ironrdp_connector::sspi::ntlm::NtlmConfig;
+use ironrdp_connector::sspi::{AuthIdentity, NegotiateConfig, Username};
+use ironrdp_core::{WriteBuf, decode, encode_vec};
+use ironrdp_pdu::gcc::ClientEarlyCapabilityFlags;
+use ironrdp_pdu::mcs::{ConnectInitial, McsMessage, SendDataIndication};
+use ironrdp_pdu::nego::{ConnectionConfirm, ConnectionRequest, ResponseFlags, SecurityProtocol};
+use ironrdp_pdu::rdp::autodetect::{
+    AutoDetectReqPdu, AutoDetectRequest, AutoDetectResponse, AutoDetectRspPdu, BW_START_LOSSY_UDP,
+    BW_START_RELIABLE_UDP, BW_STOP_RELIABLE_UDP, RTT_REQUEST_CONTINUOUS,
+};
+use ironrdp_pdu::rdp::capability_sets::{
+    Bitmap, BitmapDrawingFlags, CapabilitySet, General, GeneralExtraFlags, Input, InputFlags,
+    MultifragmentUpdate, Order, OrderFlags, OrderSupportExFlags, Pointer, VirtualChannel,
+    VirtualChannelFlags,
+};
+use ironrdp_pdu::rdp::headers::{
+    CompressionFlags, ShareControlHeader, ShareControlPdu, ShareDataHeader, ShareDataPdu,
+    StreamPriority,
+};
+use ironrdp_pdu::rdp::server_error_info::{
+    ErrorInfo, ProtocolIndependentCode, ServerSetErrorInfoPdu,
+};
+use ironrdp_pdu::rdp::vc::{ChannelControlFlags, ChannelPduHeader};
+use ironrdp_pdu::x224::{X224, X224Data};
+use ostena_crypto::tls::ServerConnection;
+use ostena_crypto::tls::target::testing::{
+    KeyKind, TargetIdentity, Versions, self_signed, server_config,
+};
+use ostena_rdp::channels::{DRDYNVC, Declared};
+use ostena_rdp::credssp::ts_request_size;
+
+/// The account the target accepts.
+pub const USER: &str = "admin";
+/// Its password.
+pub const PASSWORD: &str = "correct horse battery staple";
+
+/// How the target misbehaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Misbehave {
+    /// A conforming target.
+    None,
+    /// Offers TLS only, no NLA.
+    NoNla,
+    /// Refuses the user after CredSSP (early user authorization).
+    AccessDenied,
+    /// Announces CredSSP version `n` in its answers.
+    CredSspVersion(u8),
+    /// Answers the licensing with `ERR_INVALID_CLIENT`.
+    LicenseError,
+}
+
+/// What the scripted session does once connected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Script {
+    /// Error information `LogoffByUser`, then disconnection.
+    Logoff,
+    /// Auto-Detect requests (round trip, bandwidth, unknown), then logoff.
+    AutoDetect,
+    /// Error information with a failure code, then disconnection.
+    ServerError,
+    /// Error information with a failure code and the TLS close
+    /// notification in one write, without disconnection PDU.
+    ServerErrorThenClose,
+    /// Waits for the client to disconnect.
+    WaitClient,
+    /// Logon notification for session [`LOGON_SESSION`] (Save Session
+    /// Info PDU), then waits for the client to disconnect.
+    LogonThenWait,
+    /// Opens the graphics pipeline on `drdynvc`, sends [`GRAPHICS_FRAMES`]
+    /// `AVC420` frames, each after the acknowledgement of the previous
+    /// one, counts the inputs, then logs off.
+    Graphics,
+    /// Offers `drdynvc` and `cliprdr`; on `cliprdr`, Monitor Ready, then
+    /// copies [`TARGET_TEXT`] (text and an image), serves it when asked,
+    /// pastes what the client offers ([`Options::clipboard_paste`]), and
+    /// logs off at the first fast-path input.
+    Clipboard,
+}
+
+/// The text the clipboard script copies on the target.
+pub const TARGET_TEXT: &str = "Get-Service | Where Status -eq 'Running' ✓";
+
+/// Frames the graphics script sends.
+pub const GRAPHICS_FRAMES: u32 = 3;
+
+/// The identifier of the graphics dynamic channel of the target.
+pub const GFX_CHANNEL: u32 = 5;
+
+/// The session the target names in its logon notification.
+pub const LOGON_SESSION: u32 = 7;
+
+/// Options of the target.
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    /// Misbehaviour.
+    pub misbehave: Misbehave,
+    /// Session script.
+    pub script: Script,
+    /// Announce `RESTRICTED_ADMIN_MODE_SUPPORTED`.
+    pub restricted_admin: bool,
+    /// The clipboard script waits for a text of the client to paste before
+    /// it logs off.
+    pub clipboard_paste: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            misbehave: Misbehave::None,
+            script: Script::Logoff,
+            restricted_admin: false,
+            clipboard_paste: false,
+        }
+    }
+}
+
+/// What the target saw.
+#[derive(Debug, Default)]
+pub struct Seen {
+    /// The X.224 Connection Request, raw.
+    pub connection_request: Vec<u8>,
+    /// The protocols requested.
+    pub requested_protocols: u32,
+    /// The early capability flags of the Connect Initial.
+    pub early_capabilities: Option<ClientEarlyCapabilityFlags>,
+    /// The client name in the Connect Initial.
+    pub client_name: String,
+    /// CredSSP finished.
+    pub credssp_done: bool,
+    /// Bytes received after TLS, before the end of CredSSP.
+    pub credssp_bytes: usize,
+    /// Reached the end of the sequence.
+    pub accepted: bool,
+    /// Auto-Detect responses received.
+    pub autodetect_responses: Vec<AutoDetectResponse>,
+    /// Why the target stopped, if early.
+    pub error: Option<String>,
+    /// Every PDU the target wrote, in clear (seeds of the fuzz corpora).
+    pub sent: Vec<Vec<u8>>,
+    /// Index in `sent` of the first PDU of the session (after activation).
+    pub session_start: Option<usize>,
+    /// The capability sets the client advertised on the graphics channel.
+    pub graphics_advertised: Vec<u32>,
+    /// Frame acknowledgements received, by frame.
+    pub frame_acks: Vec<u32>,
+    /// Fast-path input frames received.
+    pub fast_path_inputs: Vec<Vec<u8>>,
+    /// The client joined `cliprdr`.
+    pub cliprdr_joined: bool,
+    /// The general capability flags of the client on `cliprdr`.
+    pub clipboard_caps: Option<u32>,
+    /// The formats of each Format List of the client.
+    pub clipboard_offers: Vec<Vec<u32>>,
+    /// The formats the client requested from the target.
+    pub clipboard_requests: Vec<u32>,
+    /// The text the target pasted from the client.
+    pub clipboard_pasted: Option<String>,
+}
+
+/// A running target.
+pub struct Target {
+    /// Its address.
+    pub addr: SocketAddr,
+    /// Its identity (certificate and key).
+    pub identity: Arc<TargetIdentity>,
+    handle: JoinHandle<Seen>,
+}
+
+impl Target {
+    /// Starts a target with a fresh self-signed RSA 2048 certificate.
+    pub fn start(options: Options) -> Self {
+        let identity = Arc::new(self_signed(KeyKind::Rsa2048, "target.example.test").unwrap());
+        Self::start_with(options, identity)
+    }
+
+    /// Starts a target presenting `identity`.
+    pub fn start_with(options: Options, identity: Arc<TargetIdentity>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let id = identity.clone();
+        let handle = std::thread::spawn(move || {
+            let mut seen = Seen::default();
+            let Ok((tcp, _)) = listener.accept() else {
+                seen.error = Some("accept".into());
+                return seen;
+            };
+            tcp.set_read_timeout(Some(Duration::from_secs(20))).ok();
+            let mut stream = Stream {
+                tcp,
+                tls: None,
+                pending: Vec::new(),
+                received: 0,
+                sent: Vec::new(),
+            };
+            if let Err(e) = serve(&mut stream, options, &id, &mut seen) {
+                seen.error = Some(e);
+            }
+            seen.sent = stream.sent;
+            seen
+        });
+        Self {
+            addr,
+            identity,
+            handle,
+        }
+    }
+
+    /// Its certificate fingerprint.
+    pub fn fingerprint(&self) -> [u8; 32] {
+        self.identity.fingerprint()
+    }
+
+    /// Waits for the target to stop.
+    pub fn join(self) -> Seen {
+        self.handle.join().unwrap()
+    }
+}
+
+/// Blocking byte stream, TCP then TLS.
+struct Stream {
+    tcp: TcpStream,
+    tls: Option<ServerConnection>,
+    pending: Vec<u8>,
+    received: usize,
+    sent: Vec<Vec<u8>>,
+}
+
+impl Stream {
+    fn fill(&mut self) -> io::Result<()> {
+        let mut buf = [0u8; 16 * 1024];
+        match &mut self.tls {
+            None => {
+                let n = self.tcp.read(&mut buf)?;
+                if n == 0 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                self.received += n;
+                self.pending.extend_from_slice(&buf[..n]);
+            }
+            Some(tls) => loop {
+                match tls.reader().read(&mut buf) {
+                    Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                    Ok(n) => {
+                        self.received += n;
+                        self.pending.extend_from_slice(&buf[..n]);
+                        return Ok(());
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(e) => return Err(e),
+                }
+                let (rd, _) = tls.complete_io(&mut self.tcp)?;
+                if rd == 0 && !tls.wants_read() {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+            },
+        }
+        Ok(())
+    }
+
+    fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
+        self.sent.push(data.to_vec());
+        match &mut self.tls {
+            None => self.tcp.write_all(data),
+            Some(tls) => {
+                tls.writer().write_all(data)?;
+                while tls.wants_write() {
+                    tls.write_tls(&mut self.tcp)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Writes `data` and the TLS close notification in one TCP write.
+    fn write_and_close(&mut self, data: &[u8]) -> io::Result<()> {
+        self.sent.push(data.to_vec());
+        let Some(tls) = &mut self.tls else {
+            return Err(io::ErrorKind::NotConnected.into());
+        };
+        tls.writer().write_all(data)?;
+        tls.send_close_notify();
+        let mut out = Vec::new();
+        while tls.wants_write() {
+            tls.write_tls(&mut out)?;
+        }
+        self.tcp.write_all(&out)?;
+        self.tcp.shutdown(std::net::Shutdown::Write)
+    }
+
+    /// Reads one PDU whose size `size` tells.
+    fn read(&mut self, size: impl Fn(&[u8]) -> Option<usize>) -> io::Result<Vec<u8>> {
+        loop {
+            if let Some(n) = size(&self.pending)
+                && self.pending.len() >= n
+            {
+                return Ok(self.pending.drain(..n).collect());
+            }
+            self.fill()?;
+        }
+    }
+
+    fn read_hinted(&mut self, hint: &dyn ironrdp_pdu::PduHint) -> io::Result<Vec<u8>> {
+        loop {
+            match hint.find_size(&self.pending).map_err(io::Error::other)? {
+                Some((matched, n)) if self.pending.len() >= n => {
+                    let pdu: Vec<u8> = self.pending.drain(..n).collect();
+                    if matched {
+                        return Ok(pdu);
+                    }
+                }
+                _ => self.fill()?,
+            }
+        }
+    }
+
+    fn read_frame(&mut self) -> io::Result<Vec<u8>> {
+        self.read(|b| ironrdp_pdu::find_size(b).ok().flatten().map(|i| i.length))
+    }
+}
+
+fn capabilities(size: DesktopSize) -> Vec<CapabilitySet> {
+    vec![
+        CapabilitySet::General(General {
+            extra_flags: GeneralExtraFlags::FASTPATH_OUTPUT_SUPPORTED,
+            ..General::default()
+        }),
+        CapabilitySet::Bitmap(Bitmap {
+            pref_bits_per_pix: 32,
+            desktop_width: size.width,
+            desktop_height: size.height,
+            desktop_resize_flag: true,
+            drawing_flags: BitmapDrawingFlags::empty(),
+        }),
+        CapabilitySet::Order(Order::new(
+            OrderFlags::empty(),
+            OrderSupportExFlags::empty(),
+            2048,
+            224,
+        )),
+        CapabilitySet::Pointer(Pointer {
+            color_pointer_cache_size: 2048,
+            pointer_cache_size: 2048,
+        }),
+        CapabilitySet::Input(Input {
+            input_flags: InputFlags::SCANCODES | InputFlags::FASTPATH_INPUT | InputFlags::UNICODE,
+            keyboard_layout: 0,
+            keyboard_type: None,
+            keyboard_subtype: 0,
+            keyboard_function_key: 12,
+            keyboard_ime_filename: String::new(),
+        }),
+        CapabilitySet::VirtualChannel(VirtualChannel {
+            flags: VirtualChannelFlags::NO_COMPRESSION,
+            chunk_size: None,
+        }),
+        CapabilitySet::MultiFragmentUpdate(MultifragmentUpdate {
+            max_request_size: 8 * 1024 * 1024,
+        }),
+    ]
+}
+
+/// The single account of the target.
+struct Accounts;
+
+impl CredentialsProxy for Accounts {
+    type AuthenticationData = AuthIdentity;
+
+    fn auth_data_by_user(&mut self, username: &Username) -> io::Result<AuthIdentity> {
+        if username.account_name() != USER {
+            return Err(io::Error::other("unknown user"));
+        }
+        Ok(AuthIdentity {
+            username: username.clone(),
+            password: PASSWORD.to_owned().into(),
+        })
+    }
+
+    fn auth_data(&mut self) -> io::Result<Vec<AuthIdentity>> {
+        Ok(vec![AuthIdentity {
+            username: Username::new(USER, None).map_err(io::Error::other)?,
+            password: PASSWORD.to_owned().into(),
+        }])
+    }
+}
+
+fn err(context: &str, e: impl std::fmt::Display) -> String {
+    format!("{context}: {e}")
+}
+
+/// Rewrites the server answers of CredSSP to announce `version`.
+fn patch_version(bytes: &mut [u8], version: u8) {
+    if let Some(i) = bytes.windows(4).position(|w| w == [0xa0, 0x03, 0x02, 0x01]) {
+        bytes[i + 4] = version;
+    }
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one scripted target, read top to bottom"
+)]
+fn serve(
+    stream: &mut Stream,
+    options: Options,
+    identity: &TargetIdentity,
+    seen: &mut Seen,
+) -> Result<(), String> {
+    let size = DesktopSize {
+        width: 1280,
+        height: 720,
+    };
+    let security = if options.misbehave == Misbehave::NoNla {
+        SecurityProtocol::SSL
+    } else {
+        SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX
+    };
+    let mut acceptor = Acceptor::new(security, size, capabilities(size), None);
+    if matches!(options.script, Script::Graphics | Script::Clipboard) {
+        assert!(acceptor.attach_dynamic_static_channel(Declared::new(DRDYNVC).unwrap()));
+    }
+    if options.script == Script::Clipboard {
+        assert!(
+            acceptor.attach_dynamic_static_channel(
+                Declared::new(ostena_rdp::cliprdr::CHANNEL).unwrap()
+            )
+        );
+    }
+    let mut buf = WriteBuf::new();
+
+    // X.224.
+    let request = stream
+        .read_hinted(&ironrdp_pdu::X224_HINT)
+        .map_err(|e| err("X.224", e))?;
+    seen.connection_request.clone_from(&request);
+    if let Ok(X224(r)) = decode::<X224<ConnectionRequest>>(&request) {
+        seen.requested_protocols = r.protocol.bits();
+    }
+    acceptor
+        .step(&request, None, &mut buf)
+        .map_err(|e| err("X.224", e))?;
+    buf.clear();
+    let confirm = acceptor.step_no_input(&mut buf);
+    let mut out = buf.filled().to_vec();
+    if options.restricted_admin
+        && let Ok(X224(ConnectionConfirm::Response { flags, protocol })) =
+            decode::<X224<ConnectionConfirm>>(&out)
+    {
+        out = encode_vec(&X224(ConnectionConfirm::Response {
+            flags: flags | ResponseFlags::RESTRICTED_ADMIN_MODE_SUPPORTED,
+            protocol,
+        }))
+        .unwrap();
+    }
+    stream.write_all(&out).map_err(|e| err("X.224", e))?;
+    let protocol = confirm.map_err(|e| err("confirmation", e)).and_then(|_| {
+        acceptor
+            .reached_security_upgrade()
+            .ok_or_else(|| "pas de TLS".to_owned())
+    })?;
+
+    // TLS.
+    let config = server_config(identity, Versions::Both).map_err(|e| err("TLS", e))?;
+    let mut tls = ServerConnection::new(config).map_err(|e| err("TLS", e))?;
+    while tls.is_handshaking() {
+        tls.complete_io(&mut stream.tcp)
+            .map_err(|e| err("TLS", e))?;
+    }
+    stream.tls = Some(tls);
+    acceptor.mark_security_upgrade_as_done();
+    let start = stream.received;
+
+    // CredSSP, NTLM.
+    let public_key = ostena_crypto::tls::target::subject_public_key(identity.certificate.as_ref())
+        .unwrap()
+        .to_vec();
+    let mut server = CredSspServer::new(
+        public_key,
+        Accounts,
+        ServerMode::Negotiate(NegotiateConfig {
+            protocol_config: Box::new(NtlmConfig::new("TARGET".to_owned())),
+            package_list: Some("!kerberos,ntlm".to_owned()),
+            client_computer_name: "TARGET".to_owned(),
+        }),
+    )
+    .map_err(|e| err("CredSSP", e))?;
+    let mut failed = None;
+    loop {
+        let pdu = stream
+            .read(|b| ts_request_size(b).ok().flatten())
+            .map_err(|e| err("TSRequest", e))?;
+        let request = TsRequest::from_buffer(&pdu).map_err(|e| err("TSRequest", e))?;
+        let result = match server.process(request).start() {
+            GeneratorState::Completed(r) => r,
+            GeneratorState::Suspended(_) => {
+                return Err("CredSSP serveur : requête réseau inattendue".into());
+            }
+        };
+        let (answer, done) = match result {
+            Ok(ServerState::ReplyNeeded(ts)) => (Some(ts), false),
+            Ok(ServerState::Finished(_)) => (None, true),
+            Err(e) => {
+                failed = Some(format!("CredSSP: {:?}", e.error));
+                (e.ts_request.map(|t| *t), true)
+            }
+        };
+        if let Some(ts) = answer {
+            let mut bytes = Vec::new();
+            ts.encode_ts_request(&mut bytes)
+                .map_err(|e| err("TSRequest", e))?;
+            if let Misbehave::CredSspVersion(v) = options.misbehave {
+                patch_version(&mut bytes, v);
+            }
+            stream.write_all(&bytes).map_err(|e| err("CredSSP", e))?;
+        }
+        if done {
+            break;
+        }
+    }
+    seen.credssp_bytes = stream.received - start;
+    if protocol.contains(SecurityProtocol::HYBRID_EX) {
+        let result = if failed.is_some() || options.misbehave == Misbehave::AccessDenied {
+            EarlyUserAuthResult::AccessDenied
+        } else {
+            EarlyUserAuthResult::Success
+        };
+        buf.clear();
+        result.to_buffer(&mut buf).unwrap();
+        stream
+            .write_all(&buf.filled()[..4])
+            .map_err(|e| err("EUAR", e))?;
+    }
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    if options.misbehave == Misbehave::AccessDenied {
+        return Err("accès refusé (scénario)".into());
+    }
+    seen.credssp_done = true;
+    acceptor.mark_credssp_as_done();
+
+    // MCS, licences, capabilities, finalization.
+    let result = loop {
+        if let Some(result) = acceptor.get_result() {
+            break result;
+        }
+        buf.clear();
+        let licensing = acceptor.state().name() == "LicensingExchange";
+        let written = match acceptor.next_pdu_hint() {
+            Some(hint) => {
+                let pdu = stream.read_hinted(hint).map_err(|e| err("séquence", e))?;
+                if seen.early_capabilities.is_none()
+                    && let Ok(X224(data)) = decode::<X224<X224Data<'_>>>(&pdu)
+                    && let Ok(initial) = decode::<ConnectInitial>(data.data.as_ref())
+                {
+                    let blocks = initial.conference_create_request.gcc_blocks();
+                    seen.early_capabilities = blocks.core.optional_data.early_capability_flags;
+                    seen.client_name.clone_from(&blocks.core.client_name);
+                }
+                acceptor.step(&pdu, None, &mut buf)
+            }
+            None => acceptor.step_no_input(&mut buf),
+        }
+        .map_err(|e| err("séquence", e))?;
+        if let Some(n) = written.size() {
+            let mut out = buf.filled()[..n].to_vec();
+            if licensing && options.misbehave == Misbehave::LicenseError {
+                // ERR_INVALID_CLIENT, ST_TOTAL_ABORT: the last fields of
+                // the error message (code, transition, empty blob).
+                let len = out.len();
+                out[len - 12..len - 8].copy_from_slice(&8u32.to_le_bytes());
+                out[len - 8..len - 4].copy_from_slice(&1u32.to_le_bytes());
+                stream.write_all(&out).map_err(|e| err("licence", e))?;
+                // The client stops here.
+                let _ = stream.read_frame();
+                return Err("licence refusée (scénario)".into());
+            }
+            stream.write_all(&out).map_err(|e| err("séquence", e))?;
+        }
+    };
+    seen.accepted = true;
+    seen.session_start = Some(stream.sent.len());
+    let user = result.user_channel_id;
+    let io = result.io_channel_id;
+    let message = result.message_channel_id;
+
+    let send = |stream: &mut Stream, channel: u16, data: Vec<u8>| -> Result<(), String> {
+        let pdu = X224(McsMessage::SendDataIndication(SendDataIndication {
+            initiator_id: user,
+            channel_id: channel,
+            user_data: Cow::Owned(data),
+        }));
+        stream
+            .write_all(&encode_vec(&pdu).unwrap())
+            .map_err(|e| err("envoi", e))
+    };
+    let error_info = |code: ProtocolIndependentCode| {
+        encode_vec(&ShareControlHeader {
+            share_control_pdu: ShareControlPdu::Data(ShareDataHeader {
+                share_data_pdu: ShareDataPdu::ServerSetErrorInfo(ServerSetErrorInfoPdu(
+                    ErrorInfo::ProtocolIndependentCode(code),
+                )),
+                stream_priority: StreamPriority::Undefined,
+                compression_flags: CompressionFlags::empty(),
+                compression_type: ironrdp_pdu::rdp::client_info::CompressionType::K8,
+            }),
+            pdu_source: user,
+            share_id: 0,
+        })
+        .unwrap()
+    };
+    let ultimatum = || {
+        encode_vec(&X224(McsMessage::DisconnectProviderUltimatum(
+            ironrdp_pdu::mcs::DisconnectProviderUltimatum::from_reason(
+                ironrdp_pdu::mcs::DisconnectReason::ProviderInitiated,
+            ),
+        )))
+        .unwrap()
+    };
+
+    match options.script {
+        Script::Graphics => {
+            let drdynvc = ostena_rdp::channels::StaticChannels::from_set(&result.static_channels)
+                .id_of(DRDYNVC)
+                .ok_or("drdynvc non joint")?;
+            graphics(stream, seen, user, drdynvc)?;
+            send(
+                stream,
+                io,
+                error_info(ProtocolIndependentCode::LogoffByUser),
+            )?;
+            stream.write_all(&ultimatum()).map_err(|e| err("fin", e))?;
+        }
+        Script::Clipboard => {
+            let cliprdr = ostena_rdp::channels::StaticChannels::from_set(&result.static_channels)
+                .id_of(ostena_rdp::cliprdr::CHANNEL);
+            seen.cliprdr_joined = cliprdr.is_some();
+            match cliprdr {
+                Some(id) => clipboard(stream, seen, user, id, options.clipboard_paste)?,
+                None => wait_input(stream, seen)?,
+            }
+            send(
+                stream,
+                io,
+                error_info(ProtocolIndependentCode::LogoffByUser),
+            )?;
+            stream.write_all(&ultimatum()).map_err(|e| err("fin", e))?;
+        }
+        Script::WaitClient => {
+            while stream.read_frame().is_ok() {}
+            return Ok(());
+        }
+        Script::LogonThenWait => {
+            use ironrdp_pdu::rdp::session_info::{
+                InfoData, InfoType, LogonInfo, LogonInfoVersion2, SaveSessionInfoPdu,
+            };
+            let logon = encode_vec(&ShareControlHeader {
+                share_control_pdu: ShareControlPdu::Data(ShareDataHeader {
+                    share_data_pdu: ShareDataPdu::SaveSessionInfo(SaveSessionInfoPdu {
+                        info_type: InfoType::LogonLong,
+                        info_data: InfoData::LogonInfoV2(LogonInfoVersion2 {
+                            logon_info: LogonInfo {
+                                session_id: LOGON_SESSION,
+                                user_name: USER.into(),
+                                domain_name: String::new(),
+                            },
+                        }),
+                    }),
+                    stream_priority: StreamPriority::Undefined,
+                    compression_flags: CompressionFlags::empty(),
+                    compression_type: ironrdp_pdu::rdp::client_info::CompressionType::K8,
+                }),
+                pdu_source: user,
+                share_id: 0,
+            })
+            .unwrap();
+            send(stream, io, logon)?;
+            while stream.read_frame().is_ok() {}
+            return Ok(());
+        }
+        Script::AutoDetect => {
+            let channel = message.ok_or("pas de canal de messages")?;
+            let requests = [
+                AutoDetectRequest::RttRequest {
+                    sequence_number: 1,
+                    request_type: RTT_REQUEST_CONTINUOUS,
+                },
+                AutoDetectRequest::BandwidthMeasureStart {
+                    sequence_number: 2,
+                    request_type: BW_START_RELIABLE_UDP,
+                },
+                AutoDetectRequest::BandwidthMeasureStop {
+                    sequence_number: 3,
+                    request_type: BW_STOP_RELIABLE_UDP,
+                    payload: Some(vec![0x5a; 1024]),
+                },
+                // Lossy UDP: not on this transport, ignored by the client.
+                AutoDetectRequest::BandwidthMeasureStart {
+                    sequence_number: 4,
+                    request_type: BW_START_LOSSY_UDP,
+                },
+                AutoDetectRequest::RttRequest {
+                    sequence_number: 5,
+                    request_type: RTT_REQUEST_CONTINUOUS,
+                },
+            ];
+            for request in requests {
+                send(
+                    stream,
+                    channel,
+                    encode_vec(&AutoDetectReqPdu::new(request)).unwrap(),
+                )?;
+            }
+            // An undecodable request: ignored, never fatal.
+            send(
+                stream,
+                channel,
+                vec![0x00, 0x10, 0x00, 0x00, 0x06, 0x00, 0x09, 0x00, 0xff, 0xff],
+            )?;
+            while seen.autodetect_responses.len() < 3 {
+                let frame = stream.read_frame().map_err(|e| err("réponses", e))?;
+                let Ok(X224(McsMessage::SendDataRequest(data))) =
+                    decode::<X224<McsMessage<'_>>>(&frame)
+                else {
+                    continue;
+                };
+                if data.channel_id == channel
+                    && let Ok(rsp) = decode::<AutoDetectRspPdu>(data.user_data.as_ref())
+                {
+                    seen.autodetect_responses.push(rsp.response);
+                }
+            }
+            send(
+                stream,
+                io,
+                error_info(ProtocolIndependentCode::LogoffByUser),
+            )?;
+            stream.write_all(&ultimatum()).map_err(|e| err("fin", e))?;
+        }
+        Script::Logoff => {
+            send(
+                stream,
+                io,
+                error_info(ProtocolIndependentCode::LogoffByUser),
+            )?;
+            stream.write_all(&ultimatum()).map_err(|e| err("fin", e))?;
+        }
+        Script::ServerError => {
+            send(stream, io, error_info(ProtocolIndependentCode::OutOfMemory))?;
+            stream.write_all(&ultimatum()).map_err(|e| err("fin", e))?;
+        }
+        Script::ServerErrorThenClose => {
+            let pdu = X224(McsMessage::SendDataIndication(SendDataIndication {
+                initiator_id: user,
+                channel_id: io,
+                user_data: Cow::Owned(error_info(ProtocolIndependentCode::OutOfMemory)),
+            }));
+            stream
+                .write_and_close(&encode_vec(&pdu).unwrap())
+                .map_err(|e| err("fin", e))?;
+        }
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    Ok(())
+}
+
+/// The graphics script ([`Script::Graphics`]).
+fn graphics(stream: &mut Stream, seen: &mut Seen, user: u16, drdynvc: u16) -> Result<(), String> {
+    use ironrdp_dvc::pdu::{
+        CapabilitiesRequestPdu, CapsVersion, CreateRequestPdu, DataPdu, DrdynvcClientPdu,
+        DrdynvcDataPdu, DrdynvcServerPdu,
+    };
+    use ironrdp_egfx::pdu::{CapabilitiesV81Flags, CapabilitySet, GfxPdu};
+    use ostena_rdp::testing::egfx::{avc420_wire, confirm, create, end, start, wrap};
+
+    let send = |stream: &mut Stream, pdu: &DrdynvcServerPdu| -> Result<(), String> {
+        let message = encode_vec(pdu).unwrap();
+        let mut chunk = encode_vec(&ChannelPduHeader {
+            length: u32::try_from(message.len()).unwrap(),
+            flags: ChannelControlFlags::FLAG_FIRST | ChannelControlFlags::FLAG_LAST,
+        })
+        .unwrap();
+        chunk.extend_from_slice(&message);
+        let frame = X224(McsMessage::SendDataIndication(SendDataIndication {
+            initiator_id: user,
+            channel_id: drdynvc,
+            user_data: Cow::Owned(chunk),
+        }));
+        stream
+            .write_all(&encode_vec(&frame).unwrap())
+            .map_err(|e| err("drdynvc", e))
+    };
+    // Reads until a graphics PDU of the client comes; counts inputs.
+    let next_gfx = |stream: &mut Stream, seen: &mut Seen| -> Result<GfxPdu, String> {
+        loop {
+            let frame = stream.read_frame().map_err(|e| err("drdynvc", e))?;
+            if frame.first().is_some_and(|b| b.trailing_zeros() >= 2) {
+                seen.fast_path_inputs.push(frame);
+                continue;
+            }
+            let Ok(X224(McsMessage::SendDataRequest(data))) =
+                decode::<X224<McsMessage<'_>>>(&frame)
+            else {
+                continue;
+            };
+            if data.channel_id != drdynvc || data.user_data.len() < 8 {
+                continue;
+            }
+            let pdu: DrdynvcClientPdu =
+                decode(&data.user_data[8..]).map_err(|e| err("drdynvc", e))?;
+            if let DrdynvcClientPdu::Data(DrdynvcDataPdu::Data(d)) = pdu {
+                return decode(d.data()).map_err(|e| err("EGFX", e));
+            }
+        }
+    };
+
+    send(
+        stream,
+        &DrdynvcServerPdu::Capabilities(CapabilitiesRequestPdu::new(CapsVersion::V2, Some([0; 4]))),
+    )?;
+    send(
+        stream,
+        &DrdynvcServerPdu::Create(CreateRequestPdu::new(
+            GFX_CHANNEL,
+            ironrdp_egfx::CHANNEL_NAME.into(),
+        )),
+    )?;
+    let GfxPdu::CapabilitiesAdvertise(advertise) = next_gfx(stream, seen)? else {
+        return Err("capacités graphiques attendues".into());
+    };
+    seen.graphics_advertised = advertise.0.iter().map(|s| s.version.0).collect();
+    let set = CapabilitySet::V8_1 {
+        flags: CapabilitiesV81Flags::SMALL_CACHE | CapabilitiesV81Flags::AVC420_ENABLED,
+    };
+    let data = |pdus: &[GfxPdu]| {
+        DrdynvcServerPdu::Data(DrdynvcDataPdu::Data(DataPdu::new(
+            GFX_CHANNEL,
+            wrap(pdus).0,
+        )))
+    };
+    send(stream, &data(&[confirm(&set), create(1, 64, 64)]))?;
+    for frame in 1..=GRAPHICS_FRAMES {
+        send(
+            stream,
+            &data(&[start(frame), avc420_wire(1, 64, 64), end(frame)]),
+        )?;
+        match next_gfx(stream, seen)? {
+            GfxPdu::FrameAcknowledge(ack) => seen.frame_acks.push(ack.frame_id),
+            other => return Err(format!("acquittement attendu : {other:?}")),
+        }
+    }
+    Ok(())
+}
+
+/// Whether `frame` is a fast-path input frame of the client.
+fn is_fast_path(frame: &[u8]) -> bool {
+    frame.first().is_some_and(|b| b.trailing_zeros() >= 2)
+}
+
+/// Reads until a fast-path input frame of the client.
+fn wait_input(stream: &mut Stream, seen: &mut Seen) -> Result<(), String> {
+    loop {
+        let frame = stream.read_frame().map_err(|e| err("entrée", e))?;
+        if is_fast_path(&frame) {
+            seen.fast_path_inputs.push(frame);
+            return Ok(());
+        }
+    }
+}
+
+/// Sends one clipboard PDU on channel `to.1`, from user `to.0`.
+fn cliprdr_send(
+    stream: &mut Stream,
+    to: (u16, u16),
+    pdu: &ironrdp_cliprdr::pdu::ClipboardPdu<'_>,
+) -> Result<(), String> {
+    let message = encode_vec(pdu).unwrap();
+    let mut chunk = encode_vec(&ChannelPduHeader {
+        length: u32::try_from(message.len()).unwrap(),
+        flags: ChannelControlFlags::FLAG_FIRST | ChannelControlFlags::FLAG_LAST,
+    })
+    .unwrap();
+    chunk.extend_from_slice(&message);
+    let frame = X224(McsMessage::SendDataIndication(SendDataIndication {
+        initiator_id: to.0,
+        channel_id: to.1,
+        user_data: Cow::Owned(chunk),
+    }));
+    stream
+        .write_all(&encode_vec(&frame).unwrap())
+        .map_err(|e| err("cliprdr", e))
+}
+
+/// The next complete clipboard message of the client on channel `id`, or
+/// a fast-path input (`None`).
+fn cliprdr_next(
+    stream: &mut Stream,
+    seen: &mut Seen,
+    id: u16,
+    pending: &mut Vec<u8>,
+) -> Result<Option<Vec<u8>>, String> {
+    loop {
+        let frame = stream.read_frame().map_err(|e| err("cliprdr", e))?;
+        if is_fast_path(&frame) {
+            seen.fast_path_inputs.push(frame);
+            return Ok(None);
+        }
+        let Ok(X224(McsMessage::SendDataRequest(data))) = decode::<X224<McsMessage<'_>>>(&frame)
+        else {
+            continue;
+        };
+        if data.channel_id != id || data.user_data.len() < 8 {
+            continue;
+        }
+        let header: ChannelPduHeader = decode(&data.user_data[..8]).unwrap();
+        pending.extend_from_slice(&data.user_data[8..]);
+        if header.flags.contains(ChannelControlFlags::FLAG_LAST) {
+            return Ok(Some(std::mem::take(pending)));
+        }
+    }
+}
+
+/// The format identifiers of a Format List.
+fn cliprdr_formats(list: &ironrdp_cliprdr::pdu::FormatList<'_>) -> Vec<u32> {
+    list.get_formats(true)
+        .unwrap()
+        .iter()
+        .map(|f| f.id().value())
+        .collect()
+}
+
+/// The clipboard script ([`Script::Clipboard`]) on channel `id`.
+fn clipboard(
+    stream: &mut Stream,
+    seen: &mut Seen,
+    user: u16,
+    id: u16,
+    paste: bool,
+) -> Result<(), String> {
+    use ironrdp_cliprdr::pdu::{
+        Capabilities, ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags,
+        ClipboardPdu, ClipboardProtocolVersion, FormatDataRequest, FormatDataResponse, FormatList,
+    };
+
+    let mut pending: Vec<u8> = Vec::new();
+
+    cliprdr_send(
+        stream,
+        (user, id),
+        &ClipboardPdu::Capabilities(Capabilities::new(
+            ClipboardProtocolVersion::V2,
+            ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES
+                | ClipboardGeneralCapabilityFlags::STREAM_FILECLIP_ENABLED,
+        )),
+    )?;
+    cliprdr_send(stream, (user, id), &ClipboardPdu::MonitorReady)?;
+    // The capabilities and the first Format List of the client; the input
+    // of the browser can come first (it does not wait for the clipboard).
+    let mut input = false;
+    loop {
+        let Some(message) = cliprdr_next(stream, seen, id, &mut pending)? else {
+            input = true;
+            continue;
+        };
+        match decode::<ClipboardPdu<'_>>(&message).map_err(|e| err("cliprdr", e))? {
+            ClipboardPdu::Capabilities(c) => seen.clipboard_caps = Some(c.flags().bits()),
+            ClipboardPdu::FormatList(list) => {
+                seen.clipboard_offers.push(cliprdr_formats(&list));
+                break;
+            }
+            other => return Err(format!("cliprdr inattendu : {other:?}")),
+        }
+    }
+    // The user copies on the target: text and an image.
+    let list = FormatList::new_unicode(
+        &[
+            ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT),
+            ClipboardFormat::new(ClipboardFormatId::CF_DIB),
+        ],
+        true,
+    )
+    .unwrap();
+    cliprdr_send(stream, (user, id), &ClipboardPdu::FormatList(list))?;
+    let mut pasted = !paste;
+    let mut acked = false;
+    let mut draining = false;
+    loop {
+        if input && pasted && acked && !draining {
+            // What the client wrote right after its acknowledgement (a
+            // data request) is read before the end.
+            stream
+                .tcp
+                .set_read_timeout(Some(Duration::from_millis(300)))
+                .map_err(|e| err("cliprdr", e))?;
+            draining = true;
+        }
+        let message = match cliprdr_next(stream, seen, id, &mut pending) {
+            Ok(Some(message)) => message,
+            Ok(None) => {
+                input = true;
+                continue;
+            }
+            Err(_) if draining => break,
+            Err(e) => return Err(e),
+        };
+        match decode::<ClipboardPdu<'_>>(&message).map_err(|e| err("cliprdr", e))? {
+            ClipboardPdu::FormatListResponse(_) => acked = true,
+            ClipboardPdu::FormatDataRequest(r) => {
+                seen.clipboard_requests.push(r.format.value());
+                let data = ostena_rdp::cliprdr::encode_unicode_text(TARGET_TEXT);
+                cliprdr_send(
+                    stream,
+                    (user, id),
+                    &ClipboardPdu::FormatDataResponse(FormatDataResponse::new_data(data)),
+                )?;
+            }
+            ClipboardPdu::FormatList(list) => {
+                let offered = cliprdr_formats(&list);
+                seen.clipboard_offers.push(offered.clone());
+                cliprdr_send(
+                    stream,
+                    (user, id),
+                    &ClipboardPdu::FormatListResponse(ironrdp_cliprdr::pdu::FormatListResponse::Ok),
+                )?;
+                if offered.contains(&13) {
+                    // The user pastes on the target.
+                    cliprdr_send(
+                        stream,
+                        (user, id),
+                        &ClipboardPdu::FormatDataRequest(FormatDataRequest {
+                            format: ClipboardFormatId::CF_UNICODETEXT,
+                        }),
+                    )?;
+                }
+            }
+            ClipboardPdu::FormatDataResponse(r) if !r.is_error() => {
+                seen.clipboard_pasted = ostena_rdp::cliprdr::decode_unicode_text(r.data());
+                pasted = true;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The scope of the tests: the loopback allowed on `ports` (and on the
+/// SMB port of the session management, ADR-0026), resolved by the system.
+///
+/// # Panics
+///
+/// If the policy does not compile.
+pub fn scope(ports: &[u16]) -> ostena_scope::Scope<ostena_scope::SystemResolver> {
+    use ostena_common::config::Mode;
+    use ostena_common::config::scope::{AllowRuleSpec, FloorExceptionSpec, PolicySpec};
+    let mut allowed: Vec<String> = ports.iter().map(ToString::to_string).collect();
+    allowed.push(ostena_rdp::smb::PORT.to_string());
+    let spec = PolicySpec {
+        gateway_group: "rdp-tests".into(),
+        allow: vec![AllowRuleSpec {
+            label: None,
+            networks: vec!["127.0.0.0/8".into()],
+            ports: allowed,
+        }],
+        floor_exceptions: vec![FloorExceptionSpec {
+            network: "127.0.0.0/8".into(),
+            reason: "tests: cible sur la boucle locale".into(),
+        }],
+        ..PolicySpec::default()
+    };
+    let policy = ostena_scope::CompiledPolicy::compile(&spec, Mode::Development).unwrap();
+    ostena_scope::Scope::new(
+        Arc::new(policy),
+        ostena_scope::SharedLocalAddresses::new(ostena_scope::LocalAddresses::from_addrs([])),
+        ostena_scope::SystemResolver::new(Duration::from_secs(5), 4),
+    )
+}
+
+/// The loopback allowed on `port`, pinned by its address.
+///
+/// # Panics
+///
+/// If the address is refused.
+pub async fn loopback(port: u16) -> ostena_scope::PinnedTarget {
+    scope(&[port]).pin("127.0.0.1", port).await.unwrap()
+}

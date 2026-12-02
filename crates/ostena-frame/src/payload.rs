@@ -1,4 +1,4 @@
-//! Typed payloads of v1, read at fixed offsets without copying.
+//! Typed payloads of v1 and v2, read at fixed offsets without copying.
 //!
 //! No payload carries a secret or free text (ADR-0006): errors are codes, and
 //! user data (keys, clipboard, files) is wrapped in types whose `Debug` does
@@ -8,7 +8,10 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::error::{Code, FrameError};
-use crate::header::{FrameType, MAX_FRAGMENT};
+use crate::header::{FrameType, MAX_FRAGMENT, MAX_TERMINAL_INPUT};
+
+/// Largest terminal side, in characters (as the transcripts, ADR-0016).
+pub const MAX_TERMINAL_CELLS: u16 = 10_000;
 
 fn invalid(reason: &'static str) -> FrameError {
     FrameError::new(Code::InvalidField, reason)
@@ -260,21 +263,182 @@ pub enum ClipboardFormat {
     Png = 2,
 }
 
-/// Every v1 payload, borrowing the frame buffer.
+/// What the browser can decode, announced in its `Hello` (v2, ADR-0019
+/// section 5): the gateway derives the graphics capabilities it offers the
+/// target from it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DecoderCapabilities(u32);
+
+impl DecoderCapabilities {
+    /// H.264 4:2:0 through `WebCodecs` (RDP `AVC420`).
+    pub const AVC420: Self = Self(1);
+    /// Two H.264 decoders and the recombination of the chroma planes (RDP
+    /// `AVC444` and `AVC444v2`).
+    pub const AVC444: Self = Self(1 << 1);
+    /// Tile codecs decoded in WebAssembly (RDP Planar, `ClearCodec`, `RemoteFX`,
+    /// fills, copies, caches; interleaved RLE bitmaps).
+    pub const TILES: Self = Self(1 << 2);
+    /// Nothing.
+    pub const NONE: Self = Self(0);
+    const KNOWN: u32 = 0b111;
+
+    /// Parses a bit set; `None` for unknown bits.
+    pub const fn from_bits(bits: u32) -> Option<Self> {
+        if bits & !Self::KNOWN == 0 {
+            Some(Self(bits))
+        } else {
+            None
+        }
+    }
+
+    /// Raw bits.
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Whether every bit of `other` is set.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Both sets.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// The capabilities in both sets.
+    #[must_use]
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+}
+
+/// The functions of the right a session serves, announced by the gateway
+/// in its `HelloAck` (v2, RDP, ADR-0019 section 11): the browser uses its
+/// clipboard only for what they allow. The bits are those of the rights of
+/// the grant (ADR-0004).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionFunctions(u32);
+
+impl SessionFunctions {
+    /// Clipboard from the browser to the target (grant bit 0).
+    pub const CLIPBOARD_TO_TARGET: Self = Self(1);
+    /// Clipboard from the target to the browser (grant bit 1).
+    pub const CLIPBOARD_FROM_TARGET: Self = Self(1 << 1);
+    /// Nothing.
+    pub const NONE: Self = Self(0);
+    const KNOWN: u32 = 0b11;
+
+    /// Parses a bit set; `None` for unknown bits.
+    pub const fn from_bits(bits: u32) -> Option<Self> {
+        if bits & !Self::KNOWN == 0 {
+            Some(Self(bits))
+        } else {
+            None
+        }
+    }
+
+    /// Raw bits.
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Whether every bit of `other` is set.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Both sets.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// What a graphics message carries (v2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphicsKind {
+    /// One or more RDP EGFX PDUs ([MS-RDPEGFX] 2.2.2, each with its
+    /// `RDPGFX_HEADER`), decompressed and validated by the agent.
+    Egfx = 1,
+    /// An RDP bitmap update ([MS-RDPBCGR] 2.2.9.1.1.3.1.2, `TS_BITMAP_DATA`
+    /// rectangles), when the target does not use the graphics pipeline.
+    Bitmap = 2,
+}
+
+/// The acknowledgement of a decoded graphics frame (v2), re-encoded by the
+/// agent as the EGFX PDU of the same name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphicsAck {
+    /// `RDPGFX_FRAME_ACKNOWLEDGE_PDU` ([MS-RDPEGFX] 2.2.2.13).
+    Frame {
+        /// Frame identifier of the `StartFrame`.
+        frame_id: u32,
+        /// `queueDepth`: frames not yet decoded, or `0xFFFFFFFF` to suspend.
+        queue_depth: u32,
+        /// Frames decoded since the start.
+        total_decoded: u32,
+    },
+    /// `RDPGFX_QOE_FRAME_ACKNOWLEDGE_PDU` ([MS-RDPEGFX] 2.2.2.21).
+    Qoe {
+        /// Frame identifier.
+        frame_id: u32,
+        /// `timestamp`, in milliseconds.
+        timestamp: u32,
+        /// `timeDiffSE`, start to end of the decoding.
+        time_diff_se: u16,
+        /// `timeDiffEDR`, end of decoding to rendering.
+        time_diff_edr: u16,
+    },
+}
+
+/// The reasons of the `Close` that ends a terminal session (v2), from the
+/// gateway: the portal tells the user why.
+pub mod close_reason {
+    /// Closed by the user or by the target.
+    pub const CLOSED: u16 = 1;
+    /// The maximum length of the session was reached.
+    pub const EXPIRED: u16 = 2;
+    /// No input for the idle delay.
+    pub const IDLE: u16 = 3;
+    /// The login session or the right was revoked.
+    pub const REVOKED: u16 = 4;
+    /// The agent stopped.
+    pub const SHUTDOWN: u16 = 5;
+    /// An error, the loss of the transcript among them.
+    pub const ERROR: u16 = 6;
+    /// A frame was refused.
+    pub const REFUSED: u16 = 7;
+    /// The target could not be joined.
+    pub const UNREACHABLE: u16 = 8;
+}
+
+/// A terminal size, in characters (v2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalSize {
+    /// Columns, 1 to [`MAX_TERMINAL_CELLS`].
+    pub cols: u16,
+    /// Rows, 1 to [`MAX_TERMINAL_CELLS`].
+    pub rows: u16,
+}
+
+/// Every payload, borrowing the frame buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Payload<'a> {
     /// Supported versions (bit `v - 1` for version `v`) and capabilities.
     Hello {
         /// Version bit set.
         versions: u32,
-        /// Capability bit set (reserved, 0 in v1).
+        /// Capability bit set: the [`DecoderCapabilities`] bits (v2), 0
+        /// from a client of v1 only.
         capabilities: u32,
     },
     /// Chosen version.
     HelloAck {
         /// Version.
         version: u8,
-        /// Capability bit set (reserved, 0 in v1).
+        /// Capability bit set: the [`SessionFunctions`] bits (v2), 0 in v1.
         capabilities: u32,
     },
     /// Orderly close.
@@ -328,6 +492,15 @@ pub enum Payload<'a> {
     DisplaySize(Size),
     /// Size requested by the browser.
     ResizeRequest(Size),
+    /// Graphics message fragment (v2).
+    GraphicsPdu {
+        /// What the message carries; every fragment repeats it.
+        kind: GraphicsKind,
+        /// Data (1 to 16 KiB per fragment).
+        data: Opaque<'a>,
+    },
+    /// Acknowledgement of a decoded graphics frame (v2).
+    GraphicsAck(GraphicsAck),
     /// Available clipboard formats.
     ClipboardOffer(ClipboardFormats),
     /// Clipboard data fragment (may be empty: empty clipboard).
@@ -337,6 +510,9 @@ pub enum Payload<'a> {
         /// Data (0 to 16 KiB per fragment).
         data: Opaque<'a>,
     },
+    /// Clipboard text fragment (v2): UTF-8, checked once the message is
+    /// whole (a character may straddle two fragments).
+    ClipboardText(Opaque<'a>),
     /// File transfer announcement.
     FileOffer {
         /// Transfer identifier.
@@ -376,6 +552,15 @@ pub enum Payload<'a> {
         /// The session is recorded.
         recording: bool,
     },
+    /// Terminal input (v2): what the user typed or pasted, 1 byte to
+    /// 1 KiB per fragment. Not checked as UTF-8: a sequence may span two
+    /// fragments, and the target receives it as from an SSH client.
+    TerminalInput(Opaque<'a>),
+    /// Terminal output (v2): bytes from the target, 1 byte to 16 KiB per
+    /// fragment.
+    TerminalOutput(Opaque<'a>),
+    /// Terminal size asked by the browser (v2).
+    TerminalSize(TerminalSize),
 }
 
 /// Bounds-checked big-endian reader over a payload.
@@ -426,13 +611,16 @@ const fn fixed_len(t: FrameType) -> usize {
         | FrameType::Ack
         | FrameType::Resume
         | FrameType::Key => 8,
+        FrameType::GraphicsAck => 16,
         FrameType::Close
         | FrameType::Error
         | FrameType::ClipboardOffer
-        | FrameType::ObserverPresence => 4,
+        | FrameType::ObserverPresence
+        | FrameType::TerminalSize => 4,
         FrameType::Pointer | FrameType::Touch | FrameType::DisplayUpdate => 9,
         FrameType::DisplaySize | FrameType::ResizeRequest | FrameType::FileCancel => 6,
-        FrameType::ClipboardData => 1,
+        FrameType::ClipboardData | FrameType::GraphicsPdu => 1,
+        FrameType::TerminalInput | FrameType::TerminalOutput | FrameType::ClipboardText => 0,
         FrameType::FileOffer => 13,
         FrameType::FileChunk => 12,
         FrameType::FileEnd => 36,
@@ -470,6 +658,8 @@ impl<'a> Payload<'a> {
             Self::DisplayUpdate { .. } => FrameType::DisplayUpdate,
             Self::DisplaySize(_) => FrameType::DisplaySize,
             Self::ResizeRequest(_) => FrameType::ResizeRequest,
+            Self::GraphicsPdu { .. } => FrameType::GraphicsPdu,
+            Self::GraphicsAck(_) => FrameType::GraphicsAck,
             Self::ClipboardOffer(_) => FrameType::ClipboardOffer,
             Self::ClipboardData { .. } => FrameType::ClipboardData,
             Self::FileOffer { .. } => FrameType::FileOffer,
@@ -477,6 +667,10 @@ impl<'a> Payload<'a> {
             Self::FileEnd { .. } => FrameType::FileEnd,
             Self::FileCancel { .. } => FrameType::FileCancel,
             Self::ObserverPresence { .. } => FrameType::ObserverPresence,
+            Self::TerminalInput(_) => FrameType::TerminalInput,
+            Self::TerminalOutput(_) => FrameType::TerminalOutput,
+            Self::TerminalSize(_) => FrameType::TerminalSize,
+            Self::ClipboardText(_) => FrameType::ClipboardText,
         }
     }
 
@@ -497,8 +691,12 @@ impl<'a> Payload<'a> {
             t,
             FrameType::DisplayUpdate
                 | FrameType::ClipboardData
+                | FrameType::GraphicsPdu
                 | FrameType::FileOffer
                 | FrameType::FileChunk
+                | FrameType::TerminalInput
+                | FrameType::TerminalOutput
+                | FrameType::ClipboardText
         );
         if buf.len() < fixed || (!variable && buf.len() != fixed) {
             return Err(length("longueur de charge utile incorrecte pour le type"));
@@ -518,7 +716,7 @@ impl<'a> Payload<'a> {
                 if versions == 0 {
                     return Err(invalid("aucune version annoncée"));
                 }
-                reserved(capabilities == 0)?;
+                reserved(DecoderCapabilities::from_bits(capabilities).is_some())?;
                 Self::Hello {
                     versions,
                     capabilities,
@@ -528,10 +726,15 @@ impl<'a> Payload<'a> {
                 let version = r.u8();
                 reserved(r.u8() == 0 && r.u16() == 0)?;
                 let capabilities = r.u32();
-                reserved(capabilities == 0)?;
                 if version == 0 || version > 32 {
                     return Err(invalid("version retenue hors bornes"));
                 }
+                // The functions of the session exist from v2 on.
+                reserved(if version < 2 {
+                    capabilities == 0
+                } else {
+                    SessionFunctions::from_bits(capabilities).is_some()
+                })?;
                 Self::HelloAck {
                     version,
                     capabilities,
@@ -631,6 +834,42 @@ impl<'a> Payload<'a> {
             }
             FrameType::DisplaySize => Self::DisplaySize(size(&mut r)?),
             FrameType::ResizeRequest => Self::ResizeRequest(size(&mut r)?),
+            FrameType::GraphicsPdu => {
+                let kind = match r.u8() {
+                    1 => GraphicsKind::Egfx,
+                    2 => GraphicsKind::Bitmap,
+                    _ => return Err(invalid("type de message graphique inconnu")),
+                };
+                let data = r.rest();
+                if data.is_empty() || data.len() > MAX_FRAGMENT {
+                    return Err(length("données graphiques vides ou au-delà de 16 Kio"));
+                }
+                Self::GraphicsPdu {
+                    kind,
+                    data: Opaque(data),
+                }
+            }
+            FrameType::GraphicsAck => {
+                let kind = r.u8();
+                reserved(r.u8() == 0 && r.u16() == 0)?;
+                let frame_id = r.u32();
+                let (a, b) = (r.u32(), r.u32());
+                Self::GraphicsAck(match kind {
+                    1 => GraphicsAck::Frame {
+                        frame_id,
+                        queue_depth: a,
+                        total_decoded: b,
+                    },
+                    2 => GraphicsAck::Qoe {
+                        frame_id,
+                        timestamp: a,
+                        time_diff_se: u16::try_from(b >> 16).unwrap_or(u16::MAX),
+                        #[expect(clippy::cast_possible_truncation, reason = "low half")]
+                        time_diff_edr: b as u16,
+                    },
+                    _ => return Err(invalid("type d'acquittement graphique inconnu")),
+                })
+            }
             FrameType::ClipboardOffer => Self::ClipboardOffer(
                 ClipboardFormats::from_bits(r.u32())
                     .ok_or(invalid("format de presse-papiers inconnu"))?,
@@ -699,6 +938,38 @@ impl<'a> Payload<'a> {
                     recording: flags & 1 == 1,
                 }
             }
+            FrameType::TerminalInput => {
+                let data = r.rest();
+                if data.is_empty() || data.len() > MAX_TERMINAL_INPUT {
+                    return Err(length("entrée de terminal vide ou au-delà de 1 Kio"));
+                }
+                Self::TerminalInput(Opaque(data))
+            }
+            FrameType::TerminalOutput => {
+                let data = r.rest();
+                if data.is_empty() || data.len() > MAX_FRAGMENT {
+                    return Err(length("sortie de terminal vide ou au-delà de 16 Kio"));
+                }
+                Self::TerminalOutput(Opaque(data))
+            }
+            FrameType::TerminalSize => {
+                let size = TerminalSize {
+                    cols: r.u16(),
+                    rows: r.u16(),
+                };
+                let cells = 1..=MAX_TERMINAL_CELLS;
+                if !cells.contains(&size.cols) || !cells.contains(&size.rows) {
+                    return Err(invalid("taille de terminal hors bornes"));
+                }
+                Self::TerminalSize(size)
+            }
+            FrameType::ClipboardText => {
+                let data = r.rest();
+                if data.len() > MAX_FRAGMENT {
+                    return Err(length("texte de presse-papiers au-delà de 16 Kio"));
+                }
+                Self::ClipboardText(Opaque(data))
+            }
         })
     }
 
@@ -708,14 +979,19 @@ impl<'a> Payload<'a> {
         fixed_len(t)
             + match self {
                 Self::DisplayUpdate { data, .. }
+                | Self::GraphicsPdu { data, .. }
                 | Self::ClipboardData { data, .. }
-                | Self::FileChunk { data, .. } => data.len(),
+                | Self::FileChunk { data, .. }
+                | Self::TerminalInput(data)
+                | Self::TerminalOutput(data)
+                | Self::ClipboardText(data) => data.len(),
                 Self::FileOffer { name, .. } => name.as_str().len(),
                 _ => 0,
             }
     }
 
     /// Appends the encoded payload to `out`.
+    #[expect(clippy::too_many_lines, reason = "one arm per frame type")]
     pub fn write(&self, out: &mut Vec<u8>) {
         match *self {
             Self::Hello {
@@ -777,6 +1053,34 @@ impl<'a> Payload<'a> {
                     out.extend_from_slice(&v.to_be_bytes());
                 }
             }
+            Self::GraphicsPdu { kind, data } => {
+                out.push(kind as u8);
+                out.extend_from_slice(data.as_bytes());
+            }
+            Self::GraphicsAck(ack) => {
+                let (kind, frame_id, a, b) = match ack {
+                    GraphicsAck::Frame {
+                        frame_id,
+                        queue_depth,
+                        total_decoded,
+                    } => (1u8, frame_id, queue_depth, total_decoded),
+                    GraphicsAck::Qoe {
+                        frame_id,
+                        timestamp,
+                        time_diff_se,
+                        time_diff_edr,
+                    } => (
+                        2,
+                        frame_id,
+                        timestamp,
+                        u32::from(time_diff_se) << 16 | u32::from(time_diff_edr),
+                    ),
+                };
+                out.extend_from_slice(&[kind, 0, 0, 0]);
+                for v in [frame_id, a, b] {
+                    out.extend_from_slice(&v.to_be_bytes());
+                }
+            }
             Self::ClipboardOffer(f) => out.extend_from_slice(&f.bits().to_be_bytes()),
             Self::ClipboardData { format, data } => {
                 out.push(format as u8);
@@ -816,6 +1120,13 @@ impl<'a> Payload<'a> {
             } => {
                 out.extend_from_slice(&observers.to_be_bytes());
                 out.extend_from_slice(&[u8::from(recording), 0]);
+            }
+            Self::TerminalInput(data) | Self::TerminalOutput(data) | Self::ClipboardText(data) => {
+                out.extend_from_slice(data.as_bytes());
+            }
+            Self::TerminalSize(size) => {
+                out.extend_from_slice(&size.cols.to_be_bytes());
+                out.extend_from_slice(&size.rows.to_be_bytes());
             }
         }
     }
@@ -887,5 +1198,86 @@ mod tests {
         assert_eq!(format!("{key:?}"), "KeyInput([REDACTED])");
         let data = Opaque::new(b"hunter2");
         assert_eq!(format!("{data:?}"), "Opaque(7 octets)");
+        let typed = Payload::TerminalInput(Opaque::new(b"hunter2"));
+        assert_eq!(format!("{typed:?}"), "TerminalInput(Opaque(7 octets))");
+    }
+
+    #[test]
+    fn clipboard_text_and_session_functions() {
+        // Text up to 16 KiB per fragment, empty admitted (empty clipboard).
+        let text = Payload::parse(FrameType::ClipboardText, "é😀".as_bytes()).unwrap();
+        assert_eq!(text, Payload::ClipboardText(Opaque::new("é😀".as_bytes())));
+        assert!(Payload::parse(FrameType::ClipboardText, &[]).is_ok());
+        assert!(
+            Payload::parse(
+                FrameType::ClipboardText,
+                &alloc::vec![b'a'; MAX_FRAGMENT + 1]
+            )
+            .is_err()
+        );
+        let typed = Payload::ClipboardText(Opaque::new(b"P@ssw0rd"));
+        assert_eq!(format!("{typed:?}"), "ClipboardText(Opaque(8 octets))");
+        // HelloAck: the functions from v2 on, never an unknown bit, 0 in v1.
+        let ack = |version: u8, capabilities: u32| {
+            let mut b = alloc::vec![version, 0, 0, 0];
+            b.extend_from_slice(&capabilities.to_be_bytes());
+            Payload::parse(FrameType::HelloAck, &b).map(|p| match p {
+                Payload::HelloAck {
+                    version,
+                    capabilities,
+                } => (version, capabilities),
+                _ => (0, 0),
+            })
+        };
+        let both =
+            SessionFunctions::CLIPBOARD_TO_TARGET.union(SessionFunctions::CLIPBOARD_FROM_TARGET);
+        assert_eq!(ack(2, both.bits()).unwrap(), (2, 3));
+        assert_eq!(ack(2, 4).unwrap_err().code, Code::Reserved);
+        assert_eq!(ack(1, 1).unwrap_err().code, Code::Reserved);
+        assert!(ack(1, 0).is_ok());
+        assert!(both.contains(SessionFunctions::CLIPBOARD_FROM_TARGET));
+        assert!(!SessionFunctions::NONE.contains(SessionFunctions::CLIPBOARD_TO_TARGET));
+    }
+
+    #[test]
+    fn terminal_payloads() {
+        fn ok(t: FrameType, b: &[u8]) -> Payload<'_> {
+            Payload::parse(t, b).unwrap()
+        }
+        assert_eq!(
+            ok(FrameType::TerminalSize, &[0, 80, 0, 24]),
+            Payload::TerminalSize(TerminalSize { cols: 80, rows: 24 })
+        );
+        assert_eq!(
+            ok(FrameType::TerminalSize, &[0x27, 0x10, 0, 1]),
+            Payload::TerminalSize(TerminalSize {
+                cols: 10_000,
+                rows: 1
+            })
+        );
+        for bad in [[0, 0, 0, 24], [0, 80, 0, 0], [0x27, 0x11, 0, 24]] {
+            let e = Payload::parse(FrameType::TerminalSize, &bad).unwrap_err();
+            assert_eq!(e.code, Code::InvalidField);
+        }
+        assert_eq!(
+            Payload::parse(FrameType::TerminalSize, &[0, 80, 0])
+                .unwrap_err()
+                .code,
+            Code::Length
+        );
+        let input = [b'a'; MAX_TERMINAL_INPUT];
+        assert!(Payload::parse(FrameType::TerminalInput, &input).is_ok());
+        let output = [b'a'; MAX_FRAGMENT];
+        assert!(Payload::parse(FrameType::TerminalOutput, &output).is_ok());
+        for t in [FrameType::TerminalInput, FrameType::TerminalOutput] {
+            assert_eq!(Payload::parse(t, &[]).unwrap_err().code, Code::Length);
+        }
+        let mut out = Vec::new();
+        Payload::TerminalSize(TerminalSize {
+            cols: 132,
+            rows: 43,
+        })
+        .write(&mut out);
+        assert_eq!(out, [0, 132, 0, 43]);
     }
 }

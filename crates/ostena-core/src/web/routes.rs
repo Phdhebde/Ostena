@@ -1,0 +1,557 @@
+//! The static route table of the web listener (ADR-0020, § 2).
+//!
+//! [`ROUTES`] is at once the router and the list that the tests walk: the
+//! enumeration test checks every refusal on every route, and the `OpenAPI`
+//! test checks that `api/openapi.json` describes exactly these routes. A
+//! path is made of fixed segments and typed parameters (`{id}`, a
+//! canonical UUID), never a wildcard.
+
+use hyper::Method;
+use ostena_common::api::web::Role;
+use ostena_tunnel::Uuid;
+
+/// The methods of the API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verb {
+    /// `GET`, never an effect, but for the return of a provider
+    /// (`/api/v1/sso/oidc/callback`), which the provider sends as a
+    /// navigation.
+    Get,
+    /// `POST`.
+    Post,
+    /// `DELETE`.
+    Delete,
+}
+
+impl Verb {
+    /// The HTTP method.
+    pub fn method(self) -> Method {
+        match self {
+            Self::Get => Method::GET,
+            Self::Post => Method::POST,
+            Self::Delete => Method::DELETE,
+        }
+    }
+
+    /// Lower-case name, as in `OpenAPI`.
+    pub const fn openapi(self) -> &'static str {
+        match self {
+            Self::Get => "get",
+            Self::Post => "post",
+            Self::Delete => "delete",
+        }
+    }
+}
+
+/// Who may call a route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// Anyone: a closed list, checked by the tests.
+    Public,
+    /// A valid browser session.
+    Session,
+    /// A valid browser session whose user has the role.
+    Role(Role),
+}
+
+/// What a route does; the dispatch is a `match` on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handler {
+    /// The root of the portal.
+    Portal,
+    /// `204`, no body.
+    Health,
+    /// A CSP violation report, logged at a limited rate.
+    CspReport,
+    /// Opens a browser session (name, password, TOTP).
+    Login,
+    /// The current session.
+    WhoAmI,
+    /// Closes the current session.
+    Logout,
+    /// Both factors again: a new cookie value.
+    Reauthenticate,
+    /// Opens a browser session with a Kerberos ticket (`Negotiate`) and a
+    /// TOTP code.
+    Negotiate,
+    /// The `OpenAPI` document.
+    OpenApi,
+    /// The open login sessions.
+    ListLoginSessions,
+    /// Revokes a login session.
+    RevokeLoginSession,
+    /// Decides an access and issues a grant for the browser gateway.
+    Access,
+    /// The WebSocket of the browser gateway.
+    Gateway,
+    /// The identity providers of the login page.
+    Providers,
+    /// Starts a login at an OIDC provider.
+    OidcStart,
+    /// The return of an OIDC provider.
+    OidcCallback,
+    /// Starts a login at a SAML provider.
+    SamlStart,
+    /// The assertion consumer service (HTTP-POST binding).
+    SamlAcs,
+    /// A logout message posted by a SAML provider.
+    SamlLogout,
+    /// The return of the browser from the logout of a SAML provider.
+    SamlLogoutReturn,
+    /// A back-channel logout sent by an OIDC provider.
+    BackchannelLogout,
+    /// The second factor of a session opened by a provider.
+    SecondFactor,
+    /// A session opened by a provider authenticates again there.
+    SsoReauthenticate,
+    /// The options of a WebAuthn assertion, its challenge bound to the
+    /// browser.
+    WebAuthnChallenge,
+    /// The options of a WebAuthn registration.
+    WebAuthnCreation,
+    /// Registers a WebAuthn authenticator.
+    WebAuthnRegister,
+    /// The WebAuthn authenticators of the user.
+    WebAuthnList,
+    /// Removes a WebAuthn authenticator.
+    WebAuthnDisable,
+    /// The pending device authorization of a user code.
+    DeviceLookup,
+    /// Approves or denies a device authorization.
+    DeviceDecision,
+    /// The catalogue of the accesses of the user.
+    Catalog,
+    /// The sessions of the user.
+    AccessSessions,
+    /// The sealed recording of a session, for the player (ADR-0023).
+    Recording,
+    /// The minimal inventory, for its administration.
+    AdminInventory,
+    /// Adds a resource.
+    AdminAddResource,
+    /// Adds an account to a resource.
+    AdminAddAccount,
+    /// Creates a group of accounts.
+    AdminAddAccountGroup,
+    /// Adds an account to a group of accounts.
+    AdminAddMember,
+    /// Removes an account from a group of accounts.
+    AdminRemoveMember,
+}
+
+/// One route.
+#[derive(Debug, Clone, Copy)]
+pub struct Route {
+    /// Method.
+    pub method: Verb,
+    /// Path pattern, as written in the `OpenAPI` document.
+    pub path: &'static str,
+    /// Who may call it.
+    pub access: Access,
+    /// The CSRF checks apply to it when its method changes state: only the
+    /// CSP reports, sent by the browser itself, and the back-channel
+    /// logouts, sent by a provider and signed, are exempt.
+    pub csrf: bool,
+    /// It needs an authentication of less than five minutes (`WEB-E007`).
+    pub fresh: bool,
+    /// Largest body.
+    pub max_body: usize,
+    /// What it does.
+    pub handler: Handler,
+}
+
+const JSON: usize = ostena_common::api::web::MAX_BODY;
+
+const fn route(method: Verb, path: &'static str, access: Access, handler: Handler) -> Route {
+    Route {
+        method,
+        path,
+        access,
+        csrf: true,
+        fresh: false,
+        max_body: JSON,
+        handler,
+    }
+}
+
+/// Every route of the web listener.
+pub static ROUTES: &[Route] = &[
+    route(Verb::Get, "/", Access::Public, Handler::Portal),
+    route(Verb::Get, "/api/v1/health", Access::Public, Handler::Health),
+    Route {
+        csrf: false,
+        max_body: ostena_common::api::web::MAX_CSP_REPORT,
+        ..route(
+            Verb::Post,
+            "/api/v1/csp-report",
+            Access::Public,
+            Handler::CspReport,
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/session",
+        Access::Public,
+        Handler::Login,
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/session/negotiate",
+        Access::Public,
+        Handler::Negotiate,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/session",
+        Access::Session,
+        Handler::WhoAmI,
+    ),
+    route(
+        Verb::Delete,
+        "/api/v1/session",
+        Access::Session,
+        Handler::Logout,
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/session/reauthenticate",
+        Access::Session,
+        Handler::Reauthenticate,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/openapi.json",
+        Access::Session,
+        Handler::OpenApi,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/login-sessions",
+        Access::Role(Role::Admin),
+        Handler::ListLoginSessions,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Delete,
+            "/api/v1/login-sessions/{id}",
+            Access::Role(Role::Admin),
+            Handler::RevokeLoginSession,
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/access",
+        Access::Session,
+        Handler::Access,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/gateway",
+        Access::Session,
+        Handler::Gateway,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/sso/providers",
+        Access::Public,
+        Handler::Providers,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/sso/oidc/start",
+        Access::Public,
+        Handler::OidcStart,
+    ),
+    route(
+        Verb::Get,
+        crate::identity::oidc::CALLBACK_PATH,
+        Access::Public,
+        Handler::OidcCallback,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/sso/saml/start",
+        Access::Public,
+        Handler::SamlStart,
+    ),
+    Route {
+        csrf: false,
+        max_body: super::sso::MAX_SAML_BODY,
+        ..route(
+            Verb::Post,
+            crate::identity::saml::ACS_PATH,
+            Access::Public,
+            Handler::SamlAcs,
+        )
+    },
+    Route {
+        csrf: false,
+        max_body: super::sso::MAX_SAML_BODY,
+        ..route(
+            Verb::Post,
+            crate::identity::saml::SLO_PATH,
+            Access::Public,
+            Handler::SamlLogout,
+        )
+    },
+    route(
+        Verb::Get,
+        crate::identity::saml::SLO_PATH,
+        Access::Public,
+        Handler::SamlLogoutReturn,
+    ),
+    Route {
+        csrf: false,
+        max_body: super::sso::MAX_LOGOUT_BODY,
+        ..route(
+            Verb::Post,
+            "/api/v1/sso/oidc/backchannel-logout",
+            Access::Public,
+            Handler::BackchannelLogout,
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/session/second-factor",
+        Access::Session,
+        Handler::SecondFactor,
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/sso/reauthenticate",
+        Access::Session,
+        Handler::SsoReauthenticate,
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/webauthn/challenge",
+        Access::Public,
+        Handler::WebAuthnChallenge,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/webauthn/credentials",
+        Access::Session,
+        Handler::WebAuthnList,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/webauthn/credentials/challenge",
+            Access::Session,
+            Handler::WebAuthnCreation,
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/webauthn/credentials",
+            Access::Session,
+            Handler::WebAuthnRegister,
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Delete,
+            "/api/v1/webauthn/credentials/{id}",
+            Access::Session,
+            Handler::WebAuthnDisable,
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/device/lookup",
+        Access::Session,
+        Handler::DeviceLookup,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/device/decision",
+            Access::Session,
+            Handler::DeviceDecision,
+        )
+    },
+    route(
+        Verb::Get,
+        "/api/v1/catalog",
+        Access::Session,
+        Handler::Catalog,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/access-sessions",
+        Access::Session,
+        Handler::AccessSessions,
+    ),
+    // Of a session of the user, or of any session for the audit role: the
+    // backend decides, and answers 404 alike for a session it hides.
+    route(
+        Verb::Get,
+        "/api/v1/access-sessions/{id}/recording",
+        Access::Session,
+        Handler::Recording,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/inventory",
+        Access::Role(Role::Admin),
+        Handler::AdminInventory,
+    ),
+    // A change that grants needs an authentication of less than five
+    // minutes, as a revocation does; a removal only takes away.
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/resources",
+            Access::Role(Role::Admin),
+            Handler::AdminAddResource,
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/accounts",
+            Access::Role(Role::Admin),
+            Handler::AdminAddAccount,
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/account-groups",
+            Access::Role(Role::Admin),
+            Handler::AdminAddAccountGroup,
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/account-group-members",
+            Access::Role(Role::Admin),
+            Handler::AdminAddMember,
+        )
+    },
+    route(
+        Verb::Delete,
+        "/api/v1/admin/account-group-members",
+        Access::Role(Role::Admin),
+        Handler::AdminRemoveMember,
+    ),
+];
+
+/// The typed parameters of a matched path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Params {
+    /// `{id}`.
+    pub id: Option<Uuid>,
+}
+
+/// Matches `path` against `pattern`.
+fn matches(pattern: &str, path: &str) -> Option<Params> {
+    let mut params = Params::default();
+    let mut want = pattern.split('/');
+    let mut got = path.split('/');
+    loop {
+        match (want.next(), got.next()) {
+            (None, None) => return Some(params),
+            (Some("{id}"), Some(segment)) => {
+                // Canonical form only: one spelling per resource.
+                if !ostena_common::api::login::is_uuid(segment) {
+                    return None;
+                }
+                params.id = Some(Uuid::parse(segment)?);
+            }
+            (Some(a), Some(b)) if a == b => {}
+            _ => return None,
+        }
+    }
+}
+
+/// The route of `method` and `path`, with its parameters. `HEAD` is never
+/// routed: the API has no use for it.
+pub fn find(method: &Method, path: &str) -> Option<(&'static Route, Params)> {
+    ROUTES
+        .iter()
+        .filter(|r| r.method.method() == *method)
+        .find_map(|r| matches(r.path, path).map(|p| (r, p)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_are_matched_exactly() {
+        let id = "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70";
+        let (route, params) =
+            find(&Method::DELETE, &format!("/api/v1/login-sessions/{id}")).unwrap();
+        assert_eq!(route.handler, Handler::RevokeLoginSession);
+        assert_eq!(params.id, Uuid::parse(id));
+        for path in [
+            "/api/v1/login-sessions/0B8F4C1E-7A52-4D0E-9F3B-2C6D1A9E8F70",
+            "/api/v1/login-sessions/x",
+            "/api/v1/login-sessions/",
+            "/api/v1/login-sessions",
+        ] {
+            assert!(find(&Method::DELETE, path).is_none(), "{path}");
+        }
+        for path in [
+            "/api/v1/session/",
+            "/api/v1//session",
+            "/api/v1/session/x",
+            "/API/v1/session",
+        ] {
+            assert!(find(&Method::GET, path).is_none(), "{path}");
+        }
+        assert!(find(&Method::PUT, "/api/v1/session").is_none());
+        assert!(find(&Method::HEAD, "/api/v1/health").is_none());
+        assert_eq!(find(&Method::GET, "/").unwrap().0.handler, Handler::Portal);
+    }
+
+    #[test]
+    fn the_table_is_sound() {
+        for (i, r) in ROUTES.iter().enumerate() {
+            assert!(r.path.starts_with('/'), "{}", r.path);
+            // No two routes for one method and path.
+            assert!(
+                !ROUTES[..i]
+                    .iter()
+                    .any(|o| o.method == r.method && o.path == r.path),
+                "{:?} {}",
+                r.method,
+                r.path
+            );
+            // The CSRF exemption is a closed list.
+            assert!(
+                r.csrf
+                    || matches!(
+                        r.handler,
+                        Handler::CspReport
+                            | Handler::BackchannelLogout
+                            | Handler::SamlAcs
+                            | Handler::SamlLogout
+                    ),
+                "{}",
+                r.path
+            );
+            // A fresh authentication only makes sense with a session.
+            assert!(!r.fresh || r.access != Access::Public, "{}", r.path);
+            // Every route but the portal root is under /api/v1.
+            assert!(
+                r.path == "/" || r.path.starts_with("/api/v1/"),
+                "{}",
+                r.path
+            );
+        }
+    }
+}

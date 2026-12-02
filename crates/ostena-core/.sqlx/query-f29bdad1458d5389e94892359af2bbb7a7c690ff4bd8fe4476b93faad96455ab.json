@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE webauthn_credential SET disabled_at = now()\n             WHERE id = $1::text::uuid AND user_id = $2::text::uuid AND disabled_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f29bdad1458d5389e94892359af2bbb7a7c690ff4bd8fe4476b93faad96455ab"
+}

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::agent::path_rule;
+use super::identity::MIN_IDP_INITIATED_JUSTIFICATION;
 use super::validation::{Code, Violation};
 
 /// Default validity of an agent certificate, in days.
@@ -74,6 +75,47 @@ pub struct CoreConfig {
     /// started.
     #[serde(default)]
     pub login: Option<CoreLoginConfig>,
+    /// The web portal and its REST API (ADR-0020): absent, the web listener
+    /// is not started.
+    #[serde(default)]
+    pub web: Option<CoreWebConfig>,
+    /// Identity sources besides the local accounts (ADR-0021): absent,
+    /// only local accounts exist.
+    #[serde(default)]
+    pub identity: Option<super::identity::CoreIdentityConfig>,
+    /// The separate administration roles (ADR-0022).
+    #[serde(default)]
+    pub admin: CoreAdminConfig,
+}
+
+/// Shortest justification of `core.admin.allow_role_cumulation`, in
+/// characters, leading and trailing white space not counted.
+pub const MIN_ROLE_CUMULATION_JUSTIFICATION: usize = 20;
+
+/// `[core.admin]`: the separate administration roles (ADR-0022).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreAdminConfig {
+    /// One account may hold the audit role together with a role that
+    /// widens accesses (`admin`, `policy`). A weakening: in production it
+    /// needs [`Self::role_cumulation_justification`] (`CFG-P023`), and it is
+    /// logged at every start and at every use.
+    #[serde(default)]
+    pub allow_role_cumulation: bool,
+    /// Why the separation cannot be kept: at least
+    /// [`MIN_ROLE_CUMULATION_JUSTIFICATION`] characters.
+    #[serde(default)]
+    pub role_cumulation_justification: Option<String>,
+}
+
+impl CoreAdminConfig {
+    /// The justification, trimmed, if it is long enough.
+    pub fn justification(&self) -> Option<&str> {
+        self.role_cumulation_justification
+            .as_deref()
+            .map(str::trim)
+            .filter(|j| j.chars().count() >= MIN_ROLE_CUMULATION_JUSTIFICATION)
+    }
 }
 
 /// `[core.ssh]`: the SSH certificate authorities of the core (ADR-0014).
@@ -195,6 +237,118 @@ pub struct CoreLoginConfig {
     pub ssh_port: u16,
 }
 
+/// Default idle time before a browser session ends, in minutes.
+pub const DEFAULT_WEB_IDLE_MINUTES: u32 = 15;
+/// Default simultaneous connections to the web listener.
+pub const DEFAULT_WEB_MAX_CONNECTIONS: u32 = 256;
+/// Default simultaneous connections to the web listener from one source.
+pub const DEFAULT_WEB_CONNECTIONS_PER_SOURCE: u32 = 16;
+
+const fn default_web_idle_minutes() -> u32 {
+    DEFAULT_WEB_IDLE_MINUTES
+}
+
+const fn default_web_max_connections() -> u32 {
+    DEFAULT_WEB_MAX_CONNECTIONS
+}
+
+const fn default_web_connections_per_source() -> u32 {
+    DEFAULT_WEB_CONNECTIONS_PER_SOURCE
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+/// `[core.web]`: the web portal and its REST API (ADR-0020). It shares the
+/// credentials, the lockout and the attempt limiter of `[core.login]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreWebConfig {
+    /// Address of the web listener (HTTPS over TCP), e.g. `0.0.0.0:443`.
+    pub listen: SocketAddr,
+    /// The exact origin of the portal, as the browsers send it in `Origin`:
+    /// `https://<host>` or `https://<host>:<port>`, lower case, no path.
+    pub origin: String,
+    /// Longest browser session, 1 to 8 hours.
+    #[serde(default = "default_session_max_hours")]
+    pub session_max_hours: u32,
+    /// Inactivity before a browser session ends, 5 to 60 minutes.
+    #[serde(default = "default_web_idle_minutes")]
+    pub idle_minutes: u32,
+    /// A session is bound to the source that opened it (IPv4 address or
+    /// IPv6 /64); `false` is a weakening refused in production (`CFG-P018`).
+    #[serde(default = "default_true")]
+    pub bind_source: bool,
+    /// Also accept the classical `secp256r1` group, for browsers without a
+    /// hybrid group: a weakening refused in production (`CFG-P019`).
+    #[serde(default)]
+    pub tls_classic_fallback: bool,
+    /// Simultaneous connections, 1 to 4096.
+    #[serde(default = "default_web_max_connections")]
+    pub max_connections: u32,
+    /// Simultaneous connections from one source, 1 to 256.
+    #[serde(default = "default_web_connections_per_source")]
+    pub connections_per_source: u32,
+    /// Also admit the WebAuthn authenticators that only offer RS256
+    /// (COSE −257, such as some platform authenticators on a TPM): an
+    /// accepted deviation, logged at every start (`CFG-P025`, ADR-0009).
+    /// ES256 stays the preferred algorithm; EdDSA is refused.
+    #[serde(default)]
+    pub webauthn_rs256: bool,
+}
+
+/// Whether `origin` is `https://<host>[:<port>]`: a lower-case DNS name or
+/// IPv4 address (or a bracketed IPv6 address), an optional port from 1 to
+/// 65535, nothing else.
+pub fn is_web_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    let (host_ok, port) = if let Some(v6) = rest.strip_prefix('[') {
+        let Some((addr, after)) = v6.split_once(']') else {
+            return false;
+        };
+        let port = match after {
+            "" => None,
+            _ => match after.strip_prefix(':') {
+                Some(p) => Some(p),
+                None => return false,
+            },
+        };
+        let ok = addr.parse::<std::net::Ipv6Addr>().is_ok() && addr == addr.to_ascii_lowercase();
+        (ok, port)
+    } else {
+        let (host, port) = match rest.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (rest, None),
+        };
+        (is_dns_host(host), port)
+    };
+    let port_ok = port.is_none_or(|p| {
+        !p.starts_with('0')
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u16>().is_ok_and(|n| n > 0)
+    });
+    host_ok && port_ok
+}
+
+/// A lower-case DNS name or IPv4 address: labels of letters, digits and
+/// `-`, 1 to 63 bytes each, 253 in all.
+fn is_dns_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
 /// Default interval between two heads while the chain moves, seconds.
 pub const DEFAULT_HEAD_INTERVAL_SECS: u32 = 60;
 /// Default heartbeat: a head at least this often, even without change.
@@ -231,6 +385,113 @@ pub struct CoreAuditConfig {
     /// A head as soon as this many records are not covered, 1 to 100000.
     #[serde(default = "default_head_max_records")]
     pub head_max_records: u32,
+    /// Write-once storage of the sealed files (transcripts, recordings):
+    /// append only while written, immutable once sealed (ADR-0012,
+    /// « Stockage en ajout seul »).
+    #[serde(default)]
+    pub worm: WormSetting,
+    /// RFC 3161 time-stamps of the heads by an authority of the site
+    /// (ADR-0012); none without this section.
+    pub timestamping: Option<TimestampingConfig>,
+}
+
+/// Default interval between two time-stamps, seconds.
+pub const DEFAULT_TIMESTAMP_INTERVAL_SECS: u32 = 600;
+/// Default timeout of a time-stamp request, seconds.
+pub const DEFAULT_TIMESTAMP_TIMEOUT_SECS: u32 = 10;
+
+const fn default_timestamp_interval() -> u32 {
+    DEFAULT_TIMESTAMP_INTERVAL_SECS
+}
+
+const fn default_timestamp_timeout() -> u32 {
+    DEFAULT_TIMESTAMP_TIMEOUT_SECS
+}
+
+/// `[core.audit.timestamping]`: the time-stamping authority (RFC 3161
+/// over HTTP, section 3.4 of the RFC). The tokens are signed: their
+/// integrity does not rest on the transport, which carries only a hash.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimestampingConfig {
+    /// `http://host[:port]/path` of the authority.
+    pub url: String,
+    /// PEM file of the trusted certificates of the authority (its root or
+    /// intermediate), absolute.
+    pub ca: PathBuf,
+    /// A time-stamp of the last head at most this often, if it changed:
+    /// 60 to 86400 s.
+    #[serde(default = "default_timestamp_interval")]
+    pub interval_secs: u32,
+    /// Timeout of one request, 1 to 60 s.
+    #[serde(default = "default_timestamp_timeout")]
+    pub timeout_secs: u32,
+}
+
+/// Host, port and path of an `http://` URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpTarget {
+    /// Host name, IPv4 address, or IPv6 address without brackets.
+    pub host: String,
+    /// Port, 80 by default.
+    pub port: u16,
+    /// Path and query, `/` at least.
+    pub path: String,
+}
+
+impl TimestampingConfig {
+    /// The parsed `url`; `None` if it is not a plain `http://` URL with a
+    /// host (no user information, no fragment, no control character).
+    pub fn target(&self) -> Option<HttpTarget> {
+        let rest = self.url.strip_prefix("http://")?;
+        if rest.chars().any(|c| c.is_control() || c.is_whitespace()) || rest.contains(['@', '#']) {
+            return None;
+        }
+        let (authority, path) = match rest.find('/') {
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, "/"),
+        };
+        let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+            let (host, after) = v6.split_once(']')?;
+            host.parse::<std::net::Ipv6Addr>().ok()?;
+            (host, after.strip_prefix(':'))
+        } else {
+            match authority.split_once(':') {
+                Some((h, p)) => (h, Some(p)),
+                None => (authority, None),
+            }
+        };
+        let host_ok = !host.is_empty()
+            && host.len() <= 253
+            && (host.contains(':')
+                || host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'));
+        if !host_ok {
+            return None;
+        }
+        let port = match port {
+            None => 80,
+            Some(p) => p.parse::<u16>().ok().filter(|p| *p != 0)?,
+        };
+        Some(HttpTarget {
+            host: host.to_owned(),
+            port,
+            path: path.to_owned(),
+        })
+    }
+}
+
+/// `core.audit.worm`: the write-once storage of the sealed files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WormSetting {
+    /// Every sealed file is append only, then immutable; the core refuses
+    /// to start if its directory does not allow it.
+    #[default]
+    Required,
+    /// Read-only rights only (`CFG-P024`, refused in production).
+    Disabled,
 }
 
 /// Where a private key of the core is read.
@@ -255,8 +516,15 @@ pub struct DatabaseConfig {
     pub port: u16,
     /// Database name.
     pub name: String,
-    /// Role, which owns the schema; with `peer`, the service account name.
+    /// Login role of the service and of the administration commands; with
+    /// `peer`, the service account name. It only connects: its sessions
+    /// take the privileges of `ostena_app` (`SET ROLE`), never those of the
+    /// schema owner (ADR-0011).
     pub user: String,
+    /// Login role of `ostena core migrate`; with `peer`, the name of the
+    /// administration account. Its sessions take the role `ostena_owner`,
+    /// owner of the schema (ADR-0011).
+    pub migration_user: String,
     /// Connection pool size, 1 to 64.
     pub max_connections: u32,
     /// Connection timeout, 1 to 60 s.
@@ -272,12 +540,25 @@ impl Default for DatabaseConfig {
             port: 5432,
             name: "ostena".into(),
             user: "ostena".into(),
+            migration_user: "ostena_admin".into(),
             max_connections: DEFAULT_MAX_CONNECTIONS,
             connect_timeout_secs: 5,
             tcp: None,
         }
     }
 }
+
+/// The group roles of the core database (ADR-0011): the owner of the
+/// schema and the role of the service. Their names are fixed (the
+/// migrations grant to them); `user` and `migration_user` cannot take them.
+pub const GROUP_ROLES: [&str; 2] = [OWNER_ROLE, APP_ROLE];
+
+/// Owner of the schema: DDL, taken by `ostena core migrate` only.
+pub const OWNER_ROLE: &str = "ostena_owner";
+
+/// Role of the service and of the administration commands: the DML each
+/// table needs, insertion only on the audit chain.
+pub const APP_ROLE: &str = "ostena_app";
 
 /// A TCP connection to PostgreSQL, in clear text: development only.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -326,6 +607,13 @@ impl CoreConfig {
         }
         if let Some(login) = &self.login {
             keys.push(("core.login.totp_key", &login.totp_key));
+        }
+        if let Some(key) = self
+            .identity
+            .as_ref()
+            .and_then(|i| i.saml_signing_key.as_ref())
+        {
+            keys.push(("core.identity.saml_signing_key", key));
         }
         keys
     }
@@ -378,6 +666,33 @@ fn audit_bounds(audit: &CoreAuditConfig, out: &mut Vec<Violation>) {
         1,
         100_000,
     );
+    if let Some(ts) = &audit.timestamping {
+        if ts.target().is_none() {
+            out.push(Violation::new(
+                Code::CoreBounds,
+                format!(
+                    "core.audit.timestamping.url = « {} » : URL http://hôte[:port]/chemin \
+                     attendue (RFC 3161 sur HTTP ; le jeton est signé).",
+                    ts.url
+                ),
+            ));
+        }
+        path_rule(out, "core.audit.timestamping.ca", &ts.ca);
+        bounds(
+            out,
+            "core.audit.timestamping.interval_secs",
+            u64::from(ts.interval_secs),
+            60,
+            86_400,
+        );
+        bounds(
+            out,
+            "core.audit.timestamping.timeout_secs",
+            u64::from(ts.timeout_secs),
+            1,
+            60,
+        );
+    }
 }
 
 fn login_violation(out: &mut Vec<Violation>, message: String) {
@@ -477,6 +792,63 @@ fn login_rules(core: &CoreConfig, login: &CoreLoginConfig, out: &mut Vec<Violati
     }
 }
 
+fn web_violation(out: &mut Vec<Violation>, message: String) {
+    out.push(Violation::new(Code::CoreWeb, message));
+}
+
+/// Rules of `[core.web]` (`CFG-V019`).
+fn web_rules(core: &CoreConfig, web: &CoreWebConfig, out: &mut Vec<Violation>) {
+    match &core.login {
+        None => web_violation(
+            out,
+            "[core.web] exige [core.login] : la connexion au portail utilise les mêmes \
+             identifiants, le même verrouillage et la même clé des secrets TOTP."
+                .into(),
+        ),
+        Some(login) if login.listen == web.listen => web_violation(
+            out,
+            "core.web.listen doit différer de core.login.listen.".into(),
+        ),
+        Some(_) => {}
+    }
+    if web.listen == core.tunnel_listen || web.listen == core.enrollment_listen() {
+        web_violation(
+            out,
+            "core.web.listen doit différer de core.tunnel_listen et de \
+             core.enrollment_listen."
+                .into(),
+        );
+    }
+    if !is_web_origin(&web.origin) {
+        web_violation(
+            out,
+            format!(
+                "core.web.origin = « {} » : origine exacte attendue, https://<hôte> ou \
+                 https://<hôte>:<port>, en minuscules, sans chemin ni barre finale.",
+                web.origin.escape_debug()
+            ),
+        );
+    }
+    for (field, value, min, max) in [
+        ("core.web.session_max_hours", web.session_max_hours, 1, 8),
+        ("core.web.idle_minutes", web.idle_minutes, 5, 60),
+        ("core.web.max_connections", web.max_connections, 1, 4096),
+        (
+            "core.web.connections_per_source",
+            web.connections_per_source,
+            1,
+            256,
+        ),
+    ] {
+        if !(min..=max).contains(&value) {
+            web_violation(
+                out,
+                format!("{field} = {value} : attendu de {min} à {max}."),
+            );
+        }
+    }
+}
+
 /// The private keys of the core: their sources (`CFG-V008`, `CFG-V014`), one use each
 /// (`CFG-V016`), and the SSH section bounds (`CFG-V012`).
 fn key_rules(core: &CoreConfig, out: &mut Vec<Violation>) {
@@ -550,11 +922,18 @@ pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
     if let Some(login) = &core.login {
         login_rules(core, login, out);
     }
+    if let Some(web) = &core.web {
+        web_rules(core, web, out);
+    }
+    if let Some(identity) = &core.identity {
+        super::identity::rules(identity, core.web.is_some(), out);
+    }
     let db = &core.database;
     path_rule(out, "core.database.socket_dir", &db.socket_dir);
     for (field, value) in [
         ("core.database.name", &db.name),
         ("core.database.user", &db.user),
+        ("core.database.migration_user", &db.migration_user),
     ] {
         if !is_identifier(value) {
             out.push(Violation::new(
@@ -562,6 +941,21 @@ pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
                 format!(
                     "{field} = « {value} » : minuscules, chiffres et « _ » attendus \
                      (63 octets au plus, sans chiffre en tête)."
+                ),
+            ));
+        }
+    }
+    // The group roles of the schema (ADR-0011): never a login role.
+    for (field, value) in [
+        ("core.database.user", &db.user),
+        ("core.database.migration_user", &db.migration_user),
+    ] {
+        if GROUP_ROLES.contains(&value.as_str()) {
+            out.push(Violation::new(
+                Code::DatabaseIdentifier,
+                format!(
+                    "{field} = « {value} » : rôle de groupe réservé au schéma, pas un compte de \
+                     connexion."
                 ),
             ));
         }
@@ -600,9 +994,35 @@ pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
 }
 
 /// Production refusals of the core section that do not need the file
-/// system: `CFG-P014`, and `CFG-P012` once the waiver has ended (`now`, Unix
-/// seconds).
+/// system: `CFG-P014`, `CFG-P018`, `CFG-P019`, `CFG-P026`, and `CFG-P012`
+/// once the waiver has ended (`now`, Unix seconds).
 pub(crate) fn weakenings(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) {
+    if core.admin.allow_role_cumulation && core.admin.justification().is_none() {
+        out.push(Violation::new(
+            Code::RoleCumulation,
+            format!(
+                "core.admin.allow_role_cumulation = true sans \
+                 core.admin.role_cumulation_justification d'au moins \
+                 {MIN_ROLE_CUMULATION_JUSTIFICATION} caractères : un même compte pourrait \
+                 cumuler le rôle d'audit et un rôle qui élargit les accès (ADR-0022)."
+            ),
+        ));
+    }
+    for source in core.identity.iter().flat_map(|i| &i.saml) {
+        if source.allow_idp_initiated && source.justification().is_none() {
+            out.push(Violation::new(
+                Code::IdpInitiated,
+                format!(
+                    "core.identity.saml « {} » : allow_idp_initiated = true sans \
+                     idp_initiated_justification d'au moins {MIN_IDP_INITIATED_JUSTIFICATION} \
+                     caractères : une réponse qui ne répond à aucune demande du core serait \
+                     acceptée (pas de lien avec le navigateur, rejeu d'une assertion volée \
+                     jusqu'à son échéance).",
+                    source.name
+                ),
+            ));
+        }
+    }
     if core.database.tcp.is_some() {
         out.push(Violation::new(
             Code::DatabaseOverTcp,
@@ -613,12 +1033,52 @@ pub(crate) fn weakenings(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) 
     if now >= KEY_FILE_WAIVER_END {
         key_files(core, out);
     }
+    if core.audit.worm == WormSetting::Disabled {
+        out.push(Violation::new(
+            Code::WormDisabled,
+            "core.audit.worm = « disabled » : les transcripts et enregistrements scellés ne sont \
+             plus en ajout seul puis immuables ; le compte du service ou une erreur peut les \
+             tronquer, les réécrire ou les supprimer (la chaîne d'audit le révèle, sans l'empêcher).",
+        ));
+    }
+    if let Some(web) = &core.web {
+        if !web.bind_source {
+            out.push(Violation::new(
+                Code::WebSourceNotBound,
+                "core.web.bind_source = false : une session du portail n'est plus liée à la \
+                 source qui l'a ouverte ; un cookie volé servirait depuis un autre poste.",
+            ));
+        }
+        if web.tls_classic_fallback {
+            out.push(Violation::new(
+                Code::WebTlsClassic,
+                "core.web.tls_classic_fallback = true : un navigateur sans groupe hybride \
+                 négocie un échange de clés classique (secp256r1), sans protection \
+                 post-quantique (ADR-0009).",
+            ));
+        }
+    }
 }
 
 /// Weakenings tolerated in production and logged at every start:
-/// `CFG-P012` until 2027-04-30, `CFG-P015` (TOTP HMAC-SHA-1, accepted
-/// deviation of ADR-0009) without end.
+/// `CFG-P012` until 2027-04-30, `CFG-P015` (TOTP HMAC-SHA-1) and
+/// `CFG-P021` (TLS 1.2 towards a directory), accepted deviations of
+/// ADR-0009, without end, `CFG-P027` (SHA-1 Kerberos types of a realm),
+/// and `CFG-P023` (cumulation of administration roles) with its
+/// justification (ADR-0022).
 pub(crate) fn tolerated(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) {
+    if core.admin.allow_role_cumulation
+        && let Some(justification) = core.admin.justification()
+    {
+        out.push(Violation::new(
+            Code::RoleCumulation,
+            format!(
+                "core.admin.allow_role_cumulation = true : un même compte peut cumuler le rôle \
+                 d'audit et un rôle qui élargit les accès (ADR-0022) ; justification : « {} »",
+                justification.chars().take(200).collect::<String>()
+            ),
+        ));
+    }
     if now < KEY_FILE_WAIVER_END {
         key_files(core, out);
     }
@@ -633,6 +1093,110 @@ pub(crate) fn tolerated(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) {
              HMAC-SHA-1, écart accepté (ADR-0009) pour les applications d'authentification ; \
              « sha256 » le supprime.",
         ));
+    }
+    provider_waivers(core, out);
+    for realm in core.identity.iter().flat_map(|i| &i.kerberos) {
+        if !realm.require_sha2 {
+            out.push(Violation::new(
+                Code::KerberosSha1,
+                format!(
+                    "core.identity.kerberos « {} » ({}) : tickets aes256-cts-hmac-sha1-96 et \
+                     aes128-cts-hmac-sha1-96 admis (Active Directory, HMAC-SHA-1), écart \
+                     accepté (ADR-0009) ; chaque connexion en porte le type dans l'audit ; \
+                     require_sha2 = true le supprime. RC4 et DES restent refusés.",
+                    realm.realm, realm.service_principal
+                ),
+            ));
+        }
+    }
+    for source in core.identity.iter().flat_map(|i| &i.ldap) {
+        if source.tls_min_version == super::identity::DirectoryTlsVersion::Tls12 {
+            out.push(Violation::new(
+                Code::DirectoryTls12,
+                format!(
+                    "core.identity.ldap « {} » : tls_min_version = « 1.2 » : TLS 1.2 admis vers \
+                     les annuaires de cette source (ECDHE, AES-256-GCM, extended master \
+                     secret), écart accepté (ADR-0009) ; chaque connexion en TLS 1.2 est \
+                     journalisée.",
+                    source.name
+                ),
+            ));
+        }
+    }
+}
+
+/// The tolerated weakenings of the identity providers: TLS 1.2 towards
+/// their endpoints (`CFG-P021`), RSA assertions of the providers and of the
+/// WebAuthn authenticators (`CFG-P025`) and the justified flow initiated by
+/// a SAML provider (`CFG-P026`).
+fn provider_waivers(core: &CoreConfig, out: &mut Vec<Violation>) {
+    if core.web.as_ref().is_some_and(|w| w.webauthn_rs256) {
+        out.push(Violation::new(
+            Code::IdentityRsaAssertions,
+            "core.web.webauthn_rs256 = true : authentificateurs WebAuthn RS256 admis à côté \
+             d'ES256, écart accepté (ADR-0009, « Assertions des fournisseurs d'identité et des \
+             authentificateurs ») ; chaque authentificateur RSA enregistré est journalisé."
+                .to_owned(),
+        ));
+    }
+    for source in core.identity.iter().flat_map(|i| &i.saml) {
+        if !source.algorithms.iter().all(|a| a == "ES256") {
+            out.push(Violation::new(
+                Code::IdentityRsaAssertions,
+                format!(
+                    "core.identity.saml « {} » : algorithms admet RS256 : signatures XML en RSA \
+                     vérifiées pour ce fournisseur seul, écart accepté (ADR-0009, « Assertions \
+                     des fournisseurs d'identité ») ; chaque connexion signée en RSA est \
+                     journalisée.",
+                    source.name
+                ),
+            ));
+        }
+        if source.allow_idp_initiated
+            && let Some(justification) = source.justification()
+        {
+            out.push(Violation::new(
+                Code::IdpInitiated,
+                format!(
+                    "core.identity.saml « {} » : allow_idp_initiated = true : réponses non \
+                     sollicitées acceptées, chaque assertion une seule fois ; justification : \
+                     « {} »",
+                    source.name,
+                    justification.chars().take(200).collect::<String>()
+                ),
+            ));
+        }
+    }
+    for source in core.identity.iter().flat_map(|i| &i.oidc) {
+        if source.tls_min_version == super::identity::DirectoryTlsVersion::Tls12 {
+            out.push(Violation::new(
+                Code::DirectoryTls12,
+                format!(
+                    "core.identity.oidc « {} » : tls_min_version = « 1.2 » : TLS 1.2 admis vers \
+                     les points d'accès de ce fournisseur (ECDHE, AES-256-GCM, extended master \
+                     secret), écart accepté (ADR-0009).",
+                    source.name
+                ),
+            ));
+        }
+        let rsa: Vec<&str> = source
+            .algorithms
+            .iter()
+            .map(String::as_str)
+            .filter(|a| *a != "ES256")
+            .collect();
+        if !rsa.is_empty() {
+            out.push(Violation::new(
+                Code::IdentityRsaAssertions,
+                format!(
+                    "core.identity.oidc « {} » : algorithms admet {} : jetons signés en RSA \
+                     vérifiés pour ce fournisseur seul, écart accepté (ADR-0009, « Assertions des \
+                     fournisseurs d'identité ») ; chaque connexion signée en RSA est journalisée.",
+                    source.name,
+                    rsa.join(", ")
+                ),
+            ));
+        }
     }
 }
 

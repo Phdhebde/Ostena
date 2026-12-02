@@ -18,6 +18,8 @@ on:
   pull_request:
   push:
     branches: [main, dev]
+    # A version tag also publishes the container images (job docker-publish).
+    tags: ["v*"]
   merge_group:
   schedule:
     - cron: "0 3 * * 1"
@@ -99,9 +101,14 @@ jobs:
         with:
           tool: cargo-deny,cargo-cyclonedx
       - run: cargo fmt --all --check
+      - run: cargo fmt --manifest-path tools/wasm-bindgen/Cargo.toml --check
       - run: cargo xtask check-secrets
+      # The tests cited by the evidence of the M2 exit criteria exist.
+      - run: bash tests/docs/demo-m2-refs.sh
       - run: cargo deny --locked check
       - run: cargo deny --manifest-path fuzz/Cargo.toml --locked check
+      # The glue tool of ostena-web-client: its own lockfile (ADR-0020).
+      - run: cargo deny --manifest-path tools/wasm-bindgen/Cargo.toml --locked --config tools/wasm-bindgen/deny.toml check
       - run: cargo xtask sbom
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -139,14 +146,63 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      # ostena-frame is also the protocol core of the browser client.
-      - run: cargo build --locked --release -p ostena-frame --target wasm32-unknown-unknown
+      # The patched copy of sspi (third_party/sspi/OSTENA-PATCH.md, ADR-0019
+      # section 13): its regression tests, outside the workspace.
+      - run: cargo test --locked --manifest-path third_party/sspi/Cargo.toml --lib ostena_patch
+      # The protocol core of the browser client (ADR-0020): ostena-frame and
+      # its WebAssembly binding; their tests run natively above.
+      - run: cargo build --locked --release -p ostena-frame -p ostena-web-client --target wasm32-unknown-unknown
+      - run: cargo clippy --locked -p ostena-web-client --target wasm32-unknown-unknown -- -D warnings
       # Displayed only: no regression gate yet (ADR-0005). On dev and main.
       # The SSH latency benches run in their own job (bench-ssh).
       - if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           cargo bench --locked -p ostena-scope
           cargo bench --locked -p ostena-frame
+          cargo bench --locked -p ostena-policy
+
+  # The portal (ADR-0020, § 1): npm packages cached into vendor/npm/ and
+  # crates fetched while connected (cargo xtask vendor npm, cargo fetch),
+  # then built twice, offline, in two clean copies of the sources, the
+  # WebAssembly client and its glue tool included: the manifests must be
+  # identical byte for byte, and the budget holds (shown in the summary).
+  # The build goes to the release job as an artifact.
+  portal:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: portal/.node-version
+      - run: rustup toolchain install
+      - run: cargo xtask vendor npm
+      - run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path tools/wasm-bindgen/Cargo.toml
+      - name: Two offline builds in clean copies, compared
+        run: |
+          for copy in a b; do
+            dir="$RUNNER_TEMP/portal-$copy"
+            mkdir -p "$dir"
+            git ls-files -z | xargs -0 cp --parents -t "$dir"
+            cp -r vendor "$dir/vendor"
+            # No registry reachable: npm must take everything from vendor/npm.
+            (cd "$dir" && npm_config_registry=http://127.0.0.1:9/ cargo xtask portal --offline)
+          done
+          cmp "$RUNNER_TEMP/portal-a/portal/dist/manifest.json" "$RUNNER_TEMP/portal-b/portal/dist/manifest.json"
+          diff -r "$RUNNER_TEMP/portal-a/portal/dist" "$RUNNER_TEMP/portal-b/portal/dist"
+          (cd "$RUNNER_TEMP/portal-a/portal/dist" && sha256sum --check --quiet SHA256SUMS)
+          echo "Deux constructions hors ligne identiques : $(sha256sum "$RUNNER_TEMP/portal-a/portal/dist/SHA256SUMS")" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: portal-dist
+          path: ${{ runner.temp }}/portal-a/portal/dist/
+          retention-days: 7
 
   # SSH interoperability (ADR-0010): the OpenSSH client of the runner against
   # our server behind the pre-check (sessions, refusals, audit) and, with a
@@ -170,14 +226,18 @@ jobs:
         with:
           save-if: ${{ github.event_name != 'pull_request' }}
       - run: ssh -V
-      - run: cargo test --locked -p ostena-ssh --test interop --test gateway
+      # The transfer tests run the real sftp-server and rsync on the target
+      # side (OSTENA_REQUIRE_OPENSSH makes them mandatory).
+      - run: sudo apt-get install -y --no-install-recommends openssh-sftp-server rsync
+      - run: cargo test --locked -p ostena-ssh --test interop --test gateway --test transfers --test algorithms
         env:
           OSTENA_REQUIRE_OPENSSH: "1"
       - run: bash tests/ssh/debian12-target.sh
       - run: bash tests/ssh/native-e2e.sh
 
   # The core against PostgreSQL 16 as in production (ADR-0011): Unix socket,
-  # `peer` authentication, a role named after the runner account. Tests that
+  # `peer` authentication, a role named after the runner account, allowed to
+  # create the roles of the core (ostena_owner, ostena_app). Tests that
   # need a database are mandatory here (OSTENA_REQUIRE_DB). Then the offline
   # query cache (crates/ostena-core/.sqlx) is checked against the migrations.
   # Uses the PostgreSQL preinstalled on the runner (sudo).
@@ -204,24 +264,79 @@ jobs:
         run: |
           sudo systemctl start postgresql.service
           psql --version | grep -q ' 16\.'
-          sudo -u postgres createuser --createdb "$USER"
+          # One test account, which plays every login role: the tests of
+          # the binary run in development mode, which tolerates it, and
+          # check that production refuses it (CORE-E014, ADR-0011).
+          sudo -u postgres createuser --createdb --createrole "$USER"
           echo "OSTENA_TEST_DB_USER=$USER" >> "$GITHUB_ENV"
       - run: cargo test --locked -p ostena-core -p ostena-cli
+      - name: Production, two system accounts (service and migrations)
+        run: |
+          # As in production (ADR-0011): roles and database under the
+          # PostgreSQL superuser, the schema under the migration account,
+          # the service under its own account, which cannot migrate.
+          for account in ostena_ci ostena_ci_admin; do
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin "$account"
+          done
+          # Owned by root, as in production (CFG-P006).
+          dir="$(sudo mktemp -d)"
+          sudo chmod 711 "$dir"
+          sudo install -m 0755 target/debug/ostena "$dir/ostena"
+          sudo tee "$dir/core.toml" > /dev/null <<EOF
+          mode = "production"
+
+          [core]
+          tunnel_listen = "127.0.0.1:7001"
+          enrollment_listen = "127.0.0.1:7002"
+          tls_root_ca = "$dir/root.pem"
+          tls_certificate = "$dir/server.pem"
+          tls_private_key = { credential = "server.key" }
+          issuing_certificate = "$dir/issuing.pem"
+          issuing_private_key = { credential = "issuing.key" }
+          grant_signing_key = { credential = "grant.key" }
+
+          [core.audit]
+          signing_key = { credential = "audit.key" }
+
+          [core.database]
+          name = "ostena_ci_roles"
+          user = "ostena_ci"
+          migration_user = "ostena_ci_admin"
+          EOF
+          sudo chmod 0644 "$dir/core.toml"
+          run() {
+            local account="$1"; shift
+            sudo -u "$account" -- "$dir/ostena" core "$@" --config "$dir/core.toml"
+          }
+          run postgres db init --superuser postgres
+          run ostena_ci_admin migrate
+          run ostena_ci_admin migrate --check
+          # The roles pass the production checks (no CORE-E014).
+          run ostena_ci user list
+          if run ostena_ci migrate; then
+            echo "the service account migrated" >&2
+            exit 1
+          fi
       - name: The offline query cache matches the migrations
         working-directory: crates/ostena-core
         run: |
+          # Migration 6 grants to ostena_app (ADR-0011): the role must exist
+          # (the tests above created it; created here if they did not run).
+          psql -h /var/run/postgresql -d postgres -v ON_ERROR_STOP=1 -c "DO \$\$ BEGIN
+            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'ostena_app') THEN
+              CREATE ROLE ostena_app NOLOGIN; END IF; END \$\$"
           createdb -h /var/run/postgresql ostena_prepare
           # sqlx wants a user and a host name; `host=` then selects the socket.
           export DATABASE_URL="postgres://$USER@localhost/ostena_prepare?host=/var/run/postgresql"
           cargo sqlx migrate run
           cargo sqlx prepare --check -- --all-targets
 
-  # Static release binary, then the agent service lifecycle under systemd
+  # Static release binary, with the portal, then the agent service lifecycle under systemd
   # (install, status, permissions, hardening score, clean stop, bounded
   # restarts, uninstall), the unit on systemd 252 (Debian 12), and the idle
   # footprint. Needs a full VM with systemd.
   release-linux:
-    needs: changes
+    needs: [changes, portal]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -229,6 +344,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The portal built (twice, compared) by the job portal: the release
+      # binary embeds it (ADR-0020), check-release refuses one without it.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: portal-dist
+          path: portal/dist
       - run: rustup toolchain install
       # aws-lc-sys compiles C for the musl target with musl-gcc.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
@@ -244,6 +365,18 @@ jobs:
           "$bin" --version
       # The release binary must not contain the test core (feature `testing`).
       - run: cargo xtask check-release target/x86_64-unknown-linux-musl/release/ostena
+      - name: The binary embeds the portal built by the job portal
+        run: |
+          bin=target/x86_64-unknown-linux-musl/release/ostena
+          "$bin" core portal-manifest > "$RUNNER_TEMP/portal-manifest.txt"
+          grep -Fq "$(sha256sum portal/dist/SHA256SUMS | cut -d' ' -f1)" "$RUNNER_TEMP/portal-manifest.txt"
+          {
+            echo "## Binaire Linux (musl)"
+            echo
+            echo "Taille : $(stat -c %s "$bin") octets"
+            echo
+            head -2 "$RUNNER_TEMP/portal-manifest.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ostena-x86_64-unknown-linux-musl
@@ -253,9 +386,66 @@ jobs:
       - run: bash tests/agent/linux-service.sh target/release/ostena
       # The static musl binary is the Linux release artifact: measure it.
       - run: cargo xtask footprint --target x86_64-unknown-linux-musl
+      # The test core built by footprint, for the package installation tests.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-core-linux
+          path: target/release/examples/test_core
+          retention-days: 7
 
   # All targets in one job, 30 s each: the fuzz build is shared. Longer runs:
   # fuzz-nightly.yml.
+  # The portal end to end (ADR-0020, § 6): the release binary, which embeds
+  # the portal of the job portal, as a core with PostgreSQL; Playwright on
+  # Chromium and Firefox: login (password and TOTP), WebAssembly client,
+  # logout, refusal, themes; zero request elsewhere, zero CSP violation
+  # (browser and core), no console error, axe (WCAG 2.0/2.1 A and AA).
+  # Connected: the browsers are downloaded here and cached, never part of
+  # the offline build.
+  portal-e2e:
+    needs: [changes, release-linux]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      OSTENA_TEST_DB_SOCKET: /var/run/postgresql
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: portal/.node-version
+      - name: PostgreSQL 16, local connections by peer only; OpenSSH server (terminal target)
+        run: |
+          sudo systemctl start postgresql.service
+          psql --version | grep -q ' 16\.'
+          sudo -u postgres createuser --createdb --createrole "$USER"
+          echo "OSTENA_TEST_DB_USER=$USER" >> "$GITHUB_ENV"
+          command -v sshd || test -x /usr/sbin/sshd \
+            || (sudo apt-get update && sudo apt-get install -y --no-install-recommends openssh-server)
+      - working-directory: portal/e2e
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('portal/e2e/package-lock.json') }}
+      - working-directory: portal/e2e
+        run: npx --no-install playwright install --with-deps chromium firefox
+      - run: |
+          chmod +x bin/ostena
+          OSTENA_BIN="$PWD/bin/ostena" bash tests/portal/e2e.sh
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: portal-e2e-traces
+          path: portal/e2e/test-results/
+          retention-days: 7
+
   fuzz-smoke:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -319,15 +509,29 @@ jobs:
       - run: cargo build --release --locked --package ostena-cli
       - run: target/release/ostena.exe --version
       - run: cargo xtask check-release target/release/ostena.exe
+      # Authenticode with a test certificate drawn for this job (ADR-0024),
+      # before the MSI embeds the executable.
+      - if: matrix.os == 'windows-2025'
+        run: packaging/windows/sign-test.ps1 -Name exe -Files target/release/ostena.exe -Certificate target/release/ostena-exe-test.cer
+        shell: pwsh
       - if: matrix.os == 'windows-2025'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ostena-x86_64-pc-windows-msvc
-          path: target/release/ostena.exe
+          path: |
+            target/release/ostena.exe
+            target/release/ostena-exe-test.cer
           retention-days: 7
       - run: tests/agent/windows-service.ps1 -Binary target/release/ostena.exe
         shell: pwsh
       - run: cargo xtask footprint
+      # The test core built by footprint, for the MSI installation tests.
+      - if: matrix.os == 'windows-2025'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-core-windows
+          path: target/release/examples/test_core.exe
+          retention-days: 7
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -335,6 +539,207 @@ jobs:
           path: C:\ProgramData\Ostena\state\agent.log
           if-no-files-found: ignore
           retention-days: 14
+
+  # The RDP driver against a real Windows target (ADR-0019): RDP enabled on
+  # the loopback of the runner (NLA, Restricted Admin allowed, a local
+  # administrator with a random password, the same for every mode).
+  # Production mode: Restricted Admin with NTLM; development mode: the
+  # password delegated; the refusals of REG-SEC-01 and REG-SEC-02; the
+  # sessions logged off at their end and before a new one on the same
+  # account (ADR-0026). One session at a time; the measured phases go to
+  # the summary of the job.
+  rdp-windows:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: tests/rdp/windows-target.ps1
+        shell: pwsh
+      - run: |
+          $env:OSTENA_RDP_TARGET_SUMMARY = $env:GITHUB_STEP_SUMMARY
+          cargo test --locked -p ostena-rdp --test windows_target -- --nocapture --test-threads=1
+        shell: pwsh
+        env:
+          OSTENA_REQUIRE_RDP_TARGET: "1"
+      # What the target logged about its sessions and the logons of the
+      # test account: why a session ended.
+      - if: failure()
+        run: tests/rdp/windows-target-events.ps1
+        shell: pwsh
+
+  # Agent packages (ADR-0024), built offline on Linux: the .deb with dpkg-deb
+  # from the static musl binary (built twice: it must be reproducible), the
+  # MSI with wixl (msitools) around the signed ostena.exe. The MSI is signed
+  # by msi-sign.
+  package:
+    needs: [changes, release-linux, windows]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends wixl msitools
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin/linux
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-pc-windows-msvc
+          path: bin/windows
+      - name: .deb, built twice and compared
+        run: |
+          chmod +x bin/linux/ostena
+          deb=$(packaging/debian/build-deb.sh bin/linux/ostena out/deb)
+          again=$(packaging/debian/build-deb.sh bin/linux/ostena out/deb-again)
+          cmp "$deb" "$again"
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+      - run: packaging/windows/build-msi.sh bin/windows/ostena.exe out/msi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ostena-deb
+          path: out/deb/
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ostena-msi-unsigned
+          path: out/msi/
+          retention-days: 1
+
+  # Authenticode signature of the MSI with a test certificate drawn for this
+  # job (ADR-0024); signtool is part of the Windows SDK of the runner.
+  msi-sign:
+    needs: [changes, package]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-msi-unsigned
+          path: msi
+      - run: packaging/windows/sign-test.ps1 -Name msi -Files (Get-ChildItem msi\*.msi).FullName -Certificate msi\ostena-msi-test.cer
+        shell: pwsh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ostena-msi
+          path: msi/
+          retention-days: 7
+
+  # The MSI installed silently on each Windows Server runner, connected to a
+  # test core (the identity it issues stands for an enrolment): signatures,
+  # service, status, no listening port (dial-back), control pipe refused to
+  # a non-administrator, repair, removal (tests/packaging/windows-msi.ps1).
+  install-windows:
+    needs: [changes, msi-sign, windows]
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-msi
+          path: msi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-pc-windows-msvc
+          path: exe
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-core-windows
+          path: core
+      - name: Silent installation against a test core
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'core'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          # The test core serves until its standard input is closed.
+          $info = [Diagnostics.ProcessStartInfo]::new((Resolve-Path core\test_core.exe).Path)
+          $info.ArgumentList.Add($dir)
+          $info.ArgumentList.Add('2f6c9a4e-1b2c-4d5e-8f90-a1b2c3d4e5f6')
+          $info.RedirectStandardInput = $true
+          $info.RedirectStandardOutput = $true
+          $info.UseShellExecute = $false
+          $core = [Diagnostics.Process]::Start($info)
+          $line = $core.StandardOutput.ReadLine()
+          if ($line -notmatch '^core (.+)$') { Write-Host "::error::test core: $line"; exit 1 }
+          $address = $Matches[1]
+          Write-Host "test core at $address"
+          try {
+            tests/packaging/windows-msi.ps1 -Msi (Get-ChildItem msi\*.msi).FullName `
+              -CoreAddress $address -RootCa (Join-Path $dir 'root.pem') -IdentityDir $dir `
+              -ExpectConnected -TrustCertificate exe\ostena-exe-test.cer, msi\ostena-msi-test.cer
+            $code = $LASTEXITCODE
+          } finally {
+            $core.StandardInput.Close()
+            $core.WaitForExit(10000) | Out-Null
+          }
+          exit $code
+      - if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msi-logs-${{ matrix.os }}
+          path: |
+            C:\ProgramData\Ostena\setup.log
+            C:\ProgramData\Ostena\state\agent.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The .deb in Debian 12 and 13 containers whose PID 1 is systemd, connected
+  # to a test core on the host: postinst, setup, service, status, no
+  # listening port (dial-back), control socket refused to a non-root user,
+  # reinstallation, removal, purge (tests/packaging/debian-install.sh).
+  install-debian:
+    needs: [changes, package, release-linux]
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "debian:13"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-deb
+          path: deb
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-core-linux
+          path: core
+      - env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          chmod +x core/test_core
+          bash tests/packaging/debian-install.sh "$IMAGE" deb/*.deb core/test_core
 
   # SSH latency (CLAUDE.md: at most 3 ms added at p99 by SSH, session set up
   # in less than 5 s): the agent relay and the tunnel, on every run. The
@@ -361,12 +766,13 @@ jobs:
           retention-days: 90
 
   # Signed deliverables (ADR-0017), with a TEST key drawn for this run only
-  # and never kept: the Linux and Windows release binaries and the SBOMs in
-  # one manifest, signed and verified by the binary itself, then a modified
+  # and never kept: the Linux and Windows release binaries, the agent
+  # packages (.deb, MSI with the public test certificates of its
+  # Authenticode signatures, ADR-0024) and the SBOMs in one manifest, signed and verified by the binary itself, then a modified
   # copy must be refused. The artifact holds the files, the manifest, its
   # signature and the public test key.
   release-sign:
-    needs: [changes, checks, release-linux, windows]
+    needs: [changes, checks, release-linux, windows, package, msi-sign]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -382,6 +788,14 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sbom-cyclonedx
+          path: signed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-deb
+          path: signed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-msi
           path: signed
       - name: Sign with a test key, verify, refuse a modified copy
         run: |
@@ -426,7 +840,8 @@ jobs:
   # real OpenSSH target in a network namespace, sealed transcript, offline
   # audit verification, then tampering found in a transcript, the export and
   # the database. Local processes only (PostgreSQL of the runner, sudo for
-  # the namespace).
+  # the namespace and the two system accounts of the core, service and
+  # migrations, which the script creates).
   demo-m1:
     needs: [changes, release-sign]
     if: needs.changes.outputs.code == 'true'
@@ -448,7 +863,6 @@ jobs:
         run: |
           sudo systemctl start postgresql.service
           psql --version | grep -q ' 16\.'
-          sudo -u postgres createuser --createdb "$USER"
           command -v sshd || test -x /usr/sbin/sshd \
             || (sudo apt-get update && sudo apt-get install -y --no-install-recommends openssh-server)
           ssh -V
@@ -473,6 +887,276 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # The test of the real Windows agent with RDP (crates/ostena-cli/tests/
+  # agent_rdp.rs), built here and run in the lab by lab-agent: its target
+  # must be a machine distinct from the agent, which no runner offers. Built
+  # in a fixed directory: the test starts the agent from the path it was
+  # built with (CARGO_BIN_EXE_ostena), where lab/agent-rdp.sh puts it.
+  agent-rdp-build:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: C:\ostena-lab
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Build the agent_rdp test and the agent
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'agent-rdp-test')
+          $json = cargo test --locked -p ostena-cli --test agent_rdp --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = $json | ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'agent_rdp' -and $_.executable } |
+            Select-Object -Last 1 -ExpandProperty executable
+          $bin = Join-Path $env:CARGO_TARGET_DIR 'debug\ostena.exe'
+          if (-not $exe -or -not (Test-Path $bin)) { Write-Host "::error::test binary or agent missing"; exit 1 }
+          Copy-Item $exe, $bin $out
+          Set-Content -Path (Join-Path $out 'bin-path.txt') -Value $bin -Encoding ascii
+          Get-ChildItem $out | Format-Table Name, Length
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-rdp-test
+          path: ${{ runner.temp }}/agent-rdp-test/
+          retention-days: 1
+
+  # The agent in the lab (ADR-0024, ADR-0025): the workgroup gateway gw2022
+  # of the isolated zone installs the signed MSI silently and runs the
+  # checks of install-windows, without a core (lab/agent-msi.sh); then the
+  # real agent opens RDP sessions of the portal towards the member srv2022
+  # of the domain, recorded and received by a test core. Windows Server
+  # 2016 is out of the M2 lab tests (decision of 2026-12-01)
+  # (lab/agent-rdp.sh). The lab takes about half an hour: weekly run and
+  # manual runs only, outside ci-ok.
+  lab-agent:
+    needs: [changes, release-sign, agent-rdp-build]
+    if: needs.changes.outputs.code == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/lab.yml
+    with:
+      artifacts: ostena-test-signed agent-rdp-test
+      # Both parts run, whatever the result of the first.
+      command: |
+        status=0
+        bash lab/agent-msi.sh "$LAB_ARTIFACTS/ostena-test-signed" gw2022 || status=1
+        bash lab/agent-rdp.sh "$LAB_ARTIFACTS/agent-rdp-test" gw2022 srv2022 || status=1
+        exit $status
+
+  # The M2 demonstration in the lab (lab/demo-m2.sh, docs/demo-m2.md): core
+  # in production on the lab host, the signed MSI installed silently on the
+  # gateway gw2016 of the isolated zone (dial-back), RDP desktops of
+  # srv2016 and srv2022 (members of the domain) and an SSH terminal in the
+  # portal driven by Playwright and filmed, native SSH, replay of the
+  # recorded RDP session, offline audit verification. Artifact demo-m2:
+  # video, screenshots, results.md, measures.json, audit-verify.txt. The lab
+  # takes about half an hour: weekly run and manual runs only, outside
+  # ci-ok.
+  demo-m2:
+    needs: [changes, release-sign]
+    if: needs.changes.outputs.code == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/lab.yml
+    with:
+      artifacts: ostena-test-signed
+      outputs-name: demo-m2
+      command: bash lab/demo-m2-ci.sh
+
+  # Container images of the core and of PostgreSQL (ADR-0027): built twice
+  # from the release binary and compared (reproducible OCI archives), signed
+  # with an ephemeral test key (ADR-0017), then the laboratory of
+  # packaging/docker started in production mode: PostgreSQL without network
+  # (peer on the shared socket), roles, schema, core with write-once files,
+  # and the portal loaded by a browser (hybrid post-quantum TLS). No image
+  # is pushed to a registry.
+  docker:
+    needs: [changes, release-linux]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      # OCI archives need the containerd image store of Docker.
+      - name: Containerd image store
+        run: |
+          conf=/etc/docker/daemon.json
+          [ -s "$conf" ] || echo '{}' | sudo tee "$conf" > /dev/null
+          jq '.features["containerd-snapshotter"] = true' "$conf" | sudo tee "$conf.new" > /dev/null
+          sudo mv "$conf.new" "$conf"
+          sudo systemctl restart docker
+          docker info --format '{{.DriverStatus}}'
+      - name: Build twice, compare
+        run: |
+          chmod +x bin/ostena
+          mkdir -p out
+          for i in 1 2; do
+            packaging/docker/build-image.sh core bin/ostena --oci "out/core-$i.oci.tar"
+            packaging/docker/build-image.sh postgres --oci "out/postgres-$i.oci.tar"
+          done
+          cmp out/core-1.oci.tar out/core-2.oci.tar
+          cmp out/postgres-1.oci.tar out/postgres-2.oci.tar
+          mkdir -p images
+          mv out/core-1.oci.tar images/ostena-core.oci.tar
+          mv out/postgres-1.oci.tar images/ostena-postgres.oci.tar
+          {
+            echo "## Images conteneurs (ADR-0027)"
+            echo "Deux constructions identiques, octet pour octet :"
+            echo '```'
+            (cd images && sha256sum ./*.oci.tar && ls -l ./*.oci.tar)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Sign with a test key, verify, refuse a modified copy
+        run: |
+          key="$RUNNER_TEMP/images-test.key"
+          bin/ostena ca key new --key-out "$key" --public-out images/images-test.pub
+          bin/ostena release sign --key "$key" --out images/ostena-images.manifest \
+            images/ostena-core.oci.tar images/ostena-postgres.oci.tar
+          shred -u "$key"
+          bin/ostena release verify images/ostena-images.manifest --key images/images-test.pub
+          mkdir -p "$RUNNER_TEMP/bad"
+          cp images/* "$RUNNER_TEMP/bad/"
+          printf 'x' >> "$RUNNER_TEMP/bad/ostena-core.oci.tar"
+          code=0
+          bin/ostena release verify "$RUNNER_TEMP/bad/ostena-images.manifest" \
+            --key images/images-test.pub || code=$?
+          [ "$code" -eq 1 ]
+      # The images as an isolated site gets them: from the archives.
+      - name: Load the archives
+        run: |
+          docker load -i images/ostena-core.oci.tar
+          docker load -i images/ostena-postgres.oci.tar
+      - name: Laboratory in production mode
+        env:
+          OSTENA_LAB_MODE: production
+        run: |
+          packaging/docker/lab.sh init localhost 127.0.0.1
+          packaging/docker/lab.sh up
+          dc() { docker compose -f packaging/docker/compose.yaml "$@"; }
+          dc logs core | grep -q '"authentication":"peer"'
+          # Not weakened: write-once files (no CFG-P024), roles separated.
+          if dc logs core | grep -q 'CFG-P024\|core.database_role_weak'; then exit 1; fi
+          dc exec -T core ostena core user add --display-name Alice alice
+          dc exec -T core ostena core user role-grant alice admin
+          dc exec -T core ostena core user list
+          # The portal, over hybrid post-quantum TLS, in a browser.
+          timeout 60 google-chrome --headless=new --no-sandbox --ignore-certificate-errors \
+            --virtual-time-budget=5000 --dump-dom https://localhost:8446/ > "$RUNNER_TEMP/portal.html"
+          grep -q 'id="totp"' "$RUNNER_TEMP/portal.html"
+          # Without CAP_LINUX_IMMUTABLE, the core refuses to start (REC-E006).
+          code=0
+          timeout 60 docker compose -f packaging/docker/compose.yaml run --rm --no-deps -T \
+            --cap-drop LINUX_IMMUTABLE core > "$RUNNER_TEMP/nocap.log" 2>&1 || code=$?
+          [ "$code" -ne 0 ] && grep -q REC-E006 "$RUNNER_TEMP/nocap.log"
+          # Stop and start again: db init and migrate are idempotent.
+          packaging/docker/lab.sh down
+          packaging/docker/lab.sh up
+      - if: failure()
+        run: docker compose -f packaging/docker/compose.yaml logs --tail 80 || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ostena-images-test-signed
+          path: images/
+          retention-days: 7
+
+  # Publication of the container images on the registry of the repository
+  # (ghcr.io), decided by the maintainer on 2026-12-01: from main and from
+  # version tags only, never from dev or a pull request, and only once every
+  # job is green (ci-ok). The OCI archives pushed are those the job docker
+  # built twice, compared and signed: skopeo copies them as they are, so the
+  # digest in the registry is the reproducible digest, which anyone can
+  # rebuild from the release binary and compare (ADR-0027).
+  docker-publish:
+    needs: [ci-ok, docker, release-linux]
+    if: >-
+      github.event_name == 'push'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+      && needs.docker.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-images-test-signed
+          path: images
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      - name: Verify the signed manifest of the archives
+        run: |
+          chmod +x bin/ostena
+          bin/ostena release verify images/ostena-images.manifest --key images/images-test.pub
+      - name: Tags
+        id: tags
+        env:
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          version="$(bin/ostena --version | awk '{print $2}')"
+          short="sha-${SHA:0:12}"
+          case "$REF" in
+            refs/tags/v*)
+              tag="${REF#refs/tags/v}"
+              [ "$tag" = "$version" ] || { echo "::error::tag v$tag, binaire $version"; exit 1; }
+              core_tags="$version $short latest"
+              pg_tags="16-$version 16"
+              ;;
+            *)
+              core_tags="main $short"
+              pg_tags="16-main 16-$short"
+              ;;
+          esac
+          echo "registry=ghcr.io/${OWNER,,}" >> "$GITHUB_OUTPUT"
+          echo "core_tags=$core_tags" >> "$GITHUB_OUTPUT"
+          echo "pg_tags=$pg_tags" >> "$GITHUB_OUTPUT"
+      - name: Push the archives as they are
+        env:
+          REGISTRY: ${{ steps.tags.outputs.registry }}
+          CORE_TAGS: ${{ steps.tags.outputs.core_tags }}
+          PG_TAGS: ${{ steps.tags.outputs.pg_tags }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | skopeo login ghcr.io --username "$ACTOR" --password-stdin
+          echo "## Images publiées (ADR-0027)" >> "$GITHUB_STEP_SUMMARY"
+          push() {
+            local archive="$1" name="$2"; shift 2
+            # Digest of the image in the archive: the one the registry must keep.
+            local want
+            want="$(tar -xOf "$archive" index.json | jq -r '.manifests[0].digest')"
+            for t in "$@"; do
+              skopeo copy --preserve-digests "oci-archive:$archive" "docker://$REGISTRY/$name:$t"
+            done
+            local got
+            got="sha256:$(skopeo inspect --raw "docker://$REGISTRY/$name:$1" | sha256sum | cut -d' ' -f1)"
+            [ "$got" = "$want" ] || { echo "::error::$name : $got au lieu de $want"; exit 1; }
+            echo "- \`$REGISTRY/$name@$want\` ($*)" >> "$GITHUB_STEP_SUMMARY"
+          }
+          # shellcheck disable=SC2086 # tags split on purpose
+          push images/ostena-core.oci.tar ostena-core $CORE_TAGS
+          # shellcheck disable=SC2086
+          push images/ostena-postgres.oci.tar ostena-postgres $PG_TAGS
+          skopeo logout ghcr.io
+
   # The single required check of the branch protection: every job must have
   # succeeded, or been skipped by `changes` for a documentation-only change.
   ci-ok:
@@ -480,15 +1164,23 @@ jobs:
     needs:
       - changes
       - checks
+      - portal
       - linux
       - ssh-interop
       - core-db
       - release-linux
+      - portal-e2e
       - fuzz-smoke
       - windows
+      - rdp-windows
       - bench-ssh
+      - package
+      - msi-sign
+      - install-windows
+      - install-debian
       - release-sign
       - demo-m1
+      - docker
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

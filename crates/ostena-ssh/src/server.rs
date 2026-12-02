@@ -13,18 +13,40 @@
 //! decides (`SSH-E013`, with the underlying code). The library is told to
 //! accept only once all of it succeeded.
 //!
-//! **Bounds.** Connections not yet authenticated, authenticated sessions
-//! and authorisations in flight are bounded (`SSH-E019`), a connection must
-//! authenticate within `login_grace`, a session ends at its maximum length,
-//! on a revocation of its login session or on stop.
+//! **Bounds.** Connections not yet authenticated and authorisations in
+//! flight are bounded (`SSH-E019`), a connection must authenticate within
+//! `login_grace`. The sessions are those of the agent's
+//! [`SessionManager`] (ADR-0018): a slot is reserved within the quotas of
+//! the agent, of the user and of the resource before the core is asked
+//! (`SSH-E019`, cause `SES-E001` to `SES-E003`), the identifier the core
+//! gives must be unique (`SSH-E013`, cause `SES-E004`); a session ends at
+//! its maximum length, at its idle delay (traffic from the user only), on a
+//! revocation of its login session or on stop.
 //!
 //! **Channel.** One session channel; terminal (if the certificate allows
 //! it, bounded), shell, command (32 KiB at most), window changes, signals
-//! and `LANG`/`LC_*` are relayed. Subsystems (sftp), port forwarding in
-//! both directions, agent and X11 forwarding are refused
-//! (`ssh.channel_refused`, `SSH-E017`). A command is logged by its length
-//! only: secrets can appear in a command line; its text goes to the
-//! transcript, and the core keeps a keyed hash of it (ADR-0016).
+//! and `LANG`/`LC_*` are relayed. A command is logged by its length only:
+//! secrets can appear in a command line; its text goes to the transcript,
+//! and the core keeps a keyed hash of it (ADR-0016).
+//!
+//! **Functions of the right** (the rights bits of the grant, ADR-0010).
+//! Without the transfer function, the `sftp` subsystem and the transfer
+//! commands ([`transfer::classify`]) are refused; with it, the transfer is
+//! noted in the transcript (`ssh.transfer_started`), the file operations of
+//! an SFTP stream too, before they reach the target, but not the file
+//! contents. Without the port forwarding function, `direct-tcpip` (`-L`,
+//! `-W`, `ProxyJump`) is refused; with it, the channel is relayed to the
+//! target, which opens the connection, and noted. Remote forwarding (`-R`,
+//! under the port forwarding function), agent and X11 forwarding (under
+//! their own) are asked of the target as the user asked them
+//! (`ssh.forward_requested`); the channels the target then opens towards
+//! the agent are relayed to the user only for what the target agreed to
+//! (a port listened on, the agent, X11), at most [`MAX_FORWARDS`] at once,
+//! each noted in the transcript before it is relayed; any other is refused
+//! (`ssh.target_channel_refused`). Every refusal for lack of a function is
+//! logged (`ssh.request_refused`, `SSH-E022`) and noted in the transcript;
+//! other subsystems and Unix socket forwarding are refused
+//! (`ssh.channel_refused`, `SSH-E017`).
 //!
 //! **Transcript** (ADR-0016). Every authorised access comes with its
 //! [`Transcript`]: the start (terminal, command), the outputs of the target
@@ -34,17 +56,23 @@
 //!
 //! Events: `ssh.connection_limited`, `ssh.connection_refused`,
 //! `ssh.auth_refused`, `ssh.access_refused`, `ssh.session_opened`,
-//! `ssh.exec`, `ssh.session_expired`, `ssh.session_revoked`,
-//! `ssh.session_closed`, `ssh.channel_refused`, `ssh.transcript_lost`.
+//! `ssh.exec`, `ssh.session_expired`, `ssh.session_idle`,
+//! `ssh.session_revoked`, `ssh.session_closed`, `ssh.channel_refused`,
+//! `ssh.transcript_lost`, `ssh.request_refused`, `ssh.transfer_started`,
+//! `ssh.forward_requested`, `ssh.forward_opened`, `ssh.transfer_unreadable`.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ostena_crypto::p256::VerifyingKey;
 use ostena_scope::PinnedTarget;
+use ostena_session::{
+    Activity, Claim, Driver, EndReason as SessionEnd, Limits, Protocol, Session as ManagedSession,
+    SessionError, SessionManager,
+};
 use russh::keys::{Certificate, PrivateKey};
 use russh::server::{Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId, ChannelMsg, ChannelWriteHalf, Disconnect, Pty, Sig, client};
@@ -54,13 +82,17 @@ use tokio::task::JoinHandle;
 
 use crate::cert::{self, UserIdentity, format_uuid};
 use crate::config;
-use crate::driver::{self, TargetSession, sec1_point};
+use crate::driver::{
+    SshDriver, TargetChannel, TargetChannels, TargetParams, TargetSession, sec1_point,
+};
 use crate::error::SshError;
 use crate::login::parse_login;
 use crate::precheck::Role;
 use crate::precheck::stream::Prechecked;
 use crate::transcript::{Terminal, Transcript};
-use ostena_recorder::{EndReason, Exit};
+use crate::transfer::{self, Protocol as TransferProtocol, SftpObserver};
+use ostena_grant::Rights;
+use ostena_recorder::{EndReason, Exit, NoteKind};
 
 /// Longest command accepted.
 pub const MAX_COMMAND: usize = 32 * 1024;
@@ -78,6 +110,19 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Reason of a session cut because its transcript was lost.
 const TRANSCRIPT_LOST: &str = "transcript perdu";
+/// Reason of a session cut at its idle delay.
+const IDLE: &str = "inactive";
+/// Forwarded channels open at once on one connection, both ways.
+const MAX_FORWARDS: usize = 8;
+/// Ports the target listens on at once for one connection (`-R`).
+const MAX_REMOTE: usize = 4;
+/// Longest address of a remote forwarding.
+const MAX_ADDRESS: usize = 255;
+/// Longest X11 authentication protocol name or cookie relayed.
+const MAX_X11_TEXT: usize = 128;
+/// Longest text of a note built from what the client asked.
+const MAX_LABEL: usize = 200;
+
 /// How long the end of a transcript may take: a start and an end frame,
 /// each waiting at most [`crate::transcript::SEND_TIMEOUT`], and the lock.
 const END_TIMEOUT: Duration = Duration::from_secs(40);
@@ -85,8 +130,16 @@ const END_TIMEOUT: Duration = Duration::from_secs(40);
 /// Bounds and delays of the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerSettings {
-    /// Authenticated sessions at once.
+    /// Authenticated sessions at once (the session manager built by
+    /// [`SshServer::new`]).
     pub max_sessions: usize,
+    /// Sessions of one user at once; `None`: only `max_sessions`.
+    pub max_sessions_per_user: Option<usize>,
+    /// Sessions towards one resource at once; `None`: only `max_sessions`.
+    pub max_sessions_per_target: Option<usize>,
+    /// A session without traffic from the user for this long is cut;
+    /// `None`: never.
+    pub idle_timeout: Option<Duration>,
     /// Connections not yet authenticated at once.
     pub max_unauthenticated: usize,
     /// Connections not yet authenticated at once from one source address.
@@ -107,6 +160,9 @@ impl Default for ServerSettings {
     fn default() -> Self {
         Self {
             max_sessions: 64,
+            max_sessions_per_user: None,
+            max_sessions_per_target: None,
+            idle_timeout: None,
             max_unauthenticated: 16,
             max_unauthenticated_per_source: 4,
             max_authorizations: 32,
@@ -114,6 +170,18 @@ impl Default for ServerSettings {
             target_connect_timeout: Duration::from_secs(5),
             max_auth_attempts: 3,
             precheck_timeout: crate::precheck::stream::DEFAULT_TIMEOUT,
+        }
+    }
+}
+
+impl ServerSettings {
+    /// The bounds of the session manager.
+    pub fn limits(&self) -> Limits {
+        Limits {
+            max_per_user: self.max_sessions_per_user,
+            max_per_target: self.max_sessions_per_target,
+            idle_timeout: self.idle_timeout,
+            ..Limits::new(self.max_sessions)
         }
     }
 }
@@ -207,6 +275,9 @@ pub struct Authorized {
     pub max_session: Duration,
     /// Its transcript, towards the core: no access without one.
     pub transcript: Transcript,
+    /// The functions of the right, as the rights bits of the verified
+    /// grant: transfers, forwarding (ADR-0010).
+    pub rights: Rights,
 }
 
 /// Why an access is refused: the underlying stable code and a message.
@@ -253,26 +324,15 @@ pub trait Authorizer: Send + Sync + 'static {
     fn closed(&self, summary: SessionSummary);
 }
 
-/// A live authenticated session, for revocations.
-struct Live {
-    login_session: [u8; 16],
-    revoke: watch::Sender<bool>,
-    /// Authorised (until then, registered while the authoriser decides,
-    /// so that a revocation in between is not lost).
-    active: bool,
-}
-
 struct Shared<A> {
     settings: ServerSettings,
     identity: watch::Receiver<Option<Arc<SshIdentity>>>,
-    target_key: Arc<PrivateKey>,
+    driver: SshDriver,
     authorizer: Arc<A>,
     unauthenticated: Arc<Semaphore>,
-    sessions: Arc<Semaphore>,
+    sessions: SessionManager,
     authorizations: Arc<Semaphore>,
-    live: Mutex<HashMap<u64, Live>>,
     sources: Mutex<HashMap<std::net::IpAddr, usize>>,
-    next: AtomicU64,
 }
 
 /// The agent SSH server.
@@ -354,9 +414,24 @@ fn limited(peer: SocketAddr, listener: SocketAddr, what: &'static str) {
 
 impl<A: Authorizer> SshServer<A> {
     /// A server presenting the latest `identity`, joining the targets with
-    /// `target_key`, deciding through `authorizer`.
+    /// `target_key`, deciding through `authorizer`, with its own session
+    /// manager bounded by `settings`.
     pub fn new(
         settings: ServerSettings,
+        identity: watch::Receiver<Option<Arc<SshIdentity>>>,
+        target_key: Arc<PrivateKey>,
+        authorizer: Arc<A>,
+    ) -> Self {
+        let sessions = SessionManager::new(settings.limits(), Vec::new());
+        Self::with_sessions(settings, sessions, identity, target_key, authorizer)
+    }
+
+    /// As [`new`](Self::new), the sessions held in `sessions`, the manager
+    /// of the agent shared with the other protocols (its bounds apply, not
+    /// those of `settings`).
+    pub fn with_sessions(
+        settings: ServerSettings,
+        sessions: SessionManager,
         identity: watch::Receiver<Option<Arc<SshIdentity>>>,
         target_key: Arc<PrivateKey>,
         authorizer: Arc<A>,
@@ -365,14 +440,12 @@ impl<A: Authorizer> SshServer<A> {
             shared: Arc::new(Shared {
                 settings,
                 identity,
-                target_key,
+                driver: SshDriver::new(target_key),
                 authorizer,
                 unauthenticated: Arc::new(Semaphore::new(settings.max_unauthenticated)),
-                sessions: Arc::new(Semaphore::new(settings.max_sessions)),
+                sessions,
                 authorizations: Arc::new(Semaphore::new(settings.max_authorizations)),
-                live: Mutex::new(HashMap::new()),
                 sources: Mutex::new(HashMap::new()),
-                next: AtomicU64::new(1),
             }),
         }
     }
@@ -410,68 +483,51 @@ impl<A: Authorizer> SshServer<A> {
     /// Cuts every session of the login session `login_session` (revoked on
     /// the core); returns how many.
     pub fn revoke_login(&self, login_session: [u8; 16]) -> usize {
-        let live = self
-            .shared
-            .live
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut count = 0;
-        for l in live.values().filter(|l| l.login_session == login_session) {
-            l.revoke.send_replace(true);
-            count += 1;
-        }
-        count
+        self.shared.sessions.cut_where(
+            |s| s.claim.protocol == Protocol::Ssh && s.claim.login_session == login_session,
+            SessionEnd::Revoked,
+        )
     }
 
-    /// Cuts every session, authorised or being authorised, as a revocation
-    /// does (a revocation may have been lost); returns how many.
+    /// Cuts every SSH session, authorised or being authorised, as a
+    /// revocation does (a revocation may have been lost); returns how many.
     pub fn revoke_all(&self) -> usize {
-        let live = self
-            .shared
-            .live
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for l in live.values() {
-            l.revoke.send_replace(true);
-        }
-        live.len()
+        self.shared
+            .sessions
+            .cut_where(|s| s.claim.protocol == Protocol::Ssh, SessionEnd::Revoked)
     }
 
-    /// Authenticated sessions now.
+    /// Authenticated SSH sessions now.
     pub fn sessions(&self) -> usize {
         self.shared
-            .live
-            .lock()
-            .map(|l| l.values().filter(|s| s.active).count())
-            .unwrap_or_default()
+            .sessions
+            .count(|s| s.claim.protocol == Protocol::Ssh && s.session_id.is_some())
     }
 
-    /// Sessions authorised or being authorised, until their end is handed
-    /// to [`Authorizer::closed`]: what a stop waits for.
+    /// SSH sessions authorised or being authorised, until their end is
+    /// handed to [`Authorizer::closed`]: what a stop waits for.
     pub fn in_progress(&self) -> usize {
         self.shared
-            .live
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
+            .sessions
+            .count(|s| s.claim.protocol == Protocol::Ssh)
     }
 }
 
 /// What the handler tells the connection task.
 #[derive(Default)]
 struct Conn {
-    /// Set once authorised: the session permit and what was authorised.
-    authorized: Mutex<Option<(OwnedSemaphorePermit, AccessRequest, Authorized)>>,
+    /// Set once authorised: the session in the manager and what was
+    /// authorised.
+    authorized: Mutex<Option<(ManagedSession, AccessRequest, Authorized)>>,
     /// The target, once connected.
     target: Mutex<Option<Arc<TargetSession>>>,
-    /// The registration in `live` of the authorised session and its
-    /// revocation signal.
-    live: Mutex<Option<(u64, watch::Receiver<bool>)>>,
     /// A certificate reached our checks (the library refuses an expired
     /// one or a bad signature before them, without telling).
     certificate_checked: AtomicBool,
     to_target: Arc<AtomicU64>,
     from_target: Arc<AtomicU64>,
+    /// Forwarded channels open.
+    forwards: Arc<AtomicUsize>,
 }
 
 struct Relay {
@@ -479,6 +535,200 @@ struct Relay {
     target: Arc<ChannelWriteHalf<client::Msg>>,
     replies: mpsc::Receiver<bool>,
     allow_pty: bool,
+    /// Outputs of the target recorded (not in a transfer: they are file
+    /// contents or protocol).
+    record_data: Arc<AtomicBool>,
+    /// The SFTP observer of a transfer, fed by the relay to the target.
+    observer: Arc<Mutex<Option<SftpObserver>>>,
+}
+
+/// What the target agreed to open towards the user, under the functions of
+/// the right: the channels it opens are relayed only for these.
+struct Inbound {
+    session_id: [u8; 16],
+    peer: SocketAddr,
+    listener: SocketAddr,
+    transcript: Transcript,
+    /// The user's connection, known at its first request.
+    user: Mutex<Option<russh::server::Handle>>,
+    /// Ports the target listens on for the user (`-R`), as asked.
+    remote: Mutex<Vec<(String, u32)>>,
+    agent: AtomicBool,
+    x11: AtomicBool,
+    forwards: Arc<AtomicUsize>,
+    to_target: Arc<AtomicU64>,
+    from_target: Arc<AtomicU64>,
+}
+
+impl std::fmt::Debug for Inbound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Inbound")
+            .field("session", &format_uuid(&self.session_id))
+            .finish_non_exhaustive()
+    }
+}
+
+impl Inbound {
+    fn set_user(&self, handle: russh::server::Handle) {
+        if let Ok(mut user) = self.user.lock() {
+            user.get_or_insert(handle);
+        }
+    }
+
+    fn listens(&self, address: &str, port: u32) -> bool {
+        self.remote
+            .lock()
+            .is_ok_and(|r| r.iter().any(|(a, p)| a == address && *p == port))
+    }
+}
+
+/// Opens on the user's connection the channel matching `kind`.
+async fn open_towards_user(
+    user: &russh::server::Handle,
+    kind: &TargetChannel,
+) -> Result<Channel<Msg>, russh::Error> {
+    match kind {
+        TargetChannel::ForwardedTcpip {
+            address,
+            port,
+            originator,
+            originator_port,
+        } => {
+            user.channel_open_forwarded_tcpip(
+                address.clone(),
+                *port,
+                originator.clone(),
+                *originator_port,
+            )
+            .await
+        }
+        TargetChannel::Agent => user.channel_open_agent().await,
+        TargetChannel::X11 {
+            originator,
+            originator_port,
+        } => {
+            user.channel_open_x11(originator.clone(), *originator_port)
+                .await
+        }
+    }
+}
+
+impl TargetChannels for Inbound {
+    fn offer(
+        &self,
+        kind: TargetChannel,
+        channel: Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+    ) -> Result<(), client::ChannelOpenHandle> {
+        let (function, what) = match &kind {
+            TargetChannel::ForwardedTcpip {
+                address,
+                port,
+                originator,
+                originator_port,
+            } if self.listens(address, *port) => (
+                "port-forwarding",
+                format!(
+                    "-R {}:{port} <- {}:{originator_port}",
+                    sanitize(address),
+                    sanitize(originator)
+                ),
+            ),
+            TargetChannel::Agent if self.agent.load(Ordering::SeqCst) => {
+                ("agent-forwarding", "agent channel".to_owned())
+            }
+            TargetChannel::X11 {
+                originator,
+                originator_port,
+            } if self.x11.load(Ordering::SeqCst) => (
+                "x11-forwarding",
+                format!("x11 <- {}:{originator_port}", sanitize(originator)),
+            ),
+            _ => return Err(reply),
+        };
+        let Some(user) = self.user.lock().ok().and_then(|u| u.clone()) else {
+            return Err(reply);
+        };
+        if self.forwards.fetch_add(1, Ordering::SeqCst) >= MAX_FORWARDS {
+            self.forwards.fetch_sub(1, Ordering::SeqCst);
+            limited(self.peer, self.listener, "redirections ouvertes");
+            return Err(reply);
+        }
+        let transcript = self.transcript.clone();
+        let forwards = self.forwards.clone();
+        let to_target = self.to_target.clone();
+        let from_target = self.from_target.clone();
+        let (session, peer, listener) = (self.session_id, self.peer, self.listener);
+        tokio::spawn(async move {
+            // Noted before anything is relayed: refused if it cannot be.
+            let opened = match transcript
+                .note(NoteKind::Forward, &label(&format!("{function} {what}")))
+                .await
+            {
+                Ok(()) => open_towards_user(&user, &kind)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            let user_channel = match opened {
+                Ok(c) => c,
+                Err(e) => {
+                    forwards.fetch_sub(1, Ordering::SeqCst);
+                    reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+                    let error = SshError::Refused("canal de la cible non relayé");
+                    tracing::warn!(
+                        event = "ssh.channel_refused",
+                        code = error.code(),
+                        session = %format_uuid(&session),
+                        peer = %peer,
+                        listener = %listener,
+                        kind = %what,
+                        "{error} : {}",
+                        sanitize(&e)
+                    );
+                    return;
+                }
+            };
+            reply.accept().await;
+            tracing::info!(
+                event = "ssh.forward_opened",
+                session = %format_uuid(&session),
+                peer = %peer,
+                listener = %listener,
+                function,
+                destination = %what,
+                "canal ouvert par la cible relayé à l'utilisateur"
+            );
+            let (user_read, user_write) = user_channel.split();
+            let (target_read, target_write) = channel.split();
+            let to = tokio::spawn(pipe(user_read, target_write, to_target));
+            let from = tokio::spawn(pipe(target_read, user_write, from_target));
+            let _ = tokio::join!(to, from);
+            forwards.fetch_sub(1, Ordering::SeqCst);
+        });
+        Ok(())
+    }
+}
+
+/// A note text from what the client asked: printable ASCII and spaces,
+/// anything else `?`, at most [`MAX_LABEL`] bytes.
+fn label(text: &str) -> Vec<u8> {
+    text.bytes()
+        .take(MAX_LABEL)
+        .map(|b| {
+            if b.is_ascii_graphic() || b == b' ' {
+                b
+            } else {
+                b'?'
+            }
+        })
+        .collect()
+}
+
+/// Whether `rights` has the transfer function: both ways (the agent does
+/// not enforce a direction).
+fn allows_transfer(rights: Rights) -> bool {
+    rights.contains(Rights::FILE_UPLOAD.with(Rights::FILE_DOWNLOAD))
 }
 
 struct Handler<A> {
@@ -494,6 +744,10 @@ struct Handler<A> {
     session_id: [u8; 16],
     /// The terminal relayed, for the start of the transcript.
     terminal: Option<Terminal>,
+    /// Marks the traffic of the user, for the idle delay.
+    activity: Option<Activity>,
+    /// What the target agreed to open towards the user.
+    inbound: Option<Arc<Inbound>>,
 }
 
 impl<A: Authorizer> Handler<A> {
@@ -520,36 +774,233 @@ impl<A: Authorizer> Handler<A> {
         );
     }
 
-    /// Asks the authoriser, the session registered in `live` meanwhile: a
-    /// revocation of the login session arriving before the decision is not
-    /// lost. Unregistered if refused.
-    async fn decide(
-        &self,
-        request: &AccessRequest,
-    ) -> (u64, watch::Receiver<bool>, Result<Authorized, Refusal>) {
-        let id = self.shared.next.fetch_add(1, Ordering::Relaxed);
-        let (revoke, revoked) = watch::channel(false);
-        if let Ok(mut live) = self.shared.live.lock() {
-            live.insert(
-                id,
-                Live {
-                    login_session: request.identity.login_session,
-                    revoke,
-                    active: false,
-                },
-            );
+    fn session_limited(&self, error: SessionError) {
+        let what = match error {
+            SessionError::UserLimit(_) => "sessions de cet utilisateur",
+            SessionError::TargetLimit(_) => "sessions vers cette ressource",
+            SessionError::ShuttingDown => "arrêt en cours",
+            SessionError::AgentLimit(_) | SessionError::DuplicateId => "sessions",
+        };
+        let limit = SshError::Limit(what);
+        tracing::warn!(
+            event = "ssh.connection_limited",
+            code = limit.code(),
+            cause = error.code(),
+            peer = %self.peer,
+            listener = %self.listener,
+            "{limit} : {error}"
+        );
+    }
+
+    fn access_refused(&self, request: &AccessRequest, refusal: Refusal) {
+        let error = SshError::AccessRefused {
+            code: refusal.code.clone(),
+            message: refusal.message,
+        };
+        tracing::warn!(
+            event = "ssh.access_refused",
+            code = error.code(),
+            cause = %refusal.code,
+            peer = %self.peer,
+            listener = %self.listener,
+            subject = %format_uuid(&request.identity.subject),
+            login_session = %format_uuid(&request.identity.login_session),
+            account = %sanitize(&request.account),
+            resource = %request.resource,
+            "{error}"
+        );
+    }
+
+    /// The functions of the right of the authorised access (none before).
+    fn rights(&self) -> Rights {
+        self.access
+            .as_ref()
+            .map_or(Rights::NONE, |(_, authorized)| authorized.rights)
+    }
+
+    /// Refuses a request for lack of `function`: logged
+    /// (`ssh.request_refused`, `SSH-E022`) and noted in the transcript.
+    fn refuse_request(&self, function: &'static str, detail: &str) {
+        let error = SshError::FunctionMissing(function);
+        let text = label(&format!("{function} {detail}"));
+        let noted = self
+            .transcript()
+            .is_some_and(|t| t.note_later(NoteKind::Refused, &text));
+        tracing::warn!(
+            event = "ssh.request_refused",
+            code = error.code(),
+            session = %format_uuid(&self.session_id),
+            peer = %self.peer,
+            listener = %self.listener,
+            function,
+            detail = sanitize(detail),
+            noted,
+            "{error}"
+        );
+    }
+
+    /// What the target of `authorized` may open towards the user: nothing
+    /// until the user asks and the target agrees.
+    fn inbound_for(&self, authorized: &Authorized) -> Arc<Inbound> {
+        Arc::new(Inbound {
+            session_id: authorized.session_id,
+            peer: self.peer,
+            listener: self.listener,
+            transcript: authorized.transcript.clone(),
+            user: Mutex::new(None),
+            remote: Mutex::new(Vec::new()),
+            agent: AtomicBool::new(false),
+            x11: AtomicBool::new(false),
+            forwards: self.conn.forwards.clone(),
+            to_target: self.conn.to_target.clone(),
+            from_target: self.conn.from_target.clone(),
+        })
+    }
+
+    /// A forwarding the target agreed to, for the user: noted and logged
+    /// (`ssh.forward_requested`).
+    fn forward_requested(&self, function: &'static str, detail: &str) {
+        let noted = self.transcript().is_some_and(|t| {
+            t.note_later(NoteKind::Forward, &label(&format!("{function} {detail}")))
+        });
+        tracing::info!(
+            event = "ssh.forward_requested",
+            session = %format_uuid(&self.session_id),
+            peer = %self.peer,
+            listener = %self.listener,
+            function,
+            detail = sanitize(detail),
+            noted,
+            "redirection acceptée par la cible"
+        );
+    }
+
+    /// Starts the transcript of a transfer (`command` for an `exec`), notes
+    /// it, and stops recording the outputs of the target; `false` if the
+    /// transcript cannot be started.
+    async fn start_transfer(&self, command: Option<&[u8]>, protocol: TransferProtocol) -> bool {
+        if !self.start_transcript(command).await {
+            return false;
         }
-        let decision = self.shared.authorizer.authorize(request.clone()).await;
-        if let Ok(mut live) = self.shared.live.lock() {
-            if decision.is_ok() {
-                if let Some(entry) = live.get_mut(&id) {
-                    entry.active = true;
-                }
-            } else {
-                live.remove(&id);
+        let Some(transcript) = self.transcript() else {
+            return false;
+        };
+        if let Err(e) = transcript
+            .note(NoteKind::Transfer, protocol.name().as_bytes())
+            .await
+        {
+            tracing::warn!(
+                event = "ssh.transcript_lost",
+                code = e.code(),
+                session = %format_uuid(&self.session_id),
+                peer = %self.peer,
+                listener = %self.listener,
+                "{e}"
+            );
+            return false;
+        }
+        if let Some(relay) = &self.relay {
+            relay.record_data.store(false, Ordering::SeqCst);
+            if protocol == TransferProtocol::Sftp
+                && let Ok(mut observer) = relay.observer.lock()
+            {
+                *observer = Some(SftpObserver::new());
             }
         }
-        (id, revoked, decision)
+        tracing::info!(
+            event = "ssh.transfer_started",
+            session = %format_uuid(&self.session_id),
+            peer = %self.peer,
+            listener = %self.listener,
+            protocol = protocol.name(),
+            "transfert de fichiers (noms dans le transcript)"
+        );
+        true
+    }
+
+    /// The connection to the target: the one being made since the
+    /// authorisation, or the one already made.
+    async fn target_session(&mut self) -> Result<Arc<TargetSession>, SshError> {
+        if let Some(target) = self.conn.target.lock().ok().and_then(|t| t.clone()) {
+            return Ok(target);
+        }
+        let target = match self.target.take() {
+            Some(join) => join
+                .await
+                .unwrap_or_else(|e| Err(SshError::TargetUnreachable(e.to_string())))?,
+            None => return Err(SshError::Refused("aucune autorisation")),
+        };
+        let target = Arc::new(target);
+        if let Ok(mut slot) = self.conn.target.lock() {
+            *slot = Some(target.clone());
+        }
+        Ok(target)
+    }
+
+    /// Relays a `direct-tcpip` channel to the target, under the port
+    /// forwarding function; noted, its bytes counted with the session.
+    async fn forward(
+        &mut self,
+        channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        host: &str,
+        port: u32,
+        originator: (&str, u32),
+    ) {
+        let what = format!("{}:{port}", sanitize(host));
+        if !self.rights().contains(Rights::SSH_PORT_FORWARDING) {
+            self.refuse_request("port-forwarding", &what);
+            drop(reply);
+            return;
+        }
+        if self.conn.forwards.fetch_add(1, Ordering::SeqCst) >= MAX_FORWARDS {
+            self.conn.forwards.fetch_sub(1, Ordering::SeqCst);
+            limited(self.peer, self.listener, "redirections ouvertes");
+            drop(reply);
+            return;
+        }
+        let opened = match self.target_session().await {
+            Ok(target) => {
+                target
+                    .open_direct_tcpip(host, port, originator.0, originator.1)
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        let target_channel = match opened {
+            Ok(c) => c,
+            Err(e) => {
+                self.conn.forwards.fetch_sub(1, Ordering::SeqCst);
+                self.channel_refused(&format!("direct-tcpip {what} : {e}"));
+                reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+                return;
+            }
+        };
+        if let Some(transcript) = self.transcript() {
+            transcript.note_later(
+                NoteKind::Forward,
+                &label(&format!("port-forwarding {what}")),
+            );
+        }
+        reply.accept().await;
+        tracing::info!(
+            event = "ssh.forward_opened",
+            session = %format_uuid(&self.session_id),
+            peer = %self.peer,
+            listener = %self.listener,
+            function = "port-forwarding",
+            destination = %what,
+            "redirection de port relayée à la cible"
+        );
+        let (user_read, user_write) = channel.split();
+        let (target_read, target_write) = target_channel.split();
+        let forwards = self.conn.forwards.clone();
+        let to = tokio::spawn(pipe(user_read, target_write, self.conn.to_target.clone()));
+        let from = tokio::spawn(pipe(target_read, user_write, self.conn.from_target.clone()));
+        tokio::spawn(async move {
+            let _ = tokio::join!(to, from);
+            forwards.fetch_sub(1, Ordering::SeqCst);
+        });
     }
 
     /// The certificate checked a second time, the user name, then the
@@ -584,9 +1035,19 @@ impl<A: Authorizer> Handler<A> {
             limited(self.peer, self.listener, "autorisations en cours");
             return Auth::reject();
         };
-        let Ok(permit) = self.shared.sessions.clone().try_acquire_owned() else {
-            limited(self.peer, self.listener, "sessions");
-            return Auth::reject();
+        // The slot is reserved while the authoriser decides: a revocation
+        // of the login session arriving before the decision is not lost.
+        let reservation = match self.shared.sessions.reserve(Claim {
+            protocol: Protocol::Ssh,
+            subject: identity.subject,
+            login_session: identity.login_session,
+            target: Arc::from(login.resource),
+        }) {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                self.session_limited(error);
+                return Auth::reject();
+            }
         };
         let request = AccessRequest {
             identity,
@@ -594,58 +1055,53 @@ impl<A: Authorizer> Handler<A> {
             resource: login.resource.to_owned(),
             client_address: self.peer,
         };
-        let (id, revoked, decision) = self.decide(&request).await;
-        match decision {
-            Ok(authorized) => {
-                if let Ok(mut slot) = self.conn.live.lock() {
-                    *slot = Some((id, revoked));
-                }
-                self.session_id = authorized.session_id;
-                // Eagerly: the target is reached while the client opens its
-                // channel.
-                let shared = self.shared.clone();
-                let target = authorized.target.clone();
-                let host_key = authorized.target_host_key;
-                let account = authorized.account.clone();
-                let label = format!("{}@{}", sanitize(&account), sanitize(&request.resource));
-                self.target = Some(tokio::spawn(async move {
-                    driver::connect(
-                        &target,
-                        &host_key,
-                        &account,
-                        shared.target_key.clone(),
-                        shared.settings.target_connect_timeout,
-                        &label,
-                    )
-                    .await
-                }));
-                self.access = Some((request.clone(), authorized.clone()));
-                if let Ok(mut slot) = self.conn.authorized.lock() {
-                    *slot = Some((permit, request, authorized));
-                }
-                self.authenticated.send_replace(true);
-                Auth::Accept
-            }
+        let authorized = match self.shared.authorizer.authorize(request.clone()).await {
+            Ok(authorized) => authorized,
             Err(refusal) => {
-                let error = SshError::AccessRefused {
-                    code: refusal.code.clone(),
-                    message: refusal.message,
-                };
-                tracing::warn!(
-                    event = "ssh.access_refused",
-                    code = error.code(),
-                    cause = %refusal.code,
-                    peer = %self.peer,
-                listener = %self.listener,
-                    subject = %format_uuid(&request.identity.subject),
-                    login_session = %format_uuid(&request.identity.login_session),
-                    account = %sanitize(&request.account),
-                    resource = %request.resource,
-                    "{error}"
-                );
-                Auth::reject()
+                self.access_refused(&request, refusal);
+                return Auth::reject();
             }
+        };
+        let session = match reservation.activate(authorized.session_id, authorized.max_session) {
+            Ok(session) => session,
+            Err(error) => {
+                let refusal = Refusal {
+                    code: error.code().to_owned(),
+                    message: error.to_string(),
+                };
+                self.access_refused(&request, refusal);
+                return Auth::reject();
+            }
+        };
+        self.session_id = authorized.session_id;
+        self.activity = Some(session.activity());
+        // Eagerly: the target is reached while the client opens its channel.
+        let shared = self.shared.clone();
+        let target = authorized.target.clone();
+        let inbound = self.inbound_for(&authorized);
+        self.inbound = Some(inbound.clone());
+        let params = TargetParams {
+            channels: Some(inbound),
+            host_key: authorized.target_host_key,
+            account: authorized.account.clone(),
+            label: format!(
+                "{}@{}",
+                sanitize(&authorized.account),
+                sanitize(&request.resource)
+            ),
+        };
+        self.target = Some(tokio::spawn(async move {
+            shared
+                .driver
+                .connect(&target, params, shared.settings.target_connect_timeout)
+                .await
+        }));
+        self.access = Some((request.clone(), authorized.clone()));
+        if let Ok(mut slot) = self.conn.authorized.lock() {
+            *slot = Some((session, request, authorized));
         }
+        self.authenticated.send_replace(true);
+        Auth::Accept
     }
 
     /// Relays a request to the target and its answer to the user.
@@ -654,17 +1110,22 @@ impl<A: Authorizer> Handler<A> {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), russh::Error> {
-        let ok = match &mut self.relay {
+        if self.replied().await {
+            session.channel_success(channel)
+        } else {
+            session.channel_failure(channel)
+        }
+    }
+
+    /// The answer of the target to the request just relayed on the session
+    /// channel; `false` without one in [`REPLY_TIMEOUT`].
+    async fn replied(&mut self) -> bool {
+        match &mut self.relay {
             Some(relay) => matches!(
                 tokio::time::timeout(REPLY_TIMEOUT, relay.replies.recv()).await,
                 Ok(Some(true))
             ),
             None => false,
-        };
-        if ok {
-            session.channel_success(channel)
-        } else {
-            session.channel_failure(channel)
         }
     }
 
@@ -714,20 +1175,8 @@ impl<A: Authorizer> Handler<A> {
         reply: ChannelOpenHandle,
         session: &mut Session,
     ) -> Result<(), russh::Error> {
-        let target = match self.target.take() {
-            Some(join) => join
-                .await
-                .unwrap_or_else(|e| Err(SshError::TargetUnreachable(e.to_string()))),
-            None => Err(SshError::Refused("aucune autorisation")),
-        };
-        let opened = match target {
-            Ok(target) => {
-                let target = Arc::new(target);
-                if let Ok(mut slot) = self.conn.target.lock() {
-                    *slot = Some(target.clone());
-                }
-                target.open_session().await
-            }
+        let opened = match self.target_session().await {
+            Ok(target) => target.open_session().await,
             Err(e) => Err(e),
         };
         let Ok(target_channel) = opened else {
@@ -752,10 +1201,21 @@ impl<A: Authorizer> Handler<A> {
         let Some(transcript) = self.transcript() else {
             return Ok(());
         };
+        let Some(activity) = self.activity.clone() else {
+            return Ok(());
+        };
+        let record_data = Arc::new(AtomicBool::new(true));
+        let observer = Arc::new(Mutex::new(None));
         tokio::spawn(user_to_target(
             user_read,
             target_write.clone(),
             self.conn.to_target.clone(),
+            activity,
+            Observed {
+                observer: observer.clone(),
+                transcript: transcript.clone(),
+                session: self.session_id,
+            },
         ));
         tokio::spawn(target_to_user(
             target_read,
@@ -765,12 +1225,15 @@ impl<A: Authorizer> Handler<A> {
             replies_tx,
             self.conn.from_target.clone(),
             transcript,
+            record_data.clone(),
         ));
         self.relay = Some(Relay {
             id,
             target: target_write,
             replies,
             allow_pty,
+            record_data,
+            observer,
         });
         if let Some((request, authorized)) = self.access.as_ref() {
             tracing::info!(
@@ -790,16 +1253,70 @@ impl<A: Authorizer> Handler<A> {
     }
 }
 
+/// What the relay to the target observes in a transfer.
+struct Observed {
+    observer: Arc<Mutex<Option<SftpObserver>>>,
+    transcript: Transcript,
+    session: [u8; 16],
+}
+
+impl Observed {
+    /// Notes the file operations `data` completes, before it is relayed;
+    /// `false` if the stream cannot be followed or the transcript is lost:
+    /// the relay stops (and the session ends).
+    async fn note(&self, data: &[u8]) -> bool {
+        let mut seen = Vec::new();
+        let fed = match self.observer.lock() {
+            Ok(mut observer) => match observer.as_mut() {
+                Some(observer) => observer.feed(data, &mut seen),
+                None => return true,
+            },
+            Err(_) => return false,
+        };
+        if let Err(e) = fed {
+            let error = SshError::TransferUnreadable(e.to_string());
+            tracing::warn!(
+                event = "ssh.transfer_unreadable",
+                code = error.code(),
+                session = %format_uuid(&self.session),
+                "{error}"
+            );
+            return false;
+        }
+        for operation in seen {
+            if let Err(e) = self.transcript.note(operation.kind, &operation.text).await {
+                tracing::warn!(
+                    event = "ssh.transcript_lost",
+                    code = e.code(),
+                    session = %format_uuid(&self.session),
+                    "{e}"
+                );
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// From the user to the target: data, end of data, close. Keystrokes are
-/// not recorded (ADR-0016).
+/// not recorded (ADR-0016); they are the traffic of the idle delay. The file
+/// operations of an SFTP transfer are
+/// noted before they are relayed.
 async fn user_to_target(
     mut user: russh::ChannelReadHalf,
     target: Arc<ChannelWriteHalf<client::Msg>>,
     count: Arc<AtomicU64>,
+    activity: Activity,
+    observed: Observed,
 ) {
     while let Some(message) = user.wait().await {
         let sent = match message {
             ChannelMsg::Data { data } => {
+                activity.touch();
+                if !observed.note(&data).await {
+                    let _ = target.close().await;
+                    break;
+                }
                 count.fetch_add(data.len() as u64, Ordering::Relaxed);
                 target.data_bytes(data).await
             }
@@ -817,8 +1334,31 @@ async fn user_to_target(
     }
 }
 
+/// One way of a forwarded channel: data, end of data, close; counted, not
+/// recorded.
+async fn pipe<S>(mut from: russh::ChannelReadHalf, to: ChannelWriteHalf<S>, count: Arc<AtomicU64>)
+where
+    S: From<(ChannelId, ChannelMsg)> + Send + Sync + 'static,
+{
+    while let Some(message) = from.wait().await {
+        let sent = match message {
+            ChannelMsg::Data { data } => {
+                count.fetch_add(data.len() as u64, Ordering::Relaxed);
+                to.data_bytes(data).await
+            }
+            ChannelMsg::Eof => to.eof().await,
+            ChannelMsg::Close => break,
+            _ => Ok(()),
+        };
+        if sent.is_err() {
+            break;
+        }
+    }
+    let _ = to.close().await;
+}
+
 /// The name of a signal as SSH carries it (`KILL`, not `SIGKILL`).
-fn signal_name_of(signal: &Sig) -> String {
+pub(crate) fn signal_text(signal: &Sig) -> String {
     match signal {
         Sig::ABRT => "ABRT".into(),
         Sig::ALRM => "ALRM".into(),
@@ -849,11 +1389,14 @@ async fn target_to_user(
     replies: mpsc::Sender<bool>,
     count: Arc<AtomicU64>,
     transcript: Transcript,
+    record_data: Arc<AtomicBool>,
 ) {
     while let Some(message) = target.wait().await {
         let sent = match message {
             ChannelMsg::Data { data } => {
-                if transcript.output(&data).await.is_err() {
+                // In a transfer, the standard output is file contents or
+                // protocol: noted, not recorded.
+                if record_data.load(Ordering::SeqCst) && transcript.output(&data).await.is_err() {
                     break;
                 }
                 count.fetch_add(data.len() as u64, Ordering::Relaxed);
@@ -879,7 +1422,7 @@ async fn target_to_user(
                 error_message,
                 lang_tag,
             } => {
-                let name = signal_name_of(&signal_name);
+                let name = signal_text(&signal_name);
                 if transcript
                     .exit(Exit::Signal { name, core_dumped })
                     .await
@@ -975,16 +1518,26 @@ impl<A: Authorizer> russh::server::Handler for Handler<A> {
 
     async fn channel_open_direct_tcpip(
         &mut self,
-        _channel: Channel<Msg>,
-        _host_to_connect: &str,
-        _port_to_connect: u32,
-        _originator_address: &str,
-        _originator_port: u32,
+        channel: Channel<Msg>,
+        host_to_connect: &str,
+        port_to_connect: u32,
+        originator_address: &str,
+        originator_port: u32,
         reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.channel_refused("direct-tcpip");
-        drop(reply);
+        if !*self.authenticated.borrow() {
+            drop(reply);
+            return Ok(());
+        }
+        self.forward(
+            channel,
+            reply,
+            host_to_connect,
+            port_to_connect,
+            (originator_address, originator_port),
+        )
+        .await;
         Ok(())
     }
 
@@ -1085,7 +1638,23 @@ impl<A: Authorizer> russh::server::Handler for Handler<A> {
             self.channel_refused("commande de plus de 32 Kio");
             return session.channel_failure(channel);
         }
-        if !self.start_transcript(Some(data)).await {
+        let started = match transfer::classify(data) {
+            transfer::Command::Transfer(protocol) if allows_transfer(self.rights()) => {
+                self.start_transfer(Some(data), protocol).await
+            }
+            transfer::Command::Transfer(protocol) => {
+                self.refuse_request("transfer", protocol.name());
+                return session.channel_failure(channel);
+            }
+            transfer::Command::Mentions(tool) if !allows_transfer(self.rights()) => {
+                self.refuse_request("transfer", tool);
+                return session.channel_failure(channel);
+            }
+            transfer::Command::Mentions(_) | transfer::Command::Ordinary => {
+                self.start_transcript(Some(data)).await
+            }
+        };
+        if !started {
             return session.channel_failure(channel);
         }
         tracing::info!(
@@ -1169,40 +1738,163 @@ impl<A: Authorizer> russh::server::Handler for Handler<A> {
         name: &str,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.channel_refused(&format!("sous-système {name}"));
-        session.channel_failure(channel)
+        if name != "sftp" {
+            self.channel_refused(&format!("sous-système {name}"));
+            return session.channel_failure(channel);
+        }
+        if !allows_transfer(self.rights()) {
+            self.refuse_request("transfer", "sftp");
+            return session.channel_failure(channel);
+        }
+        let Some(target) = self.relay(channel) else {
+            return session.channel_failure(channel);
+        };
+        if !self.start_transfer(None, TransferProtocol::Sftp).await {
+            return session.channel_failure(channel);
+        }
+        if target.request_subsystem(true, "sftp").await.is_err() {
+            return session.channel_failure(channel);
+        }
+        self.answer(channel, session).await
     }
 
     async fn x11_request(
         &mut self,
         channel: ChannelId,
-        _single_connection: bool,
-        _x11_auth_protocol: &str,
-        _x11_auth_cookie: &str,
-        _x11_screen_number: u32,
+        single_connection: bool,
+        x11_auth_protocol: &str,
+        x11_auth_cookie: &str,
+        x11_screen_number: u32,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.channel_refused("x11");
-        session.channel_failure(channel)
+        if !self.rights().contains(Rights::SSH_X11_FORWARDING) {
+            self.refuse_request("x11-forwarding", "");
+            return session.channel_failure(channel);
+        }
+        let (Some(target), Some(inbound)) = (self.relay(channel), self.inbound.clone()) else {
+            return session.channel_failure(channel);
+        };
+        // Relayed as the client sent them: its cookie is a stand-in, which
+        // the client checks and replaces on each X11 channel.
+        let valid = x11_auth_protocol.len() <= MAX_X11_TEXT
+            && x11_auth_cookie.len() <= MAX_X11_TEXT
+            && x11_auth_protocol.bytes().all(|b| b.is_ascii_graphic())
+            && x11_auth_cookie.bytes().all(|b| b.is_ascii_hexdigit());
+        if !valid {
+            self.channel_refused("x11 (paramètres invalides)");
+            return session.channel_failure(channel);
+        }
+        inbound.set_user(session.handle());
+        let sent = target
+            .request_x11(
+                true,
+                single_connection,
+                x11_auth_protocol,
+                x11_auth_cookie,
+                x11_screen_number,
+            )
+            .await;
+        if sent.is_err() || !self.replied().await {
+            self.channel_refused("x11 (refusé par la cible)");
+            return session.channel_failure(channel);
+        }
+        inbound.x11.store(true, Ordering::SeqCst);
+        self.forward_requested("x11-forwarding", &format!("screen {x11_screen_number}"));
+        session.channel_success(channel)
     }
 
     async fn agent_request(
         &mut self,
-        _channel: ChannelId,
-        _session: &mut Session,
+        channel: ChannelId,
+        session: &mut Session,
     ) -> Result<bool, Self::Error> {
-        self.channel_refused("agent");
-        Ok(false)
+        if !self.rights().contains(Rights::SSH_AGENT_FORWARDING) {
+            self.refuse_request("agent-forwarding", "");
+            return Ok(false);
+        }
+        let (Some(target), Some(inbound)) = (self.relay(channel), self.inbound.clone()) else {
+            return Ok(false);
+        };
+        inbound.set_user(session.handle());
+        if target.agent_forward(true).await.is_err() || !self.replied().await {
+            self.channel_refused("agent (refusé par la cible)");
+            return Ok(false);
+        }
+        inbound.agent.store(true, Ordering::SeqCst);
+        self.forward_requested("agent-forwarding", "agent");
+        Ok(true)
     }
 
     async fn tcpip_forward(
         &mut self,
-        _address: &str,
-        _port: &mut u32,
+        address: &str,
+        port: &mut u32,
+        session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        let what = format!("-R {}:{port}", sanitize(address));
+        if !self.rights().contains(Rights::SSH_PORT_FORWARDING) {
+            self.refuse_request("port-forwarding", &what);
+            return Ok(false);
+        }
+        let Some(inbound) = self.inbound.clone() else {
+            return Ok(false);
+        };
+        if address.len() > MAX_ADDRESS || *port > u32::from(u16::MAX) {
+            self.channel_refused(&format!("tcpip-forward {what} (invalide)"));
+            return Ok(false);
+        }
+        if inbound
+            .remote
+            .lock()
+            .map_or(true, |r| r.len() >= MAX_REMOTE)
+        {
+            limited(self.peer, self.listener, "redirections distantes");
+            return Ok(false);
+        }
+        inbound.set_user(session.handle());
+        let listening = match self.target_session().await {
+            Ok(target) => target.tcpip_forward(address, *port).await,
+            Err(e) => Err(e),
+        };
+        let listening = match listening {
+            Ok(p) => p,
+            Err(e) => {
+                self.channel_refused(&format!("tcpip-forward {what} : {e}"));
+                return Ok(false);
+            }
+        };
+        *port = listening;
+        if let Ok(mut remote) = inbound.remote.lock() {
+            remote.push((address.to_owned(), listening));
+        }
+        self.forward_requested(
+            "port-forwarding",
+            &format!("-R {}:{listening}", sanitize(address)),
+        );
+        Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(
+        &mut self,
+        address: &str,
+        port: u32,
         _session: &mut Session,
     ) -> Result<bool, Self::Error> {
-        self.channel_refused("tcpip-forward");
-        Ok(false)
+        let Some(inbound) = self.inbound.clone() else {
+            return Ok(false);
+        };
+        if !inbound.listens(address, port) {
+            return Ok(false);
+        }
+        // No longer relayed, whatever the target answers.
+        if let Ok(mut remote) = inbound.remote.lock() {
+            remote.retain(|(a, p)| !(a == address && *p == port));
+        }
+        let cancelled = match self.target_session().await {
+            Ok(target) => target.cancel_tcpip_forward(address, port).await.is_ok(),
+            Err(_) => false,
+        };
+        Ok(cancelled)
     }
 
     async fn streamlocal_forward(
@@ -1212,20 +1904,6 @@ impl<A: Authorizer> russh::server::Handler for Handler<A> {
     ) -> Result<bool, Self::Error> {
         self.channel_refused("streamlocal-forward");
         Ok(false)
-    }
-}
-
-/// Unregisters a session from `live` when dropped.
-struct Registered<'a, A> {
-    shared: &'a Shared<A>,
-    id: u64,
-}
-
-impl<A> Drop for Registered<'_, A> {
-    fn drop(&mut self) {
-        if let Ok(mut live) = self.shared.live.lock() {
-            live.remove(&self.id);
-        }
     }
 }
 
@@ -1346,6 +2024,8 @@ async fn connection<A: Authorizer>(
         access: None,
         session_id: [0; 16],
         terminal: None,
+        activity: None,
+        inbound: None,
     };
     let grace = tokio::time::Instant::now() + shared.settings.login_grace;
     let stream = Prechecked::new(
@@ -1390,13 +2070,7 @@ async fn connection<A: Authorizer>(
     // Every granted access goes through the close below, exactly once,
     // whatever ended the connection.
     let granted = conn.authorized.lock().ok().and_then(|mut a| a.take());
-    let registration = conn.live.lock().ok().and_then(|mut l| l.take());
-    let _registered = registration.as_ref().map(|(id, _)| Registered {
-        shared: &shared,
-        id: *id,
-    });
-    let (Some((permit, request, authorized)), Some((_, mut revoked))) = (granted, registration)
-    else {
+    let Some((mut managed, request, authorized)) = granted else {
         if !conn.certificate_checked.load(Ordering::Relaxed) {
             let error = SshError::UserCertificate(cert::CertError::Refused(
                 "aucun certificat accepté par la bibliothèque SSH (expiré, pas encore valide, \
@@ -1414,7 +2088,6 @@ async fn connection<A: Authorizer>(
     };
     drop(unauthenticated);
     let started = Instant::now();
-    let deadline = tokio::time::Instant::now() + authorized.max_session;
     let session_text = format_uuid(&authorized.session_id);
     let transcript = authorized.transcript.clone();
     let reason = if ended {
@@ -1424,32 +2097,53 @@ async fn connection<A: Authorizer>(
             // A revocation that arrived during the authorisation is seen here
             // at once.
             biased;
-            () = async { let _ = revoked.wait_for(|r| *r).await; } => {
-                tracing::warn!(
-                    event = "ssh.session_revoked",
-                    session = %session_text,
-                    login_session = %format_uuid(&request.identity.login_session),
-                    peer = %peer,
-                    listener = %listener,
-                    "session de connexion révoquée"
-                );
-                disconnect(&handle, "session de connexion révoquée").await;
-                "révoquée"
-            }
+            end = managed.ended() => match end {
+                SessionEnd::Revoked => {
+                    tracing::warn!(
+                        event = "ssh.session_revoked",
+                        session = %session_text,
+                        login_session = %format_uuid(&request.identity.login_session),
+                        peer = %peer,
+                        listener = %listener,
+                        "session de connexion révoquée"
+                    );
+                    disconnect(&handle, "session de connexion révoquée").await;
+                    "révoquée"
+                }
+                SessionEnd::Expired => {
+                    tracing::warn!(
+                        event = "ssh.session_expired",
+                        session = %session_text,
+                        peer = %peer,
+                        listener = %listener,
+                        "durée maximale de la session atteinte"
+                    );
+                    disconnect(&handle, "durée maximale de la session atteinte").await;
+                    "expirée"
+                }
+                SessionEnd::Idle => {
+                    tracing::warn!(
+                        event = "ssh.session_idle",
+                        session = %session_text,
+                        peer = %peer,
+                        listener = %listener,
+                        "délai d'inactivité de la session atteint"
+                    );
+                    disconnect(&handle, "délai d'inactivité atteint").await;
+                    IDLE
+                }
+                SessionEnd::Shutdown => {
+                    disconnect(&handle, "arrêt de l'agent").await;
+                    "arrêt"
+                }
+                SessionEnd::Closed | SessionEnd::Error => {
+                    disconnect(&handle, "session coupée par l'agent").await;
+                    "coupée"
+                }
+            },
             _ = &mut session => {
                 ended = true;
                 "fermée"
-            }
-            () = tokio::time::sleep_until(deadline) => {
-                tracing::warn!(
-                    event = "ssh.session_expired",
-                    session = %session_text,
-                    peer = %peer,
-                    listener = %listener,
-                    "durée maximale de la session atteinte"
-                );
-                disconnect(&handle, "durée maximale de la session atteinte").await;
-                "expirée"
             }
             () = async { let _ = stop.wait_for(|s| *s).await; } => {
                 disconnect(&handle, "arrêt de l'agent").await;
@@ -1477,12 +2171,15 @@ async fn connection<A: Authorizer>(
     if let Some(target) = target {
         target.close().await;
     }
-    let end = match reason {
-        "révoquée" => EndReason::Revoked,
-        "expirée" => EndReason::Expired,
-        "arrêt" => EndReason::Shutdown,
-        TRANSCRIPT_LOST => EndReason::Error,
-        _ => EndReason::Closed,
+    // The transcript has no idle reason (ADR-0016): an idle session
+    // reached a limit of the agent, as an expired one.
+    let (end, managed_end) = match reason {
+        "révoquée" => (EndReason::Revoked, SessionEnd::Revoked),
+        "expirée" => (EndReason::Expired, SessionEnd::Expired),
+        IDLE => (EndReason::Expired, SessionEnd::Idle),
+        "arrêt" => (EndReason::Shutdown, SessionEnd::Shutdown),
+        TRANSCRIPT_LOST | "coupée" => (EndReason::Error, SessionEnd::Error),
+        _ => (EndReason::Closed, SessionEnd::Closed),
     };
     // Bounded: the permit and the report below are always given back.
     let ended = tokio::time::timeout(END_TIMEOUT, transcript.end(end))
@@ -1504,7 +2201,6 @@ async fn connection<A: Authorizer>(
             "{e}"
         );
     }
-    drop(permit);
     let summary = SessionSummary {
         session_id: authorized.session_id,
         subject: request.identity.subject,
@@ -1528,6 +2224,8 @@ async fn connection<A: Authorizer>(
         "session SSH terminée"
     );
     shared.authorizer.closed(summary);
+    // Released once its end is handed over: what a stop waits for.
+    managed.finish(managed_end);
 }
 
 #[cfg(test)]

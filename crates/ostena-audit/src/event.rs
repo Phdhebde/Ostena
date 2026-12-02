@@ -41,12 +41,31 @@ event_kinds! {
     AuditBreakAcknowledged => "audit.break_acknowledged",
     /// An export was produced (first and last seq).
     AuditExported => "audit.exported",
+    /// A head was time-stamped by an RFC 3161 authority: head number and
+    /// hash, `genTime`, policy and the token (ADR-0012).
+    AuditHeadTimestamped => "audit.head_timestamped",
+    /// A head could not be time-stamped (code, reason); written once per
+    /// run of failures.
+    AuditTimestampFailed => "audit.timestamp_failed",
+    /// Everything up to `last_seq` was written to the syslog collector
+    /// `destination` (its position, ADR-0012); at most every minute.
+    AuditForwarded => "audit.forwarded",
+    /// The export to a syslog collector stopped (destination, code,
+    /// reason); written once per run of failures.
+    AuditForwardFailed => "audit.forward_failed",
+    /// An agent dropped session reports: its encrypted queue was full
+    /// (`lost_count`, first and last drop) or could not be read back
+    /// (`complete` false: the number is unknown) (ADR-0012).
+    AgentReportsLost => "agent.reports_lost",
     /// The core started.
     CoreStarted => "core.started",
     /// The core stopped.
     CoreStopped => "core.stopped",
     /// Migrations were applied.
     CoreMigrated => "core.migrated",
+    /// Applied migrations were reverted with their down migrations
+    /// (`ostena core migrate --revert-to`).
+    CoreMigrationReverted => "core.migration_reverted",
     /// Development only: the database did not authenticate the core by peer.
     CoreDatabaseNotPeer => "core.database_not_peer",
     /// A weakening option is in effect (outside production).
@@ -135,6 +154,103 @@ event_kinds! {
     /// A transcript stream was refused (unknown session, malformed, limit,
     /// storage).
     TranscriptRefused => "transcript.refused",
+    /// A browser session ended without activity, or at its absolute end
+    /// (ADR-0020); its login session is revoked.
+    WebSessionExpired => "web_session.expired",
+    /// A browser session was presented from another source than the one
+    /// that opened it; it is revoked (ADR-0020).
+    WebSessionSourceChanged => "web_session.source_changed",
+    /// The user of a browser session gave both factors again; the cookie
+    /// got a new value (ADR-0020).
+    WebSessionReauthenticated => "web_session.reauthenticated",
+    /// A role was given to a user.
+    UserRoleGranted => "user.role_granted",
+    /// A role was taken from a user.
+    UserRoleRevoked => "user.role_revoked",
+    /// A file transfer (sftp, scp, rsync) started in an SSH session, under
+    /// the transfer function of the right (ADR-0010): the file names are in
+    /// the transcript.
+    AccessSshTransfer => "access.ssh_transfer",
+    /// A request of an SSH session refused by the agent for lack of a
+    /// function of the right (transfer, forwarding, agent, X11), as recorded
+    /// in the transcript (ADR-0010).
+    AccessSshRequestRefused => "access.ssh_request_refused",
+    /// A port forwarding channel (`direct-tcpip`: `-L`, `-W`, `ProxyJump`)
+    /// relayed under the port forwarding function of the right (ADR-0010).
+    AccessSshForward => "access.ssh_forward",
+    /// A synchronisation of an identity source ended (counts, duration;
+    /// ADR-0021).
+    IdentitySyncCompleted => "identity.sync_completed",
+    /// No server of an identity source answers (code, reason).
+    IdentitySourceUnavailable => "identity.source_unavailable",
+    /// A server of an identity source answers again.
+    IdentitySourceRestored => "identity.source_restored",
+    /// A user of an identity source was created in the core.
+    IdentityUserProvisioned => "identity.user_provisioned",
+    /// A user disabled by its identity source was enabled again by it.
+    IdentityUserReenabled => "identity.user_reenabled",
+    /// A group of users was created for a group rule of a source.
+    UserGroupCreated => "user_group.created",
+    /// A user joined a group of users (rule of a source).
+    UserGroupMemberAdded => "user_group.member_added",
+    /// A user left a group of users.
+    UserGroupMemberRemoved => "user_group.member_removed",
+    /// An access asked by a browser session was granted: a grant issued
+    /// for the browser gateway (ADR-0020).
+    AccessWebGranted => "access.web_granted",
+    /// An access asked by a browser session was refused (code, reason).
+    AccessWebRefused => "access.web_refused",
+    /// A grant presented by its browser session opened the WebSocket of the
+    /// gateway (ADR-0020): granting, with the marking of the grant.
+    GatewayOpened => "gateway.opened",
+    /// A WebSocket of the gateway refused after its session was
+    /// authenticated (grant, agent).
+    GatewayRefused => "gateway.refused",
+    /// A WebSocket of the gateway ended (reason, bytes in each direction).
+    GatewayClosed => "gateway.closed",
+    /// A version of the access policy was compiled and installed in the
+    /// decision point (ADR-0022).
+    PolicyInstalled => "policy.installed",
+    /// The access policy could not be reloaded: the decision point refuses
+    /// every access until the next installation (ADR-0022).
+    PolicyInvalidated => "policy.invalidated",
+    /// An access rule was created (ADR-0022): granting for an allowing
+    /// rule, protective for a refusal.
+    AccessRuleCreated => "access_rule.created",
+    /// An access rule was revoked: protective.
+    AccessRuleRevoked => "access_rule.revoked",
+    /// A group of target accounts was created.
+    AccountGroupCreated => "account_group.created",
+    /// A target account joined a group of accounts: granting.
+    AccountGroupMemberAdded => "account_group.member_added",
+    /// A target account left a group of accounts: protective.
+    AccountGroupMemberRemoved => "account_group.member_removed",
+    /// An account that holds incompatible administration roles, allowed by
+    /// `core.admin.allow_role_cumulation`, used one of them (best effort).
+    AdminRoleCumulationUsed => "admin.role_cumulation_used",
+    /// An identity provider authenticated a user of the portal (ADR-0021,
+    /// sources fédérées): a browser session opened, waiting for the second
+    /// factor or not.
+    LoginFederated => "login.federated",
+    /// A logout was propagated to an identity provider, or received from
+    /// it (best effort).
+    IdentityLogoutPropagated => "identity.logout_propagated",
+    /// A WebAuthn authenticator was registered by its user (ADR-0021):
+    /// granting, with its algorithm.
+    WebAuthnCredentialRegistered => "webauthn.credential_registered",
+    /// A WebAuthn authenticator was removed by its user, or disabled by the
+    /// core for a signature counter that went back: protective.
+    WebAuthnCredentialDisabled => "webauthn.credential_disabled",
+    /// A workstation asked for a device authorization (`ostena login
+    /// --device`, ADR-0021).
+    DeviceRequested => "device.requested",
+    /// A signed-in user approved a device authorization in the portal.
+    DeviceApproved => "device.approved",
+    /// A signed-in user denied a device authorization in the portal.
+    DeviceDenied => "device.denied",
+    /// A sealed session recording was served to the player of the portal
+    /// (ADR-0023): granting, nothing is served without it.
+    RecordingViewed => "recording.viewed",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -172,6 +288,14 @@ pub mod field {
     pub const LAST_SEQ: &str = "last_seq";
     /// Head number.
     pub const HEAD_NO: &str = "head_no";
+    /// Hash of a head (`audit.head_timestamped`).
+    pub const HEAD_HASH: &str = "head_hash";
+    /// `genTime` of a time-stamp token, Unix milliseconds.
+    pub const STAMPED_AT: &str = "stamped_at";
+    /// Policy of a time-stamping authority (dotted OID).
+    pub const POLICY: &str = "policy";
+    /// The `address` of a syslog collector of the audit export.
+    pub const DESTINATION: &str = "destination";
     /// Heartbeat of the head signer, in seconds.
     pub const HEARTBEAT_SECS: &str = "heartbeat_secs";
     /// Schema version after migration.
@@ -266,9 +390,105 @@ pub mod field {
     pub const LENGTH: &str = "length";
     /// Whether a transcript is complete (ended by its end frame).
     pub const COMPLETE: &str = "complete";
+    /// Whether a sealed file is immutable on disk (write-once storage).
+    pub const IMMUTABLE: &str = "immutable";
+    /// Format of a sealed recording file (`mkv`; absent: asciicast).
+    pub const FORMAT: &str = "format";
+    /// How a login session is opened: `cli` (`ostena login`) or `web` (the
+    /// portal).
+    pub const CHANNEL: &str = "channel";
+    /// A role of the portal (`admin`).
+    pub const ROLE: &str = "role";
+    /// The source a browser session is bound to (IPv4 address or IPv6 /64).
+    pub const SOURCE: &str = "source";
+    /// Functions of a right beyond the session, comma separated
+    /// (`transfer`, `port-forwarding`, `agent-forwarding`, `x11-forwarding`).
+    pub const FUNCTIONS: &str = "functions";
+    /// Rights bits of a grant (ADR-0004).
+    pub const RIGHTS: &str = "rights";
+    /// Transfer protocol (`sftp`, `scp`, `rsync`).
+    pub const TRANSFER: &str = "transfer";
+    /// A refused request, as the agent names it.
+    pub const REQUEST: &str = "request";
+    /// Identity source of a user (`local` or the name of a directory;
+    /// ADR-0021).
+    pub const IDENTITY_SOURCE: &str = "identity_source";
+    /// Name of a group of users.
+    pub const USER_GROUP: &str = "user_group";
+    /// DN of an entry in a directory.
+    pub const DIRECTORY_DN: &str = "directory_dn";
+    /// A directory server, `host:port`.
+    pub const SERVER: &str = "server";
+    /// Users read from a source.
+    pub const USERS_SEEN: &str = "users_seen";
+    /// Users created.
+    pub const USERS_CREATED: &str = "users_created";
+    /// Users updated (name, display name, groups, enabled again).
+    pub const USERS_UPDATED: &str = "users_updated";
+    /// Users disabled.
+    pub const USERS_DISABLED: &str = "users_disabled";
+    /// Duration, milliseconds.
+    pub const DURATION_MS: &str = "duration_ms";
+    /// Version of the access policy that decided (ADR-0022).
+    pub const PDP_VERSION: &str = "pdp_version";
+    /// The rule of the access policy retained or in cause (ADR-0022).
+    pub const RULE_ID: &str = "rule_id";
+    /// Version of the access policy replaced at an installation.
+    pub const PREVIOUS_VERSION: &str = "previous_version";
+    /// Number of rules of an access policy.
+    pub const RULES: &str = "rules";
+    /// Compilation time of an access policy, microseconds.
+    pub const COMPILE_MICROS: &str = "compile_micros";
+    /// The refusal of functions that narrowed an access (ADR-0022).
+    pub const RESTRICTED_BY: &str = "restricted_by";
+    /// Group of target accounts UUID.
+    pub const ACCOUNT_GROUP_ID: &str = "account_group_id";
+    /// Name of a group of target accounts.
+    pub const ACCOUNT_GROUP: &str = "account_group";
+    /// Group of users UUID.
+    pub const USER_GROUP_ID: &str = "user_group_id";
+    /// Effect of an access rule (`allow`, `deny`, `deny_functions`).
+    pub const EFFECT: &str = "effect";
+    /// Protocols of an access rule, comma separated.
+    pub const PROTOCOLS: &str = "protocols";
+    /// Every administration role held, comma separated.
+    pub const ROLES: &str = "roles";
+    /// The route of the API used, e.g. `DELETE /api/v1/login-sessions/{id}`.
+    pub const ROUTE: &str = "route";
+    /// The first factor of a login: `password`, `kerberos`.
+    pub const AUTH_METHOD: &str = "auth_method";
+    /// A Kerberos client principal, `name@REALM`.
+    pub const PRINCIPAL: &str = "principal";
+    /// The algorithm that signed an assertion of an identity provider
+    /// (`ES256`, `RS256`, `PS256`; ADR-0009).
+    pub const SIGNATURE_ALGORITHM: &str = "signature_algorithm";
+    /// The second factor of a login: `totp`, `webauthn`, `source` (attested
+    /// by the identity provider), `radius` or `pending`.
+    pub const SECOND_FACTOR: &str = "second_factor";
+    /// A WebAuthn authenticator registered in the core (its UUID, not the
+    /// credential ID of the authenticator).
+    pub const AUTHENTICATOR_ID: &str = "authenticator_id";
+    /// A device authorization (`ostena login --device`), its identifier.
+    pub const DEVICE_REQUEST: &str = "device_request";
+    /// The encryption type of an accepted Kerberos ticket
+    /// (`aes256-cts-hmac-sha384-192`, or a SHA-1 type of RFC 3962, a
+    /// deviation of ADR-0009); `ticket/session` when the session key is of
+    /// another type.
+    pub const ENCTYPE: &str = "enctype";
+    /// The RDP port of a resource (ADR-0019).
+    pub const RDP_PORT: &str = "rdp_port";
+    /// The RDP authentication mode of a resource: `delegation` or
+    /// `restricted_admin` (ADR-0019).
+    pub const RDP_MODE: &str = "rdp_mode";
+    /// The DNS name of an RDP target (ADR-0019).
+    pub const RDP_TARGET_NAME: &str = "rdp_target_name";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
+        HEAD_HASH,
+        STAMPED_AT,
+        POLICY,
+        DESTINATION,
         AGENT_ID,
         GROUP_ID,
         ENROLLMENT_ID,
@@ -331,6 +551,47 @@ pub mod field {
         COMMAND_HMAC,
         LENGTH,
         COMPLETE,
+        IMMUTABLE,
+        FORMAT,
+        CHANNEL,
+        ROLE,
+        SOURCE,
+        FUNCTIONS,
+        RIGHTS,
+        TRANSFER,
+        REQUEST,
+        IDENTITY_SOURCE,
+        USER_GROUP,
+        DIRECTORY_DN,
+        SERVER,
+        USERS_SEEN,
+        USERS_CREATED,
+        USERS_UPDATED,
+        USERS_DISABLED,
+        DURATION_MS,
+        PDP_VERSION,
+        RULE_ID,
+        PREVIOUS_VERSION,
+        RULES,
+        COMPILE_MICROS,
+        RESTRICTED_BY,
+        ACCOUNT_GROUP_ID,
+        ACCOUNT_GROUP,
+        USER_GROUP_ID,
+        EFFECT,
+        PROTOCOLS,
+        ROLES,
+        ROUTE,
+        AUTH_METHOD,
+        PRINCIPAL,
+        SIGNATURE_ALGORITHM,
+        SECOND_FACTOR,
+        AUTHENTICATOR_ID,
+        DEVICE_REQUEST,
+        ENCTYPE,
+        RDP_PORT,
+        RDP_MODE,
+        RDP_TARGET_NAME,
     ];
 }
 
@@ -500,7 +761,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 49);
+        assert_eq!(names.len(), 92);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
@@ -519,6 +780,7 @@ mod tests {
     #[test]
     fn field_names_are_valid_unique_and_never_redacted() {
         let mut names = field::ALL.to_vec();
+        names.extend(crate::timestamp::TOKEN_FIELDS);
         for name in &names {
             assert!(crate::record::is_field_name(name.as_bytes()), "{name}");
             assert!(
@@ -528,7 +790,10 @@ mod tests {
         }
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), field::ALL.len());
+        assert_eq!(
+            names.len(),
+            field::ALL.len() + crate::timestamp::TOKEN_FIELDS.len()
+        );
     }
 
     #[test]

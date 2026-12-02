@@ -21,3 +21,13 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0015](0015-transport-https-de-l-api-du-core.md) | Transport HTTPS de l'API du core | Accepté |
 | [0016](0016-transcripts-des-sessions.md) | Transcripts des sessions | Accepté |
 | [0017](0017-signature-des-livrables.md) | Signature des livrables | Accepté |
+| [0018](0018-gestionnaire-de-sessions-et-trait-driver.md) | Gestionnaire de sessions de l'agent et trait `Driver` | Accepté |
+| [0019](0019-driver-rdp-et-passthrough-navigateur.md) | Driver RDP et passthrough vers le navigateur | Proposé |
+| [0020](0020-portail-web-et-passerelle-navigateur.md) | Portail web et passerelle navigateur | Proposé |
+| [0021](0021-identites-multi-sources.md) | Identités multi-sources | Proposé |
+| [0022](0022-pdp-et-roles-d-administration.md) | PDP compilé en mémoire et rôles d'administration séparés | Accepté en partie |
+| [0023](0023-enregistrement-des-sessions-rdp.md) | Enregistrement des sessions RDP | Proposé |
+| [0024](0024-paquets-de-l-agent.md) | Paquets de l'agent | Accepté |
+| [0025](0025-laboratoire-decrit-en-code.md) | Laboratoire décrit en code | Accepté |
+| [0026](0026-fermeture-des-sessions-windows-des-cibles.md) | Fermeture des sessions Windows des cibles RDP | Proposé |
+| [0027](0027-images-conteneurs-du-core.md) | Images conteneurs du core et de PostgreSQL | Proposé |

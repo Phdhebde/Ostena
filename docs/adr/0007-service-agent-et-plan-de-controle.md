@@ -4,6 +4,7 @@
 - **Date** : 2026-11-11
 - **Révision** : 2026-11-11, support Linux à partir de Debian 12 (systemd 252), Debian 11 abandonné
 - **Révision** : 2026-11-25, serveur SSH natif dans le service (`AGT-E010`, arrêt, statut), empreinte mesurée avec et sans SSH, seuil bloquant (jalon M1, PR 6)
+- **Révision** : 2026-11-26, service Windows en démarrage automatique différé, et `ostena agent setup` pour les paquets (ADR-0024, jalon M2, PR 18)
 
 ## Contexte
 
@@ -38,6 +39,7 @@ Un trait commun, `ServiceManager`, masque la différence entre le SCM et systemd
   - dossier d'état : modification pour le service (`CFG-P009`).
 
   Le propriétaire de ces objets est le groupe Administrateurs.
+- **Démarrage** : automatique différé (`AUTO_START (DELAYED)`, ADR-0024) : l'agent démarre une fois les services du démarrage en place.
 - **Redémarrage borné** : actions d'échec du SCM, 3 redémarrages après 5 s, compteur remis à zéro après 600 s, puis aucune action. Le service reste alors arrêté, et le SCM journalise les événements 7031 et 7034. Les échecs qui ne sont pas des plantages déclenchent aussi ces actions.
 - **Arrêt** : le service annonce `STOP_PENDING` avec un délai indicatif de 330 s (délai de grâce maximal de 300 s, plus une marge).
 
@@ -127,8 +129,13 @@ Le lien coûte environ 1,5 Mio sous Linux et 3,4 Mio sous Windows. **Presque tou
 | `AGT-E008` | erreur d'entrée-sortie, délai ou taille sur le plan de contrôle |
 | `AGT-E009` | accès au plan de contrôle refusé |
 | `AGT-E010` | adresse d'écoute du serveur SSH natif inutilisable (`agent.ssh.listen`) : l'agent refuse de démarrer |
+| `AGT-E013` | sessions Bureau à distance d'une cible impossibles à lister ou à fermer (API WTS, agent Windows seulement ; ADR-0026) |
+| `AGT-E014` | ticket Kerberos impossible pour le service de gestion des sessions d'une cible (`cifs/<nom>`, SSPI ; ADR-0026) |
+| `AGT-E015` | secret d'un compte de ressource RDP illisible, indéchiffrable ou invalide, ou impossible à écrire (`ostena agent rdp-secret set`, DPAPI ou `systemd-creds` ; ADR-0019) |
+| `AGT-E016` | RDP non pris en charge sur cet agent : seul l'agent Windows lie le driver RDP (ADR-0019, décision du 2026-11-30) ; `[agent.rdp]` sur un agent Debian, ou binaire construit sans RDP : l'agent refuse de démarrer, et `ostena agent rdp-secret set` refuse |
+| `AGT-E017` | driver RDP impossible à construire au démarrage (validation `disabled`, ancres PKI illisibles, clé d'identité RDP impossible à créer) : l'agent refuse de démarrer |
 
-Événements : `agent.started`, `agent.stopping`, `agent.sessions_closed`, `agent.stopped`, `agent.idle_footprint`, `agent.config_refused`, `agent.replay_store_refused`, `agent.control_unavailable`, `agent.control_denied`, `agent.control_error` ; pour le serveur SSH natif (ADR-0010) : `agent.ssh_started`, `agent.ssh_unavailable`, `agent.ssh_key_created`, `agent.ssh_stopped`.
+Événements : `agent.started`, `agent.stopping`, `agent.sessions_closed`, `agent.stopped`, `agent.idle_footprint`, `agent.config_refused`, `agent.replay_store_refused`, `agent.control_unavailable`, `agent.control_denied`, `agent.control_error` ; pour le serveur SSH natif (ADR-0010) : `agent.ssh_started`, `agent.ssh_unavailable`, `agent.ssh_key_created`, `agent.ssh_stopped` ; pour RDP par le navigateur (ADR-0019) : `agent.rdp_started`, `agent.rdp_unavailable`, `agent.rdp_secret_written`, `rdp.web_refused`, `rdp.web_ended`, `rdp.kdc_refused`.
 
 ### `unsafe` dans `ostena-platform`
 
@@ -141,6 +148,7 @@ Le lint `clippy::undocumented_unsafe_blocks` y est actif. Chaque bloc a un comme
 | `ConvertStringSecurityDescriptorToSecurityDescriptorW`, `CreateNamedPipeW` avec attributs de sécurité, `GetNamedPipeServerProcessId` | `control::tests` (squat, identité du serveur, DACL) |
 | `GetProcessMemoryInfo` | `memory::tests` |
 | `ChangeServiceConfig2W` (privilèges requis) | job CI `agent-windows` (`sc qprivs`) |
+| `CryptProtectData`, `CryptUnprotectData` (portée machine), `LocalFree` (secrets des comptes RDP, ADR-0019) | `account_secrets::tests::dpapi_round_trip_is_bound_to_the_name` |
 
 ## Conséquences
 

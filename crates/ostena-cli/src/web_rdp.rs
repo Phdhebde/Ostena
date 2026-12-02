@@ -1,0 +1,750 @@
+//! The RDP sessions of the portal on the agent (ADR-0019, ADR-0020): a
+//! browser stream that the core opened for an RDP grant becomes an RDP
+//! session towards the target, its graphics pipeline relayed to the
+//! browser.
+//!
+//! - The RDP part of `session_params` (account, DNS name, pinned
+//!   fingerprint, mode, desktop size) comes from the core; the agent adds
+//!   what it alone holds: the `[rdp]` bounds, the KDCs of `[agent.rdp]`
+//!   pinned by the scope control at each session, the key of the client
+//!   identity (licences) and the secrets of the accounts
+//!   ([`ostena_platform::account_secrets`]).
+//! - A session is one of the agent's sessions, in the manager shared with
+//!   SSH: the same quotas, the same idle delay (the inputs of the browser
+//!   are the activity), its maximum length from the core, the stop of the
+//!   agent.
+//! - The Windows session of the account is logged off at the end
+//!   (ADR-0026): `close()` of the connection waits for it.
+//! - Windows agent only (decision of the project lead, 2026-11-30): the
+//!   Debian agent does not link the driver and refuses `[agent.rdp]`
+//!   (`AGT-E016`).
+//! - The clipboard (ADR-0019, section 11) follows the functions of the
+//!   verified grant, bounded by `[rdp] clipboard_max_size`: without a
+//!   clipboard function, the channel is not declared to the target.
+//! - Every session is recorded (ADR-0023): its `Recording` stream to the
+//!   core is opened before the browser is answered and before anything
+//!   reaches the target, the observer of the graphics pipeline writes the
+//!   Matroska stream, and the transcript pump of the tunnel sends it, as
+//!   for SSH (ADR-0016). A recording that cannot start refuses the
+//!   session, one lost on the way cuts it (`RDP-E026`,
+//!   `rdp.recording_unavailable`). Nothing of it exists before a session.
+
+use std::future::Future;
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use ostena_common::config::{self, AgentConfig, CertificateValidation, SecretStorage};
+use ostena_common::secret::{SecretBytes, SecretString};
+use ostena_crypto::hmac::HmacKey;
+use ostena_platform::account_secrets::{self, Protection};
+use ostena_rdp::RdpError;
+use ostena_rdp::browser::{Bridge, BridgeCause, BridgeClipboard, BridgeLink};
+use ostena_rdp::cliprdr::ClipboardPolicy;
+use ostena_rdp::credssp::Kdcs;
+use ostena_rdp::driver::{
+    Graphics, RdpDriver, RdpPolicy, RdpSessionParams, SecretSource, TargetParams, Validation,
+};
+use ostena_rdp::egfx::GraphicsObserver;
+use ostena_rdp::recording::{self as rdp_recording, Recording};
+use ostena_rdp::session::{BrowserLink, ClipboardLink};
+use ostena_rdp::target_sessions::TargetNames;
+use ostena_session::{Claim, Driver as _, DriverConnection as _, EndReason, SessionManager};
+use ostena_tunnel::browser::Ended;
+use ostena_tunnel::gateway::{Gateway, Session};
+use ostena_tunnel::recording;
+use ostena_tunnel::{Channel, TunnelError, Uuid};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::sync::mpsc;
+
+/// `AGT-E017`: the RDP service cannot start (identity key, CA bundle).
+pub(crate) const RDP_START_FAILED: &str = "AGT-E017";
+/// File of the key of the client identity, in the state directory.
+const IDENTITY_KEY: &str = "rdp_identity_key";
+/// Buffer between the tunnel stream and the bridge.
+const PIPE: usize = 256 * 1024;
+/// Frames of the pipeline queued towards the browser, and acknowledgements.
+const QUEUE: usize = 64;
+/// Clipboard texts queued in each direction.
+const CLIPBOARD_QUEUE: usize = 4;
+
+/// The tunnel stream as the byte stream of the bridge: the bridge side,
+/// the copy towards it and the copy towards the browser (bytes sent).
+fn pipe(
+    channel: Channel,
+) -> (
+    tokio::io::DuplexStream,
+    tokio::task::JoinHandle<()>,
+    tokio::task::JoinHandle<u64>,
+) {
+    let Channel {
+        mut send, mut recv, ..
+    } = channel;
+    let (bridge_side, pipe_side) = tokio::io::duplex(PIPE);
+    let (mut pipe_read, mut pipe_write) = tokio::io::split(pipe_side);
+    let inbound = tokio::spawn(async move {
+        let mut buf = vec![0u8; 16 * 1024];
+        while let Ok(Some(n)) = recv.read(&mut buf).await {
+            if pipe_write.write_all(&buf[..n]).await.is_err() {
+                break;
+            }
+        }
+        let _ = pipe_write.shutdown().await;
+    });
+    let outbound = tokio::spawn(async move {
+        let mut buf = vec![0u8; 32 * 1024];
+        let mut sent = 0u64;
+        loop {
+            match pipe_read.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if send.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                    sent += u64::try_from(n).unwrap_or(0);
+                }
+            }
+        }
+        let _ = send.finish();
+        sent
+    });
+    (bridge_side, inbound, outbound)
+}
+
+/// The clipboard texts between the session loop and the bridge, only when
+/// a direction is allowed.
+fn clipboard_links(policy: ClipboardPolicy) -> (Option<ClipboardLink>, Option<BridgeClipboard>) {
+    if !policy.any() {
+        return (None, None);
+    }
+    let (copied_tx, copied_rx) = mpsc::channel(CLIPBOARD_QUEUE);
+    let (pasted_tx, pasted_rx) = mpsc::channel(CLIPBOARD_QUEUE);
+    (
+        Some(ClipboardLink {
+            to_browser: copied_tx,
+            from_browser: pasted_rx,
+        }),
+        Some(BridgeClipboard {
+            to_session: pasted_tx,
+            from_session: copied_rx,
+        }),
+    )
+}
+
+/// The secrets of the accounts, read at each use.
+struct AccountSecrets {
+    dir: PathBuf,
+    protection: Protection,
+}
+
+impl SecretSource for AccountSecrets {
+    fn password(&self, account: &str) -> Result<SecretString, RdpError> {
+        account_secrets::read(
+            &self.dir,
+            // DPAPI: no systemd credentials on Windows.
+            None,
+            account,
+            self.protection,
+        )
+        .map_err(|e| RdpError::Secret(e.to_string()))
+    }
+}
+
+/// The names of the targets, resolved through the scope control of the
+/// gateway group (local policy and the policy of the core).
+struct GatewayNames(Arc<OnceLock<Gateway>>);
+
+impl TargetNames for GatewayNames {
+    fn resolve<'a>(
+        &'a self,
+        name: &'a str,
+        port: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, String>> + Send + 'a>> {
+        Box::pin(async move {
+            let gateway = self.0.get().ok_or("pas de lien avec le core")?;
+            let pinned = gateway
+                .state()
+                .pin(name, port)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(pinned
+                .addrs()
+                .iter()
+                .map(std::net::SocketAddr::ip)
+                .collect())
+        })
+    }
+}
+
+/// What every RDP session of the agent shares.
+struct Shared {
+    production: bool,
+    validation: Validation,
+    password_delegation: bool,
+    ntlm_fallback: bool,
+    disconnected_sessions: config::DisconnectedSessions,
+    realms: Vec<config::RdpKerberosRealm>,
+    identity_key: SecretBytes,
+    workstation: String,
+    secrets: Arc<AccountSecrets>,
+    names: Arc<GatewayNames>,
+    gateway: Arc<OnceLock<Gateway>>,
+    sessions: SessionManager,
+    connect_timeout: Duration,
+    clipboard_max_size: u32,
+}
+
+/// The RDP sessions of the portal on this agent.
+#[derive(Clone)]
+pub(crate) struct WebRdp(Arc<Shared>);
+
+/// Reads the key of the client identity, created at the first start
+/// (private file in the state directory).
+fn identity_key(agent: &AgentConfig) -> Result<SecretBytes, String> {
+    let path = agent.state_dir().join(IDENTITY_KEY);
+    if !path.exists() {
+        let key = HmacKey::generate().map_err(|e| e.to_string())?;
+        // SECRET-EXPOSURE: written once, to a file created with its final rights.
+        #[expect(clippy::disallowed_methods)]
+        ostena_platform::private_file::create(
+            &path,
+            key.expose_secret(),
+            ostena_platform::private_file::Reader::CurrentProcess,
+        )
+        .map_err(|e| format!("{} : {e}", path.display()))?;
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("{} : {e}", path.display()))?;
+    let key = SecretBytes::from(bytes);
+    HmacKey::new(&key).map_err(|e| format!("{} : {e}", path.display()))?;
+    Ok(key)
+}
+
+/// Starts the RDP service when `[agent.rdp]` is configured, its sessions in
+/// `sessions`.
+///
+/// # Errors
+///
+/// `AGT-E016` (Debian), `AGT-E017` (identity key, CA bundle, validation
+/// `none` that the driver does not offer).
+pub(crate) fn start(
+    loaded: &config::Config,
+    agent: &AgentConfig,
+    gateway: Arc<OnceLock<Gateway>>,
+    sessions: SessionManager,
+) -> Result<Option<WebRdp>, String> {
+    let Some(rdp) = &agent.rdp else {
+        return Ok(None);
+    };
+    let bounds = &loaded.rdp;
+    let failed = |e: String| format!("[{RDP_START_FAILED}] {e}");
+    let validation = match bounds.certificate_validation {
+        CertificateValidation::Pinned => Validation::Pinned,
+        CertificateValidation::Pki => {
+            let path = bounds
+                .pki_ca_bundle
+                .as_ref()
+                .ok_or_else(|| failed("rdp.pki_ca_bundle absent".into()))?;
+            let pem = std::fs::read(path)
+                .map_err(|e| failed(format!("rdp.pki_ca_bundle {} : {e}", path.display())))?;
+            Validation::Pki(
+                ostena_crypto::tls::target::anchors_from_pem(&pem)
+                    .map_err(|e| failed(format!("rdp.pki_ca_bundle {} : {e}", path.display())))?,
+            )
+        }
+        CertificateValidation::Disabled => {
+            return Err(failed(
+                "rdp.certificate_validation = \"none\" n'est pas offert par le driver RDP : \
+                 épinglez l'empreinte du certificat de la cible (pinned) ou utilisez une PKI"
+                    .into(),
+            ));
+        }
+    };
+    let identity_key = identity_key(agent).map_err(failed)?;
+    let protection = match rdp.secret_storage {
+        SecretStorage::Platform => Protection::Platform,
+        SecretStorage::Plain => Protection::Plain,
+    };
+    let names = Arc::new(GatewayNames(gateway.clone()));
+    let shared = Shared {
+        production: loaded.mode == config::Mode::Production,
+        validation,
+        password_delegation: bounds.password_delegation,
+        ntlm_fallback: bounds.ntlm_fallback,
+        disconnected_sessions: bounds.disconnected_sessions,
+        realms: rdp.kerberos.clone(),
+        identity_key,
+        workstation: rdp.workstation().to_owned(),
+        secrets: Arc::new(AccountSecrets {
+            dir: rdp.accounts_dir.clone(),
+            protection,
+        }),
+        names,
+        gateway,
+        sessions,
+        connect_timeout: Duration::from_secs(rdp.connect_timeout_secs),
+        clipboard_max_size: bounds.clipboard_max_size,
+    };
+    tracing::info!(
+        event = "agent.rdp_started",
+        accounts_dir = %rdp.accounts_dir.display(),
+        secret_storage = ?rdp.secret_storage,
+        realms = rdp.kerberos.len(),
+        "sessions RDP du portail servies"
+    );
+    Ok(Some(WebRdp(Arc::new(shared))))
+}
+
+/// `host:port`, `[v6]:port` or `v4:port`, already checked by the
+/// configuration.
+fn split_host_port(text: &str) -> Option<(&str, u16)> {
+    let (host, port) = text.rsplit_once(':')?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    Some((host, port.parse().ok()?))
+}
+
+fn ended(reason: impl Into<String>) -> Ended {
+    Ended {
+        reason: reason.into(),
+        bytes_to_target: 0,
+        bytes_from_target: 0,
+    }
+}
+
+/// The end of a session as the recording writes it.
+fn recorded_end(end: EndReason) -> rdp_recording::EndReason {
+    match end {
+        EndReason::Closed => rdp_recording::EndReason::Closed,
+        EndReason::Revoked => rdp_recording::EndReason::Revoked,
+        EndReason::Expired | EndReason::Idle => rdp_recording::EndReason::Expired,
+        EndReason::Shutdown => rdp_recording::EndReason::Shutdown,
+        EndReason::Error => rdp_recording::EndReason::Error,
+    }
+}
+
+/// The transcript pump of a recording (ADR-0016), in a task of its own.
+struct Pump {
+    task: tokio::task::JoinHandle<Result<(), TunnelError>>,
+    /// Its result, once it returned: `Err` with what was lost.
+    result: Option<Result<(), String>>,
+}
+
+impl Pump {
+    /// Sends what `feed` takes from the observer on `channel`, the
+    /// recording stream of the session. Without grace: the browser stream
+    /// goes through the same tunnel connection, and does not survive its
+    /// loss either.
+    fn start(feed: rdp_recording::Feed, channel: Channel) -> Self {
+        let (to_pump, pieces) = mpsc::channel(recording::QUEUE);
+        tokio::spawn(feed.forward(to_pump));
+        let task = tokio::spawn(recording::run(
+            pieces,
+            channel,
+            recording::Options::default(),
+        ));
+        Self { task, result: None }
+    }
+
+    /// Waits for the end of the pump: every byte acknowledged by the core
+    /// once the recording is finished, or the loss.
+    async fn wait(&mut self) -> &Result<(), String> {
+        if self.result.is_none() {
+            let result = match (&mut self.task).await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(e)) => Err(format!("{} : {e}", e.code())),
+                Err(_) => Err("pompe de l'enregistrement arrêtée".to_owned()),
+            };
+            self.result = Some(result);
+        }
+        self.result.get_or_insert(Ok(()))
+    }
+
+    /// Resolves only when the recording is lost while the session runs.
+    async fn lost(&mut self) -> RdpError {
+        if let Err(e) = self.wait().await {
+            return RdpError::Recording(e.clone());
+        }
+        std::future::pending().await
+    }
+}
+
+/// The recording of one session: the handle that ends it, and its pump.
+struct SessionRecording {
+    handle: Recording,
+    pump: Pump,
+}
+
+impl SessionRecording {
+    /// Writes the end block, then waits until the core acknowledged every
+    /// byte (bounded by the pump, ADR-0016).
+    async fn end(&mut self, session_id: Uuid, end: EndReason) {
+        self.handle.finish(recorded_end(end));
+        let counters = self.handle.counters();
+        if let Err(e) = self.pump.wait().await {
+            tracing::warn!(
+                event = "agent.transcript_lost",
+                session = %session_id,
+                code = "RDP-E026",
+                "enregistrement incomplet : {e}"
+            );
+        }
+        tracing::info!(
+            event = "rdp.recording_ended",
+            session = %session_id,
+            pdus = counters.pdus,
+            spliced = counters.spliced,
+            bitmaps = counters.bitmaps,
+            bytes = counters.bytes,
+            peak_queued = counters.peak_queued,
+        );
+    }
+}
+
+impl WebRdp {
+    /// The KDCs of every configured realm, pinned now by the scope control
+    /// (a KDC refused by the scope is left out, logged).
+    async fn realms(&self, gateway: &Gateway) -> Vec<Kdcs> {
+        let mut out = Vec::with_capacity(self.0.realms.len());
+        for realm in &self.0.realms {
+            let mut servers = Vec::with_capacity(realm.kdcs.len());
+            for kdc in &realm.kdcs {
+                let Some((host, port)) = split_host_port(kdc) else {
+                    continue;
+                };
+                match gateway.state().pin(host, port).await {
+                    Ok(pinned) => servers.push((host.to_owned(), pinned)),
+                    Err(e) => tracing::warn!(
+                        event = "rdp.kdc_refused",
+                        realm = %realm.realm,
+                        kdc = %kdc,
+                        code = %e.code(),
+                        "KDC refusé par le contrôle de périmètre : {e}"
+                    ),
+                }
+            }
+            out.push(Kdcs {
+                realm: realm.realm.to_ascii_uppercase(),
+                servers,
+            });
+        }
+        out
+    }
+
+    fn driver(&self, realms: Vec<Kdcs>) -> Result<RdpDriver, RdpError> {
+        let s = &self.0;
+        let identity_key = HmacKey::new(&s.identity_key).map_err(|_| RdpError::Internal)?;
+        let policy = RdpPolicy {
+            production: s.production,
+            validation: s.validation.clone(),
+            password_delegation: s.password_delegation,
+            ntlm_fallback: s.ntlm_fallback,
+            realms,
+            identity_key,
+            workstation: s.workstation.clone(),
+            disconnected_sessions: s.disconnected_sessions,
+        };
+        Ok(RdpDriver::new(
+            Arc::new(policy),
+            s.secrets.clone(),
+            s.names.clone(),
+        ))
+    }
+
+    /// Runs the browser session `session` on `channel`.
+    pub(crate) async fn run(&self, session: Session, channel: Channel) -> Ended {
+        let session_id = session.session_id;
+        let params: RdpSessionParams = match session
+            .rdp
+            .clone()
+            .map(serde_json::from_value::<RdpSessionParams>)
+        {
+            Some(Ok(p)) if p.validate().is_ok() => p,
+            Some(Err(e)) => return refused(session_id, &RdpError::Params(e.to_string())),
+            _ => {
+                return refused(
+                    session_id,
+                    &RdpError::Params("paramètres RDP absents ou invalides".into()),
+                );
+            }
+        };
+        let resource = Uuid::from_bytes(session.grant.claims.resource.to_bytes()).to_string();
+        let label = format!(
+            "{}@{resource}",
+            params.account.chars().take(64).collect::<String>()
+        );
+        let claim = Claim {
+            protocol: ostena_session::Protocol::Rdp,
+            subject: session.grant.claims.subject.to_bytes(),
+            // The core cuts the stream of a revoked login session.
+            login_session: session_id.to_bytes(),
+            target: Arc::from(resource.as_str()),
+        };
+        let max = Duration::from_secs(session.max_session_secs.into());
+        let mut managed = match self.0.sessions.open(claim, session_id.to_bytes(), max) {
+            Ok(managed) => managed,
+            Err(e) => {
+                tracing::warn!(
+                    event = "rdp.web_refused",
+                    code = e.code(),
+                    session = %session_id,
+                    "limite des sessions de l'agent atteinte : {e}"
+                );
+                return ended(format!("limite atteinte ({})", e.code()));
+            }
+        };
+        let Some(gateway) = self.0.gateway.get() else {
+            managed.finish(EndReason::Error);
+            return ended("pas de lien avec le core");
+        };
+        // The recording first (ADR-0023): without it, nothing reaches the
+        // target nor the browser.
+        let (mut recorder, observer) = match open_recording(gateway, session_id, &params).await {
+            Ok(opened) => opened,
+            Err(e) => {
+                managed.finish(EndReason::Error);
+                return refused(session_id, &e);
+            }
+        };
+
+        let (bridge_side, inbound, outbound) = pipe(channel);
+        let (reader, writer) = tokio::io::split(bridge_side);
+        let clipboard =
+            ClipboardPolicy::new(session.grant.claims.rights, self.0.clipboard_max_size);
+        let bridge = Bridge::new(reader, writer).with_clipboard(clipboard);
+
+        let outcome = self
+            .session(
+                gateway,
+                &session,
+                (params, label, observer),
+                (bridge, clipboard),
+                &mut managed,
+                &mut recorder.pump,
+            )
+            .await;
+        inbound.abort();
+        let to_browser = outbound.await.unwrap_or(0);
+        let (reason, end) = match outcome {
+            Ok((reason, end)) => (reason, end),
+            Err(e) => {
+                if matches!(e, RdpError::Recording(_)) {
+                    tracing::warn!(
+                        event = e.event(),
+                        code = e.code(),
+                        session = %session_id,
+                        "{e} : session coupée"
+                    );
+                }
+                (format!("{} : {e}", e.code()), EndReason::Error)
+            }
+        };
+        // Before the session leaves the manager: a stop of the agent waits
+        // for the recording before closing the link.
+        recorder.end(session_id, end).await;
+        managed.finish(end);
+        Ended {
+            reason,
+            bytes_to_target: 0,
+            bytes_from_target: to_browser,
+        }
+    }
+
+    /// Negotiates with the browser, connects to the target, then relays
+    /// until the browser, the target or the manager ends the session.
+    async fn session<R, W>(
+        &self,
+        gateway: &Gateway,
+        session: &Session,
+        (params, label, observer): (RdpSessionParams, String, Box<dyn GraphicsObserver>),
+        (mut bridge, clipboard): (Bridge<R, W>, ClipboardPolicy),
+        managed: &mut ostena_session::Session,
+        pump: &mut Pump,
+    ) -> Result<(String, EndReason), RdpError>
+    where
+        R: tokio::io::AsyncRead + Unpin + Send,
+        W: tokio::io::AsyncWrite + Unpin + Send,
+    {
+        let negotiated = bridge.negotiate().await?;
+        let driver = self.driver(self.realms(gateway).await)?;
+        let (to_browser, relayed) = mpsc::channel(QUEUE);
+        let (acks_tx, acks) = mpsc::channel(QUEUE);
+        let (width, height) = (params.width, params.height);
+        let (session_clipboard, bridge_clipboard) = clipboard_links(clipboard);
+        let target = TargetParams {
+            session: params,
+            label,
+            graphics: Some(Graphics {
+                decoder: negotiated.decoder,
+                // AVC444 is not decoded by the portal yet (ADR-0019, 13b).
+                avc444: false,
+                link: BrowserLink {
+                    to_browser,
+                    acks,
+                    clipboard: session_clipboard,
+                },
+                observer: Some(observer),
+                clipboard,
+            }),
+        };
+        // A recording already refused by the core: nothing reaches the
+        // target.
+        if pump.task.is_finished()
+            && let Err(e) = pump.wait().await
+        {
+            return Err(RdpError::Recording(e.clone()));
+        }
+        // Bounded by its delay; a recording lost meanwhile cuts the
+        // session right after, once the connection can be closed cleanly.
+        let connection = driver
+            .connect(&session.target, target, self.0.connect_timeout)
+            .await?;
+        let activity = managed.activity();
+        connection.set_activity(activity.clone());
+        // The inputs of the browser are the activity of the session.
+        let (inputs, mut inputs_rx) = mpsc::channel::<Vec<u8>>(QUEUE);
+        let towards_target = connection.inputs();
+        let forward = tokio::spawn(async move {
+            while let Some(frame) = inputs_rx.recv().await {
+                activity.touch();
+                if towards_target.send(frame).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let link = BridgeLink {
+            inputs,
+            relayed,
+            acks: acks_tx,
+            clipboard: bridge_clipboard,
+        };
+        let result = tokio::select! {
+            end = bridge.run(link, width, height) => {
+                let p99 = end.latency.percentile(99).unwrap_or(0);
+                tracing::info!(
+                    event = "rdp.web_ended",
+                    session = %session.session_id,
+                    cause = end.cause.as_str(),
+                    close_reason = match end.cause {
+                        BridgeCause::BrowserClosed(reason) => Some(reason),
+                        _ => None,
+                    },
+                    relayed = end.relayed,
+                    bytes_to_browser = end.bytes_to_browser,
+                    latency_p99_us = p99,
+                );
+                match end.result {
+                    Ok(()) => Ok(("fermée".to_owned(), EndReason::Closed)),
+                    Err(e) => Err(e),
+                }
+            }
+            reason = managed.ended() => Ok((format!("coupée ({})", reason.as_str()), reason)),
+            lost = pump.lost() => Err(lost),
+        };
+        forward.abort();
+        // Logs the Windows session off (ADR-0026) before the report.
+        connection.close().await;
+        result
+    }
+}
+
+/// Opens the recording stream of `session_id` and starts its recording:
+/// the handle and the pump, and the observer for the graphics pipeline.
+async fn open_recording(
+    gateway: &Gateway,
+    session_id: Uuid,
+    params: &RdpSessionParams,
+) -> Result<(SessionRecording, Box<dyn GraphicsObserver>), RdpError> {
+    let channel = gateway
+        .open_recording(session_id)
+        .await
+        .map_err(|e| RdpError::Recording(format!("flux refusé ({}) : {e}", e.code())))?;
+    let started_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let (handle, observer, feed) = Recording::start(rdp_recording::Options {
+        session: session_id.to_bytes(),
+        started_ms,
+        width: params.width,
+        height: params.height,
+        budget: rdp_recording::BUDGET,
+    });
+    let pump = Pump::start(feed, channel);
+    Ok((SessionRecording { handle, pump }, observer))
+}
+
+fn refused(session: Uuid, e: &RdpError) -> Ended {
+    tracing::warn!(
+        event = e.event(),
+        code = e.code(),
+        session = %session,
+        "{e}"
+    );
+    ended(format!("{} : {e}", e.code()))
+}
+
+#[cfg(test)]
+mod tests {
+    use ostena_common::api::portal::RdpMode as CoreMode;
+    use ostena_rdp::driver::{RdpMode, RdpSessionParams};
+    use ostena_tunnel::control::RdpTargetParams;
+
+    /// Every end of a session has its reason in the recording; an idle
+    /// session is written as expired, as for SSH.
+    #[test]
+    fn every_end_is_written_in_the_recording() {
+        use ostena_rdp::recording::EndReason as Recorded;
+        use ostena_session::EndReason;
+        for (end, recorded) in [
+            (EndReason::Closed, Recorded::Closed),
+            (EndReason::Revoked, Recorded::Revoked),
+            (EndReason::Expired, Recorded::Expired),
+            (EndReason::Idle, Recorded::Expired),
+            (EndReason::Shutdown, Recorded::Shutdown),
+            (EndReason::Error, Recorded::Error),
+        ] {
+            assert_eq!(super::recorded_end(end), recorded);
+        }
+    }
+
+    /// What the core sends (its own form, without the driver) is what the
+    /// driver reads, field for field.
+    #[test]
+    fn the_parameters_of_the_core_are_those_of_the_driver() {
+        for (mode, expected) in [
+            (CoreMode::Delegation, RdpMode::Delegation),
+            (CoreMode::RestrictedAdmin, RdpMode::RestrictedAdmin),
+        ] {
+            let core = RdpTargetParams {
+                account: r"CORP\adm".into(),
+                target_name: Some("win01.corp.example".into()),
+                certificate_sha256: Some("ab".repeat(32)),
+                mode,
+                width: 1280,
+                height: 720,
+            };
+            let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
+            read.validate().unwrap();
+            assert_eq!(read.account, core.account);
+            assert_eq!(read.target_name, core.target_name);
+            assert_eq!(read.certificate_sha256, core.certificate_sha256);
+            assert_eq!(read.mode, expected);
+            assert_eq!((read.width, read.height), (1280, 720));
+            assert!(read.profile.is_none() && read.license.is_none());
+        }
+        // Without the optional fields (PKI, target known by its address).
+        let core = RdpTargetParams {
+            account: "adm".into(),
+            target_name: None,
+            certificate_sha256: None,
+            mode: CoreMode::RestrictedAdmin,
+            width: 200,
+            height: 8192,
+        };
+        let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
+        read.validate().unwrap();
+    }
+}

@@ -4,6 +4,17 @@
 - **Date** : 2026-11-11
 - **Révisé** : 2026-11-11 — section `[agent]` (`CFG-V006` à `V010`, `CFG-P007` à `P010`) et `CFG-P006` sous Windows
 - **Révisé** : 2026-11-25 — `CFG-P016`, droits du répertoire des transcripts (ADR-0016)
+- **Révisé** : 2026-11-26 — `CFG-V020`, `CFG-P020` et `CFG-P021`, sources d'identités (ADR-0021)
+- **Révisé** : 2026-11-26 — `CFG-V013` couvre `core.database.migration_user` et les rôles de groupe du schéma (ADR-0011, rôles séparés)
+- **Révisé** : 2026-11-27 — `CFG-P024`, stockage en ajout seul des fichiers scellés désactivé (ADR-0012, suite)
+- **Révisé** : 2026-11-27 — `CFG-V021`, réglages TLS d'une destination syslog (ADR-0012, export syslog TLS)
+- **Révisé** : 2026-11-26 — `CFG-V019`, `CFG-P018` et `CFG-P019`, section `[core.web]` du portail (ADR-0020)
+- **Révisé** : 2026-11-27 — `CFG-P022`, sessions Windows des cibles RDP laissées déconnectées (ADR-0026)
+- **Révisé** : 2026-11-27 — `CFG-P023`, cumul des rôles d'administration (`[core.admin]`, ADR-0022)
+- **Révisé** : 2026-11-30 — `CFG-P025` et `CFG-P026`, fournisseurs d'identité fédérés (ADR-0021, sources fédérées)
+- **Révisé** : 2026-11-30 — `CFG-P025` accepté (ADR-0009) et étendu à `core.web.webauthn_rs256`
+- **Révisé** : 2026-11-30 — `CFG-P027`, types AES-SHA1 des royaumes Kerberos (ADR-0009, ADR-0021)
+- **Révisé** : 2026-11-30 — `CFG-V022` et `CFG-P028`, section `[agent.rdp]` et secrets des comptes de ressource (ADR-0019, raccordement)
 
 ## Contexte
 
@@ -57,9 +68,9 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-P010` | production | nom d'infrastructure impossible à résoudre au démarrage de l'agent (vérifié avant le lien avec le core ; rafraîchi toutes les 5 minutes, un échec garde les adresses précédentes) |
 | `CFG-V011` | cohérence | point de contrôle local de l'agent invalide |
 | `CFG-V012` | cohérence | section `[core]` : valeur hors bornes (validité des certificats d'agent et des certificats d'hôte SSH 1 à 90 jours, threads 1 à 64, pool 1 à 64, délai de connexion 1 à 60 s, port nul) ou adresse d'enrôlement égale à celle du tunnel |
-| `CFG-V013` | cohérence | nom de base, rôle ou hôte PostgreSQL invalide (minuscules, chiffres et `_`, 63 octets au plus) |
+| `CFG-V013` | cohérence | nom de base, rôle (`user`, `migration_user`) ou hôte PostgreSQL invalide (minuscules, chiffres et `_`, 63 octets au plus), ou rôle de connexion qui reprend un rôle de groupe du schéma (`ostena_owner`, `ostena_app` ; ADR-0011) |
 | `CFG-V014` | cohérence | nom de credential systemd invalide pour une clé du core |
-| `CFG-V015` | cohérence | section `[agent.ssh]` : adresse d'écoute invalide ou absente, valeur hors bornes (`max_sessions`, `max_unauthenticated` et `max_unauthenticated_per_source` 1 à 256, `login_grace_secs` 5 à 120, `target_connect_timeout_secs` 1 à 30), ou clé d'hôte et clé vers les cibles dans le même fichier (ADR-0010) |
+| `CFG-V015` | cohérence | section `[agent.ssh]` : adresse d'écoute invalide ou absente, valeur hors bornes (`max_sessions` 1 à 256 si présent, `max_unauthenticated` et `max_unauthenticated_per_source` 1 à 256, `login_grace_secs` 5 à 120, `target_connect_timeout_secs` 1 à 30), ou clé d'hôte et clé vers les cibles dans le même fichier (ADR-0010) |
 | `CFG-V016` | cohérence | deux clés privées du core désignent la même source (fichier ou *credential*) : TLS, émission, tête d'audit, signature des grants, autorités SSH (ADR-0014), chiffrement des secrets TOTP (ADR-0010) |
 | `CFG-V017` | cohérence | section `[core.login]` (ADR-0010, ADR-0015) : valeur hors bornes (`session_max_hours` 1 à 8, `max_failures` 3 à 20, `lockout_minutes` 1 à 1440, `attempts_per_minute` 1 à 600, `max_connections` 1 à 1024, port nul), adresse égale à celle du tunnel ou de l'enrôlement, section `[core.ssh]` absente, `totp_issuer` invalide, `ssh_hosts` vide ou invalide, dont un motif fait seulement de jokers et de points (une `totp_key` de même source qu'une autre clé relève de `CFG-V016`) |
 | `CFG-P011` | production | clé de la CA émettrice ou du serveur lisible au-delà du compte du service (ADR-0008) |
@@ -67,6 +78,24 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-P014` | production | PostgreSQL joint en TCP au lieu du socket Unix local avec l'authentification `peer` (ADR-0011) |
 | `CFG-P015` | production, **écart accepté** | TOTP HMAC-SHA-1 (`core.login.totp_algorithm = "sha1"`, la valeur par défaut) : jamais refusé, journalisé (`config.waiver`) et écrit dans l'audit (`config.waiver`) à chaque démarrage, sans échéance (ADR-0009) ; `"sha256"` le supprime |
 | `CFG-P016` | production | `core.ssh.transcripts_dir` accessible au-delà du compte du service : il doit appartenir à root ou au compte du service, sans aucun droit pour le groupe ni les autres (0700) ; tant qu'il n'existe pas, son parent ne doit être modifiable que par eux (ADR-0016) |
+
+| `CFG-V018` | cohérence | section `[agent.sessions]` (ADR-0018) : valeur hors bornes (`max_sessions` 1 à 1 024, `max_sessions_per_user` et `max_sessions_per_target` 1 à 256, `idle_timeout_secs` 0 ou 60 à 86 400) |
+| `CFG-P017` | production | `agent.sessions.idle_timeout_secs = 0` : sessions jamais coupées pour inactivité (ADR-0018) |
+| `CFG-V019` | cohérence | section `[core.web]` (ADR-0020) : section `[core.login]` absente, adresse égale à celle de `ostena login`, du tunnel ou de l'enrôlement, `origin` qui n'est pas une origine exacte `https://<hôte>[:<port>]` en minuscules, valeur hors bornes (`session_max_hours` 1 à 8, `idle_minutes` 5 à 60, `max_connections` 1 à 4096, `connections_per_source` 1 à 256) |
+| `CFG-P018` | production | `core.web.bind_source = false` : la session du portail n'est plus liée à sa source (ADR-0020) |
+| `CFG-P019` | production | `core.web.tls_classic_fallback = true` : échange de clés classique `secp256r1` admis sur l'écouteur du portail (ADR-0009, amendement du 2026-11-26) |
+| `CFG-V020` | cohérence | section `[core.identity]` (ADR-0021) : serveur en `ldap://` (LDAP en clair et StartTLS refusés) ou sous un autre schéma que `ldaps://`, de 1 à 8 serveurs, nom de source invalide, `local` ou répété, `default_source` inconnue, DN vide, trop long ou avec un caractère de contrôle, attribut de connexion invalide, suffixe invalide ou routé vers deux sources, `require_group` sans règle, nom de groupe invalide, fournisseur SAML en `sign_requests` sans `saml_signing_key`, valeur hors bornes (`check_interval_secs` 5 à 50, `sync_interval_secs` 60 à 86 400, délais 1 à 30 et 1 à 120 s, 16 sources, 256 règles) |
+| `CFG-P020` | production | fichier du mot de passe d'une source d'identités lisible au-delà du compte du service, ou son dossier modifiable par un autre compte (ADR-0021) |
+| `CFG-P021` | production, **écart accepté** | une source d'identités admet TLS 1.2 vers ses annuaires (`core.identity.ldap.tls_min_version = "1.2"`) : jamais refusé, journalisé (`config.waiver`) et écrit dans l'audit (`config.waiver`) à chaque démarrage, sans échéance (ADR-0009, amendement des annuaires LDAPS) ; chaque connexion en TLS 1.2 est en outre journalisée (`identity.tls12`) |
+| `CFG-P022` | production | `rdp.disconnected_sessions = "keep"` : les sessions Windows du compte cible restent déconnectées et une connexion suivante peut s'y rattacher (ADR-0026) |
+| `CFG-V021` | cohérence | réglages `tls` d'une destination syslog (`[[audit.outputs]]`, ADR-0012) : `tls` avec un transport en clair, `certificate` sans `private_key` ou l'inverse, `private_key` en fichier au lieu d'un credential systemd, chemin vide, `server_name` qui n'est ni un nom d'hôte ni une adresse IP |
+| `CFG-P023` | production, **toléré avec justification** | `core.admin.allow_role_cumulation = true` : un même compte peut cumuler le rôle d'audit et un rôle qui élargit les accès (ADR-0022). Refusé en production sans `core.admin.role_cumulation_justification` d'au moins 20 caractères. Avec elle, accepté, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage, avec la justification |
+| `CFG-P024` | production | `core.audit.worm = "disabled"` : transcripts et enregistrements scellés sans les attributs « ajout seul » puis « immuable » (ADR-0012, stockage en ajout seul) |
+| `CFG-P025` | production, **écart accepté** (2026-11-30) | un fournisseur d'identité admet des signatures RSA (`core.identity.oidc.algorithms` avec `RS256` ou `PS256`, `core.identity.saml.algorithms` avec `RS256`), ou `core.web.webauthn_rs256 = true` admet les authentificateurs WebAuthn RS256 : jamais refusé, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage ; l'algorithme de chaque connexion est dans `login.federated`, celui de chaque authentificateur dans `webauthn.credential_registered` (ADR-0009, amendement des assertions des fournisseurs d'identité) |
+| `CFG-P026` | production, **toléré avec justification** | `core.identity.saml.allow_idp_initiated = true` : un fournisseur SAML peut envoyer des réponses qui ne répondent à aucune demande du core (ADR-0021). Refusé en production sans `idp_initiated_justification` d'au moins 20 caractères. Avec elle, accepté, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage, avec la justification |
+| `CFG-P027` | production, **écart accepté** | un royaume Kerberos admet les types `aes256-cts-hmac-sha1-96` et `aes128-cts-hmac-sha1-96` d'Active Directory (`[[core.identity.kerberos]]` sans `require_sha2 = true`, la valeur par défaut) : jamais refusé, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage (ADR-0009, ADR-0021) |
+| `CFG-V022` | cohérence | section `[agent.rdp]` (ADR-0019) : `connect_timeout_secs` hors de 5 à 60, `workstation` vide, de plus de 15 caractères ou hors de `[A-Za-z0-9-]`, royaume Kerberos invalide ou en double (sans tenir compte de la casse), aucun KDC ou plus de 8, KDC qui n'est pas de la forme `hôte:port` ; un `accounts_dir` relatif donne `CFG-V008` |
+| `CFG-P028` | production | `agent.rdp.secret_storage = "plain"` : les secrets des comptes de ressource sont écrits en clair sur le disque de l'agent, protégés par les seuls droits du fichier (ADR-0019, décision du 2026-11-30). Le répertoire `accounts_dir` et chaque fichier `*.cred` modifiables ou lisibles par d'autres que le service donnent `CFG-P008` |
 
 `CFG-P013` (credential non lié au TPM 2.0, ADR-0008) est réservé : il n'est pas encore contrôlé, ce qui sera fait avec la lecture des credentials chiffrés après M1.
 

@@ -11,7 +11,7 @@ use crate::session::{Receiver, SUPPORTED_VERSIONS, negotiate};
 static DATA: [u8; 64] = [0xab; 64];
 static BIG: [u8; MAX_FRAGMENT] = [7; MAX_FRAGMENT];
 
-/// One payload of every v1 type.
+/// One payload of every type of v1 and v2.
 pub(crate) fn samples() -> Vec<Payload<'static>> {
     let size = Size {
         width: 1920,
@@ -21,7 +21,9 @@ pub(crate) fn samples() -> Vec<Payload<'static>> {
     vec![
         Payload::Hello {
             versions: SUPPORTED_VERSIONS,
-            capabilities: 0,
+            capabilities: DecoderCapabilities::AVC420
+                .union(DecoderCapabilities::TILES)
+                .bits(),
         },
         Payload::HelloAck {
             version: 1,
@@ -95,6 +97,20 @@ pub(crate) fn samples() -> Vec<Payload<'static>> {
             observers: 1,
             recording: true,
         },
+        Payload::GraphicsPdu {
+            kind: GraphicsKind::Egfx,
+            data: Opaque::new(&BIG),
+        },
+        Payload::GraphicsAck(GraphicsAck::Qoe {
+            frame_id: 7,
+            timestamp: 1_000,
+            time_diff_se: 3,
+            time_diff_edr: 0xfffe,
+        }),
+        Payload::TerminalInput(Opaque::new(b"ls -l\r")),
+        Payload::TerminalOutput(Opaque::new(&DATA)),
+        Payload::TerminalSize(TerminalSize { cols: 80, rows: 24 }),
+        Payload::ClipboardText(Opaque::new("copié".as_bytes())),
     ]
 }
 
@@ -179,8 +195,13 @@ fn e001_e002_truncated_and_extended() {
 fn e003_versions() {
     let key = samples()[8];
     let mut b = bytes(&key, Direction::ToGateway);
-    b[0] = 2;
+    b[0] = CURRENT_VERSION + 1;
     assert_eq!(code(&b, Direction::ToGateway), Code::Version);
+    // A v1 type in a v1 frame, and in a v2 frame.
+    b[0] = 1;
+    assert!(decode_message(&b, Direction::ToGateway).is_ok());
+    b[0] = 2;
+    assert!(decode_message(&b, Direction::ToGateway).is_ok());
     b[0] = 0; // inputs never use the negotiation version
     assert_eq!(code(&b, Direction::ToGateway), Code::Version);
     let mut hello = bytes(&samples()[0], Direction::ToGateway);
@@ -195,7 +216,7 @@ fn e003_versions() {
 #[test]
 fn e004_unknown_type() {
     let mut b = bytes(&samples()[4], Direction::ToBrowser);
-    for t in [0x00, 0x09, 0x13, 0x60, 0xff] {
+    for t in [0x00, 0x09, 0x15, 0x26, 0x60, 0xff] {
         b[1] = t;
         assert_eq!(code(&b, Direction::ToBrowser), Code::UnknownType, "{t:#x}");
     }
@@ -233,7 +254,7 @@ fn e007_reserved() {
     close[HEADER_LEN + 3] = 1;
     assert_eq!(code(&close, Direction::ToBrowser), Code::Reserved);
     let mut hello = bytes(&samples()[0], Direction::ToGateway);
-    hello[HEADER_LEN + 7] = 1; // capabilities reserved in v1
+    hello[HEADER_LEN + 7] = 0x80; // unknown capability bit
     assert_eq!(code(&hello, Direction::ToGateway), Code::Reserved);
 }
 
@@ -344,7 +365,7 @@ fn stream_decoding() {
         .iter()
         .filter(|t| t.allowed(Direction::ToBrowser))
         .count();
-    assert_eq!((count, expected), (16, 16));
+    assert_eq!((count, expected), (19, 19));
     // An oversized header is refused before its payload arrives.
     let mut b = bytes(&samples()[4], Direction::ToBrowser);
     b[6..8].copy_from_slice(&u16::MAX.to_be_bytes());
@@ -374,7 +395,14 @@ fn receiver_negotiation_and_sequence() {
     let all = samples();
     let mut gateway = Receiver::new();
     // E013: an input before negotiation.
-    let key = frame_bytes(&all[8], Direction::ToGateway, 1, 0, Flags::NONE, 0);
+    let key = frame_bytes(
+        &all[8],
+        Direction::ToGateway,
+        CURRENT_VERSION,
+        0,
+        Flags::NONE,
+        0,
+    );
     let f = decode_message(&key, Direction::ToGateway).unwrap();
     assert_eq!(gateway.accept(&f).unwrap_err().code, Code::NotNegotiated);
     // Hello at sequence 0, then the gateway negotiates.
@@ -387,11 +415,20 @@ fn receiver_negotiation_and_sequence() {
     gateway.set_version(negotiate(SUPPORTED_VERSIONS, versions).unwrap());
     // E010: duplicate (0) and gap (2).
     for seq in [0, 2] {
-        let k = frame_bytes(&all[8], Direction::ToGateway, 1, 0, Flags::NONE, seq);
+        let k = frame_bytes(&all[8], Direction::ToGateway, 2, 0, Flags::NONE, seq);
         let f = decode_message(&k, Direction::ToGateway).unwrap();
         assert_eq!(gateway.accept(&f).unwrap_err().code, Code::Sequence);
     }
-    let k = frame_bytes(&all[8], Direction::ToGateway, 1, 0, Flags::NONE, 1);
+    // The negotiated version only: v2 here, a v1 frame is refused.
+    let old = frame_bytes(&all[8], Direction::ToGateway, 1, 0, Flags::NONE, 1);
+    assert_eq!(
+        gateway
+            .accept(&decode_message(&old, Direction::ToGateway).unwrap())
+            .unwrap_err()
+            .code,
+        Code::Version
+    );
+    let k = frame_bytes(&all[8], Direction::ToGateway, 2, 0, Flags::NONE, 1);
     gateway
         .accept(&decode_message(&k, Direction::ToGateway).unwrap())
         .unwrap();
@@ -416,7 +453,7 @@ fn receiver_negotiation_and_sequence() {
     let mut other = Receiver::new();
     let bad = frame_bytes(
         &Payload::HelloAck {
-            version: 2,
+            version: CURRENT_VERSION + 1,
             capabilities: 0,
         },
         Direction::ToBrowser,
@@ -437,7 +474,7 @@ fn receiver_negotiation_and_sequence() {
 #[test]
 fn e009_no_common_version() {
     assert_eq!(
-        negotiate(SUPPORTED_VERSIONS, 0b10).unwrap_err().code,
+        negotiate(SUPPORTED_VERSIONS, 0b100).unwrap_err().code,
         Code::NoCommonVersion
     );
 }

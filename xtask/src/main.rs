@@ -7,7 +7,9 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod bench;
+mod json;
 mod pe;
+mod portal;
 mod secrets;
 
 use std::error::Error;
@@ -24,7 +26,14 @@ Usage: cargo xtask <TASK>
 Tasks:
   ci             Run fmt, clippy, tests, cargo-deny and check-secrets like the CI
   check-secrets  Check that every secret exposure is justified
-  vendor         Vendor all dependencies into vendor/ for offline builds
+  vendor [cargo|npm]
+                 Vendor the dependencies for offline builds: crates into vendor/,
+                 npm packages of the portal into vendor/npm/ (needs Node); both
+                 unless one is named
+  portal [--offline]
+                 Check the pinned Node and the npm lockfile, install (offline from
+                 vendor/npm/ when present; --offline requires it), type-check, build
+                 and pack the portal into portal/dist/, and enforce its budget
   sbom           Generate CycloneDX SBOMs into target/sbom/ (needs cargo-cyclonedx)
   footprint [--target TRIPLE]
                  Measure the idle memory of the agent, with and without SSH (release
@@ -45,14 +54,15 @@ Tasks:
 /// Directory receiving vendored crates.
 const VENDOR_DIR: &str = "vendor";
 /// Cargo configuration snippet that redirects crates.io to `VENDOR_DIR`.
-const VENDOR_CONFIG: &str = ".cargo/vendor.toml";
+pub(crate) const VENDOR_CONFIG: &str = ".cargo/vendor.toml";
 
 fn main() -> ExitCode {
     let task = std::env::args().nth(1);
     let result = match task.as_deref() {
         Some("ci") => ci(),
         Some("check-secrets") => check_secrets(),
-        Some("vendor") => vendor(),
+        Some("vendor") => vendor(std::env::args().nth(2).as_deref()),
+        Some("portal") => portal::portal(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("sbom") => sbom(),
         Some("footprint") => footprint(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("bench-ssh") => bench_ssh(),
@@ -86,8 +96,13 @@ fn cargo() -> Command {
 }
 
 /// Runs a command in the workspace root and fails if it does not succeed.
-fn run(mut cmd: Command) -> Result<()> {
-    cmd.current_dir(workspace_root()?);
+fn run(cmd: Command) -> Result<()> {
+    run_in(cmd, &workspace_root()?)
+}
+
+/// Runs a command in `dir` and fails if it does not succeed.
+fn run_in(mut cmd: Command, dir: &Path) -> Result<()> {
+    cmd.current_dir(dir);
     let shown = format!(
         "{} {}",
         cmd.get_program().to_string_lossy(),
@@ -146,12 +161,36 @@ fn check_secrets() -> Result<()> {
     }
 }
 
-fn vendor() -> Result<()> {
+fn vendor(only: Option<&str>) -> Result<()> {
     let root = workspace_root()?;
+    match only {
+        None | Some("cargo") => vendor_cargo(&root)?,
+        Some("npm") => {}
+        Some(other) => return Err(format!("vendor takes [cargo|npm], not {other}").into()),
+    }
+    if only == Some("cargo") {
+        return Ok(());
+    }
+    portal::vendor_npm(&root)
+}
+
+fn vendor_cargo(root: &Path) -> Result<()> {
     let mut cmd = cargo();
-    cmd.args(["vendor", "--locked", "--versioned-dirs", VENDOR_DIR])
-        .current_dir(&root);
-    eprintln!("$ cargo vendor --locked --versioned-dirs {VENDOR_DIR}");
+    // The glue tool of the portal has its own lockfile: vendored with the
+    // workspace, so that `cargo xtask portal --offline` builds it too.
+    cmd.args([
+        "vendor",
+        "--locked",
+        "--versioned-dirs",
+        "--sync",
+        portal::BINDGEN_MANIFEST,
+        VENDOR_DIR,
+    ])
+    .current_dir(root);
+    eprintln!(
+        "$ cargo vendor --locked --versioned-dirs --sync {} {VENDOR_DIR}",
+        portal::BINDGEN_MANIFEST
+    );
     let output = cmd.output()?;
     if !output.status.success() {
         return Err(format!(
@@ -193,6 +232,7 @@ fn sbom() -> Result<()> {
     if count == 0 {
         return Err("cargo cyclonedx produced no SBOM".into());
     }
+    count += portal::sbom(&root, &out_dir)?;
     eprintln!("{count} SBOM(s) written to {}", out_dir.display());
     Ok(())
 }
@@ -226,8 +266,9 @@ fn bench_ssh() -> Result<()> {
         .lines()
         .map(|l| bench::parse_line(l).ok_or_else(|| format!("unreadable bench line: {l}")))
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    if results.len() != 3 {
-        return Err(format!("expected 3 bench results, got {}", results.len()).into());
+    // relay (round trip, session setup), tunnel over QUIC and over TCP.
+    if results.len() != 4 {
+        return Err(format!("expected 4 bench results, got {}", results.len()).into());
     }
     let commit = std::env::var("GITHUB_SHA").ok();
     let summary = bench::markdown(&results, commit.as_deref());
@@ -284,9 +325,46 @@ const FOOTPRINT_GROUP: &str = "2f6c9a4e-1b2c-4d5e-8f90-a1b2c3d4e5f6";
 /// the project lead on 2026-11-25.
 #[cfg(not(windows))]
 const SSH_ACCEPTED_BYTES: u64 = 11 * 1024 * 1024 / 4;
-/// Windows: see the Linux ceiling; the highest CI measure plus noise.
+/// Windows: the highest CI measure, 1 404 928 bytes without link (agent with
+/// SSH only, Windows Server 2025, with the RDP wiring), plus 10 %: accepted
+/// by the project lead on 2026-11-30 (ADR-0009, revision of 2026-11-30),
+/// raised from 1 280 KiB. Why the agent with SSH loads `mswsock.dll` without
+/// link is an open point.
 #[cfg(windows)]
-const SSH_ACCEPTED_BYTES: u64 = 1280 * 1024;
+const SSH_ACCEPTED_BYTES: u64 = 1509 * 1024;
+
+/// Accepted cost of the RDP driver in the idle Windows agent, over the agent
+/// with SSH only. The project lead accepted about +5 MiB on 2026-11-30
+/// (ADR-0019, section 12), the RDP driver being linked into the Windows
+/// agent only. The measure moves by more than 0.3 MiB from one run to the
+/// next (512 000 then 602 112 bytes without link, Windows Server 2025): the
+/// ceiling is 1 MiB, the absolute threshold of the footprint rule of the
+/// project, still far under the accepted cost.
+const RDP_ACCEPTED_BYTES: u64 = 1024 * 1024;
+
+/// A component whose resident cost at rest is bounded.
+struct Cost {
+    /// As in "the agent with …".
+    name: &'static str,
+    /// The accepted ceiling, in bytes.
+    accepted: u64,
+    /// Where it was decided.
+    adr: &'static str,
+}
+
+/// The native SSH server, over the agent without SSH nor RDP.
+const SSH_COST: Cost = Cost {
+    name: "SSH",
+    accepted: SSH_ACCEPTED_BYTES,
+    adr: "ADR-0009",
+};
+
+/// The RDP driver (Windows), over the agent with SSH only.
+const RDP_COST: Cost = Cost {
+    name: "RDP",
+    accepted: RDP_ACCEPTED_BYTES,
+    adr: "ADR-0019",
+};
 
 /// One idle measure of an agent.
 struct Measure {
@@ -298,12 +376,24 @@ struct Measure {
     modules: Vec<String>,
 }
 
-/// Builds the release agent, the reference without SSH (kept next to it as
-/// `ostena-without-ssh`) and the test core; returns their paths.
-/// `target`: a target triple, such as `x86_64-unknown-linux-musl` for the
-/// static Linux release; the host target if `None`. The test core is built
-/// for the host.
-fn footprint_binaries(target: Option<&str>) -> Result<(PathBuf, PathBuf, PathBuf)> {
+/// The binaries of a footprint measure.
+struct Binaries {
+    /// The release agent.
+    exe: PathBuf,
+    /// The reference, without SSH nor RDP (`ostena-without-ssh`).
+    reference: PathBuf,
+    /// Windows: the agent with SSH only (`ostena-without-rdp`), to isolate
+    /// the cost of RDP; elsewhere the release agent has no RDP.
+    ssh_only: Option<PathBuf>,
+    /// The test core.
+    test_core: PathBuf,
+}
+
+/// Builds the release agent, the references kept next to it and the test
+/// core; returns their paths. `target`: a target triple, such as
+/// `x86_64-unknown-linux-musl` for the static Linux release; the host target
+/// if `None`. The test core is built for the host.
+fn footprint_binaries(target: Option<&str>) -> Result<Binaries> {
     let root = workspace_root()?;
     let host_release = root.join("target/release");
     let release = target.map_or_else(
@@ -312,27 +402,29 @@ fn footprint_binaries(target: Option<&str>) -> Result<(PathBuf, PathBuf, PathBuf
     );
     let target_args: Vec<&str> = target.map(|t| vec!["--target", t]).unwrap_or_default();
     let exe = release.join(format!("ostena{}", std::env::consts::EXE_SUFFIX));
-    let reference = release.join(format!(
-        "ostena-without-ssh{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    // The reference first: the release binary stays in target/release.
-    let mut build = cargo();
-    build.args([
-        "build",
-        "--release",
-        "--locked",
-        "--package",
-        "ostena-cli",
-        "--no-default-features",
-    ]);
-    build.args(&target_args);
-    run(build)?;
+    let named = |n: &str| release.join(format!("{n}{}", std::env::consts::EXE_SUFFIX));
+    let build = |features: &[&str]| -> Result<()> {
+        let mut build = cargo();
+        build.args(["build", "--release", "--locked", "--package", "ostena-cli"]);
+        build.args(features);
+        build.args(&target_args);
+        run(build)
+    };
+    // The references first: the release binary stays in target/release.
+    let reference = named("ostena-without-ssh");
+    build(&["--no-default-features"])?;
     fs::copy(&exe, &reference)?;
-    let mut build = cargo();
-    build.args(["build", "--release", "--locked", "--package", "ostena-cli"]);
-    build.args(&target_args);
-    run(build)?;
+    // RDP is linked into the Windows agent only (ADR-0019).
+    let windows = target.map_or(cfg!(windows), |t| t.contains("windows"));
+    let ssh_only = if windows {
+        let path = named("ostena-without-rdp");
+        build(&["--no-default-features", "--features", "ssh"])?;
+        fs::copy(&exe, &path)?;
+        Some(path)
+    } else {
+        None
+    };
+    build(&[])?;
     let mut build = cargo();
     build.args([
         "build",
@@ -349,24 +441,42 @@ fn footprint_binaries(target: Option<&str>) -> Result<(PathBuf, PathBuf, PathBuf
     let test_core = host_release
         .join("examples")
         .join(format!("test_core{}", std::env::consts::EXE_SUFFIX));
-    Ok((exe, reference, test_core))
+    Ok(Binaries {
+        exe,
+        reference,
+        ssh_only,
+        test_core,
+    })
+}
+
+/// The measures of one state: the reference, the agent with SSH, and on
+/// Windows the agent with SSH and RDP.
+struct StateMeasures {
+    state: &'static str,
+    reference: Measure,
+    ssh: Measure,
+    rdp: Option<Measure>,
 }
 
 /// Measures the idle footprint of a release agent in three states: without
 /// a link to the core, with a link that cannot connect, and connected to a
-/// test core (the `test_core` example, in its own process). Each state is
-/// measured twice: an agent built without SSH (feature `ssh` off: the
-/// reference), and the release agent with `[agent.ssh]` listening. Each
-/// agent runs in the foreground with a development configuration; its
+/// test core (the `test_core` example, in its own process). In each state:
+/// an agent built without SSH nor RDP (features `ssh` and `rdp` off: the
+/// reference), the agent with `[agent.ssh]` listening, and on Windows the
+/// agent with SSH and `[agent.rdp]` (the RDP driver is linked into the
+/// Windows agent only, ADR-0019; it is idle until a session). Each agent
+/// runs in the foreground with a development configuration; its
 /// `agent.idle_footprint` event (5 s after start) gives the resident
 /// memory.
 ///
-/// Fails (ADR-0009) when, in any state, the agent with SSH:
-/// - takes more than the accepted SSH cost over the reference
-///   ([`SSH_ACCEPTED_BYTES`]);
-/// - loads a library or DLL the reference loads in no state;
-/// - loads a GUI or COM DLL (`user32`, `gdi32`, `win32u`, `combase`,
-///   `ole32`, `oleaut32`).
+/// Fails when, in any state:
+/// - the agent with SSH takes more than the accepted SSH cost over the
+///   reference ([`SSH_ACCEPTED_BYTES`], ADR-0009), or the agent with RDP
+///   more than the accepted RDP cost over the agent with SSH only
+///   ([`RDP_ACCEPTED_BYTES`], ADR-0019);
+/// - one of them loads a library or DLL the references load in no state;
+/// - one of them loads a GUI or COM DLL (`user32`, `gdi32`, `win32u`,
+///   `combase`, `ole32`, `oleaut32`).
 fn footprint(args: &[String]) -> Result<()> {
     use std::io::BufRead;
     use std::process::Stdio;
@@ -376,14 +486,26 @@ fn footprint(args: &[String]) -> Result<()> {
         [flag, triple] if flag == "--target" => Some(triple.as_str()),
         _ => return Err(format!("footprint takes [--target TRIPLE]\n\n{USAGE}").into()),
     };
-    let (exe, reference, test_core) = footprint_binaries(target)?;
+    let binaries = footprint_binaries(target)?;
+    print_sizes(&binaries)?;
+    let (ssh_exe, rdp_exe) = match &binaries.ssh_only {
+        Some(ssh_only) => (ssh_only.clone(), Some(binaries.exe.clone())),
+        None => (binaries.exe.clone(), None),
+    };
 
     let dir = std::env::temp_dir().join(format!("ostena-footprint-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("state"))?;
+    fs::create_dir_all(dir.join("rdp-accounts"))?;
+    // Every agent once before the measures: see [`warm_up`].
+    warm_up(&binaries.reference)?;
+    warm_up(&ssh_exe)?;
+    if let Some(exe) = &rdp_exe {
+        warm_up(exe)?;
+    }
 
     // The test core writes the agent identity and the root, then serves.
-    let mut core = Command::new(&test_core)
+    let mut core = Command::new(&binaries.test_core)
         .arg(&dir)
         .arg(FOOTPRINT_GROUP)
         .stdin(Stdio::piped())
@@ -404,29 +526,98 @@ fn footprint(args: &[String]) -> Result<()> {
             ]
             .into_iter()
             .map(|(state, core)| {
-                let without = measure(&reference, &dir, core, None)?;
-                let with = measure(&exe, &dir, core, Some(free_port()?))?;
-                Ok((state, without, with))
+                let reference = measure(&binaries.reference, &dir, core, None, false)?;
+                let ssh = measure(&ssh_exe, &dir, core, Some(free_port()?), false)?;
+                let rdp = rdp_exe
+                    .as_ref()
+                    .map(|exe| measure(exe, &dir, core, Some(free_port()?), true))
+                    .transpose()?;
+                Ok(StateMeasures {
+                    state,
+                    reference,
+                    ssh,
+                    rdp,
+                })
             })
             .collect::<Result<Vec<_>>>()
         });
     drop(core.stdin.take());
     let _ = core.wait();
     let _ = fs::remove_dir_all(&dir);
-    let _ = fs::remove_file(&reference);
+    let _ = fs::remove_file(&binaries.reference);
+    if let Some(ssh_only) = &binaries.ssh_only {
+        let _ = fs::remove_file(ssh_only);
+    }
 
-    let measures = measures?;
-    // A library the reference loads in some state is not one the SSH server
-    // adds: listening on a socket loads the Winsock provider (mswsock.dll)
-    // before the reference opens its first socket.
+    let failures = verdicts(&measures?);
+    if failures.is_empty() {
+        println!(
+            "footprint: SSH cost within the accepted {:.2} MiB (ADR-0009){}, no module \
+             loaded in addition, no GUI or COM DLL",
+            mib(SSH_ACCEPTED_BYTES),
+            if binaries.ssh_only.is_some() {
+                format!(
+                    ", RDP cost within the accepted {:.2} MiB (ADR-0019)",
+                    mib(RDP_ACCEPTED_BYTES)
+                )
+            } else {
+                String::new()
+            }
+        );
+        Ok(())
+    } else {
+        Err(format!("footprint:\n  {}", failures.join("\n  ")).into())
+    }
+}
+
+/// Prints the size of the binaries, for the record (ADR-0009, ADR-0019):
+/// the gate is on the resident memory.
+fn print_sizes(binaries: &Binaries) -> Result<()> {
+    let size = |p: &Path| fs::metadata(p).map(|m| m.len());
+    let (full, reference) = (size(&binaries.exe)?, size(&binaries.reference)?);
+    match &binaries.ssh_only {
+        Some(ssh_only) => {
+            let ssh = size(ssh_only)?;
+            println!(
+                "binary: {reference} bytes without SSH nor RDP, {ssh} with SSH ({:+.2} MiB), \
+                 {full} with SSH and RDP (RDP {:+} bytes, {:+.2} MiB)",
+                mib(ssh) - mib(reference),
+                i128::from(full) - i128::from(ssh),
+                mib(full) - mib(ssh),
+            );
+        }
+        None => println!(
+            "binary: {full} bytes with SSH (no RDP on this platform), {reference} without \
+             ({:+.2} MiB)",
+            mib(full) - mib(reference)
+        ),
+    }
+    Ok(())
+}
+
+/// Prints the measures of every state; returns the blocking differences.
+fn verdicts(measures: &[StateMeasures]) -> Vec<String> {
+    // A library a reference loads in some state is not one the SSH server
+    // or the RDP driver adds: listening on a socket loads the Winsock
+    // provider (mswsock.dll) before the reference opens its first socket.
     let reference_modules: Vec<String> = measures
         .iter()
-        .flat_map(|(_, without, _)| without.modules.iter().cloned())
+        .flat_map(|m| m.reference.modules.iter().cloned())
+        .collect();
+    let ssh_modules: Vec<String> = measures
+        .iter()
+        .flat_map(|m| m.ssh.modules.iter().cloned())
+        .chain(reference_modules.iter().cloned())
         .collect();
     let mut failures = Vec::new();
-    for (state, without, with) in measures {
-        for (name, m) in [("without SSH", &without), ("with SSH", &with)] {
-            let mib = mib(m.bytes);
+    for m in measures {
+        let state = m.state;
+        let mut rows = vec![("without SSH", &m.reference), ("with SSH", &m.ssh)];
+        if let Some(rdp) = &m.rdp {
+            rows.push(("with SSH and RDP", rdp));
+        }
+        for (name, measure) in rows {
+            let mib = mib(measure.bytes);
             let verdict = if mib <= FOOTPRINT_TARGET_MIB {
                 "within"
             } else {
@@ -435,29 +626,51 @@ fn footprint(args: &[String]) -> Result<()> {
             println!(
                 "idle footprint ({state}, {name}): {mib:.2} MiB resident ({verdict} the \
                  indicative {FOOTPRINT_TARGET_MIB} MiB target){}",
-                m.detail
+                measure.detail
             );
         }
-        let delta = with.bytes.saturating_sub(without.bytes);
-        #[expect(clippy::cast_precision_loss, reason = "display only")]
-        let percent = delta as f64 * 100.0 / without.bytes.max(1) as f64;
-        println!(
-            "  SSH cost ({state}): {:+.2} MiB ({percent:+.1} %), modules: {} without, {} with",
-            mib(delta),
-            without.modules.len(),
-            with.modules.len()
-        );
-        failures.extend(compare(state, &without, &with, &reference_modules));
+        print_cost(state, &SSH_COST, &m.reference, &m.ssh);
+        failures.extend(compare(
+            state,
+            &SSH_COST,
+            &m.reference,
+            &m.ssh,
+            &reference_modules,
+        ));
+        if let Some(rdp) = &m.rdp {
+            print_cost(state, &RDP_COST, &m.ssh, rdp);
+            failures.extend(compare(state, &RDP_COST, &m.ssh, rdp, &ssh_modules));
+        }
     }
-    if failures.is_empty() {
+    failures
+}
+
+/// Prints the resident cost of `cost` in `state`.
+fn print_cost(state: &str, cost: &Cost, without: &Measure, with: &Measure) {
+    let delta = with.bytes.saturating_sub(without.bytes);
+    #[expect(clippy::cast_precision_loss, reason = "display only")]
+    let percent = delta as f64 * 100.0 / without.bytes.max(1) as f64;
+    println!(
+        "  {} cost ({state}): {:+.2} MiB, {delta} bytes ({percent:+.1} %), modules: {} \
+         without, {} with",
+        cost.name,
+        mib(delta),
+        without.modules.len(),
+        with.modules.len()
+    );
+    // Which libraries differ, even when another state explains them.
+    let added: Vec<&str> = with
+        .modules
+        .iter()
+        .filter(|m| !without.modules.contains(m))
+        .map(String::as_str)
+        .collect();
+    if !added.is_empty() {
         println!(
-            "footprint: SSH cost within the accepted {:.2} MiB (ADR-0009), no module \
-             loaded in addition, no GUI or COM DLL",
-            mib(SSH_ACCEPTED_BYTES)
+            "    loaded with {} in this state: {}",
+            cost.name,
+            added.join(", ")
         );
-        Ok(())
-    } else {
-        Err(format!("footprint (ADR-0009):\n  {}", failures.join("\n  ")).into())
     }
 }
 
@@ -466,19 +679,22 @@ fn mib(bytes: u64) -> f64 {
     bytes as f64 / 1_048_576.0
 }
 
-/// The blocking differences between the reference and the agent with SSH.
+/// The blocking differences between an agent without `cost` and the agent
+/// with it.
 fn compare(
     state: &str,
+    cost: &Cost,
     without: &Measure,
     with: &Measure,
     reference_modules: &[String],
 ) -> Vec<String> {
     let mut failures = Vec::new();
     let delta = with.bytes.saturating_sub(without.bytes);
-    if delta > SSH_ACCEPTED_BYTES {
+    if delta > cost.accepted {
         failures.push(format!(
-            "{state}: the agent with SSH takes {delta} bytes more than without, over the \
-             accepted {SSH_ACCEPTED_BYTES} (ADR-0009)",
+            "{state}: the agent with {} takes {delta} bytes more than without, over the \
+             accepted {} ({})",
+            cost.name, cost.accepted, cost.adr
         ));
     }
     let extra: Vec<&str> = with
@@ -489,7 +705,8 @@ fn compare(
         .collect();
     if !extra.is_empty() {
         failures.push(format!(
-            "{state}: loaded with SSH only: {}",
+            "{state}: loaded with {} only: {}",
+            cost.name,
             extra.join(", ")
         ));
     }
@@ -508,6 +725,24 @@ fn compare(
     failures
 }
 
+/// Runs `exe --version` once. Windows loads the application compatibility
+/// layer (`apphelp.dll`) into the first process of an executable file it
+/// has not run yet, never again after: without this run, the first measure
+/// of each freshly built binary carries it, and the cost of SSH or RDP
+/// would depend on which binaries an earlier step of the job already ran
+/// (ADR-0019, section 12).
+fn warm_up(exe: &Path) -> Result<()> {
+    let status = Command::new(exe)
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{} --version: {status}", exe.display()).into())
+    }
+}
+
 /// A TCP port free on the loopback now.
 fn free_port() -> Result<u16> {
     Ok(std::net::TcpListener::bind("127.0.0.1:0")?
@@ -517,8 +752,15 @@ fn free_port() -> Result<u16> {
 
 /// Runs one agent until its `agent.idle_footprint` event; `core` is the
 /// core address, `None` for an agent without link (no `tls_core_ca`);
-/// `ssh` the port of `[agent.ssh]`, `None` for none.
-fn measure(exe: &Path, dir: &Path, core: Option<&str>, ssh: Option<u16>) -> Result<Measure> {
+/// `ssh` the port of `[agent.ssh]`, `None` for none; `rdp` adds
+/// `[agent.rdp]` (Windows agent).
+fn measure(
+    exe: &Path,
+    dir: &Path,
+    core: Option<&str>,
+    ssh: Option<u16>,
+    rdp: bool,
+) -> Result<Measure> {
     use std::io::BufRead;
     use std::process::Stdio;
 
@@ -534,10 +776,19 @@ fn measure(exe: &Path, dir: &Path, core: Option<&str>, ssh: Option<u16>) -> Resu
     let ssh_section = ssh.map_or_else(String::new, |port| {
         format!("\n[agent.ssh]\nlisten = [\"127.0.0.1:{port}\"]\n")
     });
+    let rdp_section = if rdp {
+        format!(
+            "\n[agent.rdp]\naccounts_dir = \"{}\"\n",
+            path("rdp-accounts")
+        )
+    } else {
+        String::new()
+    };
     let config = format!(
         "mode = \"development\"\n\n[agent]\ngateway_group = \"{FOOTPRINT_GROUP}\"\n\
          core_address = \"{}\"\ntls_certificate = \"{}\"\ntls_private_key = \"{}\"\n{ca}\
-         replay_journal = \"{}\"\ncontrol_endpoint = \"{endpoint}\"\n{ssh_section}",
+         replay_journal = \"{}\"\ncontrol_endpoint = \"{endpoint}\"\n{ssh_section}\
+         {rdp_section}",
         core.unwrap_or("core.invalid:8443"),
         path("agent.crt"),
         path("agent.key"),
@@ -555,6 +806,7 @@ fn measure(exe: &Path, dir: &Path, core: Option<&str>, ssh: Option<u16>) -> Resu
     let stdout = child.stdout.take().ok_or("no agent output")?;
     let mut connected = false;
     let mut ssh_started = false;
+    let mut rdp_started = false;
     let mut footprint = None;
     for line in std::io::BufReader::new(stdout)
         .lines()
@@ -562,6 +814,7 @@ fn measure(exe: &Path, dir: &Path, core: Option<&str>, ssh: Option<u16>) -> Resu
     {
         connected |= line.contains("agent.core_connected");
         ssh_started |= line.contains("agent.ssh_started");
+        rdp_started |= line.contains(RDP_STARTED);
         if line.contains("agent.idle_footprint") {
             footprint = Some(line);
             break;
@@ -579,6 +832,9 @@ fn measure(exe: &Path, dir: &Path, core: Option<&str>, ssh: Option<u16>) -> Resu
     }
     if ssh.is_some() && !ssh_started {
         return Err("the SSH server of the agent did not start".into());
+    }
+    if rdp && !rdp_started {
+        return Err("the RDP service of the agent did not start".into());
     }
     let bytes = resident_bytes_of(&line).ok_or_else(|| format!("no resident_bytes in: {line}"))?;
     Ok(Measure {
@@ -748,10 +1004,15 @@ const TESTING_MARKER: &[u8] = b"ostena-testing-core";
 /// the SSH server.
 const SSH_MARKER: &[u8] = b"SSH-2.0-Ostena";
 
+/// The event of the RDP service of the agent (`web_rdp`, ADR-0019): present
+/// in a binary that links the RDP driver, which only the Windows agent does.
+const RDP_STARTED: &str = "agent.rdp_started";
+
 /// Fails if a test-only feature (`testing`) of an Ostena crate is enabled in
-/// the release build of ostena-cli, if the SSH server is not linked into
-/// it, or, for `binary`: if it contains the test core, lacks the SSH server,
-/// or (Windows) imports a GUI or COM DLL statically (ADR-0009).
+/// the release build of ostena-cli, if the SSH server or the RDP feature is
+/// off, or, for `binary`: if it contains the test core, lacks the SSH
+/// server, lacks the RDP driver (Windows) or links it (Linux), or (Windows)
+/// imports a GUI or COM DLL statically (ADR-0009, ADR-0019).
 fn check_release(binary: Option<&str>) -> Result<()> {
     let root = workspace_root()?;
     let args = [
@@ -797,6 +1058,17 @@ fn check_release(binary: Option<&str>) -> Result<()> {
             );
         }
     }
+    if !String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .any(|l| l.trim().starts_with("ostena-rdp v"))
+    {
+        return Err(
+            "ostena-rdp is not in the release build of ostena-cli (feature `rdp` off?): the \
+             Windows agent would serve no RDP session (ADR-0019)"
+                .into(),
+        );
+    }
+    eprintln!("ostena-rdp enabled (RDP sessions of the portal, Windows agent)");
     if let Some(path) = binary {
         let bytes = fs::read(path)?;
         if contains(&bytes, TESTING_MARKER) {
@@ -809,11 +1081,53 @@ fn check_release(binary: Option<&str>) -> Result<()> {
             );
         }
         eprintln!("{path}: SSH server linked");
+        let rdp = contains(&bytes, RDP_STARTED.as_bytes());
         if pe::is_pe(&bytes) {
+            // The Windows agent serves the RDP sessions of the portal.
+            if !rdp {
+                return Err(format!(
+                    "{path} has no RDP driver (built without the feature `rdp`?): the \
+                     Windows agent would serve no RDP session (ADR-0019)"
+                )
+                .into());
+            }
+            eprintln!("{path}: RDP driver linked");
             check_windows_imports(path, &bytes)?;
+        } else {
+            // RDP is linked into the Windows agent only (ADR-0019, decision
+            // of 2026-11-30).
+            if rdp {
+                return Err(format!(
+                    "{path} links the RDP driver: only the Windows agent may (ADR-0019)"
+                )
+                .into());
+            }
+            eprintln!("{path}: no RDP driver (Windows agent only)");
+            // The core, and so the portal, is in the Linux binary only.
+            if !has_portal(&bytes) {
+                return Err(format!(
+                    "{path} has no portal (built without portal/dist/: run `cargo xtask \
+                     portal` first, ADR-0020)"
+                )
+                .into());
+            }
+            eprintln!("{path}: portal embedded");
         }
     }
     Ok(())
+}
+
+/// Whether `bytes` embed the `SHA256SUMS` of a portal: a line naming
+/// `index.html` after a SHA-256 in hex (ADR-0020).
+fn has_portal(bytes: &[u8]) -> bool {
+    const LINE: &[u8] = b"  index.html\n";
+    bytes.windows(LINE.len()).enumerate().any(|(i, w)| {
+        w == LINE
+            && i >= 64
+            && bytes[i - 64..i]
+                .iter()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 /// ADR-0009: no GUI or COM DLL in the static imports of the Windows binary;
@@ -888,22 +1202,49 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Fuzz target run by `cargo xtask fuzz`.
-const FUZZ_TARGETS: [&str; 15] = [
+const FUZZ_TARGETS: [&str; 42] = [
     "grant_decode",
     "scope_target",
     "scope_policy",
     "frame_decode",
     "frame_reassembly",
     "tunnel_control_decode",
+    "tunnel_mux_decode",
     "ssh_precheck",
     "ssh_certificate",
     "ssh_login",
+    "ssh_sftp",
     "audit_decode",
     "audit_verify",
     "login_messages",
+    "web_messages",
     "release_manifest",
     "recorder_decode",
     "recorder_cast",
+    "recorder_graphics",
+    "rdp_x224",
+    "rdp_mcs_gcc",
+    "rdp_tsrequest",
+    "rdp_license",
+    "rdp_session",
+    "rdp_smb_negotiate",
+    "rdp_egfx",
+    "rdp_drdynvc",
+    "rdp_cliprdr",
+    "web_rdp_bitmap",
+    "web_rdp_egfx",
+    "ldap_message",
+    "ldap_filter",
+    "kerberos_token",
+    "kerberos_keytab",
+    "radius_packet",
+    "ws_frame",
+    "tsp_response",
+    "syslog_frame",
+    "oidc_jws",
+    "oidc_jwks",
+    "saml_xml",
+    "webauthn_cbor",
 ];
 
 /// Runs each fuzz target (all by default) for `SECS` seconds with the nightly
@@ -933,17 +1274,70 @@ fn fuzz(args: &[String]) -> Result<()> {
     // prebuilt CI binary), and AddressSanitizer refuses a static libc: always
     // build for the host.
     let host = host_triple(&channel)?;
-    for target in targets {
-        // The rustup proxy, not $CARGO: `+toolchain` selects the pinned nightly.
+    // The rustup proxy, not $CARGO: `+toolchain` selects the pinned nightly.
+    let fuzz = |args: &[&str]| {
         let mut cmd = Command::new("cargo");
         cmd.env_remove("RUSTUP_TOOLCHAIN")
             .env_remove("RUSTC")
+            .current_dir(&root)
             .arg(format!("+{channel}"))
-            .args(["fuzz", "run", "--target", &host, target, "--"])
-            .arg(format!("-max_total_time={seconds}"));
-        run(cmd)?;
+            .arg("fuzz")
+            .args(args)
+            .args(["--target", &host]);
+        cmd
+    };
+    // The builds first, then the runs side by side: libFuzzer is
+    // single-threaded, so the machine runs as many targets at once as it has
+    // cores, each for the whole duration.
+    if targets.len() == FUZZ_TARGETS.len() {
+        run(fuzz(&["build"]))?;
+    } else {
+        for target in &targets {
+            run(fuzz(&["build", target]))?;
+        }
     }
-    Ok(())
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(targets.len());
+    let queue = std::sync::Mutex::new(targets.into_iter());
+    let failed = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let next = queue.lock().map_or(None, |mut q| q.next());
+                    let Some(target) = next else { break };
+                    let mut cmd = fuzz(&["run"]);
+                    cmd.args([target, "--"])
+                        .arg(format!("-max_total_time={seconds}"));
+                    let ok = match cmd.output() {
+                        Ok(out) => {
+                            // Whole, so the logs of two targets do not mix.
+                            eprintln!(
+                                "--- fuzz {target}\n{}{}",
+                                String::from_utf8_lossy(&out.stdout),
+                                String::from_utf8_lossy(&out.stderr)
+                            );
+                            out.status.success()
+                        }
+                        Err(e) => {
+                            eprintln!("--- fuzz {target}: cannot run: {e}");
+                            false
+                        }
+                    };
+                    if !ok && let Ok(mut f) = failed.lock() {
+                        f.push(target);
+                    }
+                }
+            });
+        }
+    });
+    let failed = failed.into_inner().map_err(|_| "fuzz worker panicked")?;
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("fuzz targets failed: {}", failed.join(", ")).into())
+    }
 }
 
 /// Host triple of a toolchain, from `rustc -vV`.
@@ -1016,6 +1410,36 @@ mod tests {
         );
     }
 
+    /// The campaign of the M2 exit criterion 5 covers ostena-frame, SSH and
+    /// every RDP parser: a new `frame_`, `ssh_` or `rdp_` target joins its
+    /// default list.
+    #[test]
+    fn fuzz_campaign_covers_frame_ssh_and_rdp() {
+        let text = fs::read_to_string(
+            workspace_root()
+                .unwrap()
+                .join(".github/workflows/fuzz-campaign.yml"),
+        )
+        .unwrap();
+        let mut lines = text.lines().map(str::trim);
+        lines.find(|l| *l == "targets:").expect("no targets input");
+        let defaults = lines
+            .find_map(|l| l.strip_prefix("default: "))
+            .expect("no default targets");
+        let mut listed: Vec<&str> = defaults.trim_matches('"').split(' ').collect();
+        let mut expected: Vec<&str> = FUZZ_TARGETS
+            .iter()
+            .copied()
+            .filter(|t| ["frame_", "ssh_", "rdp_"].iter().any(|p| t.starts_with(p)))
+            .collect();
+        listed.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(
+            listed, expected,
+            "fuzz-campaign.yml default targets out of sync"
+        );
+    }
+
     #[test]
     fn finds_testing_features_in_a_cargo_tree() {
         let clean = "ostena-cli v0.0.0 (C:\\x)\nostena-tunnel feature \"default\"\nquinn feature \"testing\"\n";
@@ -1045,15 +1469,16 @@ mod tests {
         let none: Vec<String> = Vec::new();
         // Up to the ceiling: accepted.
         let at = measure_of(7 * MIB + SSH_ACCEPTED_BYTES, &["kernel32.dll"]);
-        assert_eq!(compare("s", &base, &at, &[]), none);
+        assert_eq!(compare("s", &SSH_COST, &base, &at, &[]), none);
         // One page over it: blocking, whatever the base.
         let over = measure_of(7 * MIB + SSH_ACCEPTED_BYTES + 4096, &["kernel32.dll"]);
-        let failures = compare("s", &base, &over, &[]);
+        let failures = compare("s", &SSH_COST, &base, &over, &[]);
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert!(failures[0].contains("ADR-0009"));
         let big = measure_of(300 * MIB, &[]);
         let failures = compare(
             "s",
+            &SSH_COST,
             &big,
             &measure_of(300 * MIB + SSH_ACCEPTED_BYTES + 4096, &[]),
             &[],
@@ -1061,7 +1486,28 @@ mod tests {
         assert_eq!(failures.len(), 1, "{failures:?}");
         // Smaller with SSH: fine.
         let smaller = measure_of(6 * MIB, &["kernel32.dll"]);
-        assert_eq!(compare("s", &base, &smaller, &[]), none);
+        assert_eq!(compare("s", &SSH_COST, &base, &smaller, &[]), none);
+    }
+
+    #[test]
+    fn footprint_rdp_cost_has_its_own_ceiling() {
+        const MIB: u64 = 1024 * 1024;
+        let ssh = measure_of(12 * MIB, &["kernel32.dll"]);
+        let none: Vec<String> = Vec::new();
+        let at = measure_of(12 * MIB + RDP_ACCEPTED_BYTES, &["kernel32.dll"]);
+        assert_eq!(compare("s", &RDP_COST, &ssh, &at, &[]), none);
+        let over = measure_of(12 * MIB + RDP_ACCEPTED_BYTES + 4096, &["kernel32.dll"]);
+        let failures = compare("s", &RDP_COST, &ssh, &over, &[]);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].contains("with RDP") && failures[0].contains("ADR-0019"));
+        // A module the agent with SSH loads is not one RDP adds.
+        let wts = measure_of(12 * MIB, &["kernel32.dll", "wtsapi32.dll"]);
+        let failures = compare("s", &RDP_COST, &ssh, &wts, &[]);
+        assert!(failures[0].contains("loaded with RDP only: wtsapi32.dll"));
+        assert_eq!(
+            compare("s", &RDP_COST, &ssh, &wts, &["wtsapi32.dll".to_owned()]),
+            none
+        );
     }
 
     #[test]
@@ -1071,7 +1517,7 @@ mod tests {
             100,
             &["combase.dll", "kernel32.dll", "oleaut32.dll", "ws2_32.dll"],
         );
-        let failures = compare("connected", &base, &with, &[]);
+        let failures = compare("connected", &SSH_COST, &base, &with, &[]);
         assert_eq!(failures.len(), 2, "{failures:?}");
         assert!(failures[0].contains("combase.dll, oleaut32.dll"));
         assert!(failures[1].contains("GUI or COM"));
@@ -1085,15 +1531,33 @@ mod tests {
         let with = measure_of(100, &["kernel32.dll", "mswsock.dll"]);
         let none: Vec<String> = Vec::new();
         assert_eq!(
-            compare("without link", &base, &with, &["mswsock.dll".to_owned()]),
+            compare(
+                "without link",
+                &SSH_COST,
+                &base,
+                &with,
+                &["mswsock.dll".to_owned()]
+            ),
             none
         );
         // A library the reference never loads still blocks.
-        let failures = compare("without link", &base, &with, &["kernel32.dll".to_owned()]);
+        let failures = compare(
+            "without link",
+            &SSH_COST,
+            &base,
+            &with,
+            &["kernel32.dll".to_owned()],
+        );
         assert_eq!(failures.len(), 1, "{failures:?}");
         // A forbidden DLL blocks even if the reference loads it somewhere.
         let com = measure_of(100, &["kernel32.dll", "ole32.dll"]);
-        let failures = compare("connected", &base, &com, &["ole32.dll".to_owned()]);
+        let failures = compare(
+            "connected",
+            &SSH_COST,
+            &base,
+            &com,
+            &["ole32.dll".to_owned()],
+        );
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert!(failures[0].contains("GUI or COM"));
     }
@@ -1144,6 +1608,20 @@ mod tests {
                       Private_Dirty:  900 kB\n";
         assert_eq!(private_kib(rollup), Some(1200));
         assert_eq!(private_kib("Rss: 1 kB\n"), None);
+    }
+
+    #[test]
+    fn finds_the_embedded_portal() {
+        let digest = "c79c91a47385aff07aa1e70194de6f5f98d641f488f72f7861eb500c2d34b16b";
+        let with = format!("\0\0{digest}  index.html\n{digest}  theme.js\n");
+        assert!(has_portal(with.as_bytes()));
+        assert!(!has_portal(b"index.html"));
+        assert!(!has_portal(
+            format!("{}  index.html\n", &digest[1..]).as_bytes()
+        ));
+        assert!(!has_portal(
+            format!("{}X  index.html\n", &digest[1..]).as_bytes()
+        ));
     }
 
     #[test]

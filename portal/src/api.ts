@@ -1,0 +1,485 @@
+// Calls of the REST API of the core (ADR-0020, § 3). Same origin only; the
+// session is the HttpOnly cookie, never seen by this code. The portal shows
+// stable codes, never a free text from the server.
+import * as webauthn from "./webauthn";
+import type { WebAuthnAssertion } from "./webauthn";
+
+/** The current session, as `GET /api/v1/session` returns it. */
+export interface SessionInfo {
+  login_session: string;
+  user: string;
+  username: string;
+  display_name: string;
+  roles: string[];
+  authenticated_at: number;
+  expires_at: number;
+  idle_expires_at: number;
+  /** Opened by an identity provider, the second factor still due. */
+  second_factor_pending: boolean;
+  /** The identity provider that opened the session, or `null`. */
+  identity_source: string | null;
+}
+
+/** An identity provider of the login page. */
+export interface Provider {
+  source: string;
+  label: string;
+  kind: "oidc" | "saml";
+}
+
+/** A refusal: the stable code of the core, or a local one. */
+export class ApiError extends Error {
+  readonly code: string;
+  constructor(code: string) {
+    super(code);
+    this.code = code;
+  }
+}
+
+/** Local code: the core could not be reached or answered something else. */
+export const UNREACHABLE = "PORTAL-E001";
+
+const CODE = /^[A-Z]{2,5}-E[0-9]{3}$/;
+
+async function refusal(response: Response): Promise<ApiError> {
+  try {
+    const body: unknown = await response.json();
+    if (typeof body === "object" && body !== null && "code" in body) {
+      const code = (body as { code: unknown }).code;
+      if (typeof code === "string" && CODE.test(code)) {
+        return new ApiError(code);
+      }
+    }
+  } catch {
+    // Not JSON: reported as unreachable below.
+  }
+  return new ApiError(UNREACHABLE);
+}
+
+async function call(
+  method: string,
+  path: string,
+  body?: unknown,
+  background = false,
+): Promise<Response> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  // Every method that changes state declares JSON, body or not: the core
+  // refuses it otherwise (CSRF, WEB-E003), and the browser preflights it.
+  if (method !== "GET") {
+    headers["Content-Type"] = "application/json";
+  }
+  if (background) {
+    headers["X-Ostena-Background"] = "1";
+  }
+  const init: RequestInit = {
+    method,
+    headers,
+    credentials: "same-origin",
+    cache: "no-store",
+    redirect: "error",
+  };
+  if (body !== undefined) {
+    init.body = JSON.stringify(body);
+  }
+  try {
+    return await fetch(path, init);
+  } catch {
+    throw new ApiError(UNREACHABLE);
+  }
+}
+
+/** The open session, or `null` without one. */
+export async function currentSession(): Promise<SessionInfo | null> {
+  const response = await call("GET", "/api/v1/session", undefined, true);
+  if (response.status === 401) {
+    return null;
+  }
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as SessionInfo;
+}
+
+/** The second factor: a TOTP code, or the assertion of a security key. */
+export type SecondProof = { totp: string } | { webauthn: WebAuthnAssertion };
+
+/** Asks the security key of the user for a second factor: a challenge of
+ *  the core (bound to this browser by a cookie), then the key. */
+export async function keyProof(): Promise<SecondProof> {
+  if (!webauthn.supported()) {
+    throw new ApiError(webauthn.NO_WEBAUTHN);
+  }
+  const response = await call("POST", "/api/v1/webauthn/challenge");
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return { webauthn: await webauthn.assert((await response.json()) as webauthn.WebAuthnChallenge) };
+}
+
+/** Opens a session with the two factors, in one request. */
+export async function login(
+  username: string,
+  password: string,
+  proof: SecondProof,
+): Promise<SessionInfo> {
+  const response = await call("POST", "/api/v1/session", {
+    username,
+    password,
+    ...proof,
+  });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as SessionInfo;
+}
+
+/** The identity providers offered on the login page. */
+export async function providers(): Promise<Provider[]> {
+  const response = await call("GET", "/api/v1/sso/providers", undefined, true);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const body = (await response.json()) as { providers: Provider[] };
+  return body.providers;
+}
+
+/** Where the browser starts a login at `provider`: a navigation, not a
+ * call (the core answers with a redirection to the provider). */
+export function providerStart(provider: Provider): string {
+  return `/api/v1/sso/${provider.kind}/start?source=${encodeURIComponent(provider.source)}`;
+}
+
+/** The second factor of a session opened by an identity provider. */
+export async function secondFactor(proof: SecondProof): Promise<SessionInfo> {
+  const response = await call("POST", "/api/v1/session/second-factor", proof);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as SessionInfo;
+}
+
+/** Closes the session; for a session of an identity provider that has a
+ * logout endpoint, the URL where the browser goes next. */
+export async function logout(): Promise<string | null> {
+  const response = await call("DELETE", "/api/v1/session");
+  if (response.status === 200) {
+    const body = (await response.json()) as { logout_url: string };
+    return body.logout_url.startsWith("https://") ? body.logout_url : null;
+  }
+  if (!response.ok && response.status !== 401) {
+    throw await refusal(response);
+  }
+  return null;
+}
+
+/** A grant for the gateway, as `POST /api/v1/access` returns it. */
+export interface AccessGrant {
+  grant: string;
+  resource: string;
+  account: string;
+  protocol: AccessProtocol;
+  expires_at: number;
+  max_session_secs: number;
+}
+
+/** Asks an SSH terminal to `account@resource`: the core decides, and
+ *  signs a grant valid one minute, used once by the gateway. */
+/** The protocols the portal opens in the browser. */
+export type AccessProtocol = "ssh" | "rdp";
+
+/** The size of an RDP desktop, in pixels (200 to 8192 per side). */
+export interface Desktop {
+  width: number;
+  height: number;
+}
+
+/** Bounds of a desktop side (the core refuses beyond). */
+export const DESKTOP_MIN = 200;
+export const DESKTOP_MAX = 8192;
+
+/** Asks for an access: a terminal (SSH), or a desktop of `desktop` (RDP). */
+export async function requestAccess(
+  resource: string,
+  account: string,
+  protocol: AccessProtocol = "ssh",
+  desktop: Desktop | null = null,
+): Promise<AccessGrant> {
+  const response = await call("POST", "/api/v1/access", {
+    resource,
+    account,
+    protocol,
+    desktop,
+  });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as AccessGrant;
+}
+
+/** A pending device authorization of `ostena login --device` (RFC 8628). */
+export interface DeviceInfo {
+  user_code: string;
+  client_addr: string;
+  requested_at: number;
+  expires_at: number;
+  /** As `ssh-keygen -l` and `ostena login --device` show it. */
+  key_fingerprint: string;
+}
+
+/** The workstation waiting with `userCode`, to be checked before a
+ * decision. */
+export async function deviceLookup(userCode: string): Promise<DeviceInfo> {
+  const response = await call("POST", "/api/v1/device/lookup", { user_code: userCode });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as DeviceInfo;
+}
+
+/** Approves or denies the workstation waiting with `userCode`. */
+export async function deviceDecide(userCode: string, approve: boolean): Promise<DeviceInfo> {
+  const response = await call("POST", "/api/v1/device/decision", {
+    user_code: userCode,
+    approve,
+  });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as DeviceInfo;
+}
+
+/** A protocol of an access, as the access rules name it. */
+export type Protocol = "ssh" | "rdp" | "vnc" | "web";
+
+/** One protocol of a catalogue entry. */
+export interface CatalogAccess {
+  protocol: Protocol;
+  /** The portal can open it in the browser now. */
+  browser: boolean;
+  max_session_secs: number;
+  valid_until: number;
+}
+
+/** One account of the catalogue. */
+export interface CatalogItem {
+  resource: string;
+  account: string;
+  accesses: CatalogAccess[];
+}
+
+/** `GET /api/v1/catalog`. */
+export interface Catalog {
+  items: CatalogItem[];
+  truncated: boolean;
+  policy_version: number;
+}
+
+/** The accounts the user may open now, narrowed by `filter`. */
+export async function catalog(filter = ""): Promise<Catalog> {
+  const query = filter === "" ? "" : `?q=${encodeURIComponent(filter)}`;
+  const response = await call("GET", `/api/v1/catalog${query}`);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as Catalog;
+}
+
+/** Why a session ended. */
+export type SessionEnd = "closed" | "expired" | "idle" | "revoked" | "shutdown" | "error" | "other";
+
+/** One session of the user. */
+export interface AccessSession {
+  id: string;
+  resource: string;
+  account: string;
+  protocol: Protocol;
+  channel: "cli" | "web";
+  opened_at: number;
+  closed_at: number | null;
+  end: SessionEnd | null;
+  recording: "recording" | "sealed" | "incomplete" | null;
+}
+
+/** The sessions of the user, most recent first. */
+export async function accessSessions(): Promise<AccessSession[]> {
+  const response = await call("GET", "/api/v1/access-sessions");
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const body = (await response.json()) as { sessions: AccessSession[] };
+  return body.sessions;
+}
+
+/** The sealed recording of session `id`, for the player (ADR-0023): the
+ *  file as sealed. Each call is recorded in the audit chain. */
+export async function recording(id: string): Promise<Uint8Array> {
+  const response = await call("GET", `/api/v1/access-sessions/${encodeURIComponent(id)}/recording`);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+/** Whether the session of the portal ended (expired, revoked, logged out
+ *  elsewhere): the portal goes back to its login page. */
+export function sessionEnded(e: unknown): boolean {
+  return e instanceof ApiError && e.code === "WEB-E001";
+}
+
+/** Asks the two factors again: an action that grants needs an
+ *  authentication of less than five minutes (WEB-E007). A session of an
+ *  identity provider has no password: its second factor alone, through
+ *  `secondFactor`, or its provider, through `providerReauthenticate`. */
+export async function reauthenticate(password: string, proof: SecondProof): Promise<SessionInfo> {
+  const response = await call("POST", "/api/v1/session/reauthenticate", { password, ...proof });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as SessionInfo;
+}
+
+/** Where the browser authenticates again at the provider of its session
+ *  (`prompt=login`, `ForceAuthn`); it comes back on `/?sso=ok`. */
+export async function providerReauthenticate(): Promise<string> {
+  const response = await call("POST", "/api/v1/sso/reauthenticate");
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const body = (await response.json()) as { redirect_url: string };
+  if (!body.redirect_url.startsWith("https://")) {
+    throw new ApiError(UNREACHABLE);
+  }
+  return body.redirect_url;
+}
+
+/** A security key of the user. */
+export interface KeyItem {
+  id: string;
+  name: string;
+  algorithm: "ES256" | "RS256";
+  created_at: number;
+  last_used_at: number | null;
+}
+
+/** The active security keys of the user, oldest first. */
+export async function keys(): Promise<KeyItem[]> {
+  const response = await call("GET", "/api/v1/webauthn/credentials");
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return ((await response.json()) as { credentials: KeyItem[] }).credentials;
+}
+
+/** Registers a new security key named `name` (a recent authentication,
+ *  WEB-E007). */
+export async function addKey(name: string): Promise<void> {
+  if (!webauthn.supported()) {
+    throw new ApiError(webauthn.NO_WEBAUTHN);
+  }
+  const options = await call("POST", "/api/v1/webauthn/credentials/challenge");
+  if (!options.ok) {
+    throw await refusal(options);
+  }
+  const registration = await webauthn.create((await options.json()) as webauthn.WebAuthnCreation, name);
+  const response = await call("POST", "/api/v1/webauthn/credentials", registration);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+}
+
+/** Removes a security key (a recent authentication, WEB-E007). */
+export async function removeKey(id: string): Promise<void> {
+  const response = await call("DELETE", `/api/v1/webauthn/credentials/${encodeURIComponent(id)}`);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+}
+
+/** Whether `e` asks for a recent authentication (WEB-E007, or WEB-E011 for
+ *  a session of an identity provider). */
+export function needsFreshAuthentication(e: unknown): boolean {
+  return e instanceof ApiError && (e.code === "WEB-E007" || e.code === "WEB-E011");
+}
+
+/** One account, by its resource and its name. */
+export interface AccountRef {
+  resource: string;
+  account: string;
+}
+
+/** One resource of the inventory and its accounts. */
+export interface ResourceItem {
+  name: string;
+  host: string;
+  port: number;
+  group: string;
+  host_key_pinned: boolean;
+  accounts: string[];
+  /** RDP settings, null for a target without RDP. */
+  rdp: ResourceRdp | null;
+}
+
+/** One group of accounts and its members. */
+export interface AccountGroupItem {
+  name: string;
+  members: AccountRef[];
+}
+
+/** The minimal inventory, as `GET /api/v1/admin/inventory` returns it. */
+export interface InventoryView {
+  gateway_groups: string[];
+  resources: ResourceItem[];
+  account_groups: AccountGroupItem[];
+  truncated: boolean;
+}
+
+/** A resource to add, with the pinned SSH host key of the target. */
+export interface NewResource {
+  name: string;
+  host: string;
+  port: number;
+  group: string;
+  /** null for a target without SSH. */
+  ssh_host_key: string | null;
+  /** null for a target without RDP. */
+  rdp: ResourceRdp | null;
+}
+
+/** The RDP settings of a resource (ADR-0019). */
+export interface ResourceRdp {
+  port: number;
+  target_name: string | null;
+  certificate_sha256: string | null;
+  mode: "delegation" | "restricted_admin";
+}
+
+/** An account added to, or removed from, a group of accounts. */
+export interface AccountGroupMember extends AccountRef {
+  group: string;
+}
+
+/** The inventory (role admin). */
+export async function inventory(): Promise<InventoryView> {
+  const response = await call("GET", "/api/v1/admin/inventory");
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as InventoryView;
+}
+
+async function change(method: string, path: string, body: unknown): Promise<void> {
+  const response = await call(method, path, body);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+}
+
+/** The changes of the inventory: each one is audited by the core. */
+export const admin = {
+  addResource: (r: NewResource) => change("POST", "/api/v1/admin/resources", r),
+  addAccount: (a: AccountRef) => change("POST", "/api/v1/admin/accounts", a),
+  addAccountGroup: (name: string) => change("POST", "/api/v1/admin/account-groups", { name }),
+  addMember: (m: AccountGroupMember) => change("POST", "/api/v1/admin/account-group-members", m),
+  removeMember: (m: AccountGroupMember) =>
+    change("DELETE", "/api/v1/admin/account-group-members", m),
+};

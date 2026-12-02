@@ -1,0 +1,404 @@
+//! The `OpenAPI` document of the portal API against the route table and the
+//! Rust types (ADR-0020): every route is described with the same method,
+//! authentication, role and fresh authentication, nothing else is
+//! described, and every example of every schema goes through the strict
+//! Rust type and encodes back to the same JSON.
+
+#![allow(clippy::unwrap_used, clippy::panic, reason = "test")]
+
+use std::collections::BTreeSet;
+
+use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, DeviceLookupRequest};
+use ostena_common::api::portal::{
+    AccessSessionItem, AccessSessionList, AccountGroupItem, AccountGroupMember, Catalog,
+    CatalogAccess, CatalogItem, Created, InventoryView, NewAccountGroup, NewResource, Protocol,
+    RdpMode, Recording, ResourceItem, ResourceRdp, SessionChannel, SessionEnd, parse_account,
+};
+use ostena_common::api::web::{
+    AccessGrant, AccessProtocol, AccessRequest, Channel, Desktop, ErrorBody, LoginSessionItem,
+    LoginSessionList, LogoutRedirect, NegotiateRequest, ProviderItem, ProviderKind, ProviderList,
+    ReauthenticateRequest, RevokeRequest, Role, SecondFactorRequest, SessionInfo, SessionRequest,
+    SsoRedirect,
+};
+use ostena_common::api::webauthn::{
+    WebAuthnAssertion, WebAuthnChallenge, WebAuthnCreation, WebAuthnCredentialItem,
+    WebAuthnCredentialList, WebAuthnRegistration,
+};
+use ostena_core::web::OPENAPI;
+use ostena_core::web::routes::{Access, ROUTES};
+use serde_json::Value;
+
+fn document() -> Value {
+    serde_json::from_str(OPENAPI).unwrap()
+}
+
+const METHODS: [&str; 8] = [
+    "get", "put", "post", "delete", "options", "head", "patch", "trace",
+];
+
+#[test]
+fn every_route_is_described_and_nothing_else() {
+    let doc = document();
+    assert_eq!(doc["openapi"], "3.1.0");
+    // The default: a session.
+    assert_eq!(doc["security"], serde_json::json!([{ "session": [] }]));
+    let mut described = BTreeSet::new();
+    for (path, item) in doc["paths"].as_object().unwrap() {
+        for (method, _) in item.as_object().unwrap() {
+            assert!(METHODS.contains(&method.as_str()), "{path}: {method}");
+            described.insert((method.clone(), path.clone()));
+        }
+    }
+    let routed: BTreeSet<_> = ROUTES
+        .iter()
+        .map(|r| (r.method.openapi().to_owned(), r.path.to_owned()))
+        .collect();
+    assert_eq!(described, routed);
+
+    for route in ROUTES {
+        let operation = &doc["paths"][route.path][route.method.openapi()];
+        let at = format!("{} {}", route.method.openapi(), route.path);
+        // Authentication: `security: []` exactly for the public routes.
+        let public = operation.get("security") == Some(&serde_json::json!([]));
+        assert_eq!(public, route.access == Access::Public, "{at}: security");
+        if let Some(security) = operation.get("security") {
+            assert!(
+                security == &serde_json::json!([]),
+                "{at}: only the default security or none"
+            );
+        }
+        // Role.
+        let role = operation.get("x-ostena-role").and_then(Value::as_str);
+        let expected = match route.access {
+            Access::Role(r) => Some(r.as_str()),
+            _ => None,
+        };
+        assert_eq!(role, expected, "{at}: role");
+        // Fresh authentication.
+        let fresh = operation
+            .get("x-ostena-fresh-authentication")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        assert_eq!(fresh, route.fresh, "{at}: fresh authentication");
+        // Every route with a session can answer 401.
+        if route.access != Access::Public {
+            assert!(
+                operation["responses"].get("401").is_some(),
+                "{at}: no 401 described"
+            );
+        }
+        // A path parameter is declared for each `{…}` segment.
+        if route.path.contains("{id}") {
+            let parameters = operation["parameters"].as_array().unwrap();
+            assert!(
+                parameters
+                    .iter()
+                    .any(|p| p["name"] == "id" && p["in"] == "path" && p["required"] == true),
+                "{at}: parameter id"
+            );
+        }
+    }
+}
+
+/// [`round_trip`] for the schemas of the views of the portal.
+fn portal_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    Some(match name {
+        "Catalog" => serde_json::to_value(Catalog::parse(bytes).unwrap()).unwrap(),
+        "CatalogItem" => {
+            let item: CatalogItem = serde_json::from_slice(bytes).unwrap();
+            Catalog::parse(
+                &serde_json::to_vec(&Catalog {
+                    items: vec![item.clone()],
+                    truncated: false,
+                    policy_version: 1,
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "CatalogAccess" => {
+            serde_json::to_value(serde_json::from_slice::<CatalogAccess>(bytes).unwrap()).unwrap()
+        }
+        "Protocol" => {
+            serde_json::to_value(serde_json::from_slice::<Protocol>(bytes).unwrap()).unwrap()
+        }
+        "AccessSessionList" => {
+            serde_json::to_value(AccessSessionList::parse(bytes).unwrap()).unwrap()
+        }
+        "AccessSessionItem" => {
+            let item: AccessSessionItem = serde_json::from_slice(bytes).unwrap();
+            AccessSessionList::parse(
+                &serde_json::to_vec(&AccessSessionList {
+                    sessions: vec![item.clone()],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "SessionChannel" => {
+            serde_json::to_value(serde_json::from_slice::<SessionChannel>(bytes).unwrap()).unwrap()
+        }
+        "SessionEnd" => {
+            serde_json::to_value(serde_json::from_slice::<SessionEnd>(bytes).unwrap()).unwrap()
+        }
+        "Recording" => {
+            serde_json::to_value(serde_json::from_slice::<Recording>(bytes).unwrap()).unwrap()
+        }
+        _ => return admin_round_trip(name, bytes),
+    })
+}
+
+/// The messages of the administration of the inventory.
+fn admin_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    let view = |resources, account_groups| {
+        serde_json::to_vec(&InventoryView {
+            gateway_groups: vec!["lab".to_owned()],
+            resources,
+            account_groups,
+            truncated: false,
+        })
+        .unwrap()
+    };
+    Some(match name {
+        "InventoryView" => serde_json::to_value(InventoryView::parse(bytes).unwrap()).unwrap(),
+        "ResourceItem" => {
+            let item: ResourceItem = serde_json::from_slice(bytes).unwrap();
+            InventoryView::parse(&view(vec![item.clone()], vec![])).unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "AccountGroupItem" => {
+            let item: AccountGroupItem = serde_json::from_slice(bytes).unwrap();
+            InventoryView::parse(&view(vec![], vec![item.clone()])).unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "AccountRef" => serde_json::to_value(parse_account(bytes).unwrap()).unwrap(),
+        "NewResource" => serde_json::to_value(NewResource::parse(bytes).unwrap()).unwrap(),
+        "NewAccountGroup" => serde_json::to_value(NewAccountGroup::parse(bytes).unwrap()).unwrap(),
+        "AccountGroupMember" => {
+            serde_json::to_value(AccountGroupMember::parse(bytes).unwrap()).unwrap()
+        }
+        "Created" => serde_json::to_value(Created::parse(bytes).unwrap()).unwrap(),
+        "ResourceRdp" => {
+            let rdp: ResourceRdp = serde_json::from_slice(bytes).unwrap();
+            rdp.check().unwrap();
+            serde_json::to_value(rdp).unwrap()
+        }
+        "RdpMode" => {
+            serde_json::to_value(serde_json::from_slice::<RdpMode>(bytes).unwrap()).unwrap()
+        }
+        "Desktop" => {
+            let desktop: Desktop = serde_json::from_slice(bytes).unwrap();
+            // Checked as part of an RDP access request.
+            AccessRequest::parse(
+                &serde_json::to_vec(&AccessRequest {
+                    resource: "win-lab01".to_owned(),
+                    account: "adm".to_owned(),
+                    protocol: AccessProtocol::Rdp,
+                    desktop: Some(desktop),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(desktop).unwrap()
+        }
+        _ => return None,
+    })
+}
+
+/// Parses `example` with the Rust type of schema `name` and encodes it
+/// back.
+fn round_trip(name: &str, example: &Value) -> Value {
+    let bytes = serde_json::to_vec(example).unwrap();
+    match name {
+        "SessionRequest" => {
+            let parsed = SessionRequest::parse(&bytes).unwrap();
+            serde_json::to_value(&parsed).unwrap()
+        }
+        "ReauthenticateRequest" => {
+            let parsed = ReauthenticateRequest::parse(&bytes).unwrap();
+            serde_json::to_value(&parsed).unwrap()
+        }
+        "NegotiateRequest" => {
+            let parsed = NegotiateRequest::parse(&bytes).unwrap();
+            serde_json::to_value(&parsed).unwrap()
+        }
+        "SessionInfo" => serde_json::to_value(SessionInfo::parse(&bytes).unwrap()).unwrap(),
+        "LoginSessionList" => {
+            serde_json::to_value(LoginSessionList::parse(&bytes).unwrap()).unwrap()
+        }
+        "LoginSessionItem" => {
+            let item: LoginSessionItem = serde_json::from_slice(&bytes).unwrap();
+            // Checked as a list of one.
+            LoginSessionList::parse(
+                &serde_json::to_vec(&LoginSessionList {
+                    sessions: vec![item.clone()],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "RevokeRequest" => serde_json::to_value(RevokeRequest::parse(&bytes).unwrap()).unwrap(),
+        "Error" => serde_json::to_value(ErrorBody::parse(&bytes).unwrap()).unwrap(),
+        "AccessRequest" => serde_json::to_value(AccessRequest::parse(&bytes).unwrap()).unwrap(),
+        "AccessGrant" => serde_json::to_value(AccessGrant::parse(&bytes).unwrap()).unwrap(),
+        "AccessProtocol" => {
+            serde_json::to_value(serde_json::from_slice::<AccessProtocol>(&bytes).unwrap()).unwrap()
+        }
+        "SecondFactorRequest" => {
+            serde_json::to_value(SecondFactorRequest::parse(&bytes).unwrap()).unwrap()
+        }
+        "ProviderList" => serde_json::to_value(ProviderList::parse(&bytes).unwrap()).unwrap(),
+        "ProviderItem" => {
+            let item: ProviderItem = serde_json::from_slice(&bytes).unwrap();
+            // Checked as a list of one.
+            ProviderList::parse(
+                &serde_json::to_vec(&ProviderList {
+                    providers: vec![item.clone()],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "ProviderKind" => {
+            serde_json::to_value(serde_json::from_slice::<ProviderKind>(&bytes).unwrap()).unwrap()
+        }
+        "LogoutRedirect" => serde_json::to_value(LogoutRedirect::parse(&bytes).unwrap()).unwrap(),
+        "SsoRedirect" => serde_json::to_value(SsoRedirect::parse(&bytes).unwrap()).unwrap(),
+        "DeviceLookupRequest" => {
+            serde_json::to_value(DeviceLookupRequest::parse(&bytes).unwrap()).unwrap()
+        }
+        "DeviceDecisionRequest" => {
+            serde_json::to_value(DeviceDecisionRequest::parse(&bytes).unwrap()).unwrap()
+        }
+        "DeviceInfo" => {
+            serde_json::to_value(serde_json::from_slice::<DeviceInfo>(&bytes).unwrap()).unwrap()
+        }
+        "Role" => serde_json::to_value(serde_json::from_slice::<Role>(&bytes).unwrap()).unwrap(),
+        "Channel" => {
+            serde_json::to_value(serde_json::from_slice::<Channel>(&bytes).unwrap()).unwrap()
+        }
+        "Uuid" => {
+            let text: String = serde_json::from_slice(&bytes).unwrap();
+            assert!(ostena_common::api::login::is_uuid(&text), "{text}");
+            Value::String(text)
+        }
+        "Username" => {
+            let text: String = serde_json::from_slice(&bytes).unwrap();
+            assert!(ostena_common::api::login::is_username(&text), "{text}");
+            Value::String(text)
+        }
+        other => webauthn_round_trip(other, &bytes)
+            .or_else(|| portal_round_trip(other, &bytes))
+            .unwrap_or_else(|| panic!("schema {other} has no Rust type in this test")),
+    }
+}
+
+/// [`round_trip`] for the WebAuthn schemas.
+fn webauthn_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    Some(match name {
+        "WebAuthnAssertion" => {
+            let parsed: WebAuthnAssertion = serde_json::from_slice(bytes).unwrap();
+            parsed.check().unwrap();
+            serde_json::to_value(parsed).unwrap()
+        }
+        "WebAuthnRegistration" => {
+            serde_json::to_value(WebAuthnRegistration::parse(bytes).unwrap()).unwrap()
+        }
+        "WebAuthnChallenge" => {
+            let parsed: WebAuthnChallenge = serde_json::from_slice(bytes).unwrap();
+            serde_json::to_value(parsed).unwrap()
+        }
+        "WebAuthnCreation" => {
+            let parsed: WebAuthnCreation = serde_json::from_slice(bytes).unwrap();
+            serde_json::to_value(parsed).unwrap()
+        }
+        "WebAuthnCredentialList" => {
+            serde_json::to_value(WebAuthnCredentialList::parse(bytes).unwrap()).unwrap()
+        }
+        "WebAuthnCredentialItem" => {
+            let item: WebAuthnCredentialItem = serde_json::from_slice(bytes).unwrap();
+            // Checked as a list of one.
+            WebAuthnCredentialList::parse(
+                &serde_json::to_vec(&WebAuthnCredentialList {
+                    credentials: vec![item.clone()],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        _ => return None,
+    })
+}
+
+#[test]
+fn every_example_goes_through_its_rust_type() {
+    let doc = document();
+    let schemas = doc["components"]["schemas"].as_object().unwrap();
+    assert!(!schemas.is_empty());
+    for (name, schema) in schemas {
+        let examples = schema["examples"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: no examples"));
+        assert!(!examples.is_empty(), "{name}: no examples");
+        for example in examples {
+            assert_eq!(&round_trip(name, example), example, "{name}");
+        }
+        // Objects are closed, as the Rust types (deny_unknown_fields).
+        // Every field is required, but those of exclusive alternatives
+        // (`oneOf`) and those declared optional (`x-ostena-optional`).
+        if schema["type"] == "object" {
+            assert_eq!(schema["additionalProperties"], false, "{name}");
+            let names = |v: &Value| -> Vec<String> {
+                v.as_array().map_or_else(Vec::new, |a| {
+                    a.iter().map(|n| n.as_str().unwrap().to_owned()).collect()
+                })
+            };
+            let mut required: BTreeSet<String> = names(&schema["required"]).into_iter().collect();
+            let alternatives = schema["oneOf"].as_array().map_or(&[][..], Vec::as_slice);
+            for alternative in alternatives {
+                for field in names(&alternative["required"]) {
+                    assert!(required.insert(field), "{name}: an alternative is required");
+                }
+            }
+            required.extend(names(&schema["x-ostena-optional"]));
+            let properties: BTreeSet<String> = schema["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect();
+            assert_eq!(required, properties, "{name}: every field is required");
+        }
+    }
+    // An unknown field is refused by the types the examples went through.
+    assert!(
+        SessionRequest::parse(br#"{"username":"a","password":"p","totp":"1","extra":1}"#).is_err()
+    );
+}
+
+#[test]
+fn every_reference_resolves() {
+    let doc = document();
+    let mut stack = vec![&doc];
+    let mut seen = 0;
+    while let Some(value) = stack.pop() {
+        match value {
+            Value::Object(map) => {
+                if let Some(Value::String(target)) = map.get("$ref") {
+                    let pointer = target.strip_prefix('#').unwrap();
+                    assert!(doc.pointer(pointer).is_some(), "{target}");
+                    seen += 1;
+                }
+                stack.extend(map.values());
+            }
+            Value::Array(items) => stack.extend(items.iter()),
+            _ => {}
+        }
+    }
+    assert!(seen > 10);
+}

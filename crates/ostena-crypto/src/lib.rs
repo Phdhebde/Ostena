@@ -5,6 +5,8 @@
 //! fixed and never negotiated:
 //!
 //! - [`p256`] — ECDSA P-256 / SHA-256 signatures, with strict verification;
+//! - [`assertion`] — verification of the signatures of identity assertions
+//!   (OIDC, SAML, WebAuthn): ES256, and RS256/PS256 as an accepted deviation;
 //! - [`password`] — PBKDF2-HMAC-SHA256 password digests;
 //! - [`totp`] — one-time passwords (RFC 6238);
 //! - [`aead`] — AES-256-GCM encryption of small secrets at rest;
@@ -13,14 +15,21 @@
 //! - [`rand`] — operating system randomness;
 //! - [`hkdf`] — HKDF-SHA-256;
 //! - [`hmac`] — HMAC-SHA-256 under a 256-bit key;
+//! - [`kerberos`] — `aes256-cts-hmac-sha384-192` (RFC 8009), and the
+//!   AES-SHA1 types of RFC 3962 (HMAC-SHA-1, ADR-0009, amendment of
+//!   2026-11-30), for the tickets accepted by the core (SPNEGO);
 //! - [`sha256`] — digests;
-//! - [`release`] — signed release manifests (ADR-0017).
+//! - [`release`] — signed release manifests (ADR-0017);
+//! - [`websocket`] — the `Sec-WebSocket-Accept` value; with the TOTP and
+//!   the Kerberos AES-SHA1 types, the only SHA-1 (ADR-0009).
 
 #![forbid(unsafe_code)]
 
 pub mod aead;
+pub mod assertion;
 pub mod hkdf;
 pub mod hmac;
+pub mod kerberos;
 pub mod p256;
 pub mod password;
 pub mod pki;
@@ -30,6 +39,8 @@ pub mod sealed;
 pub mod sha256;
 pub mod tls;
 pub mod totp;
+pub mod tsp;
+pub mod websocket;
 
 /// Errors raised by this crate. Deliberately coarse: callers must not be able
 /// to tell apart the reasons of a cryptographic failure.
