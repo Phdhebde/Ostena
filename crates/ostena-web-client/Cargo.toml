@@ -21,6 +21,7 @@ ostena-recorder.workspace = true
 # version: the tool that writes the JavaScript glue (tools/wasm-bindgen)
 # must be the same release.
 wasm-bindgen.workspace = true
+ironrdp-graphics.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
