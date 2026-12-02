@@ -205,7 +205,7 @@ Cibles concernées par le critère :
 | `ostena-frame` | `frame_decode`, `frame_reassembly` |
 | SSH | `ssh_precheck`, `ssh_certificate`, `ssh_login`, `ssh_sftp` |
 | RDP côté client (agent) | `rdp_x224`, `rdp_mcs_gcc`, `rdp_tsrequest`, `rdp_license`, `rdp_session`, `rdp_smb_negotiate`, `rdp_egfx`, `rdp_drdynvc`, `rdp_cliprdr` |
-| RDP dans le navigateur et enregistrement | `web_rdp_bitmap`, `recorder_graphics` (utiles, hors de la lettre du critère) |
+| RDP dans le navigateur et enregistrement | `web_rdp_bitmap`, `web_rdp_egfx`, `recorder_graphics` (utiles, hors de la lettre du critère) |
 
 > **À COMPLÉTER (PR 19).** Lien du rapport de campagne : durée cumulée par cible (≥ 72 h), nombre d'exécutions, couverture, plantages trouvés et corrigés (ajoutés au corpus de régression), commit testé.
 
