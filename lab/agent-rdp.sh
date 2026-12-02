@@ -110,7 +110,6 @@ Write-Output "agent: Windows \$((Get-CimInstance Win32_OperatingSystem).Caption)
 \$env:OSTENA_AGENT_RDP_TARGET_REALM = '$realm'
 \$env:OSTENA_AGENT_RDP_TARGET_KDC = '$dc_fqdn:88'
 \$env:OSTENA_AGENT_RDP_TARGET_KDC_NETWORK = '$dc_ip/32'
-\$env:OSTENA_AGENT_RDP_DECODER = 'none'
 \$env:RUST_BACKTRACE = '1'
 # Through cmd: in Windows PowerShell 5.1, native stderr redirected under
 # ErrorActionPreference=Stop would become a terminating error.
