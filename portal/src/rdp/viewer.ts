@@ -10,6 +10,8 @@
 // frames; this module reads the EGFX PDUs it hands over, bounded by their
 // own lengths.
 
+import { FrameAcks } from "./frames";
+
 /** What the viewer needs from the protocol core. */
 export interface GraphicsLink {
   ackFrame(frameId: number, totalDecoded: number): void;
@@ -57,8 +59,7 @@ export class RdpViewer {
   private decoder: VideoDecoder | undefined;
   private readonly pending: Pending[] = [];
   private frameId = 0;
-  private decoded = 0;
-  private waitingFrames: number[] = [];
+  private readonly acks = new FrameAcks();
   /** Latency of each frame, from its EndFrame to its drawing (ms). */
   readonly latencies: number[] = [];
   private endedAt = new Map<number, number>();
@@ -92,7 +93,6 @@ export class RdpViewer {
     const at = this.pending.shift() ?? { x: 0, y: 0 };
     this.ctx.drawImage(frame, at.x, at.y);
     frame.close();
-    this.decoded += 1;
     this.flushAcks();
   }
 
@@ -101,15 +101,14 @@ export class RdpViewer {
     if (this.pending.length > 0) {
       return;
     }
-    for (const id of this.waitingFrames) {
-      this.link.ackFrame(id, this.decoded);
+    for (const [id, decoded] of this.acks.take()) {
+      this.link.ackFrame(id, decoded);
       const ended = this.endedAt.get(id);
       if (ended !== undefined) {
         this.latencies.push(performance.now() - ended);
         this.endedAt.delete(id);
       }
     }
-    this.waitingFrames = [];
   }
 
   /** A bitmap update (GraphicsKind 2). */
@@ -146,7 +145,7 @@ export class RdpViewer {
       case CMD_END_FRAME: {
         const id = body.getUint32(0, true);
         this.endedAt.set(id, performance.now());
-        this.waitingFrames.push(id);
+        this.acks.ended(id);
         this.flushAcks();
         return;
       }
