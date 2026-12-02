@@ -39,7 +39,14 @@ exe=$(find "$TESTS" -maxdepth 1 -name 'agent_rdp-*.exe' | head -1)
 # goes there on the gateway.
 bin_path=$(tr -d '\r\n' <"$TESTS/bin-path.txt")
 install -m 0644 "$exe" "$files/agent-rdp-test.exe"
-install -m 0644 "$TESTS/ostena.exe" "$files/agent-rdp-ostena.exe"
+# EXPERIMENT: the release agent of the signed package instead of the
+# debug build of the test, when the run downloaded it.
+if [ -f "${LAB_ARTIFACTS:-}/ostena-test-signed/ostena.exe" ]; then
+  echo "agent: release binary of ostena-test-signed"
+  install -m 0644 "$LAB_ARTIFACTS/ostena-test-signed/ostena.exe" "$files/agent-rdp-ostena.exe"
+else
+  install -m 0644 "$TESTS/ostena.exe" "$files/agent-rdp-ostena.exe"
+fi
 
 lab_get() { jq -r "$@" "$LAB_JSON"; }
 user=$(lab_get --arg a "$ACCOUNT" '.accounts.domain[] | select(.user | endswith("\\" + $a)) | .user')
