@@ -22,6 +22,15 @@ on:
         description: Rebuild the base images even if cached
         type: boolean
         default: false
+      artifacts:
+        description: Artifacts to download before the command (exact names, spaces)
+        default: ""
+      artifacts-run-id:
+        description: Run whose artifacts are downloaded (a CI run of the same repository)
+        default: ""
+      outputs-name:
+        description: Artifact name of what the command writes in $LAB_OUTPUTS (no secret)
+        default: ""
   workflow_call:
     inputs:
       command:
@@ -33,6 +42,18 @@ on:
           Artifacts of the calling run to download before the command: exact
           names separated by spaces; each lands in $LAB_ARTIFACTS/<name>
           (agent packages, test binaries)
+        type: string
+        default: ""
+      artifacts-run-id:
+        description: >-
+          Run whose artifacts are downloaded, instead of the calling run
+        type: string
+        default: ""
+      outputs-name:
+        description: >-
+          Name of the artifact uploaded with what the command wrote in
+          $LAB_OUTPUTS (videos, measures: never a secret of the lab), even
+          when the command failed
         type: string
         default: ""
       rebuild-base:
@@ -55,6 +76,10 @@ jobs:
     if: github.repository == 'Phdhebde/Ostena'
     runs-on: ubuntu-24.04
     timeout-minutes: 330
+    # actions: read, for the artifacts of another run (artifacts-run-id).
+    permissions:
+      contents: read
+      actions: read
     env:
       # A 2016 base installs the servicing stack and cumulative updates
       # before sysprep (lab/images.json): on 14393, DISM and the restarts
@@ -164,11 +189,19 @@ jobs:
           echo "pattern=$pattern" >>"$GITHUB_OUTPUT"
           echo "count=${#names[@]}" >>"$GITHUB_OUTPUT"
       - name: Caller's artifacts
-        if: inputs.artifacts != ''
+        if: inputs.artifacts != '' && inputs.artifacts-run-id == ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: ${{ steps.artifacts.outputs.pattern }}
           path: ${{ runner.temp }}/lab-artifacts-download
+      - name: Artifacts of another run
+        if: inputs.artifacts != '' && inputs.artifacts-run-id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ steps.artifacts.outputs.pattern }}
+          path: ${{ runner.temp }}/lab-artifacts-download
+          run-id: ${{ inputs.artifacts-run-id }}
+          github-token: ${{ github.token }}
       - name: One directory per artifact
         if: inputs.artifacts != ''
         env:
@@ -193,7 +226,19 @@ jobs:
         env:
           LAB_COMMAND: ${{ inputs.command }}
           LAB_ARTIFACTS: ${{ runner.temp }}/lab-artifacts
-        run: bash -c "$LAB_COMMAND"
+          LAB_OUTPUTS: ${{ runner.temp }}/lab-outputs
+        run: |
+          mkdir -p "$LAB_OUTPUTS"
+          bash -c "$LAB_COMMAND"
+      # What the command chose to publish: never lab.json, the keytab or the
+      # state (the command checks its outputs hold no secret of the run).
+      - if: always() && inputs.outputs-name != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.outputs-name }}
+          path: ${{ runner.temp }}/lab-outputs
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Timings
         if: always()

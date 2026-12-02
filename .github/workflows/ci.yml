@@ -937,6 +937,9 @@ jobs:
   lab-agent:
     needs: [changes, release-sign, agent-rdp-build]
     if: needs.changes.outputs.code == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/lab.yml
     with:
       artifacts: ostena-test-signed agent-rdp-test
@@ -946,6 +949,27 @@ jobs:
         bash lab/agent-msi.sh "$LAB_ARTIFACTS/ostena-test-signed" gw2022 || status=1
         bash lab/agent-rdp.sh "$LAB_ARTIFACTS/agent-rdp-test" gw2022 srv2022 || status=1
         exit $status
+
+  # The M2 demonstration in the lab (lab/demo-m2.sh, docs/demo-m2.md): core
+  # in production on the lab host, the signed MSI installed silently on the
+  # gateway gw2016 of the isolated zone (dial-back), RDP desktops of
+  # srv2016 and srv2022 (members of the domain) and an SSH terminal in the
+  # portal driven by Playwright and filmed, native SSH, replay of the
+  # recorded RDP session, offline audit verification. Artifact demo-m2:
+  # video, screenshots, results.md, measures.json, audit-verify.txt. The lab
+  # takes about half an hour: weekly run and manual runs only, outside
+  # ci-ok.
+  demo-m2:
+    needs: [changes, release-sign]
+    if: needs.changes.outputs.code == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/lab.yml
+    with:
+      artifacts: ostena-test-signed
+      outputs-name: demo-m2
+      command: bash lab/demo-m2-ci.sh
 
   # Container images of the core and of PostgreSQL (ADR-0027): built twice
   # from the release binary and compared (reproducible OCI archives), signed
