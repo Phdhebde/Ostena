@@ -184,7 +184,11 @@ deny = [
     { crate = "ironrdp-dvc", wrappers = ["ironrdp-egfx", "ostena-rdp"], reason = "RDP is ostena-rdp business only (ADR-0019)" },
     { crate = "ironrdp-egfx", wrappers = ["ostena-rdp"], reason = "RDP is ostena-rdp business only (ADR-0019)" },
     { crate = "ironrdp-cliprdr", wrappers = ["ostena-rdp"], reason = "RDP is ostena-rdp business only (ADR-0019)" },
-    { crate = "ironrdp-graphics", wrappers = ["ironrdp-egfx", "ostena-rdp"], reason = "RDP is ostena-rdp business only (ADR-0019)" },
+    # The tile codecs of the portal (ClearCodec, Planar, alpha), decoded in
+    # the WebAssembly module: admitted by the project lead on 2026-12-02 on
+    # the condition that no cryptographic code of ironrdp-pdu reaches the
+    # module, checked by `cargo xtask portal` (ADR-0019 section 5, ADR-0009).
+    { crate = "ironrdp-graphics", wrappers = ["ironrdp-egfx", "ostena-rdp", "ostena-web-client"], reason = "RDP is ostena-rdp business only (ADR-0019); tile codecs of the portal (ADR-0019 section 5)" },
     { crate = "ironrdp-error", wrappers = ["ironrdp-connector", "ironrdp-core", "ironrdp-pdu"], reason = "only reachable through IronRDP" },
     { crate = "ironrdp-acceptor", wrappers = ["ostena-rdp"], reason = "server side of the sequence: tests of ostena-rdp only" },
     { crate = "ironrdp-async", wrappers = ["ironrdp-acceptor"], reason = "tests of ostena-rdp only, through ironrdp-acceptor" },

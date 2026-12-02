@@ -21,6 +21,11 @@ ostena-recorder.workspace = true
 # version: the tool that writes the JavaScript glue (tools/wasm-bindgen)
 # must be the same release.
 wasm-bindgen.workspace = true
+# The tile codecs of EGFX (ClearCodec, Planar, alpha), already a dependency
+# of ostena-rdp. Admitted in the module by the project lead on 2026-12-02 on
+# the condition that none of the cryptography of ironrdp-pdu reaches it:
+# `cargo xtask portal` checks the module (ADR-0019 section 5, ADR-0009).
+ironrdp-graphics.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
