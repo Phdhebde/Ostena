@@ -60,6 +60,8 @@ export class RdpViewer {
   private readonly pending: Pending[] = [];
   private frameId = 0;
   private readonly acks = new FrameAcks();
+  private diagDrawn = 0;
+  private diagPdus = 0;
   /** Latency of each frame, from its EndFrame to its drawing (ms). */
   readonly latencies: number[] = [];
   private endedAt = new Map<number, number>();
@@ -80,7 +82,8 @@ export class RdpViewer {
     if (this.decoder === undefined) {
       this.decoder = new VideoDecoder({
         output: (frame) => this.draw(frame),
-        error: () => {
+        error: (e) => {
+          console.log(`rdpdiag decoder error ${e.name}: ${e.message}`);
           this.decoder = undefined;
         },
       });
@@ -92,6 +95,10 @@ export class RdpViewer {
   private draw(frame: VideoFrame): void {
     const at = this.pending.shift() ?? { x: 0, y: 0 };
     this.ctx.drawImage(frame, at.x, at.y);
+    this.diagDrawn += 1;
+    if (this.diagDrawn <= 5) {
+      console.log(`rdpdiag drawn ${frame.displayWidth}x${frame.displayHeight} at ${at.x},${at.y}`);
+    }
     frame.close();
     this.flushAcks();
   }
@@ -135,6 +142,11 @@ export class RdpViewer {
   }
 
   private pdu(cmd: number, body: DataView): void {
+    this.diagPdus += 1;
+    if (this.diagPdus <= 60) {
+      const extra = cmd === CMD_WIRE_TO_SURFACE_1 ? ` codec=${body.getUint16(2, true)} rect=${body.getUint16(5, true)},${body.getUint16(7, true)},${body.getUint16(9, true)},${body.getUint16(11, true)} len=${body.getUint32(13, true)}` : "";
+      console.log(`rdpdiag pdu ${cmd} pending=${this.pending.length}${extra}`);
+    }
     switch (cmd) {
       case CMD_RESET_GRAPHICS:
       case CMD_CREATE_SURFACE:
@@ -176,13 +188,19 @@ export class RdpViewer {
           length - 4 - regions * 10,
         );
         this.pending.push({ x: left, y: top });
-        this.videoDecoder().decode(
-          new EncodedVideoChunk({
-            type: isKey(h264) ? "key" : "delta",
-            timestamp: this.frameId,
-            data: h264,
-          }),
-        );
+        if (this.diagPdus <= 200) console.log(`rdpdiag avc regions=${regions} key=${isKey(h264)} h264=${h264.length} head=${Array.from(h264.subarray(0, 8)).join(",")}`);
+        try {
+          this.videoDecoder().decode(
+            new EncodedVideoChunk({
+              type: isKey(h264) ? "key" : "delta",
+              timestamp: this.frameId,
+              data: h264,
+            }),
+          );
+        } catch (e) {
+          console.log(`rdpdiag decode threw ${String(e)}`);
+          throw e;
+        }
         return;
       }
       default:

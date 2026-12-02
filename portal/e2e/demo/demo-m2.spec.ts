@@ -184,8 +184,9 @@ async function keyToImage(page: Page, count: number): Promise<number[]> {
 }
 
 test("démonstration M2 : terminal SSH, bureau RDP, rejeu", async ({ page }) => {
+  page.on("pageerror", (e) => console.log(`page error : ${e.message}`));
   page.on("console", (m) => {
-    if (m.type() === "error") {
+    if (m.type() === "error" || m.text().startsWith("rdpdiag")) {
       console.log(`console : ${m.text()}`);
     }
   });
