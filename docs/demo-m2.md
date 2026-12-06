@@ -16,7 +16,7 @@ Rien n'est arrondi en faveur du jalon : ce qui n'est pas mesuré est écrit « n
 | 2. L5, L6, L7 fonctionnels, performances mesurées | **partiel** | parcours RDP portail → core → agent Windows → cible joué et vert dans la démonstration ([exécution 46925407163](https://github.com/Phdhebde/Ostena/actions/runs/46925407163), section 6) ; part du bastion dans la latence navigateur RDP non isolée (aller-retour complet mesuré, p99 tiré par une valeur isolée de 3,9 s non expliquée) ; latence navigateur SSH au-dessus de 10 ms dans Chromium (mesure dans la page) |
 | 3. Installation de l'agent sur Windows Server 2016+ et Debian 12+ | **partiel** | **écart** : Windows Server 2016 retiré de la démo M2 et des tests du laboratoire (décision du chef de projet, 2026-12-01) ; le périmètre supporté reste Windows Server 2016+, non testé sur 2016 en M2 |
 | 4. Tests `REG-RDP-*`, `REG-SEC-*`, `REG-PERF-*` en place et verts | **prouvé** pour le périmètre M2 | `REG-RDP-01` et `REG-RDP-05` hors M2 (RDPDR reporté), partie AVC444 de `REG-RDP-07` non traitée, `REG-SEC-04` jamais défini |
-| 5. 72 h de fuzzing sans plantage | **manquant** | campagne non lancée (décision du 2026-12-01) |
+| 5. 72 h de fuzzing sans plantage | **tenu** | campagne du 2026-12-02 au 2026-12-06, 15 cibles, aucun plantage (exécution 46972110519) |
 
 ## 1. Lots L2, L3 et L4
 
@@ -190,9 +190,9 @@ Inventaire de tous les scénarios `REG-RDP-*`, `REG-SEC-*` et `REG-PERF-*`. « V
 
 ## 5. Fuzzing : 72 h cumulées
 
-**État : campagne non lancée** (décision du 2026-12-01). Le workflow de campagne (PR 19, `m2/fuzz-campaign` : 72 h cumulées par cible, corpus repris d'un passage à l'autre, rapport par cible) n'est pas encore écrit.
+**État : tenu.** Campagne lancée le 2026-12-02 à 21:14 UTC depuis `main` (commit `1a3f94c3`, fusion de M2), terminée le 2026-12-06 à 05:53 UTC : [exécution 46972110519](https://github.com/Phdhebde/Ostena/actions/runs/46972110519). 14 tranches de 330 min par cible, soit 77 h cumulées par cible, pour les 15 cibles du critère ; 212 jobs verts, aucun plantage, donc aucun cas ajouté au corpus de régression. Le rapport par cible (exécutions, couverture, corpus) est l'artefact `fuzz-campaign-report` de l'exécution.
 
-Ce qui tourne déjà, et qui ne compte pas pour le critère :
+Ce qui tourne en continu, en plus de la campagne :
 
 - `fuzz-smoke` : chaque cible de `FUZZ_TARGETS` (41) pendant 30 s à chaque PR ; vert sur le passage de référence ;
 - corpus de chaque cible rejoué en CI stable (tests `fuzz_corpus.rs` des crates) ;
@@ -207,7 +207,7 @@ Cibles concernées par le critère :
 | RDP côté client (agent) | `rdp_x224`, `rdp_mcs_gcc`, `rdp_tsrequest`, `rdp_license`, `rdp_session`, `rdp_smb_negotiate`, `rdp_egfx`, `rdp_drdynvc`, `rdp_cliprdr` |
 | RDP dans le navigateur et enregistrement | `web_rdp_bitmap`, `web_rdp_egfx`, `recorder_graphics` (utiles, hors de la lettre du critère) |
 
-> **À COMPLÉTER (PR 19).** Lien du rapport de campagne : durée cumulée par cible (≥ 72 h), nombre d'exécutions, couverture, plantages trouvés et corrigés (ajoutés au corpus de régression), commit testé.
+Les cibles du navigateur et de l'enregistrement (`web_rdp_bitmap`, `web_rdp_egfx`, `recorder_graphics`) n'étaient pas dans la campagne : elles restent couvertes par `fuzz-smoke` et la campagne nocturne, désormais à jour sur `main`.
 
 ## 6. Démonstration
 
