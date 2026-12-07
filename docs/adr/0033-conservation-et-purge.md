@@ -3,6 +3,7 @@
 - **Statut** : Accepté (décision du mainteneur du projet du 2026-12-07 : refus de démarrer en production sans durées de conservation ; durées suggérées)
   - PR R3 (jalon M3, lot RGPD, écart E1) : `[core.retention]`, `CFG-P034`, purge des enregistrements et des tables opérationnelles, `recording.purged` reconnu par `ostena audit verify --transcripts`, gel pour contentieux, migration 20.
   - PR R4 : purge de la chaîne d'audit par époques (ADR-0034), qui applique `audit_days`.
+  - PR R5b (ADR-0035) : la purge détruit aussi la clé enveloppée d'un enregistrement chiffré, dans la transaction de `recording.purged` (`crypto_erased = true`) : effacement cryptographique de toutes les copies du fichier.
 - **Date** : 2026-12-07
 - **Complète** : ADR-0011 (rôles séparés de la base), ADR-0012 (chaîne d'audit, stockage en ajout seul), ADR-0016 (transcripts), ADR-0023 (enregistrements RDP)
 
