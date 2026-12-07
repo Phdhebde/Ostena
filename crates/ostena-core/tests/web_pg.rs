@@ -73,6 +73,10 @@ impl Agents for FakeAgents {
     fn tunnel(&self, _: Uuid) -> Option<Arc<ostena_tunnel::CoreTunnel>> {
         None
     }
+
+    fn group_tunnels(&self, _: Uuid) -> Vec<(Uuid, Arc<ostena_tunnel::CoreTunnel>)> {
+        Vec::new()
+    }
 }
 
 fn now() -> u64 {

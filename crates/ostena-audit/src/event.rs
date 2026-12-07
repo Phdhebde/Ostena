@@ -257,6 +257,15 @@ event_kinds! {
     /// A sealed session recording was served to the player of the portal
     /// (ADR-0023): granting, nothing is served without it.
     RecordingViewed => "recording.viewed",
+    /// A grant of the direct door of the native RDP server was issued and
+    /// pushed to the connected agents of its group (ADR-0028): granting.
+    AccessNativeGranted => "access.native_granted",
+    /// The core certified the listener key of an agent for its native RDP
+    /// listeners (ADR-0028): names, end of validity.
+    RdpListenerCertified => "rdp.listener_certified",
+    /// The core refused to certify the listener key of an agent (code,
+    /// reason).
+    RdpListenerRefused => "rdp.listener_refused",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -501,6 +510,8 @@ pub mod field {
     pub const RDP_MODE: &str = "rdp_mode";
     /// The DNS name of an RDP target (ADR-0019).
     pub const RDP_TARGET_NAME: &str = "rdp_target_name";
+    /// The door of a native access (ADR-0028): `rdp-direct`.
+    pub const DOOR: &str = "door";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -611,6 +622,7 @@ pub mod field {
         RDP_PORT,
         RDP_MODE,
         RDP_TARGET_NAME,
+        DOOR,
     ];
 }
 
@@ -780,7 +792,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 94);
+        assert_eq!(names.len(), 97);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

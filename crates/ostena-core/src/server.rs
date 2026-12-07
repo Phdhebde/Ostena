@@ -477,6 +477,17 @@ impl Agents for Directory {
             .into_iter()
             .find_map(|(fp, tunnel)| (self.cache.active(&fp)?.agent == agent).then_some(tunnel))
     }
+
+    fn group_tunnels(&self, group: Uuid) -> Vec<(Uuid, Arc<CoreTunnel>)> {
+        self.tunnels
+            .live()
+            .into_iter()
+            .filter_map(|(fp, tunnel)| {
+                let entry = self.cache.active(&fp)?;
+                (entry.group == group).then_some((entry.agent, tunnel))
+            })
+            .collect()
+    }
 }
 
 struct Shared {

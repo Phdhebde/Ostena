@@ -23,7 +23,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode};
-use ostena_common::api::web::Desktop;
+use ostena_common::api::web::{AccessChannel, Desktop};
 use ostena_grant::{
     Binding, Claims, GatewayGroupId, Grant, Protocol, ResourceId, Rights, SignedGrant, SubjectId,
     Verifier,
@@ -882,8 +882,11 @@ pub struct WebRequest {
     pub resource: String,
     /// The protocol: SSH, or RDP (ADR-0019).
     pub protocol: AccessProtocol,
-    /// RDP: the size of the desktop of the portal.
+    /// RDP: the size of the desktop of the portal; none on the direct door.
     pub desktop: Option<Desktop>,
+    /// Where the grant is presented: the browser gateway, or the direct
+    /// door of the native RDP server (ADR-0028).
+    pub channel: AccessChannel,
     /// Address of the browser.
     pub client_address: String,
 }
@@ -917,6 +920,7 @@ fn web_event(kind: EventKind, outcome: Outcome, request: &WebRequest) -> Event {
         .uuid(field::USER_ID, request.subject.to_bytes())
         .uuid(field::LOGIN_SESSION, request.login_session.to_bytes())
         .text(field::CHANNEL, "web")
+        .text(field::DOOR, request.channel.as_str())
         .text(field::PROTOCOL, request.protocol.as_str())
         .text(field::RESOURCE, truncate(&request.resource))
         .text(field::ACCOUNT, truncate(&request.account))
@@ -975,13 +979,28 @@ pub async fn web_grant(
         now,
     )
     .await?;
-    // RDP: the size of the desktop is part of the grant (ADR-0019).
+    // RDP: the size of the desktop is part of a grant of the browser
+    // gateway (ADR-0019); the native client chooses its own (ADR-0028).
+    let direct = request.channel == AccessChannel::RdpDirect;
     let desktop = match (request.protocol, request.desktop) {
+        (AccessProtocol::Rdp, None) if direct => None,
+        (AccessProtocol::Rdp, Some(_)) if direct => {
+            return Err(Refusal::new(
+                GRANT_UNKNOWN,
+                "taille du bureau dans une demande de la porte directe".to_owned(),
+            ));
+        }
         (AccessProtocol::Rdp, Some(d)) => Some(d),
         (AccessProtocol::Rdp, None) => {
             return Err(Refusal::new(
                 GRANT_UNKNOWN,
                 "taille du bureau absente d'une demande RDP".to_owned(),
+            ));
+        }
+        _ if direct => {
+            return Err(Refusal::new(
+                GRANT_UNKNOWN,
+                "la porte directe ne sert que RDP".to_owned(),
             ));
         }
         _ => None,
@@ -1016,7 +1035,7 @@ pub async fn web_grant(
                                    issued_at, expires_at, channel, rule_id,
                                    desktop_width, desktop_height)
          VALUES ($1, $2::text::uuid, $3::text::uuid, $4::text::uuid, $5::text::uuid,
-                 $6::text::uuid, $7, $8, $9, $10, $11, 'web', $12::text::uuid, $13, $14)",
+                 $6::text::uuid, $7, $8, $9, $10, $11, $15, $12::text::uuid, $13, $14)",
         &content.jti.to_bytes()[..],
         request.login_session.to_string(),
         allowed.right.map(|r| r.to_string()),
@@ -1031,10 +1050,16 @@ pub async fn web_grant(
         allowed.right.is_none().then(|| allowed.rule.to_string()),
         desktop.map(|d| i32::from(d.width)),
         desktop.map(|d| i32::from(d.height)),
+        request.channel.as_str(),
     )
     .execute(&mut *tx)
     .await?;
-    let event = web_event(EventKind::AccessWebGranted, Outcome::Success, request)
+    let kind = if direct {
+        EventKind::AccessNativeGranted
+    } else {
+        EventKind::AccessWebGranted
+    };
+    let event = web_event(kind, Outcome::Success, request)
         .bytes(field::JTI, content.jti.to_bytes())
         .uuid(field::RESOURCE_ID, allowed.resource.to_bytes())
         .uuid(field::GROUP_ID, group.to_bytes())
@@ -1228,7 +1253,7 @@ fn verify(
 fn unused_grant(
     consumed: bool,
     protocol: &str,
-    web: bool,
+    channel: &str,
     checked: &Grant,
 ) -> Result<AccessProtocol, Refusal> {
     if consumed {
@@ -1239,7 +1264,11 @@ fn unused_grant(
     }
     match AccessProtocol::parse(protocol) {
         Some(AccessProtocol::Ssh) => Ok(AccessProtocol::Ssh),
-        Some(AccessProtocol::Rdp) if web => Ok(AccessProtocol::Rdp),
+        // RDP is served to the browser gateway and to the direct door of
+        // the native server (ADR-0028), never to `ostena login`.
+        Some(AccessProtocol::Rdp) if matches!(channel, "web" | "rdp-direct") => {
+            Ok(AccessProtocol::Rdp)
+        }
         _ => Err(Refusal::new(
             GRANT_UNKNOWN,
             format!("grant {} d'un protocole non servi", checked.jti),
@@ -1346,7 +1375,7 @@ pub async fn open_session(
     let Some(row) = sqlx::query!(
         r#"SELECT login_session_id::text AS "login!",
                   resource_id::text AS "resource!", account, protocol, max_session_secs,
-                  consumed_at IS NOT NULL AS "consumed!", channel = 'web' AS "web!",
+                  consumed_at IS NOT NULL AS "consumed!", channel,
                   (channel = 'web' AND presented_at IS NULL) AS "unpresented!",
                   desktop_width, desktop_height
            FROM access_grant WHERE jti = $1 AND gateway_group = $2::text::uuid FOR UPDATE"#,
@@ -1361,7 +1390,7 @@ pub async fn open_session(
             format!("grant {} non émis par le core pour ce groupe", checked.jti),
         ));
     };
-    let protocol = unused_grant(row.consumed, &row.protocol, row.web, &checked)?;
+    let protocol = unused_grant(row.consumed, &row.protocol, &row.channel, &checked)?;
     presented_if_web(row.unpresented, &checked)?;
     let subject = Uuid::from_bytes(checked.claims.subject.to_bytes());
     let login = uuid(&row.login)?;
@@ -1439,6 +1468,9 @@ pub async fn open_session(
         max_session_secs,
         row.account,
         (row.desktop_width, row.desktop_height),
+        // The agent checks the binding of a grant of the direct door itself
+        // (ADR-0028): it needs the login session.
+        (row.channel == AccessChannel::RdpDirect.as_str()).then(|| login.to_string()),
     );
     Ok(Opened {
         session,
@@ -1456,6 +1488,7 @@ fn session_params(
     max_session_secs: u32,
     account: String,
     desktop: (Option<i32>, Option<i32>),
+    login_session: Option<String>,
 ) -> CoreMessage {
     match allowed.target {
         Target::Ssh { host_p256_public } => CoreMessage::SessionParams {
@@ -1496,7 +1529,7 @@ fn session_params(
                 }
                 .to_value(),
             ),
-            login_session: None,
+            login_session,
         },
     }
 }

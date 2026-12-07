@@ -2226,6 +2226,9 @@
           "protocol",
           "desktop"
         ],
+        "x-ostena-optional": [
+          "channel"
+        ],
         "properties": {
           "resource": {
             "type": "string",
@@ -2251,6 +2254,15 @@
               }
             ],
             "description": "Exigé pour RDP, null pour SSH."
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "web",
+              "rdp-direct"
+            ],
+            "default": "web",
+            "description": "Où le grant sera présenté : web, la passerelle du navigateur (par défaut) ; rdp-direct, la porte directe du serveur RDP natif des agents (ADR-0028), où le grant sert de mot de passe de compte#ressource. Le core le pousse alors aux agents connectés du groupe et enregistre access.native_granted. rdp-direct sert RDP seul, sans bureau (desktop null) : le client natif choisit le sien."
           }
         },
         "examples": [
@@ -2268,9 +2280,16 @@
               "width": 1280,
               "height": 720
             }
+          },
+          {
+            "resource": "win-lab01",
+            "account": "CORP\\adm",
+            "protocol": "rdp",
+            "desktop": null,
+            "channel": "rdp-direct"
           }
         ],
-        "description": "Le bureau (`desktop`) est exigé pour RDP et refusé pour SSH."
+        "description": "Le bureau (`desktop`) est exigé pour RDP sur la passerelle du navigateur, refusé pour SSH et sur la porte directe (`channel` = `rdp-direct`)."
       },
       "AccessGrant": {
         "type": "object",

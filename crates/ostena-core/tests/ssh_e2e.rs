@@ -134,6 +134,7 @@ fn keys(pki: TestPki, transcripts: &Path) -> Keys {
             )
             .unwrap(),
         )),
+        listener: None,
         totp: None,
         transcripts: Some(Arc::new(
             Transcripts::open(

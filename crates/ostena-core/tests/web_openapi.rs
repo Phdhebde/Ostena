@@ -15,10 +15,10 @@ use ostena_common::api::portal::{
     RdpMode, Recording, ResourceItem, ResourceRdp, SessionChannel, SessionEnd, parse_account,
 };
 use ostena_common::api::web::{
-    AccessGrant, AccessProtocol, AccessRequest, Channel, Desktop, ErrorBody, LoginSessionItem,
-    LoginSessionList, LogoutRedirect, NegotiateRequest, ProviderItem, ProviderKind, ProviderList,
-    ReauthenticateRequest, RevokeRequest, Role, SecondFactorRequest, SessionInfo, SessionRequest,
-    SsoRedirect,
+    AccessChannel, AccessGrant, AccessProtocol, AccessRequest, Channel, Desktop, ErrorBody,
+    LoginSessionItem, LoginSessionList, LogoutRedirect, NegotiateRequest, ProviderItem,
+    ProviderKind, ProviderList, ReauthenticateRequest, RevokeRequest, Role, SecondFactorRequest,
+    SessionInfo, SessionRequest, SsoRedirect,
 };
 use ostena_common::api::webauthn::{
     WebAuthnAssertion, WebAuthnChallenge, WebAuthnCreation, WebAuthnCredentialItem,
@@ -197,6 +197,7 @@ fn admin_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
                     account: "adm".to_owned(),
                     protocol: AccessProtocol::Rdp,
                     desktop: Some(desktop),
+                    channel: AccessChannel::Web,
                 })
                 .unwrap(),
             )
