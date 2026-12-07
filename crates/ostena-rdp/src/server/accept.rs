@@ -41,6 +41,7 @@ use ironrdp_pdu::x224::{X224, X224Data};
 use ironrdp_pdu::{PduHint, X224_HINT};
 use ostena_common::secret::SecretString;
 use ostena_crypto::tls::ServerConfig;
+use ostena_grant::Rights;
 use sspi::credssp::EarlyUserAuthResult;
 use tokio::net::TcpStream;
 
@@ -86,6 +87,54 @@ pub trait GrantCheck: Send + Sync {
         grant: &'a SecretString,
         client: SocketAddr,
     ) -> Pin<Box<dyn Future<Output = Result<Self::Verified, RdpError>> + Send + 'a>>;
+
+    /// The rights a verified grant carries: they choose the static channels
+    /// joined with the client (ADR-0028 section 4). None by default: only
+    /// `drdynvc` is joined.
+    fn rights(&self, _verified: &Self::Verified) -> Rights {
+        Rights::NONE
+    }
+}
+
+/// Declares to the acceptor the channels the rights allow, before the
+/// client asks to join them: `cliprdr` with a clipboard function, `rdpdr`
+/// with the drive redirection. A channel not declared is not joined: the
+/// client sees it refused.
+pub fn declare_granted(acceptor: &mut Acceptor, rights: Rights) {
+    let mut names = Vec::new();
+    if rights.contains(Rights::CLIPBOARD_TO_TARGET)
+        || rights.contains(Rights::CLIPBOARD_FROM_TARGET)
+    {
+        names.push(crate::cliprdr::CHANNEL);
+    }
+    if rights.contains(Rights::DRIVE_REDIRECTION) {
+        names.push(crate::rdpdr::CHANNEL);
+    }
+    for name in names {
+        if let Ok(channel) = Declared::new(name) {
+            acceptor.attach_dynamic_static_channel(channel);
+        }
+    }
+}
+
+/// Logs each static channel the client asked for and was not given
+/// (`rdp.device_refused`, `RDP-E033`): printers, audio, ports, smart
+/// cards, and the clipboard or the drives without their function.
+pub fn log_refused_channels(client: &ClientSettings, result: &AcceptorResult, peer: SocketAddr) {
+    let joined = crate::channels::StaticChannels::from_set(&result.static_channels);
+    for name in &client.channels {
+        if joined.id_of(name).is_some() {
+            continue;
+        }
+        let error = RdpError::DeviceRefused(format!("canal statique « {name} » non accordé"));
+        tracing::info!(
+            event = error.event(),
+            code = error.code(),
+            channel = %name.chars().filter(char::is_ascii_graphic).take(8).collect::<String>(),
+            peer = %peer,
+            "{error}"
+        );
+    }
 }
 
 /// The settings of a listener.
@@ -481,12 +530,14 @@ pub async fn accept<C: GrantCheck>(
     .map_err(|_| RdpError::NativeLimited("délai d'authentification dépassé".into()))?;
     drop(slot);
     let (protocol, proved, verified) = authenticated?;
+    declare_granted(&mut acceptor, check.rights(&verified));
 
     let (result, client) =
         tokio::time::timeout(SEQUENCE_TIMEOUT, sequence(&mut transport, &mut acceptor))
             .await
             .map_err(|_| RdpError::Timeout)??;
     check_result(&result)?;
+    log_refused_channels(&client, &result, peer);
     let tls_version = transport.tls_version().unwrap_or_default();
     Ok(Accepted {
         transport,

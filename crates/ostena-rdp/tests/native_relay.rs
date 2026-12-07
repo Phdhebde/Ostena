@@ -88,6 +88,7 @@ fn target_params(target: &Target, desktop: (u16, u16)) -> ConnectParams {
         label: "admin@target".into(),
         graphics: true,
         clipboard: false,
+        drives: false,
     }
 }
 
@@ -136,6 +137,7 @@ async fn agent(
                 to_browser: to_client,
                 acks,
                 clipboard: None,
+                drives: None,
             },
             native.graphics,
             native.pointer_cache,
@@ -148,6 +150,8 @@ async fn agent(
             relayed,
             acks: acks_tx,
             inputs: inputs_tx,
+            clipboard: None,
+            drives: None,
         })
         .await;
     let (session_end, _) = looped.await.unwrap();
@@ -207,6 +211,7 @@ async fn the_graphics_of_the_target_reach_the_native_client_as_they_came() {
             label: "native".into(),
             graphics: true,
             clipboard: false,
+            drives: false,
         },
     )
     .await
@@ -224,6 +229,7 @@ async fn the_graphics_of_the_target_reach_the_native_client_as_they_came() {
                 to_browser: to_viewer,
                 acks,
                 clipboard: None,
+                drives: None,
             },
         )
         .unwrap();

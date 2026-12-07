@@ -105,7 +105,15 @@ pub enum Script {
     /// pastes what the client offers ([`Options::clipboard_paste`]), and
     /// logs off at the first fast-path input.
     Clipboard,
+    /// Offers `drdynvc` and `rdpdr`; on `rdpdr`, the initialization of
+    /// [MS-RDPEFS], then on the first drive announced: opens
+    /// [`DRIVE_FILE`], reads it, tries to write it, queries it, closes it,
+    /// and logs off.
+    Drives,
 }
+
+/// The file the drive script opens on the drive of the client.
+pub const DRIVE_FILE: &str = "\\report.txt";
 
 /// The text the clipboard script copies on the target.
 pub const TARGET_TEXT: &str = "Get-Service | Where Status -eq 'Running' ✓";
@@ -146,6 +154,10 @@ impl Default for Options {
 
 /// What the target saw.
 #[derive(Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "observations of a test target"
+)]
 pub struct Seen {
     /// The X.224 Connection Request, raw.
     pub connection_request: Vec<u8>,
@@ -188,6 +200,13 @@ pub struct Seen {
     pub clipboard_requests: Vec<u32>,
     /// The text the target pasted from the client.
     pub clipboard_pasted: Option<String>,
+    /// The client joined `rdpdr`.
+    pub rdpdr_joined: bool,
+    /// The devices the client announced on `rdpdr`, by type and identifier.
+    pub drive_devices: Vec<(u32, u32)>,
+    /// The responses of the client on `rdpdr`, whole, by completion
+    /// identifier.
+    pub drive_responses: Vec<(u32, Vec<u8>)>,
 }
 
 /// A running target.
@@ -453,7 +472,10 @@ fn serve(
         SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX
     };
     let mut acceptor = Acceptor::new(security, size, capabilities(size), None);
-    if matches!(options.script, Script::Graphics | Script::Clipboard) {
+    if matches!(
+        options.script,
+        Script::Graphics | Script::Clipboard | Script::Drives
+    ) {
         assert!(acceptor.attach_dynamic_static_channel(Declared::new(DRDYNVC).unwrap()));
     }
     if options.script == Script::Clipboard {
@@ -461,6 +483,12 @@ fn serve(
             acceptor.attach_dynamic_static_channel(
                 Declared::new(ostena_rdp::cliprdr::CHANNEL).unwrap()
             )
+        );
+    }
+    if options.script == Script::Drives {
+        assert!(
+            acceptor
+                .attach_dynamic_static_channel(Declared::new(ostena_rdp::rdpdr::CHANNEL).unwrap())
         );
     }
     let mut buf = WriteBuf::new();
@@ -674,6 +702,21 @@ fn serve(
             seen.cliprdr_joined = cliprdr.is_some();
             match cliprdr {
                 Some(id) => clipboard(stream, seen, user, id, options.clipboard_paste)?,
+                None => wait_input(stream, seen)?,
+            }
+            send(
+                stream,
+                io,
+                error_info(ProtocolIndependentCode::LogoffByUser),
+            )?;
+            stream.write_all(&ultimatum()).map_err(|e| err("fin", e))?;
+        }
+        Script::Drives => {
+            let rdpdr = ostena_rdp::channels::StaticChannels::from_set(&result.static_channels)
+                .id_of(ostena_rdp::rdpdr::CHANNEL);
+            seen.rdpdr_joined = rdpdr.is_some();
+            match rdpdr {
+                Some(id) => drives(stream, seen, user, id)?,
                 None => wait_input(stream, seen)?,
             }
             send(
@@ -1077,6 +1120,181 @@ fn clipboard(
             _ => {}
         }
     }
+    Ok(())
+}
+
+/// Sends one message on the static channel `to.1`, from user `to.0`.
+fn channel_send(stream: &mut Stream, to: (u16, u16), message: &[u8]) -> Result<(), String> {
+    let mut chunk = encode_vec(&ChannelPduHeader {
+        length: u32::try_from(message.len()).unwrap(),
+        flags: ChannelControlFlags::FLAG_FIRST | ChannelControlFlags::FLAG_LAST,
+    })
+    .unwrap();
+    chunk.extend_from_slice(message);
+    let frame = X224(McsMessage::SendDataIndication(SendDataIndication {
+        initiator_id: to.0,
+        channel_id: to.1,
+        user_data: Cow::Owned(chunk),
+    }));
+    stream
+        .write_all(&encode_vec(&frame).unwrap())
+        .map_err(|e| err("canal", e))
+}
+
+/// An `rdpdr` PDU of the core component.
+pub fn rdpdr_pdu(packet_id: u16, body: &[u8]) -> Vec<u8> {
+    let mut out = ostena_rdp::rdpdr::COMPONENT_CORE.to_le_bytes().to_vec();
+    out.extend_from_slice(&packet_id.to_le_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+/// A Device I/O Request on device `device`.
+pub fn rdpdr_request(device: u32, file: u32, completion: u32, major: u32, body: &[u8]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for v in [device, file, completion, major, 0] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(body);
+    rdpdr_pdu(ostena_rdp::rdpdr::packet::DEVICE_IOREQUEST, &b)
+}
+
+/// The next complete `rdpdr` message of the client, its packet identifier
+/// first.
+fn rdpdr_next(
+    stream: &mut Stream,
+    seen: &mut Seen,
+    id: u16,
+    pending: &mut Vec<u8>,
+) -> Result<(u16, Vec<u8>), String> {
+    loop {
+        let Some(message) = cliprdr_next(stream, seen, id, pending)? else {
+            continue;
+        };
+        let (header, _) = ostena_rdp::rdpdr::header(&message).map_err(|e| e.to_string())?;
+        return Ok((header.packet, message));
+    }
+}
+
+/// The drive script ([`Script::Drives`]) on channel `id`.
+fn drives(stream: &mut Stream, seen: &mut Seen, user: u16, id: u16) -> Result<(), String> {
+    use ostena_rdp::rdpdr::{major, packet};
+    let to = (user, id);
+    let mut pending = Vec::new();
+    // Server Announce: version 1.12, client id 1.
+    let mut body = 1u16.to_le_bytes().to_vec();
+    body.extend_from_slice(&12u16.to_le_bytes());
+    body.extend_from_slice(&1u32.to_le_bytes());
+    channel_send(stream, to, &rdpdr_pdu(packet::SERVER_ANNOUNCE, &body))?;
+    // Client ID Confirm and Client Name.
+    loop {
+        let (p, _) = rdpdr_next(stream, seen, id, &mut pending)?;
+        if p == packet::CLIENT_NAME {
+            break;
+        }
+    }
+    // No capability set: the client answers with its own.
+    channel_send(
+        stream,
+        to,
+        &rdpdr_pdu(packet::SERVER_CAPABILITY, &[0, 0, 0, 0]),
+    )?;
+    loop {
+        let (p, _) = rdpdr_next(stream, seen, id, &mut pending)?;
+        if p == packet::CLIENT_CAPABILITY {
+            break;
+        }
+    }
+    channel_send(stream, to, &rdpdr_pdu(packet::CLIENTID_CONFIRM, &body))?;
+    let device = loop {
+        let (p, message) = rdpdr_next(stream, seen, id, &mut pending)?;
+        if p != packet::DEVICELIST_ANNOUNCE {
+            continue;
+        }
+        let (_, r) = ostena_rdp::rdpdr::header(&message).unwrap();
+        let list = ostena_rdp::rdpdr::devices(r).map_err(|e| e.to_string())?;
+        seen.drive_devices = list.iter().map(|d| (d.kind, d.id)).collect();
+        for d in &list {
+            let mut reply = d.id.to_le_bytes().to_vec();
+            reply.extend_from_slice(&0u32.to_le_bytes());
+            channel_send(stream, to, &rdpdr_pdu(packet::DEVICE_REPLY, &reply))?;
+        }
+        break list.first().map(|d| d.id).ok_or("aucun lecteur")?;
+    };
+    // Open the file for reading.
+    let path: Vec<u8> = DRIVE_FILE
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut create = Vec::new();
+    create.extend_from_slice(&0x8012_0089u32.to_le_bytes()); // GENERIC_READ | read bits
+    create.extend_from_slice(&0u64.to_le_bytes());
+    create.extend_from_slice(&0u32.to_le_bytes());
+    create.extend_from_slice(&7u32.to_le_bytes());
+    create.extend_from_slice(&1u32.to_le_bytes()); // FILE_OPEN
+    create.extend_from_slice(&0u32.to_le_bytes());
+    create.extend_from_slice(&u32::try_from(path.len()).unwrap().to_le_bytes());
+    create.extend_from_slice(&path);
+    let mut answer = |stream: &mut Stream,
+                      seen: &mut Seen,
+                      request: Vec<u8>,
+                      completion: u32|
+     -> Result<Vec<u8>, String> {
+        channel_send(stream, to, &request)?;
+        loop {
+            let (p, message) = rdpdr_next(stream, seen, id, &mut pending)?;
+            if p != packet::DEVICE_IOCOMPLETION {
+                continue;
+            }
+            let (r, _) = ostena_rdp::rdpdr::io_response(&message).map_err(|e| e.to_string())?;
+            seen.drive_responses.push((r.completion, message.clone()));
+            if r.completion == completion {
+                return Ok(message);
+            }
+        }
+    };
+    let created = answer(
+        stream,
+        seen,
+        rdpdr_request(device, 0, 1, major::CREATE, &create),
+        1,
+    )?;
+    let file = u32::from_le_bytes(created[16..20].try_into().unwrap());
+    let mut read = 4096u32.to_le_bytes().to_vec();
+    read.extend_from_slice(&0u64.to_le_bytes());
+    read.extend_from_slice(&[0; 20]);
+    answer(
+        stream,
+        seen,
+        rdpdr_request(device, file, 2, major::READ, &read),
+        2,
+    )?;
+    let mut write = 3u32.to_le_bytes().to_vec();
+    write.extend_from_slice(&0u64.to_le_bytes());
+    write.extend_from_slice(&[0; 20]);
+    write.extend_from_slice(b"bad");
+    answer(
+        stream,
+        seen,
+        rdpdr_request(device, file, 3, major::WRITE, &write),
+        3,
+    )?;
+    let mut query = 5u32.to_le_bytes().to_vec(); // FileStandardInformation
+    query.extend_from_slice(&0u32.to_le_bytes());
+    query.extend_from_slice(&[0; 24]);
+    answer(
+        stream,
+        seen,
+        rdpdr_request(device, file, 4, major::QUERY_INFORMATION, &query),
+        4,
+    )?;
+    answer(
+        stream,
+        seen,
+        rdpdr_request(device, file, 5, major::CLOSE, &[0; 32]),
+        5,
+    )?;
     Ok(())
 }
 
