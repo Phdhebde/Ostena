@@ -30,6 +30,8 @@ id! {
     AccountGroupId,
     /// An authorization rule.
     RuleId,
+    /// A recurring access window (ADR-0031).
+    ScheduleId,
 }
 
 /// The access protocol. The values are those of the grant (ADR-0004).
@@ -365,6 +367,164 @@ pub struct Rule {
     /// ends ([`crate::MAX_ALLOW_SECS`] at most); a refusal may last forever
     /// (`u64::MAX`).
     pub valid_until: u64,
+    /// Recurring window of an allowing rule (ADR-0031): outside it, the
+    /// rule does not apply. `None`: at any time of its validity. A refusal
+    /// has none.
+    pub schedule: Option<ScheduleId>,
+}
+
+/// A day of the week.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Weekday {
+    /// Monday.
+    Monday = 0,
+    /// Tuesday.
+    Tuesday = 1,
+    /// Wednesday.
+    Wednesday = 2,
+    /// Thursday.
+    Thursday = 3,
+    /// Friday.
+    Friday = 4,
+    /// Saturday.
+    Saturday = 5,
+    /// Sunday.
+    Sunday = 6,
+}
+
+impl Weekday {
+    /// Every day, from Monday.
+    pub const ALL: [Self; 7] = [
+        Self::Monday,
+        Self::Tuesday,
+        Self::Wednesday,
+        Self::Thursday,
+        Self::Friday,
+        Self::Saturday,
+        Self::Sunday,
+    ];
+    /// Monday to Friday.
+    pub const WORKING_DAYS: [Self; 5] = [
+        Self::Monday,
+        Self::Tuesday,
+        Self::Wednesday,
+        Self::Thursday,
+        Self::Friday,
+    ];
+
+    /// Its short name, as typed (`mon` … `sun`).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Monday => "mon",
+            Self::Tuesday => "tue",
+            Self::Wednesday => "wed",
+            Self::Thursday => "thu",
+            Self::Friday => "fri",
+            Self::Saturday => "sat",
+            Self::Sunday => "sun",
+        }
+    }
+
+    /// The day of `name` (`mon` … `sun`).
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|d| d.name() == name)
+    }
+}
+
+/// A set of days of the week: bit 0 is Monday, bit 6 Sunday.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Weekdays(u8);
+
+impl Weekdays {
+    /// No day.
+    pub const NONE: Self = Self(0);
+    /// Every day.
+    pub const ALL: Self = Self(0x7f);
+
+    /// The set with `day`.
+    #[must_use]
+    pub const fn with(self, day: Weekday) -> Self {
+        Self(self.0 | 1 << day as u8)
+    }
+
+    /// Whether `day` is in the set.
+    pub const fn contains(self, day: Weekday) -> bool {
+        self.0 & 1 << day as u8 != 0
+    }
+
+    /// Whether the set is empty.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The raw bits, as stored.
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// The set of `bits`; `None` if a bit above Sunday is set.
+    pub const fn from_bits(bits: u8) -> Option<Self> {
+        if bits & !0x7f == 0 {
+            Some(Self(bits))
+        } else {
+            None
+        }
+    }
+
+    /// The day `offset` days after Monday (0 to 6), as a [`Weekday`].
+    pub(crate) const fn of_monday_offset(offset: i8) -> Weekday {
+        match offset {
+            0 => Weekday::Monday,
+            1 => Weekday::Tuesday,
+            2 => Weekday::Wednesday,
+            3 => Weekday::Thursday,
+            4 => Weekday::Friday,
+            5 => Weekday::Saturday,
+            _ => Weekday::Sunday,
+        }
+    }
+
+    /// The days of the set, from Monday.
+    pub fn iter(self) -> impl Iterator<Item = Weekday> {
+        Weekday::ALL.into_iter().filter(move |d| self.contains(*d))
+    }
+}
+
+impl FromIterator<Weekday> for Weekdays {
+    fn from_iter<I: IntoIterator<Item = Weekday>>(iter: I) -> Self {
+        iter.into_iter().fold(Self::NONE, Self::with)
+    }
+}
+
+/// One range of a schedule: these days, from `start` to `end`, in minutes
+/// after local midnight (ADR-0031). An end that is not after the start
+/// crosses midnight: the range ends the next day. `0` to `1440` is the
+/// whole day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Slot {
+    /// The days the range starts.
+    pub days: Weekdays,
+    /// Start, minutes after midnight, `0..1440`.
+    pub start: u16,
+    /// End (excluded), minutes after midnight, `1..=1440`, other than the
+    /// start.
+    pub end: u16,
+}
+
+/// A recurring access window (ADR-0031): ranges of local time on days of
+/// the week, in an IANA time zone.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Schedule {
+    /// Its identifier, unique in the policy.
+    pub id: ScheduleId,
+    /// IANA time zone (`Europe/Paris`): the zone of the rule.
+    pub time_zone: String,
+    /// Whether the zone of the target, when its resource has one
+    /// ([`Snapshot::account_zones`]), replaces [`Schedule::time_zone`].
+    pub target_zone: bool,
+    /// The ranges, 1 to [`crate::MAX_SLOTS`]; the window is open when one
+    /// of them is.
+    pub slots: Vec<Slot>,
 }
 
 /// One version of the whole policy, as the core read it.
@@ -381,4 +541,9 @@ pub struct Snapshot {
     pub account_groups: Vec<(AccountGroupId, AccountId)>,
     /// The rules, in any order.
     pub rules: Vec<Rule>,
+    /// The windows named by the rules (ADR-0031).
+    pub schedules: Vec<Schedule>,
+    /// The IANA time zone of the accounts whose resource has one: used by
+    /// the windows that follow the zone of the target.
+    pub account_zones: Vec<(AccountId, String)>,
 }

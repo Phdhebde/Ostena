@@ -64,6 +64,11 @@ pub struct Allowed {
     pub max_session_secs: u32,
     /// End of validity of the retained rule, Unix seconds.
     pub valid_until: u64,
+    /// When the retained rule has a window (ADR-0031): the end of the
+    /// window open now, Unix seconds, counted at most
+    /// [`crate::MAX_SESSION_SECS`] ahead. The session ends then at the
+    /// latest.
+    pub window_until: Option<u64>,
 }
 
 /// A refused access.
@@ -71,10 +76,11 @@ pub struct Allowed {
 pub struct Denied {
     /// The policy version that decided; `None` when none is installed.
     pub version: Option<u64>,
-    /// Why: [`Code::NoRule`], [`Code::DeniedByRule`] or
-    /// [`Code::Unavailable`].
+    /// Why: [`Code::NoRule`], [`Code::DeniedByRule`],
+    /// [`Code::OutsideWindow`] or [`Code::Unavailable`].
     pub code: Code,
-    /// For [`Code::DeniedByRule`], the refusing rule (the smallest
+    /// For [`Code::DeniedByRule`], the refusing rule; for
+    /// [`Code::OutsideWindow`], the allowing rule closed now (the smallest
     /// identifier when several apply).
     pub rule: Option<RuleId>,
 }

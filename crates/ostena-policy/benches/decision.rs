@@ -6,6 +6,12 @@
 //! p99 < 1 ms; not a gate in CI (ADR-0005). Then times the catalogue of the
 //! portal (every account and protocol a user may open) for 1 000 users.
 //!
+//! Windows (ADR-0031): one allowing rule in four has one of three windows
+//! (office hours in Paris; evenings in the zone of the target, else New
+//! York; nights across midnight in Tokyo), and one account in ten has a
+//! zone of its own. The decisions are spread over a week, so that the
+//! windows are open or closed.
+//!
 //! `cargo bench -p ostena-policy --bench decision`.
 
 #![allow(
@@ -22,7 +28,8 @@ use std::time::{Duration, Instant};
 
 use ostena_policy::{
     AccountGroupId, AccountId, CompiledPolicy, Effect, Function, Functions, Pdp, Protocol,
-    Protocols, Request, Rule, RuleId, Snapshot, Subject, Target, UserGroupId, UserId,
+    Protocols, Request, Rule, RuleId, Schedule, ScheduleId, Slot, Snapshot, Subject, Target,
+    UserGroupId, UserId, Weekday, Weekdays,
 };
 
 #[global_allocator]
@@ -108,8 +115,11 @@ fn snapshot(rng: &mut Rng) -> Snapshot {
                 Effect::DenyFunctions(Functions::NONE.with(Function::PortForwarding)),
             ),
         };
+        let schedule = (matches!(effect, Effect::Allow { .. }) && i % 4 == 0)
+            .then(|| ScheduleId(u128::from(i / 4 % 3)));
         rules.push(Rule {
             id: RuleId(i.into()),
+            schedule,
             subject,
             target,
             protocols: Protocols::NONE.with(Protocol::Ssh).with(Protocol::Rdp),
@@ -122,12 +132,75 @@ fn snapshot(rng: &mut Rng) -> Snapshot {
             },
         });
     }
+    let (schedules, account_zones) = windows();
     Snapshot {
         version: 1,
         user_groups,
         account_groups,
         rules,
+        schedules,
+        account_zones,
     }
+}
+
+/// The three windows of the rules and the zones of one account in ten.
+fn windows() -> (Vec<Schedule>, Vec<(AccountId, String)>) {
+    let schedule = |id: u128, zone: &str, target_zone: bool, slots: Vec<Slot>| Schedule {
+        id: ScheduleId(id),
+        time_zone: zone.to_owned(),
+        target_zone,
+        slots,
+    };
+    let schedules = vec![
+        schedule(
+            0,
+            "Europe/Paris",
+            false,
+            vec![Slot {
+                days: Weekday::WORKING_DAYS.into_iter().collect(),
+                start: 8 * 60,
+                end: 18 * 60,
+            }],
+        ),
+        schedule(
+            1,
+            "America/New_York",
+            true,
+            vec![
+                Slot {
+                    days: Weekdays::ALL,
+                    start: 18 * 60,
+                    end: 22 * 60,
+                },
+                Slot {
+                    days: Weekdays::NONE.with(Weekday::Saturday),
+                    start: 9 * 60,
+                    end: 12 * 60,
+                },
+            ],
+        ),
+        schedule(
+            2,
+            "Asia/Tokyo",
+            false,
+            vec![Slot {
+                days: Weekdays::ALL,
+                start: 22 * 60,
+                end: 6 * 60,
+            }],
+        ),
+    ];
+    let zones = [
+        "Europe/Berlin",
+        "America/Chicago",
+        "Australia/Sydney",
+        "Asia/Kolkata",
+    ];
+    let account_zones = (0..ACCOUNTS)
+        .step_by(10)
+        .map(|a| (AccountId(a.into()), zones[(a / 10 % 4) as usize].to_owned()))
+        .collect();
+    (schedules, account_zones)
 }
 
 fn percentile(sorted: &[Duration], per_mille: usize) -> Duration {
@@ -166,7 +239,7 @@ fn main() {
                 Protocol::Rdp
             },
             wanted: Functions::NONE,
-            now: NOW,
+            now: NOW + rng.below(7 * 86_400),
         })
         .collect();
     for r in requests.iter().take(10_000) {
@@ -185,8 +258,13 @@ fn main() {
     samples.sort_unstable();
 
     println!(
-        "policy: {rules} rules, {} users in {} groups, {} accounts on {RESOURCES} resources in {} groups",
-        stats.users, stats.user_groups, stats.accounts, stats.account_groups
+        "policy: {rules} rules, {} users in {} groups, {} accounts on {RESOURCES} resources in {} groups, {} windows, {} time zones",
+        stats.users,
+        stats.user_groups,
+        stats.accounts,
+        stats.account_groups,
+        stats.schedules,
+        stats.zones
     );
     println!("compilation: {compile:?}");
     println!(

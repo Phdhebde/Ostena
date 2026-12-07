@@ -115,6 +115,8 @@ pub async fn snapshot(pool: &PgPool, now: u64) -> Result<Snapshot, CoreError> {
         user_groups,
         account_groups,
         rules,
+        schedules: Vec::new(),
+        account_zones: Vec::new(),
     })
 }
 
@@ -153,6 +155,7 @@ async fn rights(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rule>, Co
             },
             valid_from,
             valid_until,
+            schedule: None,
         });
     }
     Ok(rules)
@@ -215,6 +218,7 @@ async fn access_rules(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rul
             effect,
             valid_from,
             valid_until,
+            schedule: None,
         });
     }
     Ok(rules)
