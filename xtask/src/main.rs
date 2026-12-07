@@ -1236,6 +1236,8 @@ const FUZZ_TARGETS: [&str; 58] = [
     "rdp_server_mcs",
     "rdp_server_credssp",
     "rdp_server_relay",
+    "rdp_server_rdpdr",
+    "rdp_server_cliprdr",
     "web_rdp_bitmap",
     "web_rdp_egfx",
     "ldap_message",
