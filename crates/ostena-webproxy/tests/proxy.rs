@@ -231,7 +231,7 @@ async fn start_app() -> (u16, [u8; 32], Arc<Seen>) {
 }
 
 struct Fixture {
-    session: WebSession<FakeResolver>,
+    session: WebSession<Scope<FakeResolver>>,
     journal: Arc<MemoryJournal>,
     resolver: FakeResolver,
     seen: Arc<Seen>,
@@ -723,7 +723,7 @@ fn scope_refusals_carry_their_code() {
 
 /// Serves the session over plain HTTP/1.1 on the loopback, as the agent
 /// would over a tunnel stream; returns its address.
-async fn front(session: Arc<WebSession<FakeResolver>>) -> SocketAddr {
+async fn front(session: Arc<WebSession<Scope<FakeResolver>>>) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {

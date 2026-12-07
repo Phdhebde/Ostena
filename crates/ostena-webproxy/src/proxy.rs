@@ -10,7 +10,9 @@ use hyper::body::{Body, Bytes};
 use hyper::header::{self, HeaderName, HeaderValue};
 use hyper::{Method, Request, Response, Uri, Version};
 use hyper_util::rt::TokioIo;
-use ostena_scope::{Host, Resolver, Scope};
+use ostena_scope::Host;
+
+use crate::upstream::Pinning;
 
 use crate::body::{Counted, CountingIo, Metered};
 use crate::cookie::Jar;
@@ -24,7 +26,7 @@ use crate::upstream::{BoxError, PooledBody, Upstream, UpstreamBody};
 pub type ProxyBody = http_body_util::combinators::UnsyncBoxBody<Bytes, BoxError>;
 
 /// A web session of the isolated proxy.
-pub struct WebSession<R> {
+pub struct WebSession<P> {
     session_id: String,
     mapping: Mapping,
     upstreams: Vec<Arc<Upstream>>,
@@ -33,7 +35,7 @@ pub struct WebSession<R> {
     paths: Vec<String>,
     upload: bool,
     download: bool,
-    scope: Arc<Scope<R>>,
+    scope: Arc<P>,
     limits: crate::site::Limits,
     jar: Jar,
     journal: Arc<dyn Journal>,
@@ -48,7 +50,7 @@ struct Trace {
     bytes_in: Arc<AtomicU64>,
 }
 
-impl<R> std::fmt::Debug for WebSession<R> {
+impl<P> std::fmt::Debug for WebSession<P> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebSession")
             .field("session_id", &self.session_id)
@@ -58,7 +60,7 @@ impl<R> std::fmt::Debug for WebSession<R> {
     }
 }
 
-impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
+impl<P: Pinning> WebSession<P> {
     /// A session over `scope`, the scope control of the gateway group,
     /// writing its `web-jsonl-v1` events to `journal`.
     ///
@@ -68,7 +70,7 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
     /// cannot be built.
     pub fn new(
         spec: SessionSpec,
-        scope: Arc<Scope<R>>,
+        scope: Arc<P>,
         journal: Arc<dyn Journal>,
     ) -> Result<Self, SpecError> {
         spec.validate()?;
@@ -248,7 +250,7 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
         .boxed_unsync();
         let upstream_req = Request::from_parts(parts, body);
 
-        let mut sender = upstream.sender(&self.scope).await?;
+        let mut sender = upstream.sender(&*self.scope).await?;
         let mut resp = tokio::time::timeout(
             self.limits.response_timeout,
             sender.send_request(upstream_req),

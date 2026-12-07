@@ -48,5 +48,5 @@ pub use journal::{Journal, MemoryJournal, NoJournal, WebEvent};
 pub use ostena_crypto::tls::webapp::{WebTls, WebTrust};
 pub use proxy::{ProxyBody, WebSession};
 pub use site::{Limits, Mapping, OriginSpec, PublicSite, SessionSpec};
-pub use upstream::{BoxError, UpstreamBody};
+pub use upstream::{BoxError, Pinning, UpstreamBody};
 pub use url::AppOrigin;
