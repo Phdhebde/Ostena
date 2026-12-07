@@ -9,12 +9,13 @@
     keyProof,
     login,
     logout,
+    notice as loadNotice,
     providerStart,
     providers,
     secondFactor,
     sessionEnded,
   } from "./api";
-  import type { AccessGrant, Desktop, Protocol, Provider, RequestState, SecondProof, SessionInfo } from "./api";
+  import type { AccessGrant, Desktop, Notice, Protocol, Provider, RequestState, SecondProof, SessionInfo } from "./api";
   import { LANGS, lang, refusalMessage, setLang, t } from "./i18n.svelte";
   import type { Key, Lang } from "./i18n.svelte";
   import { setTheme, theme } from "./prefs.svelte";
@@ -46,6 +47,9 @@
   let passwordField = $state<HTMLInputElement | null>(null);
   let usernameField = $state<HTMLInputElement | null>(null);
   let sources = $state<Provider[]>([]);
+  // The information notice of the login page, loaded once (`[core.notice]`).
+  let notice = $state<Notice | null>(null);
+  let noticeText = $derived(notice === null ? null : lang() === "fr" ? notice.fr : notice.en);
   let clientVersion = $state<number | null>(null);
   // A session waiting for its second factor is not open yet.
   let open = $derived(session !== null && !session.second_factor_pending);
@@ -65,7 +69,7 @@
   // The notifications (ADR-0031, § 8): light polling, every 30 s, of the
   // requests of the user and of the pending approvals.
   let waiting = $state(0);
-  let notice = $state<string | null>(null);
+  let flash = $state<string | null>(null);
   let known: Map<string, RequestState> | null = null;
   let view = $state<View>(viewOfHash());
   let shown = $derived<View>(views.includes(view) ? view : "catalog");
@@ -196,7 +200,7 @@
         waiting = count;
       }
       if (message !== null) {
-        notice = message;
+        flash = message;
       }
     } catch (e) {
       if (sessionEnded(e)) {
@@ -210,7 +214,7 @@
   function forget() {
     known = null;
     waiting = 0;
-    notice = null;
+    flash = null;
     draft = null;
   }
 
@@ -260,6 +264,12 @@
     watch = window.setInterval(() => {
       void check().then(poll);
     }, 30_000);
+    // Shown on the login page; without it, the page still works.
+    loadNotice()
+      .then((n) => {
+        notice = n;
+      })
+      .catch(() => {});
     try {
       screenReader = window.localStorage.getItem(READER) === "1";
     } catch {
@@ -473,10 +483,10 @@
   {:else if open && access}
     <TerminalView {access} {screenReader} onLeave={leaveTerminal} />
   {:else if open && session}
-    {#if notice}
-      <div class="notice" role="status">
-        <p>{notice}</p>
-        <button type="button" class="secondary small" onclick={() => (notice = null)}>{t("notice.dismiss")}</button>
+    {#if flash}
+      <div class="flash" role="status">
+        <p>{flash}</p>
+        <button type="button" class="secondary small" onclick={() => (flash = null)}>{t("notice.dismiss")}</button>
       </div>
     {/if}
     {#if shown === "catalog"}
@@ -576,6 +586,12 @@
         </div>
       {/if}
     </section>
+    {#if noticeText}
+      <section class="card notice" aria-labelledby="titre-mention">
+        <h2 id="titre-mention">{t("login.notice")}</h2>
+        <p class="notice-text">{noticeText}</p>
+      </section>
+    {/if}
   {/if}
   {#if ready && open && error}
     <p class="error" role="alert">

@@ -51,7 +51,8 @@ enum Command {
         #[command(subcommand)]
         command: AgentCommand,
     },
-    /// Audit chain: offline verification of an export (any workstation).
+    /// Audit chain: offline verification of an export (any workstation),
+    /// keyed hash of a login name (audit role).
     Audit {
         #[command(subcommand)]
         command: AuditCommand,
@@ -275,6 +276,12 @@ enum CoreCommand {
     Login {
         #[command(subcommand)]
         command: CoreLoginCommand,
+    },
+    /// Retention (ADR-0033): litigation holds, which keep a session and
+    /// its recording out of the purge.
+    Retention {
+        #[command(subcommand)]
+        command: CoreRetentionCommand,
     },
     /// Dry run of the access decision.
     Access {
@@ -740,6 +747,51 @@ enum CoreLoginCommand {
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, Subcommand)]
+enum CoreRetentionCommand {
+    /// Litigation holds of access sessions.
+    Hold {
+        #[command(subcommand)]
+        command: CoreHoldCommand,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreHoldCommand {
+    /// Hold an access session: neither it nor its recording is purged
+    /// until the hold is removed (`retention.hold_added`).
+    Add {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+        /// Access session (UUID).
+        session: String,
+        /// Why (required, 10 to 256 characters; audit).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Remove the hold of an access session (`retention.hold_removed`);
+    /// the next purge takes what is past its period.
+    Remove {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+        /// Access session (UUID).
+        session: String,
+        /// Why (required, 10 to 256 characters; audit).
+        #[arg(long)]
+        reason: String,
+    },
+    /// List the holds.
+    List {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
 enum CoreAccessCommand {
     /// Would this user get SSH access to this account? Nothing is written,
     /// not even to the audit chain; exit code 1 if refused.
@@ -881,6 +933,21 @@ enum AuditCommand {
         /// Accepted delay of a head beyond its heartbeat, in seconds.
         #[arg(long, default_value_t = 60)]
         head_gap_tolerance_secs: u64,
+    },
+    /// The keyed hash of a login name, computed by the core for a user of
+    /// the audit role (session of `ostena login`), to compare with the
+    /// `name_hmac` of a `login.refused`. The request is recorded
+    /// (`audit.name_hmac_computed`). Exit code 0, or 1 if refused.
+    Hmac {
+        /// The name; without it, read from the terminal without echo (keeps
+        /// it out of the shell history).
+        name: Option<String>,
+        /// Read the name from standard input (one line).
+        #[arg(long, conflicts_with = "name")]
+        stdin: bool,
+        /// The directory of the session files, ~/.ostena by default.
+        #[arg(long)]
+        dir: Option<PathBuf>,
     },
 }
 
@@ -1450,6 +1517,9 @@ fn run_audit(command: AuditCommand) -> ExitCode {
             clock_tolerance_ms,
             head_gap_tolerance_secs,
         }),
+        AuditCommand::Hmac { name, stdin, dir } => {
+            login::name_hmac(dir.as_deref(), name.as_deref(), stdin)
+        }
     }
 }
 
@@ -1658,6 +1728,21 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
                     reason,
                 },
         } => inv::login_revoke(&config, &session, &reason),
+        CoreCommand::Retention {
+            command: CoreRetentionCommand::Hold { command },
+        } => match command {
+            CoreHoldCommand::Add {
+                config,
+                session,
+                reason,
+            } => inv::hold_add(&config, &session, &reason),
+            CoreHoldCommand::Remove {
+                config,
+                session,
+                reason,
+            } => inv::hold_remove(&config, &session, &reason),
+            CoreHoldCommand::List { config } => inv::hold_list(&config),
+        },
         CoreCommand::Access {
             command:
                 CoreAccessCommand::Check {

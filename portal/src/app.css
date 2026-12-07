@@ -213,6 +213,19 @@ a.button.secondary {
   margin-top: 1.5rem;
 }
 
+.notice h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+
+/* The notice is plain text: its line breaks are kept. */
+.notice-text {
+  margin: 0;
+  font-size: 0.875rem;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 .device {
   margin: 1rem 0;
 }
@@ -587,7 +600,7 @@ textarea {
   border-radius: 0.6rem;
 }
 
-.notice {
+.flash {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -599,7 +612,7 @@ textarea {
   border-left: 4px solid var(--accent);
 }
 
-.notice p {
+.flash p {
   margin: 0;
 }
 

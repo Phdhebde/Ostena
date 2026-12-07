@@ -24,6 +24,7 @@ export const fr = {
   "login.providers": "Sources d'identité",
   "login.providersHint": "Ou connectez-vous avec :",
   "login.key": "Se connecter avec une clé de sécurité",
+  "login.notice": "Information sur l'enregistrement des sessions",
 
   "factor.title": "Second facteur",
   "factor.intro": "Connecté par votre source d'identité en tant que {name} ({username}).",
@@ -205,9 +206,9 @@ export const fr = {
   "terminal.close": "Fermer la session",
   "terminal.back": "Retour",
   "terminal.opening": "Ouverture de la session…",
-  "terminal.open": "Session ouverte. Elle est enregistrée. Ctrl+Alt+Maj+F12 rend le focus au portail.",
+  "terminal.open": "Session ouverte. Ce que le terminal affiche est enregistré, pas vos frappes. Ctrl+Alt+Maj+F12 rend le focus au portail.",
   "desktop.title": "Bureau RDP",
-  "desktop.open": "Session ouverte. Elle est journalisée. Ctrl+Alt+Maj+F12 rend le focus au portail.",
+  "desktop.open": "Session ouverte. L'écran est enregistré, ni le clavier ni la souris. Ctrl+Alt+Maj+F12 rend le focus au portail.",
   "desktop.label": "Bureau distant de {label}",
 
   "duration.minutes": "{count} min",

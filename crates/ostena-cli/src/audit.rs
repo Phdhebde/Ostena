@@ -108,7 +108,7 @@ fn read_head(arg: &str) -> Result<Head, String> {
 }
 
 /// `YYYY-MM-DD HH:MM:SS.mmm UTC` of Unix milliseconds.
-fn utc(ms: u64) -> String {
+pub(crate) fn utc(ms: u64) -> String {
     let secs = ms / 1000;
     let days = secs / 86_400;
     let rem = secs % 86_400;
@@ -154,6 +154,13 @@ pub(crate) fn summary(export: &Path, report: &Report) -> String {
     );
     if !report.transcripts.is_empty() {
         let _ = writeln!(out, "Transcripts scellés : {}", report.transcripts.len());
+    }
+    if report.transcripts_purged > 0 {
+        let _ = writeln!(
+            out,
+            "Transcripts purgés à échéance (recording.purged) : {}",
+            report.transcripts_purged
+        );
     }
     if report.timestamps > 0 {
         let _ = writeln!(
@@ -219,6 +226,7 @@ pub(crate) fn json(export: &Path, report: &Report) -> String {
         "last_seq": report.last_seq,
         "covered_seq": report.covered_seq,
         "transcripts": report.transcripts.len(),
+        "transcripts_purged": report.transcripts_purged,
         "timestamps": report.timestamps,
         "timestamps_verified": report.timestamps_verified,
         "last_timestamp": report.last_timestamp.map(|(head_no, ms)| serde_json::json!({

@@ -2,6 +2,7 @@
 
 - **Statut** : Accepté, implémenté (jalon M1, PR 8) : format du flux, écrivain asciicast, primitives cryptographiques, capture par l'agent, réception, stockage et scellement par le core, vérification hors ligne.
 - **Date** : 2026-11-25
+- **Amendement** : 2026-12-07, jalon M3 (lot RGPD, R2) : empreinte à clé des identifiants inconnus dans `login.refused`, sous la clé des commandes, et `ostena audit hmac` pour le rôle audit (section « Amendement du 2026-12-07 »)
 - **Révision** : 2026-11-27, jalon M2 (PR 11a) : fichiers en ajout seul puis immuables (ADR-0012, `REC-E006`)
 - **Révision** : 2026-11-26, jalon M2 (PR 2c) : grâce de reconnexion. Accusés applicatifs du core, tampon borné sur l'agent, reprise du flux sur la nouvelle connexion, scellement différé ; l'échec fermé est gardé au-delà de la grâce ou du tampon.
 - **Révision** : 2026-11-26, trame de note (type 6) : transferts, opérations sur les fichiers, redirections et demandes refusées, en marqueurs dans l'asciicast (jalon M2, PR 4a)
@@ -119,6 +120,27 @@ L'agent ne journalise plus que la longueur d'une commande. Le core, qui reçoit 
 - Clé : 32 octets aléatoires, `ostena ca key new-mac --out <fichier>` (mode 0600, jamais écrasé), référencée par `[core.ssh] command_mac_key` comme les autres clés du core (credential systemd ou fichier). Une clé nulle ou de mauvaise taille est refusée au démarrage.
 - L'empreinte est dans l'événement `access.ssh_exec`, dans la ligne `session_transcript` et dans le sceau `transcript.sealed`, avec sa longueur et l'**identifiant de la clé** (`kid`) : les 16 premiers chiffres hexadécimaux de `HMAC(clé, "ostena/ssh-exec/key-id/v1\0")`. Il désigne la clé sans la révéler : après une rotation, on sait sous quelle clé recalculer une empreinte.
 
+### Amendement du 2026-12-07 : identifiants inconnus dans `login.refused`
+
+**Contexte.** `login.refused` écrivait le nom saisi, même quand il ne correspond à aucun compte. Or un nom inconnu est souvent un mot de passe tapé dans le mauvais champ : il finissait en clair dans la chaîne immuable et dans le journal (écart E4 du lot RGPD, plan M3). Le problème est celui des commandes : une valeur auditée qui ne doit pas se retrouver par dictionnaire.
+
+**Décision.**
+
+- Pour un nom qui ne correspond à aucun compte (aucun utilisateur identifié, quelle qu'en soit la cause : compte local absent, source ou suffixe inconnus, utilisateur absent de l'annuaire ou hors de ses groupes, client d'un ticket Kerberos inconnu), `login.refused` ne porte plus le champ `name`, mais `length` (longueur en octets), `name_hmac` (HMAC-SHA-256, 32 octets) et `kid`. Le journal (`login.refused`) porte la longueur et l'empreinte en hexadécimal, jamais le nom. Toutes les voies passent par le même code : `ostena login` (canal `cli`), le portail (`web`), le second facteur RADIUS, Kerberos SPNEGO. Les refus SSO ne portaient déjà aucun nom (le code `SSO-…` et le motif seulement) ; l'autorisation de poste (`ostena login --device`) ne reçoit aucun nom.
+- **Le nom d'un compte connu reste en clair** (`name`, `user_id`) : il identifie la personne, ce n'est pas un secret, et l'auditeur en a besoin pour lire la chaîne.
+- Message authentifié : `ostena/login-name/v1\0 ‖ nom`, le nom tel que le client l'envoie (en minuscules, ADR-0021, par exemple `corp/jdupont`). Pas d'identifiant de session dans le message : un même nom donne la même empreinte d'un refus à l'autre, ce qui permet de compter les tentatives et de vérifier un nom donné.
+- **Clé** : celle des commandes, `[core.ssh] command_mac_key`, même gestion (credential systemd ou fichier, `ostena ca key new-mac`, même `kid`). `[core.login]` exige déjà `[core.ssh]` : la clé est toujours là quand une connexion peut être refusée. Les deux usages sont séparés par leur domaine (`ostena/ssh-exec/v1\0` suivi d'un identifiant de session de 16 octets, contre `ostena/login-name/v1\0`) : une empreinte de nom ne peut pas valoir celle d'une commande, ni l'inverse. Une clé à part aurait demandé un champ obligatoire de plus à chaque installation, sans gain de sécurité : les deux empreintes ont la même finalité et le même détenteur.
+- Sans clé (authentificateur construit sans elle, en test), la longueur seule est écrite : jamais le nom.
+- **Vérification d'un nom** : la clé ne quitte pas le core. Un utilisateur du rôle `audit` lance `ostena audit hmac` (après `ostena login`) ; la requête `POST /v1/audit/name-hmac` de l'API de connexion est signée par la clé de sa session, comme `ostena logout`, sous le domaine `ostena-audit-name-hmac-v1\0`, nom compris. Le core vérifie la session (valide, non révoquée, utilisateur actif) et le rôle, écrit `audit.name_hmac_computed` (accordant : utilisateur, session, `name_hmac`, `kid`, `length`, rôle, adresse ; jamais le nom), puis répond l'empreinte, le `kid` et la longueur. Tout autre cas reçoit `AUTH-E001` après le plancher des refus (`audit.name_hmac_refused` au journal). Chaque requête compte comme une tentative de l'adresse (limite de `[core.login]`) : l'oracle est tracé et borné.
+
+**Conséquences.**
+
+- La chaîne ne contient plus aucun identifiant inconnu en clair ; un auditeur qui soupçonne un nom (une faute de frappe d'un collègue, un compte supprimé) le vérifie, et sa vérification est elle-même tracée.
+- Une empreinte reste vérifiable tant que la clé est connue : après une rotation de `command_mac_key`, les empreintes anciennes ne se vérifient plus que si l'ancienne clé est remise en service ; le `kid` dit laquelle.
+- Un détenteur de la clé (le core, donc son administrateur système) peut tester des noms hors ligne par dictionnaire : c'est la même limite que pour les commandes, et la raison pour laquelle la clé reste dans le core.
+- Les chaînes écrites avant cet amendement gardent les noms inconnus en clair : leur retrait relève des époques de la chaîne (lot RGPD, R4).
+- Rien ne change pour la vérification hors ligne : `ostena audit verify` ne lit pas les noms.
+
 ### Codes
 
 | Code | Signification |
@@ -151,7 +173,7 @@ Nouvelle crate `ostena-recorder`, prévue dans l'organisation du dépôt : évé
 ## Conséquences
 
 - Un transcript se vérifie avec `sha256sum` contre le hachage scellé dans la chaîne d'audit, ou par `ostena audit verify --transcripts`.
-- Le répertoire des transcripts grossit sans limite : sa rétention relève de l'exploitation. Depuis le jalon M2 (PR 11a, ADR-0012, « Stockage en ajout seul »), chaque transcript est en ajout seul pendant l'enregistrement et immuable une fois scellé (`core.audit.worm`, `REC-E006`, `CFG-P024`).
+- Le répertoire des transcripts grossissait sans limite ; depuis le jalon M3, les transcripts sont purgés à échéance de `core.retention.recordings_days`, scellés par `recording.purged` (ADR-0033). Depuis le jalon M2 (PR 11a, ADR-0012, « Stockage en ajout seul »), chaque transcript est en ajout seul pendant l'enregistrement et immuable une fois scellé (`core.audit.worm`, `REC-E006`, `CFG-P024`).
 - L'écriture du fichier se fait dans un écrivain dédié, par blocs ; un disque lent ralentit, par contre-pression, la seule session concernée, que l'agent coupe au bout de 15 s d'attente.
 - Les transcripts contiennent ce que la session a affiché, secrets compris, et la commande d'un `exec` en clair : ils sont aussi sensibles que la session elle-même.
 - Une panne du lien entre l'agent et le core plus longue que la grâce (60 s par défaut), ou pendant laquelle une session affiche plus d'1 Mio, coupe les sessions SSH en cours. C'est le prix de la traçabilité.

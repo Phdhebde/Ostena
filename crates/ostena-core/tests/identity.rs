@@ -823,7 +823,8 @@ fn kerberos_ticket_opens_a_portal_session() {
             &login_settings(),
         )
         .with_refusal_floor(Duration::from_millis(1))
-        .with_identity(identity.clone());
+        .with_identity(identity.clone())
+        .with_name_mac(Arc::new(ostena_core::testing::name_mac()));
         let backend = PgWebBackend::new(Arc::new(authenticator));
         let peer: SocketAddr = "192.0.2.7:50123".parse().unwrap();
         let negotiate = |token: Vec<u8>, code: SecretString| {
@@ -916,6 +917,16 @@ fn kerberos_ticket_opens_a_portal_session() {
         assert!(reasons[0].contains("code TOTP faux"), "{reasons:?}");
         assert!(reasons[1].contains("KRB-E007"), "{reasons:?}");
         assert!(reasons[2].contains("KRB-E002"), "{reasons:?}");
+        // The unknown user of a valid ticket: its keyed hash, never its
+        // name (ADR-0016, amendment of 2026-12-07).
+        assert!(!ostena_core::testing::chain_contains(&f.pool, b"nobody").await);
+        let tag = ostena_core::testing::name_mac().tag("corp/nobody").to_vec();
+        assert!(
+            ostena_core::testing::unknown_refusals(&f.pool)
+                .await
+                .iter()
+                .any(|r| r.0 == 11 && r.1.as_ref() == Some(&tag) && !r.3)
+        );
         drop(backend);
         drop(identity);
         f.close().await;
@@ -991,13 +1002,14 @@ fn radius_code_replaces_the_totp() {
             &login_settings(),
         )
         .with_refusal_floor(Duration::from_millis(1))
-        .with_identity(identity.clone());
+        .with_identity(identity.clone())
+        .with_name_mac(Arc::new(ostena_core::testing::name_mac()));
         let device = SigningKey::generate().unwrap().0;
-        let login = |password: &str, code: &str| {
+        let login_as = |name: &'static str, password: &str, code: &str| {
             authenticator.login(
                 LoginRequest {
                     protocol: 1,
-                    username: "corp/mmartin".into(),
+                    username: name.into(),
                     password: secret(password),
                     totp: secret(code),
                     p256_public: URL_SAFE_NO_PAD.encode(device.verifying_key().to_bytes()),
@@ -1006,6 +1018,7 @@ fn radius_code_replaces_the_totp() {
                 "192.0.2.7:50123".parse().unwrap(),
             )
         };
+        let login = |password: &str, code: &str| login_as("corp/mmartin", password, code);
         let failures = || {
             let pool = f.pool.clone();
             async move {
@@ -1067,6 +1080,28 @@ fn radius_code_replaces_the_totp() {
         assert!(reasons[0].contains("mot de passe faux"), "{reasons:?}");
         assert!(reasons[1].contains("RADIUS"), "{reasons:?}");
         assert!(reasons[2].contains("RAD-E005"), "{reasons:?}");
+        // A name the directory does not know (the CLI route of a
+        // directory): its keyed hash, never the name (ADR-0016, amendment
+        // of 2026-12-07); RADIUS is not asked.
+        let refused = login_as("corp/hunter2-typed", "x", "424242")
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ApiCode::InvalidCredentials);
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+        assert!(f.recorder.flush(Duration::from_secs(5)).await);
+        assert!(!ostena_core::testing::chain_contains(&f.pool, b"hunter2-typed").await);
+        let tag = ostena_core::testing::name_mac()
+            .tag("corp/hunter2-typed")
+            .to_vec();
+        assert_eq!(
+            ostena_core::testing::unknown_refusals(&f.pool).await.last(),
+            Some(&(
+                18,
+                Some(tag),
+                Some(ostena_core::testing::name_mac().kid().to_owned()),
+                false
+            ))
+        );
         drop(authenticator);
         drop(identity);
         f.close().await;

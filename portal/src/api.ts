@@ -143,6 +143,22 @@ export async function providers(): Promise<Provider[]> {
   return body.providers;
 }
 
+/** The information notice of the persons whose sessions are recorded
+ *  (`[core.notice]`), in both languages: plain text, LF line endings. */
+export interface Notice {
+  fr: string;
+  en: string;
+}
+
+/** The information notice shown on the login page. */
+export async function notice(): Promise<Notice> {
+  const response = await call("GET", "/api/v1/notice", undefined, true);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as Notice;
+}
+
 /** Where the browser starts a login at `provider`: a navigation, not a
  * call (the core answers with a redirection to the provider). */
 export function providerStart(provider: Provider): string {

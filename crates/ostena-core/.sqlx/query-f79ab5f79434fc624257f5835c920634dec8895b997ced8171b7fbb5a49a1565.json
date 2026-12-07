@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT s.id::text AS \"id!\", r.name AS resource, g.account, g.protocol,\n                      g.channel, s.opened_at, s.closed_at, s.close_reason,\n                      t.state AS \"recording?\"\n               FROM access_session s\n               JOIN access_grant g ON g.jti = s.jti\n               JOIN login_session l ON l.id = g.login_session_id\n               JOIN resource r ON r.id = g.resource_id\n               LEFT JOIN session_transcript t ON t.session_id = s.id\n               WHERE l.user_id = $1::text::uuid\n               ORDER BY s.opened_at DESC, s.id\n               LIMIT $2",
+  "query": "SELECT s.id::text AS \"id!\", r.name AS resource, g.account, g.protocol,\n                      g.channel, s.opened_at, s.closed_at, s.close_reason,\n                      CASE WHEN t.purged_at IS NULL THEN t.state END AS \"recording?\"\n               FROM access_session s\n               JOIN access_grant g ON g.jti = s.jti\n               JOIN login_session l ON l.id = g.login_session_id\n               JOIN resource r ON r.id = g.resource_id\n               LEFT JOIN session_transcript t ON t.session_id = s.id\n               WHERE l.user_id = $1::text::uuid\n               ORDER BY s.opened_at DESC, s.id\n               LIMIT $2",
   "describe": {
     "columns": [
       {
@@ -90,12 +90,7 @@
         "ordinal": 8,
         "name": "recording?",
         "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "session_transcript",
-            "name": "state"
-          }
-        }
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -113,8 +108,8 @@
       false,
       true,
       true,
-      false
+      null
     ]
   },
-  "hash": "b953bc5bb46225793388cf23c1d5e181c1ff9a04b61472e3fad5d57029366709"
+  "hash": "f79ab5f79434fc624257f5835c920634dec8895b997ced8171b7fbb5a49a1565"
 }

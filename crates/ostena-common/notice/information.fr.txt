@@ -1,0 +1,13 @@
+Information sur l'enregistrement de vos sessions d'administration
+
+Ce bastion d'administration contrôle et trace les accès aux systèmes qu'il protège. Il enregistre :
+- vos connexions, vos demandes d'accès et vos actions d'administration (identifiant, dates, cibles, résultat), dans un journal d'audit scellé ;
+- vos sessions SSH : ce que le terminal affiche ; une commande lancée directement (exec) figure dans l'enregistrement, et le journal n'en garde qu'une empreinte ; vos frappes ne sont pas enregistrées ;
+- vos sessions RDP : l'image de l'écran ; ni le clavier ni la souris.
+
+Finalité : sécurité du système d'information, traçabilité et preuve des opérations d'administration.
+Base légale : [[base légale du traitement, par exemple l'intérêt légitime de l'organisme]].
+Responsable du traitement : [[nom et adresse de l'organisme]].
+Durée de conservation : [[par exemple 6 mois pour les enregistrements et 1 an pour le journal d'audit]].
+Destinataires : les seules personnes habilitées au rôle d'audit du bastion [[et, le cas échéant, les autres destinataires]].
+Vos droits : vous pouvez accéder aux données qui vous concernent, en demander la rectification, la limitation ou vous opposer au traitement, en écrivant au délégué à la protection des données : [[adresse de contact du DPO]]. Vous pouvez adresser une réclamation à la CNIL.
