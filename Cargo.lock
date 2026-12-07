@@ -2433,6 +2433,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ostena-tsgu"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "ostena-common",
+ "ostena-crypto",
+ "ostena-ws",
+ "proptest",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "ostena-tunnel"
 version = "0.0.0"
 dependencies = [

@@ -22,6 +22,7 @@ members = [
     "crates/ostena-ssh",
     "crates/ostena-rdp",
     "crates/ostena-rfb",
+    "crates/ostena-tsgu",
     "crates/ostena-ldap",
     "crates/ostena-kerberos",
     "crates/ostena-authn",
@@ -62,6 +63,7 @@ ostena-recorder = { path = "crates/ostena-recorder", default-features = false }
 ostena-scope = { path = "crates/ostena-scope" }
 ostena-session = { path = "crates/ostena-session" }
 ostena-ssh = { path = "crates/ostena-ssh" }
+ostena-tsgu = { path = "crates/ostena-tsgu" }
 ostena-tunnel = { path = "crates/ostena-tunnel" }
 ostena-webproxy = { path = "crates/ostena-webproxy" }
 ostena-ws = { path = "crates/ostena-ws" }
