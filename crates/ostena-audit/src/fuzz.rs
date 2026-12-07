@@ -56,11 +56,15 @@ pub fn keys() -> TrustedKeys {
 }
 
 /// Verifies untrusted input as an export, with [`FUZZ_KEY`] trusted. Must
-/// never panic.
+/// never panic. The report is also linked to itself as the export of
+/// the next epoch (ADR-0034), which never holds.
 pub fn verify(data: &[u8]) {
     if let Ok(report) = verify_export(data, keys(), Options::default()) {
         let _ = report.exit_code();
         for finding in &report.findings {
+            let _ = finding.to_string();
+        }
+        if let Err(finding) = crate::epoch::link(&report, &report) {
             let _ = finding.to_string();
         }
     }
