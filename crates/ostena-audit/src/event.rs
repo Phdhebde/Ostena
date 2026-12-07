@@ -257,6 +257,23 @@ event_kinds! {
     /// A sealed session recording was served to the player of the portal
     /// (ADR-0023): granting, nothing is served without it.
     RecordingViewed => "recording.viewed",
+    /// A sealed transcript or recording past `core.retention.recordings_days`
+    /// was purged (ADR-0033): session, format, size and SHA-256 of the
+    /// sealed file. Granting, written before the file is removed from the
+    /// write-once storage; `ostena audit verify --transcripts` accepts the
+    /// absence of a file purged so.
+    RecordingPurged => "recording.purged",
+    /// Operational rows past `core.retention.sessions_days` were deleted
+    /// (ADR-0033): counts of access sessions, grants and login sessions,
+    /// and the limit. Granting, in the transaction of the deletion.
+    RetentionPurged => "retention.purged",
+    /// An access session was held for a litigation (ADR-0033): neither it
+    /// nor its recording is purged until the hold is removed. Granting,
+    /// with the reason.
+    RetentionHoldAdded => "retention.hold_added",
+    /// The litigation hold of an access session was removed, with the
+    /// reason. Granting.
+    RetentionHoldRemoved => "retention.hold_removed",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -501,6 +518,16 @@ pub mod field {
     pub const RDP_MODE: &str = "rdp_mode";
     /// The DNS name of an RDP target (ADR-0019).
     pub const RDP_TARGET_NAME: &str = "rdp_target_name";
+    /// A retention period, days (ADR-0033).
+    pub const RETENTION_DAYS: &str = "retention_days";
+    /// The limit of a purge: what ended before it went, Unix seconds.
+    pub const PURGED_BEFORE: &str = "purged_before";
+    /// Access sessions deleted by a purge.
+    pub const PURGED_SESSIONS: &str = "purged_sessions";
+    /// Grants deleted by a purge.
+    pub const PURGED_GRANTS: &str = "purged_grants";
+    /// Login sessions deleted by a purge.
+    pub const PURGED_LOGIN_SESSIONS: &str = "purged_login_sessions";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -611,6 +638,11 @@ pub mod field {
         RDP_PORT,
         RDP_MODE,
         RDP_TARGET_NAME,
+        RETENTION_DAYS,
+        PURGED_BEFORE,
+        PURGED_SESSIONS,
+        PURGED_GRANTS,
+        PURGED_LOGIN_SESSIONS,
     ];
 }
 
@@ -780,7 +812,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 94);
+        assert_eq!(names.len(), 98);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
