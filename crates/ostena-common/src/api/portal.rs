@@ -1353,6 +1353,9 @@ mod tests {
 
     #[test]
     fn vnc_settings_are_checked() {
+        use VncCredentials as C;
+        use VncLegacy as L;
+        use VncSecurity as S;
         let vnc = |security, legacy: Vec<VncLegacy>, credentials| ResourceVnc {
             port: 5900,
             security,
@@ -1361,9 +1364,6 @@ mod tests {
             legacy,
             credentials,
         };
-        use VncCredentials as C;
-        use VncLegacy as L;
-        use VncSecurity as S;
         for ok in [
             vnc(S::Vencrypt, vec![], C::None),
             vnc(S::Vencrypt, vec![], C::Password),
