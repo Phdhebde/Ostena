@@ -155,6 +155,9 @@ pub enum Code {
     /// recordings, the sessions and the audit chain (ADR-0033); short
     /// development periods apply.
     RetentionUnset,
+    /// Core: `[core.ssh]` without `recording_key`, so the recordings are
+    /// written in clear on the disk of the core (ADR-0035).
+    RecordingsInClear,
     /// Core: invalid `[core.notice]` (text and file of one language, no
     /// French text, empty or too long text, forbidden character,
     /// unreadable file).
@@ -187,7 +190,7 @@ pub enum Code {
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 61] = [
+    pub const ALL: [Self; 62] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -246,6 +249,7 @@ impl Code {
         Self::NativeListenUnspecified,
         Self::NativeTls12,
         Self::RdpNativeDirect,
+        Self::RecordingsInClear,
         Self::AgentVnc,
         Self::AgentVncNative,
         Self::VncNativeUnrecorded,
@@ -312,6 +316,7 @@ impl Code {
             Self::NativeListenUnspecified => "CFG-P029",
             Self::NativeTls12 => "CFG-P030",
             Self::RdpNativeDirect => "CFG-P031",
+            Self::RecordingsInClear => "CFG-P035",
             Self::AgentVnc => "CFG-V025",
             Self::AgentVncNative => "CFG-V026",
             Self::VncNativeUnrecorded => "CFG-P036",
@@ -353,6 +358,7 @@ impl Code {
                 | Self::NativeListenUnspecified
                 | Self::NativeTls12
                 | Self::RdpNativeDirect
+                | Self::RecordingsInClear
                 | Self::VncNativeUnrecorded
         )
     }

@@ -3,6 +3,7 @@
 - **Statut** : Accepté, implémenté (jalon M1, PR 8) : format du flux, écrivain asciicast, primitives cryptographiques, capture par l'agent, réception, stockage et scellement par le core, vérification hors ligne.
 - **Date** : 2026-11-25
 - **Amendement** : 2026-12-07, jalon M3 (lot RGPD, R2) : empreinte à clé des identifiants inconnus dans `login.refused`, sous la clé des commandes, et `ostena audit hmac` pour le rôle audit (section « Amendement du 2026-12-07 »)
+- **Révision** : 2026-12-07, jalon M3 (lot RGPD, R5b, ADR-0035) : transcripts chiffrés au repos par le core (AES-256-GCM par morceaux, clé par enregistrement enveloppée par `core.ssh.recording_key`) ; le sceau couvre le fichier chiffré, toujours vérifiable sans clé
 - **Révision** : 2026-11-27, jalon M2 (PR 11a) : fichiers en ajout seul puis immuables (ADR-0012, `REC-E006`)
 - **Révision** : 2026-11-26, jalon M2 (PR 2c) : grâce de reconnexion. Accusés applicatifs du core, tampon borné sur l'agent, reprise du flux sur la nouvelle connexion, scellement différé ; l'échec fermé est gardé au-delà de la grâce ou du tampon.
 - **Révision** : 2026-11-26, trame de note (type 6) : transferts, opérations sur les fichiers, redirections et demandes refusées, en marqueurs dans l'asciicast (jalon M2, PR 4a)

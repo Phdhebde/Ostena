@@ -612,6 +612,14 @@ pub mod field {
     /// Keyed hash (HMAC-SHA-256) of a login name that matches no account
     /// (ADR-0016, amendment of 2026-12-07): written instead of the name.
     pub const NAME_HMAC: &str = "name_hmac";
+    /// Whether a sealed recording is encrypted at rest (ADR-0035).
+    pub const ENCRYPTED: &str = "encrypted";
+    /// Identifier of the master key that wraps the key of an encrypted
+    /// recording (ADR-0035).
+    pub const RECORDING_KID: &str = "recording_kid";
+    /// Whether the purge destroyed the wrapped key of an encrypted
+    /// recording (crypto-erasure, ADR-0035).
+    pub const CRYPTO_ERASED: &str = "crypto_erased";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -746,6 +754,9 @@ pub mod field {
         DEADLINE_AT,
         REFUSED,
         NAME_HMAC,
+        ENCRYPTED,
+        RECORDING_KID,
+        CRYPTO_ERASED,
     ];
 }
 

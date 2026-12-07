@@ -37,7 +37,12 @@ rand_core.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+dhat.workspace = true
 proptest.workspace = true
+
+[[bench]]
+name = "recording"
+harness = false
 
 [lints]
 workspace = true

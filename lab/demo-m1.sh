@@ -241,6 +241,7 @@ for key in grant audit user_ca host_ca; do
 done
 ostena ca key new-mac --out "$work/credentials/mac.key" > /dev/null
 ostena ca key new-mac --out "$work/credentials/totp.key" > /dev/null
+ostena ca key new-mac --out "$work/credentials/recording.key" > /dev/null
 cp "$work/root.pem" "$work/agent/root.pem"
 # Remis au compte du service : les certificats lisibles, les clés en
 # credentials à lui seul, les transcripts dans un dossier à lui seul (0700).
@@ -270,6 +271,7 @@ grant_signing_key = { credential = "grant.key" }
 user_ca_key = { credential = "user_ca.key" }
 host_ca_key = { credential = "host_ca.key" }
 command_mac_key = { credential = "mac.key" }
+recording_key = { credential = "recording.key" }
 transcripts_dir = "$core_dir/transcripts"
 
 [core.login]
@@ -474,8 +476,11 @@ fetch_transcripts "$work/transcripts"
 cast="$(ls "$work"/transcripts/*.cast)"
 [ "$(printf '%s\n' "$cast" | wc -l)" -eq 1 ] || die "un transcript attendu"
 info "$(basename "$cast") ($(stat -c '%a' "$cast"), $(stat -c '%s' "$cast") octets) :"
-sed 's/^/      /' "$cast"
-grep -q 'ostena-demo-m1' "$cast" || die "la sortie de la session manque dans le transcript"
+# Chiffré au repos (ADR-0035) : l'en-tête du format, jamais la sortie en clair.
+# Le rejeu déchiffré passe par le portail (rôle audit).
+[ "$(head -c 8 "$cast")" = "OSTRECE1" ] || die "transcript non chiffré"
+info "      en-tête OSTRECE1 (AES-256-GCM par morceaux)"
+if grep -q 'ostena-demo-m1' "$cast"; then die "la sortie de la session est en clair dans le transcript"; fi
 for event in access.ssh_granted access.session_opened access.ssh_exec transcript.sealed; do
   grep -q "$event" "$work/core.log" || die "événement $event absent du journal du core"
 done
@@ -506,7 +511,10 @@ step "Altération d'un transcript"
 tampered="$work/transcripts-tampered"
 cp -r "$copy" "$tampered"
 chmod -R u+w "$tampered"
-sed -i 's/ostena-demo-m1/ostena-demo-m2/' "$tampered/$(basename "$cast")"
+# Chiffré au repos : un octet du premier morceau modifié, après l'en-tête.
+byte=$(od -An -tu1 -j40 -N1 "$tampered/$(basename "$cast")" | tr -d ' ')
+printf "\\$(printf '%03o' $((byte ^ 1)))" \
+  | dd of="$tampered/$(basename "$cast")" bs=1 seek=40 conv=notrunc status=none
 expect_verify 1 AUD-E018 "$export_file" --key "$work/audit.pub" --transcripts "$tampered"
 rm "$tampered/$(basename "$cast")"
 expect_verify 1 AUD-E017 "$export_file" --key "$work/audit.pub" --transcripts "$tampered"

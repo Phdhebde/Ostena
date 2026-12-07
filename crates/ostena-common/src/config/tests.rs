@@ -130,7 +130,7 @@ fn codes_are_stable_and_unique() {
         "CFG-P017", "CFG-V019", "CFG-P018", "CFG-P019", "CFG-V020", "CFG-P020", "CFG-P021",
         "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
         "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-V024", "CFG-P029",
-        "CFG-P030", "CFG-P031", "CFG-V025", "CFG-V026", "CFG-P036",
+        "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P036",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -1542,7 +1542,8 @@ fn p016_transcript_directory_through_the_injected_checker() {
         format!(
             "{CORE}[core.ssh]\nuser_ca_key = {{ credential = \"ssh-user.key\" }}\n\
              host_ca_key = {{ credential = \"ssh-host.key\" }}\n\
-             transcripts_dir = '{}'\ncommand_mac_key = {{ credential = \"mac.key\" }}\n",
+             transcripts_dir = '{}'\ncommand_mac_key = {{ credential = \"mac.key\" }}\n\
+             recording_key = {{ credential = \"recording.key\" }}\n",
             path.display()
         )
     };
@@ -1620,6 +1621,7 @@ user_ca_key = { credential = "ssh-user.key" }
 host_ca_key = { credential = "ssh-host.key" }
 transcripts_dir = "/var/lib/ostena/transcripts"
 command_mac_key = { credential = "mac.key" }
+recording_key = { credential = "recording.key" }
 
 [core.login]
 listen = "0.0.0.0:8445"
@@ -2426,6 +2428,46 @@ fn p034_retention_is_required_in_production() {
             sessions_days: 365,
         }
     );
+}
+
+/// ADR-0035: with `[core.ssh]`, the recordings are encrypted under
+/// `recording_key`; without it they would be written in clear, refused in
+/// production (`CFG-P035`) and logged in development.
+#[test]
+fn p035_recordings_in_clear_are_refused_in_production() {
+    let ssh = "[core.ssh]\nuser_ca_key = { credential = \"u\" }\nhost_ca_key = { credential = \"h\" }\n\
+               transcripts_dir = \"/var/lib/ostena/transcripts\"\ncommand_mac_key = { credential = \"m\" }\n";
+    let c = core_with(ssh);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), vec![Code::RecordingsInClear]);
+    let message = c.validate_for_production().unwrap_err().to_string();
+    assert!(
+        message.contains("[CFG-P035] core.ssh.recording_key"),
+        "{message}"
+    );
+    let dev = parse(&format!("mode = \"development\"\n{CORE}{ssh}"));
+    assert!(
+        dev.weakenings()
+            .iter()
+            .any(|v| v.code == Code::RecordingsInClear)
+    );
+    // With the key, and former keys for reading.
+    let c = core_with(&format!(
+        "{ssh}recording_key = {{ credential = \"recording.key\" }}\n\
+         recording_previous_keys = [{{ credential = \"recording-2026.key\" }}]\n"
+    ));
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    let core = c.core.unwrap();
+    let names: Vec<_> = core.keys().iter().map(|(n, _)| *n).collect();
+    assert!(names.contains(&"core.ssh.recording_key"));
+    assert!(names.contains(&"core.ssh.recording_previous_keys"));
+    let ssh = core.ssh.unwrap();
+    assert_eq!(
+        ssh.recording_key,
+        Some(KeySource::Credential("recording.key".into()))
+    );
+    assert_eq!(ssh.recording_previous_keys.len(), 1);
 }
 
 #[test]

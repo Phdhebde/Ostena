@@ -4,6 +4,7 @@
 - **Date** : 2026-11-30
 - **Complète** : ADR-0016 (transcripts), ADR-0019 (driver RDP, section 6), ADR-0012 (chaîne d'audit)
 - **Mise en œuvre** : PR 14a (format, capture par l'agent, fuzz, `REG-RDP-07` côté agent), PR 14b (réception et scellement par le core, vérification hors ligne, route REST et lecteur du portail), PR 13d (câblage dans l'agent Windows, section 9)
+- **Révision** : 2026-12-07, jalon M3 (lot RGPD, R5b, ADR-0035) : enregistrements chiffrés au repos ; le rejeu du portail déchiffre en flux depuis le disque, la limite de 256 Mio du corps en mémoire reste
 
 ## Contexte
 

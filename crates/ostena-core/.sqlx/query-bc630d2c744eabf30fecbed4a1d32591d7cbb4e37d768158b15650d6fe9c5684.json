@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT session_id::text AS \"session!\", agent_id::text AS \"agent!\",\n                  command_hmac, command_len, command_kid, format\n           FROM session_transcript WHERE state = 'recording'",
+  "query": "SELECT session_id::text AS \"session!\", agent_id::text AS \"agent!\",\n                  command_hmac, command_len, command_kid, format, key_kid\n           FROM session_transcript WHERE state = 'recording'",
   "describe": {
     "columns": [
       {
@@ -58,6 +58,17 @@
             "name": "format"
           }
         }
+      },
+      {
+        "ordinal": 6,
+        "name": "key_kid",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "key_kid"
+          }
+        }
       }
     ],
     "parameters": {
@@ -69,8 +80,9 @@
       true,
       true,
       true,
-      false
+      false,
+      true
     ]
   },
-  "hash": "893ee1daa7d6aa25369e5ff4586fdba4cfb7eabcceea4833808ad0c2b57ca351"
+  "hash": "bc630d2c744eabf30fecbed4a1d32591d7cbb4e37d768158b15650d6fe9c5684"
 }

@@ -94,6 +94,7 @@ cmd_init() {
   done
   ostena_tool ca key new-mac --out /etc/ostena/keys/ssh-command-mac.key > /dev/null
   ostena_tool ca key new-mac --out /etc/ostena/keys/totp.key > /dev/null
+  ostena_tool ca key new-mac --out /etc/ostena/keys/recording.key > /dev/null
 
   # Public files out (agents, auditors, SSH clients); the root certificate
   # into the keys of the core.
@@ -132,6 +133,7 @@ sessions_days = 365
 user_ca_key = { file = "/etc/ostena/keys/ssh-user-ca.key" }
 host_ca_key = { file = "/etc/ostena/keys/ssh-host-ca.key" }
 command_mac_key = { file = "/etc/ostena/keys/ssh-command-mac.key" }
+recording_key = { file = "/etc/ostena/keys/recording.key" }
 transcripts_dir = "/var/lib/ostena/transcripts"
 
 [core.login]
