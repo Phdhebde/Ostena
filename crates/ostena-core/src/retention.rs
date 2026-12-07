@@ -8,7 +8,9 @@
 //!   write-once storage ([`Transcripts::remove`]). A removal that fails is
 //!   retried at the next pass; the record comes first, so that a file is
 //!   never gone without a seal of its removal, which `ostena audit verify
-//!   --transcripts` checks (a file absent without it stays a break).
+//!   --transcripts` checks (a file absent without it stays a break). The
+//!   wrapped key of an encrypted recording is destroyed in the same
+//!   transaction (crypto-erasure, ADR-0035, `crypto_erased`).
 //! - **Operational rows** (`sessions_days`, from their end): access
 //!   sessions whose recording is gone (or that have none), then grants
 //!   without session, then login sessions without grant, with their portal
@@ -225,7 +227,8 @@ impl Retention {
         let mut tx = self.pool.begin().await?;
         lock(&mut tx).await?;
         let rows = sqlx::query!(
-            r#"SELECT t.session_id::text AS "session!", t.format, t.sha256, t.size
+            r#"SELECT t.session_id::text AS "session!", t.format, t.sha256, t.size,
+                      t.wrapped_key IS NOT NULL AS "keyed!"
                FROM session_transcript t
                WHERE t.purged_at IS NULL AND t.state <> 'recording' AND t.sealed_at < $1
                  AND NOT EXISTS (SELECT 1 FROM retention_hold h
@@ -255,8 +258,13 @@ impl Retention {
             // Without a file (incomplete, never created), nothing to seal:
             // the row is done at once.
             let removed = digest.is_none().then(|| i64_of(now));
+            // Crypto-erasure (ADR-0035): the wrapped key goes in the
+            // transaction of the seal of the purge; from its commit, no copy
+            // of the file can be decrypted.
             sqlx::query!(
-                "UPDATE session_transcript SET purged_at = $2, removed_at = $3
+                "UPDATE session_transcript SET purged_at = $2::bigint, removed_at = $3,
+                        key_destroyed_at = CASE WHEN wrapped_key IS NULL THEN NULL ELSE $2::bigint END,
+                        wrapped_key = NULL
                  WHERE session_id = $1::text::uuid",
                 session.to_string(),
                 i64_of(now),
@@ -277,6 +285,9 @@ impl Retention {
                 // Absent for asciicast, as in `transcript.sealed`.
                 if format != Format::Asciicast {
                     event = event.text(field::FORMAT, format.name());
+                }
+                if row.keyed {
+                    event = event.bool(field::CRYPTO_ERASED, true);
                 }
                 events.push(event);
                 doomed.push(Doomed {

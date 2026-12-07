@@ -234,7 +234,8 @@ impl PgWebBackend {
             return Err(recording_unknown());
         };
         let row = sqlx::query!(
-            r#"SELECT l.user_id::text AS "owner!", t.format, t.sha256, t.size
+            r#"SELECT l.user_id::text AS "owner!", t.format, t.sha256, t.size, t.state,
+                      t.wrapped_key, t.key_kid
                FROM session_transcript t
                JOIN access_session s ON s.id = t.session_id
                JOIN access_grant g ON g.jti = s.jti
@@ -263,7 +264,12 @@ impl PgWebBackend {
             // An incomplete recording without its file.
             return Err(recording_unknown());
         };
-        let bytes = read_recording(transcripts, id, format, (sha256, size)).await?;
+        let key = match (row.wrapped_key, row.key_kid) {
+            (Some(wrapped), Some(kid)) => Some((wrapped, kid)),
+            _ => None,
+        };
+        let complete = row.state == "sealed";
+        let bytes = read_recording(transcripts, id, format, (sha256, size), key, complete).await?;
         // Granting: nothing is served if the consultation is not recorded.
         let mut event = Event::new(
             EventKind::RecordingViewed,
@@ -306,16 +312,20 @@ impl PgWebBackend {
     }
 }
 
-/// The sealed file of `id`, read off the runtime and checked against its
-/// seal (`WEB-E012` otherwise).
+/// The sealed file of `id`, read off the runtime, decrypted as it is read
+/// if it is encrypted (ADR-0035), and checked against its seal
+/// (`WEB-E012` otherwise).
 async fn read_recording(
     transcripts: Arc<Transcripts>,
     id: Uuid,
     format: Format,
     seal: ([u8; 32], u64),
+    key: Option<(Vec<u8>, String)>,
+    complete: bool,
 ) -> Result<Vec<u8>, WebError> {
     let read = tokio::task::spawn_blocking(move || {
-        transcripts.read_sealed(id, format, seal, MAX_SERVED_RECORDING)
+        let key = key.as_ref().map(|(w, k)| (w.as_slice(), k.as_str()));
+        transcripts.read_sealed(id, format, seal, key, complete, MAX_SERVED_RECORDING)
     })
     .await;
     match read {

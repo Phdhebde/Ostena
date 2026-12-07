@@ -465,3 +465,69 @@ fn a_failed_removal_is_retried() {
         f.drop().await;
     });
 }
+
+/// ADR-0035: the purge destroys the wrapped key of an encrypted recording
+/// in the transaction of its `recording.purged` record (crypto-erasure),
+/// which says so; a held one keeps its key.
+#[test]
+fn the_purge_destroys_the_wrapped_keys() {
+    block_on(async {
+        let Some(f) = Fixture::new("the_purge_destroys_the_wrapped_keys").await else {
+            return;
+        };
+        f.login(1, 100 * DAY, false).await;
+        // 40 days: past the period of the recordings, not of the rows.
+        f.session(1, 1, 40 * DAY, true).await;
+        f.session(2, 1, 40 * DAY, true).await;
+        f.session(3, 1, 40 * DAY, true).await;
+        // 1 and 2 encrypted (a wrapped key in their row), 3 in clear.
+        for n in [1, 2] {
+            f.db.execute(&format!(
+                "UPDATE session_transcript SET wrapped_key = decode(repeat('ab', 61), 'hex'),
+                        key_kid = '0123456789abcdef'
+                 WHERE session_id = '{}'",
+                session(n)
+            ))
+            .await;
+        }
+        retention::add_hold(
+            &f.pool,
+            session(2),
+            "plainte n° 2026-115, à conserver",
+            f.now,
+        )
+        .await
+        .unwrap();
+        let purged = f.retention(f.now).purge().await.unwrap();
+        assert_eq!(purged.recordings, 2);
+        let keys: Vec<(String, bool, bool)> = sqlx::query_as(
+            "SELECT session_id::text, wrapped_key IS NOT NULL, key_destroyed_at IS NOT NULL
+             FROM session_transcript ORDER BY session_id",
+        )
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            keys,
+            [
+                (session(1).to_string(), false, true),
+                (session(2).to_string(), true, false),
+                (session(3).to_string(), false, false),
+            ]
+        );
+        // The record of the encrypted one says the key is destroyed; the
+        // one in clear does not.
+        let destroyed: Vec<bool> = sqlx::query_scalar(
+            "SELECT position(convert_to('crypto_erased', 'UTF8') IN body) > 0
+             FROM audit_record WHERE event = 'recording.purged' ORDER BY seq",
+        )
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(destroyed, [true, false]);
+        let (codes, purged_files) = f.verify().await;
+        assert!(!codes.iter().any(|c| c.starts_with("AUD-E")), "{codes:?}");
+        assert_eq!(purged_files, 2);
+        f.drop().await;
+    });
+}

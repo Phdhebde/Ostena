@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT t.session_id::text AS \"session!\", t.format, t.sha256, t.size\n               FROM session_transcript t\n               WHERE t.purged_at IS NULL AND t.state <> 'recording' AND t.sealed_at < $1\n                 AND NOT EXISTS (SELECT 1 FROM retention_hold h\n                                 WHERE h.session_id = t.session_id)\n               ORDER BY t.sealed_at, t.session_id\n               LIMIT $2\n               FOR UPDATE OF t",
+  "query": "SELECT t.session_id::text AS \"session!\", t.format, t.sha256, t.size,\n                      t.wrapped_key IS NOT NULL AS \"keyed!\"\n               FROM session_transcript t\n               WHERE t.purged_at IS NULL AND t.state <> 'recording' AND t.sealed_at < $1\n                 AND NOT EXISTS (SELECT 1 FROM retention_hold h\n                                 WHERE h.session_id = t.session_id)\n               ORDER BY t.sealed_at, t.session_id\n               LIMIT $2\n               FOR UPDATE OF t",
   "describe": {
     "columns": [
       {
@@ -41,6 +41,12 @@
             "name": "size"
           }
         }
+      },
+      {
+        "ordinal": 4,
+        "name": "keyed!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -53,8 +59,9 @@
       null,
       false,
       true,
-      true
+      true,
+      null
     ]
   },
-  "hash": "6075d6bbf846f793837d95add090c7dc45d250dd6730a4de467cce9e33bcd1f4"
+  "hash": "bad7706fc545ded3b3578e6ea4a98b37cdb6e688991b532ec1aa592dd9bdbc75"
 }

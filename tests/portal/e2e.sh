@@ -128,6 +128,7 @@ for key in grant audit user_ca host_ca; do
 done
 "$bin" ca key new-mac --out "$work/credentials/totp.key" > /dev/null
 "$bin" ca key new-mac --out "$work/credentials/mac.key" > /dev/null
+"$bin" ca key new-mac --out "$work/credentials/recording.key" > /dev/null
 mkdir -m 700 "$work/transcripts"
 
 # Free ports next to the portal's for the other listeners.
@@ -149,6 +150,7 @@ grant_signing_key = { credential = "grant.key" }
 user_ca_key = { credential = "user_ca.key" }
 host_ca_key = { credential = "host_ca.key" }
 command_mac_key = { credential = "mac.key" }
+recording_key = { credential = "recording.key" }
 transcripts_dir = "$work/transcripts"
 
 [core.login]
@@ -387,8 +389,15 @@ if [ "$ssh_target" = "1" ]; then
   # Same transcript as the native access: sealed by the core, with the
   # output of the command typed in the browser.
   grep -q transcript.sealed "$work/core.log" || die "aucun transcript scellé"
-  grep -l 'ostena-e2e-42' "$work/transcripts"/*.cast > /dev/null 2>&1 \
-    || die "la sortie de la commande est absente des transcripts"
+  # Encrypted at rest (ADR-0035): every transcript starts with the header of
+  # the format and never holds the output in clear. The decrypted replay is
+  # checked by the tests of the core (ssh_e2e).
+  for cast in "$work/transcripts"/*.cast; do
+    [ "$(head -c 8 "$cast")" = "OSTRECE1" ] || die "transcript non chiffré : $cast"
+  done
+  if grep -l 'ostena-e2e-42' "$work/transcripts"/*.cast > /dev/null 2>&1; then
+    die "la sortie de la commande est en clair dans les transcripts"
+  fi
   echo "transcripts scellés : $(grep -c transcript.sealed "$work/core.log")"
   rows=""
   for file in "$work"/results/latency-*.json; do

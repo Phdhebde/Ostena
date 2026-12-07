@@ -25,6 +25,7 @@ use ostena_common::config::{CoreConfig, KeySource, Output};
 use ostena_common::secret::SecretBytes;
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::{IssuingAuthority, Validity};
+use ostena_crypto::recording::MasterKey;
 use ostena_crypto::tls::{self, ClientAuth, Identity, TrustAnchor, WebGroups};
 use ostena_grant::Issuer;
 use ostena_tunnel::control::{AgentMessage, CoreMessage, PROTOCOL_VERSION};
@@ -48,7 +49,7 @@ use crate::policy::Policies;
 use crate::ssh_ca::SshAuthorities;
 use crate::store::{CHANNEL, Notice, PgStore, agent_event, truncate};
 use crate::timestamping::Timestamper;
-use crate::transcripts::{self, Transcripts};
+use crate::transcripts::{self, RecordingKeys, Transcripts};
 use crate::web::gateway::Relays;
 use crate::web::pg::{Agents, PgWebBackend, WebAccess};
 use crate::web::{WebListener, WebSettings};
@@ -203,8 +204,76 @@ fn load_transcripts(
         })
     };
     let names = Arc::new(NameMac::new(mac(&bytes)?));
-    let transcripts = Transcripts::open(&ssh.transcripts_dir, mac(&bytes)?, config.audit.worm)?;
+    let mut transcripts = Transcripts::open(&ssh.transcripts_dir, mac(&bytes)?, config.audit.worm)?;
+    if let Some(keys) = load_recording_keys(config, ssh, &bytes, credentials)? {
+        transcripts = transcripts.with_recording_keys(keys);
+    }
     Ok((Some(Arc::new(transcripts)), Some(names)))
+}
+
+/// Whether two secrets are the same bytes (constant time).
+fn same_secret(a: &SecretBytes, b: &SecretBytes) -> bool {
+    // SECRET-EXPOSURE: compared in constant time, never copied.
+    #[expect(clippy::disallowed_methods)]
+    let same = ostena_crypto::constant_time_eq(a.expose_secret(), b.expose_secret());
+    same
+}
+
+/// The master keys of the recordings (ADR-0035): `recording_key`, and
+/// the former ones for reading. Each is 32 random bytes, distinct from the
+/// command key, from the TOTP key and from one another. `None` without
+/// `recording_key`: recordings in clear, refused in production
+/// (`CFG-P035`).
+fn load_recording_keys(
+    config: &CoreConfig,
+    ssh: &ostena_common::config::CoreSshConfig,
+    command_key: &SecretBytes,
+    credentials: Option<&Path>,
+) -> Result<Option<RecordingKeys>, CoreError> {
+    let Some(source) = &ssh.recording_key else {
+        return Ok(None);
+    };
+    let totp = match &config.login {
+        Some(login) => Some(read_key(
+            "core.login.totp_key",
+            &login.totp_key,
+            credentials,
+        )?),
+        None => None,
+    };
+    let mut loaded: Vec<(&'static str, SecretBytes)> = Vec::new();
+    let mut load = |field: &'static str, source: &KeySource| {
+        let bytes = read_key(field, source, credentials)?;
+        let fixed = [
+            Some(("core.ssh.command_mac_key", command_key)),
+            totp.as_ref().map(|t| ("core.login.totp_key", t)),
+        ];
+        let reused = fixed
+            .into_iter()
+            .flatten()
+            .chain(loaded.iter().map(|(f, b)| (*f, b)))
+            .find(|(_, other)| same_secret(other, &bytes))
+            .map(|(other, _)| other);
+        if let Some(other) = reused {
+            return Err(CoreError::Keys(format!(
+                "{field} : même clé que {other} (une clé, un usage)"
+            )));
+        }
+        let key = MasterKey::new(&bytes).map_err(|e| {
+            CoreError::Keys(format!(
+                "{field} : {e} (32 octets aléatoires attendus : ostena ca key new-mac)"
+            ))
+        })?;
+        loaded.push((field, bytes));
+        Ok::<_, CoreError>(key)
+    };
+    let current = load("core.ssh.recording_key", source)?;
+    let previous = ssh
+        .recording_previous_keys
+        .iter()
+        .map(|source| load("core.ssh.recording_previous_keys", source))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(RecordingKeys::new(current, previous)))
 }
 
 pub(crate) fn read_key(

@@ -222,6 +222,7 @@ for key in grant audit user_ca host_ca; do
 done
 ostena ca key new-mac --out "$work/credentials/mac.key" > /dev/null
 ostena ca key new-mac --out "$work/credentials/totp.key" > /dev/null
+ostena ca key new-mac --out "$work/credentials/recording.key" > /dev/null
 root_fp=$(python3 -c 'import base64,hashlib,re,sys
 pem = open(sys.argv[1]).read()
 der = base64.b64decode(re.search(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", pem, re.S).group(1))
@@ -262,6 +263,7 @@ grant_signing_key = { credential = "grant.key" }
 user_ca_key = { credential = "user_ca.key" }
 host_ca_key = { credential = "host_ca.key" }
 command_mac_key = { credential = "mac.key" }
+recording_key = { credential = "recording.key" }
 transcripts_dir = "$core_dir/transcripts"
 
 [core.login]
