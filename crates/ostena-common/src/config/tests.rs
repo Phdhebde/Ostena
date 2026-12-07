@@ -871,6 +871,8 @@ fn sessions_section_has_safe_defaults_and_bounds() {
         ("max_sessions_per_target", 257, 256),
         ("idle_timeout_secs", 59, 60),
         ("idle_timeout_secs", 86_401, 86_400),
+        ("end_warning_secs", 301, 300),
+        ("end_warning_secs", 1_000_000, 0),
     ] {
         let c = parse(&format!("{AGENT}\n[agent.sessions]\n{field} = {bad}\n"));
         assert_eq!(
@@ -928,6 +930,7 @@ fn ssh_section_parses_with_safe_defaults() {
             max_sessions_per_user: 8,
             max_sessions_per_target: 8,
             idle_timeout_secs: Some(900),
+            end_warning_secs: 15,
         }
     );
     assert_eq!(ssh.max_unauthenticated, 16);

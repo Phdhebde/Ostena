@@ -106,6 +106,10 @@ event_kinds! {
     AccessSessionRefused => "access.session_refused",
     /// A session ended (reason, bytes).
     AccessSessionClosed => "access.session_closed",
+    /// The core brought the end of an open session forward after an
+    /// installation of the policy (ADR-0031): refused, or shortened.
+    /// Protective.
+    AccessSessionDeadlineChanged => "access.session_deadline_changed",
     /// The SSH host key of an agent was certified.
     SshHostCertified => "ssh.host_certified",
     /// The SSH host key of an agent was not certified (code, reason).
@@ -474,6 +478,11 @@ pub mod field {
     pub const WINDOW_UNTIL: &str = "window_until";
     /// Access window (schedule) UUID (ADR-0031).
     pub const SCHEDULE_ID: &str = "schedule_id";
+    /// End of an open session as the core set it, Unix seconds (ADR-0031).
+    pub const DEADLINE_AT: &str = "deadline_at";
+    /// Whether an open session is refused by the policy now (ADR-0031): it
+    /// ends after the warning of the agent.
+    pub const REFUSED: &str = "refused";
     /// Name of an access window.
     pub const SCHEDULE: &str = "schedule";
     /// IANA time zone of an access window or of a resource (ADR-0031).
@@ -651,6 +660,8 @@ pub mod field {
         PURGED_SESSIONS,
         PURGED_GRANTS,
         PURGED_LOGIN_SESSIONS,
+        DEADLINE_AT,
+        REFUSED,
         NAME_HMAC,
     ];
 }
@@ -821,7 +832,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 99);
+        assert_eq!(names.len(), 100);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

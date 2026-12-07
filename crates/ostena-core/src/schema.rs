@@ -263,7 +263,7 @@ mod tests {
 
     /// Numbers taken by changes still in review, merged out of order: the
     /// only gaps allowed. Each leaves this list when its migration lands.
-    const RESERVED: &[i64] = &[18, 19];
+    const RESERVED: &[i64] = &[19];
 
     #[test]
     fn migrations_from_six_on_are_reversible() {

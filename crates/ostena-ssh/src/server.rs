@@ -71,7 +71,7 @@ use ostena_crypto::p256::VerifyingKey;
 use ostena_scope::PinnedTarget;
 use ostena_session::{
     Activity, Claim, Driver, EndReason as SessionEnd, Limits, Protocol, Session as ManagedSession,
-    SessionError, SessionManager,
+    SessionError, SessionEvent, SessionManager, Warning,
 };
 use russh::keys::{Certificate, PrivateKey};
 use russh::server::{Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
@@ -140,6 +140,9 @@ pub struct ServerSettings {
     /// A session without traffic from the user for this long is cut;
     /// `None`: never.
     pub idle_timeout: Option<Duration>,
+    /// How long before the end of a session the user is warned, on the
+    /// standard error of the session channel (ADR-0031); zero: never.
+    pub end_warning: Duration,
     /// Connections not yet authenticated at once.
     pub max_unauthenticated: usize,
     /// Connections not yet authenticated at once from one source address.
@@ -163,6 +166,7 @@ impl Default for ServerSettings {
             max_sessions_per_user: None,
             max_sessions_per_target: None,
             idle_timeout: None,
+            end_warning: Duration::ZERO,
             max_unauthenticated: 16,
             max_unauthenticated_per_source: 4,
             max_authorizations: 32,
@@ -181,6 +185,7 @@ impl ServerSettings {
             max_per_user: self.max_sessions_per_user,
             max_per_target: self.max_sessions_per_target,
             idle_timeout: self.idle_timeout,
+            end_warning: self.end_warning,
             ..Limits::new(self.max_sessions)
         }
     }
@@ -509,6 +514,12 @@ impl<A: Authorizer> SshServer<A> {
             .cut_where(|s| s.claim.protocol == Protocol::Ssh, SessionEnd::Revoked)
     }
 
+    /// The session manager the server opens its sessions in (shared with
+    /// the other protocols of the agent).
+    pub fn session_manager(&self) -> SessionManager {
+        self.shared.sessions.clone()
+    }
+
     /// Authenticated SSH sessions now.
     pub fn sessions(&self) -> usize {
         self.shared
@@ -540,6 +551,9 @@ struct Conn {
     from_target: Arc<AtomicU64>,
     /// Forwarded channels open.
     forwards: Arc<AtomicUsize>,
+    /// The session channel, once relayed: the warnings before the end are
+    /// written on its standard error (ADR-0031).
+    session_channel: Mutex<Option<ChannelId>>,
 }
 
 struct Relay {
@@ -1239,6 +1253,9 @@ impl<A: Authorizer> Handler<A> {
             transcript,
             record_data.clone(),
         ));
+        if let Ok(mut channel) = self.conn.session_channel.lock() {
+            *channel = Some(id);
+        }
         self.relay = Some(Relay {
             id,
             target: target_write,
@@ -1983,6 +2000,38 @@ fn pre_auth<A: Authorizer>(
     })
 }
 
+/// The warning written to the user before the end of a session
+/// (ADR-0031), on its own line.
+pub fn warning_text(warning: Warning) -> String {
+    let why = match warning.reason {
+        SessionEnd::Revoked => "droit d'accès retiré",
+        _ => "fin de la durée autorisée",
+    };
+    format!(
+        "\r\n[ostena] La session sera coupée dans {} s ({why}).\r\n",
+        warning.remaining.as_secs().max(1)
+    )
+}
+
+/// Tells the user that the session ends soon: on the standard error of the
+/// session channel (not the standard output, which a transfer uses for its
+/// protocol). Best effort: a session without a relayed channel yet, or a
+/// closed one, is not told.
+async fn warn_user(handle: &russh::server::Handle, conn: &Conn, warning: Warning, session: &str) {
+    let channel = conn.session_channel.lock().ok().and_then(|c| *c);
+    tracing::info!(
+        event = "ssh.session_warned",
+        session = %session,
+        remaining_secs = warning.remaining.as_secs(),
+        reason = warning.reason.as_str(),
+        told = channel.is_some(),
+    );
+    if let Some(channel) = channel {
+        let text = warning_text(warning);
+        let _ = handle.extended_data(channel, 1, text.into_bytes()).await;
+    }
+}
+
 async fn disconnect(handle: &russh::server::Handle, why: &str) {
     let _ = handle
         .disconnect(Disconnect::ByApplication, why.to_owned(), "fr".to_owned())
@@ -2109,74 +2158,80 @@ async fn connection<A: Authorizer>(
     let reason = if ended {
         "fermée"
     } else {
-        tokio::select! {
-            // A revocation that arrived during the authorisation is seen here
-            // at once.
-            biased;
-            end = managed.ended() => match end {
-                SessionEnd::Revoked => {
-                    tracing::warn!(
-                        event = "ssh.session_revoked",
-                        session = %session_text,
-                        login_session = %format_uuid(&request.identity.login_session),
-                        peer = %peer,
-                        listener = %listener,
-                        "session de connexion révoquée"
-                    );
-                    disconnect(&handle, "session de connexion révoquée").await;
-                    "révoquée"
+        loop {
+            tokio::select! {
+                // A revocation that arrived during the authorisation is seen here
+                // at once.
+                biased;
+                event = managed.next() => match event {
+                    SessionEvent::Warning(warning) => {
+                        warn_user(&handle, &conn, warning, &session_text).await;
+                    }
+                    SessionEvent::Ended(end) => break match end {
+                    SessionEnd::Revoked => {
+                        tracing::warn!(
+                            event = "ssh.session_revoked",
+                            session = %session_text,
+                            login_session = %format_uuid(&request.identity.login_session),
+                            peer = %peer,
+                            listener = %listener,
+                            "session de connexion révoquée"
+                        );
+                        disconnect(&handle, "session de connexion révoquée").await;
+                        "révoquée"
+                    }
+                    SessionEnd::Expired => {
+                        tracing::warn!(
+                            event = "ssh.session_expired",
+                            session = %session_text,
+                            peer = %peer,
+                            listener = %listener,
+                            "durée maximale de la session atteinte"
+                        );
+                        disconnect(&handle, "durée maximale de la session atteinte").await;
+                        "expirée"
+                    }
+                    SessionEnd::Idle => {
+                        tracing::warn!(
+                            event = "ssh.session_idle",
+                            session = %session_text,
+                            peer = %peer,
+                            listener = %listener,
+                            "délai d'inactivité de la session atteint"
+                        );
+                        disconnect(&handle, "délai d'inactivité atteint").await;
+                        IDLE
+                    }
+                    SessionEnd::Shutdown => {
+                        disconnect(&handle, "arrêt de l'agent").await;
+                        "arrêt"
+                    }
+                    SessionEnd::Closed | SessionEnd::Error => {
+                        disconnect(&handle, "session coupée par l'agent").await;
+                        "coupée"
+                    }
+                }},
+                _ = &mut session => {
+                    ended = true;
+                    break "fermée";
                 }
-                SessionEnd::Expired => {
-                    tracing::warn!(
-                        event = "ssh.session_expired",
-                        session = %session_text,
-                        peer = %peer,
-                        listener = %listener,
-                        "durée maximale de la session atteinte"
-                    );
-                    disconnect(&handle, "durée maximale de la session atteinte").await;
-                    "expirée"
-                }
-                SessionEnd::Idle => {
-                    tracing::warn!(
-                        event = "ssh.session_idle",
-                        session = %session_text,
-                        peer = %peer,
-                        listener = %listener,
-                        "délai d'inactivité de la session atteint"
-                    );
-                    disconnect(&handle, "délai d'inactivité atteint").await;
-                    IDLE
-                }
-                SessionEnd::Shutdown => {
+                () = async { let _ = stop.wait_for(|s| *s).await; } => {
                     disconnect(&handle, "arrêt de l'agent").await;
-                    "arrêt"
+                    break "arrêt";
                 }
-                SessionEnd::Closed | SessionEnd::Error => {
-                    disconnect(&handle, "session coupée par l'agent").await;
-                    "coupée"
+                () = transcript.closed() => {
+                    let error = SshError::TranscriptLost("flux vers le core perdu".into());
+                    tracing::warn!(
+                        event = "ssh.transcript_lost",
+                        code = error.code(),
+                        session = %session_text,
+                        peer = %peer,
+                        listener = %listener,
+                        "{error}"
+                    );
+                    disconnect(&handle, "enregistrement de la session impossible").await;
+                    break TRANSCRIPT_LOST;
                 }
-            },
-            _ = &mut session => {
-                ended = true;
-                "fermée"
-            }
-            () = async { let _ = stop.wait_for(|s| *s).await; } => {
-                disconnect(&handle, "arrêt de l'agent").await;
-                "arrêt"
-            }
-            () = transcript.closed() => {
-                let error = SshError::TranscriptLost("flux vers le core perdu".into());
-                tracing::warn!(
-                    event = "ssh.transcript_lost",
-                    code = error.code(),
-                    session = %session_text,
-                    peer = %peer,
-                    listener = %listener,
-                    "{error}"
-                );
-                disconnect(&handle, "enregistrement de la session impossible").await;
-                TRANSCRIPT_LOST
             }
         }
     };
@@ -2247,6 +2302,26 @@ async fn connection<A: Authorizer>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warnings_name_the_time_left_and_the_cause() {
+        let text = warning_text(Warning {
+            remaining: Duration::from_millis(14_600),
+            reason: SessionEnd::Revoked,
+        });
+        assert_eq!(
+            text,
+            "\r\n[ostena] La session sera coupée dans 14 s (droit d'accès retiré).\r\n"
+        );
+        let text = warning_text(Warning {
+            remaining: Duration::from_millis(200),
+            reason: SessionEnd::Expired,
+        });
+        assert!(
+            text.contains("dans 1 s (fin de la durée autorisée)"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn sanitize_replaces_control_and_format_characters() {

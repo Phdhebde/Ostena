@@ -235,6 +235,28 @@ jobs:
       - run: bash tests/ssh/debian12-target.sh
       - run: bash tests/ssh/native-e2e.sh
 
+  # VNC interoperability (ADR-0029): the driver against the VNC server of
+  # QEMU (paused machine): None, VNC Authentication, VeNCrypt X509Vnc with a
+  # pinned certificate and with the PKI, the same screen through raw,
+  # CopyRect, ZRLE and Tight. OSTENA_REQUIRE_QEMU makes the test mandatory.
+  vnc-interop:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86
+      - run: cargo test --locked -p ostena-rfb --test qemu
+        env:
+          OSTENA_REQUIRE_QEMU: "1"
+
   # The core against PostgreSQL 16 as in production (ADR-0011): Unix socket,
   # `peer` authentication, a role named after the runner account, allowed to
   # create the roles of the core (ostena_owner, ostena_app). Tests that
@@ -1172,6 +1194,7 @@ jobs:
       - portal
       - linux
       - ssh-interop
+      - vnc-interop
       - core-db
       - release-linux
       - portal-e2e

@@ -128,7 +128,7 @@ Le flux d'enregistrement passe avant l'affichage et le transfert : une sortie n'
 | Sens | Messages |
 |---|---|
 | agent → core | `hello`, `ping`, `pong`, `session_request`, `session_closed`, `reports_lost`, `renew`, `ssh_host_key`, `ssh_grant_request` |
-| core → agent | `hello_ack`, `ping`, `pong`, `policy`, `key_set`, `session_params`, `session_refused`, `certificate`, `shutdown`, `ssh_trust`, `ssh_grant`, `login_revoked`, `report_ack`, `notice` |
+| core → agent | `hello_ack`, `ping`, `pong`, `policy`, `key_set`, `session_params`, `session_refused`, `certificate`, `shutdown`, `ssh_trust`, `ssh_grant`, `login_revoked`, `session_deadline`, `report_ack`, `notice` |
 
 `session_closed` porte `report_id` et `closed_at` ; `reports_lost` (nombre de bilans écartés, premier et dernier instant, `unreadable`) et `report_ack` servent la file chiffrée des bilans de l'agent (ADR-0012, PR 11d).
 
@@ -174,6 +174,7 @@ Le parcours est celui de l'ADR-0010 ; le tunnel porte cinq messages de plus. Auc
 | `ssh_trust` | core → agent | `version`, `user_ca_p256_public` (1 à 4), `host_ca_p256_public` (1 à 4, requis), `host_certificate` facultatif | version non nulle, autorités de chaque sorte sur la courbe et distinctes, certificat d'hôte du type figé d'au plus 4096 octets |
 | `ssh_grant` | core → agent | `request_id`, `grant` | forme texte du grant |
 | `login_revoked` | core → agent | `login_session` | UUID canonique |
+| `session_deadline` | core → agent | `session_id`, `deadline_secs`, `code` | UUID canonique ; `deadline_secs` de 0 (accès refusé : coupure après l'avertissement de l'agent) à 43 200, relatif à la réception ; `code` parmi `POL-E001`, `POL-E002`, `POL-E003`, `POL-E007` (ADR-0031, section 6) |
 
 `session_params` gagne `account` et `target_p256_public` (clé hôte épinglée de la cible) : **tous deux requis quand le protocole est SSH**, refusés pour les autres protocoles (`TUN-E010`).
 
