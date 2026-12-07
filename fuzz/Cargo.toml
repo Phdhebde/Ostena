@@ -344,3 +344,10 @@ path = "fuzz_targets/webproxy_headers.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "webproxy_cookie"
+path = "fuzz_targets/webproxy_cookie.rs"
+test = false
+doc = false
+bench = false
