@@ -2601,7 +2601,7 @@
           "vnc",
           "web"
         ],
-        "description": "Protocole demandé : terminal SSH, bureau RDP servi par un agent Windows (ADR-0019), bureau VNC sur l'écoute native des agents (ADR-0029, canal vnc-native seulement), ou application web du proxy isolé (ADR-0030).",
+        "description": "Protocole demandé : terminal SSH, bureau RDP servi par un agent Windows (ADR-0019), bureau VNC servi par les agents, au portail (canal web) ou sur leur écoute native (canal vnc-native) (ADR-0029), ou application web du proxy isolé (ADR-0030).",
         "examples": [
           "ssh",
           "rdp",
@@ -2655,7 +2655,7 @@
               "vnc-native"
             ],
             "default": "web",
-            "description": "Où le grant sera présenté : web, la passerelle du navigateur (par défaut) ; rdp-direct, la porte directe du serveur RDP natif des agents (ADR-0028), où le grant sert de mot de passe de compte#ressource. Le core le pousse alors aux agents connectés du groupe et enregistre access.native_granted. rdp-direct sert RDP seul, sans bureau (desktop null) : le client natif choisit le sien. vnc-native : l'écoute VNC native des agents (ADR-0029), où le grant sert de mot de passe VeNCrypt X509Plain, copié par l'utilisateur ; elle sert VNC seul, sans bureau, et VNC n'est servi que par elle."
+            "description": "Où le grant sera présenté : web, la passerelle du navigateur (par défaut) ; rdp-direct, la porte directe du serveur RDP natif des agents (ADR-0028), où le grant sert de mot de passe de compte#ressource. Le core le pousse alors aux agents connectés du groupe et enregistre access.native_granted. rdp-direct sert RDP seul, sans bureau (desktop null) : le client natif choisit le sien. vnc-native : l'écoute VNC native des agents (ADR-0029), où le grant sert de mot de passe VeNCrypt X509Plain, copié par l'utilisateur ; elle sert VNC seul. VNC ne prend jamais de bureau (desktop null) : la cible impose son écran."
           }
         },
         "examples": [
