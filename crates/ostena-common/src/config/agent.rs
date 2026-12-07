@@ -74,6 +74,21 @@ pub struct AgentConfig {
     /// RDP sessions opened by the agent (ADR-0019); absent: no RDP.
     #[serde(default)]
     pub rdp: Option<AgentRdpConfig>,
+    /// Web applications served by the isolated proxy of the agent
+    /// (ADR-0030); absent: no web application.
+    #[serde(default)]
+    pub web: Option<AgentWebConfig>,
+}
+
+/// `[agent.web]`: the isolated proxy of the web applications (ADR-0030).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentWebConfig {
+    /// CA bundle (PEM) of the customer PKI, for the applications whose
+    /// certificate is not pinned in the inventory; absent: only pinned
+    /// applications can be opened. Never the public or system roots.
+    #[serde(default)]
+    pub ca_bundle: Option<PathBuf>,
 }
 
 /// Default delay to establish an RDP session, in seconds.
@@ -657,6 +672,9 @@ pub(crate) fn consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
     ssh_consistency(agent, out);
     sessions_consistency(&agent.sessions, out);
     agent.rdp.iter().for_each(|rdp| rdp_consistency(rdp, out));
+    if let Some(bundle) = agent.web.as_ref().and_then(|w| w.ca_bundle.as_ref()) {
+        path_rule(out, "agent.web.ca_bundle", bundle);
+    }
     for (i, endpoint) in agent.infrastructure.iter().enumerate() {
         if endpoint.addresses.is_empty() {
             out.push(Violation::new(
