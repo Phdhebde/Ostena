@@ -175,11 +175,19 @@ pub enum Code {
     /// side; an accepted deviation (ADR-0009, 2026-12-07), logged at every
     /// start and never refused.
     RdpNativeDirect,
+    /// Agent: invalid `[agent.vnc]` (delay).
+    AgentVnc,
+    /// Agent: invalid `[agent.vnc_native]` (address, name, bound, no
+    /// `[agent.vnc]`, address of the native RDP listener).
+    AgentVncNative,
+    /// Agent: native VNC listener while the VNC sessions are not recorded
+    /// yet (ADR-0029, section 10).
+    VncNativeUnrecorded,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 61] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -238,6 +246,9 @@ impl Code {
         Self::NativeListenUnspecified,
         Self::NativeTls12,
         Self::RdpNativeDirect,
+        Self::AgentVnc,
+        Self::AgentVncNative,
+        Self::VncNativeUnrecorded,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -301,6 +312,9 @@ impl Code {
             Self::NativeListenUnspecified => "CFG-P029",
             Self::NativeTls12 => "CFG-P030",
             Self::RdpNativeDirect => "CFG-P031",
+            Self::AgentVnc => "CFG-V025",
+            Self::AgentVncNative => "CFG-V026",
+            Self::VncNativeUnrecorded => "CFG-P035",
         }
     }
 
@@ -339,6 +353,7 @@ impl Code {
                 | Self::NativeListenUnspecified
                 | Self::NativeTls12
                 | Self::RdpNativeDirect
+                | Self::VncNativeUnrecorded
         )
     }
 }

@@ -642,6 +642,9 @@ pub enum AccessProtocol {
     Ssh,
     /// An RDP desktop (ADR-0019), served by a Windows agent.
     Rdp,
+    /// A VNC desktop (ADR-0029): on the native listener of the agents
+    /// only (`vnc-native`) until the web client of the portal.
+    Vnc,
     /// A web application of the isolated proxy (ADR-0030).
     Web,
 }
@@ -652,6 +655,7 @@ impl AccessProtocol {
         match self {
             Self::Ssh => "ssh",
             Self::Rdp => "rdp",
+            Self::Vnc => "vnc",
             Self::Web => "web",
         }
     }
@@ -668,6 +672,9 @@ pub enum AccessChannel {
     /// is the password of `account#resource`, pushed to the agents of the
     /// group.
     RdpDirect,
+    /// The native VNC listener of the agents (ADR-0029): the grant is the
+    /// password of VeNCrypt X509Plain, copied by the user.
+    VncNative,
 }
 
 impl AccessChannel {
@@ -676,6 +683,7 @@ impl AccessChannel {
         match self {
             Self::Web => "web",
             Self::RdpDirect => "rdp-direct",
+            Self::VncNative => "vnc-native",
         }
     }
 
@@ -751,10 +759,20 @@ impl AccessRequest {
                     "desktop",
                     "absent sur la porte directe : le client natif choisit son bureau",
                 )),
-                (AccessProtocol::Ssh | AccessProtocol::Web, _) => {
+                (AccessProtocol::Ssh | AccessProtocol::Vnc | AccessProtocol::Web, _) => {
                     Err(WireError::Field("channel", "rdp-direct : RDP seul"))
                 }
             };
+        }
+        // VNC is served on the native listener only, until the web client
+        // of the portal (ADR-0029, PR 6c).
+        if (request.channel == AccessChannel::VncNative)
+            != (request.protocol == AccessProtocol::Vnc)
+        {
+            return Err(WireError::Field(
+                "channel",
+                "vnc-native : VNC seul, et VNC sur vnc-native seulement",
+            ));
         }
         match (request.protocol, request.desktop) {
             (AccessProtocol::Rdp, Some(d))
@@ -766,10 +784,10 @@ impl AccessRequest {
                     "largeur et hauteur de 200 à 8192 pixels, requises pour RDP",
                 ));
             }
-            (AccessProtocol::Ssh | AccessProtocol::Web, Some(_)) => {
+            (AccessProtocol::Ssh | AccessProtocol::Vnc | AccessProtocol::Web, Some(_)) => {
                 return Err(WireError::Field("desktop", "réservé à RDP"));
             }
-            (AccessProtocol::Ssh | AccessProtocol::Web, None) => {}
+            (AccessProtocol::Ssh | AccessProtocol::Vnc | AccessProtocol::Web, None) => {}
         }
         Ok(request)
     }
@@ -1084,6 +1102,14 @@ mod tests {
         );
         let again = serde_json::to_vec(&direct).unwrap();
         assert_eq!(AccessRequest::parse(&again).unwrap(), direct);
+        let vnc = AccessRequest::parse(
+            br#"{"resource":"kvm-01","account":"vnc","protocol":"vnc","channel":"vnc-native"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (vnc.protocol, vnc.channel),
+            (AccessProtocol::Vnc, AccessChannel::VncNative)
+        );
         assert!(
             !String::from_utf8(serde_json::to_vec(&rdp).unwrap())
                 .unwrap()
@@ -1095,6 +1121,11 @@ mod tests {
             br#"{"resource":"srv-01","account":"root","protocol":"ssh","channel":"rdp-direct"}"#,
             br#"{"resource":"srv-01","account":"root","protocol":"rdp","channel":"rdp-direct","desktop":{"width":1280,"height":720}}"#,
             br#"{"resource":"srv-01","account":"root","protocol":"rdp","channel":"rdp-file"}"#,
+            // The native VNC listener: VNC only, VNC there only, no desktop.
+            br#"{"resource":"srv-01","account":"root","protocol":"vnc"}"#,
+            br#"{"resource":"srv-01","account":"root","protocol":"ssh","channel":"vnc-native"}"#,
+            br#"{"resource":"srv-01","account":"root","protocol":"vnc","channel":"rdp-direct"}"#,
+            br#"{"resource":"srv-01","account":"root","protocol":"vnc","channel":"vnc-native","desktop":{"width":1280,"height":720}}"#,
             // RDP needs the size of the desktop, within bounds; SSH has none.
             br#"{"resource":"srv-01","account":"root","protocol":"rdp"}"#,
             br#"{"resource":"srv-01","account":"root","protocol":"rdp","desktop":{"width":199,"height":720}}"#,

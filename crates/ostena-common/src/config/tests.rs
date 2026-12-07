@@ -130,7 +130,7 @@ fn codes_are_stable_and_unique() {
         "CFG-P017", "CFG-V019", "CFG-P018", "CFG-P019", "CFG-V020", "CFG-P020", "CFG-P021",
         "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
         "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-V024", "CFG-P029",
-        "CFG-P030", "CFG-P031",
+        "CFG-P030", "CFG-P031", "CFG-V025", "CFG-V026", "CFG-P035",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -3045,4 +3045,95 @@ fn p030_tls12_clients_is_tolerated_and_logged() {
         tolerated_codes(&c),
         vec![Code::RdpNativeDirect, Code::NativeTls12]
     );
+}
+
+// ---------------------------------------------------------------- [agent.vnc], [agent.vnc_native]
+
+const VNC: &str = "\n[agent.vnc]\n";
+const VNC_NATIVE: &str =
+    "\n[agent.vnc_native]\nlisten = [\"10.20.0.5:5900\"]\nnames = [\"gw01.corp.example.test\"]\n";
+
+#[test]
+fn vnc_is_off_by_default_and_parses_with_safe_defaults() {
+    let agent = parse(AGENT).agent.unwrap();
+    assert!(agent.vnc.is_none() && agent.vnc_native.is_none());
+    let c = parse(&format!("{AGENT}{VNC}"));
+    assert!(c.validate_for_production().is_ok());
+    let vnc = c.agent.as_ref().unwrap().vnc.as_ref().unwrap();
+    assert_eq!(vnc.connect_timeout_secs, 10);
+    assert_eq!(vnc.secret_storage, SecretStorage::Platform);
+    assert!(vnc.accounts_dir.is_none() && vnc.pki_ca_bundle.is_none());
+    let c = parse(&format!("{AGENT}{VNC}{VNC_NATIVE}"));
+    assert!(c.validate().is_ok());
+    let native = c.agent.as_ref().unwrap().vnc_native.as_ref().unwrap();
+    assert_eq!(
+        (
+            native.max_unauthenticated,
+            native.max_unauthenticated_per_source,
+            native.login_grace_secs
+        ),
+        (16, 4, 30)
+    );
+    assert_eq!(tolerated_codes(&c), Vec::new());
+}
+
+#[test]
+fn v025_vnc_delay_and_paths() {
+    for (extra, codes) in [
+        ("connect_timeout_secs = 1\n", vec![Code::AgentVnc]),
+        ("connect_timeout_secs = 61\n", vec![Code::AgentVnc]),
+        ("accounts_dir = \"vnc\"\n", vec![Code::RelativePath]),
+        ("pki_ca_bundle = \"ca.pem\"\n", vec![Code::RelativePath]),
+    ] {
+        let c = parse(&format!("{AGENT}{VNC}{extra}"));
+        assert_eq!(agent_codes(&c), codes, "{extra}");
+    }
+}
+
+#[test]
+fn v026_vnc_native_addresses_names_bounds_and_driver() {
+    for (extra, n) in [
+        ("max_unauthenticated = 0\n", 1),
+        ("max_unauthenticated_per_source = 257\n", 1),
+        ("login_grace_secs = 121\n", 1),
+    ] {
+        let c = parse(&format!("{AGENT}{VNC}{VNC_NATIVE}{extra}"));
+        assert_eq!(agent_codes(&c), vec![Code::AgentVncNative; n], "{extra}");
+    }
+    for (section, n) in [
+        ("listen = []\nnames = [\"gw\"]\n", 1),
+        ("listen = [\"gw01:5900\"]\nnames = [\"gw\"]\n", 1),
+        (
+            "listen = [\"10.0.0.1:5900\"]\nnames = [\"10.0.0.1\", \"a b\"]\n",
+            2,
+        ),
+    ] {
+        let c = parse(&format!("{AGENT}{VNC}\n[agent.vnc_native]\n{section}"));
+        assert_eq!(agent_codes(&c), vec![Code::AgentVncNative; n], "{section}");
+    }
+    // The session towards the target needs the driver.
+    let c = parse(&format!("{AGENT}{VNC_NATIVE}"));
+    assert_eq!(agent_codes(&c), vec![Code::AgentVncNative]);
+    // Never the address of the native RDP listener.
+    let c = parse(&format!(
+        "{AGENT}{RDP}{RDP_NATIVE}{VNC}\n[agent.vnc_native]\nlisten = [\"10.20.0.5:3389\"]\n\
+         names = [\"gw\"]\n"
+    ));
+    assert_eq!(agent_codes(&c), vec![Code::AgentVncNative]);
+}
+
+#[test]
+fn p035_vnc_native_is_refused_in_production_until_recorded() {
+    let c = parse(&format!("{AGENT}{VNC}{VNC_NATIVE}"));
+    assert!(c.validate().is_ok());
+    assert_eq!(production_codes(&c), vec![Code::VncNativeUnrecorded]);
+    let c = parse(&format!(
+        "{AGENT}{VNC}\n[agent.vnc_native]\nlisten = [\"0.0.0.0:5900\"]\nnames = [\"gw\"]\n"
+    ));
+    assert_eq!(
+        production_codes(&c),
+        vec![Code::VncNativeUnrecorded, Code::NativeListenUnspecified]
+    );
+    let c = parse(&format!("{AGENT}{VNC}secret_storage = \"plain\"\n"));
+    assert_eq!(production_codes(&c), vec![Code::RdpSecretsInClear]);
 }

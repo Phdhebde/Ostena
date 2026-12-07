@@ -458,6 +458,203 @@ impl ResourceRdp {
     }
 }
 
+/// How a VNC target is secured (ADR-0029, section 3): decided by the
+/// inventory, never by the target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VncSecurity {
+    /// VeNCrypt with an X.509 subtype only, TLS 1.3, the certificate of the
+    /// target pinned or validated by the PKI of the agent; no fallback.
+    Vencrypt,
+    /// The legacy types declared in [`ResourceVnc::legacy`] only (an
+    /// accepted deviation, logged at every session).
+    Legacy,
+}
+
+impl VncSecurity {
+    /// The name stored, `vencrypt` or `legacy`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Vencrypt => "vencrypt",
+            Self::Legacy => "legacy",
+        }
+    }
+
+    /// The security of `name`.
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Vencrypt, Self::Legacy]
+            .into_iter()
+            .find(|m| m.as_str() == name)
+    }
+}
+
+/// A legacy security type declared for a VNC target (ADR-0029, sections 3
+/// and 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VncLegacy {
+    /// Apple Remote Desktop (an account).
+    Ard,
+    /// VNC Authentication, DES (a password).
+    VncAuth,
+    /// No authentication.
+    None,
+    /// VeNCrypt Plain without TLS, an account in clear (refused in
+    /// production by the driver of the agent).
+    Plain,
+}
+
+impl VncLegacy {
+    /// Every legacy type, in the order of preference of the driver.
+    pub const ALL: [Self; 4] = [Self::Ard, Self::VncAuth, Self::None, Self::Plain];
+
+    /// The name stored, e.g. `vnc_auth`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ard => "ard",
+            Self::VncAuth => "vnc_auth",
+            Self::None => "none",
+            Self::Plain => "plain",
+        }
+    }
+
+    /// The type of `name`.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.as_str() == name)
+    }
+}
+
+/// What the agent plays towards a VNC target: nothing, the password of
+/// the account (VNC Authentication, X509Vnc) or the account and its
+/// password (ARD, X509Plain, Plain). The secret stays on the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VncCredentials {
+    /// None, X509None.
+    None,
+    /// The password of the account only.
+    Password,
+    /// The account name and its password.
+    Account,
+}
+
+impl VncCredentials {
+    /// The name stored, e.g. `password`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Password => "password",
+            Self::Account => "account",
+        }
+    }
+
+    /// The credentials of `name`.
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::None, Self::Password, Self::Account]
+            .into_iter()
+            .find(|m| m.as_str() == name)
+    }
+}
+
+/// The VNC settings of a resource (ADR-0029): its port, how it is secured,
+/// its DNS name (checked in its certificate, sent as SNI), the pinned
+/// SHA-256 of its certificate (VeNCrypt; absent: PKI of the agent), the
+/// legacy types declared (legacy security only) and what the agent plays.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceVnc {
+    /// The VNC port, 1 to 65 535 (5900 usually).
+    pub port: u16,
+    /// VeNCrypt X.509 or the declared legacy types.
+    pub security: VncSecurity,
+    /// The DNS name of the target (VeNCrypt).
+    #[serde(default)]
+    pub target_name: Option<String>,
+    /// SHA-256 of the DER certificate of the target, lower-case hex
+    /// (VeNCrypt).
+    #[serde(default)]
+    pub certificate_sha256: Option<String>,
+    /// The legacy types declared, at least one with the legacy security,
+    /// none with VeNCrypt.
+    #[serde(default)]
+    pub legacy: Vec<VncLegacy>,
+    /// What the agent plays.
+    pub credentials: VncCredentials,
+}
+
+impl ResourceVnc {
+    /// Checks the fields: a legacy security declares at least one legacy
+    /// type and neither name nor pin; VeNCrypt declares none; every type
+    /// declared can be played with the credentials.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::Field`].
+    pub fn check(&self) -> Result<(), WireError> {
+        if self.port == 0 {
+            return Err(WireError::Field("vnc.port", "1 à 65535"));
+        }
+        if self.target_name.as_deref().is_some_and(|n| !is_dns_name(n)) {
+            return Err(WireError::Field("vnc.target_name", "nom DNS attendu"));
+        }
+        if self
+            .certificate_sha256
+            .as_deref()
+            .is_some_and(|f| !is_sha256_hex(f))
+        {
+            return Err(WireError::Field(
+                "vnc.certificate_sha256",
+                "SHA-256 en hexadécimal minuscule (64 caractères)",
+            ));
+        }
+        let mut sorted = self.legacy.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.len() != self.legacy.len() {
+            return Err(WireError::Field(
+                "vnc.legacy",
+                "type hérité déclaré deux fois",
+            ));
+        }
+        match self.security {
+            VncSecurity::Vencrypt if !self.legacy.is_empty() => Err(WireError::Field(
+                "vnc.legacy",
+                "aucun type hérité avec VeNCrypt (pas de repli)",
+            )),
+            VncSecurity::Vencrypt => Ok(()),
+            VncSecurity::Legacy if self.legacy.is_empty() => Err(WireError::Field(
+                "vnc.legacy",
+                "au moins un type hérité déclaré (ard, vnc_auth, none, plain)",
+            )),
+            VncSecurity::Legacy
+                if self.target_name.is_some() || self.certificate_sha256.is_some() =>
+            {
+                Err(WireError::Field(
+                    "vnc.certificate_sha256",
+                    "nom et empreinte réservés à VeNCrypt",
+                ))
+            }
+            VncSecurity::Legacy => {
+                let playable = |l: &VncLegacy| match l {
+                    VncLegacy::None => self.credentials == VncCredentials::None,
+                    VncLegacy::VncAuth => self.credentials == VncCredentials::Password,
+                    VncLegacy::Ard | VncLegacy::Plain => {
+                        self.credentials == VncCredentials::Account
+                    }
+                };
+                if self.legacy.iter().all(playable) {
+                    Ok(())
+                } else {
+                    Err(WireError::Field(
+                        "vnc.credentials",
+                        "none pour none, password pour vnc_auth, account pour ard et plain",
+                    ))
+                }
+            }
+        }
+    }
+}
+
 /// How a web application is served (ADR-0030, section 1).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -610,6 +807,9 @@ pub struct ResourceItem {
     /// Its settings of web application (ADR-0030).
     #[serde(default)]
     pub web: Option<ResourceWeb>,
+    /// Its VNC settings, when it is served by VNC (ADR-0029).
+    #[serde(default)]
+    pub vnc: Option<ResourceVnc>,
     /// Its accounts, by name.
     pub accounts: Vec<String>,
 }
@@ -666,6 +866,7 @@ impl InventoryView {
                 || !r.accounts.iter().all(|a| is_account(a))
                 || r.rdp.as_ref().is_some_and(|rdp| rdp.check().is_err())
                 || r.web.as_ref().is_some_and(|web| web.check().is_err())
+                || r.vnc.as_ref().is_some_and(|vnc| vnc.check().is_err())
             {
                 return Err(WireError::Field("resources", "ressource invalide"));
             }
@@ -707,6 +908,9 @@ pub struct NewResource {
     /// Its settings of web application (ADR-0030).
     #[serde(default)]
     pub web: Option<ResourceWeb>,
+    /// Its VNC settings (ADR-0029), for a target served by VNC.
+    #[serde(default)]
+    pub vnc: Option<ResourceVnc>,
 }
 
 impl NewResource {
@@ -746,10 +950,13 @@ impl NewResource {
         if let Some(web) = &r.web {
             web.check()?;
         }
-        if r.ssh_host_key.is_none() && r.rdp.is_none() && r.web.is_none() {
+        if let Some(vnc) = &r.vnc {
+            vnc.check()?;
+        }
+        if r.ssh_host_key.is_none() && r.rdp.is_none() && r.web.is_none() && r.vnc.is_none() {
             return Err(WireError::Field(
                 "ssh_host_key",
-                "clé d'hôte SSH, réglages RDP ou d'application web",
+                "clé d'hôte SSH, réglages RDP, VNC ou d'application web",
             ));
         }
         Ok(r)
@@ -1118,6 +1325,14 @@ mod tests {
                     tls12: false,
                     paths: vec!["/ui".into()],
                 }),
+                vnc: Some(ResourceVnc {
+                    port: 5900,
+                    security: VncSecurity::Vencrypt,
+                    target_name: Some("srv-lab01.corp.example".into()),
+                    certificate_sha256: None,
+                    legacy: vec![],
+                    credentials: VncCredentials::Password,
+                }),
                 accounts: vec!["root".into()],
             }],
             account_groups: vec![AccountGroupItem {
@@ -1134,6 +1349,77 @@ mod tests {
         let mut bad = view;
         bad.resources[0].port = 0;
         assert!(InventoryView::parse(&serde_json::to_vec(&bad).unwrap()).is_err());
+    }
+
+    #[test]
+    fn vnc_settings_are_checked() {
+        let vnc = |security, legacy: Vec<VncLegacy>, credentials| ResourceVnc {
+            port: 5900,
+            security,
+            target_name: None,
+            certificate_sha256: None,
+            legacy,
+            credentials,
+        };
+        use VncCredentials as C;
+        use VncLegacy as L;
+        use VncSecurity as S;
+        for ok in [
+            vnc(S::Vencrypt, vec![], C::None),
+            vnc(S::Vencrypt, vec![], C::Password),
+            vnc(S::Vencrypt, vec![], C::Account),
+            vnc(S::Legacy, vec![L::VncAuth], C::Password),
+            vnc(S::Legacy, vec![L::Ard, L::Plain], C::Account),
+            vnc(S::Legacy, vec![L::None], C::None),
+            ResourceVnc {
+                target_name: Some("kvm01.corp.example".into()),
+                certificate_sha256: Some("ab".repeat(32)),
+                ..vnc(S::Vencrypt, vec![], C::Password)
+            },
+        ] {
+            assert_eq!(ok.check(), Ok(()), "{ok:?}");
+        }
+        for bad in [
+            ResourceVnc {
+                port: 0,
+                ..vnc(S::Vencrypt, vec![], C::None)
+            },
+            // VeNCrypt never falls back to a legacy type.
+            vnc(S::Vencrypt, vec![L::VncAuth], C::Password),
+            vnc(S::Legacy, vec![], C::Password),
+            vnc(S::Legacy, vec![L::VncAuth, L::VncAuth], C::Password),
+            // Each type declared can be played with the credentials.
+            vnc(S::Legacy, vec![L::VncAuth], C::Account),
+            vnc(S::Legacy, vec![L::Ard, L::None], C::Account),
+            vnc(S::Legacy, vec![L::None], C::Password),
+            ResourceVnc {
+                certificate_sha256: Some("ab".repeat(32)),
+                ..vnc(S::Legacy, vec![L::VncAuth], C::Password)
+            },
+            ResourceVnc {
+                certificate_sha256: Some("AB".repeat(32)),
+                ..vnc(S::Vencrypt, vec![], C::None)
+            },
+            ResourceVnc {
+                target_name: Some("-kvm".into()),
+                ..vnc(S::Vencrypt, vec![], C::None)
+            },
+        ] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
+        let body = br#"{"name":"kvm01","host":"10.20.0.9","port":22,"group":"lab","vnc":{"port":5900,"security":"legacy","legacy":["vnc_auth"],"credentials":"password"}}"#;
+        let parsed = NewResource::parse(body).unwrap();
+        assert_eq!(parsed.vnc.unwrap().legacy, vec![L::VncAuth]);
+        assert!(NewResource::parse(br#"{"name":"kvm01","host":"10.20.0.9","port":22,"group":"lab","vnc":{"port":5900,"security":"legacy","legacy":["des"],"credentials":"password"}}"#).is_err());
+        for l in VncLegacy::ALL {
+            assert_eq!(VncLegacy::parse(l.as_str()), Some(l));
+        }
+        for s in [S::Vencrypt, S::Legacy] {
+            assert_eq!(VncSecurity::parse(s.as_str()), Some(s));
+        }
+        for c in [C::None, C::Password, C::Account] {
+            assert_eq!(VncCredentials::parse(c.as_str()), Some(c));
+        }
     }
 
     #[test]
