@@ -225,6 +225,12 @@ event_kinds! {
     AccountGroupMemberAdded => "account_group.member_added",
     /// A target account left a group of accounts: protective.
     AccountGroupMemberRemoved => "account_group.member_removed",
+    /// An access window was created (ADR-0031): granting, a rule may name
+    /// it.
+    AccessScheduleCreated => "access_schedule.created",
+    /// The time zone of a resource was set or cleared (ADR-0031): granting,
+    /// it moves the windows that follow the target.
+    ResourceTimeZoneSet => "resource.time_zone_set",
     /// An account that holds incompatible administration roles, allowed by
     /// `core.admin.allow_role_cumulation`, used one of them (best effort).
     AdminRoleCumulationUsed => "admin.role_cumulation_used",
@@ -441,6 +447,19 @@ pub mod field {
     pub const COMPILE_MICROS: &str = "compile_micros";
     /// The refusal of functions that narrowed an access (ADR-0022).
     pub const RESTRICTED_BY: &str = "restricted_by";
+    /// End of the access window open when an access was granted, Unix
+    /// seconds (ADR-0031).
+    pub const WINDOW_UNTIL: &str = "window_until";
+    /// Access window (schedule) UUID (ADR-0031).
+    pub const SCHEDULE_ID: &str = "schedule_id";
+    /// Name of an access window.
+    pub const SCHEDULE: &str = "schedule";
+    /// IANA time zone of an access window or of a resource (ADR-0031).
+    pub const TIME_ZONE: &str = "time_zone";
+    /// Whether an access window follows the time zone of the target.
+    pub const TARGET_ZONE: &str = "target_zone";
+    /// Ranges of an access window, e.g. `mon-fri/08:00-18:00`.
+    pub const SLOTS: &str = "slots";
     /// Group of target accounts UUID.
     pub const ACCOUNT_GROUP_ID: &str = "account_group_id";
     /// Name of a group of target accounts.
@@ -761,7 +780,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 92);
+        assert_eq!(names.len(), 94);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

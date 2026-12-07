@@ -11,6 +11,8 @@ license.workspace = true
 # No database, no API, no I/O: the core loads the policies and installs them
 # (ADR-0022). Tested alone.
 [dependencies]
+# Time zones of the access windows, embedded IANA database (ADR-0031).
+jiff.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -42,6 +42,7 @@ fn allow(id: u128, subject: Subject, target: Target, functions: Functions) -> Ru
         },
         valid_from: NOW - DAY,
         valid_until: NOW + 30 * DAY,
+        schedule: None,
     }
 }
 
@@ -54,6 +55,7 @@ fn deny(id: u128, subject: Subject, target: Target, effect: Effect) -> Rule {
         effect,
         valid_from: 0,
         valid_until: u64::MAX,
+        schedule: None,
     }
 }
 
@@ -63,6 +65,7 @@ fn snapshot(rules: Vec<Rule>) -> Snapshot {
         user_groups: vec![(ADMINS, ALICE), (OPS, ALICE), (OPS, BOB)],
         account_groups: vec![(LINUX, ROOT_WEB1), (LINUX, ROOT_WEB2)],
         rules,
+        ..Snapshot::default()
     }
 }
 
