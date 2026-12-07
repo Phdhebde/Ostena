@@ -511,7 +511,10 @@ step "Altération d'un transcript"
 tampered="$work/transcripts-tampered"
 cp -r "$copy" "$tampered"
 chmod -R u+w "$tampered"
-sed -i 's/ostena-demo-m1/ostena-demo-m2/' "$tampered/$(basename "$cast")"
+# Chiffré au repos : un octet du premier morceau modifié, après l'en-tête.
+byte=$(od -An -tu1 -j40 -N1 "$tampered/$(basename "$cast")" | tr -d ' ')
+printf "\\$(printf '%03o' $((byte ^ 1)))" \
+  | dd of="$tampered/$(basename "$cast")" bs=1 seek=40 conv=notrunc status=none
 expect_verify 1 AUD-E018 "$export_file" --key "$work/audit.pub" --transcripts "$tampered"
 rm "$tampered/$(basename "$cast")"
 expect_verify 1 AUD-E017 "$export_file" --key "$work/audit.pub" --transcripts "$tampered"
