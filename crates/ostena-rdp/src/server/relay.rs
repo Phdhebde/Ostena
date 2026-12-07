@@ -204,6 +204,32 @@ fn refused(m: impl std::fmt::Display) -> RdpError {
     RdpError::Protocol(format!("client natif : {m}"))
 }
 
+/// Whether the length of a fast-path input header covers the header
+/// itself ([MS-RDPBCGR] 2.2.8.1.2): the decoder of `ironrdp-pdu`
+/// subtracts without checking (found by `rdp_server_relay`).
+fn input_header_fits(frame: &[u8]) -> bool {
+    let Some((&first, rest)) = frame.split_first() else {
+        return false;
+    };
+    let (length, sizeof_length) = match rest {
+        [b, ..] if b & 0x80 == 0 => (usize::from(*b), 1),
+        [b, c, ..] => ((usize::from(b & 0x7f) << 8) | usize::from(*c), 2),
+        _ => return false,
+    };
+    let num_events_length = usize::from((first >> 2).trailing_zeros() >= 4);
+    length >= sizeof_length + 1 + num_events_length && length <= frame.len()
+}
+
+/// The fast-path inputs of the client, decoded then encoded again for the
+/// target.
+fn inputs(frame: &[u8]) -> Result<Vec<u8>, RdpError> {
+    if !input_header_fits(frame) {
+        return Err(refused("entrées : longueur fast-path incohérente"));
+    }
+    let input: FastPathInput = decode(frame).map_err(|e| refused(format!("entrées : {e}")))?;
+    encode_vec(&input).map_err(|e| refused(format!("entrées : {e}")))
+}
+
 /// The pointer cache the client announced, at most [`POINTER_CACHE`].
 fn pointer_cache(result: &AcceptorResult) -> u16 {
     result
@@ -496,9 +522,7 @@ impl NativeClient {
     ) -> Result<Option<RelayCause>, RdpError> {
         while let Some((action, frame)) = next_frame(&mut self.transport)? {
             if action == Action::FastPath {
-                let input: FastPathInput =
-                    decode(frame.as_slice()).map_err(|e| refused(format!("entrées : {e}")))?;
-                let encoded = encode_vec(&input).map_err(|e| refused(format!("entrées : {e}")))?;
+                let encoded = inputs(&frame)?;
                 if link.inputs.send(encoded).await.is_err() {
                     return Ok(Some(RelayCause::SessionEnded));
                 }
@@ -656,7 +680,7 @@ pub fn fuzz_relay(data: &[u8]) {
             }
             2 => {
                 if body.first().is_some_and(|b| b.trailing_zeros() >= 2) {
-                    let _ = decode::<FastPathInput>(body).map(|i| encode_vec(&i));
+                    let _ = inputs(body);
                 } else if let Ok(ClientFrame::Io(data)) = client_frame(body, 1003) {
                     let _ = NativeClient::io_request(data, &mut RelayEnd::empty());
                 }
@@ -747,6 +771,21 @@ mod tests {
     use ironrdp_egfx::pdu::{CapabilitiesV8Flags, RawCapabilitySet};
 
     use super::*;
+
+    #[test]
+    fn a_fast_path_length_shorter_than_its_header_is_refused() {
+        // Length 1 with one byte of length and an event count byte: the
+        // decoder would subtract past zero.
+        assert!(inputs(&[0x00, 0x01, 0x01]).is_err());
+        assert!(inputs(&[]).is_err());
+        assert!(inputs(&[0x04, 0x80]).is_err());
+        // Longer than the frame.
+        assert!(inputs(&[0x04, 0x10, 0x00]).is_err());
+        // A scancode event, key down of 'A' (0x1e): goes through.
+        let frame = [0x04, 0x04, 0x00, 0x1e];
+        assert!(input_header_fits(&frame));
+        assert!(inputs(&frame).is_ok());
+    }
 
     fn advertise(sets: &[CapabilitySet]) -> CapabilitiesAdvertisePdu {
         CapabilitiesAdvertisePdu(sets.iter().map(RawCapabilitySet::from).collect())
