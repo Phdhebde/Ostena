@@ -65,6 +65,7 @@ packaging/  lab/  tests/  docs/  xtask/
   - annuaires LDAPS : TLS 1.3 à échange classique et certificats RSA, TLS 1.2 en option par source (CFG-P021) ;
   - Kerberos SPNEGO du portail : aes256/aes128-cts-hmac-sha1-96 admis (CFG-P027), RC4 et DES refusés ;
   - driver RDP vers les cibles : TLS 1.2 si la cible n'offre pas TLS 1.3, RSA 2048 à 8192, primitives imposées par Kerberos, NTLM et les licences RDS (RC4, SHA-1), NTLM seulement en Restricted Admin ; ces primitives restent dans `ostena-rdp`, lié au seul agent Windows.
+  - driver VNC vers les cibles (accepté le 2026-12-07, ADR-0029) : authentification VNC (DES) et Apple Remote Desktop (Diffie-Hellman, MD5, AES-128-ECB), déclarées cible par cible et journalisées, VeNCrypt X.509 (TLS 1.3) préféré et sans repli ; primitives dans `ostena_crypto::legacy_vnc` seulement.
 - Secrets dans des types `Secret<…>` (`secrecy` + `zeroize`) : jamais `Debug`/`Display`, jamais convertis en `String`, jamais journalisés.
 - Sécurité par défaut : le comportement par défaut est le plus sûr. Toute option qui l'affaiblit est journalisée et **refusée en mode production** (validation au démarrage). Exemples de refus : vérification de clé hôte SSH non stricte, certificat RDP de la cible non épinglé sans PKI, repli NTLM quand un mot de passe est délégué, grant signé avec un autre algorithme qu'ECDSA P-256 / SHA-256.
 - Contrôle de périmètre (CIDR + épinglage de l'IP résolue + blocage des adresses de métadonnées cloud et locales) appliqué à **tous** les drivers.

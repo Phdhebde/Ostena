@@ -122,7 +122,7 @@ deny = [
     { crate = "aws-lc-sys", wrappers = ["aws-lc-rs"], reason = "only reachable through aws-lc-rs" },
     { crate = "rustls", wrappers = ["ostena-crypto", "quinn", "quinn-proto", "tokio-rustls"], reason = "TLS configurations are built by ostena-crypto::tls only; quinn and tokio-rustls only carry them" },
     # HTTPS of the login API (ADR-0015) and the TCP fallback of the tunnel.
-    { crate = "tokio-rustls", wrappers = ["ostena-core", "ostena-cli", "ostena-tunnel", "ostena-radius", "ostena-webproxy"], reason = "HTTPS of the core API (ADR-0015), the TCP fallback of the tunnel (ADR-0008), RadSec towards the RADIUS servers (ADR-0021) and TLS towards the web applications (ADR-0030)" },
+    { crate = "tokio-rustls", wrappers = ["ostena-core", "ostena-cli", "ostena-tunnel", "ostena-radius", "ostena-webproxy", "ostena-rfb"], reason = "HTTPS of the core API (ADR-0015), the TCP fallback of the tunnel (ADR-0008), RadSec towards the RADIUS servers (ADR-0021), TLS towards the web applications (ADR-0030) and VeNCrypt towards the VNC targets (ADR-0029)" },
     { crate = "hyper", wrappers = ["ostena-core", "ostena-cli", "ostena-webproxy", "hyper-util"], reason = "HTTP of the core API (ADR-0015) and of the web application proxy (ADR-0030)" },
     # The database belongs to the core: the session manager and the protocol
     # crates are tested alone (ADR-0011, ADR-0018).
@@ -161,7 +161,7 @@ deny = [
     { crate = "hmac", wrappers = ["hkdf", "ironrdp-pdu", "pbkdf2", "picky", "picky-krb", "rfc6979", "russh", "sqlx-postgres", "ssh-key", "sspi"], reason = "russh and sqlx-postgres exceptions (ADR-0009); HMAC goes through ostena-crypto; RDP exception (ADR-0009)" },
     { crate = "hkdf", wrappers = ["elliptic-curve", "sqlx-postgres"], reason = "russh and sqlx-postgres exceptions (ADR-0009)" },
     { crate = "md5", wrappers = ["russh"], reason = "russh exception (ADR-0009)" },
-    { crate = "md-5", wrappers = ["ironrdp-pdu", "picky", "sqlx-postgres", "sspi"], reason = "sqlx-postgres exception (ADR-0009): MD5 password authentication, never used (peer only, CORE-E003); RDP exception (ADR-0009)" },
+    { crate = "md-5", wrappers = ["ironrdp-pdu", "ostena-crypto", "picky", "sqlx-postgres", "sspi"], reason = "sqlx-postgres exception (ADR-0009): MD5 password authentication, never used (peer only, CORE-E003); RDP exception (ADR-0009); ARD towards the VNC targets, ostena_crypto::legacy_vnc only (ADR-0029, proposed)" },
     { crate = "ml-kem", wrappers = ["russh"], reason = "russh exception (ADR-0009); ML-KEM goes through ostena-crypto" },
     { crate = "pbkdf2", wrappers = ["bcrypt-pbkdf", "picky", "picky-krb", "pkcs5", "russh", "scrypt"], reason = "russh exception (ADR-0009); PBKDF2 goes through ostena-crypto; RDP exception (ADR-0009)" },
     { crate = "scrypt", wrappers = ["pkcs5", "russh"], reason = "russh exception (ADR-0009)" },
@@ -170,7 +170,7 @@ deny = [
     { crate = "blowfish", wrappers = ["bcrypt-pbkdf"], reason = "russh exception (ADR-0009)" },
     # DES and 3DES Kerberos types: never requested by sspi (AES256 then AES128
     # only, RDP-E006), admitted under picky and picky-krb only (ADR-0009).
-    { crate = "des", wrappers = ["picky", "picky-krb"], reason = "outside the frozen list; RDP exception (ADR-0009): Kerberos types never requested" },
+    { crate = "des", wrappers = ["ostena-crypto", "picky", "picky-krb"], reason = "outside the frozen list; RDP exception (ADR-0009): Kerberos types never requested; VNC Authentication towards the VNC targets, ostena_crypto::legacy_vnc only (ADR-0029, proposed)" },
     { crate = "rand", wrappers = ["ironrdp-acceptor", "ironrdp-connector", "num-bigint", "pageant", "picky", "picky-krb", "proptest", "quinn-proto", "russh", "sqlx-postgres", "sspi"], reason = "randomness goes through ostena-crypto::rand; russh, quinn-proto and sqlx-postgres (SCRAM nonce) draw their own, proptest is test only; RDP exception (ADR-0009)" },
     # RDP is the business of ostena-rdp only (ADR-0019). IronRDP and sspi bring
     # their own cryptography: an exception confined to ostena-rdp (ADR-0009,
@@ -201,6 +201,9 @@ deny = [
     { crate = "x25519-dalek", wrappers = ["picky"], reason = "RDP exception (ADR-0009): present, never called" },
     { crate = "rsa", wrappers = ["picky", "sspi", "winscard"], reason = "RDP exception (ADR-0009): present, never called by Ostena" },
     { crate = "crypto-mac", wrappers = ["sspi"], reason = "RDP exception (ADR-0009)" },
+    # Modular exponentiation of the ARD exchange (ostena_crypto::legacy_vnc,
+    # ADR-0029, proposed), and the RSA of the RDP chain.
+    { crate = "crypto-bigint", wrappers = ["crypto-primes", "elliptic-curve", "ostena-crypto", "picky", "picky-asn1-x509", "picky-krb", "primefield", "rfc6979", "rsa", "russh", "sspi", "winscard"], reason = "ARD towards the VNC targets in ostena_crypto::legacy_vnc only (ADR-0029, proposed); otherwise only through the RustCrypto chains of russh and RDP" },
     { crate = "num-bigint", wrappers = ["ironrdp-pdu", "russh"], reason = "raw RSA of the RDS licences (ironrdp-pdu) and russh only (ADR-0009)" },
     # The smart card emulation of sspi, forced by ironrdp-connector (feature
     # scard, upstream note in docs/notes/): linked, never reached (Ostena never
