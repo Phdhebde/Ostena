@@ -2339,6 +2339,8 @@ dependencies = [
  "ostena-recorder",
  "ostena-scope",
  "ostena-session",
+ "picky-asn1-der",
+ "picky-krb",
  "proptest",
  "serde",
  "serde_json",

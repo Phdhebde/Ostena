@@ -194,7 +194,7 @@ deny = [
     { crate = "ironrdp-async", wrappers = ["ironrdp-acceptor"], reason = "only through ironrdp-acceptor (ADR-0028)" },
     { crate = "sspi", wrappers = ["ironrdp-connector", "ostena-rdp"], reason = "CredSSP is ostena-rdp business only (ADR-0019); RDP exception (ADR-0009)" },
     { crate = "picky", wrappers = ["ironrdp-connector", "sspi", "winscard"], reason = "RDP exception (ADR-0009): X.509 and keys of IronRDP and sspi only" },
-    { crate = "picky-krb", wrappers = ["sspi"], reason = "RDP exception (ADR-0009): Kerberos of sspi only" },
+    { crate = "picky-krb", wrappers = ["ostena-rdp", "sspi"], reason = "RDP exception (ADR-0009): Kerberos of sspi only; ostena-rdp parses the SPNEGO NegTokenInit with its types before sspi (picky-krb 0.12.4 panics on some inputs), no cryptography" },
     { crate = "md4", wrappers = ["sspi"], reason = "RDP exception (ADR-0009): NTLM, Restricted Admin towards the targets, and the direct door of the native server against a one-time grant (amendment of 2026-12-07)" },
     { crate = "rc2", wrappers = ["picky"], reason = "RDP exception (ADR-0009): present, never called" },
     { crate = "aes-kw", wrappers = ["picky"], reason = "RDP exception (ADR-0009): present, never called" },
