@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id::text AS \"id!\", user_id::text AS \"user?\", user_group_id::text AS \"user_group?\",\n                  account_id::text AS \"account?\", account_group_id::text AS \"account_group?\",\n                  protocols, effect, functions, max_session_secs, valid_from, valid_until\n           FROM access_rule\n           WHERE revoked_at IS NULL AND (valid_until IS NULL OR valid_until > $1)",
+  "query": "SELECT ar.id::text AS \"id!\",\n                  coalesce('user:' || u.name, 'group:' || ug.name) AS \"subject!\",\n                  coalesce(a.name || '@' || r.name, 'group:' || ag.name) AS \"target!\",\n                  ar.protocols, ar.effect, ar.functions, ar.max_session_secs, ar.valid_until,\n                  s.name AS \"schedule?\", ar.revoked_at IS NOT NULL AS \"revoked!\"\n           FROM access_rule ar\n           LEFT JOIN access_schedule s ON s.id = ar.schedule_id\n           LEFT JOIN app_user u ON u.id = ar.user_id\n           LEFT JOIN user_group ug ON ug.id = ar.user_group_id\n           LEFT JOIN target_account a ON a.id = ar.account_id\n           LEFT JOIN resource r ON r.id = a.resource_id\n           LEFT JOIN account_group ag ON ag.id = ar.account_group_id\n           ORDER BY ar.created_at DESC, ar.id",
   "describe": {
     "columns": [
       {
@@ -11,30 +11,18 @@
       },
       {
         "ordinal": 1,
-        "name": "user?",
+        "name": "subject!",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
         "ordinal": 2,
-        "name": "user_group?",
+        "name": "target!",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
         "ordinal": 3,
-        "name": "account?",
-        "type_info": "Text",
-        "origin": "Expression"
-      },
-      {
-        "ordinal": 4,
-        "name": "account_group?",
-        "type_info": "Text",
-        "origin": "Expression"
-      },
-      {
-        "ordinal": 5,
         "name": "protocols",
         "type_info": "TextArray",
         "origin": {
@@ -45,7 +33,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 4,
         "name": "effect",
         "type_info": "Text",
         "origin": {
@@ -56,7 +44,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 5,
         "name": "functions",
         "type_info": "TextArray",
         "origin": {
@@ -67,7 +55,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 6,
         "name": "max_session_secs",
         "type_info": "Int4",
         "origin": {
@@ -78,18 +66,7 @@
         }
       },
       {
-        "ordinal": 9,
-        "name": "valid_from",
-        "type_info": "Int8",
-        "origin": {
-          "Table": {
-            "table": "access_rule",
-            "name": "valid_from"
-          }
-        }
-      },
-      {
-        "ordinal": 10,
+        "ordinal": 7,
         "name": "valid_until",
         "type_info": "Int8",
         "origin": {
@@ -98,16 +75,29 @@
             "name": "valid_until"
           }
         }
+      },
+      {
+        "ordinal": 8,
+        "name": "schedule?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_schedule",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "revoked!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
-      "Left": [
-        "Int8"
-      ]
+      "Left": []
     },
     "nullable": [
-      null,
-      null,
       null,
       null,
       null,
@@ -115,9 +105,10 @@
       false,
       false,
       true,
+      true,
       false,
-      true
+      null
     ]
   },
-  "hash": "e68eeebca60bb1b0bb016cef794091d548dde3f7119dcf0db3de366933dff469"
+  "hash": "3c809e9db68cc20d0fbca393e5e4d6891f5357ccfe7c908d8a89f118b2b896ac"
 }

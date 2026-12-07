@@ -10,12 +10,15 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
+use jiff::tz::TimeZone;
+
 use crate::decision::{Allowed, Decision, Denied, Request};
 use crate::error::{Code, PolicyError};
 use crate::model::{
-    AccountGroupId, AccountId, Effect, Functions, Protocol, Protocols, Rule, RuleId, Snapshot,
-    Subject, Target, UserGroupId, UserId,
+    AccountGroupId, AccountId, Effect, Functions, Protocol, Protocols, Rule, RuleId, Schedule,
+    ScheduleId, Slot, Snapshot, Subject, Target, UserGroupId, UserId,
 };
+use crate::schedule::{self, MAX_SLOTS};
 
 /// Longest validity of an allowing rule: 366 days, as a right (ADR-0014).
 pub const MAX_ALLOW_SECS: u64 = 366 * 86_400;
@@ -112,6 +115,21 @@ struct CompiledRule {
     effect: Effect,
     valid_from: u64,
     valid_until: u64,
+    /// Index in [`CompiledPolicy::schedules`], or [`NO_SCHEDULE`].
+    schedule: u32,
+}
+
+/// [`CompiledRule::schedule`] of a rule without window.
+const NO_SCHEDULE: u32 = u32::MAX;
+
+/// A window, its zone resolved (ADR-0031).
+#[derive(Debug)]
+struct CompiledSchedule {
+    /// Index in [`CompiledPolicy::zones`].
+    zone: u16,
+    /// The zone of the target, when it has one, replaces `zone`.
+    target_zone: bool,
+    slots: Box<[Slot]>,
 }
 
 /// What a compiled policy holds, for the logs and the audit record of its
@@ -128,6 +146,10 @@ pub struct Stats {
     pub accounts: usize,
     /// Groups of accounts.
     pub account_groups: usize,
+    /// Windows (ADR-0031).
+    pub schedules: usize,
+    /// Time zones in use.
+    pub zones: usize,
 }
 
 /// One version of the policy, compiled; immutable. [`crate::Pdp`] holds the
@@ -156,6 +178,13 @@ pub struct CompiledPolicy {
     rules_of_user: Relation,
     /// Group of users → the rules that name it.
     rules_of_user_group: Relation,
+    /// The windows of the rules (ADR-0031).
+    schedules: Box<[CompiledSchedule]>,
+    /// The time zones the windows and the accounts use, each once.
+    zones: Box<[TimeZone]>,
+    /// Accounts whose resource has a time zone: (account index, zone
+    /// index), sorted by account.
+    account_zones: Box<[(u32, u16)]>,
 }
 
 impl std::fmt::Debug for CompiledPolicy {
@@ -176,6 +205,21 @@ fn bounded(what: &'static str, count: usize) -> Result<(), PolicyError> {
         });
     }
     Ok(())
+}
+
+/// Every list of `snapshot` within [`MAX_ITEMS`].
+fn bounded_lists(snapshot: &Snapshot) -> Result<(), PolicyError> {
+    bounded("règles", snapshot.rules.len())?;
+    bounded(
+        "membres des groupes d'utilisateurs",
+        snapshot.user_groups.len(),
+    )?;
+    bounded(
+        "membres des groupes de comptes",
+        snapshot.account_groups.len(),
+    )?;
+    bounded("fenêtres", snapshot.schedules.len())?;
+    bounded("fuseaux des comptes", snapshot.account_zones.len())
 }
 
 fn validate(rule: &Rule) -> Result<(), PolicyError> {
@@ -201,7 +245,83 @@ fn validate(rule: &Rule) -> Result<(), PolicyError> {
         }
         Effect::Deny | Effect::DenyFunctions(_) => {}
     }
+    if rule.schedule.is_some() && !matches!(rule.effect, Effect::Allow { .. }) {
+        return Err(PolicyError::ScheduleOnRefusal(rule.id));
+    }
     Ok(())
+}
+
+/// The time zones named by the windows and the accounts, each resolved
+/// once in the embedded database.
+#[derive(Default)]
+struct Zones {
+    names: HashMap<String, u16>,
+    zones: Vec<TimeZone>,
+}
+
+impl Zones {
+    fn intern(&mut self, name: &str) -> Result<u16, PolicyError> {
+        if let Some(&index) = self.names.get(name) {
+            return Ok(index);
+        }
+        let zone =
+            schedule::time_zone(name).ok_or_else(|| PolicyError::UnknownZone(name.into()))?;
+        // u16::MAX zones cannot be named: the database has about 600.
+        let index =
+            u16::try_from(self.zones.len()).map_err(|_| PolicyError::UnknownZone(name.into()))?;
+        self.zones.push(zone);
+        self.names.insert(name.to_owned(), index);
+        Ok(index)
+    }
+}
+
+/// The zones of the accounts the policy knows, by account index, sorted;
+/// the other accounts never matter, a decision for them is refused.
+fn compiled_account_zones(
+    named: &[(AccountId, String)],
+    account_ids: &[AccountId],
+    zones: &mut Zones,
+) -> Result<Vec<(u32, u16)>, PolicyError> {
+    let mut account_zones = Vec::new();
+    for (account, name) in named {
+        if let Ok(i) = account_ids.binary_search(account) {
+            let i = u32::try_from(i).unwrap_or(u32::MAX);
+            account_zones.push((i, zones.intern(name)?));
+        }
+    }
+    account_zones.sort_unstable_by_key(|&(a, _)| a);
+    account_zones.dedup_by_key(|&mut (a, _)| a);
+    Ok(account_zones)
+}
+
+/// The windows of `snapshot`, checked, and the index of each identifier.
+fn compiled_schedules(
+    schedules: &[Schedule],
+    zones: &mut Zones,
+) -> Result<(Vec<CompiledSchedule>, HashMap<ScheduleId, u32>), PolicyError> {
+    let mut sorted: Vec<&Schedule> = schedules.iter().collect();
+    sorted.sort_unstable_by_key(|s| s.id);
+    let mut index = HashMap::with_capacity(sorted.len());
+    let mut compiled = Vec::with_capacity(sorted.len());
+    for (i, s) in sorted.into_iter().enumerate() {
+        if s.slots.is_empty()
+            || s.slots.len() > MAX_SLOTS
+            || !s.slots.iter().all(schedule::is_valid_slot)
+        {
+            return Err(PolicyError::Slots(s.id));
+        }
+        // At most MAX_ITEMS schedules: the index fits.
+        let i = u32::try_from(i).unwrap_or(u32::MAX);
+        if index.insert(s.id, i).is_some() {
+            return Err(PolicyError::DuplicateSchedule(s.id));
+        }
+        compiled.push(CompiledSchedule {
+            zone: zones.intern(&s.time_zone)?,
+            target_zone: s.target_zone,
+            slots: s.slots.clone().into_boxed_slice(),
+        });
+    }
+    Ok((compiled, index))
 }
 
 impl CompiledPolicy {
@@ -214,17 +334,11 @@ impl CompiledPolicy {
     /// a session out of `[60 s, 12 h]`, a refusal of no function, or a list
     /// longer than [`MAX_ITEMS`]. Nothing is partly compiled.
     pub fn compile(snapshot: &Snapshot) -> Result<Self, PolicyError> {
-        bounded("règles", snapshot.rules.len())?;
-        bounded(
-            "membres des groupes d'utilisateurs",
-            snapshot.user_groups.len(),
-        )?;
-        bounded(
-            "membres des groupes de comptes",
-            snapshot.account_groups.len(),
-        )?;
+        bounded_lists(snapshot)?;
 
         let rules = sorted_rules(snapshot)?;
+        let mut zones = Zones::default();
+        let (schedules, schedule_index) = compiled_schedules(&snapshot.schedules, &mut zones)?;
 
         let mut users = Interner::<UserId>::new();
         let mut user_groups = Interner::<UserGroupId>::new();
@@ -274,6 +388,12 @@ impl CompiledPolicy {
                     CompiledTarget::Group(g)
                 }
             };
+            let schedule = match rule.schedule {
+                None => NO_SCHEDULE,
+                Some(id) => *schedule_index
+                    .get(&id)
+                    .ok_or(PolicyError::UnknownSchedule(rule.id))?,
+            };
             compiled.push(CompiledRule {
                 id: rule.id,
                 subject,
@@ -282,6 +402,7 @@ impl CompiledPolicy {
                 effect: rule.effect,
                 valid_from: rule.valid_from,
                 valid_until: rule.valid_until,
+                schedule,
             });
         }
 
@@ -298,6 +419,8 @@ impl CompiledPolicy {
             }
         }
         let members: Vec<(u32, u32)> = account_pairs.iter().map(|&(a, g)| (g, a)).collect();
+        let account_zones =
+            compiled_account_zones(&snapshot.account_zones, &account_ids, &mut zones)?;
         Ok(Self {
             version: snapshot.version,
             groups_of_user: Relation::build(users.len(), user_pairs),
@@ -312,6 +435,9 @@ impl CompiledPolicy {
             user_group_count,
             account_group_count,
             rules: compiled.into_boxed_slice(),
+            schedules: schedules.into_boxed_slice(),
+            zones: zones.zones.into_boxed_slice(),
+            account_zones: account_zones.into_boxed_slice(),
         })
     }
 
@@ -328,7 +454,67 @@ impl CompiledPolicy {
             user_groups: self.user_group_count,
             accounts: self.account_ids.len(),
             account_groups: self.account_group_count,
+            schedules: self.schedules.len(),
+            zones: self.zones.len(),
         }
+    }
+
+    /// The allowing `rule`, with `functions` and sessions of
+    /// `max_session_secs`, as a candidate for `request` on the account of
+    /// index `account`; `None` when its window is closed. A window is
+    /// looked at most one longest session ahead: beyond, it changes nothing
+    /// to the session.
+    fn candidate<'a>(
+        &self,
+        rule: &'a CompiledRule,
+        (functions, max_session_secs): (Functions, u32),
+        account: u32,
+        request: &Request,
+    ) -> Option<Candidate<'a>> {
+        let horizon = rule
+            .valid_until
+            .min(request.now.saturating_add(u64::from(MAX_SESSION_SECS)));
+        let window_until = self.window(rule, account, request.now, horizon).ok()?;
+        Some(Candidate {
+            rule,
+            functions: functions.for_protocol(request.protocol),
+            max_session_secs,
+            until: window_until.unwrap_or(rule.valid_until),
+            window_until,
+        })
+    }
+
+    /// When `rule` has a window: the end of the window open at `now` for
+    /// the account of index `account`, at most `horizon`; `Err(())` when it
+    /// is closed. `Ok(None)`: no window.
+    fn window(
+        &self,
+        rule: &CompiledRule,
+        account: u32,
+        now: u64,
+        horizon: u64,
+    ) -> Result<Option<u64>, ()> {
+        if rule.schedule == NO_SCHEDULE {
+            return Ok(None);
+        }
+        let Some(schedule) = self.schedules.get(rule.schedule as usize) else {
+            return Err(());
+        };
+        let zone = if schedule.target_zone {
+            self.account_zones
+                .binary_search_by_key(&account, |&(a, _)| a)
+                .ok()
+                .and_then(|i| self.account_zones.get(i))
+                .map_or(schedule.zone, |&(_, z)| z)
+        } else {
+            schedule.zone
+        };
+        let Some(tz) = self.zones.get(usize::from(zone)) else {
+            return Err(());
+        };
+        schedule::open_until(tz, &schedule.slots, now, horizon)
+            .map(Some)
+            .ok_or(())
     }
 
     /// The index of `account`: its position among the sorted accounts.
@@ -364,7 +550,8 @@ impl CompiledPolicy {
         let mut deny: Option<RuleId> = None;
         let mut taken = Functions::NONE;
         let mut restricted_by: Option<RuleId> = None;
-        let mut best: Option<(&CompiledRule, Functions, u32)> = None;
+        let mut closed: Option<RuleId> = None;
+        let mut best: Option<Candidate<'_>> = None;
 
         let direct = self.rules_of_account.get(account);
         let via_groups = self
@@ -404,24 +591,40 @@ impl CompiledPolicy {
                 Effect::Allow {
                     functions,
                     max_session_secs,
-                } => {
-                    let functions = functions.for_protocol(request.protocol);
-                    if best.is_none_or(|b| better(rule, functions, max_session_secs, b, wanted)) {
-                        best = Some((rule, functions, max_session_secs));
+                } => match self.candidate(rule, (functions, max_session_secs), account, request) {
+                    Some(candidate) => {
+                        if best.is_none_or(|b| better(&candidate, &b, wanted)) {
+                            best = Some(candidate);
+                        }
                     }
-                }
+                    None => {
+                        if closed.is_none_or(|c| rule.id < c) {
+                            closed = Some(rule.id);
+                        }
+                    }
+                },
             }
         }
 
         if deny.is_some() {
             return self.denied(Code::DeniedByRule, deny);
         }
-        let Some((rule, functions, max_session_secs)) = best else {
-            return self.denied(Code::NoRule, None);
+        let Some(Candidate {
+            rule,
+            functions,
+            max_session_secs,
+            until,
+            window_until,
+        }) = best
+        else {
+            return match closed {
+                Some(_) => self.denied(Code::OutsideWindow, closed),
+                None => self.denied(Code::NoRule, None),
+            };
         };
         // Taking functions away may leave a one-way SSH transfer: dropped too.
         let granted = functions.difference(taken).for_protocol(request.protocol);
-        let remaining = rule.valid_until - request.now;
+        let remaining = until.saturating_sub(request.now);
         Decision::Allow(Allowed {
             version: self.version,
             rule: rule.id,
@@ -435,6 +638,7 @@ impl CompiledPolicy {
             max_session_secs: u32::try_from(remaining)
                 .map_or(max_session_secs, |r| r.min(max_session_secs)),
             valid_until: rule.valid_until,
+            window_until,
         })
     }
 
@@ -567,25 +771,31 @@ fn renumbered(pairs: Vec<(u32, u32)>, renumber: &[u32]) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// Whether `rule` beats the current best allowing rule.
-fn better(
-    rule: &CompiledRule,
+/// An allowing rule that applies now.
+#[derive(Clone, Copy)]
+struct Candidate<'a> {
+    rule: &'a CompiledRule,
+    /// Its functions, for the protocol.
     functions: Functions,
     max_session_secs: u32,
-    (best, best_functions, best_session): (&CompiledRule, Functions, u32),
-    wanted: Functions,
-) -> bool {
-    let key = (
-        functions.contains(wanted),
-        rule.valid_until,
-        max_session_secs,
-        std::cmp::Reverse(rule.id),
-    );
-    let best_key = (
-        best_functions.contains(wanted),
-        best.valid_until,
-        best_session,
-        std::cmp::Reverse(best.id),
-    );
-    key > best_key
+    /// When it stops allowing: the end of its window open now, else the
+    /// end of its validity.
+    until: u64,
+    /// The end of its window open now, if it has one.
+    window_until: Option<u64>,
+}
+
+/// Whether `candidate` beats the current best allowing rule: every
+/// function wanted, then the latest end (of the window open now, or of the
+/// validity), then the longest session, then the smallest identifier.
+fn better(candidate: &Candidate<'_>, best: &Candidate<'_>, wanted: Functions) -> bool {
+    let key = |c: &Candidate<'_>| {
+        (
+            c.functions.contains(wanted),
+            c.until,
+            c.max_session_secs,
+            std::cmp::Reverse(c.rule.id),
+        )
+    };
+    key(candidate) > key(best)
 }

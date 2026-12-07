@@ -23,8 +23,8 @@ use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_policy::roles::{self, AdminRole, Separation};
 use ostena_policy::{
     AccountGroupId, AccountId, CompiledPolicy, Decision, Effect, Functions, Installed, Pdp,
-    Protocol, Protocols, Request, Rule, RuleId, Snapshot, Stats, Subject, Target, UserGroupId,
-    UserId,
+    Protocol, Protocols, Request, Rule, RuleId, Schedule, ScheduleId, Slot, Snapshot, Stats,
+    Subject, Target, UserGroupId, UserId, Weekdays,
 };
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
@@ -69,7 +69,8 @@ fn protocols(names: &[String]) -> Protocols {
 
 /// The policy valid at `now` or later and its version, read in one
 /// repeatable-read transaction: the rights neither revoked nor ended, the
-/// access rules likewise, and the members of the groups.
+/// access rules likewise, the members of the groups, the windows and the
+/// time zones of the resources (ADR-0031).
 ///
 /// # Errors
 ///
@@ -109,13 +110,70 @@ pub async fn snapshot(pool: &PgPool, now: u64) -> Result<Snapshot, CoreError> {
         ))
     })
     .collect::<Result<Vec<_>, CoreError>>()?;
+    let schedules = schedules(&mut tx).await?;
+    let account_zones = sqlx::query!(
+        r#"SELECT a.id::text AS "account!", r.time_zone AS "zone!"
+           FROM target_account a JOIN resource r ON r.id = a.resource_id
+           WHERE r.time_zone IS NOT NULL"#
+    )
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|r| Ok((AccountId(id128(uuid(&r.account)?)), r.zone)))
+    .collect::<Result<Vec<_>, CoreError>>()?;
     tx.commit().await?;
     Ok(Snapshot {
         version,
         user_groups,
         account_groups,
         rules,
+        schedules,
+        account_zones,
     })
+}
+
+/// The windows and their ranges (ADR-0031). A range out of the CHECK
+/// constraints is kept as read: the compilation refuses it (`POL-E004`),
+/// never widens it.
+async fn schedules(conn: &mut sqlx::PgConnection) -> Result<Vec<Schedule>, CoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT s.id::text AS "id!", s.time_zone, s.target_zone,
+                  coalesce(array_agg(l.days ORDER BY l.position)
+                           FILTER (WHERE l.position IS NOT NULL), '{}') AS "days!",
+                  coalesce(array_agg(l.start_minute ORDER BY l.position)
+                           FILTER (WHERE l.position IS NOT NULL), '{}') AS "starts!",
+                  coalesce(array_agg(l.end_minute ORDER BY l.position)
+                           FILTER (WHERE l.position IS NOT NULL), '{}') AS "ends!"
+           FROM access_schedule s
+           LEFT JOIN access_schedule_slot l ON l.schedule_id = s.id
+           GROUP BY s.id"#
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut schedules = Vec::with_capacity(rows.len());
+    for r in rows {
+        let slots = r
+            .days
+            .iter()
+            .zip(&r.starts)
+            .zip(&r.ends)
+            .map(|((&days, &start), &end)| Slot {
+                days: u8::try_from(days)
+                    .ok()
+                    .and_then(Weekdays::from_bits)
+                    .unwrap_or(Weekdays::NONE),
+                start: u16::try_from(start).unwrap_or(u16::MAX),
+                end: u16::try_from(end).unwrap_or(0),
+            })
+            .collect();
+        schedules.push(Schedule {
+            id: ScheduleId(id128(uuid(&r.id)?)),
+            time_zone: r.time_zone,
+            target_zone: r.target_zone,
+            slots,
+        });
+    }
+    Ok(schedules)
 }
 
 /// The rights valid at `now` or later, as rules.
@@ -153,6 +211,7 @@ async fn rights(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rule>, Co
             },
             valid_from,
             valid_until,
+            schedule: None,
         });
     }
     Ok(rules)
@@ -164,7 +223,8 @@ async fn access_rules(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rul
     let rows = sqlx::query!(
         r#"SELECT id::text AS "id!", user_id::text AS "user?", user_group_id::text AS "user_group?",
                   account_id::text AS "account?", account_group_id::text AS "account_group?",
-                  protocols, effect, functions, max_session_secs, valid_from, valid_until
+                  protocols, effect, functions, max_session_secs, valid_from, valid_until,
+                  schedule_id::text AS "schedule?"
            FROM access_rule
            WHERE revoked_at IS NULL AND (valid_until IS NULL OR valid_until > $1)"#,
         crate::store::i64_of(now),
@@ -207,6 +267,10 @@ async fn access_rules(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rul
             None => u64::MAX,
             Some(until) => u64::try_from(until).unwrap_or(0),
         };
+        let schedule = match &r.schedule {
+            Some(s) => Some(ScheduleId(id128(uuid(s)?))),
+            None => None,
+        };
         rules.push(Rule {
             id: RuleId(id128(uuid(&r.id)?)),
             subject,
@@ -215,6 +279,7 @@ async fn access_rules(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rul
             effect,
             valid_from,
             valid_until,
+            schedule,
         });
     }
     Ok(rules)
