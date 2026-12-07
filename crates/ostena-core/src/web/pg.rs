@@ -681,6 +681,7 @@ impl WebBackend for PgWebBackend {
         session: &SessionRecord,
         grant: &str,
         peer: SocketAddr,
+        web_app: bool,
     ) -> Result<GatewayStream, WebError> {
         let Some(web) = &self.access else {
             return Err(gateway_refused(access::NO_AGENT));
@@ -707,13 +708,19 @@ impl WebBackend for PgWebBackend {
         // Watched before the grant is presented: a revocation in between
         // still cuts the session.
         let cut = web.relays.watch(session.login_session);
-        let presented =
-            match access::present_web_grant(self.auth.pool(), &web.grants, &by, grant, unix_now())
-                .await
-            {
-                Ok(presented) => presented,
-                Err(refusal) => return Err(refuse(refusal)),
-            };
+        let presented = match access::present_web_grant(
+            self.auth.pool(),
+            &web.grants,
+            &by,
+            grant,
+            web_app,
+            unix_now(),
+        )
+        .await
+        {
+            Ok(presented) => presented,
+            Err(refusal) => return Err(refuse(refusal)),
+        };
         self.auth.recorder().critical(&[presented.appended]);
         // The agent chosen at issue, or another agent of the group.
         let tunnel = web
@@ -731,7 +738,8 @@ impl WebBackend for PgWebBackend {
                 pdp_version: None,
             }));
         };
-        match gateway::open_stream(&tunnel, presented.jti, grant).await {
+        let opened = gateway::open_stream(&tunnel, presented.jti, grant).await;
+        match opened {
             Ok(StreamOpening::Opened(id, channel)) => {
                 tracing::info!(
                     event = "gateway.opened",
@@ -745,7 +753,9 @@ impl WebBackend for PgWebBackend {
                     jti: presented.jti,
                     agent,
                     channel,
+                    tunnel,
                     cut,
+                    site: presented.site,
                 })
             }
             Ok(StreamOpening::Refused(code)) => {
@@ -798,6 +808,28 @@ impl WebBackend for PgWebBackend {
             ended.code.unwrap_or(ended.reason),
             ended.from_browser,
             ended.to_browser,
+        ));
+    }
+
+    fn web_app_launched(&self, app: &super::apps::AppSession, host: &str, peer: SocketAddr) {
+        let client = peer.to_string();
+        let by = access::Presenter {
+            subject: app.user,
+            login_session: app.login_session,
+            client_address: &client,
+        };
+        tracing::info!(
+            event = "web_app.launched",
+            login_session = %app.login_session,
+            session = %app.session,
+            host,
+            "application web ouverte"
+        );
+        self.auth.recorder().emit(access::web_app_launched_event(
+            &by,
+            app.session,
+            app.jti,
+            host,
         ));
     }
 
@@ -927,6 +959,7 @@ impl WebBackend for PgWebBackend {
             protocol: match request.protocol {
                 AccessProtocol::Ssh => Protocol::Ssh,
                 AccessProtocol::Rdp => Protocol::Rdp,
+                AccessProtocol::Web => Protocol::Web,
             },
             desktop: request.desktop,
             client_address: peer.to_string(),
@@ -977,6 +1010,7 @@ impl WebBackend for PgWebBackend {
                     protocol: request.protocol,
                     expires_at: issued.content.expires_at,
                     max_session_secs: issued.content.claims.max_session_secs,
+                    launch: None,
                 })
             }
             Err(refusal) => {

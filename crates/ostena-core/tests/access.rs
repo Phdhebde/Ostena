@@ -202,6 +202,7 @@ impl Fixture {
             GROUP,
             7,
             grant,
+            None,
             now(),
         )
         .await
@@ -346,6 +347,7 @@ fn a_grant_opens_one_session_once() {
             account,
             target_p256_public,
             rdp,
+            web,
         } = &opened.params
         else {
             panic!("pas des paramètres de session");
@@ -354,6 +356,7 @@ fn a_grant_opens_one_session_once() {
         assert_eq!(*request_id, 7);
         assert_eq!(session_id, &opened.session.to_string());
         assert_eq!(*rdp, None);
+        assert_eq!(*web, None);
         assert_eq!(*protocol, SessionProtocol::Ssh);
         assert_eq!((host.as_str(), *port), ("10.20.0.5", 22));
         assert_eq!(*max_session_secs, 3600);
@@ -399,6 +402,7 @@ fn a_grant_opens_one_session_once() {
             OTHER_GROUP,
             1,
             &issued.grant,
+            None,
             now(),
         )
         .await
@@ -822,6 +826,7 @@ fn revocations_reach_the_agent_that_consumed_the_grant() {
             GROUP,
             1,
             &issued.grant,
+            None,
             now(),
         )
         .await
@@ -1529,6 +1534,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                 group: "lab",
                 ssh_host_key: None,
                 rdp: Some(&rdp),
+                web: None,
             },
         )
         .await
@@ -1545,6 +1551,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                     group: "lab",
                     ssh_host_key: None,
                     rdp: None,
+                    web: None,
                 },
             )
             .await
@@ -1664,6 +1671,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                 client_address: "192.0.2.7:443",
             },
             &issued.grant,
+            false,
             now(),
         )
         .await

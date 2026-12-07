@@ -22,14 +22,14 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
-use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode};
+use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode, WebMode};
 use ostena_common::api::web::Desktop;
 use ostena_grant::{
     Binding, Claims, GatewayGroupId, Grant, Protocol, ResourceId, Rights, SignedGrant, SubjectId,
     Verifier,
 };
 use ostena_tunnel::Uuid;
-use ostena_tunnel::control::{CoreMessage, RdpTargetParams, SessionProtocol};
+use ostena_tunnel::control::{CoreMessage, RdpTargetParams, SessionProtocol, WebTargetParams};
 use sqlx::PgPool;
 
 use crate::audit::{self, Appended, Tx};
@@ -113,6 +113,9 @@ pub fn label(code: &str) -> &'static str {
         POLICY_DENIED => "accès interdit par une règle",
         POLICY_UNAVAILABLE => "politique d'accès indisponible",
         OUTSIDE_WINDOW => "hors de la fenêtre horaire autorisée",
+        WEB_NOT_CONFIGURED => "ressource non servie comme application web",
+        WEB_ISOLATED => "application web en mode isolé : non disponible dans cette version",
+        NO_APPS_DOMAIN => "domaine des applications web non configuré (core.web.apps_domain)",
         _ => "accès refusé",
     }
 }
@@ -163,6 +166,53 @@ pub const HOST_KEY_MISSING: &str = "INV-E004";
 pub const NO_HOST_NAME: &str = "INV-E005";
 /// `INV-E006`: the resource has no RDP settings (ADR-0019).
 pub const RDP_NOT_CONFIGURED: &str = "INV-E006";
+/// `INV-E007`: the resource is not a web application (ADR-0030).
+pub const WEB_NOT_CONFIGURED: &str = "INV-E007";
+/// `INV-E008`: the web application asks for the isolated browser (mode 3),
+/// which does not exist yet (ADR-0030).
+pub const WEB_ISOLATED: &str = "INV-E008";
+/// `GTW-E007`: no domain of the web applications (`core.web.apps_domain`).
+pub const NO_APPS_DOMAIN: &str = "GTW-E007";
+
+/// The public side of the web applications: `core.web.apps_domain` and the
+/// port of the portal origin (ADR-0030, section 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppsSite {
+    /// The domain of the web applications.
+    pub domain: String,
+    /// The port of the public origins.
+    pub port: u16,
+}
+
+impl AppsSite {
+    /// The public side of `web`: `None` without `apps_domain`. The port is
+    /// the one of the portal origin, 443 by default.
+    pub fn of(web: &ostena_common::config::CoreWebConfig) -> Option<Self> {
+        let domain = web.apps_domain.as_ref()?.to_ascii_lowercase();
+        let authority = web.origin.strip_prefix("https://").unwrap_or(&web.origin);
+        let port = authority
+            .rsplit_once(':')
+            .and_then(|(_, p)| p.parse::<u16>().ok())
+            .unwrap_or(443);
+        Some(Self { domain, port })
+    }
+}
+
+/// The label of the public origin of a web session: 26 characters of the
+/// base32 alphabet, lower case, 130 random bits (ADR-0030, section 3).
+///
+/// # Errors
+///
+/// [`Refusal`] `CORE-E006` if the random generator fails.
+pub fn new_site_label() -> Result<String, Refusal> {
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let mut bytes = [0u8; 26];
+    ostena_crypto::rand::fill(&mut bytes).map_err(|e| Refusal::new("CORE-E006", e.to_string()))?;
+    Ok(bytes
+        .iter()
+        .map(|b| char::from(ALPHABET[usize::from(b & 31)]))
+        .collect())
+}
 
 /// What an agent asks for a native SSH user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,6 +294,8 @@ pub enum Target {
         /// Uncompressed SEC1 point.
         host_p256_public: [u8; 65],
     },
+    /// A web application (ADR-0030).
+    Web(crate::inventory::WebSettings),
     /// RDP (ADR-0019).
     Rdp {
         /// DNS name of the target.
@@ -322,7 +374,7 @@ async fn allowed(
     let Some(r) = sqlx::query!(
         r#"SELECT id::text AS "id!", gateway_group::text AS "group!", host, port,
                   ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,
-                  rdp_mode
+                  rdp_mode, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths
            FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE"#,
         resource,
     )
@@ -359,6 +411,13 @@ async fn allowed(
             certificate_sha256: r.rdp_certificate_sha256,
             mode: r.rdp_mode,
         },
+        crate::inventory::WebSettings::stored(
+            r.web_origins,
+            r.web_spki_sha256,
+            r.web_mode.as_deref(),
+            r.web_tls12,
+            r.web_paths,
+        ),
     )?;
     let Some(account_id) = sqlx::query_scalar!(
         r#"SELECT id::text AS "id!" FROM target_account
@@ -419,14 +478,16 @@ struct TargetRdp {
 }
 
 /// The port and what the agent needs of `resource` for `protocol`: the
-/// pinned SSH host key (`INV-E004` without), or the RDP settings
-/// (`INV-E006` without).
+/// pinned SSH host key (`INV-E004` without), the RDP settings (`INV-E006`
+/// without), or the settings of a web application in proxy mode
+/// (`INV-E007` without, `INV-E008` for the isolated browser).
 fn target_of(
     protocol: AccessProtocol,
     resource: &str,
     port: i32,
     ssh_host_p256_public: Option<Vec<u8>>,
     rdp: TargetRdp,
+    web: Option<crate::inventory::WebSettings>,
 ) -> Result<(i32, Target), Refusal> {
     match protocol {
         AccessProtocol::Ssh => {
@@ -459,7 +520,27 @@ fn target_of(
                 },
             ))
         }
-        AccessProtocol::Vnc | AccessProtocol::Web => Err(Refusal::new(
+        AccessProtocol::Web => match web {
+            None => Err(Refusal::new(
+                WEB_NOT_CONFIGURED,
+                format!("« {resource} » n'est pas une application web"),
+            )),
+            Some(w) if w.mode == WebMode::Isolated => Err(Refusal::new(
+                WEB_ISOLATED,
+                format!(
+                    "« {resource} » demande le navigateur isolé (mode 3), absent de cette version"
+                ),
+            )),
+            Some(w) => {
+                let port = w
+                    .origins
+                    .first()
+                    .and_then(|o| ostena_webproxy::AppOrigin::parse(o).ok())
+                    .map_or(443, |o| i32::from(o.port()));
+                Ok((port, Target::Web(w)))
+            }
+        },
+        AccessProtocol::Vnc => Err(Refusal::new(
             GRANT_UNKNOWN,
             format!("protocole {} non servi", protocol.as_str()),
         )),
@@ -880,7 +961,7 @@ pub struct WebRequest {
     pub account: String,
     /// Resource name.
     pub resource: String,
-    /// The protocol: SSH, or RDP (ADR-0019).
+    /// The protocol: SSH, RDP (ADR-0019) or web (ADR-0030).
     pub protocol: AccessProtocol,
     /// RDP: the size of the desktop of the portal.
     pub desktop: Option<Desktop>,
@@ -910,6 +991,22 @@ pub struct WebIssued {
     pub agent: Uuid,
     /// The audit record, for the head signer.
     pub appended: Appended,
+    /// Web: the label of the public origin of the session, and its
+    /// number of origins.
+    pub site: Option<(String, usize)>,
+}
+
+/// The rights a web session may carry: upload, download, write (ADR-0030).
+const WEB_RIGHTS: Rights = Rights::FILE_UPLOAD
+    .with(Rights::FILE_DOWNLOAD)
+    .with(Rights::WEB_WRITE);
+
+/// Only the bits of `rights` that are in `mask`.
+const fn masked(rights: Rights, mask: Rights) -> Rights {
+    match Rights::from_bits(rights.bits() & mask.bits()) {
+        Some(r) => r,
+        None => Rights::NONE,
+    }
 }
 
 fn web_event(kind: EventKind, outcome: Outcome, request: &WebRequest) -> Event {
@@ -931,6 +1028,32 @@ pub fn web_refused_event(request: &WebRequest, refusal: &Refusal) -> Event {
     match refusal.pdp_version {
         Some(version) => event.u64(field::PDP_VERSION, version),
         None => event,
+    }
+}
+
+/// The functions a portal access asks for: every function of a web
+/// application for a web session; the others carry no function beyond
+/// the session yet.
+fn wanted_functions(protocol: AccessProtocol) -> Functions {
+    if protocol == AccessProtocol::Web {
+        Functions::NONE
+            .with(Function::Upload)
+            .with(Function::Download)
+            .with(Function::Write)
+    } else {
+        Functions::NONE
+    }
+}
+
+/// RDP: the size of the desktop is part of the grant (ADR-0019).
+fn desktop_of(request: &WebRequest) -> Result<Option<Desktop>, Refusal> {
+    match (request.protocol, request.desktop) {
+        (AccessProtocol::Rdp, Some(d)) => Ok(Some(d)),
+        (AccessProtocol::Rdp, None) => Err(Refusal::new(
+            GRANT_UNKNOWN,
+            "taille du bureau absente d'une demande RDP".to_owned(),
+        )),
+        _ => Ok(None),
     }
 }
 
@@ -970,22 +1093,20 @@ pub async fn web_grant(
         &request.account,
         None,
         request.protocol,
-        // The browser gateway carries no function beyond the session yet.
-        Functions::NONE,
+        wanted_functions(request.protocol),
         now,
     )
     .await?;
-    // RDP: the size of the desktop is part of the grant (ADR-0019).
-    let desktop = match (request.protocol, request.desktop) {
-        (AccessProtocol::Rdp, Some(d)) => Some(d),
-        (AccessProtocol::Rdp, None) => {
-            return Err(Refusal::new(
-                GRANT_UNKNOWN,
-                "taille du bureau absente d'une demande RDP".to_owned(),
-            ));
-        }
-        _ => None,
+    // Web: the functions the rule grants, and the label of the public
+    // origin (ADR-0030).
+    let (rights, site) = match &allowed.target {
+        Target::Web(w) => (
+            masked(allowed.functions.rights(), WEB_RIGHTS),
+            Some((new_site_label()?, w.origins.len())),
+        ),
+        _ => (Rights::NONE, None),
     };
+    let desktop = desktop_of(request)?;
     let group = allowed.group;
     let agent = pick(group).ok_or_else(|| {
         Refusal::new(
@@ -1002,7 +1123,7 @@ pub async fn web_grant(
         resource: ResourceId::from_bytes(allowed.resource.to_bytes()),
         audience: GatewayGroupId::from_bytes(group.to_bytes()),
         protocol: grant_protocol(request.protocol),
-        rights: Rights::NONE,
+        rights,
         max_session_secs,
         binding: Binding::of(request.login_session.to_bytes(), &request.account),
     };
@@ -1014,9 +1135,10 @@ pub async fn web_grant(
         "INSERT INTO access_grant (jti, login_session_id, right_id, agent_id, gateway_group,
                                    resource_id, account, protocol, max_session_secs,
                                    issued_at, expires_at, channel, rule_id,
-                                   desktop_width, desktop_height)
+                                   desktop_width, desktop_height, rights, web_token)
          VALUES ($1, $2::text::uuid, $3::text::uuid, $4::text::uuid, $5::text::uuid,
-                 $6::text::uuid, $7, $8, $9, $10, $11, 'web', $12::text::uuid, $13, $14)",
+                 $6::text::uuid, $7, $8, $9, $10, $11, 'web', $12::text::uuid, $13, $14,
+                 $15, $16)",
         &content.jti.to_bytes()[..],
         request.login_session.to_string(),
         allowed.right.map(|r| r.to_string()),
@@ -1031,10 +1153,13 @@ pub async fn web_grant(
         allowed.right.is_none().then(|| allowed.rule.to_string()),
         desktop.map(|d| i32::from(d.width)),
         desktop.map(|d| i32::from(d.height)),
+        i32::try_from(rights.bits()).unwrap_or(0),
+        site.as_ref().map(|s| s.0.as_str()),
     )
     .execute(&mut *tx)
     .await?;
     let event = web_event(EventKind::AccessWebGranted, Outcome::Success, request)
+        .text(field::FUNCTIONS, functions_of(rights).label())
         .bytes(field::JTI, content.jti.to_bytes())
         .uuid(field::RESOURCE_ID, allowed.resource.to_bytes())
         .uuid(field::GROUP_ID, group.to_bytes())
@@ -1052,6 +1177,7 @@ pub async fn web_grant(
         content,
         agent,
         appended,
+        site,
     })
 }
 
@@ -1066,6 +1192,9 @@ pub struct Presented {
     pub agent: Uuid,
     /// The `gateway.opened` record, for the head signer.
     pub appended: Appended,
+    /// Web (ADR-0030): the label of the public origin of the session and
+    /// the number of origins of the application.
+    pub site: Option<(String, usize)>,
 }
 
 /// Who presents a grant on the gateway.
@@ -1111,6 +1240,15 @@ pub fn gateway_closed_event(
         .u64(field::BYTES_FROM_TARGET, bytes_to_browser)
 }
 
+/// The `web_app.launched` record: `host`, a public host of the web
+/// application session `session`, opened by its user (ADR-0030).
+pub fn web_app_launched_event(by: &Presenter<'_>, session: Uuid, jti: Uuid, host: &str) -> Event {
+    gateway_event(EventKind::WebAppLaunched, Outcome::Success, by)
+        .uuid(field::ACCESS_SESSION, session.to_bytes())
+        .bytes(field::JTI, jti.to_bytes())
+        .text(field::WEB_HOST, truncate(host))
+}
+
 /// Checks a grant presented on the gateway (ADR-0020, § 4) and marks it
 /// presented, atomically: its ECDSA signature for the group it names, then
 /// its row, which must be of channel `web`, issued for this login session,
@@ -1126,6 +1264,7 @@ pub async fn present_web_grant(
     authority: &GrantAuthority,
     by: &Presenter<'_>,
     grant: &str,
+    web_app: bool,
     now: u64,
 ) -> Result<Presented, Refusal> {
     let refused = |reason: String| Refusal::new(GATEWAY_GRANT, reason);
@@ -1137,13 +1276,17 @@ pub async fn present_web_grant(
     let jti = Uuid::from_bytes(checked.jti.to_bytes());
     let mut tx = pool.begin().await?;
     let row = sqlx::query!(
-        r#"UPDATE access_grant SET presented_at = $3
+        r#"UPDATE access_grant g SET presented_at = $3
            WHERE jti = $1 AND channel = 'web' AND login_session_id = $2::text::uuid
              AND presented_at IS NULL AND consumed_at IS NULL AND expires_at > $3
-           RETURNING agent_id::text AS "agent!""#,
+             AND (protocol = 'web') = $4
+           RETURNING agent_id::text AS "agent!", web_token,
+                     (SELECT cardinality(r.web_origins) FROM resource r
+                      WHERE r.id = g.resource_id) AS origins"#,
         &jti.to_bytes()[..],
         by.login_session.to_string(),
         i64_of(now),
+        web_app,
     )
     .fetch_optional(&mut *tx)
     .await?;
@@ -1153,6 +1296,15 @@ pub async fn present_web_grant(
         )));
     };
     let agent = uuid(&row.agent)?;
+    let site = match (web_app, row.web_token, row.origins) {
+        (false, _, _) => None,
+        (true, Some(site), Some(n)) if n > 0 => Some((site, usize::try_from(n).unwrap_or(1))),
+        (true, _, _) => {
+            return Err(refused(format!(
+                "grant {jti} : application web sans origine publique"
+            )));
+        }
+    };
     let event = gateway_event(EventKind::GatewayOpened, Outcome::Success, by)
         .bytes(field::JTI, jti.to_bytes())
         .uuid(field::GROUP_ID, group.to_bytes())
@@ -1167,6 +1319,7 @@ pub async fn present_web_grant(
         group,
         agent,
         appended,
+        site,
     })
 }
 
@@ -1240,6 +1393,7 @@ fn unused_grant(
     match AccessProtocol::parse(protocol) {
         Some(AccessProtocol::Ssh) => Ok(AccessProtocol::Ssh),
         Some(AccessProtocol::Rdp) if web => Ok(AccessProtocol::Rdp),
+        Some(AccessProtocol::Web) if web => Ok(AccessProtocol::Web),
         _ => Err(Refusal::new(
             GRANT_UNKNOWN,
             format!("grant {} d'un protocole non servi", checked.jti),
@@ -1264,12 +1418,20 @@ fn keeps_functions(allowed: Allowed, checked: &Grant) -> Result<Allowed, Refusal
     ))
 }
 
-/// The functions whose rights `rights` carries in full.
+/// The functions whose rights `rights` carries in full; `transfer` stands
+/// for `upload` and `download` together.
 fn functions_of(rights: Rights) -> Functions {
-    Function::ALL
+    let set = Function::ALL
         .into_iter()
         .filter(|f| rights.contains(f.rights()))
-        .fold(Functions::NONE, Functions::with)
+        .fold(Functions::NONE, Functions::with);
+    if set.contains(Function::Transfer) {
+        set.iter()
+            .filter(|f| !matches!(f, Function::Upload | Function::Download))
+            .fold(Functions::NONE, Functions::with)
+    } else {
+        set
+    }
 }
 
 /// The longest session allowed: the smallest of `limits` and of
@@ -1315,6 +1477,27 @@ fn presented_if_web(unpresented: bool, checked: &Grant) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Web (ADR-0030): the label of the public origin of the grant and the
+/// public side of the core, both required.
+fn web_site(
+    target: &Target,
+    token: Option<String>,
+    apps: Option<&AppsSite>,
+    checked: &Grant,
+) -> Result<Option<(String, AppsSite)>, Refusal> {
+    match (target, token, apps) {
+        (Target::Web(_), Some(site), Some(apps)) => Ok(Some((site, apps.clone()))),
+        (Target::Web(_), _, _) => Err(Refusal::new(
+            NO_APPS_DOMAIN,
+            format!(
+                "grant {} : application web sans domaine des applications",
+                checked.jti
+            ),
+        )),
+        _ => Ok(None),
+    }
+}
+
 /// Opens the session of `grant` presented by `agent` of `group` at `now`:
 /// verified with the keys of the core, its jti consumed once for the whole
 /// group, its login session, user, resource and account checked again, and
@@ -1338,6 +1521,7 @@ pub async fn open_session(
     group: Uuid,
     request_id: u64,
     grant: &str,
+    apps: Option<&AppsSite>,
     now: u64,
 ) -> Result<Opened, Refusal> {
     let checked = verify(authority, group, grant, now)?;
@@ -1348,7 +1532,7 @@ pub async fn open_session(
                   resource_id::text AS "resource!", account, protocol, max_session_secs,
                   consumed_at IS NOT NULL AS "consumed!", channel = 'web' AS "web!",
                   (channel = 'web' AND presented_at IS NULL) AS "unpresented!",
-                  desktop_width, desktop_height
+                  desktop_width, desktop_height, web_token
            FROM access_grant WHERE jti = $1 AND gateway_group = $2::text::uuid FOR UPDATE"#,
         &jti[..],
         group.to_string(),
@@ -1391,6 +1575,7 @@ pub async fn open_session(
     )
     .await
     .and_then(|allowed| keeps_functions(allowed, &checked))?;
+    let web = web_site(&allowed.target, row.web_token, apps, &checked)?;
     let session = consume(&mut tx, jti, agent, now).await?;
     // Computed again now: no longer than the grant (its row and its
     // claims), than the right used (its maximum and its end), nor than the
@@ -1439,6 +1624,7 @@ pub async fn open_session(
         max_session_secs,
         row.account,
         (row.desktop_width, row.desktop_height),
+        web,
     );
     Ok(Opened {
         session,
@@ -1448,7 +1634,8 @@ pub async fn open_session(
 }
 
 /// The session parameters of an opened session (ADR-0008): the pinned host
-/// key for SSH, the RDP part for RDP (ADR-0019).
+/// key for SSH, the RDP part for RDP (ADR-0019), the web part for a web
+/// application (ADR-0030).
 fn session_params(
     request_id: u64,
     session: Uuid,
@@ -1456,8 +1643,54 @@ fn session_params(
     max_session_secs: u32,
     account: String,
     desktop: (Option<i32>, Option<i32>),
+    web: Option<(String, AppsSite)>,
 ) -> CoreMessage {
     match allowed.target {
+        // The agent pins the entry origin of the application; the engine
+        // pins each origin again at its first use.
+        Target::Web(w) => {
+            let entry = w
+                .origins
+                .first()
+                .and_then(|o| ostena_webproxy::AppOrigin::parse(o).ok());
+            let (host, port) = entry.map_or_else(
+                || (allowed.host.clone(), allowed.port),
+                |o| (o.host().to_string(), o.port()),
+            );
+            let (site, apps) = web.unwrap_or_else(|| {
+                (
+                    String::new(),
+                    AppsSite {
+                        domain: String::new(),
+                        port: 443,
+                    },
+                )
+            });
+            CoreMessage::SessionParams {
+                request_id,
+                session_id: session.to_string(),
+                protocol: SessionProtocol::Web,
+                host,
+                port,
+                max_session_secs,
+                account: None,
+                target_p256_public: None,
+                rdp: None,
+                web: Some(
+                    WebTargetParams {
+                        account,
+                        site,
+                        apps_domain: apps.domain,
+                        public_port: apps.port,
+                        origins: w.origins,
+                        spki_sha256: w.spki_sha256.iter().flatten().map(|p| hex(*p)).collect(),
+                        tls12: w.tls12,
+                        paths: w.paths,
+                    }
+                    .to_value(),
+                ),
+            }
+        }
         Target::Ssh { host_p256_public } => CoreMessage::SessionParams {
             request_id,
             session_id: session.to_string(),
@@ -1468,6 +1701,7 @@ fn session_params(
             account: Some(account),
             target_p256_public: Some(URL_SAFE_NO_PAD.encode(host_p256_public)),
             rdp: None,
+            web: None,
         },
         // The account and the target travel in the RDP part, which the
         // driver of the Windows agent reads (ADR-0019); never a secret.
@@ -1495,6 +1729,7 @@ fn session_params(
                 }
                 .to_value(),
             ),
+            web: None,
         },
     }
 }
