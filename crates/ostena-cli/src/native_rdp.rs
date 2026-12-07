@@ -34,7 +34,8 @@ use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use ostena_common::config::{AgentConfig, AgentRdpNativeConfig};
+use ostena_common::config::AgentConfig;
+use ostena_common::config::agent::AgentRdpNativeConfig;
 use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::tls::Identity;
