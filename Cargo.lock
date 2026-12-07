@@ -2148,6 +2148,7 @@ dependencies = [
  "ostena-policy",
  "ostena-rdp",
  "ostena-recorder",
+ "ostena-rfb",
  "ostena-scope",
  "ostena-session",
  "ostena-ssh",

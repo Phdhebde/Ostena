@@ -65,6 +65,7 @@ fn valid_core_messages() -> Vec<CoreMessage> {
             rdp: Some(serde_json::json!({"mode": "restricted_admin", "width": 1280})),
             login_session: None,
             web: None,
+            vnc: None,
         },
         CoreMessage::SessionRefused {
             request_id: 7,
@@ -325,6 +326,7 @@ fn session_params_are_checked() {
         rdp: None,
         login_session: None,
         web: None,
+        vnc: None,
     };
     assert!(params("10.0.0.1", 22, 60, GROUP).validate().is_ok());
     assert!(refused_core(&params("", 22, 60, GROUP)));
@@ -458,6 +460,7 @@ fn ssh_messages_round_trip() {
             rdp: None,
             login_session: None,
             web: None,
+            vnc: None,
         },
     ];
     for m in core {
@@ -619,6 +622,7 @@ fn ssh_session_params_need_account_and_host_key() {
             rdp: None,
             login_session: None,
             web: None,
+            vnc: None,
         };
     assert!(
         params(SessionProtocol::Ssh, Some("root"), Some(point()))
@@ -674,6 +678,7 @@ fn rdp_session_params_are_an_object_for_rdp_only() {
         rdp,
         login_session: None,
         web: None,
+        vnc: None,
     };
     let object = serde_json::json!({"account": "CORP\\admin", "mode": "restricted_admin"});
     assert!(
@@ -714,6 +719,7 @@ fn web_session_params_are_an_object_for_web_only() {
         rdp: None,
         login_session: None,
         web,
+        vnc: None,
     };
     let object = WebTargetParams {
         account: "admin".into(),
@@ -742,6 +748,60 @@ fn web_session_params_are_an_object_for_web_only() {
     assert!(
         serde_json::from_value::<WebTargetParams>(serde_json::json!({"account": "a", "x": 1}))
             .is_err()
+    );
+}
+
+#[test]
+fn vnc_session_params_are_an_object_for_vnc_only() {
+    use ostena_common::api::portal::{VncCredentials, VncLegacy, VncSecurity};
+    let params = |protocol, vnc: Option<serde_json::Value>| CoreMessage::SessionParams {
+        request_id: 1,
+        session_id: GROUP.into(),
+        protocol,
+        host: "kvm01.example.test".into(),
+        port: 5900,
+        max_session_secs: 60,
+        account: None,
+        target_p256_public: None,
+        rdp: None,
+        login_session: Some(GROUP.into()),
+        web: None,
+        vnc,
+    };
+    let object = VncTargetParams {
+        account: "vnc".into(),
+        resource: "kvm01".into(),
+        security: VncSecurity::Legacy,
+        target_name: None,
+        certificate_sha256: None,
+        legacy: vec![VncLegacy::VncAuth],
+        credentials: VncCredentials::Password,
+    }
+    .to_value();
+    assert!(!object.as_object().unwrap().contains_key("target_name"));
+    assert_eq!(object["legacy"], serde_json::json!(["vnc_auth"]));
+    assert!(
+        params(SessionProtocol::Vnc, Some(object.clone()))
+            .validate()
+            .is_ok()
+    );
+    assert!(refused_core(&params(SessionProtocol::Vnc, None)));
+    assert!(refused_core(&params(
+        SessionProtocol::Vnc,
+        Some(serde_json::json!("vnc"))
+    )));
+    assert!(refused_core(&params(
+        SessionProtocol::Rdp,
+        Some(object.clone())
+    )));
+    let back: VncTargetParams = serde_json::from_value(object).unwrap();
+    assert_eq!(back.credentials, VncCredentials::Password);
+    assert!(
+        serde_json::from_value::<VncTargetParams>(serde_json::json!({
+            "account": "a", "resource": "r", "security": "vencrypt",
+            "credentials": "none", "password": "x"
+        }))
+        .is_err()
     );
 }
 

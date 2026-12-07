@@ -1061,6 +1061,7 @@ impl WebBackend for PgWebBackend {
             protocol: match request.protocol {
                 AccessProtocol::Ssh => Protocol::Ssh,
                 AccessProtocol::Rdp => Protocol::Rdp,
+                AccessProtocol::Vnc => Protocol::Vnc,
                 AccessProtocol::Web => Protocol::Web,
             },
             desktop: request.desktop,
@@ -1101,10 +1102,10 @@ impl WebBackend for PgWebBackend {
             Ok(issued) => {
                 self.auth.recorder().critical(&[issued.appended]);
                 tracing::info!(
-                    event = if request.channel == AccessChannel::RdpDirect {
-                        "access.native_granted"
-                    } else {
+                    event = if request.channel == AccessChannel::Web {
                         "access.web_granted"
+                    } else {
+                        "access.native_granted"
                     },
                     login_session = %session.login_session,
                     jti = %issued.content.jti,

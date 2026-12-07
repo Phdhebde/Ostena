@@ -29,7 +29,9 @@ use ostena_grant::{
     Verifier,
 };
 use ostena_tunnel::Uuid;
-use ostena_tunnel::control::{CoreMessage, RdpTargetParams, SessionProtocol, WebTargetParams};
+use ostena_tunnel::control::{
+    CoreMessage, RdpTargetParams, SessionProtocol, VncTargetParams, WebTargetParams,
+};
 use sqlx::PgPool;
 
 use crate::audit::{self, Appended, Tx};
@@ -106,6 +108,7 @@ pub fn label(code: &str) -> &'static str {
         HOST_KEY_MISSING => "clé d'hôte de la cible non épinglée",
         NO_HOST_NAME => "aucun nom d'hôte SSH pour le groupe",
         RDP_NOT_CONFIGURED => "ressource non servie par RDP",
+        VNC_NOT_CONFIGURED => "ressource non servie par VNC",
         RATE_LIMITED => "trop de demandes de cet agent",
         FUNCTIONS_REDUCED => "fonctions du droit réduites depuis le grant",
         NO_AGENT => "aucun agent du groupe joignable",
@@ -166,6 +169,8 @@ pub const HOST_KEY_MISSING: &str = "INV-E004";
 pub const NO_HOST_NAME: &str = "INV-E005";
 /// `INV-E006`: the resource has no RDP settings (ADR-0019).
 pub const RDP_NOT_CONFIGURED: &str = "INV-E006";
+/// `INV-E009`: the resource has no VNC settings (ADR-0029).
+pub const VNC_NOT_CONFIGURED: &str = "INV-E009";
 /// `INV-E007`: the resource is not a web application (ADR-0030).
 pub const WEB_NOT_CONFIGURED: &str = "INV-E007";
 /// `INV-E008`: the web application asks for the isolated browser (mode 3),
@@ -296,6 +301,8 @@ pub enum Target {
     },
     /// A web application (ADR-0030).
     Web(crate::inventory::WebSettings),
+    /// VNC (ADR-0029).
+    Vnc(crate::inventory::VncSettings),
     /// RDP (ADR-0019).
     Rdp {
         /// DNS name of the target.
@@ -358,7 +365,11 @@ impl UserLock {
 /// access policy retains (ADR-0022): among several valid rights, one that
 /// has every function of `wanted` comes first, then the one that lasts
 /// longest.
-#[allow(clippy::too_many_arguments, reason = "one call site per caller")]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one call site per caller; one query, then one column set per protocol"
+)]
 async fn allowed(
     tx: &mut Tx<'_>,
     policies: &Policies,
@@ -374,7 +385,9 @@ async fn allowed(
     let Some(r) = sqlx::query!(
         r#"SELECT id::text AS "id!", gateway_group::text AS "group!", host, port,
                   ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,
-                  rdp_mode, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths
+                  rdp_mode, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
+                  vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,
+                  vnc_legacy, vnc_credentials
            FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE"#,
         resource,
     )
@@ -417,6 +430,14 @@ async fn allowed(
             r.web_mode.as_deref(),
             r.web_tls12,
             r.web_paths,
+        ),
+        crate::inventory::VncSettings::stored(
+            r.vnc_port,
+            r.vnc_security.as_deref(),
+            r.vnc_target_name,
+            r.vnc_certificate_sha256,
+            &r.vnc_legacy,
+            r.vnc_credentials.as_deref(),
         ),
     )?;
     let Some(account_id) = sqlx::query_scalar!(
@@ -479,8 +500,9 @@ struct TargetRdp {
 
 /// The port and what the agent needs of `resource` for `protocol`: the
 /// pinned SSH host key (`INV-E004` without), the RDP settings (`INV-E006`
-/// without), or the settings of a web application in proxy mode
-/// (`INV-E007` without, `INV-E008` for the isolated browser).
+/// without), the VNC settings (`INV-E009` without), or the settings of a
+/// web application in proxy mode (`INV-E007` without, `INV-E008` for the
+/// isolated browser).
 fn target_of(
     protocol: AccessProtocol,
     resource: &str,
@@ -488,6 +510,7 @@ fn target_of(
     ssh_host_p256_public: Option<Vec<u8>>,
     rdp: TargetRdp,
     web: Option<crate::inventory::WebSettings>,
+    vnc: Option<crate::inventory::VncSettings>,
 ) -> Result<(i32, Target), Refusal> {
     match protocol {
         AccessProtocol::Ssh => {
@@ -540,10 +563,13 @@ fn target_of(
                 Ok((port, Target::Web(w)))
             }
         },
-        AccessProtocol::Vnc => Err(Refusal::new(
-            GRANT_UNKNOWN,
-            format!("protocole {} non servi", protocol.as_str()),
-        )),
+        AccessProtocol::Vnc => match vnc {
+            Some(v) => Ok((i32::from(v.port), Target::Vnc(v))),
+            None => Err(Refusal::new(
+                VNC_NOT_CONFIGURED,
+                format!("« {resource} » sans réglages VNC"),
+            )),
+        },
     }
 }
 
@@ -1051,8 +1077,25 @@ fn wanted_functions(protocol: AccessProtocol) -> Functions {
 
 /// The desktop of a grant: part of an RDP grant of the browser gateway
 /// (ADR-0019); none on the direct door, whose native client chooses its own
-/// (ADR-0028), which serves RDP only.
+/// (ADR-0028), which serves RDP only; none for VNC, served on the native
+/// listener only (ADR-0029), which serves VNC only.
 fn desktop_of(request: &WebRequest) -> Result<Option<Desktop>, Refusal> {
+    let vnc_native = request.channel == AccessChannel::VncNative;
+    if vnc_native != (request.protocol == AccessProtocol::Vnc) {
+        return Err(Refusal::new(
+            GRANT_UNKNOWN,
+            "l'écoute VNC native ne sert que VNC, et VNC n'est servi que par elle".to_owned(),
+        ));
+    }
+    if vnc_native {
+        return match request.desktop {
+            None => Ok(None),
+            Some(_) => Err(Refusal::new(
+                GRANT_UNKNOWN,
+                "taille du bureau dans une demande de l'écoute VNC native".to_owned(),
+            )),
+        };
+    }
     let direct = request.channel == AccessChannel::RdpDirect;
     match (request.protocol, request.desktop) {
         (AccessProtocol::Rdp, None) if direct => Ok(None),
@@ -1074,7 +1117,9 @@ fn desktop_of(request: &WebRequest) -> Result<Option<Desktop>, Refusal> {
 }
 
 /// Web: the functions the rule grants, and the label of the public origin
-/// with the number of origins (ADR-0030); nothing for the other protocols.
+/// with the number of origins (ADR-0030); nothing for the other protocols
+/// (no clipboard function in a right yet: the native VNC listener refuses
+/// the clipboard, ADR-0029).
 fn web_rights(allowed: &Allowed) -> Result<(Rights, Option<(String, usize)>), Refusal> {
     Ok(match &allowed.target {
         Target::Web(w) => (
@@ -1090,8 +1135,9 @@ fn web_rights(allowed: &Allowed) -> Result<(Rights, Option<(String, usize)>), Re
 /// protocol asked (SSH, or RDP with the size of the desktop) are read and
 /// locked in one transaction. On success, a grant for the group of
 /// the resource, bound to the login session and the account, is recorded
-/// by jti with its channel (`web`, or `rdp-direct`: ADR-0028) and its
-/// granting `access.web_granted` (`access.native_granted`) record.
+/// by jti with its channel (`web`, `rdp-direct`: ADR-0028, or
+/// `vnc-native`: ADR-0029) and its granting `access.web_granted`
+/// (`access.native_granted` for a native channel) record.
 /// `pick` chooses a connected agent of the group: without one, nothing is
 /// issued (`GTW-E003`).
 ///
@@ -1126,7 +1172,7 @@ pub async fn web_grant(
         now,
     )
     .await?;
-    let direct = request.channel == AccessChannel::RdpDirect;
+    let native = request.channel != AccessChannel::Web;
     let (rights, site) = web_rights(&allowed)?;
     let desktop = desktop_of(request)?;
     let group = allowed.group;
@@ -1181,7 +1227,7 @@ pub async fn web_grant(
     )
     .execute(&mut *tx)
     .await?;
-    let kind = if direct {
+    let kind = if native {
         EventKind::AccessNativeGranted
     } else {
         EventKind::AccessWebGranted
@@ -1405,7 +1451,9 @@ fn verify(
 }
 
 /// A grant of the registry must not be consumed yet (`GRT-E010`) and must
-/// be for SSH, or for RDP from the portal (ADR-0019); returns its protocol.
+/// be for SSH, for RDP from the portal (ADR-0019) or its direct door
+/// (ADR-0028), for a web application (ADR-0030) or for the native VNC
+/// listener (ADR-0029); returns its protocol.
 fn unused_grant(
     consumed: bool,
     protocol: &str,
@@ -1427,6 +1475,9 @@ fn unused_grant(
         }
         // A web application, to the portal only (ADR-0030).
         Some(AccessProtocol::Web) if channel == "web" => Ok(AccessProtocol::Web),
+        // VNC, to the native listener only until the web client
+        // (ADR-0029).
+        Some(AccessProtocol::Vnc) if channel == "vnc-native" => Ok(AccessProtocol::Vnc),
         _ => Err(Refusal::new(
             GRANT_UNKNOWN,
             format!("grant {} d'un protocole non servi", checked.jti),
@@ -1552,7 +1603,8 @@ fn web_site(
 /// ([`session_refused_event`]).
 #[allow(
     clippy::too_many_arguments,
-    reason = "the state of the core, then the request"
+    clippy::too_many_lines,
+    reason = "the state of the core, then the request; one transaction"
 )]
 pub async fn open_session(
     pool: &PgPool,
@@ -1664,7 +1716,12 @@ pub async fn open_session(
         allowed,
         max_session_secs,
         row.account,
-        RdpOpening::of(&row.channel, (row.desktop_width, row.desktop_height), login),
+        Opening::of(
+            &row.channel,
+            (row.desktop_width, row.desktop_height),
+            login,
+            resource_name,
+        ),
         web,
     );
     Ok(Opened {
@@ -1674,35 +1731,48 @@ pub async fn open_session(
     })
 }
 
-/// The RDP part of a grant row: the size of the desktop (ADR-0019) and,
-/// for the direct door, the login session it is bound to (ADR-0028).
-struct RdpOpening {
+/// What the opening of a grant row sends beyond the target: the size of
+/// the desktop of an RDP grant (ADR-0019), the login session a grant of a
+/// native channel is bound to (ADR-0028, ADR-0029) and the name of the
+/// resource.
+struct Opening {
     desktop: (Option<i32>, Option<i32>),
     login_session: Option<String>,
+    resource: String,
 }
 
-impl RdpOpening {
-    /// The agent checks the binding of a grant of the direct door itself
-    /// (ADR-0028): it needs the login session.
-    fn of(channel: &str, desktop: (Option<i32>, Option<i32>), login: Uuid) -> Self {
+impl Opening {
+    /// The agent checks the binding of a grant of a native channel itself
+    /// (the direct door of RDP, the native VNC listener): it needs the
+    /// login session.
+    fn of(
+        channel: &str,
+        desktop: (Option<i32>, Option<i32>),
+        login: Uuid,
+        resource: String,
+    ) -> Self {
+        let native = [AccessChannel::RdpDirect, AccessChannel::VncNative]
+            .iter()
+            .any(|c| c.as_str() == channel);
         Self {
             desktop,
-            login_session: (channel == AccessChannel::RdpDirect.as_str())
-                .then(|| login.to_string()),
+            login_session: native.then(|| login.to_string()),
+            resource,
         }
     }
 }
 
 /// The session parameters of an opened session (ADR-0008): the pinned host
-/// key for SSH, the RDP part for RDP (ADR-0019), the web part for a web
-/// application (ADR-0030).
+/// key for SSH, the RDP part for RDP (ADR-0019), the VNC part for VNC
+/// (ADR-0029), the web part for a web application (ADR-0030).
+#[allow(clippy::too_many_lines, reason = "one arm per protocol")]
 fn session_params(
     request_id: u64,
     session: Uuid,
     allowed: Allowed,
     max_session_secs: u32,
     account: String,
-    rdp_opening: RdpOpening,
+    opening: Opening,
     web: Option<(String, AppsSite)>,
 ) -> CoreMessage {
     match allowed.target {
@@ -1750,6 +1820,7 @@ fn session_params(
                     }
                     .to_value(),
                 ),
+                vnc: None,
             }
         }
         Target::Ssh { host_p256_public } => CoreMessage::SessionParams {
@@ -1764,6 +1835,7 @@ fn session_params(
             rdp: None,
             login_session: None,
             web: None,
+            vnc: None,
         },
         // The account and the target travel in the RDP part, which the
         // driver of the Windows agent reads (ADR-0019); never a secret.
@@ -1786,13 +1858,41 @@ fn session_params(
                     target_name,
                     certificate_sha256: certificate_sha256.map(hex),
                     mode,
-                    width: desktop_side(rdp_opening.desktop.0),
-                    height: desktop_side(rdp_opening.desktop.1),
+                    width: desktop_side(opening.desktop.0),
+                    height: desktop_side(opening.desktop.1),
                 }
                 .to_value(),
             ),
-            login_session: rdp_opening.login_session,
+            login_session: opening.login_session,
             web: None,
+            vnc: None,
+        },
+        // The account names the secret the agent reads itself; the resource
+        // is the name a native client may type (ADR-0029).
+        Target::Vnc(v) => CoreMessage::SessionParams {
+            request_id,
+            session_id: session.to_string(),
+            protocol: SessionProtocol::Vnc,
+            host: allowed.host,
+            port: allowed.port,
+            max_session_secs,
+            account: None,
+            target_p256_public: None,
+            rdp: None,
+            login_session: opening.login_session,
+            web: None,
+            vnc: Some(
+                VncTargetParams {
+                    account,
+                    resource: opening.resource,
+                    security: v.security,
+                    target_name: v.target_name,
+                    certificate_sha256: v.certificate_sha256.map(hex),
+                    legacy: v.legacy,
+                    credentials: v.credentials,
+                }
+                .to_value(),
+            ),
         },
     }
 }

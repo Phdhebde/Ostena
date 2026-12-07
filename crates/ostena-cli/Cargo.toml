@@ -16,7 +16,7 @@ path = "src/main.rs"
 # The native SSH server of the agent (ADR-0010). Always on in a release
 # binary (`cargo xtask check-release` refuses one without it); turned off
 # only by `cargo xtask footprint`, to measure an agent without SSH.
-default = ["ssh", "rdp", "web"]
+default = ["ssh", "rdp", "web", "vnc"]
 ssh = ["ostena-ssh/russh", "dep:ostena-session"]
 # The RDP sessions of the portal (ADR-0019), with the SSH server: on in a
 # release binary, off for the references of `cargo xtask footprint`. The
@@ -27,6 +27,10 @@ rdp = ["ssh", "dep:ostena-rdp"]
 # session manager: on in a release binary, off for the references of
 # `cargo xtask footprint`.
 web = ["ssh", "dep:ostena-webproxy", "hyper/server"]
+# The native VNC listener of the agent (ADR-0029), with the SSH server and
+# its session manager, Debian and Windows agents alike: on in a release
+# binary, off for the references of `cargo xtask footprint`.
+vnc = ["ssh", "dep:ostena-rfb"]
 
 [dependencies]
 base64.workspace = true
@@ -40,6 +44,9 @@ ostena-common.workspace = true
 ostena-crypto.workspace = true
 ostena-grant.workspace = true
 ostena-platform.workspace = true
+# The VNC driver and native listener (ADR-0029), on the agent; a workspace
+# crate with no dependency outside the graph.
+ostena-rfb = { workspace = true, optional = true }
 ostena-scope.workspace = true
 # The session manager shared by the native SSH server and the terminal of
 # the portal (ADR-0018); already linked by ostena-ssh with `ssh`.
@@ -105,6 +112,10 @@ required-features = ["web"]
 [[test]]
 name = "agent_rdp"
 required-features = ["rdp"]
+
+[[test]]
+name = "agent_vnc"
+required-features = ["vnc"]
 
 [lints]
 workspace = true

@@ -647,6 +647,29 @@ fn inventory_is_administered(lab: &Lab, agent: &mut Process) {
         ],
         config,
     );
+    command(
+        &[
+            "core",
+            "resource",
+            "add",
+            "kvm-lab01",
+            "--host",
+            "10.20.0.40",
+            "--group",
+            "lab",
+            "--vnc-port",
+            "5900",
+            "--vnc-security",
+            "legacy",
+            "--vnc-legacy",
+            "plain",
+            "--vnc-legacy",
+            "ard",
+            "--vnc-credentials",
+            "account",
+        ],
+        config,
+    );
     let right = command(
         &[
             "core",
@@ -701,19 +724,25 @@ fn inventory_is_administered(lab: &Lab, agent: &mut Process) {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("ACC-E006"));
     let resources = command(&["core", "resource", "list"], config);
     assert!(
-        resources.contains("srv-lab01\t10.20.0.5:22\tlab\toui\t-\t-\troot"),
+        resources.contains("srv-lab01\t10.20.0.5:22\tlab\toui\t-\t-\t-\troot"),
         "{resources}"
     );
     assert!(
         resources.contains(
-            "win-lab01\t10.20.0.9:22\tlab\tnon\twin-lab01.corp.example:3389 restricted_admin\t-\t-"
+            "win-lab01\t10.20.0.9:22\tlab\tnon\twin-lab01.corp.example:3389 restricted_admin\t-\t-\t-"
         ),
         "{resources}"
     );
     assert!(
         resources.contains(
-            "bmc-lab01\tbmc-lab01.corp.example:443\tlab\tnon\t-\t\
+            "bmc-lab01\tbmc-lab01.corp.example:443\tlab\tnon\t-\t-\t\
              https://bmc-lab01.corp.example proxy épinglé tls1.2\t-"
+        ),
+        "{resources}"
+    );
+    assert!(
+        resources.contains(
+            "kvm-lab01\t10.20.0.40:22\tlab\tnon\t-\t-:5900 legacy ard,plain account\t-\t-"
         ),
         "{resources}"
     );

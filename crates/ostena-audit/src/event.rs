@@ -559,8 +559,21 @@ pub mod field {
     pub const RDP_MODE: &str = "rdp_mode";
     /// The DNS name of an RDP target (ADR-0019).
     pub const RDP_TARGET_NAME: &str = "rdp_target_name";
-    /// The door of a native access (ADR-0028): `rdp-direct`.
+    /// The door of a native access (ADR-0028, ADR-0029): `rdp-direct`,
+    /// `vnc-native`.
     pub const DOOR: &str = "door";
+    /// The VNC port of a resource (ADR-0029).
+    pub const VNC_PORT: &str = "vnc_port";
+    /// How a VNC target is secured: `vencrypt` or `legacy` (ADR-0029).
+    pub const VNC_SECURITY: &str = "vnc_security";
+    /// The DNS name of a VNC target (ADR-0029).
+    pub const VNC_TARGET_NAME: &str = "vnc_target_name";
+    /// The legacy types declared for a VNC target, space separated
+    /// (`ard`, `vnc_auth`, `none`, `plain`; ADR-0029).
+    pub const VNC_LEGACY: &str = "vnc_legacy";
+    /// What the agent plays towards a VNC target: `none`, `password` or
+    /// `account` (ADR-0029); never the secret.
+    pub const VNC_AUTH: &str = "vnc_auth";
     /// The allowed origins of a web application, space separated
     /// (ADR-0030).
     pub const WEB_ORIGINS: &str = "web_origins";
@@ -718,6 +731,11 @@ pub mod field {
         RDP_MODE,
         RDP_TARGET_NAME,
         DOOR,
+        VNC_PORT,
+        VNC_SECURITY,
+        VNC_TARGET_NAME,
+        VNC_LEGACY,
+        VNC_AUTH,
         WEB_ORIGINS,
         WEB_MODE,
         WEB_TRUST,

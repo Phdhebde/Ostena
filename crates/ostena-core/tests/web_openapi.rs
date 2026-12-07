@@ -12,8 +12,8 @@ use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, DeviceLookup
 use ostena_common::api::portal::{
     AccessSessionItem, AccessSessionList, AccountGroupItem, AccountGroupMember, Catalog,
     CatalogAccess, CatalogItem, Created, InventoryView, NewAccountGroup, NewResource, Protocol,
-    RdpMode, Recording, ResourceItem, ResourceRdp, ResourceWeb, SessionChannel, SessionEnd,
-    WebMode, parse_account,
+    RdpMode, Recording, ResourceItem, ResourceRdp, ResourceVnc, ResourceWeb, SessionChannel,
+    SessionEnd, VncCredentials, VncLegacy, VncSecurity, WebMode, parse_account,
 };
 use ostena_common::api::web::{
     AccessChannel, AccessGrant, AccessProtocol, AccessRequest, Channel, Desktop, ErrorBody,
@@ -233,6 +233,20 @@ fn admin_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         }
         "WebMode" => {
             serde_json::to_value(serde_json::from_slice::<WebMode>(bytes).unwrap()).unwrap()
+        }
+        "ResourceVnc" => {
+            let vnc: ResourceVnc = serde_json::from_slice(bytes).unwrap();
+            vnc.check().unwrap();
+            serde_json::to_value(vnc).unwrap()
+        }
+        "VncSecurity" => {
+            serde_json::to_value(serde_json::from_slice::<VncSecurity>(bytes).unwrap()).unwrap()
+        }
+        "VncLegacy" => {
+            serde_json::to_value(serde_json::from_slice::<VncLegacy>(bytes).unwrap()).unwrap()
+        }
+        "VncCredentials" => {
+            serde_json::to_value(serde_json::from_slice::<VncCredentials>(bytes).unwrap()).unwrap()
         }
         "Desktop" => {
             let desktop: Desktop = serde_json::from_slice(bytes).unwrap();

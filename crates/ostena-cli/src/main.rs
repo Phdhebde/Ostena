@@ -18,9 +18,13 @@ mod core_inventory;
 mod core_link;
 mod enroll;
 mod keyset_state;
+#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+mod listener_cert;
 mod login;
 #[cfg(all(windows, feature = "rdp"))]
 mod native_rdp;
+#[cfg(feature = "vnc")]
+mod native_vnc;
 mod rdp_secret;
 mod release;
 mod sessions;
@@ -470,6 +474,51 @@ struct WebArgs {
     mode: String,
 }
 
+/// The VNC flags of `ostena core resource add` (ADR-0029).
+#[cfg(target_os = "linux")]
+#[derive(Debug, clap::Args)]
+struct VncArgs {
+    /// VNC port of the target (5900 usually): the target is served by VNC
+    /// through the agents of the group.
+    #[arg(id = "vnc_port", long = "vnc-port")]
+    port: Option<u16>,
+    /// `vencrypt` (VeNCrypt X.509 only, TLS 1.3, default) or `legacy`
+    /// (the types of `--vnc-legacy` only, an accepted deviation logged at
+    /// every session).
+    #[arg(
+        id = "vnc_security",
+        long = "vnc-security",
+        requires = "vnc_port",
+        default_value = "vencrypt"
+    )]
+    security: String,
+    /// DNS name of the VeNCrypt target, checked in its certificate.
+    #[arg(id = "vnc_name", long = "vnc-name", requires = "vnc_port")]
+    name: Option<String>,
+    /// SHA-256 of the DER certificate of the VeNCrypt target, lower-case
+    /// hex (pinned validation); none when the agents validate by PKI
+    /// (`agent.vnc.pki_ca_bundle`).
+    #[arg(
+        id = "vnc_certificate_sha256",
+        long = "vnc-certificate-sha256",
+        requires = "vnc_port"
+    )]
+    certificate_sha256: Option<String>,
+    /// A legacy type declared for the target: `ard`, `vnc_auth`, `none`,
+    /// `plain`; repeat. Legacy security only.
+    #[arg(id = "vnc_legacy", long = "vnc-legacy", requires = "vnc_port")]
+    legacy: Vec<String>,
+    /// What the agent plays: `none`, `password` (the secret of the
+    /// account) or `account` (its name and secret).
+    #[arg(
+        id = "vnc_credentials",
+        long = "vnc-credentials",
+        requires = "vnc_port",
+        default_value = "password"
+    )]
+    credentials: String,
+}
+
 #[cfg(target_os = "linux")]
 #[derive(Debug, Subcommand)]
 enum CoreResourceCommand {
@@ -491,9 +540,9 @@ enum CoreResourceCommand {
         #[arg(long)]
         group: String,
         /// The `ssh_host_ecdsa_key.pub` file of the target: its pinned host
-        /// key. Required unless the target is served by RDP or is a web
-        /// application only.
-        #[arg(long, required_unless_present_any = ["rdp_port", "web_origin"])]
+        /// key. Required unless the target is served by RDP or VNC or is a
+        /// web application only.
+        #[arg(long, required_unless_present_any = ["rdp_port", "web_origin", "vnc_port"])]
         host_key: Option<PathBuf>,
         /// RDP port of the target (3389 usually): the target is served by
         /// RDP through the Windows agents of the group (ADR-0019).
@@ -514,6 +563,9 @@ enum CoreResourceCommand {
         /// The settings of a web application (ADR-0030).
         #[command(flatten)]
         web: Box<WebArgs>,
+        /// The VNC settings (ADR-0029).
+        #[command(flatten)]
+        vnc: Box<VncArgs>,
     },
     /// List the resources and their accounts.
     List {
@@ -1688,6 +1740,7 @@ fn run_resource(command: CoreResourceCommand) -> ExitCode {
             rdp_certificate_sha256,
             rdp_mode,
             web,
+            vnc,
         } => inv::resource_add(
             &config,
             &inv::NewResourceArgs {
@@ -1711,6 +1764,14 @@ fn run_resource(command: CoreResourceCommand) -> ExitCode {
                     paths: web.path.clone(),
                 }),
                 web_mode: web.mode,
+                vnc: vnc.port.map(|port| inv::VncArgs {
+                    port,
+                    security: vnc.security.clone(),
+                    target_name: vnc.name.clone(),
+                    certificate_sha256: vnc.certificate_sha256.clone(),
+                    legacy: vnc.legacy.clone(),
+                    credentials: vnc.credentials.clone(),
+                }),
             },
         ),
         CoreResourceCommand::List { config } => inv::resource_list(&config),
@@ -1942,5 +2003,36 @@ mod tests {
         assert_eq!(usage_exit_code(&error, &[]), 2);
         let help = Cli::command().error(clap::error::ErrorKind::DisplayHelp, "x");
         assert_eq!(usage_exit_code(&help, &["core", "audit"]), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_vnc_resource_needs_no_host_key_and_vnc_options_need_the_port() {
+        use clap::Parser;
+        let add = |extra: &[&str]| {
+            let mut args = vec![
+                "ostena", "core", "resource", "add", "kvm", "--host", "10.0.0.4", "--group", "lab",
+            ];
+            args.extend_from_slice(extra);
+            Cli::try_parse_from(args)
+        };
+        assert!(add(&["--vnc-port", "5900"]).is_ok());
+        assert!(
+            add(&[
+                "--vnc-port",
+                "5900",
+                "--vnc-security",
+                "legacy",
+                "--vnc-legacy",
+                "ard",
+                "--vnc-legacy",
+                "plain",
+                "--vnc-credentials",
+                "account",
+            ])
+            .is_ok()
+        );
+        assert!(add(&[]).is_err());
+        assert!(add(&["--host-key", "k.pub", "--vnc-name", "kvm.example"]).is_err());
     }
 }

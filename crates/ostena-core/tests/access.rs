@@ -349,11 +349,13 @@ fn a_grant_opens_one_session_once() {
             rdp,
             login_session,
             web,
+            vnc,
         } = &opened.params
         else {
             panic!("pas des paramètres de session");
         };
         opened.params.validate().unwrap();
+        assert_eq!(*vnc, None);
         assert_eq!(*login_session, None);
         assert_eq!(*request_id, 7);
         assert_eq!(session_id, &opened.session.to_string());
@@ -1537,6 +1539,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                 ssh_host_key: None,
                 rdp: Some(&rdp),
                 web: None,
+                vnc: None,
             },
         )
         .await
@@ -1554,6 +1557,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                     ssh_host_key: None,
                     rdp: None,
                     web: None,
+                    vnc: None,
                 },
             )
             .await
@@ -1754,6 +1758,257 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
         assert_eq!((rdp.width, rdp.height), (0, 0));
         // Used once.
         assert_eq!(f.open(&issued.grant).await.unwrap_err().code, "GRT-E010");
+        f.db.drop_database().await;
+    });
+}
+
+/// A VNC access of the native listener (ADR-0029): a resource with VNC
+/// settings and no SSH key, an access rule for VNC, a grant of channel
+/// `vnc-native` without presentation on the gateway, and the session
+/// parameters the agent reads, with the login session for the binding;
+/// never a secret.
+#[test]
+fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
+    use ostena_common::api::portal::{
+        Protocol as AccessProtocol, ResourceVnc, VncCredentials, VncLegacy, VncSecurity,
+    };
+    use ostena_common::api::web::AccessChannel;
+    use ostena_core::inventory::{
+        Admin, NewRule, NewTarget, RuleEffect, RuleSubject, RuleTarget, VncSettings,
+    };
+    use ostena_tunnel::control::VncTargetParams;
+
+    block_on(async {
+        let Some(f) = fixture("a_vnc_access_of_the_native_listener").await else {
+            return;
+        };
+        let fingerprint = "cd".repeat(32);
+        let vnc = VncSettings::of(&ResourceVnc {
+            port: 5901,
+            security: VncSecurity::Vencrypt,
+            target_name: Some("kvm-lab01.corp.example".into()),
+            certificate_sha256: Some(fingerprint.clone()),
+            legacy: vec![],
+            credentials: VncCredentials::Password,
+        })
+        .unwrap();
+        let legacy = VncSettings::of(&ResourceVnc {
+            port: 5900,
+            security: VncSecurity::Legacy,
+            target_name: None,
+            certificate_sha256: None,
+            legacy: vec![VncLegacy::Plain, VncLegacy::Ard],
+            credentials: VncCredentials::Account,
+        })
+        .unwrap();
+        for (name, host, settings) in [
+            ("kvm-lab01", "10.20.0.11", &vnc),
+            ("mac-lab01", "10.20.0.12", &legacy),
+        ] {
+            inventory::add_resource_by(
+                &f.pool,
+                Admin::Database,
+                &NewTarget {
+                    name,
+                    host,
+                    port: 22,
+                    group: "lab",
+                    ssh_host_key: None,
+                    rdp: None,
+                    web: None,
+                    vnc: Some(settings),
+                },
+            )
+            .await
+            .unwrap();
+            inventory::add_account(&f.pool, name, "admin")
+                .await
+                .unwrap();
+        }
+        let listed = inventory::list_resources(&f.pool).await.unwrap();
+        let kvm = listed.iter().find(|r| r.name == "kvm-lab01").unwrap();
+        assert_eq!(kvm.vnc.as_ref(), Some(&vnc.view()));
+        let mac = listed.iter().find(|r| r.name == "mac-lab01").unwrap();
+        // Kept in the order of preference of the driver.
+        assert_eq!(
+            mac.vnc.as_ref().unwrap().legacy,
+            vec![VncLegacy::Ard, VncLegacy::Plain]
+        );
+        let text = |record: &Record, name: &str| match record.field(name) {
+            Some(ostena_audit::Value::Text(t)) => t.clone(),
+            other => panic!("{name} : {other:?}"),
+        };
+        let record = last_record(&f.pool, "resource.created").await;
+        assert_eq!(text(&record, "vnc_security"), "legacy");
+        assert_eq!(text(&record, "vnc_legacy"), "ard plain");
+        assert_eq!(text(&record, "vnc_auth"), "account");
+        // The constraints of the table hold whatever the caller: VeNCrypt
+        // never declares a legacy type.
+        let refused =
+            sqlx::query("UPDATE resource SET vnc_legacy = '{vnc_auth}' WHERE name = 'kvm-lab01'")
+                .execute(&f.pool)
+                .await;
+        assert!(refused.is_err());
+
+        let request = |resource: &str, protocol, channel| access::WebRequest {
+            subject: f.user,
+            login_session: f.login,
+            account: "admin".into(),
+            resource: resource.into(),
+            protocol,
+            desktop: None,
+            channel,
+            client_address: "192.0.2.7:443".into(),
+        };
+        let web_grant = |r: access::WebRequest| {
+            let f = &f;
+            async move {
+                access::web_grant(
+                    &f.pool,
+                    &f.policies,
+                    &f.authority,
+                    &r,
+                    |_| Some(AGENT),
+                    now(),
+                )
+                .await
+            }
+        };
+        let native = |resource| request(resource, AccessProtocol::Vnc, AccessChannel::VncNative);
+        // No rule for VNC yet.
+        assert_eq!(
+            web_grant(native("kvm-lab01")).await.unwrap_err().code,
+            "ACC-E006"
+        );
+        for resource in ["kvm-lab01", "mac-lab01", "srv-lab01"] {
+            let account = if resource == "srv-lab01" {
+                "root"
+            } else {
+                "admin"
+            };
+            inventory::create_rule(
+                &f.pool,
+                &NewRule {
+                    subject: RuleSubject::User("alice"),
+                    target: RuleTarget::Account { resource, account },
+                    protocols: vec![ostena_policy::Protocol::Vnc],
+                    effect: RuleEffect::Allow {
+                        functions: Functions::NONE,
+                        max_session_secs: 1800,
+                    },
+                    valid_until: Some(now() + 86_400),
+                    schedule: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        // VNC on a resource without VNC settings; VNC only on its native
+        // listener, and that listener serves VNC only.
+        let mut no_vnc = native("srv-lab01");
+        no_vnc.account = "root".into();
+        assert_eq!(web_grant(no_vnc).await.unwrap_err().code, "INV-E009");
+        assert!(
+            web_grant(request(
+                "kvm-lab01",
+                AccessProtocol::Vnc,
+                AccessChannel::Web
+            ))
+            .await
+            .is_err()
+        );
+        assert!(
+            web_grant(request(
+                "kvm-lab01",
+                AccessProtocol::Ssh,
+                AccessChannel::VncNative
+            ))
+            .await
+            .is_err()
+        );
+
+        let issued = web_grant(native("kvm-lab01")).await.unwrap();
+        assert_eq!(issued.content.claims.protocol, Protocol::Vnc);
+        let (protocol, channel): (String, String) =
+            sqlx::query_as("SELECT protocol, channel FROM access_grant WHERE jti = $1")
+                .bind(&issued.content.jti.to_bytes()[..])
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!((protocol.as_str(), channel.as_str()), ("vnc", "vnc-native"));
+        let granted = last_record(&f.pool, "access.native_granted").await;
+        assert_eq!(text(&granted, "door"), "vnc-native");
+        assert_eq!(text(&granted, "protocol"), "vnc");
+        // Never presented on the browser gateway.
+        assert!(
+            access::present_web_grant(
+                &f.pool,
+                &f.authority,
+                &access::Presenter {
+                    subject: f.user,
+                    login_session: f.login,
+                    client_address: "192.0.2.7:443",
+                },
+                &issued.grant,
+                false,
+                now(),
+            )
+            .await
+            .is_err()
+        );
+        let opened = f.open(&issued.grant).await.unwrap();
+        opened.params.validate().unwrap();
+        let CoreMessage::SessionParams {
+            protocol,
+            host,
+            port,
+            max_session_secs,
+            account,
+            rdp,
+            login_session,
+            vnc,
+            ..
+        } = &opened.params
+        else {
+            panic!("pas des paramètres de session");
+        };
+        assert_eq!(*protocol, SessionProtocol::Vnc);
+        assert_eq!((host.as_str(), *port), ("10.20.0.11", 5901));
+        assert!(*max_session_secs <= 1800);
+        assert_eq!((account, rdp), (&None, &None));
+        assert_eq!(login_session.as_deref(), Some(f.login.to_string().as_str()));
+        let vnc: VncTargetParams = serde_json::from_value(vnc.clone().unwrap()).unwrap();
+        assert_eq!(
+            vnc,
+            VncTargetParams {
+                account: "admin".into(),
+                resource: "kvm-lab01".into(),
+                security: VncSecurity::Vencrypt,
+                target_name: Some("kvm-lab01.corp.example".into()),
+                certificate_sha256: Some(fingerprint),
+                legacy: vec![],
+                credentials: VncCredentials::Password,
+            }
+        );
+        let record = last_record(&f.pool, "access.session_opened").await;
+        assert_eq!(text(&record, "protocol"), "vnc");
+        // Used once.
+        assert_eq!(f.open(&issued.grant).await.unwrap_err().code, "GRT-E010");
+
+        let issued = web_grant(native("mac-lab01")).await.unwrap();
+        let opened = f.open(&issued.grant).await.unwrap();
+        let CoreMessage::SessionParams { vnc, .. } = &opened.params else {
+            panic!("pas des paramètres de session");
+        };
+        let vnc: VncTargetParams = serde_json::from_value(vnc.clone().unwrap()).unwrap();
+        assert_eq!(
+            (vnc.security, vnc.legacy, vnc.credentials),
+            (
+                VncSecurity::Legacy,
+                vec![VncLegacy::Ard, VncLegacy::Plain],
+                VncCredentials::Account
+            )
+        );
         f.db.drop_database().await;
     });
 }

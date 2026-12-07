@@ -32,9 +32,9 @@ pub use self::core::{
     is_apps_domain, is_web_origin,
 };
 pub use agent::{
-    AgentConfig, AgentRdpConfig, AgentSessionsConfig, AgentSshConfig, AgentWebConfig,
-    InfrastructureEndpoint, RdpKerberosRealm, SecretStorage, SessionBounds, SshPaths,
-    TunnelTransport,
+    AgentConfig, AgentRdpConfig, AgentSessionsConfig, AgentSshConfig, AgentVncConfig,
+    AgentVncNativeConfig, AgentWebConfig, InfrastructureEndpoint, RdpKerberosRealm, SecretStorage,
+    SessionBounds, SshPaths, TunnelTransport,
 };
 pub use identity::{
     ASSERTION_ALGORITHMS, ClaimGroupRule, CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion,

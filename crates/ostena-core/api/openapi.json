@@ -2598,12 +2598,14 @@
         "enum": [
           "ssh",
           "rdp",
+          "vnc",
           "web"
         ],
-        "description": "Protocole demandé : terminal SSH, bureau RDP servi par un agent Windows (ADR-0019), ou application web du proxy isolé (ADR-0030).",
+        "description": "Protocole demandé : terminal SSH, bureau RDP servi par un agent Windows (ADR-0019), bureau VNC sur l'écoute native des agents (ADR-0029, canal vnc-native seulement), ou application web du proxy isolé (ADR-0030).",
         "examples": [
           "ssh",
           "rdp",
+          "vnc",
           "web"
         ]
       },
@@ -2643,16 +2645,17 @@
                 "type": "null"
               }
             ],
-            "description": "Exigé pour RDP sur la passerelle du navigateur, null pour SSH, le web et la porte directe."
+            "description": "Exigé pour RDP sur la passerelle du navigateur, null pour SSH, le web, VNC et la porte directe."
           },
           "channel": {
             "type": "string",
             "enum": [
               "web",
-              "rdp-direct"
+              "rdp-direct",
+              "vnc-native"
             ],
             "default": "web",
-            "description": "Où le grant sera présenté : web, la passerelle du navigateur (par défaut) ; rdp-direct, la porte directe du serveur RDP natif des agents (ADR-0028), où le grant sert de mot de passe de compte#ressource. Le core le pousse alors aux agents connectés du groupe et enregistre access.native_granted. rdp-direct sert RDP seul, sans bureau (desktop null) : le client natif choisit le sien."
+            "description": "Où le grant sera présenté : web, la passerelle du navigateur (par défaut) ; rdp-direct, la porte directe du serveur RDP natif des agents (ADR-0028), où le grant sert de mot de passe de compte#ressource. Le core le pousse alors aux agents connectés du groupe et enregistre access.native_granted. rdp-direct sert RDP seul, sans bureau (desktop null) : le client natif choisit le sien. vnc-native : l'écoute VNC native des agents (ADR-0029), où le grant sert de mot de passe VeNCrypt X509Plain, copié par l'utilisateur ; elle sert VNC seul, sans bureau, et VNC n'est servi que par elle."
           }
         },
         "examples": [
@@ -2683,6 +2686,13 @@
             "protocol": "rdp",
             "desktop": null,
             "channel": "rdp-direct"
+          },
+          {
+            "resource": "kvm-lab01",
+            "account": "vnc",
+            "protocol": "vnc",
+            "desktop": null,
+            "channel": "vnc-native"
           }
         ],
         "description": "Le bureau (`desktop`) est exigé pour RDP sur la passerelle du navigateur, refusé pour SSH, le web et sur la porte directe (`channel` = `rdp-direct`)."
@@ -3710,7 +3720,8 @@
           "host_key_pinned",
           "accounts",
           "rdp",
-          "web"
+          "web",
+          "vnc"
         ],
         "properties": {
           "name": {
@@ -3765,6 +3776,17 @@
               }
             ],
             "description": "Réglages d'application web (ADR-0030) ; null pour une ressource qui n'en est pas une."
+          },
+          "vnc": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResourceVnc"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Réglages VNC (ADR-0029) ; null pour une cible sans VNC."
           }
         },
         "examples": [
@@ -3779,7 +3801,8 @@
               "root"
             ],
             "rdp": null,
-            "web": null
+            "web": null,
+            "vnc": null
           },
           {
             "name": "win-lab01",
@@ -3796,7 +3819,8 @@
               "certificate_sha256": null,
               "mode": "restricted_admin"
             },
-            "web": null
+            "web": null,
+            "vnc": null
           },
           {
             "name": "bmc-lab01",
@@ -3816,6 +3840,27 @@
               "mode": "proxy",
               "tls12": false,
               "paths": []
+            },
+            "vnc": null
+          },
+          {
+            "name": "kvm-lab01",
+            "host": "10.0.0.51",
+            "port": 22,
+            "group": "lab",
+            "host_key_pinned": false,
+            "accounts": [
+              "vnc"
+            ],
+            "rdp": null,
+            "web": null,
+            "vnc": {
+              "port": 5900,
+              "security": "vencrypt",
+              "target_name": "kvm-lab01.corp.example",
+              "certificate_sha256": null,
+              "legacy": [],
+              "credentials": "password"
             }
           }
         ]
@@ -3903,7 +3948,8 @@
                   "root"
                 ],
                 "rdp": null,
-                "web": null
+                "web": null,
+                "vnc": null
               }
             ],
             "account_groups": [
@@ -3931,7 +3977,8 @@
           "group",
           "ssh_host_key",
           "rdp",
-          "web"
+          "web",
+          "vnc"
         ],
         "properties": {
           "name": {
@@ -3984,6 +4031,17 @@
               }
             ],
             "description": "Réglages d'application web (ADR-0030) ; null pour une ressource qui n'en est pas une."
+          },
+          "vnc": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResourceVnc"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Réglages VNC (ADR-0029) ; null pour une cible sans VNC."
           }
         },
         "examples": [
@@ -3994,7 +4052,8 @@
             "group": "lab",
             "ssh_host_key": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEXAMPLE= root@srv-lab02",
             "rdp": null,
-            "web": null
+            "web": null,
+            "vnc": null
           },
           {
             "name": "win-lab01",
@@ -4008,7 +4067,8 @@
               "certificate_sha256": null
             },
             "ssh_host_key": null,
-            "web": null
+            "web": null,
+            "vnc": null
           },
           {
             "name": "bmc-lab01",
@@ -4032,6 +4092,26 @@
                 "/ui",
                 "/api"
               ]
+            },
+            "vnc": null
+          },
+          {
+            "name": "mac-lab01",
+            "host": "10.0.0.52",
+            "port": 22,
+            "group": "lab",
+            "ssh_host_key": null,
+            "rdp": null,
+            "web": null,
+            "vnc": {
+              "port": 5900,
+              "security": "legacy",
+              "target_name": null,
+              "certificate_sha256": null,
+              "legacy": [
+                "ard"
+              ],
+              "credentials": "account"
             }
           }
         ],
@@ -4283,6 +4363,122 @@
               "/ui"
             ]
           }
+        ]
+      },
+      "ResourceVnc": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "port",
+          "security",
+          "target_name",
+          "certificate_sha256",
+          "legacy",
+          "credentials"
+        ],
+        "properties": {
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "security": {
+            "$ref": "#/components/schemas/VncSecurity"
+          },
+          "target_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$",
+            "description": "Nom DNS de la cible VeNCrypt, vérifié dans son certificat ; null sinon, et toujours null en sécurité héritée."
+          },
+          "certificate_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 du certificat DER de la cible VeNCrypt, épinglé ; null quand les agents valident par PKI (agent.vnc.pki_ca_bundle), et toujours null en sécurité héritée."
+          },
+          "legacy": {
+            "type": "array",
+            "maxItems": 4,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/VncLegacy"
+            },
+            "description": "Types hérités déclarés : au moins un en sécurité héritée, aucun avec VeNCrypt (pas de repli). Chacun doit pouvoir être joué avec credentials : none pour none, password pour vnc_auth, account pour ard et plain."
+          },
+          "credentials": {
+            "$ref": "#/components/schemas/VncCredentials"
+          }
+        },
+        "description": "Réglages VNC d'une ressource (ADR-0029) : la sécurité est décidée par l'inventaire, jamais par la cible. Le secret du compte reste sur l'agent.",
+        "examples": [
+          {
+            "port": 5900,
+            "security": "vencrypt",
+            "target_name": "kvm-lab01.corp.example",
+            "certificate_sha256": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+            "legacy": [],
+            "credentials": "password"
+          },
+          {
+            "port": 5900,
+            "security": "legacy",
+            "target_name": null,
+            "certificate_sha256": null,
+            "legacy": [
+              "ard",
+              "plain"
+            ],
+            "credentials": "account"
+          }
+        ]
+      },
+      "VncSecurity": {
+        "type": "string",
+        "enum": [
+          "vencrypt",
+          "legacy"
+        ],
+        "description": "vencrypt : VeNCrypt X.509 seul, TLS 1.3, certificat épinglé ou validé par PKI ; legacy : les seuls types hérités déclarés (écart accepté, journalisé à chaque session).",
+        "examples": [
+          "vencrypt",
+          "legacy"
+        ]
+      },
+      "VncLegacy": {
+        "type": "string",
+        "enum": [
+          "ard",
+          "vnc_auth",
+          "none",
+          "plain"
+        ],
+        "description": "Type de sécurité hérité déclaré pour une cible : Apple Remote Desktop, authentification VNC (DES), aucune, VeNCrypt Plain sans TLS (refusé en production par l'agent).",
+        "examples": [
+          "ard",
+          "vnc_auth",
+          "none",
+          "plain"
+        ]
+      },
+      "VncCredentials": {
+        "type": "string",
+        "enum": [
+          "none",
+          "password",
+          "account"
+        ],
+        "description": "Ce que l'agent joue vers la cible : rien, le mot de passe du compte, ou le compte et son mot de passe ; le secret est lu sur l'agent.",
+        "examples": [
+          "none",
+          "password",
+          "account"
         ]
       },
       "SsoRedirect": {

@@ -249,7 +249,7 @@ fn webauthn_off() -> WebError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InventoryChange {
     /// A resource.
-    Resource(NewResource),
+    Resource(Box<NewResource>),
     /// An account of a resource.
     Account(AccountRef),
     /// A group of accounts.

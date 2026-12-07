@@ -385,6 +385,7 @@ fn web_application_end_to_end() {
                 ssh_host_key: None,
                 rdp: None,
                 web: Some(&web),
+                vnc: None,
             },
         )
         .await

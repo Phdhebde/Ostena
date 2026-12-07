@@ -8,7 +8,10 @@
 //! user, as for the agent commands.
 
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
-use ostena_common::api::portal::{RdpMode, ResourceRdp, ResourceWeb, WebMode, is_sha256_hex};
+use ostena_common::api::portal::{
+    RdpMode, ResourceRdp, ResourceVnc, ResourceWeb, VncCredentials, VncLegacy, VncSecurity,
+    WebMode, is_sha256_hex,
+};
 use ostena_common::api::web::Role;
 use ostena_common::config::Mode;
 use ostena_common::config::scope::PolicySpec;
@@ -641,6 +644,8 @@ pub struct ResourceRow {
     pub rdp: Option<ResourceRdp>,
     /// Its settings of web application (ADR-0030).
     pub web: Option<ResourceWeb>,
+    /// Its VNC settings, when it is served by VNC (ADR-0029).
+    pub vnc: Option<ResourceVnc>,
     /// Its accounts, by name.
     pub accounts: Vec<String>,
 }
@@ -678,6 +683,113 @@ impl RdpSettings {
             target_name: rdp.target_name.clone(),
             certificate_sha256,
             mode: rdp.mode,
+        })
+    }
+}
+
+/// The VNC settings of a resource (ADR-0029), checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VncSettings {
+    /// VNC port.
+    pub port: u16,
+    /// VeNCrypt X.509 or the declared legacy types.
+    pub security: VncSecurity,
+    /// DNS name of the target (VeNCrypt).
+    pub target_name: Option<String>,
+    /// Pinned SHA-256 of the DER certificate of the target (VeNCrypt).
+    pub certificate_sha256: Option<[u8; 32]>,
+    /// The legacy types declared, in the order of preference of the
+    /// driver.
+    pub legacy: Vec<VncLegacy>,
+    /// What the agent plays.
+    pub credentials: VncCredentials,
+}
+
+impl VncSettings {
+    /// The settings of `vnc`, checked.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Invalid`].
+    pub fn of(vnc: &ResourceVnc) -> Result<Self, CoreError> {
+        vnc.check()
+            .map_err(|e| invalid(format!("réglages VNC : {e}")))?;
+        let certificate_sha256 = match &vnc.certificate_sha256 {
+            None => None,
+            Some(hex) => Some(sha256_of_hex(hex).ok_or_else(|| {
+                invalid("empreinte du certificat : SHA-256 en hexadécimal minuscule attendu")
+            })?),
+        };
+        let mut legacy = vnc.legacy.clone();
+        legacy.sort_unstable();
+        Ok(Self {
+            port: vnc.port,
+            security: vnc.security,
+            target_name: vnc.target_name.clone(),
+            certificate_sha256,
+            legacy,
+            credentials: vnc.credentials,
+        })
+    }
+
+    /// The settings as the API shows them.
+    pub fn view(&self) -> ResourceVnc {
+        ResourceVnc {
+            port: self.port,
+            security: self.security,
+            target_name: self.target_name.clone(),
+            certificate_sha256: self.certificate_sha256.map(|c| hex_of(&c)),
+            legacy: self.legacy.clone(),
+            credentials: self.credentials,
+        }
+    }
+
+    /// The names of the legacy types, as stored.
+    fn legacy_names(&self) -> Vec<String> {
+        self.legacy.iter().map(|l| l.as_str().to_owned()).collect()
+    }
+
+    /// Adds the settings to `event` (`resource.created`).
+    fn fields(&self, mut event: Event) -> Event {
+        event = event
+            .u64(field::VNC_PORT, u64::from(self.port))
+            .text(field::VNC_SECURITY, self.security.as_str())
+            .text(field::VNC_LEGACY, self.legacy_names().join(" "))
+            .text(field::VNC_AUTH, self.credentials.as_str());
+        if let Some(name) = &self.target_name {
+            event = event.text(field::VNC_TARGET_NAME, truncate(name));
+        }
+        if let Some(fp) = self.certificate_sha256 {
+            event = event.bytes(field::CERTIFICATE_SHA256, fp);
+        }
+        event
+    }
+
+    /// The settings as stored; `None` for a resource not served by VNC, or
+    /// columns the constraints would refuse.
+    pub(crate) fn stored(
+        port: Option<i32>,
+        security: Option<&str>,
+        target_name: Option<String>,
+        certificate_sha256: Option<Vec<u8>>,
+        legacy: &[String],
+        credentials: Option<&str>,
+    ) -> Option<Self> {
+        let mut legacy = legacy
+            .iter()
+            .map(|l| VncLegacy::parse(l))
+            .collect::<Option<Vec<_>>>()?;
+        legacy.sort_unstable();
+        Some(Self {
+            port: u16::try_from(port?).ok()?,
+            security: VncSecurity::parse(security?)?,
+            target_name,
+            certificate_sha256: match certificate_sha256 {
+                None => None,
+                Some(c) => Some(<[u8; 32]>::try_from(c.as_slice()).ok()?),
+            },
+            legacy,
+            credentials: VncCredentials::parse(credentials?)?,
         })
     }
 }
@@ -825,6 +937,8 @@ pub struct NewTarget<'a> {
     pub rdp: Option<&'a RdpSettings>,
     /// The settings of a web application (ADR-0030).
     pub web: Option<&'a WebSettings>,
+    /// The VNC settings of the target (ADR-0029).
+    pub vnc: Option<&'a VncSettings>,
 }
 
 /// Adds a resource reached through the agents of the group `group`, with
@@ -854,85 +968,20 @@ pub async fn add_resource(
             ssh_host_key: Some(ssh_host_key),
             rdp: None,
             web: None,
+            vnc: None,
         },
     )
     .await
 }
 
-/// Adds `target`, made by `by`: with its SSH host key, its RDP settings
-/// (ADR-0019), or both.
-///
-/// # Errors
-///
-/// As [`add_resource`]; [`CoreError::Invalid`] without SSH host key nor RDP
-/// settings.
-pub async fn add_resource_by(
-    pool: &PgPool,
-    by: Admin,
-    target: &NewTarget<'_>,
-) -> Result<Uuid, CoreError> {
-    let NewTarget {
-        name,
-        host,
-        port,
-        group,
-        ssh_host_key,
-        rdp,
-        web,
-    } = *target;
-    if !is_resource_name(name) {
-        return Err(invalid(
-            "nom de ressource : [a-z0-9][a-z0-9.-]{0,62} attendu",
-        ));
-    }
-    ostena_scope::parse_host(host).map_err(|e| invalid(format!("hôte : {e}")))?;
-    if port == 0 || rdp.is_some_and(|r| r.port == 0) {
-        return Err(invalid("port nul"));
-    }
-    if ssh_host_key.is_none() && rdp.is_none() && web.is_none() {
-        return Err(invalid(
-            "une ressource a une clé d'hôte SSH, des réglages RDP ou d'application web",
-        ));
-    }
-    let id = new_id()?;
-    let mut tx = pool.begin().await?;
-    let actor = by.actor(&mut tx).await?;
-    let group_id = group_id(&mut tx, group).await?;
-    let pins: Option<Vec<Vec<u8>>> = web
-        .and_then(|w| w.spki_sha256.as_ref())
-        .map(|pins| pins.iter().map(|p| p.to_vec()).collect());
-    sqlx::query!(
-        "INSERT INTO resource (id, name, host, port, ssh_host_p256_public, gateway_group,
-                               rdp_port, rdp_target_name, rdp_certificate_sha256, rdp_mode,
-                               web_origins, web_spki_sha256, web_mode, web_tls12, web_paths)
-         VALUES ($1::text::uuid, $2, $3, $4, $5, $6::text::uuid, $7, $8, $9, $10,
-                 $11, $12, $13, $14, $15)",
-        id.to_string(),
-        name,
-        host,
-        i32::from(port),
-        ssh_host_key.map(|k| k.to_bytes().to_vec()),
-        group_id.to_string(),
-        rdp.map(|r| i32::from(r.port)),
-        rdp.and_then(|r| r.target_name.as_deref()),
-        rdp.and_then(|r| r.certificate_sha256).map(|c| c.to_vec()),
-        rdp.map(|r| r.mode.as_str()),
-        web.map(|w| w.origins.as_slice()),
-        pins.as_deref(),
-        web.map(|w| w.mode.as_str()),
-        web.is_some_and(|w| w.tls12),
-        &web.map(|w| w.paths.clone()).unwrap_or_default(),
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(unique("cette ressource"))?;
-    let mut event = by
-        .event(EventKind::ResourceCreated, actor)
-        .uuid(field::RESOURCE_ID, id.to_bytes())
-        .text(field::NAME, name)
-        .text(field::HOST, truncate(host))
-        .u64(field::PORT, u64::from(port))
-        .uuid(field::GROUP_ID, group_id.to_bytes());
+/// Adds the RDP, web and VNC settings of a resource to `event`
+/// (`resource.created`).
+fn settings_fields(
+    mut event: Event,
+    rdp: Option<&RdpSettings>,
+    web: Option<&WebSettings>,
+    vnc: Option<&VncSettings>,
+) -> Event {
     if let Some(rdp) = rdp {
         event = event
             .u64(field::RDP_PORT, u64::from(rdp.port))
@@ -959,12 +1008,103 @@ pub async fn add_resource_by(
             .text(field::WEB_PATHS, truncate(&web.paths.join(" ")))
             .u64(field::WEB_TLS12, u64::from(web.tls12));
     }
+    if let Some(vnc) = vnc {
+        event = vnc.fields(event);
+    }
+    event
+}
+
+/// Adds `target`, made by `by`: with its SSH host key, its RDP settings
+/// (ADR-0019), or both.
+///
+/// # Errors
+///
+/// As [`add_resource`]; [`CoreError::Invalid`] without SSH host key nor RDP
+/// settings.
+pub async fn add_resource_by(
+    pool: &PgPool,
+    by: Admin,
+    target: &NewTarget<'_>,
+) -> Result<Uuid, CoreError> {
+    let NewTarget {
+        name,
+        host,
+        port,
+        group,
+        ssh_host_key,
+        rdp,
+        web,
+        vnc,
+    } = *target;
+    if !is_resource_name(name) {
+        return Err(invalid(
+            "nom de ressource : [a-z0-9][a-z0-9.-]{0,62} attendu",
+        ));
+    }
+    ostena_scope::parse_host(host).map_err(|e| invalid(format!("hôte : {e}")))?;
+    if port == 0 || rdp.is_some_and(|r| r.port == 0) || vnc.is_some_and(|v| v.port == 0) {
+        return Err(invalid("port nul"));
+    }
+    if ssh_host_key.is_none() && rdp.is_none() && web.is_none() && vnc.is_none() {
+        return Err(invalid(
+            "une ressource a une clé d'hôte SSH, des réglages RDP, VNC ou d'application web",
+        ));
+    }
+    let id = new_id()?;
+    let mut tx = pool.begin().await?;
+    let actor = by.actor(&mut tx).await?;
+    let group_id = group_id(&mut tx, group).await?;
+    let pins: Option<Vec<Vec<u8>>> = web
+        .and_then(|w| w.spki_sha256.as_ref())
+        .map(|pins| pins.iter().map(|p| p.to_vec()).collect());
+    sqlx::query!(
+        "INSERT INTO resource (id, name, host, port, ssh_host_p256_public, gateway_group,
+                               rdp_port, rdp_target_name, rdp_certificate_sha256, rdp_mode,
+                               web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
+                               vnc_port, vnc_security, vnc_target_name,
+                               vnc_certificate_sha256, vnc_legacy, vnc_credentials)
+         VALUES ($1::text::uuid, $2, $3, $4, $5, $6::text::uuid, $7, $8, $9, $10,
+                 $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)",
+        id.to_string(),
+        name,
+        host,
+        i32::from(port),
+        ssh_host_key.map(|k| k.to_bytes().to_vec()),
+        group_id.to_string(),
+        rdp.map(|r| i32::from(r.port)),
+        rdp.and_then(|r| r.target_name.as_deref()),
+        rdp.and_then(|r| r.certificate_sha256).map(|c| c.to_vec()),
+        rdp.map(|r| r.mode.as_str()),
+        web.map(|w| w.origins.as_slice()),
+        pins.as_deref(),
+        web.map(|w| w.mode.as_str()),
+        web.is_some_and(|w| w.tls12),
+        &web.map(|w| w.paths.clone()).unwrap_or_default(),
+        vnc.map(|v| i32::from(v.port)),
+        vnc.map(|v| v.security.as_str()),
+        vnc.and_then(|v| v.target_name.as_deref()),
+        vnc.and_then(|v| v.certificate_sha256).map(|c| c.to_vec()),
+        &vnc.map(VncSettings::legacy_names).unwrap_or_default(),
+        vnc.map(|v| v.credentials.as_str()),
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(unique("cette ressource"))?;
+    let mut event = by
+        .event(EventKind::ResourceCreated, actor)
+        .uuid(field::RESOURCE_ID, id.to_bytes())
+        .text(field::NAME, name)
+        .text(field::HOST, truncate(host))
+        .u64(field::PORT, u64::from(port))
+        .uuid(field::GROUP_ID, group_id.to_bytes());
+    event = settings_fields(event, rdp, web, vnc);
     commit_granting(tx, event).await?;
     tracing::info!(
         event = "resource.created",
         resource = %id,
         name,
         rdp = rdp.is_some(),
+        vnc = vnc.is_some(),
         web = web.is_some(),
         web_tls12 = web.is_some_and(|w| w.tls12)
     );
@@ -1037,6 +1177,8 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                   r.ssh_host_p256_public IS NOT NULL AS "pinned!",
                   r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,
                   r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,
+                  r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,
+                  r.vnc_legacy, r.vnc_credentials,
                   coalesce(array_agg(a.name ORDER BY a.name)
                            FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),
                            '{}') AS "accounts!"
@@ -1073,6 +1215,15 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                     r.web_paths,
                 )
                 .map(|w| w.view()),
+                vnc: VncSettings::stored(
+                    r.vnc_port,
+                    r.vnc_security.as_deref(),
+                    r.vnc_target_name,
+                    r.vnc_certificate_sha256,
+                    &r.vnc_legacy,
+                    r.vnc_credentials.as_deref(),
+                )
+                .map(|v| v.view()),
                 accounts: r.accounts,
             })
         })

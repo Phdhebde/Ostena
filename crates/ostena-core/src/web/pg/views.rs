@@ -414,6 +414,7 @@ impl PgWebBackend {
                     host_key_pinned: r.host_key_pinned,
                     rdp: r.rdp,
                     web: r.web,
+                    vnc: r.vnc,
                     accounts: r.accounts,
                 })
                 .collect(),
@@ -473,6 +474,12 @@ impl PgWebBackend {
                     .map(inventory::WebSettings::of)
                     .transpose()
                     .map_err(|_| bad("web"))?;
+                let vnc = r
+                    .vnc
+                    .as_ref()
+                    .map(inventory::VncSettings::of)
+                    .transpose()
+                    .map_err(|_| bad("vnc"))?;
                 inventory::add_resource_by(
                     pool,
                     by,
@@ -484,6 +491,7 @@ impl PgWebBackend {
                         ssh_host_key: key.as_ref(),
                         rdp: rdp.as_ref(),
                         web: web.as_ref(),
+                        vnc: vnc.as_ref(),
                     },
                 )
                 .await

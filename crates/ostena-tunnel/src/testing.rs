@@ -136,6 +136,9 @@ struct Target {
     /// For web: the `web` object of the session parameters, and the rights
     /// of the grant.
     web: Option<(serde_json::Value, Rights)>,
+    /// For VNC: the `vnc` object of the session parameters, the rights of
+    /// the grant and the login session sent back with them.
+    vnc: Option<(serde_json::Value, Rights, Uuid)>,
 }
 
 /// An SSH resource of the test inventory, reached by its name
@@ -209,7 +212,11 @@ impl Grants {
     ) -> Result<String, TunnelError> {
         let config = |e: ostena_crypto::CryptoError| TunnelError::Config(e.to_string());
         let resource = Uuid::random().map_err(config)?;
-        let rights = target.web.as_ref().map_or(Rights::NONE, |w| w.1);
+        let rights = match (&target.web, &target.vnc) {
+            (Some(w), _) => w.1,
+            (None, Some(v)) => v.1,
+            (None, None) => Rights::NONE,
+        };
         if let Ok(mut resources) = self.resources.lock() {
             resources.insert(resource.to_bytes(), target);
         }
@@ -281,6 +288,7 @@ impl Grants {
             )),
             rdp: None,
             web: None,
+            vnc: None,
         };
         match self.issue(
             group,
@@ -812,6 +820,7 @@ impl TestCore {
             ssh,
             rdp: None,
             web: None,
+            vnc: None,
         };
         // No login session here: bound to the subject and the account.
         let binding = Binding::of(subject.to_bytes(), "ostena");
@@ -842,6 +851,7 @@ impl TestCore {
             ssh: None,
             rdp: Some(params.to_value()),
             web: None,
+            vnc: None,
         };
         let binding = Binding::of(subject.to_bytes(), &params.account);
         self.state
@@ -872,11 +882,43 @@ impl TestCore {
             ssh: None,
             rdp: None,
             web: Some((params.to_value(), rights)),
+            vnc: None,
         };
         let binding = Binding::of(subject.to_bytes(), &params.account);
         self.state
             .grants
             .issue(group, subject, Protocol::Web, 3600, binding, target)
+    }
+
+    /// A VNC grant for `group`, as the core issues it for the native VNC
+    /// listener (ADR-0029): the session parameters answered to the agent
+    /// carry `params`; the grant is bound to `login_session` and the
+    /// account, which the answer names too. Text form.
+    ///
+    /// # Errors
+    ///
+    /// If the random generator fails.
+    pub fn issue_vnc_grant(
+        &self,
+        group: Uuid,
+        (host, port): (&str, u16),
+        params: &crate::control::VncTargetParams,
+        login_session: Uuid,
+        rights: Rights,
+    ) -> Result<String, TunnelError> {
+        let subject = Uuid::random().map_err(|e| TunnelError::Config(e.to_string()))?;
+        let target = Target {
+            host: host.to_owned(),
+            port,
+            ssh: None,
+            rdp: None,
+            web: None,
+            vnc: Some((params.to_value(), rights, login_session)),
+        };
+        let binding = Binding::of(login_session.to_bytes(), &params.account);
+        self.state
+            .grants
+            .issue(group, subject, Protocol::Vnc, 3600, binding, target)
     }
 
     /// The authority of the user certificates, pushed in
@@ -1342,6 +1384,7 @@ async fn session(
         ssh,
         rdp,
         web,
+        vnc,
     }) = target
     else {
         // Test core only: the real core answers from its inventory.
@@ -1374,8 +1417,13 @@ async fn session(
         // RDP driver refuses it.
         rdp: (protocol == SessionProtocol::Rdp)
             .then(|| rdp.unwrap_or_else(|| serde_json::json!({}))),
-        login_session: None,
+        login_session: vnc
+            .as_ref()
+            .filter(|_| protocol == SessionProtocol::Vnc)
+            .map(|v| v.2.to_string()),
         web: (protocol == SessionProtocol::Web)
             .then(|| web.map_or_else(|| serde_json::json!({}), |w| w.0)),
+        vnc: (protocol == SessionProtocol::Vnc)
+            .then(|| vnc.map_or_else(|| serde_json::json!({}), |v| v.0)),
     }
 }

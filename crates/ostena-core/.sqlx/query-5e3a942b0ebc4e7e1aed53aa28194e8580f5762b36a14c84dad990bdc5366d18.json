@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id::text AS \"id!\", r.name, r.host, r.port, g.name AS \"group!\",\n                  r.ssh_host_p256_public IS NOT NULL AS \"pinned!\",\n                  r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,\n                  r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,\n                  coalesce(array_agg(a.name ORDER BY a.name)\n                           FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),\n                           '{}') AS \"accounts!\"\n           FROM resource r JOIN gateway_group g ON g.id = r.gateway_group\n           LEFT JOIN target_account a ON a.resource_id = r.id\n           WHERE r.disabled_at IS NULL\n           GROUP BY r.id, g.name ORDER BY r.name",
+  "query": "SELECT r.id::text AS \"id!\", r.name, r.host, r.port, g.name AS \"group!\",\n                  r.ssh_host_p256_public IS NOT NULL AS \"pinned!\",\n                  r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,\n                  r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,\n                  r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,\n                  r.vnc_legacy, r.vnc_credentials,\n                  coalesce(array_agg(a.name ORDER BY a.name)\n                           FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),\n                           '{}') AS \"accounts!\"\n           FROM resource r JOIN gateway_group g ON g.id = r.gateway_group\n           LEFT JOIN target_account a ON a.resource_id = r.id\n           WHERE r.disabled_at IS NULL\n           GROUP BY r.id, g.name ORDER BY r.name",
   "describe": {
     "columns": [
       {
@@ -160,6 +160,72 @@
       },
       {
         "ordinal": 15,
+        "name": "vnc_port",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "vnc_port"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "vnc_security",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "vnc_security"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "vnc_target_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "vnc_target_name"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "vnc_certificate_sha256",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "vnc_certificate_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "vnc_legacy",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "vnc_legacy"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "vnc_credentials",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "vnc_credentials"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
         "name": "accounts!",
         "type_info": "TextArray",
         "origin": "Expression"
@@ -184,8 +250,14 @@
       true,
       false,
       false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
       null
     ]
   },
-  "hash": "d128854466048c79640170051254c556188b9402953cd3b6669580bb16491538"
+  "hash": "5e3a942b0ebc4e7e1aed53aa28194e8580f5762b36a14c84dad990bdc5366d18"
 }
