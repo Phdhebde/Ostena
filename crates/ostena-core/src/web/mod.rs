@@ -234,7 +234,7 @@ impl WebError {
         self.code
     }
 
-    fn body(error: &WireError) -> Self {
+    pub(crate) fn body(error: &WireError) -> Self {
         let status = if *error == WireError::TooLarge {
             StatusCode::PAYLOAD_TOO_LARGE
         } else {
@@ -1131,6 +1131,58 @@ async fn run<B: WebBackend>(
         | Handler::AdminRemoveMember => portal_view(route.handler, &c, body).await,
         Handler::Recording => recording(&c).await,
         Handler::RevokeLoginSession => revoke_login_session(&c, body).await,
+        Handler::AccessRequests
+        | Handler::CreateAccessRequest
+        | Handler::CancelAccessRequest
+        | Handler::Approvals
+        | Handler::Approve
+        | Handler::Deny
+        | Handler::AdminSchedules
+        | Handler::AdminAddSchedule => approval_view(route.handler, &c, body).await,
+    }
+}
+
+/// The access requests, their decisions and the access windows
+/// (ADR-0031): `201` with the identifier of what was created, `204` for a
+/// decision or a withdrawal.
+async fn approval_view<B: WebBackend>(
+    handler: Handler,
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    use ostena_common::api::approval::{NewAccessRequest, RequestDecision, ScheduleItem};
+    let bad = |e: WireError| WebError::body(&e);
+    let backend = &c.shared.backend;
+    let session = c.session()?;
+    let id = || c.params.id.ok_or_else(|| WebError::from(WebCode::NotFound));
+    match handler {
+        Handler::AccessRequests => Ok(json(
+            StatusCode::OK,
+            &backend.access_requests(session).await?,
+        )),
+        Handler::CreateAccessRequest => {
+            let request = NewAccessRequest::parse(body).map_err(bad)?;
+            let created = backend.create_access_request(session, request).await?;
+            Ok(json(StatusCode::CREATED, &created))
+        }
+        Handler::CancelAccessRequest => {
+            backend.cancel_access_request(session, id()?).await?;
+            Ok(empty(StatusCode::NO_CONTENT))
+        }
+        Handler::Approvals => Ok(json(StatusCode::OK, &backend.approvals(session).await?)),
+        Handler::Approve | Handler::Deny => {
+            let decision = RequestDecision::parse(body).map_err(bad)?;
+            backend
+                .decide_access_request(session, id()?, handler == Handler::Approve, decision)
+                .await?;
+            Ok(empty(StatusCode::NO_CONTENT))
+        }
+        Handler::AdminSchedules => Ok(json(StatusCode::OK, &backend.schedules().await?)),
+        _ => {
+            let schedule = ScheduleItem::parse(body).map_err(bad)?;
+            let created = backend.add_schedule(session, schedule).await?;
+            Ok(json(StatusCode::CREATED, &created))
+        }
     }
 }
 

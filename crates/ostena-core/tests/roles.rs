@@ -22,6 +22,12 @@ const AUDIT_TABLES: [&str; 2] = ["audit_record", "audit_head"];
 const EXPECTED: &[(&str, &[&str])] = &[
     ("_sqlx_migrations", &["SELECT"]),
     ("access_grant", &["INSERT", "SELECT", "UPDATE"]),
+    ("access_request", &["INSERT", "SELECT"]),
+    ("access_request.decided_at", &["UPDATE"]),
+    ("access_request.decided_by", &["UPDATE"]),
+    ("access_request.decision_reason", &["UPDATE"]),
+    ("access_request.ended_at", &["UPDATE"]),
+    ("access_request.state", &["UPDATE"]),
     ("access_rule", &["INSERT", "SELECT"]),
     ("access_rule.revoked_at", &["UPDATE"]),
     ("access_rule.revoked_by", &["UPDATE"]),

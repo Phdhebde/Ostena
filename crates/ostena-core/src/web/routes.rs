@@ -137,6 +137,22 @@ pub enum Handler {
     AdminAddMember,
     /// Removes an account from a group of accounts.
     AdminRemoveMember,
+    /// The access requests of the user (ADR-0031, § 8).
+    AccessRequests,
+    /// Asks for an access out of its window or out of any rule.
+    CreateAccessRequest,
+    /// Withdraws a pending request of the user.
+    CancelAccessRequest,
+    /// The pending requests of the others, for the role `policy`.
+    Approvals,
+    /// Approves a request: an allowing rule for its range.
+    Approve,
+    /// Denies a request, with a reason.
+    Deny,
+    /// The access windows (ADR-0031, § 1).
+    AdminSchedules,
+    /// Creates an access window.
+    AdminAddSchedule,
 }
 
 /// One route.
@@ -447,6 +463,64 @@ pub static ROUTES: &[Route] = &[
         Access::Role(Role::Admin),
         Handler::AdminRemoveMember,
     ),
+    // Access requests (ADR-0031, § 8): any user asks and withdraws; the
+    // role `policy` decides, never on its own request (checked by the
+    // backend). An approval grants: fresh authentication, as any change
+    // that grants; a denial only refuses.
+    route(
+        Verb::Get,
+        "/api/v1/access-requests",
+        Access::Session,
+        Handler::AccessRequests,
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/access-requests",
+        Access::Session,
+        Handler::CreateAccessRequest,
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/access-requests/{id}/cancel",
+        Access::Session,
+        Handler::CancelAccessRequest,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/approvals",
+        Access::Role(Role::Policy),
+        Handler::Approvals,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/approvals/{id}/approve",
+            Access::Role(Role::Policy),
+            Handler::Approve,
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/approvals/{id}/deny",
+        Access::Role(Role::Policy),
+        Handler::Deny,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/schedules",
+        Access::Role(Role::Policy),
+        Handler::AdminSchedules,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/schedules",
+            Access::Role(Role::Policy),
+            Handler::AdminAddSchedule,
+        )
+    },
 ];
 
 /// The typed parameters of a matched path.
