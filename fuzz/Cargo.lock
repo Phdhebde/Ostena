@@ -246,6 +246,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -334,6 +335,7 @@ dependencies = [
  "block-buffer 0.12.1",
  "crypto-common 0.2.2",
  "inout",
+ "zeroize",
 ]
 
 [[package]]
@@ -1507,6 +1509,9 @@ version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
+ "crypto-bigint",
+ "des",
+ "md-5 0.11.0",
  "ostena-common",
  "rand_core 0.10.1",
  "rcgen",
@@ -1538,6 +1543,7 @@ dependencies = [
  "ostena-radius",
  "ostena-rdp",
  "ostena-recorder",
+ "ostena-rfb",
  "ostena-scope",
  "ostena-ssh",
  "ostena-tunnel",
@@ -1634,6 +1640,22 @@ version = "0.0.0"
 dependencies = [
  "ostena-crypto",
  "thiserror",
+]
+
+[[package]]
+name = "ostena-rfb"
+version = "0.0.0"
+dependencies = [
+ "miniz_oxide",
+ "ostena-common",
+ "ostena-crypto",
+ "ostena-scope",
+ "ostena-session",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]
