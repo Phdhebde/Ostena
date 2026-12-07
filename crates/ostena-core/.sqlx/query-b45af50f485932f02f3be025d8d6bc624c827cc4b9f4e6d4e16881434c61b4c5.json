@@ -1,0 +1,231 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT q.id::text AS \"id!\", u.name AS requester, r.name AS resource,\n                  a.name AS account, q.protocol, q.functions, q.starts_at, q.duration_secs,\n                  q.reason, q.basis, q.state, q.created_at, q.expires_at,\n                  d.name AS \"decided_by?\", q.decided_at, q.decision_reason,\n                  ar.valid_from AS \"valid_from?\", ar.valid_until AS \"valid_until?\"\n           FROM access_request q\n           JOIN app_user u ON u.id = q.requester_id\n           JOIN target_account a ON a.id = q.account_id\n           JOIN resource r ON r.id = a.resource_id\n           LEFT JOIN app_user d ON d.id = q.decided_by\n           LEFT JOIN access_rule ar ON ar.request_id = q.id\n           WHERE $5::bool OR CASE WHEN $1::text IS NOT NULL THEN q.requester_id = $1::text::uuid\n                      ELSE q.state = 'pending' AND q.expires_at > $3\n                           AND ($2::text IS NULL OR q.requester_id <> $2::text::uuid)\n                 END\n           ORDER BY q.created_at DESC, q.id\n           LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "requester",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "resource",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "target_account",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "protocol",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "protocol"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "functions",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "functions"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "starts_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "starts_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "duration_secs",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "duration_secs"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "basis",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "basis"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "created_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "expires_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "decided_by?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "decided_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "decided_at"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "decision_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "decision_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "valid_from?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "valid_from"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "valid_until?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "valid_until"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "b45af50f485932f02f3be025d8d6bc624c827cc4b9f4e6d4e16881434c61b4c5"
+}

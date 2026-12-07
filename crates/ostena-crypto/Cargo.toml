@@ -16,6 +16,11 @@ testing = []
 [dependencies]
 aws-lc-rs.workspace = true
 base64.workspace = true
+# Legacy authentications of the VNC targets only (legacy_vnc, ADR-0029,
+# ADR-0009 amendment of 2026-12-07): already in the dependency graph.
+crypto-bigint = { version = "0.7.11", default-features = false, features = ["alloc"] }
+des = { version = "0.9.0", features = ["zeroize"] }
+md5 = { package = "md-5", version = "0.11.0", default-features = false }
 ostena-common.workspace = true
 rcgen.workspace = true
 # tls12: only for the RDP target profile (tls::target, ADR-0009 « écart RDP »)

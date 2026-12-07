@@ -89,9 +89,9 @@ pub const RESUME_MARGIN: Duration = Duration::from_secs(30);
 /// Domain of the keyed hash of a command: never the same input as another
 /// use of the key.
 const EXEC_DOMAIN: &[u8] = b"ostena/ssh-exec/v1\0";
-/// Domain of the identifier of the command key: a short keyed hash of a
-/// constant, which names the key without revealing it.
-const KEY_ID_DOMAIN: &[u8] = b"ostena/ssh-exec/key-id/v1\0";
+/// Domain of the keyed hash of the reason of an access request or of its
+/// decision (ADR-0031, § 8), apart from the commands.
+const REASON_DOMAIN: &[u8] = b"ostena/access-request-reason/v1\0";
 /// Bytes read from the stream at once.
 const READ_CHUNK: usize = 16 * 1024;
 /// Buffer of the file writer.
@@ -320,12 +320,7 @@ impl Transcripts {
                 dir.display()
             )));
         }
-        let id = mac.tag(&[KEY_ID_DOMAIN]);
-        let key_id = id[..8].iter().fold(String::with_capacity(16), |mut s, b| {
-            use std::fmt::Write as _;
-            let _ = write!(s, "{b:02x}");
-            s
-        });
+        let key_id = crate::name_mac::key_id(&mac);
         Ok(Self {
             dir: dir.to_path_buf(),
             mac,
@@ -383,9 +378,52 @@ impl Transcripts {
         Ok(Served::Bytes(bytes))
     }
 
+    /// Removes the sealed file of `session` from the write-once storage
+    /// (ADR-0033), once its `recording.purged` record is written: its
+    /// attribute is cleared first (`CAP_LINUX_IMMUTABLE`, as for the
+    /// seal), then the file is removed and the directory synced. A file
+    /// already gone is not an error.
+    ///
+    /// # Errors
+    ///
+    /// The attribute cannot be cleared or the file removed.
+    pub fn remove(&self, session: Uuid, format: Format) -> std::io::Result<()> {
+        let path = self.path(session, format);
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        // Read even without `worm`: a file sealed before the setting changed
+        // keeps its attribute.
+        match worm::protection(&file) {
+            Ok(Protection::None) => {}
+            Ok(_) => worm::protect(&file, Protection::None)?,
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported && !self.worm => {}
+            Err(e) => return Err(e),
+        }
+        drop(file);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        #[cfg(unix)]
+        File::open(&self.dir)?.sync_all()?;
+        Ok(())
+    }
+
     /// The keyed hash of the command of `session`.
     pub fn command_tag(&self, session: Uuid, command: &[u8]) -> [u8; 32] {
         self.mac.tag(&[EXEC_DOMAIN, &session.to_bytes(), command])
+    }
+
+    /// The keyed hash of the reason of the access request `request` (or of
+    /// its decision), for the audit chain: the reason itself stays in the
+    /// database (ADR-0031, § 8).
+    pub fn reason_tag(&self, request: Uuid, reason: &str) -> [u8; 32] {
+        self.mac
+            .tag(&[REASON_DOMAIN, &request.to_bytes(), reason.as_bytes()])
     }
 
     /// The identifier of the command key (16 hexadecimal digits), kept with

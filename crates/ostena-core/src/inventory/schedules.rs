@@ -78,9 +78,22 @@ fn check_zone(zone: &str) -> Result<(), CoreError> {
 /// [`CoreError::Invalid`] for a bad or taken name, an unknown zone or a bad
 /// range, [`CoreError::AuditWrite`].
 pub async fn create_schedule(pool: &PgPool, schedule: &NewSchedule<'_>) -> Result<Uuid, CoreError> {
+    create_schedule_by(pool, Admin::Database, schedule).await
+}
+
+/// [`create_schedule`], made by `by` (a user of the portal with the role
+/// `policy`, `POST /api/v1/admin/schedules`).
+///
+/// # Errors
+///
+/// As [`create_schedule`].
+pub async fn create_schedule_by(
+    pool: &PgPool,
+    by: Admin,
+    schedule: &NewSchedule<'_>,
+) -> Result<Uuid, CoreError> {
     check_schedule(schedule)?;
     let id = new_id()?;
-    let by = Admin::Database;
     let mut tx = pool.begin().await?;
     let actor = by.actor(&mut tx).await?;
     sqlx::query!(
