@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use ostena_common::api::portal::{RdpMode, ResourceRdp};
+use ostena_common::api::portal::{RdpMode, ResourceRdp, ResourceWeb, WebMode};
 use ostena_common::api::web::Role;
 use ostena_common::config::scope::PolicySpec;
 use ostena_core::functions::Functions;
@@ -213,6 +213,10 @@ pub(crate) struct NewResourceArgs {
     pub rdp: Option<ResourceRdp>,
     /// `--rdp-mode` as typed, checked here.
     pub rdp_mode: String,
+    /// The settings of a web application (ADR-0030).
+    pub web: Option<ResourceWeb>,
+    /// `--web-mode` as typed, checked here.
+    pub web_mode: String,
 }
 
 /// `ostena core resource add`: the pinned host key comes from the
@@ -242,6 +246,18 @@ pub(crate) fn resource_add(path: &Path, args: &NewResourceArgs) -> ExitCode {
         Ok(rdp) => rdp,
         Err(e) => return fail(&e.to_string()),
     };
+    if WebMode::parse(&args.web_mode).is_none() {
+        return fail("--web-mode : proxy ou isolated");
+    }
+    let web = match args
+        .web
+        .as_ref()
+        .map(inventory::WebSettings::of)
+        .transpose()
+    {
+        Ok(web) => web,
+        Err(e) => return fail(&e.to_string()),
+    };
     done(admin(path, async move |pool| {
         inventory::add_resource_by(
             &pool,
@@ -253,6 +269,7 @@ pub(crate) fn resource_add(path: &Path, args: &NewResourceArgs) -> ExitCode {
                 group: &args.group,
                 ssh_host_key: key.as_ref(),
                 rdp: rdp.as_ref(),
+                web: web.as_ref(),
             },
         )
         .await
@@ -265,7 +282,8 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
     init_admin_logging(path);
     done(
         admin(path, async |pool| inventory::list_resources(&pool).await).map(|resources| {
-            let mut out = String::from("ressource\tnom\tcible\tgroupe\tclé épinglée\trdp\tcomptes");
+            let mut out =
+                String::from("ressource\tnom\tcible\tgroupe\tclé épinglée\trdp\tweb\tcomptes");
             for r in resources {
                 let rdp = r.rdp.as_ref().map_or_else(
                     || "-".to_owned(),
@@ -283,9 +301,25 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
                         )
                     },
                 );
+                let web = r.web.as_ref().map_or_else(
+                    || "-".to_owned(),
+                    |web| {
+                        format!(
+                            "{} {}{}{}",
+                            web.origins.join(","),
+                            web.mode.as_str(),
+                            if web.spki_sha256.is_empty() {
+                                " pki"
+                            } else {
+                                " épinglé"
+                            },
+                            if web.tls12 { " tls1.2" } else { "" }
+                        )
+                    },
+                );
                 let _ = write!(
                     out,
-                    "\n{}\t{}\t{}:{}\t{}\t{}\t{rdp}\t{}",
+                    "\n{}\t{}\t{}:{}\t{}\t{}\t{rdp}\t{web}\t{}",
                     r.id,
                     r.name,
                     r.host,

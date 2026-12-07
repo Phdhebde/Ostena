@@ -8,7 +8,7 @@
 //! user, as for the agent commands.
 
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
-use ostena_common::api::portal::{RdpMode, ResourceRdp, is_sha256_hex};
+use ostena_common::api::portal::{RdpMode, ResourceRdp, ResourceWeb, WebMode, is_sha256_hex};
 use ostena_common::api::web::Role;
 use ostena_common::config::Mode;
 use ostena_common::config::scope::PolicySpec;
@@ -638,6 +638,8 @@ pub struct ResourceRow {
     pub host_key_pinned: bool,
     /// Its RDP settings, when it is served by RDP (ADR-0019).
     pub rdp: Option<ResourceRdp>,
+    /// Its settings of web application (ADR-0030).
+    pub web: Option<ResourceWeb>,
     /// Its accounts, by name.
     pub accounts: Vec<String>,
 }
@@ -679,6 +681,111 @@ impl RdpSettings {
     }
 }
 
+/// The settings of a web application (ADR-0030), checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebSettings {
+    /// The allowed origins, normalised, the first being the entry point.
+    pub origins: Vec<String>,
+    /// One SPKI pin per origin, or none (PKI).
+    pub spki_sha256: Option<Vec<[u8; 32]>>,
+    /// Proxy or isolated browser.
+    pub mode: WebMode,
+    /// TLS 1.2 admitted towards the application.
+    pub tls12: bool,
+    /// Allowed path prefixes; none: every path.
+    pub paths: Vec<String>,
+}
+
+impl WebSettings {
+    /// The settings of `web`, checked: each origin parsed strictly
+    /// (`https`, host, port, nothing else) and never twice, the pins one per
+    /// origin, the paths valid prefixes.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Invalid`].
+    pub fn of(web: &ResourceWeb) -> Result<Self, CoreError> {
+        web.check()
+            .map_err(|e| invalid(format!("réglages web : {e}")))?;
+        let mut origins: Vec<String> = Vec::with_capacity(web.origins.len());
+        for text in &web.origins {
+            let origin = ostena_webproxy::AppOrigin::parse(text)
+                .map_err(|e| invalid(format!("origine « {} » : {}", truncate(text), e.0)))?;
+            let origin = origin.to_string();
+            if origins.contains(&origin) {
+                return Err(invalid(format!("origine en double : {origin}")));
+            }
+            origins.push(origin);
+        }
+        let spki_sha256 = if web.spki_sha256.is_empty() {
+            None
+        } else {
+            Some(
+                web.spki_sha256
+                    .iter()
+                    .map(|p| {
+                        sha256_of_hex(p).ok_or_else(|| {
+                            invalid("empreinte SPKI : SHA-256 en hexadécimal minuscule attendu")
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            )
+        };
+        ostena_webproxy::rights::check_prefixes(&web.paths).map_err(|e| invalid(e.0))?;
+        Ok(Self {
+            origins,
+            spki_sha256,
+            mode: web.mode,
+            tls12: web.tls12,
+            paths: web.paths.clone(),
+        })
+    }
+
+    /// The settings as the API shows them.
+    pub fn view(&self) -> ResourceWeb {
+        ResourceWeb {
+            origins: self.origins.clone(),
+            spki_sha256: self
+                .spki_sha256
+                .iter()
+                .flatten()
+                .map(|p| hex_of(p))
+                .collect(),
+            mode: self.mode,
+            tls12: self.tls12,
+            paths: self.paths.clone(),
+        }
+    }
+
+    /// The settings as stored; `None` for a resource that is not a web
+    /// application, or columns the constraints would refuse.
+    pub(crate) fn stored(
+        origins: Option<Vec<String>>,
+        spki_sha256: Option<Vec<Vec<u8>>>,
+        mode: Option<&str>,
+        tls12: bool,
+        paths: Vec<String>,
+    ) -> Option<Self> {
+        let origins = origins?;
+        let mode = WebMode::parse(mode?)?;
+        let spki_sha256 = match spki_sha256 {
+            None => None,
+            Some(pins) => Some(
+                pins.iter()
+                    .map(|p| <[u8; 32]>::try_from(p.as_slice()).ok())
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+        };
+        Some(Self {
+            origins,
+            spki_sha256,
+            mode,
+            tls12,
+            paths,
+        })
+    }
+}
+
 /// 32 bytes from 64 lower-case hexadecimal characters.
 fn sha256_of_hex(hex: &str) -> Option<[u8; 32]> {
     if !is_sha256_hex(hex) {
@@ -715,6 +822,8 @@ pub struct NewTarget<'a> {
     pub ssh_host_key: Option<&'a VerifyingKey>,
     /// The RDP settings of the target.
     pub rdp: Option<&'a RdpSettings>,
+    /// The settings of a web application (ADR-0030).
+    pub web: Option<&'a WebSettings>,
 }
 
 /// Adds a resource reached through the agents of the group `group`, with
@@ -743,6 +852,7 @@ pub async fn add_resource(
             group,
             ssh_host_key: Some(ssh_host_key),
             rdp: None,
+            web: None,
         },
     )
     .await
@@ -767,6 +877,7 @@ pub async fn add_resource_by(
         group,
         ssh_host_key,
         rdp,
+        web,
     } = *target;
     if !is_resource_name(name) {
         return Err(invalid(
@@ -777,19 +888,24 @@ pub async fn add_resource_by(
     if port == 0 || rdp.is_some_and(|r| r.port == 0) {
         return Err(invalid("port nul"));
     }
-    if ssh_host_key.is_none() && rdp.is_none() {
+    if ssh_host_key.is_none() && rdp.is_none() && web.is_none() {
         return Err(invalid(
-            "une ressource a une clé d'hôte SSH, des réglages RDP, ou les deux",
+            "une ressource a une clé d'hôte SSH, des réglages RDP ou d'application web",
         ));
     }
     let id = new_id()?;
     let mut tx = pool.begin().await?;
     let actor = by.actor(&mut tx).await?;
     let group_id = group_id(&mut tx, group).await?;
+    let pins: Option<Vec<Vec<u8>>> = web
+        .and_then(|w| w.spki_sha256.as_ref())
+        .map(|pins| pins.iter().map(|p| p.to_vec()).collect());
     sqlx::query!(
         "INSERT INTO resource (id, name, host, port, ssh_host_p256_public, gateway_group,
-                               rdp_port, rdp_target_name, rdp_certificate_sha256, rdp_mode)
-         VALUES ($1::text::uuid, $2, $3, $4, $5, $6::text::uuid, $7, $8, $9, $10)",
+                               rdp_port, rdp_target_name, rdp_certificate_sha256, rdp_mode,
+                               web_origins, web_spki_sha256, web_mode, web_tls12, web_paths)
+         VALUES ($1::text::uuid, $2, $3, $4, $5, $6::text::uuid, $7, $8, $9, $10,
+                 $11, $12, $13, $14, $15)",
         id.to_string(),
         name,
         host,
@@ -800,6 +916,11 @@ pub async fn add_resource_by(
         rdp.and_then(|r| r.target_name.as_deref()),
         rdp.and_then(|r| r.certificate_sha256).map(|c| c.to_vec()),
         rdp.map(|r| r.mode.as_str()),
+        web.map(|w| w.origins.as_slice()),
+        pins.as_deref(),
+        web.map(|w| w.mode.as_str()),
+        web.is_some_and(|w| w.tls12),
+        &web.map(|w| w.paths.clone()).unwrap_or_default(),
     )
     .execute(&mut *tx)
     .await
@@ -822,8 +943,30 @@ pub async fn add_resource_by(
             event = event.bytes(field::CERTIFICATE_SHA256, fp);
         }
     }
+    if let Some(web) = web {
+        event = event
+            .text(field::WEB_ORIGINS, truncate(&web.origins.join(" ")))
+            .text(field::WEB_MODE, web.mode.as_str())
+            .text(
+                field::WEB_TRUST,
+                if web.spki_sha256.is_some() {
+                    "spki_pin"
+                } else {
+                    "pki"
+                },
+            )
+            .text(field::WEB_PATHS, truncate(&web.paths.join(" ")))
+            .u64(field::WEB_TLS12, u64::from(web.tls12));
+    }
     commit_granting(tx, event).await?;
-    tracing::info!(event = "resource.created", resource = %id, name, rdp = rdp.is_some());
+    tracing::info!(
+        event = "resource.created",
+        resource = %id,
+        name,
+        rdp = rdp.is_some(),
+        web = web.is_some(),
+        web_tls12 = web.is_some_and(|w| w.tls12)
+    );
     Ok(id)
 }
 
@@ -892,6 +1035,7 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
         r#"SELECT r.id::text AS "id!", r.name, r.host, r.port, g.name AS "group!",
                   r.ssh_host_p256_public IS NOT NULL AS "pinned!",
                   r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,
+                  r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,
                   coalesce(array_agg(a.name ORDER BY a.name)
                            FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),
                            '{}') AS "accounts!"
@@ -920,6 +1064,14 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                     }),
                     _ => None,
                 },
+                web: WebSettings::stored(
+                    r.web_origins,
+                    r.web_spki_sha256,
+                    r.web_mode.as_deref(),
+                    r.web_tls12,
+                    r.web_paths,
+                )
+                .map(|w| w.view()),
                 accounts: r.accounts,
             })
         })

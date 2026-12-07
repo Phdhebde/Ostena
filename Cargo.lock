@@ -2203,6 +2203,7 @@ dependencies = [
  "ostena-scope",
  "ostena-ssh",
  "ostena-tunnel",
+ "ostena-webproxy",
  "ostena-ws",
  "proptest",
  "serde",
