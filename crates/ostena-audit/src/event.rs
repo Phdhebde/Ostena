@@ -270,6 +270,9 @@ event_kinds! {
     /// The core refused to certify the listener key of an agent (code,
     /// reason).
     RdpListenerRefused => "rdp.listener_refused",
+    /// A launch code of a web application was exchanged for the cookie of
+    /// one public host of its session (ADR-0030, section 4).
+    WebAppLaunched => "web_app.launched",
     /// A sealed transcript or recording past `core.retention.recordings_days`
     /// was purged (ADR-0033): session, format, size and SHA-256 of the
     /// sealed file. Granting, written before the file is removed from the
@@ -558,6 +561,21 @@ pub mod field {
     pub const RDP_TARGET_NAME: &str = "rdp_target_name";
     /// The door of a native access (ADR-0028): `rdp-direct`.
     pub const DOOR: &str = "door";
+    /// The allowed origins of a web application, space separated
+    /// (ADR-0030).
+    pub const WEB_ORIGINS: &str = "web_origins";
+    /// How a web application is served: `proxy` or `isolated`.
+    pub const WEB_MODE: &str = "web_mode";
+    /// How the certificate of a web application is trusted: `spki_pin` or
+    /// `pki`.
+    pub const WEB_TRUST: &str = "web_trust";
+    /// The allowed paths of a web application, space separated.
+    pub const WEB_PATHS: &str = "web_paths";
+    /// 1 when TLS 1.2 is admitted towards a web application.
+    pub const WEB_TLS12: &str = "web_tls12";
+    /// The public host of a web application session
+    /// (`<id>.<apps domain>`).
+    pub const WEB_HOST: &str = "web_host";
     /// A retention period, days (ADR-0033).
     pub const RETENTION_DAYS: &str = "retention_days";
     /// The limit of a purge: what ended before it went, Unix seconds.
@@ -692,6 +710,12 @@ pub mod field {
         RDP_MODE,
         RDP_TARGET_NAME,
         DOOR,
+        WEB_ORIGINS,
+        WEB_MODE,
+        WEB_TRUST,
+        WEB_PATHS,
+        WEB_TLS12,
+        WEB_HOST,
         RETENTION_DAYS,
         PURGED_BEFORE,
         PURGED_SESSIONS,
@@ -873,7 +897,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 108);
+        assert_eq!(names.len(), 109);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

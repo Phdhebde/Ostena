@@ -2597,12 +2597,14 @@
         "type": "string",
         "enum": [
           "ssh",
-          "rdp"
+          "rdp",
+          "web"
         ],
-        "description": "Protocole demandé : terminal SSH, ou bureau RDP servi par un agent Windows (ADR-0019).",
+        "description": "Protocole demandé : terminal SSH, bureau RDP servi par un agent Windows (ADR-0019), ou application web du proxy isolé (ADR-0030).",
         "examples": [
           "ssh",
-          "rdp"
+          "rdp",
+          "web"
         ]
       },
       "AccessRequest": {
@@ -2641,7 +2643,7 @@
                 "type": "null"
               }
             ],
-            "description": "Exigé pour RDP, null pour SSH."
+            "description": "Exigé pour RDP sur la passerelle du navigateur, null pour SSH, le web et la porte directe."
           },
           "channel": {
             "type": "string",
@@ -2670,6 +2672,12 @@
             }
           },
           {
+            "resource": "bmc-lab01",
+            "account": "admin",
+            "protocol": "web",
+            "desktop": null
+          },
+          {
             "resource": "win-lab01",
             "account": "CORP\\adm",
             "protocol": "rdp",
@@ -2677,7 +2685,7 @@
             "channel": "rdp-direct"
           }
         ],
-        "description": "Le bureau (`desktop`) est exigé pour RDP sur la passerelle du navigateur, refusé pour SSH et sur la porte directe (`channel` = `rdp-direct`)."
+        "description": "Le bureau (`desktop`) est exigé pour RDP sur la passerelle du navigateur, refusé pour SSH, le web et sur la porte directe (`channel` = `rdp-direct`)."
       },
       "AccessGrant": {
         "type": "object",
@@ -2717,6 +2725,12 @@
             "type": "integer",
             "minimum": 1,
             "description": "Durée de session la plus longue permise : le droit, sa fin et la session de connexion."
+          },
+          "launch": {
+            "type": "string",
+            "maxLength": 512,
+            "pattern": "^https://\\S+$",
+            "description": "Web seulement (présent si et seulement si protocol vaut web) : le core a présenté le grant lui-même et ouvert la session ; le portail ouvre cette URL de lancement (https://<étiquette>.<domaine des applications>/.ostena/launch?code=…) une fois, dans les 60 s."
           }
         },
         "examples": [
@@ -2727,7 +2741,19 @@
             "protocol": "ssh",
             "expires_at": 1800000060,
             "max_session_secs": 3600
+          },
+          {
+            "grant": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "resource": "bmc-lab01",
+            "account": "admin",
+            "protocol": "web",
+            "expires_at": 1800000060,
+            "max_session_secs": 3600,
+            "launch": "https://abcdefghijklmnopqrstuvwxyz.apps.corp.example/.ostena/launch?code=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
           }
+        ],
+        "x-ostena-optional": [
+          "launch"
         ]
       },
       "SecondFactorRequest": {
@@ -3683,7 +3709,8 @@
           "group",
           "host_key_pinned",
           "accounts",
-          "rdp"
+          "rdp",
+          "web"
         ],
         "properties": {
           "name": {
@@ -3727,6 +3754,17 @@
               }
             ],
             "description": "Réglages RDP ; null pour une cible sans RDP."
+          },
+          "web": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResourceWeb"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Réglages d'application web (ADR-0030) ; null pour une ressource qui n'en est pas une."
           }
         },
         "examples": [
@@ -3740,7 +3778,8 @@
               "admin",
               "root"
             ],
-            "rdp": null
+            "rdp": null,
+            "web": null
           },
           {
             "name": "win-lab01",
@@ -3756,6 +3795,27 @@
               "target_name": "win-lab01.corp.example",
               "certificate_sha256": null,
               "mode": "restricted_admin"
+            },
+            "web": null
+          },
+          {
+            "name": "bmc-lab01",
+            "host": "10.0.0.41",
+            "port": 443,
+            "group": "lab",
+            "host_key_pinned": false,
+            "accounts": [
+              "admin"
+            ],
+            "rdp": null,
+            "web": {
+              "origins": [
+                "https://bmc-lab01.corp.example"
+              ],
+              "spki_sha256": [],
+              "mode": "proxy",
+              "tls12": false,
+              "paths": []
             }
           }
         ]
@@ -3842,7 +3902,8 @@
                 "accounts": [
                   "root"
                 ],
-                "rdp": null
+                "rdp": null,
+                "web": null
               }
             ],
             "account_groups": [
@@ -3869,7 +3930,8 @@
           "port",
           "group",
           "ssh_host_key",
-          "rdp"
+          "rdp",
+          "web"
         ],
         "properties": {
           "name": {
@@ -3911,6 +3973,17 @@
               }
             ],
             "description": "Réglages RDP ; null pour une cible sans RDP."
+          },
+          "web": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResourceWeb"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Réglages d'application web (ADR-0030) ; null pour une ressource qui n'en est pas une."
           }
         },
         "examples": [
@@ -3920,7 +3993,8 @@
             "port": 22,
             "group": "lab",
             "ssh_host_key": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEXAMPLE= root@srv-lab02",
-            "rdp": null
+            "rdp": null,
+            "web": null
           },
           {
             "name": "win-lab01",
@@ -3933,10 +4007,35 @@
               "mode": "restricted_admin",
               "certificate_sha256": null
             },
-            "ssh_host_key": null
+            "ssh_host_key": null,
+            "web": null
+          },
+          {
+            "name": "bmc-lab01",
+            "host": "10.0.0.41",
+            "port": 443,
+            "group": "lab",
+            "ssh_host_key": null,
+            "rdp": null,
+            "web": {
+              "origins": [
+                "https://bmc-lab01.corp.example",
+                "https://bmc-lab01.corp.example:8443"
+              ],
+              "spki_sha256": [
+                "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+                "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e"
+              ],
+              "mode": "proxy",
+              "tls12": true,
+              "paths": [
+                "/ui",
+                "/api"
+              ]
+            }
           }
         ],
-        "description": "Une clé d'hôte SSH, des réglages RDP, ou les deux."
+        "description": "Une clé d'hôte SSH, des réglages RDP ou d'application web, éventuellement plusieurs."
       },
       "NewAccountGroup": {
         "type": "object",
@@ -4093,6 +4192,96 @@
             "target_name": null,
             "certificate_sha256": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
             "mode": "delegation"
+          }
+        ]
+      },
+      "WebMode": {
+        "type": "string",
+        "enum": [
+          "proxy",
+          "isolated"
+        ],
+        "description": "Mode de service d'une application web (ADR-0030) : proxy isolé, ou navigateur isolé (v1 ; une application dans ce mode ne s'ouvre pas encore).",
+        "examples": [
+          "proxy",
+          "isolated"
+        ]
+      },
+      "ResourceWeb": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "origins"
+        ],
+        "x-ostena-optional": [
+          "spki_sha256",
+          "mode",
+          "tls12",
+          "paths"
+        ],
+        "properties": {
+          "origins": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "pattern": "^https://[^\\s/]+$",
+              "maxLength": 270
+            },
+            "description": "Origines autorisées https://hôte[:port], en minuscules ; la première est le point d'entrée. HTTP en clair refusé."
+          },
+          "spki_sha256": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "Empreinte SHA-256 de la clé publique (SubjectPublicKeyInfo) de chaque origine, dans le même ordre ; vide quand les agents valident par PKI ([agent.web] ca_bundle). Défaut : vide."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/WebMode"
+          },
+          "tls12": {
+            "type": "boolean",
+            "description": "TLS 1.2 admis vers cette application (écart accepté, journalisé à chaque session). Défaut : false."
+          },
+          "paths": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "pattern": "^/\\S*$",
+              "maxLength": 256
+            },
+            "description": "Préfixes de chemins autorisés ; vide : tous les chemins. Défaut : vide."
+          }
+        },
+        "description": "Réglages d'application web d'une ressource (ADR-0030).",
+        "examples": [
+          {
+            "origins": [
+              "https://bmc-lab01.corp.example"
+            ],
+            "spki_sha256": [],
+            "mode": "proxy",
+            "tls12": false,
+            "paths": []
+          },
+          {
+            "origins": [
+              "https://sw-lab01.corp.example",
+              "https://sw-lab01.corp.example:8443"
+            ],
+            "spki_sha256": [
+              "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+              "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e"
+            ],
+            "mode": "proxy",
+            "tls12": true,
+            "paths": [
+              "/ui"
+            ]
           }
         ]
       },

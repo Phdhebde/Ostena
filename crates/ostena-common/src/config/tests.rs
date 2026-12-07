@@ -1861,6 +1861,40 @@ fn web_origins() {
 }
 
 #[test]
+fn apps_domains() {
+    let origin = "https://bastion.example";
+    for ok in [
+        "bastion-apps.example",
+        "apps.other.example",
+        "apps.example.org",
+    ] {
+        assert!(is_apps_domain(ok, origin), "{ok}");
+        let c = core_with(&format!("{LOGIN}{WEB}apps_domain = \"{ok}\"\n"));
+        assert_eq!(core_codes(&c), Vec::new(), "{ok}");
+    }
+    for bad in [
+        "",
+        "example",
+        "bastion.example",
+        "example.bastion.example",
+        "apps.bastion.example",
+        "Apps.example",
+        "10.0.0.1",
+        "*.apps.example",
+        "apps.example.",
+    ] {
+        assert!(!is_apps_domain(bad, origin), "{bad}");
+    }
+    // The parent of the portal would see its cookies and its children.
+    assert!(!is_apps_domain("example", "https://bastion.example:8443"));
+    assert!(!is_apps_domain("x.example", "https://a.x.example:8443"));
+    let c = core_with(&format!(
+        "{LOGIN}{WEB}apps_domain = \"x.bastion.example\"\n"
+    ));
+    assert_eq!(core_codes(&c), vec![Code::CoreWeb]);
+}
+
+#[test]
 fn p017_p018_web_weakenings_are_refused_in_production() {
     let c = core_with(&format!(
         "{LOGIN}{WEB}bind_source = false\ntls_classic_fallback = true\n"
@@ -2733,6 +2767,25 @@ fn radius_rules() {
 // ---------------------------------------------------------------- [agent.rdp]
 
 const RDP: &str = "\n[agent.rdp]\naccounts_dir = \"/etc/ostena/rdp-accounts\"\n";
+
+#[test]
+fn agent_web_section() {
+    let c = parse(&format!("{AGENT}\n[agent.web]\n"));
+    assert_eq!(
+        c.agent.as_ref().unwrap().web,
+        Some(AgentWebConfig::default())
+    );
+    assert!(c.validate().is_ok());
+    let c = parse(&format!(
+        "{AGENT}\n[agent.web]\nca_bundle = \"/etc/ostena/web-ca.pem\"\n"
+    ));
+    assert!(c.validate().is_ok());
+    let c = parse(&format!(
+        "{AGENT}\n[agent.web]\nca_bundle = \"relatif.pem\"\n"
+    ));
+    assert_eq!(agent_codes(&c), vec![Code::RelativePath]);
+    assert!(Config::from_toml_str(&format!("{AGENT}\n[agent.web]\nother = 1\n")).is_err());
+}
 
 fn agent_rdp(extra: &str) -> Config {
     parse(&format!("{AGENT}{RDP}{extra}"))

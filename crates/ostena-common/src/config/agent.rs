@@ -74,11 +74,26 @@ pub struct AgentConfig {
     /// RDP sessions opened by the agent (ADR-0019); absent: no RDP.
     #[serde(default)]
     pub rdp: Option<AgentRdpConfig>,
+    /// Web applications served by the isolated proxy of the agent
+    /// (ADR-0030); absent: no web application.
+    #[serde(default)]
+    pub web: Option<AgentWebConfig>,
     /// Native RDP server of the agent, direct door `account#target`
     /// (ADR-0028); absent: no listener (the default, never written by
     /// `ostena agent setup`).
     #[serde(default)]
     pub rdp_native: Option<AgentRdpNativeConfig>,
+}
+
+/// `[agent.web]`: the isolated proxy of the web applications (ADR-0030).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentWebConfig {
+    /// CA bundle (PEM) of the customer PKI, for the applications whose
+    /// certificate is not pinned in the inventory; absent: only pinned
+    /// applications can be opened. Never the public or system roots.
+    #[serde(default)]
+    pub ca_bundle: Option<PathBuf>,
 }
 
 /// Default bound of the native RDP connections not yet authenticated.
@@ -732,8 +747,15 @@ pub(crate) fn consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
     ssh_consistency(agent, out);
     sessions_consistency(&agent.sessions, out);
     agent.rdp.iter().for_each(|rdp| rdp_consistency(rdp, out));
+    agent.web.iter().for_each(|web| web_consistency(web, out));
     (agent.rdp_native.iter()).for_each(|native| rdp_native_consistency(agent, native, out));
-    for (i, endpoint) in agent.infrastructure.iter().enumerate() {
+    infrastructure_consistency(&agent.infrastructure, out);
+}
+
+/// Every `[[agent.infrastructure]]` names at least one well-formed address
+/// (`CFG-V010`).
+fn infrastructure_consistency(infrastructure: &[InfrastructureEndpoint], out: &mut Vec<Violation>) {
+    for (i, endpoint) in infrastructure.iter().enumerate() {
         if endpoint.addresses.is_empty() {
             out.push(Violation::new(
                 Code::AgentInfrastructure,
@@ -748,6 +770,13 @@ pub(crate) fn consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
                 ));
             }
         }
+    }
+}
+
+/// Rules of `[agent.web]` (`CFG-V008` for a relative path).
+fn web_consistency(web: &AgentWebConfig, out: &mut Vec<Violation>) {
+    if let Some(bundle) = &web.ca_bundle {
+        path_rule(out, "agent.web.ca_bundle", bundle);
     }
 }
 

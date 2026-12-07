@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT login_session_id::text AS \"login!\",\n                  resource_id::text AS \"resource!\", account, protocol, max_session_secs,\n                  consumed_at IS NOT NULL AS \"consumed!\", channel,\n                  (channel = 'web' AND presented_at IS NULL) AS \"unpresented!\",\n                  desktop_width, desktop_height\n           FROM access_grant WHERE jti = $1 AND gateway_group = $2::text::uuid FOR UPDATE",
+  "query": "SELECT login_session_id::text AS \"login!\",\n                  resource_id::text AS \"resource!\", account, protocol, max_session_secs,\n                  consumed_at IS NOT NULL AS \"consumed!\", channel,\n                  (channel = 'web' AND presented_at IS NULL) AS \"unpresented!\",\n                  desktop_width, desktop_height, web_token\n           FROM access_grant WHERE jti = $1 AND gateway_group = $2::text::uuid FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -92,6 +92,17 @@
             "name": "desktop_height"
           }
         }
+      },
+      {
+        "ordinal": 10,
+        "name": "web_token",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "web_token"
+          }
+        }
       }
     ],
     "parameters": {
@@ -110,8 +121,9 @@
       false,
       null,
       true,
+      true,
       true
     ]
   },
-  "hash": "d8d989521ada7a23bcb8a93d7497bbf2dbb3f0717b22fbe8a57ae421fd1f09b2"
+  "hash": "39cb6111443b116093d0b73fc5ad3b57c343389d623360b71aa0b9c10db4f52a"
 }

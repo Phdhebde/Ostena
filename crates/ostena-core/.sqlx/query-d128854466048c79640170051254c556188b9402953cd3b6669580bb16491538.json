@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id::text AS \"id!\", r.name, r.host, r.port, g.name AS \"group!\",\n                  r.ssh_host_p256_public IS NOT NULL AS \"pinned!\",\n                  r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,\n                  coalesce(array_agg(a.name ORDER BY a.name)\n                           FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),\n                           '{}') AS \"accounts!\"\n           FROM resource r JOIN gateway_group g ON g.id = r.gateway_group\n           LEFT JOIN target_account a ON a.resource_id = r.id\n           WHERE r.disabled_at IS NULL\n           GROUP BY r.id, g.name ORDER BY r.name",
+  "query": "SELECT r.id::text AS \"id!\", r.name, r.host, r.port, g.name AS \"group!\",\n                  r.ssh_host_p256_public IS NOT NULL AS \"pinned!\",\n                  r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,\n                  r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,\n                  coalesce(array_agg(a.name ORDER BY a.name)\n                           FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),\n                           '{}') AS \"accounts!\"\n           FROM resource r JOIN gateway_group g ON g.id = r.gateway_group\n           LEFT JOIN target_account a ON a.resource_id = r.id\n           WHERE r.disabled_at IS NULL\n           GROUP BY r.id, g.name ORDER BY r.name",
   "describe": {
     "columns": [
       {
@@ -105,6 +105,61 @@
       },
       {
         "ordinal": 10,
+        "name": "web_origins",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "web_origins"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "web_spki_sha256",
+        "type_info": "ByteaArray",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "web_spki_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "web_mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "web_mode"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "web_tls12",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "web_tls12"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "web_paths",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "web_paths"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
         "name": "accounts!",
         "type_info": "TextArray",
         "origin": "Expression"
@@ -124,8 +179,13 @@
       true,
       true,
       true,
+      true,
+      true,
+      true,
+      false,
+      false,
       null
     ]
   },
-  "hash": "304e00782d3a93417cd9b53d5c3c9d9afe0565f0a7394287ad164db4c984a927"
+  "hash": "d128854466048c79640170051254c556188b9402953cd3b6669580bb16491538"
 }

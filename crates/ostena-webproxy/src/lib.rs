@@ -17,6 +17,8 @@
 //!   origin or refused;
 //! - keeps the cookies of the application in a bounded jar of the session
 //!   ([`cookie`]): they never reach the browser;
+//! - applies the rights of the session: allowed paths, upload and
+//!   download ([`rights`]);
 //! - relays `WebSocket` connections byte for byte once the application accepted them;
 //! - journals every request without body nor header value
 //!   ([`journal`], `web-jsonl-v1`);
@@ -33,6 +35,7 @@ mod error;
 pub mod headers;
 pub mod journal;
 mod proxy;
+pub mod rights;
 pub mod site;
 mod upstream;
 pub mod url;
@@ -42,8 +45,8 @@ pub mod fuzz;
 
 pub use error::{Code, Denial, SpecError};
 pub use journal::{Journal, MemoryJournal, NoJournal, WebEvent};
-pub use ostena_crypto::tls::webapp::WebTrust;
+pub use ostena_crypto::tls::webapp::{WebTls, WebTrust};
 pub use proxy::{ProxyBody, WebSession};
 pub use site::{Limits, Mapping, OriginSpec, PublicSite, SessionSpec};
-pub use upstream::{BoxError, UpstreamBody};
+pub use upstream::{BoxError, Pinning, UpstreamBody};
 pub use url::AppOrigin;

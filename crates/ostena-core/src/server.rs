@@ -553,8 +553,17 @@ struct Shared {
     grant_requests: rate::Limiter,
     host_keys: rate::Limiter,
     stream_refusals: rate::Limiter,
+    /// The public side of the web applications, with `core.web.apps_domain`
+    /// (ADR-0030).
+    apps: Option<access::AppsSite>,
     /// The SSH banner of the agents: the information notice.
     banner: String,
+}
+
+/// The public side of the web applications of `config`: the domain and
+/// the port of the portal origin.
+fn apps_site(config: &CoreConfig) -> Option<access::AppsSite> {
+    access::AppsSite::of(config.web.as_ref()?)
 }
 
 /// What the start of the core writes to the audit chain besides
@@ -934,6 +943,7 @@ impl RunningCore {
             grant_requests: rate::Limiter::new(rate::GRANT_REQUESTS),
             host_keys: rate::Limiter::new(rate::HOST_KEYS),
             stream_refusals: rate::Limiter::new(rate::STREAM_REFUSALS),
+            apps: apps_site(config),
             banner: info.notice.banner(),
         });
         write_started(&shared.store, tunnel_addr).await?;
@@ -1582,6 +1592,7 @@ async fn answer_session(
         group,
         request_id,
         grant,
+        shared.apps.as_ref(),
         unix_now(),
     )
     .await;

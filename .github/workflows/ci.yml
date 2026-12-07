@@ -252,10 +252,17 @@ jobs:
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         with:
           save-if: ${{ github.event_name != 'pull_request' }}
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 tigervnc-viewer xvfb xauth
       - run: cargo test --locked -p ostena-rfb --test qemu
         env:
           OSTENA_REQUIRE_QEMU: "1"
+      # The native listener (ADR-0029, section 8): TigerVNC viewer in
+      # VeNCrypt X509Plain, and the latency bench of the relay (objective
+      # 8 ms p99, printed; blocking with the benches of PR 11).
+      - run: cargo test --locked -p ostena-rfb --test native -- --nocapture
+        env:
+          OSTENA_REQUIRE_TIGERVNC: "1"
+          OSTENA_BENCH_VNC_ROUNDS: "2000"
 
   # The core against PostgreSQL 16 as in production (ADR-0011): Unix socket,
   # `peer` authentication, a role named after the runner account, allowed to

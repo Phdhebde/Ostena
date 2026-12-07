@@ -12,9 +12,12 @@ use http_body_util::combinators::UnsyncBoxBody;
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper_util::rt::TokioIo;
-use ostena_crypto::tls::webapp::{WebCheck, WebTrust, is_spki_pin_mismatch, webapp_client_config};
+use ostena_crypto::tls::webapp::{
+    WebCheck, WebTls, WebTrust, is_spki_pin_mismatch, webapp_client_config,
+};
 use ostena_crypto::tls::{ClientConfig, ServerName};
 use ostena_scope::{Host, PinnedTarget, Resolver, Scope};
+use std::future::Future;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
@@ -29,6 +32,32 @@ pub type BoxError = Box<dyn StdError + Send + Sync>;
 pub type UpstreamBody = UnsyncBoxBody<Bytes, BoxError>;
 
 type Sender = SendRequest<UpstreamBody>;
+
+/// The scope control of the gateway group, which pins each origin of a
+/// session once: a [`Scope`], or on the agent the effective policy of the
+/// gateway (the local ceiling and the policy pushed by the core).
+pub trait Pinning: Send + Sync + 'static {
+    /// Resolves `host` once and checks every address.
+    ///
+    /// # Errors
+    ///
+    /// A [`Denial`] of code [`Code::Scope`].
+    fn pin(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> impl Future<Output = Result<PinnedTarget, Denial>> + Send;
+}
+
+impl<R: Resolver + Send + Sync + 'static> Pinning for Scope<R> {
+    async fn pin(&self, host: &str, port: u16) -> Result<PinnedTarget, Denial> {
+        Scope::pin(self, host, port).await.map_err(|e| Denial {
+            code: Code::Scope,
+            reason: e.to_string(),
+            scope_code: Some(e.code().as_str()),
+        })
+    }
+}
 
 /// One allowed origin: its TLS configuration, its pinned addresses once
 /// resolved, and its idle connections.
@@ -45,10 +74,11 @@ impl Upstream {
     pub(crate) fn new(
         origin: AppOrigin,
         trust: &WebTrust,
+        versions: WebTls,
         limits: Limits,
     ) -> Result<Arc<Self>, SpecError> {
-        let (tls, check) =
-            webapp_client_config(trust).map_err(|e| SpecError(format!("{origin} : {e}")))?;
+        let (tls, check) = webapp_client_config(trust, versions)
+            .map_err(|e| SpecError(format!("{origin} : {e}")))?;
         Ok(Arc::new(Self {
             origin,
             tls,
@@ -66,7 +96,7 @@ impl Upstream {
     /// The pinned addresses: resolved and checked once, then kept for the
     /// whole session, so that the name is never resolved again (DNS
     /// rebinding). A refusal is not kept.
-    async fn pin<R: Resolver + Sync>(&self, scope: &Scope<R>) -> Result<PinnedTarget, Denial> {
+    async fn pin<P: Pinning>(&self, scope: &P) -> Result<PinnedTarget, Denial> {
         let mut pinned = self.pinned.lock().await;
         if let Some(p) = pinned.as_ref() {
             return Ok(p.clone());
@@ -75,23 +105,13 @@ impl Upstream {
             Host::Name(n) => n.as_str().to_owned(),
             Host::Ip(ip) => ip.to_string(),
         };
-        let p = scope
-            .pin(&host, self.origin.port())
-            .await
-            .map_err(|e| Denial {
-                code: Code::Scope,
-                reason: e.to_string(),
-                scope_code: Some(e.code().as_str()),
-            })?;
+        let p = scope.pin(&host, self.origin.port()).await?;
         *pinned = Some(p.clone());
         Ok(p)
     }
 
     /// An idle connection ready to send, or a new one.
-    pub(crate) async fn sender<R: Resolver + Sync>(
-        self: &Arc<Self>,
-        scope: &Scope<R>,
-    ) -> Result<Sender, Denial> {
+    pub(crate) async fn sender<P: Pinning>(self: &Arc<Self>, scope: &P) -> Result<Sender, Denial> {
         loop {
             let candidate = self
                 .idle
@@ -112,7 +132,7 @@ impl Upstream {
         self.connect(scope).await
     }
 
-    async fn connect<R: Resolver + Sync>(&self, scope: &Scope<R>) -> Result<Sender, Denial> {
+    async fn connect<P: Pinning>(&self, scope: &P) -> Result<Sender, Denial> {
         let pinned = self.pin(scope).await?;
         let tcp = self.tcp(pinned.addrs()).await?;
         let name = match self.origin.host() {

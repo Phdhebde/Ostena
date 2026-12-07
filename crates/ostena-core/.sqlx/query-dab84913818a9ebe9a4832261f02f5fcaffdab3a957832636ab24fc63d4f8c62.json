@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id::text AS \"id!\", gateway_group::text AS \"group!\", host, port,\n                  ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,\n                  rdp_mode\n           FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE",
+  "query": "SELECT id::text AS \"id!\", gateway_group::text AS \"group!\", host, port,\n                  ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,\n                  rdp_mode, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths\n           FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE",
   "describe": {
     "columns": [
       {
@@ -91,6 +91,61 @@
             "name": "rdp_mode"
           }
         }
+      },
+      {
+        "ordinal": 9,
+        "name": "web_origins",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "web_origins"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "web_spki_sha256",
+        "type_info": "ByteaArray",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "web_spki_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "web_mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "web_mode"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "web_tls12",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "web_tls12"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "web_paths",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "web_paths"
+          }
+        }
       }
     ],
     "parameters": {
@@ -107,8 +162,13 @@
       true,
       true,
       true,
-      true
+      true,
+      true,
+      true,
+      true,
+      false,
+      false
     ]
   },
-  "hash": "70cff2d46d085b9c72cf4dc96cb7ab3f8190a24d9837fd6278b697e7d089947a"
+  "hash": "dab84913818a9ebe9a4832261f02f5fcaffdab3a957832636ab24fc63d4f8c62"
 }

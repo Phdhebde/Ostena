@@ -642,6 +642,8 @@ pub enum AccessProtocol {
     Ssh,
     /// An RDP desktop (ADR-0019), served by a Windows agent.
     Rdp,
+    /// A web application of the isolated proxy (ADR-0030).
+    Web,
 }
 
 impl AccessProtocol {
@@ -650,6 +652,7 @@ impl AccessProtocol {
         match self {
             Self::Ssh => "ssh",
             Self::Rdp => "rdp",
+            Self::Web => "web",
         }
     }
 }
@@ -748,7 +751,7 @@ impl AccessRequest {
                     "desktop",
                     "absent sur la porte directe : le client natif choisit son bureau",
                 )),
-                (AccessProtocol::Ssh, _) => {
+                (AccessProtocol::Ssh | AccessProtocol::Web, _) => {
                     Err(WireError::Field("channel", "rdp-direct : RDP seul"))
                 }
             };
@@ -763,10 +766,10 @@ impl AccessRequest {
                     "largeur et hauteur de 200 à 8192 pixels, requises pour RDP",
                 ));
             }
-            (AccessProtocol::Ssh, Some(_)) => {
+            (AccessProtocol::Ssh | AccessProtocol::Web, Some(_)) => {
                 return Err(WireError::Field("desktop", "réservé à RDP"));
             }
-            (AccessProtocol::Ssh, None) => {}
+            (AccessProtocol::Ssh | AccessProtocol::Web, None) => {}
         }
         Ok(request)
     }
@@ -790,6 +793,11 @@ pub struct AccessGrant {
     pub expires_at: u64,
     /// Longest session it allows, seconds.
     pub max_session_secs: u32,
+    /// Web (ADR-0030): the core presented the grant itself and opened the
+    /// session; the portal opens this URL, `https://<site>.<apps
+    /// domain>/.ostena/launch?code=…`, once, within 60 s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<String>,
 }
 
 impl AccessGrant {
@@ -818,6 +826,18 @@ impl AccessGrant {
             return Err(WireError::Field(
                 "expires_at",
                 "échéance et durée non nulles",
+            ));
+        }
+        if (grant.protocol == AccessProtocol::Web) != grant.launch.is_some()
+            || grant.launch.as_deref().is_some_and(|l| {
+                !l.starts_with("https://")
+                    || l.len() > 512
+                    || l.bytes().any(|b| !b.is_ascii_graphic())
+            })
+        {
+            return Err(WireError::Field(
+                "launch",
+                "URL de lancement https pour le web seulement",
             ));
         }
         Ok(grant)
@@ -1098,13 +1118,27 @@ mod tests {
             protocol: AccessProtocol::Ssh,
             expires_at: 1_800_000_060,
             max_session_secs: 3600,
+            launch: None,
         };
         let body = serde_json::to_vec(&grant).unwrap();
         assert_eq!(AccessGrant::parse(&body).unwrap(), grant);
-        let edits: [fn(&mut AccessGrant); 3] = [
+        let mut web = grant.clone();
+        web.protocol = AccessProtocol::Web;
+        web.launch = Some("https://abc.apps.example/.ostena/launch?code=x".into());
+        assert_eq!(
+            AccessGrant::parse(&serde_json::to_vec(&web).unwrap()).unwrap(),
+            web
+        );
+        let edits: [fn(&mut AccessGrant); 6] = [
             |g| g.grant.push('A'),
             |g| g.grant.replace_range(..1, "+"),
             |g| g.max_session_secs = 0,
+            |g| g.protocol = AccessProtocol::Web,
+            |g| g.launch = Some("https://x/".into()),
+            |g| {
+                g.protocol = AccessProtocol::Web;
+                g.launch = Some("http://x/".into());
+            },
         ];
         for edit in edits {
             let mut bad = grant.clone();

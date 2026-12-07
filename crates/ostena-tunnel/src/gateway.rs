@@ -512,6 +512,9 @@ pub struct Session {
     /// grant of the direct door of the native RDP server (ADR-0028), whose
     /// binding the agent checks itself.
     pub login_session: Option<Uuid>,
+    /// Web application parameters as the core answered them (ADR-0030):
+    /// for web only, checked by the web driver.
+    pub web: Option<serde_json::Value>,
 }
 
 /// A native SSH access, as the agent SSH server authenticated it
@@ -795,6 +798,7 @@ impl Gateway {
                 target_p256_public,
                 rdp,
                 login_session,
+                web,
                 ..
             } => {
                 if !same_protocol(protocol, verified.claims.protocol) {
@@ -837,6 +841,7 @@ impl Gateway {
                             ),
                             None => None,
                         },
+                        web,
                     },
                     account,
                     target_p256_public,

@@ -27,6 +27,8 @@ mod sessions;
 mod setup;
 #[cfg(feature = "ssh")]
 mod ssh;
+#[cfg(feature = "web")]
+mod web_apps;
 #[cfg(all(windows, feature = "rdp"))]
 mod web_rdp;
 #[cfg(feature = "ssh")]
@@ -441,6 +443,33 @@ enum CoreUserCommand {
     },
 }
 
+/// The web application flags of `ostena core resource add`.
+#[cfg(target_os = "linux")]
+#[derive(Debug, clap::Args)]
+struct WebArgs {
+    /// Origin of a web application, `https://host[:port]` (ADR-0030):
+    /// repeat for each allowed origin, the first being the entry point.
+    #[arg(id = "web_origin", long = "web-origin")]
+    origin: Vec<String>,
+    /// SHA-256 of the `SubjectPublicKeyInfo` of each origin, lower-case
+    /// hex, in the order of `--web-origin` (pinned validation); none
+    /// when the agents validate by PKI (`agent.web.ca_bundle`).
+    #[arg(long = "web-spki-sha256", requires = "web_origin")]
+    spki_sha256: Vec<String>,
+    /// Allowed path prefix of the web application; repeat; none: every
+    /// path.
+    #[arg(long = "web-path", requires = "web_origin")]
+    path: Vec<String>,
+    /// Admit TLS 1.2 towards this web application (accepted deviation,
+    /// logged at every session).
+    #[arg(long = "web-tls12", requires = "web_origin")]
+    tls12: bool,
+    /// `proxy` (mode 1, default) or `isolated` (mode 3, v1: refused
+    /// until it exists).
+    #[arg(long = "web-mode", requires = "web_origin", default_value = "proxy")]
+    mode: String,
+}
+
 #[cfg(target_os = "linux")]
 #[derive(Debug, Subcommand)]
 enum CoreResourceCommand {
@@ -462,8 +491,9 @@ enum CoreResourceCommand {
         #[arg(long)]
         group: String,
         /// The `ssh_host_ecdsa_key.pub` file of the target: its pinned host
-        /// key. Required unless the target is served by RDP only.
-        #[arg(long, required_unless_present = "rdp_port")]
+        /// key. Required unless the target is served by RDP or is a web
+        /// application only.
+        #[arg(long, required_unless_present_any = ["rdp_port", "web_origin"])]
         host_key: Option<PathBuf>,
         /// RDP port of the target (3389 usually): the target is served by
         /// RDP through the Windows agents of the group (ADR-0019).
@@ -481,6 +511,9 @@ enum CoreResourceCommand {
         /// target) or `delegation`.
         #[arg(long, requires = "rdp_port", default_value = "restricted_admin")]
         rdp_mode: String,
+        /// The settings of a web application (ADR-0030).
+        #[command(flatten)]
+        web: Box<WebArgs>,
     },
     /// List the resources and their accounts.
     List {
@@ -1641,7 +1674,7 @@ fn run_rule(command: CoreRuleCommand) -> ExitCode {
 #[cfg(target_os = "linux")]
 fn run_resource(command: CoreResourceCommand) -> ExitCode {
     use core_inventory as inv;
-    use ostena_common::api::portal::{RdpMode, ResourceRdp};
+    use ostena_common::api::portal::{RdpMode, ResourceRdp, ResourceWeb, WebMode};
     match command {
         CoreResourceCommand::Add {
             config,
@@ -1654,6 +1687,7 @@ fn run_resource(command: CoreResourceCommand) -> ExitCode {
             rdp_name,
             rdp_certificate_sha256,
             rdp_mode,
+            web,
         } => inv::resource_add(
             &config,
             &inv::NewResourceArgs {
@@ -1669,6 +1703,14 @@ fn run_resource(command: CoreResourceCommand) -> ExitCode {
                     mode: RdpMode::parse(&rdp_mode).unwrap_or(RdpMode::RestrictedAdmin),
                 }),
                 rdp_mode,
+                web: (!web.origin.is_empty()).then(|| ResourceWeb {
+                    origins: web.origin.clone(),
+                    spki_sha256: web.spki_sha256.clone(),
+                    mode: WebMode::parse(&web.mode).unwrap_or(WebMode::Proxy),
+                    tls12: web.tls12,
+                    paths: web.path.clone(),
+                }),
+                web_mode: web.mode,
             },
         ),
         CoreResourceCommand::List { config } => inv::resource_list(&config),

@@ -91,8 +91,13 @@ pub struct GatewayStream {
     pub agent: Uuid,
     /// The browser stream of the tunnel.
     pub channel: Channel,
+    /// The tunnel of the agent, for the streams of a web application.
+    pub tunnel: std::sync::Arc<CoreTunnel>,
     /// Turns `true` when the login session is revoked.
     pub cut: watch::Receiver<bool>,
+    /// Web (ADR-0030): the label of the public origin and the number of
+    /// origins.
+    pub site: Option<(String, usize)>,
 }
 
 /// How the agent answered a browser stream.

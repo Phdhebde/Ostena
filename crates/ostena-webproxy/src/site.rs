@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ostena_crypto::tls::webapp::WebTrust;
+use ostena_crypto::tls::webapp::{WebTls, WebTrust};
 use ostena_scope::{Host, parse_host};
 
 use crate::error::SpecError;
@@ -119,6 +119,9 @@ pub struct OriginSpec {
     pub origin: AppOrigin,
     /// Pin or PKI; never nothing.
     pub trust: WebTrust,
+    /// TLS 1.3 only, or TLS 1.2 admitted for this application (ADR-0030,
+    /// section 6).
+    pub tls: WebTls,
 }
 
 /// Bounds of a session.
@@ -153,6 +156,14 @@ pub struct SessionSpec {
     pub origins: Vec<OriginSpec>,
     /// Only `GET`, `HEAD` and `OPTIONS`; no WebSocket.
     pub read_only: bool,
+    /// Allowed path prefixes of the application; empty allows every path
+    /// ([`crate::rights::path_allowed`]).
+    pub paths: Vec<String>,
+    /// Request bodies `multipart/form-data` or `application/octet-stream`
+    /// are relayed.
+    pub upload: bool,
+    /// Responses `Content-Disposition: attachment` are relayed.
+    pub download: bool,
     /// Bounds.
     pub limits: Limits,
 }
@@ -178,6 +189,7 @@ impl SessionSpec {
         {
             return Err(SpecError("identifiant de session invalide".into()));
         }
+        crate::rights::check_prefixes(&self.paths)?;
         if self.limits.max_idle_per_origin > 64 {
             return Err(SpecError("trop de connexions inactives par origine".into()));
         }

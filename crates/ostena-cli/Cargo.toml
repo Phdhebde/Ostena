@@ -16,13 +16,17 @@ path = "src/main.rs"
 # The native SSH server of the agent (ADR-0010). Always on in a release
 # binary (`cargo xtask check-release` refuses one without it); turned off
 # only by `cargo xtask footprint`, to measure an agent without SSH.
-default = ["ssh", "rdp"]
+default = ["ssh", "rdp", "web"]
 ssh = ["ostena-ssh/russh", "dep:ostena-session"]
 # The RDP sessions of the portal (ADR-0019), with the SSH server: on in a
 # release binary, off for the references of `cargo xtask footprint`. The
 # driver is linked into the Windows agent only (decision of the project
 # lead, 2026-11-30): on Linux, this feature links nothing.
 rdp = ["ssh", "dep:ostena-rdp"]
+# The web applications of the portal (ADR-0030), with the SSH server and its
+# session manager: on in a release binary, off for the references of
+# `cargo xtask footprint`.
+web = ["ssh", "dep:ostena-webproxy", "hyper/server"]
 
 [dependencies]
 base64.workspace = true
@@ -44,6 +48,8 @@ ostena-session = { workspace = true, optional = true }
 # only the feature `ssh` (the SSH server of the agent) links.
 ostena-ssh = { path = "../ostena-ssh", default-features = false }
 ostena-tunnel.workspace = true
+# The engine of the isolated web proxy (ADR-0030), on the agent.
+ostena-webproxy = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -91,6 +97,10 @@ tokio = { workspace = true, features = ["test-util"] }
 [[test]]
 name = "agent_ssh"
 required-features = ["ssh"]
+
+[[test]]
+name = "agent_web"
+required-features = ["web"]
 
 [[test]]
 name = "agent_rdp"
