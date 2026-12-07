@@ -415,3 +415,10 @@ path = "fuzz_targets/rdp_server_credssp.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "recording_open"
+path = "fuzz_targets/recording_open.rs"
+test = false
+doc = false
+bench = false

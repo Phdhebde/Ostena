@@ -10,6 +10,8 @@
 //! - [`password`] — PBKDF2-HMAC-SHA256 password digests;
 //! - [`totp`] — one-time passwords (RFC 6238);
 //! - [`aead`] — AES-256-GCM encryption of small secrets at rest;
+//! - [`recording`] — AES-256-GCM encryption of session recordings at
+//!   rest, in chunks, under wrapped keys of one recording each;
 //! - [`tls`] and [`pki`] — the tunnel TLS configurations and certificates;
 //! - [`sealed`] — sealing of the offline root key;
 //! - [`rand`] — operating system randomness;
@@ -38,6 +40,7 @@ pub mod p256;
 pub mod password;
 pub mod pki;
 pub mod rand;
+pub mod recording;
 pub mod release;
 pub mod sealed;
 pub mod sha256;
