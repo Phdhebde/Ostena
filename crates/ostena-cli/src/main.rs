@@ -37,6 +37,8 @@ mod web_apps;
 mod web_rdp;
 #[cfg(feature = "ssh")]
 mod web_ssh;
+#[cfg(feature = "vnc")]
+mod web_vnc;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
