@@ -218,6 +218,12 @@ pub enum CoreMessage {
         /// ones.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rdp: Option<serde_json::Value>,
+        /// Web application parameters of the session (ADR-0030: account,
+        /// public site, origins, trust, TLS versions, allowed paths): a
+        /// JSON object, required for web, absent otherwise, checked by the
+        /// web driver of the agent ([`WebTargetParams`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        web: Option<serde_json::Value>,
     },
     /// The session is refused.
     SessionRefused {
@@ -527,6 +533,63 @@ impl RdpTargetParams {
     }
 }
 
+/// The web application part of `SessionParams` (ADR-0030), as the core
+/// sends it and the web driver of the agent reads it (unknown fields
+/// refused). Never a secret: the functions come from the verified grant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebTargetParams {
+    /// Account of the application (the authentication towards it comes
+    /// with the secrets of the agent).
+    pub account: String,
+    /// Label of the public origin of the session: `https://<site>.<domain>`
+    /// (26 base32 characters, drawn by the core).
+    pub site: String,
+    /// The domain of the web applications (`core.web.apps_domain`).
+    pub apps_domain: String,
+    /// Port of the public origins (the port of `core.web.origin`).
+    pub public_port: u16,
+    /// The allowed origins of the application, the first being the entry
+    /// point.
+    pub origins: Vec<String>,
+    /// One SPKI pin per origin, lower-case hex; none: PKI of the agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spki_sha256: Vec<String>,
+    /// TLS 1.2 admitted towards the application.
+    #[serde(default)]
+    pub tls12: bool,
+    /// Allowed path prefixes; none: every path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+}
+
+impl WebTargetParams {
+    /// The JSON object of `SessionParams.web`.
+    pub fn to_value(&self) -> serde_json::Value {
+        // A struct of strings, integers and booleans always serializes.
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+    }
+}
+
+/// The web part of session parameters: a bounded JSON object for web,
+/// nothing otherwise.
+fn web_session_fields(
+    protocol: SessionProtocol,
+    web: Option<&serde_json::Value>,
+) -> Result<(), TunnelError> {
+    match (protocol, web) {
+        (SessionProtocol::Web, Some(value @ serde_json::Value::Object(_))) => {
+            if serde_json::to_vec(value).map_or(true, |v| v.len() > MAX_RDP_PARAMS) {
+                return Err(invalid("paramètres web trop grands"));
+            }
+            Ok(())
+        }
+        (SessionProtocol::Web, _) => Err(invalid("web (objet) est requis pour le web")),
+        (_, None) => Ok(()),
+        (_, Some(_)) => Err(invalid("web est réservé au web")),
+    }
+}
+
 /// The RDP parameters of session parameters: a bounded JSON object for RDP,
 /// nothing otherwise.
 fn rdp_session_fields(
@@ -603,6 +666,7 @@ impl CoreMessage {
                 account: name,
                 target_p256_public,
                 rdp,
+                web,
                 ..
             } => {
                 uuid("session_id", session_id)?;
@@ -611,7 +675,8 @@ impl CoreMessage {
                     return Err(invalid("port ou durée de session nuls"));
                 }
                 ssh_session_fields(*protocol, name.as_deref(), target_p256_public.as_deref())?;
-                rdp_session_fields(*protocol, rdp.as_ref())
+                rdp_session_fields(*protocol, rdp.as_ref())?;
+                web_session_fields(*protocol, web.as_ref())
             }
             Self::SessionRefused { code, message, .. } => {
                 if !is_code(code) {

@@ -24,6 +24,7 @@ mod ids;
 pub mod limits;
 pub mod link;
 pub mod mux;
+pub mod pipe;
 pub mod recording;
 pub mod renewal;
 pub mod reports;
