@@ -443,6 +443,18 @@ fn binary_serves(agent: &AgentConfig) -> bool {
         );
         return false;
     }
+    if agent.rdp_native.is_some() {
+        // The accept sequence lives in ostena-rdp (ADR-0028); the listener
+        // of the agent, the certificate issued by the core and the direct
+        // grants pushed by the core come with the next part of the lot.
+        tracing::error!(
+            event = "agent.config_refused",
+            code = "AGT-E018",
+            "[AGT-E018] [agent.rdp_native] présent, mais ce binaire ne sert pas encore l'écoute \
+             RDP native (ADR-0028, mise en œuvre en cours) : retirez la section"
+        );
+        return false;
+    }
     if cfg!(not(feature = "ssh")) && agent.ssh.is_some() {
         tracing::error!(
             event = "agent.config_refused",
