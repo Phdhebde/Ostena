@@ -104,6 +104,10 @@ pub struct Keys {
     /// The key that signs the SAML requests, if
     /// `core.identity.saml_signing_key` is set (ADR-0021).
     pub saml: Option<Arc<SigningKey>>,
+    /// The listener authority of the native RDP listeners, with the
+    /// validity of their certificates in days, if `[core.rdp_native]` is
+    /// set (ADR-0028).
+    pub listener: Option<(Arc<ostena_crypto::pki::ListenerAuthority>, u32)>,
 }
 
 impl std::fmt::Debug for Keys {
@@ -221,6 +225,34 @@ impl Keys {
             .map(|source| signing("core.identity.saml_signing_key", source))
             .transpose()?;
         let transcripts = load_transcripts(config, credentials)?;
+        let listener = match &config.rdp_native {
+            Some(rdp) => {
+                let field = "core.rdp_native.listener_private_key";
+                let pkcs8 = ostena_crypto::pki::pkcs8_from_pem(&read_key(
+                    field,
+                    &rdp.listener_private_key,
+                    credentials,
+                )?)
+                .map_err(|e| keys(field, &e))?;
+                let certificate = TrustAnchor::from_pem(&read(&rdp.listener_certificate)?)
+                    .map_err(|e| keys("core.rdp_native.listener_certificate", &e))?
+                    .certificate()
+                    .clone();
+                let public = SigningKey::from_pkcs8(&pkcs8)
+                    .map_err(|e| keys(field, &e))?
+                    .verifying_key();
+                let authority =
+                    ostena_crypto::pki::ListenerAuthority::from_certificate(&pkcs8, certificate)
+                        .map_err(|e| {
+                            keys(
+                                "core.rdp_native.listener_certificate / listener_private_key",
+                                &format!("{e} (la clé n'est pas celle du certificat ?)"),
+                            )
+                        })?;
+                Some((authority, public, rdp.listener_certificate_days))
+            }
+            None => None,
+        };
         // One key, one use, whatever the files (CFG-V016 compares sources).
         let issuing_public = SigningKey::from_pkcs8(&issuing_key)
             .map_err(|e| keys("core.issuing_private_key", &e))?
@@ -240,6 +272,9 @@ impl Keys {
         }
         if let Some(saml) = &saml {
             publics.push(("core.identity.saml_signing_key", saml.verifying_key()));
+        }
+        if let Some((_, public, _)) = &listener {
+            publics.push(("core.rdp_native.listener_private_key", *public));
         }
         distinct_keys(&publics)?;
         let totp = match &config.login {
@@ -272,6 +307,7 @@ impl Keys {
             transcripts,
             directories,
             saml: saml.map(Arc::new),
+            listener: listener.map(|(authority, _, days)| (Arc::new(authority), days)),
         })
     }
 }

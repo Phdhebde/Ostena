@@ -1241,6 +1241,43 @@ fn core_section_defaults_are_safe() {
 }
 
 #[test]
+fn core_rdp_native_section() {
+    const NATIVE: &str = "[core.rdp_native]\nlistener_certificate = \"/etc/ostena/ca/listener.pem\"\n\
+                          listener_private_key = { credential = \"listener.key\" }\n";
+    assert!(parse(CORE).core.unwrap().rdp_native.is_none());
+    let c = core_with(NATIVE);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    let core = c.core.unwrap();
+    assert_eq!(
+        core.rdp_native.as_ref().unwrap().listener_certificate_days,
+        30
+    );
+    let names: Vec<_> = core.keys().iter().map(|(n, _)| *n).collect();
+    assert!(names.contains(&"core.rdp_native.listener_private_key"));
+    for (extra, code) in [
+        ("listener_certificate_days = 0\n", Code::CoreBounds),
+        ("listener_certificate_days = 91\n", Code::CoreBounds),
+    ] {
+        assert_eq!(
+            core_codes(&core_with(&format!("{NATIVE}{extra}"))),
+            vec![code],
+            "{extra}"
+        );
+    }
+    let relative = NATIVE.replace("/etc/ostena/ca/listener.pem", "listener.pem");
+    assert_eq!(core_codes(&core_with(&relative)), vec![Code::RelativePath]);
+    let reused = NATIVE.replace("listener.key", "grant.key");
+    assert_eq!(core_codes(&core_with(&reused)), vec![Code::CoreKeyReused]);
+    assert_eq!(
+        Config::from_toml_str(&format!("{CORE}{NATIVE}other = 1\n"))
+            .unwrap_err()
+            .codes(),
+        vec![Code::Parse]
+    );
+}
+
+#[test]
 fn core_grant_key_is_required() {
     let text = CORE.replace("grant_signing_key = { credential = \"grant.key\" }\n", "");
     assert_eq!(
