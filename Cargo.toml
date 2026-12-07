@@ -20,6 +20,7 @@ members = [
     "crates/ostena-tunnel",
     "crates/ostena-ssh",
     "crates/ostena-rdp",
+    "crates/ostena-rfb",
     "crates/ostena-ldap",
     "crates/ostena-kerberos",
     "crates/ostena-authn",
@@ -53,6 +54,7 @@ ostena-ldap = { path = "crates/ostena-ldap" }
 ostena-platform = { path = "crates/ostena-platform" }
 ostena-policy = { path = "crates/ostena-policy" }
 ostena-rdp = { path = "crates/ostena-rdp" }
+ostena-rfb = { path = "crates/ostena-rfb" }
 # Without its sealing (`seal`), for the player of the portal in
 # WebAssembly: the crates that seal ask for it.
 ostena-recorder = { path = "crates/ostena-recorder", default-features = false }

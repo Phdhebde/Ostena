@@ -2180,6 +2180,9 @@ version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
+ "crypto-bigint",
+ "des",
+ "md-5 0.11.0",
  "ostena-common",
  "proptest",
  "rand_core 0.10.1",
@@ -2314,6 +2317,24 @@ dependencies = [
  "proptest",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "ostena-rfb"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "miniz_oxide",
+ "ostena-common",
+ "ostena-crypto",
+ "ostena-scope",
+ "ostena-session",
+ "proptest",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]
