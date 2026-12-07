@@ -3,12 +3,17 @@
 //!
 //! Network appliances, server controllers and hypervisor consoles offer no
 //! ML-KEM and certify their HTTPS service with RSA keys: the frozen tunnel
-//! profile cannot apply. This profile reuses the one of the LDAPS
-//! directories, without its TLS 1.2 option, and is fixed here, never
+//! profile cannot apply. This profile is the one of the LDAPS directories
+//! (accepted by the project maintainer, 2026-12-07), fixed here, never
 //! negotiable by an application:
 //!
-//! - protocol: **TLS 1.3 only**; no resumption, no 0-RTT; ALPN `http/1.1`;
-//! - cipher suite: `TLS13_AES_256_GCM_SHA384` only;
+//! - protocol: **TLS 1.3 only** by default; no resumption, no 0-RTT; ALPN
+//!   `http/1.1`. An application may admit TLS 1.2 ([`WebTls::AllowTls12`],
+//!   per application, logged by the agent at every session): then
+//!   *extended master secret* is required;
+//! - cipher suites: `TLS13_AES_256_GCM_SHA384`, and with TLS 1.2 only
+//!   `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` and
+//!   `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`;
 //! - groups, in order of preference: `SecP256r1MLKEM768`, then P-256 and
 //!   P-384;
 //! - certificate keys and handshake signatures: RSA of 2048 to 8192 bits,
@@ -46,6 +51,17 @@ pub enum WebTrust {
     SpkiPin([u8; 32]),
     /// The CA bundle of the customer.
     Pki(Vec<TrustAnchor>),
+}
+
+/// The protocol versions offered to one web application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WebTls {
+    /// TLS 1.3 only (default).
+    #[default]
+    Tls13,
+    /// TLS 1.3, or TLS 1.2 with ECDHE, AES-256-GCM and the extended master
+    /// secret (accepted deviation, ADR-0030 section 6, per application).
+    AllowTls12,
 }
 
 /// What the verifier of one connection saw.
@@ -135,6 +151,7 @@ enum Trust {
 #[derive(Debug)]
 struct WebVerifier {
     trust: Trust,
+    tls: WebTls,
     check: WebCheck,
 }
 
@@ -173,14 +190,17 @@ impl ServerCertVerifier for WebVerifier {
 
     fn verify_tls12_signature(
         &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        // TLS 1.2 is never offered by this profile.
-        Err(rustls::Error::General(
-            "TLS 1.2 is not offered to web applications".into(),
-        ))
+        // TLS 1.2 is offered only with the option of the application.
+        if self.tls != WebTls::AllowTls12 {
+            return Err(rustls::Error::General(
+                "TLS 1.2 is not offered to this web application".into(),
+            ));
+        }
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &TARGET_ALGORITHMS)
     }
 
     fn verify_tls13_signature(
@@ -198,10 +218,17 @@ impl ServerCertVerifier for WebVerifier {
 }
 
 /// The fixed provider of the web application profile.
-pub fn webapp_provider() -> Arc<CryptoProvider> {
+pub fn webapp_provider(tls: WebTls) -> Arc<CryptoProvider> {
     let base = aws_lc_rs::default_provider();
+    let mut cipher_suites = vec![aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384];
+    if tls == WebTls::AllowTls12 {
+        cipher_suites.extend([
+            aws_lc_rs::cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+            aws_lc_rs::cipher_suite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+        ]);
+    }
     Arc::new(CryptoProvider {
-        cipher_suites: vec![aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384],
+        cipher_suites,
         kx_groups: vec![
             aws_lc_rs::kx_group::SECP256R1MLKEM768,
             aws_lc_rs::kx_group::SECP256R1,
@@ -213,14 +240,17 @@ pub fn webapp_provider() -> Arc<CryptoProvider> {
     })
 }
 
-/// The client configuration towards one web application, and what its
-/// verifier will see.
+/// The client configuration towards one web application, offering the
+/// versions of `tls`, and what its verifier will see.
 ///
 /// # Errors
 ///
 /// [`TlsError::Config`] if the CA bundle is empty or rustls refuses it.
-pub fn webapp_client_config(trust: &WebTrust) -> Result<(Arc<ClientConfig>, WebCheck), TlsError> {
-    let provider = webapp_provider();
+pub fn webapp_client_config(
+    trust: &WebTrust,
+    tls: WebTls,
+) -> Result<(Arc<ClientConfig>, WebCheck), TlsError> {
+    let provider = webapp_provider(tls);
     let trust = match trust {
         WebTrust::SpkiPin(pin) => Trust::Pinned(*pin),
         WebTrust::Pki(anchors) => {
@@ -239,14 +269,20 @@ pub fn webapp_client_config(trust: &WebTrust) -> Result<(Arc<ClientConfig>, WebC
     let check = WebCheck::default();
     let verifier = Arc::new(WebVerifier {
         trust,
+        tls,
         check: check.clone(),
     });
+    let versions: &[&rustls::SupportedProtocolVersion] = match tls {
+        WebTls::Tls13 => &[&rustls::version::TLS13],
+        WebTls::AllowTls12 => &[&rustls::version::TLS13, &rustls::version::TLS12],
+    };
     let mut config = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
+        .with_protocol_versions(versions)
         .map_err(|e| TlsError::Config(e.to_string()))?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
+    config.require_ems = true;
     config.resumption = Resumption::disabled();
     config.enable_early_data = false;
     config.enable_sni = true;
@@ -310,7 +346,7 @@ mod tests {
         let id = self_signed(KeyKind::Rsa2048, "bmc.example").unwrap();
         let pin = spki_sha256(id.certificate.as_ref()).unwrap();
         let server = server_config(&id, Versions::Tls13).unwrap();
-        let (client, check) = webapp_client_config(&WebTrust::SpkiPin(pin)).unwrap();
+        let (client, check) = webapp_client_config(&WebTrust::SpkiPin(pin), WebTls::Tls13).unwrap();
         // Name not in the certificate: a pin ignores the name.
         handshake(client, server.clone(), "other.example").unwrap();
         assert_eq!(
@@ -321,7 +357,8 @@ mod tests {
             })
         );
 
-        let (client, check) = webapp_client_config(&WebTrust::SpkiPin([7; 32])).unwrap();
+        let (client, check) =
+            webapp_client_config(&WebTrust::SpkiPin([7; 32]), WebTls::Tls13).unwrap();
         let err = handshake(client, server, "bmc.example").unwrap_err();
         assert!(is_spki_pin_mismatch(&err), "{err:?}");
         assert_eq!(check.presented().unwrap().spki_sha256, pin);
@@ -357,47 +394,76 @@ mod tests {
             .unwrap();
         let server = server_config(&id, Versions::Tls13).unwrap();
         let trust = WebTrust::Pki(vec![ca.anchor()]);
-        let (client, _) = webapp_client_config(&trust).unwrap();
+        let (client, _) = webapp_client_config(&trust, WebTls::Tls13).unwrap();
         let group = handshake(client.clone(), server.clone(), "sw.example").unwrap();
         assert!(group.is_some());
         assert!(handshake(client, server, "other.example").is_err());
 
         let other = TargetCa::new("other").unwrap();
-        let (client, _) = webapp_client_config(&WebTrust::Pki(vec![other.anchor()])).unwrap();
+        let (client, _) =
+            webapp_client_config(&WebTrust::Pki(vec![other.anchor()]), WebTls::Tls13).unwrap();
         let server = server_config(&id, Versions::Tls13).unwrap();
         assert!(handshake(client, server, "sw.example").is_err());
-        assert!(webapp_client_config(&WebTrust::Pki(vec![])).is_err());
+        assert!(webapp_client_config(&WebTrust::Pki(vec![]), WebTls::Tls13).is_err());
     }
 
     #[test]
-    fn tls12_only_application_is_refused() {
+    fn tls12_only_application_is_refused_without_the_option() {
         let id = self_signed(KeyKind::Rsa2048, "old.example").unwrap();
         let pin = spki_sha256(id.certificate.as_ref()).unwrap();
         let server = server_config(&id, Versions::Tls12).unwrap();
-        let (client, _) = webapp_client_config(&WebTrust::SpkiPin(pin)).unwrap();
+        let (client, _) = webapp_client_config(&WebTrust::SpkiPin(pin), WebTls::Tls13).unwrap();
         assert!(handshake(client, server, "old.example").is_err());
+    }
+
+    #[test]
+    fn tls12_application_with_the_option() {
+        let id = self_signed(KeyKind::Rsa2048, "old.example").unwrap();
+        let pin = spki_sha256(id.certificate.as_ref()).unwrap();
+        let server = server_config(&id, Versions::Tls12).unwrap();
+        let (client, check) =
+            webapp_client_config(&WebTrust::SpkiPin(pin), WebTls::AllowTls12).unwrap();
+        assert!(client.require_ems);
+        handshake(client, server, "old.example").unwrap();
+        assert!(check.presented().unwrap().verified);
+        // The pin still holds over TLS 1.2.
+        let server = server_config(&id, Versions::Tls12).unwrap();
+        let (client, _) =
+            webapp_client_config(&WebTrust::SpkiPin([9; 32]), WebTls::AllowTls12).unwrap();
+        assert!(handshake(client, server, "old.example").is_err());
+        // TLS 1.3 is still preferred.
+        let server = server_config(&id, Versions::Tls13).unwrap();
+        let (client, _) =
+            webapp_client_config(&WebTrust::SpkiPin(pin), WebTls::AllowTls12).unwrap();
+        handshake(client, server, "old.example").unwrap();
+        let p = webapp_provider(WebTls::AllowTls12);
+        assert_eq!(p.cipher_suites.len(), 3);
+        // AES-128 and ChaCha20 stay refused, over TLS 1.2 too.
+        let (client, _) =
+            webapp_client_config(&WebTrust::SpkiPin(pin), WebTls::AllowTls12).unwrap();
+        assert!(handshake(client, weak_server_config(&id).unwrap(), "old.example").is_err());
     }
 
     #[test]
     fn weak_suites_and_p384_keys_are_refused() {
         let id = self_signed(KeyKind::Rsa2048, "w.example").unwrap();
         let pin = spki_sha256(id.certificate.as_ref()).unwrap();
-        let (client, _) = webapp_client_config(&WebTrust::SpkiPin(pin)).unwrap();
+        let (client, _) = webapp_client_config(&WebTrust::SpkiPin(pin), WebTls::Tls13).unwrap();
         assert!(handshake(client, weak_server_config(&id).unwrap(), "w.example").is_err());
 
         let id = self_signed(KeyKind::EcdsaP384, "p.example").unwrap();
         let pin = spki_sha256(id.certificate.as_ref()).unwrap();
-        let (client, _) = webapp_client_config(&WebTrust::SpkiPin(pin)).unwrap();
+        let (client, _) = webapp_client_config(&WebTrust::SpkiPin(pin), WebTls::Tls13).unwrap();
         let server = server_config(&id, Versions::Tls13).unwrap();
         assert!(handshake(client, server, "p.example").is_err());
     }
 
     #[test]
     fn profile_is_frozen() {
-        let p = webapp_provider();
+        let p = webapp_provider(WebTls::Tls13);
         assert_eq!(p.cipher_suites.len(), 1);
         assert_eq!(p.kx_groups[0].name(), rustls::NamedGroup::secp256r1MLKEM768);
-        let (client, _) = webapp_client_config(&WebTrust::SpkiPin([0; 32])).unwrap();
+        let (client, _) = webapp_client_config(&WebTrust::SpkiPin([0; 32]), WebTls::Tls13).unwrap();
         assert_eq!(client.alpn_protocols, vec![b"http/1.1".to_vec()]);
         assert!(!client.enable_early_data);
     }
