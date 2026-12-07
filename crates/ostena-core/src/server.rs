@@ -709,6 +709,13 @@ async fn start_login(
         WebSettings::from_config(web).with_notice(notice),
         Arc::new(
             PgWebBackend::new(authenticator)
+                .with_approvals(crate::approval::Approvals::new(
+                    store.pool().clone(),
+                    recorder.clone(),
+                    shared.policies.clone(),
+                    shared.transcripts.clone(),
+                    config.approval.request_ttl_secs,
+                ))
                 .with_access(web_access(shared))
                 .with_transcripts(shared.transcripts.clone())
                 .with_oidc(oidc)

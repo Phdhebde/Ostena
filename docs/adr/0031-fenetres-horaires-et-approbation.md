@@ -2,8 +2,8 @@
 
 - **Statut** : Proposé
   - PR 4a (jalon M3, lot L11) : modèle et évaluation des fenêtres dans `ostena-policy`, base IANA embarquée, migration 17, refus `POL-E007`, échéance de session bornée par la fenêtre, commandes d'administration.
-  - PR 4b : coupure par l'agent d'une session en cours à la révocation du droit, avertissement avant la fin, test de bout en bout à horloge injectable (section 6) ; migration 18, message `session_deadline`, `[agent.sessions] end_warning_secs`, événement `access.session_deadline_changed`.
-  - PR 5 : approbation simple (section 8), écrans du portail.
+  - PR 4b : coupure par l'agent d'une session en cours à la révocation du droit, avertissement avant la fin, test de bout en bout à horloge injectable (section 6).
+  - PR 5 (jalon M3, lot L11) : approbation simple (section 8), migration 19, codes `APR-E001` à `APR-E012`, `[core.approval]`, API REST des demandes et des fenêtres, écrans du portail, test de bout en bout.
 - **Date** : 2026-12-07
 - **Complète** : ADR-0022 (PDP compilé, section « Hors du périmètre v0 »), ADR-0004 (grants), ADR-0018 (gestionnaire de sessions)
 
@@ -92,23 +92,46 @@ La fin de fenêtre est couverte par la section 5. Restent la **révocation** (r�
 | `access.ssh_refused`, `access.web_refused`, `access.session_refused` | inchangés | code `POL-E007`, la règle dans la raison | 4a |
 | `access.session_deadline_changed` | protecteur | `access_session`, `agent_id`, `user_id`, `rule_id` (la règle en cause, ou celle du grant), `code`, `refused`, `deadline_at`, `notified_agents`, `pdp_version` | 4b |
 | `access.session_closed` | inchangé | raison `expired` (fin de fenêtre) ou `revoked` | 4b |
-| `access_request.created`, `.approved`, `.denied`, `.expired`, `.cancelled` | accordant pour `approved`, au mieux sinon | demande, demandeur, approbateur, motif (longueur et HMAC, comme les commandes SSH, ADR-0016), plage | 5 |
+| `access_request.created` | au mieux | `access_request`, `user_id` (demandeur), `account_id`, `resource`, `account`, `protocol`, `functions`, `valid_from` (début demandé, s'il y en a un), `duration_secs`, `expires_at`, `code` (`POL-E007` ou `POL-E001`), motif : `length`, `reason_hmac`, `kid` | 5 |
+| `access_request.approved` | accordant (dans la transaction de la règle) | `access_request`, `user_id` (demandeur), `account_id`, `rule_id`, `protocol`, `functions`, `max_session_secs`, `valid_from`, `valid_until`, motif s'il y en a un ; acteur l'approbateur (`user`), canal `web` | 5 |
+| `access_request.denied` | au mieux (dans la transaction) | `access_request`, `user_id`, `account_id`, `protocol`, motif ; acteur l'auteur du refus | 5 |
+| `access_request.expired` | au mieux | `access_request`, `user_id`, `account_id`, `protocol`, `expires_at` ; acteur le core | 5 |
+| `access_request.cancelled` | au mieux | `access_request`, `user_id`, `account_id`, `protocol` ; acteur le demandeur | 5 |
 
 Une fenêtre accorde : la créer est donc accordant, même si elle n'ouvre rien tant qu'aucune règle ne la nomme. Le fuseau d'une ressource déplace les fenêtres qui le suivent : accordant aussi.
 
-### 8. Approbation simple (PR 5, non codée ici)
+### 8. Approbation simple (PR 5)
 
-- **Demande** (`access_request`) : un utilisateur actif demande un compte, un protocole et une plage (début, durée de 15 min à 12 h, au plus 7 jours devant), avec un **motif** (10 à 500 caractères). Elle est admise **hors fenêtre** (la décision serait `POL-E007`) ou **hors droit** (`POL-E001`), jamais contre une interdiction (`POL-E002`) : une approbation ne lève pas une interdiction.
-- **Approbation par un second compte** : un utilisateur qui tient le rôle `policy` (ADR-0022 : il peut déjà élargir un accès), actif, **jamais le demandeur** (contrainte en base `decided_by <> requester` et contrôle dans le code). Le rôle `audit` reste incompatible. Un refus est motivé de même.
-- **Expiration automatique** : une demande non décidée expire après `[core.approval] request_ttl_secs` (défaut 3 600 s, de 300 à 86 400) ; une demande approuvée dont la plage est passée n'ouvre rien.
-- **Effet** : l'approbation crée, dans la même transaction, une règle d'autorisation **utilisateur × compte** sur le protocole demandé, valide sur la plage approuvée (`valid_from`, `valid_until`), sans fonction au-delà de celles demandées et approuvées, durée de session bornée par la plage, liée à la demande (`access_rule.request_id`). Elle est donc **évaluée par le même mécanisme de validité** que toute règle, révocable, et sa fin coupe la session comme une fin de validité (sections 5 et 6).
-- **Notification** dans le portail (demandes en attente pour les approbateurs, décision pour le demandeur), sans courriel (le modèle de données n'en a pas).
+Décisions du mainteneur du projet (2026-12-07) : l'approbateur tient le rôle `policy`, jamais le demandeur ; une approbation ne lève jamais une interdiction ; une demande vit `[core.approval] request_ttl_secs` (1 h par défaut) ; l'approbation crée une autorisation temporaire, évaluée par le même mécanisme que toute règle ; l'expiration est automatique.
+
+- **Demande** (`access_request`, migration 19) : un utilisateur actif demande un compte (ressource et nom), un protocole, des fonctions parmi celles des règles (`transfer`, `port-forwarding`, `agent-forwarding`, `x11-forwarding`, aucune par défaut) et une plage : une durée de 15 min à 12 h, un début au plus 7 jours devant ou, sans début, **à l'approbation** (le cas courant : « j'en ai besoin maintenant »). Le **motif** a de 10 à 500 caractères, sans caractère de contrôle sauf le saut de ligne. Le core décide la demande au début demandé (ou maintenant) : elle est admise **hors fenêtre** (`POL-E007`, `basis = outside_window`) ou **hors droit** (`POL-E001`, ou des fonctions qu'aucune règle n'accorde : `basis = no_rule`), jamais contre une interdiction (`POL-E002`, refus `APR-E003`), ni pour un accès déjà autorisé (`APR-E004`). Au plus 20 demandes en attente par utilisateur (`APR-E008`), une seule par compte et protocole (`APR-E012`). Une demande pour un compte que l'utilisateur ne voit pas dans son catalogue nomme la ressource et le compte ; un nom inconnu est refusé (`APR-E002`) : un utilisateur authentifié apprend ainsi qu'un compte existe, ce qui est accepté (la demande, elle, est tracée).
+- **Catalogue** : une autorisation écartée seulement par sa fenêtre y figure désormais, marquée `window_closed` (durée nulle) : le portail y propose « Demander » au lieu d'« Ouvrir ». Le PDP le calcule sans coût nouveau (même décision, un cas `POL-E007` de plus) ; le libellé générique des refus d'accès ne change pas.
+- **Approbation par un second compte** : un utilisateur actif qui tient le rôle `policy` (vérifié en base dans la transaction, `APR-E011`), **jamais le demandeur** (contrainte `decided_by <> requester_id` et contrôle dans le code, `APR-E006`). Elle exige une authentification de moins de 5 minutes (`WEB-E007`), comme tout changement qui accorde. Le core décide de nouveau au début de la plage : une interdiction apparue depuis la demande refuse l'approbation (`APR-E003`). Un refus est motivé (`APR-E010` sinon) ; une approbation peut l'être. Une demande décidée, expirée, annulée ou dont la plage est passée ne se décide plus (`APR-E007`). Le rôle `audit` reste incompatible avec `policy` (ADR-0022).
+- **Effet** : l'approbation crée, dans la même transaction, une règle d'autorisation **utilisateur × compte** sur le protocole demandé, sans fenêtre, avec les fonctions demandées, valide sur `[max(début, approbation), début + durée)` (sans début : de l'approbation à l'approbation plus la durée), durée maximale de session égale à la durée demandée, liée à la demande (`access_rule.request_id`, unique). Elle est évaluée par le **même mécanisme de validité** que toute règle : la décision borne la session par la fin de validité, l'agent la coupe alors (section 5) ; elle se révoque par `ostena core rule revoke` ; une interdiction l'emporte toujours (ordre de l'ADR-0022). L'enregistrement `access_request.approved` tient lieu de `access_rule.created` pour cette règle.
+- **Expiration automatique** : une demande non décidée expire après `request_ttl_secs` (300 à 86 400, défaut 3 600), au plus tard à la fin de la plage demandée. Le core balaie les demandes échues toutes les 30 s, avec les sessions inactives du portail ; entre deux balayages, une demande échue n'est déjà plus ni listée ni décidable.
+- **Annulation** par le demandeur, tant que la demande est en attente.
+- **Motifs** : ils restent dans la base, lisibles par le demandeur et les approbateurs ; la chaîne d'audit n'en garde que la longueur et le HMAC-SHA-256 sous la clé des commandes (`core.ssh.command_mac_key`, domaine séparé de celui des commandes). Sans `[core.ssh]`, la longueur seulement. Leur conservation suivra la purge de l'ADR-0033.
+- **API** (OpenAPI écrite à la main) : `GET` et `POST /api/v1/access-requests` (les siennes ; créer), `POST /api/v1/access-requests/{id}/cancel`, `GET /api/v1/approvals` (rôle `policy`, les demandes en attente des autres), `POST /api/v1/approvals/{id}/approve` (rôle `policy`, authentification récente) et `…/deny` (rôle `policy`). Les fenêtres reportées de la PR 4 : `GET` et `POST /api/v1/admin/schedules` (rôle `policy`, authentification récente pour la création), avec l'utilisateur pour acteur et le canal `web`.
+- **Ligne de commande** : `ostena core access-request list [--pending]`. Pas d'approbation par la ligne de commande : elle agit sous le compte de la base et n'identifie pas un second compte du bastion.
+- **Notification** dans le portail, sans courriel (le modèle de données n'en a pas) : le portail sonde en arrière-plan (`x-ostena-background: 1`, sans prolonger la session) les demandes de l'utilisateur, et pour un approbateur les demandes en attente, toutes les 30 s ; un badge et un message annoncent une décision ou une demande nouvelle.
 
 ### Codes
 
 | Code | Signification |
 |---|---|
 | `POL-E007` | une autorisation s'appliquerait, hors de sa fenêtre |
+| `APR-E001` | demande d'accès inconnue, ou d'un autre utilisateur (404) |
+| `APR-E002` | compte ou ressource inconnu (404) |
+| `APR-E003` | une interdiction s'applique : une approbation ne la lève pas (403) |
+| `APR-E004` | accès déjà autorisé (409) |
+| `APR-E005` | début dans le passé ou à plus de 7 jours (400) |
+| `APR-E006` | le demandeur ne décide pas de sa propre demande (403) |
+| `APR-E007` | demande déjà décidée, expirée, annulée, ou plage passée (409) |
+| `APR-E008` | plus de 20 demandes en attente pour l'utilisateur (429) |
+| `APR-E009` | décision d'accès indisponible (503) |
+| `APR-E010` | refus sans motif (400) |
+| `APR-E011` | rôle `policy` absent ou compte inactif (403) |
+| `APR-E012` | une demande est déjà en attente pour ce compte et ce protocole (409) |
 
 `POL-E004` couvre aussi les fenêtres invalides (fuseau inconnu, plages mal formées, fenêtre absente ou sur une interdiction). L'utilisateur refusé ne reçoit que le libellé générique ; le code et la règle vont dans la chaîne d'audit.
 
@@ -120,4 +143,6 @@ Une fenêtre accorde : la créer est donc accordant, même si elle n'ouvre rien 
 - Une mise à jour de la base IANA suit les versions d'Ostena.
 - Migration 18 réversible : le retour retire les échéances enregistrées ; les agents gardent celles qu'ils ont reçues jusqu'à la fin des sessions.
 - Une révocation coûte, à chaque installation de la politique, une lecture des sessions ouvertes et une décision par session (quelques microsecondes chacune), puis une lecture indexée toutes les 5 s des échéances à répéter.
+- Migration 19 réversible : le retour supprime les demandes ; les règles créées par des approbations restent telles qu'écrites (une autorisation utilisateur × compte bornée à sa plage), pas plus larges dans le schéma 18. Elle suit la migration 18 de la PR 4b : le contrôle de numérotation continue des migrations n'est vert qu'une fois les deux dans `dev`.
+- Une approbation est une règle comme une autre : aucun chemin de décision nouveau dans le PDP, aucun champ nouveau dans le grant.
 - **Limites connues** : ~~la révocation d'une règle ne coupe pas encore une session ouverte ; pas d'avertissement avant la fin de fenêtre~~ (levées par la PR 4b) ; pas de trame de notification dédiée dans le portail ni de message en RDP (le terminal du portail affiche le texte du SSH natif) ; pas de plafond de sessions simultanées par règle ; pas d'API REST d'administration des fenêtres (commandes seulement, l'API viendra avec les écrans de la PR 5).

@@ -265,6 +265,13 @@ enum CoreCommand {
         #[command(subcommand)]
         command: CoreScheduleCommand,
     },
+    /// Access requests of the portal and their decisions (ADR-0031): they
+    /// are asked and decided in the portal only, by a second account with
+    /// the role `policy`.
+    AccessRequest {
+        #[command(subcommand)]
+        command: CoreAccessRequestCommand,
+    },
     /// Login sessions (`ostena login`).
     Login {
         #[command(subcommand)]
@@ -639,6 +646,20 @@ enum CoreScheduleCommand {
         /// Configuration file.
         #[arg(long, default_value = CORE_CONFIG)]
         config: PathBuf,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreAccessRequestCommand {
+    /// List the access requests, most recent first (100 at most).
+    List {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+        /// Only the pending ones, not expired.
+        #[arg(long)]
+        pending: bool,
     },
 }
 
@@ -1645,6 +1666,9 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         CoreCommand::Rule { command } => run_rule(command),
         CoreCommand::AccountGroup { command } => run_account_group(command),
         CoreCommand::Schedule { command } => run_schedule(command),
+        CoreCommand::AccessRequest {
+            command: CoreAccessRequestCommand::List { config, pending },
+        } => core_inventory::access_request_list(&config, pending),
         CoreCommand::Login {
             command:
                 CoreLoginCommand::Revoke {

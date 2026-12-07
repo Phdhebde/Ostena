@@ -91,6 +91,34 @@ pub struct CoreConfig {
     /// of the repository, with its blanks (`CFG-W001`).
     #[serde(default)]
     pub notice: Option<super::notice::CoreNoticeConfig>,
+    /// The access requests and their approval (ADR-0031, § 8).
+    #[serde(default)]
+    pub approval: CoreApprovalConfig,
+}
+
+/// Default life of an access request not decided, seconds (1 h).
+pub const DEFAULT_REQUEST_TTL_SECS: u64 = 3_600;
+
+const fn default_request_ttl_secs() -> u64 {
+    DEFAULT_REQUEST_TTL_SECS
+}
+
+/// `[core.approval]`: the access requests (ADR-0031, § 8).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreApprovalConfig {
+    /// A request not decided expires after this long, 300 to 86 400
+    /// seconds.
+    #[serde(default = "default_request_ttl_secs")]
+    pub request_ttl_secs: u64,
+}
+
+impl Default for CoreApprovalConfig {
+    fn default() -> Self {
+        Self {
+            request_ttl_secs: DEFAULT_REQUEST_TTL_SECS,
+        }
+    }
 }
 
 /// Shortest justification of `core.admin.allow_role_cumulation`, in
@@ -648,6 +676,17 @@ fn bounds(out: &mut Vec<Violation>, field: &str, value: u64, min: u64, max: u64)
     }
 }
 
+/// Bounds of `[core.approval]` (`CFG-V012`, ADR-0031).
+fn approval_bounds(approval: &CoreApprovalConfig, out: &mut Vec<Violation>) {
+    bounds(
+        out,
+        "core.approval.request_ttl_secs",
+        approval.request_ttl_secs,
+        300,
+        86_400,
+    );
+}
+
 /// Bounds of `[core.audit]` (`CFG-V012`).
 fn audit_bounds(audit: &CoreAuditConfig, out: &mut Vec<Violation>) {
     bounds(
@@ -924,6 +963,7 @@ pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
         );
     }
     audit_bounds(&core.audit, out);
+    approval_bounds(&core.approval, out);
     if let Some(login) = &core.login {
         login_rules(core, login, out);
     }

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE access_request SET state = 'cancelled', ended_at = $2\n             WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "012da20d0afde0d66e9690df229eaf1e0cc9f5217284b438892b19d233bd53a8"
+}
