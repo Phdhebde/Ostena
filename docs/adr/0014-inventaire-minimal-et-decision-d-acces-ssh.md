@@ -2,6 +2,7 @@
 
 - **Statut** : Accepté. Implémenté dans le lot M1, PR 5b.
 - **Date** : 2026-11-25
+- **Révision** : 2026-12-07, réglages VNC d'une ressource (migration `0024_vnc_targets`, réversible) et `INV-E009` (jalon M3, PR 6b1, ADR-0029)
 - **Révision** : 2026-11-30, réglages RDP d'une ressource (migration `0016_rdp_targets`, réversible) et `INV-E006` (jalon M2, PR 13c, ADR-0019)
 - **Révision** : 2026-11-27, le droit retenu est choisi par le point de décision des accès, chargé depuis les droits et confirmé dans la transaction (ADR-0022, jalon M2, PR 10b)
 - **Révision** : 2026-11-26, fonctions d'un droit SSH (`--allow`, migration `0008_ssh_functions`, réversible), portées par le grant, `ACC-E010` (jalon M2, PR 4a)
@@ -118,6 +119,7 @@ Un droit porte la liste de ses **fonctions** au-delà du terminal et des command
 | `INV-E004` | clé d'hôte de la cible non épinglée |
 | `INV-E005` | aucun nom d'hôte SSH pour le groupe : pas de certificat d'hôte |
 | `INV-E006` | ressource sans réglages RDP (ADR-0019) |
+| `INV-E009` | ressource sans réglages VNC (ADR-0029) |
 | `CORE-E012` | requête d'administration invalide |
 | `CFG-V016` | deux clés du core ont la même source (ADR-0003) |
 

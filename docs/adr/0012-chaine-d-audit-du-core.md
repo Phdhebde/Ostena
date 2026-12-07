@@ -17,6 +17,7 @@
 - **Révision** : 2026-11-30, Kerberos du portail : champ `enctype` de `login.succeeded` (type du ticket, écart AES-SHA1 de l'ADR-0009 visible connexion par connexion)
 - **Révision** : 2026-12-07, conservation et purge (jalon M3, PR R3, ADR-0033) : `recording.purged`, `retention.purged`, `retention.hold_added`, `retention.hold_removed` (accordants), `AUD-W010`, `AUD-W011` ; un fichier purgé par un `recording.purged` conforme à son sceau n'est plus `AUD-E017`
 - **Révision** : 2026-12-07, RDP natif (jalon M3, lot L10, PR 8b2, ADR-0028) : `access.native_granted` (accordant, champ `door`, aussi porté par `access.web_granted` et `access.web_refused`), `rdp.listener_certified` (accordant), `rdp.listener_refused` (au mieux)
+- **Révision** : 2026-12-07, VNC natif (jalon M3, PR 6b, ADR-0029) : champs `vnc_port`, `vnc_security`, `vnc_legacy`, `vnc_auth` et `vnc_target_name` de `resource.created` (avec `certificate_sha256`) ; le champ `door` d'`access.native_granted` peut valoir `vnc-native`, et `protocol` d'`access.web_refused` peut valoir `vnc`. Aucun nouveau type d'événement côté core
 
 ## Contexte
 
