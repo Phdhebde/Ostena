@@ -155,6 +155,9 @@ pub enum Code {
     /// recordings, the sessions and the audit chain (ADR-0033); short
     /// development periods apply.
     RetentionUnset,
+    /// Core: `[core.ssh]` without `recording_key`, so the recordings are
+    /// written in clear on the disk of the core (ADR-0035).
+    RecordingsInClear,
     /// Core: invalid `[core.notice]` (text and file of one language, no
     /// French text, empty or too long text, forbidden character,
     /// unreadable file).
@@ -179,7 +182,7 @@ pub enum Code {
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 59] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -238,6 +241,7 @@ impl Code {
         Self::NativeListenUnspecified,
         Self::NativeTls12,
         Self::RdpNativeDirect,
+        Self::RecordingsInClear,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -301,6 +305,7 @@ impl Code {
             Self::NativeListenUnspecified => "CFG-P029",
             Self::NativeTls12 => "CFG-P030",
             Self::RdpNativeDirect => "CFG-P031",
+            Self::RecordingsInClear => "CFG-P035",
         }
     }
 
@@ -339,6 +344,7 @@ impl Code {
                 | Self::NativeListenUnspecified
                 | Self::NativeTls12
                 | Self::RdpNativeDirect
+                | Self::RecordingsInClear
         )
     }
 }
