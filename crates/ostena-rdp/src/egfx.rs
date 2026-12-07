@@ -39,8 +39,8 @@ use ironrdp_core::{ReadCursor, decode_cursor, encode_vec};
 use ironrdp_egfx::pdu::{
     Avc420BitmapStream, Avc444BitmapStream, CapabilitiesAdvertisePdu, CapabilitiesV8Flags,
     CapabilitiesV10Flags, CapabilitiesV81Flags, CapabilitiesV103Flags, CapabilitiesV104Flags,
-    CapabilitiesV107Flags, CapabilitySet, Codec1Type, Encoding, FrameAcknowledgePdu, GfxPdu, Point,
-    QoeFrameAcknowledgePdu, QueueDepth,
+    CapabilitiesV107Flags, CapabilitySet, CapabilityVersion, Codec1Type, Encoding,
+    FrameAcknowledgePdu, GfxPdu, Point, QoeFrameAcknowledgePdu, QueueDepth,
 };
 use ironrdp_pdu::geometry::ExclusiveRectangle;
 use ostena_frame::{DecoderCapabilities, GraphicsAck};
@@ -183,6 +183,9 @@ pub struct Egfx {
     frame: Option<u32>,
     observer: Option<Box<dyn GraphicsObserver>>,
     counters: EgfxCounters,
+    /// The versions a native client advertised: only those are offered to
+    /// the target (ADR-0028 section 4); `None` for a browser.
+    versions: Option<Vec<CapabilityVersion>>,
 }
 
 impl std::fmt::Debug for Egfx {
@@ -227,7 +230,14 @@ impl Egfx {
             frame: None,
             observer: None,
             counters: EgfxCounters::default(),
+            versions: None,
         }
+    }
+
+    /// Offers the target only the sets of `versions`, those a native
+    /// client advertised: whatever the target confirms, the client takes.
+    pub fn restrict(&mut self, versions: Vec<CapabilityVersion>) {
+        self.versions = Some(versions);
     }
 
     /// Sets the observer of the stream (recording).
@@ -260,8 +270,17 @@ impl Egfx {
         self.confirmed.as_ref()
     }
 
-    /// The capability sets announced (table of the module documentation).
+    /// The capability sets announced (table of the module documentation),
+    /// restricted to the versions of a native client.
     pub fn capability_sets(&self) -> Vec<CapabilitySet> {
+        let mut sets = self.profile_sets();
+        if let Some(versions) = &self.versions {
+            sets.retain(|s| versions.contains(&s.version()));
+        }
+        sets
+    }
+
+    fn profile_sets(&self) -> Vec<CapabilitySet> {
         let small = CapabilitiesV10Flags::SMALL_CACHE;
         let small104 = CapabilitiesV104Flags::SMALL_CACHE;
         if self.avc444 {
