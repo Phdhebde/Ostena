@@ -19,6 +19,7 @@
 - **Révision** : 2026-11-30, assertions des fournisseurs d'identité et des authentificateurs (ADR-0021, PR 15) : vérification RSA (RS256, PS256) admise fournisseur par fournisseur, ES256 par défaut ; EdDSA non retenu (amendement accepté, décision du responsable du projet, 2026-11-30)
 - **Révision** : 2026-11-30, WebAuthn second facteur (ADR-0021, PR 15, partie 4) : assertions ES256, et RS256 sous `core.web.webauthn_rs256` (`CFG-P025`) ; décodeur CBOR strict dans `ostena-authn`, signatures vérifiées par `ostena-crypto::assertion`, sans nouvel algorithme
 - **Révision** : 2026-12-02, repli tuiles du portail (ADR-0019 section 5) : `ironrdp-graphics` admis dans le module WebAssembly du portail (`ostena-web-client`), à condition qu'aucun code cryptographique d'`ironrdp-pdu` n'atteigne le module, vérifié à chaque construction (amendement accepté, décision du responsable du projet, 2026-12-02)
+- **Révision** : 2026-12-07, accès VNC (ADR-0029) : authentification VNC (DES) et Apple Remote Desktop (Diffie-Hellman, MD5, AES-128-ECB) vers les cibles, déclarées cible par cible, confinées à `ostena_crypto::legacy_vnc` ; VeNCrypt en TLS 1.3 au profil des cibles (**proposé : en attente de la décision du mainteneur du projet**)
 
 ## Contexte
 
@@ -369,6 +370,31 @@ La fonctionnalité `tls12` de rustls est activée **dans `ostena-crypto` seuleme
 **Réexamen** à chaque montée d'IronRDP ou de `sspi`, à la sortie de `picky` 7 stable, et à tout avis RustSec sur ces crates.
 
 **Amendement du 2026-12-02 : `ironrdp-graphics` dans le module WebAssembly du portail.** Le repli tuiles (ADR-0019 section 5) décode ClearCodec, Planar et l'alpha dans le navigateur avec `ironrdp-graphics`, qui dépend d'`ironrdp-pdu`, donc, dans le graphe des dépendances, de `hmac`, `md-5`, `sha1`, `pkcs1` et `x509-cert`. Le responsable du projet l'admet (décision du 2026-12-02) à une condition : **aucun code cryptographique (MD5, SHA-1, HMAC, RSA et PKCS #1, X.509) ne figure dans le `.wasm` livré**. Le module n'appelle aucune de ces fonctions ; l'éditeur de liens les retire. `cargo xtask portal` le vérifie à chaque construction, en CI comme hors ligne : il échoue si le module contient une constante de SHA-1, MD5, SHA-256 ou HMAC (immédiat `i32.const` ou mot de données) ou un identifiant d'objet PKCS, X9.62 ou d'extension X.509. Le contrôle est validé par un témoin positif : un module de 7 Kio qui appelle `sha1`, `md-5` et un OID `const-oid` y donne 9 constantes et l'OID. Dans `deny.toml`, `ostena-web-client` devient un parent admis d'`ironrdp-graphics`, et de lui seul : aucune autre crate d'IronRDP n'est admise dans le module. Hors de ce module, l'écart reste confiné à `ostena-rdp`.
+
+#### VNC : authentifications héritées vers les cibles (amendement du 2026-12-07, proposé)
+
+- **Statut** : **Proposé : en attente de la décision du mainteneur du projet.** Le code de la PR 2 du jalon M3 suit la recommandation ci-dessous ; une autre décision le ferait retirer ou restreindre.
+- **Portée** : le driver VNC de l'agent (`ostena-rfb`, ADR-0029), segment agent-cible seulement.
+
+**L'écart.** Beaucoup de cibles VNC ne proposent que des authentifications hors de la liste figée :
+
+| Usage | Mécanismes | Implémentation |
+|---|---|---|
+| Authentification VNC (RFC 6143, § 7.2.2) | DES-ECB sur un défi de 16 octets, clé tirée du mot de passe | `des` (RustCrypto) |
+| Apple Remote Desktop (type 30) | Diffie-Hellman anonyme dans le groupe de la cible (1 024 à 4 096 bits), MD5 du secret partagé, AES-128-ECB | `crypto-bigint`, `md-5` (RustCrypto), AES par aws-lc-rs |
+| VeNCrypt X.509 | TLS 1.3, profil des cibles RDP sans TLS 1.2 (AES-256-GCM, P-256 et P-384, RSA 2 048 à 8 192 ou ECDSA P-256), épinglage ou PKI | `ostena-crypto` (aws-lc-rs) |
+
+**Recommandation retenue en attendant la décision.** Les deux authentifications héritées sont admises, confinées et journalisées :
+
+- déclarées **cible par cible** dans l'inventaire (option journalisée à chaque session, `vnc.legacy_security`), jamais négociées par la cible ni par un grant ;
+- **VeNCrypt préféré** : une cible déclarée en VeNCrypt n'accepte que VeNCrypt X.509, sans repli ; les sous-types TLS anonymes sont toujours refusés ;
+- elles ne protègent que le segment agent-cible ; le lien poste-bastion reste en TLS 1.3 ;
+- **confinement** : les primitives ne vivent que dans `ostena_crypto::legacy_vnc`, qui n'expose que la réponse au défi VNC et la réponse ARD (aucun DES, MD5, AES-ECB ni exponentiation modulaire générique). Dans `deny.toml`, `des` et `md-5` gagnent `ostena-crypto` pour seul nouveau parent admis, et `crypto-bigint` est enveloppée de la même façon ;
+- **choix des bibliothèques** : la fonctionnalité `legacy-des` d'aws-lc-rs n'est pas retenue (elle change les liaisons de toute la construction et refuse les clés faibles de DES, que donnent les mots de passe courts) ; aws-lc-rs n'expose ni MD5 ni grands entiers. Les trois crates RustCrypto étaient déjà dans le graphe des dépendances.
+
+**Alternatives** laissées au mainteneur : refuser ces types en production (code `CFG-P0xx` à prendre), ou les limiter à des réseaux d'administration déclarés.
+
+**Impact CSPN.** Un troisième écart imposé par les cibles, après SSH et RDP. DES et MD5 n'apportent aucune sécurité face à un attaquant sur le segment agent-cible : la cible de sécurité doit le dire, et recommander VeNCrypt X.509.
 
 #### Annuaires LDAPS : profil TLS des sources d'identités (amendement du 2026-11-26)
 
