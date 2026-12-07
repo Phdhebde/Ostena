@@ -269,6 +269,12 @@ enum CoreCommand {
         #[command(subcommand)]
         command: CoreLoginCommand,
     },
+    /// Retention (ADR-0033): litigation holds, which keep a session and
+    /// its recording out of the purge.
+    Retention {
+        #[command(subcommand)]
+        command: CoreRetentionCommand,
+    },
     /// Dry run of the access decision.
     Access {
         #[command(subcommand)]
@@ -714,6 +720,51 @@ enum CoreLoginCommand {
         /// Why (audit).
         #[arg(long)]
         reason: String,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreRetentionCommand {
+    /// Litigation holds of access sessions.
+    Hold {
+        #[command(subcommand)]
+        command: CoreHoldCommand,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreHoldCommand {
+    /// Hold an access session: neither it nor its recording is purged
+    /// until the hold is removed (`retention.hold_added`).
+    Add {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+        /// Access session (UUID).
+        session: String,
+        /// Why (required, 10 to 256 characters; audit).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Remove the hold of an access session (`retention.hold_removed`);
+    /// the next purge takes what is past its period.
+    Remove {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+        /// Access session (UUID).
+        session: String,
+        /// Why (required, 10 to 256 characters; audit).
+        #[arg(long)]
+        reason: String,
+    },
+    /// List the holds.
+    List {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
     },
 }
 
@@ -1634,6 +1685,21 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
                     reason,
                 },
         } => inv::login_revoke(&config, &session, &reason),
+        CoreCommand::Retention {
+            command: CoreRetentionCommand::Hold { command },
+        } => match command {
+            CoreHoldCommand::Add {
+                config,
+                session,
+                reason,
+            } => inv::hold_add(&config, &session, &reason),
+            CoreHoldCommand::Remove {
+                config,
+                session,
+                reason,
+            } => inv::hold_remove(&config, &session, &reason),
+            CoreHoldCommand::List { config } => inv::hold_list(&config),
+        },
         CoreCommand::Access {
             command:
                 CoreAccessCommand::Check {

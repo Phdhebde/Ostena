@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM access_grant WHERE jti IN (\n                 SELECT g.jti FROM access_grant g\n                 WHERE g.expires_at < $1\n                   AND NOT EXISTS (SELECT 1 FROM access_session s WHERE s.jti = g.jti)\n                 ORDER BY g.expires_at LIMIT $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "84879bf9a1b2bfe344926f81ce411a0acf0b0314c5e8a65075db6ded7b0fafaf"
+}

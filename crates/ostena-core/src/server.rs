@@ -587,6 +587,18 @@ fn identity_of(
     )))
 }
 
+/// The purge past the retention periods (ADR-0033).
+fn retention(shared: &Shared, config: &CoreConfig) -> JoinHandle<()> {
+    Arc::new(crate::retention::Retention::new(
+        shared.store.pool().clone(),
+        shared.recorder.clone(),
+        shared.transcripts.clone(),
+        config.retention(),
+        Arc::new(SystemClock),
+    ))
+    .spawn()
+}
+
 /// The background tasks of a started core.
 fn background(
     listener: &Arc<CoreListener>,
@@ -832,6 +844,7 @@ impl RunningCore {
         let exporting = exports.spawn(shared.store.pool(), &recorder);
         let writer = tokio::spawn(audit::run_writer(shared.store.pool().clone(), recorder));
         let mut tasks = background(&listener, notices, &shared, &signer, identity.as_ref());
+        tasks.push(retention(&shared, config));
         tasks.extend(exporting);
         tracing::info!(
             event = "core.started",

@@ -172,7 +172,7 @@ impl PgWebBackend {
         let rows = sqlx::query!(
             r#"SELECT s.id::text AS "id!", r.name AS resource, g.account, g.protocol,
                       g.channel, s.opened_at, s.closed_at, s.close_reason,
-                      t.state AS "recording?"
+                      CASE WHEN t.purged_at IS NULL THEN t.state END AS "recording?"
                FROM access_session s
                JOIN access_grant g ON g.jti = s.jti
                JOIN login_session l ON l.id = g.login_session_id
@@ -233,7 +233,8 @@ impl PgWebBackend {
                JOIN access_session s ON s.id = t.session_id
                JOIN access_grant g ON g.jti = s.jti
                JOIN login_session l ON l.id = g.login_session_id
-               WHERE t.session_id = $1::text::uuid AND t.state IN ('sealed', 'incomplete')"#,
+               WHERE t.session_id = $1::text::uuid AND t.state IN ('sealed', 'incomplete')
+                 AND t.purged_at IS NULL"#,
             id.to_string(),
         )
         .fetch_optional(self.auth.pool())

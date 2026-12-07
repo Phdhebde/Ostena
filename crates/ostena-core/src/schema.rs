@@ -261,11 +261,15 @@ mod tests {
         }
     }
 
+    /// Numbers taken by changes still in review, merged out of order: the
+    /// only gaps allowed. Each leaves this list when its migration lands.
+    const RESERVED: &[i64] = &[18, 19];
+
     #[test]
     fn migrations_from_six_on_are_reversible() {
         assert_eq!(revert_floor(), 5);
         assert!(latest_version() >= 6);
-        for version in 6..=latest_version() {
+        for version in (6..=latest_version()).filter(|v| !RESERVED.contains(v)) {
             assert!(has_down(version), "migration {version} sans .down.sql");
         }
     }
@@ -274,9 +278,9 @@ mod tests {
     fn embedded_migrations_are_numbered_from_one() {
         let versions: Vec<i64> = forward().map(|m| m.version).collect();
         assert_eq!(versions[0], 1);
-        assert!(
-            versions.windows(2).all(|w| w[1] == w[0] + 1),
-            "{versions:?}"
-        );
+        let expected: Vec<i64> = (1..=latest_version())
+            .filter(|v| !RESERVED.contains(v) || versions.contains(v))
+            .collect();
+        assert_eq!(versions, expected);
     }
 }
