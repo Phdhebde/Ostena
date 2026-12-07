@@ -2,6 +2,7 @@
 
 - **Statut** : Proposé : en attente de la décision du mainteneur du projet. Le choix du proxy pour le jalon M3 (mode 1) et le report du navigateur isolé en v1 (mode 3) amendent l'ADR-0013 ; le profil TLS des équipements web (section 6) est un écart à l'ADR-0009 qui demande la même décision.
 - **Date** : 2026-12-07
+- **Révision** : 2026-12-07, PR 3b : magasin de cookies, relais des WebSocket, journal `web-jsonl-v1` (« Mise en œuvre des PR 3a et 3b »)
 - **Amende** : [ADR-0013](0013-applications-web-et-navigateur-isole.md)
 
 ## Contexte
@@ -84,7 +85,7 @@ Crate protocolaire, `#![forbid(unsafe_code)]`, sans base ni API, testable et *fu
 
 **Réponses de la cible.**
 
-- **Magasin de cookies côté bastion** : chaque `Set-Cookie` est retiré de la réponse et, si la PR 3b l'a livré, capturé dans le magasin de la session (en mémoire de l'agent, borné, détruit avec la session). **Aucun cookie de la cible n'atteint le navigateur**, et les cookies que le navigateur enverrait sont retirés : les jetons de session des consoles restent sur l'agent, hors de portée d'un script de la cible comme d'un vol du poste. Limite assumée : une console qui lit en JavaScript un cookie posé par le serveur (motif « XSRF-TOKEN ») ne fonctionne pas en mode 1 ; une liste de noms exposés au navigateur, par application, pourra être proposée en PR 7 comme affaiblissement journalisé.
+- **Magasin de cookies côté bastion** : chaque `Set-Cookie` est retiré de la réponse et capturé dans le magasin de la session (en mémoire de l'agent, borné, détruit avec la session). **Aucun cookie de la cible n'atteint le navigateur**, et les cookies que le navigateur enverrait sont retirés : les jetons de session des consoles restent sur l'agent, hors de portée d'un script de la cible comme d'un vol du poste. Limite assumée : une console qui lit en JavaScript un cookie posé par le serveur (motif « XSRF-TOKEN ») ne fonctionne pas en mode 1 ; une liste de noms exposés au navigateur, par application, pourra être proposée en PR 7 comme affaiblissement journalisé.
 - En-têtes retirés : ceux de connexion, `Set-Cookie`, `Set-Cookie2`, `Strict-Transport-Security`, `Alt-Svc`, `Clear-Site-Data` (qui effacerait le cookie de session du core), `Public-Key-Pins`, `Expect-CT`, `Report-To`, `Reporting-Endpoints`, `NEL`, `Server`, `X-Powered-By`, et les en-têtes de sécurité que le bastion impose (remplacés).
 - `Access-Control-Allow-Origin` est traduit vers l'origine publique, ou retiré.
 - La `Content-Security-Policy` de la cible est conservée : elle ne peut que restreindre davantage.
@@ -105,7 +106,7 @@ Crate protocolaire, `#![forbid(unsafe_code)]`, sans base ni API, testable et *fu
 
 La CSP ne cherche pas à empêcher la console d'exécuter son propre code (`'unsafe-inline'`, `'unsafe-eval'` : sans eux, la plupart des consoles cassent) ; elle **enferme** ce code : il ne charge et ne contacte que les origines de sa session, ne peut pas être encadré par une autre page, ni poster un formulaire ailleurs.
 
-**WebSocket** (PR 3b) : la poignée de main est relayée avec `Origin` traduite, la réponse `101` de la cible est rendue au navigateur, puis les octets sont copiés dans les deux sens sans être interprétés (aucune trame n'est analysée par le bastion).
+**WebSocket** : la poignée de main est relayée avec `Origin` traduite, la réponse `101` de la cible est rendue au navigateur, puis les octets sont copiés dans les deux sens sans être interprétés (aucune trame n'est analysée par le bastion).
 
 **Corps en flux.** Les corps des requêtes et des réponses passent morceau par morceau, sans tampon complet ni réécriture : la mémoire par requête est bornée par les tampons de hyper et la contre-pression remonte du navigateur à la cible (ADR-0020, ADR-0008). Conséquence : une console qui écrit en dur l'URL absolue de sa propre origine dans son HTML ou son JavaScript ne fonctionne pas en mode 1 (le navigateur ne peut pas joindre cette origine, et la CSP l'en empêche) ; elle relève du mode 3.
 
@@ -122,7 +123,7 @@ Les équipements web ne proposent pas ML-KEM et sont presque toujours certifiés
 
 ### 7. Journal `web-jsonl-v1`
 
-Le moteur émet un événement par requête relayée ou refusée, **sans aucun corps ni valeur d'en-tête** : une ligne JSON par événement, format décrit dans [docs/formats/web-jsonl-v1.md](../formats/web-jsonl-v1.md) (PR 3b). Champs : version, horodatage, session, origine de la cible, méthode, chemin sans la requête ni le fragment (ils portent souvent des jetons), statut, octets reçus et envoyés, durée, et pour un refus son code `WPX-E…` (avec le code `SCP-E…` du périmètre). Les WebSocket ont un événement d'ouverture et un de fermeture avec leurs volumes. Le journal part vers le core par le flux d'enregistrement de la session (ADR-0008, ADR-0016) avec la PR 7.
+Le moteur émet un événement par requête relayée ou refusée, **sans aucun corps ni valeur d'en-tête** : une ligne JSON par événement, format décrit dans [docs/formats/web-jsonl-v1.md](../formats/web-jsonl-v1.md). Champs : version, horodatage, session, origine de la cible, méthode, chemin sans la requête ni le fragment (ils portent souvent des jetons), statut, octets reçus et envoyés, durée, et pour un refus son code `WPX-E…` (avec le code `SCP-E…` du périmètre). Les WebSocket ont un événement d'ouverture et un de fermeture avec leurs volumes. Le journal part vers le core par le flux d'enregistrement de la session (ADR-0008, ADR-0016) avec la PR 7.
 
 ### 8. Codes
 
@@ -145,6 +146,13 @@ Le moteur émet un événement par requête relayée ou refusée, **sans aucun c
 1. **PR 3a** : cet ADR, le profil TLS proposé dans `ostena-crypto`, la crate `ostena-webproxy` (origines, réécriture des en-têtes et des redirections, anti-SSRF, lecture seule, connexions épinglées), ses tests et ses cibles de fuzz.
 2. **PR 3b** : magasin de cookies, relais des WebSocket, journal `web-jsonl-v1` et son format.
 3. **PR 7** : inventaire, PDP, configuration (`core.web.apps_domain`, applications, mode), lancement depuis le portail, relais du core et de l'agent, authentification vers l'application, consoles du laboratoire.
+
+### Mise en œuvre des PR 3a et 3b
+
+- **Magasin de cookies** (`ostena_webproxy::cookie`) : analyse de `Set-Cookie` selon la RFC 6265 (§ 5.2, dates du § 5.1.1), nom et valeur de 4 Kio au plus, préfixes `__Host-` et `__Secure-` respectés ; `Max-Age` l'emporte sur `Expires`, une échéance passée retire le cookie. Correspondance par domaine et par chemin (§ 5.1.3 et 5.1.4) ; sans liste des suffixes publics, un attribut `Domain` doit contenir un point et couvrir l'hôte, et un hôte donné par son adresse IP ne prend que ses propres cookies. Bornes par session : 256 cookies et 128 Kio, les plus anciens cédant la place. `HttpOnly` et `SameSite` n'ont pas de sens côté bastion ; toute application est en HTTPS, `Secure` est donc toujours satisfait.
+- **WebSocket** : seule la mise à niveau `websocket` (`GET`, `Connection: Upgrade`, `Sec-WebSocket-Key`) est relayée ; toute autre (`h2c`…) est refusée (`WPX-E009`). Les cookies de la réponse `101` vont au magasin. Les octets sont copiés par `copy_bidirectional` sur les connexions mises à niveau, et comptés même si la copie s'interrompt.
+- **Journal** : trait `Journal` fourni par l'agent (PR 7) ; `MemoryJournal`, borné à 10 000 lignes, sert aux tests. Les refus sont aussi journalisés par `tracing` (`web.request_denied`, avec la cause en français, sans valeur d'en-tête).
+- **Cibles de fuzz** : `webproxy_url` (URL et origines, dans les deux sens), `webproxy_headers` (réécriture des en-têtes), `webproxy_cookie` (`Set-Cookie`, dates, magasin) ; leurs corpus sont rejoués sur la chaîne stable.
 
 ## Conséquences
 
