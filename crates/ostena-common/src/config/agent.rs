@@ -155,6 +155,11 @@ pub const DEFAULT_MAX_SESSIONS_PER_USER: u32 = 8;
 pub const DEFAULT_MAX_SESSIONS_PER_TARGET: u32 = 8;
 /// Default idle delay of a session, in seconds (ADR-0018).
 pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 900;
+/// Default warning before the end of a session, in seconds (ADR-0031).
+pub const DEFAULT_END_WARNING_SECS: u64 = 15;
+/// Longest warning before the end of a session, in seconds (ADR-0031): a
+/// revocation leaves at most 25 s of it.
+pub const MAX_END_WARNING_SECS: u64 = 300;
 
 const fn default_max_sessions_per_user() -> u32 {
     DEFAULT_MAX_SESSIONS_PER_USER
@@ -164,6 +169,9 @@ const fn default_max_sessions_per_target() -> u32 {
 }
 const fn default_idle_timeout() -> u64 {
     DEFAULT_IDLE_TIMEOUT_SECS
+}
+const fn default_end_warning() -> u64 {
+    DEFAULT_END_WARNING_SECS
 }
 
 /// `[agent.sessions]`: the quotas and delays of the session manager of the
@@ -185,6 +193,11 @@ pub struct AgentSessionsConfig {
     /// 86 400 s; 0: never (`CFG-P017` in production).
     #[serde(default = "default_idle_timeout")]
     pub idle_timeout_secs: u64,
+    /// How long before the end of a session the user is warned, 0 to
+    /// 300 s; 0: never (ADR-0031). After a revocation, the session is cut
+    /// that long after the notice of the core, at most 25 s.
+    #[serde(default = "default_end_warning")]
+    pub end_warning_secs: u64,
 }
 
 impl Default for AgentSessionsConfig {
@@ -194,6 +207,7 @@ impl Default for AgentSessionsConfig {
             max_sessions_per_user: DEFAULT_MAX_SESSIONS_PER_USER,
             max_sessions_per_target: DEFAULT_MAX_SESSIONS_PER_TARGET,
             idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
+            end_warning_secs: DEFAULT_END_WARNING_SECS,
         }
     }
 }
@@ -210,6 +224,8 @@ pub struct SessionBounds {
     pub max_sessions_per_target: u32,
     /// Idle delay; `None`: never (development only).
     pub idle_timeout_secs: Option<u64>,
+    /// Warning before the end of a session; 0: never.
+    pub end_warning_secs: u64,
 }
 
 /// Transport of the tunnel to the core (ADR-0008). TCP is a performance
@@ -379,6 +395,7 @@ impl AgentConfig {
             max_sessions_per_target: sessions.max_sessions_per_target,
             idle_timeout_secs: (sessions.idle_timeout_secs != 0)
                 .then_some(sessions.idle_timeout_secs),
+            end_warning_secs: sessions.end_warning_secs,
         }
     }
 
@@ -498,6 +515,11 @@ fn sessions_consistency(sessions: &AgentSessionsConfig, out: &mut Vec<Violation>
             "max_sessions_per_target",
             Some(u64::from(sessions.max_sessions_per_target)),
             1..=256,
+        ),
+        (
+            "end_warning_secs",
+            Some(sessions.end_warning_secs),
+            0..=MAX_END_WARNING_SECS,
         ),
     ];
     for (field, value, range) in bounds {
