@@ -252,10 +252,15 @@ jobs:
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         with:
           save-if: ${{ github.event_name != 'pull_request' }}
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 tigervnc-viewer xvfb xauth
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 tigervnc-viewer xvfb xauth ffmpeg
       - run: cargo test --locked -p ostena-rfb --test qemu
         env:
           OSTENA_REQUIRE_QEMU: "1"
+      # The encoder of the recorded VNC screen (ADR-0029, section 10):
+      # ffmpeg decodes, bit for bit, the pictures the encoder reconstructs.
+      - run: cargo test --locked -p ostena-recorder --lib h264
+        env:
+          OSTENA_REQUIRE_FFMPEG: "1"
       # The native listener (ADR-0029, section 8): TigerVNC viewer in
       # VeNCrypt X509Plain, and the latency bench of the relay (objective
       # 8 ms p99, printed; blocking with the benches of PR 11).
