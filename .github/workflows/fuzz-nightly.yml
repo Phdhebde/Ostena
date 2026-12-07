@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [grant_decode, login_messages, web_messages, scope_target, scope_policy, frame_decode, frame_reassembly, tunnel_control_decode, tunnel_mux_decode, ssh_precheck, ssh_certificate, ssh_login, ssh_sftp, audit_decode, audit_verify, release_manifest, recorder_decode, recorder_cast, recorder_graphics, rdp_x224, rdp_mcs_gcc, rdp_tsrequest, rdp_license, rdp_session, rdp_smb_negotiate, rdp_egfx, rdp_drdynvc, rdp_cliprdr, web_rdp_bitmap, web_rdp_egfx, ldap_message, ldap_filter, kerberos_token, kerberos_keytab, radius_packet, ws_frame, tsp_response, syslog_frame, oidc_jws, oidc_jwks, saml_xml, webauthn_cbor, webproxy_url, webproxy_headers, webproxy_cookie, rfb_handshake, rfb_server_messages, rfb_zrle, rfb_tight]
+        target: [grant_decode, login_messages, web_messages, scope_target, scope_policy, frame_decode, frame_reassembly, tunnel_control_decode, tunnel_mux_decode, ssh_precheck, ssh_certificate, ssh_login, ssh_sftp, audit_decode, audit_verify, release_manifest, recorder_decode, recorder_cast, recorder_graphics, rdp_x224, rdp_mcs_gcc, rdp_tsrequest, rdp_license, rdp_session, rdp_smb_negotiate, rdp_egfx, rdp_drdynvc, rdp_cliprdr, rdp_server_x224, rdp_server_mcs, rdp_server_credssp, web_rdp_bitmap, web_rdp_egfx, ldap_message, ldap_filter, kerberos_token, kerberos_keytab, radius_packet, ws_frame, tsp_response, syslog_frame, oidc_jws, oidc_jwks, saml_xml, webauthn_cbor, webproxy_url, webproxy_headers, webproxy_cookie, rfb_handshake, rfb_server_messages, rfb_zrle, rfb_tight]
     runs-on: ubuntu-24.04
     timeout-minutes: 80
     steps:

@@ -170,3 +170,34 @@ pub fn cliprdr(data: &[u8]) {
         rest = &rest[end..];
     }
 }
+
+/// Native server (ADR-0028): the X.224 Connection Request of a client,
+/// through the checks of the server and the acceptor (routing token,
+/// cookie, negotiation request, correlation information).
+pub fn server_x224(data: &[u8]) {
+    use ironrdp_connector::Sequence as _;
+
+    let _ = crate::server::accept::check_connection_request(data);
+    let mut acceptor = crate::server::accept::fuzz_acceptor();
+    let mut buf = ironrdp_core::WriteBuf::new();
+    if acceptor.step(data, None, &mut buf).is_ok() {
+        let _ = acceptor.step_no_input(&mut buf);
+    }
+}
+
+/// Native server: the client side of MCS after NLA, the acceptor placed
+/// past CredSSP; each PDU is cut by the size its hint gives (Connect
+/// Initial and its GCC blocks, Erect Domain, Attach User, Channel Joins,
+/// Client Info, licences, Confirm Active, finalization), and the client
+/// settings are read from every PDU.
+pub fn server_mcs(data: &[u8]) {
+    crate::server::accept::fuzz_sequence(data);
+}
+
+/// Native server: CredSSP on the server side. Each `TSRequest` of the
+/// client (DER, its length in its header) goes through the checks of the
+/// server (version, name of the `AUTHENTICATE_MESSAGE`) and `CredSspServer`
+/// with one pending grant, until the exchange ends or fails.
+pub fn server_credssp(data: &[u8]) {
+    crate::server::nla::fuzz_exchange(data);
+}
