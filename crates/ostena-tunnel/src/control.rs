@@ -128,7 +128,22 @@ pub enum AgentMessage {
         /// Address of the SSH client, `ip:port`.
         client_address: String,
     },
+    /// The public key of the native RDP listener of the agent (ADR-0028),
+    /// with a proof of possession bound to the tunnel certificate
+    /// ([`crate::rdp::listener_key_message`]) and the DNS names it asks
+    /// for: the core answers [`CoreMessage::RdpListenerCertificate`].
+    RdpListenerKey {
+        /// Uncompressed SEC1 point, base64url without padding.
+        p256_public: String,
+        /// Signature by that key, base64url without padding.
+        proof: String,
+        /// DNS names of the certificate (1 to [`MAX_LISTENER_NAMES`]).
+        names: Vec<String>,
+    },
 }
+
+/// Most DNS names of a listener certificate.
+pub const MAX_LISTENER_NAMES: usize = 8;
 
 /// A grant verification key pushed by the core.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,6 +233,10 @@ pub enum CoreMessage {
         /// ones.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rdp: Option<serde_json::Value>,
+        /// The login session of the portal the grant is bound to, for a
+        /// native RDP grant (ADR-0028): its revocation cuts the session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        login_session: Option<String>,
     },
     /// The session is refused.
     SessionRefused {
@@ -271,6 +290,29 @@ pub enum CoreMessage {
     LoginRevoked {
         /// The login session (UUID).
         login_session: String,
+    },
+    /// A direct grant of the native RDP server (ADR-0028, door 1): kept
+    /// in memory by every agent of the audience group until it expires,
+    /// one per `(account, target)`, never written to disk.
+    RdpDirectGrant {
+        /// Account on the target, as the client types it before `#`.
+        account: String,
+        /// The resource, after `#`.
+        target: String,
+        /// The grant, text form: the password the client presents.
+        grant: String,
+        /// End of validity of the grant, Unix seconds.
+        expires_at: u64,
+    },
+    /// The certificate of the native RDP listener (ADR-0028), issued by
+    /// the listener authority of the core for the key and the names of
+    /// [`AgentMessage::RdpListenerKey`]: PEM, the certificate then the
+    /// authority, with its end of validity.
+    RdpListenerCertificate {
+        /// The chain, PEM.
+        certificate: String,
+        /// End of validity (Unix seconds).
+        not_after: u64,
     },
     /// A report of the agent ([`AgentMessage::SessionClosed`],
     /// [`AgentMessage::ReportsLost`]) is written: the agent drops it from
@@ -342,6 +384,41 @@ fn account(value: &str) -> Result<(), TunnelError> {
         return Err(invalid("account invalide"));
     }
     Ok(())
+}
+
+/// One or more PEM certificates, at most `max` bytes.
+fn pem_certificates(certificate: &str, max: usize) -> Result<(), TunnelError> {
+    let pem_chars = certificate
+        .bytes()
+        .all(|b| b.is_ascii_graphic() || matches!(b, b' ' | b'\n' | b'\r'));
+    if certificate.len() > max
+        || !pem_chars
+        || !certificate.starts_with("-----BEGIN CERTIFICATE-----")
+        || !certificate
+            .trim_end()
+            .ends_with("-----END CERTIFICATE-----")
+    {
+        return Err(invalid("certificate n'est pas un certificat PEM"));
+    }
+    Ok(())
+}
+
+/// A DNS name: labels of letters, digits and dashes, at most 253 bytes.
+fn dns_name(value: &str) -> Result<(), TunnelError> {
+    let valid = !value.is_empty()
+        && value.len() <= 253
+        && value.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    if valid {
+        Ok(())
+    } else {
+        Err(invalid("nom DNS invalide"))
+    }
 }
 
 /// A resource name, `[a-z0-9][a-z0-9.-]{0,62}`.
@@ -443,6 +520,21 @@ impl AgentMessage {
                     return Err(invalid("proof n'est pas une signature P-256 en base64url"));
                 }
                 Ok(())
+            }
+            Self::RdpListenerKey {
+                p256_public,
+                proof,
+                names,
+            } => {
+                p256_point("p256_public", p256_public)?;
+                let proof_len = URL_SAFE_NO_PAD.decode(proof).map(|p| p.len());
+                if proof_len != Ok(p256::SIGNATURE_LEN) {
+                    return Err(invalid("proof n'est pas une signature P-256 en base64url"));
+                }
+                if names.is_empty() || names.len() > MAX_LISTENER_NAMES {
+                    return Err(invalid("names : de 1 à 8 noms"));
+                }
+                names.iter().try_for_each(|n| dns_name(n))
             }
             Self::SshGrantRequest {
                 subject,
@@ -627,19 +719,7 @@ impl CoreMessage {
                 if not_after <= not_before {
                     return Err(invalid("validité du certificat incohérente"));
                 }
-                let pem_chars = certificate
-                    .bytes()
-                    .all(|b| b.is_ascii_graphic() || matches!(b, b' ' | b'\n' | b'\r'));
-                if certificate.len() > 8 * 1024
-                    || !pem_chars
-                    || !certificate.starts_with("-----BEGIN CERTIFICATE-----")
-                    || !certificate
-                        .trim_end()
-                        .ends_with("-----END CERTIFICATE-----")
-                {
-                    return Err(invalid("certificate n'est pas un certificat PEM"));
-                }
-                Ok(())
+                pem_certificates(certificate, 8 * 1024)
             }
             Self::Shutdown { reason } => text("reason", reason, 128),
             Self::SshTrust { .. } => self.check_ssh_trust(),
@@ -647,6 +727,33 @@ impl CoreMessage {
                 .map(|_| ())
                 .map_err(|e| invalid(format!("grant : {e}"))),
             Self::LoginRevoked { login_session } => uuid("login_session", login_session),
+            Self::RdpDirectGrant {
+                account: name,
+                target,
+                grant,
+                expires_at,
+            } => {
+                account(name)?;
+                if name.contains('#') {
+                    return Err(invalid("account contient #"));
+                }
+                resource(target)?;
+                if *expires_at == 0 {
+                    return Err(invalid("expires_at nul"));
+                }
+                SignedGrant::from_text(grant)
+                    .map(|_| ())
+                    .map_err(|e| invalid(format!("grant : {e}")))
+            }
+            Self::RdpListenerCertificate {
+                certificate,
+                not_after,
+            } => {
+                if *not_after == 0 {
+                    return Err(invalid("not_after nul"));
+                }
+                pem_certificates(certificate, 16 * 1024)
+            }
         }
     }
 }

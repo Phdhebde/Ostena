@@ -540,6 +540,16 @@ fn hex(bytes: &[u8]) -> String {
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<CoreMessage>>>>;
 
+/// What the core pushes for the native RDP server (ADR-0028).
+#[derive(Debug, Clone)]
+struct RdpPushes {
+    grants: broadcast::Sender<crate::rdp::DirectGrant>,
+    certificate: watch::Sender<Option<crate::rdp::ListenerCertificate>>,
+}
+
+/// Direct grants buffered for a slow listener (one per issuance).
+const DIRECT_GRANTS: usize = 256;
+
 /// What the core answered to a session request, after the common checks.
 struct Answer {
     session: Session,
@@ -555,6 +565,7 @@ pub struct Gateway {
     pending: Pending,
     next_request: AtomicU64,
     revocations: broadcast::Sender<Uuid>,
+    rdp: RdpPushes,
     reports: Option<Arc<ReportQueue>>,
     task: JoinHandle<()>,
     queue_task: Option<JoinHandle<()>>,
@@ -600,11 +611,15 @@ impl Gateway {
             .ok_or_else(|| TunnelError::Config("messages du core déjà pris".into()))?;
         let pending = Pending::default();
         let (revocations, _) = broadcast::channel(64);
+        let rdp = RdpPushes {
+            grants: broadcast::channel(DIRECT_GRANTS).0,
+            certificate: watch::channel(None).0,
+        };
         let task = tokio::spawn(dispatch(
             pushes,
             state.clone(),
             pending.clone(),
-            revocations.clone(),
+            (revocations.clone(), rdp.clone()),
             reports.clone(),
         ));
         let queue_task = reports
@@ -616,10 +631,25 @@ impl Gateway {
             pending,
             next_request: AtomicU64::new(1),
             revocations,
+            rdp,
             reports,
             task,
             queue_task,
         })
+    }
+
+    /// The direct grants the core pushes for the native RDP server
+    /// (ADR-0028), from now on.
+    pub fn subscribe_direct_grants(&self) -> broadcast::Receiver<crate::rdp::DirectGrant> {
+        self.rdp.grants.subscribe()
+    }
+
+    /// The certificate of the native RDP listener, as the core last pushed
+    /// it.
+    pub fn subscribe_listener_certificate(
+        &self,
+    ) -> watch::Receiver<Option<crate::rdp::ListenerCertificate>> {
+        self.rdp.certificate.subscribe()
     }
 
     /// The state the core pushed.
@@ -967,7 +997,7 @@ async fn dispatch(
     mut pushes: mpsc::Receiver<CoreMessage>,
     state: Arc<GatewayState>,
     pending: Pending,
-    revocations: broadcast::Sender<Uuid>,
+    (revocations, rdp): (broadcast::Sender<Uuid>, RdpPushes),
     reports: Option<Arc<ReportQueue>>,
 ) {
     while let Some(message) = pushes.recv().await {
@@ -1040,6 +1070,31 @@ async fn dispatch(
                     tracing::info!(event = "agent.login_revoked", login_session = %login);
                     let _ = revocations.send(login);
                 }
+            }
+            CoreMessage::RdpDirectGrant {
+                account,
+                target,
+                grant,
+                expires_at,
+            } => {
+                tracing::debug!(event = "agent.rdp_direct_grant", %account, %target, expires_at);
+                let _ = rdp.grants.send(crate::rdp::DirectGrant {
+                    account,
+                    target,
+                    grant: Arc::new(ostena_common::secret::SecretString::from(grant)),
+                    expires_at,
+                });
+            }
+            CoreMessage::RdpListenerCertificate {
+                certificate,
+                not_after,
+            } => {
+                tracing::info!(event = "agent.rdp_listener_certificate", not_after);
+                rdp.certificate
+                    .send_replace(Some(crate::rdp::ListenerCertificate {
+                        pem: certificate,
+                        not_after,
+                    }));
             }
             CoreMessage::SessionParams { request_id, .. }
             | CoreMessage::SshGrant { request_id, .. }

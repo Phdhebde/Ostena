@@ -1468,6 +1468,7 @@ fn session_params(
             account: Some(account),
             target_p256_public: Some(URL_SAFE_NO_PAD.encode(host_p256_public)),
             rdp: None,
+            login_session: None,
         },
         // The account and the target travel in the RDP part, which the
         // driver of the Windows agent reads (ADR-0019); never a secret.
@@ -1495,6 +1496,7 @@ fn session_params(
                 }
                 .to_value(),
             ),
+            login_session: None,
         },
     }
 }

@@ -1308,5 +1308,6 @@ async fn session(
         // RDP driver refuses it.
         rdp: (protocol == SessionProtocol::Rdp)
             .then(|| rdp.unwrap_or_else(|| serde_json::json!({}))),
+        login_session: None,
     }
 }

@@ -63,6 +63,7 @@ fn valid_core_messages() -> Vec<CoreMessage> {
             account: None,
             target_p256_public: None,
             rdp: Some(serde_json::json!({"mode": "restricted_admin", "width": 1280})),
+            login_session: None,
         },
         CoreMessage::SessionRefused {
             request_id: 7,
@@ -321,6 +322,7 @@ fn session_params_are_checked() {
         account: Some("root".into()),
         target_p256_public: Some(point()),
         rdp: None,
+        login_session: None,
     };
     assert!(params("10.0.0.1", 22, 60, GROUP).validate().is_ok());
     assert!(refused_core(&params("", 22, 60, GROUP)));
@@ -439,6 +441,7 @@ fn ssh_messages_round_trip() {
             account: Some("root".into()),
             target_p256_public: Some(point()),
             rdp: None,
+            login_session: None,
         },
     ];
     for m in core {
@@ -573,6 +576,7 @@ fn ssh_session_params_need_account_and_host_key() {
             account: account.map(str::to_owned),
             target_p256_public: target,
             rdp: None,
+            login_session: None,
         };
     assert!(
         params(SessionProtocol::Ssh, Some("root"), Some(point()))
@@ -626,6 +630,7 @@ fn rdp_session_params_are_an_object_for_rdp_only() {
         account: None,
         target_p256_public: None,
         rdp,
+        login_session: None,
     };
     let object = serde_json::json!({"account": "CORP\\admin", "mode": "restricted_admin"});
     assert!(
@@ -743,5 +748,57 @@ fn ssh_field_names_are_not_redacted() {
             !ostena_common::logging::is_sensitive_field(name),
             "{name} would be redacted"
         );
+    }
+}
+
+fn direct_grant(account: &str, target: &str) -> CoreMessage {
+    CoreMessage::RdpDirectGrant {
+        account: account.into(),
+        target: target.into(),
+        grant: "A".repeat(246),
+        expires_at: 1_800_000_000,
+    }
+}
+
+#[test]
+fn native_rdp_messages_round_trip_and_are_checked() {
+    let pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    for m in [
+        direct_grant("CORP\\admin", "srv01"),
+        CoreMessage::RdpListenerCertificate {
+            certificate: format!("{pem}{pem}"),
+            not_after: 1_800_000_000,
+        },
+    ] {
+        m.validate().unwrap();
+        let back: CoreMessage = decode(&payload(&m)).unwrap();
+        assert_eq!(back, m);
+    }
+    // A `#` in the account would make `account#target` ambiguous.
+    assert!(refused_core(&direct_grant("adm#in", "srv01")));
+    assert!(refused_core(&direct_grant("admin", "SRV 01")));
+    assert!(refused_core(&CoreMessage::RdpDirectGrant {
+        account: "admin".into(),
+        target: "srv01".into(),
+        grant: "x".into(),
+        expires_at: 1,
+    }));
+    assert!(refused_core(&CoreMessage::RdpListenerCertificate {
+        certificate: "not a certificate".into(),
+        not_after: 1,
+    }));
+    let key = |names: Vec<String>| AgentMessage::RdpListenerKey {
+        p256_public: point(),
+        proof: URL_SAFE_NO_PAD.encode([1u8; 64]),
+        names,
+    };
+    key(vec!["gw01.corp.example".into()]).validate().unwrap();
+    for names in [
+        vec![],
+        vec!["-bad.example".into()],
+        vec!["a b".into()],
+        vec!["x.example".into(); 9],
+    ] {
+        assert!(key(names).validate().is_err());
     }
 }
