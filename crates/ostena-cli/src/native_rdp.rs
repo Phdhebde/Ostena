@@ -390,7 +390,7 @@ impl Listener {
             credssp_rounds = accepted.credssp_rounds,
         );
         let started = Instant::now();
-        let ended = self.rdp.run_native(&session, accepted).await;
+        let ended = Box::pin(self.rdp.run_native(&session, accepted)).await;
         tracing::info!(
             event = "rdp.native_session_closed",
             session = %session_id,
