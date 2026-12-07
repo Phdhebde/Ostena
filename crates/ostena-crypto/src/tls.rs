@@ -21,6 +21,8 @@
 //! identity sources have theirs: TLS 1.3 with classic groups and RSA
 //! certificates, TLS 1.2 only if a source admits it ([`directory`],
 //! ADR-0009 « Annuaires LDAPS »). These two are the only uses of TLS 1.2.
+//! The native VNC listener of the agent has the profile of the native
+//! listeners, TLS 1.3 only ([`vnc_listener`], ADR-0029 section 8).
 
 use std::fmt;
 use std::sync::Arc;
@@ -672,6 +674,7 @@ pub mod directory;
 pub mod radius;
 pub mod syslog;
 pub mod target;
+pub mod vnc_listener;
 
 #[cfg(test)]
 mod tests;
