@@ -19,7 +19,7 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0013](0013-applications-web-et-navigateur-isole.md) | Applications web par navigateur isolé | Proposé |
 | [0014](0014-inventaire-minimal-et-decision-d-acces-ssh.md) | Inventaire minimal et décision d'accès SSH du core | Accepté |
 | [0015](0015-transport-https-de-l-api-du-core.md) | Transport HTTPS de l'API du core | Accepté |
-| [0016](0016-transcripts-des-sessions.md) | Transcripts des sessions | Accepté |
+| [0016](0016-transcripts-des-sessions.md) | Transcripts des sessions (amendé le 2026-12-07 : identifiants inconnus des refus de connexion) | Accepté |
 | [0017](0017-signature-des-livrables.md) | Signature des livrables | Accepté |
 | [0018](0018-gestionnaire-de-sessions-et-trait-driver.md) | Gestionnaire de sessions de l'agent et trait `Driver` | Accepté |
 | [0019](0019-driver-rdp-et-passthrough-navigateur.md) | Driver RDP et passthrough vers le navigateur | Proposé |
@@ -31,5 +31,6 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0025](0025-laboratoire-decrit-en-code.md) | Laboratoire décrit en code | Accepté |
 | [0026](0026-fermeture-des-sessions-windows-des-cibles.md) | Fermeture des sessions Windows des cibles RDP | Proposé |
 | [0027](0027-images-conteneurs-du-core.md) | Images conteneurs du core et de PostgreSQL | Proposé |
+| [0028](0028-rdp-natif-et-rd-gateway.md) | RDP natif et RD Gateway | Accepté |
 | [0029](0029-acces-vnc.md) | Accès VNC | Accepté |
 | [0031](0031-fenetres-horaires-et-approbation.md) | Fenêtres horaires et approbation | Proposé |

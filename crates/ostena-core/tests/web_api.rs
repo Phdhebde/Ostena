@@ -83,6 +83,7 @@ fn public_routes_are_a_closed_list() {
             (Verb::Post, "/api/v1/session"),
             (Verb::Post, "/api/v1/session/negotiate"),
             (Verb::Get, "/api/v1/sso/providers"),
+            (Verb::Get, "/api/v1/notice"),
             (Verb::Get, "/api/v1/sso/oidc/start"),
             (Verb::Get, "/api/v1/sso/oidc/callback"),
             (Verb::Get, "/api/v1/sso/saml/start"),
@@ -856,6 +857,36 @@ fn browsers_need_a_hybrid_group() {
         assert_eq!(
             c.send(bare("GET", "/api/v1/health", None)).await.status,
             StatusCode::NO_CONTENT
+        );
+        f.listener.close();
+    });
+}
+
+/// The information notice of the login page: public, the template by
+/// default, the configured text otherwise (`[core.notice]`).
+#[test]
+fn notice_is_public_and_configurable() {
+    use ostena_common::api::web::NoticeBody;
+    use ostena_common::config::Notice;
+    runtime().block_on(async {
+        let f = Fixture::start(settings(), 600).await;
+        let reply = f.send(bare("GET", "/api/v1/notice", None)).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_secured(&reply, "notice");
+        let body = NoticeBody::parse(&reply.body).unwrap();
+        assert_eq!(body, NoticeBody::of(&Notice::template()));
+        assert!(body.fr.contains("[["));
+        f.listener.close();
+
+        let notice = Notice {
+            fr: "Vos sessions sont enregistrées.".into(),
+            en: "Your sessions are recorded.".into(),
+        };
+        let f = Fixture::start(settings().with_notice(&notice), 600).await;
+        let reply = f.send(bare("GET", "/api/v1/notice", None)).await;
+        assert_eq!(
+            NoticeBody::parse(&reply.body).unwrap(),
+            NoticeBody::of(&notice)
         );
         f.listener.close();
     });

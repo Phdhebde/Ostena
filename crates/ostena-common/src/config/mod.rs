@@ -15,6 +15,7 @@
 pub mod agent;
 pub mod core;
 pub mod identity;
+pub mod notice;
 mod permissions;
 pub mod scope;
 mod validation;
@@ -39,6 +40,7 @@ pub use identity::{
     MIN_IDP_INITIATED_JUSTIFICATION, OidcSourceConfig, RadiusSourceConfig, RadsecServer,
     SAML_ALGORITHMS, SamlSourceConfig, parse_https_url,
 };
+pub use notice::{CoreNoticeConfig, Notice};
 pub use permissions::{DefaultPermissions, PermissionChecker};
 pub use validation::{
     Code, GRANT_SIGNATURE_ALGORITHM, KNOWN_SIGNATURE_ALGORITHMS, Violation, Violations,

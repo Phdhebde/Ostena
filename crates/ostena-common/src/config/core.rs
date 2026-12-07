@@ -86,6 +86,11 @@ pub struct CoreConfig {
     /// The separate administration roles (ADR-0022).
     #[serde(default)]
     pub admin: CoreAdminConfig,
+    /// The information notice of the persons whose sessions are recorded
+    /// (login page of the portal, native SSH banner): absent, the template
+    /// of the repository, with its blanks (`CFG-W001`).
+    #[serde(default)]
+    pub notice: Option<super::notice::CoreNoticeConfig>,
 }
 
 /// Shortest justification of `core.admin.allow_role_cumulation`, in

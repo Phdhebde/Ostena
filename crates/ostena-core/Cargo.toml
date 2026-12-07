@@ -75,6 +75,8 @@ ostena-radius = { workspace = true, features = ["testing"] }
 toml.workspace = true
 # The property test of the login rate limiter.
 proptest.workspace = true
+# The log capture of the unknown login names test.
+tracing-subscriber.workspace = true
 # The gateway end-to-end test: a WebSocket client.
 ostena-ws = { workspace = true, features = ["client"] }
 

@@ -257,6 +257,11 @@ event_kinds! {
     /// A sealed session recording was served to the player of the portal
     /// (ADR-0023): granting, nothing is served without it.
     RecordingViewed => "recording.viewed",
+    /// A user of the audit role had the keyed hash of a login name computed
+    /// by the core, to compare it with a `login.refused` for an unknown
+    /// name (ADR-0016, amendment of 2026-12-07): the hash, its key
+    /// identifier and the length, never the name.
+    AuditNameHmacComputed => "audit.name_hmac_computed",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -501,6 +506,9 @@ pub mod field {
     pub const RDP_MODE: &str = "rdp_mode";
     /// The DNS name of an RDP target (ADR-0019).
     pub const RDP_TARGET_NAME: &str = "rdp_target_name";
+    /// Keyed hash (HMAC-SHA-256) of a login name that matches no account
+    /// (ADR-0016, amendment of 2026-12-07): written instead of the name.
+    pub const NAME_HMAC: &str = "name_hmac";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -611,6 +619,7 @@ pub mod field {
         RDP_PORT,
         RDP_MODE,
         RDP_TARGET_NAME,
+        NAME_HMAC,
     ];
 }
 
@@ -780,7 +789,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 94);
+        assert_eq!(names.len(), 95);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

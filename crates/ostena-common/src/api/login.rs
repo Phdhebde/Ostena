@@ -23,6 +23,8 @@ pub const LOGIN_PATH: &str = "/v1/login";
 pub const LOGOUT_PATH: &str = "/v1/logout";
 /// Path of the list of the user's SSH accesses (`ostena config ssh`).
 pub const SSH_HOSTS_PATH: &str = "/v1/ssh-hosts";
+/// Path of the keyed hash of a login name (`ostena audit hmac`, audit role).
+pub const NAME_HMAC_PATH: &str = "/v1/audit/name-hmac";
 /// Largest body, in either direction.
 pub const MAX_BODY: usize = 16 * 1024;
 /// Longest user name, in bytes: a name of 64 bytes and a domain suffix
@@ -514,6 +516,121 @@ impl SshHostsResponse {
     }
 }
 
+/// Client → core: `POST /v1/audit/name-hmac`, the keyed hash of a login
+/// name as `login.refused` writes it for a name that matches no account
+/// (ADR-0016, amendment of 2026-12-07). Reserved to the audit role. The
+/// fields of a [`LogoutRequest`] and the name, signed by the session key
+/// under another domain ([`name_hmac_message`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameHmacRequest {
+    /// [`PROTOCOL`].
+    pub protocol: u16,
+    /// The login session of the auditor.
+    pub login_session: String,
+    /// The certificate of that session (OpenSSH line).
+    pub certificate: String,
+    /// When the request was signed, Unix seconds (within
+    /// ±[`LOGOUT_SKEW_SECS`]).
+    pub issued_at: u64,
+    /// The login name to hash, in lower case as clients send it
+    /// ([`is_username`]).
+    pub name: String,
+    /// ECDSA P-256 / SHA-256 signature `r ‖ s` (64 bytes, base64url) of
+    /// [`name_hmac_message`].
+    pub signature: String,
+}
+
+/// Domain separation of the signature of a [`NameHmacRequest`].
+const NAME_HMAC_DOMAIN: &[u8] = b"ostena-audit-name-hmac-v1\0";
+
+/// The bytes signed by a [`NameHmacRequest`]: the domain, the session, the
+/// time and the name (last, its length known from the request).
+pub fn name_hmac_message(login_session: &str, issued_at: u64, name: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(NAME_HMAC_DOMAIN.len() + 36 + 8 + name.len());
+    out.extend_from_slice(NAME_HMAC_DOMAIN);
+    out.extend_from_slice(login_session.as_bytes());
+    out.extend_from_slice(&issued_at.to_be_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out
+}
+
+impl NameHmacRequest {
+    /// The fields shared with a signed [`LogoutRequest`], to check the
+    /// session and the signature the same way.
+    pub fn signed_part(&self) -> LogoutRequest {
+        LogoutRequest {
+            protocol: self.protocol,
+            login_session: self.login_session.clone(),
+            certificate: self.certificate.clone(),
+            issued_at: self.issued_at,
+            signature: self.signature.clone(),
+        }
+    }
+
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let request: Self = parse_json(body)?;
+        // The session, certificate and signature as for a logout.
+        LogoutRequest::parse(
+            &serde_json::to_vec(&request.signed_part())
+                .map_err(|e| WireError::Json(e.to_string()))?,
+        )?;
+        if !is_username(&request.name) {
+            return Err(WireError::Field(
+                "name",
+                "identifiant en minuscules attendu (le seul qu'un refus puisse consigner)",
+            ));
+        }
+        Ok(request)
+    }
+}
+
+/// Core → client: the keyed hash of the name of a [`NameHmacRequest`], as
+/// `login.refused` would write it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameHmacResponse {
+    /// [`PROTOCOL`].
+    pub protocol: u16,
+    /// The tag, 64 lower-case hexadecimal digits (field `name_hmac`).
+    pub name_hmac: String,
+    /// The key identifier, 16 lower-case hexadecimal digits (field `kid`).
+    pub kid: String,
+    /// The length of the name, in bytes (field `length`).
+    pub length: u64,
+}
+
+fn is_lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl NameHmacResponse {
+    /// Parses and checks a response body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let response: Self = parse_json(body)?;
+        check_protocol(response.protocol)?;
+        if !is_lower_hex(&response.name_hmac, 64) {
+            return Err(WireError::Field("name_hmac", "64 chiffres hexadécimaux"));
+        }
+        if !is_lower_hex(&response.kid, 16) {
+            return Err(WireError::Field("kid", "16 chiffres hexadécimaux"));
+        }
+        if response.length == 0 || response.length > MAX_USERNAME as u64 {
+            return Err(WireError::Field("length", "longueur d'un identifiant"));
+        }
+        Ok(response)
+    }
+}
+
 /// Core → client: a refusal, with its stable code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -577,6 +694,17 @@ pub fn fuzz(data: &[u8]) {
         let again = serde_json::to_vec(&r).ok();
         assert_eq!(
             again.and_then(|b| SshHostsResponse::parse(&b).ok()),
+            Some(r)
+        );
+    }
+    if let Ok(r) = NameHmacRequest::parse(data) {
+        let again = serde_json::to_vec(&r).ok();
+        assert_eq!(again.and_then(|b| NameHmacRequest::parse(&b).ok()), Some(r));
+    }
+    if let Ok(r) = NameHmacResponse::parse(data) {
+        let again = serde_json::to_vec(&r).ok();
+        assert_eq!(
+            again.and_then(|b| NameHmacResponse::parse(&b).ok()),
             Some(r)
         );
     }

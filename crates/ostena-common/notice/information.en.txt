@@ -1,0 +1,13 @@
+Information on the recording of your administration sessions
+
+This administration bastion controls and traces the accesses to the systems it protects. It records:
+- your sign-ins, your access requests and your administration actions (username, dates, targets, outcome), in a sealed audit log;
+- your SSH sessions: what the terminal displays; a command run directly (exec) is in the recording, and the log only keeps a fingerprint of it; your keystrokes are not recorded;
+- your RDP sessions: the image of the screen; neither the keyboard nor the mouse.
+
+Purpose: security of the information system, traceability and evidence of the administration operations.
+Legal basis: [[legal basis of the processing, for example the legitimate interest of the organisation]].
+Controller: [[name and address of the organisation]].
+Retention: [[for example 6 months for the recordings and 1 year for the audit log]].
+Recipients: only the persons granted the audit role of the bastion [[and, where applicable, the other recipients]].
+Your rights: you may access the data about you, ask for its rectification or restriction, or object to the processing, by writing to the data protection officer: [[contact address of the DPO]]. You may lodge a complaint with the supervisory authority.
