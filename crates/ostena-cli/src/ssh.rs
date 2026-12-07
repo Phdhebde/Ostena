@@ -567,6 +567,66 @@ fn send_host_key(link: Arc<AgentLink>, host_key: SigningKey) -> JoinHandle<()> {
     })
 }
 
+/// Follows what the core cuts: the revoked login sessions (the SSH server)
+/// and the deadlines of every session of the manager, the terminals and
+/// RDP sessions of the portal included (ADR-0031).
+fn follow_cuts(
+    gateway: &Gateway,
+    server: &SshServer<TunnelAuthorizer>,
+    sessions: &ostena_session::SessionManager,
+) -> [JoinHandle<()>; 2] {
+    [
+        tokio::spawn(follow_revocations(
+            gateway.subscribe_login_revocations(),
+            server.clone(),
+        )),
+        tokio::spawn(follow_deadlines(
+            gateway.subscribe_session_deadlines(),
+            sessions.clone(),
+        )),
+    ]
+}
+
+/// Applies the deadlines the core sets for open sessions (ADR-0031) to the
+/// session manager of the agent, every protocol: a refused access ends
+/// after the warning, a shortened right at its new end; never later than
+/// the deadline in place. A deadline lost by a lagging receiver comes back:
+/// the core repeats it every 5 s until the session ends.
+pub(crate) async fn follow_deadlines(
+    mut deadlines: broadcast::Receiver<ostena_tunnel::gateway::SessionDeadline>,
+    sessions: ostena_session::SessionManager,
+) {
+    loop {
+        match deadlines.recv().await {
+            Ok(deadline) => {
+                let outcome = sessions.apply_core_deadline(
+                    deadline.session_id.to_bytes(),
+                    deadline.after,
+                    deadline.received,
+                );
+                if outcome == ostena_session::Shortened::Shortened {
+                    tracing::warn!(
+                        event = "agent.session_deadline_applied",
+                        session = %deadline.session_id,
+                        code = deadline.code,
+                        after_secs = deadline.after.map(|d| d.as_secs()),
+                        refused = deadline.after.is_none(),
+                        "échéance de session avancée par le core"
+                    );
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(lost)) => {
+                tracing::warn!(
+                    event = "agent.session_deadlines_lagged",
+                    lost,
+                    "échéances de session en retard : le core les répète"
+                );
+            }
+            Err(broadcast::error::RecvError::Closed) => return,
+        }
+    }
+}
+
 /// What a revocation acts on (the server; a counter in the tests).
 pub(crate) trait Revoke {
     /// Cuts the sessions of `login_session`; returns how many.
@@ -787,10 +847,7 @@ pub(crate) async fn start(
                 state: state.clone(),
             },
         ));
-        helpers.push(tokio::spawn(follow_revocations(
-            gateway.subscribe_login_revocations(),
-            server.clone(),
-        )));
+        helpers.extend(follow_cuts(gateway, &server, &sessions));
     }
     if let Some(link) = core.link.get() {
         helpers.push(send_host_key(link.clone(), signing));
@@ -1074,6 +1131,57 @@ mod tests {
             task.await.unwrap();
             assert_eq!(counter.0.0.load(Ordering::SeqCst), 3);
             assert_eq!(counter.0.1.load(Ordering::SeqCst), 0);
+        });
+    }
+
+    #[test]
+    fn deadlines_of_the_core_reach_the_session_manager() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let limits = ostena_session::Limits {
+                end_warning: Duration::from_secs(15),
+                ..ostena_session::Limits::new(4)
+            };
+            let sessions = ostena_session::SessionManager::new(limits, Vec::new());
+            let id = Uuid::parse("7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d").unwrap();
+            let claim = ostena_session::Claim {
+                protocol: ostena_session::Protocol::Rdp,
+                subject: [1; 16],
+                login_session: [2; 16],
+                target: Arc::from("srv"),
+            };
+            let mut session = sessions
+                .open(claim, id.to_bytes(), Duration::from_secs(3600))
+                .unwrap();
+            let (tx, rx) = broadcast::channel(8);
+            let task = tokio::spawn(follow_deadlines(rx, sessions.clone()));
+            let start = tokio::time::Instant::now();
+            let deadline = |after| ostena_tunnel::gateway::SessionDeadline {
+                session_id: id,
+                after,
+                code: "POL-E001",
+                received: start,
+            };
+            tx.send(deadline(Some(Duration::from_secs(600)))).unwrap();
+            tx.send(deadline(None)).unwrap();
+            drop(tx);
+            task.await.unwrap();
+            assert_eq!(
+                session.deadline(),
+                ostena_session::Deadline {
+                    at: start + Duration::from_secs(15),
+                    reason: ostena_session::EndReason::Revoked,
+                }
+            );
+            assert_eq!(session.ended().await, ostena_session::EndReason::Revoked);
+            // The timer rounds up to the millisecond.
+            let elapsed = tokio::time::Instant::now() - start;
+            assert!(elapsed >= Duration::from_secs(15), "{elapsed:?}");
+            assert!(elapsed < Duration::from_secs(16), "{elapsed:?}");
         });
     }
 
