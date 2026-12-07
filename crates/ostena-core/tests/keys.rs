@@ -159,7 +159,8 @@ fn the_recording_key_has_one_use() {
         config_with(
             &dir.0,
             &format!(
-                "[ssh]\nuser_ca_key = {{ file = '{d}/ssh-user.key' }}\n\
+                // WORM off: the runners of the CI lack CAP_LINUX_IMMUTABLE.
+                "worm = 'disabled'\n[ssh]\nuser_ca_key = {{ file = '{d}/ssh-user.key' }}\n\
                  host_ca_key = {{ file = '{d}/ssh-host.key' }}\n\
                  transcripts_dir = '{d}/transcripts'\n\
                  command_mac_key = {{ file = '{d}/mac.key' }}\n{extra}"
