@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id::text AS \"id!\", s.time_zone, s.target_zone,\n                  coalesce(array_agg(l.days ORDER BY l.position)\n                           FILTER (WHERE l.position IS NOT NULL), '{}') AS \"days!\",\n                  coalesce(array_agg(l.start_minute ORDER BY l.position)\n                           FILTER (WHERE l.position IS NOT NULL), '{}') AS \"starts!\",\n                  coalesce(array_agg(l.end_minute ORDER BY l.position)\n                           FILTER (WHERE l.position IS NOT NULL), '{}') AS \"ends!\"\n           FROM access_schedule s\n           LEFT JOIN access_schedule_slot l ON l.schedule_id = s.id\n           GROUP BY s.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "time_zone",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_schedule",
+            "name": "time_zone"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "target_zone",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "access_schedule",
+            "name": "target_zone"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "days!",
+        "type_info": "Int2Array",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "starts!",
+        "type_info": "Int2Array",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "ends!",
+        "type_info": "Int2Array",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "672dad632d9c463ba474098c41bd59e7ee30786a8e6942cbf4df39b907796d89"
+}

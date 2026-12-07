@@ -112,6 +112,7 @@ pub fn label(code: &str) -> &'static str {
         GATEWAY_GRANT => "grant refusé",
         POLICY_DENIED => "accès interdit par une règle",
         POLICY_UNAVAILABLE => "politique d'accès indisponible",
+        OUTSIDE_WINDOW => "hors de la fenêtre horaire autorisée",
         _ => "accès refusé",
     }
 }
@@ -144,6 +145,9 @@ pub const NO_AGENT: &str = "GTW-E003";
 pub const GATEWAY_GRANT: &str = "GTW-E001";
 /// `POL-E002`: a refusing rule of the access policy applies (ADR-0022).
 pub const POLICY_DENIED: &str = "POL-E002";
+/// `POL-E007`: an allowing rule would apply, outside its window
+/// (ADR-0031).
+pub const OUTSIDE_WINDOW: &str = "POL-E007";
 /// `POL-E003`: no access policy in place, or it could not be reloaded
 /// (ADR-0022).
 pub const POLICY_UNAVAILABLE: &str = "POL-E003";
@@ -205,6 +209,9 @@ pub struct Allowed {
     pub functions: Functions,
     /// Version of the access policy that decided (ADR-0022).
     pub pdp_version: u64,
+    /// When the rule has a window (ADR-0031): the end of the window open
+    /// now, which bounds `max_session_secs`.
+    pub window_until: Option<u64>,
 }
 
 impl Allowed {
@@ -218,6 +225,10 @@ impl Allowed {
         }
         .uuid(field::RULE_ID, self.rule.to_bytes())
         .u64(field::PDP_VERSION, self.pdp_version);
+        let event = match self.window_until {
+            Some(until) => event.u64(field::WINDOW_UNTIL, until),
+            None => event,
+        };
         match self.restricted_by {
             Some(rule) => event.uuid(field::RESTRICTED_BY, rule.to_bytes()),
             None => event,
@@ -395,6 +406,7 @@ async fn allowed(
         max_session_secs: u32::try_from(max).unwrap_or(u32::MAX),
         functions: right.functions,
         pdp_version: right.pdp_version,
+        window_until: right.window_until,
     })
 }
 
@@ -464,6 +476,7 @@ struct DecidedRight {
     functions: Functions,
     pdp_version: u64,
     restricted_by: Option<Uuid>,
+    window_until: Option<u64>,
 }
 
 /// What the database says of a decision.
@@ -561,6 +574,7 @@ async fn confirm(
                 ),
                 pdp_version: a.version,
                 restricted_by: a.restricted_by.map(|r| policy::uuid_of(r.0)),
+                window_until: a.window_until,
             }))
         }
         Decision::Deny(d) if d.code == Code::NoRule => Ok(Confirmed::Refused(
@@ -574,6 +588,18 @@ async fn confirm(
             .version(d.version),
         )),
         Decision::Deny(d) if d.code == Code::Unavailable => Ok(Confirmed::Stale),
+        Decision::Deny(d) if d.code == Code::OutsideWindow => Ok(Confirmed::Refused(
+            Refusal::new(
+                OUTSIDE_WINDOW,
+                format!(
+                    "{} : accès {name} de {user} sur « {target} » hors de la fenêtre de la règle {}",
+                    d.code.as_str(),
+                    d.rule
+                        .map_or_else(|| "?".to_owned(), |r| policy::uuid_of(r.0).to_string())
+                ),
+            )
+            .version(d.version),
+        )),
         Decision::Deny(d) => Ok(Confirmed::Refused(
             Refusal::new(
                 POLICY_DENIED,
