@@ -3,6 +3,7 @@
 - **Statut** : Accepté pour le choix du proxy en M3 (mode 1) et du navigateur isolé en v1 (mode 3), qui amende l'ADR-0013 (décision du mainteneur du projet, 2026-12-07). Le profil TLS des équipements web (section 6), écart à l'ADR-0009, est accepté le même jour sur le modèle des annuaires LDAPS : TLS 1.3 à échange classique et certificats RSA admis, TLS 1.2 en option par application (journalisée, mise en œuvre avec la PR 7), HTTP en clair refusé en production.
 - **Date** : 2026-12-07
 - **Révision** : 2026-12-07, PR 3b : magasin de cookies, relais des WebSocket, journal `web-jsonl-v1` (« Mise en œuvre des PR 3a et 3b »)
+- **Révision** : 2026-12-07, PR 7a : configuration, inventaire, PDP, lancement et relais du core, service sur l'agent (« Mise en œuvre de la PR 7a »)
 - **Amende** : [ADR-0013](0013-applications-web-et-navigateur-isole.md)
 
 ## Contexte
@@ -140,6 +141,9 @@ Le moteur émet un événement par requête relayée ou refusée, **sans aucun c
 | `WPX-E009` | WebSocket refusée (lecture seule, poignée de main invalide) |
 | `WPX-E010` | description de session invalide |
 | `WPX-E011` | requête mal formée (forme absolue, `CONNECT`, `TRACE`) |
+| `WPX-E012` | chemin hors des chemins autorisés de l'application (PR 7a) |
+| `WPX-E013` | envoi de fichier refusé : pas de fonction `upload` (PR 7a) |
+| `WPX-E014` | téléchargement refusé : pas de fonction `download` (PR 7a) |
 
 ### 9. Découpage
 
@@ -154,12 +158,41 @@ Le moteur émet un événement par requête relayée ou refusée, **sans aucun c
 - **Journal** : trait `Journal` fourni par l'agent (PR 7) ; `MemoryJournal`, borné à 10 000 lignes, sert aux tests. Les refus sont aussi journalisés par `tracing` (`web.request_denied`, avec la cause en français, sans valeur d'en-tête).
 - **Cibles de fuzz** : `webproxy_url` (URL et origines, dans les deux sens), `webproxy_headers` (réécriture des en-têtes), `webproxy_cookie` (`Set-Cookie`, dates, magasin) ; leurs corpus sont rejoués sur la chaîne stable.
 
+### Mise en œuvre de la PR 7a
+
+La PR 7 est scindée : **7a** (configuration, inventaire, PDP, lancement et relais) et **7b** (journal `web-jsonl-v1` par le flux d'enregistrement et sa lecture dans le portail, lancement depuis le catalogue du portail, authentification vers l'application, tests de bout en bout Playwright).
+
+**Configuration.**
+
+- `core.web.apps_domain` : domaine des applications, ni égal, ni parent, ni enfant de l'hôte de `core.web.origin` (`CFG-V019`). Sans lui, aucune application web ne s'ouvre (`GTW-E007`). Le port public des applications est celui de `core.web.origin` (443 par défaut). Le certificat du serveur doit porter `*.<domaine des applications>` : `ostena ca server sign` accepte désormais un nom générique, dans le seul label de gauche d'un nom d'au moins deux labels.
+- `[agent.web]` : active le service des applications sur l'agent ; `ca_bundle` (chemin absolu, `CFG-V008`) donne les autorités de la PKI du client pour les applications sans empreinte. Une application sans empreinte sur un agent sans `ca_bundle` est refusée à l'ouverture : la confiance n'est jamais vide.
+- **TLS 1.2 par application** : drapeau `tls12` de l'application dans l'inventaire, sans code de configuration (comme l'option par source des annuaires) ; l'agent le journalise à chaque session (`web.tls12_admitted`, avertissement). Profil : TLS 1.3 comme à la section 6, ou TLS 1.2 avec ECDHE ECDSA ou RSA, AES-256-GCM / SHA-384 et *extended master secret* exigé ; les suites plus faibles restent refusées.
+- **HTTP en clair** : non pris en charge, en production comme en développement ; une origine `http://` est refusée par l'inventaire.
+
+**Inventaire** (migration 22). Une ressource peut porter des réglages d'application web : de 1 à 16 origines `https://hôte[:port]` (la première est le point d'entrée ; la cible SSH ou RDP éventuelle de la ressource n'est pas utilisée), une empreinte SPKI par origine ou aucune (PKI), le mode (`proxy`, ou `isolated` refusé tant que le mode 3 n'existe pas, `INV-E008`), `tls12`, et des **préfixes de chemins autorisés** (32 au plus ; aucun : tous les chemins). Une ressource sans réglages web demandée en web est refusée (`INV-E007`). `ostena core resource add` prend `--web-origin` (répété), `--web-spki-sha256`, `--web-path`, `--web-tls12` et `--web-mode` ; l'API d'administration du portail prend l'objet `web` (`ResourceWeb`).
+
+**Droits et PDP.** Les fonctions d'une application web sont `upload`, `download` et `write` (nouvelle fonction, bit 10 des droits du grant, `WEB_WRITE`, ADR-0004) ; le presse-papiers n'a pas de sens pour une application servie au navigateur et n'est pas une fonction web. Sans `write`, la session est en lecture seule (section 5) ; sans `upload`, un corps `multipart/form-data` ou `application/octet-stream` est refusé (`WPX-E013`) ; sans `download`, une réponse `Content-Disposition: attachment` est refusée (`WPX-E014`). Ces deux derniers contrôles sont des garde-fous sur la forme des échanges, pas une garantie : une application peut transférer un fichier autrement. Les chemins autorisés sont une propriété de l'application (inventaire), pas du droit : ils bornent ce que l'application expose, pour tous ses utilisateurs ; un chemin qui contient un point-segment, `//`, `\` ou leurs encodages `%` est refusé (`WPX-E012`). Une demande web demande toutes les fonctions web ; le grant porte celles que la règle accorde.
+
+**Ouverture** (`POST /api/v1/access`, protocole `web`). Le core émet le grant, tire l'étiquette de l'origine publique (26 caractères base32, 130 bits, gardée dans la ligne du grant), puis **présente lui-même le grant** à l'agent sur un flux navigateur, la *ligne de vie* de la session : l'agent ouvre la session par le chemin commun (grant vérifié et consommé, `session_params` portant les origines, les empreintes, `tls12`, les chemins, l'étiquette et le domaine), et la session vit autant que ce flux. La réponse porte `launch`, l'URL de lancement de l'hôte d'entrée.
+
+**Lancement et relais sur le core.** Sur l'écouteur `core.web`, le SNI et `Host` décident : un hôte sous le domaine des applications ne touche jamais l'API, l'origine du portail jamais le relais, un mélange des deux est refusé (`421`, `APP-E005`). Codes de lancement : 256 bits, 60 s, usage unique, un par hôte, gardés par leur empreinte SHA-256 ; le lancement de l'hôte *n* pose son cookie puis enchaîne, par `<meta http-equiv="refresh">`, vers le lancement de l'hôte *n + 1* avec un nouveau code, le dernier renvoyant vers `/` de l'hôte d'entrée. Le cookie `__Host-ostena_app` (256 bits, empreinte gardée) ne vaut que pour son hôte ; avec `core.web.bind_source`, code et cookie ne valent que depuis la source de la session de connexion. Chaque requête admise est relayée, sans aucun en-tête `Cookie`, sur un nouveau flux `Transfer` du tunnel portant l'identifiant de la session : l'agent y sert HTTP/1.1 avec le moteur. Les réponses propres au core sur un hôte d'application portent une CSP `default-src 'none'`, `no-store`, `no-referrer`.
+
+**Fin.** La session d'application se termine avec sa session de connexion (déconnexion, révocation, inactivité), à sa durée maximale, quand l'agent ferme la ligne de vie (inactivité, quotas, arrêt) ou à l'arrêt du core ; ses cookies n'ouvrent alors plus rien. Sur l'agent, la session est dans le gestionnaire commun (quotas par utilisateur et par cible, délai d'inactivité, durée maximale) ; chaque requête marque l'activité.
+
+**Agent.** Le moteur épingle chaque origine par la politique effective du groupe (plafond local et politique poussée par le core), comme les autres drivers : `ostena-webproxy` prend pour cela un trait `Pinning`, que `Scope` et la passerelle de l'agent implémentent. Le service est dans la fonctionnalité `web` du binaire (avec `ssh`), active dans un binaire de release, absente des références d'empreinte.
+
+**Audit.** `web_app.launched` (champ `web_host`) à chaque hôte lancé ; l'ouverture et la fin suivent `access.web_granted`, `gateway.opened` et `gateway.closed` (la ligne de vie est une session de passerelle) ; l'ajout d'une ressource porte `web_origins`, `web_mode`, `web_trust`, `web_paths`, `web_tls12`.
+
+**Codes** ajoutés : `APP-E001` (pas de session valide pour cet hôte : cookie absent, inconnu, session terminée ou autre source, `401`), `APP-E002` (code de lancement absent, inconnu, utilisé ou expiré, `403`), `APP-E003` (chemin réservé du core, `404`), `APP-E004` (agent de la session injoignable, `502`), `APP-E005` (hôte et nom présenté de deux mondes différents, `421`), `GTW-E007` (domaine des applications non configuré), `INV-E007`, `INV-E008`, `WPX-E012` à `WPX-E014`.
+
+**Reste pour la PR 7b** : journal par le flux d'enregistrement et liste des requêtes d'une session dans le portail, bouton du catalogue, authentification vers l'application (formulaire, Basic, en-tête ; NTLM et Kerberos à évaluer), tests Playwright avec une application locale.
+
 ## Conséquences
 
 - **Ce que le proxy ne protège pas, et que le mode 3 protégera** : le code de la console s'exécute sur le poste d'administration. Une console piégée peut exploiter une faille du navigateur lui-même, afficher une fausse page, ou naviguer en premier plan vers un site externe en y emportant ce qu'elle affiche (la CSP ne régit pas la navigation). Les mesures de la section 5 bornent le reste : elle ne lit ni les cookies ni le stockage du portail ni d'une autre session, ne voit pas ses propres cookies de session, ne charge ni ne contacte rien hors de sa session, ne joint par le bastion que ses origines déclarées, et ne laisse rien en cache.
 - La recommandation d'exploitation est donc de réserver le mode 1 aux consoles d'équipements maîtrisés et tenus à jour, et de prévoir le mode 3 pour les autres dès la v1.
 - **Empreinte** : par session, un magasin de cookies borné et au plus quatre connexions inactives par origine ; par requête, les tampons de hyper. Aucune mémoire proportionnelle à la taille des corps.
 - **Latence** : une analyse HTTP sur le core et une sur l'agent, plus le tunnel ; l'objectif de 10 ms au p99 côté navigateur s'applique, mesuré par les bancs de la PR 11.
-- **Compatibilité** : sans réécriture des corps, les consoles qui écrivent leur origine absolue dans leurs pages, ou qui lisent leurs cookies en JavaScript, ne fonctionnent pas en mode 1. Les équipements limités à TLS 1.2 ne sont pas joignables tant que l'écart n'est pas décidé.
+- **Compatibilité** : sans réécriture des corps, les consoles qui écrivent leur origine absolue dans leurs pages, ou qui lisent leurs cookies en JavaScript, ne fonctionnent pas en mode 1. Les équipements limités à TLS 1.2 sont joignables par l'option `tls12` de l'application (PR 7a).
 - **Certificat générique** : le core porte un certificat `*.<domaine des applications>`, de la racine Ostena ou de la PKI du client ; sa clé ouvre toutes les origines d'application, elle est protégée comme celle du portail.
 - **Vérification** : tests unitaires et propriétés (`proptest`) sur la traduction des URL, des origines et des en-têtes ; tests d'intégration avec un serveur hyper local en TLS (cookies jamais rendus au navigateur, redirection vers `127.0.0.1` refusée, origine hors liste refusée, nom résolu vers une adresse du plancher refusé, résolution unique, épinglage SPKI, lecture seule, WebSocket relayée) ; cibles de fuzz sur les analyseurs maison (URL et origines, `Set-Cookie`).
