@@ -17,6 +17,8 @@ testing = []
 
 # No database, no API: a protocol crate, tested and fuzzed alone.
 [dependencies]
+# The accept sequence of the native server (ADR-0028 section 5).
+ironrdp-acceptor.workspace = true
 ironrdp-cliprdr.workspace = true
 ironrdp-connector.workspace = true
 ironrdp-core.workspace = true
@@ -47,7 +49,6 @@ ostena-platform.workspace = true
 [dev-dependencies]
 # The helpers of the tests (H.264 and EGFX generators).
 ostena-rdp = { path = ".", features = ["testing"] }
-ironrdp-acceptor.workspace = true
 ironrdp-graphics.workspace = true
 ostena-crypto = { workspace = true, features = ["testing"] }
 proptest.workspace = true

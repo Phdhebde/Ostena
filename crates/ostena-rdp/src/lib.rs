@@ -3,7 +3,8 @@
 //! CredSSP driven by the agent and a guard on the PDUs that carry security
 //! decisions; Auto-Detect, RDS licences and the target profile; the session
 //! loop, the switch of the virtual channels and the graphics pipeline in
-//! passthrough towards the browser.
+//! passthrough towards the browser; the native server of the direct door
+//! (ADR-0028).
 #![forbid(unsafe_code)]
 
 pub mod bitmap;
@@ -22,6 +23,7 @@ pub mod input;
 pub mod pipeline;
 pub mod profile;
 pub mod recording;
+pub mod server;
 pub mod session;
 pub mod smb;
 pub mod target_sessions;

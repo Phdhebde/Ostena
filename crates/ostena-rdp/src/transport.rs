@@ -1,11 +1,14 @@
-//! The byte transport to the target: TCP, then the TLS built by
-//! `ostena-crypto` (never by IronRDP), and the framing of RDP PDUs.
+//! The byte transport to the target, or from a native client (ADR-0028):
+//! TCP, then the TLS built by `ostena-crypto` (never by IronRDP), and the
+//! framing of RDP PDUs.
 
 use std::io::{self, Read as _, Write as _};
 use std::sync::Arc;
 
 use ostena_crypto::tls::target::{TargetCheck, is_pin_mismatch};
-use ostena_crypto::tls::{ClientConfig, ClientConnection, ServerName};
+use ostena_crypto::tls::{
+    ClientConfig, ClientConnection, Connection, ServerConfig, ServerConnection, ServerName,
+};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
@@ -18,10 +21,12 @@ pub const MAX_PDU: usize = 64 * 1024;
 /// Read chunk.
 const CHUNK: usize = 16 * 1024;
 
-/// TCP before TLS, then TLS.
+/// TCP before TLS, then TLS: the client side towards a target
+/// ([`Transport::start_tls`]) or the server side of a native listener
+/// ([`Transport::accept_tls`]).
 pub struct Transport {
     tcp: TcpStream,
-    tls: Option<ClientConnection>,
+    tls: Option<Connection>,
     /// Plain bytes received and not consumed yet.
     pending: Vec<u8>,
     /// Bytes received from the target since the last [`Transport::take_received`].
@@ -52,7 +57,7 @@ fn bounded(pending: &[u8]) -> Result<(), RdpError> {
 /// Moves the plain bytes TLS holds to `pending`, counting them in `plain`;
 /// `true` once the target sent its close notification.
 fn drain_plain(
-    tls: &mut ClientConnection,
+    tls: &mut Connection,
     pending: &mut Vec<u8>,
     plain: &mut usize,
 ) -> Result<bool, RdpError> {
@@ -261,8 +266,78 @@ impl Transport {
         if check.verified_public_key().is_none() {
             return Err(RdpError::Certificate("non vérifié"));
         }
-        self.tls = Some(tls);
+        self.tls = Some(Connection::Client(tls));
         Ok(())
+    }
+
+    /// Runs the server side of the TLS handshake with `config` (a native
+    /// listener, `ostena_crypto::tls::native`), bounded by the caller's
+    /// delay.
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::Tls`] for any handshake failure (no common version,
+    /// suite or group), [`RdpError::Unreachable`] if the client leaves.
+    pub async fn accept_tls(&mut self, config: Arc<ServerConfig>) -> Result<(), RdpError> {
+        if !self.pending.is_empty() {
+            return Err(RdpError::Protocol(
+                "données avant la négociation TLS".into(),
+            ));
+        }
+        let mut tls = ServerConnection::new(config).map_err(|e| RdpError::Tls(e.to_string()))?;
+        loop {
+            while tls.wants_write() {
+                let mut out = Vec::with_capacity(CHUNK);
+                tls.write_tls(&mut out).map_err(|e| io_error(&e))?;
+                self.tcp.write_all(&out).await.map_err(|e| io_error(&e))?;
+            }
+            if !tls.is_handshaking() {
+                break;
+            }
+            let mut buf = vec![0u8; CHUNK];
+            let n = self.tcp.read(&mut buf).await.map_err(|e| io_error(&e))?;
+            if n == 0 {
+                return Err(RdpError::Tls(
+                    "connexion fermée pendant la négociation".into(),
+                ));
+            }
+            let mut slice = &buf[..n];
+            while !slice.is_empty() {
+                tls.read_tls(&mut slice).map_err(|e| io_error(&e))?;
+                if let Err(e) = tls.process_new_packets() {
+                    // Best effort: tell the client why.
+                    while tls.wants_write() {
+                        let mut out = Vec::new();
+                        if tls.write_tls(&mut out).is_err()
+                            || self.tcp.write_all(&out).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    return Err(RdpError::Tls(e.to_string()));
+                }
+            }
+        }
+        // Plain bytes sent right after the handshake (the first TSRequest
+        // may share a TCP read with the client Finished).
+        let mut plain = 0usize;
+        let mut connection = Connection::Server(tls);
+        drain_plain(&mut connection, &mut self.pending, &mut plain)?;
+        self.tls = Some(connection);
+        bounded(&self.pending)
+    }
+
+    /// The TLS version negotiated (`"TLSv1_3"`, `"TLSv1_2"`), once up.
+    pub fn tls_version(&self) -> Option<String> {
+        self.tls
+            .as_ref()
+            .and_then(|c| c.protocol_version())
+            .map(|v| format!("{v:?}"))
+    }
+
+    /// The peer address of the connection (a native client).
+    pub fn peer_addr(&self) -> Option<std::net::SocketAddr> {
+        self.tcp.peer_addr().ok()
     }
 
     /// Sends the TLS close notification and shuts the socket down.
