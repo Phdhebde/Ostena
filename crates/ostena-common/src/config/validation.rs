@@ -151,11 +151,15 @@ pub enum Code {
     /// Agent: secrets of the resource accounts in clear on disk
     /// (`agent.rdp.secret_storage = "plain"`).
     RdpSecretsInClear,
+    /// Core: no `[core.retention]`, so no retention period chosen for the
+    /// recordings, the sessions and the audit chain (ADR-0033); short
+    /// development periods apply.
+    RetentionUnset,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 52] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -207,6 +211,7 @@ impl Code {
         Self::KerberosSha1,
         Self::AgentRdp,
         Self::RdpSecretsInClear,
+        Self::RetentionUnset,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -263,6 +268,7 @@ impl Code {
             Self::KerberosSha1 => "CFG-P027",
             Self::AgentRdp => "CFG-V022",
             Self::RdpSecretsInClear => "CFG-P028",
+            Self::RetentionUnset => "CFG-P034",
         }
     }
 
@@ -297,6 +303,7 @@ impl Code {
                 | Self::IdpInitiated
                 | Self::KerberosSha1
                 | Self::RdpSecretsInClear
+                | Self::RetentionUnset
         )
     }
 }

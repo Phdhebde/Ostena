@@ -25,9 +25,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 pub use self::core::{
-    APP_ROLE, CoreAdminConfig, CoreAuditConfig, CoreConfig, CoreLoginConfig, CoreSshConfig,
-    CoreWebConfig, DatabaseConfig, DatabaseTcp, GROUP_ROLES, HttpTarget, KeySource, OWNER_ROLE,
-    TimestampingConfig, TotpAlgorithmSetting, WormSetting, is_web_origin,
+    APP_ROLE, CoreAdminConfig, CoreAuditConfig, CoreConfig, CoreLoginConfig, CoreRetentionConfig,
+    CoreSshConfig, CoreWebConfig, DatabaseConfig, DatabaseTcp, GROUP_ROLES, HttpTarget, KeySource,
+    OWNER_ROLE, TimestampingConfig, TotpAlgorithmSetting, WormSetting, is_web_origin,
 };
 pub use agent::{
     AgentConfig, AgentRdpConfig, AgentSessionsConfig, AgentSshConfig, InfrastructureEndpoint,

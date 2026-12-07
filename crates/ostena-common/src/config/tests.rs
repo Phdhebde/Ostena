@@ -129,7 +129,7 @@ fn codes_are_stable_and_unique() {
         "CFG-P014", "CFG-V015", "CFG-V016", "CFG-V017", "CFG-P015", "CFG-P016", "CFG-V018",
         "CFG-P017", "CFG-V019", "CFG-P018", "CFG-P019", "CFG-V020", "CFG-P020", "CFG-P021",
         "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
-        "CFG-V022", "CFG-P028",
+        "CFG-V022", "CFG-P028", "CFG-P034",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -1199,6 +1199,7 @@ tls_private_key = { credential = "server.key" }
 issuing_certificate = "/etc/ostena/ca/issuing.pem"
 issuing_private_key = { credential = "issuing.key" }
 grant_signing_key = { credential = "grant.key" }
+retention = { recordings_days = 180, audit_days = 365, sessions_days = 365 }
 audit = { signing_key = { credential = "audit.key" } }
 "#;
 
@@ -2301,6 +2302,93 @@ fn p024_worm_disabled_is_refused_in_production() {
         "audit = { signing_key = { credential = \"audit.key\" }, worm = \"maybe\" }",
     );
     assert!(Config::from_toml_str(&unknown).is_err());
+}
+
+// ---------------------------------------------------------------- retention
+
+/// The core without `[core.retention]`.
+fn core_without_retention() -> String {
+    CORE.replace(
+        "retention = { recordings_days = 180, audit_days = 365, sessions_days = 365 }\n",
+        "",
+    )
+}
+
+/// ADR-0033: in production, the core refuses to start until the retention
+/// periods are chosen (`CFG-P034`); development applies short periods,
+/// logged as a weakening.
+#[test]
+fn p034_retention_is_required_in_production() {
+    let text = core_without_retention();
+    assert_ne!(text, CORE);
+    let c = parse(&text);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), vec![Code::RetentionUnset]);
+    let message = c.validate_for_production().unwrap_err().to_string();
+    assert!(
+        message.contains("[CFG-P034] [core.retention] absente"),
+        "{message}"
+    );
+    assert!(
+        message.contains("180") && message.contains("365"),
+        "{message}"
+    );
+    let core = c.core.as_ref().unwrap();
+    assert_eq!(core.retention, None);
+    assert_eq!(core.retention(), CoreRetentionConfig::DEVELOPMENT);
+    let dev = parse(&format!("mode = \"development\"\n{text}"));
+    assert_eq!(
+        dev.weakenings().iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::RetentionUnset]
+    );
+    // Given, it is used as is.
+    let given = parse(CORE).core.unwrap();
+    assert_eq!(
+        given.retention(),
+        CoreRetentionConfig {
+            recordings_days: 180,
+            audit_days: 365,
+            sessions_days: 365,
+        }
+    );
+}
+
+#[test]
+fn retention_periods_are_bounded() {
+    let with = |r: &str, a: &str, s: &str| {
+        let text = core_without_retention().replace(
+            "audit = {",
+            &format!(
+                "retention = {{ recordings_days = {r}, audit_days = {a}, sessions_days = {s} }}\n\
+                 audit = {{"
+            ),
+        );
+        parse(&text)
+    };
+    assert_eq!(core_codes(&with("1", "30", "1")), Vec::new());
+    assert_eq!(core_codes(&with("1095", "3650", "1095")), Vec::new());
+    for (r, a, s) in [
+        ("0", "30", "1"),
+        ("1096", "3650", "1"),
+        ("1", "29", "1"),
+        ("1", "3651", "1"),
+        ("1", "30", "0"),
+        ("1", "3650", "1096"),
+        // The chain is kept at least as long as what it proves.
+        ("200", "180", "1"),
+        ("1", "180", "200"),
+    ] {
+        let c = with(r, a, s);
+        assert_eq!(core_codes(&c), vec![Code::CoreBounds], "{r} {a} {s}");
+    }
+    // Every field is required, and no other is accepted.
+    for text in [
+        "retention = { recordings_days = 180, audit_days = 365 }",
+        "retention = { recordings_days = 180, audit_days = 365, sessions_days = 365, logs_days = 1 }",
+    ] {
+        let toml = core_without_retention().replace("audit = {", &format!("{text}\naudit = {{"));
+        assert!(Config::from_toml_str(&toml).is_err(), "{text}");
+    }
 }
 
 // ---------------------------------------------------------------- time-stamps

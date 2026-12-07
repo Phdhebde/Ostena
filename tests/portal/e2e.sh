@@ -174,6 +174,11 @@ signing_key = { credential = "audit.key" }
 # tolerated in development, refused in production (CFG-P024).
 worm = "disabled"
 
+[core.retention]   # durées de conservation (ADR-0033), obligatoires en production
+recordings_days = 180
+audit_days = 365
+sessions_days = 365
+
 [core.database]
 socket_dir = "$db_socket"
 name = "$db"
