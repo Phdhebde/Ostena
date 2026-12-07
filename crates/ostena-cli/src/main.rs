@@ -258,6 +258,12 @@ enum CoreCommand {
         #[command(subcommand)]
         command: CoreAccountGroupCommand,
     },
+    /// Access windows of the allowing rules: days and ranges of local
+    /// time in an IANA time zone (ADR-0031).
+    Schedule {
+        #[command(subcommand)]
+        command: CoreScheduleCommand,
+    },
     /// Login sessions (`ostena login`).
     Login {
         #[command(subcommand)]
@@ -466,6 +472,17 @@ enum CoreResourceCommand {
         #[arg(long, default_value = CORE_CONFIG)]
         config: PathBuf,
     },
+    /// Set the IANA time zone of a resource, for the windows that follow
+    /// the target (ADR-0031); without a zone, clear it.
+    TimeZone {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+        /// Resource name.
+        name: String,
+        /// IANA time zone, e.g. `America/New_York`.
+        zone: Option<String>,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -586,6 +603,42 @@ struct RuleCreate {
     /// commands, none by default. Repeatable.
     #[arg(long = "allow", value_name = "FUNCTION")]
     allow: Vec<String>,
+    /// Window of an allowing rule (`ostena core schedule`): outside it,
+    /// the rule does not apply, and a session ends with it (ADR-0031).
+    #[arg(long, conflicts_with_all = ["deny", "deny_function"])]
+    schedule: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreScheduleCommand {
+    /// Create a window; prints its identifier. A window is never changed:
+    /// create another one and a rule under it.
+    Create {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+        /// Its name, `[a-z0-9][a-z0-9._-]{0,62}`.
+        name: String,
+        /// IANA time zone, e.g. `Europe/Paris`.
+        #[arg(long)]
+        zone: String,
+        /// The time zone of the resource of the target, when it has one
+        /// (`ostena core resource time-zone`), replaces `--zone`.
+        #[arg(long)]
+        target_zone: bool,
+        /// A range: days `/` start `-` end, e.g. `mon-fri/08:00-18:00`,
+        /// `fri/22:00-06:00` (across midnight), `*/00:00-24:00`.
+        /// Repeatable, at least one.
+        #[arg(long = "slot", value_name = "SLOT", required = true)]
+        slots: Vec<String>,
+    },
+    /// List the windows.
+    List {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -1440,9 +1493,67 @@ fn run_rule(command: CoreRuleCommand) -> ExitCode {
             days: rule.days,
             max_session_mins: rule.max_session_mins,
             allow: &rule.allow,
+            schedule: rule.schedule.as_deref(),
         }),
         CoreRuleCommand::List { config } => inv::rule_list(&config),
         CoreRuleCommand::Revoke { config, rule } => inv::rule_revoke(&config, &rule),
+    }
+}
+
+/// `ostena core resource`.
+#[cfg(target_os = "linux")]
+fn run_resource(command: CoreResourceCommand) -> ExitCode {
+    use core_inventory as inv;
+    use ostena_common::api::portal::{RdpMode, ResourceRdp};
+    match command {
+        CoreResourceCommand::Add {
+            config,
+            name,
+            host,
+            port,
+            group,
+            host_key,
+            rdp_port,
+            rdp_name,
+            rdp_certificate_sha256,
+            rdp_mode,
+        } => inv::resource_add(
+            &config,
+            &inv::NewResourceArgs {
+                name,
+                host,
+                port,
+                group,
+                host_key,
+                rdp: rdp_port.map(|port| ResourceRdp {
+                    port,
+                    target_name: rdp_name,
+                    certificate_sha256: rdp_certificate_sha256,
+                    mode: RdpMode::parse(&rdp_mode).unwrap_or(RdpMode::RestrictedAdmin),
+                }),
+                rdp_mode,
+            },
+        ),
+        CoreResourceCommand::List { config } => inv::resource_list(&config),
+        CoreResourceCommand::TimeZone { config, name, zone } => {
+            inv::resource_time_zone(&config, &name, zone.as_deref())
+        }
+    }
+}
+
+/// `ostena core schedule`.
+#[cfg(target_os = "linux")]
+fn run_schedule(command: CoreScheduleCommand) -> ExitCode {
+    use core_inventory as inv;
+    match command {
+        CoreScheduleCommand::Create {
+            config,
+            name,
+            zone,
+            target_zone,
+            slots,
+        } => inv::schedule_create(&config, &name, &zone, target_zone, &slots),
+        CoreScheduleCommand::List { config } => inv::schedule_list(&config),
     }
 }
 
@@ -1471,7 +1582,6 @@ fn run_account_group(command: CoreAccountGroupCommand) -> ExitCode {
 #[cfg(target_os = "linux")]
 fn run_core_inventory(command: CoreCommand) -> ExitCode {
     use core_inventory as inv;
-    use ostena_common::api::portal::{RdpMode, ResourceRdp};
     match command {
         CoreCommand::Group { command } => match command {
             CoreGroupCommand::Add {
@@ -1491,37 +1601,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
             CoreGroupCommand::List { config } => inv::group_list(&config),
         },
         CoreCommand::User { command } => run_core_user(command),
-        CoreCommand::Resource { command } => match command {
-            CoreResourceCommand::Add {
-                config,
-                name,
-                host,
-                port,
-                group,
-                host_key,
-                rdp_port,
-                rdp_name,
-                rdp_certificate_sha256,
-                rdp_mode,
-            } => inv::resource_add(
-                &config,
-                &inv::NewResourceArgs {
-                    name,
-                    host,
-                    port,
-                    group,
-                    host_key,
-                    rdp: rdp_port.map(|port| ResourceRdp {
-                        port,
-                        target_name: rdp_name,
-                        certificate_sha256: rdp_certificate_sha256,
-                        mode: RdpMode::parse(&rdp_mode).unwrap_or(RdpMode::RestrictedAdmin),
-                    }),
-                    rdp_mode,
-                },
-            ),
-            CoreResourceCommand::List { config } => inv::resource_list(&config),
-        },
+        CoreCommand::Resource { command } => run_resource(command),
         CoreCommand::Account {
             command:
                 CoreAccountCommand::Add {
@@ -1545,6 +1625,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         },
         CoreCommand::Rule { command } => run_rule(command),
         CoreCommand::AccountGroup { command } => run_account_group(command),
+        CoreCommand::Schedule { command } => run_schedule(command),
         CoreCommand::Login {
             command:
                 CoreLoginCommand::Revoke {

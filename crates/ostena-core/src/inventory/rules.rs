@@ -90,6 +90,9 @@ pub struct NewRule<'a> {
     /// End, Unix seconds: mandatory for an allowing rule (366 days at
     /// most), optional for a refusal.
     pub valid_until: Option<u64>,
+    /// The window of an allowing rule, by name (ADR-0031); a refusal has
+    /// none.
+    pub schedule: Option<&'a str>,
 }
 
 /// A rule, as listed.
@@ -111,6 +114,8 @@ pub struct RuleRow {
     pub max_session_secs: Option<u32>,
     /// End, if any.
     pub valid_until: Option<u64>,
+    /// Its window, by name (ADR-0031).
+    pub schedule: Option<String>,
     /// Revoked.
     pub revoked: bool,
 }
@@ -128,6 +133,9 @@ fn protocols_text(protocols: &[Protocol]) -> String {
 fn check_rule(rule: &NewRule<'_>, now: u64) -> Result<(), CoreError> {
     if rule.protocols.is_empty() {
         return Err(invalid("au moins un protocole"));
+    }
+    if rule.schedule.is_some() && !matches!(rule.effect, RuleEffect::Allow { .. }) {
+        return Err(invalid("seule une règle d'autorisation a une fenêtre"));
     }
     match (rule.effect, rule.valid_until) {
         (RuleEffect::Allow { .. }, None) => {
@@ -437,6 +445,16 @@ pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, Core
             (None, Some(group.to_string()))
         }
     };
+    let schedule = match rule.schedule {
+        Some(name) => {
+            let id = super::schedules::schedule_id(&mut tx, name).await?;
+            event = event
+                .uuid(field::SCHEDULE_ID, id.to_bytes())
+                .text(field::SCHEDULE, name);
+            Some(id.to_string())
+        }
+        None => None,
+    };
     let protocols: Vec<String> = rule.protocols.iter().map(|p| p.name().to_owned()).collect();
     let max_session_secs = match rule.effect {
         RuleEffect::Allow {
@@ -447,9 +465,9 @@ pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, Core
     sqlx::query!(
         "INSERT INTO access_rule (id, user_id, user_group_id, account_id, account_group_id,
                                   protocols, effect, functions, max_session_secs, valid_from,
-                                  valid_until, created_by)
+                                  valid_until, created_by, schedule_id)
          VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4::text::uuid,
-                 $5::text::uuid, $6, $7, $8, $9, $10, $11, $12)",
+                 $5::text::uuid, $6, $7, $8, $9, $10, $11, $12, $13::text::uuid)",
         id.to_string(),
         user,
         user_group_id,
@@ -462,6 +480,7 @@ pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, Core
         i64_of(now),
         rule.valid_until.map(i64_of),
         actor,
+        schedule,
     )
     .execute(&mut *tx)
     .await?;
@@ -541,8 +560,9 @@ pub async fn list_rules(pool: &PgPool) -> Result<Vec<RuleRow>, CoreError> {
                   coalesce('user:' || u.name, 'group:' || ug.name) AS "subject!",
                   coalesce(a.name || '@' || r.name, 'group:' || ag.name) AS "target!",
                   ar.protocols, ar.effect, ar.functions, ar.max_session_secs, ar.valid_until,
-                  ar.revoked_at IS NOT NULL AS "revoked!"
+                  s.name AS "schedule?", ar.revoked_at IS NOT NULL AS "revoked!"
            FROM access_rule ar
+           LEFT JOIN access_schedule s ON s.id = ar.schedule_id
            LEFT JOIN app_user u ON u.id = ar.user_id
            LEFT JOIN user_group ug ON ug.id = ar.user_group_id
            LEFT JOIN target_account a ON a.id = ar.account_id
@@ -563,6 +583,7 @@ pub async fn list_rules(pool: &PgPool) -> Result<Vec<RuleRow>, CoreError> {
                 functions: Functions::from_stored(&r.functions),
                 max_session_secs: r.max_session_secs.and_then(|s| u32::try_from(s).ok()),
                 valid_until: r.valid_until.and_then(|u| u64::try_from(u).ok()),
+                schedule: r.schedule,
                 revoked: r.revoked,
             })
         })
@@ -581,6 +602,7 @@ mod tests {
             protocols: vec![Protocol::Ssh],
             effect,
             valid_until,
+            schedule: None,
         }
     }
 
