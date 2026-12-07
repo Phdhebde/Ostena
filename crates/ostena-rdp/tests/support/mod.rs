@@ -1177,6 +1177,7 @@ fn rdpdr_next(
 }
 
 /// The drive script ([`Script::Drives`]) on channel `id`.
+#[allow(clippy::too_many_lines, reason = "one scripted exchange")]
 fn drives(stream: &mut Stream, seen: &mut Seen, user: u16, id: u16) -> Result<(), String> {
     use ostena_rdp::rdpdr::{major, packet};
     let to = (user, id);
