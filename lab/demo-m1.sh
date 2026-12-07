@@ -476,8 +476,11 @@ fetch_transcripts "$work/transcripts"
 cast="$(ls "$work"/transcripts/*.cast)"
 [ "$(printf '%s\n' "$cast" | wc -l)" -eq 1 ] || die "un transcript attendu"
 info "$(basename "$cast") ($(stat -c '%a' "$cast"), $(stat -c '%s' "$cast") octets) :"
-sed 's/^/      /' "$cast"
-grep -q 'ostena-demo-m1' "$cast" || die "la sortie de la session manque dans le transcript"
+# Chiffré au repos (ADR-0035) : l'en-tête du format, jamais la sortie en clair.
+# Le rejeu déchiffré passe par le portail (rôle audit).
+[ "$(head -c 8 "$cast")" = "OSTRECE1" ] || die "transcript non chiffré"
+info "      en-tête OSTRECE1 (AES-256-GCM par morceaux)"
+if grep -q 'ostena-demo-m1' "$cast"; then die "la sortie de la session est en clair dans le transcript"; fi
 for event in access.ssh_granted access.session_opened access.ssh_exec transcript.sealed; do
   grep -q "$event" "$work/core.log" || die "événement $event absent du journal du core"
 done
