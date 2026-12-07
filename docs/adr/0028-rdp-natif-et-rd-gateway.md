@@ -1,6 +1,6 @@
 # ADR-0028 : RDP natif et RD Gateway
 
-- **Statut** : Proposé. Trois points reviennent au mainteneur du projet (section « Points à trancher ») : l'écart cryptographique de la porte directe (NTLM côté client), le profil TLS des écouteurs natifs, et l'algorithme de signature des fichiers `.rdp`. Le reste découle des ADR acceptés.
+- **Statut** : Accepté. Les trois écarts de la section « Écarts acceptés » (NTLM côté client pour la porte directe, profil TLS des écouteurs natifs, signature RSA des fichiers `.rdp` en repli) sont acceptés par le mainteneur du projet le 2026-12-07 ; l'amendement de l'ADR-0009 arrive avec la PR 8.
 - **Date** : 2026-12-07
 - **Complète** : ADR-0004 (grants), ADR-0010 (accès natif SSH), ADR-0019 (driver RDP), ADR-0023 (enregistrement RDP), ADR-0024 (paquets de l'agent)
 - **Mise en œuvre** : jalon M3, lot L10, PR 8 (`m3/rdp-native-server`) et PR 9 (`m3/rd-gateway`)
@@ -159,7 +159,7 @@ Alternatives écartées : un fichier non signé (les clients récents avertissen
 |---|---|---|
 | `CFG-P029` | `listen` sur une adresse non spécifiée | refusé en production |
 | `CFG-P030` | `tls12_clients = true` (section 7) | admis en production, journalisé à chaque démarrage, si le point 2 est accepté |
-| `CFG-P031` | `[agent.rdp_native]` présent (porte directe, NTLM côté client) | admis en production, journalisé, si le point 1 est accepté ; sinon refusé en production |
+| `CFG-P031` | `[agent.rdp_native]` présent (porte directe, NTLM côté client) | admis en production, journalisé (écart accepté le 2026-12-07) |
 | `CFG-P032` | `[core.rdp_files] sign = false` | refusé en production |
 | `CFG-P033` | `[core.rdp_files] signature = "rsa"` | admis en production, journalisé, si le point 3 est accepté |
 
@@ -204,8 +204,8 @@ C'est le profil des cibles RDP (ADR-0009) vu du côté serveur, plus les groupes
 - Le format du champ `signature` des fichiers `.rdp` n'est pas spécifié publiquement : une évolution des clients peut le casser, la CI le surveille.
 - Un grant direct en attente par couple compte et cible et par groupe.
 
-### Points à trancher (mainteneur du projet)
+### Écarts acceptés (mainteneur du projet, 2026-12-07)
 
-1. **Écart NTLM côté client (porte directe)** : MD4, HMAC-MD5 et RC4 de CredSSP avec NTLM, dans `ostena-rdp` sur l'agent Windows seul, pour prouver la connaissance d'un grant à usage unique. Amendement de l'écart RDP de l'ADR-0009 à décider ; sans lui, la porte directe est refusée en production (`CFG-P031`) et seules les portes 2 et 3 restent.
+1. **Écart NTLM côté client (porte directe)** : MD4, HMAC-MD5 et RC4 de CredSSP avec NTLM, dans `ostena-rdp` sur l'agent Windows seul, pour prouver la connaissance d'un grant à usage unique. Accepté : la porte directe est admise en production, journalisée (`CFG-P031`).
 2. **Profil TLS des écouteurs natifs** (section 7) : groupes classiques P-256 et P-384 admis en repli des groupes hybrides, TLS 1.2 en option (`CFG-P030`) pour les postes qui n'ont pas TLS 1.3.
-3. **Signature des fichiers `.rdp`** : ECDSA P-256 par défaut ; si le laboratoire montre qu'un client pris en charge la refuse, RSA-3072 PKCS#1 v1.5 / SHA-256 sur le core (`CFG-P033`). À valider par le mainteneur du projet.
+3. **Signature des fichiers `.rdp`** : ECDSA P-256 par défaut ; si le laboratoire montre qu'un client pris en charge la refuse, RSA-3072 PKCS#1 v1.5 / SHA-256 sur le core (`CFG-P033`). Accepté.
