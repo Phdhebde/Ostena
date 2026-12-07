@@ -150,7 +150,7 @@ clap = { version = "4.6.7", default-features = false, features = ["std", "derive
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 secrecy = "0.10.3"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 thiserror = "2.0.21"
 # Agent runtime. No "macros" feature: it would pull a second syn.
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "signal", "sync", "net", "time", "io-util"] }
