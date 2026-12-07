@@ -485,6 +485,10 @@ pub struct Session {
     /// RDP parameters as the core answered them (ADR-0019): for RDP only,
     /// checked by the RDP driver.
     pub rdp: Option<serde_json::Value>,
+    /// The portal session the grant is bound to, sent by the core for a
+    /// grant of the direct door of the native RDP server (ADR-0028), whose
+    /// binding the agent checks itself.
+    pub login_session: Option<Uuid>,
 }
 
 /// A native SSH access, as the agent SSH server authenticated it
@@ -714,6 +718,7 @@ impl Gateway {
                 account,
                 target_p256_public,
                 rdp,
+                login_session,
                 ..
             } => {
                 if !same_protocol(protocol, verified.claims.protocol) {
@@ -749,6 +754,13 @@ impl Gateway {
                         account: account.clone(),
                         target_host_key,
                         rdp,
+                        login_session: match login_session.as_deref() {
+                            Some(login) => Some(
+                                Uuid::parse(login)
+                                    .ok_or(SessionError::Mismatch("session de connexion"))?,
+                            ),
+                            None => None,
+                        },
                     },
                     account,
                     target_p256_public,

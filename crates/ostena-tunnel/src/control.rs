@@ -695,9 +695,13 @@ impl CoreMessage {
                 account: name,
                 target_p256_public,
                 rdp,
+                login_session,
                 ..
             } => {
                 uuid("session_id", session_id)?;
+                if let Some(login) = login_session {
+                    uuid("login_session", login)?;
+                }
                 ostena_scope::parse_host(host).map_err(|e| invalid(format!("host : {e}")))?;
                 if *port == 0 || *max_session_secs == 0 {
                     return Err(invalid("port ou durée de session nuls"));

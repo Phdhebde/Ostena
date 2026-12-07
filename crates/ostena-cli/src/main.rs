@@ -19,6 +19,8 @@ mod core_link;
 mod enroll;
 mod keyset_state;
 mod login;
+#[cfg(all(windows, feature = "rdp"))]
+mod native_rdp;
 mod rdp_secret;
 mod release;
 mod sessions;

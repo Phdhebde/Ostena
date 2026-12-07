@@ -443,15 +443,14 @@ fn binary_serves(agent: &AgentConfig) -> bool {
         );
         return false;
     }
-    if agent.rdp_native.is_some() {
-        // The accept sequence lives in ostena-rdp (ADR-0028); the listener
-        // of the agent, the certificate issued by the core and the direct
-        // grants pushed by the core come with the next part of the lot.
+    if cfg!(not(all(windows, feature = "rdp"))) && agent.rdp_native.is_some() {
+        // The native server relays to the RDP driver, linked into the
+        // Windows agent only (ADR-0028).
         tracing::error!(
             event = "agent.config_refused",
             code = "AGT-E018",
-            "[AGT-E018] [agent.rdp_native] présent, mais ce binaire ne sert pas encore l'écoute \
-             RDP native (ADR-0028, mise en œuvre en cours) : retirez la section"
+            "[AGT-E018] [agent.rdp_native] présent, mais ce binaire ne lie pas le driver RDP \
+             (agent Windows seulement, ADR-0028) : retirez la section"
         );
         return false;
     }
@@ -727,6 +726,22 @@ async fn serve_until_stopped(
             return false;
         }
     };
+    // The native RDP server (ADR-0028), on the sessions of the portal.
+    #[cfg(all(windows, feature = "rdp"))]
+    let native =
+        match crate::native_rdp::start(agent, rdp.as_ref(), info.gateway.clone(), journal.clone())
+            .await
+        {
+            Ok(native) => native,
+            Err(e) => {
+                tracing::error!(event = "agent.rdp_native_unavailable", "{e}");
+                refresher.abort();
+                if let Some(link) = info.link.get() {
+                    link.stop().await;
+                }
+                return false;
+            }
+        };
     // The terminal of the portal when the SSH server runs (ADR-0020).
     #[cfg(feature = "ssh")]
     let drivers = crate::web_ssh::Drivers {
@@ -763,6 +778,9 @@ async fn serve_until_stopped(
         sessions = info.sessions.active(),
         grace_secs = grace.as_secs()
     );
+    // No new native RDP connection once the stop is asked.
+    #[cfg(all(windows, feature = "rdp"))]
+    drop(native);
     // One grace for every session, SSH or not: both stop at once, and the
     // SSH reports are sent before the link closes.
     #[cfg(feature = "ssh")]

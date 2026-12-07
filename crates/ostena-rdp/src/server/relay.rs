@@ -748,6 +748,18 @@ mod tests {
 
     use super::*;
 
+    /// The agent runs each native session in a task of its own: the
+    /// futures of the relay must be `Send` (checked at compile time).
+    #[test]
+    fn the_futures_of_the_relay_are_send() {
+        fn send<T: Send>(_: &T) {}
+        #[allow(dead_code, reason = "compiled, never called")]
+        fn check(client: NativeClient, link: RelayLink, transport: Transport, r: &AcceptorResult) {
+            send(&NativeClient::open(transport, r));
+            send(&client.relay(link));
+        }
+    }
+
     fn advertise(sets: &[CapabilitySet]) -> CapabilitiesAdvertisePdu {
         CapabilitiesAdvertisePdu(sets.iter().map(RawCapabilitySet::from).collect())
     }
