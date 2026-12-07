@@ -1,0 +1,100 @@
+//! Codes and refusals of the proxy (ADR-0030, section 8).
+
+use std::fmt;
+
+use hyper::StatusCode;
+
+/// Stable refusal codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Code {
+    /// `WPX-E001`: public host unknown to the session.
+    UnknownHost,
+    /// `WPX-E002`: request from an origin outside the session.
+    ForeignOrigin,
+    /// `WPX-E003`: method refused by the read-only mode.
+    ReadOnly,
+    /// `WPX-E004`: redirect or response URL outside the allowed origins.
+    RedirectDenied,
+    /// `WPX-E005`: destination refused by the scope control.
+    Scope,
+    /// `WPX-E006`: the application cannot be reached in time.
+    Connect,
+    /// `WPX-E007`: certificate of the application refused.
+    Certificate,
+    /// `WPX-E008`: invalid or late response of the application.
+    Upstream,
+    /// `WPX-E009`: WebSocket refused.
+    WebSocket,
+    /// `WPX-E010`: invalid session description.
+    InvalidSpec,
+    /// `WPX-E011`: malformed request.
+    BadRequest,
+}
+
+impl Code {
+    /// The stable text of the code.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UnknownHost => "WPX-E001",
+            Self::ForeignOrigin => "WPX-E002",
+            Self::ReadOnly => "WPX-E003",
+            Self::RedirectDenied => "WPX-E004",
+            Self::Scope => "WPX-E005",
+            Self::Connect => "WPX-E006",
+            Self::Certificate => "WPX-E007",
+            Self::Upstream => "WPX-E008",
+            Self::WebSocket => "WPX-E009",
+            Self::InvalidSpec => "WPX-E010",
+            Self::BadRequest => "WPX-E011",
+        }
+    }
+
+    /// The status answered to the browser.
+    pub fn status(self) -> StatusCode {
+        match self {
+            Self::UnknownHost => StatusCode::MISDIRECTED_REQUEST,
+            Self::ForeignOrigin | Self::ReadOnly | Self::WebSocket => StatusCode::FORBIDDEN,
+            Self::RedirectDenied
+            | Self::Scope
+            | Self::Connect
+            | Self::Certificate
+            | Self::Upstream => StatusCode::BAD_GATEWAY,
+            Self::InvalidSpec => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::BadRequest => StatusCode::BAD_REQUEST,
+        }
+    }
+}
+
+impl fmt::Display for Code {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A refused request: its code and a French reason for the logs (never a
+/// header value or a body).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("[{code}] {reason}")]
+pub struct Denial {
+    /// Stable code.
+    pub code: Code,
+    /// Why, in French.
+    pub reason: String,
+    /// The scope code (`SCP-E…`) when [`Code::Scope`].
+    pub scope_code: Option<&'static str>,
+}
+
+impl Denial {
+    pub(crate) fn new(code: Code, reason: impl Into<String>) -> Self {
+        Self {
+            code,
+            reason: reason.into(),
+            scope_code: None,
+        }
+    }
+}
+
+/// An invalid [`crate::SessionSpec`] (`WPX-E010`).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("[WPX-E010] session web invalide : {0}")]
+pub struct SpecError(pub String);

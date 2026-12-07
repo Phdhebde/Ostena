@@ -307,6 +307,9 @@ pub struct Policies {
     /// Where the installations and invalidations are recorded (the core);
     /// none for a dry run.
     recorder: Option<Arc<Recorder>>,
+    /// Raised by every installation and invalidation: the open sessions are
+    /// decided again after each (ADR-0031).
+    changes: tokio::sync::watch::Sender<u64>,
 }
 
 impl Policies {
@@ -336,6 +339,17 @@ impl Policies {
     /// nothing (ADR-0022).
     pub fn catalog(&self, user: Uuid, now: u64) -> Option<(u64, Vec<ostena_policy::CatalogEntry>)> {
         self.pdp.catalog(UserId(id128(user)), now)
+    }
+
+    /// Follows the installations and invalidations of the policy: the
+    /// value changes after each (ADR-0031, the open sessions are decided
+    /// again).
+    pub fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    fn changed(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// The version in place, if any.
@@ -373,6 +387,7 @@ impl Policies {
                 if let Some(recorder) = &self.recorder {
                     recorder.emit(installed_event(&reloaded));
                 }
+                self.changed();
                 Ok(Some(reloaded))
             }
             Err(e) => {
@@ -386,6 +401,7 @@ impl Policies {
                 if let Some(recorder) = &self.recorder {
                     recorder.emit(invalidated_event(&e));
                 }
+                self.changed();
                 Err(e)
             }
         }

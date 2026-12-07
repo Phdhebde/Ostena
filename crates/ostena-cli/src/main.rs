@@ -51,7 +51,8 @@ enum Command {
         #[command(subcommand)]
         command: AgentCommand,
     },
-    /// Audit chain: offline verification of an export (any workstation).
+    /// Audit chain: offline verification of an export (any workstation),
+    /// keyed hash of a login name (audit role).
     Audit {
         #[command(subcommand)]
         command: AuditCommand,
@@ -882,6 +883,21 @@ enum AuditCommand {
         #[arg(long, default_value_t = 60)]
         head_gap_tolerance_secs: u64,
     },
+    /// The keyed hash of a login name, computed by the core for a user of
+    /// the audit role (session of `ostena login`), to compare with the
+    /// `name_hmac` of a `login.refused`. The request is recorded
+    /// (`audit.name_hmac_computed`). Exit code 0, or 1 if refused.
+    Hmac {
+        /// The name; without it, read from the terminal without echo (keeps
+        /// it out of the shell history).
+        name: Option<String>,
+        /// Read the name from standard input (one line).
+        #[arg(long, conflicts_with = "name")]
+        stdin: bool,
+        /// The directory of the session files, ~/.ostena by default.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1450,6 +1466,9 @@ fn run_audit(command: AuditCommand) -> ExitCode {
             clock_tolerance_ms,
             head_gap_tolerance_secs,
         }),
+        AuditCommand::Hmac { name, stdin, dir } => {
+            login::name_hmac(dir.as_deref(), name.as_deref(), stdin)
+        }
     }
 }
 

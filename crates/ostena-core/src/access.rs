@@ -1279,8 +1279,15 @@ fn session_secs(limits: &[u64], login_left: u64) -> u32 {
     u32::try_from(max).unwrap_or(u32::MAX)
 }
 
-/// Consumes the jti for `agent` and records a new session; returns it.
-async fn consume(tx: &mut Tx<'_>, jti: [u8; 16], agent: Uuid, now: u64) -> Result<Uuid, Refusal> {
+/// Consumes the jti for `agent` and records a new session ending at the
+/// latest `max_session_secs` after `now` (ADR-0031); returns it.
+async fn consume(
+    tx: &mut Tx<'_>,
+    jti: [u8; 16],
+    agent: Uuid,
+    now: u64,
+    max_session_secs: u32,
+) -> Result<Uuid, Refusal> {
     let session = Uuid::random().map_err(|e| Refusal::new("CORE-E006", e.to_string()))?;
     sqlx::query!(
         "UPDATE access_grant SET consumed_at = $2, consumed_by = $3::text::uuid WHERE jti = $1",
@@ -1291,12 +1298,13 @@ async fn consume(tx: &mut Tx<'_>, jti: [u8; 16], agent: Uuid, now: u64) -> Resul
     .execute(&mut **tx)
     .await?;
     sqlx::query!(
-        "INSERT INTO access_session (id, jti, agent_id, opened_at)
-         VALUES ($1::text::uuid, $2, $3::text::uuid, $4)",
+        "INSERT INTO access_session (id, jti, agent_id, opened_at, deadline_at)
+         VALUES ($1::text::uuid, $2, $3::text::uuid, $4, $5)",
         session.to_string(),
         &jti[..],
         agent.to_string(),
         i64_of(now),
+        i64_of(now.saturating_add(u64::from(max_session_secs))),
     )
     .execute(&mut **tx)
     .await?;
@@ -1391,7 +1399,6 @@ pub async fn open_session(
     )
     .await
     .and_then(|allowed| keeps_functions(allowed, &checked))?;
-    let session = consume(&mut tx, jti, agent, now).await?;
     // Computed again now: no longer than the grant (its row and its
     // claims), than the right used (its maximum and its end), nor than the
     // login session.
@@ -1403,6 +1410,7 @@ pub async fn open_session(
         ],
         login_expires.saturating_sub(now),
     );
+    let session = consume(&mut tx, jti, agent, now, max_session_secs).await?;
     // The user of the grant, verified with the keys of the core, is the
     // actor; the agent that presented it is in `agent_id`.
     let event = Event::new(

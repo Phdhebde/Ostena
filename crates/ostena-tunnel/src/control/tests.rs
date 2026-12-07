@@ -428,7 +428,20 @@ fn ssh_messages_round_trip() {
         CoreMessage::LoginRevoked {
             login_session: GROUP.into(),
         },
+        CoreMessage::SessionDeadline {
+            session_id: GROUP.into(),
+            deadline_secs: 0,
+            code: "POL-E001".into(),
+        },
+        CoreMessage::SessionDeadline {
+            session_id: GROUP.into(),
+            deadline_secs: MAX_DEADLINE_SECS,
+            code: "POL-E007".into(),
+        },
         CoreMessage::ReportAck { report_id: 7 },
+        CoreMessage::Notice {
+            banner: ostena_common::config::Notice::template().banner(),
+        },
         CoreMessage::SessionParams {
             request_id: 3,
             session_id: GROUP.into(),
@@ -547,6 +560,31 @@ fn ssh_trust_and_host_key_are_checked() {
     assert!(refused_core(&CoreMessage::LoginRevoked {
         login_session: "x".into()
     }));
+    for (session_id, deadline_secs, code) in [
+        ("x", 0, "POL-E001"),
+        (GROUP, MAX_DEADLINE_SECS + 1, "POL-E001"),
+        (GROUP, 10, "POL-E004"),
+        (GROUP, 10, "ACC-E006"),
+        (GROUP, 10, ""),
+    ] {
+        assert!(
+            refused_core(&CoreMessage::SessionDeadline {
+                session_id: session_id.into(),
+                deadline_secs,
+                code: code.into(),
+            }),
+            "{session_id} {deadline_secs} {code}"
+        );
+    }
+    for banner in [
+        String::new(),
+        "a\u{1b}[2Jb".into(),
+        "a\r\nb".into(),
+        "a\u{202E}b".into(),
+        "a".repeat(ostena_common::config::notice::BANNER_MAX_BYTES + 1),
+    ] {
+        assert!(refused_core(&CoreMessage::Notice { banner }));
+    }
     assert!(refused_core(&CoreMessage::SshGrant {
         request_id: 1,
         grant: "x".into()

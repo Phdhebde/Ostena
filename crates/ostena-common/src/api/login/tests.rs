@@ -307,3 +307,75 @@ fn ssh_hosts_response_round_trips_and_is_checked() {
         logout_message(&"0".repeat(36), 1)
     );
 }
+
+fn name_hmac_request(name: &str) -> NameHmacRequest {
+    NameHmacRequest {
+        protocol: 1,
+        login_session: "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70".into(),
+        certificate: "ecdsa-sha2-nistp256-cert-v01@openssh.com AAAA".into(),
+        issued_at: 1_800_000_000,
+        name: name.into(),
+        signature: "A".repeat(86),
+    }
+}
+
+#[test]
+fn name_hmac_messages_are_checked() {
+    let r = name_hmac_request("corp/jdupont");
+    let body = serde_json::to_vec(&r).unwrap();
+    assert_eq!(NameHmacRequest::parse(&body).unwrap(), r);
+    // Only a name a refusal can record.
+    for name in ["", "Jdupont", "a b", &"a".repeat(65)] {
+        let bad = serde_json::to_vec(&name_hmac_request(name)).unwrap();
+        assert!(
+            matches!(
+                NameHmacRequest::parse(&bad),
+                Err(WireError::Field("name", _))
+            ),
+            "{name}"
+        );
+    }
+    // The signed part is checked as for a logout.
+    let mut bad = r.clone();
+    bad.signature.pop();
+    assert!(NameHmacRequest::parse(&serde_json::to_vec(&bad).unwrap()).is_err());
+    // Another domain than the logout and the listing; the name is signed.
+    let m = name_hmac_message(&r.login_session, r.issued_at, &r.name);
+    assert!(m.starts_with(b"ostena-audit-name-hmac-v1\0"));
+    assert!(m.ends_with(b"corp/jdupont"));
+    assert_ne!(
+        m,
+        name_hmac_message(&r.login_session, r.issued_at, "corp/jdupond")
+    );
+
+    let ok = NameHmacResponse {
+        protocol: 1,
+        name_hmac: "0a".repeat(32),
+        kid: "1b".repeat(8),
+        length: 12,
+    };
+    let body = serde_json::to_vec(&ok).unwrap();
+    assert_eq!(NameHmacResponse::parse(&body).unwrap(), ok);
+    for change in [
+        (|r: &mut NameHmacResponse| r.name_hmac = "0A".repeat(32)) as fn(&mut NameHmacResponse),
+        |r| {
+            r.name_hmac.pop();
+        },
+        |r| r.kid = "zz".repeat(8),
+        |r| r.length = 0,
+        |r| r.length = 321,
+    ] {
+        let mut bad = ok.clone();
+        change(&mut bad);
+        assert!(NameHmacResponse::parse(&serde_json::to_vec(&bad).unwrap()).is_err());
+    }
+}
+
+proptest! {
+    #[test]
+    fn name_hmac_requests_round_trip(name in "[a-z0-9][a-z0-9._-]{0,63}") {
+        let r = name_hmac_request(&name);
+        let body = serde_json::to_vec(&r).unwrap();
+        prop_assert_eq!(NameHmacRequest::parse(&body).unwrap(), r);
+    }
+}

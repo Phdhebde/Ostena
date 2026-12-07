@@ -315,6 +315,10 @@ fn round_trip(name: &str, example: &Value) -> Value {
             serde_json::to_value(serde_json::from_slice::<DeviceInfo>(&bytes).unwrap()).unwrap()
         }
         "Role" => serde_json::to_value(serde_json::from_slice::<Role>(&bytes).unwrap()).unwrap(),
+        "Notice" => serde_json::to_value(
+            serde_json::from_slice::<ostena_common::api::web::NoticeBody>(&bytes).unwrap(),
+        )
+        .unwrap(),
         "Channel" => {
             serde_json::to_value(serde_json::from_slice::<Channel>(&bytes).unwrap()).unwrap()
         }

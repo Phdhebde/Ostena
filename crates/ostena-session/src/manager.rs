@@ -56,7 +56,20 @@ pub struct Limits {
     /// Ceiling of the length of a session, whatever the core allows;
     /// `None`: the core's length only.
     pub max_duration: Option<Duration>,
+    /// How long before a known end the user is warned
+    /// ([`SessionEvent::Warning`]), at most [`MAX_END_WARNING`]; zero: never
+    /// (ADR-0031). A revocation leaves at most
+    /// [`Limits::revocation_warning`] before the cut.
+    pub end_warning: Duration,
 }
+
+/// Longest warning before a known end (ADR-0031): five minutes.
+pub const MAX_END_WARNING: Duration = Duration::from_secs(300);
+
+/// Longest delay between a revocation and the cut (ADR-0031): the core
+/// repeats its notice every 5 s, the cut comes within 30 s of the
+/// revocation.
+pub const MAX_REVOCATION_WARNING: Duration = Duration::from_secs(25);
 
 impl Limits {
     /// `max_sessions` at once, no other bound.
@@ -67,7 +80,14 @@ impl Limits {
             max_per_target: None,
             idle_timeout: None,
             max_duration: None,
+            end_warning: Duration::ZERO,
         }
+    }
+
+    /// The delay a revoked session is given before it is cut, for its
+    /// warning: [`Limits::end_warning`], at most [`MAX_REVOCATION_WARNING`].
+    pub fn revocation_warning(&self) -> Duration {
+        self.end_warning.min(MAX_REVOCATION_WARNING)
     }
 }
 
@@ -124,6 +144,48 @@ impl EndReason {
     }
 }
 
+/// When an open session must end, and why: its maximum length
+/// ([`EndReason::Expired`]) or a deadline set by the core after a
+/// revocation ([`EndReason::Revoked`]). Only ever brought forward.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Deadline {
+    /// The instant.
+    pub at: Instant,
+    /// The reason of the end then.
+    pub reason: EndReason,
+}
+
+/// What [`SessionManager::shorten`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortened {
+    /// The deadline was brought forward.
+    Shortened,
+    /// The deadline in place was already earlier or the same: kept.
+    Kept,
+    /// No open session has this identifier.
+    Unknown,
+}
+
+/// What [`Session::next`] tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// The session will end soon: tell the user. Given once per deadline,
+    /// [`Limits::end_warning`] before it (at once when the deadline is
+    /// nearer).
+    Warning(Warning),
+    /// The session must end, for this reason.
+    Ended(EndReason),
+}
+
+/// A warning before the end of a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Warning {
+    /// Time left before the cut.
+    pub remaining: Duration,
+    /// The reason of the end to come.
+    pub reason: EndReason,
+}
+
 /// How a session ended, for observers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ending {
@@ -149,6 +211,8 @@ pub trait Observer: Send + Sync + 'static {
 struct SlotShared {
     /// The first cause of the end; `None` while the session may run.
     cut: watch::Sender<Option<EndReason>>,
+    /// The deadline, once open; only ever brought forward.
+    deadline: watch::Sender<Option<Deadline>>,
     /// Traffic since the last idle check.
     active: AtomicBool,
 }
@@ -258,8 +322,10 @@ impl SessionManager {
                 Err(SessionError::TargetLimit(max))
             } else {
                 let (cut, _) = watch::channel(None);
+                let (deadline, _) = watch::channel(None);
                 let shared = Arc::new(SlotShared {
                     cut,
+                    deadline,
                     active: AtomicBool::new(false),
                 });
                 let key = state.next;
@@ -324,6 +390,58 @@ impl SessionManager {
             count += 1;
         }
         count
+    }
+
+    /// Brings the deadline of the open session `session_id` forward to
+    /// `deadline` (ADR-0031): never later than the one in place, which is
+    /// kept otherwise. The session ends then for `deadline.reason`, after
+    /// its warning ([`SessionEvent::Warning`]).
+    pub fn shorten(&self, session_id: [u8; 16], deadline: Deadline) -> Shortened {
+        let state = self.inner.state();
+        let Some(slot) = state
+            .slots
+            .values()
+            .find(|s| s.info.session_id == Some(session_id))
+        else {
+            return Shortened::Unknown;
+        };
+        let mut outcome = Shortened::Kept;
+        slot.shared
+            .deadline
+            .send_if_modified(|current| match current {
+                Some(current) if deadline.at < current.at => {
+                    *current = deadline;
+                    outcome = Shortened::Shortened;
+                    true
+                }
+                _ => false,
+            });
+        outcome
+    }
+
+    /// Applies a deadline set by the core for the open session `session_id`
+    /// (ADR-0031), received at `received`: `Some(after)`, the end is brought
+    /// forward to `received + after` ([`EndReason::Expired`]); `None`, the
+    /// access is refused, the session ends after the revocation warning
+    /// ([`Limits::revocation_warning`], [`EndReason::Revoked`]). Never
+    /// later than the deadline in place.
+    pub fn apply_core_deadline(
+        &self,
+        session_id: [u8; 16],
+        after: Option<Duration>,
+        received: Instant,
+    ) -> Shortened {
+        let deadline = match after {
+            Some(after) => Deadline {
+                at: received.checked_add(after).unwrap_or_else(far_future),
+                reason: EndReason::Expired,
+            },
+            None => Deadline {
+                at: received + self.inner.limits.revocation_warning(),
+                reason: EndReason::Revoked,
+            },
+        };
+        self.shorten(session_id, deadline)
     }
 
     /// Slots, reserved or open, that `select` designates.
@@ -444,6 +562,11 @@ impl Reservation {
         max_duration: Duration,
     ) -> Result<Session, SessionError> {
         let inner = self.guard.inner.clone();
+        let limits = inner.limits;
+        let length = limits
+            .max_duration
+            .map_or(max_duration, |ceiling| ceiling.min(max_duration));
+        let now = Instant::now();
         let info = {
             let mut state = inner.state();
             // The slot lives as long as its guard, held here.
@@ -451,6 +574,12 @@ impl Reservation {
                 None
             } else {
                 state.ids.insert(session_id);
+                // Under the lock, with the identifier: a deadline set by
+                // `shorten` from now on applies to this one.
+                self.shared.deadline.send_replace(Some(Deadline {
+                    at: now.checked_add(length).unwrap_or_else(far_future),
+                    reason: EndReason::Expired,
+                }));
                 state.slots.get_mut(&self.guard.key).map(|slot| {
                     slot.info.session_id = Some(session_id);
                     slot.info.clone()
@@ -461,27 +590,40 @@ impl Reservation {
             inner.refused(&self.claim, SessionError::DuplicateId);
             return Err(SessionError::DuplicateId);
         };
-        let limits = inner.limits;
-        let length = limits
-            .max_duration
-            .map_or(max_duration, |ceiling| ceiling.min(max_duration));
-        let now = Instant::now();
         for observer in &inner.observers {
             observer.opened(&info);
         }
         let cut = self.shared.cut.subscribe();
+        let deadline = self.shared.deadline.subscribe();
         Ok(Session {
             guard: self.guard,
             shared: self.shared,
             cut,
+            deadline,
             info,
             opened: now,
-            deadline: now.checked_add(length).unwrap_or_else(far_future),
             idle: limits.idle_timeout,
+            warning: limits.end_warning.min(MAX_END_WARNING),
+            warned: None,
             last_active: now,
             reason: None,
         })
     }
+}
+
+/// Waits until either receiver sees a change.
+async fn either_changed<A, B>(a: &mut watch::Receiver<A>, b: &mut watch::Receiver<B>) {
+    use std::future::Future as _;
+    let mut a = std::pin::pin!(a.changed());
+    let mut b = std::pin::pin!(b.changed());
+    std::future::poll_fn(|cx| {
+        if a.as_mut().poll(cx).is_ready() || b.as_mut().poll(cx).is_ready() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
 }
 
 /// About thirty years from now: a length that overflows the clock.
@@ -513,10 +655,14 @@ pub struct Session {
     guard: SlotGuard,
     shared: Arc<SlotShared>,
     cut: watch::Receiver<Option<EndReason>>,
+    deadline: watch::Receiver<Option<Deadline>>,
     info: SessionInfo,
     opened: Instant,
-    deadline: Instant,
     idle: Option<Duration>,
+    /// How long before its deadline the session warns; zero: never.
+    warning: Duration,
+    /// The deadline already warned of.
+    warned: Option<Instant>,
     last_active: Instant,
     reason: Option<EndReason>,
 }
@@ -535,9 +681,13 @@ impl Session {
         &self.info
     }
 
-    /// When its maximum length is reached.
-    pub fn deadline(&self) -> Instant {
-        self.deadline
+    /// When and why it ends at the latest: its maximum length, or an
+    /// earlier deadline set by [`SessionManager::shorten`].
+    pub fn deadline(&self) -> Deadline {
+        self.deadline.borrow().unwrap_or_else(|| Deadline {
+            at: far_future(),
+            reason: EndReason::Expired,
+        })
     }
 
     /// The handle the relay marks the traffic with.
@@ -552,23 +702,48 @@ impl Session {
     }
 
     /// Waits until the session must end, and tells why: a cut (revocation,
-    /// stop, lost recording), its maximum length, or its idle delay. The
-    /// first cause wins and is kept. Cancel safe.
+    /// stop, lost recording), its deadline, or its idle delay. The first
+    /// cause wins and is kept. Warnings are skipped: a driver that can tell
+    /// the user uses [`Session::next`]. Cancel safe.
     pub async fn ended(&mut self) -> EndReason {
+        loop {
+            if let SessionEvent::Ended(reason) = self.next().await {
+                return reason;
+            }
+        }
+    }
+
+    /// Waits for the next event of the session: a warning before its
+    /// deadline ([`Limits::end_warning`] before it, once per deadline), or
+    /// its end, as [`Session::ended`]. Cancel safe.
+    pub async fn next(&mut self) -> SessionEvent {
         let period = self
             .idle
             .map(|idle| (idle / 8).max(Duration::from_millis(50)));
         loop {
             if let Some(reason) = *self.cut.borrow_and_update() {
                 self.reason = Some(reason);
-                return reason;
+                return SessionEvent::Ended(reason);
             }
+            let deadline = self.deadline();
+            self.deadline.borrow_and_update();
             let now = Instant::now();
-            if now >= self.deadline {
-                self.end(EndReason::Expired);
+            if now >= deadline.at {
+                self.end(deadline.reason);
                 continue;
             }
-            let mut wake = self.deadline;
+            let mut wake = deadline.at;
+            if !self.warning.is_zero() && self.warned != Some(deadline.at) {
+                let warn_at = deadline.at.checked_sub(self.warning).unwrap_or(now);
+                if now >= warn_at {
+                    self.warned = Some(deadline.at);
+                    return SessionEvent::Warning(Warning {
+                        remaining: deadline.at.saturating_duration_since(now),
+                        reason: deadline.reason,
+                    });
+                }
+                wake = wake.min(warn_at);
+            }
             if let (Some(idle), Some(period)) = (self.idle, period) {
                 if self.shared.active.swap(false, Ordering::Relaxed) {
                     self.last_active = now;
@@ -579,8 +754,9 @@ impl Session {
                 }
                 wake = wake.min(now + period);
             }
-            // The sender lives in `shared`, held here: `changed` fails never.
-            let _ = tokio::time::timeout_at(wake, self.cut.changed()).await;
+            let (cut, deadline) = (&mut self.cut, &mut self.deadline);
+            // The senders live in `shared`, held here: `changed` fails never.
+            let _ = tokio::time::timeout_at(wake, either_changed(cut, deadline)).await;
         }
     }
 
@@ -806,6 +982,174 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
+        });
+    }
+
+    fn paused() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+    }
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn a_deadline_is_brought_forward_never_pushed_back() {
+        paused().block_on(async {
+            let m = SessionManager::new(Limits::new(8), Vec::new());
+            let mut s = m.open(claim(1, "a"), id(1), HOUR).unwrap();
+            let start = Instant::now();
+            assert_eq!(s.deadline().at, start + HOUR);
+            let later = Deadline {
+                at: start + 2 * HOUR,
+                reason: EndReason::Revoked,
+            };
+            assert_eq!(m.shorten(id(1), later), Shortened::Kept);
+            assert_eq!(s.deadline().at, start + HOUR);
+            assert_eq!(s.deadline().reason, EndReason::Expired);
+            let sooner = Deadline {
+                at: start + 20 * SECOND,
+                reason: EndReason::Revoked,
+            };
+            assert_eq!(m.shorten(id(1), sooner), Shortened::Shortened);
+            assert_eq!(m.shorten(id(1), sooner), Shortened::Kept);
+            assert_eq!(m.shorten(id(2), sooner), Shortened::Unknown);
+            // A reserved slot has no identifier yet.
+            let _r = m.reserve(claim(2, "a")).unwrap();
+            assert_eq!(m.shorten(id(2), sooner), Shortened::Unknown);
+            assert_eq!(s.ended().await, EndReason::Revoked);
+            assert_eq!(Instant::now(), start + 20 * SECOND);
+        });
+    }
+
+    #[test]
+    fn a_waiting_session_sees_its_deadline_brought_forward() {
+        paused().block_on(async {
+            let m = SessionManager::new(Limits::new(8), Vec::new());
+            let mut s = m.open(claim(1, "a"), id(1), HOUR).unwrap();
+            let start = Instant::now();
+            let manager = m.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(10 * SECOND).await;
+                manager.shorten(
+                    id(1),
+                    Deadline {
+                        at: Instant::now() + 15 * SECOND,
+                        reason: EndReason::Expired,
+                    },
+                );
+            });
+            assert_eq!(s.ended().await, EndReason::Expired);
+            assert_eq!(Instant::now(), start + 25 * SECOND);
+        });
+    }
+
+    #[test]
+    fn warnings_come_before_each_deadline_once() {
+        paused().block_on(async {
+            let limits = Limits {
+                end_warning: 15 * SECOND,
+                ..Limits::new(8)
+            };
+            assert_eq!(limits.revocation_warning(), 15 * SECOND);
+            let m = SessionManager::new(limits, Vec::new());
+            let mut s = m.open(claim(1, "a"), id(1), 60 * SECOND).unwrap();
+            let start = Instant::now();
+            assert_eq!(
+                s.next().await,
+                SessionEvent::Warning(Warning {
+                    remaining: 15 * SECOND,
+                    reason: EndReason::Expired
+                })
+            );
+            assert_eq!(Instant::now(), start + 45 * SECOND);
+            // A revocation now: the new deadline is nearer than the
+            // warning, which is given at once.
+            m.shorten(
+                id(1),
+                Deadline {
+                    at: Instant::now() + 5 * SECOND,
+                    reason: EndReason::Revoked,
+                },
+            );
+            assert_eq!(
+                s.next().await,
+                SessionEvent::Warning(Warning {
+                    remaining: 5 * SECOND,
+                    reason: EndReason::Revoked
+                })
+            );
+            assert_eq!(Instant::now(), start + 45 * SECOND);
+            assert_eq!(s.next().await, SessionEvent::Ended(EndReason::Revoked));
+            assert_eq!(Instant::now(), start + 50 * SECOND);
+            // The first cause is kept.
+            assert_eq!(s.next().await, SessionEvent::Ended(EndReason::Revoked));
+        });
+    }
+
+    #[test]
+    fn core_deadlines_revoke_after_the_warning_or_shorten() {
+        paused().block_on(async {
+            let limits = Limits {
+                end_warning: 15 * SECOND,
+                ..Limits::new(8)
+            };
+            let m = SessionManager::new(limits, Vec::new());
+            let mut s = m.open(claim(1, "a"), id(1), HOUR).unwrap();
+            let start = Instant::now();
+            assert_eq!(
+                m.apply_core_deadline(id(1), Some(600 * SECOND), start),
+                Shortened::Shortened
+            );
+            assert_eq!(
+                s.deadline(),
+                Deadline {
+                    at: start + 600 * SECOND,
+                    reason: EndReason::Expired
+                }
+            );
+            // Refused, received 3 s ago: cut 15 s after the reception.
+            tokio::time::advance(3 * SECOND).await;
+            assert_eq!(
+                m.apply_core_deadline(id(1), None, start),
+                Shortened::Shortened
+            );
+            // The same notice again, later: not pushed back.
+            assert_eq!(
+                m.apply_core_deadline(id(1), None, Instant::now()),
+                Shortened::Kept
+            );
+            assert_eq!(
+                s.next().await,
+                SessionEvent::Warning(Warning {
+                    remaining: 12 * SECOND,
+                    reason: EndReason::Revoked
+                })
+            );
+            assert_eq!(s.ended().await, EndReason::Revoked);
+            assert_eq!(Instant::now(), start + 15 * SECOND);
+        });
+    }
+
+    #[test]
+    fn warnings_are_bounded() {
+        let limits = Limits {
+            end_warning: HOUR,
+            ..Limits::new(8)
+        };
+        assert_eq!(limits.revocation_warning(), MAX_REVOCATION_WARNING);
+        paused().block_on(async {
+            let m = SessionManager::new(limits, Vec::new());
+            let mut s = m.open(claim(1, "a"), id(1), HOUR).unwrap();
+            let start = Instant::now();
+            assert!(matches!(s.next().await, SessionEvent::Warning(_)));
+            assert_eq!(Instant::now(), start + HOUR - MAX_END_WARNING);
+            // Without a warning, none is given.
+            let m = SessionManager::new(Limits::new(8), Vec::new());
+            let mut s = m.open(claim(1, "a"), id(2), 30 * SECOND).unwrap();
+            assert_eq!(s.next().await, SessionEvent::Ended(EndReason::Expired));
         });
     }
 

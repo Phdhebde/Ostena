@@ -2201,6 +2201,7 @@ dependencies = [
  "ostena-radius",
  "ostena-recorder",
  "ostena-scope",
+ "ostena-session",
  "ostena-ssh",
  "ostena-tunnel",
  "ostena-ws",
@@ -2213,6 +2214,7 @@ dependencies = [
  "tokio-rustls",
  "toml",
  "tracing",
+ "tracing-subscriber",
  "zeroize",
 ]
 
@@ -2222,6 +2224,9 @@ version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
+ "crypto-bigint",
+ "des",
+ "md-5 0.11.0",
  "ostena-common",
  "proptest",
  "rand_core 0.10.1",
@@ -2360,6 +2365,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ostena-rfb"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "miniz_oxide",
+ "ostena-common",
+ "ostena-crypto",
+ "ostena-scope",
+ "ostena-session",
+ "proptest",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "ostena-scope"
 version = "0.0.0"
 dependencies = [
@@ -2436,6 +2459,24 @@ dependencies = [
  "ostena-recorder",
  "proptest",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "ostena-webproxy"
+version = "0.0.0"
+dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ostena-common",
+ "ostena-crypto",
+ "ostena-scope",
+ "proptest",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
 ]
 
 [[package]]

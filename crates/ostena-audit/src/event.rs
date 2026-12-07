@@ -106,6 +106,10 @@ event_kinds! {
     AccessSessionRefused => "access.session_refused",
     /// A session ended (reason, bytes).
     AccessSessionClosed => "access.session_closed",
+    /// The core brought the end of an open session forward after an
+    /// installation of the policy (ADR-0031): refused, or shortened.
+    /// Protective.
+    AccessSessionDeadlineChanged => "access.session_deadline_changed",
     /// The SSH host key of an agent was certified.
     SshHostCertified => "ssh.host_certified",
     /// The SSH host key of an agent was not certified (code, reason).
@@ -272,6 +276,11 @@ event_kinds! {
     AccessRequestExpired => "access_request.expired",
     /// The requester withdrew a pending request; at best.
     AccessRequestCancelled => "access_request.cancelled",
+    /// A user of the audit role had the keyed hash of a login name computed
+    /// by the core, to compare it with a `login.refused` for an unknown
+    /// name (ADR-0016, amendment of 2026-12-07): the hash, its key
+    /// identifier and the length, never the name.
+    AuditNameHmacComputed => "audit.name_hmac_computed",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -467,6 +476,11 @@ pub mod field {
     pub const WINDOW_UNTIL: &str = "window_until";
     /// Access window (schedule) UUID (ADR-0031).
     pub const SCHEDULE_ID: &str = "schedule_id";
+    /// End of an open session as the core set it, Unix seconds (ADR-0031).
+    pub const DEADLINE_AT: &str = "deadline_at";
+    /// Whether an open session is refused by the policy now (ADR-0031): it
+    /// ends after the warning of the agent.
+    pub const REFUSED: &str = "refused";
     /// Name of an access window.
     pub const SCHEDULE: &str = "schedule";
     /// IANA time zone of an access window or of a resource (ADR-0031).
@@ -526,6 +540,9 @@ pub mod field {
     /// the command key of the transcripts (ADR-0016); the reason itself
     /// stays in the database.
     pub const REASON_HMAC: &str = "reason_hmac";
+    /// Keyed hash (HMAC-SHA-256) of a login name that matches no account
+    /// (ADR-0016, amendment of 2026-12-07): written instead of the name.
+    pub const NAME_HMAC: &str = "name_hmac";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -640,6 +657,9 @@ pub mod field {
         VALID_FROM,
         DURATION_SECS,
         REASON_HMAC,
+        DEADLINE_AT,
+        REFUSED,
+        NAME_HMAC,
     ];
 }
 
@@ -809,7 +829,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 99);
+        assert_eq!(names.len(), 101);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
