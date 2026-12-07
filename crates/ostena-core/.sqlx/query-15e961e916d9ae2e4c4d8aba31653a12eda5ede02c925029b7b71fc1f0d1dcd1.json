@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM access_session WHERE id = ANY($1::text[]::uuid[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "15e961e916d9ae2e4c4d8aba31653a12eda5ede02c925029b7b71fc1f0d1dcd1"
+}

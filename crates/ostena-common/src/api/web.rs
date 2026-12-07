@@ -263,6 +263,46 @@ pub struct ProviderItem {
     pub kind: ProviderKind,
 }
 
+/// Core → browser: `GET /api/v1/notice`, the information notice of the
+/// persons whose sessions are recorded, shown on the login page
+/// (`[core.notice]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeBody {
+    /// In French.
+    pub fr: String,
+    /// In English.
+    pub en: String,
+}
+
+impl NoticeBody {
+    /// The body of `notice`.
+    pub fn of(notice: &crate::config::Notice) -> Self {
+        Self {
+            fr: notice.fr.clone(),
+            en: notice.en.clone(),
+        }
+    }
+
+    /// Parses and checks a response body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let notice: Self = parse_json(body)?;
+        for (field, text) in [("fr", &notice.fr), ("en", &notice.en)] {
+            if crate::config::notice::normalize(text).as_deref() != Ok(text.as_str()) {
+                return Err(WireError::Field(
+                    field,
+                    "texte de mention normalisé attendu",
+                ));
+            }
+        }
+        Ok(notice)
+    }
+}
+
 /// Core → browser: `GET /api/v1/sso/providers`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -872,6 +912,7 @@ pub fn fuzz(data: &[u8]) {
         assert!(again.is_some_and(|b| NegotiateRequest::parse(&b).is_ok()));
     }
     super::portal::fuzz(data);
+    super::approval::fuzz(data);
 }
 
 #[cfg(test)]

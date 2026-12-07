@@ -20,6 +20,7 @@
 - **Révision** : 2026-11-30, WebAuthn second facteur (ADR-0021, PR 15, partie 4) : assertions ES256, et RS256 sous `core.web.webauthn_rs256` (`CFG-P025`) ; décodeur CBOR strict dans `ostena-authn`, signatures vérifiées par `ostena-crypto::assertion`, sans nouvel algorithme
 - **Révision** : 2026-12-02, repli tuiles du portail (ADR-0019 section 5) : `ironrdp-graphics` admis dans le module WebAssembly du portail (`ostena-web-client`), à condition qu'aucun code cryptographique d'`ironrdp-pdu` n'atteigne le module, vérifié à chaque construction (amendement accepté, décision du responsable du projet, 2026-12-02)
 - **Révision** : 2026-12-07, RDP natif (ADR-0028, PR 8) : NTLM côté client pour la porte directe `compte#cible`, profil TLS des écouteurs natifs de l'agent Windows (groupes classiques en repli, TLS 1.2 en option), signature RSA des fichiers `.rdp` en repli (amendement accepté, décision du mainteneur du projet, 2026-12-07)
+- **Révision** : 2026-12-07, accès VNC (ADR-0029) : authentification VNC (DES) et Apple Remote Desktop (Diffie-Hellman, MD5, AES-128-ECB) vers les cibles, déclarées cible par cible, confinées à `ostena_crypto::legacy_vnc` ; VeNCrypt en TLS 1.3 au profil des cibles (accepté le 2026-12-07)
 
 ## Contexte
 
@@ -404,6 +405,30 @@ C'est le profil des cibles RDP vu du côté serveur, plus les groupes hybrides, 
 **Impact CSPN.** La cible de sécurité doit décrire la porte directe comme un écart côté client : NTLM n'y est qu'une preuve de connaissance d'un jeton court, l'autorisation reste celle du grant. Le repli classique et TLS 1.2 n'exposent que le segment poste-agent, dans la zone d'administration.
 
 **Conditions de sortie.** Retirer la porte directe quand les clients pris en charge présenteront le grant par la RD Gateway (cookie PAA) ou par Kerberos (ADR à venir) ; retirer le repli classique et TLS 1.2 quand les postes proposeront TLS 1.3 avec un groupe hybride ; retirer RSA dès que les clients acceptent ECDSA.
+#### VNC : authentifications héritées vers les cibles (amendement du 2026-12-07, proposé)
+
+- **Statut** : Accepté par le mainteneur du projet le 2026-12-07 (recommandation ci-dessous retenue).
+- **Portée** : le driver VNC de l'agent (`ostena-rfb`, ADR-0029), segment agent-cible seulement.
+
+**L'écart.** Beaucoup de cibles VNC ne proposent que des authentifications hors de la liste figée :
+
+| Usage | Mécanismes | Implémentation |
+|---|---|---|
+| Authentification VNC (RFC 6143, § 7.2.2) | DES-ECB sur un défi de 16 octets, clé tirée du mot de passe | `des` (RustCrypto) |
+| Apple Remote Desktop (type 30) | Diffie-Hellman anonyme dans le groupe de la cible (1 024 à 4 096 bits), MD5 du secret partagé, AES-128-ECB | `crypto-bigint`, `md-5` (RustCrypto), AES par aws-lc-rs |
+| VeNCrypt X.509 | TLS 1.3, profil des cibles RDP sans TLS 1.2 (AES-256-GCM, P-256 et P-384, RSA 2 048 à 8 192 ou ECDSA P-256), épinglage ou PKI | `ostena-crypto` (aws-lc-rs) |
+
+**Recommandation retenue en attendant la décision.** Les deux authentifications héritées sont admises, confinées et journalisées :
+
+- déclarées **cible par cible** dans l'inventaire (option journalisée à chaque session, `vnc.legacy_security`), jamais négociées par la cible ni par un grant ;
+- **VeNCrypt préféré** : une cible déclarée en VeNCrypt n'accepte que VeNCrypt X.509, sans repli ; les sous-types TLS anonymes sont toujours refusés ;
+- elles ne protègent que le segment agent-cible ; le lien poste-bastion reste en TLS 1.3 ;
+- **confinement** : les primitives ne vivent que dans `ostena_crypto::legacy_vnc`, qui n'expose que la réponse au défi VNC et la réponse ARD (aucun DES, MD5, AES-ECB ni exponentiation modulaire générique). Dans `deny.toml`, `des` et `md-5` gagnent `ostena-crypto` pour seul nouveau parent admis, et `crypto-bigint` est enveloppée de la même façon ;
+- **choix des bibliothèques** : la fonctionnalité `legacy-des` d'aws-lc-rs n'est pas retenue (elle change les liaisons de toute la construction et refuse les clés faibles de DES, que donnent les mots de passe courts) ; aws-lc-rs n'expose ni MD5 ni grands entiers. Les trois crates RustCrypto étaient déjà dans le graphe des dépendances.
+
+**Alternatives** laissées au mainteneur : refuser ces types en production (code `CFG-P0xx` à prendre), ou les limiter à des réseaux d'administration déclarés.
+
+**Impact CSPN.** Un troisième écart imposé par les cibles, après SSH et RDP. DES et MD5 n'apportent aucune sécurité face à un attaquant sur le segment agent-cible : la cible de sécurité doit le dire, et recommander VeNCrypt X.509.
 
 #### Annuaires LDAPS : profil TLS des sources d'identités (amendement du 2026-11-26)
 

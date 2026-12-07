@@ -24,6 +24,8 @@
 //! (RDP, RD Gateway) have theirs: hybrid groups first, P-256 and P-384 in
 //! fallback, TLS 1.2 only by option ([`native`], ADR-0009, amendment of
 //! 2026-12-07). These three are the only uses of TLS 1.2.
+//! The web applications of the isolated proxy reuse the directory profile
+//! without TLS 1.2 ([`webapp`], ADR-0030, proposed).
 
 use std::fmt;
 use std::sync::Arc;
@@ -676,6 +678,7 @@ pub mod native;
 pub mod radius;
 pub mod syslog;
 pub mod target;
+pub mod webapp;
 
 #[cfg(test)]
 mod tests;

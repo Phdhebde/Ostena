@@ -7,12 +7,13 @@
     keyProof,
     login,
     logout,
+    notice as loadNotice,
     providerStart,
     providers,
     secondFactor,
     sessionEnded,
   } from "./api";
-  import type { AccessGrant, Desktop, Provider, SecondProof, SessionInfo } from "./api";
+  import type { AccessGrant, Desktop, Notice, Provider, SecondProof, SessionInfo } from "./api";
   import { LANGS, lang, refusalMessage, setLang, t } from "./i18n.svelte";
   import type { Lang } from "./i18n.svelte";
   import { setTheme, theme } from "./prefs.svelte";
@@ -42,6 +43,9 @@
   let passwordField = $state<HTMLInputElement | null>(null);
   let usernameField = $state<HTMLInputElement | null>(null);
   let sources = $state<Provider[]>([]);
+  // The information notice of the login page, loaded once (`[core.notice]`).
+  let notice = $state<Notice | null>(null);
+  let noticeText = $derived(notice === null ? null : lang() === "fr" ? notice.fr : notice.en);
   let clientVersion = $state<number | null>(null);
   // A session waiting for its second factor is not open yet.
   let open = $derived(session !== null && !session.second_factor_pending);
@@ -196,6 +200,12 @@
     window.addEventListener("hashchange", hashChanged);
     document.addEventListener("visibilitychange", visible);
     watch = window.setInterval(() => void check(), 30_000);
+    // Shown on the login page; without it, the page still works.
+    loadNotice()
+      .then((n) => {
+        notice = n;
+      })
+      .catch(() => {});
     try {
       screenReader = window.localStorage.getItem(READER) === "1";
     } catch {
@@ -493,6 +503,12 @@
         </div>
       {/if}
     </section>
+    {#if noticeText}
+      <section class="card notice" aria-labelledby="titre-mention">
+        <h2 id="titre-mention">{t("login.notice")}</h2>
+        <p class="notice-text">{noticeText}</p>
+      </section>
+    {/if}
   {/if}
   {#if ready && open && error}
     <p class="error" role="alert">

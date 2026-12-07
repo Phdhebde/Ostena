@@ -706,6 +706,7 @@ async fn serve_until_stopped(
                     max_per_user: Some(bounds.max_sessions_per_user as usize),
                     max_per_target: Some(bounds.max_sessions_per_target as usize),
                     idle_timeout: bounds.idle_timeout_secs.map(Duration::from_secs),
+                    end_warning: Duration::from_secs(bounds.end_warning_secs),
                     ..ostena_session::Limits::new(bounds.max_sessions as usize)
                 },
                 Vec::new(),
@@ -713,6 +714,17 @@ async fn serve_until_stopped(
         },
         crate::ssh::SshService::sessions_manager,
     );
+    // The deadlines of the core (ADR-0031): followed by the SSH server for
+    // its manager; here when RDP has a manager of its own.
+    #[cfg(all(windows, feature = "rdp"))]
+    if ssh.is_none()
+        && let Some(gateway) = info.gateway.get()
+    {
+        tokio::spawn(crate::ssh::follow_deadlines(
+            gateway.subscribe_session_deadlines(),
+            rdp_sessions.clone(),
+        ));
+    }
     #[cfg(all(windows, feature = "rdp"))]
     let rdp = match crate::web_rdp::start(loaded, agent, info.gateway.clone(), rdp_sessions.clone())
     {

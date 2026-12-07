@@ -2,6 +2,9 @@
 -- grants of the native RDP server go, with the sessions opened for them and
 -- their recordings; the other grants stay.
 
+DELETE FROM retention_hold WHERE session_id IN (
+    SELECT s.id FROM access_session s JOIN access_grant g ON g.jti = s.jti
+    WHERE g.channel IN ('rdp-direct', 'rdp-file'));
 DELETE FROM session_transcript WHERE session_id IN (
     SELECT s.id FROM access_session s JOIN access_grant g ON g.jti = s.jti
     WHERE g.channel IN ('rdp-direct', 'rdp-file'));

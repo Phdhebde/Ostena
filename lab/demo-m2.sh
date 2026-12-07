@@ -279,6 +279,11 @@ signing_key = { credential = "audit.key" }
 head_interval_secs = 1
 heartbeat_secs = 60
 
+[core.retention]   # durées de conservation (ADR-0033), obligatoires en production
+recordings_days = 180
+audit_days = 365
+sessions_days = 365
+
 [core.database]
 socket_dir = "$db_socket"
 name = "$db"

@@ -6,6 +6,7 @@
 //! protective: it commits even if its audit record cannot be written, and
 //! the running core tells the agents concerned, as for `ostena login`.
 
+mod approval;
 mod saml;
 mod sso;
 mod views;
@@ -16,6 +17,9 @@ use std::sync::Arc;
 
 use hyper::StatusCode;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
+use ostena_common::api::approval::{
+    AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
+};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, user_code_from};
 use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView, Protocol};
 use ostena_common::api::web::{
@@ -107,6 +111,8 @@ pub struct PgWebBackend {
     saml: Arc<SamlProviders>,
     /// The recordings of the sessions (ADR-0016, ADR-0023), for the player.
     transcripts: Option<Arc<Transcripts>>,
+    /// The access requests (ADR-0031, § 8).
+    approvals: Option<crate::approval::Approvals>,
 }
 
 impl PgWebBackend {
@@ -121,7 +127,15 @@ impl PgWebBackend {
             oidc: Arc::default(),
             saml: Arc::default(),
             transcripts: None,
+            approvals: None,
         }
+    }
+
+    /// The same store, with the access requests of `approvals`.
+    #[must_use]
+    pub fn with_approvals(mut self, approvals: crate::approval::Approvals) -> Self {
+        self.approvals = Some(approvals);
+        self
     }
 
     /// The same store, serving the recordings of `transcripts`.
@@ -668,6 +682,17 @@ impl WebBackend for PgWebBackend {
     }
 
     async fn sweep(&self, now: u64, idle_secs: u64) -> Result<usize, ApiError> {
+        // The access requests not decided in time (ADR-0031, § 8), at the
+        // pace of the idle sessions.
+        if let Some(approvals) = &self.approvals
+            && let Err(e) = approvals.expire_due(now).await
+        {
+            tracing::warn!(
+                event = "access_request.expiry_failed",
+                code = e.code(),
+                "{e}"
+            );
+        }
         let idle = sqlx::query!(
             r#"SELECT w.login_session_id::text AS "id!", w.last_activity_at
                FROM web_session w JOIN login_session l ON l.id = w.login_session_id
@@ -939,6 +964,55 @@ impl WebBackend for PgWebBackend {
         change: InventoryChange,
     ) -> Result<Option<Created>, WebError> {
         self.change(session, change).await
+    }
+
+    async fn access_requests(
+        &self,
+        session: &SessionRecord,
+    ) -> Result<AccessRequestList, WebError> {
+        self.access_requests_of(session).await
+    }
+
+    async fn create_access_request(
+        &self,
+        session: &SessionRecord,
+        request: NewAccessRequest,
+    ) -> Result<Created, WebError> {
+        self.create_request(session, request).await
+    }
+
+    async fn cancel_access_request(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+    ) -> Result<(), WebError> {
+        self.cancel_request(session, id).await
+    }
+
+    async fn approvals(&self, session: &SessionRecord) -> Result<AccessRequestList, WebError> {
+        self.approvals_of(session).await
+    }
+
+    async fn decide_access_request(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        approve: bool,
+        decision: RequestDecision,
+    ) -> Result<(), WebError> {
+        self.decide_request(session, id, approve, decision).await
+    }
+
+    async fn schedules(&self) -> Result<ScheduleList, WebError> {
+        self.schedule_list().await
+    }
+
+    async fn add_schedule(
+        &self,
+        session: &SessionRecord,
+        schedule: ScheduleItem,
+    ) -> Result<Created, WebError> {
+        self.create_schedule(session, schedule).await
     }
 
     async fn grant_access(

@@ -91,6 +91,81 @@ pub struct CoreConfig {
     /// The separate administration roles (ADR-0022).
     #[serde(default)]
     pub admin: CoreAdminConfig,
+    /// The information notice of the persons whose sessions are recorded
+    /// (login page of the portal, native SSH banner): absent, the template
+    /// of the repository, with its blanks (`CFG-W001`).
+    #[serde(default)]
+    pub notice: Option<super::notice::CoreNoticeConfig>,
+    /// Retention periods (ADR-0033): absent, the core refuses to start in
+    /// production (`CFG-P034`); in development the short periods of
+    /// [`CoreRetentionConfig::DEVELOPMENT`] apply.
+    #[serde(default)]
+    pub retention: Option<CoreRetentionConfig>,
+    /// The access requests and their approval (ADR-0031, § 8).
+    #[serde(default)]
+    pub approval: CoreApprovalConfig,
+}
+
+/// Default life of an access request not decided, seconds (1 h).
+pub const DEFAULT_REQUEST_TTL_SECS: u64 = 3_600;
+
+const fn default_request_ttl_secs() -> u64 {
+    DEFAULT_REQUEST_TTL_SECS
+}
+
+/// `[core.approval]`: the access requests (ADR-0031, § 8).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreApprovalConfig {
+    /// A request not decided expires after this long, 300 to 86 400
+    /// seconds.
+    #[serde(default = "default_request_ttl_secs")]
+    pub request_ttl_secs: u64,
+}
+
+impl Default for CoreApprovalConfig {
+    fn default() -> Self {
+        Self {
+            request_ttl_secs: DEFAULT_REQUEST_TTL_SECS,
+        }
+    }
+}
+
+/// `[core.retention]`: how long the core keeps what it records about the
+/// sessions (ADR-0033). Every field is required: a period is a choice of
+/// the data controller, never a default of the product.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreRetentionConfig {
+    /// Sealed transcripts and recordings, from their seal, in days
+    /// ([`RECORDINGS_DAYS`]); then removed from the write-once storage and
+    /// sealed by `recording.purged`.
+    pub recordings_days: u32,
+    /// The audit chain, in days ([`AUDIT_DAYS`]): at least the two other
+    /// periods, the chain being the proof of the sessions and the seals.
+    /// Validated and documented; its purge comes with the epochs of the
+    /// chain (ADR-0034).
+    pub audit_days: u32,
+    /// Operational rows of the sessions (access sessions, grants, login
+    /// and portal sessions), from their end, in days ([`SESSIONS_DAYS`]).
+    pub sessions_days: u32,
+}
+
+/// Bounds of `core.retention.recordings_days`.
+pub const RECORDINGS_DAYS: (u32, u32) = (1, 1095);
+/// Bounds of `core.retention.audit_days`.
+pub const AUDIT_DAYS: (u32, u32) = (30, 3650);
+/// Bounds of `core.retention.sessions_days`.
+pub const SESSIONS_DAYS: (u32, u32) = (1, 1095);
+
+impl CoreRetentionConfig {
+    /// Development only, without `[core.retention]` (`CFG-P034`): short
+    /// periods, so that a test installation keeps little.
+    pub const DEVELOPMENT: Self = Self {
+        recordings_days: 7,
+        audit_days: 30,
+        sessions_days: 7,
+    };
 }
 
 /// Shortest justification of `core.admin.allow_role_cumulation`, in
@@ -597,6 +672,12 @@ pub struct DatabaseTcp {
 }
 
 impl CoreConfig {
+    /// The retention periods in effect: `[core.retention]`, or the short
+    /// development periods (refused in production, `CFG-P034`).
+    pub fn retention(&self) -> CoreRetentionConfig {
+        self.retention.unwrap_or(CoreRetentionConfig::DEVELOPMENT)
+    }
+
     /// The enrolment address: `enrollment_listen`, or the address of
     /// `tunnel_listen` on port 8444.
     pub fn enrollment_listen(&self) -> SocketAddr {
@@ -674,6 +755,17 @@ fn bounds(out: &mut Vec<Violation>, field: &str, value: u64, min: u64, max: u64)
     }
 }
 
+/// Bounds of `[core.approval]` (`CFG-V012`, ADR-0031).
+fn approval_bounds(approval: &CoreApprovalConfig, out: &mut Vec<Violation>) {
+    bounds(
+        out,
+        "core.approval.request_ttl_secs",
+        approval.request_ttl_secs,
+        300,
+        86_400,
+    );
+}
+
 /// Bounds of `[core.audit]` (`CFG-V012`).
 fn audit_bounds(audit: &CoreAuditConfig, out: &mut Vec<Violation>) {
     bounds(
@@ -736,6 +828,45 @@ fn login_bounds(out: &mut Vec<Violation>, field: &str, value: u32, min: u32, max
             out,
             format!("{field} = {value} : attendu de {min} à {max}."),
         );
+    }
+}
+
+/// Bounds of `[core.retention]` (`CFG-V012`): each period, and the audit
+/// chain kept at least as long as what it proves.
+fn retention_bounds(retention: Option<&CoreRetentionConfig>, out: &mut Vec<Violation>) {
+    let Some(retention) = retention else {
+        return;
+    };
+    for (field, value, (min, max)) in [
+        (
+            "core.retention.recordings_days",
+            retention.recordings_days,
+            RECORDINGS_DAYS,
+        ),
+        (
+            "core.retention.audit_days",
+            retention.audit_days,
+            AUDIT_DAYS,
+        ),
+        (
+            "core.retention.sessions_days",
+            retention.sessions_days,
+            SESSIONS_DAYS,
+        ),
+    ] {
+        bounds(out, field, u64::from(value), u64::from(min), u64::from(max));
+    }
+    let longest = retention.recordings_days.max(retention.sessions_days);
+    if retention.audit_days < longest {
+        out.push(Violation::new(
+            Code::CoreBounds,
+            format!(
+                "core.retention.audit_days = {} : au moins recordings_days et sessions_days \
+                 ({longest}) ; la chaîne d'audit prouve les sessions et scelle les \
+                 enregistrements.",
+                retention.audit_days
+            ),
+        ));
     }
 }
 
@@ -976,6 +1107,8 @@ pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
         );
     }
     audit_bounds(&core.audit, out);
+    retention_bounds(core.retention.as_ref(), out);
+    approval_bounds(&core.approval, out);
     if let Some(login) = &core.login {
         login_rules(core, login, out);
     }
@@ -1089,6 +1222,20 @@ pub(crate) fn weakenings(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) 
     }
     if now >= KEY_FILE_WAIVER_END {
         key_files(core, out);
+    }
+    if core.retention.is_none() {
+        let d = CoreRetentionConfig::DEVELOPMENT;
+        out.push(Violation::new(
+            Code::RetentionUnset,
+            format!(
+                "[core.retention] absente : aucune durée de conservation choisie pour les \
+                 enregistrements, les sessions et la chaîne d'audit (ADR-0033) ; en \
+                 développement, valeurs courtes : recordings_days = {}, sessions_days = {}, \
+                 audit_days = {}. Valeurs suggérées : 180 jours pour les enregistrements, 365 \
+                 pour le journal.",
+                d.recordings_days, d.sessions_days, d.audit_days
+            ),
+        ));
     }
     if core.audit.worm == WormSetting::Disabled {
         out.push(Violation::new(

@@ -559,6 +559,26 @@
         }
       }
     },
+    "/api/v1/notice": {
+      "get": {
+        "operationId": "notice",
+        "summary": "La mention d'information des personnes enregistrées, affichée sur la page de connexion.",
+        "description": "Texte de `[core.notice]` en français et en anglais (le texte modèle du dépôt à défaut ; l'anglais reprend le français s'il n'est pas configuré). Texte brut : fins de ligne LF, aucun autre caractère de contrôle, 4 096 octets au plus par langue. La même mention est envoyée en bannière par l'accès SSH natif.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "La mention.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Notice"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/sso/oidc/start": {
       "get": {
         "operationId": "oidcStart",
@@ -1543,6 +1563,314 @@
           }
         }
       }
+    },
+    "/api/v1/access-requests": {
+      "get": {
+        "operationId": "listAccessRequests",
+        "summary": "Les demandes d'accès de l'utilisateur, les plus récentes d'abord (ADR-0031).",
+        "description": "100 au plus. Le portail la sonde en arrière-plan (en-tête x-ostena-background: 1) pour annoncer les décisions.",
+        "responses": {
+          "200": {
+            "description": "Les demandes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessRequestList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createAccessRequest",
+        "summary": "Demande un accès hors fenêtre ou hors droit.",
+        "description": "Admise si le point de décision refuserait au début demandé hors fenêtre (POL-E007) ou faute de règle (POL-E001) ; jamais contre une interdiction (POL-E002 : APR-E003). La demande expire après core.approval.request_ttl_secs (1 h par défaut) si personne ne décide. Événement `access_request.created` (motif : longueur et HMAC).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAccessRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Demande enregistrée.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ApprovalBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/ApprovalRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/ApprovalUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ApprovalConflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/ApprovalRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/ApprovalUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/access-requests/{id}/cancel": {
+      "post": {
+        "operationId": "cancelAccessRequest",
+        "summary": "Annule une demande en attente de l'utilisateur.",
+        "description": "Le corps est ignoré (`{}`). Événement `access_request.cancelled`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Demande annulée."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSite"
+          },
+          "404": {
+            "$ref": "#/components/responses/ApprovalUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ApprovalConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/ApprovalUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/approvals": {
+      "get": {
+        "operationId": "listApprovals",
+        "summary": "Les demandes en attente des autres utilisateurs, à décider.",
+        "description": "Jamais celles de l'appelant. 100 au plus, les plus récentes d'abord. Le portail la sonde en arrière-plan pour la notification des approbateurs.",
+        "x-ostena-role": "policy",
+        "responses": {
+          "200": {
+            "description": "Les demandes en attente.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessRequestList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/{id}/approve": {
+      "post": {
+        "operationId": "approveAccessRequest",
+        "summary": "Approuve une demande : une règle d'autorisation pour sa plage.",
+        "description": "Par un second compte qui tient le rôle policy, jamais le demandeur (APR-E006, contrainte en base). Crée dans la même transaction une règle d'autorisation utilisateur × compte sur le protocole demandé, valide sur la plage (début demandé ou approbation, durée demandée), liée à la demande ; une interdiction l'emporte toujours (APR-E003 à l'approbation, puis le PDP). Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `access_request.approved` : pas d'enregistrement, pas d'approbation.",
+        "x-ostena-role": "policy",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestDecision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Approuvée."
+          },
+          "400": {
+            "$ref": "#/components/responses/ApprovalBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/ApprovalRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/ApprovalUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ApprovalConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/ApprovalUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/{id}/deny": {
+      "post": {
+        "operationId": "denyAccessRequest",
+        "summary": "Refuse une demande, avec un motif.",
+        "description": "Par un second compte qui tient le rôle policy, jamais le demandeur. Motif obligatoire (APR-E010). Événement `access_request.denied`.",
+        "x-ostena-role": "policy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestDecision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Refusée."
+          },
+          "400": {
+            "$ref": "#/components/responses/ApprovalBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/ApprovalRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/ApprovalUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ApprovalConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/ApprovalUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/schedules": {
+      "get": {
+        "operationId": "adminListSchedules",
+        "summary": "Les fenêtres horaires, par nom (ADR-0031).",
+        "x-ostena-role": "policy",
+        "responses": {
+          "200": {
+            "description": "Les fenêtres.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminAddSchedule",
+        "summary": "Crée une fenêtre horaire.",
+        "description": "Une fenêtre n'est jamais modifiée : on en crée une autre et une règle qui la nomme (`ostena core rule create --schedule`). Fuseau vérifié contre la base IANA embarquée. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `access_schedule.created`, acteur `user:<id>`, canal `web`.",
+        "x-ostena-role": "policy",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleItem"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Créée.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/InventoryRefused"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1807,6 +2135,66 @@
       },
       "AuditUnavailable": {
         "description": "CORE-E010 : chaîne d'audit indisponible, rien n'a changé.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ApprovalRefused": {
+        "description": "APR-E003 : une interdiction s'applique (POL-E002), une approbation ne la lève pas ; APR-E006 : le demandeur ne décide pas de sa demande ; APR-E011 : rôle policy absent ou compte inactif.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ApprovalConflict": {
+        "description": "APR-E004 : accès déjà autorisé ; APR-E007 : demande déjà décidée, expirée, annulée ou plage passée ; APR-E012 : une demande est déjà en attente pour ce compte et ce protocole.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ApprovalUnknown": {
+        "description": "APR-E001 : demande inconnue, ou d'un autre utilisateur ; APR-E002 : compte ou ressource inconnu.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ApprovalBad": {
+        "description": "WEB-E006 : corps invalide ; APR-E005 : début dans le passé ou à plus de 7 jours ; APR-E010 : refus sans motif.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ApprovalRateLimited": {
+        "description": "APR-E008 : 20 demandes en attente au plus par utilisateur.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ApprovalUnavailable": {
+        "description": "APR-E009 : décision d'accès indisponible (POL-E003) ; AUTH-E006 : base indisponible ; CORE-E010 : chaîne d'audit indisponible (pas d'enregistrement, pas d'approbation).",
         "content": {
           "application/json": {
             "schema": {
@@ -2424,6 +2812,34 @@
           }
         ]
       },
+      "Notice": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "fr",
+          "en"
+        ],
+        "properties": {
+          "fr": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "En français."
+          },
+          "en": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "En anglais."
+          }
+        },
+        "examples": [
+          {
+            "fr": "Ce bastion enregistre vos sessions d'administration.",
+            "en": "This bastion records your administration sessions."
+          }
+        ]
+      },
       "ProviderList": {
         "type": "object",
         "additionalProperties": false,
@@ -2819,13 +3235,17 @@
           },
           "max_session_secs": {
             "type": "integer",
-            "minimum": 1,
-            "description": "Durée maximale d'une session ouverte maintenant, en secondes."
+            "minimum": 0,
+            "description": "Durée maximale d'une session ouverte maintenant, en secondes ; 0 hors fenêtre."
           },
           "valid_until": {
             "type": "integer",
             "minimum": 1,
             "description": "Fin de l'autorisation, secondes Unix."
+          },
+          "window_closed": {
+            "type": "boolean",
+            "description": "Une règle l'autorise, hors de sa fenêtre maintenant (POL-E007, ADR-0031) : rien ne s'ouvre, l'utilisateur peut faire une demande d'accès (POST /api/v1/access-requests). Absent si faux."
           }
         },
         "examples": [
@@ -2840,7 +3260,17 @@
             "browser": false,
             "max_session_secs": 7200,
             "valid_until": 1800086400
+          },
+          {
+            "protocol": "ssh",
+            "browser": true,
+            "max_session_secs": 0,
+            "valid_until": 1800086400,
+            "window_closed": true
           }
+        ],
+        "x-ostena-optional": [
+          "window_closed"
         ]
       },
       "CatalogItem": {
@@ -3685,6 +4115,428 @@
         "examples": [
           {
             "redirect_url": "https://idp.example/authorize?response_type=code&client_id=ostena&prompt=login&max_age=0"
+          }
+        ]
+      },
+      "NewAccessRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "account",
+          "protocol",
+          "duration_secs",
+          "reason"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "functions": {
+            "type": "array",
+            "maxItems": 4,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "transfer",
+                "port-forwarding",
+                "agent-forwarding",
+                "x11-forwarding"
+              ]
+            },
+            "description": "Fonctions au-delà du terminal et des commandes ; aucune par défaut."
+          },
+          "starts_at": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Début de la plage, secondes Unix, au plus 7 jours devant ; absent : la plage commence à l'approbation."
+          },
+          "duration_secs": {
+            "type": "integer",
+            "minimum": 900,
+            "maximum": 43200,
+            "description": "Durée de la plage : 15 min à 12 h."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500,
+            "description": "Motif : 10 à 500 caractères sans les blancs aux extrémités, sans caractère de contrôle sauf le saut de ligne."
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "duration_secs": 3600,
+            "reason": "Incident 4242 : redémarrage du service de paie"
+          },
+          {
+            "resource": "win-lab01",
+            "account": "adm",
+            "protocol": "rdp",
+            "functions": [
+              "transfer"
+            ],
+            "starts_at": 1800000000,
+            "duration_secs": 7200,
+            "reason": "Mise à jour planifiée, changement CHG-1234"
+          }
+        ],
+        "x-ostena-optional": [
+          "functions",
+          "starts_at"
+        ]
+      },
+      "RequestBasis": {
+        "enum": [
+          "outside_window",
+          "no_rule"
+        ],
+        "description": "Ce que le point de décision répondait au début demandé : hors fenêtre (POL-E007) ou sans règle (POL-E001).",
+        "examples": [
+          "outside_window"
+        ]
+      },
+      "RequestState": {
+        "enum": [
+          "pending",
+          "approved",
+          "denied",
+          "expired",
+          "cancelled"
+        ],
+        "examples": [
+          "pending"
+        ]
+      },
+      "AccessRequestItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "requester",
+          "resource",
+          "account",
+          "protocol",
+          "functions",
+          "starts_at",
+          "duration_secs",
+          "reason",
+          "basis",
+          "state",
+          "created_at",
+          "expires_at",
+          "decided_by",
+          "decided_at",
+          "decision_reason",
+          "valid_from",
+          "valid_until"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "requester": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "resource": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string"
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "functions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "starts_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Début demandé ; null : à l'approbation."
+          },
+          "duration_secs": {
+            "type": "integer",
+            "minimum": 900,
+            "maximum": 43200
+          },
+          "reason": {
+            "type": "string"
+          },
+          "basis": {
+            "$ref": "#/components/schemas/RequestBasis"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RequestState"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "expires_at": {
+            "type": "integer",
+            "description": "Expiration si personne ne décide (core.approval.request_ttl_secs, borné par la fin de la plage)."
+          },
+          "decided_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Username"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Approbateur ou auteur du refus."
+          },
+          "decided_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Instant de la décision."
+          },
+          "decision_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Motif de la décision, toujours présent pour un refus."
+          },
+          "valid_from": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Début de la règle créée par l'approbation."
+          },
+          "valid_until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Fin de la règle créée par l'approbation : la session est coupée au plus tard alors."
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "requester": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "functions": [],
+            "starts_at": null,
+            "duration_secs": 3600,
+            "reason": "Incident 4242 : redémarrage du service de paie",
+            "basis": "outside_window",
+            "state": "approved",
+            "created_at": 1800000000,
+            "expires_at": 1800003600,
+            "decided_by": "bob",
+            "decided_at": 1800000120,
+            "decision_reason": null,
+            "valid_from": 1800000120,
+            "valid_until": 1800003720
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "requester": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "functions": [],
+            "starts_at": null,
+            "duration_secs": 3600,
+            "reason": "Incident 4242 : redémarrage du service de paie",
+            "basis": "no_rule",
+            "state": "pending",
+            "created_at": 1800000000,
+            "expires_at": 1800003600,
+            "decided_by": null,
+            "decided_at": null,
+            "decision_reason": null,
+            "valid_from": null,
+            "valid_until": null
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "requester": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "functions": [],
+            "starts_at": null,
+            "duration_secs": 3600,
+            "reason": "Incident 4242 : redémarrage du service de paie",
+            "basis": "no_rule",
+            "state": "denied",
+            "created_at": 1800000000,
+            "expires_at": 1800003600,
+            "decided_by": "bob",
+            "decided_at": 1800000300,
+            "decision_reason": "Aucun incident ouvert sur ce serveur",
+            "valid_from": null,
+            "valid_until": null
+          }
+        ]
+      },
+      "AccessRequestList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "requests"
+        ],
+        "properties": {
+          "requests": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/AccessRequestItem"
+            }
+          }
+        },
+        "examples": [
+          {
+            "requests": [
+              {
+                "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "requester": "alice",
+                "resource": "srv-lab01",
+                "account": "root",
+                "protocol": "ssh",
+                "functions": [],
+                "starts_at": null,
+                "duration_secs": 3600,
+                "reason": "Incident 4242 : redémarrage du service de paie",
+                "basis": "outside_window",
+                "state": "approved",
+                "created_at": 1800000000,
+                "expires_at": 1800003600,
+                "decided_by": "bob",
+                "decided_at": 1800000120,
+                "decision_reason": null,
+                "valid_from": 1800000120,
+                "valid_until": 1800003720
+              }
+            ]
+          },
+          {
+            "requests": []
+          }
+        ]
+      },
+      "RequestDecision": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 10,
+            "maxLength": 500,
+            "description": "Motif ; obligatoire pour un refus (APR-E010)."
+          }
+        },
+        "examples": [
+          {},
+          {
+            "reason": "Incident 4242 confirmé par l'astreinte"
+          }
+        ],
+        "x-ostena-optional": [
+          "reason"
+        ]
+      },
+      "ScheduleItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "time_zone",
+          "target_zone",
+          "slots"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+          },
+          "time_zone": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_+/-]{1,64}$",
+            "description": "Fuseau IANA, connu de la base embarquée (2026f)."
+          },
+          "target_zone": {
+            "type": "boolean",
+            "description": "Le fuseau de la ressource du compte, s'il est renseigné, remplace time_zone."
+          },
+          "slots": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "type": "string",
+              "maxLength": 48
+            },
+            "description": "Plages jours/HH:MM-HH:MM (`mon-fri/08:00-18:00`, `*/00:00-24:00`) ; une fin qui n'est pas après le début franchit minuit."
+          }
+        },
+        "examples": [
+          {
+            "name": "jours-ouvres",
+            "time_zone": "Europe/Paris",
+            "target_zone": true,
+            "slots": [
+              "mon-fri/08:00-18:00"
+            ]
+          }
+        ]
+      },
+      "ScheduleList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schedules"
+        ],
+        "properties": {
+          "schedules": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/ScheduleItem"
+            }
+          }
+        },
+        "examples": [
+          {
+            "schedules": [
+              {
+                "name": "jours-ouvres",
+                "time_zone": "Europe/Paris",
+                "target_zone": true,
+                "slots": [
+                  "mon-fri/08:00-18:00"
+                ]
+              }
+            ]
           }
         ]
       }

@@ -19,6 +19,8 @@ tokio.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+# Paused clock: deadlines and warnings tested to the second (ADR-0031).
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
