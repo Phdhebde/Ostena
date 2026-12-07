@@ -1,6 +1,6 @@
 # ADR-0028 : RDP natif et RD Gateway
 
-- **Statut** : Accepté. Les trois écarts de la section « Écarts acceptés » (NTLM côté client pour la porte directe, profil TLS des écouteurs natifs, signature RSA des fichiers `.rdp` en repli) sont acceptés par le mainteneur du projet le 2026-12-07 ; l'amendement de l'ADR-0009 arrive avec la PR 8.
+- **Statut** : Accepté. Les trois écarts de la section « Écarts acceptés » (NTLM côté client pour la porte directe, profil TLS des écouteurs natifs, signature RSA des fichiers `.rdp` en repli) sont acceptés par le mainteneur du projet le 2026-12-07 ; l'amendement de l'ADR-0009 est écrit (PR 8a).
 - **Date** : 2026-12-07
 - **Complète** : ADR-0004 (grants), ADR-0010 (accès natif SSH), ADR-0019 (driver RDP), ADR-0023 (enregistrement RDP), ADR-0024 (paquets de l'agent)
 - **Mise en œuvre** : jalon M3, lot L10, PR 8 (`m3/rdp-native-server`) et PR 9 (`m3/rd-gateway`)
@@ -185,6 +185,15 @@ C'est le profil des cibles RDP (ADR-0009) vu du côté serveur, plus les groupes
 ### 9. Découpage
 
 - **PR 8 `m3/rdp-native-server`** : serveur sur `ironrdp-acceptor`, profil TLS des écouteurs et certificat de l'agent émis par le core, CredSSP serveur et grants directs poussés, relais EGFX et bitmap, `cliprdr` et RDPDR (`REG-RDP-01`, `REG-RDP-05`), enregistrement, canaux `rdp-direct` et `rdp-file` du core, fichiers `.rdp` signés en mode direct, codes `RDP-E027` à `RDP-E034`, réglages et refus ; fuzz `rdp_server_*` ; `mstsc` et `xfreerdp` en CI. Peut être scindée : 8a serveur et porte directe, 8b canaux et fichiers.
+- **PR 8a, cette PR** (socle protocolaire, testable seul) : `ostena_crypto::tls::native` (profil de la section 7) ; `[agent.rdp_native]` et ses règles (`CFG-V023`, `CFG-P029` refusé en production, `CFG-P030` et `CFG-P031` tolérés et journalisés) ; dans `ostena-rdp::server`, l'analyse de `compte#cible`, la table des grants directs en attente, les bornes des connexions non authentifiées, CredSSP serveur (NTLM contre le grant en attente, puis `TSCredentials`), la séquence d'acceptation complète sur `ironrdp-acceptor` et les codes `RDP-E027` à `RDP-E034` ; cibles de fuzz `rdp_server_x224`, `rdp_server_mcs`, `rdp_server_credssp` ; tests de bout en bout où le driver de l'agent joue le client natif. L'agent refuse encore `[agent.rdp_native]` (`AGT-E018`) : l'écoute n'est pas branchée.
+- **PR 8b** : l'écoute dans l'agent Windows, le certificat d'écoute émis et renouvelé par le core, la poussée des grants directs par le tunnel et le canal `rdp-direct` du core (migration), le relais vers la session du driver (pré-ouverture, capacités, entrées, EGFX et bitmaps tels quels), l'enregistrement, les événements `rdp.native_session_opened` et `rdp.native_session_closed` dans l'audit, `mstsc` et `xfreerdp` en CI.
+- **PR 8c** : `cliprdr` et RDPDR filtrés (`REG-RDP-01`, `REG-RDP-05`), `rdp.device_refused`, puis les fichiers `.rdp` signés en mode direct (`[core.rdp_files]`, `CFG-P032`, `CFG-P033`, canal `rdp-file`).
+
+Constats de la mise en œuvre de la PR 8a :
+
+- **Candidats de SPNEGO.** Le serveur SPNEGO de `sspi` prend ses identités candidates à l'ouverture de l'échange, avant que le client ne se nomme : chaque échange reçoit une copie des grants en attente au moment de son premier `TSRequest`, et seule celle du couple nommé sert. La table est bornée (1 024 grants de 1 024 octets au plus, soit 1 Mio au pire par échange, libéré à la fin de CredSSP). Le nom du message `AUTHENTICATE` est lu avant NTLM : un nom qui n'est pas `compte#cible` (`RDP-E028`) ou un couple sans grant en attente (`RDP-E029`) arrête l'échange sans jouer NTLM, avec `STATUS_LOGON_FAILURE`.
+- **Capacités côté client.** `ironrdp-acceptor` fixe les capacités du serveur à sa création, avant que la cible ne soit jointe : la passerelle annonce au client un jeu fixe (sortie fast-path, entrées fast-path, bitmap 32 bits à la taille demandée par le client, sans ordres de dessin) et le relais de la PR 8b réconcilie ce jeu avec celui de la cible (`RDP-E032` si impossible) au lieu de transmettre la *Demand Active* de la cible.
+- **Domaine NTLM des postes.** Un client qui saisit `compte#cible` sans domaine peut envoyer dans NTLM un domaine qu'il choisit lui-même (nom du poste ou de la passerelle) : le couple ne correspond alors à aucun grant. À vérifier en laboratoire avec `mstsc` et Windows App ; la parade éventuelle (ignorer un domaine égal au nom de la passerelle) est à décider, pas à deviner.
 - **PR 9 `m3/rd-gateway`** : crate `ostena-tsgu` (sans base ni API), transports HTTP et WebSocket, cookie PAA et Basic, remise en mémoire au serveur de la PR 8, fichiers `.rdp` en mode passerelle par défaut ; fuzz `tsgu_*` ; `mstsc` par la RD Gateway en CI.
 
 ## Conséquences
