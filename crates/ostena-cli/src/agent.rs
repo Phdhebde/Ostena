@@ -736,7 +736,7 @@ async fn serve_until_stopped(
     {
         tokio::spawn(crate::ssh::follow_deadlines(
             gateway.subscribe_session_deadlines(),
-            rdp_sessions.clone(),
+            shared_sessions.clone(),
         ));
     }
     #[cfg(all(windows, feature = "rdp"))]
