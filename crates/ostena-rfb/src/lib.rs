@@ -13,9 +13,15 @@
 //! - **Driver** ([`VncDriver`]): the [`ostena_session::Driver`] of the
 //!   session manager; only a scope-checked target can be dialled.
 //!
+//! - **Native listener** ([`server`], [`relay`]): the administrator's VNC
+//!   client in RFB 3.7 or 3.8 with VeNCrypt X509Plain only, TLS 1.3 of the
+//!   native listener profile, the grant as the password; its messages
+//!   bounded and filtered, the updates of the target relayed as raw
+//!   rectangles in the format of the client (ADR-0029, section 8).
+//!
 //! No database, no API: the crate is tested and fuzzed alone.
 //!
-//! Codes: `RFB-E001` to `RFB-E011` ([`RfbError`]).
+//! Codes: `RFB-E001` to `RFB-E014` ([`RfbError`]).
 
 #![forbid(unsafe_code)]
 
@@ -27,6 +33,8 @@ pub mod framebuffer;
 pub mod fuzz;
 pub mod handshake;
 pub mod messages;
+pub mod relay;
+pub mod server;
 mod session;
 mod wire;
 
