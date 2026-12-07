@@ -115,12 +115,31 @@ fn inverted_or_out_of_range_validity_is_refused() {
 #[test]
 fn invalid_server_names_are_refused() {
     let pki = TestPki::new("t").unwrap();
-    for names in [&["not a name"][..], &[][..]] {
+    for names in [
+        &["not a name"][..],
+        &[][..],
+        &["*.test"][..],
+        &["*"][..],
+        &["a.*.test"][..],
+        &["*.*.test"][..],
+        &["**.apps.test"][..],
+    ] {
         assert!(matches!(
             pki.root.sign_server(&key(), names, validity()),
             Err(PkiError::Name(_))
         ));
     }
+}
+
+#[test]
+fn a_wildcard_names_one_label_of_the_web_applications() {
+    let pki = TestPki::new("t").unwrap();
+    let cert = pki
+        .root
+        .sign_server(&key(), &["core.test", "*.apps.test"], validity())
+        .unwrap();
+    let needle = b"*.apps.test";
+    assert!(cert.windows(needle.len()).any(|w| w == needle));
 }
 
 #[test]
