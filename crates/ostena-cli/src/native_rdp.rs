@@ -369,7 +369,8 @@ impl Listener {
                         return;
                     }
                 };
-                this.session(accepted).await;
+                // Boxed: the session of the driver is a large future.
+                Box::pin(this.session(accepted)).await;
             });
         }
     }
