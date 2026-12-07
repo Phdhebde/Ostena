@@ -454,6 +454,17 @@ fn binary_serves(agent: &AgentConfig) -> bool {
         );
         return false;
     }
+    if agent.vnc.is_some() || agent.vnc_native.is_some() {
+        // The VNC driver is not wired into the agent yet (ADR-0029, PR 6b,
+        // second part).
+        tracing::error!(
+            event = "agent.config_refused",
+            code = "AGT-E019",
+            "[AGT-E019] [agent.vnc] ou [agent.vnc_native] présent, mais cette version de \
+             l'agent ne sert pas encore VNC (ADR-0029) : retirez les sections"
+        );
+        return false;
+    }
     if cfg!(not(feature = "ssh")) && agent.ssh.is_some() {
         tracing::error!(
             event = "agent.config_refused",
