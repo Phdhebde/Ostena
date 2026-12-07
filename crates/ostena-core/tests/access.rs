@@ -347,12 +347,14 @@ fn a_grant_opens_one_session_once() {
             account,
             target_p256_public,
             rdp,
+            login_session,
             web,
         } = &opened.params
         else {
             panic!("pas des paramètres de session");
         };
         opened.params.validate().unwrap();
+        assert_eq!(*login_session, None);
         assert_eq!(*request_id, 7);
         assert_eq!(session_id, &opened.session.to_string());
         assert_eq!(*rdp, None);
@@ -1505,7 +1507,7 @@ fn access_windows_bound_and_refuse() {
 #[test]
 fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
     use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode, ResourceRdp};
-    use ostena_common::api::web::Desktop;
+    use ostena_common::api::web::{AccessChannel, Desktop};
     use ostena_core::inventory::{
         Admin, NewRule, NewTarget, RdpSettings, RuleEffect, RuleSubject, RuleTarget,
     };
@@ -1582,6 +1584,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
             resource: resource.into(),
             protocol,
             desktop,
+            channel: AccessChannel::Web,
             client_address: "192.0.2.7:443".into(),
         };
         let desktop = Some(Desktop {
@@ -1709,6 +1712,48 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
         );
         let record = last_record(&f.pool, "access.session_opened").await;
         assert_eq!(text(&record, "protocol"), "rdp");
+        // The browser session param is not sent for the gateway.
+        let CoreMessage::SessionParams { login_session, .. } = &opened.params else {
+            unreachable!()
+        };
+        assert_eq!(login_session, &None);
+
+        // The direct door of the native server (ADR-0028): RDP only, no
+        // desktop; opened without presentation on the gateway, with the
+        // login session for the agent to check the binding.
+        let direct = |protocol, desktop| access::WebRequest {
+            channel: AccessChannel::RdpDirect,
+            ..request("win-lab01", protocol, desktop)
+        };
+        assert!(
+            web_grant(direct(AccessProtocol::Rdp, desktop))
+                .await
+                .is_err()
+        );
+        assert!(web_grant(direct(AccessProtocol::Ssh, None)).await.is_err());
+        let issued = web_grant(direct(AccessProtocol::Rdp, None)).await.unwrap();
+        let (channel, width): (String, Option<i32>) =
+            sqlx::query_as("SELECT channel, desktop_width FROM access_grant WHERE jti = $1")
+                .bind(&issued.content.jti.to_bytes()[..])
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!((channel.as_str(), width), ("rdp-direct", None));
+        let granted = last_record(&f.pool, "access.native_granted").await;
+        assert_eq!(text(&granted, "door"), "rdp-direct");
+        let opened = f.open(&issued.grant).await.unwrap();
+        opened.params.validate().unwrap();
+        let CoreMessage::SessionParams {
+            rdp, login_session, ..
+        } = &opened.params
+        else {
+            panic!("pas des paramètres de session");
+        };
+        assert_eq!(login_session.as_deref(), Some(f.login.to_string().as_str()));
+        let rdp: RdpTargetParams = serde_json::from_value(rdp.clone().unwrap()).unwrap();
+        assert_eq!((rdp.width, rdp.height), (0, 0));
+        // Used once.
+        assert_eq!(f.open(&issued.grant).await.unwrap_err().code, "GRT-E010");
         f.db.drop_database().await;
     });
 }

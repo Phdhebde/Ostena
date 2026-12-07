@@ -508,6 +508,10 @@ pub struct Session {
     /// RDP parameters as the core answered them (ADR-0019): for RDP only,
     /// checked by the RDP driver.
     pub rdp: Option<serde_json::Value>,
+    /// The portal session the grant is bound to, sent by the core for a
+    /// grant of the direct door of the native RDP server (ADR-0028), whose
+    /// binding the agent checks itself.
+    pub login_session: Option<Uuid>,
     /// Web application parameters as the core answered them (ADR-0030):
     /// for web only, checked by the web driver.
     pub web: Option<serde_json::Value>,
@@ -566,6 +570,16 @@ fn hex(bytes: &[u8]) -> String {
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<CoreMessage>>>>;
 
+/// What the core pushes for the native RDP server (ADR-0028).
+#[derive(Debug, Clone)]
+struct RdpPushes {
+    grants: broadcast::Sender<crate::rdp::DirectGrant>,
+    certificate: watch::Sender<Option<crate::rdp::ListenerCertificate>>,
+}
+
+/// Direct grants buffered for a slow listener (one per issuance).
+const DIRECT_GRANTS: usize = 256;
+
 /// A deadline the core set for an open session (ADR-0031,
 /// [`CoreMessage::SessionDeadline`]), as received.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -620,6 +634,7 @@ pub struct Gateway {
     pending: Pending,
     next_request: AtomicU64,
     revocations: broadcast::Sender<Uuid>,
+    rdp: RdpPushes,
     deadlines: broadcast::Sender<SessionDeadline>,
     reports: Option<Arc<ReportQueue>>,
     task: JoinHandle<()>,
@@ -666,6 +681,10 @@ impl Gateway {
             .ok_or_else(|| TunnelError::Config("messages du core déjà pris".into()))?;
         let pending = Pending::default();
         let (revocations, _) = broadcast::channel(64);
+        let rdp = RdpPushes {
+            grants: broadcast::channel(DIRECT_GRANTS).0,
+            certificate: watch::channel(None).0,
+        };
         let (deadlines, _) = broadcast::channel(256);
         let task = tokio::spawn(dispatch(
             pushes,
@@ -674,6 +693,7 @@ impl Gateway {
             Told {
                 revocations: revocations.clone(),
                 deadlines: deadlines.clone(),
+                rdp: rdp.clone(),
             },
             reports.clone(),
         ));
@@ -686,11 +706,26 @@ impl Gateway {
             pending,
             next_request: AtomicU64::new(1),
             revocations,
+            rdp,
             deadlines,
             reports,
             task,
             queue_task,
         })
+    }
+
+    /// The direct grants the core pushes for the native RDP server
+    /// (ADR-0028), from now on.
+    pub fn subscribe_direct_grants(&self) -> broadcast::Receiver<crate::rdp::DirectGrant> {
+        self.rdp.grants.subscribe()
+    }
+
+    /// The certificate of the native RDP listener, as the core last pushed
+    /// it.
+    pub fn subscribe_listener_certificate(
+        &self,
+    ) -> watch::Receiver<Option<crate::rdp::ListenerCertificate>> {
+        self.rdp.certificate.subscribe()
     }
 
     /// The state the core pushed.
@@ -762,6 +797,7 @@ impl Gateway {
                 account,
                 target_p256_public,
                 rdp,
+                login_session,
                 web,
                 ..
             } => {
@@ -798,6 +834,13 @@ impl Gateway {
                         account: account.clone(),
                         target_host_key,
                         rdp,
+                        login_session: match login_session.as_deref() {
+                            Some(login) => Some(
+                                Uuid::parse(login)
+                                    .ok_or(SessionError::Mismatch("session de connexion"))?,
+                            ),
+                            None => None,
+                        },
                         web,
                     },
                     account,
@@ -1043,10 +1086,45 @@ impl Drop for Gateway {
     }
 }
 
+impl RdpPushes {
+    /// A push of the native RDP server (ADR-0028), handed to its listener.
+    fn apply(&self, message: CoreMessage) {
+        match message {
+            CoreMessage::RdpDirectGrant {
+                account,
+                target,
+                grant,
+                expires_at,
+            } => {
+                tracing::debug!(event = "agent.rdp_direct_grant", %account, %target, expires_at);
+                let _ = self.grants.send(crate::rdp::DirectGrant {
+                    account,
+                    target,
+                    grant: Arc::new(ostena_common::secret::SecretString::from(grant)),
+                    expires_at,
+                });
+            }
+            CoreMessage::RdpListenerCertificate {
+                certificate,
+                not_after,
+            } => {
+                tracing::info!(event = "agent.rdp_listener_certificate", not_after);
+                self.certificate
+                    .send_replace(Some(crate::rdp::ListenerCertificate {
+                        pem: certificate,
+                        not_after,
+                    }));
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Where the dispatch tells what concerns open sessions.
 struct Told {
     revocations: broadcast::Sender<Uuid>,
     deadlines: broadcast::Sender<SessionDeadline>,
+    rdp: RdpPushes,
 }
 
 /// Applies a pushed `ssh_trust` and logs the outcome.
@@ -1160,6 +1238,8 @@ async fn dispatch(
                     let _ = told.deadlines.send(deadline);
                 }
             }
+            message @ (CoreMessage::RdpDirectGrant { .. }
+            | CoreMessage::RdpListenerCertificate { .. }) => told.rdp.apply(message),
             CoreMessage::SessionParams { request_id, .. }
             | CoreMessage::SshGrant { request_id, .. }
             | CoreMessage::SessionRefused { request_id, .. } => {

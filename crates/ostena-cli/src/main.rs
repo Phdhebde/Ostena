@@ -19,6 +19,8 @@ mod core_link;
 mod enroll;
 mod keyset_state;
 mod login;
+#[cfg(all(windows, feature = "rdp"))]
+mod native_rdp;
 mod rdp_secret;
 mod release;
 mod sessions;
@@ -1039,6 +1041,39 @@ enum CaCommand {
         #[command(subcommand)]
         command: ServerCommand,
     },
+    /// The online listener authority (server certificates of the native
+    /// RDP listeners of the agents, ADR-0028).
+    Listener {
+        #[command(subcommand)]
+        command: ListenerCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ListenerCommand {
+    /// Certify the listener authority key with the root (shares on
+    /// standard input).
+    Sign {
+        /// Directory holding the root copy.
+        #[arg(long)]
+        root: PathBuf,
+        /// Public key file from `ostena ca key new`.
+        #[arg(long)]
+        public_key: PathBuf,
+        /// Common name of the listener authority.
+        #[arg(long)]
+        name: String,
+        /// DNS domains under which the listener names must be (name
+        /// constraints); none: any DNS name.
+        #[arg(long = "permit-dns")]
+        permitted: Vec<String>,
+        /// Validity in days.
+        #[arg(long, default_value_t = 365)]
+        days: u32,
+        /// Certificate to create (PEM).
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1509,6 +1544,17 @@ fn run_ca(command: CaCommand) -> ExitCode {
                     out,
                 },
         } => ca::server_sign(&root, &public_key, &names, days, &out),
+        CaCommand::Listener {
+            command:
+                ListenerCommand::Sign {
+                    root,
+                    public_key,
+                    name,
+                    permitted,
+                    days,
+                    out,
+                },
+        } => ca::listener_sign(&root, &public_key, (&name, &permitted), days, &out),
     }
 }
 

@@ -23,9 +23,9 @@ use ostena_common::api::approval::{
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, user_code_from};
 use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView, Protocol};
 use ostena_common::api::web::{
-    AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem, LoginSessionList,
-    MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest, Role,
-    SecondFactorRequest, SecondProof, SessionRequest,
+    AccessChannel, AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem,
+    LoginSessionList, MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest,
+    Role, SecondFactorRequest, SecondProof, SessionRequest,
 };
 use ostena_common::api::webauthn::{
     WebAuthnChallenge, WebAuthnCreation, WebAuthnCredentialItem, WebAuthnCredentialList,
@@ -59,6 +59,10 @@ pub trait Agents: Send + Sync + 'static {
 
     /// The tunnel of `agent`, if it is connected.
     fn tunnel(&self, agent: Uuid) -> Option<Arc<CoreTunnel>>;
+
+    /// Every connected agent of `group` and its tunnel: the grants of the
+    /// direct door are pushed to all of them (ADR-0028).
+    fn group_tunnels(&self, group: Uuid) -> Vec<(Uuid, Arc<CoreTunnel>)>;
 }
 
 /// What the access decisions of the portal need (ADR-0020, § 4).
@@ -180,6 +184,30 @@ fn gateway_refused(code: &'static str) -> WebError {
 
 /// The answer to a refused access: the stable code and its generic label;
 /// the reason goes to the audit chain only.
+/// Pushes a grant of the direct door to every connected agent of its group
+/// (ADR-0028): the native client presents it to whichever listener it
+/// reaches. An agent that misses it (gone, link full) refuses the login
+/// (`RDP-E029`); the user asks again.
+async fn push_direct_grant(agents: &dyn Agents, request: &WebRequest, issued: &access::WebIssued) {
+    let group = Uuid::from_bytes(issued.content.claims.audience.to_bytes());
+    let message = ostena_tunnel::control::CoreMessage::RdpDirectGrant {
+        account: request.account.clone(),
+        target: request.resource.clone(),
+        grant: issued.grant.clone(),
+        expires_at: issued.content.expires_at,
+    };
+    for (agent, tunnel) in agents.group_tunnels(group) {
+        if let Err(e) = tunnel.send(&message).await {
+            tracing::warn!(
+                event = "access.native_push_failed",
+                agent = %agent,
+                jti = %issued.content.jti,
+                "{e}"
+            );
+        }
+    }
+}
+
 fn access_refused(refusal: &Refusal) -> WebError {
     let status = match refusal.code {
         access::NO_AGENT => StatusCode::SERVICE_UNAVAILABLE,
@@ -1036,6 +1064,7 @@ impl WebBackend for PgWebBackend {
                 AccessProtocol::Web => Protocol::Web,
             },
             desktop: request.desktop,
+            channel: request.channel,
             client_address: peer.to_string(),
         };
         let decided = match &self.access {
@@ -1072,11 +1101,20 @@ impl WebBackend for PgWebBackend {
             Ok(issued) => {
                 self.auth.recorder().critical(&[issued.appended]);
                 tracing::info!(
-                    event = "access.web_granted",
+                    event = if request.channel == AccessChannel::RdpDirect {
+                        "access.native_granted"
+                    } else {
+                        "access.web_granted"
+                    },
                     login_session = %session.login_session,
                     jti = %issued.content.jti,
                     agent = %issued.agent,
                 );
+                if request.channel == AccessChannel::RdpDirect
+                    && let Some(web) = &self.access
+                {
+                    push_direct_grant(web.agents.as_ref(), &request_of, &issued).await;
+                }
                 Ok(AccessGrant {
                     grant: issued.grant,
                     resource: request_of.resource,

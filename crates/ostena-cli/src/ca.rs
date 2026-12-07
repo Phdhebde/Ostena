@@ -7,7 +7,7 @@
 //!   three shares of that secret (two rebuild it), and
 //!   writes `root.pem`, `root.name` and `root.key.sealed` to every `--out`
 //!   directory (one per removable medium);
-//! - `issuing sign` and `server sign` certify a public key generated on the
+//! - `issuing sign`, `server sign` and `listener sign` certify a public key generated on the
 //!   core (`key new`) with the root, after reading two shares on
 //!   standard input.
 //!
@@ -327,6 +327,26 @@ pub(crate) fn server_sign(
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let cert = root
             .sign_server(&key, &names, validity(days))
+            .map_err(|e| e.to_string())?;
+        write_certificate(out, &cert)
+    })();
+    result.map_or_else(|e| fail(&e), |()| ExitCode::SUCCESS)
+}
+
+/// `ostena ca listener sign`: the online listener authority (server
+/// certificates of the native RDP listeners, ADR-0028).
+pub(crate) fn listener_sign(
+    root: &Path,
+    public_key: &Path,
+    (name, permitted): (&str, &[String]),
+    days: u32,
+    out: &Path,
+) -> ExitCode {
+    let result = (|| {
+        let key = read_public_key(public_key)?;
+        let root = open_root(root)?;
+        let cert = root
+            .sign_listener(&key, name, permitted, validity(days))
             .map_err(|e| e.to_string())?;
         write_certificate(out, &cert)
     })();

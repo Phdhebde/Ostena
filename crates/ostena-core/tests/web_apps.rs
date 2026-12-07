@@ -133,6 +133,7 @@ fn keys(pki: TestPki, totp: Arc<TotpKey>, transcripts: &Path) -> Keys {
             )
             .unwrap(),
         )),
+        listener: None,
         totp: Some(totp),
         transcripts: Some(Arc::new(
             Transcripts::open(

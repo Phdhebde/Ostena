@@ -71,6 +71,11 @@ pub struct CoreConfig {
     /// Without it, SSH accesses are refused (`ACC-E007`).
     #[serde(default)]
     pub ssh: Option<CoreSshConfig>,
+    /// The native RDP server of the Windows agents (ADR-0028): the listener
+    /// authority that certifies their listeners. Absent, no listener
+    /// certificate is issued and the native listeners do not open.
+    #[serde(default)]
+    pub rdp_native: Option<CoreRdpNativeConfig>,
     /// `ostena login` (ADR-0010, step 1): absent, the login listener is not
     /// started.
     #[serde(default)]
@@ -191,6 +196,26 @@ impl CoreAdminConfig {
             .map(str::trim)
             .filter(|j| j.chars().count() >= MIN_ROLE_CUMULATION_JUSTIFICATION)
     }
+}
+
+/// Default validity of a listener certificate, in days (ADR-0028).
+const fn default_listener_certificate_days() -> u32 {
+    30
+}
+
+/// `[core.rdp_native]`: the listener authority of the core (ADR-0028),
+/// certified by the root at the ceremony (`ostena ca listener sign`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreRdpNativeConfig {
+    /// The listener authority certificate (`listener.pem`).
+    pub listener_certificate: PathBuf,
+    /// Its private key.
+    pub listener_private_key: KeySource,
+    /// Validity of a listener certificate, 1 to 90 days; the agent asks
+    /// again after two thirds.
+    #[serde(default = "default_listener_certificate_days")]
+    pub listener_certificate_days: u32,
 }
 
 /// `[core.ssh]`: the SSH certificate authorities of the core (ADR-0014).
@@ -714,6 +739,12 @@ impl CoreConfig {
         if let Some(login) = &self.login {
             keys.push(("core.login.totp_key", &login.totp_key));
         }
+        if let Some(rdp) = &self.rdp_native {
+            keys.push((
+                "core.rdp_native.listener_private_key",
+                &rdp.listener_private_key,
+            ));
+        }
         if let Some(key) = self
             .identity
             .as_ref()
@@ -1060,10 +1091,36 @@ fn key_rules(core: &CoreConfig, out: &mut Vec<Violation>) {
 
 /// Consistency rules of the core section (`CFG-V008`, `CFG-V012` to
 /// `CFG-V014`, `CFG-V016`).
-pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
+/// Rules of `[core.rdp_native]` (ADR-0028).
+fn rdp_native_rules(rdp: &CoreRdpNativeConfig, out: &mut Vec<Violation>) {
+    path_rule(
+        out,
+        "core.rdp_native.listener_certificate",
+        &rdp.listener_certificate,
+    );
+    if !(1..=90).contains(&rdp.listener_certificate_days) {
+        out.push(Violation::new(
+            Code::CoreBounds,
+            format!(
+                "core.rdp_native.listener_certificate_days = {} : attendu de 1 à 90.",
+                rdp.listener_certificate_days
+            ),
+        ));
+    }
+}
+
+/// The certificate paths of the core and `[core.rdp_native]`.
+fn certificate_rules(core: &CoreConfig, out: &mut Vec<Violation>) {
     path_rule(out, "core.tls_root_ca", &core.tls_root_ca);
     path_rule(out, "core.tls_certificate", &core.tls_certificate);
     path_rule(out, "core.issuing_certificate", &core.issuing_certificate);
+    if let Some(rdp) = &core.rdp_native {
+        rdp_native_rules(rdp, out);
+    }
+}
+
+pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
+    certificate_rules(core, out);
     key_rules(core, out);
     if core.enrollment_listen() == core.tunnel_listen {
         out.push(Violation::new(

@@ -83,6 +83,17 @@ async fn host_names(tx: &mut Tx<'_>, group: Uuid) -> Result<Vec<String>, sqlx::E
     .unwrap_or_default())
 }
 
+/// The DNS names of `group` (`ssh_host_names`): those of the native RDP
+/// listeners of its agents too (ADR-0028).
+///
+/// # Errors
+///
+/// The database error.
+pub async fn group_host_names(pool: &PgPool, group: Uuid) -> Result<Vec<String>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    host_names(&mut tx, group).await
+}
+
 /// The SSH trust of `agent` of `group`: the two authorities and its host
 /// certificate if one is usable; its version changes only with its
 /// content.

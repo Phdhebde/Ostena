@@ -657,6 +657,37 @@ impl AccessProtocol {
     }
 }
 
+/// Where the grant of an access is presented (ADR-0028).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccessChannel {
+    /// The browser gateway (`/api/v1/gateway`), the default.
+    #[default]
+    Web,
+    /// The direct door of the native RDP server of the agents: the grant
+    /// is the password of `account#resource`, pushed to the agents of the
+    /// group.
+    RdpDirect,
+}
+
+impl AccessChannel {
+    /// The name stored and sent, e.g. `rdp-direct`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::RdpDirect => "rdp-direct",
+        }
+    }
+
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the signature of serde's skip_serializing_if"
+    )]
+    const fn is_web(&self) -> bool {
+        matches!(self, Self::Web)
+    }
+}
+
 /// Smallest side of an RDP desktop, pixels ([MS-RDPBCGR] 2.2.1.3.2).
 pub const DESKTOP_MIN: u16 = 200;
 /// Largest side of an RDP desktop, pixels.
@@ -684,9 +715,13 @@ pub struct AccessRequest {
     pub account: String,
     /// The protocol.
     pub protocol: AccessProtocol,
-    /// RDP only, and then required: the size of the desktop.
+    /// RDP only, and then required on the browser gateway: the size of the
+    /// desktop. The native client chooses its own on the direct door.
     #[serde(default)]
     pub desktop: Option<Desktop>,
+    /// Where the grant is presented: the browser gateway by default.
+    #[serde(default, skip_serializing_if = "AccessChannel::is_web")]
+    pub channel: AccessChannel,
 }
 
 impl AccessRequest {
@@ -708,6 +743,18 @@ impl AccessRequest {
                 "account",
                 "1 à 256 octets, sans caractère de contrôle ni espace aux extrémités",
             ));
+        }
+        if request.channel == AccessChannel::RdpDirect {
+            return match (request.protocol, request.desktop) {
+                (AccessProtocol::Rdp, None) => Ok(request),
+                (AccessProtocol::Rdp, Some(_)) => Err(WireError::Field(
+                    "desktop",
+                    "absent sur la porte directe : le client natif choisit son bureau",
+                )),
+                (AccessProtocol::Ssh | AccessProtocol::Web, _) => {
+                    Err(WireError::Field("channel", "rdp-direct : RDP seul"))
+                }
+            };
         }
         match (request.protocol, request.desktop) {
             (AccessProtocol::Rdp, Some(d))
@@ -1026,8 +1073,28 @@ mod tests {
                 height: 720
             })
         );
+        assert_eq!(rdp.channel, AccessChannel::Web);
+        let direct = AccessRequest::parse(
+            br#"{"resource":"win-01","account":"adm","protocol":"rdp","channel":"rdp-direct"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (direct.channel, direct.desktop),
+            (AccessChannel::RdpDirect, None)
+        );
+        let again = serde_json::to_vec(&direct).unwrap();
+        assert_eq!(AccessRequest::parse(&again).unwrap(), direct);
+        assert!(
+            !String::from_utf8(serde_json::to_vec(&rdp).unwrap())
+                .unwrap()
+                .contains("channel")
+        );
         for bad in [
             &br#"{"resource":"srv-01","account":"root"}"#[..],
+            // The direct door: RDP, without a desktop.
+            br#"{"resource":"srv-01","account":"root","protocol":"ssh","channel":"rdp-direct"}"#,
+            br#"{"resource":"srv-01","account":"root","protocol":"rdp","channel":"rdp-direct","desktop":{"width":1280,"height":720}}"#,
+            br#"{"resource":"srv-01","account":"root","protocol":"rdp","channel":"rdp-file"}"#,
             // RDP needs the size of the desktop, within bounds; SSH has none.
             br#"{"resource":"srv-01","account":"root","protocol":"rdp"}"#,
             br#"{"resource":"srv-01","account":"root","protocol":"rdp","desktop":{"width":199,"height":720}}"#,
