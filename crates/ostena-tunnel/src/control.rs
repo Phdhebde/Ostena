@@ -279,6 +279,16 @@ pub enum CoreMessage {
         /// The report.
         report_id: u64,
     },
+    /// The information notice of the persons whose sessions are recorded
+    /// (`[core.notice]`): the agent SSH server sends it as its
+    /// authentication banner (`SSH_MSG_USERAUTH_BANNER`). Pushed at every
+    /// connection, before the SSH trust; the last one received applies.
+    Notice {
+        /// The French text, then the English one if it differs, LF line
+        /// endings, no other control character
+        /// (`ostena_common::config::notice::is_banner`).
+        banner: String,
+    },
 }
 
 /// Most user certificate authorities pushed at once (rotation).
@@ -647,7 +657,19 @@ impl CoreMessage {
                 .map(|_| ())
                 .map_err(|e| invalid(format!("grant : {e}"))),
             Self::LoginRevoked { login_session } => uuid("login_session", login_session),
+            Self::Notice { banner } => notice(banner),
         }
+    }
+}
+
+/// The SSH banner of [`CoreMessage::Notice`].
+fn notice(banner: &str) -> Result<(), TunnelError> {
+    if ostena_common::config::notice::is_banner(banner) {
+        Ok(())
+    } else {
+        Err(invalid(
+            "banner vide, trop long ou avec des caractères de contrôle",
+        ))
     }
 }
 

@@ -708,6 +708,14 @@ async fn bind(listen: &[String]) -> Result<Vec<tokio::net::TcpListener>, (String
 ///
 /// A key cannot be created or read (`SSH-E007`–`SSH-E009`), or an address
 /// cannot be listened on (`AGT-E010`): the agent refuses to start.
+/// The information notice pushed by the core (`[core.notice]`), sent as
+/// the authentication banner; without a gateway, no identity either.
+fn banner(core: &CoreSide) -> watch::Receiver<Option<Arc<str>>> {
+    core.gateway
+        .get()
+        .map_or_else(|| watch::channel(None).1, |g| g.state().subscribe_notice())
+}
+
 pub(crate) async fn start(
     agent: &AgentConfig,
     core: CoreSide,
@@ -757,6 +765,7 @@ pub(crate) async fn start(
         settings,
         sessions.clone(),
         identity.clone(),
+        banner(&core),
         target,
         Arc::new(authorizer),
     );

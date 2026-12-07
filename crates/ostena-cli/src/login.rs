@@ -69,7 +69,9 @@ const SSH_CONFIG: &str = "ssh_config";
 const SSH_HOSTS: &str = "ssh_hosts";
 
 mod hosts;
+mod name_hmac;
 pub(crate) use hosts::config_ssh;
+pub(crate) use name_hmac::name_hmac;
 
 /// Why `ostena login` or `ostena logout` fails. Codes are stable.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

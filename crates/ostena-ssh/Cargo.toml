@@ -81,6 +81,10 @@ required-features = ["russh"]
 name = "web"
 required-features = ["russh"]
 
+[[test]]
+name = "banner"
+required-features = ["russh"]
+
 [[bench]]
 name = "relay"
 harness = false
