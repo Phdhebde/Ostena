@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use crate::MAX_MESSAGE;
+use crate::{MAX_LIMIT, MAX_MESSAGE};
 
 /// Largest frame header: two bytes, a 64-bit length and the mask key.
 pub const MAX_HEADER: usize = 14;
@@ -140,7 +140,7 @@ impl fmt::Display for WsError {
             Self::ControlLength => f.write_str("trame de contrôle de plus de 125 octets"),
             Self::ControlFragmented => f.write_str("trame de contrôle fragmentée"),
             Self::Length => f.write_str("longueur mal encodée"),
-            Self::TooBig => write!(f, "message de plus de {MAX_MESSAGE} octets"),
+            Self::TooBig => f.write_str("message au-delà de la borne"),
             Self::Continuation => f.write_str("suite sans message commencé"),
             Self::Interrupted => f.write_str("nouveau message avant la fin du précédent"),
             Self::CloseBody => f.write_str("corps de fermeture invalide"),
@@ -258,10 +258,10 @@ impl Default for Parser {
 
 impl Parser {
     /// A parser that accepts messages of at most `max` bytes (capped at
-    /// [`MAX_MESSAGE`]).
+    /// [`MAX_LIMIT`]; the default is [`MAX_MESSAGE`]).
     pub fn new(max: usize) -> Self {
         Self {
-            max: max.min(MAX_MESSAGE),
+            max: max.min(MAX_LIMIT),
             message: Vec::new(),
             fragmented: false,
             control: [0; MAX_CONTROL],
@@ -272,6 +272,15 @@ impl Parser {
     /// Whether a close frame was received.
     pub fn closed(&self) -> bool {
         self.closed
+    }
+
+    /// Overwrites the reassembly buffer with zeros, for a caller whose last
+    /// message carried a credential (the cookie of the RD Gateway).
+    pub fn wipe(&mut self) {
+        self.message.fill(0);
+        // Keeps the writes from being optimised away.
+        std::hint::black_box(&self.message);
+        self.message.clear();
     }
 
     /// Reads one frame from the start of `input`. Returns the bytes used
