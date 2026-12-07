@@ -43,6 +43,7 @@ use crate::error::CoreError;
 use crate::forwarding::Forwarder;
 use crate::grant_keys::GrantAuthority;
 use crate::identity::Directories;
+use crate::name_mac::NameMac;
 use crate::policy::Policies;
 use crate::ssh_ca::SshAuthorities;
 use crate::store::{CHANNEL, Notice, PgStore, agent_event, truncate};
@@ -99,6 +100,9 @@ pub struct Keys {
     /// The transcript directory and the command key, with `[core.ssh]`
     /// (ADR-0016): no SSH without them.
     pub transcripts: Option<Arc<Transcripts>>,
+    /// The keyed hash of unknown login names, under the same key as the
+    /// commands, with `[core.ssh]` (ADR-0016, amendment of 2026-12-07).
+    pub name_mac: Option<Arc<NameMac>>,
     /// The LDAPS identity sources of `[core.identity]` (ADR-0021).
     pub directories: Option<Arc<Directories>>,
     /// The key that signs the SAML requests, if
@@ -120,26 +124,32 @@ fn read(path: &Path) -> Result<Vec<u8>, CoreError> {
 
 /// Reads a private key: a plain file (`CFG-P012`), or a systemd credential
 /// from `credentials` (`$CREDENTIALS_DIRECTORY`).
+/// The transcripts and the keyed hash of the unknown login names, both
+/// under the command key, if `[core.ssh]` is set.
+type CommandKey = (Option<Arc<Transcripts>>, Option<Arc<NameMac>>);
+
 /// The transcript directory and the command key of `[core.ssh]`
-/// (ADR-0016): no SSH without them.
+/// (ADR-0016): no SSH without them. The same key hashes the unknown login
+/// names, under its own domain (amendment of 2026-12-07).
 fn load_transcripts(
     config: &CoreConfig,
     credentials: Option<&Path>,
-) -> Result<Option<Arc<Transcripts>>, CoreError> {
+) -> Result<CommandKey, CoreError> {
     let Some(ssh) = &config.ssh else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let field = "core.ssh.command_mac_key";
-    let mac = HmacKey::new(&read_key(field, &ssh.command_mac_key, credentials)?).map_err(|e| {
-        CoreError::Keys(format!(
-            "{field} : {e} (32 octets aléatoires attendus : ostena ca key new-mac)"
-        ))
-    })?;
-    Ok(Some(Arc::new(Transcripts::open(
-        &ssh.transcripts_dir,
-        mac,
-        config.audit.worm,
-    )?)))
+    let bytes = read_key(field, &ssh.command_mac_key, credentials)?;
+    let mac = |bytes| {
+        HmacKey::new(bytes).map_err(|e| {
+            CoreError::Keys(format!(
+                "{field} : {e} (32 octets aléatoires attendus : ostena ca key new-mac)"
+            ))
+        })
+    };
+    let names = Arc::new(NameMac::new(mac(&bytes)?));
+    let transcripts = Transcripts::open(&ssh.transcripts_dir, mac(&bytes)?, config.audit.worm)?;
+    Ok((Some(Arc::new(transcripts)), Some(names)))
 }
 
 pub(crate) fn read_key(
@@ -195,16 +205,11 @@ impl Keys {
                     &format!("{e} (la clé n'est pas celle du certificat ?)"),
                 )
             })?;
-        let audit = ostena_crypto::pki::signing_key_from_pem(&read_key(
-            "core.audit.signing_key",
-            &config.audit.signing_key,
-            credentials,
-        )?)
-        .map_err(|e| keys("core.audit.signing_key", &e))?;
         let signing = |field: &str, source: &KeySource| -> Result<SigningKey, CoreError> {
             ostena_crypto::pki::signing_key_from_pem(&read_key(field, source, credentials)?)
                 .map_err(|e| keys(field, &e))
         };
+        let audit = signing("core.audit.signing_key", &config.audit.signing_key)?;
         let grant = signing("core.grant_signing_key", &config.grant_signing_key)?;
         let ssh = match &config.ssh {
             Some(ssh) => Some(SshAuthorities::new(
@@ -220,7 +225,7 @@ impl Keys {
             .and_then(|i| i.saml_signing_key.as_ref())
             .map(|source| signing("core.identity.saml_signing_key", source))
             .transpose()?;
-        let transcripts = load_transcripts(config, credentials)?;
+        let (transcripts, name_mac) = load_transcripts(config, credentials)?;
         // One key, one use, whatever the files (CFG-V016 compares sources).
         let issuing_public = SigningKey::from_pkcs8(&issuing_key)
             .map_err(|e| keys("core.issuing_private_key", &e))?
@@ -270,6 +275,7 @@ impl Keys {
             ssh: ssh.map(Arc::new),
             totp,
             transcripts,
+            name_mac,
             directories,
             saml: saml.map(Arc::new),
         })
@@ -624,7 +630,9 @@ async fn start_login(
     let Some(settings) = &config.login else {
         return Ok((None, None));
     };
-    let (Some(ssh), Some(totp)) = (keys.ssh.clone(), keys.totp.clone()) else {
+    let (Some(ssh), Some(totp), Some(name_mac)) =
+        (keys.ssh.clone(), keys.totp.clone(), keys.name_mac.clone())
+    else {
         return Err(CoreError::Startup(
             "[core.login] exige [core.ssh] et core.login.totp_key".into(),
         ));
@@ -632,7 +640,8 @@ async fn start_login(
     let tls = tls::server_config(&keys.server, ClientAuth::None, &[b"http/1.1"])
         .map_err(|e| CoreError::Startup(e.to_string()))?;
     let mut authenticator =
-        PgAuthenticator::new(store.pool().clone(), recorder.clone(), ssh, totp, settings);
+        PgAuthenticator::new(store.pool().clone(), recorder.clone(), ssh, totp, settings)
+            .with_name_mac(name_mac);
     if let Some(identity) = identity {
         authenticator = authenticator.with_identity(identity);
     }
