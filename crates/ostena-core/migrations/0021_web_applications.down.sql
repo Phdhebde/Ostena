@@ -16,17 +16,29 @@ ALTER TABLE access_grant
     DROP CONSTRAINT access_grant_rights_check,
     ADD CONSTRAINT access_grant_rights_check CHECK (rights >= 0 AND rights < 1024);
 
-UPDATE access_right
-    SET functions = ARRAY(SELECT f FROM unnest(functions) f
-                          WHERE f NOT IN ('upload', 'download', 'write'))
-    WHERE functions && ARRAY['upload', 'download', 'write']::text[];
-DELETE FROM access_rule
-    WHERE effect = 'deny_functions'
-      AND functions <@ ARRAY['upload', 'download', 'write']::text[];
-UPDATE access_rule
-    SET functions = ARRAY(SELECT f FROM unnest(functions) f
-                          WHERE f NOT IN ('upload', 'download', 'write'))
-    WHERE functions && ARRAY['upload', 'download', 'write']::text[];
+-- Only when there are some: the statement triggers would raise the version
+-- of the policy even for no row.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM access_right
+               WHERE functions && ARRAY['upload', 'download', 'write']::text[]) THEN
+        UPDATE access_right
+            SET functions = ARRAY(SELECT f FROM unnest(functions) f
+                                  WHERE f NOT IN ('upload', 'download', 'write'))
+            WHERE functions && ARRAY['upload', 'download', 'write']::text[];
+    END IF;
+    IF EXISTS (SELECT 1 FROM access_rule
+               WHERE functions && ARRAY['upload', 'download', 'write']::text[]) THEN
+        DELETE FROM access_rule
+            WHERE effect = 'deny_functions'
+              AND functions <@ ARRAY['upload', 'download', 'write']::text[];
+        UPDATE access_rule
+            SET functions = ARRAY(SELECT f FROM unnest(functions) f
+                                  WHERE f NOT IN ('upload', 'download', 'write'))
+            WHERE functions && ARRAY['upload', 'download', 'write']::text[];
+    END IF;
+END;
+$$;
 ALTER TABLE access_right
     DROP CONSTRAINT access_right_functions_check,
     ADD CONSTRAINT access_right_functions_check
