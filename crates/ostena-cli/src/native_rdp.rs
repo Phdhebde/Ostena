@@ -2,14 +2,9 @@
 //! (ADR-0028): the administrator's own client (`mstsc`, `xfreerdp`) with
 //! the grant of the portal as password.
 //!
-//! - **Listener certificate.** The listener key (ECDSA P-256) is created at
-//!   the first start, private file `rdp_listener_key` of the state
-//!   directory. It is sent with the names of `[agent.rdp_native]` and its
-//!   proof of possession (bound to the tunnel certificate) on every
-//!   connection to the core, and again at two thirds of the validity of the
-//!   certificate; the core answers with the certificate of its listener
-//!   authority. Before the first certificate, a connection is closed at
-//!   once (nothing to present).
+//! - **Listener certificate.** Shared with the native VNC listener
+//!   ([`crate::listener_cert`]): before the first certificate, a connection
+//!   is closed at once (nothing to present).
 //! - **Pending grants.** The grants of the direct door pushed by the core
 //!   wait in memory ([`PendingGrants`]) until their end of validity, one per
 //!   pair `(account, target)`; nothing is written on disk.
@@ -36,8 +31,7 @@ use std::time::{Duration, Instant};
 
 use ostena_common::config::AgentConfig;
 use ostena_common::config::agent::AgentRdpNativeConfig;
-use ostena_common::secret::{SecretBytes, SecretString};
-use ostena_crypto::p256::SigningKey;
+use ostena_common::secret::SecretString;
 use ostena_crypto::tls::Identity;
 use ostena_crypto::tls::native::{NativeVersions, listener_public_key, native_listener_config};
 use ostena_grant::{Binding, FileReplayStore};
@@ -48,60 +42,24 @@ use ostena_rdp::server::admission::{Admission, AdmissionBounds};
 use ostena_rdp::server::login::{self, DirectLogin};
 use ostena_rdp::server::pending::{MAX_TTL, PendingGrants};
 use ostena_tunnel::gateway::{Gateway, Session};
-use ostena_tunnel::link::AgentLink;
-use ostena_tunnel::rdp::{DirectGrant, ListenerCertificate};
+use ostena_tunnel::rdp::DirectGrant;
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
+use crate::listener_cert::Certified;
 use crate::web_rdp::WebRdp;
 
 /// `AGT-E018`: the native RDP listener cannot be used.
 pub(crate) const NATIVE_UNUSABLE: &str = "AGT-E018";
-/// File of the listener key, in the state directory.
-const LISTENER_KEY: &str = "rdp_listener_key";
-/// Delay before the listener key is sent again when no certificate came.
-const CERTIFICATE_RETRY: Duration = Duration::from_secs(300);
-
-fn unix_now() -> u64 {
-    ostena_grant::unix_now()
-}
-
-/// Reads the listener key, created at the first start (private file).
-fn listener_key(agent: &AgentConfig) -> Result<(SigningKey, SecretBytes), String> {
-    let path = agent.state_dir().join(LISTENER_KEY);
-    if !path.exists() {
-        let (_, pkcs8) = SigningKey::generate().map_err(|e| e.to_string())?;
-        let pem = ostena_crypto::pki::pem_private_key(&pkcs8);
-        // SECRET-EXPOSURE: written once, to a file created with its final rights.
-        #[expect(clippy::disallowed_methods)]
-        ostena_platform::private_file::create(
-            &path,
-            pem.expose_secret(),
-            ostena_platform::private_file::Reader::CurrentProcess,
-        )
-        .map_err(|e| format!("{} : {e}", path.display()))?;
-        tracing::info!(event = "agent.rdp_listener_key_created", path = %path.display());
-    }
-    let unreadable = |e: &dyn std::fmt::Display| format!("{} : {e}", path.display());
-    let pem = SecretBytes::from(std::fs::read(&path).map_err(|e| unreadable(&e))?);
-    let pkcs8 = ostena_crypto::pki::pkcs8_from_pem(&pem).map_err(|e| unreadable(&e))?;
-    let key = SigningKey::from_pkcs8(&pkcs8).map_err(|e| unreadable(&e))?;
-    Ok((key, pem))
-}
-
-/// The settings of the listeners for `certificate`, `None` if it cannot
-/// be used with the key.
+/// The settings of the listeners for the certified `identity`.
 fn settings(
-    certificate: &ListenerCertificate,
-    key_pem: &SecretBytes,
+    identity: &Identity,
     versions: NativeVersions,
     login_grace: Duration,
 ) -> Result<Arc<ListenerSettings>, String> {
-    let identity =
-        Identity::from_pem(certificate.pem.as_bytes(), key_pem).map_err(|e| e.to_string())?;
-    let public_key = listener_public_key(&identity).ok_or("clé publique illisible")?;
-    let tls = native_listener_config(&identity, versions).map_err(|e| e.to_string())?;
+    let public_key = listener_public_key(identity).ok_or("clé publique illisible")?;
+    let tls = native_listener_config(identity, versions).map_err(|e| e.to_string())?;
     Ok(Arc::new(ListenerSettings {
         tls,
         public_key,
@@ -109,84 +67,29 @@ fn settings(
     }))
 }
 
-/// When to ask again: at two thirds of the validity left.
-fn renewal_at(not_after: u64, now: u64) -> u64 {
-    now + not_after.saturating_sub(now) * 2 / 3
-}
-
-/// Sends the listener key on every connection to the core and at two
-/// thirds of the validity of its certificate; builds the settings of the
-/// listeners from each certificate received.
+/// Builds the settings of the listeners from each certified identity.
 fn follow_certificate(
-    link: Arc<AgentLink>,
-    mut certificates: watch::Receiver<Option<ListenerCertificate>>,
-    (key, key_pem): (SigningKey, SecretBytes),
-    names: Vec<String>,
+    mut certified: Certified,
     (versions, login_grace): (NativeVersions, Duration),
     out: watch::Sender<Option<Arc<ListenerSettings>>>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let mut connected = link.subscribe_connected();
-        let mut next = 0u64;
         loop {
-            let connection = *connected.borrow_and_update();
-            if let Some(connection) = connection
-                && unix_now() >= next
-            {
-                let sent = match ostena_tunnel::rdp::listener_key_message(
-                    &key,
-                    &names,
-                    &connection.certificate_sha256,
-                ) {
-                    Ok(message) => link.send(&message).await,
-                    Err(e) => Err(e),
-                };
-                match sent {
-                    Ok(()) => {
-                        tracing::info!(event = "agent.rdp_listener_key_sent", names = ?names);
+            let identity = certified.borrow_and_update().clone();
+            if let Some(identity) = identity {
+                match settings(&identity, versions, login_grace) {
+                    Ok(settings) => {
+                        out.send_replace(Some(settings));
                     }
                     Err(e) => tracing::warn!(
-                        event = "agent.rdp_listener_key_unsent",
-                        code = e.code(),
-                        "clé d'écoute RDP non transmise au core : {e}"
+                        event = "agent.rdp_listener_certificate_refused",
+                        code = NATIVE_UNUSABLE,
+                        "certificat d'écoute RDP inutilisable : {e}"
                     ),
                 }
-                next = unix_now() + CERTIFICATE_RETRY.as_secs();
             }
-            let wait = Duration::from_secs(next.saturating_sub(unix_now()).clamp(1, 3600));
-            tokio::select! {
-                changed = connected.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    // A new connection: a new tunnel certificate to bind.
-                    next = 0;
-                }
-                changed = certificates.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    let Some(certificate) = certificates.borrow_and_update().clone() else {
-                        continue;
-                    };
-                    match settings(&certificate, &key_pem, versions, login_grace) {
-                        Ok(settings) => {
-                            tracing::info!(
-                                event = "agent.rdp_listener_certified",
-                                not_after = certificate.not_after,
-                                "certificat d'écoute RDP en place"
-                            );
-                            out.send_replace(Some(settings));
-                            next = renewal_at(certificate.not_after, unix_now());
-                        }
-                        Err(e) => tracing::warn!(
-                            event = "agent.rdp_listener_certificate_refused",
-                            code = NATIVE_UNUSABLE,
-                            "certificat d'écoute RDP inutilisable : {e}"
-                        ),
-                    }
-                }
-                () = tokio::time::sleep(wait) => {}
+            if certified.changed().await.is_err() {
+                return;
             }
         }
     })
@@ -441,13 +344,14 @@ async fn bind(listen: &[String]) -> Result<Vec<TcpListener>, String> {
 ///
 /// # Errors
 ///
-/// `AGT-E018`: no `[agent.rdp]`, no link to the core, listener key
-/// unreadable, address that cannot be bound.
+/// `AGT-E018`: no `[agent.rdp]`, no link to the core, no listener
+/// certificate followed, address that cannot be bound.
 pub(crate) async fn start(
     agent: &AgentConfig,
     rdp: Option<&WebRdp>,
     gateway: Arc<OnceLock<Gateway>>,
     journal: Arc<FileReplayStore>,
+    certified: Option<Certified>,
 ) -> Result<Option<NativeRdp>, String> {
     let Some(native) = &agent.rdp_native else {
         return Ok(None);
@@ -457,19 +361,13 @@ pub(crate) async fn start(
     let core = gateway
         .get()
         .ok_or_else(|| failed("[agent.rdp_native] demande le lien avec le core".into()))?;
-    let key = listener_key(agent).map_err(failed)?;
+    let certified = certified
+        .ok_or_else(|| failed("[agent.rdp_native] sans certificat d'écoute suivi".into()))?;
     let bound = bind(&native.listen).await.map_err(failed)?;
     let (settings_tx, settings) = watch::channel(None);
     let pending = Arc::new(PendingGrants::new());
     let mut tasks = vec![
-        follow_certificate(
-            core.link().clone(),
-            core.subscribe_listener_certificate(),
-            key,
-            native.names.clone(),
-            options(native),
-            settings_tx,
-        ),
+        follow_certificate(certified, options(native), settings_tx),
         follow_grants(core.subscribe_direct_grants(), pending.clone()),
     ];
     let listener = Arc::new(Listener {
@@ -532,14 +430,5 @@ async fn follow_revocations(
             }
             Err(broadcast::error::RecvError::Closed) => return,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_listener_key_is_sent_again_at_two_thirds() {
-        assert_eq!(super::renewal_at(3_000 + 1_000, 1_000), 3_000);
-        assert_eq!(super::renewal_at(500, 1_000), 1_000);
     }
 }

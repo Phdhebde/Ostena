@@ -18,9 +18,13 @@ mod core_inventory;
 mod core_link;
 mod enroll;
 mod keyset_state;
+#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+mod listener_cert;
 mod login;
 #[cfg(all(windows, feature = "rdp"))]
 mod native_rdp;
+#[cfg(feature = "vnc")]
+mod native_vnc;
 mod rdp_secret;
 mod release;
 mod sessions;

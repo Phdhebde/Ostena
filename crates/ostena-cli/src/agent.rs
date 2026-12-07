@@ -454,14 +454,12 @@ fn binary_serves(agent: &AgentConfig) -> bool {
         );
         return false;
     }
-    if agent.vnc.is_some() || agent.vnc_native.is_some() {
-        // The VNC driver is not wired into the agent yet (ADR-0029, PR 6b,
-        // second part).
+    if cfg!(not(feature = "vnc")) && (agent.vnc.is_some() || agent.vnc_native.is_some()) {
         tracing::error!(
             event = "agent.config_refused",
             code = "AGT-E019",
-            "[AGT-E019] [agent.vnc] ou [agent.vnc_native] présent, mais cette version de \
-             l'agent ne sert pas encore VNC (ADR-0029) : retirez les sections"
+            "[AGT-E019] [agent.vnc] ou [agent.vnc_native] présent, mais ce binaire est construit \
+             sans VNC (mesure d'empreinte seulement) : utilisez le binaire de release"
         );
         return false;
     }
@@ -474,6 +472,40 @@ fn binary_serves(agent: &AgentConfig) -> bool {
         return false;
     }
     true
+}
+
+/// Follows the certificate of the native listeners when one is
+/// configured (`[agent.rdp_native]` on Windows, `[agent.vnc_native]`).
+///
+/// # Errors
+///
+/// No link to the core, listener key unreadable.
+#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+fn native_listener_certificate(
+    agent: &AgentConfig,
+    info: &control::AgentInfo,
+) -> Result<Option<(crate::listener_cert::Certified, tokio::task::JoinHandle<()>)>, String> {
+    let names = crate::listener_cert::names(agent);
+    if names.is_empty() {
+        return Ok(None);
+    }
+    let unusable = if agent.vnc_native.is_some() {
+        "AGT-E019"
+    } else {
+        "AGT-E018"
+    };
+    let core = info
+        .gateway
+        .get()
+        .ok_or_else(|| format!("[{unusable}] l'écoute native demande le lien avec le core"))?;
+    let key = crate::listener_cert::listener_key(agent).map_err(|e| format!("[{unusable}] {e}"))?;
+    Ok(Some(crate::listener_cert::follow(
+        core.link().clone(),
+        core.subscribe_listener_certificate(),
+        key,
+        names,
+        unusable,
+    )))
 }
 
 /// The agent itself. Returns the process exit code.
@@ -739,8 +771,8 @@ async fn serve_until_stopped(
         crate::ssh::SshService::sessions_manager,
     );
     // The deadlines of the core (ADR-0031): followed by the SSH server for
-    // its manager; here when RDP has a manager of its own.
-    #[cfg(all(windows, feature = "rdp"))]
+    // its manager; here when RDP or VNC has a manager of its own.
+    #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
     if ssh.is_none()
         && let Some(gateway) = info.gateway.get()
     {
@@ -764,22 +796,63 @@ async fn serve_until_stopped(
             return false;
         }
     };
+    // The certificate of the native listeners, RDP and VNC (ADR-0028,
+    // ADR-0029): one key, one certificate, the names of both.
+    #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+    let (certified, listener_cert) = match native_listener_certificate(agent, &info) {
+        Ok(followed) => followed.unzip(),
+        Err(e) => {
+            tracing::error!(event = "agent.native_listener_unavailable", "{e}");
+            refresher.abort();
+            if let Some(link) = info.link.get() {
+                link.stop().await;
+            }
+            return false;
+        }
+    };
     // The native RDP server (ADR-0028), on the sessions of the portal.
     #[cfg(all(windows, feature = "rdp"))]
-    let native =
-        match crate::native_rdp::start(agent, rdp.as_ref(), info.gateway.clone(), journal.clone())
-            .await
-        {
-            Ok(native) => native,
-            Err(e) => {
-                tracing::error!(event = "agent.rdp_native_unavailable", "{e}");
-                refresher.abort();
-                if let Some(link) = info.link.get() {
-                    link.stop().await;
-                }
-                return false;
+    let native = match crate::native_rdp::start(
+        agent,
+        rdp.as_ref(),
+        info.gateway.clone(),
+        journal.clone(),
+        certified.clone(),
+    )
+    .await
+    {
+        Ok(native) => native,
+        Err(e) => {
+            tracing::error!(event = "agent.rdp_native_unavailable", "{e}");
+            refresher.abort();
+            if let Some(link) = info.link.get() {
+                link.stop().await;
             }
-        };
+            return false;
+        }
+    };
+    // The native VNC listener (ADR-0029), on the shared manager.
+    #[cfg(feature = "vnc")]
+    let native_vnc = match crate::native_vnc::start(
+        agent,
+        mode,
+        info.gateway.clone(),
+        journal.clone(),
+        shared_sessions.clone(),
+        certified,
+    )
+    .await
+    {
+        Ok(native) => native,
+        Err(e) => {
+            tracing::error!(event = "agent.vnc_native_unavailable", "{e}");
+            refresher.abort();
+            if let Some(link) = info.link.get() {
+                link.stop().await;
+            }
+            return false;
+        }
+    };
     #[cfg(feature = "web")]
     let web =
         match crate::web_apps::WebApps::start(agent, info.gateway.clone(), shared_sessions.clone())
@@ -841,6 +914,13 @@ async fn serve_until_stopped(
     // No new native RDP connection once the stop is asked.
     #[cfg(all(windows, feature = "rdp"))]
     drop(native);
+    // Nor native VNC connection.
+    #[cfg(feature = "vnc")]
+    drop(native_vnc);
+    #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+    if let Some(task) = listener_cert {
+        task.abort();
+    }
     // One grace for every session, SSH or not: both stop at once, and the
     // SSH reports are sent before the link closes.
     #[cfg(feature = "ssh")]
