@@ -110,6 +110,19 @@ pub struct Keys {
     pub saml: Option<Arc<SigningKey>>,
 }
 
+/// Writes `core.started`, with the version and the tunnel address.
+async fn write_started(store: &PgStore, tunnel_addr: SocketAddr) -> Result<(), CoreError> {
+    write_granting(
+        store,
+        vec![
+            core_event(EventKind::CoreStarted)
+                .text(field::VERSION, env!("CARGO_PKG_VERSION"))
+                .text(field::PEER_ADDR, tunnel_addr.to_string()),
+        ],
+    )
+    .await
+}
+
 impl std::fmt::Debug for Keys {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Keys")
@@ -599,6 +612,18 @@ fn identity_of(
     )))
 }
 
+/// The purge past the retention periods (ADR-0033).
+fn retention(shared: &Shared, config: &CoreConfig) -> JoinHandle<()> {
+    Arc::new(crate::retention::Retention::new(
+        shared.store.pool().clone(),
+        shared.recorder.clone(),
+        shared.transcripts.clone(),
+        config.retention(),
+        Arc::new(SystemClock),
+    ))
+    .spawn()
+}
+
 /// The background tasks of a started core.
 fn background(
     listener: &Arc<CoreListener>,
@@ -841,15 +866,7 @@ impl RunningCore {
             stream_refusals: rate::Limiter::new(rate::STREAM_REFUSALS),
             banner: info.notice.banner(),
         });
-        write_granting(
-            &shared.store,
-            vec![
-                core_event(EventKind::CoreStarted)
-                    .text(field::VERSION, env!("CARGO_PKG_VERSION"))
-                    .text(field::PEER_ADDR, tunnel_addr.to_string()),
-            ],
-        )
-        .await?;
+        write_started(&shared.store, tunnel_addr).await?;
         let identity = identity_of(keys, &shared.store, &recorder);
         let (login, web) = start_login(
             config,
@@ -866,6 +883,7 @@ impl RunningCore {
         let exporting = exports.spawn(shared.store.pool(), &recorder);
         let writer = tokio::spawn(audit::run_writer(shared.store.pool().clone(), recorder));
         let mut tasks = background(&listener, notices, &shared, &signer, identity.as_ref());
+        tasks.push(retention(&shared, config));
         tasks.extend(exporting);
         tracing::info!(
             event = "core.started",

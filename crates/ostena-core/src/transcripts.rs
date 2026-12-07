@@ -378,6 +378,41 @@ impl Transcripts {
         Ok(Served::Bytes(bytes))
     }
 
+    /// Removes the sealed file of `session` from the write-once storage
+    /// (ADR-0033), once its `recording.purged` record is written: its
+    /// attribute is cleared first (`CAP_LINUX_IMMUTABLE`, as for the
+    /// seal), then the file is removed and the directory synced. A file
+    /// already gone is not an error.
+    ///
+    /// # Errors
+    ///
+    /// The attribute cannot be cleared or the file removed.
+    pub fn remove(&self, session: Uuid, format: Format) -> std::io::Result<()> {
+        let path = self.path(session, format);
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        // Read even without `worm`: a file sealed before the setting changed
+        // keeps its attribute.
+        match worm::protection(&file) {
+            Ok(Protection::None) => {}
+            Ok(_) => worm::protect(&file, Protection::None)?,
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported && !self.worm => {}
+            Err(e) => return Err(e),
+        }
+        drop(file);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        #[cfg(unix)]
+        File::open(&self.dir)?.sync_all()?;
+        Ok(())
+    }
+
     /// The keyed hash of the command of `session`.
     pub fn command_tag(&self, session: Uuid, command: &[u8]) -> [u8; 32] {
         self.mac.tag(&[EXEC_DOMAIN, &session.to_bytes(), command])

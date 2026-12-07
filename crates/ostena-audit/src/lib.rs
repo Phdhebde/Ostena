@@ -43,7 +43,8 @@ pub use record::{
     record_hash,
 };
 pub use verify::{
-    Finding, Options, Report, Severity, SshSession, TranscriptSeal, Verifier, verify_export,
+    Finding, Options, Report, Severity, SshSession, TranscriptPurge, TranscriptSeal, Verifier,
+    verify_export,
 };
 
 /// Current time in Unix milliseconds.

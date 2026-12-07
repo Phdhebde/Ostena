@@ -25,6 +25,7 @@ pub mod name_mac;
 pub mod policy;
 pub mod pushes;
 pub mod rate;
+pub mod retention;
 pub mod roles;
 pub mod schema;
 pub mod server;
