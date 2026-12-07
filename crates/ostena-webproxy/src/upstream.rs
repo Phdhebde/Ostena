@@ -42,8 +42,11 @@ pub trait Pinning: Send + Sync + 'static {
     /// # Errors
     ///
     /// A [`Denial`] of code [`Code::Scope`].
-    fn pin(&self, host: &str, port: u16)
-    -> impl Future<Output = Result<PinnedTarget, Denial>> + Send;
+    fn pin(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> impl Future<Output = Result<PinnedTarget, Denial>> + Send;
 }
 
 impl<R: Resolver + Send + Sync + 'static> Pinning for Scope<R> {
@@ -108,10 +111,7 @@ impl Upstream {
     }
 
     /// An idle connection ready to send, or a new one.
-    pub(crate) async fn sender<P: Pinning>(
-        self: &Arc<Self>,
-        scope: &P,
-    ) -> Result<Sender, Denial> {
+    pub(crate) async fn sender<P: Pinning>(self: &Arc<Self>, scope: &P) -> Result<Sender, Denial> {
         loop {
             let candidate = self
                 .idle

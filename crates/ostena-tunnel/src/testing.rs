@@ -974,17 +974,7 @@ impl TestCore {
         &self,
         grant: &str,
     ) -> Result<(crate::browser::Answer, Channel), TunnelError> {
-        let tunnel = self
-            .state
-            .tunnels
-            .lock()
-            .ok()
-            .and_then(|t| {
-                t.iter()
-                    .find(|(_, t)| !t.is_closed())
-                    .map(|(_, t)| t.clone())
-            })
-            .ok_or_else(|| TunnelError::ConnectionLost("aucun agent connecté".into()))?;
+        let tunnel = self.open_tunnel()?;
         let session = Uuid::random().map_err(|e| TunnelError::Config(e.to_string()))?;
         let mut channel = tunnel
             .open_channel(session, StreamClass::Interactive)
@@ -996,6 +986,33 @@ impl TestCore {
             .map_err(|e| TunnelError::ConnectionLost(e.to_string()))?;
         let answer = crate::browser::read_answer(&mut channel.recv).await?;
         Ok((answer, channel))
+    }
+
+    /// The first open tunnel.
+    fn open_tunnel(&self) -> Result<Arc<CoreTunnel>, TunnelError> {
+        self.state
+            .tunnels
+            .lock()
+            .ok()
+            .and_then(|t| {
+                t.iter()
+                    .find(|(_, t)| !t.is_closed())
+                    .map(|(_, t)| t.clone())
+            })
+            .ok_or_else(|| TunnelError::ConnectionLost("aucun agent connecté".into()))
+    }
+
+    /// Opens a request stream of the web session `session` (ADR-0030) on
+    /// the first open tunnel, as the core does for each connection of the
+    /// browser to a public host.
+    ///
+    /// # Errors
+    ///
+    /// No open tunnel, or the stream fails.
+    pub async fn open_transfer(&self, session: Uuid) -> Result<Channel, TunnelError> {
+        self.open_tunnel()?
+            .open_channel(session, StreamClass::Transfer)
+            .await
     }
 
     /// Sends `message` to every connected agent; returns how many.
