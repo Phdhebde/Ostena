@@ -107,6 +107,7 @@ impl PgWebBackend {
                             },
                             max_session_secs: e.max_session_secs,
                             valid_until: e.valid_until,
+                            window_closed: e.window_closed,
                         }
                     })
                     .collect();
@@ -177,7 +178,7 @@ impl PgWebBackend {
         let rows = sqlx::query!(
             r#"SELECT s.id::text AS "id!", r.name AS resource, g.account, g.protocol,
                       g.channel, s.opened_at, s.closed_at, s.close_reason,
-                      t.state AS "recording?"
+                      CASE WHEN t.purged_at IS NULL THEN t.state END AS "recording?"
                FROM access_session s
                JOIN access_grant g ON g.jti = s.jti
                JOIN login_session l ON l.id = g.login_session_id
@@ -238,7 +239,8 @@ impl PgWebBackend {
                JOIN access_session s ON s.id = t.session_id
                JOIN access_grant g ON g.jti = s.jti
                JOIN login_session l ON l.id = g.login_session_id
-               WHERE t.session_id = $1::text::uuid AND t.state IN ('sealed', 'incomplete')"#,
+               WHERE t.session_id = $1::text::uuid AND t.state IN ('sealed', 'incomplete')
+                 AND t.purged_at IS NULL"#,
             id.to_string(),
         )
         .fetch_optional(self.auth.pool())
@@ -358,7 +360,7 @@ pub(super) const MAX_SERVED_RECORDING: u64 = 256 << 20;
 
 /// A refusal of a change of the inventory: the code of the core, never its
 /// message (the portal translates the code).
-fn inventory_refused(e: &CoreError) -> WebError {
+pub(super) fn inventory_refused(e: &CoreError) -> WebError {
     let status = match e {
         CoreError::Invalid(_) => StatusCode::CONFLICT,
         CoreError::NotFound(_) => StatusCode::NOT_FOUND,

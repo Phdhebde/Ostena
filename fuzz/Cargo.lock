@@ -129,6 +129,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-trait"
+version = "0.1.92"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "atomic-polyfill"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -252,6 +263,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -340,6 +352,7 @@ dependencies = [
  "block-buffer 0.12.1",
  "crypto-common 0.2.2",
  "inout",
+ "zeroize",
 ]
 
 [[package]]
@@ -1142,6 +1155,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironrdp-acceptor"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7c8b98cc598454ed194c9ad46892ec66d1cf084f7bf35d563de3dadb5e682ae"
+dependencies = [
+ "async-trait",
+ "ironrdp-async",
+ "ironrdp-connector",
+ "ironrdp-core",
+ "ironrdp-pdu",
+ "ironrdp-svc",
+ "rand 0.9.5",
+ "tracing",
+]
+
+[[package]]
+name = "ironrdp-async"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "45881e219ff9235648998a7f92f1c5c520f9b7dcbec135f9e8dacbea77359502"
+dependencies = [
+ "bytes",
+ "ironrdp-connector",
+ "ironrdp-core",
+ "ironrdp-pdu",
+ "tracing",
+ "web-time",
+]
+
+[[package]]
 name = "ironrdp-bulk"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1575,6 +1618,9 @@ version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
+ "crypto-bigint",
+ "des",
+ "md-5 0.11.0",
  "ostena-common",
  "rand_core 0.10.1",
  "rcgen",
@@ -1606,6 +1652,7 @@ dependencies = [
  "ostena-radius",
  "ostena-rdp",
  "ostena-recorder",
+ "ostena-rfb",
  "ostena-scope",
  "ostena-ssh",
  "ostena-tunnel",
@@ -1673,6 +1720,7 @@ dependencies = [
 name = "ostena-rdp"
 version = "0.0.0"
 dependencies = [
+ "ironrdp-acceptor",
  "ironrdp-cliprdr",
  "ironrdp-connector",
  "ironrdp-core",
@@ -1688,6 +1736,8 @@ dependencies = [
  "ostena-recorder",
  "ostena-scope",
  "ostena-session",
+ "picky-asn1-der",
+ "picky-krb",
  "serde",
  "serde_json",
  "sspi",
@@ -1703,6 +1753,22 @@ version = "0.0.0"
 dependencies = [
  "ostena-crypto",
  "thiserror",
+]
+
+[[package]]
+name = "ostena-rfb"
+version = "0.0.0"
+dependencies = [
+ "miniz_oxide",
+ "ostena-common",
+ "ostena-crypto",
+ "ostena-scope",
+ "ostena-session",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]

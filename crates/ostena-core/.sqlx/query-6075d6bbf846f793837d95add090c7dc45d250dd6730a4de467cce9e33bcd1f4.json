@@ -1,11 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT l.user_id::text AS \"owner!\", t.format, t.sha256, t.size\n               FROM session_transcript t\n               JOIN access_session s ON s.id = t.session_id\n               JOIN access_grant g ON g.jti = s.jti\n               JOIN login_session l ON l.id = g.login_session_id\n               WHERE t.session_id = $1::text::uuid AND t.state IN ('sealed', 'incomplete')",
+  "query": "SELECT t.session_id::text AS \"session!\", t.format, t.sha256, t.size\n               FROM session_transcript t\n               WHERE t.purged_at IS NULL AND t.state <> 'recording' AND t.sealed_at < $1\n                 AND NOT EXISTS (SELECT 1 FROM retention_hold h\n                                 WHERE h.session_id = t.session_id)\n               ORDER BY t.sealed_at, t.session_id\n               LIMIT $2\n               FOR UPDATE OF t",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "owner!",
+        "name": "session!",
         "type_info": "Text",
         "origin": "Expression"
       },
@@ -45,7 +45,8 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Int8",
+        "Int8"
       ]
     },
     "nullable": [
@@ -55,5 +56,5 @@
       true
     ]
   },
-  "hash": "c8430b148c345f72ffd6f226094e70029d037f57fd80b9654bb2595948ae825b"
+  "hash": "6075d6bbf846f793837d95add090c7dc45d250dd6730a4de467cce9e33bcd1f4"
 }

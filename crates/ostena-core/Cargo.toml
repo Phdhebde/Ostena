@@ -79,8 +79,14 @@ ostena-radius = { workspace = true, features = ["testing"] }
 toml.workspace = true
 # The property test of the login rate limiter.
 proptest.workspace = true
+# The log capture of the unknown login names test.
+tracing-subscriber.workspace = true
 # The gateway end-to-end test: a WebSocket client.
 ostena-ws = { workspace = true, features = ["client"] }
+# The cut of a session in progress end to end (ADR-0031): the session
+# manager of the agent, and the tokio clock paused and moved forward.
+ostena-session.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [[bench]]
 # Cost of one authenticated request on the portal API.

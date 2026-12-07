@@ -43,6 +43,7 @@ use crate::error::CoreError;
 use crate::forwarding::Forwarder;
 use crate::grant_keys::GrantAuthority;
 use crate::identity::Directories;
+use crate::name_mac::NameMac;
 use crate::policy::Policies;
 use crate::ssh_ca::SshAuthorities;
 use crate::store::{CHANNEL, Notice, PgStore, agent_event, truncate};
@@ -99,11 +100,27 @@ pub struct Keys {
     /// The transcript directory and the command key, with `[core.ssh]`
     /// (ADR-0016): no SSH without them.
     pub transcripts: Option<Arc<Transcripts>>,
+    /// The keyed hash of unknown login names, under the same key as the
+    /// commands, with `[core.ssh]` (ADR-0016, amendment of 2026-12-07).
+    pub name_mac: Option<Arc<NameMac>>,
     /// The LDAPS identity sources of `[core.identity]` (ADR-0021).
     pub directories: Option<Arc<Directories>>,
     /// The key that signs the SAML requests, if
     /// `core.identity.saml_signing_key` is set (ADR-0021).
     pub saml: Option<Arc<SigningKey>>,
+}
+
+/// Writes `core.started`, with the version and the tunnel address.
+async fn write_started(store: &PgStore, tunnel_addr: SocketAddr) -> Result<(), CoreError> {
+    write_granting(
+        store,
+        vec![
+            core_event(EventKind::CoreStarted)
+                .text(field::VERSION, env!("CARGO_PKG_VERSION"))
+                .text(field::PEER_ADDR, tunnel_addr.to_string()),
+        ],
+    )
+    .await
 }
 
 impl std::fmt::Debug for Keys {
@@ -120,26 +137,32 @@ fn read(path: &Path) -> Result<Vec<u8>, CoreError> {
 
 /// Reads a private key: a plain file (`CFG-P012`), or a systemd credential
 /// from `credentials` (`$CREDENTIALS_DIRECTORY`).
+/// The transcripts and the keyed hash of the unknown login names, both
+/// under the command key, if `[core.ssh]` is set.
+type CommandKey = (Option<Arc<Transcripts>>, Option<Arc<NameMac>>);
+
 /// The transcript directory and the command key of `[core.ssh]`
-/// (ADR-0016): no SSH without them.
+/// (ADR-0016): no SSH without them. The same key hashes the unknown login
+/// names, under its own domain (amendment of 2026-12-07).
 fn load_transcripts(
     config: &CoreConfig,
     credentials: Option<&Path>,
-) -> Result<Option<Arc<Transcripts>>, CoreError> {
+) -> Result<CommandKey, CoreError> {
     let Some(ssh) = &config.ssh else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let field = "core.ssh.command_mac_key";
-    let mac = HmacKey::new(&read_key(field, &ssh.command_mac_key, credentials)?).map_err(|e| {
-        CoreError::Keys(format!(
-            "{field} : {e} (32 octets aléatoires attendus : ostena ca key new-mac)"
-        ))
-    })?;
-    Ok(Some(Arc::new(Transcripts::open(
-        &ssh.transcripts_dir,
-        mac,
-        config.audit.worm,
-    )?)))
+    let bytes = read_key(field, &ssh.command_mac_key, credentials)?;
+    let mac = |bytes| {
+        HmacKey::new(bytes).map_err(|e| {
+            CoreError::Keys(format!(
+                "{field} : {e} (32 octets aléatoires attendus : ostena ca key new-mac)"
+            ))
+        })
+    };
+    let names = Arc::new(NameMac::new(mac(&bytes)?));
+    let transcripts = Transcripts::open(&ssh.transcripts_dir, mac(&bytes)?, config.audit.worm)?;
+    Ok((Some(Arc::new(transcripts)), Some(names)))
 }
 
 pub(crate) fn read_key(
@@ -195,16 +218,11 @@ impl Keys {
                     &format!("{e} (la clé n'est pas celle du certificat ?)"),
                 )
             })?;
-        let audit = ostena_crypto::pki::signing_key_from_pem(&read_key(
-            "core.audit.signing_key",
-            &config.audit.signing_key,
-            credentials,
-        )?)
-        .map_err(|e| keys("core.audit.signing_key", &e))?;
         let signing = |field: &str, source: &KeySource| -> Result<SigningKey, CoreError> {
             ostena_crypto::pki::signing_key_from_pem(&read_key(field, source, credentials)?)
                 .map_err(|e| keys(field, &e))
         };
+        let audit = signing("core.audit.signing_key", &config.audit.signing_key)?;
         let grant = signing("core.grant_signing_key", &config.grant_signing_key)?;
         let ssh = match &config.ssh {
             Some(ssh) => Some(SshAuthorities::new(
@@ -220,7 +238,7 @@ impl Keys {
             .and_then(|i| i.saml_signing_key.as_ref())
             .map(|source| signing("core.identity.saml_signing_key", source))
             .transpose()?;
-        let transcripts = load_transcripts(config, credentials)?;
+        let (transcripts, name_mac) = load_transcripts(config, credentials)?;
         // One key, one use, whatever the files (CFG-V016 compares sources).
         let issuing_public = SigningKey::from_pkcs8(&issuing_key)
             .map_err(|e| keys("core.issuing_private_key", &e))?
@@ -270,6 +288,7 @@ impl Keys {
             ssh: ssh.map(Arc::new),
             totp,
             transcripts,
+            name_mac,
             directories,
             saml: saml.map(Arc::new),
         })
@@ -468,6 +487,8 @@ struct Shared {
     /// The public side of the web applications, with `core.web.apps_domain`
     /// (ADR-0030).
     apps: Option<access::AppsSite>,
+    /// The SSH banner of the agents: the information notice.
+    banner: String,
 }
 
 /// The public side of the web applications of `config`: the domain and
@@ -485,6 +506,10 @@ pub struct StartInfo {
     pub waivers: Vec<(String, String)>,
     /// `[[audit.outputs]]`: the syslog collectors of the audit export.
     pub audit_outputs: Vec<Output>,
+    /// The information notice of `[core.notice]`, its files read
+    /// (the template by default): login page of the portal and banner of
+    /// the native SSH access.
+    pub notice: ostena_common::config::Notice,
 }
 
 /// What leaves the core besides the chain itself: the time-stamps of the
@@ -596,6 +621,18 @@ fn identity_of(
     )))
 }
 
+/// The purge past the retention periods (ADR-0033).
+fn retention(shared: &Shared, config: &CoreConfig) -> JoinHandle<()> {
+    Arc::new(crate::retention::Retention::new(
+        shared.store.pool().clone(),
+        shared.recorder.clone(),
+        shared.transcripts.clone(),
+        config.retention(),
+        Arc::new(SystemClock),
+    ))
+    .spawn()
+}
+
 /// The background tasks of a started core.
 fn background(
     listener: &Arc<CoreListener>,
@@ -611,6 +648,8 @@ fn background(
         tokio::spawn(reload_periodically(shared.clone())),
         tokio::spawn(signer.clone().run()),
         tokio::spawn(renew_host_certificates(shared.clone())),
+        tokio::spawn(follow_policy_changes(shared.clone())),
+        tokio::spawn(repeat_deadlines(shared.clone())),
     ];
     // The synchronisation of the identity sources (ADR-0021).
     if let Some(identity) = identity {
@@ -628,12 +667,15 @@ async fn start_login(
     shared: &Arc<Shared>,
     recorder: &Arc<Recorder>,
     identity: Option<Arc<crate::identity::Identity>>,
+    notice: &ostena_common::config::Notice,
 ) -> Result<(Option<LoginListener>, Option<WebListener>), CoreError> {
     let store = &shared.store;
     let Some(settings) = &config.login else {
         return Ok((None, None));
     };
-    let (Some(ssh), Some(totp)) = (keys.ssh.clone(), keys.totp.clone()) else {
+    let (Some(ssh), Some(totp), Some(name_mac)) =
+        (keys.ssh.clone(), keys.totp.clone(), keys.name_mac.clone())
+    else {
         return Err(CoreError::Startup(
             "[core.login] exige [core.ssh] et core.login.totp_key".into(),
         ));
@@ -641,7 +683,8 @@ async fn start_login(
     let tls = tls::server_config(&keys.server, ClientAuth::None, &[b"http/1.1"])
         .map_err(|e| CoreError::Startup(e.to_string()))?;
     let mut authenticator =
-        PgAuthenticator::new(store.pool().clone(), recorder.clone(), ssh, totp, settings);
+        PgAuthenticator::new(store.pool().clone(), recorder.clone(), ssh, totp, settings)
+            .with_name_mac(name_mac);
     if let Some(identity) = identity {
         authenticator = authenticator.with_identity(identity);
     }
@@ -697,9 +740,16 @@ async fn start_login(
     let listener = WebListener::bind(
         web.listen,
         tls,
-        WebSettings::from_config(web),
+        WebSettings::from_config(web).with_notice(notice),
         Arc::new(
             PgWebBackend::new(authenticator)
+                .with_approvals(crate::approval::Approvals::new(
+                    store.pool().clone(),
+                    recorder.clone(),
+                    shared.policies.clone(),
+                    shared.transcripts.clone(),
+                    config.approval.request_ttl_secs,
+                ))
                 .with_access(web_access(shared))
                 .with_transcripts(shared.transcripts.clone())
                 .with_oidc(oidc)
@@ -824,24 +874,26 @@ impl RunningCore {
             host_keys: rate::Limiter::new(rate::HOST_KEYS),
             stream_refusals: rate::Limiter::new(rate::STREAM_REFUSALS),
             apps: apps_site(config),
+            banner: info.notice.banner(),
         });
-        write_granting(
-            &shared.store,
-            vec![
-                core_event(EventKind::CoreStarted)
-                    .text(field::VERSION, env!("CARGO_PKG_VERSION"))
-                    .text(field::PEER_ADDR, tunnel_addr.to_string()),
-            ],
+        write_started(&shared.store, tunnel_addr).await?;
+        let identity = identity_of(keys, &shared.store, &recorder);
+        let (login, web) = start_login(
+            config,
+            keys,
+            &shared,
+            &recorder,
+            identity.clone(),
+            &info.notice,
         )
         .await?;
-        let identity = identity_of(keys, &shared.store, &recorder);
-        let (login, web) = start_login(config, keys, &shared, &recorder, identity.clone()).await?;
         // Tokens issued while the core was stopped.
         shared.enrollment.wake().await.map_err(startup)?;
         let notices = listen(shared.store.pool()).await?;
         let exporting = exports.spawn(shared.store.pool(), &recorder);
         let writer = tokio::spawn(audit::run_writer(shared.store.pool().clone(), recorder));
         let mut tasks = background(&listener, notices, &shared, &signer, identity.as_ref());
+        tasks.push(retention(&shared, config));
         tasks.extend(exporting);
         tracing::info!(
             event = "core.started",
@@ -1173,7 +1225,14 @@ async fn push_on_connect(tunnel: &CoreTunnel, agent: Uuid, group: Uuid, shared: 
             tracing::warn!(event = "core.push_failed", agent = %agent, code = e.code(), "{e}");
         }
     }
+    // Before the SSH trust: the agent applies the pushes in order, so its
+    // SSH server has the banner once it has an identity.
+    let notice = CoreMessage::Notice {
+        banner: shared.banner.clone(),
+    };
+    send(tunnel, agent, &notice).await;
     push_ssh_trust(tunnel, agent, group, shared).await;
+    send_pending_deadlines(Some((agent, tunnel)), shared).await;
     if !repeat_revocations(tunnel, agent, shared).await {
         // Not lost: the replay retries until it can read them.
         shared.resync.notify_one();
@@ -1946,6 +2005,94 @@ async fn apply_group_change(shared: &Shared, group: Uuid) -> bool {
         }
     }
     done
+}
+
+/// Decides again the open sessions after every installation or
+/// invalidation of the policy, the first one included (ADR-0031): the
+/// deadlines brought forward are written, audited and sent to the
+/// connected agents. A pass that fails is tried again every
+/// [`RETRY_INTERVAL`] until one succeeds; changes meanwhile are merged.
+async fn follow_policy_changes(shared: Arc<Shared>) {
+    let mut changes = shared.policies.subscribe_changes();
+    // An installation before this task started is not missed.
+    changes.mark_changed();
+    while changes.changed().await.is_ok() {
+        loop {
+            match reevaluate_sessions(&shared).await {
+                Ok(()) => break,
+                Err(e) => {
+                    tracing::warn!(
+                        event = "access.session_reevaluation_failed",
+                        code = e.code(),
+                        "{e}"
+                    );
+                    tokio::time::sleep(RETRY_INTERVAL).await;
+                    // A newer change is merged into the next pass.
+                    changes.borrow_and_update();
+                }
+            }
+        }
+    }
+}
+
+async fn reevaluate_sessions(shared: &Shared) -> Result<(), CoreError> {
+    let tunnels = connected(shared);
+    let now = unix_now();
+    let changed = crate::deadlines::reevaluate(shared.store.pool(), &shared.policies, now, |a| {
+        tunnels.iter().any(|(agent, _, _)| *agent == a)
+    })
+    .await?;
+    let appended: Vec<_> = changed.iter().filter_map(|c| c.appended).collect();
+    if !appended.is_empty() {
+        shared.recorder.critical(&appended);
+    }
+    for change in changed {
+        if let Some((agent, _, tunnel)) = tunnels.iter().find(|(a, _, _)| *a == change.agent) {
+            send(tunnel, *agent, &change.message).await;
+        }
+    }
+    Ok(())
+}
+
+/// Sends again the deadlines not yet followed by a report of the end
+/// (ADR-0031), to `only` or to every connected agent.
+async fn send_pending_deadlines(only: Option<(Uuid, &CoreTunnel)>, shared: &Shared) {
+    let pending = match crate::deadlines::pending(
+        shared.store.pool(),
+        only.map(|(a, _)| a),
+        unix_now(),
+    )
+    .await
+    {
+        Ok(pending) => pending,
+        Err(e) => {
+            tracing::warn!(event = "core.push_failed", code = e.code(), "{e}");
+            return;
+        }
+    };
+    if pending.is_empty() {
+        return;
+    }
+    if let Some((agent, tunnel)) = only {
+        for (_, message) in &pending {
+            send(tunnel, agent, message).await;
+        }
+        return;
+    }
+    for (agent, _, tunnel) in connected(shared) {
+        for (_, message) in pending.iter().filter(|(a, _)| *a == agent) {
+            send(&tunnel, agent, message).await;
+        }
+    }
+}
+
+/// Every [`crate::deadlines::REPEAT_INTERVAL`], the deadlines not yet
+/// followed by a report of the end, to the connected agents (ADR-0031).
+async fn repeat_deadlines(shared: Arc<Shared>) {
+    loop {
+        tokio::time::sleep(crate::deadlines::REPEAT_INTERVAL).await;
+        send_pending_deadlines(None, &shared).await;
+    }
 }
 
 /// Renews the host certificates due (two thirds of their life) of the

@@ -32,7 +32,8 @@ pub use rules::{
     revoke_rule,
 };
 pub use schedules::{
-    NewSchedule, ScheduleRow, create_schedule, list_schedules, set_resource_time_zone,
+    NewSchedule, ScheduleRow, create_schedule, create_schedule_by, list_schedules,
+    set_resource_time_zone,
 };
 
 /// Longest validity of a right, seconds (366 days).

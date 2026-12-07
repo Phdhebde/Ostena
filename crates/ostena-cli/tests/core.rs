@@ -316,6 +316,7 @@ fn lab(db: &TestDb) -> Lab {
              totp_key = {{ credential = \"totp.key\" }}\nssh_hosts = [\"bastion.lab\"]\n\n\
              [core.audit]\nsigning_key = {{ credential = \"audit.key\" }}\nhead_interval_secs = 1\n\
              heartbeat_secs = 60\n\n\
+             [core.retention]\nrecordings_days = 180\naudit_days = 365\nsessions_days = 365\n\n\
              [core.database]\nport = {}\nname = \"{}\"\nuser = \"{}\"\nmigration_user = \"{}\"\n\
              {connection}",
         p("root.pem"),
@@ -375,6 +376,42 @@ fn lab(db: &TestDb) -> Lab {
     }
 }
 
+/// No retention period chosen: refused in production (ADR-0033).
+fn refused_without_retention(lab: &Lab, production: &Path) {
+    let unset = lab.dir.join("core-production-no-retention.toml");
+    let text = std::fs::read_to_string(production).unwrap().replace(
+        "[core.retention]\nrecordings_days = 180\naudit_days = 365\nsessions_days = 365\n",
+        "",
+    );
+    assert!(!text.contains("[core.retention]"));
+    std::fs::write(&unset, text).unwrap();
+    refused(lab, &["core", "run"], &unset, "CFG-P034");
+}
+
+/// Litigation holds (ADR-0033): none yet; an unknown session is refused,
+/// and so is a hold without a real reason.
+fn check_holds(lab: &Lab) {
+    let holds = command(&["core", "retention", "hold", "list"], &lab.core_config);
+    assert_eq!(holds.trim(), "session\tdepuis\tpar\tmotif");
+    let unknown = "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e0e";
+    for (reason, code) in [("plainte n° 2026-114", "CORE-E009"), ("court", "CORE-E012")] {
+        refused(
+            lab,
+            &[
+                "core",
+                "retention",
+                "hold",
+                "add",
+                unknown,
+                "--reason",
+                reason,
+            ],
+            &lab.core_config,
+            code,
+        );
+    }
+}
+
 #[test]
 fn the_agent_enrols_survives_core_restarts_and_is_cut_off_once_revoked() {
     let Some(db) = block_on(TestDb::create(
@@ -418,9 +455,11 @@ fn the_agent_enrols_survives_core_restarts_and_is_cut_off_once_revoked() {
         };
         refused(&lab, &["core", "run"], production, code);
         refused(&lab, &["core", "user", "list"], production, "CORE-E014");
+        refused_without_retention(&lab, production);
     }
     let mut core = Process::spawn(&["core", "run"], &lab.core_config);
     core.wait_for("core.started");
+    check_holds(&lab);
 
     // Enrolment with a token issued by the administration command.
     let token = lab.dir.join("token");

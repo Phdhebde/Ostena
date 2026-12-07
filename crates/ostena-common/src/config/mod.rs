@@ -15,6 +15,7 @@
 pub mod agent;
 pub mod core;
 pub mod identity;
+pub mod notice;
 mod permissions;
 pub mod scope;
 mod validation;
@@ -25,9 +26,10 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 pub use self::core::{
-    APP_ROLE, CoreAdminConfig, CoreAuditConfig, CoreConfig, CoreLoginConfig, CoreSshConfig,
-    CoreWebConfig, DatabaseConfig, DatabaseTcp, GROUP_ROLES, HttpTarget, KeySource, OWNER_ROLE,
-    TimestampingConfig, TotpAlgorithmSetting, WormSetting, is_apps_domain, is_web_origin,
+    APP_ROLE, CoreAdminConfig, CoreApprovalConfig, CoreAuditConfig, CoreConfig, CoreLoginConfig,
+    CoreRetentionConfig, CoreSshConfig, CoreWebConfig, DatabaseConfig, DatabaseTcp, GROUP_ROLES,
+    HttpTarget, KeySource, OWNER_ROLE, TimestampingConfig, TotpAlgorithmSetting, WormSetting,
+    is_apps_domain, is_web_origin,
 };
 pub use agent::{
     AgentConfig, AgentRdpConfig, AgentSessionsConfig, AgentSshConfig, AgentWebConfig,
@@ -40,6 +42,7 @@ pub use identity::{
     MIN_IDP_INITIATED_JUSTIFICATION, OidcSourceConfig, RadiusSourceConfig, RadsecServer,
     SAML_ALGORITHMS, SamlSourceConfig, parse_https_url,
 };
+pub use notice::{CoreNoticeConfig, Notice};
 pub use permissions::{DefaultPermissions, PermissionChecker};
 pub use validation::{
     Code, GRANT_SIGNATURE_ALGORITHM, KNOWN_SIGNATURE_ALGORITHMS, Violation, Violations,

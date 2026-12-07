@@ -24,13 +24,16 @@ use crate::error::RdpError;
 /// The dynamic channels a browser session serves.
 pub const SERVED_DYNAMIC: &[&str] = &[egfx::CHANNEL];
 
-/// A message validated for the browser.
+/// A message validated for the browser, or for a native client.
 #[derive(Debug, Clone)]
 pub struct Relayed {
     /// What `data` carries.
     pub kind: GraphicsKind,
-    /// EGFX PDUs, decompressed, concatenated; or one bitmap update
-    /// (`TS_UPDATE_BITMAP_DATA`).
+    /// For a browser: EGFX PDUs, decompressed, concatenated; or one bitmap
+    /// update (`TS_UPDATE_BITMAP_DATA`). For a native client
+    /// ([`GraphicsPipeline::native`]): the message of the graphics channel
+    /// as the target sent it (ZGFX segments, validated after
+    /// decompression); or a whole fast-path output frame, checked.
     pub data: Vec<u8>,
     /// Frames this message ends.
     pub end_frames: Vec<u32>,
@@ -71,6 +74,8 @@ pub struct GraphicsPipeline {
     opened: bool,
     /// The clipboard and the identifier of its static channel.
     clipboard: Option<(u16, Clipboard)>,
+    /// Native client: the messages of the target relayed as they came.
+    segments: bool,
 }
 
 impl GraphicsPipeline {
@@ -104,7 +109,23 @@ impl GraphicsPipeline {
             egfx,
             opened: false,
             clipboard: None,
+            segments: false,
         })
+    }
+
+    /// The same pipeline for a native client (ADR-0028 section 4): each
+    /// message of the graphics channel is relayed as the target sent it,
+    /// once decompressed and validated, so that the history of the client
+    /// stays the one of the target and nothing is compressed again.
+    /// Without `graphics` (the client refused the channel), the target is
+    /// refused the graphics channel too, and paints with bitmaps.
+    #[must_use]
+    pub fn native(mut self, graphics: bool) -> Self {
+        self.segments = true;
+        if !graphics {
+            self.dvc = Drdynvc::new(&[]);
+        }
+        self
     }
 
     /// Serves the clipboard on the `cliprdr` channel; `false` (and nothing
@@ -218,7 +239,14 @@ impl GraphicsPipeline {
                 }
                 DvcEvent::Message { name, data, .. } if name == egfx::CHANNEL => {
                     let processed = self.egfx.process(&data)?;
-                    if !processed.relay.is_empty() {
+                    if self.segments {
+                        out.to_browser.push(Relayed {
+                            kind: GraphicsKind::Egfx,
+                            data,
+                            end_frames: processed.end_frames,
+                            received: std::time::Instant::now(),
+                        });
+                    } else if !processed.relay.is_empty() {
                         out.to_browser.push(Relayed {
                             kind: GraphicsKind::Egfx,
                             data: processed.relay,

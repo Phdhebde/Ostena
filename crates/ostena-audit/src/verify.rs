@@ -201,6 +201,24 @@ pub enum Finding {
         /// How far ahead, ms.
         ahead_ms: u64,
     },
+    /// `AUD-W010`: a transcript purged (`recording.purged`, ADR-0033) whose
+    /// purge record is not covered by a signed head: the record may still
+    /// be changed, and the absence of the file is not yet proven lawful.
+    TranscriptPurgeUncovered {
+        /// Its file name.
+        file: String,
+        /// Seq of its purge record.
+        seq: u64,
+    },
+    /// `AUD-W011`: a transcript purged in the export still in the
+    /// directory, as sealed: its removal failed or was not done yet (the
+    /// core removes it again at its next pass).
+    TranscriptPurgedPresent {
+        /// Its file name.
+        file: String,
+        /// Seq of its purge record.
+        seq: u64,
+    },
     /// `AUD-W006`: a transcript sealed as incomplete (stream cut, core
     /// stopped): it is intact, but the session may not be in full.
     TranscriptIncomplete {
@@ -321,6 +339,70 @@ pub struct TranscriptSeal {
     pub extension: &'static str,
 }
 
+/// The purge of a sealed transcript or recording, read from a
+/// `recording.purged` record (ADR-0033): it names the session and repeats
+/// the size and SHA-256 of the seal. A malformed one is ignored: it then
+/// excuses no absence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranscriptPurge {
+    /// Seq of the record.
+    pub seq: u64,
+    /// The access session.
+    pub session: [u8; 16],
+    /// Size and SHA-256 of the purged file, as sealed.
+    pub digest: (u64, [u8; 32]),
+    /// Extension of its file.
+    pub extension: &'static str,
+}
+
+impl TranscriptPurge {
+    /// The purge carried by `record`, if it is a well-formed
+    /// `recording.purged` record.
+    fn of(record: &Record) -> Option<Self> {
+        if record.event != "recording.purged" {
+            return None;
+        }
+        let get = |name: &str| {
+            record
+                .fields
+                .iter()
+                .find(|f| f.name == name)
+                .map(|f| &f.value)
+        };
+        let session = match get(crate::field::ACCESS_SESSION)? {
+            Value::Uuid(u) => *u,
+            _ => return None,
+        };
+        let digest = match (get(crate::field::SIZE)?, get(crate::field::SHA256)?) {
+            (Value::U64(size), Value::Bytes(b)) => {
+                (*size, <[u8; 32]>::try_from(b.as_slice()).ok()?)
+            }
+            _ => return None,
+        };
+        let extension = match get(crate::field::FORMAT) {
+            None => "cast",
+            Some(Value::Text(f)) if f == "asciicast" => "cast",
+            Some(Value::Text(f)) if f == "mkv" => "mkv",
+            Some(_) => return None,
+        };
+        Some(Self {
+            seq: record.seq,
+            session,
+            digest,
+            extension,
+        })
+    }
+
+    /// Whether it purges the file of `seal`: same session, same file, same
+    /// digest, after the seal.
+    pub fn purges(&self, seal: &TranscriptSeal) -> bool {
+        self.session == seal.session
+            && self.extension == seal.extension
+            && seal.digest == Some(self.digest)
+            && self.seq > seal.seq
+    }
+}
+
 impl TranscriptSeal {
     /// The seal carried by `record`, if it is a well-formed
     /// `transcript.sealed` record.
@@ -398,6 +480,8 @@ impl Finding {
             Self::TranscriptSealUncovered { .. } => "AUD-W008",
             Self::TimestampInvalid { .. } => "AUD-E021",
             Self::TimestampBeforeHead { .. } => "AUD-W009",
+            Self::TranscriptPurgeUncovered { .. } => "AUD-W010",
+            Self::TranscriptPurgedPresent { .. } => "AUD-W011",
         }
     }
 
@@ -412,7 +496,9 @@ impl Finding {
             | Self::TranscriptIncomplete { .. }
             | Self::TranscriptPending { .. }
             | Self::TranscriptSealUncovered { .. }
-            | Self::TimestampBeforeHead { .. } => Severity::Warning,
+            | Self::TimestampBeforeHead { .. }
+            | Self::TranscriptPurgeUncovered { .. }
+            | Self::TranscriptPurgedPresent { .. } => Severity::Warning,
             _ => Severity::Error,
         }
     }
@@ -585,6 +671,16 @@ impl Finding {
                 "[{code}] la tête n° {head_no} est horodatée (enregistrement n° {seq}) \
                  {ahead_ms} ms avant l'heure qu'elle porte : horloge du core en avance"
             ),
+            Self::TranscriptPurgeUncovered { file, seq } => write!(
+                f,
+                "[{code}] transcript {file} purgé (enregistrement n° {seq}) : purge non couverte \
+                 par une tête signée ; attendre la tête suivante et réexporter"
+            ),
+            Self::TranscriptPurgedPresent { file, seq } => write!(
+                f,
+                "[{code}] transcript {file} purgé (enregistrement n° {seq}) mais encore présent \
+                 dans le répertoire : suppression échouée ou pas encore faite"
+            ),
             // Errors are written by `Display::fmt`.
             _ => write!(f, "[{code}]"),
         }
@@ -644,6 +740,12 @@ pub struct Report {
     /// The SSH sessions opened in the export, in chain order, for
     /// [`crate::transcripts::check`].
     pub ssh_sessions: Vec<SshSession>,
+    /// The purges of transcripts and recordings in the export, in chain
+    /// order, for [`crate::transcripts::check`] (ADR-0033).
+    pub purges: Vec<TranscriptPurge>,
+    /// Transcripts sealed in the export, absent from the directory and
+    /// purged by a matching `recording.purged` record: not a break.
+    pub transcripts_purged: u64,
     /// Time of the export, Unix milliseconds, when known.
     pub export_time_ms: Option<u64>,
     /// `audit.head_timestamped` records read.
@@ -731,6 +833,7 @@ pub struct Verifier {
     /// Sessions sealed so far: a second seal is an error.
     sealed_sessions: std::collections::HashSet<[u8; 16]>,
     ssh_sessions: Vec<SshSession>,
+    purges: Vec<TranscriptPurge>,
     tsa: Option<ostena_crypto::tsp::TsaTrust>,
     /// The last heads read: number, hash, time.
     recent_heads: std::collections::VecDeque<(u64, Digest, u64)>,
@@ -765,6 +868,7 @@ impl Verifier {
             transcripts: Vec::new(),
             sealed_sessions: std::collections::HashSet::new(),
             ssh_sessions: Vec::new(),
+            purges: Vec::new(),
             tsa: options.tsa,
             recent_heads: std::collections::VecDeque::with_capacity(RECENT_HEADS),
             timestamps: 0,
@@ -916,6 +1020,8 @@ impl Verifier {
             );
         } else if let Some(opened) = SshSession::of(record) {
             self.ssh_sessions.push(opened);
+        } else if let Some(purge) = TranscriptPurge::of(record) {
+            self.purges.push(purge);
         }
     }
 
@@ -1249,6 +1355,8 @@ impl Verifier {
             warnings: self.warnings,
             transcripts: self.transcripts,
             ssh_sessions: self.ssh_sessions,
+            purges: self.purges,
+            transcripts_purged: 0,
             export_time_ms,
             timestamps: self.timestamps,
             timestamps_verified: self.timestamps_verified,

@@ -278,6 +278,21 @@ pub enum CoreMessage {
         /// The login session (UUID).
         login_session: String,
     },
+    /// The end of an open session is brought forward (ADR-0031): its right
+    /// was revoked or shortened. The agent can only bring the end of a
+    /// session forward, never push it back. Repeated by the core at every
+    /// connection and every 5 s until the agent reports the end.
+    SessionDeadline {
+        /// The session (UUID).
+        session_id: String,
+        /// Seconds from the reception (no absolute clock between core and
+        /// agent), at most [`MAX_DEADLINE_SECS`]; 0: the access is refused,
+        /// the agent ends the session after its warning
+        /// (`agent.sessions.end_warning_secs`, at most 25 s).
+        deadline_secs: u32,
+        /// Why: one of [`DEADLINE_CODES`].
+        code: String,
+    },
     /// A report of the agent ([`AgentMessage::SessionClosed`],
     /// [`AgentMessage::ReportsLost`]) is written: the agent drops it from
     /// its queue.
@@ -285,7 +300,26 @@ pub enum CoreMessage {
         /// The report.
         report_id: u64,
     },
+    /// The information notice of the persons whose sessions are recorded
+    /// (`[core.notice]`): the agent SSH server sends it as its
+    /// authentication banner (`SSH_MSG_USERAUTH_BANNER`). Pushed at every
+    /// connection, before the SSH trust; the last one received applies.
+    Notice {
+        /// The French text, then the English one if it differs, LF line
+        /// endings, no other control character
+        /// (`ostena_common::config::notice::is_banner`).
+        banner: String,
+    },
 }
+
+/// Longest deadline of [`CoreMessage::SessionDeadline`], in seconds: the
+/// longest session (12 h, ADR-0022).
+pub const MAX_DEADLINE_SECS: u32 = 43_200;
+
+/// Codes of [`CoreMessage::SessionDeadline`]: no rule allows the access any
+/// more (`POL-E001`), a refusal applies (`POL-E002`), no policy is in place
+/// (`POL-E003`), outside the window (`POL-E007`).
+pub const DEADLINE_CODES: [&str; 4] = ["POL-E001", "POL-E002", "POL-E003", "POL-E007"];
 
 /// Most user certificate authorities pushed at once (rotation).
 pub const MAX_USER_CAS: usize = 4;
@@ -688,31 +722,68 @@ impl CoreMessage {
                 certificate,
                 not_before,
                 not_after,
-            } => {
-                if not_after <= not_before {
-                    return Err(invalid("validité du certificat incohérente"));
-                }
-                let pem_chars = certificate
-                    .bytes()
-                    .all(|b| b.is_ascii_graphic() || matches!(b, b' ' | b'\n' | b'\r'));
-                if certificate.len() > 8 * 1024
-                    || !pem_chars
-                    || !certificate.starts_with("-----BEGIN CERTIFICATE-----")
-                    || !certificate
-                        .trim_end()
-                        .ends_with("-----END CERTIFICATE-----")
-                {
-                    return Err(invalid("certificate n'est pas un certificat PEM"));
-                }
-                Ok(())
-            }
+            } => certificate_fields(certificate, *not_before, *not_after),
             Self::Shutdown { reason } => text("reason", reason, 128),
             Self::SshTrust { .. } => self.check_ssh_trust(),
             Self::SshGrant { grant, .. } => SignedGrant::from_text(grant)
                 .map(|_| ())
                 .map_err(|e| invalid(format!("grant : {e}"))),
             Self::LoginRevoked { login_session } => uuid("login_session", login_session),
+            Self::SessionDeadline {
+                session_id,
+                deadline_secs,
+                code,
+            } => session_deadline(session_id, *deadline_secs, code),
+            Self::Notice { banner } => notice(banner),
         }
+    }
+}
+
+/// The fields of [`CoreMessage::Certificate`]: a coherent validity and one
+/// PEM certificate of at most 8 KiB.
+fn certificate_fields(
+    certificate: &str,
+    not_before: u64,
+    not_after: u64,
+) -> Result<(), TunnelError> {
+    if not_after <= not_before {
+        return Err(invalid("validité du certificat incohérente"));
+    }
+    let pem_chars = certificate
+        .bytes()
+        .all(|b| b.is_ascii_graphic() || matches!(b, b' ' | b'\n' | b'\r'));
+    if certificate.len() > 8 * 1024
+        || !pem_chars
+        || !certificate.starts_with("-----BEGIN CERTIFICATE-----")
+        || !certificate
+            .trim_end()
+            .ends_with("-----END CERTIFICATE-----")
+    {
+        return Err(invalid("certificate n'est pas un certificat PEM"));
+    }
+    Ok(())
+}
+
+/// The fields of [`CoreMessage::SessionDeadline`].
+fn session_deadline(session_id: &str, deadline_secs: u32, code: &str) -> Result<(), TunnelError> {
+    uuid("session_id", session_id)?;
+    if deadline_secs > MAX_DEADLINE_SECS {
+        return Err(invalid("deadline_secs au-delà de 12 h"));
+    }
+    if !DEADLINE_CODES.contains(&code) {
+        return Err(invalid("code d'échéance inconnu"));
+    }
+    Ok(())
+}
+
+/// The SSH banner of [`CoreMessage::Notice`].
+fn notice(banner: &str) -> Result<(), TunnelError> {
+    if ostena_common::config::notice::is_banner(banner) {
+        Ok(())
+    } else {
+        Err(invalid(
+            "banner vide, trop long ou avec des caractères de contrôle",
+        ))
     }
 }
 

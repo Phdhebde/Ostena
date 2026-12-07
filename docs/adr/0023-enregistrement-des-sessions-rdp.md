@@ -143,7 +143,7 @@ Les sessions RDP du portail sont servies par l'agent Windows seul (ADR-0019, sec
 - Le flux montant de l'agent double pour les sessions graphiques. À mesurer sur le laboratoire ; si le lien de l'agent est le goulot, revenir à l'écriture par le core (section 6 de l'ADR-0019) reste possible sans changer le format.
 - Un enregistrement se lit avec un lecteur courant (piste H.264), et exactement avec le portail.
 - Le fichier contient ce que la session a affiché, secrets compris : il est aussi sensible que la session.
-- Le stockage grossit de 1 à 10 Mbit/s par session active ; la rétention relève de l'exploitation.
+- Le stockage grossit de 1 à 10 Mbit/s par session active ; les enregistrements sont purgés à échéance de `core.retention.recordings_days` (ADR-0033).
 
 ### Mesures (PR 14a)
 

@@ -13,7 +13,7 @@ use ostena_common::api::portal::{RdpMode, ResourceRdp, ResourceWeb, WebMode};
 use ostena_common::api::web::Role;
 use ostena_common::config::scope::PolicySpec;
 use ostena_core::functions::Functions;
-use ostena_core::{access, credential, inventory, login};
+use ostena_core::{access, credential, inventory, login, retention};
 use ostena_tunnel::Uuid;
 
 use crate::core::{admin, admin_core, fail, init_admin_logging};
@@ -606,6 +606,41 @@ pub(crate) fn schedule_list(path: &Path) -> ExitCode {
     )
 }
 
+/// `ostena core access-request list`.
+pub(crate) fn access_request_list(path: &Path, pending: bool) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let requests = if pending {
+            ostena_core::approval::list(&pool, None, None, now).await?
+        } else {
+            ostena_core::approval::list_all(&pool).await?
+        };
+        let mut out = String::from(
+            "demande\tétat\tdemandeur\tcompte\tprotocole\tdurée (s)\tcréée\tdécidée par\tmotif",
+        );
+        for r in requests {
+            let _ = write!(
+                out,
+                "\n{}\t{}\t{}\t{}@{}\t{}\t{}\t{}\t{}\t{}",
+                r.id,
+                r.state.as_str(),
+                r.requester,
+                r.account,
+                r.resource,
+                r.protocol.as_str(),
+                r.duration_secs,
+                r.created_at,
+                r.decided_by.as_deref().unwrap_or("-"),
+                r.reason.replace(['\n', '\t'], " "),
+            );
+        }
+        Ok(out)
+    }))
+}
+
 /// `ostena core resource time-zone`.
 pub(crate) fn resource_time_zone(path: &Path, name: &str, zone: Option<&str>) -> ExitCode {
     init_admin_logging(path);
@@ -680,6 +715,62 @@ pub(crate) fn login_revoke(path: &Path, session: &str, reason: &str) -> ExitCode
             .await
             .map(|()| String::new())
     }))
+}
+
+/// `ostena core retention hold add`: the recording already purged is said.
+pub(crate) fn hold_add(path: &Path, session: &str, reason: &str) -> ExitCode {
+    init_admin_logging(path);
+    let Some(session) = Uuid::parse(session) else {
+        return fail("session d'accès : UUID attendu (minuscules, forme canonique)");
+    };
+    done(admin(path, async move |pool| {
+        retention::add_hold(&pool, session, reason, now())
+            .await
+            .map(|purged| {
+                if purged {
+                    format!(
+                        "session {session} gelée ; son enregistrement était déjà purgé (seules \
+                         ses lignes sont conservées)"
+                    )
+                } else {
+                    format!("session {session} gelée")
+                }
+            })
+    }))
+}
+
+/// `ostena core retention hold remove`.
+pub(crate) fn hold_remove(path: &Path, session: &str, reason: &str) -> ExitCode {
+    init_admin_logging(path);
+    let Some(session) = Uuid::parse(session) else {
+        return fail("session d'accès : UUID attendu (minuscules, forme canonique)");
+    };
+    done(admin(path, async move |pool| {
+        retention::remove_hold(&pool, session, reason)
+            .await
+            .map(|()| format!("gel de la session {session} retiré"))
+    }))
+}
+
+/// `ostena core retention hold list`.
+pub(crate) fn hold_list(path: &Path) -> ExitCode {
+    init_admin_logging(path);
+    done(
+        admin(path, async |pool| retention::holds(&pool).await).map(|holds| {
+            let mut out = String::from("session\tdepuis\tpar\tmotif");
+            for h in holds {
+                let _ = write!(
+                    out,
+                    "\n{}\t{}\t{}\t{}",
+                    h.session,
+                    crate::audit::utc(h.held_at.saturating_mul(1000)),
+                    h.held_by,
+                    h.reason
+                );
+            }
+            out
+        }),
+    )
 }
 
 /// `ostena core access check`: a dry run of the decision, without login

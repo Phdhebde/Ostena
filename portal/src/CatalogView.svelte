@@ -18,8 +18,10 @@
     onOpen: (grant: AccessGrant, desktop: Desktop | null) => void;
     /** A refusal: the code to show, or null when the session ended. */
     onFailure: (e: unknown) => string | null;
+    /** An access whose window is closed: asked for instead (ADR-0031). */
+    onRequest: (resource: string, account: string, protocol: Protocol) => void;
   }
-  let { clientVersion, clientError, screenReader, setReader, onOpen, onFailure }: Props = $props();
+  let { clientVersion, clientError, screenReader, setReader, onOpen, onFailure, onRequest }: Props = $props();
 
   let list = $state<Catalog | null>(null);
   let filter = $state("");
@@ -152,7 +154,20 @@
                 <ul class="accesses">
                   {#each item.accesses as a (a.protocol)}
                     <li>
-                      {#if a.browser && a.protocol === "ssh"}
+                      {#if a.window_closed}
+                        <span class="native">{t("catalog.closed", { protocol: protocolName(a.protocol) })}</span>
+                        <button
+                          type="button"
+                          class="secondary inline"
+                          aria-label={t("catalog.requestLabel", {
+                            protocol: protocolName(a.protocol),
+                            account: item.account,
+                            resource: item.resource,
+                          })}
+                          onclick={() => onRequest(item.resource, item.account, a.protocol)}
+                          >{t("catalog.request")}</button
+                        >
+                      {:else if a.browser && a.protocol === "ssh"}
                         <button
                           type="button"
                           class="inline"

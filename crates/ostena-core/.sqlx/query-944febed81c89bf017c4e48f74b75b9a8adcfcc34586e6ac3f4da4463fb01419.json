@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.purged_at AS \"purged?\" FROM access_session s\n           LEFT JOIN session_transcript t ON t.session_id = s.id\n           WHERE s.id = $1::text::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "purged?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "purged_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "944febed81c89bf017c4e48f74b75b9a8adcfcc34586e6ac3f4da4463fb01419"
+}

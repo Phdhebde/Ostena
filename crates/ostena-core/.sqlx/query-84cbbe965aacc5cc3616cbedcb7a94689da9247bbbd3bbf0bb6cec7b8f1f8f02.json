@@ -1,0 +1,57 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT session_id::text AS \"session!\", reason, held_at, held_by\n           FROM retention_hold ORDER BY held_at, session_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "retention_hold",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "held_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "retention_hold",
+            "name": "held_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "held_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "retention_hold",
+            "name": "held_by"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "84cbbe965aacc5cc3616cbedcb7a94689da9247bbbd3bbf0bb6cec7b8f1f8f02"
+}

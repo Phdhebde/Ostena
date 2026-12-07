@@ -443,6 +443,18 @@ fn binary_serves(agent: &AgentConfig) -> bool {
         );
         return false;
     }
+    if agent.rdp_native.is_some() {
+        // The accept sequence lives in ostena-rdp (ADR-0028); the listener
+        // of the agent, the certificate issued by the core and the direct
+        // grants pushed by the core come with the next part of the lot.
+        tracing::error!(
+            event = "agent.config_refused",
+            code = "AGT-E018",
+            "[AGT-E018] [agent.rdp_native] présent, mais ce binaire ne sert pas encore l'écoute \
+             RDP native (ADR-0028, mise en œuvre en cours) : retirez la section"
+        );
+        return false;
+    }
     if cfg!(not(feature = "ssh")) && agent.ssh.is_some() {
         tracing::error!(
             event = "agent.config_refused",
@@ -708,6 +720,7 @@ async fn serve_until_stopped(
                     max_per_user: Some(bounds.max_sessions_per_user as usize),
                     max_per_target: Some(bounds.max_sessions_per_target as usize),
                     idle_timeout: bounds.idle_timeout_secs.map(Duration::from_secs),
+                    end_warning: Duration::from_secs(bounds.end_warning_secs),
                     ..ostena_session::Limits::new(bounds.max_sessions as usize)
                 },
                 Vec::new(),
@@ -715,6 +728,17 @@ async fn serve_until_stopped(
         },
         crate::ssh::SshService::sessions_manager,
     );
+    // The deadlines of the core (ADR-0031): followed by the SSH server for
+    // its manager; here when RDP has a manager of its own.
+    #[cfg(all(windows, feature = "rdp"))]
+    if ssh.is_none()
+        && let Some(gateway) = info.gateway.get()
+    {
+        tokio::spawn(crate::ssh::follow_deadlines(
+            gateway.subscribe_session_deadlines(),
+            rdp_sessions.clone(),
+        ));
+    }
     #[cfg(all(windows, feature = "rdp"))]
     let rdp_sessions = shared_sessions.clone();
     #[cfg(all(windows, feature = "rdp"))]

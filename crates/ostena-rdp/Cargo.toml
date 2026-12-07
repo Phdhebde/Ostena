@@ -17,6 +17,8 @@ testing = []
 
 # No database, no API: a protocol crate, tested and fuzzed alone.
 [dependencies]
+# The accept sequence of the native server (ADR-0028 section 5).
+ironrdp-acceptor.workspace = true
 ironrdp-cliprdr.workspace = true
 ironrdp-connector.workspace = true
 ironrdp-core.workspace = true
@@ -33,6 +35,10 @@ ostena-scope.workspace = true
 ostena-session.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The guard of the native server before sspi decodes the first SPNEGO token
+# (server/nla.rs): parsing only, the crates sspi already pulls.
+picky-asn1-der.workspace = true
+picky-krb.workspace = true
 sspi.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros"] }
@@ -47,7 +53,6 @@ ostena-platform.workspace = true
 [dev-dependencies]
 # The helpers of the tests (H.264 and EGFX generators).
 ostena-rdp = { path = ".", features = ["testing"] }
-ironrdp-acceptor.workspace = true
 ironrdp-graphics.workspace = true
 ostena-crypto = { workspace = true, features = ["testing"] }
 proptest.workspace = true

@@ -105,6 +105,7 @@ pub struct GatewayState {
     audience: GatewayGroupId,
     inner: Mutex<Inner>,
     ssh_trust: watch::Sender<Option<Arc<SshTrust>>>,
+    notice: watch::Sender<Option<Arc<str>>>,
 }
 
 impl std::fmt::Debug for GatewayState {
@@ -181,6 +182,7 @@ impl GatewayState {
                 ..Inner::default()
             }),
             ssh_trust: watch::Sender::new(None),
+            notice: watch::Sender::new(None),
         })
     }
 
@@ -210,6 +212,27 @@ impl GatewayState {
     /// from it (ADR-0010).
     pub fn subscribe_ssh_trust(&self) -> watch::Receiver<Option<Arc<SshTrust>>> {
         self.ssh_trust.subscribe()
+    }
+
+    /// Follows the information notice pushed by the core: the agent SSH
+    /// server sends it as its authentication banner.
+    pub fn subscribe_notice(&self) -> watch::Receiver<Option<Arc<str>>> {
+        self.notice.subscribe()
+    }
+
+    /// Applies the information notice pushed by the core (checked by
+    /// [`CoreMessage::validate`]); the same text again is ignored.
+    pub fn apply_notice(&self, banner: &str) -> Applied {
+        let mut applied = Applied::Unchanged;
+        self.notice.send_if_modified(|current| {
+            if current.as_deref() == Some(banner) {
+                return false;
+            }
+            *current = Some(Arc::from(banner));
+            applied = Applied::Applied;
+            true
+        });
+        applied
     }
 
     /// Applies the SSH trust pushed by the core: the user and host
@@ -543,6 +566,45 @@ fn hex(bytes: &[u8]) -> String {
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<CoreMessage>>>>;
 
+/// A deadline the core set for an open session (ADR-0031,
+/// [`CoreMessage::SessionDeadline`]), as received.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionDeadline {
+    /// The session.
+    pub session_id: Uuid,
+    /// Time left from [`SessionDeadline::received`]; `None`: the access is
+    /// refused, the session ends after the warning of the agent.
+    pub after: Option<Duration>,
+    /// Why (`POL-E001`, `POL-E002`, `POL-E003`, `POL-E007`).
+    pub code: &'static str,
+    /// When the message arrived (monotonic clock of the agent).
+    pub received: tokio::time::Instant,
+}
+
+impl SessionDeadline {
+    /// The deadline of a decoded message; `None` for another message, or a
+    /// value the decoding would have refused.
+    pub fn of(message: &CoreMessage, received: tokio::time::Instant) -> Option<Self> {
+        let CoreMessage::SessionDeadline {
+            session_id,
+            deadline_secs,
+            code,
+        } = message
+        else {
+            return None;
+        };
+        let code = crate::control::DEADLINE_CODES
+            .into_iter()
+            .find(|c| c == code)?;
+        Some(Self {
+            session_id: Uuid::parse(session_id)?,
+            after: (*deadline_secs > 0).then(|| Duration::from_secs(u64::from(*deadline_secs))),
+            code,
+            received,
+        })
+    }
+}
+
 /// What the core answered to a session request, after the common checks.
 struct Answer {
     session: Session,
@@ -558,6 +620,7 @@ pub struct Gateway {
     pending: Pending,
     next_request: AtomicU64,
     revocations: broadcast::Sender<Uuid>,
+    deadlines: broadcast::Sender<SessionDeadline>,
     reports: Option<Arc<ReportQueue>>,
     task: JoinHandle<()>,
     queue_task: Option<JoinHandle<()>>,
@@ -603,11 +666,15 @@ impl Gateway {
             .ok_or_else(|| TunnelError::Config("messages du core déjà pris".into()))?;
         let pending = Pending::default();
         let (revocations, _) = broadcast::channel(64);
+        let (deadlines, _) = broadcast::channel(256);
         let task = tokio::spawn(dispatch(
             pushes,
             state.clone(),
             pending.clone(),
-            revocations.clone(),
+            Told {
+                revocations: revocations.clone(),
+                deadlines: deadlines.clone(),
+            },
             reports.clone(),
         ));
         let queue_task = reports
@@ -619,6 +686,7 @@ impl Gateway {
             pending,
             next_request: AtomicU64::new(1),
             revocations,
+            deadlines,
             reports,
             task,
             queue_task,
@@ -634,6 +702,13 @@ impl Gateway {
     /// cut the sessions that depend on them.
     pub fn subscribe_login_revocations(&self) -> broadcast::Receiver<Uuid> {
         self.revocations.subscribe()
+    }
+
+    /// The deadlines the core sets for open sessions (ADR-0031), for the
+    /// session manager to bring their end forward. A lagging receiver loses
+    /// some: the core repeats them every 5 s until the session ends.
+    pub fn subscribe_session_deadlines(&self) -> broadcast::Receiver<SessionDeadline> {
+        self.deadlines.subscribe()
     }
 
     /// Sends the message built for a fresh request id and waits for the
@@ -968,11 +1043,48 @@ impl Drop for Gateway {
     }
 }
 
+/// Where the dispatch tells what concerns open sessions.
+struct Told {
+    revocations: broadcast::Sender<Uuid>,
+    deadlines: broadcast::Sender<SessionDeadline>,
+}
+
+/// Applies a pushed `ssh_trust` and logs the outcome.
+fn apply_ssh_trust(
+    state: &GatewayState,
+    version: u64,
+    user_ca_p256_public: &[String],
+    host_ca_p256_public: &[String],
+    host_certificate: Option<&str>,
+) {
+    match state.apply_ssh_trust(
+        version,
+        user_ca_p256_public,
+        host_ca_p256_public,
+        host_certificate,
+    ) {
+        Ok(Applied::Applied) => tracing::info!(
+            event = "agent.ssh_trust_applied",
+            version,
+            authorities = user_ca_p256_public.len(),
+            host_authorities = host_ca_p256_public.len(),
+            host_certificate = host_certificate.is_some(),
+        ),
+        Ok(Applied::Unchanged) => {}
+        Err(e) => tracing::warn!(
+            event = "agent.ssh_trust_refused",
+            version,
+            code = e.code(),
+            "{e}"
+        ),
+    }
+}
+
 async fn dispatch(
     mut pushes: mpsc::Receiver<CoreMessage>,
     state: Arc<GatewayState>,
     pending: Pending,
-    revocations: broadcast::Sender<Uuid>,
+    told: Told,
     reports: Option<Arc<ReportQueue>>,
 ) {
     while let Some(message) = pushes.recv().await {
@@ -1014,27 +1126,18 @@ async fn dispatch(
                 user_ca_p256_public,
                 host_ca_p256_public,
                 host_certificate,
-            } => match state.apply_ssh_trust(
+            } => apply_ssh_trust(
+                &state,
                 version,
                 &user_ca_p256_public,
                 &host_ca_p256_public,
                 host_certificate.as_deref(),
-            ) {
-                Ok(Applied::Applied) => tracing::info!(
-                    event = "agent.ssh_trust_applied",
-                    version,
-                    authorities = user_ca_p256_public.len(),
-                    host_authorities = host_ca_p256_public.len(),
-                    host_certificate = host_certificate.is_some(),
-                ),
-                Ok(Applied::Unchanged) => {}
-                Err(e) => tracing::warn!(
-                    event = "agent.ssh_trust_refused",
-                    version,
-                    code = e.code(),
-                    "{e}"
-                ),
-            },
+            ),
+            CoreMessage::Notice { banner } => {
+                if state.apply_notice(&banner) == Applied::Applied {
+                    tracing::info!(event = "agent.notice_applied", bytes = banner.len());
+                }
+            }
             CoreMessage::ReportAck { report_id } => {
                 if let Some(queue) = &reports {
                     queue.ack(report_id);
@@ -1043,7 +1146,18 @@ async fn dispatch(
             CoreMessage::LoginRevoked { login_session } => {
                 if let Some(login) = Uuid::parse(&login_session) {
                     tracing::info!(event = "agent.login_revoked", login_session = %login);
-                    let _ = revocations.send(login);
+                    let _ = told.revocations.send(login);
+                }
+            }
+            CoreMessage::SessionDeadline { .. } => {
+                if let Some(deadline) = SessionDeadline::of(&message, tokio::time::Instant::now()) {
+                    tracing::debug!(
+                        event = "agent.session_deadline",
+                        session = %deadline.session_id,
+                        after_secs = deadline.after.map(|d| d.as_secs()),
+                        code = deadline.code,
+                    );
+                    let _ = told.deadlines.send(deadline);
                 }
             }
             CoreMessage::SessionParams { request_id, .. }

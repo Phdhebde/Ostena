@@ -151,11 +151,35 @@ pub enum Code {
     /// Agent: secrets of the resource accounts in clear on disk
     /// (`agent.rdp.secret_storage = "plain"`).
     RdpSecretsInClear,
+    /// Core: no `[core.retention]`, so no retention period chosen for the
+    /// recordings, the sessions and the audit chain (ADR-0033); short
+    /// development periods apply.
+    RetentionUnset,
+    /// Core: invalid `[core.notice]` (text and file of one language, no
+    /// French text, empty or too long text, forbidden character,
+    /// unreadable file).
+    CoreNotice,
+    /// Core: the information notice still has blanks of the template
+    /// (`[[…]]`); a warning at every start in production, never a refusal.
+    NoticeBlanks,
+    /// Agent: invalid `[agent.rdp_native]` (address, name, bound, no
+    /// `[agent.rdp]`).
+    AgentRdpNative,
+    /// Agent: a native listener on an unspecified address (`0.0.0.0`,
+    /// `::`), exposed on the side of the targets too (ADR-0028).
+    NativeListenUnspecified,
+    /// Agent: TLS 1.2 admitted on a native listener; an accepted deviation
+    /// (ADR-0009, 2026-12-07), logged at every start and never refused.
+    NativeTls12,
+    /// Agent: direct door of the native RDP server, NTLM on the client
+    /// side; an accepted deviation (ADR-0009, 2026-12-07), logged at every
+    /// start and never refused.
+    RdpNativeDirect,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 58] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -207,6 +231,13 @@ impl Code {
         Self::KerberosSha1,
         Self::AgentRdp,
         Self::RdpSecretsInClear,
+        Self::RetentionUnset,
+        Self::CoreNotice,
+        Self::NoticeBlanks,
+        Self::AgentRdpNative,
+        Self::NativeListenUnspecified,
+        Self::NativeTls12,
+        Self::RdpNativeDirect,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -263,6 +294,13 @@ impl Code {
             Self::KerberosSha1 => "CFG-P027",
             Self::AgentRdp => "CFG-V022",
             Self::RdpSecretsInClear => "CFG-P028",
+            Self::RetentionUnset => "CFG-P034",
+            Self::CoreNotice => "CFG-V023",
+            Self::NoticeBlanks => "CFG-W001",
+            Self::AgentRdpNative => "CFG-V024",
+            Self::NativeListenUnspecified => "CFG-P029",
+            Self::NativeTls12 => "CFG-P030",
+            Self::RdpNativeDirect => "CFG-P031",
         }
     }
 
@@ -297,6 +335,10 @@ impl Code {
                 | Self::IdpInitiated
                 | Self::KerberosSha1
                 | Self::RdpSecretsInClear
+                | Self::RetentionUnset
+                | Self::NativeListenUnspecified
+                | Self::NativeTls12
+                | Self::RdpNativeDirect
         )
     }
 }
@@ -375,6 +417,9 @@ pub(crate) fn consistency(config: &Config) -> Vec<Violation> {
     }
     if let Some(core) = &config.core {
         super::core::consistency(core, &mut out);
+        if let Some(notice) = &core.notice {
+            super::notice::rules(notice, &mut out);
+        }
     }
     let rdp = &config.rdp;
 
@@ -619,6 +664,9 @@ pub(crate) fn is_local_address(address: &str) -> bool {
 /// seconds): accepted, and logged at every start.
 pub(crate) fn tolerated(config: &Config, now: u64) -> Vec<Violation> {
     let mut out = Vec::new();
+    if let Some(agent) = &config.agent {
+        super::agent::tolerated(agent, &mut out);
+    }
     if let Some(core) = &config.core {
         super::core::tolerated(core, now, &mut out);
     }

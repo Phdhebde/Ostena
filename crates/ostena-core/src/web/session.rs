@@ -28,6 +28,9 @@ use ostena_common::secret::SecretBytes;
 use ostena_tunnel::Uuid;
 use zeroize::Zeroizing;
 
+use ostena_common::api::approval::{
+    AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
+};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo};
 
 use super::WebError;
@@ -417,6 +420,79 @@ pub trait WebBackend: Send + Sync + 'static {
         change: InventoryChange,
     ) -> impl Future<Output = Result<Option<Created>, WebError>> + Send {
         let _ = (session, change);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// The access requests of the user of `session`, most recent first
+    /// (`GET /api/v1/access-requests`, ADR-0031). A store without
+    /// approvals has none.
+    fn access_requests(
+        &self,
+        session: &SessionRecord,
+    ) -> impl Future<Output = Result<AccessRequestList, WebError>> + Send {
+        let _ = session;
+        std::future::ready(Ok(AccessRequestList { requests: vec![] }))
+    }
+
+    /// Records the access request of the user of `session`
+    /// (`POST /api/v1/access-requests`). A store without approvals refuses
+    /// (`503`).
+    fn create_access_request(
+        &self,
+        session: &SessionRecord,
+        request: NewAccessRequest,
+    ) -> impl Future<Output = Result<Created, WebError>> + Send {
+        let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Withdraws the pending request `id` of the user of `session`.
+    fn cancel_access_request(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// The pending requests that the user of `session` (role `policy`)
+    /// may decide (`GET /api/v1/approvals`).
+    fn approvals(
+        &self,
+        session: &SessionRecord,
+    ) -> impl Future<Output = Result<AccessRequestList, WebError>> + Send {
+        let _ = session;
+        std::future::ready(Ok(AccessRequestList { requests: vec![] }))
+    }
+
+    /// Approves (`approve`) or denies the request `id` as the user of
+    /// `session`, for `decision`.
+    fn decide_access_request(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        approve: bool,
+        decision: RequestDecision,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id, approve, decision);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// The access windows (`GET /api/v1/admin/schedules`, role `policy`).
+    fn schedules(&self) -> impl Future<Output = Result<ScheduleList, WebError>> + Send {
+        std::future::ready(Ok(ScheduleList { schedules: vec![] }))
+    }
+
+    /// Creates the window `schedule` for the user of `session`
+    /// (`POST /api/v1/admin/schedules`). A store without inventory refuses
+    /// (`503`).
+    fn add_schedule(
+        &self,
+        session: &SessionRecord,
+        schedule: ScheduleItem,
+    ) -> impl Future<Output = Result<Created, WebError>> + Send {
+        let _ = (session, schedule);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 

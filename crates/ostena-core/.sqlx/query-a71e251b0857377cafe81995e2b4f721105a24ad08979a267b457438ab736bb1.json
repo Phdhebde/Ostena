@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE access_session SET deadline_at = $2, deadline_code = $3, deadline_refused = $4\n         WHERE id = $1::text::uuid AND closed_at IS NULL AND NOT deadline_refused\n               AND ($4 OR deadline_at IS NULL OR deadline_at > $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a71e251b0857377cafe81995e2b4f721105a24ad08979a267b457438ab736bb1"
+}
