@@ -80,7 +80,7 @@ impl Protocol {
                 .with(Function::PrinterRedirection)
                 .with(Function::AudioRedirection),
             Self::Vnc => Functions::CLIPBOARD,
-            Self::Web => Functions::CLIPBOARD.union(Functions::TRANSFER),
+            Self::Web => Functions::TRANSFER.with(Function::Write),
         }
     }
 }
@@ -149,11 +149,14 @@ pub enum Function {
     AgentForwarding = 8,
     /// SSH X11 forwarding (`-X`).
     X11Forwarding = 9,
+    /// Web application: methods that change state and WebSocket; without
+    /// it, a web session is read-only (ADR-0030).
+    Write = 10,
 }
 
 impl Function {
     /// Every function, in bit order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::ClipboardToTarget,
         Self::ClipboardFromTarget,
         Self::Upload,
@@ -164,6 +167,7 @@ impl Function {
         Self::PortForwarding,
         Self::AgentForwarding,
         Self::X11Forwarding,
+        Self::Write,
     ];
 
     /// Its name, as stored and typed.
@@ -179,6 +183,7 @@ impl Function {
             Self::PortForwarding => "port-forwarding",
             Self::AgentForwarding => "agent-forwarding",
             Self::X11Forwarding => "x11-forwarding",
+            Self::Write => "write",
         }
     }
 }
@@ -197,7 +202,7 @@ impl Functions {
     pub const CLIPBOARD: Self = Self::NONE
         .with(Function::ClipboardToTarget)
         .with(Function::ClipboardFromTarget);
-    const KNOWN: u16 = (1 << 10) - 1;
+    const KNOWN: u16 = (1 << 11) - 1;
 
     /// The set with `function`.
     #[must_use]

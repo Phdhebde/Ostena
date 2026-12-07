@@ -12,7 +12,8 @@ use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, DeviceLookup
 use ostena_common::api::portal::{
     AccessSessionItem, AccessSessionList, AccountGroupItem, AccountGroupMember, Catalog,
     CatalogAccess, CatalogItem, Created, InventoryView, NewAccountGroup, NewResource, Protocol,
-    RdpMode, Recording, ResourceItem, ResourceRdp, SessionChannel, SessionEnd, parse_account,
+    RdpMode, Recording, ResourceItem, ResourceRdp, ResourceWeb, SessionChannel, SessionEnd,
+    WebMode, parse_account,
 };
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, Channel, Desktop, ErrorBody, LoginSessionItem,
@@ -224,6 +225,14 @@ fn admin_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         }
         "RdpMode" => {
             serde_json::to_value(serde_json::from_slice::<RdpMode>(bytes).unwrap()).unwrap()
+        }
+        "ResourceWeb" => {
+            let web: ResourceWeb = serde_json::from_slice(bytes).unwrap();
+            web.check().unwrap();
+            serde_json::to_value(web).unwrap()
+        }
+        "WebMode" => {
+            serde_json::to_value(serde_json::from_slice::<WebMode>(bytes).unwrap()).unwrap()
         }
         "Desktop" => {
             let desktop: Desktop = serde_json::from_slice(bytes).unwrap();

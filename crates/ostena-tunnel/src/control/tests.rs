@@ -63,6 +63,7 @@ fn valid_core_messages() -> Vec<CoreMessage> {
             account: None,
             target_p256_public: None,
             rdp: Some(serde_json::json!({"mode": "restricted_admin", "width": 1280})),
+            web: None,
         },
         CoreMessage::SessionRefused {
             request_id: 7,
@@ -321,6 +322,7 @@ fn session_params_are_checked() {
         account: Some("root".into()),
         target_p256_public: Some(point()),
         rdp: None,
+        web: None,
     };
     assert!(params("10.0.0.1", 22, 60, GROUP).validate().is_ok());
     assert!(refused_core(&params("", 22, 60, GROUP)));
@@ -452,6 +454,7 @@ fn ssh_messages_round_trip() {
             account: Some("root".into()),
             target_p256_public: Some(point()),
             rdp: None,
+            web: None,
         },
     ];
     for m in core {
@@ -611,6 +614,7 @@ fn ssh_session_params_need_account_and_host_key() {
             account: account.map(str::to_owned),
             target_p256_public: target,
             rdp: None,
+            web: None,
         };
     assert!(
         params(SessionProtocol::Ssh, Some("root"), Some(point()))
@@ -664,6 +668,7 @@ fn rdp_session_params_are_an_object_for_rdp_only() {
         account: None,
         target_p256_public: None,
         rdp,
+        web: None,
     };
     let object = serde_json::json!({"account": "CORP\\admin", "mode": "restricted_admin"});
     assert!(
@@ -688,6 +693,50 @@ fn rdp_session_params_are_an_object_for_rdp_only() {
         decoded,
         CoreMessage::SessionParams { rdp: Some(_), .. }
     ));
+}
+
+#[test]
+fn web_session_params_are_an_object_for_web_only() {
+    let params = |protocol, web: Option<serde_json::Value>| CoreMessage::SessionParams {
+        request_id: 1,
+        session_id: GROUP.into(),
+        protocol,
+        host: "bmc.example.test".into(),
+        port: 443,
+        max_session_secs: 60,
+        account: None,
+        target_p256_public: None,
+        rdp: None,
+        web,
+    };
+    let object = WebTargetParams {
+        account: "admin".into(),
+        site: "abcdefghijklmnopqrstuvwxyz".into(),
+        apps_domain: "apps.example".into(),
+        public_port: 443,
+        origins: vec!["https://bmc.example.test".into()],
+        spki_sha256: vec![],
+        tls12: false,
+        paths: vec![],
+    }
+    .to_value();
+    assert!(!object.as_object().unwrap().contains_key("paths"));
+    assert!(
+        params(SessionProtocol::Web, Some(object.clone()))
+            .validate()
+            .is_ok()
+    );
+    assert!(refused_core(&params(SessionProtocol::Web, None)));
+    assert!(refused_core(&params(
+        SessionProtocol::Rdp,
+        Some(object.clone())
+    )));
+    let back: WebTargetParams = serde_json::from_value(object).unwrap();
+    assert_eq!(back.public_port, 443);
+    assert!(
+        serde_json::from_value::<WebTargetParams>(serde_json::json!({"account": "a", "x": 1}))
+            .is_err()
+    );
 }
 
 /// The form of the core of `SessionParams.rdp`: optional fields left out,

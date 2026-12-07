@@ -133,6 +133,9 @@ struct Target {
     ssh: Option<(Option<String>, Option<String>)>,
     /// For RDP: the `rdp` object of the session parameters.
     rdp: Option<serde_json::Value>,
+    /// For web: the `web` object of the session parameters, and the rights
+    /// of the grant.
+    web: Option<(serde_json::Value, Rights)>,
 }
 
 /// An SSH resource of the test inventory, reached by its name
@@ -206,6 +209,7 @@ impl Grants {
     ) -> Result<String, TunnelError> {
         let config = |e: ostena_crypto::CryptoError| TunnelError::Config(e.to_string());
         let resource = Uuid::random().map_err(config)?;
+        let rights = target.web.as_ref().map_or(Rights::NONE, |w| w.1);
         if let Ok(mut resources) = self.resources.lock() {
             resources.insert(resource.to_bytes(), target);
         }
@@ -214,7 +218,7 @@ impl Grants {
             resource: ResourceId::from_bytes(resource.to_bytes()),
             audience: GatewayGroupId::from_bytes(group.to_bytes()),
             protocol,
-            rights: Rights::NONE,
+            rights,
             max_session_secs,
             binding,
         };
@@ -276,6 +280,7 @@ impl Grants {
                     .then(|| URL_SAFE_NO_PAD.encode(found.target_p256_public.to_bytes())),
             )),
             rdp: None,
+            web: None,
         };
         match self.issue(
             group,
@@ -806,6 +811,7 @@ impl TestCore {
             port,
             ssh,
             rdp: None,
+            web: None,
         };
         // No login session here: bound to the subject and the account.
         let binding = Binding::of(subject.to_bytes(), "ostena");
@@ -835,11 +841,42 @@ impl TestCore {
             port,
             ssh: None,
             rdp: Some(params.to_value()),
+            web: None,
         };
         let binding = Binding::of(subject.to_bytes(), &params.account);
         self.state
             .grants
             .issue(group, subject, Protocol::Rdp, 3600, binding, target)
+    }
+
+    /// A web grant for `group`, as the core issues it for a web
+    /// application of the portal (ADR-0030): the session parameters
+    /// answered to the agent carry `params`, the grant carries `rights`.
+    /// Text form.
+    ///
+    /// # Errors
+    ///
+    /// If the random generator fails.
+    pub fn issue_web_grant(
+        &self,
+        group: Uuid,
+        host: &str,
+        port: u16,
+        params: &crate::control::WebTargetParams,
+        rights: Rights,
+    ) -> Result<String, TunnelError> {
+        let subject = Uuid::random().map_err(|e| TunnelError::Config(e.to_string()))?;
+        let target = Target {
+            host: host.to_owned(),
+            port,
+            ssh: None,
+            rdp: None,
+            web: Some((params.to_value(), rights)),
+        };
+        let binding = Binding::of(subject.to_bytes(), &params.account);
+        self.state
+            .grants
+            .issue(group, subject, Protocol::Web, 3600, binding, target)
     }
 
     /// The authority of the user certificates, pushed in
@@ -948,17 +985,7 @@ impl TestCore {
         &self,
         grant: &str,
     ) -> Result<(crate::browser::Answer, Channel), TunnelError> {
-        let tunnel = self
-            .state
-            .tunnels
-            .lock()
-            .ok()
-            .and_then(|t| {
-                t.iter()
-                    .find(|(_, t)| !t.is_closed())
-                    .map(|(_, t)| t.clone())
-            })
-            .ok_or_else(|| TunnelError::ConnectionLost("aucun agent connecté".into()))?;
+        let tunnel = self.open_tunnel()?;
         let session = Uuid::random().map_err(|e| TunnelError::Config(e.to_string()))?;
         let mut channel = tunnel
             .open_channel(session, StreamClass::Interactive)
@@ -970,6 +997,33 @@ impl TestCore {
             .map_err(|e| TunnelError::ConnectionLost(e.to_string()))?;
         let answer = crate::browser::read_answer(&mut channel.recv).await?;
         Ok((answer, channel))
+    }
+
+    /// The first open tunnel.
+    fn open_tunnel(&self) -> Result<Arc<CoreTunnel>, TunnelError> {
+        self.state
+            .tunnels
+            .lock()
+            .ok()
+            .and_then(|t| {
+                t.iter()
+                    .find(|(_, t)| !t.is_closed())
+                    .map(|(_, t)| t.clone())
+            })
+            .ok_or_else(|| TunnelError::ConnectionLost("aucun agent connecté".into()))
+    }
+
+    /// Opens a request stream of the web session `session` (ADR-0030) on
+    /// the first open tunnel, as the core does for each connection of the
+    /// browser to a public host.
+    ///
+    /// # Errors
+    ///
+    /// No open tunnel, or the stream fails.
+    pub async fn open_transfer(&self, session: Uuid) -> Result<Channel, TunnelError> {
+        self.open_tunnel()?
+            .open_channel(session, StreamClass::Transfer)
+            .await
     }
 
     /// Sends `message` to every connected agent; returns how many.
@@ -1287,6 +1341,7 @@ async fn session(
         port,
         ssh,
         rdp,
+        web,
     }) = target
     else {
         // Test core only: the real core answers from its inventory.
@@ -1319,5 +1374,7 @@ async fn session(
         // RDP driver refuses it.
         rdp: (protocol == SessionProtocol::Rdp)
             .then(|| rdp.unwrap_or_else(|| serde_json::json!({}))),
+        web: (protocol == SessionProtocol::Web)
+            .then(|| web.map_or_else(|| serde_json::json!({}), |w| w.0)),
     }
 }

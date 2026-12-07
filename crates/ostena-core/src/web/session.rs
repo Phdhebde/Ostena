@@ -501,13 +501,17 @@ pub trait WebBackend: Send + Sync + 'static {
     /// marked presented, then the agent opens the session on a browser
     /// stream of the tunnel. A store without access decision refuses
     /// (`GTW-E003`).
+    /// `web_app`: the grant of a web application, presented by the core
+    /// itself (ADR-0030); a grant of another protocol is refused there, and
+    /// a web grant is refused on the WebSocket.
     fn open_gateway(
         &self,
         session: &SessionRecord,
         grant: &str,
         peer: SocketAddr,
+        web_app: bool,
     ) -> impl Future<Output = Result<GatewayStream, WebError>> + Send {
-        let _ = (session, grant, peer);
+        let _ = (session, grant, peer, web_app);
         std::future::ready(Err(WebError::refused(
             hyper::StatusCode::SERVICE_UNAVAILABLE,
             crate::access::NO_AGENT,
@@ -526,6 +530,12 @@ pub trait WebBackend: Send + Sync + 'static {
     ) -> impl Future<Output = ()> + Send {
         let _ = (session, peer, opened, ended);
         std::future::ready(())
+    }
+
+    /// A public host of the web application session `app` was launched by
+    /// its user from `peer` (`web_app.launched`, recorded at best).
+    fn web_app_launched(&self, app: &super::apps::AppSession, host: &str, peer: SocketAddr) {
+        let _ = (app, host, peer);
     }
 
     /// The pending device authorization of `user_code` (as typed), for

@@ -458,6 +458,110 @@ impl ResourceRdp {
     }
 }
 
+/// How a web application is served (ADR-0030, section 1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebMode {
+    /// Mode 1: the isolated proxy; the console runs in the browser of the
+    /// administrator, under an origin of its own.
+    #[default]
+    Proxy,
+    /// Mode 3: the isolated browser (v1); until it exists, an application
+    /// in this mode cannot be opened.
+    Isolated,
+}
+
+impl WebMode {
+    /// The name stored, `proxy` or `isolated`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Proxy => "proxy",
+            Self::Isolated => "isolated",
+        }
+    }
+
+    /// The mode of `name`.
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Proxy, Self::Isolated]
+            .into_iter()
+            .find(|m| m.as_str() == name)
+    }
+}
+
+/// Most origins of a web application (ADR-0030, section 5).
+pub const MAX_WEB_ORIGINS: usize = 16;
+/// Most allowed paths of a web application.
+pub const MAX_WEB_PATHS: usize = 32;
+
+/// The settings of a web application (ADR-0030): its allowed origins
+/// (`https://host[:port]`, the first being the entry point), the pinned
+/// SHA-256 of the `SubjectPublicKeyInfo` of each (none: the agents
+/// validate by PKI), the mode, TLS 1.2 admitted for this application (an
+/// accepted deviation, logged at every session) and the allowed paths
+/// (none: every path).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceWeb {
+    /// 1 to 16 origins `https://host[:port]`, lower case.
+    pub origins: Vec<String>,
+    /// One SPKI pin per origin, lower-case hex, or none (PKI).
+    #[serde(default)]
+    pub spki_sha256: Vec<String>,
+    /// Proxy (default) or isolated browser.
+    #[serde(default)]
+    pub mode: WebMode,
+    /// TLS 1.2 admitted towards this application.
+    #[serde(default)]
+    pub tls12: bool,
+    /// Allowed path prefixes, each starting with `/`; none: every path.
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+impl ResourceWeb {
+    /// Checks the fields; the core parses the origins and the paths again,
+    /// strictly.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::Field`].
+    pub fn check(&self) -> Result<(), WireError> {
+        if self.origins.is_empty()
+            || self.origins.len() > MAX_WEB_ORIGINS
+            || self.origins.iter().any(|o| {
+                !o.starts_with("https://")
+                    || o.len() > 270
+                    || o.bytes().any(|b| !b.is_ascii_graphic())
+            })
+        {
+            return Err(WireError::Field(
+                "web.origins",
+                "1 à 16 origines https://hôte[:port]",
+            ));
+        }
+        if !self.spki_sha256.is_empty()
+            && (self.spki_sha256.len() != self.origins.len()
+                || !self.spki_sha256.iter().all(|p| is_sha256_hex(p)))
+        {
+            return Err(WireError::Field(
+                "web.spki_sha256",
+                "aucune empreinte, ou une SHA-256 en hexadécimal minuscule par origine",
+            ));
+        }
+        if self.paths.len() > MAX_WEB_PATHS
+            || self.paths.iter().any(|p| {
+                !p.starts_with('/') || p.len() > 256 || p.bytes().any(|b| !b.is_ascii_graphic())
+            })
+        {
+            return Err(WireError::Field(
+                "web.paths",
+                "32 chemins au plus, chacun commençant par /",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// One account, by its resource and its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -503,6 +607,9 @@ pub struct ResourceItem {
     /// Its RDP settings, when it is served by RDP.
     #[serde(default)]
     pub rdp: Option<ResourceRdp>,
+    /// Its settings of web application (ADR-0030).
+    #[serde(default)]
+    pub web: Option<ResourceWeb>,
     /// Its accounts, by name.
     pub accounts: Vec<String>,
 }
@@ -558,6 +665,7 @@ impl InventoryView {
                 || !is_group(&r.group)
                 || !r.accounts.iter().all(|a| is_account(a))
                 || r.rdp.as_ref().is_some_and(|rdp| rdp.check().is_err())
+                || r.web.as_ref().is_some_and(|web| web.check().is_err())
             {
                 return Err(WireError::Field("resources", "ressource invalide"));
             }
@@ -596,6 +704,9 @@ pub struct NewResource {
     /// Its RDP settings (ADR-0019), for a target served by RDP.
     #[serde(default)]
     pub rdp: Option<ResourceRdp>,
+    /// Its settings of web application (ADR-0030).
+    #[serde(default)]
+    pub web: Option<ResourceWeb>,
 }
 
 impl NewResource {
@@ -632,10 +743,13 @@ impl NewResource {
         if let Some(rdp) = &r.rdp {
             rdp.check()?;
         }
-        if r.ssh_host_key.is_none() && r.rdp.is_none() {
+        if let Some(web) = &r.web {
+            web.check()?;
+        }
+        if r.ssh_host_key.is_none() && r.rdp.is_none() && r.web.is_none() {
             return Err(WireError::Field(
                 "ssh_host_key",
-                "clé d'hôte SSH, réglages RDP, ou les deux",
+                "clé d'hôte SSH, réglages RDP ou d'application web",
             ));
         }
         Ok(r)
@@ -796,6 +910,70 @@ mod tests {
     }
 
     #[test]
+    fn web_settings_are_checked() {
+        let ok = ResourceWeb {
+            origins: vec![
+                "https://bmc.example".into(),
+                "https://bmc.example:8443".into(),
+            ],
+            spki_sha256: vec!["a".repeat(64), "b".repeat(64)],
+            mode: WebMode::Proxy,
+            tls12: true,
+            paths: vec!["/ui".into()],
+        };
+        assert!(ok.check().is_ok());
+        let parsed: ResourceWeb =
+            serde_json::from_str(r#"{"origins":["https://sw.example"]}"#).unwrap();
+        assert_eq!(parsed.mode, WebMode::Proxy);
+        assert!(!parsed.tls12 && parsed.paths.is_empty() && parsed.spki_sha256.is_empty());
+        for bad in [
+            ResourceWeb {
+                origins: vec![],
+                ..ok.clone()
+            },
+            ResourceWeb {
+                origins: vec!["http://x".into(), "https://y".into()],
+                ..ok.clone()
+            },
+            ResourceWeb {
+                origins: vec!["https://a b".into(), "https://y".into()],
+                ..ok.clone()
+            },
+            ResourceWeb {
+                origins: vec!["https://x".into(); 17],
+                spki_sha256: vec![],
+                ..ok.clone()
+            },
+            ResourceWeb {
+                spki_sha256: vec!["a".repeat(64)],
+                ..ok.clone()
+            },
+            ResourceWeb {
+                spki_sha256: vec!["A".repeat(64), "b".repeat(64)],
+                ..ok.clone()
+            },
+            ResourceWeb {
+                paths: vec!["ui".into()],
+                ..ok.clone()
+            },
+            ResourceWeb {
+                paths: vec!["/a".into(); 33],
+                ..ok.clone()
+            },
+        ] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
+        assert_eq!(WebMode::parse("isolated"), Some(WebMode::Isolated));
+        assert_eq!(WebMode::parse("Proxy"), None);
+        let r = NewResource::parse(
+            br#"{"name":"bmc","host":"bmc.example","port":443,"group":"lab",
+                "web":{"origins":["https://bmc.example"]}}"#,
+        )
+        .unwrap();
+        assert!(r.web.is_some() && r.ssh_host_key.is_none());
+    }
+
+    #[test]
     fn catalog_is_checked() {
         let catalog = Catalog {
             items: vec![CatalogItem {
@@ -932,6 +1110,13 @@ mod tests {
                     target_name: Some("srv-lab01.corp.example".into()),
                     certificate_sha256: None,
                     mode: RdpMode::Delegation,
+                }),
+                web: Some(ResourceWeb {
+                    origins: vec!["https://10.20.0.5".into(), "https://10.20.0.5:8443".into()],
+                    spki_sha256: vec![],
+                    mode: WebMode::Proxy,
+                    tls12: false,
+                    paths: vec!["/ui".into()],
                 }),
                 accounts: vec!["root".into()],
             }],

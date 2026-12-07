@@ -29,11 +29,12 @@ pub use self::core::{
     APP_ROLE, CoreAdminConfig, CoreApprovalConfig, CoreAuditConfig, CoreConfig, CoreLoginConfig,
     CoreRetentionConfig, CoreSshConfig, CoreWebConfig, DatabaseConfig, DatabaseTcp, GROUP_ROLES,
     HttpTarget, KeySource, OWNER_ROLE, TimestampingConfig, TotpAlgorithmSetting, WormSetting,
-    is_web_origin,
+    is_apps_domain, is_web_origin,
 };
 pub use agent::{
-    AgentConfig, AgentRdpConfig, AgentSessionsConfig, AgentSshConfig, InfrastructureEndpoint,
-    RdpKerberosRealm, SecretStorage, SessionBounds, SshPaths, TunnelTransport,
+    AgentConfig, AgentRdpConfig, AgentSessionsConfig, AgentSshConfig, AgentWebConfig,
+    InfrastructureEndpoint, RdpKerberosRealm, SecretStorage, SessionBounds, SshPaths,
+    TunnelTransport,
 };
 pub use identity::{
     ASSERTION_ALGORITHMS, ClaimGroupRule, CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion,

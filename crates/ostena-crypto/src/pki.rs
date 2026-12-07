@@ -388,8 +388,16 @@ fn san(name: &str) -> Result<SanType, PkiError> {
     if let Ok(ip) = name.parse() {
         return Ok(SanType::IpAddress(ip));
     }
+    // A wildcard in the leftmost label only, over a name of two labels at
+    // least: the public hosts of the web applications (`*.<apps_domain>`,
+    // ADR-0030), which the verifier matches on one label.
+    let checked = match name.strip_prefix("*.") {
+        Some(rest) if rest.contains('.') && !rest.contains('*') => rest,
+        Some(_) => return Err(PkiError::Name(name.to_owned())),
+        None => name,
+    };
     // The same DNS name rules as the verifier, stricter than an IA5String.
-    match crate::tls::ServerName::try_from(name) {
+    match crate::tls::ServerName::try_from(checked) {
         Ok(crate::tls::ServerName::DnsName(_)) => name
             .to_owned()
             .try_into()

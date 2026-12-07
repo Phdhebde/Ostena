@@ -371,6 +371,31 @@ pub struct CoreWebConfig {
     /// ES256 stays the preferred algorithm; EdDSA is refused.
     #[serde(default)]
     pub webauthn_rs256: bool,
+    /// Domain of the web applications of the isolated proxy (ADR-0030):
+    /// each session is served at `https://<token>.<apps_domain>`. A lower
+    /// case DNS name of two labels at least, neither parent nor child of
+    /// the host of `origin`; the server certificate of the core must also
+    /// name `*.<apps_domain>`. Absent: no web application.
+    #[serde(default)]
+    pub apps_domain: Option<String>,
+}
+
+/// Whether `domain` may be the domain of the web applications next to the
+/// portal `origin` (ADR-0030, section 3): a lower-case DNS name of two
+/// labels at least, not an IPv4 address, neither the host of `origin`, nor
+/// one of its parents or children.
+pub fn is_apps_domain(domain: &str, origin: &str) -> bool {
+    let host = origin
+        .strip_prefix("https://")
+        .map(|r| r.rsplit_once(':').map_or(r, |(h, _)| h))
+        .unwrap_or_default();
+    is_dns_host(domain)
+        && domain.contains('.')
+        && domain.parse::<std::net::Ipv4Addr>().is_err()
+        && domain.bytes().any(|b| b.is_ascii_alphabetic())
+        && domain != host
+        && !host.ends_with(&format!(".{domain}"))
+        && !domain.ends_with(&format!(".{host}"))
 }
 
 /// Whether `origin` is `https://<host>[:<port>]`: a lower-case DNS name or
@@ -957,6 +982,19 @@ fn web_rules(core: &CoreConfig, web: &CoreWebConfig, out: &mut Vec<Violation>) {
                 "core.web.origin = « {} » : origine exacte attendue, https://<hôte> ou \
                  https://<hôte>:<port>, en minuscules, sans chemin ni barre finale.",
                 web.origin.escape_debug()
+            ),
+        );
+    }
+    if let Some(domain) = &web.apps_domain
+        && !is_apps_domain(domain, &web.origin)
+    {
+        web_violation(
+            out,
+            format!(
+                "core.web.apps_domain = « {} » : nom DNS en minuscules d'au moins deux \
+                 étiquettes, ni l'hôte de core.web.origin, ni l'un de ses parents ou enfants \
+                 (ADR-0030).",
+                domain.escape_debug()
             ),
         );
     }

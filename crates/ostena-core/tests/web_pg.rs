@@ -841,6 +841,7 @@ fn an_access_of_the_portal_issues_a_web_grant() {
             GROUP,
             1,
             &granted.grant,
+            None,
             now(),
         )
         .await
@@ -852,15 +853,27 @@ fn an_access_of_the_portal_issues_a_web_grant() {
             login_session: login,
             client_address: "127.0.0.1:1",
         };
-        let presented =
-            ostena_core::access::present_web_grant(&f.pool, &f.grants, &by, &granted.grant, now())
-                .await
-                .unwrap();
+        let presented = ostena_core::access::present_web_grant(
+            &f.pool,
+            &f.grants,
+            &by,
+            &granted.grant,
+            false,
+            now(),
+        )
+        .await
+        .unwrap();
         assert_eq!((presented.agent, presented.group), (AGENT, GROUP));
-        let again =
-            ostena_core::access::present_web_grant(&f.pool, &f.grants, &by, &granted.grant, now())
-                .await
-                .unwrap_err();
+        let again = ostena_core::access::present_web_grant(
+            &f.pool,
+            &f.grants,
+            &by,
+            &granted.grant,
+            false,
+            now(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(again.code, "GTW-E001");
         let other = ostena_core::access::Presenter {
             login_session: Uuid::from_bytes([9; 16]),
@@ -872,6 +885,7 @@ fn an_access_of_the_portal_issues_a_web_grant() {
                 &f.grants,
                 &other,
                 &granted.grant,
+                false,
                 now()
             )
             .await
@@ -889,6 +903,7 @@ fn an_access_of_the_portal_issues_a_web_grant() {
             GROUP,
             1,
             &granted.grant,
+            None,
             now(),
         )
         .await
@@ -1094,7 +1109,7 @@ async fn web_session_of_alice(f: &Fixture, cookie: &str, info: &SessionInfo) -> 
         login_session: Uuid::parse(&info.login_session).unwrap(),
         client_address: "127.0.0.1:1",
     };
-    ostena_core::access::present_web_grant(&f.pool, &f.grants, &by, &grant, now())
+    ostena_core::access::present_web_grant(&f.pool, &f.grants, &by, &grant, false, now())
         .await
         .unwrap();
     let opened = ostena_core::access::open_session(
@@ -1105,6 +1120,7 @@ async fn web_session_of_alice(f: &Fixture, cookie: &str, info: &SessionInfo) -> 
         GROUP,
         1,
         &grant,
+        None,
         now(),
     )
     .await

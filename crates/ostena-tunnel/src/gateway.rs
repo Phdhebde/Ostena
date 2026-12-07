@@ -508,6 +508,9 @@ pub struct Session {
     /// RDP parameters as the core answered them (ADR-0019): for RDP only,
     /// checked by the RDP driver.
     pub rdp: Option<serde_json::Value>,
+    /// Web application parameters as the core answered them (ADR-0030):
+    /// for web only, checked by the web driver.
+    pub web: Option<serde_json::Value>,
 }
 
 /// A native SSH access, as the agent SSH server authenticated it
@@ -759,6 +762,7 @@ impl Gateway {
                 account,
                 target_p256_public,
                 rdp,
+                web,
                 ..
             } => {
                 if !same_protocol(protocol, verified.claims.protocol) {
@@ -794,6 +798,7 @@ impl Gateway {
                         account: account.clone(),
                         target_host_key,
                         rdp,
+                        web,
                     },
                     account,
                     target_p256_public,

@@ -47,6 +47,8 @@ struct Named {
     pinned: bool,
     /// The resource has RDP settings: the desktop can open (ADR-0019).
     rdp: bool,
+    /// The resource is a web application of the isolated proxy (ADR-0030).
+    web: bool,
 }
 
 impl PgWebBackend {
@@ -100,7 +102,8 @@ impl PgWebBackend {
                             browser: match protocol {
                                 Protocol::Ssh => n.pinned,
                                 Protocol::Rdp => n.rdp,
-                                Protocol::Vnc | Protocol::Web => false,
+                                Protocol::Web => n.web,
+                                Protocol::Vnc => false,
                             },
                             max_session_secs: e.max_session_secs,
                             valid_until: e.valid_until,
@@ -136,7 +139,8 @@ impl PgWebBackend {
         let rows = sqlx::query!(
             r#"SELECT a.id::text AS "id!", a.name AS account, r.name AS resource,
                       r.ssh_host_p256_public IS NOT NULL AS "pinned!",
-                      r.rdp_port IS NOT NULL AS "rdp!"
+                      r.rdp_port IS NOT NULL AS "rdp!",
+                      coalesce(r.web_mode = 'proxy', false) AS "web!"
                FROM target_account a JOIN resource r ON r.id = a.resource_id
                WHERE a.id = ANY($1::text[]::uuid[])
                  AND a.disabled_at IS NULL AND r.disabled_at IS NULL
@@ -159,6 +163,7 @@ impl PgWebBackend {
                         account: r.account,
                         pinned: r.pinned,
                         rdp: r.rdp,
+                        web: r.web,
                     },
                 ))
             })
@@ -398,6 +403,7 @@ impl PgWebBackend {
                     group: r.group,
                     host_key_pinned: r.host_key_pinned,
                     rdp: r.rdp,
+                    web: r.web,
                     accounts: r.accounts,
                 })
                 .collect(),
@@ -451,6 +457,12 @@ impl PgWebBackend {
                     .map(inventory::RdpSettings::of)
                     .transpose()
                     .map_err(|_| bad("rdp"))?;
+                let web = r
+                    .web
+                    .as_ref()
+                    .map(inventory::WebSettings::of)
+                    .transpose()
+                    .map_err(|_| bad("web"))?;
                 inventory::add_resource_by(
                     pool,
                     by,
@@ -461,6 +473,7 @@ impl PgWebBackend {
                         group: &r.group,
                         ssh_host_key: key.as_ref(),
                         rdp: rdp.as_ref(),
+                        web: web.as_ref(),
                     },
                 )
                 .await

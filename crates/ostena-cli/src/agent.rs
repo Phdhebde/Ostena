@@ -589,6 +589,10 @@ async fn start_core_link(
     true
 }
 
+/// What serves the request streams of the web applications (ADR-0030):
+/// the session they belong to and the stream.
+type Transfers = Arc<dyn Fn(ostena_tunnel::Uuid, ostena_tunnel::Channel) + Send + Sync>;
+
 /// Serves the browser streams the core opens (ADR-0020, § 4): each grant
 /// is verified and consumed in the journal, then the session is run by
 /// `drivers` (the SSH terminal), or refused with `GTW-E006` for a protocol
@@ -597,12 +601,20 @@ fn serve_browser_streams<D: ostena_tunnel::browser::BrowserDriver + Clone>(
     gateway: Arc<std::sync::OnceLock<ostena_tunnel::gateway::Gateway>>,
     journal: Arc<FileReplayStore>,
     drivers: D,
+    transfers: Option<Transfers>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     use ostena_tunnel::browser;
     let mut incoming = gateway.get()?.link().take_incoming()?;
     Some(tokio::spawn(async move {
-        while let Some((_, class, channel)) = incoming.recv().await {
-            // Only the core opens channels, and only browser streams.
+        while let Some((session, class, channel)) = incoming.recv().await {
+            // Only the core opens channels: browser streams, and the
+            // request streams of the web applications (ADR-0030).
+            if class == ostena_tunnel::StreamClass::Transfer
+                && let Some(attach) = &transfers
+            {
+                attach(session, channel);
+                continue;
+            }
             if class != ostena_tunnel::StreamClass::Interactive {
                 tracing::warn!(event = "agent.channel_refused", class = ?class);
                 continue;
@@ -698,8 +710,9 @@ async fn serve_until_stopped(
     };
     // The RDP sessions of the portal (ADR-0019), in the manager of the SSH
     // server when it runs: the same quotas for every protocol (ADR-0018).
-    #[cfg(all(windows, feature = "rdp"))]
-    let rdp_sessions = ssh.as_ref().map_or_else(
+    // The web applications (ADR-0030) as well.
+    #[cfg(feature = "ssh")]
+    let shared_sessions = ssh.as_ref().map_or_else(
         || {
             let bounds = agent.session_bounds();
             ostena_session::SessionManager::new(
@@ -723,9 +736,11 @@ async fn serve_until_stopped(
     {
         tokio::spawn(crate::ssh::follow_deadlines(
             gateway.subscribe_session_deadlines(),
-            rdp_sessions.clone(),
+            shared_sessions.clone(),
         ));
     }
+    #[cfg(all(windows, feature = "rdp"))]
+    let rdp_sessions = shared_sessions.clone();
     #[cfg(all(windows, feature = "rdp"))]
     let rdp = match crate::web_rdp::start(loaded, agent, info.gateway.clone(), rdp_sessions.clone())
     {
@@ -739,16 +754,38 @@ async fn serve_until_stopped(
             return false;
         }
     };
+    #[cfg(feature = "web")]
+    let web =
+        match crate::web_apps::WebApps::start(agent, info.gateway.clone(), shared_sessions.clone())
+        {
+            Ok(web) => web,
+            Err(e) => {
+                tracing::error!(event = "agent.web_unavailable", "{e}");
+                refresher.abort();
+                if let Some(link) = info.link.get() {
+                    link.stop().await;
+                }
+                return false;
+            }
+        };
+    #[cfg(feature = "web")]
+    let transfers = web
+        .clone()
+        .map(|web| Arc::new(move |session, channel| web.attach(session, channel)) as Transfers);
+    #[cfg(not(feature = "web"))]
+    let transfers = None;
     // The terminal of the portal when the SSH server runs (ADR-0020).
     #[cfg(feature = "ssh")]
     let drivers = crate::web_ssh::Drivers {
         ssh: ssh.as_ref().map(crate::ssh::SshService::web),
         #[cfg(all(windows, feature = "rdp"))]
         rdp,
+        #[cfg(feature = "web")]
+        web,
     };
     #[cfg(not(feature = "ssh"))]
     let drivers = ostena_tunnel::browser::NoDriver;
-    let browsers = serve_browser_streams(info.gateway.clone(), journal, drivers);
+    let browsers = serve_browser_streams(info.gateway.clone(), journal, drivers, transfers);
     let server = tokio::spawn(control::serve(Arc::clone(&listener), Arc::clone(&info)));
     let footprint = tokio::spawn(async {
         tokio::time::sleep(IDLE_FOOTPRINT_DELAY).await;
@@ -788,13 +825,11 @@ async fn serve_until_stopped(
         // The RDP sessions: their manager is the SSH one when it runs
         // (stopped with it), else their own; each logs its Windows session
         // off (ADR-0026) within the grace.
-        #[cfg(all(windows, feature = "rdp"))]
+        // The web sessions likewise.
         let rdp = async {
-            rdp_sessions.shutdown();
-            let _ = tokio::time::timeout_at(deadline.into(), rdp_sessions.drained()).await;
+            shared_sessions.shutdown();
+            let _ = tokio::time::timeout_at(deadline.into(), shared_sessions.drained()).await;
         };
-        #[cfg(not(all(windows, feature = "rdp")))]
-        let rdp = async {};
         tokio::join!(ssh, rdp, info.sessions.shutdown(grace)).2
     };
     #[cfg(not(feature = "ssh"))]

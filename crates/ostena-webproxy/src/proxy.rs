@@ -10,7 +10,9 @@ use hyper::body::{Body, Bytes};
 use hyper::header::{self, HeaderName, HeaderValue};
 use hyper::{Method, Request, Response, Uri, Version};
 use hyper_util::rt::TokioIo;
-use ostena_scope::{Host, Resolver, Scope};
+use ostena_scope::Host;
+
+use crate::upstream::Pinning;
 
 use crate::body::{Counted, CountingIo, Metered};
 use crate::cookie::Jar;
@@ -24,13 +26,16 @@ use crate::upstream::{BoxError, PooledBody, Upstream, UpstreamBody};
 pub type ProxyBody = http_body_util::combinators::UnsyncBoxBody<Bytes, BoxError>;
 
 /// A web session of the isolated proxy.
-pub struct WebSession<R> {
+pub struct WebSession<P> {
     session_id: String,
     mapping: Mapping,
     upstreams: Vec<Arc<Upstream>>,
     security: Vec<Vec<(HeaderName, HeaderValue)>>,
     read_only: bool,
-    scope: Arc<Scope<R>>,
+    paths: Vec<String>,
+    upload: bool,
+    download: bool,
+    scope: Arc<P>,
     limits: crate::site::Limits,
     jar: Jar,
     journal: Arc<dyn Journal>,
@@ -45,7 +50,7 @@ struct Trace {
     bytes_in: Arc<AtomicU64>,
 }
 
-impl<R> std::fmt::Debug for WebSession<R> {
+impl<P> std::fmt::Debug for WebSession<P> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebSession")
             .field("session_id", &self.session_id)
@@ -55,7 +60,7 @@ impl<R> std::fmt::Debug for WebSession<R> {
     }
 }
 
-impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
+impl<P: Pinning> WebSession<P> {
     /// A session over `scope`, the scope control of the gateway group,
     /// writing its `web-jsonl-v1` events to `journal`.
     ///
@@ -65,14 +70,14 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
     /// cannot be built.
     pub fn new(
         spec: SessionSpec,
-        scope: Arc<Scope<R>>,
+        scope: Arc<P>,
         journal: Arc<dyn Journal>,
     ) -> Result<Self, SpecError> {
         spec.validate()?;
         let upstreams = spec
             .origins
             .iter()
-            .map(|o| Upstream::new(o.origin.clone(), &o.trust, spec.limits))
+            .map(|o| Upstream::new(o.origin.clone(), &o.trust, o.tls, spec.limits))
             .collect::<Result<Vec<_>, _>>()?;
         let mapping = Mapping::new(
             spec.site,
@@ -87,6 +92,9 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
             upstreams,
             security,
             read_only: spec.read_only,
+            paths: spec.paths,
+            upload: spec.upload,
+            download: spec.download,
             scope,
             limits: spec.limits,
             jar: Jar::default(),
@@ -205,14 +213,7 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
             ));
         }
         let index = self.route(&req)?;
-        if self.read_only && !is_safe(req.method()) {
-            return Err(Denial::new(Code::ReadOnly, "session en lecture seule"));
-        }
-        check_provenance(req.method(), req.headers(), &self.mapping)?;
-        let websocket = is_websocket(&req)?;
-        if websocket && self.read_only {
-            return Err(Denial::new(Code::WebSocket, "WebSocket en lecture seule"));
-        }
+        let websocket = self.check_request(&req)?;
         let client_upgrade = websocket.then(|| hyper::upgrade::on(&mut req));
 
         let (mut parts, body) = req.into_parts();
@@ -249,7 +250,7 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
         .boxed_unsync();
         let upstream_req = Request::from_parts(parts, body);
 
-        let mut sender = upstream.sender(&self.scope).await?;
+        let mut sender = upstream.sender(&*self.scope).await?;
         let mut resp = tokio::time::timeout(
             self.limits.response_timeout,
             sender.send_request(upstream_req),
@@ -262,6 +263,14 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
             if let Ok(v) = value.to_str() {
                 self.jar.store(&host, &cookie_path, v, now);
             }
+        }
+        if !self.download && crate::rights::is_download(resp.headers()) {
+            // The response and its connection are dropped: nothing of the
+            // file reaches the browser.
+            return Err(Denial::new(
+                Code::DownloadDenied,
+                "téléchargement non autorisé",
+            ));
         }
         let upgraded = websocket && resp.status() == hyper::StatusCode::SWITCHING_PROTOCOLS;
         let upstream_upgrade = upgraded.then(|| hyper::upgrade::on(&mut resp));
@@ -286,6 +295,32 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
         }
 
         Ok(self.metered(parts, body, sender, index, trace))
+    }
+
+    /// The checks of the session on a browser request: read-only, allowed
+    /// paths, upload, provenance; whether it opens a WebSocket.
+    fn check_request<B>(&self, req: &Request<B>) -> Result<bool, Denial> {
+        if self.read_only && !is_safe(req.method()) {
+            return Err(Denial::new(Code::ReadOnly, "session en lecture seule"));
+        }
+        if !crate::rights::path_allowed(req.uri().path(), &self.paths) {
+            return Err(Denial::new(
+                Code::PathDenied,
+                "chemin hors des chemins autorisés",
+            ));
+        }
+        if !self.upload && crate::rights::is_upload(req.headers()) {
+            return Err(Denial::new(
+                Code::UploadDenied,
+                "téléversement non autorisé",
+            ));
+        }
+        check_provenance(req.method(), req.headers(), &self.mapping)?;
+        let websocket = is_websocket(req)?;
+        if websocket && self.read_only {
+            return Err(Denial::new(Code::WebSocket, "WebSocket en lecture seule"));
+        }
+        Ok(websocket)
     }
 
     /// The response for the browser, its body streamed and journaled once

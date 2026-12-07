@@ -304,10 +304,12 @@ fn functions_are_limited_to_the_protocol() {
             .with(Function::DriveRedirection)
     );
     assert_eq!(decided(Protocol::Vnc), Functions::CLIPBOARD);
-    assert_eq!(
-        decided(Protocol::Web),
-        Functions::CLIPBOARD.union(Functions::TRANSFER)
-    );
+    // The clipboard means nothing to a web application; writing does.
+    assert_eq!(decided(Protocol::Web), Functions::TRANSFER);
+    let write = Functions::NONE.with(Function::Write);
+    assert_eq!(write.for_protocol(Protocol::Web), write);
+    assert_eq!(write.for_protocol(Protocol::Ssh), Functions::NONE);
+    assert_eq!(write.for_protocol(Protocol::Rdp), Functions::NONE);
     // A one-way transfer is never granted over SSH.
     let one_way = Functions::NONE.with(Function::Download);
     assert_eq!(one_way.for_protocol(Protocol::Ssh), Functions::NONE);
@@ -448,7 +450,7 @@ fn names_and_bits() {
         assert_eq!(one.bits(), 1 << (f as u32));
         assert_eq!(Functions::from_bits(one.bits()), Some(one));
     }
-    assert_eq!(Functions::from_bits(1 << 10), None);
+    assert_eq!(Functions::from_bits(1 << 11), None);
     assert_eq!(Functions::TRANSFER.to_string(), "upload,download");
     assert_eq!(Functions::NONE.to_string(), "-");
     for p in Protocol::ALL {

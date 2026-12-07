@@ -621,6 +621,29 @@ fn inventory_is_administered(lab: &Lab, agent: &mut Process) {
         ],
         config,
     );
+    // A web application without SSH nor RDP (ADR-0030).
+    command(
+        &[
+            "core",
+            "resource",
+            "add",
+            "bmc-lab01",
+            "--host",
+            "bmc-lab01.corp.example",
+            "--port",
+            "443",
+            "--group",
+            "lab",
+            "--web-origin",
+            "https://bmc-lab01.corp.example",
+            "--web-spki-sha256",
+            &"ab".repeat(32),
+            "--web-path",
+            "/ui",
+            "--web-tls12",
+        ],
+        config,
+    );
     let right = command(
         &[
             "core",
@@ -675,12 +698,19 @@ fn inventory_is_administered(lab: &Lab, agent: &mut Process) {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("ACC-E006"));
     let resources = command(&["core", "resource", "list"], config);
     assert!(
-        resources.contains("srv-lab01\t10.20.0.5:22\tlab\toui\t-\troot"),
+        resources.contains("srv-lab01\t10.20.0.5:22\tlab\toui\t-\t-\troot"),
         "{resources}"
     );
     assert!(
         resources.contains(
-            "win-lab01\t10.20.0.9:22\tlab\tnon\twin-lab01.corp.example:3389 restricted_admin\t-"
+            "win-lab01\t10.20.0.9:22\tlab\tnon\twin-lab01.corp.example:3389 restricted_admin\t-\t-"
+        ),
+        "{resources}"
+    );
+    assert!(
+        resources.contains(
+            "bmc-lab01\tbmc-lab01.corp.example:443\tlab\tnon\t-\t\
+             https://bmc-lab01.corp.example proxy épinglé tls1.2\t-"
         ),
         "{resources}"
     );
