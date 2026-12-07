@@ -134,7 +134,8 @@ fn keep(pending: &PendingGrants, grant: &DirectGrant) {
             return;
         }
     };
-    let ttl = Duration::from_secs(grant.expires_at.saturating_sub(unix_now())).min(MAX_TTL);
+    let ttl =
+        Duration::from_secs(grant.expires_at.saturating_sub(ostena_grant::unix_now())).min(MAX_TTL);
     // SECRET-EXPOSURE: copied into the table, wiped with it.
     #[expect(clippy::disallowed_methods)]
     let secret = SecretString::from(grant.grant.expose_secret().to_owned());
@@ -205,7 +206,7 @@ impl GrantCheck for Check {
             #[expect(clippy::disallowed_methods)]
             let text = grant.expose_secret();
             let session = gateway
-                .open_session(text, unix_now(), &*self.journal)
+                .open_session(text, ostena_grant::unix_now(), &*self.journal)
                 .await
                 .map_err(|e| grant_refused(e.code(), e.to_string()))?;
             if let Err(e) = check_session(&session, login) {
