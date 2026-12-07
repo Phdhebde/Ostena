@@ -9,7 +9,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use ostena_common::api::portal::{RdpMode, ResourceRdp, ResourceWeb, WebMode};
+use ostena_common::api::portal::{
+    RdpMode, ResourceRdp, ResourceVnc, ResourceWeb, VncCredentials, VncLegacy, VncSecurity, WebMode,
+};
 use ostena_common::api::web::Role;
 use ostena_common::config::scope::PolicySpec;
 use ostena_core::functions::Functions;
@@ -217,6 +219,43 @@ pub(crate) struct NewResourceArgs {
     pub web: Option<ResourceWeb>,
     /// `--web-mode` as typed, checked here.
     pub web_mode: String,
+    /// The VNC settings as typed (ADR-0029), checked here.
+    pub vnc: Option<VncArgs>,
+}
+
+/// The VNC flags of `ostena core resource add`, as typed.
+pub(crate) struct VncArgs {
+    pub port: u16,
+    pub security: String,
+    pub target_name: Option<String>,
+    pub certificate_sha256: Option<String>,
+    pub legacy: Vec<String>,
+    pub credentials: String,
+}
+
+/// The VNC settings of `args`, each name checked.
+fn vnc_settings(args: &VncArgs) -> Result<inventory::VncSettings, String> {
+    let security =
+        VncSecurity::parse(&args.security).ok_or("--vnc-security : vencrypt ou legacy")?;
+    let credentials = VncCredentials::parse(&args.credentials)
+        .ok_or("--vnc-credentials : none, password ou account")?;
+    let legacy = args
+        .legacy
+        .iter()
+        .map(|l| {
+            VncLegacy::parse(l)
+                .ok_or_else(|| format!("--vnc-legacy « {l} » : ard, vnc_auth, none ou plain"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    inventory::VncSettings::of(&ResourceVnc {
+        port: args.port,
+        security,
+        target_name: args.target_name.clone(),
+        certificate_sha256: args.certificate_sha256.clone(),
+        legacy,
+        credentials,
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// `ostena core resource add`: the pinned host key comes from the
@@ -258,6 +297,10 @@ pub(crate) fn resource_add(path: &Path, args: &NewResourceArgs) -> ExitCode {
         Ok(web) => web,
         Err(e) => return fail(&e.to_string()),
     };
+    let vnc = match args.vnc.as_ref().map(vnc_settings).transpose() {
+        Ok(vnc) => vnc,
+        Err(e) => return fail(&e),
+    };
     done(admin(path, async move |pool| {
         inventory::add_resource_by(
             &pool,
@@ -270,11 +313,34 @@ pub(crate) fn resource_add(path: &Path, args: &NewResourceArgs) -> ExitCode {
                 ssh_host_key: key.as_ref(),
                 rdp: rdp.as_ref(),
                 web: web.as_ref(),
+                vnc: vnc.as_ref(),
             },
         )
         .await
         .map(|id| id.to_string())
     }))
+}
+
+/// The VNC column of `ostena core resource list`: port, security, legacy
+/// types or trust, credentials.
+fn vnc_label(vnc: &ResourceVnc) -> String {
+    let trust = match vnc.security {
+        VncSecurity::Vencrypt if vnc.certificate_sha256.is_some() => "épinglé".to_owned(),
+        VncSecurity::Vencrypt => "pki".to_owned(),
+        VncSecurity::Legacy => vnc
+            .legacy
+            .iter()
+            .map(|l| l.as_str())
+            .collect::<Vec<_>>()
+            .join(","),
+    };
+    format!(
+        "{}:{} {} {trust} {}",
+        vnc.target_name.as_deref().unwrap_or("-"),
+        vnc.port,
+        vnc.security.as_str(),
+        vnc.credentials.as_str()
+    )
 }
 
 /// `ostena core resource list`.
@@ -283,7 +349,7 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
     done(
         admin(path, async |pool| inventory::list_resources(&pool).await).map(|resources| {
             let mut out =
-                String::from("ressource\tnom\tcible\tgroupe\tclé épinglée\trdp\tweb\tcomptes");
+                String::from("ressource\tnom\tcible\tgroupe\tclé épinglée\trdp\tvnc\tweb\tcomptes");
             for r in resources {
                 let rdp = r.rdp.as_ref().map_or_else(
                     || "-".to_owned(),
@@ -317,9 +383,10 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
                         )
                     },
                 );
+                let vnc = r.vnc.as_ref().map_or_else(|| "-".to_owned(), vnc_label);
                 let _ = write!(
                     out,
-                    "\n{}\t{}\t{}:{}\t{}\t{}\t{rdp}\t{web}\t{}",
+                    "\n{}\t{}\t{}:{}\t{}\t{}\t{rdp}\t{vnc}\t{web}\t{}",
                     r.id,
                     r.name,
                     r.host,

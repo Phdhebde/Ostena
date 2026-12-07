@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id::text AS \"id!\", gateway_group::text AS \"group!\", host, port,\n                  ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,\n                  rdp_mode, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths\n           FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE",
+  "query": "SELECT id::text AS \"id!\", gateway_group::text AS \"group!\", host, port,\n                  ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,\n                  rdp_mode, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,\n                  vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,\n                  vnc_legacy, vnc_credentials\n           FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE",
   "describe": {
     "columns": [
       {
@@ -146,6 +146,72 @@
             "name": "web_paths"
           }
         }
+      },
+      {
+        "ordinal": 14,
+        "name": "vnc_port",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "vnc_port"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "vnc_security",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "vnc_security"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "vnc_target_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "vnc_target_name"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "vnc_certificate_sha256",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "vnc_certificate_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "vnc_legacy",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "vnc_legacy"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "vnc_credentials",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "vnc_credentials"
+          }
+        }
       }
     ],
     "parameters": {
@@ -167,8 +233,14 @@
       true,
       true,
       false,
-      false
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true
     ]
   },
-  "hash": "dab84913818a9ebe9a4832261f02f5fcaffdab3a957832636ab24fc63d4f8c62"
+  "hash": "7adda4aee032ed10c24bf5201b7bab474b8a4312b0a28c6c65eb9eced7f7bd37"
 }

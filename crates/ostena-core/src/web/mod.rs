@@ -1500,7 +1500,7 @@ async fn change_inventory<B: WebBackend>(
     let bad = |e: WireError| WebError::body(&e);
     let change = match handler {
         Handler::AdminAddResource => {
-            InventoryChange::Resource(NewResource::parse(body).map_err(bad)?)
+            InventoryChange::Resource(Box::new(NewResource::parse(body).map_err(bad)?))
         }
         Handler::AdminAddAccount => InventoryChange::Account(parse_account(body).map_err(bad)?),
         Handler::AdminAddAccountGroup => {
