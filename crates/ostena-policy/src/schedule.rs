@@ -30,7 +30,7 @@ use jiff::Timestamp;
 use jiff::civil::{Date, DateTime};
 use jiff::tz::{AmbiguousOffset, TimeZone, TimeZoneDatabase};
 
-use crate::model::{Slot, Weekdays};
+use crate::model::{Slot, Weekday, Weekdays};
 
 /// Minutes in a day: the end of a slot that runs until midnight.
 pub const DAY_MINUTES: u16 = 1_440;
@@ -73,6 +73,83 @@ pub const fn is_valid_slot(slot: &Slot) -> bool {
         && slot.end >= 1
         && slot.end <= DAY_MINUTES
         && slot.start != slot.end
+}
+
+/// `hh:mm`, `24:00` for the end of the day.
+fn minute_text(minute: u16) -> String {
+    format!("{:02}:{:02}", minute / 60, minute % 60)
+}
+
+fn parse_minute(text: &str) -> Option<u16> {
+    let (h, m) = text.split_once(':')?;
+    if h.len() != 2 || m.len() != 2 {
+        return None;
+    }
+    let (h, m): (u16, u16) = (h.parse().ok()?, m.parse().ok()?);
+    (m < 60 && h * 60 + m <= DAY_MINUTES).then_some(h * 60 + m)
+}
+
+/// A slot as typed and listed: days, `/`, then the range, e.g.
+/// `mon-fri/08:00-18:00`, `sat,sun/09:00-12:00`, `fri/22:00-06:00` (across
+/// midnight), `*/00:00-24:00` (every day, all day). Days are `mon` to
+/// `sun`, separated by commas, a dash naming a run (`fri-mon` wraps over
+/// the week end), `*` every day.
+///
+/// # Errors
+///
+/// A readable message when `text` is not a valid slot.
+pub fn parse_slot(text: &str) -> Result<Slot, String> {
+    let bad =
+        || format!("plage « {text} » : attendu jours/hh:mm-hh:mm, par exemple mon-fri/08:00-18:00");
+    let (days_text, range) = text.split_once('/').ok_or_else(bad)?;
+    let mut days = Weekdays::NONE;
+    if days_text == "*" {
+        days = Weekdays::ALL;
+    } else {
+        for part in days_text.split(',') {
+            let (first, last) = part.split_once('-').unwrap_or((part, part));
+            let (Some(first), Some(last)) = (Weekday::parse(first), Weekday::parse(last)) else {
+                return Err(bad());
+            };
+            let mut day = first as usize;
+            loop {
+                days = days.with(Weekday::ALL[day % 7]);
+                if day % 7 == last as usize {
+                    break;
+                }
+                day += 1;
+            }
+        }
+    }
+    let (start, end) = range.split_once('-').ok_or_else(bad)?;
+    let slot = Slot {
+        days,
+        start: parse_minute(start).ok_or_else(bad)?,
+        end: parse_minute(end).ok_or_else(bad)?,
+    };
+    if is_valid_slot(&slot) {
+        Ok(slot)
+    } else {
+        Err(bad())
+    }
+}
+
+/// `slot` as [`parse_slot`] reads it: days listed one by one (or `*`).
+pub fn slot_text(slot: &Slot) -> String {
+    let days = if slot.days == Weekdays::ALL {
+        "*".to_owned()
+    } else {
+        slot.days
+            .iter()
+            .map(Weekday::name)
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    format!(
+        "{days}/{}-{}",
+        minute_text(slot.start),
+        minute_text(slot.end)
+    )
 }
 
 /// The first instant, in Unix seconds, at which the local clock of `tz`
@@ -164,7 +241,6 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
     use super::*;
-    use crate::model::Weekday;
 
     fn ts(s: &str) -> u64 {
         u64::try_from(s.parse::<Timestamp>().unwrap().as_second()).unwrap()
@@ -179,6 +255,47 @@ mod tests {
     }
 
     const FAR: u64 = u64::MAX;
+
+    #[test]
+    fn slots_as_typed() {
+        let office = parse_slot("mon-fri/08:00-18:00").unwrap();
+        assert_eq!(office, slot(&Weekday::WORKING_DAYS, (8, 0), (18, 0)));
+        assert_eq!(slot_text(&office), "mon,tue,wed,thu,fri/08:00-18:00");
+        assert_eq!(parse_slot(&slot_text(&office)).unwrap(), office);
+        let weekend = parse_slot("fri-mon/22:00-06:00").unwrap();
+        assert_eq!(
+            weekend,
+            slot(
+                &[
+                    Weekday::Friday,
+                    Weekday::Saturday,
+                    Weekday::Sunday,
+                    Weekday::Monday
+                ],
+                (22, 0),
+                (6, 0)
+            )
+        );
+        assert_eq!(
+            slot_text(&parse_slot("*/00:00-24:00").unwrap()),
+            "*/00:00-24:00"
+        );
+        for bad in [
+            "",
+            "mon",
+            "mon/8:00-18:00",
+            "mon/08:00",
+            "xyz/08:00-18:00",
+            "mon/08:00-08:00",
+            "mon/24:00-06:00",
+            "mon/08:00-24:01",
+            "mon/08:60-09:00",
+            "/08:00-09:00",
+            "mon,/08:00-09:00",
+        ] {
+            assert!(parse_slot(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn known_and_unknown_zones() {

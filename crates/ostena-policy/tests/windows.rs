@@ -6,7 +6,7 @@
     reason = "test generators and oracle outside #[test] functions"
 )]
 
-use ostena_policy::schedule::{open_until, time_zone};
+use ostena_policy::schedule::{open_until, parse_slot, slot_text, time_zone};
 use ostena_policy::{Slot, Weekday, Weekdays};
 use proptest::prelude::*;
 
@@ -158,5 +158,11 @@ proptest! {
             let local = if end > start { end - start } else { end + 1_440 - start };
             prop_assert!(until - t <= u64::from(local) * 60 + 3_600, "{} {} {}", zone, t, until);
         }
+    }
+
+    /// A slot reads back as it is listed.
+    #[test]
+    fn slot_text_reads_back(slot in slot()) {
+        prop_assert_eq!(parse_slot(&slot_text(&slot)), Ok(slot));
     }
 }
