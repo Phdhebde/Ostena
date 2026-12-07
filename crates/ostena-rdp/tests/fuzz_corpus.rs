@@ -370,6 +370,11 @@ fn replay_rdp_server_mcs_corpus() {
 }
 
 #[test]
+fn replay_rdp_server_relay_corpus() {
+    replay("rdp_server_relay", ostena_rdp::fuzz::server_relay);
+}
+
+#[test]
 fn replay_rdp_server_credssp_corpus() {
     replay("rdp_server_credssp", ostena_rdp::fuzz::server_credssp);
 }

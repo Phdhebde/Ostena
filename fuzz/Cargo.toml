@@ -338,6 +338,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rdp_server_relay"
+path = "fuzz_targets/rdp_server_relay.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "rdp_server_mcs"
 path = "fuzz_targets/rdp_server_mcs.rs"
 test = false

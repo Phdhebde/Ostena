@@ -17,6 +17,9 @@
 
 pub mod accept;
 pub mod admission;
+pub mod dvc;
 pub mod login;
 pub mod nla;
+pub mod output;
 pub mod pending;
+pub mod relay;

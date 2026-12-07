@@ -194,6 +194,14 @@ pub fn server_mcs(data: &[u8]) {
     crate::server::accept::fuzz_sequence(data);
 }
 
+/// Native server: what the relay reads from the client (`drdynvc`,
+/// graphics acknowledgements, MCS and fast-path input frames) and from the
+/// target (fast-path output), see
+/// [`crate::server::relay::fuzz_relay`].
+pub fn server_relay(data: &[u8]) {
+    crate::server::relay::fuzz_relay(data);
+}
+
 /// Native server: CredSSP on the server side. Each `TSRequest` of the
 /// client (DER, its length in its header) goes through the checks of the
 /// server (version, name of the `AUTHENTICATE_MESSAGE`) and `CredSspServer`
