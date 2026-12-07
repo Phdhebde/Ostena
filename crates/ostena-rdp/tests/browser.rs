@@ -238,6 +238,7 @@ async fn graphics_pipeline_reaches_the_browser_and_inputs_the_target() {
             },
             observer: None,
             clipboard: ClipboardPolicy::DENIED,
+            native: None,
         }),
     };
     let connection = driver()
@@ -414,6 +415,7 @@ async fn clipboard_session(
             },
             observer: None,
             clipboard: policy,
+            native: None,
         }),
     };
     let connection = driver()

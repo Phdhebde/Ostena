@@ -588,6 +588,7 @@ impl WebRdp {
                 },
                 observer: Some(observer),
                 clipboard,
+                native: None,
             }),
         };
         // A recording already refused by the core: nothing reaches the
