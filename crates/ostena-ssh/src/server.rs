@@ -332,6 +332,9 @@ pub trait Authorizer: Send + Sync + 'static {
 struct Shared<A> {
     settings: ServerSettings,
     identity: watch::Receiver<Option<Arc<SshIdentity>>>,
+    /// The information notice pushed by the core, sent as the
+    /// authentication banner (`SSH_MSG_USERAUTH_BANNER`).
+    banner: watch::Receiver<Option<Arc<str>>>,
     driver: SshDriver,
     authorizer: Arc<A>,
     unauthenticated: Arc<Semaphore>,
@@ -406,6 +409,11 @@ fn sanitize(text: &str) -> String {
         .collect()
 }
 
+/// The banner as sent: CRLF line endings (RFC 4252 section 5.4).
+fn banner_text(notice: &str) -> String {
+    notice.replace('\n', "\r\n")
+}
+
 fn limited(peer: SocketAddr, listener: SocketAddr, what: &'static str) {
     let error = SshError::Limit(what);
     tracing::warn!(
@@ -428,16 +436,19 @@ impl<A: Authorizer> SshServer<A> {
         authorizer: Arc<A>,
     ) -> Self {
         let sessions = SessionManager::new(settings.limits(), Vec::new());
-        Self::with_sessions(settings, sessions, identity, target_key, authorizer)
+        let (_, banner) = watch::channel(None);
+        Self::with_sessions(settings, sessions, identity, banner, target_key, authorizer)
     }
 
     /// As [`new`](Self::new), the sessions held in `sessions`, the manager
     /// of the agent shared with the other protocols (its bounds apply, not
-    /// those of `settings`).
+    /// those of `settings`), the latest `banner` sent to every client before
+    /// its authentication (none: no banner).
     pub fn with_sessions(
         settings: ServerSettings,
         sessions: SessionManager,
         identity: watch::Receiver<Option<Arc<SshIdentity>>>,
+        banner: watch::Receiver<Option<Arc<str>>>,
         target_key: Arc<PrivateKey>,
         authorizer: Arc<A>,
     ) -> Self {
@@ -445,6 +456,7 @@ impl<A: Authorizer> SshServer<A> {
             shared: Arc::new(Shared {
                 settings,
                 identity,
+                banner,
                 driver: SshDriver::new(target_key),
                 authorizer,
                 unauthenticated: Arc::new(Semaphore::new(settings.max_unauthenticated)),
@@ -1484,6 +1496,10 @@ fn env_allowed(name: &str, value: &str) -> bool {
 )]
 impl<A: Authorizer> russh::server::Handler for Handler<A> {
     type Error = russh::Error;
+
+    async fn authentication_banner(&mut self) -> Result<Option<String>, Self::Error> {
+        Ok(self.shared.banner.borrow().as_deref().map(banner_text))
+    }
 
     async fn auth_publickey(
         &mut self,

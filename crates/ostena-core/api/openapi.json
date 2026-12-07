@@ -559,6 +559,26 @@
         }
       }
     },
+    "/api/v1/notice": {
+      "get": {
+        "operationId": "notice",
+        "summary": "La mention d'information des personnes enregistrées, affichée sur la page de connexion.",
+        "description": "Texte de `[core.notice]` en français et en anglais (le texte modèle du dépôt à défaut ; l'anglais reprend le français s'il n'est pas configuré). Texte brut : fins de ligne LF, aucun autre caractère de contrôle, 4 096 octets au plus par langue. La même mention est envoyée en bannière par l'accès SSH natif.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "La mention.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Notice"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/sso/oidc/start": {
       "get": {
         "operationId": "oidcStart",
@@ -2402,6 +2422,34 @@
             "source": "entra",
             "label": "Compte de l'entreprise",
             "kind": "oidc"
+          }
+        ]
+      },
+      "Notice": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "fr",
+          "en"
+        ],
+        "properties": {
+          "fr": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "En français."
+          },
+          "en": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "En anglais."
+          }
+        },
+        "examples": [
+          {
+            "fr": "Ce bastion enregistre vos sessions d'administration.",
+            "en": "This bastion records your administration sessions."
           }
         ]
       },

@@ -143,6 +143,9 @@ fn keys(pki: TestPki, transcripts: &Path) -> Keys {
             )
             .unwrap(),
         )),
+        name_mac: Some(Arc::new(ostena_core::name_mac::NameMac::new(
+            HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
+        ))),
         directories: None,
         saml: None,
     }

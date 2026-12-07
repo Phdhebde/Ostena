@@ -105,6 +105,7 @@ pub struct GatewayState {
     audience: GatewayGroupId,
     inner: Mutex<Inner>,
     ssh_trust: watch::Sender<Option<Arc<SshTrust>>>,
+    notice: watch::Sender<Option<Arc<str>>>,
 }
 
 impl std::fmt::Debug for GatewayState {
@@ -181,6 +182,7 @@ impl GatewayState {
                 ..Inner::default()
             }),
             ssh_trust: watch::Sender::new(None),
+            notice: watch::Sender::new(None),
         })
     }
 
@@ -210,6 +212,27 @@ impl GatewayState {
     /// from it (ADR-0010).
     pub fn subscribe_ssh_trust(&self) -> watch::Receiver<Option<Arc<SshTrust>>> {
         self.ssh_trust.subscribe()
+    }
+
+    /// Follows the information notice pushed by the core: the agent SSH
+    /// server sends it as its authentication banner.
+    pub fn subscribe_notice(&self) -> watch::Receiver<Option<Arc<str>>> {
+        self.notice.subscribe()
+    }
+
+    /// Applies the information notice pushed by the core (checked by
+    /// [`CoreMessage::validate`]); the same text again is ignored.
+    pub fn apply_notice(&self, banner: &str) -> Applied {
+        let mut applied = Applied::Unchanged;
+        self.notice.send_if_modified(|current| {
+            if current.as_deref() == Some(banner) {
+                return false;
+            }
+            *current = Some(Arc::from(banner));
+            applied = Applied::Applied;
+            true
+        });
+        applied
     }
 
     /// Applies the SSH trust pushed by the core: the user and host
@@ -1021,6 +1044,37 @@ struct Told {
     deadlines: broadcast::Sender<SessionDeadline>,
 }
 
+/// Applies a pushed `ssh_trust` and logs the outcome.
+fn apply_ssh_trust(
+    state: &GatewayState,
+    version: u64,
+    user_ca_p256_public: &[String],
+    host_ca_p256_public: &[String],
+    host_certificate: Option<&str>,
+) {
+    match state.apply_ssh_trust(
+        version,
+        user_ca_p256_public,
+        host_ca_p256_public,
+        host_certificate,
+    ) {
+        Ok(Applied::Applied) => tracing::info!(
+            event = "agent.ssh_trust_applied",
+            version,
+            authorities = user_ca_p256_public.len(),
+            host_authorities = host_ca_p256_public.len(),
+            host_certificate = host_certificate.is_some(),
+        ),
+        Ok(Applied::Unchanged) => {}
+        Err(e) => tracing::warn!(
+            event = "agent.ssh_trust_refused",
+            version,
+            code = e.code(),
+            "{e}"
+        ),
+    }
+}
+
 async fn dispatch(
     mut pushes: mpsc::Receiver<CoreMessage>,
     state: Arc<GatewayState>,
@@ -1067,27 +1121,18 @@ async fn dispatch(
                 user_ca_p256_public,
                 host_ca_p256_public,
                 host_certificate,
-            } => match state.apply_ssh_trust(
+            } => apply_ssh_trust(
+                &state,
                 version,
                 &user_ca_p256_public,
                 &host_ca_p256_public,
                 host_certificate.as_deref(),
-            ) {
-                Ok(Applied::Applied) => tracing::info!(
-                    event = "agent.ssh_trust_applied",
-                    version,
-                    authorities = user_ca_p256_public.len(),
-                    host_authorities = host_ca_p256_public.len(),
-                    host_certificate = host_certificate.is_some(),
-                ),
-                Ok(Applied::Unchanged) => {}
-                Err(e) => tracing::warn!(
-                    event = "agent.ssh_trust_refused",
-                    version,
-                    code = e.code(),
-                    "{e}"
-                ),
-            },
+            ),
+            CoreMessage::Notice { banner } => {
+                if state.apply_notice(&banner) == Applied::Applied {
+                    tracing::info!(event = "agent.notice_applied", bytes = banner.len());
+                }
+            }
             CoreMessage::ReportAck { report_id } => {
                 if let Some(queue) = &reports {
                     queue.ack(report_id);

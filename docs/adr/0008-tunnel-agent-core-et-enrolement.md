@@ -7,6 +7,7 @@
 - **Révision** : 2026-11-25, classe de flux `enregistrement` pour les transcripts, quatre flux par session (jalon M1, PR 8, ADR-0016)
 - **Révision** : 2026-11-26, repli TLS 1.3 sur TCP : multiplexeur, écoute TCP du core, mode `auto` et `tunnel.fallback` (jalon M2, PR 2a et 2b)
 - **Révision** : 2026-11-26, grâce de reconnexion des sessions SSH, reprise du flux de transcript, nouvelle tentative rapprochée pendant la grâce (jalon M2, PR 2c, ADR-0016)
+- **Révision** : 2026-12-07, message `notice` : mention d'information envoyée en bannière par le serveur SSH de l'agent (jalon M3, R1)
 
 ## Contexte
 
@@ -127,11 +128,13 @@ Le flux d'enregistrement passe avant l'affichage et le transfert : une sortie n'
 | Sens | Messages |
 |---|---|
 | agent → core | `hello`, `ping`, `pong`, `session_request`, `session_closed`, `reports_lost`, `renew`, `ssh_host_key`, `ssh_grant_request` |
-| core → agent | `hello_ack`, `ping`, `pong`, `policy`, `key_set`, `session_params`, `session_refused`, `certificate`, `shutdown`, `ssh_trust`, `ssh_grant`, `login_revoked`, `session_deadline`, `report_ack` |
+| core → agent | `hello_ack`, `ping`, `pong`, `policy`, `key_set`, `session_params`, `session_refused`, `certificate`, `shutdown`, `ssh_trust`, `ssh_grant`, `login_revoked`, `session_deadline`, `report_ack`, `notice` |
 
 `session_closed` porte `report_id` et `closed_at` ; `reports_lost` (nombre de bilans écartés, premier et dernier instant, `unreadable`) et `report_ack` servent la file chiffrée des bilans de l'agent (ADR-0012, PR 11d).
 
 Les messages `ssh_*` et `login_revoked` sont décrits plus bas (« Accès SSH natif »).
+
+`notice` (jalon M3, R1) porte `banner`, la mention d'information de `[core.notice]` : le texte français, puis l'anglais s'il diffère, séparés par une ligne vide. Le core l'envoie à chaque connexion, après la politique et avant `ssh_trust` : l'agent traitant les messages dans l'ordre, son serveur SSH a la mention dès qu'il a une identité. Le dernier reçu s'applique (`agent.notice_applied`), sans version : revenir à une mention antérieure n'affaiblit rien. Contrôle : 1 à 8 194 octets, aucun caractère de contrôle hormis la fin de ligne, aucune marque bidirectionnelle ou invisible. Comme pour les messages ajoutés depuis la v1, un agent plus ancien que le core refuse ce type inconnu (`TUN-E010`) : agent et core se mettent à jour ensemble.
 
 **Tout message reçu est une entrée non fiable.** Toute valeur invalide ferme le tunnel (`TUN-E010`), et une autre version de protocole donne `TUN-E011`.
 

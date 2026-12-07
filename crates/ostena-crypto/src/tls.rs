@@ -21,6 +21,8 @@
 //! identity sources have theirs: TLS 1.3 with classic groups and RSA
 //! certificates, TLS 1.2 only if a source admits it ([`directory`],
 //! ADR-0009 « Annuaires LDAPS »). These two are the only uses of TLS 1.2.
+//! The web applications of the isolated proxy reuse the directory profile
+//! without TLS 1.2 ([`webapp`], ADR-0030, proposed).
 
 use std::fmt;
 use std::sync::Arc;
@@ -672,6 +674,7 @@ pub mod directory;
 pub mod radius;
 pub mod syslog;
 pub mod target;
+pub mod webapp;
 
 #[cfg(test)]
 mod tests;

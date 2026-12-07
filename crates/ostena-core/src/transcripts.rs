@@ -89,9 +89,6 @@ pub const RESUME_MARGIN: Duration = Duration::from_secs(30);
 /// Domain of the keyed hash of a command: never the same input as another
 /// use of the key.
 const EXEC_DOMAIN: &[u8] = b"ostena/ssh-exec/v1\0";
-/// Domain of the identifier of the command key: a short keyed hash of a
-/// constant, which names the key without revealing it.
-const KEY_ID_DOMAIN: &[u8] = b"ostena/ssh-exec/key-id/v1\0";
 /// Bytes read from the stream at once.
 const READ_CHUNK: usize = 16 * 1024;
 /// Buffer of the file writer.
@@ -320,12 +317,7 @@ impl Transcripts {
                 dir.display()
             )));
         }
-        let id = mac.tag(&[KEY_ID_DOMAIN]);
-        let key_id = id[..8].iter().fold(String::with_capacity(16), |mut s, b| {
-            use std::fmt::Write as _;
-            let _ = write!(s, "{b:02x}");
-            s
-        });
+        let key_id = crate::name_mac::key_id(&mac);
         Ok(Self {
             dir: dir.to_path_buf(),
             mac,

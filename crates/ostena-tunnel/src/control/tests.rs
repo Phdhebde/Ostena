@@ -439,6 +439,9 @@ fn ssh_messages_round_trip() {
             code: "POL-E007".into(),
         },
         CoreMessage::ReportAck { report_id: 7 },
+        CoreMessage::Notice {
+            banner: ostena_common::config::Notice::template().banner(),
+        },
         CoreMessage::SessionParams {
             request_id: 3,
             session_id: GROUP.into(),
@@ -572,6 +575,15 @@ fn ssh_trust_and_host_key_are_checked() {
             }),
             "{session_id} {deadline_secs} {code}"
         );
+    }
+    for banner in [
+        String::new(),
+        "a\u{1b}[2Jb".into(),
+        "a\r\nb".into(),
+        "a\u{202E}b".into(),
+        "a".repeat(ostena_common::config::notice::BANNER_MAX_BYTES + 1),
+    ] {
+        assert!(refused_core(&CoreMessage::Notice { banner }));
     }
     assert!(refused_core(&CoreMessage::SshGrant {
         request_id: 1,

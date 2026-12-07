@@ -310,6 +310,9 @@ pub struct WebSettings {
     pub sweep_interval: Duration,
     /// The files of the portal: the ones embedded in the binary.
     pub portal: &'static portal::Portal,
+    /// The body of `GET /api/v1/notice`: the information notice of
+    /// `[core.notice]`, serialised once.
+    pub notice: Bytes,
 }
 
 impl WebSettings {
@@ -341,8 +344,22 @@ impl WebSettings {
             gateway_stall: gateway::STALL,
             sweep_interval: Duration::from_secs(30),
             portal: &portal::EMBEDDED,
+            notice: notice_body(&ostena_common::config::Notice::template()),
         }
     }
+
+    /// These settings with `notice` on the login page.
+    #[must_use]
+    pub fn with_notice(mut self, notice: &ostena_common::config::Notice) -> Self {
+        self.notice = notice_body(notice);
+        self
+    }
+}
+
+fn notice_body(notice: &ostena_common::config::Notice) -> Bytes {
+    Bytes::from(
+        serde_json::to_vec(&ostena_common::api::web::NoticeBody::of(notice)).unwrap_or_default(),
+    )
 }
 
 /// Most request headers.
@@ -1090,6 +1107,13 @@ async fn run<B: WebBackend>(
             Ok(response)
         }
         Handler::Providers => Ok(json(StatusCode::OK, &c.shared.backend.sso_providers())),
+        Handler::Notice => {
+            let mut response = Response::new(Full::new(c.shared.settings.notice.clone()));
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            Ok(response)
+        }
         Handler::OidcStart => sso::start(&c, false).await,
         Handler::SamlStart => sso::start(&c, true).await,
         Handler::SamlAcs => Ok(sso::saml_acs(&c, body).await),

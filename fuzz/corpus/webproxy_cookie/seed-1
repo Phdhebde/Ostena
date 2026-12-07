@@ -1,0 +1,2 @@
+SID=abc; Path=/; Secure; HttpOnly
+lang=fr; Domain=.lan.example; Max-Age=3600

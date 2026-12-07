@@ -294,6 +294,16 @@ pub enum CoreMessage {
         /// The report.
         report_id: u64,
     },
+    /// The information notice of the persons whose sessions are recorded
+    /// (`[core.notice]`): the agent SSH server sends it as its
+    /// authentication banner (`SSH_MSG_USERAUTH_BANNER`). Pushed at every
+    /// connection, before the SSH trust; the last one received applies.
+    Notice {
+        /// The French text, then the English one if it differs, LF line
+        /// endings, no other control character
+        /// (`ostena_common::config::notice::is_banner`).
+        banner: String,
+    },
 }
 
 /// Longest deadline of [`CoreMessage::SessionDeadline`], in seconds: the
@@ -676,6 +686,7 @@ impl CoreMessage {
                 deadline_secs,
                 code,
             } => session_deadline(session_id, *deadline_secs, code),
+            Self::Notice { banner } => notice(banner),
         }
     }
 }
@@ -690,6 +701,17 @@ fn session_deadline(session_id: &str, deadline_secs: u32, code: &str) -> Result<
         return Err(invalid("code d'échéance inconnu"));
     }
     Ok(())
+}
+
+/// The SSH banner of [`CoreMessage::Notice`].
+fn notice(banner: &str) -> Result<(), TunnelError> {
+    if ostena_common::config::notice::is_banner(banner) {
+        Ok(())
+    } else {
+        Err(invalid(
+            "banner vide, trop long ou avec des caractères de contrôle",
+        ))
+    }
 }
 
 /// A stable code, `AAA-A000`.

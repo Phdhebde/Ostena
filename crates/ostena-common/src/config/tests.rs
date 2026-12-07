@@ -129,7 +129,7 @@ fn codes_are_stable_and_unique() {
         "CFG-P014", "CFG-V015", "CFG-V016", "CFG-V017", "CFG-P015", "CFG-P016", "CFG-V018",
         "CFG-P017", "CFG-V019", "CFG-P018", "CFG-P019", "CFG-V020", "CFG-P020", "CFG-P021",
         "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
-        "CFG-V022", "CFG-P028",
+        "CFG-V022", "CFG-P028", "CFG-V023", "CFG-W001",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -2713,5 +2713,49 @@ fn p008_rdp_secrets_through_the_injected_checker() {
     assert_eq!(
         load_with(&path, &open).unwrap_err().codes(),
         vec![Code::PrivateKeyExposed]
+    );
+}
+
+// ---------------------------------------------------------------- [core.notice]
+
+#[test]
+fn v023_notice_section() {
+    // Absent: the template, no violation (the warning comes at the start).
+    assert!(parse(CORE).core.unwrap().notice.is_none());
+    for ok in [
+        "[core.notice]\nfr = \"Texte\"\n",
+        "[core.notice]\nfr = \"Texte\"\nen = \"Text\"\n",
+        "[core.notice]\nfr_file = \"/etc/ostena/notice.fr.txt\"\nen_file = \"/etc/ostena/notice.en.txt\"\n",
+        "[core.notice]\nfr = \"\"\"\nLigne 1\nLigne 2\n\"\"\"\n",
+    ] {
+        assert_eq!(core_codes(&core_with(ok)), Vec::new(), "{ok}");
+    }
+    for bad in [
+        "[core.notice]\n",
+        "[core.notice]\nen = \"Text\"\n",
+        "[core.notice]\nfr = \"Texte\"\nfr_file = \"/etc/ostena/notice.fr.txt\"\n",
+        "[core.notice]\nfr = \"Texte\"\nen = \"a\"\nen_file = \"/b\"\n",
+        "[core.notice]\nfr = \"  \"\n",
+        "[core.notice]\nfr = \"a\\u001b[2Jb\"\n",
+        "[core.notice]\nfr = \"a\\u202Eb\"\n",
+    ] {
+        assert_eq!(core_codes(&core_with(bad)), vec![Code::CoreNotice], "{bad}");
+    }
+    let long = format!("[core.notice]\nfr = \"{}\"\n", "a".repeat(4097));
+    assert_eq!(core_codes(&core_with(&long)), vec![Code::CoreNotice]);
+    assert_eq!(
+        core_codes(&core_with("[core.notice]\nfr_file = \"notice.txt\"\n")),
+        vec![Code::RelativePath]
+    );
+    assert_eq!(
+        Config::from_toml_str(&format!("{CORE}[core.notice]\nfr = \"a\"\nunknown = 1\n"))
+            .unwrap_err()
+            .codes(),
+        vec![Code::Parse]
+    );
+    // Never a production refusal.
+    assert_eq!(
+        production_codes(&core_with("[core.notice]\nfr = \"[[à compléter]]\"\n")),
+        Vec::new()
     );
 }

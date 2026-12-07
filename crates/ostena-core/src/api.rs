@@ -8,6 +8,9 @@
 //! - `POST /v1/logout`: [`LogoutRequest`] → `204`.
 //! - `POST /v1/ssh-hosts`: [`SshHostsRequest`] → [`SshHostsResponse`], the
 //!   SSH accesses of the session's user (`ostena config ssh`).
+//! - `POST /v1/audit/name-hmac`: [`NameHmacRequest`] → [`NameHmacResponse`],
+//!   the keyed hash of a login name, for the audit role (`ostena audit
+//!   hmac`).
 //!
 //! The listener bounds connections (in all and per source from `accept`),
 //! handshake, headers, body and the whole exchange, and limits attempts per
@@ -39,8 +42,8 @@ use ostena_common::api::device::{
     DeviceTokenRequest,
 };
 use ostena_common::api::login::{
-    self, ErrorResponse, LoginRequest, LoginResponse, LogoutRequest, SshHostsRequest,
-    SshHostsResponse, WireError,
+    self, ErrorResponse, LoginRequest, LoginResponse, LogoutRequest, NameHmacRequest,
+    NameHmacResponse, SshHostsRequest, SshHostsResponse, WireError,
 };
 use ostena_common::config::CoreLoginConfig;
 use ostena_crypto::tls::ServerConfig;
@@ -201,6 +204,17 @@ pub trait Authenticator: Send + Sync + 'static {
         request: DeviceTokenRequest,
         peer: SocketAddr,
     ) -> impl Future<Output = Result<LoginResponse, ApiError>> + Send {
+        let _ = (request, peer);
+        std::future::ready(Err(ApiError::unavailable()))
+    }
+
+    /// The keyed hash of a login name, for a user of the audit role
+    /// (`ostena audit hmac`, ADR-0016, amendment of 2026-12-07).
+    fn name_hmac(
+        &self,
+        request: NameHmacRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<NameHmacResponse, ApiError>> + Send {
         let _ = (request, peer);
         std::future::ready(Err(ApiError::unavailable()))
     }
@@ -718,6 +732,17 @@ async fn route<A: Authenticator>(
 }
 
 /// `200` with `response` as JSON.
+/// The JSON answer of `run` for a parsed request, or the parse error.
+async fn json_answer<R, T: serde::Serialize, F: Future<Output = Result<T, ApiError>>>(
+    parsed: Result<R, WireError>,
+    run: impl FnOnce(R) -> F,
+) -> Result<Response<Full<Bytes>>, ApiError> {
+    match parsed {
+        Ok(request) => run(request).await.and_then(|response| ok_json(&response)),
+        Err(e) => Err(wire_error(&e)),
+    }
+}
+
 fn ok_json<T: serde::Serialize>(response: &T) -> Result<Response<Full<Bytes>>, ApiError> {
     serde_json::to_vec(response)
         .map(|b| json_response(StatusCode::OK, b))
@@ -755,10 +780,17 @@ async fn handle<A: Authenticator>(
     let is_login = path == login::LOGIN_PATH;
     let is_hosts = path == login::SSH_HOSTS_PATH;
     let is_authorize = path == DEVICE_AUTHORIZE_PATH;
+    let is_name_hmac = path == login::NAME_HMAC_PATH;
     // A poll carries a random device code of 256 bits, and the core makes
     // it wait its interval: it does not spend the attempts of the address.
     let is_poll = path == DEVICE_TOKEN_PATH;
-    if !is_login && !is_hosts && !is_authorize && !is_poll && path != login::LOGOUT_PATH {
+    if !is_login
+        && !is_hosts
+        && !is_authorize
+        && !is_name_hmac
+        && !is_poll
+        && path != login::LOGOUT_PATH
+    {
         return Err(bad_request("route inconnue", StatusCode::NOT_FOUND));
     }
     if request.method() != Method::POST {
@@ -803,30 +835,30 @@ async fn handle<A: Authenticator>(
     let read = read_body(request.into_body(), &mut body).await;
     let result = match read {
         Err(e) => Err(e),
-        Ok(()) if is_login => match LoginRequest::parse(&body) {
-            Ok(request) => shared
-                .authenticator
-                .login(request, peer)
-                .await
-                .and_then(|response| ok_json(&response)),
-            Err(e) => Err(wire_error(&e)),
-        },
-        Ok(()) if is_authorize => match DeviceAuthorizeRequest::parse(&body) {
-            Ok(request) => shared
-                .authenticator
-                .device_authorize(request, peer)
-                .await
-                .and_then(|response| ok_json(&response)),
-            Err(e) => Err(wire_error(&e)),
-        },
-        Ok(()) if is_hosts => match SshHostsRequest::parse(&body) {
-            Ok(request) => shared
-                .authenticator
-                .ssh_hosts(request, peer)
-                .await
-                .and_then(|response| ok_json(&response)),
-            Err(e) => Err(wire_error(&e)),
-        },
+        Ok(()) if is_login => {
+            json_answer(LoginRequest::parse(&body), |r| {
+                shared.authenticator.login(r, peer)
+            })
+            .await
+        }
+        Ok(()) if is_authorize => {
+            json_answer(DeviceAuthorizeRequest::parse(&body), |r| {
+                shared.authenticator.device_authorize(r, peer)
+            })
+            .await
+        }
+        Ok(()) if is_name_hmac => {
+            json_answer(NameHmacRequest::parse(&body), |r| {
+                shared.authenticator.name_hmac(r, peer)
+            })
+            .await
+        }
+        Ok(()) if is_hosts => {
+            json_answer(SshHostsRequest::parse(&body), |r| {
+                shared.authenticator.ssh_hosts(r, peer)
+            })
+            .await
+        }
         Ok(()) => match LogoutRequest::parse(&body) {
             Ok(request) => shared.authenticator.logout(request, peer).await.map(|()| {
                 let mut response = Response::new(Full::new(Bytes::new()));
