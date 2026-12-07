@@ -454,14 +454,14 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: portal/.node-version
-      - name: PostgreSQL 16, local connections by peer only; OpenSSH server (terminal target)
+      - name: PostgreSQL 16, local connections by peer only; OpenSSH server (terminal target), QEMU (VNC target)
         run: |
           sudo systemctl start postgresql.service
           psql --version | grep -q ' 16\.'
           sudo -u postgres createuser --createdb --createrole "$USER"
           echo "OSTENA_TEST_DB_USER=$USER" >> "$GITHUB_ENV"
-          command -v sshd || test -x /usr/sbin/sshd \
-            || (sudo apt-get update && sudo apt-get install -y --no-install-recommends openssh-server)
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server qemu-system-x86
       - working-directory: portal/e2e
         run: npm ci --ignore-scripts --no-audit --no-fund
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
