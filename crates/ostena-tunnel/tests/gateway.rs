@@ -688,3 +688,37 @@ fn an_agent_without_browser_driver_refuses_and_burns_the_grant() {
         assert_eq!(core.sessions_closed(), Vec::new());
     });
 }
+
+#[test]
+fn notice_is_applied_and_followed() {
+    run(async {
+        let core = TestCore::start(Limits::default(), Behaviour::default()).unwrap();
+        let dir = dir("notice");
+        let gateway = agent(&core, &dir, "a", "a.version", allow(&["10.0.0.0/8"])).await;
+        let mut notice = gateway.state().subscribe_notice();
+        assert!(notice.borrow().is_none());
+        core.push(&CoreMessage::Notice {
+            banner: "Mention\nNotice".into(),
+        })
+        .await;
+        processed(&core, &gateway, 1).await;
+        assert!(notice.has_changed().unwrap());
+        assert_eq!(
+            notice.borrow_and_update().as_deref(),
+            Some("Mention\nNotice")
+        );
+        // The same text again changes nothing; another one replaces it.
+        core.push(&CoreMessage::Notice {
+            banner: "Mention\nNotice".into(),
+        })
+        .await;
+        processed(&core, &gateway, 2).await;
+        assert!(!notice.has_changed().unwrap());
+        core.push(&CoreMessage::Notice {
+            banner: "Autre".into(),
+        })
+        .await;
+        processed(&core, &gateway, 3).await;
+        assert_eq!(notice.borrow_and_update().as_deref(), Some("Autre"));
+    });
+}

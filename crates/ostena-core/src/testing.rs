@@ -202,3 +202,75 @@ pub fn block_on<F: Future>(body: F) -> F::Output {
         .unwrap()
         .block_on(body)
 }
+
+/// A test key of the keyed hash of the unknown login names (ADR-0016,
+/// amendment of 2026-12-07): fixed bytes, so that a test recomputes a tag.
+///
+/// # Panics
+///
+/// Never: the bytes are a valid key.
+pub fn name_mac() -> crate::name_mac::NameMac {
+    let bytes: Vec<u8> = (101..=132).collect();
+    #[expect(clippy::unwrap_used, reason = "32 distinct bytes: a valid key")]
+    let key = ostena_crypto::hmac::HmacKey::new(&ostena_common::secret::SecretBytes::from(bytes))
+        .unwrap();
+    crate::name_mac::NameMac::new(key)
+}
+
+/// Whether a record of the audit chain holds `needle` anywhere in its body.
+///
+/// # Panics
+///
+/// If the database cannot be read.
+pub async fn chain_contains(pool: &sqlx::PgPool, needle: &[u8]) -> bool {
+    #[expect(clippy::expect_used, reason = "test helper")]
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM audit_record WHERE position($1 IN body) > 0")
+            .bind(needle)
+            .fetch_one(pool)
+            .await
+            .expect("lecture de la chaîne d'audit");
+    count > 0
+}
+
+/// The `login.refused` records without a user, in order: their length,
+/// keyed hash and key identifier, and whether they carry a `name` field.
+///
+/// # Panics
+///
+/// If the database cannot be read or a record decoded.
+pub async fn unknown_refusals(
+    pool: &sqlx::PgPool,
+) -> Vec<(u64, Option<Vec<u8>>, Option<String>, bool)> {
+    use ostena_audit::Value;
+    #[expect(clippy::expect_used, reason = "test helper")]
+    let bodies: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT body FROM audit_record WHERE event = 'login.refused' ORDER BY seq",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("lecture de la chaîne d'audit");
+    bodies
+        .iter()
+        .filter_map(|b| {
+            #[expect(clippy::expect_used, reason = "test helper")]
+            let record = ostena_audit::Record::decode(b).expect("enregistrement lisible");
+            if record.field("user_id").is_some() {
+                return None;
+            }
+            let length = match record.field("length") {
+                Some(Value::U64(n)) => *n,
+                _ => u64::MAX,
+            };
+            let tag = match record.field("name_hmac") {
+                Some(Value::Bytes(b)) => Some(b.clone()),
+                _ => None,
+            };
+            let kid = match record.field("kid") {
+                Some(Value::Text(t)) => Some(t.clone()),
+                _ => None,
+            };
+            Some((length, tag, kid, record.field("name").is_some()))
+        })
+        .collect()
+}

@@ -105,6 +105,7 @@ pub struct GatewayState {
     audience: GatewayGroupId,
     inner: Mutex<Inner>,
     ssh_trust: watch::Sender<Option<Arc<SshTrust>>>,
+    notice: watch::Sender<Option<Arc<str>>>,
 }
 
 impl std::fmt::Debug for GatewayState {
@@ -181,6 +182,7 @@ impl GatewayState {
                 ..Inner::default()
             }),
             ssh_trust: watch::Sender::new(None),
+            notice: watch::Sender::new(None),
         })
     }
 
@@ -210,6 +212,27 @@ impl GatewayState {
     /// from it (ADR-0010).
     pub fn subscribe_ssh_trust(&self) -> watch::Receiver<Option<Arc<SshTrust>>> {
         self.ssh_trust.subscribe()
+    }
+
+    /// Follows the information notice pushed by the core: the agent SSH
+    /// server sends it as its authentication banner.
+    pub fn subscribe_notice(&self) -> watch::Receiver<Option<Arc<str>>> {
+        self.notice.subscribe()
+    }
+
+    /// Applies the information notice pushed by the core (checked by
+    /// [`CoreMessage::validate`]); the same text again is ignored.
+    pub fn apply_notice(&self, banner: &str) -> Applied {
+        let mut applied = Applied::Unchanged;
+        self.notice.send_if_modified(|current| {
+            if current.as_deref() == Some(banner) {
+                return false;
+            }
+            *current = Some(Arc::from(banner));
+            applied = Applied::Applied;
+            true
+        });
+        applied
     }
 
     /// Applies the SSH trust pushed by the core: the user and host
@@ -1030,6 +1053,11 @@ async fn dispatch(
                     "{e}"
                 ),
             },
+            CoreMessage::Notice { banner } => {
+                if state.apply_notice(&banner) == Applied::Applied {
+                    tracing::info!(event = "agent.notice_applied", bytes = banner.len());
+                }
+            }
             CoreMessage::ReportAck { report_id } => {
                 if let Some(queue) = &reports {
                     queue.ack(report_id);

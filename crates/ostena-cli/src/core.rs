@@ -154,6 +154,7 @@ async fn serve(loaded: Loaded) -> Result<(), CoreError> {
     let info = StartInfo {
         waivers,
         audit_outputs: config.audit.outputs.clone(),
+        notice: load_notice(&core, config.mode)?,
     };
     let stopped = crate::agent::wait_for_signals();
     let running = RunningCore::start(&core, store, &keys, &info).await?;
@@ -162,6 +163,26 @@ async fn serve(loaded: Loaded) -> Result<(), CoreError> {
     ostena_platform::service::notify("STOPPING=1");
     running.stop().await;
     Ok(())
+}
+
+/// The information notice of `[core.notice]`, its files read now
+/// (`CFG-V023` refuses the start); in production, a notice that still has
+/// blanks of the template is logged at every start (`CFG-W001`), never
+/// refused.
+fn load_notice(core: &CoreConfig, mode: config::Mode) -> Result<config::Notice, CoreError> {
+    let notice = config::Notice::load(core.notice.as_ref())
+        .map_err(|v| CoreError::Startup(v.to_string()))?;
+    if mode == config::Mode::Production
+        && let Some(warning) = notice.blanks_warning()
+    {
+        tracing::warn!(
+            event = "config.warning",
+            code = warning.code.as_str(),
+            "{}",
+            warning.message
+        );
+    }
+    Ok(notice)
 }
 
 /// Logs what weakens the separation of the roles (`core.database_role_weak`)

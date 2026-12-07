@@ -155,11 +155,18 @@ pub enum Code {
     /// recordings, the sessions and the audit chain (ADR-0033); short
     /// development periods apply.
     RetentionUnset,
+    /// Core: invalid `[core.notice]` (text and file of one language, no
+    /// French text, empty or too long text, forbidden character,
+    /// unreadable file).
+    CoreNotice,
+    /// Core: the information notice still has blanks of the template
+    /// (`[[…]]`); a warning at every start in production, never a refusal.
+    NoticeBlanks,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 54] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -212,6 +219,8 @@ impl Code {
         Self::AgentRdp,
         Self::RdpSecretsInClear,
         Self::RetentionUnset,
+        Self::CoreNotice,
+        Self::NoticeBlanks,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -269,6 +278,8 @@ impl Code {
             Self::AgentRdp => "CFG-V022",
             Self::RdpSecretsInClear => "CFG-P028",
             Self::RetentionUnset => "CFG-P034",
+            Self::CoreNotice => "CFG-V023",
+            Self::NoticeBlanks => "CFG-W001",
         }
     }
 
@@ -382,6 +393,9 @@ pub(crate) fn consistency(config: &Config) -> Vec<Violation> {
     }
     if let Some(core) = &config.core {
         super::core::consistency(core, &mut out);
+        if let Some(notice) = &core.notice {
+            super::notice::rules(notice, &mut out);
+        }
     }
     let rdp = &config.rdp;
 

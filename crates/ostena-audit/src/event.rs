@@ -274,6 +274,11 @@ event_kinds! {
     /// The litigation hold of an access session was removed, with the
     /// reason. Granting.
     RetentionHoldRemoved => "retention.hold_removed",
+    /// A user of the audit role had the keyed hash of a login name computed
+    /// by the core, to compare it with a `login.refused` for an unknown
+    /// name (ADR-0016, amendment of 2026-12-07): the hash, its key
+    /// identifier and the length, never the name.
+    AuditNameHmacComputed => "audit.name_hmac_computed",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -528,6 +533,9 @@ pub mod field {
     pub const PURGED_GRANTS: &str = "purged_grants";
     /// Login sessions deleted by a purge.
     pub const PURGED_LOGIN_SESSIONS: &str = "purged_login_sessions";
+    /// Keyed hash (HMAC-SHA-256) of a login name that matches no account
+    /// (ADR-0016, amendment of 2026-12-07): written instead of the name.
+    pub const NAME_HMAC: &str = "name_hmac";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -643,6 +651,7 @@ pub mod field {
         PURGED_SESSIONS,
         PURGED_GRANTS,
         PURGED_LOGIN_SESSIONS,
+        NAME_HMAC,
     ];
 }
 
@@ -812,7 +821,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 98);
+        assert_eq!(names.len(), 99);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

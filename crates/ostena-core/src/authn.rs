@@ -55,7 +55,8 @@ use ostena_common::api::device::{
     DeviceAuthorizeRequest, DeviceAuthorizeResponse, DeviceTokenRequest,
 };
 use ostena_common::api::login::{
-    self, LoginRequest, LoginResponse, LogoutRequest, SshAccess, SshHostsRequest, SshHostsResponse,
+    self, LoginRequest, LoginResponse, LogoutRequest, NameHmacRequest, NameHmacResponse, SshAccess,
+    SshHostsRequest, SshHostsResponse,
 };
 use ostena_common::api::web::{Channel, SecondProof};
 use ostena_common::config::CoreLoginConfig;
@@ -75,6 +76,7 @@ use crate::credential::TotpKey;
 use crate::error::CoreError;
 use crate::identity::{Directories, Identity, RadiusFactor, Route};
 use crate::login as sessions;
+use crate::name_mac::{self, NameMac};
 use crate::ssh_ca::SshAuthorities;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
 use webauthn::Refusal;
@@ -115,6 +117,9 @@ enum Cause {
     /// The RADIUS second factor could not be checked (its `RAD-E0nn`
     /// code): not counted as a failure of the account.
     Radius(&'static str),
+    /// A request reserved to the audit role, from a session without it
+    /// (`ostena audit hmac`).
+    NotAuditor,
 }
 
 impl Cause {
@@ -134,6 +139,7 @@ impl Cause {
             Self::WebAuthnUnknown => "authentificateur WebAuthn inconnu ou désactivé",
             Self::RadiusRejected => "code refusé par le serveur RADIUS",
             Self::Radius(code) => radius_reason(code),
+            Self::NotAuditor => "session sans le rôle audit",
         }
     }
 }
@@ -205,6 +211,7 @@ struct Attempt<'a> {
 }
 
 mod federated;
+mod name_hmac;
 mod webauthn;
 
 pub(crate) use federated::{FederatedOpening, FederatedReauthentication, SecondFactor};
@@ -260,12 +267,19 @@ pub(crate) enum Opened {
 }
 
 /// `login.refused` with its cause, for the audit chain only.
+///
+/// The name of a known account (`user`) is written as the client sent it,
+/// sanitised and bounded. A name that matches no account is often a
+/// password typed in the wrong field: only its length is written, with its
+/// keyed hash and the key identifier when the core has the key (ADR-0016,
+/// amendment of 2026-12-07); never the name.
 fn refusal_event(
     cause: Cause,
     user: Option<Uuid>,
     name: &str,
     peer: SocketAddr,
     channel: Channel,
+    mac: Option<&NameMac>,
 ) -> Event {
     let actor = user.map_or_else(|| peer.ip().to_string(), |u| u.to_string());
     let kind = if user.is_some() {
@@ -274,13 +288,21 @@ fn refusal_event(
         ActorKind::Peer
     };
     let mut event = Event::new(EventKind::LoginRefused, Outcome::Failure, kind, actor)
-        .text(field::NAME, truncate(name))
         .text(field::CODE, ApiCode::InvalidCredentials.as_str())
         .text(field::REASON, cause.as_str())
         .text(field::CLIENT_ADDR, peer.to_string())
         .text(field::CHANNEL, channel.as_str());
     if let Some(user) = user {
-        event = event.uuid(field::USER_ID, user.to_bytes());
+        return event
+            .text(field::NAME, truncate(name))
+            .uuid(field::USER_ID, user.to_bytes());
+    }
+    event = event.u64(field::LENGTH, name.len() as u64);
+    // A Kerberos ticket refused before naming anyone: no name.
+    if let Some(mac) = mac.filter(|_| !name.is_empty()) {
+        event = event
+            .bytes(field::NAME_HMAC, mac.tag(name))
+            .text(field::KID, mac.kid());
     }
     event
 }
@@ -326,6 +348,9 @@ pub struct PgAuthenticator {
     /// The portal page where device authorizations are confirmed; without
     /// a portal, `ostena login --device` is refused.
     device_uri: Option<String>,
+    /// The keyed hash of the login names that match no account (ADR-0016,
+    /// amendment of 2026-12-07); without it, only their length is written.
+    name_mac: Option<Arc<NameMac>>,
 }
 
 impl std::fmt::Debug for PgAuthenticator {
@@ -453,7 +478,16 @@ impl PgAuthenticator {
             local_only: Directories::local_only(),
             webauthn: None,
             device_uri: None,
+            name_mac: None,
         }
+    }
+
+    /// The keyed hash of the unknown login names in `login.refused`: their
+    /// length and tag, never the name. Without it, the length alone.
+    #[must_use]
+    pub fn with_name_mac(mut self, mac: Arc<NameMac>) -> Self {
+        self.name_mac = Some(mac);
+        self
     }
 
     /// Device authorizations (`ostena login --device`), confirmed on the
@@ -807,7 +841,7 @@ impl PgAuthenticator {
     async fn refuse(&self, mut tx: Tx<'_>, cause: Cause, a: &Attempt<'_>) -> Failure {
         let appended = audit::append_protective(
             &mut tx,
-            refusal_event(cause, Some(a.user), a.name, a.peer, a.channel),
+            refusal_event(cause, Some(a.user), a.name, a.peer, a.channel, None),
         )
         .await;
         if let Err(e) = tx.commit().await {
@@ -842,7 +876,7 @@ impl PgAuthenticator {
             .await?;
             let appended = audit::append_protective(
                 &mut tx,
-                refusal_event(cause, Some(user), name, a.peer, a.channel),
+                refusal_event(cause, Some(user), name, a.peer, a.channel, None),
             )
             .await;
             tx.commit().await?;
@@ -864,7 +898,7 @@ impl PgAuthenticator {
         // Protective, last statements before the commit.
         let refused = audit::append_protective(
             &mut tx,
-            refusal_event(cause, Some(user), name, a.peer, a.channel),
+            refusal_event(cause, Some(user), name, a.peer, a.channel, None),
         )
         .await;
         let locked = audit::append_protective(
@@ -1331,7 +1365,8 @@ impl PgAuthenticator {
     }
 
     /// Logs a refusal; writes `login.refused` (best effort) unless the
-    /// transaction already did.
+    /// transaction already did. A name that matches no account is never
+    /// logged: its length, and its keyed hash when the core has the key.
     fn refused(
         &self,
         cause: Cause,
@@ -1339,17 +1374,33 @@ impl PgAuthenticator {
         (name, peer, channel): (&str, SocketAddr, Channel),
         recorded: bool,
     ) {
+        let mac = self.name_mac.as_deref();
         if !recorded {
             self.recorder
-                .emit(refusal_event(cause, user, name, peer, channel));
+                .emit(refusal_event(cause, user, name, peer, channel, mac));
+        }
+        if let Some(user) = user {
+            tracing::info!(
+                event = "login.refused",
+                channel = channel.as_str(),
+                user = %user,
+                name = %truncate(name).escape_debug(),
+                reason = cause.as_str(),
+                client_addr = %peer,
+                "connexion refusée"
+            );
+            return;
         }
         tracing::info!(
             event = "login.refused",
             channel = channel.as_str(),
-            name = %truncate(name).escape_debug(),
+            length = name.len(),
+            name_hmac = mac
+                .filter(|_| !name.is_empty())
+                .map_or_else(String::new, |m| name_mac::hex(&m.tag(name))),
             reason = cause.as_str(),
             client_addr = %peer,
-            "connexion refusée"
+            "connexion refusée : nom inconnu, consigné par son empreinte à clé"
         );
     }
 }
@@ -1647,6 +1698,28 @@ impl Authenticator for PgAuthenticator {
             reason = cause.as_str(),
             client_addr = %peer,
             "liste des accès SSH refusée"
+        );
+        Err(self.invalid_credentials(start).await)
+    }
+
+    async fn name_hmac(
+        &self,
+        request: NameHmacRequest,
+        peer: SocketAddr,
+    ) -> Result<NameHmacResponse, ApiError> {
+        let start = tokio::time::Instant::now();
+        let (cause, user) = match self.hash_name(&request, peer).await {
+            Ok(response) => return Ok(response),
+            Err(Failure::Broken(e)) => return Err(broken(&e)),
+            Err(Failure::Refused(cause, user)) => (cause, user),
+            Err(Failure::Recorded(cause, user)) => (cause, Some(user)),
+        };
+        tracing::info!(
+            event = "audit.name_hmac_refused",
+            user = ?user.map(|u| u.to_string()),
+            reason = cause.as_str(),
+            client_addr = %peer,
+            "empreinte d'un identifiant refusée"
         );
         Err(self.invalid_credentials(start).await)
     }

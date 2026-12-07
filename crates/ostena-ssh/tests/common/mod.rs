@@ -1167,6 +1167,16 @@ pub async fn agent(
     agent_key: PrivateKey,
     settings: ostena_ssh::server::ServerSettings,
 ) -> Agent {
+    agent_with_banner(host_key, agent_key, settings, None).await
+}
+
+/// [`agent`] sending `banner` before the authentication.
+pub async fn agent_with_banner(
+    host_key: PrivateKey,
+    agent_key: PrivateKey,
+    settings: ostena_ssh::server::ServerSettings,
+    banner: Option<&str>,
+) -> Agent {
     let user_ca = ostena_crypto::p256::SigningKey::generate().unwrap().0;
     let host_ca = ostena_crypto::p256::SigningKey::generate().unwrap().0;
     let certificate = host_certificate(host_key.public_key(), &host_ca);
@@ -1180,9 +1190,12 @@ pub async fn agent(
     .unwrap();
     let (identity_tx, identity_rx) = tokio::sync::watch::channel(Some(Arc::new(identity)));
     let authorizer = Arc::new(TestAuthorizer::default());
-    let server = ostena_ssh::server::SshServer::new(
+    let (banner_tx, banner_rx) = tokio::sync::watch::channel(banner.map(Arc::<str>::from));
+    let server = ostena_ssh::server::SshServer::with_sessions(
         settings,
+        ostena_session::SessionManager::new(settings.limits(), Vec::new()),
         identity_rx,
+        banner_rx,
         Arc::new(agent_key),
         authorizer.clone(),
     );
@@ -1191,7 +1204,7 @@ pub async fn agent(
     let (stop, stop_rx) = tokio::sync::watch::channel(false);
     let serving = server.clone();
     tokio::spawn(async move {
-        let keep = identity_tx;
+        let keep = (identity_tx, banner_tx);
         let _ = serving.serve(listener, stop_rx).await;
         drop(keep);
     });

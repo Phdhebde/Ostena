@@ -257,7 +257,9 @@ mod against_the_listener {
     use ostena_common::api::device::{
         DeviceAuthorizeRequest, DeviceAuthorizeResponse, DeviceTokenRequest,
     };
-    use ostena_common::api::login::{SshAccess, SshHostsRequest, SshHostsResponse};
+    use ostena_common::api::login::{
+        NameHmacRequest, NameHmacResponse, SshAccess, SshHostsRequest, SshHostsResponse,
+    };
     use ostena_core::api::{ApiCode, ApiError, Authenticator, Limits, LoginListener};
     use ostena_crypto::p256::{Signature, SigningKey, VerifyingKey};
     use ostena_crypto::pki::{pem_certificate, testing::TestPki};
@@ -446,6 +448,36 @@ mod against_the_listener {
                     access("db01", "postgres"),
                     access("srv-lab01", "root"),
                 ],
+            })
+        }
+
+        async fn name_hmac(
+            &self,
+            request: NameHmacRequest,
+            _peer: SocketAddr,
+        ) -> Result<NameHmacResponse, ApiError> {
+            let public = self.public.lock().unwrap().unwrap();
+            let signature: [u8; 64] = URL_SAFE_NO_PAD
+                .decode(&request.signature)
+                .unwrap()
+                .try_into()
+                .unwrap();
+            // The name is signed, under its own domain.
+            public
+                .verify(
+                    &login::name_hmac_message(
+                        &request.login_session,
+                        request.issued_at,
+                        &request.name,
+                    ),
+                    &Signature::from_bytes(&signature),
+                )
+                .map_err(|_| ApiError::invalid_credentials())?;
+            Ok(NameHmacResponse {
+                protocol: login::PROTOCOL,
+                name_hmac: "ab".repeat(32),
+                kid: "cd".repeat(8),
+                length: request.name.len() as u64,
             })
         }
     }
@@ -857,6 +889,32 @@ mod against_the_listener {
             assert_eq!(f.stub.device.lock().unwrap().unwrap().1, 3);
             let settings = read_settings(&dir).unwrap().unwrap();
             assert_eq!(settings.user, None);
+        });
+    }
+
+    #[test]
+    fn audit_hmac_signs_the_name_with_the_session_key() {
+        runtime().block_on(async {
+            let f = Fixture::start("name-hmac").await;
+            // No session yet.
+            assert!(matches!(
+                name_hmac::name_hmac_in(&f.dir(), "jdupont").await,
+                Err(LoginError::Usage(_))
+            ));
+            login_with(&f.options(), secret("good"), secret("123456"))
+                .await
+                .unwrap();
+            // Put in lower case, as ostena login sends it.
+            let answer = name_hmac::name_hmac_in(&f.dir(), " CORP/JDupont\n")
+                .await
+                .unwrap();
+            assert_eq!(answer.length, "corp/jdupont".len() as u64);
+            assert_eq!(answer.kid, "cd".repeat(8));
+            // A name no refusal can hold is refused before any request.
+            assert!(matches!(
+                name_hmac::name_hmac_in(&f.dir(), "a b").await,
+                Err(LoginError::Usage(_))
+            ));
         });
     }
 }
