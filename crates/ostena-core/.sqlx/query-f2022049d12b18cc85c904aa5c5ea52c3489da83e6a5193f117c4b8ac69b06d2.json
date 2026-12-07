@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO access_schedule (id, name, time_zone, target_zone, created_by)\n         VALUES ($1::text::uuid, $2, $3, $4, $5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Bool",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f2022049d12b18cc85c904aa5c5ea52c3489da83e6a5193f117c4b8ac69b06d2"
+}

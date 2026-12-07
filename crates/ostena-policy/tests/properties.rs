@@ -1,6 +1,8 @@
 //! Properties of the PDP (ADR-0022): the compiled decision equals a naive
 //! reading of the rules, refusals win, and the result does not depend on
-//! the order of the snapshot.
+//! the order of the snapshot. The windows of the rules (ADR-0031) are drawn
+//! in zones at a fixed offset, so that the oracle reads them with plain
+//! arithmetic, minute by minute.
 
 #![allow(
     clippy::unwrap_used,
@@ -11,7 +13,8 @@ use std::cmp::Reverse;
 
 use ostena_policy::{
     AccountGroupId, AccountId, CatalogEntry, Code, CompiledPolicy, Decision, Effect, Functions,
-    Protocol, Protocols, Request, Rule, RuleId, Snapshot, Subject, Target, UserGroupId, UserId,
+    MAX_SESSION_SECS, Protocol, Protocols, Request, Rule, RuleId, Schedule, ScheduleId, Slot,
+    Snapshot, Subject, Target, UserGroupId, UserId, Weekdays,
 };
 use proptest::prelude::*;
 
@@ -53,9 +56,10 @@ fn rule() -> impl Strategy<Value = Rule> {
         effect,
         NOW - 3_000..NOW + 3_000,
         1u64..6_000,
+        prop::option::weighted(0.5, 0u128..SCHEDULES),
     )
         .prop_map(
-            |(id, subject, target, protocols, effect, valid_from, length)| Rule {
+            |(id, subject, target, protocols, effect, valid_from, length, schedule)| Rule {
                 id: RuleId(id),
                 subject,
                 target,
@@ -63,8 +67,99 @@ fn rule() -> impl Strategy<Value = Rule> {
                 effect,
                 valid_from,
                 valid_until: valid_from + length,
+                schedule: schedule
+                    .filter(|_| matches!(effect, Effect::Allow { .. }))
+                    .map(ScheduleId),
             },
         )
+}
+
+/// Windows 0 to `SCHEDULES - 1` exist in every snapshot.
+const SCHEDULES: u128 = 3;
+
+/// Zones at a fixed offset, and the offset in seconds.
+const ZONES: [(&str, i64); 3] = [("UTC", 0), ("Etc/GMT-2", 7_200), ("Etc/GMT+5", -18_000)];
+
+fn offset_of(name: &str) -> i64 {
+    ZONES.iter().find(|(n, _)| *n == name).unwrap().1
+}
+
+fn slot() -> impl Strategy<Value = Slot> {
+    (1u8..128, 0u16..1_440, 1u16..=1_440)
+        .prop_filter("start other than end", |(_, s, e)| s != e)
+        .prop_map(|(days, start, end)| Slot {
+            days: Weekdays::from_bits(days).unwrap(),
+            start,
+            end,
+        })
+}
+
+fn schedule(id: u128) -> impl Strategy<Value = Schedule> {
+    (
+        prop::sample::select(ZONES.to_vec()),
+        any::<bool>(),
+        prop::collection::vec(slot(), 1..4),
+    )
+        .prop_map(move |((zone, _), target_zone, slots)| Schedule {
+            id: ScheduleId(id),
+            time_zone: zone.to_owned(),
+            target_zone,
+            slots,
+        })
+}
+
+/// Whether one of `slots` is open at `t`, in a zone `offset` seconds east
+/// of UTC: the local day of the week and minute, read by arithmetic
+/// (1 January 1970 was a Thursday).
+fn open_at(slots: &[Slot], offset: i64, t: u64) -> bool {
+    let local = i64::try_from(t).unwrap() + offset;
+    let day = local.div_euclid(86_400);
+    let minute = u16::try_from(local.rem_euclid(86_400) / 60).unwrap();
+    let weekday = |d: i64| {
+        let i = usize::try_from((d + 3).rem_euclid(7)).unwrap();
+        ostena_policy::Weekday::ALL[i]
+    };
+    slots.iter().any(|s| {
+        if s.end > s.start {
+            s.days.contains(weekday(day)) && s.start <= minute && minute < s.end
+        } else {
+            (s.days.contains(weekday(day)) && minute >= s.start)
+                || (s.days.contains(weekday(day - 1)) && minute < s.end)
+        }
+    })
+}
+
+/// The window of `rule` for `account` at `now`: `None` without window;
+/// `Some(None)` closed; `Some(Some(until))` open until then, at most
+/// `horizon`, found minute by minute (the offsets are whole hours, so the
+/// window changes only on whole minutes).
+#[allow(clippy::option_option, reason = "oracle: no window, closed, open")]
+fn window_of(
+    s: &Snapshot,
+    rule: &Rule,
+    account: AccountId,
+    now: u64,
+    horizon: u64,
+) -> Option<Option<u64>> {
+    let id = rule.schedule?;
+    let schedule = s.schedules.iter().find(|x| x.id == id).unwrap();
+    let zone = if schedule.target_zone {
+        s.account_zones
+            .iter()
+            .find(|(a, _)| *a == account)
+            .map_or(schedule.time_zone.as_str(), |(_, z)| z.as_str())
+    } else {
+        schedule.time_zone.as_str()
+    };
+    let offset = offset_of(zone);
+    if !open_at(&schedule.slots, offset, now) {
+        return Some(None);
+    }
+    let mut t = (now / 60 + 1) * 60;
+    while t < horizon && open_at(&schedule.slots, offset, t) {
+        t += 60;
+    }
+    Some(Some(t.min(horizon)))
 }
 
 fn snapshot() -> impl Strategy<Value = Snapshot> {
@@ -72,8 +167,10 @@ fn snapshot() -> impl Strategy<Value = Snapshot> {
         prop::collection::vec((0u128..4, 0u128..6), 0..16),
         prop::collection::vec((0u128..4, 0u128..8), 0..16),
         prop::collection::vec(rule(), 0..24),
+        (schedule(0), schedule(1), schedule(2)),
+        prop::collection::vec((0u128..9, prop::sample::select(ZONES.to_vec())), 0..4),
     )
-        .prop_map(|(ug, ag, mut rules)| {
+        .prop_map(|(ug, ag, mut rules, (s0, s1, s2), zones)| {
             rules.sort_by_key(|r| r.id);
             rules.dedup_by_key(|r| r.id);
             Snapshot {
@@ -87,6 +184,11 @@ fn snapshot() -> impl Strategy<Value = Snapshot> {
                     .map(|(g, a)| (AccountGroupId(g), AccountId(a)))
                     .collect(),
                 rules,
+                schedules: vec![s0, s1, s2],
+                account_zones: zones
+                    .into_iter()
+                    .map(|(a, (z, _))| (AccountId(a), z.to_owned()))
+                    .collect(),
             }
         })
 }
@@ -146,21 +248,41 @@ fn naive(s: &Snapshot, r: &Request) -> Decision {
         .map(|r| r.id)
         .min();
     let wanted = r.wanted.for_protocol(r.protocol);
+    let mut closed = None;
     let best = rules
         .iter()
         .filter_map(|rule| match rule.effect {
             Effect::Allow {
                 functions,
                 max_session_secs,
-            } => Some((rule, functions.for_protocol(r.protocol), max_session_secs)),
+            } => {
+                let horizon = rule.valid_until.min(r.now + u64::from(MAX_SESSION_SECS));
+                let window = window_of(s, rule, r.account, r.now, horizon);
+                if window == Some(None) {
+                    closed = closed.min(Some(rule.id)).or(Some(rule.id));
+                    return None;
+                }
+                let window = window.flatten();
+                Some((
+                    rule,
+                    functions.for_protocol(r.protocol),
+                    max_session_secs,
+                    window.unwrap_or(rule.valid_until),
+                    window,
+                ))
+            }
             _ => None,
         })
-        .max_by_key(|(rule, f, m)| (f.contains(wanted), rule.valid_until, *m, Reverse(rule.id)));
-    let Some((rule, functions, max)) = best else {
+        .max_by_key(|(rule, f, m, until, _)| (f.contains(wanted), *until, *m, Reverse(rule.id)));
+    let Some((rule, functions, max, until, window_until)) = best else {
         return Decision::Deny(ostena_policy::Denied {
             version: Some(1),
-            code: Code::NoRule,
-            rule: None,
+            code: if closed.is_some() {
+                Code::OutsideWindow
+            } else {
+                Code::NoRule
+            },
+            rule: closed,
         });
     };
     let granted = functions.difference(taken).for_protocol(r.protocol);
@@ -170,8 +292,9 @@ fn naive(s: &Snapshot, r: &Request) -> Decision {
         functions: granted,
         missing: wanted.difference(granted),
         restricted_by: (granted != functions).then_some(restricted_by).flatten(),
-        max_session_secs: max.min(u32::try_from(rule.valid_until - r.now).unwrap()),
+        max_session_secs: max.min(u32::try_from(until - r.now).unwrap()),
         valid_until: rule.valid_until,
+        window_until,
     })
 }
 
@@ -234,6 +357,7 @@ proptest! {
             effect: Effect::Deny,
             valid_from: 0,
             valid_until: u64::MAX,
+            schedule: None,
         });
         let decision = CompiledPolicy::compile(&with_deny).unwrap().decide(&r);
         let Decision::Deny(d) = decision else {
@@ -253,6 +377,20 @@ proptest! {
             prop_assert!(r.protocol.functions().contains(a.functions));
             prop_assert!(a.max_session_secs <= max_session_secs);
             prop_assert!(r.now + u64::from(a.max_session_secs) <= rule.valid_until);
+            if let Some(until) = a.window_until {
+                // The session never outlives the window open when it starts.
+                prop_assert!(r.now + u64::from(a.max_session_secs) <= until);
+                prop_assert!(rule.schedule.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn a_closed_window_never_allows(s in snapshot(), r in request()) {
+        if let Decision::Allow(a) = CompiledPolicy::compile(&s).unwrap().decide(&r) {
+            let rule = s.rules.iter().find(|x| x.id == a.rule).unwrap();
+            let window = window_of(&s, rule, r.account, r.now, u64::MAX);
+            prop_assert_ne!(window, Some(None));
         }
     }
 }
