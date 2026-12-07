@@ -2804,6 +2804,25 @@ fn p008_rdp_secrets_through_the_injected_checker() {
     );
 }
 
+#[test]
+fn core_approval_ttl_is_bounded() {
+    let audit = "audit = { signing_key = { credential = \"audit.key\" } }";
+    let c = parse(CORE);
+    assert_eq!(c.core.as_ref().unwrap().approval.request_ttl_secs, 3_600);
+    for (ttl, ok) in [(300, true), (86_400, true), (299, false), (86_401, false)] {
+        let c = parse(&core_audit(&format!(
+            "{audit}\napproval = {{ request_ttl_secs = {ttl} }}"
+        )));
+        let expected = if ok { vec![] } else { vec![Code::CoreBounds] };
+        assert_eq!(core_codes(&c), expected, "{ttl}");
+    }
+    let text = core_audit(&format!("{audit}\napproval = {{ ttl = 300 }}"));
+    assert_eq!(
+        Config::from_toml_str(&text).unwrap_err().codes(),
+        vec![Code::Parse]
+    );
+}
+
 // ---------------------------------------------------------------- [core.notice]
 
 #[test]

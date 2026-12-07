@@ -572,6 +572,41 @@ pub(crate) fn schedule_list(path: &Path) -> ExitCode {
     )
 }
 
+/// `ostena core access-request list`.
+pub(crate) fn access_request_list(path: &Path, pending: bool) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let requests = if pending {
+            ostena_core::approval::list(&pool, None, None, now).await?
+        } else {
+            ostena_core::approval::list_all(&pool).await?
+        };
+        let mut out = String::from(
+            "demande\tétat\tdemandeur\tcompte\tprotocole\tdurée (s)\tcréée\tdécidée par\tmotif",
+        );
+        for r in requests {
+            let _ = write!(
+                out,
+                "\n{}\t{}\t{}\t{}@{}\t{}\t{}\t{}\t{}\t{}",
+                r.id,
+                r.state.as_str(),
+                r.requester,
+                r.account,
+                r.resource,
+                r.protocol.as_str(),
+                r.duration_secs,
+                r.created_at,
+                r.decided_by.as_deref().unwrap_or("-"),
+                r.reason.replace(['\n', '\t'], " "),
+            );
+        }
+        Ok(out)
+    }))
+}
+
 /// `ostena core resource time-zone`.
 pub(crate) fn resource_time_zone(path: &Path, name: &str, zone: Option<&str>) -> ExitCode {
     init_admin_logging(path);

@@ -705,13 +705,28 @@ impl CompiledPolicy {
                     wanted: Functions::NONE,
                     now,
                 };
-                if let Decision::Allow(allowed) = self.decide(&request) {
-                    entries.push(CatalogEntry {
+                match self.decide(&request) {
+                    Decision::Allow(allowed) => entries.push(CatalogEntry {
                         account: id,
                         protocol,
                         max_session_secs: allowed.max_session_secs,
                         valid_until: allowed.valid_until,
-                    });
+                        window_closed: false,
+                    }),
+                    // Listed, so that the user can ask for an approval
+                    // (ADR-0031, § 8); nothing opens under it.
+                    Decision::Deny(Denied {
+                        code: Code::OutsideWindow,
+                        rule: Some(rule),
+                        ..
+                    }) => entries.push(CatalogEntry {
+                        account: id,
+                        protocol,
+                        max_session_secs: 0,
+                        valid_until: self.valid_until_of(rule),
+                        window_closed: true,
+                    }),
+                    Decision::Deny(_) => {}
                 }
             }
         }
@@ -720,8 +735,20 @@ impl CompiledPolicy {
     }
 }
 
+impl CompiledPolicy {
+    /// The end of validity of the rule `id` (rules are sorted by
+    /// identifier); 0 if it is unknown.
+    fn valid_until_of(&self, id: RuleId) -> u64 {
+        self.rules
+            .binary_search_by_key(&id, |r| r.id)
+            .ok()
+            .and_then(|i| self.rules.get(i))
+            .map_or(0, |r| r.valid_until)
+    }
+}
+
 /// One entry of [`CompiledPolicy::catalog`]: an account and a protocol the
-/// user may open now.
+/// user may open now, or that a rule would allow but for its window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CatalogEntry {
     /// The account.
@@ -732,6 +759,10 @@ pub struct CatalogEntry {
     pub max_session_secs: u32,
     /// End of validity of the allowing rule retained.
     pub valid_until: u64,
+    /// An allowing rule applies, out of its window now (`POL-E007`):
+    /// `max_session_secs` is 0 and nothing opens; the user may ask for an
+    /// approval (ADR-0031, § 8).
+    pub window_closed: bool,
 }
 
 /// The rules of `snapshot` by identifier, each checked.

@@ -7,6 +7,7 @@
 
 pub mod access;
 pub mod api;
+pub mod approval;
 pub mod audit;
 pub mod authn;
 pub mod cache;

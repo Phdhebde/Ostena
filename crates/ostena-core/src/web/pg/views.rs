@@ -104,6 +104,7 @@ impl PgWebBackend {
                             },
                             max_session_secs: e.max_session_secs,
                             valid_until: e.valid_until,
+                            window_closed: e.window_closed,
                         }
                     })
                     .collect();
@@ -354,7 +355,7 @@ pub(super) const MAX_SERVED_RECORDING: u64 = 256 << 20;
 
 /// A refusal of a change of the inventory: the code of the core, never its
 /// message (the portal translates the code).
-fn inventory_refused(e: &CoreError) -> WebError {
+pub(super) fn inventory_refused(e: &CoreError) -> WebError {
     let status = match e {
         CoreError::Invalid(_) => StatusCode::CONFLICT,
         CoreError::NotFound(_) => StatusCode::NOT_FOUND,

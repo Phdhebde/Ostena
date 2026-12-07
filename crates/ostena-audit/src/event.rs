@@ -278,6 +278,21 @@ event_kinds! {
     /// The litigation hold of an access session was removed, with the
     /// reason. Granting.
     RetentionHoldRemoved => "retention.hold_removed",
+    /// A user asked for an access out of its window or out of any right
+    /// (ADR-0031, § 8): account, protocol, range, length and keyed hash of
+    /// the reason; at best.
+    AccessRequestCreated => "access_request.created",
+    /// A second account with the role `policy` approved a request: the
+    /// allowing rule created for its range (granting).
+    AccessRequestApproved => "access_request.approved",
+    /// A second account with the role `policy` denied a request, with a
+    /// reason; at best.
+    AccessRequestDenied => "access_request.denied",
+    /// A request was not decided within `core.approval.request_ttl_secs`,
+    /// or its range passed; at best.
+    AccessRequestExpired => "access_request.expired",
+    /// The requester withdrew a pending request; at best.
+    AccessRequestCancelled => "access_request.cancelled",
     /// A user of the audit role had the keyed hash of a login name computed
     /// by the core, to compare it with a `login.refused` for an unknown
     /// name (ADR-0016, amendment of 2026-12-07): the hash, its key
@@ -542,6 +557,16 @@ pub mod field {
     pub const PURGED_GRANTS: &str = "purged_grants";
     /// Login sessions deleted by a purge.
     pub const PURGED_LOGIN_SESSIONS: &str = "purged_login_sessions";
+    /// An access request (ADR-0031, § 8).
+    pub const ACCESS_REQUEST: &str = "access_request";
+    /// Start of a validity range, Unix seconds.
+    pub const VALID_FROM: &str = "valid_from";
+    /// Length asked for an access, seconds.
+    pub const DURATION_SECS: &str = "duration_secs";
+    /// HMAC-SHA-256 of the reason of a request or of a decision, keyed by
+    /// the command key of the transcripts (ADR-0016); the reason itself
+    /// stays in the database.
+    pub const REASON_HMAC: &str = "reason_hmac";
     /// Keyed hash (HMAC-SHA-256) of a login name that matches no account
     /// (ADR-0016, amendment of 2026-12-07): written instead of the name.
     pub const NAME_HMAC: &str = "name_hmac";
@@ -660,6 +685,10 @@ pub mod field {
         PURGED_SESSIONS,
         PURGED_GRANTS,
         PURGED_LOGIN_SESSIONS,
+        ACCESS_REQUEST,
+        VALID_FROM,
+        DURATION_SECS,
+        REASON_HMAC,
         DEADLINE_AT,
         REFUSED,
         NAME_HMAC,
@@ -832,7 +861,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 100);
+        assert_eq!(names.len(), 105);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

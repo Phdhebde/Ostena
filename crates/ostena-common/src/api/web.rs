@@ -865,6 +865,7 @@ pub fn fuzz(data: &[u8]) {
         assert!(again.is_some_and(|b| NegotiateRequest::parse(&b).is_ok()));
     }
     super::portal::fuzz(data);
+    super::approval::fuzz(data);
 }
 
 #[cfg(test)]
