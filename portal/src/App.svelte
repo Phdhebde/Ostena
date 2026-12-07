@@ -3,6 +3,8 @@
   import {
     ApiError,
     UNREACHABLE,
+    accessRequests,
+    approvals,
     currentSession,
     keyProof,
     login,
@@ -12,22 +14,24 @@
     secondFactor,
     sessionEnded,
   } from "./api";
-  import type { AccessGrant, Desktop, Provider, SecondProof, SessionInfo } from "./api";
+  import type { AccessGrant, Desktop, Protocol, Provider, RequestState, SecondProof, SessionInfo } from "./api";
   import { LANGS, lang, refusalMessage, setLang, t } from "./i18n.svelte";
-  import type { Lang } from "./i18n.svelte";
+  import type { Key, Lang } from "./i18n.svelte";
   import { setTheme, theme } from "./prefs.svelte";
   import type { Theme } from "./prefs.svelte";
   import CatalogView from "./CatalogView.svelte";
   import DeviceView from "./DeviceView.svelte";
   import SessionsView from "./SessionsView.svelte";
   import AdminView from "./AdminView.svelte";
+  import ApprovalsView from "./ApprovalsView.svelte";
+  import RequestsView from "./RequestsView.svelte";
   import KeysView from "./KeysView.svelte";
   import RdpView from "./RdpView.svelte";
   import { supported as keysSupported } from "./webauthn";
   import TerminalView from "./TerminalView.svelte";
 
-  type View = "catalog" | "sessions" | "device" | "keys" | "admin";
-  const VIEWS: readonly View[] = ["catalog", "sessions", "device", "keys", "admin"];
+  type View = "catalog" | "requests" | "approvals" | "sessions" | "device" | "keys" | "admin";
+  const VIEWS: readonly View[] = ["catalog", "requests", "approvals", "sessions", "device", "keys", "admin"];
 
   let session = $state<SessionInfo | null>(null);
   let ready = $state(false);
@@ -53,7 +57,16 @@
   let isAdmin = $derived(session?.roles.includes("admin") ?? false);
   // The views of the session: the administration for the role admin only
   // (the core refuses it anyway, WEB-E004).
-  let views = $derived(VIEWS.filter((v) => v !== "admin" || isAdmin));
+  // The approvals for the role policy only (APR-E011 otherwise).
+  let isPolicy = $derived(session?.roles.includes("policy") ?? false);
+  let views = $derived(VIEWS.filter((v) => (v !== "admin" || isAdmin) && (v !== "approvals" || isPolicy)));
+  /** The account asked for from the catalogue, for the request form. */
+  let draft = $state<{ resource: string; account: string; protocol: Protocol } | null>(null);
+  // The notifications (ADR-0031, § 8): light polling, every 30 s, of the
+  // requests of the user and of the pending approvals.
+  let waiting = $state(0);
+  let notice = $state<string | null>(null);
+  let known: Map<string, RequestState> | null = null;
   let view = $state<View>(viewOfHash());
   let shown = $derived<View>(views.includes(view) ? view : "catalog");
   let watch: number | undefined;
@@ -121,6 +134,7 @@
     hint(false);
     session = null;
     access = null;
+    forget();
     error = "WEB-E001";
     sources = await providers().catch(() => []);
     await tick();
@@ -155,6 +169,54 @@
     if (document.visibilityState === "visible") {
       void check();
     }
+  }
+
+  /** The requests of the user and the approvals: a notice when a request
+   *  of the user was decided, or when more requests wait for a decision.
+   *  Background calls: not an activity of the session. */
+  async function poll() {
+    if (!open || access !== null) {
+      return;
+    }
+    try {
+      const mine = await accessRequests(true);
+      const previous = known;
+      known = new Map(mine.map((r) => [r.id, r.state]));
+      const decided = previous === null ? [] : mine.filter((r) => previous.get(r.id) === "pending" && r.state !== "pending");
+      let message: string | null = null;
+      const r = decided[0];
+      if (r !== undefined) {
+        message = t(`notice.${r.state}` as Key, { target: `${r.account}@${r.resource}` });
+      }
+      if (isPolicy) {
+        const count = (await approvals(true)).length;
+        if (count > waiting && previous !== null && message === null) {
+          message = t("notice.waiting", { count });
+        }
+        waiting = count;
+      }
+      if (message !== null) {
+        notice = message;
+      }
+    } catch (e) {
+      if (sessionEnded(e)) {
+        await ended();
+      }
+      // Otherwise silent: the next action will say it.
+    }
+  }
+
+  /** Nothing of a closed session is kept for the next one. */
+  function forget() {
+    known = null;
+    waiting = 0;
+    notice = null;
+    draft = null;
+  }
+
+  function requestFromCatalog(resource: string, account: string, protocol: Protocol) {
+    draft = { resource, account, protocol };
+    window.location.hash = "#requests";
   }
 
   async function navigate(next: View) {
@@ -195,7 +257,9 @@
     view = viewOfHash();
     window.addEventListener("hashchange", hashChanged);
     document.addEventListener("visibilitychange", visible);
-    watch = window.setInterval(() => void check(), 30_000);
+    watch = window.setInterval(() => {
+      void check().then(poll);
+    }, 30_000);
     try {
       screenReader = window.localStorage.getItem(READER) === "1";
     } catch {
@@ -204,6 +268,7 @@
     try {
       session = hinted() || returned.back ? await currentSession() : null;
       hint(session !== null);
+      void poll();
       if (session === null) {
         sources = await providers();
       }
@@ -234,6 +299,7 @@
     error = null;
     try {
       session = await secondFactor(await proof());
+      void poll();
     } catch (e) {
       error = codeOf(e);
     } finally {
@@ -266,6 +332,7 @@
       session = await login(username.trim(), password, await second());
       hint(true);
       view = viewOfHash();
+      void poll();
     } catch (e) {
       error = codeOf(e);
     } finally {
@@ -284,6 +351,7 @@
       hint(false);
       session = null;
       access = null;
+      forget();
       if (next !== null) {
         // The provider ends its own session too.
         window.location.assign(next);
@@ -322,7 +390,9 @@
         {#each views as v (v)}
           <li>
             <a href={`#${v}`} aria-current={shown === v ? "page" : undefined}>
-              {t(`nav.${v}`)}
+              {t(`nav.${v}`)}{#if v === "approvals" && waiting > 0}
+                <span class="badge">{t("nav.waiting", { count: waiting })}</span>
+              {/if}
             </a>
           </li>
         {/each}
@@ -403,6 +473,12 @@
   {:else if open && access}
     <TerminalView {access} {screenReader} onLeave={leaveTerminal} />
   {:else if open && session}
+    {#if notice}
+      <div class="notice" role="status">
+        <p>{notice}</p>
+        <button type="button" class="secondary small" onclick={() => (notice = null)}>{t("notice.dismiss")}</button>
+      </div>
+    {/if}
     {#if shown === "catalog"}
       <CatalogView
         {clientVersion}
@@ -414,7 +490,14 @@
           desktop = size;
         }}
         onFailure={failed}
+        onRequest={requestFromCatalog}
       />
+    {:else if shown === "requests"}
+      {#key draft}
+        <RequestsView {draft} onFailure={failed} onChange={() => void poll()} />
+      {/key}
+    {:else if shown === "approvals"}
+      <ApprovalsView {session} onFailure={failed} onChange={() => void poll()} />
     {:else if shown === "sessions"}
       <SessionsView onFailure={failed} />
     {:else if shown === "device"}
