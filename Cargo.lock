@@ -2201,6 +2201,7 @@ dependencies = [
  "ostena-radius",
  "ostena-recorder",
  "ostena-scope",
+ "ostena-session",
  "ostena-ssh",
  "ostena-tunnel",
  "ostena-ws",

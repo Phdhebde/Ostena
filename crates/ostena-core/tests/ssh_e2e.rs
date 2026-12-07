@@ -1471,3 +1471,301 @@ fn an_rdp_recording_is_written_as_received_and_sealed() {
         unprotect(&dir.0);
     });
 }
+
+/// `hh:mm` of the UTC minute `minute` of the day, taken modulo one day.
+fn hhmm(minute: u64) -> String {
+    let m = minute % 1_440;
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+/// Cut of a session in progress (ADR-0031, section 6), end to end: the real
+/// core on PostgreSQL, an agent link, its gateway and its session manager in
+/// the same process. A session under a window ends at the end of the
+/// window; a session whose right is revoked is warned, then cut, at most
+/// 30 s after the revocation; the deadline is audited, and sent again until
+/// the agent reports the end. The sessions are timed on the tokio clock,
+/// paused once the deadlines have arrived and moved forward.
+#[test]
+fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
+    use ostena_core::inventory::{NewRule, NewSchedule, RuleEffect, RuleSubject, RuleTarget};
+    use ostena_policy::schedule::parse_slot;
+    use ostena_session::{
+        Claim, EndReason as Cut, Limits as SessionLimits, Protocol, SessionEvent, SessionManager,
+        Warning,
+    };
+    use tokio::time::Instant;
+
+    // A runtime of one thread: its clock can be paused.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let name = "sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation";
+        let Some(db) = TestDb::create(name).await else {
+            return;
+        };
+        db.migrate().await;
+        let pool = db.pool().await;
+        let dir =
+            Dir(std::env::temp_dir()
+                .join(format!("ostena-core-deadline-e2e-{}", std::process::id())));
+        unprotect(&dir.0);
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+
+        let pki = TestPki::new("Ostena e2e").unwrap();
+        let group = Uuid::parse(GROUP).unwrap();
+        let agent_id = Uuid::random().unwrap();
+        let (agent_key, agent_pkcs8) = SigningKey::generate().unwrap();
+        let agent_cert = pki
+            .issuing
+            .issue_agent(
+                &agent_key.verifying_key(),
+                GROUP,
+                &agent_id.to_string(),
+                valid(),
+            )
+            .unwrap();
+        let keys = keys(pki, &dir.0.join("transcripts"));
+        let store = PgStore::new(pool.clone(), Arc::new(AgentCache::default()));
+        ostena_core::audit::ensure_genesis(&pool).await.unwrap();
+        store
+            .register(tls::fingerprint(&agent_cert), group, agent_id)
+            .await
+            .unwrap();
+        inventory::create_group(&pool, Some(group), "lab", &["bastion.lab".into()])
+            .await
+            .unwrap();
+        inventory::set_group_policy(&pool, "lab", &allow_lab())
+            .await
+            .unwrap();
+        let user = inventory::add_user(&pool, "alice", "Alice").await.unwrap();
+        let target = SigningKey::generate().unwrap().0.verifying_key();
+        inventory::add_resource(&pool, "srv-lab01", "10.20.0.5", 22, "lab", &target)
+            .await
+            .unwrap();
+        for account in ["root", "backup"] {
+            inventory::add_account(&pool, "srv-lab01", account)
+                .await
+                .unwrap();
+        }
+        // root: a right of 30 min, revoked below.
+        let right = inventory::grant_right(
+            &pool,
+            "alice",
+            "srv-lab01",
+            "root",
+            now() + 86_400,
+            1800,
+            Functions::NONE,
+        )
+        .await
+        .unwrap();
+        // backup: a rule under a window open from a minute ago for the next
+        // two to three minutes, in UTC.
+        let minute = now() % 86_400 / 60;
+        let slot = parse_slot(&format!("*/{}-{}", hhmm(minute + 1_439), hhmm(minute + 3))).unwrap();
+        inventory::create_schedule(
+            &pool,
+            &NewSchedule {
+                name: "short",
+                time_zone: "UTC",
+                target_zone: false,
+                slots: vec![slot],
+            },
+        )
+        .await
+        .unwrap();
+        inventory::create_rule(
+            &pool,
+            &NewRule {
+                subject: RuleSubject::User("alice"),
+                target: RuleTarget::Account {
+                    resource: "srv-lab01",
+                    account: "backup",
+                },
+                protocols: vec![ostena_policy::Protocol::Ssh],
+                effect: RuleEffect::Allow {
+                    functions: Functions::NONE,
+                    max_session_secs: 3_600,
+                },
+                valid_until: Some(now() + 86_400),
+                schedule: Some("short"),
+            },
+        )
+        .await
+        .unwrap();
+
+        let port = free_port();
+        let core = RunningCore::start(
+            &config(port),
+            PgStore::new(pool.clone(), Arc::new(AgentCache::default())),
+            &keys,
+            &StartInfo::default(),
+        )
+        .await
+        .unwrap();
+        // SECRET-EXPOSURE: test only, the key file `agent enroll` would write.
+        #[expect(clippy::disallowed_methods)]
+        let key_pem = pem_private_key(&agent_pkcs8).expose_secret().to_vec();
+        let (gateway, _link) = agent(&dir.0, port, &keys, &pem_certificate(&agent_cert), &key_pem);
+        until("politique, clés et confiance SSH", || {
+            let v = gateway.state().versions();
+            v.policy.is_some() && v.keyset.is_some() && v.ssh_trust.is_some()
+        })
+        .await;
+
+        // The session manager of the agent, warned 15 s before an end, and
+        // the deadlines of the core applied to it (as `ostena agent` does).
+        let sessions = SessionManager::new(
+            SessionLimits {
+                end_warning: Duration::from_secs(15),
+                ..SessionLimits::new(8)
+            },
+            Vec::new(),
+        );
+        let mut deadlines = gateway.subscribe_session_deadlines();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        tokio::spawn({
+            let sessions = sessions.clone();
+            let received = received.clone();
+            async move {
+                while let Ok(d) = deadlines.recv().await {
+                    sessions.apply_core_deadline(d.session_id.to_bytes(), d.after, d.received);
+                    received
+                        .lock()
+                        .unwrap()
+                        .push((d.session_id, d.after, d.code));
+                }
+            }
+        });
+        let login = open_login(&pool, user, [0xd1; 32]).await;
+        let replay = MemoryReplayStore::default();
+        let open = async |account: &str| {
+            let access = SshAccess {
+                subject: user,
+                login_session: login,
+                certificate_sha256: [0xd1; 32],
+                account: account.into(),
+                resource: "srv-lab01".into(),
+                client_address: "192.0.2.7:50022".parse().unwrap(),
+            };
+            let opened = gateway
+                .open_ssh_session(&access, now(), &replay)
+                .await
+                .unwrap();
+            let id = opened.session.session_id;
+            let secs = opened.session.max_session_secs;
+            let managed = sessions
+                .open(
+                    Claim {
+                        protocol: Protocol::Ssh,
+                        subject: user.to_bytes(),
+                        login_session: login.to_bytes(),
+                        target: Arc::from("srv-lab01"),
+                    },
+                    id.to_bytes(),
+                    Duration::from_secs(u64::from(secs)),
+                )
+                .unwrap();
+            (id, secs, managed, opened.recording)
+        };
+        let (root_id, root_secs, mut root, _root_recording) = open("root").await;
+        assert_eq!(root_secs, 1800);
+        let (backup_id, backup_secs, mut backup, _backup_recording) = open("backup").await;
+        // Bounded by the end of the window: 2 to 4 minutes.
+        assert!((60..=240).contains(&backup_secs), "{backup_secs}");
+        let backup_opened = Instant::now();
+
+        // The right of root is revoked: the policy is installed again, the
+        // session decided again and refused.
+        inventory::revoke_right(&pool, right).await.unwrap();
+        let revoked_at = Instant::now();
+        until("échéance de la session root", || {
+            received
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(s, after, code)| *s == root_id && after.is_none() && *code == "POL-E001")
+        })
+        .await;
+        assert_eq!(root.deadline().reason, Cut::Revoked);
+        // The window session is untouched.
+        assert_eq!(backup.deadline().reason, Cut::Expired);
+        let (stored_code, refused, deadline_at): (Option<String>, bool, Option<i64>) =
+            sqlx::query_as(
+                "SELECT deadline_code, deadline_refused, deadline_at FROM access_session
+             WHERE id = $1::uuid",
+            )
+            .bind(root_id.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored_code.as_deref(), Some("POL-E001"));
+        assert!(refused && deadline_at.is_some());
+        let body: Vec<u8> = sqlx::query_scalar(
+            "SELECT body FROM audit_record WHERE event = 'access.session_deadline_changed'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let record = ostena_audit::Record::decode(&body).unwrap();
+        let has = |name: &str, value: ostena_audit::Value| {
+            record
+                .fields
+                .iter()
+                .any(|f| f.name == name && f.value == value)
+        };
+        assert!(has("code", ostena_audit::Value::Text("POL-E001".into())));
+        assert!(has("refused", ostena_audit::Value::Bool(true)));
+        assert!(has("notified_agents", ostena_audit::Value::U64(1)));
+        assert!(has("rule_id", ostena_audit::Value::Uuid(right.to_bytes())));
+        // Repeated every 5 s while the agent has not reported the end.
+        until("répétition de l'échéance", || {
+            received
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(s, _, _)| *s == root_id)
+                .count()
+                >= 2
+        })
+        .await;
+
+        // From here, the clock of the sessions is paused and moved forward.
+        tokio::time::pause();
+        assert!(matches!(
+            root.next().await,
+            SessionEvent::Warning(Warning {
+                reason: Cut::Revoked,
+                ..
+            })
+        ));
+        assert_eq!(root.ended().await, Cut::Revoked);
+        let cut_after = Instant::now() - revoked_at;
+        assert!(cut_after <= Duration::from_secs(30), "{cut_after:?}");
+        assert!(matches!(backup.next().await, SessionEvent::Warning(_)));
+        assert_eq!(backup.ended().await, Cut::Expired);
+        let window_cut = Instant::now() - backup_opened;
+        assert!(
+            window_cut <= Duration::from_secs(u64::from(backup_secs) + 30),
+            "{window_cut:?}"
+        );
+        tokio::time::resume();
+
+        // The end reported, the deadline is no longer repeated.
+        drop((root, backup));
+        assert!(gateway.queue_closed(root_id, "révoquée", 0, 0));
+        until("bilan acquitté", || {
+            gateway.reports().unwrap().pending() == 0
+        })
+        .await;
+        let pending = ostena_core::deadlines::pending(&pool, None, now())
+            .await
+            .unwrap();
+        assert!(pending.is_empty(), "{pending:?}");
+        assert_ne!(backup_id, root_id);
+        core.stop().await;
+    });
+}

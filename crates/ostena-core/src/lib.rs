@@ -12,6 +12,7 @@ pub mod authn;
 pub mod cache;
 pub mod credential;
 pub mod db;
+pub mod deadlines;
 mod error;
 pub mod forwarding;
 pub mod functions;
