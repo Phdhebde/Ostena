@@ -437,3 +437,10 @@ path = "fuzz_targets/tsgu_websocket.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "recording_open"
+path = "fuzz_targets/recording_open.rs"
+test = false
+doc = false
+bench = false

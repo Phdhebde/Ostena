@@ -239,6 +239,16 @@ pub struct CoreSshConfig {
     /// `access.ssh_exec`, ADR-0016): exactly 32 random bytes
     /// (`ostena ca key new-mac`). One use, like every key of the core.
     pub command_mac_key: KeySource,
+    /// The master key of the recordings (ADR-0035): 32 random bytes
+    /// (`ostena ca key new-mac`), distinct from every other key, which
+    /// wraps the key of each recording. Without it, recordings are
+    /// written in clear: refused in production (`CFG-P035`).
+    #[serde(default)]
+    pub recording_key: Option<KeySource>,
+    /// Former master keys, kept to read the recordings they wrapped after
+    /// a rotation; never used to write.
+    #[serde(default)]
+    pub recording_previous_keys: Vec<KeySource>,
 }
 
 /// Default port of the SSH server of the agents, written into the
@@ -735,6 +745,12 @@ impl CoreConfig {
             keys.push(("core.ssh.user_ca_key", &ssh.user_ca_key));
             keys.push(("core.ssh.host_ca_key", &ssh.host_ca_key));
             keys.push(("core.ssh.command_mac_key", &ssh.command_mac_key));
+            if let Some(key) = &ssh.recording_key {
+                keys.push(("core.ssh.recording_key", key));
+            }
+            for key in &ssh.recording_previous_keys {
+                keys.push(("core.ssh.recording_previous_keys", key));
+            }
         }
         if let Some(login) = &self.login {
             keys.push(("core.login.totp_key", &login.totp_key));
@@ -1273,6 +1289,16 @@ pub(crate) fn weakenings(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) 
                  pour le journal.",
                 d.recordings_days, d.sessions_days, d.audit_days
             ),
+        ));
+    }
+    if let Some(ssh) = &core.ssh
+        && ssh.recording_key.is_none()
+    {
+        out.push(Violation::new(
+            Code::RecordingsInClear,
+            "core.ssh.recording_key absente : les transcripts et enregistrements sont écrits en \
+             clair sur le disque du core, lisibles par toute copie du fichier, et la purge ne \
+             peut pas les effacer de façon cryptographique (ADR-0035).",
         ));
     }
     if core.audit.worm == WormSetting::Disabled {

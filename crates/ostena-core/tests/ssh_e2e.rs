@@ -28,7 +28,7 @@ use ostena_core::functions::Functions;
 use ostena_core::server::{Keys, RunningCore, StartInfo};
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::store::PgStore;
-use ostena_core::transcripts::Transcripts;
+use ostena_core::transcripts::{RecordingKeys, Transcripts};
 use ostena_core::{inventory, login};
 use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::p256::SigningKey;
@@ -150,6 +150,29 @@ fn keys(pki: TestPki, transcripts: &Path) -> Keys {
         directories: None,
         saml: None,
     }
+}
+
+/// The master key of the recordings of [`encrypted_keys`].
+fn recording_master() -> ostena_crypto::recording::MasterKey {
+    let bytes: Vec<u8> = (1..=32).collect();
+    ostena_crypto::recording::MasterKey::new(&ostena_common::secret::SecretBytes::from(bytes))
+        .unwrap()
+}
+
+/// [`keys`], with the recordings encrypted under [`recording_master`]
+/// (ADR-0035).
+fn encrypted_keys(pki: TestPki, transcripts: &Path) -> Keys {
+    let mut keys = keys(pki, transcripts);
+    keys.transcripts = Some(Arc::new(
+        Transcripts::open(
+            transcripts,
+            HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
+            worm_setting(transcripts),
+        )
+        .unwrap()
+        .with_recording_keys(RecordingKeys::new(recording_master(), Vec::new())),
+    ));
+    keys
 }
 
 /// Runs the transcript of a session as the agent SSH server does: pump on
@@ -1241,6 +1264,267 @@ fn a_network_cut_shorter_than_the_grace_keeps_the_ssh_sessions() {
 /// refused and sealed incomplete. The session stands for the RDP sessions
 /// the core will open with PR 13c: an SSH session whose grant is turned to
 /// RDP before its stream starts.
+#[test]
+fn an_encrypted_recording_is_sealed_over_its_ciphertext() {
+    use ostena_recorder::graphics::{GraphicsWriter, Header};
+    block_on(async {
+        let Some(db) = TestDb::create("an_encrypted_recording_is_sealed").await else {
+            return;
+        };
+        db.migrate().await;
+        let pool = db.pool().await;
+        let dir =
+            Dir(std::env::temp_dir().join(format!("ostena-core-enc-rec-{}", std::process::id())));
+        unprotect(&dir.0);
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let pki = TestPki::new("Ostena encrypted recording").unwrap();
+        let group = Uuid::parse(GROUP).unwrap();
+        let agent_id = Uuid::random().unwrap();
+        let (agent_key, agent_pkcs8) = SigningKey::generate().unwrap();
+        let agent_cert = pki
+            .issuing
+            .issue_agent(
+                &agent_key.verifying_key(),
+                GROUP,
+                &agent_id.to_string(),
+                valid(),
+            )
+            .unwrap();
+        let fingerprint = tls::fingerprint(&agent_cert);
+        let keys = encrypted_keys(pki, &dir.0.join("transcripts"));
+        let store = PgStore::new(pool.clone(), Arc::new(AgentCache::default()));
+        ostena_core::audit::ensure_genesis(&pool).await.unwrap();
+        store.register(fingerprint, group, agent_id).await.unwrap();
+        inventory::create_group(&pool, Some(group), "lab", &["bastion.lab".into()])
+            .await
+            .unwrap();
+        inventory::set_group_policy(&pool, "lab", &allow_lab())
+            .await
+            .unwrap();
+        let user = inventory::add_user(&pool, "alice", "Alice").await.unwrap();
+        let target = SigningKey::generate().unwrap().0.verifying_key();
+        inventory::add_resource(&pool, "srv-lab01", "10.20.0.5", 22, "lab", &target)
+            .await
+            .unwrap();
+        inventory::add_account(&pool, "srv-lab01", "root")
+            .await
+            .unwrap();
+        inventory::grant_right(
+            &pool,
+            "alice",
+            "srv-lab01",
+            "root",
+            now() + 86_400,
+            1800,
+            Functions::NONE,
+        )
+        .await
+        .unwrap();
+        let port = free_port();
+        let core = RunningCore::start(
+            &config(port),
+            PgStore::new(pool.clone(), Arc::new(AgentCache::default())),
+            &keys,
+            &StartInfo::default(),
+        )
+        .await
+        .unwrap();
+        // SECRET-EXPOSURE: test only, the key file `agent enroll` would write.
+        #[expect(clippy::disallowed_methods)]
+        let key_pem = pem_private_key(&agent_pkcs8).expose_secret().to_vec();
+        let (gateway, link) = agent(&dir.0, port, &keys, &pem_certificate(&agent_cert), &key_pem);
+        until("politique, clés et confiance SSH", || {
+            let v = gateway.state().versions();
+            v.policy.is_some() && v.keyset.is_some() && v.ssh_trust.is_some()
+        })
+        .await;
+        let (host_key, _) = SigningKey::generate().unwrap();
+        let message = ostena_tunnel::ssh::host_key_message(&host_key, &fingerprint).unwrap();
+        link.send(&message).await.unwrap();
+        until("certificat d'hôte", || {
+            gateway
+                .state()
+                .ssh_trust()
+                .is_some_and(|t| t.host_certificate.is_some())
+        })
+        .await;
+        let cert = [0xc6; 32];
+        let login = open_login(&pool, user, cert).await;
+        let access = SshAccess {
+            subject: user,
+            login_session: login,
+            certificate_sha256: cert,
+            account: "root".into(),
+            resource: "srv-lab01".into(),
+            client_address: "192.0.2.7:50022".parse().unwrap(),
+        };
+        let replay = MemoryReplayStore::default();
+        let as_rdp = |session: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "UPDATE access_grant SET protocol = 'rdp'
+                     WHERE jti = (SELECT jti FROM access_session WHERE id = $1::uuid)",
+                )
+                .bind(session.to_string())
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+
+        // A recording: header, a solid fill, a spliced H.264 picture, end.
+        let opened = gateway
+            .open_ssh_session(&access, now(), &replay)
+            .await
+            .unwrap();
+        let session_id = opened.session.session_id;
+        as_rdp(session_id).await;
+        let mut file = Vec::new();
+        let mut writer = GraphicsWriter::new(
+            &Header {
+                session: session_id.to_bytes(),
+                started_ms: now() * 1000,
+                width: 64,
+                height: 64,
+            },
+            &mut file,
+        );
+        let pdu = |cmd: u16, body: &[u8]| {
+            let mut p = cmd.to_le_bytes().to_vec();
+            p.extend_from_slice(&[0, 0]);
+            p.extend_from_slice(&u32::try_from(body.len() + 8).unwrap().to_le_bytes());
+            p.extend_from_slice(body);
+            p
+        };
+        writer.pdu(0, &pdu(0x0004, &[0; 16]), &mut file);
+        let mut wire = vec![0u8; 21];
+        wire.extend_from_slice(&[0, 0, 0, 1, 0x65, 1, 2, 3]);
+        let wire = pdu(0x0001, &wire);
+        writer.spliced(5, &wire, 29..wire.len(), &mut file);
+        writer.end(6, EndReason::Closed, &mut file);
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let pumped = tokio::spawn(ostena_tunnel::recording::pump(rx, opened.recording));
+        // Sent in pieces that cut the blocks.
+        for piece in file.chunks(7) {
+            tx.send(piece.to_vec()).await.unwrap();
+        }
+        drop(tx);
+        pumped.await.unwrap().unwrap();
+        assert_eq!(until_sealed(&pool, session_id).await, "sealed");
+        let transcripts = keys.transcripts.as_ref().unwrap();
+        let path = transcripts.path(session_id, ostena_core::transcripts::Format::Mkv);
+        // On disk: the encrypted recording, never the plaintext.
+        let on_disk = std::fs::read(&path).unwrap();
+        assert_eq!(
+            ostena_crypto::recording::identify(&on_disk),
+            Some((
+                session_id.to_bytes(),
+                ostena_crypto::recording::Content::Matroska
+            ))
+        );
+        // No run of the plaintext after the header (which names the
+        // session, as the Matroska header does).
+        let body = &on_disk[ostena_crypto::recording::HEADER_LEN..];
+        assert!(!body.windows(12).any(|w| file.windows(12).any(|p| p == w)));
+        // Its key is wrapped in the row, under the master key of the core.
+        let (wrapped, kid): (Vec<u8>, String) = sqlx::query_as(
+            "SELECT wrapped_key, key_kid FROM session_transcript WHERE session_id = $1::uuid",
+        )
+        .bind(session_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(Some(kid.as_str()), transcripts.recording_kid());
+        let master = recording_master();
+        let data_key = master
+            .open_data_key(
+                &wrapped,
+                session_id.to_bytes(),
+                ostena_crypto::recording::Content::Matroska,
+            )
+            .unwrap();
+        let mut plain = Vec::new();
+        std::io::Read::read_to_end(
+            &mut ostena_crypto::recording::DecryptReader::new(
+                on_disk.as_slice(),
+                data_key,
+                session_id.to_bytes(),
+                ostena_crypto::recording::Content::Matroska,
+            ),
+            &mut plain,
+        )
+        .unwrap();
+        assert_eq!(plain, file, "the recording as received, once decrypted");
+        let (format, events, video): (String, i64, i64) = sqlx::query_as(
+            "SELECT format, events, output_bytes FROM session_transcript
+             WHERE session_id = $1::uuid",
+        )
+        .bind(session_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((format.as_str(), events, video), ("mkv", 2, 8));
+        let seals: Vec<Vec<u8>> = sqlx::query_scalar(
+            "SELECT body FROM audit_record WHERE event = 'transcript.sealed' ORDER BY seq",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let seal = ostena_audit::Record::decode(seals.last().unwrap()).unwrap();
+        let field = |name: &str| {
+            seal.fields
+                .iter()
+                .find(|f| f.name == name)
+                .map(|f| f.value.clone())
+        };
+        assert_eq!(
+            field("format"),
+            Some(ostena_audit::Value::Text("mkv".into()))
+        );
+        // The seal is over the encrypted file: checked without any key.
+        assert_eq!(
+            field("sha256"),
+            Some(ostena_audit::Value::Bytes(
+                ostena_crypto::sha256::digest(&on_disk).to_vec()
+            ))
+        );
+        assert_eq!(
+            field("size"),
+            Some(ostena_audit::Value::U64(on_disk.len() as u64))
+        );
+        assert_eq!(field("complete"), Some(ostena_audit::Value::Bool(true)));
+        assert_eq!(field("encrypted"), Some(ostena_audit::Value::Bool(true)));
+        assert_eq!(
+            field("recording_kid"),
+            Some(ostena_audit::Value::Text(master.kid().into()))
+        );
+        // The player of the portal is served the plaintext.
+        let served = transcripts
+            .read_sealed(
+                session_id,
+                ostena_core::transcripts::Format::Mkv,
+                (
+                    ostena_crypto::sha256::digest(&on_disk),
+                    on_disk.len() as u64,
+                ),
+                Some((&wrapped, &kid)),
+                true,
+                1 << 20,
+            )
+            .unwrap();
+        assert_eq!(
+            served,
+            ostena_core::transcripts::Served::Bytes(file.clone())
+        );
+
+        drop(gateway);
+        core.stop().await;
+        unprotect(&dir.0);
+    });
+}
+
 #[test]
 fn an_rdp_recording_is_written_as_received_and_sealed() {
     use ostena_recorder::graphics::{GraphicsWriter, Header};
