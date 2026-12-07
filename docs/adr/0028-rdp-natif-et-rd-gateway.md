@@ -4,6 +4,7 @@
 - **Date** : 2026-12-07
 - **Complète** : ADR-0004 (grants), ADR-0010 (accès natif SSH), ADR-0019 (driver RDP), ADR-0023 (enregistrement RDP), ADR-0024 (paquets de l'agent)
 - **Mise en œuvre** : jalon M3, lot L10, PR 8 (`m3/rdp-native-server`) et PR 9 (`m3/rd-gateway`)
+- **Révision** : 2026-12-07 — le certificat d'écoute de l'agent est partagé avec l'écoute VNC native (ADR-0029, PR 6b2) : une clé, un certificat dont les noms sont l'union des `names` de `[agent.rdp_native]` et `[agent.vnc_native]`, émis par la même autorité (`[core.rdp_native]`)
 
 ## Contexte
 
