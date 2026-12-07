@@ -1249,6 +1249,7 @@ const FUZZ_TARGETS: [&str; 46] = [
     "rfb_server_messages",
     "rfb_zrle",
     "rfb_tight",
+    "rfb_native_client",
 ];
 
 /// Runs each fuzz target (all by default) for `SECS` seconds with the nightly
