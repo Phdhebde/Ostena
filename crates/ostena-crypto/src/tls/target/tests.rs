@@ -212,3 +212,24 @@ proptest! {
         let _ = subject_public_key(&bytes);
     }
 }
+
+#[test]
+fn the_vnc_profile_is_tls13_only() {
+    let target = self_signed(KeyKind::Rsa2048, "vnc01").unwrap();
+    let trust = TargetTrust::Pinned(target.fingerprint());
+    let (client, check) = vnc_client_config(&trust).unwrap();
+    let server = server_config(&target, Versions::Both).unwrap();
+    assert_eq!(
+        handshake(client, server, "vnc01"),
+        Ok(ProtocolVersion::TLSv1_3)
+    );
+    assert!(check.presented().unwrap().verified);
+    let (client, _) = vnc_client_config(&trust).unwrap();
+    let server = server_config(&target, Versions::Tls12).unwrap();
+    assert!(handshake(client, server, "vnc01").is_err());
+    let other = self_signed(KeyKind::Rsa2048, "vnc01").unwrap();
+    let (client, check) = vnc_client_config(&trust).unwrap();
+    let server = server_config(&other, Versions::Tls13).unwrap();
+    assert!(handshake(client, server, "vnc01").is_err());
+    assert!(!check.presented().unwrap().verified);
+}

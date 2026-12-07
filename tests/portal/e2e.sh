@@ -168,11 +168,24 @@ origin = "$origin"
 # limit itself is covered by the tests of the core (`Sources`, login API).
 connections_per_source = 256
 
+# The information notice of the login page (portal.spec.ts): French
+# inline, English in a file.
+[core.notice]
+fr = """
+Mention d'information du laboratoire E2E.
+Vos sessions sont enregistrées."""
+en_file = "$work/notice.en.txt"
+
 [core.audit]
 signing_key = { credential = "audit.key" }
 # The runners cannot make files append-only (CAP_LINUX_IMMUTABLE):
 # tolerated in development, refused in production (CFG-P024).
 worm = "disabled"
+
+[core.retention]   # durées de conservation (ADR-0033), obligatoires en production
+recordings_days = 180
+audit_days = 365
+sessions_days = 365
 
 [core.database]
 socket_dir = "$db_socket"
@@ -180,6 +193,7 @@ name = "$db"
 user = "$db_user"
 migration_user = "$db_user"
 EOF
+printf 'Information notice of the E2E lab.\nYour sessions are recorded.\n' > "$work/notice.en.txt"
 core() { CREDENTIALS_DIRECTORY="$work/credentials" "$bin" core "$@" --config "$work/core.toml"; }
 
 core db init --superuser "$db_user" > /dev/null

@@ -1,0 +1,3 @@
+refresh: 0; url=https://app.lan.example/
+access-control-allow-origin: https://10.0.0.5
+location: //evil.example/

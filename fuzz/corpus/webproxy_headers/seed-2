@@ -1,0 +1,4 @@
+origin: https://abcdefghijklmnopqrstuvwxyz.apps.example
+referer: https://abcdefghijklmnopqrstuvwxyz-1.apps.example/x
+cookie: c=d
+sec-fetch-site: same-site

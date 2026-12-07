@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT l.id::text AS \"id!\" FROM login_session l\n               WHERE l.expires_at < $1\n                 AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.login_session_id = l.id)\n               ORDER BY l.expires_at, l.id\n               LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "02a87e0788dd396b04b2b4b787378d9e96ec714981be2f0d21d4b89164f02e55"
+}

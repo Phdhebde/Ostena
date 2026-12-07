@@ -211,6 +211,65 @@ fn check_named(token: &[u8], pending: &PendingGrants, now: Instant) -> Result<()
     Ok(())
 }
 
+/// DER of the NTLMSSP mechanism OID (1.3.6.1.4.1.311.2.2.10).
+const NTLM_OID: [u8; 12] = [
+    0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0a,
+];
+
+/// Replays, without panic, the decoding of a SPNEGO `NegTokenInit` that
+/// sspi performs while its negotiation is in its initial state, and tells
+/// whether that state stays initial after the token.
+///
+/// sspi 0.23 decodes that token as `ApplicationTag0<GssApiNegInit>`:
+/// picky-krb 0.12.4 reads one TLV of any tag, sets its tag to `SEQUENCE`,
+/// and decodes the content with an `unwrap` (`gss_api.rs`). A TLV that
+/// reads but whose content is not a `NegTokenInit` would panic the agent;
+/// it is refused here as a malformed exchange (`RDP-E012`), with the same
+/// decoder, before sspi sees it.
+///
+/// sspi leaves the initial state after the token, unless NTLM (the only
+/// mechanism of the server) is the first one of the client and the token
+/// carries no `mechToken`: the next token is then decoded as a
+/// `NegTokenInit` again (`Ok(true)`).
+fn check_neg_init(token: &[u8]) -> Result<bool, RdpError> {
+    const SEQUENCE: u8 = 0x30;
+    let malformed = |e: picky_asn1_der::Asn1DerError| {
+        RdpError::Protocol(format!("NegTokenInit SPNEGO du client : {e:?}"))
+    };
+    let picky_asn1_der::Asn1RawDer(mut raw) =
+        picky_asn1_der::from_bytes(token).map_err(malformed)?;
+    if let Some(first) = raw.first_mut() {
+        *first = SEQUENCE;
+    }
+    let init: picky_krb::gss_api::GssApiNegInit =
+        picky_asn1_der::from_bytes(&raw).map_err(malformed)?;
+    let init = init.neg_token_init.0;
+    if init.mech_token.0.is_some() {
+        return Ok(false);
+    }
+    let ntlm_first = match init.mech_types.0.as_ref().and_then(|m| m.0.0.first()) {
+        Some(first) => picky_asn1_der::to_vec(first).map_err(malformed)? == NTLM_OID,
+        None => false,
+    };
+    Ok(ntlm_first)
+}
+
+/// The checks of a SPNEGO token of the client before sspi sees it: while
+/// sspi is in its initial state (`initial`), the token must decode as a
+/// `NegTokenInit` ([`check_neg_init`]); an `AUTHENTICATE_MESSAGE` must name
+/// a pending pair ([`check_named`]).
+fn check_token(
+    token: &[u8],
+    initial: &mut bool,
+    pending: &PendingGrants,
+    now: Instant,
+) -> Result<(), RdpError> {
+    if *initial {
+        *initial = check_neg_init(token)?;
+    }
+    check_named(token, pending, now)
+}
+
 fn server_mode() -> ServerMode {
     ServerMode::Negotiate(NegotiateConfig {
         protocol_config: Box::new(NtlmConfig::new(SERVER_NAME.to_owned())),
@@ -275,6 +334,7 @@ pub async fn authenticate(
     };
     let mut rounds = 0u32;
     let mut ntlm = false;
+    let mut initial = true;
     for _ in 0..MAX_ROUNDS {
         let bytes = read_pdu(transport, MAX_TS_REQUEST, ts_request_size).await?;
         let request = TsRequest::from_buffer(&bytes)
@@ -282,7 +342,7 @@ pub async fn authenticate(
         check_request(&request)?;
         if let Some(token) = request.nego_tokens.as_deref() {
             ntlm |= carries_ntlm(token);
-            if let Err(refusal) = check_named(token, pending, now) {
+            if let Err(refusal) = check_token(token, &mut initial, pending, now) {
                 // A refused logon, as Windows reports it, without running
                 // NTLM.
                 let answer = TsRequest {
@@ -399,6 +459,7 @@ pub fn fuzz_exchange(data: &[u8]) {
         return;
     };
     let mut rest = data;
+    let mut initial = true;
     for _ in 0..MAX_ROUNDS {
         let Ok(Some(size)) = ts_request_size(rest) else {
             return;
@@ -414,7 +475,7 @@ pub fn fuzz_exchange(data: &[u8]) {
             return;
         }
         if let Some(token) = request.nego_tokens.as_deref()
-            && check_named(token, &pending, now).is_err()
+            && check_token(token, &mut initial, &pending, now).is_err()
         {
             return;
         }
@@ -492,6 +553,89 @@ mod tests {
             "RDP-E029"
         );
         assert!(check_named(b"no ntlm here", &pending, now).is_ok());
+    }
+
+    /// A SPNEGO `NegTokenInit` offering NTLM only.
+    const NEG_TOKEN_INIT: [u8; 30] = [
+        0x60, 0x1c, 0x06, 0x06, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x02, 0xa0, 0x12, 0x30, 0x10, 0xa0,
+        0x0e, 0x30, 0x0c, 0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0a,
+    ];
+
+    /// The same, with an empty `mechToken`.
+    const WITH_MECH_TOKEN: [u8; 34] = [
+        0x60, 0x20, 0x06, 0x06, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x02, 0xa0, 0x16, 0x30, 0x14, 0xa0,
+        0x0e, 0x30, 0x0c, 0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0a,
+        0xa2, 0x02, 0x04, 0x00,
+    ];
+
+    /// Kerberos (1.2.840.113554.1.2.2), then NTLM, no `mechToken`.
+    const KERBEROS_FIRST: [u8; 41] = [
+        0x60, 0x27, 0x06, 0x06, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x02, 0xa0, 0x1d, 0x30, 0x1b, 0xa0,
+        0x19, 0x30, 0x17, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x02, 0x06,
+        0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0a,
+    ];
+
+    #[test]
+    fn a_first_token_that_is_not_a_neg_token_init_is_refused() {
+        // NTLM first, no mechToken: sspi stays in its initial state.
+        assert!(check_neg_init(&NEG_TOKEN_INIT).unwrap());
+        // TLVs that read, whose content is not a NegTokenInit: sspi 0.23
+        // with picky-krb 0.12.4 panicked on them.
+        for token in [
+            vec![0x60, 0x02, 0x05, 0x00],
+            vec![0x04, 0x01, 0x00],
+            vec![0x60, 0x00],
+            vec![0x60, 0x03, 0x06, 0x01, 0x2b],
+            NEG_TOKEN_INIT[..20].to_vec(),
+            Vec::new(),
+        ] {
+            assert_eq!(check_neg_init(&token).unwrap_err().code(), "RDP-E012");
+            let request = TsRequest {
+                nego_tokens: Some(token),
+                ..TsRequest::default()
+            };
+            let mut bytes = Vec::new();
+            request.encode_ts_request(&mut bytes).unwrap();
+            fuzz_exchange(&bytes);
+        }
+        let pending = PendingGrants::new();
+        let now = Instant::now();
+        let mut initial = true;
+        assert!(check_token(&NEG_TOKEN_INIT, &mut initial, &pending, now).is_ok());
+        assert!(initial);
+        // The token sspi decodes next is a NegTokenInit again.
+        assert_eq!(
+            check_token(&[0xa1, 0x00], &mut initial, &pending, now)
+                .unwrap_err()
+                .code(),
+            "RDP-E012"
+        );
+        // With a mechToken, sspi leaves its initial state: later tokens
+        // (NegTokenResp) are no longer NegTokenInit.
+        assert!(check_token(&WITH_MECH_TOKEN, &mut initial, &pending, now).is_ok());
+        assert!(!initial);
+        assert!(check_token(&[0xa1, 0x00], &mut initial, &pending, now).is_ok());
+        // Kerberos first: sspi picks NTLM in second place, leaves its
+        // initial state without using the token.
+        assert!(!check_neg_init(&KERBEROS_FIRST).unwrap());
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn the_first_token_never_panics(token in proptest::collection::vec(proptest::num::u8::ANY, 0..64)) {
+            let _ = check_neg_init(&token);
+            let mut retagged = token.clone();
+            if let Some(first) = retagged.first_mut() {
+                *first = 0x60;
+            }
+            let request = TsRequest {
+                nego_tokens: Some(retagged),
+                ..TsRequest::default()
+            };
+            let mut bytes = Vec::new();
+            request.encode_ts_request(&mut bytes).unwrap();
+            fuzz_exchange(&bytes);
+        }
     }
 
     #[test]

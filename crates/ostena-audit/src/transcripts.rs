@@ -13,8 +13,16 @@
 //! (`AUD-W007`). A seal after the last signed head is reported for each
 //! transcript (`AUD-W008`). Nothing else in the directory is read, and no
 //! secret is needed.
+//!
+//! **Purged files** (ADR-0033). A file sealed in the export and absent from
+//! the directory is not a break when a later `recording.purged` record of
+//! the export names the same session and file with the digest of the seal:
+//! it is counted ([`Report::transcripts_purged`]), and its purge record not
+//! yet covered by a signed head is reported (`AUD-W010`). A purged file
+//! still present, as sealed, is reported (`AUD-W011`). A file absent
+//! without such a record stays an error (`AUD-E017`), as before.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -22,7 +30,7 @@ use std::path::Path;
 use ostena_crypto::sha256::Hasher;
 
 use crate::AuditError;
-use crate::verify::{Finding, Report};
+use crate::verify::{Finding, Report, TranscriptPurge, TranscriptSeal};
 
 /// Time after the maximum length of a session within which its transcript
 /// may still be unsealed: the cut of the session, the end of the stream,
@@ -44,6 +52,70 @@ fn measure(path: &Path) -> std::io::Result<(u64, [u8; 32])> {
     Ok((hasher.len(), hasher.finish()))
 }
 
+/// Checks the file of `seal` in `dir`, with the purge of its session.
+fn check_file(
+    report: &mut Report,
+    dir: &Path,
+    seal: &TranscriptSeal,
+    file: String,
+    purge: Option<&TranscriptPurge>,
+) -> Result<(), AuditError> {
+    let on_disk = match measure(&dir.join(&file)) {
+        Ok(on_disk) => Some(on_disk),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(AuditError::Io(format!("{} : {e}", dir.display()))),
+    };
+    let purge = purge.filter(|p| p.purges(seal));
+    match (seal.digest, on_disk) {
+        // As sealed: with its digest, or absent when the core wrote
+        // no file.
+        (Some(sealed), Some(on_disk)) if sealed == on_disk => {
+            if let Some(purge) = purge {
+                report.add(Finding::TranscriptPurgedPresent {
+                    file,
+                    seq: purge.seq,
+                });
+                return Ok(());
+            }
+        }
+        (None, None) => {}
+        (Some(_), None) => {
+            // Purged past its retention, sealed by its purge record.
+            if let Some(purge) = purge {
+                report.transcripts_purged += 1;
+                if report.covered_seq.is_none_or(|covered| purge.seq > covered) {
+                    report.add(Finding::TranscriptPurgeUncovered {
+                        file,
+                        seq: purge.seq,
+                    });
+                }
+                return Ok(());
+            }
+            report.add(Finding::TranscriptMissing {
+                file,
+                seq: seal.seq,
+            });
+            return Ok(());
+        }
+        // Altered, or a file where the core sealed none.
+        (_, Some(_)) => {
+            report.add(Finding::TranscriptAltered {
+                file,
+                seq: seal.seq,
+            });
+            return Ok(());
+        }
+    }
+    if !seal.complete {
+        report.add(Finding::TranscriptIncomplete {
+            file,
+            seq: seal.seq,
+            code: seal.code.clone().unwrap_or_default(),
+        });
+    }
+    Ok(())
+}
+
 /// Checks the transcripts of `dir` against the seals of `report`, and adds
 /// the findings to it. The last seal of a session counts (a session is
 /// sealed once; a second seal would be an anomaly of the core, and its file
@@ -55,6 +127,10 @@ fn measure(path: &Path) -> std::io::Result<(u64, [u8; 32])> {
 pub fn check(report: &mut Report, dir: &Path) -> Result<(), AuditError> {
     let io = |e: std::io::Error| AuditError::Io(format!("{} : {e}", dir.display()));
     let seals = std::mem::take(&mut report.transcripts);
+    let purges = std::mem::take(&mut report.purges);
+    // The last purge of each session.
+    let by_session: HashMap<[u8; 16], &TranscriptPurge> =
+        purges.iter().map(|p| (p.session, p)).collect();
     let mut sealed = HashSet::with_capacity(seals.len());
     for seal in seals.iter().rev() {
         let file = seal.file_name();
@@ -69,39 +145,13 @@ pub fn check(report: &mut Report, dir: &Path) -> Result<(), AuditError> {
                 seq: seal.seq,
             });
         }
-        let on_disk = match measure(&dir.join(&file)) {
-            Ok(on_disk) => Some(on_disk),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(io(e)),
-        };
-        match (seal.digest, on_disk) {
-            // As sealed: with its digest, or absent when the core wrote
-            // no file.
-            (Some(sealed), Some(on_disk)) if sealed == on_disk => {}
-            (None, None) => {}
-            (Some(_), None) => {
-                report.add(Finding::TranscriptMissing {
-                    file,
-                    seq: seal.seq,
-                });
-                continue;
-            }
-            // Altered, or a file where the core sealed none.
-            (_, Some(_)) => {
-                report.add(Finding::TranscriptAltered {
-                    file,
-                    seq: seal.seq,
-                });
-                continue;
-            }
-        }
-        if !seal.complete {
-            report.add(Finding::TranscriptIncomplete {
-                file,
-                seq: seal.seq,
-                code: seal.code.clone().unwrap_or_default(),
-            });
-        }
+        check_file(
+            report,
+            dir,
+            seal,
+            file,
+            by_session.get(&seal.session).copied(),
+        )?;
     }
     let mut unsealed: Vec<String> = std::fs::read_dir(dir)
         .map_err(io)?
@@ -145,6 +195,7 @@ pub fn check(report: &mut Report, dir: &Path) -> Result<(), AuditError> {
     }
     report.ssh_sessions = sessions;
     report.transcripts = seals;
+    report.purges = purges;
     Ok(())
 }
 
@@ -165,6 +216,8 @@ mod tests {
             warnings: 0,
             transcripts: seals,
             ssh_sessions: Vec::new(),
+            purges: Vec::new(),
+            transcripts_purged: 0,
             export_time_ms: Some(10_000_000),
             timestamps: 0,
             timestamps_verified: 0,
@@ -264,6 +317,107 @@ mod tests {
         assert!(r.findings[1].to_string().contains("02020202-"));
         assert_eq!(r.exit_code(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-0033: a file purged by a matching `recording.purged` record is
+    /// not a break; a file removed by hand, or purged under another digest
+    /// or before its seal, still is; a purged file still present is
+    /// reported.
+    #[test]
+    fn purged_files_are_accepted_and_removed_ones_refused() {
+        let dir = std::env::temp_dir().join(format!(
+            "ostena-audit-transcripts-purged-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let purge_of = |seal: &TranscriptSeal, seq: u64| TranscriptPurge {
+            seq,
+            session: seal.session,
+            digest: seal.digest.unwrap(),
+            extension: seal.extension,
+        };
+        let purged = seal(1, b"purged", true);
+        let by_hand = seal(2, b"removed by hand", true);
+        let other_digest = seal(3, b"original", true);
+        let before_seal = seal(4, b"early", true);
+        let present = seal(5, b"still here", true);
+        let uncovered = TranscriptSeal {
+            extension: "mkv",
+            ..seal(6, b"recording", true)
+        };
+        std::fs::write(dir.join(present.file_name()), b"still here").unwrap();
+        let mut wrong = purge_of(&other_digest, 50);
+        wrong.digest.0 += 1;
+        let records = vec![
+            purge_of(&purged, 50),
+            wrong,
+            purge_of(&before_seal, 3),
+            purge_of(&present, 50),
+            purge_of(&uncovered, 150),
+        ];
+        let mut r = report(vec![
+            purged,
+            by_hand,
+            other_digest,
+            before_seal,
+            present,
+            uncovered,
+        ]);
+        r.purges = records;
+        check(&mut r, &dir).unwrap();
+        let codes: Vec<&str> = r.findings.iter().map(Finding::code).collect();
+        assert_eq!(
+            codes,
+            ["AUD-W010", "AUD-W011", "AUD-E017", "AUD-E017", "AUD-E017"]
+        );
+        assert!(r.findings[0].to_string().contains(".mkv"));
+        assert!(r.findings[2].to_string().contains("04040404-"));
+        assert!(r.findings[3].to_string().contains("03030303-"));
+        assert!(r.findings[4].to_string().contains("02020202-"));
+        assert_eq!(r.transcripts_purged, 2);
+        assert_eq!((r.errors, r.warnings), (3, 2));
+        assert_eq!(r.purges.len(), 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    proptest::proptest! {
+        /// A purge excuses the absence of a sealed file exactly when it
+        /// names the same session and file with the digest of the seal,
+        /// after it; otherwise the absence stays `AUD-E017`.
+        #[test]
+        fn a_purge_excuses_only_its_own_file(
+            session in proptest::prelude::any::<u8>(),
+            other_session in proptest::prelude::any::<bool>(),
+            mkv in proptest::prelude::any::<bool>(),
+            size_delta in 0u64..2,
+            flip in proptest::prelude::any::<bool>(),
+            purge_seq in 0u64..200,
+        ) {
+            let dir = std::env::temp_dir().join(format!(
+                "ostena-audit-purge-prop-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::create_dir_all(&dir);
+            let sealed = seal(session, b"content", true);
+            let (size, mut sha256) = sealed.digest.unwrap();
+            if flip {
+                sha256[0] ^= 1;
+            }
+            let purge = TranscriptPurge {
+                seq: purge_seq,
+                session: if other_session { [session ^ 1; 16] } else { [session; 16] },
+                digest: (size + size_delta, sha256),
+                extension: if mkv { "mkv" } else { "cast" },
+            };
+            let lawful = !other_session && !mkv && size_delta == 0 && !flip
+                && purge_seq > sealed.seq;
+            let mut r = report(vec![sealed]);
+            r.purges = vec![purge];
+            check(&mut r, &dir).unwrap();
+            proptest::prop_assert_eq!(r.has("AUD-E017"), !lawful);
+            proptest::prop_assert_eq!(r.transcripts_purged, u64::from(lawful));
+        }
     }
 
     /// `REG-RDP-07`, offline: an RDP recording is checked against its seal

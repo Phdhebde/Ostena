@@ -24,6 +24,7 @@ export const en: Record<Key, string> = {
   "login.providers": "Identity sources",
   "login.providersHint": "Or sign in with:",
   "login.key": "Sign in with a security key",
+  "login.notice": "Information on the recording of the sessions",
 
   "factor.title": "Second factor",
   "factor.intro": "Signed in by your identity source as {name} ({username}).",
@@ -199,9 +200,9 @@ export const en: Record<Key, string> = {
   "terminal.close": "Close the session",
   "terminal.back": "Back",
   "terminal.opening": "Opening the session…",
-  "terminal.open": "Session open. It is recorded. Ctrl+Alt+Shift+F12 gives the focus back to the portal.",
+  "terminal.open": "Session open. What the terminal displays is recorded, not your keystrokes. Ctrl+Alt+Shift+F12 gives the focus back to the portal.",
   "desktop.title": "RDP desktop",
-  "desktop.open": "Session open. It is logged. Ctrl+Alt+Shift+F12 gives the focus back to the portal.",
+  "desktop.open": "Session open. The screen is recorded, neither the keyboard nor the mouse. Ctrl+Alt+Shift+F12 gives the focus back to the portal.",
   "desktop.label": "Remote desktop of {label}",
 
   "ending.0": "The connection with the gateway was lost.",

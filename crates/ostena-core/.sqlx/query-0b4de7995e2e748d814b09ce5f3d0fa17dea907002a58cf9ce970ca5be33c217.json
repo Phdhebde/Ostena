@@ -1,0 +1,99 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id::text AS \"session!\", s.agent_id::text AS \"agent!\",\n                  l.user_id::text AS \"user!\", a.id::text AS \"account?\",\n                  g.protocol, g.rights,\n                  coalesce(g.right_id, g.rule_id)::text AS \"rule?\",\n                  s.deadline_at, s.deadline_refused\n           FROM access_session s\n           JOIN access_grant g ON g.jti = s.jti\n           JOIN login_session l ON l.id = g.login_session_id\n           LEFT JOIN target_account a ON a.resource_id = g.resource_id AND a.name = g.account\n           WHERE s.closed_at IS NULL AND s.opened_at > $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "agent!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "account?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "protocol",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "protocol"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "rights",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "rights"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "rule?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "deadline_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_session",
+            "name": "deadline_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "deadline_refused",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "access_session",
+            "name": "deadline_refused"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      false,
+      false,
+      null,
+      true,
+      false
+    ]
+  },
+  "hash": "0b4de7995e2e748d814b09ce5f3d0fa17dea907002a58cf9ce970ca5be33c217"
+}

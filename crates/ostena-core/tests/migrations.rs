@@ -153,6 +153,11 @@ fn every_reversible_migration_goes_down_and_up_without_loss() {
         let floor = schema::revert_floor();
         let latest = schema::latest_version();
         for version in floor + 1..=latest {
+            // Numbers may be reserved by changes not merged yet: a gap is
+            // no migration.
+            if !MIGRATOR.iter().any(|m| m.version == version) {
+                continue;
+            }
             let Some(db) = TestDb::create(&format!("migration_round_trip_{version}")).await else {
                 return;
             };
