@@ -1202,6 +1202,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                     max_session_secs: 1800,
                 },
                 valid_until: Some(now() + 86_400),
+                schedule: None,
             },
         )
         .await
@@ -1242,6 +1243,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 protocols: vec![Protocol::Ssh],
                 effect: RuleEffect::DenyFunctions(Functions::parse(&["transfer"]).unwrap()),
                 valid_until: None,
+                schedule: None,
             },
         )
         .await
@@ -1266,6 +1268,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 protocols: vec![Protocol::Ssh],
                 effect: RuleEffect::Deny,
                 valid_until: None,
+                schedule: None,
             },
         )
         .await
@@ -1322,6 +1325,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 max_session_secs: 600,
             },
             valid_until: None,
+            schedule: None,
         };
         assert!(inventory::create_rule(&f.pool, &endless).await.is_err());
         endless.valid_until = Some(now() + 60);
@@ -1330,6 +1334,161 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
             inventory::create_rule(&f.pool, &endless).await,
             Err(ostena_core::CoreError::NotFound(_))
         ));
+        f.db.drop_database().await;
+    });
+}
+
+/// `hh:mm` of the UTC minute `minute` of the day, taken modulo one day.
+fn hhmm(minute: i64) -> String {
+    let m = minute.rem_euclid(1_440);
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+/// Access windows (ADR-0031): a rule under a window open now allows, its
+/// session ends with the window; under a closed window it is refused with
+/// POL-E007, audited; the zone of the target moves the window.
+#[test]
+fn access_windows_bound_and_refuse() {
+    use ostena_core::inventory::{NewRule, NewSchedule, RuleEffect, RuleSubject, RuleTarget};
+    use ostena_policy::Protocol;
+    use ostena_policy::schedule::parse_slot;
+
+    block_on(async {
+        let Some(f) = fixture("access_windows_bound_and_refuse").await else {
+            return;
+        };
+        let backup = f.request("srv-lab01", "backup");
+        assert_eq!(f.code(&backup).await, access::NO_RIGHT);
+        let minute = i64::try_from(now() % 86_400 / 60).unwrap();
+        // Open from a minute ago for ten minutes, every day, in UTC (a
+        // range across midnight reads the same).
+        let open = parse_slot(&format!("*/{}-{}", hhmm(minute - 1), hhmm(minute + 10))).unwrap();
+        // Opens in an hour.
+        let later = parse_slot(&format!("*/{}-{}", hhmm(minute + 60), hhmm(minute + 120))).unwrap();
+        for (name, slot, target_zone) in [("now", open, true), ("later", later, false)] {
+            inventory::create_schedule(
+                &f.pool,
+                &NewSchedule {
+                    name,
+                    time_zone: "UTC",
+                    target_zone,
+                    slots: vec![slot],
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let bad_zone = NewSchedule {
+            name: "mars",
+            time_zone: "Mars/Olympus",
+            target_zone: false,
+            slots: vec![open],
+        };
+        assert!(matches!(
+            inventory::create_schedule(&f.pool, &bad_zone).await,
+            Err(ostena_core::CoreError::Invalid(_))
+        ));
+        let rule = |schedule| NewRule {
+            subject: RuleSubject::User("alice"),
+            target: RuleTarget::Account {
+                resource: "srv-lab01",
+                account: "backup",
+            },
+            protocols: vec![Protocol::Ssh],
+            effect: RuleEffect::Allow {
+                functions: Functions::NONE,
+                max_session_secs: 3_600,
+            },
+            valid_until: Some(now() + 86_400),
+            schedule: Some(schedule),
+        };
+
+        // Closed: refused; the reason, for the audit record, names the rule
+        // and the version that decided.
+        let closed = inventory::create_rule(&f.pool, &rule("later"))
+            .await
+            .unwrap();
+        let refusal = f.grant(&backup).await.unwrap_err();
+        assert_eq!(refusal.code, access::OUTSIDE_WINDOW);
+        assert!(refusal.reason.starts_with("POL-E007"), "{}", refusal.reason);
+        assert!(
+            refusal.reason.contains(&closed.to_string()),
+            "{}",
+            refusal.reason
+        );
+        assert!(refusal.pdp_version.is_some());
+        assert_eq!(
+            access::label(refusal.code),
+            "hors de la fenêtre horaire autorisée"
+        );
+
+        // Open: allowed, the session ends with the window (at most ten
+        // minutes), and the record carries the end of the window.
+        let open_rule = inventory::create_rule(&f.pool, &rule("now")).await.unwrap();
+        let issued = f.grant(&backup).await.unwrap();
+        let secs = issued.content.claims.max_session_secs;
+        assert!((1..=600).contains(&secs), "{secs}");
+        let record = last_record(&f.pool, "access.ssh_granted").await;
+        assert_eq!(
+            uuid_field(&record, ostena_audit::field::RULE_ID),
+            Some(open_rule.to_bytes().to_vec())
+        );
+        assert!(
+            record
+                .fields
+                .iter()
+                .any(|x| x.name == ostena_audit::field::WINDOW_UNTIL)
+        );
+
+        // The zone of the target, fourteen hours ahead of UTC, replaces
+        // the zone of the window that follows it: closed there.
+        assert!(
+            inventory::set_resource_time_zone(&f.pool, "srv-lab01", Some("Etc/GMT-14"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !inventory::set_resource_time_zone(&f.pool, "srv-lab01", Some("Etc/GMT-14"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(f.code(&backup).await, access::OUTSIDE_WINDOW);
+        assert!(matches!(
+            inventory::set_resource_time_zone(&f.pool, "srv-lab01", Some("Nowhere/City")).await,
+            Err(ostena_core::CoreError::Invalid(_))
+        ));
+        inventory::set_resource_time_zone(&f.pool, "srv-lab01", None)
+            .await
+            .unwrap();
+        assert!(f.grant(&backup).await.is_ok());
+
+        // A refusal never has a window.
+        let mut deny = rule("now");
+        deny.effect = RuleEffect::Deny;
+        assert!(matches!(
+            inventory::create_rule(&f.pool, &deny).await,
+            Err(ostena_core::CoreError::Invalid(_))
+        ));
+        let mut unknown = rule("nowhere");
+        unknown.valid_until = Some(now() + 60);
+        assert!(matches!(
+            inventory::create_rule(&f.pool, &unknown).await,
+            Err(ostena_core::CoreError::NotFound(_))
+        ));
+
+        let schedules = inventory::list_schedules(&f.pool).await.unwrap();
+        assert_eq!(schedules.len(), 2);
+        assert_eq!(schedules[0].name, "later");
+        assert!(schedules[1].target_zone);
+        let rules = inventory::list_rules(&f.pool).await.unwrap();
+        assert!(rules.iter().any(|r| r.schedule.as_deref() == Some("later")));
+        for (event, count) in [
+            ("access_schedule.created", 2),
+            ("resource.time_zone_set", 2),
+            ("access_rule.created", 2),
+        ] {
+            assert_eq!(audit_count(&f.pool, event).await, count, "{event}");
+        }
         f.db.drop_database().await;
     });
 }
@@ -1455,6 +1614,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                     max_session_secs: 1800,
                 },
                 valid_until: Some(now() + 86_400),
+                schedule: None,
             },
         )
         .await

@@ -32,3 +32,4 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0026](0026-fermeture-des-sessions-windows-des-cibles.md) | Fermeture des sessions Windows des cibles RDP | Proposé |
 | [0027](0027-images-conteneurs-du-core.md) | Images conteneurs du core et de PostgreSQL | Proposé |
 | [0028](0028-rdp-natif-et-rd-gateway.md) | RDP natif et RD Gateway | Accepté |
+| [0031](0031-fenetres-horaires-et-approbation.md) | Fenêtres horaires et approbation | Proposé |

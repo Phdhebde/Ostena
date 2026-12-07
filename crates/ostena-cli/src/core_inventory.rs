@@ -406,6 +406,7 @@ pub(crate) struct RuleArgs<'a> {
     pub(crate) days: Option<u64>,
     pub(crate) max_session_mins: u32,
     pub(crate) allow: &'a [String],
+    pub(crate) schedule: Option<&'a str>,
 }
 
 /// The rule asked by `args`, checked as far as the command line can.
@@ -457,6 +458,7 @@ fn new_rule<'a>(args: &RuleArgs<'a>, now: u64) -> Result<inventory::NewRule<'a>,
         protocols,
         effect,
         valid_until,
+        schedule: args.schedule,
     })
 }
 
@@ -480,12 +482,12 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
     done(
         admin(path, async |pool| inventory::list_rules(&pool).await).map(|rules| {
             let mut out = String::from(
-                "règle	sujet	cible	protocoles	effet	fonctions	session max (s)	fin	révoquée",
+                "règle	sujet	cible	protocoles	effet	fonctions	session max (s)	fin	fenêtre	révoquée",
             );
             for r in rules {
                 let _ = write!(
                     out,
-                    "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     r.id,
                     r.subject,
                     r.target,
@@ -495,6 +497,7 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
                     r.max_session_secs
                         .map_or_else(|| "-".into(), |s| s.to_string()),
                     r.valid_until.map_or_else(|| "-".into(), |u| u.to_string()),
+                    r.schedule.as_deref().unwrap_or("-"),
                     if r.revoked { "oui" } else { "non" }
                 );
             }
@@ -513,6 +516,72 @@ pub(crate) fn rule_revoke(path: &Path, rule: &str) -> ExitCode {
         inventory::revoke_rule(&pool, rule)
             .await
             .map(|()| String::new())
+    }))
+}
+
+/// `ostena core schedule create`: prints the window identifier.
+pub(crate) fn schedule_create(
+    path: &Path,
+    name: &str,
+    zone: &str,
+    target_zone: bool,
+    slots: &[String],
+) -> ExitCode {
+    init_admin_logging(path);
+    let slots = match slots
+        .iter()
+        .map(|s| ostena_policy::schedule::parse_slot(s))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(slots) => slots,
+        Err(e) => return fail(&format!("--slot : {e}")),
+    };
+    done(admin(path, async move |pool| {
+        inventory::create_schedule(
+            &pool,
+            &inventory::NewSchedule {
+                name,
+                time_zone: zone,
+                target_zone,
+                slots,
+            },
+        )
+        .await
+        .map(|id| id.to_string())
+    }))
+}
+
+/// `ostena core schedule list`.
+pub(crate) fn schedule_list(path: &Path) -> ExitCode {
+    init_admin_logging(path);
+    done(
+        admin(path, async |pool| inventory::list_schedules(&pool).await).map(|schedules| {
+            let mut out = String::from("fenêtre	fuseau	fuseau de la cible	plages");
+            for s in schedules {
+                let _ = write!(
+                    out,
+                    "\n{}\t{}\t{}\t{}",
+                    s.name,
+                    s.time_zone,
+                    if s.target_zone { "oui" } else { "non" },
+                    s.slots.join(" ")
+                );
+            }
+            out
+        }),
+    )
+}
+
+/// `ostena core resource time-zone`.
+pub(crate) fn resource_time_zone(path: &Path, name: &str, zone: Option<&str>) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let changed = inventory::set_resource_time_zone(&pool, name, zone).await?;
+        Ok(if changed {
+            String::new()
+        } else {
+            "inchangé".into()
+        })
     }))
 }
 
