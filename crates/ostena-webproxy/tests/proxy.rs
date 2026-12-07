@@ -25,7 +25,7 @@ use ostena_scope::{
 };
 use ostena_webproxy::{
     AppOrigin, Limits, MemoryJournal, OriginSpec, ProxyBody, PublicSite, SessionSpec, WebSession,
-    WebTrust,
+    WebTls, WebTrust,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -163,6 +163,12 @@ async fn app(
                 .map_or(0, |b| b.to_bytes().len());
             Response::builder().body(full(n.to_string()))
         }
+        "/attachment" => Response::builder()
+            .header(
+                "content-disposition",
+                "attachment; filename=\"backup.conf\"",
+            )
+            .body(full("backup".into())),
         "/download" => {
             // 1 MiB in 64 chunks, streamed.
             Response::builder().body(Chunks(64).boxed())
@@ -238,30 +244,46 @@ async fn fixture(
     extra: &[&str],
     max_idle: usize,
 ) -> Fixture {
+    fixture_with(read_only, pin, extra, max_idle, |_| {}).await
+}
+
+async fn fixture_with(
+    read_only: bool,
+    pin: Option<[u8; 32]>,
+    extra: &[&str],
+    max_idle: usize,
+    edit: impl FnOnce(&mut SessionSpec),
+) -> Fixture {
     let (port, real_pin, seen) = start_app().await;
     let resolver = FakeResolver::default();
     resolver.set(APP, APP_IP);
     let mut origins = vec![OriginSpec {
         origin: AppOrigin::parse(&format!("https://{APP}:{port}")).unwrap(),
         trust: WebTrust::SpkiPin(pin.unwrap_or(real_pin)),
+        tls: WebTls::Tls13,
     }];
     for host in extra {
         origins.push(OriginSpec {
             origin: AppOrigin::parse(&format!("https://{host}:{port}")).unwrap(),
             trust: WebTrust::SpkiPin(real_pin),
+            tls: WebTls::Tls13,
         });
     }
-    let spec = SessionSpec {
+    let mut spec = SessionSpec {
         session_id: "s-1".into(),
         site: PublicSite::new(TOKEN, DOMAIN, 443).unwrap(),
         origins,
         read_only,
+        paths: vec![],
+        upload: true,
+        download: true,
         limits: Limits {
             connect_timeout: Duration::from_secs(2),
             response_timeout: Duration::from_secs(5),
             max_idle_per_origin: max_idle,
         },
     };
+    edit(&mut spec);
     let journal = Arc::new(MemoryJournal::default());
     let session = WebSession::new(spec, scope(port, resolver.clone()), journal.clone()).unwrap();
     Fixture {
@@ -496,6 +518,73 @@ fn read_only_refuses_unsafe_methods() {
         let resp = f.session.handle(get("/", 0).body(empty()).unwrap()).await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(f.seen.requests.load(Ordering::SeqCst), 1);
+    });
+}
+
+#[test]
+fn paths_outside_the_allowed_ones_are_refused() {
+    rt().block_on(async {
+        let f = fixture_with(false, None, &[], 4, |s| {
+            s.paths = vec!["/ui".into(), "/login".into()];
+        })
+        .await;
+        for (path, status) in [
+            ("/ui/app.js", StatusCode::OK),
+            ("/login", StatusCode::OK),
+            ("/admin", StatusCode::FORBIDDEN),
+            ("/ui/../admin", StatusCode::FORBIDDEN),
+            ("/ui/%2e%2e/admin", StatusCode::FORBIDDEN),
+            ("/uix", StatusCode::FORBIDDEN),
+        ] {
+            let resp = f.session.handle(get(path, 0).body(empty()).unwrap()).await;
+            assert_eq!(resp.status(), status, "{path}");
+            if status == StatusCode::FORBIDDEN {
+                assert_eq!(body(resp).await, "WPX-E012\n");
+            }
+        }
+        assert_eq!(f.seen.requests.load(Ordering::SeqCst), 2);
+        assert!(f.journal.lines().iter().any(|l| l.contains("WPX-E012")));
+    });
+}
+
+#[test]
+fn upload_and_download_follow_their_functions() {
+    rt().block_on(async {
+        let f = fixture_with(false, None, &[], 4, |s| {
+            s.upload = false;
+            s.download = false;
+        })
+        .await;
+        let upload = Request::post("/upload")
+            .header("host", format!("{TOKEN}.{DOMAIN}"))
+            .header("content-type", "multipart/form-data; boundary=x")
+            .body(Full::new(Bytes::from_static(b"--x--")))
+            .unwrap();
+        let resp = f.session.handle(upload).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body(resp).await, "WPX-E013\n");
+        assert_eq!(f.seen.requests.load(Ordering::SeqCst), 0);
+        // A form of the console is not an upload.
+        let form = Request::post("/upload")
+            .header("host", format!("{TOKEN}.{DOMAIN}"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Full::new(Bytes::from_static(b"a=1")))
+            .unwrap();
+        assert_eq!(f.session.handle(form).await.status(), StatusCode::OK);
+        let resp = f
+            .session
+            .handle(get("/attachment", 0).body(empty()).unwrap())
+            .await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body(resp).await, "WPX-E014\n");
+
+        let f = fixture(false, None, &[], 4).await;
+        let resp = f
+            .session
+            .handle(get("/attachment", 0).body(empty()).unwrap())
+            .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(body(resp).await, "backup");
     });
 }
 

@@ -30,6 +30,9 @@ pub struct WebSession<R> {
     upstreams: Vec<Arc<Upstream>>,
     security: Vec<Vec<(HeaderName, HeaderValue)>>,
     read_only: bool,
+    paths: Vec<String>,
+    upload: bool,
+    download: bool,
     scope: Arc<Scope<R>>,
     limits: crate::site::Limits,
     jar: Jar,
@@ -72,7 +75,7 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
         let upstreams = spec
             .origins
             .iter()
-            .map(|o| Upstream::new(o.origin.clone(), &o.trust, spec.limits))
+            .map(|o| Upstream::new(o.origin.clone(), &o.trust, o.tls, spec.limits))
             .collect::<Result<Vec<_>, _>>()?;
         let mapping = Mapping::new(
             spec.site,
@@ -87,6 +90,9 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
             upstreams,
             security,
             read_only: spec.read_only,
+            paths: spec.paths,
+            upload: spec.upload,
+            download: spec.download,
             scope,
             limits: spec.limits,
             jar: Jar::default(),
@@ -205,14 +211,7 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
             ));
         }
         let index = self.route(&req)?;
-        if self.read_only && !is_safe(req.method()) {
-            return Err(Denial::new(Code::ReadOnly, "session en lecture seule"));
-        }
-        check_provenance(req.method(), req.headers(), &self.mapping)?;
-        let websocket = is_websocket(&req)?;
-        if websocket && self.read_only {
-            return Err(Denial::new(Code::WebSocket, "WebSocket en lecture seule"));
-        }
+        let websocket = self.check_request(&req)?;
         let client_upgrade = websocket.then(|| hyper::upgrade::on(&mut req));
 
         let (mut parts, body) = req.into_parts();
@@ -263,6 +262,14 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
                 self.jar.store(&host, &cookie_path, v, now);
             }
         }
+        if !self.download && crate::rights::is_download(resp.headers()) {
+            // The response and its connection are dropped: nothing of the
+            // file reaches the browser.
+            return Err(Denial::new(
+                Code::DownloadDenied,
+                "téléchargement non autorisé",
+            ));
+        }
         let upgraded = websocket && resp.status() == hyper::StatusCode::SWITCHING_PROTOCOLS;
         let upstream_upgrade = upgraded.then(|| hyper::upgrade::on(&mut resp));
         let (mut parts, body) = resp.into_parts();
@@ -286,6 +293,32 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
         }
 
         Ok(self.metered(parts, body, sender, index, trace))
+    }
+
+    /// The checks of the session on a browser request: read-only, allowed
+    /// paths, upload, provenance; whether it opens a WebSocket.
+    fn check_request<B>(&self, req: &Request<B>) -> Result<bool, Denial> {
+        if self.read_only && !is_safe(req.method()) {
+            return Err(Denial::new(Code::ReadOnly, "session en lecture seule"));
+        }
+        if !crate::rights::path_allowed(req.uri().path(), &self.paths) {
+            return Err(Denial::new(
+                Code::PathDenied,
+                "chemin hors des chemins autorisés",
+            ));
+        }
+        if !self.upload && crate::rights::is_upload(req.headers()) {
+            return Err(Denial::new(
+                Code::UploadDenied,
+                "téléversement non autorisé",
+            ));
+        }
+        check_provenance(req.method(), req.headers(), &self.mapping)?;
+        let websocket = is_websocket(req)?;
+        if websocket && self.read_only {
+            return Err(Denial::new(Code::WebSocket, "WebSocket en lecture seule"));
+        }
+        Ok(websocket)
     }
 
     /// The response for the browser, its body streamed and journaled once

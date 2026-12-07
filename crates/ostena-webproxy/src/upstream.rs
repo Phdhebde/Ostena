@@ -12,7 +12,9 @@ use http_body_util::combinators::UnsyncBoxBody;
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper_util::rt::TokioIo;
-use ostena_crypto::tls::webapp::{WebCheck, WebTrust, is_spki_pin_mismatch, webapp_client_config};
+use ostena_crypto::tls::webapp::{
+    WebCheck, WebTls, WebTrust, is_spki_pin_mismatch, webapp_client_config,
+};
 use ostena_crypto::tls::{ClientConfig, ServerName};
 use ostena_scope::{Host, PinnedTarget, Resolver, Scope};
 use tokio::net::TcpStream;
@@ -45,10 +47,11 @@ impl Upstream {
     pub(crate) fn new(
         origin: AppOrigin,
         trust: &WebTrust,
+        versions: WebTls,
         limits: Limits,
     ) -> Result<Arc<Self>, SpecError> {
-        let (tls, check) =
-            webapp_client_config(trust).map_err(|e| SpecError(format!("{origin} : {e}")))?;
+        let (tls, check) = webapp_client_config(trust, versions)
+            .map_err(|e| SpecError(format!("{origin} : {e}")))?;
         Ok(Arc::new(Self {
             origin,
             tls,

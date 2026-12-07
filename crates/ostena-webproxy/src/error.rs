@@ -29,6 +29,12 @@ pub enum Code {
     InvalidSpec,
     /// `WPX-E011`: malformed request.
     BadRequest,
+    /// `WPX-E012`: path outside the allowed paths of the application.
+    PathDenied,
+    /// `WPX-E013`: upload refused (no upload function).
+    UploadDenied,
+    /// `WPX-E014`: download refused (no download function).
+    DownloadDenied,
 }
 
 impl Code {
@@ -46,6 +52,9 @@ impl Code {
             Self::WebSocket => "WPX-E009",
             Self::InvalidSpec => "WPX-E010",
             Self::BadRequest => "WPX-E011",
+            Self::PathDenied => "WPX-E012",
+            Self::UploadDenied => "WPX-E013",
+            Self::DownloadDenied => "WPX-E014",
         }
     }
 
@@ -53,7 +62,12 @@ impl Code {
     pub fn status(self) -> StatusCode {
         match self {
             Self::UnknownHost => StatusCode::MISDIRECTED_REQUEST,
-            Self::ForeignOrigin | Self::ReadOnly | Self::WebSocket => StatusCode::FORBIDDEN,
+            Self::ForeignOrigin
+            | Self::ReadOnly
+            | Self::WebSocket
+            | Self::PathDenied
+            | Self::UploadDenied
+            | Self::DownloadDenied => StatusCode::FORBIDDEN,
             Self::RedirectDenied
             | Self::Scope
             | Self::Connect
