@@ -695,6 +695,7 @@ async fn serve_until_stopped(
                     max_per_user: Some(bounds.max_sessions_per_user as usize),
                     max_per_target: Some(bounds.max_sessions_per_target as usize),
                     idle_timeout: bounds.idle_timeout_secs.map(Duration::from_secs),
+                    end_warning: Duration::from_secs(bounds.end_warning_secs),
                     ..ostena_session::Limits::new(bounds.max_sessions as usize)
                 },
                 Vec::new(),

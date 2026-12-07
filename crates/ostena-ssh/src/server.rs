@@ -140,6 +140,9 @@ pub struct ServerSettings {
     /// A session without traffic from the user for this long is cut;
     /// `None`: never.
     pub idle_timeout: Option<Duration>,
+    /// How long before the end of a session the user is warned, on the
+    /// standard error of the session channel (ADR-0031); zero: never.
+    pub end_warning: Duration,
     /// Connections not yet authenticated at once.
     pub max_unauthenticated: usize,
     /// Connections not yet authenticated at once from one source address.
@@ -163,6 +166,7 @@ impl Default for ServerSettings {
             max_sessions_per_user: None,
             max_sessions_per_target: None,
             idle_timeout: None,
+            end_warning: Duration::ZERO,
             max_unauthenticated: 16,
             max_unauthenticated_per_source: 4,
             max_authorizations: 32,
@@ -181,6 +185,7 @@ impl ServerSettings {
             max_per_user: self.max_sessions_per_user,
             max_per_target: self.max_sessions_per_target,
             idle_timeout: self.idle_timeout,
+            end_warning: self.end_warning,
             ..Limits::new(self.max_sessions)
         }
     }

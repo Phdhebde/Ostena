@@ -676,6 +676,7 @@ fn settings(
         max_sessions_per_user: Some(size(sessions.max_sessions_per_user)),
         max_sessions_per_target: Some(size(sessions.max_sessions_per_target)),
         idle_timeout: sessions.idle_timeout_secs.map(Duration::from_secs),
+        end_warning: Duration::from_secs(sessions.end_warning_secs),
         max_unauthenticated: size(ssh.max_unauthenticated),
         max_unauthenticated_per_source: size(ssh.max_unauthenticated_per_source),
         login_grace: Duration::from_secs(ssh.login_grace_secs),
@@ -989,6 +990,7 @@ mod tests {
             max_sessions_per_user: 2,
             max_sessions_per_target: 3,
             idle_timeout_secs: Some(900),
+            end_warning_secs: 15,
         };
         let limits = settings(&ssh, bounds).limits();
         assert_eq!(limits.max_sessions, 8);
@@ -996,6 +998,7 @@ mod tests {
         assert_eq!(limits.max_per_target, Some(3));
         assert_eq!(limits.idle_timeout, Some(Duration::from_mins(15)));
         assert_eq!(limits.max_duration, None);
+        assert_eq!(limits.end_warning, Duration::from_secs(15));
         let never = ostena_common::config::agent::SessionBounds {
             idle_timeout_secs: None,
             ..bounds
