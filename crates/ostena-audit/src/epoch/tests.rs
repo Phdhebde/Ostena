@@ -209,7 +209,10 @@ fn each_epoch_verifies_alone_and_they_link() {
         link(&pair[0], &pair[1]).unwrap();
     }
     // Out of order, or one missing.
-    assert_eq!(link(&reports[1], &reports[0]).unwrap_err().code(), "AUD-E023");
+    assert_eq!(
+        link(&reports[1], &reports[0]).unwrap_err().code(),
+        "AUD-E023"
+    );
     assert!(link(&reports[0], &reports[2]).is_err());
     // The open epoch does not end closed.
     assert!(link(&reports[3], &reports[3]).is_err());
@@ -262,7 +265,11 @@ fn broken_epoch_records_are_errors() {
     );
     chain.record();
     chain.head();
-    assert!(chain.verify(&chain.export(1, chain.tip.seq)).has("AUD-E023"));
+    assert!(
+        chain
+            .verify(&chain.export(1, chain.tip.seq))
+            .has("AUD-E023")
+    );
 
     // A close followed by its head, then something else than a start.
     let mut chain = Chain::new();
@@ -274,14 +281,22 @@ fn broken_epoch_records_are_errors() {
     chain.head();
     chain.record();
     chain.head();
-    assert!(chain.verify(&chain.export(1, chain.tip.seq)).has("AUD-E023"));
+    assert!(
+        chain
+            .verify(&chain.export(1, chain.tip.seq))
+            .has("AUD-E023")
+    );
 
     // A wrong epoch number or first seq in a close.
     let mut chain = Chain::new();
     chain.epoch = 4;
     chain.close();
     chain.head();
-    assert!(chain.verify(&chain.export(1, chain.tip.seq)).has("AUD-E023"));
+    assert!(
+        chain
+            .verify(&chain.export(1, chain.tip.seq))
+            .has("AUD-E023")
+    );
 
     // A start out of the blue, a start naming another head.
     let mut chain = Chain::new();
@@ -293,7 +308,11 @@ fn broken_epoch_records_are_errors() {
             .bytes(field::HEAD_HASH, head.hash()),
     );
     chain.head();
-    assert!(chain.verify(&chain.export(1, chain.tip.seq)).has("AUD-E023"));
+    assert!(
+        chain
+            .verify(&chain.export(1, chain.tip.seq))
+            .has("AUD-E023")
+    );
 
     // Malformed fields.
     let mut chain = Chain::new();
