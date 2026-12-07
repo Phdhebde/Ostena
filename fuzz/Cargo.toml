@@ -25,10 +25,10 @@ ostena-radius = { path = "../crates/ostena-radius" }
 ostena-rdp = { path = "../crates/ostena-rdp" }
 ostena-web-client = { path = "../crates/ostena-web-client" }
 ostena-recorder = { path = "../crates/ostena-recorder" }
-ostena-rfb = { path = "../crates/ostena-rfb" }
 ostena-scope = { path = "../crates/ostena-scope" }
 ostena-ssh = { path = "../crates/ostena-ssh", default-features = false }
 ostena-tunnel = { path = "../crates/ostena-tunnel" }
+ostena-webproxy = { path = "../crates/ostena-webproxy" }
 ostena-ws = { path = "../crates/ostena-ws", features = ["client"] }
 
 [[bin]]
@@ -327,6 +327,27 @@ bench = false
 [[bin]]
 name = "webauthn_cbor"
 path = "fuzz_targets/webauthn_cbor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webproxy_url"
+path = "fuzz_targets/webproxy_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webproxy_headers"
+path = "fuzz_targets/webproxy_headers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webproxy_cookie"
+path = "fuzz_targets/webproxy_cookie.rs"
 test = false
 doc = false
 bench = false

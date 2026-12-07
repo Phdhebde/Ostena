@@ -1,0 +1,165 @@
+# ADR-0030 : Applications web par proxy isolé
+
+- **Statut** : Accepté pour le choix du proxy en M3 (mode 1) et du navigateur isolé en v1 (mode 3), qui amende l'ADR-0013 (décision du mainteneur du projet, 2026-12-07). Le profil TLS des équipements web (section 6), écart à l'ADR-0009, est accepté le même jour sur le modèle des annuaires LDAPS : TLS 1.3 à échange classique et certificats RSA admis, TLS 1.2 en option par application (journalisée, mise en œuvre avec la PR 7), HTTP en clair refusé en production.
+- **Date** : 2026-12-07
+- **Révision** : 2026-12-07, PR 3b : magasin de cookies, relais des WebSocket, journal `web-jsonl-v1` (« Mise en œuvre des PR 3a et 3b »)
+- **Amende** : [ADR-0013](0013-applications-web-et-navigateur-isole.md)
+
+## Contexte
+
+Le jalon M3 doit montrer la console d'un équipement réseau ouverte depuis le portail (plan M3, lot L9 : « applications web par proxy isolé, mode 1 »). L'ADR-0013, resté au statut « Proposé », avait choisi le **navigateur isolé seul** (Chromium sans affichage dans un bac à sable de l'agent, le poste ne recevant que des images) et écarté le **proxy HTTP inverse**, avec une objection juste : par un proxy, *le code de la cible s'exécute dans le navigateur de l'administrateur*. Une console vulnérable ou piégée exécute son JavaScript sur le poste qui détient les accès les plus sensibles, et la réécriture des URL, des cookies et des `Origin` crée une surface de confusion avec le portail.
+
+Le navigateur isolé reste la bonne réponse pour les consoles non fiables, mais il ne tient pas dans M3 :
+
+- **empreinte** : quelques centaines de Mio par session, contre quelques Mio pour l'agent (ADR-0007) ;
+- **latence** : capture et encodage de l'écran, sans doute au-delà des 10 ms ajoutées au p99 (l'ADR-0013 le reconnaît) ;
+- **chantier** : service d'isolement, espaces de noms et `unsafe` dans `ostena-platform`, client CDP, durcissement d'une seconde unité, suivi des versions de Chromium hors de `cargo deny` ;
+- **ergonomie** : copier-coller, sélection de texte, téléchargements, zoom, tout passe par des images.
+
+Un proxy, lui, ajoute peu de mémoire (des tampons bornés), une latence de l'ordre de la milliseconde, et sert la grande majorité des consoles d'équipements (BMC, commutateurs, pare-feu, hyperviseurs, stockage) qui sont des applications HTTPS ordinaires.
+
+Les autres ADR fixent le cadre :
+
+- **tunnel** (ADR-0008) : seul l'agent atteint les cibles ; le core lui parle par des flux multiplexés, avec contre-pression de bout en bout ;
+- **portail et passerelle navigateur** (ADR-0020) : l'écouteur web du core reçoit le navigateur, vérifie la session et le grant, puis relaie vers un agent du groupe ; le core est le premier à lire les données hostiles du navigateur ; l'agent revalide tout ;
+- **périmètre** (ADR-0005) : toute connexion d'un driver passe par `ostena-scope` (résolution unique, adresse épinglée, plancher) ; « le proxy web devra repasser chaque redirection HTTP par `ostena-scope` » ;
+- **authentification jouée par l'agent** (CLAUDE.md, ADR-0019) : l'injection d'identifiants vers l'application (formulaire, Basic, en-tête, NTLM, Kerberos ; plan M3, PR 7) doit se faire là où sont les secrets et Kerberos, sur l'agent, jamais dans le navigateur.
+
+## Décision
+
+### 1. Trois modes, deux livrés dans l'ordre
+
+| Mode | Principe | Jalon |
+|---|---|---|
+| 1. Proxy isolé | le navigateur de l'administrateur exécute la console, servie sous une origine dédiée et jetable ; le bastion garde les cookies, impose ses en-têtes et filtre chaque connexion | **M3** (cet ADR) |
+| 2. (réservé) | proxy avec réécriture des corps (HTML, JavaScript) | non retenu : réécrire du JavaScript est une course perdue d'avance, et casse le flux sans tampon |
+| 3. Navigateur isolé | Chromium dans un bac à sable de l'agent, le poste ne reçoit que des images (ADR-0013) | **v1**, pour les consoles non fiables |
+
+Chaque application de l'inventaire déclarera son mode (PR 7). Le mode 3 reste décrit par l'ADR-0013, qui devient sa référence ; il n'est plus « le seul mode » mais celui des applications qu'on ne veut pas laisser s'exécuter sur le poste. Tant que le mode 3 n'existe pas, une application qui l'exige ne peut pas être ouverte.
+
+### 2. Où tourne le proxy
+
+```text
+navigateur ──TLS──> écouteur web du core ──tunnel mTLS──> agent ──TLS épinglé──> application
+  https://<jeton>.<domaine des applications>   (HTTP/1.1 relayé)   ostena-webproxy   (adresse épinglée)
+```
+
+- **Le core** termine TLS pour le domaine des applications (certificat générique `*.<domaine des applications>`), sur l'écouteur `core.web` : le nom présenté (SNI) et l'en-tête `Host` séparent strictement les deux mondes. Une requête dont l'hôte est sous le domaine des applications ne touche jamais la table des routes de l'API ; une requête pour l'origine du portail ne touche jamais le relais des applications. Le core vérifie la session de l'application (section 4) à chaque requête, retire son propre cookie, puis relaie la requête HTTP/1.1, analysée et bornée par hyper comme le reste de l'API, sur un flux du tunnel ouvert vers l'agent de la session. Il ne voit ni les cookies de la cible ni ses secrets.
+- **L'agent** fait tourner le moteur `ostena-webproxy` : réécriture, magasin de cookies, connexion à la cible par `ostena-scope`, TLS épinglé ou PKI, journal. C'est le chemin commun des drivers (ADR-0018) : grant vérifié et consommé par l'agent puis par le core, `session_params`, périmètre appliqué localement, la configuration locale servant de plafond (ADR-0008).
+
+Pourquoi pas tout dans le core : le core n'atteint aucune cible, et lui faire tenir le TLS des cibles à travers un relais TCP de l'agent l'obligerait à porter les épinglages, les cookies (donc des jetons de session des consoles) et, avec la PR 7, des secrets et Kerberos, que l'architecture réserve à l'agent. Pourquoi pas un écouteur web sur l'agent : l'agent est dans la zone des cibles, sans exposition aux postes d'administration (ADR-0007, ADR-0020), et le parcours d'authentification du portail est sur le core.
+
+### 3. Origine dédiée par session
+
+- Chaque session d'application reçoit un **jeton aléatoire** de 128 bits au moins (26 caractères en base32 minuscule, tiré par `ostena-crypto`). L'origine publique de l'application est `https://<jeton>.<domaine des applications>`. Si l'application a plusieurs origines autorisées (section 5), la *n*-ième reçoit `https://<jeton>-<n>.<domaine des applications>` : la structure des origines de la cible est conservée, chacune devient une origine distincte et jetable.
+- Le **domaine des applications** (`core.web.apps_domain`, PR 7) est propre aux applications et distinct du portail : ni parent ni enfant de l'hôte de `core.web.origin`, ce que la validation de la configuration refusera. Il est recommandé de le prendre sous un autre domaine enregistrable que le portail (par exemple `bastion-apps.example` à côté de `bastion.example`) : le navigateur considère alors les deux comme des sites différents.
+- Conséquence : **aucun script de la cible n'atteint les cookies, le stockage local, IndexedDB, les service workers ni la fenêtre du portail**. Le cookie du portail est `__Host-` sur l'origine du portail et `SameSite=Strict` (ADR-0020) ; la politique d'origine du navigateur fait le reste. Deux sessions, même de la même application, ne partagent rien : origines différentes, donc stockages différents, et le jeton d'une session n'est jamais donné à une autre.
+- Le jeton n'est pas un secret d'authentification (le cookie de la section 4 l'est) mais il rend l'origine imprévisible : une page tierce ne peut pas viser une session qu'elle ne connaît pas.
+
+### 4. Accès du navigateur à l'origine de la session
+
+Le détail du lancement est fixé par la PR 7 ; ses invariants :
+
+- le portail obtient le grant (`POST /api/v1/access`, protocole 4 « Web » de l'ADR-0004) et un **code de lancement** à usage unique (60 s, 256 bits, lié à la session de connexion et à sa source) pour chaque hôte public ;
+- la navigation vers `https://<jeton>.<domaine>/.ostena/launch?code=…` échange le code contre un cookie `__Host-ostena_app` (`Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`, sans `Domain`), puis la page renvoie vers `/` par une redirection interne à l'origine (`<meta http-equiv="refresh">`, sans script), pour que le cookie `Strict` soit envoyé ;
+- ce cookie ne vaut que pour cet hôte, que pour la durée de la session d'application, et tombe avec la session de connexion du portail (révocation, déconnexion, changement de source) ;
+- le préfixe `/.ostena/` est réservé au core sur les hôtes d'application et n'est jamais relayé.
+
+### 5. Le moteur `ostena-webproxy`
+
+Crate protocolaire, `#![forbid(unsafe_code)]`, sans base ni API, testable et *fuzzable* seule. Elle reçoit une description de session (`SessionSpec`) et sert les requêtes que lui passe l'agent.
+
+**Liste d'origines autorisées.** Une application déclare de 1 à 16 origines `https://hôte[:port]`. Seules ces origines sont jointes, et seulement par leurs adresses épinglées. Toute autre destination, qu'elle vienne d'un en-tête `Location`, d'une redirection ou d'une requête du navigateur, est refusée. Les cibles en `http` clair ne sont pas prises en charge dans cette PR : les admettre serait un affaiblissement, à décider avec la configuration de la PR 7 (option refusée en production).
+
+**Anti-SSRF.** Chaque origine est épinglée par `Scope::pin` d'`ostena-scope` à sa première utilisation dans la session : analyse stricte, résolution unique, plancher (boucle locale, lien local, métadonnées des nuages, adresses propres de la passerelle, infrastructure Ostena), politique du groupe. Le résultat est gardé pour toute la durée de la session : **le moteur ne résout jamais deux fois le même nom**, ce qui ferme la porte au DNS rebinding. Une résolution refusée n'est pas gardée, une nouvelle tentative repasse par le contrôle entier.
+
+**Redirections.** Le moteur ne suit **jamais** une redirection. Un `Location` qui vise une origine autorisée est réécrit vers l'origine publique correspondante ; une URL relative est laissée telle quelle ; tout le reste (autre hôte, `127.0.0.1`, schéma autre que `https`, informations d'utilisateur, encodage `%` dans l'autorité, caractères de contrôle ou espaces, `\` qui ferait d'un chemin une autorité pour le navigateur) est refusé par une réponse `502` (`WPX-E004`) : la redirection n'atteint pas le navigateur. `Content-Location` et l'URL de `Refresh` suivent la même traduction, et sont retirés quand elle échoue.
+
+**Requêtes du navigateur.**
+
+- `Host` doit être l'un des hôtes publics de la session, sinon `WPX-E001` ; il est remplacé par l'autorité de l'origine de la cible. Formes absolue et `CONNECT`, ainsi que `TRACE`, sont refusées (`WPX-E011`).
+- `Origin` : si présente, elle doit être une origine publique de la session (ou `null`) ; elle est alors traduite vers l'origine de la cible. Une autre origine donne `WPX-E002`. `Referer` est traduit de la même façon, ou retiré.
+- *Fetch metadata* : `Sec-Fetch-Site: cross-site` est refusé (`WPX-E002`) ; `same-site` n'est admis que pour une navigation `GET`, ou avec une `Origin` de la session (deux sessions sont des sites voisins sous le domaine des applications).
+- En-têtes retirés : ceux de connexion (`Connection` et ceux qu'il nomme, `Keep-Alive`, `Proxy-*`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade` hors WebSocket, `Expect`), `Cookie` (remplacé par le magasin), et tout ce qui est propre au bastion ou le décrirait : `X-Ostena-*`, `Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `Via`.
+- **Lecture seule** (option de session) : seules `GET`, `HEAD` et `OPTIONS` passent ; toute autre méthode est refusée (`403`, `WPX-E003`) et journalisée ; une WebSocket est refusée aussi, puisqu'elle peut tout envoyer. C'est un garde-fou contre la fausse manœuvre, pas une garantie : une application peut modifier son état par un `GET`.
+
+**Réponses de la cible.**
+
+- **Magasin de cookies côté bastion** : chaque `Set-Cookie` est retiré de la réponse et capturé dans le magasin de la session (en mémoire de l'agent, borné, détruit avec la session). **Aucun cookie de la cible n'atteint le navigateur**, et les cookies que le navigateur enverrait sont retirés : les jetons de session des consoles restent sur l'agent, hors de portée d'un script de la cible comme d'un vol du poste. Limite assumée : une console qui lit en JavaScript un cookie posé par le serveur (motif « XSRF-TOKEN ») ne fonctionne pas en mode 1 ; une liste de noms exposés au navigateur, par application, pourra être proposée en PR 7 comme affaiblissement journalisé.
+- En-têtes retirés : ceux de connexion, `Set-Cookie`, `Set-Cookie2`, `Strict-Transport-Security`, `Alt-Svc`, `Clear-Site-Data` (qui effacerait le cookie de session du core), `Public-Key-Pins`, `Expect-CT`, `Report-To`, `Reporting-Endpoints`, `NEL`, `Server`, `X-Powered-By`, et les en-têtes de sécurité que le bastion impose (remplacés).
+- `Access-Control-Allow-Origin` est traduit vers l'origine publique, ou retiré.
+- La `Content-Security-Policy` de la cible est conservée : elle ne peut que restreindre davantage.
+
+**En-têtes de sécurité imposés** sur chaque réponse, d'erreur comprise :
+
+| En-tête | Valeur |
+|---|---|
+| `Content-Security-Policy` | `default-src 'self' <autres origines de la session> data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src 'self' <autres origines, en https et wss>; frame-ancestors 'self' <autres origines>; form-action 'self' <autres origines>; base-uri 'self'; object-src 'none'` |
+| `Strict-Transport-Security` | `max-age=63072000` (sans `includeSubDomains`) |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `same-origin` |
+| `Cross-Origin-Opener-Policy` | `same-origin` |
+| `Cross-Origin-Resource-Policy` | `same-site` |
+| `Origin-Agent-Cluster` | `?1` |
+| `Permissions-Policy` | tout refusé sauf `clipboard-write=(self)` et `fullscreen=(self)` |
+| `Cache-Control` | `no-store` : rien de la console ne reste dans le cache du poste |
+
+La CSP ne cherche pas à empêcher la console d'exécuter son propre code (`'unsafe-inline'`, `'unsafe-eval'` : sans eux, la plupart des consoles cassent) ; elle **enferme** ce code : il ne charge et ne contacte que les origines de sa session, ne peut pas être encadré par une autre page, ni poster un formulaire ailleurs.
+
+**WebSocket** : la poignée de main est relayée avec `Origin` traduite, la réponse `101` de la cible est rendue au navigateur, puis les octets sont copiés dans les deux sens sans être interprétés (aucune trame n'est analysée par le bastion).
+
+**Corps en flux.** Les corps des requêtes et des réponses passent morceau par morceau, sans tampon complet ni réécriture : la mémoire par requête est bornée par les tampons de hyper et la contre-pression remonte du navigateur à la cible (ADR-0020, ADR-0008). Conséquence : une console qui écrit en dur l'URL absolue de sa propre origine dans son HTML ou son JavaScript ne fonctionne pas en mode 1 (le navigateur ne peut pas joindre cette origine, et la CSP l'en empêche) ; elle relève du mode 3.
+
+**Connexions vers la cible** : HTTP/1.1 seul (ALPN `http/1.1`), réserve par origine de quatre connexions inactives au plus, délai d'établissement et d'en-têtes de réponse bornés. Un en-tête `Host` et un SNI au nom de l'origine déclarée, jamais à celui que demande le navigateur.
+
+### 6. TLS vers les équipements : épinglage ou PKI, profil proposé
+
+Sécurité par défaut, comme pour RDP : le certificat d'une application est soit **épinglé**, soit **validé par la PKI du client**. Ignorer les erreurs de certificat n'existe pas.
+
+- **Épinglage** : empreinte SHA-256 de la `SubjectPublicKeyInfo` (DER) du certificat présenté, comparée en temps constant à celle de l'inventaire. La chaîne, les dates et le nom ne sont pas examinés (certificat autosigné d'un contrôleur de serveur, souvent expiré) ; la signature de la poignée de main l'est toujours (preuve de possession de la clé). Épingler la clé plutôt que le certificat laisse l'équipement renouveler son certificat sur la même clé.
+- **PKI** : chaîne vers les seules autorités configurées, jamais les racines publiques ni celles du système ; nom de l'origine dans le SAN ; usage `serverAuth` ; dates. Pas de contrôle de révocation (limite connue, comme pour RDP et les annuaires).
+
+Les équipements web ne proposent pas ML-KEM et sont presque toujours certifiés en RSA : le profil du tunnel est inapplicable. **Profil proposé** (`ostena_crypto::tls::webapp`), figé et non négociable par l'équipement : TLS 1.3 seulement, `TLS13_AES_256_GCM_SHA384` seulement, ni reprise ni 0-RTT ; groupes `SecP256r1MLKEM768` en premier, puis P-256 et P-384 ; certificats et signatures RSA de 2 048 à 8 192 bits ou ECDSA P-256 / SHA-256. C'est **le profil des annuaires LDAPS de l'ADR-0009, étendu à un nouvel usage** : un écart que le mainteneur du projet doit accepter (amendement de l'ADR-0009). Il n'est pas étendu davantage : beaucoup de contrôleurs de serveurs et d'équipements plus anciens ne parlent que TLS 1.2, voire n'offrent qu'AES-128 ; ils sont **refusés** par ce profil. Admettre TLS 1.2 (avec *extended master secret*, suites ECDHE AES-256-GCM, comme pour RDP et les annuaires) par application serait un écart de plus, à décider, puis une option journalisée à chaque démarrage.
+
+### 7. Journal `web-jsonl-v1`
+
+Le moteur émet un événement par requête relayée ou refusée, **sans aucun corps ni valeur d'en-tête** : une ligne JSON par événement, format décrit dans [docs/formats/web-jsonl-v1.md](../formats/web-jsonl-v1.md). Champs : version, horodatage, session, origine de la cible, méthode, chemin sans la requête ni le fragment (ils portent souvent des jetons), statut, octets reçus et envoyés, durée, et pour un refus son code `WPX-E…` (avec le code `SCP-E…` du périmètre). Les WebSocket ont un événement d'ouverture et un de fermeture avec leurs volumes. Le journal part vers le core par le flux d'enregistrement de la session (ADR-0008, ADR-0016) avec la PR 7.
+
+### 8. Codes
+
+| Code | Refus |
+|---|---|
+| `WPX-E001` | hôte public inconnu de la session |
+| `WPX-E002` | requête d'une origine hors de la session (`Origin`, *fetch metadata*) |
+| `WPX-E003` | méthode refusée par la lecture seule |
+| `WPX-E004` | redirection ou URL de réponse hors des origines autorisées |
+| `WPX-E005` | destination refusée par le contrôle de périmètre (le code `SCP-E…` est joint) |
+| `WPX-E006` | connexion à l'application impossible ou hors délai |
+| `WPX-E007` | certificat de l'application refusé (épinglage, PKI ou profil TLS) |
+| `WPX-E008` | réponse de l'application invalide ou hors délai |
+| `WPX-E009` | WebSocket refusée (lecture seule, poignée de main invalide) |
+| `WPX-E010` | description de session invalide |
+| `WPX-E011` | requête mal formée (forme absolue, `CONNECT`, `TRACE`) |
+
+### 9. Découpage
+
+1. **PR 3a** : cet ADR, le profil TLS proposé dans `ostena-crypto`, la crate `ostena-webproxy` (origines, réécriture des en-têtes et des redirections, anti-SSRF, lecture seule, connexions épinglées), ses tests et ses cibles de fuzz.
+2. **PR 3b** : magasin de cookies, relais des WebSocket, journal `web-jsonl-v1` et son format.
+3. **PR 7** : inventaire, PDP, configuration (`core.web.apps_domain`, applications, mode), lancement depuis le portail, relais du core et de l'agent, authentification vers l'application, consoles du laboratoire.
+
+### Mise en œuvre des PR 3a et 3b
+
+- **Magasin de cookies** (`ostena_webproxy::cookie`) : analyse de `Set-Cookie` selon la RFC 6265 (§ 5.2, dates du § 5.1.1), nom et valeur de 4 Kio au plus, préfixes `__Host-` et `__Secure-` respectés ; `Max-Age` l'emporte sur `Expires`, une échéance passée retire le cookie. Correspondance par domaine et par chemin (§ 5.1.3 et 5.1.4) ; sans liste des suffixes publics, un attribut `Domain` doit contenir un point et couvrir l'hôte, et un hôte donné par son adresse IP ne prend que ses propres cookies. Bornes par session : 256 cookies et 128 Kio, les plus anciens cédant la place. `HttpOnly` et `SameSite` n'ont pas de sens côté bastion ; toute application est en HTTPS, `Secure` est donc toujours satisfait.
+- **WebSocket** : seule la mise à niveau `websocket` (`GET`, `Connection: Upgrade`, `Sec-WebSocket-Key`) est relayée ; toute autre (`h2c`…) est refusée (`WPX-E009`). Les cookies de la réponse `101` vont au magasin. Les octets sont copiés par `copy_bidirectional` sur les connexions mises à niveau, et comptés même si la copie s'interrompt.
+- **Journal** : trait `Journal` fourni par l'agent (PR 7) ; `MemoryJournal`, borné à 10 000 lignes, sert aux tests. Les refus sont aussi journalisés par `tracing` (`web.request_denied`, avec la cause en français, sans valeur d'en-tête).
+- **Cibles de fuzz** : `webproxy_url` (URL et origines, dans les deux sens), `webproxy_headers` (réécriture des en-têtes), `webproxy_cookie` (`Set-Cookie`, dates, magasin) ; leurs corpus sont rejoués sur la chaîne stable.
+
+## Conséquences
+
+- **Ce que le proxy ne protège pas, et que le mode 3 protégera** : le code de la console s'exécute sur le poste d'administration. Une console piégée peut exploiter une faille du navigateur lui-même, afficher une fausse page, ou naviguer en premier plan vers un site externe en y emportant ce qu'elle affiche (la CSP ne régit pas la navigation). Les mesures de la section 5 bornent le reste : elle ne lit ni les cookies ni le stockage du portail ni d'une autre session, ne voit pas ses propres cookies de session, ne charge ni ne contacte rien hors de sa session, ne joint par le bastion que ses origines déclarées, et ne laisse rien en cache.
+- La recommandation d'exploitation est donc de réserver le mode 1 aux consoles d'équipements maîtrisés et tenus à jour, et de prévoir le mode 3 pour les autres dès la v1.
+- **Empreinte** : par session, un magasin de cookies borné et au plus quatre connexions inactives par origine ; par requête, les tampons de hyper. Aucune mémoire proportionnelle à la taille des corps.
+- **Latence** : une analyse HTTP sur le core et une sur l'agent, plus le tunnel ; l'objectif de 10 ms au p99 côté navigateur s'applique, mesuré par les bancs de la PR 11.
+- **Compatibilité** : sans réécriture des corps, les consoles qui écrivent leur origine absolue dans leurs pages, ou qui lisent leurs cookies en JavaScript, ne fonctionnent pas en mode 1. Les équipements limités à TLS 1.2 ne sont pas joignables tant que l'écart n'est pas décidé.
+- **Certificat générique** : le core porte un certificat `*.<domaine des applications>`, de la racine Ostena ou de la PKI du client ; sa clé ouvre toutes les origines d'application, elle est protégée comme celle du portail.
+- **Vérification** : tests unitaires et propriétés (`proptest`) sur la traduction des URL, des origines et des en-têtes ; tests d'intégration avec un serveur hyper local en TLS (cookies jamais rendus au navigateur, redirection vers `127.0.0.1` refusée, origine hors liste refusée, nom résolu vers une adresse du plancher refusé, résolution unique, épinglage SPKI, lecture seule, WebSocket relayée) ; cibles de fuzz sur les analyseurs maison (URL et origines, `Set-Cookie`).

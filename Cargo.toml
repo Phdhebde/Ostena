@@ -14,6 +14,7 @@ members = [
     "crates/ostena-frame",
     "crates/ostena-web-client",
     "crates/ostena-ws",
+    "crates/ostena-webproxy",
     "crates/ostena-session",
     "crates/ostena-policy",
     "crates/ostena-platform",
@@ -62,6 +63,7 @@ ostena-scope = { path = "crates/ostena-scope" }
 ostena-session = { path = "crates/ostena-session" }
 ostena-ssh = { path = "crates/ostena-ssh" }
 ostena-tunnel = { path = "crates/ostena-tunnel" }
+ostena-webproxy = { path = "crates/ostena-webproxy" }
 ostena-ws = { path = "crates/ostena-ws" }
 
 # Third-party dependencies. Each one is justified in the PR that adds it.

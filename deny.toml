@@ -122,8 +122,8 @@ deny = [
     { crate = "aws-lc-sys", wrappers = ["aws-lc-rs"], reason = "only reachable through aws-lc-rs" },
     { crate = "rustls", wrappers = ["ostena-crypto", "quinn", "quinn-proto", "tokio-rustls"], reason = "TLS configurations are built by ostena-crypto::tls only; quinn and tokio-rustls only carry them" },
     # HTTPS of the login API (ADR-0015) and the TCP fallback of the tunnel.
-    { crate = "tokio-rustls", wrappers = ["ostena-core", "ostena-cli", "ostena-tunnel", "ostena-radius", "ostena-rfb"], reason = "HTTPS of the core API (ADR-0015), the TCP fallback of the tunnel (ADR-0008), RadSec towards the RADIUS servers (ADR-0021) and VeNCrypt towards the VNC targets (ADR-0029)" },
-    { crate = "hyper", wrappers = ["ostena-core", "ostena-cli", "hyper-util"], reason = "HTTP of the core API only (ADR-0015)" },
+    { crate = "tokio-rustls", wrappers = ["ostena-core", "ostena-cli", "ostena-tunnel", "ostena-radius", "ostena-webproxy", "ostena-rfb"], reason = "HTTPS of the core API (ADR-0015), the TCP fallback of the tunnel (ADR-0008), RadSec towards the RADIUS servers (ADR-0021), TLS towards the web applications (ADR-0030) and VeNCrypt towards the VNC targets (ADR-0029)" },
+    { crate = "hyper", wrappers = ["ostena-core", "ostena-cli", "ostena-webproxy", "hyper-util"], reason = "HTTP of the core API (ADR-0015) and of the web application proxy (ADR-0030)" },
     # The database belongs to the core: the session manager and the protocol
     # crates are tested alone (ADR-0011, ADR-0018).
     { crate = "sqlx", wrappers = ["ostena-core"], reason = "PostgreSQL is the core's business only (ADR-0011, ADR-0018)" },
