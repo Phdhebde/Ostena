@@ -818,41 +818,15 @@ impl WebRdp {
         managed: &mut ostena_session::Session,
         pump: &mut Pump,
     ) -> Result<(NativeEnded, EndReason), RdpError> {
-        use ostena_rdp::server::relay::{NativeClipLink, NativeDriveLink, RelayCause, RelayLink};
+        use ostena_rdp::server::relay::{RelayCause, RelayLink};
         let (decoder, avc444, native) = client.graphics()?;
         let rights = session.grant.claims.rights;
-        let (session_clipboard, relay_clipboard) = if serve_clipboard {
-            let (to_browser, from_target) = mpsc::channel(CLIPBOARD_QUEUE);
-            let (to_target, from_browser) = mpsc::channel(CLIPBOARD_QUEUE);
-            (
-                Some(ClipboardLink {
-                    to_browser,
-                    from_browser,
-                }),
-                Some(NativeClipLink {
-                    to_target,
-                    from_target,
-                }),
-            )
-        } else {
-            (None, None)
-        };
-        let (session_drives, relay_drives) = if serve_drives {
-            let (to_client, from_target) = mpsc::channel(QUEUE);
-            let (to_target, from_client) = mpsc::channel(QUEUE);
-            (
-                Some(DriveLink {
-                    to_client,
-                    from_client,
-                }),
-                Some(NativeDriveLink {
-                    to_target,
-                    from_target,
-                }),
-            )
-        } else {
-            (None, None)
-        };
+        let ChannelLinks {
+            session_clipboard,
+            relay_clipboard,
+            session_drives,
+            relay_drives,
+        } = ChannelLinks::new(serve_clipboard, serve_drives);
         let driver = self.driver(self.realms(gateway).await)?;
         let (to_client, relayed) = mpsc::channel(QUEUE);
         let (acks_tx, acks) = mpsc::channel(QUEUE);
@@ -930,6 +904,52 @@ impl WebRdp {
         // Logs the Windows session off (ADR-0026) before the report.
         connection.close().await;
         result
+    }
+}
+
+/// The channel links of a native session, between the session loop and
+/// the relay, for the channels served.
+struct ChannelLinks {
+    session_clipboard: Option<ClipboardLink>,
+    relay_clipboard: Option<ostena_rdp::server::relay::NativeClipLink>,
+    session_drives: Option<DriveLink>,
+    relay_drives: Option<ostena_rdp::server::relay::NativeDriveLink>,
+}
+
+impl ChannelLinks {
+    fn new(clipboard: bool, drives: bool) -> Self {
+        use ostena_rdp::server::relay::{NativeClipLink, NativeDriveLink};
+        let mut links = Self {
+            session_clipboard: None,
+            relay_clipboard: None,
+            session_drives: None,
+            relay_drives: None,
+        };
+        if clipboard {
+            let (to_browser, from_target) = mpsc::channel(CLIPBOARD_QUEUE);
+            let (to_target, from_browser) = mpsc::channel(CLIPBOARD_QUEUE);
+            links.session_clipboard = Some(ClipboardLink {
+                to_browser,
+                from_browser,
+            });
+            links.relay_clipboard = Some(NativeClipLink {
+                to_target,
+                from_target,
+            });
+        }
+        if drives {
+            let (to_client, from_target) = mpsc::channel(QUEUE);
+            let (to_target, from_client) = mpsc::channel(QUEUE);
+            links.session_drives = Some(DriveLink {
+                to_client,
+                from_client,
+            });
+            links.relay_drives = Some(NativeDriveLink {
+                to_target,
+                from_target,
+            });
+        }
+        links
     }
 }
 
