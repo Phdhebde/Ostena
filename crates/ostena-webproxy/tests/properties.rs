@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
+use ostena_webproxy::cookie::{Jar, MAX_COOKIES, parse_set_cookie};
 use ostena_webproxy::headers::{rewrite_request, rewrite_response};
 use ostena_webproxy::url::{UrlRef, classify};
 use ostena_webproxy::{AppOrigin, Mapping, PublicSite};
@@ -121,5 +122,47 @@ proptest! {
                 prop_assert!(matches!(classify(l), Ok(UrlRef::Relative)) || m.to_upstream(l).is_some());
             }
         }
+    }
+}
+
+const NOW: i64 = 1_796_000_000;
+
+proptest! {
+    #[test]
+    fn set_cookie_keeps_name_and_value(
+        name in "[A-Za-z0-9_.!#$&*+^`|~-]{1,20}",
+        value in "[!#-+--:<-~]{0,40}",
+        max_age in 1i64..1_000_000,
+    ) {
+        prop_assume!(!name.starts_with("__"));
+        let c = parse_set_cookie(&format!("{name}={value}; Max-Age={max_age}; Path=/p"), NOW).unwrap();
+        prop_assert_eq!(c.name, name);
+        prop_assert_eq!(c.value, value);
+        prop_assert_eq!(c.expires, Some(NOW + max_age));
+        prop_assert_eq!(c.path.as_deref(), Some("/p"));
+    }
+
+    #[test]
+    fn jar_only_sends_to_matching_hosts(
+        lines in prop::collection::vec("[ -~]{0,60}", 0..40),
+        other in host(),
+    ) {
+        prop_assume!(!other.ends_with("lan.example"));
+        let jar = Jar::default();
+        for l in &lines {
+            jar.store("app.lan.example", "/", l, NOW);
+        }
+        prop_assert!(jar.len() <= MAX_COOKIES);
+        prop_assert_eq!(jar.header(&other, "/", NOW), None);
+    }
+
+    #[test]
+    fn expired_cookies_are_never_sent(n in 1usize..20, age in 1i64..1000) {
+        let jar = Jar::default();
+        for i in 0..n {
+            jar.store("a.example", "/", &format!("c{i}=v; Max-Age={age}"), NOW);
+        }
+        prop_assert!(jar.header("a.example", "/", NOW).is_some());
+        prop_assert_eq!(jar.header("a.example", "/", NOW + age), None);
     }
 }
