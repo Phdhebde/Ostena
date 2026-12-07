@@ -86,6 +86,8 @@ pub enum Handler {
     Gateway,
     /// The identity providers of the login page.
     Providers,
+    /// The information notice of the login page (`[core.notice]`).
+    Notice,
     /// Starts a login at an OIDC provider.
     OidcStart,
     /// The return of an OIDC provider.
@@ -257,6 +259,7 @@ pub static ROUTES: &[Route] = &[
         Access::Public,
         Handler::Providers,
     ),
+    route(Verb::Get, "/api/v1/notice", Access::Public, Handler::Notice),
     route(
         Verb::Get,
         "/api/v1/sso/oidc/start",
