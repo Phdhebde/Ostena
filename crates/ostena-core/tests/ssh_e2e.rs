@@ -1472,3 +1472,136 @@ fn an_rdp_recording_is_written_as_received_and_sealed() {
         unprotect(&dir.0);
     });
 }
+
+/// The listener certificate of the native RDP server (ADR-0028): the agent
+/// sends its listener key and names over the tunnel; the core certifies the
+/// names of the group with its listener authority, and refuses the others.
+#[test]
+fn the_core_certifies_the_native_rdp_listener_of_an_agent() {
+    block_on(async {
+        let Some(db) = TestDb::create("the_core_certifies_the_native_rdp_listener").await else {
+            return;
+        };
+        db.migrate().await;
+        let pool = db.pool().await;
+        let dir =
+            Dir(std::env::temp_dir().join(format!("ostena-core-rdp-lst-{}", std::process::id())));
+        unprotect(&dir.0);
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let pki = TestPki::new("Ostena rdp listener").unwrap();
+        let (authority_key, authority_pkcs8) = SigningKey::generate().unwrap();
+        let authority_cert = pki
+            .root
+            .sign_listener(
+                &authority_key.verifying_key(),
+                "Ostena listeners",
+                &["lab".to_owned()],
+                valid(),
+            )
+            .unwrap();
+        let authority = ostena_crypto::pki::ListenerAuthority::from_certificate(
+            &authority_pkcs8,
+            authority_cert,
+        )
+        .unwrap();
+        let group = Uuid::parse(GROUP).unwrap();
+        let agent_id = Uuid::random().unwrap();
+        let (agent_key, agent_pkcs8) = SigningKey::generate().unwrap();
+        let agent_cert = pki
+            .issuing
+            .issue_agent(
+                &agent_key.verifying_key(),
+                GROUP,
+                &agent_id.to_string(),
+                valid(),
+            )
+            .unwrap();
+        let fingerprint = tls::fingerprint(&agent_cert);
+        let mut keys = keys(pki, &dir.0.join("transcripts"));
+        keys.listener = Some((Arc::new(authority), 30));
+        let store = PgStore::new(pool.clone(), Arc::new(AgentCache::default()));
+        ostena_core::audit::ensure_genesis(&pool).await.unwrap();
+        store.register(fingerprint, group, agent_id).await.unwrap();
+        inventory::create_group(
+            &pool,
+            Some(group),
+            "lab",
+            &["gw01.lab".into(), "bastion.lab".into()],
+        )
+        .await
+        .unwrap();
+        inventory::set_group_policy(&pool, "lab", &allow_lab())
+            .await
+            .unwrap();
+        let port = free_port();
+        let core = RunningCore::start(
+            &config(port),
+            PgStore::new(pool.clone(), Arc::new(AgentCache::default())),
+            &keys,
+            &StartInfo::default(),
+        )
+        .await
+        .unwrap();
+        // SECRET-EXPOSURE: test only, the key file `agent enroll` would write.
+        #[expect(clippy::disallowed_methods)]
+        let key_pem = pem_private_key(&agent_pkcs8).expose_secret().to_vec();
+        let (gateway, link) = agent(&dir.0, port, &keys, &pem_certificate(&agent_cert), &key_pem);
+        until("politique et clés", || {
+            let v = gateway.state().versions();
+            v.policy.is_some() && v.keyset.is_some()
+        })
+        .await;
+        let mut certificates = gateway.subscribe_listener_certificate();
+        let (listener_key, _) = SigningKey::generate().unwrap();
+
+        // A name outside the group: refused, nothing comes back.
+        let names = vec!["gw01.lab".to_owned(), "other.lab".to_owned()];
+        let message =
+            ostena_tunnel::rdp::listener_key_message(&listener_key, &names, &fingerprint).unwrap();
+        link.send(&message).await.unwrap();
+        for _ in 0..100 {
+            let refused: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM audit_record WHERE event = 'rdp.listener_refused'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if refused == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(certificates.borrow().is_none());
+
+        // The names of the group, case aside.
+        let names = vec!["GW01.lab".to_owned()];
+        let message =
+            ostena_tunnel::rdp::listener_key_message(&listener_key, &names, &fingerprint).unwrap();
+        link.send(&message).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), certificates.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        let issued = certificates.borrow().clone().unwrap();
+        assert!(issued.not_after > now() + 29 * 86_400);
+        assert_eq!(issued.pem.matches("BEGIN CERTIFICATE").count(), 2);
+        let certified: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_record WHERE event = 'rdp.listener_certified'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(certified, 1);
+        let refused: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_record WHERE event = 'rdp.listener_refused'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(refused, 1);
+        drop(gateway);
+        core.stop().await;
+        db.drop_database().await;
+    });
+}

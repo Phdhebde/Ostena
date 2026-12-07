@@ -636,6 +636,10 @@ impl AccessChannel {
         }
     }
 
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the signature of serde's skip_serializing_if"
+    )]
     const fn is_web(&self) -> bool {
         matches!(self, Self::Web)
     }

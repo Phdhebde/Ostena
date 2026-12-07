@@ -122,6 +122,44 @@ fn read(path: &Path) -> Result<Vec<u8>, CoreError> {
     std::fs::read(path).map_err(|e| CoreError::Keys(format!("{} : {e}", path.display())))
 }
 
+/// The listener authority of `[core.rdp_native]` (ADR-0028), its public
+/// key (for the distinct-keys rule) and the validity of its certificates.
+fn load_listener(
+    rdp: &ostena_common::config::core::CoreRdpNativeConfig,
+    credentials: Option<&Path>,
+) -> Result<
+    (
+        ostena_crypto::pki::ListenerAuthority,
+        ostena_crypto::p256::VerifyingKey,
+        u32,
+    ),
+    CoreError,
+> {
+    let keys = |what: &str, e: &dyn std::fmt::Display| CoreError::Keys(format!("{what} : {e}"));
+    let field = "core.rdp_native.listener_private_key";
+    let pkcs8 = ostena_crypto::pki::pkcs8_from_pem(&read_key(
+        field,
+        &rdp.listener_private_key,
+        credentials,
+    )?)
+    .map_err(|e| keys(field, &e))?;
+    let certificate = TrustAnchor::from_pem(&read(&rdp.listener_certificate)?)
+        .map_err(|e| keys("core.rdp_native.listener_certificate", &e))?
+        .certificate()
+        .clone();
+    let public = SigningKey::from_pkcs8(&pkcs8)
+        .map_err(|e| keys(field, &e))?
+        .verifying_key();
+    let authority = ostena_crypto::pki::ListenerAuthority::from_certificate(&pkcs8, certificate)
+        .map_err(|e| {
+            keys(
+                "core.rdp_native.listener_certificate / listener_private_key",
+                &format!("{e} (la clé n'est pas celle du certificat ?)"),
+            )
+        })?;
+    Ok((authority, public, rdp.listener_certificate_days))
+}
+
 /// Reads a private key: a plain file (`CFG-P012`), or a systemd credential
 /// from `credentials` (`$CREDENTIALS_DIRECTORY`).
 /// The transcript directory and the command key of `[core.ssh]`
@@ -174,6 +212,10 @@ impl Keys {
     /// # Errors
     ///
     /// [`CoreError::Keys`] naming the file at fault.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one key after the other, then the rule of distinct keys over all"
+    )]
     pub fn load(config: &CoreConfig, credentials: Option<&Path>) -> Result<Self, CoreError> {
         let keys = |what: &str, e: &dyn std::fmt::Display| CoreError::Keys(format!("{what} : {e}"));
         let root = TrustAnchor::from_pem(&read(&config.tls_root_ca)?)
@@ -225,34 +267,11 @@ impl Keys {
             .map(|source| signing("core.identity.saml_signing_key", source))
             .transpose()?;
         let transcripts = load_transcripts(config, credentials)?;
-        let listener = match &config.rdp_native {
-            Some(rdp) => {
-                let field = "core.rdp_native.listener_private_key";
-                let pkcs8 = ostena_crypto::pki::pkcs8_from_pem(&read_key(
-                    field,
-                    &rdp.listener_private_key,
-                    credentials,
-                )?)
-                .map_err(|e| keys(field, &e))?;
-                let certificate = TrustAnchor::from_pem(&read(&rdp.listener_certificate)?)
-                    .map_err(|e| keys("core.rdp_native.listener_certificate", &e))?
-                    .certificate()
-                    .clone();
-                let public = SigningKey::from_pkcs8(&pkcs8)
-                    .map_err(|e| keys(field, &e))?
-                    .verifying_key();
-                let authority =
-                    ostena_crypto::pki::ListenerAuthority::from_certificate(&pkcs8, certificate)
-                        .map_err(|e| {
-                            keys(
-                                "core.rdp_native.listener_certificate / listener_private_key",
-                                &format!("{e} (la clé n'est pas celle du certificat ?)"),
-                            )
-                        })?;
-                Some((authority, public, rdp.listener_certificate_days))
-            }
-            None => None,
-        };
+        let listener = config
+            .rdp_native
+            .as_ref()
+            .map(|rdp| load_listener(rdp, credentials))
+            .transpose()?;
         // One key, one use, whatever the files (CFG-V016 compares sources).
         let issuing_public = SigningKey::from_pkcs8(&issuing_key)
             .map_err(|e| keys("core.issuing_private_key", &e))?
@@ -503,6 +522,9 @@ struct Shared {
     recorder: Arc<Recorder>,
     grants: Arc<GrantAuthority>,
     ssh: Option<Arc<SshAuthorities>>,
+    /// The listener authority of the native RDP listeners and the validity
+    /// of their certificates, days (ADR-0028).
+    listener: Option<(Arc<ostena_crypto::pki::ListenerAuthority>, u32)>,
     transcripts: Option<Arc<Transcripts>>,
     /// The decision point of the accesses (ADR-0022).
     policies: Arc<Policies>,
@@ -855,6 +877,7 @@ impl RunningCore {
             recorder: recorder.clone(),
             grants: Arc::new(grants),
             ssh: keys.ssh.clone(),
+            listener: keys.listener.clone(),
             transcripts: keys.transcripts.clone(),
             policies,
             resync: tokio::sync::Notify::new(),
@@ -1294,6 +1317,96 @@ async fn certify_host(
     }
 }
 
+/// The core refused to certify a listener key (ADR-0028).
+const LISTENER_REFUSED: &str = "RDP-E035";
+
+fn listener_refused(agent: Uuid, code: &str, reason: &str, shared: &Shared) {
+    tracing::warn!(event = "rdp.listener_refused", agent = %agent, code, "{reason}");
+    shared.recorder.emit(
+        agent_event(EventKind::RdpListenerRefused, Outcome::Refused, agent)
+            .text(field::CODE, code)
+            .text(field::REASON, truncate(reason)),
+    );
+}
+
+/// Certifies the listener key of `agent` of `group` for `names`, which
+/// must all be DNS names of the group (`ssh_host_names`, the names its
+/// agents answer to), then sends the certificate and the authority. The
+/// granting `rdp.listener_certified` record is written first.
+async fn certify_listener(
+    tunnel: &CoreTunnel,
+    agent: Uuid,
+    group: Uuid,
+    key: &ostena_crypto::p256::VerifyingKey,
+    names: &[String],
+    shared: &Shared,
+) {
+    let refuse = |reason: String| listener_refused(agent, LISTENER_REFUSED, &reason, shared);
+    let Some((authority, days)) = &shared.listener else {
+        refuse("clé d'écoute RDP reçue, mais [core.rdp_native] n'est pas configuré".into());
+        return;
+    };
+    let known = match pushes::group_host_names(shared.store.pool(), group).await {
+        Ok(known) => known,
+        Err(e) => {
+            tracing::warn!(event = "rdp.listener_refused", agent = %agent, "{e}");
+            return;
+        }
+    };
+    if let Some(name) = names
+        .iter()
+        .find(|n| !known.iter().any(|k| k.eq_ignore_ascii_case(n)))
+    {
+        refuse(format!(
+            "nom {name} hors des noms du groupe {group} (gateway_group.ssh_host_names)"
+        ));
+        return;
+    }
+    let now = unix_now();
+    let validity = Validity {
+        not_before: now.saturating_sub(SKEW),
+        not_after: now + u64::from(*days) * 86_400,
+    };
+    let borrowed: Vec<&str> = names.iter().map(String::as_str).collect();
+    let cert = match authority.issue_listener(key, &borrowed, validity) {
+        Ok(cert) => cert,
+        Err(e) => {
+            refuse(e.to_string());
+            return;
+        }
+    };
+    let event = agent_event(EventKind::RdpListenerCertified, Outcome::Success, agent)
+        .uuid(field::GROUP_ID, group.to_bytes())
+        .bytes(field::P256_PUBLIC, key.to_bytes())
+        .text(field::HOST_NAMES, truncate(&names.join(",")))
+        .bytes(field::FINGERPRINT, tls::fingerprint(&cert))
+        .u64(field::NOT_AFTER, validity.not_after);
+    if let Err(e) = write_granting(&shared.store, vec![event]).await {
+        tracing::warn!(event = "rdp.listener_certified", agent = %agent, "{e}");
+        return;
+    }
+    tracing::info!(
+        event = "rdp.listener_certified",
+        agent = %agent,
+        not_after = validity.not_after,
+        "certificat d'écoute RDP émis"
+    );
+    let chain = format!(
+        "{}{}",
+        ostena_crypto::pki::pem_certificate(&cert),
+        authority.certificate_pem()
+    );
+    send(
+        tunnel,
+        agent,
+        &CoreMessage::RdpListenerCertificate {
+            certificate: chain,
+            not_after: validity.not_after,
+        },
+    )
+    .await;
+}
+
 fn parse_hex32(text: &str) -> Option<[u8; 32]> {
     let bytes = text.as_bytes();
     if bytes.len() != 64 {
@@ -1597,6 +1710,25 @@ async fn control(
             {
                 // Ignored: the agent keeps its certificate, if any.
             }
+            AgentMessage::RdpListenerKey { .. }
+                if !within_limit(&shared.host_keys, agent, "rdp_listener_key") => {}
+            AgentMessage::RdpListenerKey {
+                p256_public,
+                proof,
+                names,
+            } => match ostena_tunnel::rdp::verify_listener_key(
+                &p256_public,
+                &proof,
+                &names,
+                &fingerprint,
+            ) {
+                Ok(key) => certify_listener(&tunnel, agent, group, &key, &names, &shared).await,
+                Err(e) => {
+                    listener_refused(agent, e.code(), &e.to_string(), &shared);
+                    tunnel.close(e);
+                    break;
+                }
+            },
             AgentMessage::SshGrantRequest { request_id, .. }
                 if !within_limit(&shared.grant_requests, agent, "ssh_grant_request") =>
             {

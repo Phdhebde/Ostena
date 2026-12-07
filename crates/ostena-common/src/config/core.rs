@@ -922,26 +922,36 @@ fn key_rules(core: &CoreConfig, out: &mut Vec<Violation>) {
 
 /// Consistency rules of the core section (`CFG-V008`, `CFG-V012` to
 /// `CFG-V014`, `CFG-V016`).
-pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
+/// Rules of `[core.rdp_native]` (ADR-0028).
+fn rdp_native_rules(rdp: &CoreRdpNativeConfig, out: &mut Vec<Violation>) {
+    path_rule(
+        out,
+        "core.rdp_native.listener_certificate",
+        &rdp.listener_certificate,
+    );
+    if !(1..=90).contains(&rdp.listener_certificate_days) {
+        out.push(Violation::new(
+            Code::CoreBounds,
+            format!(
+                "core.rdp_native.listener_certificate_days = {} : attendu de 1 à 90.",
+                rdp.listener_certificate_days
+            ),
+        ));
+    }
+}
+
+/// The certificate paths of the core and `[core.rdp_native]`.
+fn certificate_rules(core: &CoreConfig, out: &mut Vec<Violation>) {
     path_rule(out, "core.tls_root_ca", &core.tls_root_ca);
     path_rule(out, "core.tls_certificate", &core.tls_certificate);
     path_rule(out, "core.issuing_certificate", &core.issuing_certificate);
     if let Some(rdp) = &core.rdp_native {
-        path_rule(
-            out,
-            "core.rdp_native.listener_certificate",
-            &rdp.listener_certificate,
-        );
-        if !(1..=90).contains(&rdp.listener_certificate_days) {
-            out.push(Violation::new(
-                Code::CoreBounds,
-                format!(
-                    "core.rdp_native.listener_certificate_days = {} : attendu de 1 à 90.",
-                    rdp.listener_certificate_days
-                ),
-            ));
-        }
+        rdp_native_rules(rdp, out);
     }
+}
+
+pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
+    certificate_rules(core, out);
     key_rules(core, out);
     if core.enrollment_listen() == core.tunnel_listen {
         out.push(Violation::new(

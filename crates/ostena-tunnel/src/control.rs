@@ -727,32 +727,8 @@ impl CoreMessage {
                 .map(|_| ())
                 .map_err(|e| invalid(format!("grant : {e}"))),
             Self::LoginRevoked { login_session } => uuid("login_session", login_session),
-            Self::RdpDirectGrant {
-                account: name,
-                target,
-                grant,
-                expires_at,
-            } => {
-                account(name)?;
-                if name.contains('#') {
-                    return Err(invalid("account contient #"));
-                }
-                resource(target)?;
-                if *expires_at == 0 {
-                    return Err(invalid("expires_at nul"));
-                }
-                SignedGrant::from_text(grant)
-                    .map(|_| ())
-                    .map_err(|e| invalid(format!("grant : {e}")))
-            }
-            Self::RdpListenerCertificate {
-                certificate,
-                not_after,
-            } => {
-                if *not_after == 0 {
-                    return Err(invalid("not_after nul"));
-                }
-                pem_certificates(certificate, 16 * 1024)
+            Self::RdpDirectGrant { .. } | Self::RdpListenerCertificate { .. } => {
+                check_native_rdp(self)
             }
         }
     }
@@ -785,6 +761,40 @@ fn ssh_session_fields(
         )),
         (_, None, None) => Ok(()),
         _ => Err(invalid("account et target_p256_public sont réservés à SSH")),
+    }
+}
+
+/// The pushes of the native RDP server (ADR-0028).
+fn check_native_rdp(message: &CoreMessage) -> Result<(), TunnelError> {
+    match message {
+        CoreMessage::RdpDirectGrant {
+            account: name,
+            target,
+            grant,
+            expires_at,
+        } => {
+            account(name)?;
+            if name.contains('#') {
+                return Err(invalid("account contient #"));
+            }
+            resource(target)?;
+            if *expires_at == 0 {
+                return Err(invalid("expires_at nul"));
+            }
+            SignedGrant::from_text(grant)
+                .map(|_| ())
+                .map_err(|e| invalid(format!("grant : {e}")))
+        }
+        CoreMessage::RdpListenerCertificate {
+            certificate,
+            not_after,
+        } => {
+            if *not_after == 0 {
+                return Err(invalid("not_after nul"));
+            }
+            pem_certificates(certificate, 16 * 1024)
+        }
+        _ => Ok(()),
     }
 }
 

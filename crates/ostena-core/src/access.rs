@@ -938,12 +938,39 @@ pub fn web_refused_event(request: &WebRequest, refusal: &Refusal) -> Event {
     }
 }
 
+/// The desktop of a grant: part of an RDP grant of the browser gateway
+/// (ADR-0019); none on the direct door, whose native client chooses its own
+/// (ADR-0028), which serves RDP only.
+fn desktop_of(request: &WebRequest) -> Result<Option<Desktop>, Refusal> {
+    let direct = request.channel == AccessChannel::RdpDirect;
+    // RDP: the size of the desktop is part of a grant of the browser
+    // gateway (ADR-0019); the native client chooses its own (ADR-0028).
+    match (request.protocol, request.desktop) {
+        (AccessProtocol::Rdp, None) if direct => Ok(None),
+        (AccessProtocol::Rdp, Some(_)) if direct => Err(Refusal::new(
+            GRANT_UNKNOWN,
+            "taille du bureau dans une demande de la porte directe".to_owned(),
+        )),
+        (AccessProtocol::Rdp, Some(d)) => Ok(Some(d)),
+        (AccessProtocol::Rdp, None) => Err(Refusal::new(
+            GRANT_UNKNOWN,
+            "taille du bureau absente d'une demande RDP".to_owned(),
+        )),
+        _ if direct => Err(Refusal::new(
+            GRANT_UNKNOWN,
+            "la porte directe ne sert que RDP".to_owned(),
+        )),
+        _ => Ok(None),
+    }
+}
+
 /// Decides `request` at `now` as for native SSH ([`ssh_grant`]): the user,
 /// its login session, the resource, the account and a valid right for the
 /// protocol asked (SSH, or RDP with the size of the desktop) are read and
 /// locked in one transaction. On success, a grant for the group of
 /// the resource, bound to the login session and the account, is recorded
-/// by jti with channel `web` and its granting `access.web_granted` record.
+/// by jti with its channel (`web`, or `rdp-direct`: ADR-0028) and its
+/// granting `access.web_granted` (`access.native_granted`) record.
 /// `pick` chooses a connected agent of the group: without one, nothing is
 /// issued (`GTW-E003`).
 ///
@@ -979,32 +1006,8 @@ pub async fn web_grant(
         now,
     )
     .await?;
-    // RDP: the size of the desktop is part of a grant of the browser
-    // gateway (ADR-0019); the native client chooses its own (ADR-0028).
     let direct = request.channel == AccessChannel::RdpDirect;
-    let desktop = match (request.protocol, request.desktop) {
-        (AccessProtocol::Rdp, None) if direct => None,
-        (AccessProtocol::Rdp, Some(_)) if direct => {
-            return Err(Refusal::new(
-                GRANT_UNKNOWN,
-                "taille du bureau dans une demande de la porte directe".to_owned(),
-            ));
-        }
-        (AccessProtocol::Rdp, Some(d)) => Some(d),
-        (AccessProtocol::Rdp, None) => {
-            return Err(Refusal::new(
-                GRANT_UNKNOWN,
-                "taille du bureau absente d'une demande RDP".to_owned(),
-            ));
-        }
-        _ if direct => {
-            return Err(Refusal::new(
-                GRANT_UNKNOWN,
-                "la porte directe ne sert que RDP".to_owned(),
-            ));
-        }
-        _ => None,
-    };
+    let desktop = desktop_of(request)?;
     let group = allowed.group;
     let agent = pick(group).ok_or_else(|| {
         Refusal::new(

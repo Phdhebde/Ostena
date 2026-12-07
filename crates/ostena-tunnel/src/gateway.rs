@@ -993,6 +993,40 @@ impl Drop for Gateway {
     }
 }
 
+impl RdpPushes {
+    /// A push of the native RDP server (ADR-0028), handed to its listener.
+    fn apply(&self, message: CoreMessage) {
+        match message {
+            CoreMessage::RdpDirectGrant {
+                account,
+                target,
+                grant,
+                expires_at,
+            } => {
+                tracing::debug!(event = "agent.rdp_direct_grant", %account, %target, expires_at);
+                let _ = self.grants.send(crate::rdp::DirectGrant {
+                    account,
+                    target,
+                    grant: Arc::new(ostena_common::secret::SecretString::from(grant)),
+                    expires_at,
+                });
+            }
+            CoreMessage::RdpListenerCertificate {
+                certificate,
+                not_after,
+            } => {
+                tracing::info!(event = "agent.rdp_listener_certificate", not_after);
+                self.certificate
+                    .send_replace(Some(crate::rdp::ListenerCertificate {
+                        pem: certificate,
+                        not_after,
+                    }));
+            }
+            _ => {}
+        }
+    }
+}
+
 async fn dispatch(
     mut pushes: mpsc::Receiver<CoreMessage>,
     state: Arc<GatewayState>,
@@ -1071,31 +1105,8 @@ async fn dispatch(
                     let _ = revocations.send(login);
                 }
             }
-            CoreMessage::RdpDirectGrant {
-                account,
-                target,
-                grant,
-                expires_at,
-            } => {
-                tracing::debug!(event = "agent.rdp_direct_grant", %account, %target, expires_at);
-                let _ = rdp.grants.send(crate::rdp::DirectGrant {
-                    account,
-                    target,
-                    grant: Arc::new(ostena_common::secret::SecretString::from(grant)),
-                    expires_at,
-                });
-            }
-            CoreMessage::RdpListenerCertificate {
-                certificate,
-                not_after,
-            } => {
-                tracing::info!(event = "agent.rdp_listener_certificate", not_after);
-                rdp.certificate
-                    .send_replace(Some(crate::rdp::ListenerCertificate {
-                        pem: certificate,
-                        not_after,
-                    }));
-            }
+            message @ (CoreMessage::RdpDirectGrant { .. }
+            | CoreMessage::RdpListenerCertificate { .. }) => rdp.apply(message),
             CoreMessage::SessionParams { request_id, .. }
             | CoreMessage::SshGrant { request_id, .. }
             | CoreMessage::SessionRefused { request_id, .. } => {
