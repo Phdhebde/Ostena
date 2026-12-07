@@ -17,7 +17,7 @@ on:
     inputs:
       targets:
         description: Fuzz targets, separated by spaces or commas
-        default: "frame_decode frame_reassembly ssh_certificate ssh_login ssh_precheck ssh_sftp rdp_x224 rdp_mcs_gcc rdp_tsrequest rdp_license rdp_session rdp_egfx rdp_drdynvc rdp_cliprdr rdp_smb_negotiate"
+        default: "frame_decode frame_reassembly ssh_certificate ssh_login ssh_precheck ssh_sftp rdp_x224 rdp_mcs_gcc rdp_tsrequest rdp_license rdp_session rdp_egfx rdp_drdynvc rdp_cliprdr rdp_smb_negotiate rdp_server_x224 rdp_server_mcs rdp_server_credssp"
       hours:
         description: Hours of fuzzing per target, cumulated (decimals allowed)
         default: "72"

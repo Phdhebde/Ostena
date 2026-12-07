@@ -169,6 +169,9 @@ pub struct Seen {
     pub sent: Vec<Vec<u8>>,
     /// Index in `sent` of the first PDU of the session (after activation).
     pub session_start: Option<usize>,
+    /// Every PDU the target read from the client, in clear (seeds of the
+    /// corpora of the native server, ADR-0028).
+    pub received_pdus: Vec<Vec<u8>>,
     /// The capability sets the client advertised on the graphics channel.
     pub graphics_advertised: Vec<u32>,
     /// Frame acknowledgements received, by frame.
@@ -221,11 +224,13 @@ impl Target {
                 pending: Vec::new(),
                 received: 0,
                 sent: Vec::new(),
+                received_pdus: Vec::new(),
             };
             if let Err(e) = serve(&mut stream, options, &id, &mut seen) {
                 seen.error = Some(e);
             }
             seen.sent = stream.sent;
+            seen.received_pdus = stream.received_pdus;
             seen
         });
         Self {
@@ -253,6 +258,7 @@ struct Stream {
     pending: Vec<u8>,
     received: usize,
     sent: Vec<Vec<u8>>,
+    received_pdus: Vec<Vec<u8>>,
 }
 
 impl Stream {
@@ -323,7 +329,9 @@ impl Stream {
             if let Some(n) = size(&self.pending)
                 && self.pending.len() >= n
             {
-                return Ok(self.pending.drain(..n).collect());
+                let pdu: Vec<u8> = self.pending.drain(..n).collect();
+                self.received_pdus.push(pdu.clone());
+                return Ok(pdu);
             }
             self.fill()?;
         }
@@ -335,6 +343,7 @@ impl Stream {
                 Some((matched, n)) if self.pending.len() >= n => {
                     let pdu: Vec<u8> = self.pending.drain(..n).collect();
                     if matched {
+                        self.received_pdus.push(pdu.clone());
                         return Ok(pdu);
                     }
                 }

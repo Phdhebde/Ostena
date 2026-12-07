@@ -329,3 +329,24 @@ path = "fuzz_targets/webauthn_cbor.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "rdp_server_x224"
+path = "fuzz_targets/rdp_server_x224.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_mcs"
+path = "fuzz_targets/rdp_server_mcs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_credssp"
+path = "fuzz_targets/rdp_server_credssp.rs"
+test = false
+doc = false
+bench = false
