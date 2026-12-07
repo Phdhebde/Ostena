@@ -25,6 +25,7 @@ Les mêmes qu'en M2 :
 
 - Une PR par ligne du tableau, branche `m3/<nom>`, base `dev`. Les PR trop grosses sont scindées en `a`, `b`…
 - Chaque choix structurant a son ADR, écrit dans la PR qui l'introduit. Numéros réservés : 0028 RDP natif et RD Gateway, 0029 VNC, 0030 proxy des applications web (suite de l'ADR-0013), 0031 fenêtres horaires et approbation, 0032 installation tout-en-un, 0033 conservation et purge, 0034 époques de la chaîne d'audit, 0035 chiffrement des enregistrements, 0036 pseudonymes de l'audit (si R9 entre dans M3).
+- Décisions du lancement (2026-12-07) : proxy web en M3 et navigateur isolé en v1 ; authentification VNC (DES) et ARD admises vers les cibles, confinées à `ostena-crypto::legacy_vnc`, déclarées par cible et journalisées ; décisions RGPD dans le lot plus bas.
 - Toute nouvelle crate protocolaire (`ostena-rfb`, `ostena-tsgu`, `ostena-webproxy`) arrive avec ses tests de propriétés et ses cibles de fuzz, et ne dépend ni de la base ni de l'API.
 - Les PR sont fusionnées dans `dev` quand `ci-ok` est vert. `dev` est fusionnée dans `main` (commit de fusion, sans squash) une fois tous les critères de sortie vérifiés dans `docs/demo-m3.md`, avec l'accord du mainteneur du projet.
 - Trois PR au plus compilent en même temps (4 cœurs).
@@ -37,7 +38,7 @@ Les mêmes qu'en M2 :
 |----|---------|-----|---------|-----|-----------|------|
 | 1 | `m3/rdp-native-adr` | L10 | ADR du RDP natif : où écoutent le serveur RDP et la RD Gateway (agent Windows, zone d'administration), CredSSP terminé à la passerelle, grant dans le champ mot de passe ou jeton RD Gateway, fichiers `.rdp` à usage unique signés, `utilisateur#cible` sur 3389, enregistrement par le même flux que le portail (ADR-0019, ADR-0023), RDPDR soumis aux droits. | 0028 | — | à faire |
 | 2 | `m3/vnc-client` | L8 | Crate `ostena-rfb` : client vers les cibles RFB 3.3 à 3.8, authentification VNC, VeNCrypt, ARD ; encodages raw, CopyRect, Tight, ZRLE ; cibles de fuzz ; tests contre le serveur VNC de QEMU dans la CI. ADR du VNC (écoute native, client web, enregistrement). | 0029 | — | à faire |
-| 3 | `m3/webproxy-core` | L9 | Crate `ostena-webproxy` : sous-domaine par session, magasin de cookies côté bastion, réécriture des en-têtes et redirections, WebSocket, corps en flux, épinglage TLS des équipements, anti-SSRF par `ostena-scope` (redirections, DNS rebinding) ; cibles de fuzz. ADR du proxy, suite de l'ADR-0013. | 0030 | — | à faire |
+| 3 | `m3/webproxy-core` | L9 | Crate `ostena-webproxy` : sous-domaine par session, magasin de cookies côté bastion, réécriture des en-têtes et redirections, WebSocket, corps en flux, épinglage TLS des équipements, anti-SSRF par `ostena-scope` (redirections, DNS rebinding) ; cibles de fuzz. ADR du proxy, qui amende l'ADR-0013 : proxy en M3, navigateur isolé en v1 (décision du mainteneur du projet, 2026-12-07). | 0030 | — | à faire |
 | 4 | `m3/time-windows` | L11 | Fenêtres horaires récurrentes au fuseau de la cible, dates de validité, durée maximale de session dans le PDP ; coupure d'une session en cours dans les 30 s après avertissement ; tests de propriétés (changements d'heure, 29 février, fenêtres à cheval sur minuit). ADR des fenêtres et de l'approbation. | 0031 | — | à faire |
 | R1 | `m3/privacy-notice` | RGPD | Voir le lot RGPD. | — | — | à faire |
 | R2 | `m3/unknown-login-hmac` | RGPD | Voir le lot RGPD. | 0016 | — | à faire |
@@ -63,7 +64,7 @@ Les mêmes qu'en M2 :
 | 13 | `m3/pentest` | L16 | Test d'intrusion interne (portail, API, tunnel, écoutes natives, proxy web) selon une grille écrite d'avance ; corrections ; rapport dans `docs/securite/`. | — | 5 à 9 | à faire |
 | 14 | `m3/user-guide` | — | Guide utilisateur (portail, clients natifs, demandes d'accès) ; rejeu SSH dans le portail ; lecteur au-delà de 256 Mio. | — | 5 à 9 | à faire |
 | 15 | `m3/demo` | — | `lab/demo-m3.sh`, job CI avec vidéo, `docs/demo-m3.md` et matrice de traçabilité ; puis fusion de `dev` dans `main`. | — | toutes | à faire |
-| R7, R9 | voir le lot | RGPD | Voir le lot RGPD. | | | à faire |
+| R7 | voir le lot | RGPD | Voir le lot RGPD. | | | à faire |
 
 ## Parallélisme
 
@@ -114,11 +115,15 @@ Déjà en place, à garder : modèle de données réduit (ni courriel ni télép
 | R6 | `m3/user-export` | E5 | `ostena core user export <nom>` : fiche, rôles, droits, sessions, événements de la personne, liste des enregistrements avec empreintes ; export tracé (`user.data_exported`), réservé au rôle `audit`. | — | R3 | à faire |
 | R7 | `m3/privacy-docs` | E7, E9 | `docs/conformite/` : inventaire des données (champ, finalité, durée par défaut, destinataires), fiche de registre (art. 30), modèle d'AIPD au format de l'outil PIA de la CNIL, texte modèle d'information, note pour le CSE, réglages recommandés ; conservation dans le SIEM. | — | R1, R3, R5 | à faire |
 | R8 | `m3/replay-reason` | E8, E9 | Motif obligatoire pour rejouer la session d'un autre, écrit dans `recording.viewed` ; export SIEM pseudonymisé en option. | — | — | à faire |
-| R9 | `m3/audit-pseudonyms` | E6 | Identifiant stable seul dans la chaîne, noms résolus depuis une table modifiable à l'affichage et à l'export ; table jointe à l'export, signée à part. | à numéroter | R4 | selon décision |
+| R9 | `m3/audit-pseudonyms` (après M3) | E6 | Identifiant stable seul dans la chaîne, noms résolus depuis une table modifiable à l'affichage et à l'export ; table jointe à l'export, signée à part. | à numéroter | R4 | après M3 (décision du 2026-12-07) |
 
 ### Décisions à prendre au lancement du jalon
 
-Voir [points-a-trancher.md](points-a-trancher.md), section « Jalon M3 — Protection des données (RGPD) ».
+Tranchées par le mainteneur du projet le 2026-12-07 :
+
+- **Durées de conservation** : en production, le core refuse de démarrer tant que `[core.retention]` n'est pas renseignée ; la documentation suggère 6 mois pour les enregistrements et 1 an pour le journal (R3).
+- **Chiffrement des enregistrements** : consigne de volume chiffré (LUKS) pour `/var/lib/ostena` et la base, et sauvegardes chiffrées, dès maintenant dans la documentation d'exploitation ; R5 livrée avant toute installation chez un pilote.
+- **Pseudonymisation de la chaîne d'audit** : R9 après M3, sauf demande d'un pilote ; les époques de R4 permettent de retirer les noms avec l'époque échue.
 
 ### Critère de sortie
 
