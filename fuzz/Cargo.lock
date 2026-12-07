@@ -1655,6 +1655,7 @@ dependencies = [
  "ostena-rfb",
  "ostena-scope",
  "ostena-ssh",
+ "ostena-tsgu",
  "ostena-tunnel",
  "ostena-web-client",
  "ostena-webproxy",
@@ -1803,6 +1804,20 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "ostena-tsgu"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "ostena-common",
+ "ostena-crypto",
+ "ostena-ws",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]

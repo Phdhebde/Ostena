@@ -28,6 +28,7 @@ ostena-recorder = { path = "../crates/ostena-recorder" }
 ostena-rfb = { path = "../crates/ostena-rfb" }
 ostena-scope = { path = "../crates/ostena-scope" }
 ostena-ssh = { path = "../crates/ostena-ssh", default-features = false }
+ostena-tsgu = { path = "../crates/ostena-tsgu" }
 ostena-tunnel = { path = "../crates/ostena-tunnel" }
 ostena-webproxy = { path = "../crates/ostena-webproxy" }
 ostena-ws = { path = "../crates/ostena-ws", features = ["client"] }
@@ -412,6 +413,27 @@ bench = false
 [[bin]]
 name = "rdp_server_credssp"
 path = "fuzz_targets/rdp_server_credssp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tsgu_http"
+path = "fuzz_targets/tsgu_http.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tsgu_packets"
+path = "fuzz_targets/tsgu_packets.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tsgu_websocket"
+path = "fuzz_targets/tsgu_websocket.rs"
 test = false
 doc = false
 bench = false
