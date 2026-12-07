@@ -272,6 +272,21 @@ pub enum CoreMessage {
         /// The login session (UUID).
         login_session: String,
     },
+    /// The end of an open session is brought forward (ADR-0031): its right
+    /// was revoked or shortened. The agent can only bring the end of a
+    /// session forward, never push it back. Repeated by the core at every
+    /// connection and every 5 s until the agent reports the end.
+    SessionDeadline {
+        /// The session (UUID).
+        session_id: String,
+        /// Seconds from the reception (no absolute clock between core and
+        /// agent), at most [`MAX_DEADLINE_SECS`]; 0: the access is refused,
+        /// the agent ends the session after its warning
+        /// (`agent.sessions.end_warning_secs`, at most 25 s).
+        deadline_secs: u32,
+        /// Why: one of [`DEADLINE_CODES`].
+        code: String,
+    },
     /// A report of the agent ([`AgentMessage::SessionClosed`],
     /// [`AgentMessage::ReportsLost`]) is written: the agent drops it from
     /// its queue.
@@ -280,6 +295,15 @@ pub enum CoreMessage {
         report_id: u64,
     },
 }
+
+/// Longest deadline of [`CoreMessage::SessionDeadline`], in seconds: the
+/// longest session (12 h, ADR-0022).
+pub const MAX_DEADLINE_SECS: u32 = 43_200;
+
+/// Codes of [`CoreMessage::SessionDeadline`]: no rule allows the access any
+/// more (`POL-E001`), a refusal applies (`POL-E002`), no policy is in place
+/// (`POL-E003`), outside the window (`POL-E007`).
+pub const DEADLINE_CODES: [&str; 4] = ["POL-E001", "POL-E002", "POL-E003", "POL-E007"];
 
 /// Most user certificate authorities pushed at once (rotation).
 pub const MAX_USER_CAS: usize = 4;
@@ -647,8 +671,25 @@ impl CoreMessage {
                 .map(|_| ())
                 .map_err(|e| invalid(format!("grant : {e}"))),
             Self::LoginRevoked { login_session } => uuid("login_session", login_session),
+            Self::SessionDeadline {
+                session_id,
+                deadline_secs,
+                code,
+            } => session_deadline(session_id, *deadline_secs, code),
         }
     }
+}
+
+/// The fields of [`CoreMessage::SessionDeadline`].
+fn session_deadline(session_id: &str, deadline_secs: u32, code: &str) -> Result<(), TunnelError> {
+    uuid("session_id", session_id)?;
+    if deadline_secs > MAX_DEADLINE_SECS {
+        return Err(invalid("deadline_secs au-delà de 12 h"));
+    }
+    if !DEADLINE_CODES.contains(&code) {
+        return Err(invalid("code d'échéance inconnu"));
+    }
+    Ok(())
 }
 
 /// A stable code, `AAA-A000`.
