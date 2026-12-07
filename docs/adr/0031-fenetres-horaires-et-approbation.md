@@ -3,7 +3,7 @@
 - **Statut** : Proposé
   - PR 4a (jalon M3, lot L11) : modèle et évaluation des fenêtres dans `ostena-policy`, base IANA embarquée, migration 17, refus `POL-E007`, échéance de session bornée par la fenêtre, commandes d'administration.
   - PR 4b : coupure par l'agent d'une session en cours à la révocation du droit, avertissement avant la fin, test de bout en bout à horloge injectable (section 6).
-  - PR 5 (jalon M3, lot L11) : approbation simple (section 8), migration 19, codes `APR-E001` à `APR-E012`, `[core.approval]`, API REST des demandes et des fenêtres, écrans du portail, test de bout en bout.
+  - PR 5 (jalon M3, lot L11) : approbation simple (section 8). PR 5a : migration 19, codes `APR-E001` à `APR-E012`, `[core.approval]`, API REST des demandes et des fenêtres. PR 5b : écrans du portail (« Mes demandes », « Approbations », notification) et test de bout en bout.
 - **Date** : 2026-12-07
 - **Complète** : ADR-0022 (PDP compilé, section « Hors du périmètre v0 »), ADR-0004 (grants), ADR-0018 (gestionnaire de sessions)
 
