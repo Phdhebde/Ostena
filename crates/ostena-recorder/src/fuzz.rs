@@ -134,7 +134,7 @@ fn read_graphics_chunked(
     (units, end)
 }
 
-/// The reader of an RDP recording (ADR-0023) on untrusted input: the first
+/// The reader of an RDP or VNC recording (ADR-0023, ADR-0029) on untrusted input: the first
 /// byte sets the chunk size, the rest is the stream. Must never panic; the
 /// outcome must not depend on the chunking; the units are the bytes read,
 /// in order; a message rebuilt from a spliced PDU keeps its own length.
@@ -164,6 +164,24 @@ pub fn graphics(data: &[u8]) {
         {
             let len = u32::from_le_bytes([pdu[4], pdu[5], pdu[6], pdu[7]]) as usize;
             assert_eq!(len, pdu.len(), "a PDU of its own length");
+        }
+        if let Content::Message {
+            message:
+                Message::Screen {
+                    width,
+                    height,
+                    h264,
+                },
+            video_bytes,
+            ..
+        } = &unit.content
+        {
+            assert!(*width > 0 && *height > 0, "a screen of a size");
+            assert_eq!(
+                *video_bytes,
+                h264.len() as u64,
+                "the picture on the video track"
+            );
         }
     }
 }
