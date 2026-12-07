@@ -1,6 +1,6 @@
 # ADR-0030 : Applications web par proxy isolé
 
-- **Statut** : Proposé : en attente de la décision du mainteneur du projet. Le choix du proxy pour le jalon M3 (mode 1) et le report du navigateur isolé en v1 (mode 3) amendent l'ADR-0013 ; le profil TLS des équipements web (section 6) est un écart à l'ADR-0009 qui demande la même décision.
+- **Statut** : Accepté pour le choix du proxy en M3 (mode 1) et du navigateur isolé en v1 (mode 3), qui amende l'ADR-0013 (décision du mainteneur du projet, 2026-12-07). Le profil TLS des équipements web (section 6), écart à l'ADR-0009, reste en attente de sa décision.
 - **Date** : 2026-12-07
 - **Révision** : 2026-12-07, PR 3b : magasin de cookies, relais des WebSocket, journal `web-jsonl-v1` (« Mise en œuvre des PR 3a et 3b »)
 - **Amende** : [ADR-0013](0013-applications-web-et-navigateur-isole.md)

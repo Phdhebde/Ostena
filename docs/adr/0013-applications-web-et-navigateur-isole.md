@@ -1,6 +1,6 @@
 # ADR-0013 : Applications web par navigateur isolé
 
-- **Statut** : Proposé ; amendé par l'[ADR-0030](0030-applications-web-par-proxy-isole.md) (proposé, en attente de la décision du mainteneur du projet)
+- **Statut** : Proposé ; amendé par l'[ADR-0030](0030-applications-web-par-proxy-isole.md) (accepté le 2026-12-07)
 - **Date** : 2026-11-16
 - **Révision** : 2026-12-07, ADR-0030 : le navigateur isolé n'est plus le seul mode. Il devient le **mode 3**, réservé aux consoles non fiables et prévu pour la v1 ; le jalon M3 livre le **mode 1**, un proxy isolé (origine dédiée par session, cookies gardés par le bastion, en-têtes imposés, origines autorisées par application), décrit par l'ADR-0030, qui répond à l'objection ci-dessous. Le reste de cet ADR décrit le mode 3 et reste sa référence.
 
