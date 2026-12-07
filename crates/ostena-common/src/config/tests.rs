@@ -130,7 +130,7 @@ fn codes_are_stable_and_unique() {
         "CFG-P017", "CFG-V019", "CFG-P018", "CFG-P019", "CFG-V020", "CFG-P020", "CFG-P021",
         "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
         "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-V024", "CFG-P029",
-        "CFG-P030", "CFG-P031", "CFG-V025", "CFG-V026", "CFG-P035",
+        "CFG-P030", "CFG-P031", "CFG-V025", "CFG-V026", "CFG-P036",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);

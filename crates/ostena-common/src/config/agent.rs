@@ -185,7 +185,7 @@ pub struct AgentVncConfig {
 /// `[agent.vnc_native]`: the native VNC listener of the agent (ADR-0029,
 /// section 8): RFB 3.7 or 3.8, VeNCrypt X509Plain only, the grant as the
 /// password. Refused in production until the VNC sessions are recorded
-/// (`CFG-P035`).
+/// (`CFG-P036`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentVncNativeConfig {

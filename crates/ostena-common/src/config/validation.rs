@@ -314,7 +314,7 @@ impl Code {
             Self::RdpNativeDirect => "CFG-P031",
             Self::AgentVnc => "CFG-V025",
             Self::AgentVncNative => "CFG-V026",
-            Self::VncNativeUnrecorded => "CFG-P035",
+            Self::VncNativeUnrecorded => "CFG-P036",
         }
     }
 

@@ -17,7 +17,7 @@
 - **Révisé** : 2026-11-30 — `CFG-V022` et `CFG-P028`, section `[agent.rdp]` et secrets des comptes de ressource (ADR-0019, raccordement)
 - **Révisé** : 2026-12-07 — `CFG-V024`, `CFG-P029`, `CFG-P030` et `CFG-P031`, section `[agent.rdp_native]` du serveur RDP natif (ADR-0028, écarts acceptés le 2026-12-07)
 - **Révisé** : 2026-12-07 — `CFG-P034`, durées de conservation absentes, et bornes de `[core.retention]` sous `CFG-V012` (ADR-0033)
-- **Révisé** : 2026-12-07 — `CFG-V025`, `CFG-V026` et `CFG-P035`, sections `[agent.vnc]` et `[agent.vnc_native]` de l'écoute VNC native ; `CFG-P028` et `CFG-P029` s'y appliquent aussi (ADR-0029, PR 6b)
+- **Révisé** : 2026-12-07 — `CFG-V025`, `CFG-V026` et `CFG-P036`, sections `[agent.vnc]` et `[agent.vnc_native]` de l'écoute VNC native ; `CFG-P028` et `CFG-P029` s'y appliquent aussi (ADR-0029, PR 6b)
 - **Révisé** : 2026-12-07 — `CFG-V023`, section `[core.notice]`, et premier code d'avertissement `CFG-W001` (lot RGPD du jalon M3, R1)
 
 ## Contexte
@@ -106,7 +106,7 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-P031` | toléré, journalisé | `[agent.rdp_native]` présent : porte directe `compte#cible`, NTLM côté client contre un grant à usage unique (écart accepté, ADR-0009, 2026-12-07) ; jamais refusé, signalé à chaque démarrage |
 | `CFG-V025` | cohérence | section `[agent.vnc]` (ADR-0029) : `accounts_dir` ou `pki_ca_bundle` relatif ou vide (`CFG-V008`/`CFG-V003` selon la règle des chemins), `connect_timeout_secs` hors de 2 à 60. `secret_storage = "plain"` donne `CFG-P028`, comme pour `[agent.rdp]` |
 | `CFG-V026` | cohérence | section `[agent.vnc_native]` (ADR-0029) : règles de `CFG-V024` (`listen` en `ip:port`, `names` en noms DNS, bornes des connexions non authentifiées, `login_grace_secs` de 5 à 120), section sans `[agent.vnc]`, ou même adresse que `agent.rdp_native.listen`. Une adresse non spécifiée donne `CFG-P029` |
-| `CFG-P035` | production | `[agent.vnc_native]` présent : l'écoute VNC native n'enregistre pas encore l'écran (ADR-0029, section 10, PR 6d) ; refusé en production jusqu'à l'enregistrement |
+| `CFG-P036` | production | `[agent.vnc_native]` présent : l'écoute VNC native n'enregistre pas encore l'écran (ADR-0029, section 10, PR 6d) ; refusé en production jusqu'à l'enregistrement |
 | `CFG-P034` | production | `[core.retention]` absente : aucune durée de conservation choisie pour les enregistrements, les sessions et la chaîne d'audit (ADR-0033, décision du mainteneur du projet du 2026-12-07). En développement, durées courtes (7, 7 et 30 jours), journalisées. Les bornes des trois durées (`recordings_days` et `sessions_days` de 1 à 1095, `audit_days` de 30 à 3650 et au moins les deux autres) relèvent de `CFG-V012` |
 
 | `CFG-V023` | cohérence | section `[core.notice]` : texte et fichier donnés pour une même langue, aucun texte français (`fr` ou `fr_file`), texte vide après retrait des blancs, de plus de 4 096 octets, ou avec un caractère de contrôle autre que la fin de ligne ou une marque bidirectionnelle ou invisible ; au démarrage du core, fichier illisible ou contenu refusé par les mêmes règles (un chemin relatif ou vide donne `CFG-V008` ou `CFG-V003`) |
