@@ -243,6 +243,12 @@ pub enum CoreMessage {
         /// web driver of the agent ([`WebTargetParams`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         web: Option<serde_json::Value>,
+        /// VNC parameters of the session (ADR-0029: account, resource,
+        /// security, trust, declared legacy types, credentials to play): a
+        /// JSON object, required for VNC, absent otherwise, checked by the
+        /// agent ([`VncTargetParams`]). Never a secret.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vnc: Option<serde_json::Value>,
     },
     /// The session is refused.
     SessionRefused {
@@ -697,6 +703,61 @@ impl WebTargetParams {
     }
 }
 
+/// The VNC part of `SessionParams` (ADR-0029), as the core sends it and
+/// the agent reads it (unknown fields refused). Never a secret: the agent
+/// reads the secret of the account itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VncTargetParams {
+    /// Account on the target: the name played (ARD, X509Plain) and the
+    /// name of its secret on the agent.
+    pub account: String,
+    /// The resource, by name: a native client may name it as its user
+    /// name.
+    pub resource: String,
+    /// VeNCrypt X.509 or the declared legacy types.
+    pub security: ostena_common::api::portal::VncSecurity,
+    /// DNS name of the target (VeNCrypt), when the inventory has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
+    /// Pinned SHA-256 of the DER certificate of the target, lower-case hex
+    /// (VeNCrypt); absent: the PKI of the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_sha256: Option<String>,
+    /// The legacy types declared (legacy security only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legacy: Vec<ostena_common::api::portal::VncLegacy>,
+    /// What the agent plays.
+    pub credentials: ostena_common::api::portal::VncCredentials,
+}
+
+impl VncTargetParams {
+    /// The JSON object of `SessionParams.vnc`.
+    pub fn to_value(&self) -> serde_json::Value {
+        // A struct of strings and enumerations always serializes.
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+    }
+}
+
+/// The VNC part of session parameters: a bounded JSON object for VNC,
+/// nothing otherwise.
+fn vnc_session_fields(
+    protocol: SessionProtocol,
+    vnc: Option<&serde_json::Value>,
+) -> Result<(), TunnelError> {
+    match (protocol, vnc) {
+        (SessionProtocol::Vnc, Some(value @ serde_json::Value::Object(_))) => {
+            if serde_json::to_vec(value).map_or(true, |v| v.len() > MAX_RDP_PARAMS) {
+                return Err(invalid("paramètres VNC trop grands"));
+            }
+            Ok(())
+        }
+        (SessionProtocol::Vnc, _) => Err(invalid("vnc (objet) est requis pour VNC")),
+        (_, None) => Ok(()),
+        (_, Some(_)) => Err(invalid("vnc est réservé à VNC")),
+    }
+}
+
 /// The web part of session parameters: a bounded JSON object for web,
 /// nothing otherwise.
 fn web_session_fields(
@@ -794,6 +855,7 @@ impl CoreMessage {
                 rdp,
                 login_session,
                 web,
+                vnc,
                 ..
             } => {
                 uuid("session_id", session_id)?;
@@ -806,6 +868,7 @@ impl CoreMessage {
                 }
                 ssh_session_fields(*protocol, name.as_deref(), target_p256_public.as_deref())?;
                 rdp_session_fields(*protocol, rdp.as_ref())?;
+                vnc_session_fields(*protocol, vnc.as_ref())?;
                 web_session_fields(*protocol, web.as_ref())
             }
             Self::SessionRefused { code, message, .. } => {

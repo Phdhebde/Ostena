@@ -515,6 +515,9 @@ pub struct Session {
     /// Web application parameters as the core answered them (ADR-0030):
     /// for web only, checked by the web driver.
     pub web: Option<serde_json::Value>,
+    /// VNC parameters as the core answered them (ADR-0029): for VNC only,
+    /// read as [`crate::control::VncTargetParams`] by the agent.
+    pub vnc: Option<serde_json::Value>,
 }
 
 /// A native SSH access, as the agent SSH server authenticated it
@@ -799,6 +802,7 @@ impl Gateway {
                 rdp,
                 login_session,
                 web,
+                vnc,
                 ..
             } => {
                 if !same_protocol(protocol, verified.claims.protocol) {
@@ -842,6 +846,7 @@ impl Gateway {
                             None => None,
                         },
                         web,
+                        vnc,
                     },
                     account,
                     target_p256_public,
