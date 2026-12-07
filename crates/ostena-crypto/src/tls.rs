@@ -24,6 +24,8 @@
 //! (RDP, RD Gateway) have theirs: hybrid groups first, P-256 and P-384 in
 //! fallback, TLS 1.2 only by option ([`native`], ADR-0009, amendment of
 //! 2026-12-07). These three are the only uses of TLS 1.2.
+//! The native VNC listener of the agent has the profile of the native
+//! listeners, TLS 1.3 only ([`vnc_listener`], ADR-0029 section 8).
 //! The web applications of the isolated proxy reuse the directory profile
 //! without TLS 1.2 ([`webapp`], ADR-0030, proposed).
 
@@ -678,6 +680,7 @@ pub mod native;
 pub mod radius;
 pub mod syslog;
 pub mod target;
+pub mod vnc_listener;
 pub mod webapp;
 
 #[cfg(test)]

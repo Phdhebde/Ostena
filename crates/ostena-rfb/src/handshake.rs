@@ -316,8 +316,13 @@ pub struct Established<S> {
 
 /// Printable ASCII only, cut: a target's text goes to the logs.
 pub(crate) fn sanitize(text: &[u8]) -> String {
+    sanitize_long(text, REASON_SHOWN)
+}
+
+/// Printable ASCII only (others replaced by `?`), cut at `max` bytes.
+pub(crate) fn sanitize_long(text: &[u8], max: usize) -> String {
     text.iter()
-        .take(REASON_SHOWN)
+        .take(max)
         .map(|b| {
             if b.is_ascii_graphic() || *b == b' ' {
                 char::from(*b)

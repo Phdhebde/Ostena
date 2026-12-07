@@ -1,6 +1,6 @@
 # ADR-0029 : Accès VNC
 
-- **Statut** : Accepté. L'écart cryptographique des authentifications héritées (section 4) est accepté par le mainteneur du projet le 2026-12-07 (admis, confinés et journalisés). Mise en œuvre : sections 1 à 7 (PR 2, crate `ostena-rfb`) ; sections 8 à 10 décrites ici, mises en œuvre par la PR 6 (`m3/vnc-native-web`).
+- **Statut** : Accepté. L'écart cryptographique des authentifications héritées (section 4) est accepté par le mainteneur du projet le 2026-12-07 (admis, confinés et journalisés). Mise en œuvre : sections 1 à 7 (PR 2, crate `ostena-rfb`) ; sections 8 à 10 par la PR 6 (`m3/vnc-native-web`), scindée (section 11) : PR 6a, socle protocolaire de l'écoute native.
 - **Date** : 2026-12-07
 
 ## Contexte
@@ -86,6 +86,16 @@ Codes : `RFB-E001` cible injoignable, `RFB-E002` version, `RFB-E003` aucun type 
 
 L'agent écoute en **RFB 3.8 avec VeNCrypt seul** (X509Plain ou X509Vnc), TLS 1.3 au profil figé d'`ostena-crypto`, certificat de l'agent. Le client VNC habituel de l'administrateur s'y connecte ; le **grant tient lieu de mot de passe** (usage unique, TTL 60 s, anti-rejeu, ADR-0004), le nom d'utilisateur désignant la cible quand le client en envoie un. Aucun type hérité n'est offert côté utilisateur. L'agent rejoue ensuite vers la cible les messages du client, filtrés (types connus seulement, longueurs bornées), et relaie les mises à jour décodées.
 
+**Précisions de la mise en œuvre (PR 6a).**
+
+- **X509Plain seul.** Le sous-type X509Vnc n'est pas offert : la réponse DES au défi ne transporte pas le grant (8 octets du mot de passe seulement) et l'agent ne pourrait pas le vérifier ; elle l'exposerait en outre à une attaque hors ligne. Le client envoie donc nom et mot de passe dans la TLS (Plain de VeNCrypt), lus bornés (nom 255 octets, assaini ; mot de passe 4 096 octets, directement dans un `SecretString`).
+- **Versions 3.7 et 3.8** : les deux négocient le type de sécurité dans une liste ; un client 3.3 reçoit un refus avec raison. Un échec de connexion répond `SecurityResult` en échec, avec la raison fixe « acces refuse » en 3.8 ; la cause (code `GRT`, `TUN`, `ACC`) ne va qu'aux journaux.
+- **Profil TLS** : `ostena_crypto::tls::vnc_listener`, celui des écouteurs natifs de l'ADR-0028 (section 7, écart accepté le 2026-12-07), réduit à TLS 1.3 : `TLS13_AES_256_GCM_SHA384`, groupes `SecP256r1MLKEM768` et `X25519MLKEM768` puis P-256 et P-384, certificat ECDSA P-256, ni reprise, ni ticket, ni 0-RTT, pas de certificat client. Vérifié avec TigerVNC (GnuTLS, sans ML-KEM : P-256).
+- **Messages du client** : les six de la RFC 6143 (§ 7.5) seulement, bornés avant d'être attendus (1 024 encodages, presse-papiers de 1 Mio, longueur négative du presse-papiers étendu refusée) ; un format de pixel doit être en vraies couleurs, de 8, 16 ou 32 bits, chaque composante tenant dans le pixel. Les messages étendus (mises à jour continues, `Fence`, `SetDesktopSize`, QEMU) ne sont jamais activés : l'agent n'envoie pas ce qui les permet, et ils ferment la session (`RFB-E012`).
+- **Relais** (`ostena_rfb::relay`) : clavier et pointeur vers la cible dès réception (activité de la session) ; presse-papiers selon les fonctions du grant, refus journalisé `vnc.clipboard_refused` ; les rectangles décodés de la cible sont rassemblés (64, puis leur rectangle englobant) et partent, en **raw dans le format du client**, à la fin de chaque mise à jour de la cible si le client en a demandé une. Une demande qu'on peut servir avec ce qui a déjà changé fait redemander cette zone à la cible : le tampon d'écran n'est lu que par une tâche, sans copie. Redimensionnement par DesktopSize si le client l'annonce, sinon fin de session. Pas d'encodage compressé vers le client au jalon M3 (le lien poste-agent est le réseau d'administration) : ZRLE pourra être ajouté si les bancs de la PR 11 le demandent.
+- **Latence** : le relais mesure ce qu'il ajoute, de la fin d'une mise à jour de la cible au dernier octet écrit au client. Banc `bench_latency_of_the_relay` (`ostena-rfb/tests/native.rs`, job `vnc-interop`, 2 000 frappes) : de l'ordre de 20 µs au p99 en boucle locale, loin de l'objectif de 8 ms ; seuil bloquant optionnel `OSTENA_BENCH_VNC_MAX_P99_US`, rendu obligatoire par la PR 11.
+- **Codes** : `RFB-E012` client natif refusé (version, sécurité, message, borne), `RFB-E013` TLS de l'écoute, `RFB-E014` accès refusé (grant, cible du nom d'utilisateur).
+
 ### 9. Client web du portail (PR 6)
 
 Le portail affiche le VNC par `ostena-frame` (ADR-0006), comme le RDP : l'agent décode les mises à jour et envoie des rectangles dans les formats que le module WebAssembly sait déjà peindre ; les entrées du navigateur suivent le chemin prioritaire du tunnel (ADR-0008). Objectif de latence ajoutée : ≤ 8 ms p99, mesuré par les bancs de la PR 11.
@@ -93,6 +103,13 @@ Le portail affiche le VNC par `ostena-frame` (ADR-0006), comme le RDP : l'agent 
 ### 10. Enregistrement (PR 6)
 
 L'écran décodé par l'agent est encodé en **H.264 à basse cadence** (images seulement quand l'écran change) dans le format d'enregistrement de l'ADR-0023, scellé de la même façon ; aucune entrée clavier ou souris n'est enregistrée.
+
+### 11. Découpage de la PR 6
+
+- **PR 6a (`m3/vnc-native-web`)** : socle testable seul. Profil TLS de l'écoute (`ostena_crypto::tls::vnc_listener`) ; côté serveur d'`ostena-rfb` (`server` : négociation, TLS, lecture des identifiants, messages du client, encodage raw dans le format du client ; `relay` : relais vers la session de la cible) ; codes `RFB-E012` à `RFB-E014` ; cible de fuzz `rfb_native_client` ; tests de bout en bout où le client d'`ostena-rfb` joue le poste (PKI de la racine du core, mauvais grant, autre racine), TigerVNC viewer en CI (`vnc-interop`) et banc de latence.
+- **PR 6b** : l'écoute dans l'agent (`[agent.vnc_native]`, désactivée par défaut, adresse non spécifiée refusée en production comme pour l'ADR-0028), le certificat d'écoute émis et renouvelé par la CA du core par le tunnel (mécanisme de la PR 8b, partagé), les paramètres VNC des ressources dans l'inventaire (migration 0021), le PDP et le grant du protocole VNC (canal `vnc-native` côté core), le raccordement du `VncDriver` au gestionnaire de sessions de l'agent, les événements `vnc.native_session_opened` et `vnc.native_session_closed` et leur trace dans la chaîne d'audit. Tant que l'enregistrement (PR 6d) manque, l'écoute native est refusée en production.
+- **PR 6c** : le client web du portail sur `ostena-frame` (section 9).
+- **PR 6d** : l'enregistrement (section 10) et la mention « l'écran est enregistré » au lancement.
 
 ## Conséquences
 

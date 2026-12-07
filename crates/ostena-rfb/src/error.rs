@@ -43,12 +43,51 @@ pub enum RfbError {
     /// the bounds, credentials too long).
     #[error("[RFB-E011] échange d'authentification héritée refusé : {0}")]
     Legacy(&'static str),
+    /// A client of the native listener broke the protocol: version,
+    /// security type or VeNCrypt subtype other than the ones offered,
+    /// malformed or unknown message, value outside a bound (ADR-0029,
+    /// section 8).
+    #[error("[RFB-E012] client VNC natif refusé : {0}")]
+    Client(String),
+    /// The TLS of the native listener failed: no common version, suite or
+    /// group with the profile, or a TLS error of the client.
+    #[error("[RFB-E013] TLS de l'écoute VNC native impossible : {0}")]
+    ListenerTls(String),
+    /// The grant sent as the password was refused, or names another
+    /// target than the user name (the code of the cause in the reason).
+    #[error("[RFB-E014] accès VNC natif refusé : {0}")]
+    Denied(String),
 }
 
 impl RfbError {
     /// A protocol error.
     pub(crate) fn protocol(what: impl Into<String>) -> Self {
         Self::Protocol(what.into())
+    }
+
+    /// A protocol error of a native client.
+    pub(crate) fn client(what: impl Into<String>) -> Self {
+        Self::Client(what.into())
+    }
+
+    /// The stable code (`RFB-E0xx`).
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Unreachable(_) => "RFB-E001",
+            Self::Version(_) => "RFB-E002",
+            Self::NoSecurity(_) => "RFB-E003",
+            Self::Refused(_) => "RFB-E004",
+            Self::Authentication(_) => "RFB-E005",
+            Self::Tls(_) => "RFB-E006",
+            Self::Protocol(_) => "RFB-E007",
+            Self::Timeout => "RFB-E008",
+            Self::Params(_) => "RFB-E009",
+            Self::Bounds(_) => "RFB-E010",
+            Self::Legacy(_) => "RFB-E011",
+            Self::Client(_) => "RFB-E012",
+            Self::ListenerTls(_) => "RFB-E013",
+            Self::Denied(_) => "RFB-E014",
+        }
     }
 
     /// An I/O error while talking to the target.

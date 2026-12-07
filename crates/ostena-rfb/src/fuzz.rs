@@ -105,6 +105,53 @@ pub fn handshake_input(data: &[u8]) {
     }
 }
 
+/// The native listener against a client that sends `data`: the first byte
+/// picks the part. Even: the negotiation before the TLS, then the login
+/// (read in clear here); odd: the client messages, cut every
+/// `first byte / 2 + 1` bytes, which must give the same messages as read
+/// whole.
+pub fn native_client_input(data: &[u8]) {
+    let Some((&pick, rest)) = data.split_first() else {
+        return;
+    };
+    if pick % 2 == 0 {
+        let mut stream = Replay { data: rest };
+        if let Some(Ok(_)) = drive(crate::server::negotiate(&mut stream))
+            && let Some(Ok(login)) = drive(crate::server::read_login(&mut stream))
+        {
+            assert!(login.username.len() <= crate::server::MAX_USERNAME);
+        }
+        return;
+    }
+    let whole = client_messages(rest, rest.len().max(1));
+    let cut = client_messages(rest, usize::from(pick / 2) + 1);
+    assert_eq!(whole, cut);
+}
+
+fn client_messages(data: &[u8], chunk: usize) -> (Vec<String>, bool) {
+    use crate::server::{ClientProgress, parse_client_message};
+    let mut seen = Vec::new();
+    let mut buffer = Vec::new();
+    for piece in data.chunks(chunk) {
+        buffer.extend_from_slice(piece);
+        loop {
+            match parse_client_message(&buffer) {
+                Ok(ClientProgress::More(n)) => {
+                    assert!(n > 0, "More(0)");
+                    break;
+                }
+                Ok(ClientProgress::Message(n, m)) => {
+                    assert!(n > 0 && n <= buffer.len());
+                    buffer.drain(..n);
+                    seen.push(format!("{m:?}"));
+                }
+                Err(_) => return (seen, true),
+            }
+        }
+    }
+    (seen, false)
+}
+
 fn run(data: &[u8], chunk: usize) -> (Vec<Event>, bool, Framebuffer) {
     let Ok(mut decoder) = Decoder::new(64, 48, Limits::default()) else {
         return (Vec::new(), true, empty());
@@ -221,18 +268,20 @@ mod tests {
             super::server_messages(&data);
             super::zrle_input(&data);
             super::tight_input(&data);
+            super::native_client_input(&data);
         }
 
         /// Mutations of the seeds reach deeper than random bytes.
         #[test]
         fn mutated_seeds_never_panic(
-            target in 0usize..4, seed in 0usize..8, at in any::<usize>(), byte in any::<u8>(), cut in any::<usize>()
+            target in 0usize..5, seed in 0usize..8, at in any::<usize>(), byte in any::<u8>(), cut in any::<usize>()
         ) {
             let (name, f): (&str, fn(&[u8])) = [
                 ("rfb_handshake", super::handshake_input as fn(&[u8])),
                 ("rfb_server_messages", super::server_messages),
                 ("rfb_zrle", super::zrle_input),
                 ("rfb_tight", super::tight_input),
+                ("rfb_native_client", super::native_client_input),
             ][target];
             let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus").join(name);
             let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
@@ -393,6 +442,39 @@ mod tests {
                 ("seed-zlib", cat(&[&[0, 0, 4, 1], &z[0]])),
             ],
         );
+        let login = cat(&[
+            &[0],
+            b"RFB 003.008\n",
+            &[19, 0, 2, 0, 0, 1, 6],
+            &[0, 0, 0, 5, 0, 0, 0, 5],
+            b"vnc01",
+            b"grant",
+        ]);
+        let messages = cat(&[
+            &[7],
+            &crate::server::tests_support::pixel_format_message(),
+            &crate::messages::client::set_encodings_of(&[16, 0, -223]),
+            &crate::messages::client::update_request(
+                true,
+                &crate::framebuffer::Rect {
+                    x: 0,
+                    y: 0,
+                    width: 16,
+                    height: 8,
+                },
+            ),
+            &crate::messages::client::key(true, 0x61),
+            &crate::messages::client::pointer(1, 3, 4),
+            &crate::messages::client::cut_text(b"abc").unwrap_or_default(),
+        ]);
+        write(
+            "rfb_native_client",
+            &[
+                ("seed-login", login),
+                ("seed-v37", cat(&[&[2], b"RFB 003.007\n", &[19, 0, 2]])),
+                ("seed-messages", messages),
+            ],
+        );
         let zt = crate::decode::zlib::tests::stored_stream(&[&(1..=12).collect::<Vec<u8>>()]);
         write(
             "rfb_tight",
@@ -423,5 +505,6 @@ mod tests {
         replay("rfb_server_messages", super::server_messages);
         replay("rfb_zrle", super::zrle_input);
         replay("rfb_tight", super::tight_input);
+        replay("rfb_native_client", super::native_client_input);
     }
 }
