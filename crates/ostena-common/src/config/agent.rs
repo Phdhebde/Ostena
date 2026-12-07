@@ -672,9 +672,7 @@ pub(crate) fn consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
     ssh_consistency(agent, out);
     sessions_consistency(&agent.sessions, out);
     agent.rdp.iter().for_each(|rdp| rdp_consistency(rdp, out));
-    if let Some(bundle) = agent.web.as_ref().and_then(|w| w.ca_bundle.as_ref()) {
-        path_rule(out, "agent.web.ca_bundle", bundle);
-    }
+    agent.web.iter().for_each(|web| web_consistency(web, out));
     for (i, endpoint) in agent.infrastructure.iter().enumerate() {
         if endpoint.addresses.is_empty() {
             out.push(Violation::new(
@@ -690,6 +688,13 @@ pub(crate) fn consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
                 ));
             }
         }
+    }
+}
+
+/// Rules of `[agent.web]` (`CFG-V008` for a relative path).
+fn web_consistency(web: &AgentWebConfig, out: &mut Vec<Violation>) {
+    if let Some(bundle) = &web.ca_bundle {
+        path_rule(out, "agent.web.ca_bundle", bundle);
     }
 }
 
