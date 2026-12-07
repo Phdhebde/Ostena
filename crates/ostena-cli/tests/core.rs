@@ -203,11 +203,13 @@ impl Drop for Lab {
 /// The keys of the core besides TLS, as credentials in `dir/credentials`:
 /// the head signing key of the audit chain (its public key in
 /// `dir/audit.pub`, for the auditor), the grant signing key and the two SSH
-/// authorities (what `ostena ca key new` writes), and the command key (what
-/// `ostena ca key new-mac` writes).
+/// authorities (what `ostena ca key new` writes), and the command and
+/// recording keys (what `ostena ca key new-mac` writes).
 fn write_service_keys(dir: &Path) {
     let mac = ostena_crypto::rand::array::<32>().unwrap();
     write_private(&dir.join("credentials").join("mac.key"), &mac);
+    let recording = ostena_crypto::rand::array::<32>().unwrap();
+    write_private(&dir.join("credentials").join("recording.key"), &recording);
     for name in ["audit.key", "grant.key", "user_ca.key", "host_ca.key"] {
         let (key, pkcs8) = SigningKey::generate().unwrap();
         if name == "audit.key" {
@@ -311,6 +313,7 @@ fn lab(db: &TestDb) -> Lab {
              [core.ssh]\nuser_ca_key = {{ credential = \"user_ca.key\" }}\n\
              host_ca_key = {{ credential = \"host_ca.key\" }}\n\
              command_mac_key = {{ credential = \"mac.key\" }}\n\
+             recording_key = {{ credential = \"recording.key\" }}\n\
              transcripts_dir = \"{}\"\n\n\
              [core.login]\nlisten = \"127.0.0.1:{login_port}\"\n\
              totp_key = {{ credential = \"totp.key\" }}\nssh_hosts = [\"bastion.lab\"]\n\n\

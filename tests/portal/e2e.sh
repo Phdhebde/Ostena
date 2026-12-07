@@ -128,6 +128,7 @@ for key in grant audit user_ca host_ca; do
 done
 "$bin" ca key new-mac --out "$work/credentials/totp.key" > /dev/null
 "$bin" ca key new-mac --out "$work/credentials/mac.key" > /dev/null
+"$bin" ca key new-mac --out "$work/credentials/recording.key" > /dev/null
 mkdir -m 700 "$work/transcripts"
 
 # Free ports next to the portal's for the other listeners.
@@ -149,6 +150,7 @@ grant_signing_key = { credential = "grant.key" }
 user_ca_key = { credential = "user_ca.key" }
 host_ca_key = { credential = "host_ca.key" }
 command_mac_key = { credential = "mac.key" }
+recording_key = { credential = "recording.key" }
 transcripts_dir = "$work/transcripts"
 
 [core.login]

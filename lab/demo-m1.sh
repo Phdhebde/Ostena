@@ -241,6 +241,7 @@ for key in grant audit user_ca host_ca; do
 done
 ostena ca key new-mac --out "$work/credentials/mac.key" > /dev/null
 ostena ca key new-mac --out "$work/credentials/totp.key" > /dev/null
+ostena ca key new-mac --out "$work/credentials/recording.key" > /dev/null
 cp "$work/root.pem" "$work/agent/root.pem"
 # Remis au compte du service : les certificats lisibles, les clés en
 # credentials à lui seul, les transcripts dans un dossier à lui seul (0700).
@@ -270,6 +271,7 @@ grant_signing_key = { credential = "grant.key" }
 user_ca_key = { credential = "user_ca.key" }
 host_ca_key = { credential = "host_ca.key" }
 command_mac_key = { credential = "mac.key" }
+recording_key = { credential = "recording.key" }
 transcripts_dir = "$core_dir/transcripts"
 
 [core.login]
