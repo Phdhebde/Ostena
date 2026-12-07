@@ -122,8 +122,8 @@ deny = [
     { crate = "aws-lc-sys", wrappers = ["aws-lc-rs"], reason = "only reachable through aws-lc-rs" },
     { crate = "rustls", wrappers = ["ostena-crypto", "quinn", "quinn-proto", "tokio-rustls"], reason = "TLS configurations are built by ostena-crypto::tls only; quinn and tokio-rustls only carry them" },
     # HTTPS of the login API (ADR-0015) and the TCP fallback of the tunnel.
-    { crate = "tokio-rustls", wrappers = ["ostena-core", "ostena-cli", "ostena-tunnel", "ostena-radius", "ostena-rfb"], reason = "HTTPS of the core API (ADR-0015), the TCP fallback of the tunnel (ADR-0008), RadSec towards the RADIUS servers (ADR-0021) and VeNCrypt towards the VNC targets (ADR-0029)" },
-    { crate = "hyper", wrappers = ["ostena-core", "ostena-cli", "hyper-util"], reason = "HTTP of the core API only (ADR-0015)" },
+    { crate = "tokio-rustls", wrappers = ["ostena-core", "ostena-cli", "ostena-tunnel", "ostena-radius", "ostena-webproxy", "ostena-rfb"], reason = "HTTPS of the core API (ADR-0015), the TCP fallback of the tunnel (ADR-0008), RadSec towards the RADIUS servers (ADR-0021), TLS towards the web applications (ADR-0030) and VeNCrypt towards the VNC targets (ADR-0029)" },
+    { crate = "hyper", wrappers = ["ostena-core", "ostena-cli", "ostena-webproxy", "hyper-util"], reason = "HTTP of the core API (ADR-0015) and of the web application proxy (ADR-0030)" },
     # The database belongs to the core: the session manager and the protocol
     # crates are tested alone (ADR-0011, ADR-0018).
     { crate = "sqlx", wrappers = ["ostena-core"], reason = "PostgreSQL is the core's business only (ADR-0011, ADR-0018)" },
@@ -190,12 +190,12 @@ deny = [
     # module, checked by `cargo xtask portal` (ADR-0019 section 5, ADR-0009).
     { crate = "ironrdp-graphics", wrappers = ["ironrdp-egfx", "ostena-rdp", "ostena-web-client"], reason = "RDP is ostena-rdp business only (ADR-0019); tile codecs of the portal (ADR-0019 section 5)" },
     { crate = "ironrdp-error", wrappers = ["ironrdp-connector", "ironrdp-core", "ironrdp-pdu"], reason = "only reachable through IronRDP" },
-    { crate = "ironrdp-acceptor", wrappers = ["ostena-rdp"], reason = "server side of the sequence: tests of ostena-rdp only" },
-    { crate = "ironrdp-async", wrappers = ["ironrdp-acceptor"], reason = "tests of ostena-rdp only, through ironrdp-acceptor" },
+    { crate = "ironrdp-acceptor", wrappers = ["ostena-rdp"], reason = "server side of the sequence: native RDP server of the Windows agent (ADR-0028) and tests of ostena-rdp" },
+    { crate = "ironrdp-async", wrappers = ["ironrdp-acceptor"], reason = "only through ironrdp-acceptor (ADR-0028)" },
     { crate = "sspi", wrappers = ["ironrdp-connector", "ostena-rdp"], reason = "CredSSP is ostena-rdp business only (ADR-0019); RDP exception (ADR-0009)" },
     { crate = "picky", wrappers = ["ironrdp-connector", "sspi", "winscard"], reason = "RDP exception (ADR-0009): X.509 and keys of IronRDP and sspi only" },
-    { crate = "picky-krb", wrappers = ["sspi"], reason = "RDP exception (ADR-0009): Kerberos of sspi only" },
-    { crate = "md4", wrappers = ["sspi"], reason = "RDP exception (ADR-0009): NTLM, Restricted Admin only" },
+    { crate = "picky-krb", wrappers = ["ostena-rdp", "sspi"], reason = "RDP exception (ADR-0009): Kerberos of sspi only; ostena-rdp parses the SPNEGO NegTokenInit with its types before sspi (picky-krb 0.12.4 panics on some inputs), no cryptography" },
+    { crate = "md4", wrappers = ["sspi"], reason = "RDP exception (ADR-0009): NTLM, Restricted Admin towards the targets, and the direct door of the native server against a one-time grant (amendment of 2026-12-07)" },
     { crate = "rc2", wrappers = ["picky"], reason = "RDP exception (ADR-0009): present, never called" },
     { crate = "aes-kw", wrappers = ["picky"], reason = "RDP exception (ADR-0009): present, never called" },
     { crate = "x25519-dalek", wrappers = ["picky"], reason = "RDP exception (ADR-0009): present, never called" },

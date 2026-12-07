@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ironrdp_connector::DesktopSize;
+use ironrdp_egfx::pdu::CapabilityVersion;
 use ostena_common::config::DisconnectedSessions;
 use ostena_common::secret::SecretString;
 use ostena_crypto::hmac::HmacKey;
@@ -277,6 +278,21 @@ pub struct Graphics {
     /// The clipboard the functions of the right allow (ADR-0019 section
     /// 11): served only with a [`crate::session::ClipboardLink`] in `link`.
     pub clipboard: ClipboardPolicy,
+    /// A native client instead of a browser (ADR-0028 section 4).
+    pub native: Option<NativeGraphics>,
+}
+
+/// What a native client takes, for the relay of its session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeGraphics {
+    /// Whether the client opened the graphics channel; without it the
+    /// target paints with bitmaps.
+    pub graphics: bool,
+    /// The EGFX versions the client advertised: only those are offered to
+    /// the target.
+    pub versions: Vec<CapabilityVersion>,
+    /// The pointers the client keeps (its pointer capability).
+    pub pointer_cache: u16,
 }
 
 impl std::fmt::Debug for Graphics {
@@ -286,6 +302,7 @@ impl std::fmt::Debug for Graphics {
             .field("avc444", &self.avc444)
             .field("observer", &self.observer.is_some())
             .field("clipboard", &self.clipboard)
+            .field("native", &self.native)
             .finish_non_exhaustive()
     }
 }
@@ -297,15 +314,21 @@ impl Graphics {
         self.clipboard.any() && self.link.clipboard.is_some()
     }
 
-    fn pipeline(self, label: &str) -> (Egfx, BrowserLink, Option<Clipboard>) {
-        let clipboard = self
-            .serves_clipboard()
+    fn pipeline(
+        self,
+        label: &str,
+    ) -> (Egfx, BrowserLink, Option<Clipboard>, Option<NativeGraphics>) {
+        // A native client is served no clipboard here (PR 8c).
+        let clipboard = (self.native.is_none() && self.serves_clipboard())
             .then(|| Clipboard::new(self.clipboard, label));
         let mut egfx = Egfx::new(self.decoder, self.avc444);
+        if let Some(native) = &self.native {
+            egfx.restrict(native.versions.clone());
+        }
         if let Some(observer) = self.observer {
             egfx.set_observer(observer);
         }
-        (egfx, self.link, clipboard)
+        (egfx, self.link, clipboard, self.native)
     }
 }
 
@@ -761,8 +784,14 @@ impl RdpConnection {
         } = established;
         let mut session_loop = SessionLoop::new(transport, result);
         if let Some(graphics) = graphics {
-            let (egfx, link, clipboard) = graphics.pipeline(&label);
-            session_loop = session_loop.with_graphics(egfx, link).inspect_err(|e| {
+            let (egfx, link, clipboard, native) = graphics.pipeline(&label);
+            session_loop = match native {
+                None => session_loop.with_graphics(egfx, link),
+                Some(n) => {
+                    session_loop.with_native_graphics(egfx, link, n.graphics, n.pointer_cache)
+                }
+            }
+            .inspect_err(|e| {
                 log_failure(&label, e);
             })?;
             if let Some(clipboard) = clipboard {

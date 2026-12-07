@@ -359,6 +359,110 @@ fn write_graphics_seeds() {
     .unwrap();
 }
 
+#[test]
+fn replay_rdp_server_x224_corpus() {
+    replay("rdp_server_x224", ostena_rdp::fuzz::server_x224);
+}
+
+#[test]
+fn replay_rdp_server_mcs_corpus() {
+    replay("rdp_server_mcs", ostena_rdp::fuzz::server_mcs);
+}
+
+#[test]
+fn replay_rdp_server_relay_corpus() {
+    replay("rdp_server_relay", ostena_rdp::fuzz::server_relay);
+}
+
+#[test]
+fn replay_rdp_server_credssp_corpus() {
+    replay("rdp_server_credssp", ostena_rdp::fuzz::server_credssp);
+}
+
+/// Regenerates the seeds of the native server (ADR-0028) from what the test
+/// target reads from the driver, which plays the native client: the X.224
+/// request, the `TSRequest`s of CredSSP, and the client side of the
+/// sequence after NLA:
+/// `cargo test -p ostena-rdp --test fuzz_corpus -- --ignored write_server_seed_corpus`.
+#[tokio::test]
+#[ignore = "writes files; run on demand"]
+async fn write_server_seed_corpus() {
+    use std::time::Duration;
+
+    use ironrdp_connector::DesktopSize;
+    use ostena_common::secret::SecretString;
+    use ostena_crypto::tls::target::TargetTrust;
+    use ostena_rdp::connect::{ConnectParams, establish};
+    use ostena_rdp::credssp::{Authentication, Mechanism};
+    use support::{Options, PASSWORD, Target, USER};
+
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus");
+    let write = |target: &str, name: &str, data: &[u8]| {
+        std::fs::write(dir.join(target).join(format!("seed-{name}")), data).expect("write");
+    };
+    for (scenario, graphics) in [("plain", false), ("graphics", true)] {
+        let target = Target::start(Options::default());
+        let params = ConnectParams {
+            server_name: "target.example.test".into(),
+            trust: TargetTrust::Pinned(target.fingerprint()),
+            auth: Authentication {
+                username: USER.into(),
+                password: SecretString::from(PASSWORD.to_owned()),
+                spn: "TERMSRV/target.example.test".into(),
+                mechanism: Mechanism::Ntlm,
+                restricted_admin: false,
+                workstation: "ADMIN-WS".into(),
+            },
+            desktop: DesktopSize {
+                width: 1600,
+                height: 900,
+            },
+            client_name: "ADMIN-WS".into(),
+            hardware_id: [1, 2, 3, 4],
+            profile: None,
+            license: None,
+            label: "seed".into(),
+            graphics,
+            clipboard: false,
+        };
+        let established =
+            tokio::time::timeout(Duration::from_secs(20), establish(target.addr, params))
+                .await
+                .expect("sequence within 20 s");
+        drop(established);
+        let seen = target.join();
+        let mut credssp = Vec::new();
+        let mut sequence = Vec::new();
+        for (i, pdu) in seen.received_pdus.iter().enumerate() {
+            if i == 0 {
+                write("rdp_server_x224", scenario, pdu);
+            } else if pdu.first() == Some(&0x30) {
+                credssp.extend_from_slice(pdu);
+            } else {
+                sequence.extend_from_slice(pdu);
+            }
+        }
+        write("rdp_server_credssp", scenario, &credssp);
+        write("rdp_server_mcs", scenario, &sequence);
+    }
+    for (name, bytes) in [
+        (
+            "ssl-only",
+            &[
+                3u8, 0, 0, 19, 14, 0xe0, 0, 0, 0, 0, 0, 1, 0, 8, 0, 1, 0, 0, 0,
+            ][..],
+        ),
+        (
+            "restricted-admin",
+            &[
+                3, 0, 0, 19, 14, 0xe0, 0, 0, 0, 0, 0, 1, 1, 8, 0, 0x0a, 0, 0, 0,
+            ][..],
+        ),
+    ] {
+        write("rdp_server_x224", name, bytes);
+    }
+}
+
 /// Regenerates the seed inputs (identical files are then removed by hand) from what the test target sends, in clear,
 /// over a few scenarios:
 /// `cargo test -p ostena-rdp --test fuzz_corpus -- --ignored`.

@@ -887,6 +887,17 @@ impl TestCore {
         .await
     }
 
+    /// Sets the deadline of `session` (ADR-0031): every agent is told;
+    /// returns how many.
+    pub async fn session_deadline(&self, session: Uuid, deadline_secs: u32, code: &str) -> usize {
+        self.push(&CoreMessage::SessionDeadline {
+            session_id: session.to_string(),
+            deadline_secs,
+            code: code.to_owned(),
+        })
+        .await
+    }
+
     /// The SSH host keys the agents sent, proof checked.
     pub fn ssh_host_keys(&self) -> Vec<p256::VerifyingKey> {
         self.state

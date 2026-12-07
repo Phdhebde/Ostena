@@ -705,6 +705,60 @@ fn native_session_ends_at_its_maximum_length_or_on_revocation() {
 }
 
 #[test]
+fn native_session_is_warned_before_its_end_and_cut_on_a_core_deadline() {
+    let runtime = runtime();
+    let settings = ServerSettings {
+        end_warning: std::time::Duration::from_secs(1),
+        ..ServerSettings::default()
+    };
+    let Some(n) = native(&runtime, "native-deadline", settings) else {
+        return;
+    };
+    let certificate = n.certify(|_| {});
+    // Its maximum length: warned 1 s before, on the standard error.
+    *n.agent.authorizer.max_session.lock().unwrap() = Some(std::time::Duration::from_secs(3));
+    let out = n.run("root@srv-lab01", Some(&certificate), &[], &["hold"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out)
+            .contains("[ostena] La session sera coupée dans 1 s (fin de la durée autorisée)."),
+        "{}",
+        stderr(&out)
+    );
+
+    // A deadline of the core after a revocation (ADR-0031): warned, then
+    // cut after the warning.
+    *n.agent.authorizer.max_session.lock().unwrap() = None;
+    let child = std::thread::spawn({
+        let ssh = n.ssh.clone();
+        let args = n.args_for(&certificate);
+        move || Command::new(ssh).args(args).output().unwrap()
+    });
+    for _ in 0..200 {
+        if n.agent.server.sessions() == 1
+            && events_on(n.agent.addr, "ssh.session_opened").len() == 2
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let opened = events_on(n.agent.addr, "ssh.session_opened");
+    let id = ostena_ssh::cert::parse_uuid(opened.last().unwrap().field("session")).unwrap();
+    let manager = n.agent.server.session_manager();
+    let applied = runtime
+        .block_on(async { manager.apply_core_deadline(id, None, tokio::time::Instant::now()) });
+    assert_eq!(applied, ostena_session::Shortened::Shortened);
+    let out = child.join().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("dans 1 s (droit d'accès retiré)."),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!wait_event(n.agent.addr, "ssh.session_revoked").is_empty());
+}
+
+#[test]
 fn native_session_ends_at_its_idle_delay_and_user_quota_holds() {
     let runtime = runtime();
     let settings = ServerSettings {

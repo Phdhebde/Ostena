@@ -29,6 +29,7 @@ ostena-rfb = { path = "../crates/ostena-rfb" }
 ostena-scope = { path = "../crates/ostena-scope" }
 ostena-ssh = { path = "../crates/ostena-ssh", default-features = false }
 ostena-tunnel = { path = "../crates/ostena-tunnel" }
+ostena-webproxy = { path = "../crates/ostena-webproxy" }
 ostena-ws = { path = "../crates/ostena-ws", features = ["client"] }
 
 [[bin]]
@@ -332,6 +333,27 @@ doc = false
 bench = false
 
 [[bin]]
+name = "webproxy_url"
+path = "fuzz_targets/webproxy_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webproxy_headers"
+path = "fuzz_targets/webproxy_headers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webproxy_cookie"
+path = "fuzz_targets/webproxy_cookie.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "rfb_handshake"
 path = "fuzz_targets/rfb_handshake.rs"
 test = false
@@ -362,6 +384,34 @@ bench = false
 [[bin]]
 name = "rfb_tight"
 path = "fuzz_targets/rfb_tight.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_x224"
+path = "fuzz_targets/rdp_server_x224.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_relay"
+path = "fuzz_targets/rdp_server_relay.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_mcs"
+path = "fuzz_targets/rdp_server_mcs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_credssp"
+path = "fuzz_targets/rdp_server_credssp.rs"
 test = false
 doc = false
 bench = false

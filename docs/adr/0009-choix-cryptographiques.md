@@ -19,6 +19,7 @@
 - **Révision** : 2026-11-30, assertions des fournisseurs d'identité et des authentificateurs (ADR-0021, PR 15) : vérification RSA (RS256, PS256) admise fournisseur par fournisseur, ES256 par défaut ; EdDSA non retenu (amendement accepté, décision du responsable du projet, 2026-11-30)
 - **Révision** : 2026-11-30, WebAuthn second facteur (ADR-0021, PR 15, partie 4) : assertions ES256, et RS256 sous `core.web.webauthn_rs256` (`CFG-P025`) ; décodeur CBOR strict dans `ostena-authn`, signatures vérifiées par `ostena-crypto::assertion`, sans nouvel algorithme
 - **Révision** : 2026-12-02, repli tuiles du portail (ADR-0019 section 5) : `ironrdp-graphics` admis dans le module WebAssembly du portail (`ostena-web-client`), à condition qu'aucun code cryptographique d'`ironrdp-pdu` n'atteigne le module, vérifié à chaque construction (amendement accepté, décision du responsable du projet, 2026-12-02)
+- **Révision** : 2026-12-07, RDP natif (ADR-0028, PR 8) : NTLM côté client pour la porte directe `compte#cible`, profil TLS des écouteurs natifs de l'agent Windows (groupes classiques en repli, TLS 1.2 en option), signature RSA des fichiers `.rdp` en repli (amendement accepté, décision du mainteneur du projet, 2026-12-07)
 - **Révision** : 2026-12-07, accès VNC (ADR-0029) : authentification VNC (DES) et Apple Remote Desktop (Diffie-Hellman, MD5, AES-128-ECB) vers les cibles, déclarées cible par cible, confinées à `ostena_crypto::legacy_vnc` ; VeNCrypt en TLS 1.3 au profil des cibles (accepté le 2026-12-07)
 
 ## Contexte
@@ -371,6 +372,39 @@ La fonctionnalité `tls12` de rustls est activée **dans `ostena-crypto` seuleme
 
 **Amendement du 2026-12-02 : `ironrdp-graphics` dans le module WebAssembly du portail.** Le repli tuiles (ADR-0019 section 5) décode ClearCodec, Planar et l'alpha dans le navigateur avec `ironrdp-graphics`, qui dépend d'`ironrdp-pdu`, donc, dans le graphe des dépendances, de `hmac`, `md-5`, `sha1`, `pkcs1` et `x509-cert`. Le responsable du projet l'admet (décision du 2026-12-02) à une condition : **aucun code cryptographique (MD5, SHA-1, HMAC, RSA et PKCS #1, X.509) ne figure dans le `.wasm` livré**. Le module n'appelle aucune de ces fonctions ; l'éditeur de liens les retire. `cargo xtask portal` le vérifie à chaque construction, en CI comme hors ligne : il échoue si le module contient une constante de SHA-1, MD5, SHA-256 ou HMAC (immédiat `i32.const` ou mot de données) ou un identifiant d'objet PKCS, X9.62 ou d'extension X.509. Le contrôle est validé par un témoin positif : un module de 7 Kio qui appelle `sha1`, `md-5` et un OID `const-oid` y donne 9 constantes et l'OID. Dans `deny.toml`, `ostena-web-client` devient un parent admis d'`ironrdp-graphics`, et de lui seul : aucune autre crate d'IronRDP n'est admise dans le module. Hors de ce module, l'écart reste confiné à `ostena-rdp`.
 
+#### RDP natif : porte directe, écouteurs de l'agent et fichiers `.rdp` (amendement du 2026-12-07)
+
+- **Statut** : Accepté (décision du mainteneur du projet, 2026-12-07), sur la proposition de l'ADR-0028 (« Écarts acceptés »).
+- **Portée** : le serveur RDP natif et la RD Gateway de l'**agent Windows** (`ostena-rdp`, `ostena-tsgu`, `ostena-crypto::tls::native`), et la signature des fichiers `.rdp` par le core. L'agent Debian et le portail ne changent pas.
+
+Les postes d'administration parlent avec leurs clients habituels (`mstsc`, Windows App, Remmina, `xfreerdp`) : c'est à eux que s'adaptent ces trois écarts, comme l'écart RDP du 2026-11-26 s'adapte aux cibles Windows.
+
+**1. NTLM côté client, porte directe.** Le client se connecte en `compte#cible`, avec pour mot de passe le grant à usage unique copié depuis le portail. CredSSP joue SPNEGO restreint à NTLM ([MS-NLMP]) contre le grant que le core a poussé à l'agent à son émission ; MD4, HMAC-MD5 et RC4 entrent donc dans le chemin **côté client**, en plus du segment agent-cible.
+
+| Usage | Mécanismes | Implémentation |
+|---|---|---|
+| NTLMv2 côté serveur, porte directe | MD4 (empreinte NT du grant), HMAC-MD5, RC4 (scellement de `pubKeyAuth` et de `TSCredentials`) | `sspi` (`CredSspServer`), dans `ostena-rdp::server::nla` |
+
+- **Ce que NTLM prouve** : la connaissance du grant, rien de plus. L'autorisation vient ensuite de la vérification complète du grant reçu dans `TSCredentials` (signature ECDSA P-256 / SHA-256, audience, durée, jti, liaison au compte et à la session du portail), avant le résultat d'autorisation de `HYBRID_EX`.
+- **Pourquoi le risque de la règle NTLM ne s'applique pas** : le secret prouvé est un grant de 60 s, à usage unique, lié à un compte et à une session ; `pubKeyAuth` lie la clé publique TLS de l'écouteur (certificat émis par la CA du core, vérifié par le poste) à l'échange. Un relais n'obtient au mieux qu'un grant déjà brûlé : le grant en attente est retiré dès que `TSCredentials` le présente, quoi que dise la vérification.
+- **Confinement** : `ostena-rdp`, lié au seul agent Windows ; aucun mot de passe du bastion n'est vérifié par NTLM (le core ne garde aucune empreinte NT). Les grants en attente vivent en mémoire de l'agent seulement, bornés en nombre et en durée.
+- **Réglage** : la présence de `[agent.rdp_native]` ouvre la porte directe ; admise en production, journalisée à chaque démarrage (`CFG-P031`) et à chaque authentification (`rdp.native_ntlm`). Un exploitant qui refuse l'écart n'active que la RD Gateway (PR 9), qui l'évite.
+
+**2. Profil TLS des écouteurs natifs** (`ostena_crypto::tls::native`), figé, non négociable par un client ni par un grant :
+
+- TLS 1.3, `TLS13_AES_256_GCM_SHA384` ;
+- groupes `SecP256r1MLKEM768` et `X25519MLKEM768` quand le poste les propose, **sinon P-256 et P-384** (écart : échange classique en repli) ; rustls suit l'ordre de préférence du client, qui place son groupe hybride en tête quand il en a un ;
+- **TLS 1.2 seulement avec `tls12_clients = true`** (écart, `CFG-P030`, admis en production et journalisé à chaque démarrage) : *extended master secret* exigé, `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` seule ;
+- ni reprise de session, ni ticket, ni 0-RTT, ni certificat client ;
+- certificat ECDSA P-256 émis par la CA du core pour les noms déclarés de l'agent.
+
+C'est le profil des cibles RDP vu du côté serveur, plus les groupes hybrides, moins RSA.
+
+**3. Signature des fichiers `.rdp`.** ECDSA P-256 / SHA-256 par défaut, dans la liste figée. Si le laboratoire montre qu'un client pris en charge refuse une signature ECDSA, le core signe en **RSA-3072, PKCS#1 v1.5 avec SHA-256**, clé privée sur le core, par aws-lc-rs (temps constant ; pas la crate `rsa`), sous `[core.rdp_files] signature = "rsa"` (`CFG-P033`, admis en production et journalisé à chaque démarrage). Un fichier non signé reste refusé en production (`CFG-P032`). Le module de signature arrive avec les fichiers `.rdp`.
+
+**Impact CSPN.** La cible de sécurité doit décrire la porte directe comme un écart côté client : NTLM n'y est qu'une preuve de connaissance d'un jeton court, l'autorisation reste celle du grant. Le repli classique et TLS 1.2 n'exposent que le segment poste-agent, dans la zone d'administration.
+
+**Conditions de sortie.** Retirer la porte directe quand les clients pris en charge présenteront le grant par la RD Gateway (cookie PAA) ou par Kerberos (ADR à venir) ; retirer le repli classique et TLS 1.2 quand les postes proposeront TLS 1.3 avec un groupe hybride ; retirer RSA dès que les clients acceptent ECDSA.
 #### VNC : authentifications héritées vers les cibles (amendement du 2026-12-07, proposé)
 
 - **Statut** : Accepté par le mainteneur du projet le 2026-12-07 (recommandation ci-dessous retenue).
@@ -505,6 +539,6 @@ Inter et JetBrains Mono, choisies par la charte du portail (ADR-0020), sont sous
 - **`ostena-crypto`** n'expose plus Ed25519. Les algorithmes ne sont ni négociables ni configurables : `grant.signature_algorithm` n'accepte que `ecdsa-p256-sha256` en production (`CFG-P004`).
 - **Assertions des fournisseurs d'identité** : `ostena-crypto::assertion` vérifie ES256, et RS256 ou PS256 pour les seuls fournisseurs et authentificateurs qui les admettent (amendement accepté du 2026-11-30) ; rien n'y signe.
 - **Identités locales** : `ostena-crypto` expose PBKDF2-HMAC-SHA256 pour les mots de passe, le TOTP (HMAC-SHA-1 par défaut, écart ci-dessus) et AES-256-GCM pour les secrets au repos.
-- **Portail** : l'écouteur `core.web` est le seul à admettre `X25519MLKEM768`, et SHA-1 n'existe dans `ostena-crypto` que pour le TOTP et `Sec-WebSocket-Accept`.
+- **Portail et écouteurs natifs** : `X25519MLKEM768` n'est admis que sur l'écouteur `core.web` et sur les écouteurs natifs de l'agent Windows (amendement du 2026-12-07), et SHA-1 n'existe dans `ostena-crypto` que pour le TOTP et `Sec-WebSocket-Accept`.
 - **Interopérabilité** : les deux extrémités du tunnel sont à nous. N'accepter qu'un groupe et qu'une suite ne coûte rien en interopérabilité, et supprime toute rétrogradation.
 - **Veille des guides** : toute nouvelle version de [PG-083] ou de [PA-079] impose de revoir ce tableau. Les identifiants de règles cités permettent de vérifier rapidement ce qui a changé.

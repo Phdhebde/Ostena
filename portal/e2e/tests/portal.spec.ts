@@ -72,3 +72,18 @@ test("thème imposé par l'utilisateur avant le premier affichage", async ({ pag
   await axe(page);
   await clean(page);
 });
+
+test("mention d'information sur la page de connexion, dans les deux langues", async ({ page }) => {
+  await page.goto("/");
+  // [core.notice] of tests/portal/e2e.sh: French inline, English in a file.
+  const notice = page.getByRole("region", { name: "Information sur l'enregistrement des sessions" });
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText("Mention d'information du laboratoire E2E.");
+  await expect(notice).toContainText("Vos sessions sont enregistrées.");
+  await axe(page);
+  await page.getByLabel("Langue").selectOption("en");
+  const english = page.getByRole("region", { name: "Information on the recording of the sessions" });
+  await expect(english).toContainText("Information notice of the E2E lab.");
+  await expect(english).toContainText("Your sessions are recorded.");
+  await clean(page);
+});

@@ -1,0 +1,652 @@
+//! Retention and purge (ADR-0033): the core keeps what it records about the
+//! sessions for the periods of `[core.retention]`, then deletes it.
+//!
+//! - **Recordings** (`recordings_days`, from their seal): each sealed
+//!   transcript or recording past its period is marked purged and sealed
+//!   by a `recording.purged` record (session, format, size and SHA-256 of
+//!   the seal) in one transaction; its file is then removed from the
+//!   write-once storage ([`Transcripts::remove`]). A removal that fails is
+//!   retried at the next pass; the record comes first, so that a file is
+//!   never gone without a seal of its removal, which `ostena audit verify
+//!   --transcripts` checks (a file absent without it stays a break).
+//! - **Operational rows** (`sessions_days`, from their end): access
+//!   sessions whose recording is gone (or that have none), then grants
+//!   without session, then login sessions without grant, with their portal
+//!   session and their identity provider flows. One `retention.purged`
+//!   record gives the counts.
+//! - **Litigation holds** ([`add_hold`], [`remove_hold`]): a held access
+//!   session keeps its recording, its row, its grant and its login session.
+//!   Adding or removing one needs a reason and writes `retention.hold_added`
+//!   or `retention.hold_removed`.
+//!
+//! The audit chain itself is not purged here: `audit_days` is validated,
+//! its purge comes with the epochs of the chain (ADR-0034).
+//!
+//! The purge and the holds take the same transaction-level advisory lock:
+//! a hold added during a pass is seen by the next batch, never half.
+//! Each batch is its own transaction, of at most [`BATCH`] rows, so that a
+//! first pass over years of rows does not hold a long transaction. The
+//! clock is injectable ([`Clock`]), for the tests.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
+use ostena_common::config::CoreRetentionConfig;
+use ostena_tunnel::Uuid;
+use sqlx::PgPool;
+use tokio::task::JoinHandle;
+
+use crate::audit::{self, Appended, Clock, Recorder, Tx};
+use crate::error::CoreError;
+use crate::store::{i64_of, notify_audit, truncate, uuid};
+use crate::transcripts::{Format, Transcripts};
+
+/// Interval between two passes; the first one comes one interval after the
+/// start.
+pub const PURGE_INTERVAL: Duration = Duration::from_secs(3600);
+/// Rows handled by one transaction.
+pub const BATCH: usize = 500;
+/// Shortest reason of a hold, in characters, leading and trailing white
+/// space not counted.
+pub const MIN_HOLD_REASON: usize = 10;
+/// Longest reason of a hold, in characters.
+pub const MAX_HOLD_REASON: usize = 256;
+/// Key of the advisory lock shared by the purge and the holds (`ostena`
+/// in ASCII, then 1).
+const LOCK: i64 = 0x6f73_7465_6e61_0001;
+const DAY: u64 = 86_400;
+
+/// What a pass deleted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Purged {
+    /// Transcripts and recordings marked purged (`recording.purged` for
+    /// those that had a file).
+    pub recordings: u64,
+    /// Files removed from the storage, retries included.
+    pub files_removed: u64,
+    /// Files whose removal failed (retried at the next pass).
+    pub files_failed: u64,
+    /// Access sessions deleted.
+    pub sessions: u64,
+    /// Grants deleted.
+    pub grants: u64,
+    /// Login sessions deleted.
+    pub login_sessions: u64,
+}
+
+/// The purge of a core.
+pub struct Retention {
+    pool: PgPool,
+    recorder: Arc<Recorder>,
+    transcripts: Option<Arc<Transcripts>>,
+    periods: CoreRetentionConfig,
+    clock: Arc<dyn Clock>,
+}
+
+impl std::fmt::Debug for Retention {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Retention")
+            .field("periods", &self.periods)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A sealed file to purge, or purged and still to remove.
+struct Doomed {
+    session: Uuid,
+    format: Format,
+    digest: Option<([u8; 32], u64)>,
+}
+
+impl Retention {
+    /// The purge of `pool` for `periods`; without `transcripts` (no
+    /// `[core.ssh]`), no file is purged, and the sessions that have one
+    /// are kept.
+    pub fn new(
+        pool: PgPool,
+        recorder: Arc<Recorder>,
+        transcripts: Option<Arc<Transcripts>>,
+        periods: CoreRetentionConfig,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self {
+            pool,
+            recorder,
+            transcripts,
+            periods,
+            clock,
+        }
+    }
+
+    /// Runs a pass every [`PURGE_INTERVAL`]; a failed pass is logged
+    /// (`retention.purge_failed`) and the next one tries again.
+    pub fn spawn(self: Arc<Self>) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut ticks = tokio::time::interval(PURGE_INTERVAL);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // The first tick is immediate: the first pass waits one interval.
+            ticks.tick().await;
+            loop {
+                ticks.tick().await;
+                if let Err(e) = self.purge().await {
+                    tracing::error!(
+                        event = "retention.purge_failed",
+                        code = e.code(),
+                        "purge de conservation : {e}"
+                    );
+                }
+            }
+        })
+    }
+
+    fn now(&self) -> u64 {
+        self.clock.now_ms() / 1000
+    }
+
+    /// One pass: the recordings, then the operational rows.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Database`], or [`CoreError::AuditWrite`] if a record
+    /// cannot be written (nothing of its batch is deleted).
+    pub async fn purge(&self) -> Result<Purged, CoreError> {
+        let mut purged = Purged::default();
+        if let Some(transcripts) = &self.transcripts {
+            self.remove_pending(transcripts, &mut purged).await?;
+            loop {
+                let n = self.purge_recordings(transcripts, &mut purged).await?;
+                if n < BATCH {
+                    break;
+                }
+            }
+        }
+        loop {
+            let n = self.purge_sessions(&mut purged).await?;
+            if n < BATCH {
+                break;
+            }
+        }
+        if purged != Purged::default() {
+            tracing::info!(
+                event = "retention.purged",
+                recordings = purged.recordings,
+                files_removed = purged.files_removed,
+                files_failed = purged.files_failed,
+                sessions = purged.sessions,
+                grants = purged.grants,
+                login_sessions = purged.login_sessions,
+                "purge de conservation"
+            );
+        }
+        Ok(purged)
+    }
+
+    /// The limit of a period: what ended before it goes.
+    fn limit(&self, days: u32) -> u64 {
+        self.now().saturating_sub(u64::from(days) * DAY)
+    }
+
+    /// Files purged by an earlier pass whose removal failed.
+    async fn remove_pending(
+        &self,
+        transcripts: &Transcripts,
+        purged: &mut Purged,
+    ) -> Result<(), CoreError> {
+        let rows = sqlx::query!(
+            r#"SELECT session_id::text AS "session!", format FROM session_transcript
+               WHERE purged_at IS NOT NULL AND removed_at IS NULL
+               ORDER BY purged_at LIMIT $1"#,
+            i64_of(BATCH as u64),
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut doomed = Vec::with_capacity(rows.len());
+        for row in rows {
+            doomed.push(Doomed {
+                session: uuid(&row.session)?,
+                format: format_of(&row.format)?,
+                digest: None,
+            });
+        }
+        self.remove_files(transcripts, &doomed, purged).await
+    }
+
+    /// One batch of recordings past `recordings_days`: marked purged and
+    /// sealed by their records in one transaction, then removed. Returns
+    /// the number of rows of the batch.
+    async fn purge_recordings(
+        &self,
+        transcripts: &Transcripts,
+        purged: &mut Purged,
+    ) -> Result<usize, CoreError> {
+        let limit = self.limit(self.periods.recordings_days);
+        let now = self.now();
+        let mut tx = self.pool.begin().await?;
+        lock(&mut tx).await?;
+        let rows = sqlx::query!(
+            r#"SELECT t.session_id::text AS "session!", t.format, t.sha256, t.size
+               FROM session_transcript t
+               WHERE t.purged_at IS NULL AND t.state <> 'recording' AND t.sealed_at < $1
+                 AND NOT EXISTS (SELECT 1 FROM retention_hold h
+                                 WHERE h.session_id = t.session_id)
+               ORDER BY t.sealed_at, t.session_id
+               LIMIT $2
+               FOR UPDATE OF t"#,
+            i64_of(limit),
+            i64_of(BATCH as u64),
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut doomed = Vec::with_capacity(rows.len());
+        let mut events = Vec::new();
+        for row in &rows {
+            let session = uuid(&row.session)?;
+            let format = format_of(&row.format)?;
+            let digest = match (&row.sha256, row.size) {
+                (Some(sha256), Some(size)) => Some((
+                    <[u8; 32]>::try_from(sha256.as_slice()).map_err(|_| {
+                        CoreError::Database(format!("empreinte invalide ({session})"))
+                    })?,
+                    u64::try_from(size).unwrap_or(0),
+                )),
+                _ => None,
+            };
+            // Without a file (incomplete, never created), nothing to seal:
+            // the row is done at once.
+            let removed = digest.is_none().then(|| i64_of(now));
+            sqlx::query!(
+                "UPDATE session_transcript SET purged_at = $2, removed_at = $3
+                 WHERE session_id = $1::text::uuid",
+                session.to_string(),
+                i64_of(now),
+                removed,
+            )
+            .execute(&mut *tx)
+            .await?;
+            if let Some((sha256, size)) = digest {
+                let mut event = core_event(EventKind::RecordingPurged)
+                    .uuid(field::ACCESS_SESSION, session.to_bytes())
+                    .bytes(field::SHA256, sha256)
+                    .u64(field::SIZE, size)
+                    .u64(field::PURGED_BEFORE, limit)
+                    .u64(
+                        field::RETENTION_DAYS,
+                        u64::from(self.periods.recordings_days),
+                    );
+                // Absent for asciicast, as in `transcript.sealed`.
+                if format != Format::Asciicast {
+                    event = event.text(field::FORMAT, format.name());
+                }
+                events.push(event);
+                doomed.push(Doomed {
+                    session,
+                    format,
+                    digest,
+                });
+            }
+        }
+        let appended = append_all(&mut tx, events).await?;
+        tx.commit()
+            .await
+            .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
+        self.recorder.critical(&appended);
+        purged.recordings += rows.len() as u64;
+        for d in &doomed {
+            if let Some((sha256, size)) = d.digest {
+                tracing::info!(
+                    event = "recording.purged",
+                    access_session = %d.session,
+                    format = d.format.name(),
+                    size,
+                    sha256 = %hex(&sha256),
+                    "enregistrement purgé à échéance"
+                );
+            }
+        }
+        self.remove_files(transcripts, &doomed, purged).await?;
+        Ok(rows.len())
+    }
+
+    /// Removes the files of `doomed`, already sealed as purged, and marks
+    /// the rows of those removed.
+    async fn remove_files(
+        &self,
+        transcripts: &Transcripts,
+        doomed: &[Doomed],
+        purged: &mut Purged,
+    ) -> Result<(), CoreError> {
+        for d in doomed {
+            match transcripts.remove(d.session, d.format) {
+                Ok(()) => {
+                    sqlx::query!(
+                        "UPDATE session_transcript SET removed_at = $2
+                         WHERE session_id = $1::text::uuid",
+                        d.session.to_string(),
+                        i64_of(self.now()),
+                    )
+                    .execute(&self.pool)
+                    .await?;
+                    purged.files_removed += 1;
+                }
+                Err(e) => {
+                    purged.files_failed += 1;
+                    tracing::warn!(
+                        event = "retention.remove_failed",
+                        access_session = %d.session,
+                        "suppression d'un enregistrement purgé impossible, reprise à la passe \
+                         suivante : {e}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One batch of operational rows past `sessions_days`; returns the
+    /// largest count of the batch.
+    async fn purge_sessions(&self, purged: &mut Purged) -> Result<usize, CoreError> {
+        let limit = self.limit(self.periods.sessions_days);
+        let batch = i64_of(BATCH as u64);
+        let mut tx = self.pool.begin().await?;
+        lock(&mut tx).await?;
+        // Ended sessions (an unclosed one ends at its maximum length at the
+        // latest), not held, whose recording is gone or that have none.
+        let sessions = sqlx::query_scalar!(
+            r#"SELECT s.id::text AS "id!"
+               FROM access_session s
+               JOIN access_grant g ON g.jti = s.jti
+               LEFT JOIN session_transcript t ON t.session_id = s.id
+               WHERE COALESCE(s.closed_at, s.opened_at + g.max_session_secs) < $1
+                 AND NOT EXISTS (SELECT 1 FROM retention_hold h WHERE h.session_id = s.id)
+                 AND (t.session_id IS NULL OR t.removed_at IS NOT NULL)
+               ORDER BY s.opened_at, s.id
+               LIMIT $2"#,
+            i64_of(limit),
+            batch,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        sqlx::query!(
+            "DELETE FROM session_transcript WHERE session_id = ANY($1::text[]::uuid[])",
+            &sessions,
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query!(
+            "DELETE FROM access_session WHERE id = ANY($1::text[]::uuid[])",
+            &sessions,
+        )
+        .execute(&mut *tx)
+        .await?;
+        // Expired grants that opened no session (any more).
+        let grants = sqlx::query!(
+            "DELETE FROM access_grant WHERE jti IN (
+                 SELECT g.jti FROM access_grant g
+                 WHERE g.expires_at < $1
+                   AND NOT EXISTS (SELECT 1 FROM access_session s WHERE s.jti = g.jti)
+                 ORDER BY g.expires_at LIMIT $2)",
+            i64_of(limit),
+            batch,
+        )
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        // Expired login sessions without grant, with their portal session
+        // and their flows.
+        let logins = sqlx::query_scalar!(
+            r#"SELECT l.id::text AS "id!" FROM login_session l
+               WHERE l.expires_at < $1
+                 AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.login_session_id = l.id)
+               ORDER BY l.expires_at, l.id
+               LIMIT $2"#,
+            i64_of(limit),
+            batch,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        sqlx::query!(
+            "DELETE FROM federated_flow WHERE login_session_id = ANY($1::text[]::uuid[])",
+            &logins,
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query!(
+            "DELETE FROM web_session WHERE login_session_id = ANY($1::text[]::uuid[])",
+            &logins,
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query!(
+            "DELETE FROM login_session WHERE id = ANY($1::text[]::uuid[])",
+            &logins,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let counts = (sessions.len() as u64, grants, logins.len() as u64);
+        let mut appended = Vec::new();
+        if counts != (0, 0, 0) {
+            let event = core_event(EventKind::RetentionPurged)
+                .u64(field::PURGED_SESSIONS, counts.0)
+                .u64(field::PURGED_GRANTS, counts.1)
+                .u64(field::PURGED_LOGIN_SESSIONS, counts.2)
+                .u64(field::PURGED_BEFORE, limit)
+                .u64(field::RETENTION_DAYS, u64::from(self.periods.sessions_days));
+            appended.push(audit::append(&mut tx, event).await?);
+        }
+        tx.commit()
+            .await
+            .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
+        self.recorder.critical(&appended);
+        purged.sessions += counts.0;
+        purged.grants += counts.1;
+        purged.login_sessions += counts.2;
+        let largest = counts.0.max(counts.1).max(counts.2);
+        Ok(usize::try_from(largest).unwrap_or(usize::MAX))
+    }
+}
+
+/// A litigation hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hold {
+    /// The access session held.
+    pub session: Uuid,
+    /// Why.
+    pub reason: String,
+    /// When, Unix seconds.
+    pub held_at: u64,
+    /// The database user of the command.
+    pub held_by: String,
+}
+
+/// The reason of a hold, trimmed, if acceptable.
+fn hold_reason(reason: &str) -> Result<&str, CoreError> {
+    let reason = reason.trim();
+    let chars = reason.chars().count();
+    if !(MIN_HOLD_REASON..=MAX_HOLD_REASON).contains(&chars) || reason.chars().any(char::is_control)
+    {
+        return Err(CoreError::Invalid(format!(
+            "motif : de {MIN_HOLD_REASON} à {MAX_HOLD_REASON} caractères, sans caractère de \
+             contrôle"
+        )));
+    }
+    Ok(reason)
+}
+
+/// Holds the access session `session` for a litigation, for `reason`
+/// (required): neither the session nor its recording is purged until
+/// [`remove_hold`]. The actor is the database user; `retention.hold_added`
+/// is written in the transaction. Returns whether its recording was
+/// already purged (the hold then keeps only the rows).
+///
+/// # Errors
+///
+/// [`CoreError::Invalid`] for a reason too short or too long, or a session
+/// already held; [`CoreError::NotFound`] for an unknown session (or one
+/// already purged); [`CoreError::Database`] or [`CoreError::AuditWrite`].
+pub async fn add_hold(
+    pool: &PgPool,
+    session: Uuid,
+    reason: &str,
+    now: u64,
+) -> Result<bool, CoreError> {
+    let reason = hold_reason(reason)?;
+    let mut tx = pool.begin().await?;
+    lock(&mut tx).await?;
+    let actor = audit::admin_actor(&mut tx).await?;
+    let found = sqlx::query!(
+        r#"SELECT t.purged_at AS "purged?" FROM access_session s
+           LEFT JOIN session_transcript t ON t.session_id = s.id
+           WHERE s.id = $1::text::uuid"#,
+        session.to_string(),
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(found) = found else {
+        return Err(CoreError::NotFound(format!(
+            "identifiant de session d'accès {session}"
+        )));
+    };
+    let inserted = sqlx::query!(
+        "INSERT INTO retention_hold (session_id, reason, held_at, held_by)
+         VALUES ($1::text::uuid, $2, $3, $4) ON CONFLICT DO NOTHING",
+        session.to_string(),
+        reason,
+        i64_of(now),
+        actor,
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if inserted == 0 {
+        return Err(CoreError::Invalid(format!(
+            "la session d'accès {session} est déjà gelée"
+        )));
+    }
+    let event = admin_event(EventKind::RetentionHoldAdded, actor)
+        .uuid(field::ACCESS_SESSION, session.to_bytes())
+        .text(field::REASON, truncate(reason));
+    commit_granting(tx, event).await?;
+    tracing::warn!(event = "retention.hold_added", access_session = %session, "session gelée");
+    Ok(found.purged.is_some())
+}
+
+/// Removes the hold of `session`, for `reason` (required):
+/// `retention.hold_removed` is written in the transaction; the next pass
+/// purges what is past its period.
+///
+/// # Errors
+///
+/// [`CoreError::Invalid`] for a reason too short or too long;
+/// [`CoreError::NotFound`] for a session not held; [`CoreError::Database`]
+/// or [`CoreError::AuditWrite`].
+pub async fn remove_hold(pool: &PgPool, session: Uuid, reason: &str) -> Result<(), CoreError> {
+    let reason = hold_reason(reason)?;
+    let mut tx = pool.begin().await?;
+    lock(&mut tx).await?;
+    let actor = audit::admin_actor(&mut tx).await?;
+    let removed = sqlx::query!(
+        "DELETE FROM retention_hold WHERE session_id = $1::text::uuid",
+        session.to_string(),
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if removed == 0 {
+        return Err(CoreError::NotFound(format!(
+            "gel de la session d'accès {session}"
+        )));
+    }
+    let event = admin_event(EventKind::RetentionHoldRemoved, actor)
+        .uuid(field::ACCESS_SESSION, session.to_bytes())
+        .text(field::REASON, truncate(reason));
+    commit_granting(tx, event).await?;
+    tracing::warn!(event = "retention.hold_removed", access_session = %session, "gel retiré");
+    Ok(())
+}
+
+/// Every hold, oldest first.
+///
+/// # Errors
+///
+/// [`CoreError::Database`].
+pub async fn holds(pool: &PgPool) -> Result<Vec<Hold>, CoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT session_id::text AS "session!", reason, held_at, held_by
+           FROM retention_hold ORDER BY held_at, session_id"#
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|r| {
+            Ok(Hold {
+                session: uuid(&r.session)?,
+                reason: r.reason,
+                held_at: u64::try_from(r.held_at).unwrap_or(0),
+                held_by: r.held_by,
+            })
+        })
+        .collect()
+}
+
+async fn lock(tx: &mut Tx<'_>) -> Result<(), CoreError> {
+    sqlx::query!("SELECT pg_advisory_xact_lock($1)", LOCK)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn append_all(tx: &mut Tx<'_>, events: Vec<Event>) -> Result<Vec<Appended>, CoreError> {
+    if events.is_empty() {
+        return Ok(Vec::new());
+    }
+    audit::append_many(tx, events).await
+}
+
+/// Writes a granting record and commits; the record is the last statement.
+async fn commit_granting(mut tx: Tx<'_>, event: Event) -> Result<(), CoreError> {
+    notify_audit(&mut tx).await?;
+    audit::append(&mut tx, event).await?;
+    tx.commit()
+        .await
+        .map_err(|e| CoreError::AuditWrite(e.to_string()))
+}
+
+fn format_of(name: &str) -> Result<Format, CoreError> {
+    Format::parse(name)
+        .ok_or_else(|| CoreError::Database(format!("format d'enregistrement inconnu : {name}")))
+}
+
+fn core_event(kind: EventKind) -> Event {
+    Event::new(kind, Outcome::Success, ActorKind::Core, audit::CORE_ACTOR)
+}
+
+fn admin_event(kind: EventKind, actor: String) -> Event {
+    Event::new(kind, Outcome::Success, ActorKind::Admin, actor)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::with_capacity(64), |mut s, b| {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hold_reasons_are_bounded() {
+        assert!(hold_reason("court").is_err());
+        assert!(hold_reason("   courtcourt   ").is_ok());
+        assert_eq!(
+            hold_reason("  plainte n° 2026-114  ").unwrap(),
+            "plainte n° 2026-114"
+        );
+        assert!(hold_reason(&"x".repeat(MAX_HOLD_REASON)).is_ok());
+        assert!(hold_reason(&"x".repeat(MAX_HOLD_REASON + 1)).is_err());
+        assert!(hold_reason("plainte\nn° 2026-114").is_err());
+    }
+}

@@ -310,7 +310,7 @@ proptest! {
     }
 
     #[test]
-    fn the_catalogue_is_every_allowed_access(s in snapshot(), user in 0u128..7, now in NOW - 3_500..NOW + 6_500) {
+    fn the_catalogue_is_every_allowed_or_closed_access(s in snapshot(), user in 0u128..7, now in NOW - 3_500..NOW + 6_500) {
         let policy = CompiledPolicy::compile(&s).unwrap();
         let mut expected = Vec::new();
         for account in 0u128..9 {
@@ -322,13 +322,26 @@ proptest! {
                     wanted: Functions::NONE,
                     now,
                 };
-                if let Decision::Allow(a) = naive(&s, &r) {
-                    expected.push(CatalogEntry {
+                match naive(&s, &r) {
+                    Decision::Allow(a) => expected.push(CatalogEntry {
                         account: AccountId(account),
                         protocol,
                         max_session_secs: a.max_session_secs,
                         valid_until: a.valid_until,
-                    });
+                        window_closed: false,
+                    }),
+                    // Out of its window: listed for an approval (ADR-0031).
+                    Decision::Deny(d) if d.code == Code::OutsideWindow => {
+                        let rule = s.rules.iter().find(|x| Some(x.id) == d.rule).unwrap();
+                        expected.push(CatalogEntry {
+                            account: AccountId(account),
+                            protocol,
+                            max_session_secs: 0,
+                            valid_until: rule.valid_until,
+                            window_closed: true,
+                        });
+                    }
+                    Decision::Deny(_) => {}
                 }
             }
         }

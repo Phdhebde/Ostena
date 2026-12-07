@@ -1,7 +1,8 @@
 # ADR-0013 : Applications web par navigateur isolé
 
-- **Statut** : Proposé
+- **Statut** : Proposé ; amendé par l'[ADR-0030](0030-applications-web-par-proxy-isole.md) (accepté le 2026-12-07)
 - **Date** : 2026-11-16
+- **Révision** : 2026-12-07, ADR-0030 : le navigateur isolé n'est plus le seul mode. Il devient le **mode 3**, réservé aux consoles non fiables et prévu pour la v1 ; le jalon M3 livre le **mode 1**, un proxy isolé (origine dédiée par session, cookies gardés par le bastion, en-têtes imposés, origines autorisées par application), décrit par l'ADR-0030, qui répond à l'objection ci-dessous. Le reste de cet ADR décrit le mode 3 et reste sa référence.
 
 ## Contexte
 
@@ -23,6 +24,8 @@ Contraintes particulières :
 ## Décision
 
 ### Navigateur isolé uniquement
+
+> **Amendé par l'ADR-0030** : cette section valait choix d'un mode unique. Le proxy inverse revient comme mode 1 (jalon M3), avec les mesures de l'ADR-0030 contre l'objection ci-dessous ; le navigateur isolé devient le mode 3 (v1), pour les consoles qu'on ne veut pas laisser s'exécuter sur le poste.
 
 `ostena-webproxy` sert les applications web **uniquement par navigateur isolé**. Le proxy HTTP inverse est écarté : il ferait exécuter le code des cibles sur le poste d'administration, ce qui va contre l'objectif même du bastion. Il n'existe donc pas d'accès « natif » aux applications web : elles passent toujours par le portail.
 

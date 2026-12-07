@@ -79,6 +79,11 @@ pub struct CatalogAccess {
     pub max_session_secs: u32,
     /// End of the authorisation, Unix seconds.
     pub valid_until: u64,
+    /// A rule allows it, out of its window now (`POL-E007`, ADR-0031):
+    /// `max_session_secs` is 0, nothing opens, and the user may ask for an
+    /// approval (`POST /api/v1/access-requests`). Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub window_closed: bool,
 }
 
 /// One account of a resource in the catalogue.
@@ -136,9 +141,12 @@ impl Catalog {
             if item
                 .accesses
                 .iter()
-                .any(|a| a.max_session_secs == 0 || a.valid_until == 0)
+                .any(|a| (a.max_session_secs == 0) != a.window_closed || a.valid_until == 0)
             {
-                return Err(WireError::Field("accesses", "durée et échéance non nulles"));
+                return Err(WireError::Field(
+                    "accesses",
+                    "échéance non nulle ; durée nulle si et seulement si hors fenêtre",
+                ));
             }
         }
         Ok(catalog)
@@ -783,6 +791,7 @@ mod tests {
             browser: protocol == Protocol::Ssh,
             max_session_secs: 3_600,
             valid_until: 1_800_000_000,
+            window_closed: false,
         }
     }
 
@@ -809,6 +818,15 @@ mod tests {
         let mut empty = catalog.clone();
         empty.items[0].accesses.clear();
         assert!(Catalog::parse(&serde_json::to_vec(&empty).unwrap()).is_err());
+        // Out of its window: no length, and said so.
+        let mut closed = catalog.clone();
+        closed.items[0].accesses[1].max_session_secs = 0;
+        assert!(Catalog::parse(&serde_json::to_vec(&closed).unwrap()).is_err());
+        closed.items[0].accesses[1].window_closed = true;
+        let body = serde_json::to_vec(&closed).unwrap();
+        assert_eq!(Catalog::parse(&body).unwrap(), closed);
+        closed.items[0].accesses[1].max_session_secs = 60;
+        assert!(Catalog::parse(&serde_json::to_vec(&closed).unwrap()).is_err());
         let mut bad = catalog;
         bad.items[0].resource = "Srv".into();
         assert!(Catalog::parse(&serde_json::to_vec(&bad).unwrap()).is_err());

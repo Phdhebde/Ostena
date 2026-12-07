@@ -14,6 +14,7 @@ members = [
     "crates/ostena-frame",
     "crates/ostena-web-client",
     "crates/ostena-ws",
+    "crates/ostena-webproxy",
     "crates/ostena-session",
     "crates/ostena-policy",
     "crates/ostena-platform",
@@ -62,6 +63,7 @@ ostena-scope = { path = "crates/ostena-scope" }
 ostena-session = { path = "crates/ostena-session" }
 ostena-ssh = { path = "crates/ostena-ssh" }
 ostena-tunnel = { path = "crates/ostena-tunnel" }
+ostena-webproxy = { path = "crates/ostena-webproxy" }
 ostena-ws = { path = "crates/ostena-ws" }
 
 # Third-party dependencies. Each one is justified in the PR that adds it.
@@ -131,6 +133,11 @@ ironrdp-cliprdr = { version = "=0.9.0", default-features = false }
 # ZGFX compressor of the tests; tile decoders of the browser (PR 13b).
 ironrdp-graphics = { version = "=0.11.0", default-features = false }
 sspi = { version = "=0.23.0", default-features = false }
+# Types of sspi's SPNEGO, for the guard of the native server against a
+# panic of picky-krb 0.12.4 (ApplicationTag0, see ostena-rdp server/nla.rs):
+# the same versions as sspi, no new crate. Parsing only, in ostena-rdp only.
+picky-asn1-der = { version = "=0.5.7", default-features = false }
+picky-krb = { version = "=0.12.4", default-features = false }
 url = { version = "2.5", default-features = false, features = ["std"] }
 # Test only: the server side of the sequence, for the test target.
 ironrdp-acceptor = { version = "=0.12.0", default-features = false }

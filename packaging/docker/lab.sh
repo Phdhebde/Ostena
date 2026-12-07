@@ -123,6 +123,11 @@ grant_signing_key = { file = "/etc/ostena/keys/grant.key" }
 [core.audit]
 signing_key = { file = "/etc/ostena/keys/audit.key" }
 
+[core.retention]   # durées de conservation (ADR-0033), obligatoires en production
+recordings_days = 180
+audit_days = 365
+sessions_days = 365
+
 [core.ssh]
 user_ca_key = { file = "/etc/ostena/keys/ssh-user-ca.key" }
 host_ca_key = { file = "/etc/ostena/keys/ssh-host-ca.key" }
