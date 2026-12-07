@@ -257,6 +257,21 @@ event_kinds! {
     /// A sealed session recording was served to the player of the portal
     /// (ADR-0023): granting, nothing is served without it.
     RecordingViewed => "recording.viewed",
+    /// A user asked for an access out of its window or out of any right
+    /// (ADR-0031, § 8): account, protocol, range, length and keyed hash of
+    /// the reason; at best.
+    AccessRequestCreated => "access_request.created",
+    /// A second account with the role `policy` approved a request: the
+    /// allowing rule created for its range (granting).
+    AccessRequestApproved => "access_request.approved",
+    /// A second account with the role `policy` denied a request, with a
+    /// reason; at best.
+    AccessRequestDenied => "access_request.denied",
+    /// A request was not decided within `core.approval.request_ttl_secs`,
+    /// or its range passed; at best.
+    AccessRequestExpired => "access_request.expired",
+    /// The requester withdrew a pending request; at best.
+    AccessRequestCancelled => "access_request.cancelled",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -501,6 +516,16 @@ pub mod field {
     pub const RDP_MODE: &str = "rdp_mode";
     /// The DNS name of an RDP target (ADR-0019).
     pub const RDP_TARGET_NAME: &str = "rdp_target_name";
+    /// An access request (ADR-0031, § 8).
+    pub const ACCESS_REQUEST: &str = "access_request";
+    /// Start of a validity range, Unix seconds.
+    pub const VALID_FROM: &str = "valid_from";
+    /// Length asked for an access, seconds.
+    pub const DURATION_SECS: &str = "duration_secs";
+    /// HMAC-SHA-256 of the reason of a request or of a decision, keyed by
+    /// the command key of the transcripts (ADR-0016); the reason itself
+    /// stays in the database.
+    pub const REASON_HMAC: &str = "reason_hmac";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -611,6 +636,10 @@ pub mod field {
         RDP_PORT,
         RDP_MODE,
         RDP_TARGET_NAME,
+        ACCESS_REQUEST,
+        VALID_FROM,
+        DURATION_SECS,
+        REASON_HMAC,
     ];
 }
 
@@ -780,7 +809,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 94);
+        assert_eq!(names.len(), 99);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
