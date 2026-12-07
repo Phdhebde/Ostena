@@ -151,7 +151,7 @@ Nouvelle crate `ostena-recorder`, prévue dans l'organisation du dépôt : évé
 ## Conséquences
 
 - Un transcript se vérifie avec `sha256sum` contre le hachage scellé dans la chaîne d'audit, ou par `ostena audit verify --transcripts`.
-- Le répertoire des transcripts grossit sans limite : sa rétention relève de l'exploitation. Depuis le jalon M2 (PR 11a, ADR-0012, « Stockage en ajout seul »), chaque transcript est en ajout seul pendant l'enregistrement et immuable une fois scellé (`core.audit.worm`, `REC-E006`, `CFG-P024`).
+- Le répertoire des transcripts grossissait sans limite ; depuis le jalon M3, les transcripts sont purgés à échéance de `core.retention.recordings_days`, scellés par `recording.purged` (ADR-0033). Depuis le jalon M2 (PR 11a, ADR-0012, « Stockage en ajout seul »), chaque transcript est en ajout seul pendant l'enregistrement et immuable une fois scellé (`core.audit.worm`, `REC-E006`, `CFG-P024`).
 - L'écriture du fichier se fait dans un écrivain dédié, par blocs ; un disque lent ralentit, par contre-pression, la seule session concernée, que l'agent coupe au bout de 15 s d'attente.
 - Les transcripts contiennent ce que la session a affiché, secrets compris, et la commande d'un `exec` en clair : ils sont aussi sensibles que la session elle-même.
 - Une panne du lien entre l'agent et le core plus longue que la grâce (60 s par défaut), ou pendant laquelle une session affiche plus d'1 Mio, coupe les sessions SSH en cours. C'est le prix de la traçabilité.
