@@ -2,16 +2,21 @@
 //! (ADR-0030, section 5).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Body, Bytes};
 use hyper::header::{self, HeaderName, HeaderValue};
 use hyper::{Method, Request, Response, Uri, Version};
-use ostena_scope::{Resolver, Scope};
+use hyper_util::rt::TokioIo;
+use ostena_scope::{Host, Resolver, Scope};
 
+use crate::body::{Counted, CountingIo, Metered};
+use crate::cookie::Jar;
 use crate::error::{Code, Denial, SpecError};
 use crate::headers::{self, check_provenance, is_safe, rewrite_request, rewrite_response};
+use crate::journal::{Journal, Kind, WebEvent, now_ms};
 use crate::site::{Mapping, SessionSpec};
 use crate::upstream::{BoxError, PooledBody, Upstream, UpstreamBody};
 
@@ -27,6 +32,17 @@ pub struct WebSession<R> {
     read_only: bool,
     scope: Arc<Scope<R>>,
     limits: crate::site::Limits,
+    jar: Jar,
+    journal: Arc<dyn Journal>,
+}
+
+/// What the journal needs to know about a request, gathered on the way.
+struct Trace {
+    started: Instant,
+    method: String,
+    path: String,
+    index: Option<usize>,
+    bytes_in: Arc<AtomicU64>,
 }
 
 impl<R> std::fmt::Debug for WebSession<R> {
@@ -40,13 +56,18 @@ impl<R> std::fmt::Debug for WebSession<R> {
 }
 
 impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
-    /// A session over `scope`, the scope control of the gateway group.
+    /// A session over `scope`, the scope control of the gateway group,
+    /// writing its `web-jsonl-v1` events to `journal`.
     ///
     /// # Errors
     ///
     /// [`SpecError`] if the description is invalid or a TLS configuration
     /// cannot be built.
-    pub fn new(spec: SessionSpec, scope: Arc<Scope<R>>) -> Result<Self, SpecError> {
+    pub fn new(
+        spec: SessionSpec,
+        scope: Arc<Scope<R>>,
+        journal: Arc<dyn Journal>,
+    ) -> Result<Self, SpecError> {
         spec.validate()?;
         let upstreams = spec
             .origins
@@ -68,7 +89,14 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
             read_only: spec.read_only,
             scope,
             limits: spec.limits,
+            jar: Jar::default(),
+            journal,
         })
+    }
+
+    /// The cookie jar of the session (kept on the bastion).
+    pub fn jar(&self) -> &Jar {
+        &self.jar
     }
 
     /// The translation tables of the session.
@@ -76,18 +104,22 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
         &self.mapping
     }
 
-    /// Serves one browser request. Never follows a redirect; every refusal
-    /// is answered with its code and logged (`web.request_denied`).
+    /// Serves one browser request. Never follows a redirect; every
+    /// request, relayed or refused, is journaled (`web-jsonl-v1`), and
+    /// every refusal is also logged (`web.request_denied`).
     pub async fn handle<B>(&self, req: Request<B>) -> Response<ProxyBody>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<BoxError>,
     {
-        let started = Instant::now();
-        let method = req.method().clone();
-        let path = req.uri().path().to_owned();
-        let index = self.route(&req).ok();
-        match self.forward(req).await {
+        let trace = Trace {
+            started: Instant::now(),
+            method: req.method().to_string(),
+            path: req.uri().path().to_owned(),
+            index: self.route(&req).ok(),
+            bytes_in: Arc::new(AtomicU64::new(0)),
+        };
+        match self.forward(req, &trace).await {
             Ok(resp) => resp,
             Err(denial) => {
                 tracing::warn!(
@@ -95,18 +127,48 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
                     session = %self.session_id,
                     code = denial.code.as_str(),
                     scope_code = denial.scope_code.unwrap_or(""),
-                    method = %method,
-                    path = %path,
-                    origin = %index
-                        .and_then(|i| self.mapping.origin(i))
-                        .map(ToString::to_string)
-                        .unwrap_or_default(),
+                    method = %trace.method,
+                    path = %trace.path,
+                    origin = %self.origin_name(trace.index),
                     reason = %denial.reason,
-                    duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 );
-                self.refusal(&denial, index)
+                let body = format!("{}\n", denial.code);
+                self.journal.record(&self.event(
+                    &trace,
+                    Kind::Denied,
+                    denial.code.status().as_u16(),
+                    body.len() as u64,
+                    Some(&denial),
+                ));
+                self.refusal(&denial, trace.index, body)
             }
         }
+    }
+
+    fn origin_name(&self, index: Option<usize>) -> String {
+        index
+            .and_then(|i| self.mapping.origin(i))
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    }
+
+    fn event(
+        &self,
+        trace: &Trace,
+        kind: Kind,
+        status: u16,
+        bytes_out: u64,
+        denial: Option<&Denial>,
+    ) -> WebEvent {
+        event(
+            &self.session_id,
+            self.origin_name(trace.index),
+            trace,
+            kind,
+            status,
+            bytes_out,
+            denial,
+        )
     }
 
     /// The origin index named by `Host`.
@@ -124,7 +186,11 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
             .ok_or_else(|| Denial::new(Code::UnknownHost, "hôte hors de la session"))
     }
 
-    async fn forward<B>(&self, req: Request<B>) -> Result<Response<ProxyBody>, Denial>
+    async fn forward<B>(
+        &self,
+        mut req: Request<B>,
+        trace: &Trace,
+    ) -> Result<Response<ProxyBody>, Denial>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<BoxError>,
@@ -143,28 +209,48 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
             return Err(Denial::new(Code::ReadOnly, "session en lecture seule"));
         }
         check_provenance(req.method(), req.headers(), &self.mapping)?;
-        if req.headers().contains_key(header::UPGRADE) {
-            return Err(Denial::new(
-                Code::WebSocket,
-                "mise à niveau de protocole non prise en charge",
-            ));
+        let websocket = is_websocket(&req)?;
+        if websocket && self.read_only {
+            return Err(Denial::new(Code::WebSocket, "WebSocket en lecture seule"));
         }
+        let client_upgrade = websocket.then(|| hyper::upgrade::on(&mut req));
 
         let (mut parts, body) = req.into_parts();
         rewrite_request(&mut parts.headers, &self.mapping, index)?;
+        let upstream = &self.upstreams[index];
+        let host = jar_host(upstream.origin().host());
         let path = parts
             .uri
             .path_and_query()
-            .map_or("/", hyper::http::uri::PathAndQuery::as_str);
+            .map_or("/", hyper::http::uri::PathAndQuery::as_str)
+            .to_owned();
+        let now = unix_secs();
+        if let Some(cookies) = self.jar.header(&host, parts.uri.path(), now) {
+            let value = HeaderValue::from_str(&cookies)
+                .map_err(|_| Denial::new(Code::BadRequest, "cookie invalide"))?;
+            parts.headers.insert(header::COOKIE, value);
+        }
+        if websocket {
+            parts
+                .headers
+                .insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+            parts
+                .headers
+                .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        }
+        let cookie_path = parts.uri.path().to_owned();
         parts.uri =
             Uri::try_from(path).map_err(|_| Denial::new(Code::BadRequest, "chemin invalide"))?;
         parts.version = Version::HTTP_11;
-        let body: UpstreamBody = body.map_err(Into::into).boxed_unsync();
+        let body: UpstreamBody = Counted::new(
+            body.map_err(Into::into).boxed_unsync(),
+            trace.bytes_in.clone(),
+        )
+        .boxed_unsync();
         let upstream_req = Request::from_parts(parts, body);
 
-        let upstream = &self.upstreams[index];
         let mut sender = upstream.sender(&self.scope).await?;
-        let resp = tokio::time::timeout(
+        let mut resp = tokio::time::timeout(
             self.limits.response_timeout,
             sender.send_request(upstream_req),
         )
@@ -172,22 +258,118 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
         .map_err(|_| Denial::new(Code::Upstream, "réponse hors délai"))?
         .map_err(|e| Denial::new(Code::Upstream, format!("{}: {e}", upstream.origin())))?;
 
-        let (mut parts, body) = resp.into_parts();
-        let rewrite = rewrite_response(&mut parts.headers, &self.mapping)?;
-        if rewrite.cookies > 0 {
-            tracing::debug!(
-                event = "web.cookies_withheld",
-                session = %self.session_id,
-                count = rewrite.cookies,
-            );
+        for value in resp.headers().get_all(header::SET_COOKIE) {
+            if let Ok(v) = value.to_str() {
+                self.jar.store(&host, &cookie_path, v, now);
+            }
         }
+        let upgraded = websocket && resp.status() == hyper::StatusCode::SWITCHING_PROTOCOLS;
+        let upstream_upgrade = upgraded.then(|| hyper::upgrade::on(&mut resp));
+        let (mut parts, body) = resp.into_parts();
+        rewrite_response(&mut parts.headers, &self.mapping)?;
         self.secure(&mut parts.headers, index);
+
+        if let (Some(client), Some(app)) = (client_upgrade, upstream_upgrade) {
+            parts
+                .headers
+                .insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+            parts
+                .headers
+                .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+            self.journal
+                .record(&self.event(trace, Kind::WsOpen, 101, 0, None));
+            self.relay(client, app, trace);
+            let empty = Full::new(Bytes::new())
+                .map_err(|never| match never {})
+                .boxed_unsync();
+            return Ok(Response::from_parts(parts, empty));
+        }
+
+        Ok(self.metered(parts, body, sender, index, trace))
+    }
+
+    /// The response for the browser, its body streamed and journaled once
+    /// it ends, its connection given back to the pool.
+    fn metered(
+        &self,
+        parts: hyper::http::response::Parts,
+        body: hyper::body::Incoming,
+        sender: hyper::client::conn::http1::SendRequest<UpstreamBody>,
+        index: usize,
+        trace: &Trace,
+    ) -> Response<ProxyBody> {
+        let upstream = &self.upstreams[index];
+        let status = parts.status.as_u16();
         let ended = body.is_end_stream();
         let mut pooled = PooledBody::new(body, sender, upstream);
         if ended {
             pooled.finish_now();
         }
-        Ok(Response::from_parts(parts, pooled.boxed_unsync()))
+        let journal = self.journal.clone();
+        let session = self.session_id.clone();
+        let origin = upstream.origin().to_string();
+        let trace = Trace {
+            started: trace.started,
+            method: trace.method.clone(),
+            path: trace.path.clone(),
+            index: Some(index),
+            bytes_in: trace.bytes_in.clone(),
+        };
+        let metered = Metered::new(
+            pooled.boxed_unsync(),
+            Box::new(move |bytes_out| {
+                journal.record(&event(
+                    &session,
+                    origin,
+                    &trace,
+                    Kind::Request,
+                    status,
+                    bytes_out,
+                    None,
+                ));
+            }),
+        );
+        Response::from_parts(parts, metered.boxed_unsync())
+    }
+
+    /// Copies the bytes of an accepted WebSocket both ways, without reading
+    /// its frames, then journals the volumes.
+    fn relay(
+        &self,
+        client: hyper::upgrade::OnUpgrade,
+        app: hyper::upgrade::OnUpgrade,
+        trace: &Trace,
+    ) {
+        let journal = self.journal.clone();
+        let session = self.session_id.clone();
+        let origin = self.origin_name(trace.index);
+        let trace = Trace {
+            started: trace.started,
+            method: trace.method.clone(),
+            path: trace.path.clone(),
+            index: trace.index,
+            bytes_in: Arc::new(AtomicU64::new(0)),
+        };
+        tokio::spawn(async move {
+            let received = Arc::new(AtomicU64::new(0));
+            if let (Ok(client), Ok(app)) = (client.await, app.await) {
+                let mut client = CountingIo::new(TokioIo::new(client), trace.bytes_in.clone());
+                let mut app = CountingIo::new(TokioIo::new(app), received.clone());
+                if let Err(e) = tokio::io::copy_bidirectional(&mut client, &mut app).await {
+                    tracing::debug!(event = "web.websocket_error", error = %e);
+                }
+            }
+            let received = received.load(Ordering::Relaxed);
+            journal.record(&event(
+                &session,
+                origin,
+                &trace,
+                Kind::WsClose,
+                101,
+                received,
+                None,
+            ));
+        });
     }
 
     fn secure(&self, headers: &mut hyper::HeaderMap, index: usize) {
@@ -200,8 +382,8 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
         }
     }
 
-    fn refusal(&self, denial: &Denial, index: Option<usize>) -> Response<ProxyBody> {
-        let body = Full::new(Bytes::from(format!("{}\n", denial.code)))
+    fn refusal(&self, denial: &Denial, index: Option<usize>, body: String) -> Response<ProxyBody> {
+        let body = Full::new(Bytes::from(body))
             .map_err(|never| match never {})
             .boxed_unsync();
         let mut resp = Response::new(body);
@@ -214,4 +396,67 @@ impl<R: Resolver + Send + Sync + 'static> WebSession<R> {
         self.secure(h, index.unwrap_or(0));
         resp
     }
+}
+
+fn event(
+    session: &str,
+    origin: String,
+    trace: &Trace,
+    kind: Kind,
+    status: u16,
+    bytes_out: u64,
+    denial: Option<&Denial>,
+) -> WebEvent {
+    WebEvent {
+        ts_ms: now_ms(),
+        session: session.to_owned(),
+        kind,
+        origin,
+        method: trace.method.clone(),
+        path: trace.path.clone(),
+        status,
+        bytes_in: trace.bytes_in.load(Ordering::Relaxed),
+        bytes_out,
+        duration_ms: u64::try_from(trace.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        code: denial.map(|d| d.code.as_str()),
+        scope_code: denial.and_then(|d| d.scope_code),
+    }
+}
+
+/// Whether the request asks for a WebSocket. Any other upgrade is refused.
+fn is_websocket<B>(req: &Request<B>) -> Result<bool, Denial> {
+    let Some(upgrade) = req.headers().get(header::UPGRADE) else {
+        return Ok(false);
+    };
+    let connection_upgrade = req
+        .headers()
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|t| t.trim().eq_ignore_ascii_case("upgrade"));
+    if upgrade.as_bytes().eq_ignore_ascii_case(b"websocket")
+        && connection_upgrade
+        && *req.method() == Method::GET
+        && req.headers().contains_key("sec-websocket-key")
+    {
+        Ok(true)
+    } else {
+        Err(Denial::new(
+            Code::WebSocket,
+            "mise à niveau autre qu'une WebSocket",
+        ))
+    }
+}
+
+/// The host as the cookie jar knows it.
+fn jar_host(host: &Host) -> String {
+    match host {
+        Host::Name(n) => n.as_str().to_owned(),
+        Host::Ip(ip) => ip.to_string(),
+    }
+}
+
+fn unix_secs() -> i64 {
+    i64::try_from(now_ms() / 1000).unwrap_or(i64::MAX)
 }

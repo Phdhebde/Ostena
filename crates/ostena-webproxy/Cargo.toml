@@ -28,6 +28,7 @@ hyper-util = { workspace = true, features = ["server", "http1", "service"] }
 ostena-common.workspace = true
 ostena-crypto = { workspace = true, features = ["testing"] }
 proptest.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

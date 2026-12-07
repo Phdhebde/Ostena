@@ -14,8 +14,12 @@
 //!   over the TLS profile of `ostena-crypto::tls::webapp` (SPKI pin or
 //!   PKI);
 //! - never follows a redirect: `Location` is translated to the public
-//!   origin or refused, and the cookies of the application never reach the
-//!   browser;
+//!   origin or refused;
+//! - keeps the cookies of the application in a bounded jar of the session
+//!   ([`cookie`]): they never reach the browser;
+//! - relays `WebSocket` connections byte for byte once the application accepted them;
+//! - journals every request without body nor header value
+//!   ([`journal`], `web-jsonl-v1`);
 //! - streams the bodies, without buffering or rewriting them, and imposes
 //!   its security headers on every response.
 //!
@@ -23,8 +27,11 @@
 
 #![forbid(unsafe_code)]
 
+mod body;
+pub mod cookie;
 mod error;
 pub mod headers;
+pub mod journal;
 mod proxy;
 pub mod site;
 mod upstream;
@@ -34,6 +41,7 @@ pub mod url;
 pub mod fuzz;
 
 pub use error::{Code, Denial, SpecError};
+pub use journal::{Journal, MemoryJournal, NoJournal, WebEvent};
 pub use ostena_crypto::tls::webapp::WebTrust;
 pub use proxy::{ProxyBody, WebSession};
 pub use site::{Limits, Mapping, OriginSpec, PublicSite, SessionSpec};

@@ -24,8 +24,10 @@ use ostena_scope::{
     CompiledPolicy, Hostname, LocalAddresses, ResolveError, Resolver, Scope, SharedLocalAddresses,
 };
 use ostena_webproxy::{
-    AppOrigin, Limits, OriginSpec, ProxyBody, PublicSite, SessionSpec, WebSession, WebTrust,
+    AppOrigin, Limits, MemoryJournal, OriginSpec, ProxyBody, PublicSite, SessionSpec, WebSession,
+    WebTrust,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
@@ -103,7 +105,7 @@ struct Seen {
 type AppBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
 
 async fn app(
-    req: Request<Incoming>,
+    mut req: Request<Incoming>,
     seen: Arc<Seen>,
     port: u16,
 ) -> Result<Response<AppBody>, Infallible> {
@@ -129,6 +131,30 @@ async fn app(
             .status(StatusCode::FOUND)
             .header("location", format!("https://{APP}:{port}/next?x=1"))
             .body(full(String::new())),
+        "/ws" => {
+            let key = req.headers()["sec-websocket-key"].as_bytes().to_vec();
+            let upgrade = hyper::upgrade::on(&mut req);
+            tokio::spawn(async move {
+                let mut io = TokioIo::new(upgrade.await.unwrap());
+                let mut buf = [0u8; 1024];
+                loop {
+                    let n = io.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 || io.write_all(&buf[..n]).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            Response::builder()
+                .status(StatusCode::SWITCHING_PROTOCOLS)
+                .header("connection", "Upgrade")
+                .header("upgrade", "websocket")
+                .header(
+                    "sec-websocket-accept",
+                    ostena_crypto::websocket::accept_key(&key),
+                )
+                .header("set-cookie", "ws=1")
+                .body(full(String::new()))
+        }
         "/upload" => {
             let n = req
                 .into_body()
@@ -190,6 +216,7 @@ async fn start_app() -> (u16, [u8; 32], Arc<Seen>) {
                 let svc = service_fn(move |req| app(req, seen.clone(), port));
                 let _ = hyper::server::conn::http1::Builder::new()
                     .serve_connection(TokioIo::new(tls), svc)
+                    .with_upgrades()
                     .await;
             });
         }
@@ -199,6 +226,7 @@ async fn start_app() -> (u16, [u8; 32], Arc<Seen>) {
 
 struct Fixture {
     session: WebSession<FakeResolver>,
+    journal: Arc<MemoryJournal>,
     resolver: FakeResolver,
     seen: Arc<Seen>,
     port: u16,
@@ -234,9 +262,11 @@ async fn fixture(
             max_idle_per_origin: max_idle,
         },
     };
-    let session = WebSession::new(spec, scope(port, resolver.clone())).unwrap();
+    let journal = Arc::new(MemoryJournal::default());
+    let session = WebSession::new(spec, scope(port, resolver.clone()), journal.clone()).unwrap();
     Fixture {
         session,
+        journal,
         resolver,
         seen,
         port,
@@ -516,17 +546,205 @@ fn bodies_are_streamed_both_ways() {
     });
 }
 
+fn journal(f: &Fixture) -> Vec<serde_json::Value> {
+    f.journal
+        .lines()
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
 #[test]
-fn protocol_upgrades_are_refused_for_now() {
+fn cookies_are_kept_in_the_jar_and_sent_to_the_application() {
     rt().block_on(async {
         let f = fixture(false, None, &[], 4).await;
-        let req = get("/ws", 0)
-            .header("connection", "upgrade")
-            .header("upgrade", "websocket")
+        let resp = f
+            .session
+            .handle(get("/login", 0).body(empty()).unwrap())
+            .await;
+        assert!(!resp.headers().contains_key("set-cookie"));
+        body(resp).await;
+        assert_eq!(f.session.jar().len(), 2);
+        let req = get("/next", 0)
+            .header("cookie", "SID=forged-by-the-browser")
             .body(empty())
             .unwrap();
         let resp = f.session.handle(req).await;
+        assert!(!resp.headers().contains_key("set-cookie"));
+        body(resp).await;
+        let seen = f.seen.last_headers.lock().unwrap().clone();
+        let cookies: Vec<&str> = seen
+            .iter()
+            .filter(|(k, _)| k == "cookie")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(cookies, ["SID=secret-session; theme=dark"]);
+    });
+}
+
+#[test]
+fn journal_has_one_line_per_request_without_values() {
+    rt().block_on(async {
+        let f = fixture(false, None, &[], 4).await;
+        let req = Request::post("/upload?token=secret")
+            .header("host", format!("{TOKEN}.{DOMAIN}"))
+            .header("cookie", "a=secret")
+            .body(Full::new(Bytes::from_static(b"12345")))
+            .unwrap();
+        body(f.session.handle(req).await).await;
+        body(
+            f.session
+                .handle(get("/redirect-loopback", 0).body(empty()).unwrap())
+                .await,
+        )
+        .await;
+        let lines = journal(&f);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let e = &lines[0];
+        assert_eq!(e["v"], "web-jsonl-v1");
+        assert_eq!(e["kind"], "request");
+        assert_eq!(e["session"], "s-1");
+        assert_eq!(e["method"], "POST");
+        assert_eq!(e["path"], "/upload");
+        assert_eq!(e["status"], 200);
+        assert_eq!(e["bytes_in"], 5);
+        assert_eq!(e["bytes_out"], 1);
+        assert_eq!(e["origin"], format!("https://{APP}:{}", f.port));
+        let e = &lines[1];
+        assert_eq!(e["kind"], "denied");
+        assert_eq!(e["code"], "WPX-E004");
+        assert_eq!(e["status"], 502);
+        let all = f.journal.lines().join("\n");
+        assert!(!all.contains("secret"), "{all}");
+    });
+}
+
+#[test]
+fn scope_refusals_carry_their_code() {
+    rt().block_on(async {
+        let f = fixture(false, None, &["meta.lan.example"], 4).await;
+        f.resolver
+            .set("meta.lan.example", Ipv4Addr::new(169, 254, 169, 254));
+        body(f.session.handle(get("/", 1).body(empty()).unwrap()).await).await;
+        let e = &journal(&f)[0];
+        assert_eq!(e["code"], "WPX-E005");
+        assert_eq!(e["scope_code"], "SCP-E011");
+    });
+}
+
+/// Serves the session over plain HTTP/1.1 on the loopback, as the agent
+/// would over a tunnel stream; returns its address.
+async fn front(session: Arc<WebSession<FakeResolver>>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let session = session.clone();
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let session = session.clone();
+                    async move { Ok::<_, Infallible>(session.handle(req).await) }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(tcp), svc)
+                    .with_upgrades()
+                    .await;
+            });
+        }
+    });
+    addr
+}
+
+async fn read_head(tcp: &mut tokio::net::TcpStream) -> String {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        assert_eq!(tcp.read(&mut byte).await.unwrap(), 1, "connection closed");
+        head.push(byte[0]);
+    }
+    String::from_utf8(head).unwrap().to_ascii_lowercase()
+}
+
+#[test]
+fn websocket_is_relayed() {
+    rt().block_on(async {
+        let f = fixture(false, None, &[], 4).await;
+        let journal = f.journal.clone();
+        let session = Arc::new(f.session);
+        let addr = front(session.clone()).await;
+        let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let key = "dGhlIHNhbXBsZSBub25jZQ==";
+        let origin = format!("https://{TOKEN}.{DOMAIN}");
+        tcp.write_all(
+            format!(
+                "GET /ws HTTP/1.1\r\nHost: {TOKEN}.{DOMAIN}\r\nOrigin: {origin}\r\n\
+                 Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                 Sec-WebSocket-Key: {key}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let head = read_head(&mut tcp).await;
+        assert!(head.starts_with("http/1.1 101"), "{head}");
+        assert!(
+            head.contains("sec-websocket-accept: s3pplmbitxaq9kygzzhzrbk+xoo="),
+            "{head}"
+        );
+        assert!(!head.contains("set-cookie"), "{head}");
+        assert_eq!(session.jar().len(), 1);
+        // Opaque bytes, echoed by the application through the relay.
+        tcp.write_all(b"\x81\x85masked-frame").await.unwrap();
+        let mut echo = [0u8; 14];
+        tcp.read_exact(&mut echo).await.unwrap();
+        assert_eq!(&echo, b"\x81\x85masked-frame");
+        // The application saw the translated Origin.
+        let seen = f.seen.last_headers.lock().unwrap().clone();
+        let origin_seen = seen.iter().find(|(k, _)| k == "origin").unwrap().1.clone();
+        assert_eq!(origin_seen, format!("https://{APP}:{}", f.port));
+        drop(tcp);
+        for _ in 0..100 {
+            if journal.lines().iter().any(|l| l.contains("ws_close")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let lines = journal.lines();
+        assert!(
+            lines.iter().any(|l| l.contains("\"kind\":\"ws_open\"")),
+            "{lines:?}"
+        );
+        let close: serde_json::Value =
+            serde_json::from_str(lines.iter().find(|l| l.contains("ws_close")).unwrap()).unwrap();
+        assert_eq!(close["bytes_in"], 14);
+        assert_eq!(close["bytes_out"], 14);
+    });
+}
+
+#[test]
+fn websocket_is_refused_in_read_only_and_other_upgrades_always() {
+    rt().block_on(async {
+        let f = fixture(true, None, &[], 4).await;
+        let ws = || {
+            get("/ws", 0)
+                .header("connection", "upgrade")
+                .header("upgrade", "websocket")
+                .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        };
+        let resp = f.session.handle(ws().body(empty()).unwrap()).await;
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
         assert_eq!(body(resp).await, "WPX-E009\n");
+        let f = fixture(false, None, &[], 4).await;
+        let h2c = get("/", 0)
+            .header("connection", "upgrade")
+            .header("upgrade", "h2c")
+            .body(empty())
+            .unwrap();
+        let resp = f.session.handle(h2c).await;
+        assert_eq!(body(resp).await, "WPX-E009\n");
+        assert_eq!(f.seen.requests.load(Ordering::SeqCst), 0);
     });
 }

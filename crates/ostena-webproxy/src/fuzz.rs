@@ -80,3 +80,27 @@ pub fn headers(data: &[u8]) {
         }
     }
 }
+
+/// `Set-Cookie` parsing, cookie dates and the jar on arbitrary input:
+/// lines stored for one host, then the header computed for two hosts.
+///
+/// Properties: the jar stays within its bounds, and never sends a cookie
+/// to a host outside the domain it was stored for.
+pub fn cookie(data: &[u8]) {
+    use crate::cookie::{Jar, MAX_COOKIES, MAX_JAR_BYTES, cookie_date, parse_set_cookie};
+    const NOW: i64 = 1_796_000_000;
+    let Ok(text) = std::str::from_utf8(data) else {
+        return;
+    };
+    let jar = Jar::default();
+    for line in text.lines().take(512) {
+        let _ = cookie_date(line);
+        let _ = parse_set_cookie(line, NOW);
+        jar.store("app.lan.example", "/ui/page", line, NOW);
+    }
+    assert!(jar.len() <= MAX_COOKIES);
+    assert!(jar.bytes() <= MAX_JAR_BYTES);
+    let _ = jar.header("app.lan.example", "/ui/page", NOW);
+    assert_eq!(jar.header("other.example", "/", NOW), None);
+    assert_eq!(jar.header("example", "/", NOW), None);
+}
