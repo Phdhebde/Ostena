@@ -89,6 +89,9 @@ pub const RESUME_MARGIN: Duration = Duration::from_secs(30);
 /// Domain of the keyed hash of a command: never the same input as another
 /// use of the key.
 const EXEC_DOMAIN: &[u8] = b"ostena/ssh-exec/v1\0";
+/// Domain of the keyed hash of the reason of an access request or of its
+/// decision (ADR-0031, § 8), apart from the commands.
+const REASON_DOMAIN: &[u8] = b"ostena/access-request-reason/v1\0";
 /// Domain of the identifier of the command key: a short keyed hash of a
 /// constant, which names the key without revealing it.
 const KEY_ID_DOMAIN: &[u8] = b"ostena/ssh-exec/key-id/v1\0";
@@ -386,6 +389,14 @@ impl Transcripts {
     /// The keyed hash of the command of `session`.
     pub fn command_tag(&self, session: Uuid, command: &[u8]) -> [u8; 32] {
         self.mac.tag(&[EXEC_DOMAIN, &session.to_bytes(), command])
+    }
+
+    /// The keyed hash of the reason of the access request `request` (or of
+    /// its decision), for the audit chain: the reason itself stays in the
+    /// database (ADR-0031, § 8).
+    pub fn reason_tag(&self, request: Uuid, reason: &str) -> [u8; 32] {
+        self.mac
+            .tag(&[REASON_DOMAIN, &request.to_bytes(), reason.as_bytes()])
     }
 
     /// The identifier of the command key (16 hexadecimal digits), kept with
