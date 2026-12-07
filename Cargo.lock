@@ -2396,6 +2396,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ostena-webproxy"
+version = "0.0.0"
+dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ostena-common",
+ "ostena-crypto",
+ "ostena-scope",
+ "proptest",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
 name = "ostena-ws"
 version = "0.0.0"
 dependencies = [
