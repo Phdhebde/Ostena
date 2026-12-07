@@ -74,6 +74,59 @@ pub struct AgentConfig {
     /// RDP sessions opened by the agent (ADR-0019); absent: no RDP.
     #[serde(default)]
     pub rdp: Option<AgentRdpConfig>,
+    /// Native RDP server of the agent, direct door `account#target`
+    /// (ADR-0028); absent: no listener (the default, never written by
+    /// `ostena agent setup`).
+    #[serde(default)]
+    pub rdp_native: Option<AgentRdpNativeConfig>,
+}
+
+/// Default bound of the native RDP connections not yet authenticated.
+pub const DEFAULT_RDP_NATIVE_MAX_UNAUTHENTICATED: u32 = 16;
+/// Default bound of the native RDP connections not yet authenticated from
+/// one source address.
+pub const DEFAULT_RDP_NATIVE_MAX_UNAUTHENTICATED_PER_SOURCE: u32 = 4;
+/// Default delay to authenticate on the native RDP listener, in seconds.
+pub const DEFAULT_RDP_NATIVE_LOGIN_GRACE_SECS: u64 = 30;
+
+const fn default_rdp_native_max_unauthenticated() -> u32 {
+    DEFAULT_RDP_NATIVE_MAX_UNAUTHENTICATED
+}
+const fn default_rdp_native_max_unauthenticated_per_source() -> u32 {
+    DEFAULT_RDP_NATIVE_MAX_UNAUTHENTICATED_PER_SOURCE
+}
+const fn default_rdp_native_login_grace() -> u64 {
+    DEFAULT_RDP_NATIVE_LOGIN_GRACE_SECS
+}
+
+/// `[agent.rdp_native]`: the native RDP server of the Windows agent, direct
+/// door `account#target` with the grant as password (ADR-0028). Its
+/// presence is an accepted deviation (NTLM on the client side, `CFG-P031`),
+/// logged at every start.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRdpNativeConfig {
+    /// Addresses to listen on, `ip:port`, on the interface of the
+    /// administration zone (at least one). An unspecified address
+    /// (`0.0.0.0`, `::`) is refused in production (`CFG-P029`).
+    pub listen: Vec<String>,
+    /// DNS names of the listener certificate, issued by the CA of the core
+    /// (at least one).
+    pub names: Vec<String>,
+    /// Connections not yet authenticated, 1 to 256.
+    #[serde(default = "default_rdp_native_max_unauthenticated")]
+    pub max_unauthenticated: u32,
+    /// Connections not yet authenticated from one source address, 1 to 256
+    /// (within `max_unauthenticated` anyway).
+    #[serde(default = "default_rdp_native_max_unauthenticated_per_source")]
+    pub max_unauthenticated_per_source: u32,
+    /// Delay to authenticate (TLS and CredSSP), 5 to 120 s.
+    #[serde(default = "default_rdp_native_login_grace")]
+    pub login_grace_secs: u64,
+    /// TLS 1.2 admitted for the workstations without TLS 1.3 (`CFG-P030`,
+    /// accepted deviation, logged at every start).
+    #[serde(default)]
+    pub tls12_clients: bool,
 }
 
 /// Default delay to establish an RDP session, in seconds.
@@ -679,6 +732,7 @@ pub(crate) fn consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
     ssh_consistency(agent, out);
     sessions_consistency(&agent.sessions, out);
     agent.rdp.iter().for_each(|rdp| rdp_consistency(rdp, out));
+    (agent.rdp_native.iter()).for_each(|native| rdp_native_consistency(agent, native, out));
     for (i, endpoint) in agent.infrastructure.iter().enumerate() {
         if endpoint.addresses.is_empty() {
             out.push(Violation::new(
@@ -771,8 +825,99 @@ fn rdp_consistency(rdp: &AgentRdpConfig, out: &mut Vec<Violation>) {
     }
 }
 
+/// Rules of `[agent.rdp_native]` (`CFG-V024`).
+fn rdp_native_consistency(
+    agent: &AgentConfig,
+    native: &AgentRdpNativeConfig,
+    out: &mut Vec<Violation>,
+) {
+    let mut refuse = |message: String| out.push(Violation::new(Code::AgentRdpNative, message));
+    if agent.rdp.is_none() {
+        refuse(
+            "agent.rdp_native exige [agent.rdp] : la session vers la cible est ouverte par le \
+             driver RDP de l'agent."
+                .into(),
+        );
+    }
+    if native.listen.is_empty() {
+        refuse(
+            "agent.rdp_native.listen est vide : au moins une adresse ip:port est requise.".into(),
+        );
+    }
+    for (i, address) in native.listen.iter().enumerate() {
+        if address.parse::<std::net::SocketAddr>().is_err() || address.ends_with(":0") {
+            refuse(format!(
+                "agent.rdp_native.listen[{i}] = « {address} » : attendu ipv4:port ou [ipv6]:port \
+                 (une adresse explicite de la zone d'administration, pas un nom)."
+            ));
+        }
+    }
+    if native.names.is_empty() {
+        refuse(
+            "agent.rdp_native.names est vide : au moins un nom DNS du certificat de l'écoute est \
+             requis."
+                .into(),
+        );
+    }
+    for (i, name) in native.names.iter().enumerate() {
+        if parse_host_port(&format!("{name}:1")).is_none()
+            || name.parse::<std::net::IpAddr>().is_ok()
+        {
+            refuse(format!(
+                "agent.rdp_native.names[{i}] = « {name} » : nom DNS attendu."
+            ));
+        }
+    }
+    let bounds: [(&str, u64, std::ops::RangeInclusive<u64>); 3] = [
+        (
+            "max_unauthenticated",
+            u64::from(native.max_unauthenticated),
+            1..=256,
+        ),
+        (
+            "max_unauthenticated_per_source",
+            u64::from(native.max_unauthenticated_per_source),
+            1..=256,
+        ),
+        ("login_grace_secs", native.login_grace_secs, 5..=120),
+    ];
+    for (field, value, range) in bounds {
+        if !range.contains(&value) {
+            refuse(format!(
+                "agent.rdp_native.{field} = {value} : attendu de {} à {}.",
+                range.start(),
+                range.end()
+            ));
+        }
+    }
+}
+
+/// Weakenings of the agent tolerated in production, logged at every start:
+/// the direct door of the native RDP server (`CFG-P031`) and TLS 1.2 on its
+/// listener (`CFG-P030`), accepted deviations of 2026-12-07 (ADR-0009,
+/// ADR-0028).
+pub(crate) fn tolerated(agent: &AgentConfig, out: &mut Vec<Violation>) {
+    let Some(native) = &agent.rdp_native else {
+        return;
+    };
+    out.push(Violation::new(
+        Code::RdpNativeDirect,
+        "agent.rdp_native : porte directe compte#cible ouverte ; NTLM côté client (MD4, \
+         HMAC-MD5, RC4) prouve la connaissance du grant à usage unique, écart accepté \
+         (ADR-0009, ADR-0028) ; chaque authentification est journalisée (rdp.native_ntlm).",
+    ));
+    if native.tls12_clients {
+        out.push(Violation::new(
+            Code::NativeTls12,
+            "agent.rdp_native.tls12_clients = true : TLS 1.2 admis sur l'écoute RDP native \
+             (ECDHE, AES-256-GCM, extended master secret), écart accepté (ADR-0009) ; chaque \
+             connexion en TLS 1.2 est journalisée.",
+        ));
+    }
+}
+
 /// Production refusals of the agent section that do not need the file
-/// system (`CFG-P007`, `CFG-P017`, `CFG-P028`).
+/// system (`CFG-P007`, `CFG-P017`, `CFG-P028`, `CFG-P029`).
 pub(crate) fn weakenings(agent: &AgentConfig, out: &mut Vec<Violation>) {
     if agent.tls_core_ca.is_none() {
         out.push(Violation::new(
@@ -799,6 +944,26 @@ pub(crate) fn weakenings(agent: &AgentConfig, out: &mut Vec<Violation>) {
              sont en clair sur le disque de l'agent ; en production, ils sont chiffrés (DPAPI \
              sous Windows, credential systemd lié au TPM sous Linux).",
         ));
+    }
+    for (i, address) in agent
+        .rdp_native
+        .iter()
+        .flat_map(|n| n.listen.iter())
+        .enumerate()
+    {
+        if address
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|a| a.ip().is_unspecified())
+        {
+            out.push(Violation::new(
+                Code::NativeListenUnspecified,
+                format!(
+                    "agent.rdp_native.listen[{i}] = « {address} » : une adresse non spécifiée \
+                     expose aussi l'écoute côté cibles ; nommez l'adresse de l'interface tournée \
+                     vers les postes d'administration."
+                ),
+            ));
+        }
     }
 }
 

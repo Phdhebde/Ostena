@@ -202,6 +202,7 @@ async fn recorded_session() -> (Vec<u8>, Vec<u8>) {
             },
             observer: Some(observer),
             clipboard: ClipboardPolicy::DENIED,
+            native: None,
         }),
     };
     let connection = driver()

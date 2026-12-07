@@ -50,6 +50,7 @@ use crate::cliprdr::{Clipboard, ClipboardCounters};
 use crate::egfx::Egfx;
 use crate::error::RdpError;
 use crate::pipeline::{GraphicsPipeline, Output, Relayed};
+use crate::server::output::{NativeOutput, Verdict};
 use crate::transport::{MAX_PDU, Transport};
 
 /// Error information codes that end a session normally ([MS-RDPBCGR]
@@ -213,6 +214,7 @@ pub struct Demux {
     responses: Vec<Vec<u8>>,
     graphics: Option<GraphicsPipeline>,
     bitmaps: Option<Bitmaps>,
+    native: Option<NativeOutput>,
     relay: Vec<Relayed>,
     copied: Vec<Copied>,
 }
@@ -262,6 +264,39 @@ impl SessionLoop {
         self.demux.bitmaps = Some(Bitmaps::new(
             self.result.desktop_size.width,
             self.result.desktop_size.height,
+        ));
+        self.browser = Some(link);
+        Ok(self)
+    }
+
+    /// The same loop relaying to a native client (ADR-0028 section 4): the
+    /// messages of the graphics channel as the target sent them, once
+    /// validated (none when the client refused the channel: `graphics`
+    /// false), and the fast-path output frames as they came, checked, for
+    /// a client keeping `pointer_cache` pointers.
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::Channel`] if the target did not join `drdynvc`.
+    pub fn with_native_graphics(
+        mut self,
+        egfx: Egfx,
+        link: BrowserLink,
+        graphics: bool,
+        pointer_cache: u16,
+    ) -> Result<Self, RdpError> {
+        self.demux.graphics = Some(
+            GraphicsPipeline::new(
+                self.result.user_channel_id,
+                &self.result.static_channels,
+                egfx,
+            )?
+            .native(graphics),
+        );
+        self.demux.native = Some(NativeOutput::new(
+            self.result.desktop_size.width,
+            self.result.desktop_size.height,
+            pointer_cache,
         ));
         self.browser = Some(link);
         Ok(self)
@@ -548,6 +583,7 @@ impl Demux {
             responses: Vec::new(),
             graphics: None,
             bitmaps: None,
+            native: None,
             relay: Vec::new(),
             copied: Vec::new(),
         }
@@ -557,6 +593,14 @@ impl Demux {
     #[must_use]
     pub fn with_graphics(mut self, pipeline: GraphicsPipeline) -> Self {
         self.graphics = Some(pipeline);
+        self
+    }
+
+    /// The same demultiplexer relaying the fast-path output to a native
+    /// client (fuzzing, tests).
+    #[must_use]
+    pub fn with_native_output(mut self, width: u16, height: u16, pointer_cache: u16) -> Self {
+        self.native = Some(NativeOutput::new(width, height, pointer_cache));
         self
     }
 
@@ -572,6 +616,24 @@ impl Demux {
     /// everything else counted and dropped.
     fn process_fast_path(&mut self, frame: &[u8]) -> Result<(), RdpError> {
         self.counters.fast_path += 1;
+        if let Some(native) = self.native.as_mut() {
+            let mut updates = Vec::new();
+            let verdict = native.check(frame, &mut updates)?;
+            if let Some(graphics) = self.graphics.as_mut() {
+                for update in &updates {
+                    graphics.egfx_mut().observe_bitmap(update)?;
+                }
+            }
+            if verdict == Verdict::Relay {
+                self.relay.push(Relayed {
+                    kind: GraphicsKind::Bitmap,
+                    data: frame.to_vec(),
+                    end_frames: Vec::new(),
+                    received: Instant::now(),
+                });
+            }
+            return Ok(());
+        }
         let Some(bitmaps) = self.bitmaps.as_mut() else {
             return Ok(());
         };

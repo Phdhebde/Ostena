@@ -25,6 +25,7 @@ ostena-radius = { path = "../crates/ostena-radius" }
 ostena-rdp = { path = "../crates/ostena-rdp" }
 ostena-web-client = { path = "../crates/ostena-web-client" }
 ostena-recorder = { path = "../crates/ostena-recorder" }
+ostena-rfb = { path = "../crates/ostena-rfb" }
 ostena-scope = { path = "../crates/ostena-scope" }
 ostena-ssh = { path = "../crates/ostena-ssh", default-features = false }
 ostena-tunnel = { path = "../crates/ostena-tunnel" }
@@ -376,6 +377,34 @@ bench = false
 [[bin]]
 name = "rfb_tight"
 path = "fuzz_targets/rfb_tight.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_x224"
+path = "fuzz_targets/rdp_server_x224.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_relay"
+path = "fuzz_targets/rdp_server_relay.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_mcs"
+path = "fuzz_targets/rdp_server_mcs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_credssp"
+path = "fuzz_targets/rdp_server_credssp.rs"
 test = false
 doc = false
 bench = false
