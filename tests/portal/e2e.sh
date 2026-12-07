@@ -198,10 +198,11 @@ sep=""
 for project in chromium firefox; do
   # 1 to 3: login page; 4 and 5: terminal; 6 to 11: catalogue, language,
   # keyboard, expiry, revocation and its administrator; 12: administration
-  # of the inventory; 13: security keys; 14: RDP desktop (portal.spec.ts,
-  # terminal.spec.ts, catalog.spec.ts, admin.spec.ts, keys.spec.ts,
-  # rdp.spec.ts).
-  for slot in $(seq 1 14); do
+  # of the inventory; 13: security keys; 14: RDP desktop; 15 and 16: access
+  # request and its approver (portal.spec.ts, terminal.spec.ts,
+  # catalog.spec.ts, admin.spec.ts, keys.spec.ts, rdp.spec.ts,
+  # approval.spec.ts).
+  for slot in $(seq 1 16); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -221,6 +222,8 @@ chmod 600 "$users"
 for project in chromium firefox; do
   core user role-grant "e2e-$project-11" admin > /dev/null
   core user role-grant "e2e-$project-12" admin > /dev/null
+  # The approver of the access requests (ADR-0031, § 8).
+  core user role-grant "e2e-$project-16" policy > /dev/null
 done
 
 # The terminal: an agent with [agent.ssh] (development mode, like the
@@ -332,6 +335,15 @@ EOF
   for project in chromium firefox; do
     core rule create --user "e2e-$project-14" --account 'E2E\adm@win-e2e' --protocol rdp \
       --days 1 --max-session-mins 30 > /dev/null
+  done
+  # A window closed now (an hour, six hours from now, UTC): the access is
+  # listed, refused, and asked for (approval.spec.ts).
+  closed_from="$(date -u -d '+6 hours' +%H)"
+  closed_to="$(printf '%02d' $((10#$closed_from + 1)))"
+  core schedule create e2e-closed --zone UTC --slot "*/$closed_from:00-$closed_to:00" > /dev/null
+  for project in chromium firefox; do
+    core rule create --user "e2e-$project-15" --account "$target_user@srv-e2e" --protocol ssh \
+      --days 1 --max-session-mins 30 --schedule e2e-closed > /dev/null
   done
   ssh_env=(OSTENA_E2E_SSH_RESOURCE=srv-e2e OSTENA_E2E_SSH_ACCOUNT="$target_user")
   rdp_env=(OSTENA_E2E_RDP_RESOURCE=win-e2e)
