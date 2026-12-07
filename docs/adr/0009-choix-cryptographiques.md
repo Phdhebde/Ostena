@@ -21,6 +21,7 @@
 - **Révision** : 2026-12-02, repli tuiles du portail (ADR-0019 section 5) : `ironrdp-graphics` admis dans le module WebAssembly du portail (`ostena-web-client`), à condition qu'aucun code cryptographique d'`ironrdp-pdu` n'atteigne le module, vérifié à chaque construction (amendement accepté, décision du responsable du projet, 2026-12-02)
 - **Révision** : 2026-12-07, RDP natif (ADR-0028, PR 8) : NTLM côté client pour la porte directe `compte#cible`, profil TLS des écouteurs natifs de l'agent Windows (groupes classiques en repli, TLS 1.2 en option), signature RSA des fichiers `.rdp` en repli (amendement accepté, décision du mainteneur du projet, 2026-12-07)
 - **Révision** : 2026-12-07, accès VNC (ADR-0029) : authentification VNC (DES) et Apple Remote Desktop (Diffie-Hellman, MD5, AES-128-ECB) vers les cibles, déclarées cible par cible, confinées à `ostena_crypto::legacy_vnc` ; VeNCrypt en TLS 1.3 au profil des cibles (accepté le 2026-12-07)
+- **Révision** : 2026-12-07, enregistrements chiffrés au repos (ADR-0035, PR R5a) : AES-256-GCM par morceaux à nonce dérivé du numéro de morceau, clé par enregistrement enveloppée en AES-256-GCM sous une clé dérivée (HKDF-SHA-256) d'une clé maîtresse du core, dans `ostena-crypto::recording`, sans écart
 
 ## Contexte
 
