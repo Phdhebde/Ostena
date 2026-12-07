@@ -274,6 +274,9 @@ export interface CatalogAccess {
   browser: boolean;
   max_session_secs: number;
   valid_until: number;
+  /** Granted by a rule whose window is closed now: no session (0 s), an
+   *  access request instead (ADR-0031). */
+  window_closed?: boolean;
 }
 
 /** One account of the catalogue. */
@@ -499,3 +502,96 @@ export const admin = {
   removeMember: (m: AccountGroupMember) =>
     change("DELETE", "/api/v1/admin/account-group-members", m),
 };
+
+/** Bounds of an access request (ADR-0031, § 8): the core refuses beyond. */
+export const REASON_MIN = 10;
+export const REASON_MAX = 500;
+export const DURATION_MIN = 900;
+export const DURATION_MAX = 43_200;
+
+/** Why an access was requested: a closed window, or no rule at all. */
+export type RequestBasis = "outside_window" | "no_rule";
+
+/** The state of an access request. */
+export type RequestState = "pending" | "approved" | "denied" | "expired" | "cancelled";
+
+/** An access request, as `POST /api/v1/access-requests` takes it. */
+export interface NewAccessRequest {
+  resource: string;
+  account: string;
+  protocol: Protocol;
+  /** Unix time of the start; absent, from the approval. */
+  starts_at?: number;
+  duration_secs: number;
+  reason: string;
+}
+
+/** An access request and its decision. */
+export interface AccessRequestItem {
+  id: string;
+  requester: string;
+  resource: string;
+  account: string;
+  protocol: Protocol;
+  functions: string[];
+  starts_at: number | null;
+  duration_secs: number;
+  reason: string;
+  basis: RequestBasis;
+  state: RequestState;
+  created_at: number;
+  expires_at: number;
+  decided_by: string | null;
+  decided_at: number | null;
+  decision_reason: string | null;
+  valid_from: number | null;
+  valid_until: number | null;
+}
+
+async function requestList(path: string, background: boolean): Promise<AccessRequestItem[]> {
+  const response = await call("GET", path, undefined, background);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return ((await response.json()) as { requests: AccessRequestItem[] }).requests;
+}
+
+/** The requests of the user, most recent first. `background` for the
+ *  polling of the notifications, which is not an activity. */
+export function accessRequests(background = false): Promise<AccessRequestItem[]> {
+  return requestList("/api/v1/access-requests", background);
+}
+
+/** The pending requests the user may decide (role policy), not its own. */
+export function approvals(background = false): Promise<AccessRequestItem[]> {
+  return requestList("/api/v1/approvals", background);
+}
+
+/** Asks for an access; its identifier. */
+export async function createAccessRequest(request: NewAccessRequest): Promise<string> {
+  const response = await call("POST", "/api/v1/access-requests", request);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return ((await response.json()) as { id: string }).id;
+}
+
+/** Cancels a pending request of the user. */
+export function cancelAccessRequest(id: string): Promise<void> {
+  return change("POST", `/api/v1/access-requests/${encodeURIComponent(id)}/cancel`, undefined);
+}
+
+/** Approves a request (a recent authentication, WEB-E007): the core adds a
+ *  temporary rule. */
+export function approveRequest(id: string, reason: string | null): Promise<void> {
+  return change(
+    "POST",
+    `/api/v1/approvals/${encodeURIComponent(id)}/approve`,
+    reason === null ? {} : { reason },
+  );
+}
+
+/** Denies a request, with a reason. */
+export function denyRequest(id: string, reason: string): Promise<void> {
+  return change("POST", `/api/v1/approvals/${encodeURIComponent(id)}/deny`, { reason });
+}
