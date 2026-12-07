@@ -2378,6 +2378,7 @@ dependencies = [
  "miniz_oxide",
  "ostena-common",
  "ostena-crypto",
+ "ostena-frame",
  "ostena-scope",
  "ostena-session",
  "proptest",
