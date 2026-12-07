@@ -2152,6 +2152,7 @@ dependencies = [
  "ostena-session",
  "ostena-ssh",
  "ostena-tunnel",
+ "ostena-webproxy",
  "serde",
  "serde_json",
  "thiserror",

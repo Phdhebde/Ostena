@@ -1,6 +1,7 @@
 //! The browser streams of the agent (ADR-0020, § 4): the SSH terminal of
 //! the portal when `[agent.ssh]` is configured, the RDP sessions when
-//! `[agent.rdp]` is ([`crate::web_rdp`]), nothing otherwise (`GTW-E006`
+//! `[agent.rdp]` is ([`crate::web_rdp`]), the web applications when
+//! `[agent.web]` is ([`crate::web_apps`]), nothing otherwise (`GTW-E006`
 //! once the grant is consumed).
 //!
 //! A terminal session is one of the agent's sessions, in the manager shared
@@ -141,6 +142,9 @@ pub(crate) struct Drivers {
     pub ssh: Option<WebSsh>,
     #[cfg(all(windows, feature = "rdp"))]
     pub rdp: Option<crate::web_rdp::WebRdp>,
+    /// The web applications (ADR-0030), when `[agent.web]` is configured.
+    #[cfg(feature = "web")]
+    pub web: Option<crate::web_apps::WebApps>,
 }
 
 impl BrowserDriver for Drivers {
@@ -149,6 +153,8 @@ impl BrowserDriver for Drivers {
             Protocol::Ssh => self.ssh.is_some(),
             #[cfg(all(windows, feature = "rdp"))]
             Protocol::Rdp => self.rdp.is_some(),
+            #[cfg(feature = "web")]
+            Protocol::Web => self.web.is_some(),
             _ => false,
         }
     }
@@ -162,6 +168,11 @@ impl BrowserDriver for Drivers {
             #[cfg(all(windows, feature = "rdp"))]
             Protocol::Rdp => match &self.rdp {
                 Some(rdp) => rdp.run(session, channel).await,
+                None => ended("protocole non servi dans le navigateur"),
+            },
+            #[cfg(feature = "web")]
+            Protocol::Web => match &self.web {
+                Some(web) => web.run(session, channel).await,
                 None => ended("protocole non servi dans le navigateur"),
             },
             _ => ended("protocole non servi dans le navigateur"),
