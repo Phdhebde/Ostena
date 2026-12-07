@@ -465,6 +465,8 @@ struct Shared {
     grant_requests: rate::Limiter,
     host_keys: rate::Limiter,
     stream_refusals: rate::Limiter,
+    /// The SSH banner of the agents: the information notice.
+    banner: String,
 }
 
 /// What the start of the core writes to the audit chain besides
@@ -476,6 +478,10 @@ pub struct StartInfo {
     pub waivers: Vec<(String, String)>,
     /// `[[audit.outputs]]`: the syslog collectors of the audit export.
     pub audit_outputs: Vec<Output>,
+    /// The information notice of `[core.notice]`, its files read
+    /// (the template by default): login page of the portal and banner of
+    /// the native SSH access.
+    pub notice: ostena_common::config::Notice,
 }
 
 /// What leaves the core besides the chain itself: the time-stamps of the
@@ -619,6 +625,7 @@ async fn start_login(
     shared: &Arc<Shared>,
     recorder: &Arc<Recorder>,
     identity: Option<Arc<crate::identity::Identity>>,
+    notice: &ostena_common::config::Notice,
 ) -> Result<(Option<LoginListener>, Option<WebListener>), CoreError> {
     let store = &shared.store;
     let Some(settings) = &config.login else {
@@ -688,7 +695,7 @@ async fn start_login(
     let listener = WebListener::bind(
         web.listen,
         tls,
-        WebSettings::from_config(web),
+        WebSettings::from_config(web).with_notice(notice),
         Arc::new(
             PgWebBackend::new(authenticator)
                 .with_access(web_access(shared))
@@ -814,6 +821,7 @@ impl RunningCore {
             grant_requests: rate::Limiter::new(rate::GRANT_REQUESTS),
             host_keys: rate::Limiter::new(rate::HOST_KEYS),
             stream_refusals: rate::Limiter::new(rate::STREAM_REFUSALS),
+            banner: info.notice.banner(),
         });
         write_granting(
             &shared.store,
@@ -825,7 +833,15 @@ impl RunningCore {
         )
         .await?;
         let identity = identity_of(keys, &shared.store, &recorder);
-        let (login, web) = start_login(config, keys, &shared, &recorder, identity.clone()).await?;
+        let (login, web) = start_login(
+            config,
+            keys,
+            &shared,
+            &recorder,
+            identity.clone(),
+            &info.notice,
+        )
+        .await?;
         // Tokens issued while the core was stopped.
         shared.enrollment.wake().await.map_err(startup)?;
         let notices = listen(shared.store.pool()).await?;
@@ -1163,6 +1179,12 @@ async fn push_on_connect(tunnel: &CoreTunnel, agent: Uuid, group: Uuid, shared: 
             tracing::warn!(event = "core.push_failed", agent = %agent, code = e.code(), "{e}");
         }
     }
+    // Before the SSH trust: the agent applies the pushes in order, so its
+    // SSH server has the banner once it has an identity.
+    let notice = CoreMessage::Notice {
+        banner: shared.banner.clone(),
+    };
+    send(tunnel, agent, &notice).await;
     push_ssh_trust(tunnel, agent, group, shared).await;
     if !repeat_revocations(tunnel, agent, shared).await {
         // Not lost: the replay retries until it can read them.
