@@ -1235,9 +1235,10 @@ fn core_section_defaults_are_safe() {
         (
             audit.head_interval_secs,
             audit.heartbeat_secs,
-            audit.head_max_records
+            audit.head_max_records,
+            audit.epoch_days
         ),
-        (60, 300, 1000)
+        (60, 300, 1000, 30)
     );
     assert_eq!(core.keys()[2].0, "core.audit.signing_key");
     assert_eq!(core.keys()[3].0, "core.grant_signing_key");
@@ -1379,12 +1380,12 @@ fn core_audit_section_is_required_and_strict() {
 fn v012_core_audit_bounds() {
     let ok = parse(&core_audit(
         "audit = { signing_key = { credential = \"a\" }, head_interval_secs = 3600, \
-         heartbeat_secs = 3600, head_max_records = 100000 }",
+         heartbeat_secs = 3600, head_max_records = 100000, epoch_days = 365 }",
     ));
     assert_eq!(core_codes(&ok), Vec::new());
     let ok = parse(&core_audit(
         "audit = { signing_key = { credential = \"a\" }, head_interval_secs = 1, \
-         heartbeat_secs = 86400, head_max_records = 1 }",
+         heartbeat_secs = 86400, head_max_records = 1, epoch_days = 1 }",
     ));
     assert_eq!(core_codes(&ok), Vec::new());
     for audit in [
@@ -1394,6 +1395,8 @@ fn v012_core_audit_bounds() {
         "heartbeat_secs = 86401",
         "head_max_records = 0",
         "head_max_records = 100001",
+        "epoch_days = 0",
+        "epoch_days = 366",
     ] {
         let c = parse(&core_audit(&format!(
             "audit = {{ signing_key = {{ credential = \"a\" }}, {audit} }}"
