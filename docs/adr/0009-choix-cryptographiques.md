@@ -19,7 +19,7 @@
 - **Révision** : 2026-11-30, assertions des fournisseurs d'identité et des authentificateurs (ADR-0021, PR 15) : vérification RSA (RS256, PS256) admise fournisseur par fournisseur, ES256 par défaut ; EdDSA non retenu (amendement accepté, décision du responsable du projet, 2026-11-30)
 - **Révision** : 2026-11-30, WebAuthn second facteur (ADR-0021, PR 15, partie 4) : assertions ES256, et RS256 sous `core.web.webauthn_rs256` (`CFG-P025`) ; décodeur CBOR strict dans `ostena-authn`, signatures vérifiées par `ostena-crypto::assertion`, sans nouvel algorithme
 - **Révision** : 2026-12-02, repli tuiles du portail (ADR-0019 section 5) : `ironrdp-graphics` admis dans le module WebAssembly du portail (`ostena-web-client`), à condition qu'aucun code cryptographique d'`ironrdp-pdu` n'atteigne le module, vérifié à chaque construction (amendement accepté, décision du responsable du projet, 2026-12-02)
-- **Révision** : 2026-12-07, accès VNC (ADR-0029) : authentification VNC (DES) et Apple Remote Desktop (Diffie-Hellman, MD5, AES-128-ECB) vers les cibles, déclarées cible par cible, confinées à `ostena_crypto::legacy_vnc` ; VeNCrypt en TLS 1.3 au profil des cibles (**proposé : en attente de la décision du mainteneur du projet**)
+- **Révision** : 2026-12-07, accès VNC (ADR-0029) : authentification VNC (DES) et Apple Remote Desktop (Diffie-Hellman, MD5, AES-128-ECB) vers les cibles, déclarées cible par cible, confinées à `ostena_crypto::legacy_vnc` ; VeNCrypt en TLS 1.3 au profil des cibles (accepté le 2026-12-07)
 
 ## Contexte
 
@@ -373,7 +373,7 @@ La fonctionnalité `tls12` de rustls est activée **dans `ostena-crypto` seuleme
 
 #### VNC : authentifications héritées vers les cibles (amendement du 2026-12-07, proposé)
 
-- **Statut** : **Proposé : en attente de la décision du mainteneur du projet.** Le code de la PR 2 du jalon M3 suit la recommandation ci-dessous ; une autre décision le ferait retirer ou restreindre.
+- **Statut** : Accepté par le mainteneur du projet le 2026-12-07 (recommandation ci-dessous retenue).
 - **Portée** : le driver VNC de l'agent (`ostena-rfb`, ADR-0029), segment agent-cible seulement.
 
 **L'écart.** Beaucoup de cibles VNC ne proposent que des authentifications hors de la liste figée :

@@ -1,6 +1,6 @@
 # ADR-0029 : Accès VNC
 
-- **Statut** : Proposé. L'écart cryptographique des authentifications héritées (section 4) est **proposé : en attente de la décision du mainteneur du projet** ; le code suit la recommandation décrite, qu'une autre décision ferait retirer ou restreindre. Mise en œuvre : sections 1 à 7 (PR 2, crate `ostena-rfb`) ; sections 8 à 10 décrites ici, mises en œuvre par la PR 6 (`m3/vnc-native-web`).
+- **Statut** : Accepté. L'écart cryptographique des authentifications héritées (section 4) est accepté par le mainteneur du projet le 2026-12-07 (admis, confinés et journalisés). Mise en œuvre : sections 1 à 7 (PR 2, crate `ostena-rfb`) ; sections 8 à 10 décrites ici, mises en œuvre par la PR 6 (`m3/vnc-native-web`).
 - **Date** : 2026-12-07
 
 ## Contexte
