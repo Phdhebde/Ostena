@@ -128,3 +128,74 @@ fn the_saml_signing_key_has_one_use() {
         "{error}"
     );
 }
+
+/// The master key of the recordings (ADR-0035): loaded with `[ssh]`,
+/// never the command key nor another master key; without it, recordings
+/// stay in clear (refused in production by the configuration, `CFG-P035`).
+#[test]
+fn the_recording_key_has_one_use() {
+    let dir = Dir(std::env::temp_dir().join(format!("ostena-core-rec-key-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    std::fs::create_dir_all(&dir.0).unwrap();
+    files(&dir.0);
+    write_key(
+        &dir.0.join("ssh-user.key"),
+        &SigningKey::generate().unwrap().1,
+    );
+    write_key(
+        &dir.0.join("ssh-host.key"),
+        &SigningKey::generate().unwrap().1,
+    );
+    let random = |name: &str| {
+        let bytes: [u8; 32] = ostena_crypto::rand::array().unwrap();
+        std::fs::write(dir.0.join(name), bytes).unwrap();
+        bytes
+    };
+    let mac = random("mac.key");
+    random("recording.key");
+    random("recording-old.key");
+    let d = dir.0.display();
+    let ssh = |extra: &str| {
+        config_with(
+            &dir.0,
+            &format!(
+                "[ssh]\nuser_ca_key = {{ file = '{d}/ssh-user.key' }}\n\
+                 host_ca_key = {{ file = '{d}/ssh-host.key' }}\n\
+                 transcripts_dir = '{d}/transcripts'\n\
+                 command_mac_key = {{ file = '{d}/mac.key' }}\n{extra}"
+            ),
+        )
+    };
+    // Without it: in clear.
+    let keys = Keys::load(&ssh(""), None).unwrap();
+    assert_eq!(keys.transcripts.unwrap().recording_kid(), None);
+    let with = ssh(&format!(
+        "recording_key = {{ file = '{d}/recording.key' }}\n\
+         recording_previous_keys = [{{ file = '{d}/recording-old.key' }}]\n"
+    ));
+    let keys = Keys::load(&with, None).unwrap();
+    let kid = keys
+        .transcripts
+        .unwrap()
+        .recording_kid()
+        .unwrap()
+        .to_owned();
+    assert_eq!(kid.len(), 16);
+    // The command key copied as the master key, a former key equal to the
+    // current one, a key of the wrong size: refused.
+    std::fs::write(dir.0.join("recording.key"), mac).unwrap();
+    let error = Keys::load(&with, None).unwrap_err().to_string();
+    assert!(
+        error.contains("core.ssh.recording_key") && error.contains("core.ssh.command_mac_key"),
+        "{error}"
+    );
+    let current = random("recording.key");
+    std::fs::write(dir.0.join("recording-old.key"), current).unwrap();
+    let error = Keys::load(&with, None).unwrap_err().to_string();
+    assert!(
+        error.contains("core.ssh.recording_previous_keys"),
+        "{error}"
+    );
+    std::fs::write(dir.0.join("recording-old.key"), [7u8; 16]).unwrap();
+    assert!(Keys::load(&with, None).is_err());
+}
