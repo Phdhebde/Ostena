@@ -9,6 +9,7 @@ use ostena_crypto::tls::target::{TargetCheck, is_pin_mismatch};
 use ostena_crypto::tls::{
     ClientConfig, ClientConnection, Connection, ServerConfig, ServerConnection, ServerName,
 };
+use tokio::io::DuplexStream;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
@@ -25,7 +26,7 @@ const CHUNK: usize = 16 * 1024;
 /// ([`Transport::start_tls`]) or the server side of a native listener
 /// ([`Transport::accept_tls`]).
 pub struct Transport {
-    tcp: TcpStream,
+    tcp: Io,
     tls: Option<Connection>,
     /// Plain bytes received and not consumed yet.
     pending: Vec<u8>,
@@ -75,6 +76,54 @@ fn drain_plain(
     }
 }
 
+/// The connection under TLS: TCP, or the in-memory connection the RD
+/// Gateway of the agent hands to the native server (ADR-0028: the inner
+/// connection never goes back through a socket).
+enum Io {
+    Tcp(TcpStream),
+    Memory {
+        stream: DuplexStream,
+        peer: std::net::SocketAddr,
+    },
+}
+
+impl Io {
+    async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Tcp(tcp) => tcp.read(buf).await,
+            Self::Memory { stream, .. } => stream.read(buf).await,
+        }
+    }
+
+    async fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Tcp(tcp) => tcp.write_all(data).await,
+            Self::Memory { stream, .. } => stream.write_all(data).await,
+        }
+    }
+
+    async fn shutdown(&mut self) -> io::Result<()> {
+        match self {
+            Self::Tcp(tcp) => tcp.shutdown().await,
+            Self::Memory { stream, .. } => stream.shutdown().await,
+        }
+    }
+
+    fn local_addr(&self) -> Option<std::net::SocketAddr> {
+        match self {
+            Self::Tcp(tcp) => tcp.local_addr().ok(),
+            Self::Memory { .. } => None,
+        }
+    }
+
+    fn peer_addr(&self) -> Option<std::net::SocketAddr> {
+        match self {
+            Self::Tcp(tcp) => tcp.peer_addr().ok(),
+            Self::Memory { peer, .. } => Some(*peer),
+        }
+    }
+}
+
 fn io_error(e: &io::Error) -> RdpError {
     RdpError::Unreachable(e.kind().to_string())
 }
@@ -83,6 +132,16 @@ impl Transport {
     /// Wraps a connected TCP stream.
     pub fn new(tcp: TcpStream) -> Self {
         let _ = tcp.set_nodelay(true);
+        Self::with(Io::Tcp(tcp))
+    }
+
+    /// Wraps an in-memory connection: the inner connection of a channel
+    /// of the RD Gateway, whose client is at `peer` (ADR-0028).
+    pub fn memory(stream: DuplexStream, peer: std::net::SocketAddr) -> Self {
+        Self::with(Io::Memory { stream, peer })
+    }
+
+    fn with(tcp: Io) -> Self {
         Self {
             tcp,
             tls: None,
@@ -94,7 +153,7 @@ impl Transport {
 
     /// The local address of the connection (Client Info PDU).
     pub fn local_addr(&self) -> Option<std::net::SocketAddr> {
-        self.tcp.local_addr().ok()
+        self.tcp.local_addr()
     }
 
     /// Bytes received since the last call (Auto-Detect bandwidth).
@@ -337,7 +396,7 @@ impl Transport {
 
     /// The peer address of the connection (a native client).
     pub fn peer_addr(&self) -> Option<std::net::SocketAddr> {
-        self.tcp.peer_addr().ok()
+        self.tcp.peer_addr()
     }
 
     /// Sends the TLS close notification and shuts the socket down.

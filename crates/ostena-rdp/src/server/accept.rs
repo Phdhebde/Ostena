@@ -14,6 +14,10 @@
 //!    redirection cookie or a redirected session is refused (`RDP-E031`).
 //!    Multitransport is never offered.
 //!
+//! The inner connection of an RD Gateway channel ([`accept_inner`]) is
+//! accepted in memory with TLS alone (`PROTOCOL_SSL`): the grant was
+//! verified by the tunnel, there is no CredSSP.
+//!
 //! Every step up to the verified grant is bounded by the login delay
 //! (`RDP-E034`); the slot of the connection not yet authenticated is given
 //! back once the grant is verified.
@@ -552,6 +556,146 @@ pub async fn accept<C: GrantCheck>(
     })
 }
 
+/// Checks the X.224 Connection Request of the inner connection of an RD
+/// Gateway channel (ADR-0028 section 2): TLS alone (`PROTOCOL_SSL`), the
+/// user being that of the tunnel; Restricted Admin, Remote Credential
+/// Guard and a routing token are refused as on the direct door.
+///
+/// # Errors
+///
+/// `RDP-E031`, `RDP-E027` without TLS (standard RDP security), `RDP-E012`
+/// if it does not decode.
+pub fn check_inner_request(pdu: &[u8]) -> Result<Requested, RdpError> {
+    let X224(request) = decode::<X224<ConnectionRequest>>(pdu)
+        .map_err(|e| RdpError::Protocol(format!("X.224 du client : {e}")))?;
+    if request
+        .flags
+        .contains(RequestFlags::RESTRICTED_ADMIN_MODE_REQUIRED)
+    {
+        return Err(RdpError::NativeMode("Restricted Admin".into()));
+    }
+    if request
+        .flags
+        .contains(RequestFlags::REDIRECTED_AUTHENTICATION_MODE_REQUIRED)
+    {
+        return Err(RdpError::NativeMode("Remote Credential Guard".into()));
+    }
+    if matches!(request.nego_data, Some(NegoRequestData::RoutingToken(_))) {
+        return Err(RdpError::NativeMode(
+            "jeton de routage (redirection)".into(),
+        ));
+    }
+    if !request.protocol.contains(SecurityProtocol::SSL) {
+        return Err(RdpError::NativeRefused(format!(
+            "TLS seule attendue sur un canal de la passerelle, le client propose 0x{:x}",
+            request.protocol.bits()
+        )));
+    }
+    Ok(Requested {
+        protocols: request.protocol,
+    })
+}
+
+/// X.224 and TLS of the inner connection.
+async fn inner_tls(
+    transport: &mut Transport,
+    acceptor: &mut Acceptor,
+    settings: &ListenerSettings,
+) -> Result<(), RdpError> {
+    let mut buf = WriteBuf::new();
+    let request = read_pdu(transport, MAX_PDU, |b| {
+        X224_HINT
+            .find_size(b)
+            .map(|found| found.map(|(_, size)| size))
+            .map_err(|e| RdpError::Protocol(format!("X.224 du client : {e}")))
+    })
+    .await?;
+    let checked = check_inner_request(&request);
+    acceptor
+        .step(&request, None, &mut buf)
+        .map_err(|e| step_error(&e))?;
+    buf.clear();
+    let confirm = acceptor.step_no_input(&mut buf);
+    checked?;
+    confirm.map_err(|e| step_error(&e))?;
+    match decode::<X224<ConnectionConfirm>>(buf.filled()) {
+        Ok(X224(ConnectionConfirm::Response { protocol, .. }))
+            if protocol == SecurityProtocol::SSL => {}
+        _ => return Err(RdpError::NativeRefused("TLS seule non négociée".into())),
+    }
+    transport.write_all(buf.filled()).await?;
+    if acceptor.reached_security_upgrade().is_none() {
+        return Err(RdpError::NativeRefused("TLS seule non négociée".into()));
+    }
+    transport.accept_tls(settings.tls.clone()).await?;
+    acceptor.mark_security_upgrade_as_done();
+    if acceptor.should_perform_credssp() {
+        return Err(RdpError::NativeRefused(
+            "CredSSP sur un canal de la passerelle".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Accepts the inner connection of an authenticated RD Gateway channel
+/// (ADR-0028 section 2), in memory: X.224 with TLS alone, TLS on the
+/// listener profile, then the connection sequence. The grant was verified
+/// by the tunnel: `login` and `verified` are those of the tunnel, `rights`
+/// choose the static channels as on the direct door. Never reachable from
+/// the listener of the direct door.
+///
+/// # Errors
+///
+/// `RDP-E027` (no TLS), `RDP-E031`, `RDP-E034` (delay of the TLS),
+/// `RDP-E004` (TLS), `RDP-E012` (sequence), `RDP-E002` (the client left).
+pub async fn accept_inner<V: Send>(
+    mut transport: Transport,
+    settings: &ListenerSettings,
+    login: DirectLogin,
+    verified: V,
+    rights: Rights,
+) -> Result<Accepted<V>, RdpError> {
+    let peer = transport
+        .peer_addr()
+        .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0)));
+    let mut acceptor = inner_acceptor();
+    tokio::time::timeout(
+        settings.login_grace,
+        inner_tls(&mut transport, &mut acceptor, settings),
+    )
+    .await
+    .map_err(|_| RdpError::NativeLimited("délai de la connexion intérieure dépassé".into()))??;
+    declare_granted(&mut acceptor, rights);
+    let (result, client) =
+        tokio::time::timeout(SEQUENCE_TIMEOUT, sequence(&mut transport, &mut acceptor))
+            .await
+            .map_err(|_| RdpError::Timeout)??;
+    check_result(&result)?;
+    log_refused_channels(&client, &result, peer);
+    let tls_version = transport.tls_version().unwrap_or_default();
+    Ok(Accepted {
+        transport,
+        result,
+        login,
+        verified,
+        protocol: SecurityProtocol::SSL,
+        tls_version,
+        client,
+        peer,
+        credssp_rounds: 0,
+    })
+}
+
+/// The acceptor of an inner connection: TLS alone.
+fn inner_acceptor() -> Acceptor {
+    let mut acceptor = Acceptor::new(SecurityProtocol::SSL, DEFAULT_DESKTOP, capabilities(), None);
+    acceptor.set_honor_client_desktop_size(Some(MAX_DESKTOP));
+    if let Ok(drdynvc) = Declared::new(DRDYNVC) {
+        acceptor.attach_dynamic_static_channel(drdynvc);
+    }
+    acceptor
+}
+
 /// A fresh acceptor of the native server: NLA only, the client desktop
 /// size honoured, `drdynvc` declared; multitransport never offered.
 #[doc(hidden)]
@@ -673,6 +817,39 @@ mod tests {
                 .unwrap_err()
                 .code(),
             "RDP-E012"
+        );
+    }
+
+    #[test]
+    fn inner_x224_requests() {
+        let ssl = SecurityProtocol::SSL;
+        assert!(check_inner_request(&request(RequestFlags::empty(), ssl, None)).is_ok());
+        assert!(
+            check_inner_request(&request(
+                RequestFlags::empty(),
+                ssl | SecurityProtocol::HYBRID,
+                None
+            ))
+            .is_ok()
+        );
+        for protocol in [SecurityProtocol::empty(), SecurityProtocol::HYBRID] {
+            let e =
+                check_inner_request(&request(RequestFlags::empty(), protocol, None)).unwrap_err();
+            assert_eq!(e.code(), "RDP-E027");
+        }
+        for flags in [
+            RequestFlags::RESTRICTED_ADMIN_MODE_REQUIRED,
+            RequestFlags::REDIRECTED_AUTHENTICATION_MODE_REQUIRED,
+        ] {
+            let e = check_inner_request(&request(flags, ssl, None)).unwrap_err();
+            assert_eq!(e.code(), "RDP-E031");
+        }
+        let token = Some(NegoRequestData::routing_token("tsv://x".into()));
+        assert_eq!(
+            check_inner_request(&request(RequestFlags::empty(), ssl, token))
+                .unwrap_err()
+                .code(),
+            "RDP-E031"
         );
     }
 
