@@ -192,11 +192,14 @@ pub enum Code {
     /// Core: the `.rdp` files are signed with RSA; an accepted fallback
     /// (ADR-0009, 2026-12-07), logged at every start and never refused.
     RdpFilesRsa,
+    /// Agent: invalid `[agent.rd_gateway]` (address, name, bound, no
+    /// `[agent.rdp]`, address of another native listener).
+    AgentRdGateway,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 64] = [
+    pub const ALL: [Self; 65] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -261,6 +264,7 @@ impl Code {
         Self::VncNativeUnrecorded,
         Self::RdpFilesUnsigned,
         Self::RdpFilesRsa,
+        Self::AgentRdGateway,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -330,6 +334,7 @@ impl Code {
             Self::VncNativeUnrecorded => "CFG-P036",
             Self::RdpFilesUnsigned => "CFG-P032",
             Self::RdpFilesRsa => "CFG-P033",
+            Self::AgentRdGateway => "CFG-V027",
         }
     }
 

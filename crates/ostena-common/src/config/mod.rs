@@ -32,9 +32,9 @@ pub use self::core::{
     TimestampingConfig, TotpAlgorithmSetting, WormSetting, is_apps_domain, is_web_origin,
 };
 pub use agent::{
-    AgentConfig, AgentRdpConfig, AgentSessionsConfig, AgentSshConfig, AgentVncConfig,
-    AgentVncNativeConfig, AgentWebConfig, InfrastructureEndpoint, RdpKerberosRealm, SecretStorage,
-    SessionBounds, SshPaths, TunnelTransport,
+    AgentConfig, AgentRdGatewayConfig, AgentRdpConfig, AgentSessionsConfig, AgentSshConfig,
+    AgentVncConfig, AgentVncNativeConfig, AgentWebConfig, InfrastructureEndpoint, RdpKerberosRealm,
+    SecretStorage, SessionBounds, SshPaths, TunnelTransport,
 };
 pub use identity::{
     ASSERTION_ALGORITHMS, ClaimGroupRule, CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion,

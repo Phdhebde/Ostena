@@ -90,6 +90,10 @@ pub struct AgentConfig {
     /// listener (the default, never written by `ostena agent setup`).
     #[serde(default)]
     pub vnc_native: Option<AgentVncNativeConfig>,
+    /// RD Gateway of the Windows agent (ADR-0028, door 3); absent: no
+    /// listener (the default, never written by `ostena agent setup`).
+    #[serde(default)]
+    pub rd_gateway: Option<AgentRdGatewayConfig>,
 }
 
 /// `[agent.web]`: the isolated proxy of the web applications (ADR-0030).
@@ -145,6 +149,62 @@ pub struct AgentRdpNativeConfig {
     /// Delay to authenticate (TLS and CredSSP), 5 to 120 s.
     #[serde(default = "default_rdp_native_login_grace")]
     pub login_grace_secs: u64,
+    /// TLS 1.2 admitted for the workstations without TLS 1.3 (`CFG-P030`,
+    /// accepted deviation, logged at every start).
+    #[serde(default)]
+    pub tls12_clients: bool,
+}
+
+/// Default bound of the connections of the HTTP transport of the RD
+/// Gateway waiting for their other half.
+pub const DEFAULT_RD_GATEWAY_MAX_PARKED: u32 = 16;
+
+const fn default_true() -> bool {
+    true
+}
+const fn default_rd_gateway_max_parked() -> u32 {
+    DEFAULT_RD_GATEWAY_MAX_PARKED
+}
+
+/// `[agent.rd_gateway]`: the RD Gateway of the Windows agent ([MS-TSGU],
+/// ADR-0028, door 3). The grant of the portal comes as the PAA cookie of a
+/// `.rdp` file (`gatewayaccesstoken`), or as the HTTP Basic password with
+/// `basic = true`; the channel goes to the native RDP server of the agent,
+/// in memory, never to the host the client names.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRdGatewayConfig {
+    /// Addresses to listen on, `ip:port`, on the interface of the
+    /// administration zone (at least one). An unspecified address
+    /// (`0.0.0.0`, `::`) is refused in production (`CFG-P029`).
+    pub listen: Vec<String>,
+    /// DNS names of the listener certificate, issued by the listener
+    /// authority of the core (at least one); shared with the other native
+    /// listeners. The first one is the `gatewayhostname` of the `.rdp`
+    /// files when the core names no other.
+    pub names: Vec<String>,
+    /// The WebSocket transport (true by default).
+    #[serde(default = "default_true")]
+    pub websocket: bool,
+    /// The grant as the HTTP Basic password (false by default: the PAA
+    /// cookie of the `.rdp` file only).
+    #[serde(default)]
+    pub basic: bool,
+    /// Connections not yet authenticated, 1 to 256.
+    #[serde(default = "default_rdp_native_max_unauthenticated")]
+    pub max_unauthenticated: u32,
+    /// Connections not yet authenticated from one source address, 1 to 256
+    /// (within `max_unauthenticated` anyway).
+    #[serde(default = "default_rdp_native_max_unauthenticated_per_source")]
+    pub max_unauthenticated_per_source: u32,
+    /// Delay from the connection to the open channel, then for the TLS of
+    /// the inner connection, 5 to 120 s.
+    #[serde(default = "default_rdp_native_login_grace")]
+    pub login_grace_secs: u64,
+    /// Connections of the HTTP transport waiting for their other half, 1 to
+    /// 256.
+    #[serde(default = "default_rd_gateway_max_parked")]
+    pub max_parked: u32,
     /// TLS 1.2 admitted for the workstations without TLS 1.3 (`CFG-P030`,
     /// accepted deviation, logged at every start).
     #[serde(default)]
@@ -816,6 +876,7 @@ pub(crate) fn consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
     (agent.rdp_native.iter()).for_each(|native| rdp_native_consistency(agent, native, out));
     agent.vnc.iter().for_each(|vnc| vnc_consistency(vnc, out));
     (agent.vnc_native.iter()).for_each(|native| vnc_native_consistency(agent, native, out));
+    (agent.rd_gateway.iter()).for_each(|gateway| rd_gateway_consistency(agent, gateway, out));
     infrastructure_consistency(&agent.infrastructure, out);
 }
 
@@ -1079,26 +1140,97 @@ fn vnc_native_consistency(
     }
 }
 
+/// Rules of `[agent.rd_gateway]` (`CFG-V027`): those of every native
+/// listener, `[agent.rdp]` required (the inner connection goes to the
+/// native RDP server, whose session is the driver's), a transport at
+/// least, no address shared with another native listener.
+fn rd_gateway_consistency(
+    agent: &AgentConfig,
+    gateway: &AgentRdGatewayConfig,
+    out: &mut Vec<Violation>,
+) {
+    if agent.rdp.is_none() {
+        out.push(Violation::new(
+            Code::AgentRdGateway,
+            "agent.rd_gateway exige [agent.rdp] : la session vers la cible est ouverte par le \
+             driver RDP de l'agent.",
+        ));
+    }
+    native_listener_rules(
+        "rd_gateway",
+        (&gateway.listen, &gateway.names),
+        [
+            (
+                "max_unauthenticated",
+                u64::from(gateway.max_unauthenticated),
+                1..=256,
+            ),
+            (
+                "max_unauthenticated_per_source",
+                u64::from(gateway.max_unauthenticated_per_source),
+                1..=256,
+            ),
+            ("login_grace_secs", gateway.login_grace_secs, 5..=120),
+        ],
+        Code::AgentRdGateway,
+        out,
+    );
+    if !(1..=256).contains(&gateway.max_parked) {
+        out.push(Violation::new(
+            Code::AgentRdGateway,
+            format!(
+                "agent.rd_gateway.max_parked = {} : attendu de 1 à 256.",
+                gateway.max_parked
+            ),
+        ));
+    }
+    let others: Vec<std::net::SocketAddr> = (agent.rdp_native.iter().flat_map(|n| n.listen.iter()))
+        .chain(agent.vnc_native.iter().flat_map(|n| n.listen.iter()))
+        .filter_map(|a| a.parse().ok())
+        .collect();
+    for (i, address) in gateway.listen.iter().enumerate() {
+        if address
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|a| others.contains(&a))
+        {
+            out.push(Violation::new(
+                Code::AgentRdGateway,
+                format!(
+                    "agent.rd_gateway.listen[{i}] = « {address} » : déjà l'adresse d'une autre \
+                     écoute native (agent.rdp_native ou agent.vnc_native)."
+                ),
+            ));
+        }
+    }
+}
+
 /// Weakenings of the agent tolerated in production, logged at every start:
 /// the direct door of the native RDP server (`CFG-P031`) and TLS 1.2 on its
 /// listener (`CFG-P030`), accepted deviations of 2026-12-07 (ADR-0009,
 /// ADR-0028).
 pub(crate) fn tolerated(agent: &AgentConfig, out: &mut Vec<Violation>) {
-    let Some(native) = &agent.rdp_native else {
-        return;
-    };
-    out.push(Violation::new(
-        Code::RdpNativeDirect,
-        "agent.rdp_native : porte directe compte#cible ouverte ; NTLM côté client (MD4, \
-         HMAC-MD5, RC4) prouve la connaissance du grant à usage unique, écart accepté \
-         (ADR-0009, ADR-0028) ; chaque authentification est journalisée (rdp.native_ntlm).",
-    ));
-    if native.tls12_clients {
+    if let Some(native) = &agent.rdp_native {
+        out.push(Violation::new(
+            Code::RdpNativeDirect,
+            "agent.rdp_native : porte directe compte#cible ouverte ; NTLM côté client (MD4, \
+             HMAC-MD5, RC4) prouve la connaissance du grant à usage unique, écart accepté \
+             (ADR-0009, ADR-0028) ; chaque authentification est journalisée (rdp.native_ntlm).",
+        ));
+        if native.tls12_clients {
+            out.push(Violation::new(
+                Code::NativeTls12,
+                "agent.rdp_native.tls12_clients = true : TLS 1.2 admis sur l'écoute RDP native \
+                 (ECDHE, AES-256-GCM, extended master secret), écart accepté (ADR-0009) ; chaque \
+                 connexion en TLS 1.2 est journalisée.",
+            ));
+        }
+    }
+    if agent.rd_gateway.as_ref().is_some_and(|g| g.tls12_clients) {
         out.push(Violation::new(
             Code::NativeTls12,
-            "agent.rdp_native.tls12_clients = true : TLS 1.2 admis sur l'écoute RDP native \
-             (ECDHE, AES-256-GCM, extended master secret), écart accepté (ADR-0009) ; chaque \
-             connexion en TLS 1.2 est journalisée.",
+            "agent.rd_gateway.tls12_clients = true : TLS 1.2 admis sur l'écoute de la RD Gateway \
+             et sur la connexion intérieure (ECDHE, AES-256-GCM, extended master secret), écart \
+             accepté (ADR-0009) ; chaque connexion en TLS 1.2 est journalisée.",
         ));
     }
 }
@@ -1155,11 +1287,13 @@ pub(crate) fn weakenings(agent: &AgentConfig, out: &mut Vec<Violation>) {
     }
 }
 
-/// A native listener on an unspecified address (`CFG-P029`): RDP and VNC.
+/// A native listener on an unspecified address (`CFG-P029`): RDP, VNC and
+/// the RD Gateway.
 fn unspecified_listen(agent: &AgentConfig, out: &mut Vec<Violation>) {
     let listeners = [
         ("rdp_native", agent.rdp_native.as_ref().map(|n| &n.listen)),
         ("vnc_native", agent.vnc_native.as_ref().map(|n| &n.listen)),
+        ("rd_gateway", agent.rd_gateway.as_ref().map(|n| &n.listen)),
     ];
     for (section, listen) in listeners {
         for (i, address) in listen.into_iter().flatten().enumerate() {

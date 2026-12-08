@@ -131,7 +131,7 @@ fn codes_are_stable_and_unique() {
         "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
         "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-V024", "CFG-P029",
         "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P036", "CFG-P032",
-        "CFG-P033",
+        "CFG-P033", "CFG-V027",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -3179,6 +3179,82 @@ fn p035_vnc_native_is_refused_in_production_until_recorded() {
     );
     let c = parse(&format!("{AGENT}{VNC}secret_storage = \"plain\"\n"));
     assert_eq!(production_codes(&c), vec![Code::RdpSecretsInClear]);
+}
+
+// ---------------------------------------------------------------- [agent.rd_gateway]
+
+const RD_GATEWAY: &str =
+    "\n[agent.rd_gateway]\nlisten = [\"10.20.0.5:443\"]\nnames = [\"rdg.corp.example.test\"]\n";
+
+/// ADR-0028, door 3: off by default, PAA cookie only, WebSocket on.
+#[test]
+fn rd_gateway_is_off_by_default_and_parses_with_safe_defaults() {
+    assert!(parse(AGENT).agent.unwrap().rd_gateway.is_none());
+    let c = parse(&format!("{AGENT}{RDP}{RD_GATEWAY}"));
+    assert!(c.validate_for_production().is_ok());
+    assert_eq!(tolerated_codes(&c), Vec::new());
+    let gateway = c.agent.as_ref().unwrap().rd_gateway.as_ref().unwrap();
+    assert!(gateway.websocket && !gateway.basic && !gateway.tls12_clients);
+    assert_eq!(
+        (
+            gateway.max_unauthenticated,
+            gateway.max_unauthenticated_per_source,
+            gateway.login_grace_secs,
+            gateway.max_parked
+        ),
+        (16, 4, 30, 16)
+    );
+    let text = format!("{AGENT}{RDP}{RD_GATEWAY}ntlm = true\n");
+    assert_eq!(
+        Config::from_toml_str(&text).unwrap_err().codes(),
+        vec![Code::Parse]
+    );
+}
+
+#[test]
+fn v027_rd_gateway_addresses_names_bounds_and_driver() {
+    for (extra, n) in [
+        ("max_unauthenticated = 0\n", 1),
+        ("max_unauthenticated_per_source = 257\n", 1),
+        ("login_grace_secs = 4\n", 1),
+        ("max_parked = 0\n", 1),
+        ("max_parked = 257\n", 1),
+    ] {
+        let c = parse(&format!("{AGENT}{RDP}{RD_GATEWAY}{extra}"));
+        assert_eq!(agent_codes(&c), vec![Code::AgentRdGateway; n], "{extra}");
+    }
+    for (section, n) in [
+        ("listen = []\nnames = [\"gw\"]\n", 1),
+        ("listen = [\"rdg:443\"]\nnames = [\"gw\"]\n", 1),
+        ("listen = [\"10.0.0.1:443\"]\nnames = [\"10.0.0.1\"]\n", 1),
+    ] {
+        let c = parse(&format!("{AGENT}{RDP}\n[agent.rd_gateway]\n{section}"));
+        assert_eq!(agent_codes(&c), vec![Code::AgentRdGateway; n], "{section}");
+    }
+    // The inner connection goes to the native server, on the driver.
+    let c = parse(&format!("{AGENT}{RD_GATEWAY}"));
+    assert_eq!(agent_codes(&c), vec![Code::AgentRdGateway]);
+    // Never the address of another native listener.
+    let c = parse(&format!(
+        "{AGENT}{RDP}{RDP_NATIVE}\n[agent.rd_gateway]\nlisten = [\"10.20.0.5:3389\"]\n\
+         names = [\"gw\"]\n"
+    ));
+    assert_eq!(agent_codes(&c), vec![Code::AgentRdGateway]);
+    // Next to the direct door, on its own port.
+    let c = parse(&format!("{AGENT}{RDP}{RDP_NATIVE}{RD_GATEWAY}"));
+    assert!(c.validate().is_ok());
+}
+
+#[test]
+fn rd_gateway_unspecified_address_and_tls12() {
+    let c = parse(&format!(
+        "{AGENT}{RDP}\n[agent.rd_gateway]\nlisten = [\"[::]:443\"]\nnames = [\"gw\"]\n"
+    ));
+    assert!(c.validate().is_ok());
+    assert_eq!(production_codes(&c), vec![Code::NativeListenUnspecified]);
+    let c = parse(&format!("{AGENT}{RDP}{RD_GATEWAY}tls12_clients = true\n"));
+    assert!(c.validate_for_production().is_ok());
+    assert_eq!(tolerated_codes(&c), vec![Code::NativeTls12]);
 }
 
 // ------------------------------------------------------- core.rdp_files
