@@ -45,6 +45,7 @@ use tokio::sync::Mutex;
 use crate::RfbError;
 use crate::framebuffer::{Framebuffer, Rect};
 use crate::messages::Event;
+use crate::recording::{self, ScreenRecording};
 use crate::relay::{Latency, union};
 use crate::session::Session;
 
@@ -125,6 +126,8 @@ pub enum Cause {
     Target,
     /// The browser broke the protocol, or its stream failed.
     Browser,
+    /// The recording of the screen was lost (`RFB-E016`).
+    Recording,
 }
 
 impl Cause {
@@ -135,6 +138,7 @@ impl Cause {
             Self::BrowserLeft => "browser_left",
             Self::Target => "target",
             Self::Browser => "browser",
+            Self::Recording => "recording",
         }
     }
 }
@@ -213,6 +217,7 @@ pub struct Bridge<R, W> {
     receiver: Receiver,
     out: Out<W>,
     clipboard: ClipboardPolicy,
+    recording: Option<ScreenRecording>,
 }
 
 impl<R, W> std::fmt::Debug for Bridge<R, W> {
@@ -260,6 +265,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
                 bytes: 0,
             },
             clipboard: ClipboardPolicy::DENIED,
+            recording: None,
         }
     }
 
@@ -267,6 +273,15 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
     #[must_use]
     pub fn with_clipboard(mut self, policy: ClipboardPolicy) -> Self {
         self.clipboard = policy;
+        self
+    }
+
+    /// Records the screen of the session ([`crate::recording`]): a picture
+    /// after the updates sent to the browser; a lost recording ends the
+    /// bridge ([`Cause::Recording`]).
+    #[must_use]
+    pub fn with_recording(mut self, recording: ScreenRecording) -> Self {
+        self.recording = Some(recording);
         self
     }
 
@@ -358,6 +373,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
             receiver,
             out,
             clipboard,
+            recording,
         } = self;
         let out = Mutex::new(out);
         let screen = SyncMutex::new(Screen {
@@ -382,9 +398,17 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
             (Cause::Browser, Err(e))
         } else {
             updates += 1;
+            let target = Target {
+                session,
+                out: &out,
+                screen: &screen,
+                clipboard,
+                recording: recording.as_ref(),
+            };
             tokio::select! {
                 r = inbound.run(session, &out, &activity) => r,
-                r = from_target(session, &out, &screen, clipboard, &mut latency, &mut updates) => r,
+                r = from_target(&target, &mut latency, &mut updates) => r,
+                r = recording::ask_for_pictures(session, recording.as_ref()) => (Cause::Target, Err(r)),
             }
         };
         let mut out = out.into_inner();
@@ -765,11 +789,17 @@ impl<R: AsyncRead + Unpin> Inbound<R> {
     }
 }
 
-async fn from_target<T, W>(
-    session: &Session<T>,
-    out: &Mutex<Out<W>>,
-    screen: &SyncMutex<Screen>,
+/// What the loop of the target works with.
+struct Target<'a, T, W> {
+    session: &'a Session<T>,
+    out: &'a Mutex<Out<W>>,
+    screen: &'a SyncMutex<Screen>,
     clipboard: ClipboardPolicy,
+    recording: Option<&'a ScreenRecording>,
+}
+
+async fn from_target<T, W>(
+    target: &Target<'_, T, W>,
     latency: &mut Latency,
     updates: &mut u64,
 ) -> (Cause, Result<(), RfbError>)
@@ -777,6 +807,13 @@ where
     T: AsyncRead + AsyncWrite + Unpin + Send,
     W: AsyncWrite + Unpin + Send,
 {
+    let Target {
+        session,
+        out,
+        screen,
+        clipboard,
+        recording,
+    } = *target;
     let browser_or_target = |e: RfbError| {
         let cause = if matches!(e, RfbError::Browser(_)) {
             Cause::Browser
@@ -792,8 +829,16 @@ where
         };
         match event {
             Event::UpdateBegin | Event::Ignored | Event::Bell => {}
-            Event::Region(rect) => lock(screen).add(rect),
-            Event::Resized { .. } => {
+            Event::Region(rect) => {
+                if let Some(r) = recording {
+                    r.region(&rect);
+                }
+                lock(screen).add(rect);
+            }
+            Event::Resized { width, height } => {
+                if let Some(r) = recording {
+                    r.resized(width, height);
+                }
                 let mut s = lock(screen);
                 s.full = true;
                 s.resized = true;
@@ -808,6 +853,17 @@ where
                     }
                     Ok(false) => {}
                     Err(e) => return browser_or_target(e),
+                }
+                // After the browser: off its latency.
+                if let Some(r) = recording
+                    && !session.with_framebuffer(|fb| r.picture(fb)).await
+                {
+                    return (
+                        Cause::Recording,
+                        Err(RfbError::Recording(
+                            "file pleine ou flux vers le core fermé".into(),
+                        )),
+                    );
                 }
             }
             Event::CutText(text) => {

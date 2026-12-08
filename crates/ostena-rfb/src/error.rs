@@ -62,6 +62,11 @@ pub enum RfbError {
     /// clipboard text refused, the session going on.
     #[error("[RFB-E015] flux du navigateur refusé : {0}")]
     Browser(String),
+    /// The recording of the screen cannot take what the session shows
+    /// (queue over its budget, stream to the core gone): the session ends
+    /// (ADR-0029, section 10).
+    #[error("[RFB-E016] enregistrement de l'écran perdu : {0}")]
+    Recording(String),
 }
 
 impl RfbError {
@@ -93,6 +98,7 @@ impl RfbError {
             Self::ListenerTls(_) => "RFB-E013",
             Self::Denied(_) => "RFB-E014",
             Self::Browser(_) => "RFB-E015",
+            Self::Recording(_) => "RFB-E016",
         }
     }
 

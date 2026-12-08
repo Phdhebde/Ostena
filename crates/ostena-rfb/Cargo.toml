@@ -16,11 +16,12 @@ miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-a
 ostena-common.workspace = true
 # The frames of the portal (ADR-0006): the VNC desktop of the browser.
 ostena-frame.workspace = true
+ostena-recorder.workspace = true
 ostena-crypto.workspace = true
 ostena-scope.workspace = true
 ostena-session.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros"] }
 # Carries the VeNCrypt TLS configuration built by ostena-crypto::tls.
 tokio-rustls.workspace = true
 tracing.workspace = true
