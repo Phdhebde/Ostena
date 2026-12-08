@@ -187,6 +187,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "recorder_web"
+path = "fuzz_targets/recorder_web.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "recorder_cast"
 path = "fuzz_targets/recorder_cast.rs"
 test = false

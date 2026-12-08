@@ -1,0 +1,2 @@
+{"v":"web-jsonl-v1","ts_ms":1796000000123,"session":"s","kind":"request","origin":"https://bmc.lan.example","method":"GET","path":"/ui/index.html","status":200,"bytes_in":0,"bytes_out":5120,"duration_ms":4}
+{"v":"web-jsonl-v1","ts_ms":1796000000456,"session":"s","kind":"denied","origin":"https://meta.lan.example","method":"GET","path":"/","status":502,"bytes_in":0,"bytes_out":9,"duration_ms":1,"code":"WPX-E005","scope_code":"SCP-E011"}
