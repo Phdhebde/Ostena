@@ -524,14 +524,14 @@ fn web_application_end_to_end() {
         let (status, _, body) = fetch(addr, &root, host, host, "/ui/", None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(body.starts_with("APP-E001"), "{body}");
-        // The launch: the cookie of the host, then the move to `/`.
+        // The launch: the cookie of the host, then the move to the first allowed path.
         let (status, headers, body) = fetch(addr, &root, host, host, path, None).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let set = headers["set-cookie"].to_str().unwrap().to_owned();
         assert!(set.starts_with("__Host-ostena_app="), "{set}");
         assert!(set.contains("Secure") && set.contains("HttpOnly"));
         assert!(set.contains("SameSite=Strict") && !set.contains("Domain"));
-        assert!(body.contains(&format!("url=https://{host}/")), "{body}");
+        assert!(body.contains(&format!("url=https://{host}/ui\"")), "{body}");
         assert!(
             headers["content-security-policy"]
                 .to_str()

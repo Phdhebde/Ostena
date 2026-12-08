@@ -1364,9 +1364,10 @@ pub struct Presented {
     pub agent: Uuid,
     /// The `gateway.opened` record, for the head signer.
     pub appended: Appended,
-    /// Web (ADR-0030): the label of the public origin of the session and
-    /// the number of origins of the application.
-    pub site: Option<(String, usize)>,
+    /// Web (ADR-0030): the label of the public origin of the session, the
+    /// number of origins of the application and its first allowed path
+    /// prefix, if any (where the launch leads).
+    pub site: Option<(String, usize, Option<String>)>,
 }
 
 /// Who presents a grant on the gateway.
@@ -1454,7 +1455,9 @@ pub async fn present_web_grant(
              AND (protocol = 'web') = $4
            RETURNING agent_id::text AS "agent!", web_token,
                      (SELECT cardinality(r.web_origins) FROM resource r
-                      WHERE r.id = g.resource_id) AS origins"#,
+                      WHERE r.id = g.resource_id) AS origins,
+                     (SELECT r.web_paths[1] FROM resource r
+                      WHERE r.id = g.resource_id) AS entry"#,
         &jti.to_bytes()[..],
         by.login_session.to_string(),
         i64_of(now),
@@ -1470,7 +1473,9 @@ pub async fn present_web_grant(
     let agent = uuid(&row.agent)?;
     let site = match (web_app, row.web_token, row.origins) {
         (false, _, _) => None,
-        (true, Some(site), Some(n)) if n > 0 => Some((site, usize::try_from(n).unwrap_or(1))),
+        (true, Some(site), Some(n)) if n > 0 => {
+            Some((site, usize::try_from(n).unwrap_or(1), row.entry))
+        }
         (true, _, _) => {
             return Err(refused(format!(
                 "grant {jti} : application web sans origine publique"
