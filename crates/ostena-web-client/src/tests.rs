@@ -440,3 +440,41 @@ fn keys_and_pointer_of_an_rdp_session() {
     assert_eq!(keys, [(0x1E, true), (0xE04B, false)]);
     assert_eq!(pointers, [(640, 360, 0b101, 0, -120)]);
 }
+
+#[test]
+fn keysyms_and_screen_size_of_a_vnc_session() {
+    let mut early = Session::new();
+    assert_eq!(
+        early.keysym(0x61, true).unwrap_err().code,
+        Code::NotNegotiated
+    );
+    let (mut client, mut gateway) = negotiated(2);
+    client.keysym(0x61, true).unwrap();
+    client.keysym(0xff0d, false).unwrap();
+    assert_eq!(
+        client.keysym(1 << 29, true).unwrap_err().code,
+        Code::InvalidField
+    );
+    let mut keys = Vec::new();
+    while let Some(frame) = client.next_frame().unwrap() {
+        let decoded = decode_message(&frame, Direction::ToGateway).unwrap();
+        gateway.receiver.accept(&decoded).unwrap();
+        match decoded.payload {
+            Payload::Key(k) => {
+                assert_eq!(k.kind, ostena_frame::payload::KeyKind::Keysym);
+                keys.push((k.code, k.pressed));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(keys, [(0x61, true), (0xff0d, false)]);
+    // The screen of the target, announced by the gateway.
+    let size = gateway.send(&Payload::DisplaySize(ostena_frame::payload::Size {
+        width: 1280,
+        height: 800,
+        scale_percent: 100,
+    }));
+    let received = client.receive(&size).unwrap();
+    assert_eq!(received.frame_type, display_size_type());
+    assert_eq!(received.size, (1280, 800));
+}

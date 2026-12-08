@@ -642,8 +642,8 @@ pub enum AccessProtocol {
     Ssh,
     /// An RDP desktop (ADR-0019), served by a Windows agent.
     Rdp,
-    /// A VNC desktop (ADR-0029): on the native listener of the agents
-    /// only (`vnc-native`) until the web client of the portal.
+    /// A VNC desktop (ADR-0029): in the portal (`web`) or on the native
+    /// listener of the agents (`vnc-native`).
     Vnc,
     /// A web application of the isolated proxy (ADR-0030).
     Web,
@@ -775,15 +775,10 @@ impl AccessRequest {
                 ),
             };
         }
-        // VNC is served on the native listener only, until the web client
-        // of the portal (ADR-0029, PR 6c).
-        if (request.channel == AccessChannel::VncNative)
-            != (request.protocol == AccessProtocol::Vnc)
-        {
-            return Err(WireError::Field(
-                "channel",
-                "vnc-native : VNC seul, et VNC sur vnc-native seulement",
-            ));
+        // The native VNC listener serves VNC only; VNC is served there and
+        // in the portal (ADR-0029, sections 8 and 9).
+        if request.channel == AccessChannel::VncNative && request.protocol != AccessProtocol::Vnc {
+            return Err(WireError::Field("channel", "vnc-native : VNC seul"));
         }
         match (request.protocol, request.desktop) {
             (AccessProtocol::Rdp, Some(d))
@@ -1104,6 +1099,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one table of valid and refused messages"
+    )]
     fn access_messages_are_strict() {
         let ok = br#"{"resource":"srv-01","account":"root","protocol":"ssh"}"#;
         let r = AccessRequest::parse(ok).unwrap();
@@ -1142,6 +1141,15 @@ mod tests {
             (vnc.protocol, vnc.channel),
             (AccessProtocol::Vnc, AccessChannel::VncNative)
         );
+        // The VNC desktop of the portal (ADR-0029, section 9): no desktop
+        // size, the target imposes its own.
+        let web_vnc =
+            AccessRequest::parse(br#"{"resource":"kvm-01","account":"vnc","protocol":"vnc"}"#)
+                .unwrap();
+        assert_eq!(
+            (web_vnc.channel, web_vnc.desktop),
+            (AccessChannel::Web, None)
+        );
         assert!(
             !String::from_utf8(serde_json::to_vec(&rdp).unwrap())
                 .unwrap()
@@ -1152,8 +1160,8 @@ mod tests {
             // The direct door: RDP, without a desktop.
             br#"{"resource":"srv-01","account":"root","protocol":"ssh","channel":"rdp-direct"}"#,
             br#"{"resource":"srv-01","account":"root","protocol":"rdp","channel":"rdp-direct","desktop":{"width":1280,"height":720}}"#,
-            // The native VNC listener: VNC only, VNC there only, no desktop.
-            br#"{"resource":"srv-01","account":"root","protocol":"vnc"}"#,
+            // The native VNC listener: VNC only; no desktop for VNC.
+            br#"{"resource":"srv-01","account":"root","protocol":"vnc","desktop":{"width":1280,"height":720}}"#,
             br#"{"resource":"srv-01","account":"root","protocol":"ssh","channel":"vnc-native"}"#,
             br#"{"resource":"srv-01","account":"root","protocol":"vnc","channel":"rdp-direct"}"#,
             br#"{"resource":"srv-01","account":"root","protocol":"vnc","channel":"vnc-native","desktop":{"width":1280,"height":720}}"#,

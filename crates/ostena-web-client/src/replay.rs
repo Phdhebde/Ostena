@@ -6,7 +6,9 @@
 //! [`Recording`] is plain Rust, tested natively; [`Replay`] is its binding.
 //! The portal draws each message at its time with the viewer of the live
 //! session: kind 1 is EGFX PDUs, kind 2 a bitmap update, as the gateway
-//! hands them over.
+//! hands them over; a VNC recording (ADR-0029, section 10) has kind 3
+//! only, a picture of the screen (`width u16 ‖ height u16 ‖ access unit`,
+//! big-endian), decoded by `WebCodecs`.
 
 use ostena_recorder::graphics::{Content, GraphicsReader, Limits, Message};
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -15,6 +17,8 @@ use wasm_bindgen::prelude::wasm_bindgen;
 pub const EGFX: u8 = 1;
 /// Kind of a bitmap update.
 pub const BITMAP: u8 = 2;
+/// Kind of a picture of a VNC screen.
+pub const SCREEN: u8 = 3;
 
 /// A recording being read.
 #[derive(Debug)]
@@ -73,6 +77,17 @@ impl Recording {
                     self.current = Some(match message {
                         Message::Egfx(pdu) => (time_ms, EGFX, pdu),
                         Message::Bitmap(update) => (time_ms, BITMAP, update),
+                        Message::Screen {
+                            width,
+                            height,
+                            h264,
+                        } => {
+                            let mut data = Vec::with_capacity(4 + h264.len());
+                            data.extend_from_slice(&width.to_be_bytes());
+                            data.extend_from_slice(&height.to_be_bytes());
+                            data.extend_from_slice(&h264);
+                            (time_ms, SCREEN, data)
+                        }
                     });
                     true
                 }
@@ -227,6 +242,7 @@ mod tests {
 
     fn recording(end: bool) -> (Vec<u8>, Vec<Vec<u8>>) {
         let header = Header {
+            profile: ostena_recorder::graphics::Profile::Rdp,
             session: [4; 16],
             started_ms: 1_700_000_000_000,
             width: 1280,
@@ -266,6 +282,30 @@ mod tests {
         assert!(r.complete());
         assert_eq!(r.error(), None);
         assert!(!r.advance());
+    }
+
+    #[test]
+    fn a_vnc_recording_gives_its_pictures() {
+        let header = Header {
+            profile: ostena_recorder::graphics::Profile::Vnc,
+            session: [5; 16],
+            started_ms: 1_700_000_000_000,
+            width: 640,
+            height: 480,
+        };
+        let idr = [0u8, 0, 0, 1, 0x65, 0x88];
+        let mut bytes = Vec::new();
+        let mut w = GraphicsWriter::new(&header, &mut bytes);
+        w.screen(200, (640, 480), &idr, &mut bytes);
+        w.end(300, EndReason::Closed, &mut bytes);
+        let mut r = Recording::new(&bytes).unwrap();
+        assert!(r.advance());
+        let (time, kind, data) = r.current().unwrap();
+        assert_eq!((time, kind), (200, SCREEN));
+        assert_eq!(data[..4], [2, 128, 1, 224]);
+        assert_eq!(data[4..], idr);
+        assert!(!r.advance());
+        assert!(r.complete());
     }
 
     #[test]

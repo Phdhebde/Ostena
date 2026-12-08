@@ -325,6 +325,7 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 | `WEB-E010` | 401 | ticket Kerberos attendu, avec `WWW-Authenticate: Negotiate` (ADR-0021) |
 | `WEB-E011` | 403 | authentification récente exigée d'une session ouverte par une source d'identité : aucun facteur local à redemander : second facteur (`POST /api/v1/session/second-factor`, TOTP ou WebAuthn) ou ré-authentification auprès de la source (`POST /api/v1/sso/reauthenticate`, ADR-0021) |
 | `WEB-E012` | 422 | enregistrement non servi au lecteur : plus de 256 Mio, ou différent de son sceau (ADR-0023) |
+| `WEB-E013` | 400 | rejeu de la session d'un autre utilisateur sans motif (`reason`, ADR-0023, plan M3, R8) |
 | `GTW-E001` | 403 | grant absent, inconnu, expiré, déjà présenté ou émis pour une autre session |
 | `GTW-E002` | 400 | sous-protocole `ostena-frame.v1` absent, ou poignée de main WebSocket invalide |
 | `GTW-E003` | 503 | aucun agent du groupe joignable |

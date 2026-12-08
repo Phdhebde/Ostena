@@ -244,8 +244,8 @@ pub struct AgentVncConfig {
 
 /// `[agent.vnc_native]`: the native VNC listener of the agent (ADR-0029,
 /// section 8): RFB 3.7 or 3.8, VeNCrypt X509Plain only, the grant as the
-/// password. Refused in production until the VNC sessions are recorded
-/// (`CFG-P036`).
+/// password. Its sessions are recorded like those of the portal
+/// (ADR-0029, section 10).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentVncNativeConfig {
@@ -1262,14 +1262,6 @@ pub(crate) fn weakenings(agent: &AgentConfig, out: &mut Vec<Violation>) {
             "agent.vnc.secret_storage = \"plain\" : les mots de passe des comptes de ressource \
              sont en clair sur le disque de l'agent ; en production, ils sont chiffrés (DPAPI \
              sous Windows, credential systemd lié au TPM sous Linux).",
-        ));
-    }
-    if agent.vnc_native.is_some() {
-        out.push(Violation::new(
-            Code::VncNativeUnrecorded,
-            "agent.vnc_native : les sessions VNC natives ne sont pas encore enregistrées \
-             (ADR-0029, section 10) ; l'écoute VNC native reste refusée en production tant que \
-             l'enregistrement n'est pas livré.",
         ));
     }
     unspecified_listen(agent, out);

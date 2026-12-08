@@ -1209,7 +1209,28 @@ fn recordings_are_served_to_their_user_and_the_audit_role() {
                 .unwrap()
         );
         let (root, _) = f.login("root", "127.0.0.1").await;
+        // The session of another user needs a reason (plan M3, R8).
         let reply = get(root.clone()).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::BAD_REQUEST, "WEB-E013".into())
+        );
+        let with_reason = |query: &str| {
+            let path = format!("{path}?{query}");
+            let cookie = root.clone();
+            async move {
+                fx.connect("127.0.0.1")
+                    .await
+                    .send(bare("GET", &path, Some(&cookie)))
+                    .await
+            }
+        };
+        let reply = with_reason("reason=court").await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::BAD_REQUEST, "WEB-E006".into())
+        );
+        let reply = with_reason("reason=Incident+INC-4211+%C3%A9cran+fig%C3%A9").await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
         assert_eq!(reply.body, bytes);
         f.flushed().await;
@@ -1229,10 +1250,22 @@ fn recordings_are_served_to_their_user_and_the_audit_role() {
                     record.field("access_session"),
                     Some(&Value::Uuid(session.to_bytes()))
                 );
-                record.field("role").cloned()
+                (
+                    record.field("role").cloned(),
+                    record.field("reason").cloned(),
+                )
             })
             .collect();
-        assert_eq!(roles, [None, Some(Value::Text("audit".into()))]);
+        assert_eq!(
+            roles,
+            [
+                (None, None),
+                (
+                    Some(Value::Text("audit".into())),
+                    Some(Value::Text("Incident INC-4211 écran figé".into()))
+                )
+            ]
+        );
 
         // A file that is no longer the sealed one is not served.
         std::fs::write(f.transcripts.path(session, Format::Mkv), b"altered").unwrap();

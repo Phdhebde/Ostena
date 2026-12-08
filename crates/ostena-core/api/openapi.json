@@ -1168,7 +1168,7 @@
       "get": {
         "operationId": "getRecording",
         "summary": "L'enregistrement scellé d'une session, pour le lecteur du portail (ADR-0023).",
-        "description": "D'une session de l'utilisateur, ou de toute session pour le rôle audit. Seuls les enregistrements scellés, complets ou non, sont servis, après vérification de leur taille et de leur SHA-256 contre le sceau, et une fois l'événement recording.viewed écrit dans la chaîne d'audit (sinon 503). 256 Mio au plus. Une session inconnue, d'un autre utilisateur hors du rôle audit, en cours d'enregistrement ou sans fichier donne la même réponse 404.",
+        "description": "D'une session de l'utilisateur, ou de toute session pour le rôle audit. Seuls les enregistrements scellés, complets ou non, sont servis, après vérification de leur taille et de leur SHA-256 contre le sceau, et une fois l'événement recording.viewed écrit dans la chaîne d'audit (sinon 503). 256 Mio au plus. Une session inconnue, d'un autre utilisateur hors du rôle audit, en cours d'enregistrement ou sans fichier donne la même réponse 404. Pour le rôle audit, la session d'un autre utilisateur exige un motif (reason), écrit dans recording.viewed.",
         "parameters": [
           {
             "name": "id",
@@ -1177,6 +1177,16 @@
             "description": "La session d'accès, UUID canonique en minuscules.",
             "schema": {
               "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "description": "Motif de la consultation, obligatoire pour la session d'un autre utilisateur (rôle audit, plan M3, R8) et écrit dans recording.viewed ; ignoré pour une session de l'utilisateur. 10 à 256 caractères après retrait des espaces de début et de fin, sans caractère de contrôle, encodé en application/x-www-form-urlencoded.",
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
             }
           }
         ],
@@ -1194,6 +1204,16 @@
                 "schema": {
                   "type": "string",
                   "contentMediaType": "application/x-asciicast"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "WEB-E013 : session d'un autre utilisateur sans motif ; WEB-E006 : paramètre reason mal formé ou hors bornes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -2601,7 +2621,7 @@
           "vnc",
           "web"
         ],
-        "description": "Protocole demandé : terminal SSH, bureau RDP servi par un agent Windows (ADR-0019), bureau VNC sur l'écoute native des agents (ADR-0029, canal vnc-native seulement), ou application web du proxy isolé (ADR-0030).",
+        "description": "Protocole demandé : terminal SSH, bureau RDP servi par un agent Windows (ADR-0019), bureau VNC servi par les agents, au portail (canal web) ou sur leur écoute native (canal vnc-native) (ADR-0029), ou application web du proxy isolé (ADR-0030).",
         "examples": [
           "ssh",
           "rdp",
@@ -2656,7 +2676,7 @@
               "vnc-native"
             ],
             "default": "web",
-            "description": "Où le grant sera présenté : web, la passerelle du navigateur (par défaut) ; rdp-direct, la porte directe du serveur RDP natif des agents (ADR-0028), où le grant sert de mot de passe de compte#ressource. Le core le pousse alors aux agents connectés du groupe et enregistre access.native_granted. rdp-direct sert RDP seul, sans bureau (desktop null) : le client natif choisit le sien. rdp-file : un fichier .rdp à usage unique, signé (ADR-0028, section 3), rendu dans rdp_file ; sans RD Gateway, il vise la porte directe (compte#ressource) et le grant, poussé aux agents comme pour rdp-direct, se colle comme mot de passe ; RDP seul, sans bureau ; sans [core.rdp_files], ACC-E011. vnc-native : l'écoute VNC native des agents (ADR-0029), où le grant sert de mot de passe VeNCrypt X509Plain, copié par l'utilisateur ; elle sert VNC seul, sans bureau, et VNC n'est servi que par elle."
+            "description": "Où le grant sera présenté : web, la passerelle du navigateur (par défaut) ; rdp-direct, la porte directe du serveur RDP natif des agents (ADR-0028), où le grant sert de mot de passe de compte#ressource. Le core le pousse alors aux agents connectés du groupe et enregistre access.native_granted. rdp-direct sert RDP seul, sans bureau (desktop null) : le client natif choisit le sien. rdp-file : un fichier .rdp à usage unique, signé (ADR-0028, section 3), rendu dans rdp_file ; sans RD Gateway, il vise la porte directe (compte#ressource) et le grant, poussé aux agents comme pour rdp-direct, se colle comme mot de passe ; RDP seul, sans bureau ; sans [core.rdp_files], ACC-E011. vnc-native : l'écoute VNC native des agents (ADR-0029), où le grant sert de mot de passe VeNCrypt X509Plain, copié par l'utilisateur ; elle sert VNC seul. VNC ne prend jamais de bureau (desktop null) : la cible impose son écran."
           }
         },
         "examples": [

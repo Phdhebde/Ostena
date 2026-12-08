@@ -536,6 +536,7 @@ fn a_portal_session_is_recorded_and_reaches_the_core() {
                 match message {
                     Message::Egfx(pdu) => egfx.extend(pdu),
                     Message::Bitmap(update) => bitmaps.extend(update),
+                    Message::Screen { .. } => panic!("image VNC dans un enregistrement RDP"),
                 }
             }
             Content::End { reason, .. } => end = Some(reason),
