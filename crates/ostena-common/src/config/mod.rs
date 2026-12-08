@@ -28,8 +28,9 @@ use serde::Deserialize;
 pub use self::core::{
     APP_ROLE, CoreAdminConfig, CoreApprovalConfig, CoreAuditConfig, CoreConfig, CoreLoginConfig,
     CoreRdpFilesConfig, CoreRetentionConfig, CoreSshConfig, CoreWebConfig, DatabaseConfig,
-    DatabaseTcp, GROUP_ROLES, HttpTarget, KeySource, OWNER_ROLE, RdpFileSignatureSetting,
-    TimestampingConfig, TotpAlgorithmSetting, WormSetting, is_apps_domain, is_web_origin,
+    DatabaseTcp, GROUP_ROLES, HttpTarget, KeySource, OWNER_ROLE, RdpFileModeSetting,
+    RdpFileSignatureSetting, TimestampingConfig, TotpAlgorithmSetting, WormSetting, is_apps_domain,
+    is_web_origin,
 };
 pub use agent::{
     AgentConfig, AgentRdGatewayConfig, AgentRdpConfig, AgentSessionsConfig, AgentSshConfig,

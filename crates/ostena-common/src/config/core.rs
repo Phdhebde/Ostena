@@ -235,6 +235,26 @@ const fn default_rdp_direct_port() -> u16 {
     DEFAULT_RDP_DIRECT_PORT
 }
 
+/// Default port of the RD Gateway of the agents.
+pub const DEFAULT_RDP_GATEWAY_PORT: u16 = 443;
+
+const fn default_rdp_gateway_port() -> u16 {
+    DEFAULT_RDP_GATEWAY_PORT
+}
+
+/// The door the `.rdp` files name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RdpFileModeSetting {
+    /// The direct door `account#resource` (`[agent.rdp_native]`), the
+    /// grant pasted as password: the default.
+    #[default]
+    Direct,
+    /// The RD Gateway of the agents (`[agent.rd_gateway]`), the grant in
+    /// the file (`gatewayaccesstoken`): nothing to paste, no NTLM.
+    Gateway,
+}
+
 /// The signature algorithm of the `.rdp` files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -275,6 +295,13 @@ pub struct CoreRdpFilesConfig {
     /// (`[agent.rdp_native] listen`), written in the files.
     #[serde(default = "default_rdp_direct_port")]
     pub direct_port: u16,
+    /// The door the files name: `direct` (default) or `gateway`.
+    #[serde(default)]
+    pub mode: RdpFileModeSetting,
+    /// Port of the RD Gateway of the agents (`[agent.rd_gateway] listen`),
+    /// written in the files of the `gateway` mode.
+    #[serde(default = "default_rdp_gateway_port")]
+    pub gateway_port: u16,
 }
 
 /// `[core.ssh]`: the SSH certificate authorities of the core (ADR-0014).
@@ -1205,6 +1232,12 @@ fn rdp_files_rules(files: &CoreRdpFilesConfig, out: &mut Vec<Violation>) {
         out.push(Violation::new(
             Code::CoreBounds,
             "core.rdp_files.direct_port = 0 : port de la porte directe attendu.",
+        ));
+    }
+    if files.gateway_port == 0 {
+        out.push(Violation::new(
+            Code::CoreBounds,
+            "core.rdp_files.gateway_port = 0 : port de la RD Gateway attendu.",
         ));
     }
     match (&files.publisher_certificate, &files.publisher_private_key) {

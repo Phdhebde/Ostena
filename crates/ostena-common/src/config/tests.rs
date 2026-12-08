@@ -3275,6 +3275,19 @@ fn rdp_files_parse_with_safe_defaults() {
     assert!(files.sign);
     assert_eq!(files.signature, RdpFileSignatureSetting::Ecdsa);
     assert_eq!(files.direct_port, 3389);
+    assert_eq!(files.mode, RdpFileModeSetting::Direct);
+    assert_eq!(files.gateway_port, 443);
+    let c = core_with(&format!(
+        "{RDP_FILES}mode = \"gateway\"\ngateway_port = 8443\n"
+    ));
+    assert_eq!(core_codes(&c), Vec::new());
+    let files = c.core.unwrap().rdp_files.unwrap();
+    assert_eq!(
+        (files.mode, files.gateway_port),
+        (RdpFileModeSetting::Gateway, 8443)
+    );
+    let text = format!("{CORE}{RDP_FILES}mode = \"proxy\"\n");
+    assert!(Config::from_toml_str(&text).is_err());
 }
 
 /// The life of the grant is that the verifier admits; the publisher is
@@ -3294,6 +3307,8 @@ fn rdp_files_bounds_and_publisher() {
     let c = core_with("[core.rdp_files]\n");
     assert_eq!(core_codes(&c), vec![Code::CoreBounds]);
     let c = core_with(&format!("{RDP_FILES}direct_port = 0\n"));
+    assert_eq!(core_codes(&c), vec![Code::CoreBounds]);
+    let c = core_with(&format!("{RDP_FILES}gateway_port = 0\n"));
     assert_eq!(core_codes(&c), vec![Code::CoreBounds]);
     let c = core_with(
         "[core.rdp_files]\npublisher_certificate = \"relative.pem\"\n\
