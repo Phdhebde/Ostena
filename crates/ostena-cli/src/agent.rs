@@ -443,14 +443,16 @@ fn binary_serves(agent: &AgentConfig) -> bool {
         );
         return false;
     }
-    if cfg!(not(all(windows, feature = "rdp"))) && agent.rdp_native.is_some() {
-        // The native server relays to the RDP driver, linked into the
-        // Windows agent only (ADR-0028).
+    if cfg!(not(all(windows, feature = "rdp")))
+        && (agent.rdp_native.is_some() || agent.rd_gateway.is_some())
+    {
+        // The native server and the RD Gateway relay to the RDP driver,
+        // linked into the Windows agent only (ADR-0028).
         tracing::error!(
             event = "agent.config_refused",
             code = "AGT-E018",
-            "[AGT-E018] [agent.rdp_native] présent, mais ce binaire ne lie pas le driver RDP \
-             (agent Windows seulement, ADR-0028) : retirez la section"
+            "[AGT-E018] [agent.rdp_native] ou [agent.rd_gateway] présent, mais ce binaire ne lie \
+             pas le driver RDP (agent Windows seulement, ADR-0028) : retirez la section"
         );
         return false;
     }
@@ -475,7 +477,8 @@ fn binary_serves(agent: &AgentConfig) -> bool {
 }
 
 /// Follows the certificate of the native listeners when one is
-/// configured (`[agent.rdp_native]` on Windows, `[agent.vnc_native]`).
+/// configured (`[agent.rdp_native]` and `[agent.rd_gateway]` on Windows,
+/// `[agent.vnc_native]`).
 ///
 /// # Errors
 ///
@@ -831,6 +834,27 @@ async fn serve_until_stopped(
             return false;
         }
     };
+    // The RD Gateway (ADR-0028, door 3), towards the same native server.
+    #[cfg(all(windows, feature = "rdp"))]
+    let rd_gateway = match crate::rd_gateway::native::start(
+        agent,
+        rdp.as_ref(),
+        info.gateway.clone(),
+        journal.clone(),
+        certified.clone(),
+    )
+    .await
+    {
+        Ok(gateway) => gateway,
+        Err(e) => {
+            tracing::error!(event = "agent.rd_gateway_unavailable", "{e}");
+            refresher.abort();
+            if let Some(link) = info.link.get() {
+                link.stop().await;
+            }
+            return false;
+        }
+    };
     // The native VNC listener (ADR-0029), on the shared manager.
     #[cfg(feature = "vnc")]
     let native_vnc = match crate::native_vnc::start(
@@ -914,6 +938,8 @@ async fn serve_until_stopped(
     // No new native RDP connection once the stop is asked.
     #[cfg(all(windows, feature = "rdp"))]
     drop(native);
+    #[cfg(all(windows, feature = "rdp"))]
+    drop(rd_gateway);
     // Nor native VNC connection.
     #[cfg(feature = "vnc")]
     drop(native_vnc);

@@ -25,6 +25,8 @@ mod login;
 mod native_rdp;
 #[cfg(feature = "vnc")]
 mod native_vnc;
+#[cfg(any(all(windows, feature = "rdp"), test))]
+mod rd_gateway;
 mod rdp_secret;
 mod release;
 mod sessions;

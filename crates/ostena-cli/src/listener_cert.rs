@@ -5,7 +5,8 @@
 //! The listener key (ECDSA P-256) is created at the first start, private
 //! file `rdp_listener_key` of the state directory (its name predates the
 //! VNC listener). It is sent with the names of the native listeners
-//! (the union of `[agent.rdp_native]` and `[agent.vnc_native]`) and its
+//! (the union of `[agent.rdp_native]`, `[agent.vnc_native]` and
+//! `[agent.rd_gateway]`) and its
 //! proof of possession (bound to the tunnel certificate) on every
 //! connection to the core, and again at two thirds of the validity of the
 //! certificate; the core answers with the certificate of its listener
@@ -44,6 +45,7 @@ pub(crate) fn names(agent: &AgentConfig) -> Vec<String> {
         .iter()
         .flat_map(|n| n.names.iter())
         .chain(agent.vnc_native.iter().flat_map(|n| n.names.iter()))
+        .chain(agent.rd_gateway.iter().flat_map(|n| n.names.iter()))
         .map(|n| n.to_ascii_lowercase())
         .collect();
     names.sort();
