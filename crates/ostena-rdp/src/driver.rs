@@ -314,12 +314,18 @@ impl Graphics {
         self.clipboard.any() && self.link.clipboard.is_some()
     }
 
+    /// Whether the drives of a native client are passed: a link for them
+    /// (given only when the grant allows the drive redirection).
+    fn serves_drives(&self) -> bool {
+        self.native.is_some() && self.link.drives.is_some()
+    }
+
     fn pipeline(
         self,
         label: &str,
     ) -> (Egfx, BrowserLink, Option<Clipboard>, Option<NativeGraphics>) {
-        // A native client is served no clipboard here (PR 8c).
-        let clipboard = (self.native.is_none() && self.serves_clipboard())
+        let clipboard = self
+            .serves_clipboard()
             .then(|| Clipboard::new(self.clipboard, label));
         let mut egfx = Egfx::new(self.decoder, self.avc444);
         if let Some(native) = &self.native {
@@ -495,6 +501,10 @@ impl RdpDriver {
                 .graphics
                 .as_ref()
                 .is_some_and(Graphics::serves_clipboard),
+            drives: params
+                .graphics
+                .as_ref()
+                .is_some_and(Graphics::serves_drives),
         })
     }
 }
@@ -680,9 +690,11 @@ impl Driver for RdpDriver {
         let graphics = params.graphics.take();
         let wants_graphics = graphics.is_some();
         let wants_clipboard = graphics.as_ref().is_some_and(Graphics::serves_clipboard);
+        let wants_drives = graphics.as_ref().is_some_and(Graphics::serves_drives);
         let planned = self.plan(target, params).and_then(|mut planned| {
             planned.graphics = wants_graphics;
             planned.clipboard = wants_clipboard;
+            planned.drives = wants_drives;
             let cleanup = self.cleanup(target, &session, &label)?;
             Ok((planned, cleanup))
         });
@@ -784,6 +796,7 @@ impl RdpConnection {
         } = established;
         let mut session_loop = SessionLoop::new(transport, result);
         if let Some(graphics) = graphics {
+            let drives = graphics.serves_drives();
             let (egfx, link, clipboard, native) = graphics.pipeline(&label);
             session_loop = match native {
                 None => session_loop.with_graphics(egfx, link),
@@ -796,6 +809,9 @@ impl RdpConnection {
             })?;
             if let Some(clipboard) = clipboard {
                 session_loop = session_loop.with_clipboard(clipboard);
+            }
+            if drives {
+                session_loop = session_loop.with_drives();
             }
         }
         let (inputs, input_rx) = mpsc::channel(INPUT_QUEUE);

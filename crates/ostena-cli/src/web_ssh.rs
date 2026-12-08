@@ -161,6 +161,10 @@ impl BrowserDriver for Drivers {
             Protocol::Web => self.web.is_some(),
             #[cfg(feature = "vnc")]
             Protocol::Vnc => self.vnc.is_some(),
+            #[allow(
+                unreachable_patterns,
+                reason = "reachable only when a protocol is compiled out"
+            )]
             _ => false,
         }
     }
@@ -186,6 +190,10 @@ impl BrowserDriver for Drivers {
                 Some(vnc) => vnc.run(session, channel).await,
                 None => ended("protocole non servi dans le navigateur"),
             },
+            #[allow(
+                unreachable_patterns,
+                reason = "reachable only when a protocol is compiled out"
+            )]
             _ => ended("protocole non servi dans le navigateur"),
         }
     }

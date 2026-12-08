@@ -22,6 +22,7 @@ pub mod guard;
 pub mod input;
 pub mod pipeline;
 pub mod profile;
+pub mod rdpdr;
 pub mod recording;
 pub mod server;
 pub mod session;

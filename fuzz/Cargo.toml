@@ -404,6 +404,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rdp_server_rdpdr"
+path = "fuzz_targets/rdp_server_rdpdr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_cliprdr"
+path = "fuzz_targets/rdp_server_cliprdr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "rdp_server_mcs"
 path = "fuzz_targets/rdp_server_mcs.rs"
 test = false

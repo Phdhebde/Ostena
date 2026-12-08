@@ -49,6 +49,7 @@ fn params(trust: TargetTrust, mechanism: Mechanism, restricted_admin: bool) -> C
         label: "admin@target".into(),
         graphics: false,
         clipboard: false,
+        drives: false,
     }
 }
 

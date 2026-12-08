@@ -51,6 +51,9 @@ pub struct Output {
     pub to_browser: Vec<Relayed>,
     /// Text the target copied, for the clipboard of the browser.
     pub clipboard: Option<SecretString>,
+    /// Complete `rdpdr` messages of the target, for the relay of a native
+    /// client.
+    pub drive: Vec<Vec<u8>>,
 }
 
 impl std::fmt::Debug for Output {
@@ -59,6 +62,7 @@ impl std::fmt::Debug for Output {
             .field("to_target", &self.to_target.len())
             .field("to_browser", &self.to_browser)
             .field("clipboard", &self.clipboard.is_some())
+            .field("drive", &self.drive.len())
             .finish()
     }
 }
@@ -76,6 +80,9 @@ pub struct GraphicsPipeline {
     clipboard: Option<(u16, Clipboard)>,
     /// Native client: the messages of the target relayed as they came.
     segments: bool,
+    /// Native client: the identifier of `rdpdr`, its messages passed to
+    /// the relay.
+    drives: Option<u16>,
 }
 
 impl GraphicsPipeline {
@@ -110,6 +117,7 @@ impl GraphicsPipeline {
             opened: false,
             clipboard: None,
             segments: false,
+            drives: None,
         })
     }
 
@@ -138,6 +146,25 @@ impl GraphicsPipeline {
             }
             None => false,
         }
+    }
+
+    /// Passes the messages of `rdpdr` to the relay of a native client;
+    /// `false` (and nothing passed) when the target did not join it.
+    pub fn set_drives(&mut self) -> bool {
+        self.drives = self.channels.id_of(crate::rdpdr::CHANNEL);
+        self.drives.is_some()
+    }
+
+    /// The frames of an `rdpdr` message the relay filtered; `None` when the
+    /// channel is not passed.
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::Channel`] when the message cannot be encoded.
+    pub fn drive_to_target(&self, message: &[u8]) -> Result<Option<Vec<u8>>, RdpError> {
+        self.drives
+            .map(|id| encode_static(self.user, id, message))
+            .transpose()
     }
 
     /// What the clipboard counted, if served.
@@ -216,6 +243,12 @@ impl GraphicsPipeline {
                 out.to_target.push(encode_static(self.user, *id, &pdu)?);
             }
             out.clipboard = clip.to_browser;
+            return Ok(());
+        }
+        if name == crate::rdpdr::CHANNEL {
+            if self.drives.is_some() {
+                out.drive.push(message);
+            }
             return Ok(());
         }
         if name != DRDYNVC {
