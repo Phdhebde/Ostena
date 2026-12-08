@@ -528,6 +528,12 @@ pub struct CoreAuditConfig {
     /// RFC 3161 time-stamps of the heads by an authority of the site
     /// (ADR-0012); none without this section.
     pub timestamping: Option<TimestampingConfig>,
+    /// HMAC key (32 bytes) of the pseudonyms of the SIEM export: with it,
+    /// every `[[audit.outputs]]` receives names, addresses, accounts and
+    /// reasons as keyed pseudonyms, never in clear (plan M3, R8). The
+    /// chain itself is unchanged.
+    #[serde(default)]
+    pub siem_pseudonym_key: Option<KeySource>,
 }
 
 /// Default interval between two time-stamps, seconds.
@@ -741,6 +747,9 @@ impl CoreConfig {
             ("core.audit.signing_key", &self.audit.signing_key),
             ("core.grant_signing_key", &self.grant_signing_key),
         ];
+        if let Some(key) = &self.audit.siem_pseudonym_key {
+            keys.push(("core.audit.siem_pseudonym_key", key));
+        }
         if let Some(ssh) = &self.ssh {
             keys.push(("core.ssh.user_ca_key", &ssh.user_ca_key));
             keys.push(("core.ssh.host_ca_key", &ssh.host_ca_key));
