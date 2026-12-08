@@ -1384,6 +1384,7 @@ fn an_encrypted_recording_is_sealed_over_its_ciphertext() {
         let mut file = Vec::new();
         let mut writer = GraphicsWriter::new(
             &Header {
+                profile: ostena_recorder::graphics::Profile::Rdp,
                 session: session_id.to_bytes(),
                 started_ms: now() * 1000,
                 width: 64,
@@ -1645,6 +1646,7 @@ fn an_rdp_recording_is_written_as_received_and_sealed() {
         let mut file = Vec::new();
         let mut writer = GraphicsWriter::new(
             &Header {
+                profile: ostena_recorder::graphics::Profile::Rdp,
                 session: session_id.to_bytes(),
                 started_ms: now() * 1000,
                 width: 64,
@@ -1722,6 +1724,7 @@ fn an_rdp_recording_is_written_as_received_and_sealed() {
         let mut bad = Vec::new();
         let mut writer = GraphicsWriter::new(
             &Header {
+                profile: ostena_recorder::graphics::Profile::Rdp,
                 session: bad_id.to_bytes(),
                 started_ms: now() * 1000,
                 width: 64,
