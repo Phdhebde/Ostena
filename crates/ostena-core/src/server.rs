@@ -41,7 +41,7 @@ use crate::authn::PgAuthenticator;
 use crate::cache::AgentCache;
 use crate::credential::TotpKey;
 use crate::error::CoreError;
-use crate::forwarding::Forwarder;
+use crate::forwarding::{Forwarder, Pseudonyms};
 use crate::grant_keys::GrantAuthority;
 use crate::identity::Directories;
 use crate::name_mac::NameMac;
@@ -723,10 +723,20 @@ impl Exports {
     fn load(config: &CoreConfig, info: &StartInfo) -> Result<Self, CoreError> {
         Ok(Self {
             timestamper: Timestamper::of(&config.audit)?.map(Arc::new),
-            forwarders: Forwarder::load_all(
-                &info.audit_outputs,
-                credentials_directory().as_deref(),
-            )?,
+            forwarders: {
+                let credentials = credentials_directory();
+                let forwarders = Forwarder::load_all(&info.audit_outputs, credentials.as_deref())?;
+                match &config.audit.siem_pseudonym_key {
+                    Some(key) => {
+                        let pseudonyms = Arc::new(Pseudonyms::load(key, credentials.as_deref())?);
+                        forwarders
+                            .into_iter()
+                            .map(|f| f.with_pseudonyms(pseudonyms.clone()))
+                            .collect()
+                    }
+                    None => forwarders,
+                }
+            },
         })
     }
 
