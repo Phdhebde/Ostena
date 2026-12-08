@@ -5,6 +5,7 @@
 - **Révision** : 2026-12-07, PR 3b : magasin de cookies, relais des WebSocket, journal `web-jsonl-v1` (« Mise en œuvre des PR 3a et 3b »)
 - **Révision** : 2026-12-07, PR 7a : configuration, inventaire, PDP, lancement et relais du core, service sur l'agent (« Mise en œuvre de la PR 7a »)
 - **Révision** : 2026-12-08, PR 7b1 : journal par le flux d'enregistrement, chiffré et scellé, lu dans le portail ; bouton du catalogue (« Mise en œuvre de la PR 7b1 »)
+- **Révision** : 2026-12-08, PR 7b2 : authentification de l'agent auprès de l'application (Basic, en-tête, formulaire) avec le secret du compte lu sur l'agent (« Mise en œuvre de la PR 7b2 »)
 - **Amende** : [ADR-0013](0013-applications-web-et-navigateur-isole.md)
 
 ## Contexte
@@ -145,6 +146,7 @@ Le moteur émet un événement par requête relayée ou refusée, **sans aucun c
 | `WPX-E012` | chemin hors des chemins autorisés de l'application (PR 7a) |
 | `WPX-E013` | envoi de fichier refusé : pas de fonction `upload` (PR 7a) |
 | `WPX-E014` | téléchargement refusé : pas de fonction `download` (PR 7a) |
+| `WPX-E015` | connexion par formulaire à l'application refusée : réponse ni `2xx` ni `3xx` au `POST` (PR 7b2, `502`) |
 
 ### 9. Découpage
 
@@ -199,6 +201,16 @@ La PR 7 est scindée : **7a** (configuration, inventaire, PDP, lancement et rela
 **Portail.** La page des sessions ouvre le journal d'une session web scellée (bouton « Journal », route de rejeu existante, `application/jsonl`, consultation tracée par `recording.viewed`) : une ligne par requête (heure, type, méthode, origine, chemin, statut, octets, durée, code), affichage borné à 5 000 requêtes, fin de session ou mention d'un journal incomplet. Le catalogue gagne un bouton « Application web » : le grant porte l'URL de lancement, ouverte dans un nouvel onglet sans `opener` ni `Referer`, avec un lien de secours si le navigateur a bloqué l'onglet.
 
 **Reste pour la PR 7b2 et suivantes** : authentification vers l'application (formulaire, Basic, en-tête ; NTLM et Kerberos à évaluer), tests Playwright contre une console du laboratoire.
+
+### Mise en œuvre de la PR 7b2
+
+**Ce que l'inventaire décide.** Une application web déclare comment l'agent s'y authentifie (`web.auth`, migration 28 : colonnes `web_auth` et `web_auth_params`, contrainte sur le nombre de paramètres par type) : `none` (défaut), `basic`, `header` (nom de l'en-tête, préfixe) ou `form` (chemin du formulaire, champ du compte, champ du mot de passe). Le core vérifie les noms (un en-tête que le proxy gère est refusé : `Host`, `Cookie`, `Origin`, en-têtes de connexion, `X-Forwarded-*`, `X-Ostena-*`, `Sec-*`, `Proxy-*`…) et transmet le réglage à l'agent dans les paramètres de la session, avec le compte de l'accès. Jamais le secret : le grant porte l'autorisation, l'agent lit le secret du compte dans `[agent.web] accounts_dir`, protégé comme ceux de `[agent.rdp]` et `[agent.vnc]` (DPAPI, identifiant systemd chiffré ; `secret_storage = "plain"` refusé en production, `CFG-P028`). Sans secret, la session est refusée à l'ouverture.
+
+**Ce que joue le moteur.** `Basic` (RFC 7617) et `header` sont posés sur chaque requête relayée, après la réécriture ; l'en-tête de même nom envoyé par le navigateur est retiré, la valeur construite par requête et marquée sensible (jamais journalisée par hyper). Pour `Basic`, `WWW-Authenticate` est retiré des réponses : le navigateur ne doit pas demander à l'utilisateur un secret qu'il n'a pas à connaître. Le formulaire est joué une fois, à l'ouverture de la session et avant la première requête du navigateur : `GET` de la page (ses cookies, souvent un cookie de pré-session, vont au magasin de l'agent), puis `POST` en `application/x-www-form-urlencoded` sur l'origine d'entrée ; les cookies de la réponse restent dans le magasin, le navigateur n'en voit aucun. Les deux requêtes sont des lignes `login` du journal (sans corps). Une réponse ni `2xx` ni `3xx` au `POST` est `WPX-E015` : la session reste ouverte sur la page de connexion de l'application (`web.login_failed`). Le corps du formulaire est dans un tampon effacé à sa libération ; le secret dans un `SecretString`, effacé à la fin de la session.
+
+**Limites.** Un formulaire qui exige un jeton lu dans la page (champ caché anti-CSRF) n'est pas pris en charge ; le secret part en clair dans le TLS épinglé ou validé de la section 6, comme un mot de passe saisi par l'utilisateur, sans primitive cryptographique nouvelle. NTLM et Kerberos vers les applications ne sont pas faits : ils demandent les primitives de `ostena-rdp` (NTLM) ou un client Kerberos sur l'agent Debian ; à décider.
+
+**Reste** : tests Playwright contre une console du laboratoire ; NTLM et Kerberos vers les applications.
 
 ## Conséquences
 
