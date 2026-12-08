@@ -464,6 +464,22 @@ td .error {
   margin: 0.5rem 0 0;
 }
 
+/* The grant of the native RDP client, to copy (ADR-0028). */
+.native-grant {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.5rem 0 0;
+}
+
+.native-grant p {
+  margin: 0;
+}
+
+.native-grant input {
+  width: 100%;
+  font-size: 0.8rem;
+}
+
 .empty {
   padding: 1rem;
   background: var(--surface);

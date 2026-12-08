@@ -183,14 +183,20 @@ pub enum Code {
     /// Agent: invalid `[agent.vnc_native]` (address, name, bound, no
     /// `[agent.vnc]`, address of the native RDP listener).
     AgentVncNative,
-    /// Agent: native VNC listener while the VNC sessions are not recorded
-    /// yet (ADR-0029, section 10).
-    VncNativeUnrecorded,
+    // `CFG-P036` (native VNC listener while the VNC sessions were not
+    // recorded) is retired since the screen is recorded (ADR-0029,
+    // section 10): never reused.
+    /// Core: the `.rdp` files of the portal are not signed
+    /// (`core.rdp_files.sign = false`, ADR-0028).
+    RdpFilesUnsigned,
+    /// Core: the `.rdp` files are signed with RSA; an accepted fallback
+    /// (ADR-0009, 2026-12-07), logged at every start and never refused.
+    RdpFilesRsa,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 62] = [
+    pub const ALL: [Self; 63] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -252,7 +258,8 @@ impl Code {
         Self::RecordingsInClear,
         Self::AgentVnc,
         Self::AgentVncNative,
-        Self::VncNativeUnrecorded,
+        Self::RdpFilesUnsigned,
+        Self::RdpFilesRsa,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -319,7 +326,8 @@ impl Code {
             Self::RecordingsInClear => "CFG-P035",
             Self::AgentVnc => "CFG-V025",
             Self::AgentVncNative => "CFG-V026",
-            Self::VncNativeUnrecorded => "CFG-P036",
+            Self::RdpFilesUnsigned => "CFG-P032",
+            Self::RdpFilesRsa => "CFG-P033",
         }
     }
 
@@ -359,7 +367,8 @@ impl Code {
                 | Self::NativeTls12
                 | Self::RdpNativeDirect
                 | Self::RecordingsInClear
-                | Self::VncNativeUnrecorded
+                | Self::RdpFilesUnsigned
+                | Self::RdpFilesRsa
         )
     }
 }

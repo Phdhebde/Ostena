@@ -5,6 +5,7 @@
 - **Complète** : ADR-0016 (transcripts), ADR-0019 (driver RDP, section 6), ADR-0012 (chaîne d'audit)
 - **Mise en œuvre** : PR 14a (format, capture par l'agent, fuzz, `REG-RDP-07` côté agent), PR 14b (réception et scellement par le core, vérification hors ligne, route REST et lecteur du portail), PR 13d (câblage dans l'agent Windows, section 9)
 - **Révision** : 2026-12-07, jalon M3 (lot RGPD, R5b, ADR-0035) : enregistrements chiffrés au repos ; le rejeu du portail déchiffre en flux depuis le disque, la limite de 256 Mio du corps en mémoire reste
+- **Révision** : 2026-12-08, jalon M3 (lot RGPD, R8, écart E8) : motif obligatoire pour rejouer la session d'un autre utilisateur (paramètre `reason`, `WEB-E013` sans lui), écrit dans `recording.viewed`
 
 ## Contexte
 
@@ -94,7 +95,8 @@ Le core réutilise la réception des transcripts (ADR-0016) : flux `Recording`, 
   - Accès : l'utilisateur de la session, ou un compte de rôle audit (ADR-0022) ; sinon 404 `WEB-E005`, sans dire si la session existe. Un enregistrement en cours ou sans fichier donne la même réponse. L'usage du rôle audit cumulé avec un autre est consigné (`admin.role_cumulation_used`).
   - Seuls les enregistrements scellés, complets ou non, sont servis. Le core relit le fichier et vérifie sa taille et son SHA-256 contre la ligne du sceau : un fichier altéré n'est pas servi (`WEB-E012`, journal `web.recording_altered`).
   - Le fichier est lu en entier en mémoire, **256 Mio au plus** (`WEB-E012` au-delà) : la réponse n'est pas diffusée par morceaux.
-  - Chaque consultation écrit `recording.viewed` dans la chaîne d'audit (session d'accès, session de connexion, format, taille, canal, adresse, `role = audit` quand la session n'est pas celle de l'utilisateur). L'événement est **accordant** : s'il ne peut pas être écrit, rien n'est servi (`AUTH-E006`, 503).
+  - **Motif** (jalon M3, R8) : le rôle audit qui rejoue la session d'un autre utilisateur donne un motif, `?reason=…` (10 à 256 caractères après retrait des espaces de début et de fin, sans caractère de contrôle, encodage de formulaire). Sans motif : 400 `WEB-E013`, rien n'est lu ni écrit ; motif mal formé ou hors bornes : 400 `WEB-E006`. Le motif n'est demandé qu'une fois le rôle vérifié : pour tout autre compte, la session reste cachée (404). L'utilisateur qui rejoue sa propre session n'en donne pas (un motif fourni est ignoré). Le motif est écrit **en clair** dans la chaîne : il sert à contrôler les consultations, et la personne enregistrée le retrouve dans l'export de ses données (`ostena audit user-export`, R6). La page « Mes sessions » ne liste que les sessions de l'utilisateur : le portail n'offre pas encore de vue de l'auditeur sur les sessions des autres, la route est appelée directement (`recording(id, reason)` côté client).
+  - Chaque consultation écrit `recording.viewed` dans la chaîne d'audit (session d'accès, session de connexion, format, taille, canal, adresse ; `role = audit` et `reason` quand la session n'est pas celle de l'utilisateur). L'événement est **accordant** : s'il ne peut pas être écrit, rien n'est servi (`AUTH-E006`, 503).
   - La route est décrite dans l'OpenAPI (`getRecording`).
 - **Lecteur** : le fichier est lu par le même `GraphicsReader`, compilé en WebAssembly dans `ostena-web-client` (`Replay`). `ostena-recorder` y est pris sans sa fonctionnalité `seal`, donc sans `ostena-crypto`. Les messages sont lus un par un, au fil du rejeu : le navigateur ne garde le fichier qu'une fois. Chaque message est dessiné à son temps par le visualiseur de la session en direct (`portal/src/rdp/viewer.ts`) : WebCodecs pour H.264, décodeur bitmap du client web. Rien n'est acquitté. Commandes : lecture, pause, recommencer, vitesse ×1 à ×8. Un enregistrement incomplet est rejoué jusqu'où il va, avec son code (`REC-E005`).
 - La colonne « Rejeu » de la page « Mes sessions » ouvre le lecteur pour une session RDP dont l'enregistrement est scellé ou incomplet. Le rejeu des transcripts SSH n'est pas dans ce lot.
@@ -135,6 +137,7 @@ Les sessions RDP du portail sont servies par l'agent Windows seul (ADR-0019, sec
 | `REC-E005` | enregistrement sans bloc de fin, ou coupé au milieu d'un bloc |
 
 | `WEB-E012` | enregistrement non servi au lecteur : plus de 256 Mio, ou différent de son sceau |
+| `WEB-E013` | session d'un autre utilisateur demandée par le rôle audit sans motif (R8) |
 
 Événements : `rdp.recording_lost`, `rdp.recording_unavailable`, `rdp.recording_ended`, `agent.transcript_lost` (journal de l'agent) ; `transcript.sealed` avec le champ `format` (`mkv`), `transcript.refused` pour un enregistrement refusé, `recording.viewed` (chaîne d'audit) ; `web.recording_too_large`, `web.recording_altered`, `web.recording_unreadable` (journal du core).
 

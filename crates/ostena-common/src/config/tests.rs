@@ -130,7 +130,7 @@ fn codes_are_stable_and_unique() {
         "CFG-P017", "CFG-V019", "CFG-P018", "CFG-P019", "CFG-V020", "CFG-P020", "CFG-P021",
         "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
         "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-V024", "CFG-P029",
-        "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P036",
+        "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P032", "CFG-P033",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -1235,9 +1235,10 @@ fn core_section_defaults_are_safe() {
         (
             audit.head_interval_secs,
             audit.heartbeat_secs,
-            audit.head_max_records
+            audit.head_max_records,
+            audit.epoch_days
         ),
-        (60, 300, 1000)
+        (60, 300, 1000, 30)
     );
     assert_eq!(core.keys()[2].0, "core.audit.signing_key");
     assert_eq!(core.keys()[3].0, "core.grant_signing_key");
@@ -1402,12 +1403,12 @@ fn core_audit_section_is_required_and_strict() {
 fn v012_core_audit_bounds() {
     let ok = parse(&core_audit(
         "audit = { signing_key = { credential = \"a\" }, head_interval_secs = 3600, \
-         heartbeat_secs = 3600, head_max_records = 100000 }",
+         heartbeat_secs = 3600, head_max_records = 100000, epoch_days = 365 }",
     ));
     assert_eq!(core_codes(&ok), Vec::new());
     let ok = parse(&core_audit(
         "audit = { signing_key = { credential = \"a\" }, head_interval_secs = 1, \
-         heartbeat_secs = 86400, head_max_records = 1 }",
+         heartbeat_secs = 86400, head_max_records = 1, epoch_days = 1 }",
     ));
     assert_eq!(core_codes(&ok), Vec::new());
     for audit in [
@@ -1417,6 +1418,8 @@ fn v012_core_audit_bounds() {
         "heartbeat_secs = 86401",
         "head_max_records = 0",
         "head_max_records = 100001",
+        "epoch_days = 0",
+        "epoch_days = 366",
     ] {
         let c = parse(&core_audit(&format!(
             "audit = {{ signing_key = {{ credential = \"a\" }}, {audit} }}"
@@ -3188,17 +3191,98 @@ fn v026_vnc_native_addresses_names_bounds_and_driver() {
 }
 
 #[test]
-fn p035_vnc_native_is_refused_in_production_until_recorded() {
+fn vnc_native_is_admitted_in_production_now_recorded() {
     let c = parse(&format!("{AGENT}{VNC}{VNC_NATIVE}"));
     assert!(c.validate().is_ok());
-    assert_eq!(production_codes(&c), vec![Code::VncNativeUnrecorded]);
+    assert_eq!(production_codes(&c), Vec::<Code>::new());
     let c = parse(&format!(
         "{AGENT}{VNC}\n[agent.vnc_native]\nlisten = [\"0.0.0.0:5900\"]\nnames = [\"gw\"]\n"
     ));
-    assert_eq!(
-        production_codes(&c),
-        vec![Code::VncNativeUnrecorded, Code::NativeListenUnspecified]
-    );
+    assert_eq!(production_codes(&c), vec![Code::NativeListenUnspecified]);
     let c = parse(&format!("{AGENT}{VNC}secret_storage = \"plain\"\n"));
     assert_eq!(production_codes(&c), vec![Code::RdpSecretsInClear]);
+}
+
+// ------------------------------------------------------- core.rdp_files
+
+const RDP_FILES: &str = "[core.rdp_files]\npublisher_certificate = \"/etc/ostena/rdp-publisher.pem\"\n\
+                         publisher_private_key = { credential = \"rdp-publisher.key\" }\n";
+
+/// ADR-0028: the signed `.rdp` files, ECDSA, 60 s, port 3389 by default.
+#[test]
+fn rdp_files_parse_with_safe_defaults() {
+    assert!(parse(CORE).core.unwrap().rdp_files.is_none());
+    let c = core_with(RDP_FILES);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    assert_eq!(tolerated_codes(&c), Vec::new());
+    let files = c.core.unwrap().rdp_files.unwrap();
+    assert_eq!(files.ttl_secs, 60);
+    assert!(files.sign);
+    assert_eq!(files.signature, RdpFileSignatureSetting::Ecdsa);
+    assert_eq!(files.direct_port, 3389);
+}
+
+/// The life of the grant is that the verifier admits; the publisher is
+/// required to sign.
+#[test]
+fn rdp_files_bounds_and_publisher() {
+    for ttl in [29, 301] {
+        let c = core_with(&format!("{RDP_FILES}ttl_secs = {ttl}\n"));
+        assert_eq!(core_codes(&c), vec![Code::CoreBounds], "{ttl}");
+    }
+    for ttl in [30, 300] {
+        assert_eq!(
+            core_codes(&core_with(&format!("{RDP_FILES}ttl_secs = {ttl}\n"))),
+            Vec::new()
+        );
+    }
+    let c = core_with("[core.rdp_files]\n");
+    assert_eq!(core_codes(&c), vec![Code::CoreBounds]);
+    let c = core_with(&format!("{RDP_FILES}direct_port = 0\n"));
+    assert_eq!(core_codes(&c), vec![Code::CoreBounds]);
+    let c = core_with(
+        "[core.rdp_files]\npublisher_certificate = \"relative.pem\"\n\
+                       publisher_private_key = { credential = \"k\" }\n",
+    );
+    assert_eq!(core_codes(&c), vec![Code::RelativePath]);
+}
+
+/// `sign = false` is refused in production (`CFG-P032`), logged in
+/// development.
+#[test]
+fn p032_unsigned_rdp_files_are_refused_in_production() {
+    let c = core_with("[core.rdp_files]\nsign = false\n");
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), vec![Code::RdpFilesUnsigned]);
+    let message = c.validate_for_production().unwrap_err().to_string();
+    assert!(
+        message.contains("[CFG-P032] core.rdp_files.sign"),
+        "{message}"
+    );
+    let dev = parse(&format!(
+        "mode = \"development\"\n{CORE}[core.rdp_files]\nsign = false\n"
+    ));
+    assert!(
+        dev.weakenings()
+            .iter()
+            .any(|v| v.code == Code::RdpFilesUnsigned)
+    );
+}
+
+/// RSA is the accepted fallback: admitted in production, logged at every
+/// start (`CFG-P033`).
+#[test]
+fn p033_rsa_rdp_files_are_tolerated_and_logged() {
+    let c = core_with(&format!("{RDP_FILES}signature = \"rsa\"\n"));
+    assert_eq!(core_codes(&c), Vec::new());
+    assert!(c.validate_for_production().is_ok());
+    assert_eq!(tolerated_codes(&c), vec![Code::RdpFilesRsa]);
+    assert!(toml_refuses(&format!(
+        "{CORE}{RDP_FILES}signature = \"dsa\"\n"
+    )));
+}
+
+fn toml_refuses(text: &str) -> bool {
+    Config::from_toml_str(text).is_err()
 }

@@ -642,8 +642,8 @@ pub enum AccessProtocol {
     Ssh,
     /// An RDP desktop (ADR-0019), served by a Windows agent.
     Rdp,
-    /// A VNC desktop (ADR-0029): on the native listener of the agents
-    /// only (`vnc-native`) until the web client of the portal.
+    /// A VNC desktop (ADR-0029): in the portal (`web`) or on the native
+    /// listener of the agents (`vnc-native`).
     Vnc,
     /// A web application of the isolated proxy (ADR-0030).
     Web,
@@ -672,6 +672,10 @@ pub enum AccessChannel {
     /// is the password of `account#resource`, pushed to the agents of the
     /// group.
     RdpDirect,
+    /// A signed single-use `.rdp` file (ADR-0028, section 3): without RD
+    /// Gateway, it targets the direct door, and the grant is pushed to the
+    /// agents of the group as for [`Self::RdpDirect`].
+    RdpFile,
     /// The native VNC listener of the agents (ADR-0029): the grant is the
     /// password of VeNCrypt X509Plain, copied by the user.
     VncNative,
@@ -683,8 +687,15 @@ impl AccessChannel {
         match self {
             Self::Web => "web",
             Self::RdpDirect => "rdp-direct",
+            Self::RdpFile => "rdp-file",
             Self::VncNative => "vnc-native",
         }
+    }
+
+    /// A channel of the native RDP server: the direct door, or a `.rdp`
+    /// file (ADR-0028).
+    pub const fn is_native_rdp(self) -> bool {
+        matches!(self, Self::RdpDirect | Self::RdpFile)
     }
 
     #[allow(
@@ -752,27 +763,22 @@ impl AccessRequest {
                 "1 à 256 octets, sans caractère de contrôle ni espace aux extrémités",
             ));
         }
-        if request.channel == AccessChannel::RdpDirect {
+        if request.channel.is_native_rdp() {
             return match (request.protocol, request.desktop) {
                 (AccessProtocol::Rdp, None) => Ok(request),
                 (AccessProtocol::Rdp, Some(_)) => Err(WireError::Field(
                     "desktop",
-                    "absent sur la porte directe : le client natif choisit son bureau",
+                    "absent pour le client natif : il choisit son bureau",
                 )),
-                (AccessProtocol::Ssh | AccessProtocol::Vnc | AccessProtocol::Web, _) => {
-                    Err(WireError::Field("channel", "rdp-direct : RDP seul"))
-                }
+                (AccessProtocol::Ssh | AccessProtocol::Vnc | AccessProtocol::Web, _) => Err(
+                    WireError::Field("channel", "rdp-direct, rdp-file : RDP seul"),
+                ),
             };
         }
-        // VNC is served on the native listener only, until the web client
-        // of the portal (ADR-0029, PR 6c).
-        if (request.channel == AccessChannel::VncNative)
-            != (request.protocol == AccessProtocol::Vnc)
-        {
-            return Err(WireError::Field(
-                "channel",
-                "vnc-native : VNC seul, et VNC sur vnc-native seulement",
-            ));
+        // The native VNC listener serves VNC only; VNC is served there and
+        // in the portal (ADR-0029, sections 8 and 9).
+        if request.channel == AccessChannel::VncNative && request.protocol != AccessProtocol::Vnc {
+            return Err(WireError::Field("channel", "vnc-native : VNC seul"));
         }
         match (request.protocol, request.desktop) {
             (AccessProtocol::Rdp, Some(d))
@@ -816,6 +822,11 @@ pub struct AccessGrant {
     /// domain>/.ostena/launch?code=…`, once, within 60 s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<String>,
+    /// Channel `rdp-file` (ADR-0028): the signed `.rdp` file, CRLF lines,
+    /// for the portal to save as `<resource>.rdp`. It carries the grant
+    /// only in RD Gateway mode; on the direct door, the grant is pasted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rdp_file: Option<String>,
 }
 
 impl AccessGrant {
@@ -1072,6 +1083,26 @@ mod tests {
     }
 
     #[test]
+    fn a_rdp_file_request_is_rdp_without_desktop() {
+        let file = AccessRequest::parse(
+            br#"{"resource":"win-01","account":"adm","protocol":"rdp","channel":"rdp-file"}"#,
+        )
+        .unwrap();
+        assert_eq!((file.channel, file.desktop), (AccessChannel::RdpFile, None));
+        assert!(file.channel.is_native_rdp() && !AccessChannel::VncNative.is_native_rdp());
+        for bad in [
+            &br#"{"resource":"srv-01","account":"root","protocol":"ssh","channel":"rdp-file"}"#[..],
+            br#"{"resource":"srv-01","account":"root","protocol":"rdp","channel":"rdp-file","desktop":{"width":1280,"height":720}}"#,
+        ] {
+            assert!(AccessRequest::parse(bad).is_err());
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one table of valid and refused messages"
+    )]
     fn access_messages_are_strict() {
         let ok = br#"{"resource":"srv-01","account":"root","protocol":"ssh"}"#;
         let r = AccessRequest::parse(ok).unwrap();
@@ -1110,6 +1141,15 @@ mod tests {
             (vnc.protocol, vnc.channel),
             (AccessProtocol::Vnc, AccessChannel::VncNative)
         );
+        // The VNC desktop of the portal (ADR-0029, section 9): no desktop
+        // size, the target imposes its own.
+        let web_vnc =
+            AccessRequest::parse(br#"{"resource":"kvm-01","account":"vnc","protocol":"vnc"}"#)
+                .unwrap();
+        assert_eq!(
+            (web_vnc.channel, web_vnc.desktop),
+            (AccessChannel::Web, None)
+        );
         assert!(
             !String::from_utf8(serde_json::to_vec(&rdp).unwrap())
                 .unwrap()
@@ -1120,9 +1160,8 @@ mod tests {
             // The direct door: RDP, without a desktop.
             br#"{"resource":"srv-01","account":"root","protocol":"ssh","channel":"rdp-direct"}"#,
             br#"{"resource":"srv-01","account":"root","protocol":"rdp","channel":"rdp-direct","desktop":{"width":1280,"height":720}}"#,
-            br#"{"resource":"srv-01","account":"root","protocol":"rdp","channel":"rdp-file"}"#,
-            // The native VNC listener: VNC only, VNC there only, no desktop.
-            br#"{"resource":"srv-01","account":"root","protocol":"vnc"}"#,
+            // The native VNC listener: VNC only; no desktop for VNC.
+            br#"{"resource":"srv-01","account":"root","protocol":"vnc","desktop":{"width":1280,"height":720}}"#,
             br#"{"resource":"srv-01","account":"root","protocol":"ssh","channel":"vnc-native"}"#,
             br#"{"resource":"srv-01","account":"root","protocol":"vnc","channel":"rdp-direct"}"#,
             br#"{"resource":"srv-01","account":"root","protocol":"vnc","channel":"vnc-native","desktop":{"width":1280,"height":720}}"#,
@@ -1150,6 +1189,7 @@ mod tests {
             expires_at: 1_800_000_060,
             max_session_secs: 3600,
             launch: None,
+            rdp_file: None,
         };
         let body = serde_json::to_vec(&grant).unwrap();
         assert_eq!(AccessGrant::parse(&body).unwrap(), grant);

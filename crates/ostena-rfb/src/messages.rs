@@ -51,7 +51,8 @@ pub enum Event {
     UpdateBegin,
     /// A rectangle of the framebuffer changed.
     Region(Rect),
-    /// The screen changed size (and became black until redrawn).
+    /// The screen changed size (and became black until redrawn); the same
+    /// size announced again keeps the screen and gives [`Event::Ignored`].
     Resized {
         /// New width.
         width: u16,
@@ -253,6 +254,9 @@ impl Decoder {
                 )?;
             }
             encoding::DESKTOP_SIZE => {
+                if (rect.width, rect.height) == (fb.width(), fb.height()) {
+                    return Ok(Some(Event::Ignored));
+                }
                 fb.resize(rect.width, rect.height, &self.limits)?;
                 return Ok(Some(Event::Resized {
                     width: rect.width,
@@ -268,6 +272,12 @@ impl Decoder {
                 // A non-zero status answers a request the client never
                 // makes: no change.
                 if rect.y != 0 {
+                    return Ok(Some(Event::Ignored));
+                }
+                // The same size is no change: QEMU announces it at each
+                // non-incremental request and redraws only the rectangle
+                // asked for, so the screen is kept.
+                if (rect.width, rect.height) == (fb.width(), fb.height()) {
                     return Ok(Some(Event::Ignored));
                 }
                 fb.resize(rect.width, rect.height, &self.limits)?;

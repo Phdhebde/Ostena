@@ -196,12 +196,14 @@ export interface AccessGrant {
   protocol: AccessProtocol;
   expires_at: number;
   max_session_secs: number;
+  /** Channel `rdp-file` (ADR-0028): the signed `.rdp` file. */
+  rdp_file?: string;
 }
 
 /** Asks an SSH terminal to `account@resource`: the core decides, and
  *  signs a grant valid one minute, used once by the gateway. */
 /** The protocols the portal opens in the browser. */
-export type AccessProtocol = "ssh" | "rdp";
+export type AccessProtocol = "ssh" | "rdp" | "vnc";
 
 /** The size of an RDP desktop, in pixels (200 to 8192 per side). */
 export interface Desktop {
@@ -213,7 +215,8 @@ export interface Desktop {
 export const DESKTOP_MIN = 200;
 export const DESKTOP_MAX = 8192;
 
-/** Asks for an access: a terminal (SSH), or a desktop of `desktop` (RDP). */
+/** Asks for an access: a terminal (SSH), a desktop of `desktop` (RDP), or
+ *  the desktop a VNC target imposes (VNC). */
 export async function requestAccess(
   resource: string,
   account: string,
@@ -230,6 +233,45 @@ export async function requestAccess(
     throw await refusal(response);
   }
   return (await response.json()) as AccessGrant;
+}
+
+/** The doors of the native RDP server of the agents (ADR-0028): the
+ *  direct door (`account#resource`, the grant as password) and a signed
+ *  single-use `.rdp` file. */
+export type NativeRdpChannel = "rdp-direct" | "rdp-file";
+
+/** Asks a grant for the native RDP client: no desktop, the client
+ *  chooses its own. */
+export async function requestNativeRdp(
+  resource: string,
+  account: string,
+  channel: NativeRdpChannel,
+): Promise<AccessGrant> {
+  const response = await call("POST", "/api/v1/access", {
+    resource,
+    account,
+    protocol: "rdp",
+    desktop: null,
+    channel,
+  });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as AccessGrant;
+}
+
+/** Saves `text` as the file `name` (`application/x-rdp`): nothing is
+ *  kept in the page once saved. */
+export function saveRdpFile(name: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/x-rdp" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 }
 
 /** A pending device authorization of `ostena login --device` (RFC 8628). */
@@ -330,9 +372,15 @@ export async function accessSessions(): Promise<AccessSession[]> {
 }
 
 /** The sealed recording of session `id`, for the player (ADR-0023): the
- *  file as sealed. Each call is recorded in the audit chain. */
-export async function recording(id: string): Promise<Uint8Array> {
-  const response = await call("GET", `/api/v1/access-sessions/${encodeURIComponent(id)}/recording`);
+ *  file as sealed. Each call is recorded in the audit chain. The session
+ *  of another user, for the audit role, needs a `reason` (10 to 256
+ *  characters, `WEB-E013` without it), written in `recording.viewed`. */
+export async function recording(id: string, reason?: string): Promise<Uint8Array> {
+  const query = reason === undefined ? "" : `?${new URLSearchParams({ reason }).toString()}`;
+  const response = await call(
+    "GET",
+    `/api/v1/access-sessions/${encodeURIComponent(id)}/recording${query}`,
+  );
   if (!response.ok) {
     throw await refusal(response);
   }

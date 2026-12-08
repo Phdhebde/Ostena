@@ -40,6 +40,10 @@ const fn protocol_of(p: PolicyProtocol) -> Protocol {
 }
 
 /// One account of the catalogue, as the inventory names it.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one independent flag per protocol the browser serves"
+)]
 struct Named {
     resource: String,
     account: String,
@@ -49,6 +53,8 @@ struct Named {
     rdp: bool,
     /// The resource is a web application of the isolated proxy (ADR-0030).
     web: bool,
+    /// The resource has VNC settings: the desktop can open (ADR-0029).
+    vnc: bool,
 }
 
 impl PgWebBackend {
@@ -97,13 +103,14 @@ impl PgWebBackend {
                         CatalogAccess {
                             protocol,
                             // The browser serves the SSH terminal of a
-                            // pinned target and the RDP desktop of a target
-                            // with RDP settings (ADR-0019).
+                            // pinned target, the RDP desktop of a target
+                            // with RDP settings (ADR-0019) and the VNC one
+                            // of a target with VNC settings (ADR-0029).
                             browser: match protocol {
                                 Protocol::Ssh => n.pinned,
                                 Protocol::Rdp => n.rdp,
                                 Protocol::Web => n.web,
-                                Protocol::Vnc => false,
+                                Protocol::Vnc => n.vnc,
                             },
                             max_session_secs: e.max_session_secs,
                             valid_until: e.valid_until,
@@ -140,7 +147,8 @@ impl PgWebBackend {
             r#"SELECT a.id::text AS "id!", a.name AS account, r.name AS resource,
                       r.ssh_host_p256_public IS NOT NULL AS "pinned!",
                       r.rdp_port IS NOT NULL AS "rdp!",
-                      coalesce(r.web_mode = 'proxy', false) AS "web!"
+                      coalesce(r.web_mode = 'proxy', false) AS "web!",
+                      r.vnc_port IS NOT NULL AS "vnc!"
                FROM target_account a JOIN resource r ON r.id = a.resource_id
                WHERE a.id = ANY($1::text[]::uuid[])
                  AND a.disabled_at IS NULL AND r.disabled_at IS NULL
@@ -164,6 +172,7 @@ impl PgWebBackend {
                         pinned: r.pinned,
                         rdp: r.rdp,
                         web: r.web,
+                        vnc: r.vnc,
                     },
                 ))
             })
@@ -223,11 +232,14 @@ impl PgWebBackend {
         Ok(AccessSessionList { sessions })
     }
 
-    /// `GET /api/v1/access-sessions/{id}/recording` (ADR-0023, § 7).
+    /// `GET /api/v1/access-sessions/{id}/recording` (ADR-0023, § 7). The
+    /// session of another user, for the audit role, needs a reason, written
+    /// in `recording.viewed` (plan M3, R8); the user's own needs none.
     pub(super) async fn recording_of(
         &self,
         session: &SessionRecord,
         id: Uuid,
+        reason: Option<String>,
         peer: SocketAddr,
     ) -> Result<RecordingFile, WebError> {
         let Some(transcripts) = self.transcripts.clone() else {
@@ -256,6 +268,13 @@ impl PgWebBackend {
         if !owner && !session.roles.contains(&Role::Audit) {
             return Err(recording_unknown());
         }
+        // Checked once the role is: to anyone else, the session stays
+        // hidden.
+        let reason = if owner {
+            None
+        } else {
+            Some(reason.ok_or_else(|| WebError::from(WebCode::ReplayReason))?)
+        };
         let (Some(format), Some(sha256), Some(size)) = (
             Format::parse(&row.format),
             row.sha256.and_then(|d| <[u8; 32]>::try_from(d).ok()),
@@ -283,8 +302,10 @@ impl PgWebBackend {
         .u64(field::SIZE, size)
         .text(field::CHANNEL, Channel::Web.as_str())
         .text(field::CLIENT_ADDR, peer.to_string());
-        if !owner {
-            event = event.text(field::ROLE, Role::Audit.as_str());
+        if let Some(reason) = &reason {
+            event = event
+                .text(field::ROLE, Role::Audit.as_str())
+                .text(field::REASON, reason.as_str());
         }
         let appended = async {
             let mut tx = self.auth.pool().begin().await?;
