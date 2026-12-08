@@ -685,6 +685,151 @@ impl WebMode {
     }
 }
 
+/// How the agent authenticates to a web application on behalf of the user
+/// (ADR-0030, PR 7b2), with the account of the access and its secret, kept
+/// on the agent. The browser never sees the secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WebAuth {
+    /// No authentication played: the user logs in by hand, if at all.
+    None {},
+    /// `Authorization: Basic` (RFC 7617) on every request: the account and
+    /// its secret.
+    Basic {},
+    /// A header on every request: its name and `prefix` followed by the
+    /// secret (e.g. `Authorization` and `Bearer `).
+    Header {
+        /// The header name.
+        name: String,
+        /// Written before the secret, possibly empty.
+        #[serde(default)]
+        prefix: String,
+    },
+    /// A login form posted once at the start of the session
+    /// (`application/x-www-form-urlencoded`) to `path` of the entry
+    /// origin; the cookies it sets stay in the jar of the agent.
+    Form {
+        /// The path the form is posted to, starting with `/`.
+        path: String,
+        /// The field of the account name.
+        username_field: String,
+        /// The field of the secret.
+        password_field: String,
+    },
+}
+
+impl Default for WebAuth {
+    fn default() -> Self {
+        Self::None {}
+    }
+}
+
+/// Longest name of a header or of a form field of [`WebAuth`].
+pub const MAX_WEB_AUTH_NAME: usize = 64;
+
+impl WebAuth {
+    /// The name stored: `none`, `basic`, `header` or `form`.
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::None {} => "none",
+            Self::Basic {} => "basic",
+            Self::Header { .. } => "header",
+            Self::Form { .. } => "form",
+        }
+    }
+
+    /// The parameters stored with the kind, in order.
+    pub fn params(&self) -> Vec<String> {
+        match self {
+            Self::None {} | Self::Basic {} => Vec::new(),
+            Self::Header { name, prefix } => vec![name.clone(), prefix.clone()],
+            Self::Form {
+                path,
+                username_field,
+                password_field,
+            } => vec![path.clone(), username_field.clone(), password_field.clone()],
+        }
+    }
+
+    /// The authentication stored as `kind` and `params`.
+    pub fn stored(kind: &str, params: &[String]) -> Option<Self> {
+        match (kind, params) {
+            ("none", []) => Some(Self::None {}),
+            ("basic", []) => Some(Self::Basic {}),
+            ("header", [name, prefix]) => Some(Self::Header {
+                name: name.clone(),
+                prefix: prefix.clone(),
+            }),
+            ("form", [path, user, password]) => Some(Self::Form {
+                path: path.clone(),
+                username_field: user.clone(),
+                password_field: password.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Checks the shape of the fields; the core and the agent check the
+    /// header names and the paths again, strictly (`ostena-webproxy`).
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::Field`].
+    pub fn check(&self) -> Result<(), WireError> {
+        let name_ok = |n: &str, extra: &[u8]| {
+            !n.is_empty()
+                && n.len() <= MAX_WEB_AUTH_NAME
+                && n.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || extra.contains(&b))
+        };
+        match self {
+            Self::None {} | Self::Basic {} => Ok(()),
+            Self::Header { name, prefix } => {
+                if !name_ok(name, b"") {
+                    return Err(WireError::Field(
+                        "web.auth.name",
+                        "nom d'en-tête [A-Za-z0-9-], 1 à 64 octets",
+                    ));
+                }
+                if prefix.len() > MAX_WEB_AUTH_NAME
+                    || prefix.bytes().any(|b| !(b == b' ' || b.is_ascii_graphic()))
+                {
+                    return Err(WireError::Field(
+                        "web.auth.prefix",
+                        "64 caractères ASCII imprimables au plus",
+                    ));
+                }
+                Ok(())
+            }
+            Self::Form {
+                path,
+                username_field,
+                password_field,
+            } => {
+                if !path.starts_with('/')
+                    || path.len() > 256
+                    || path.bytes().any(|b| !b.is_ascii_graphic())
+                {
+                    return Err(WireError::Field(
+                        "web.auth.path",
+                        "chemin commençant par /, 256 octets au plus",
+                    ));
+                }
+                if !name_ok(username_field, b"_.[]")
+                    || !name_ok(password_field, b"_.[]")
+                    || username_field == password_field
+                {
+                    return Err(WireError::Field(
+                        "web.auth.fields",
+                        "deux champs distincts [A-Za-z0-9_.[]-], 1 à 64 octets",
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Most origins of a web application (ADR-0030, section 5).
 pub const MAX_WEB_ORIGINS: usize = 16;
 /// Most allowed paths of a web application.
@@ -713,6 +858,9 @@ pub struct ResourceWeb {
     /// Allowed path prefixes, each starting with `/`; none: every path.
     #[serde(default)]
     pub paths: Vec<String>,
+    /// How the agent authenticates to the application (none by default).
+    #[serde(default)]
+    pub auth: WebAuth,
 }
 
 impl ResourceWeb {
@@ -755,7 +903,7 @@ impl ResourceWeb {
                 "32 chemins au plus, chacun commençant par /",
             ));
         }
-        Ok(())
+        self.auth.check()
     }
 }
 
@@ -1117,6 +1265,78 @@ mod tests {
     }
 
     #[test]
+    fn web_auth_is_checked() {
+        let ok = ResourceWeb {
+            origins: vec!["https://bmc.example".into()],
+            spki_sha256: vec![],
+            mode: WebMode::Proxy,
+            tls12: false,
+            paths: vec![],
+            auth: WebAuth::Basic {},
+        };
+        assert!(ok.check().is_ok());
+        for bad in [
+            ResourceWeb {
+                auth: WebAuth::Header {
+                    name: "X Key".into(),
+                    prefix: String::new(),
+                },
+                ..ok.clone()
+            },
+            ResourceWeb {
+                auth: WebAuth::Header {
+                    name: "X-Key".into(),
+                    prefix: "a\u{7}".into(),
+                },
+                ..ok.clone()
+            },
+            ResourceWeb {
+                auth: WebAuth::Form {
+                    path: "login".into(),
+                    username_field: "u".into(),
+                    password_field: "p".into(),
+                },
+                ..ok.clone()
+            },
+            ResourceWeb {
+                auth: WebAuth::Form {
+                    path: "/login".into(),
+                    username_field: "u".into(),
+                    password_field: "u".into(),
+                },
+                ..ok.clone()
+            },
+        ] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
+        let parsed: ResourceWeb = serde_json::from_str(
+            r#"{"origins":["https://sw.example"],"auth":{"kind":"header","name":"Authorization","prefix":"Bearer "}}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.auth.kind(), "header");
+        assert_eq!(
+            WebAuth::stored(parsed.auth.kind(), &parsed.auth.params()),
+            Some(parsed.auth.clone())
+        );
+        for auth in [
+            WebAuth::None {},
+            WebAuth::Basic {},
+            WebAuth::Form {
+                path: "/login".into(),
+                username_field: "user".into(),
+                password_field: "pass".into(),
+            },
+        ] {
+            assert_eq!(WebAuth::stored(auth.kind(), &auth.params()), Some(auth));
+        }
+        assert!(
+            serde_json::from_str::<WebAuth>(r#"{"kind":"basic","other":1}"#).is_err(),
+            "unknown field"
+        );
+        assert!(serde_json::from_str::<WebAuth>(r#"{"kind":"ntlm"}"#).is_err());
+    }
+
+    #[test]
     fn web_settings_are_checked() {
         let ok = ResourceWeb {
             origins: vec![
@@ -1127,6 +1347,7 @@ mod tests {
             mode: WebMode::Proxy,
             tls12: true,
             paths: vec!["/ui".into()],
+            auth: WebAuth::Basic {},
         };
         assert!(ok.check().is_ok());
         let parsed: ResourceWeb =
@@ -1171,6 +1392,7 @@ mod tests {
             assert!(bad.check().is_err(), "{bad:?}");
         }
         assert_eq!(WebMode::parse("isolated"), Some(WebMode::Isolated));
+
         assert_eq!(WebMode::parse("Proxy"), None);
         let r = NewResource::parse(
             br#"{"name":"bmc","host":"bmc.example","port":443,"group":"lab",
@@ -1247,8 +1469,7 @@ mod tests {
 
     #[test]
     fn administration_messages_are_checked() {
-        let ok = br#"{"name":"srv-lab02","host":"10.20.0.6","port":22,"group":"lab","ssh_host_key":"ecdsa-sha2-nistp256 AAAA"}"#;
-        assert!(NewResource::parse(ok).is_ok());
+        assert!(NewResource::parse(br#"{"name":"srv-lab02","host":"10.20.0.6","port":22,"group":"lab","ssh_host_key":"ecdsa-sha2-nistp256 AAAA"}"#).is_ok());
         // A Windows target without SSH, pinned or validated by PKI.
         let fp = "ab".repeat(32);
         let rdp = format!(
@@ -1324,6 +1545,7 @@ mod tests {
                     mode: WebMode::Proxy,
                     tls12: false,
                     paths: vec!["/ui".into()],
+                    auth: WebAuth::None {},
                 }),
                 vnc: Some(ResourceVnc {
                     port: 5900,
