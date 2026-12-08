@@ -95,9 +95,9 @@ pub struct GatewayStream {
     pub tunnel: std::sync::Arc<CoreTunnel>,
     /// Turns `true` when the login session is revoked.
     pub cut: watch::Receiver<bool>,
-    /// Web (ADR-0030): the label of the public origin and the number of
-    /// origins.
-    pub site: Option<(String, usize)>,
+    /// Web (ADR-0030): the label of the public origin, the number of
+    /// origins and the first allowed path prefix.
+    pub site: Option<(String, usize, Option<String>)>,
 }
 
 /// How the agent answered a browser stream.

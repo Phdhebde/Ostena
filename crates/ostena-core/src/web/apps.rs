@@ -314,6 +314,8 @@ pub struct AppSession {
     pub label: String,
     /// Its number of public hosts (origins of the application).
     pub hosts: usize,
+    /// Where the launch leads on the entry host ([`entry_path`]).
+    pub entry: String,
     /// The session of the agent.
     pub session: Uuid,
     /// The jti of its grant.
@@ -362,6 +364,8 @@ pub struct NewApp {
     pub label: String,
     /// Its number of public hosts.
     pub hosts: usize,
+    /// Where the launch leads on the entry host ([`entry_path`]).
+    pub entry: String,
     /// The session of the agent.
     pub session: Uuid,
     /// The jti of its grant.
@@ -393,6 +397,7 @@ impl AppSessions {
         let session = Arc::new(AppSession {
             label: app.label,
             hosts,
+            entry: app.entry,
             session: app.session,
             jti: app.jti,
             agent: app.agent,
@@ -504,6 +509,25 @@ pub struct Launched {
     pub host: String,
 }
 
+/// Where the launch of an application leads: its first allowed path
+/// prefix (the root may be refused, ADR-0030 section 5), else `/`. Only
+/// the characters of a plain path are taken, nothing to escape in the
+/// page of the launch: otherwise `/`.
+pub fn entry_path(first_prefix: Option<&str>) -> String {
+    match first_prefix {
+        Some(p)
+            if p.starts_with('/')
+                && p.len() <= 256
+                && ostena_webproxy::rights::valid_prefix(p)
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/-._~".contains(&b)) =>
+        {
+            p.to_owned()
+        }
+        _ => "/".to_owned(),
+    }
+}
+
 /// `GET /.ostena/launch?code=…` on host `index` of `app`, from `peer`:
 /// the code exchanged for the cookie of the host, then the page that moves
 /// on.
@@ -539,7 +563,11 @@ pub fn launch(
             code.as_str()
         ))
     } else {
-        Zeroizing::new(format!("{}/", public_origin(site, &app.label, 0)))
+        Zeroizing::new(format!(
+            "{}{}",
+            public_origin(site, &app.label, 0),
+            app.entry
+        ))
     };
     let page = Zeroizing::new(format!(
         "<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\">\
@@ -714,6 +742,18 @@ mod tests {
         let mut h = HeaderMap::new();
         h.insert(HOST, HeaderValue::from_str(host).unwrap());
         h
+    }
+
+    #[test]
+    fn the_launch_leads_to_the_first_allowed_path() {
+        assert_eq!(entry_path(None), "/");
+        assert_eq!(entry_path(Some("/ui")), "/ui");
+        assert_eq!(entry_path(Some("/api/v1.2/x_y~z-")), "/api/v1.2/x_y~z-");
+        for odd in [
+            "ui", "/a\"b", "/a<b", "/a&b", "/a'b", "/../x", "/a%2e", "/a?b",
+        ] {
+            assert_eq!(entry_path(Some(odd)), "/", "{odd}");
+        }
     }
 
     #[test]
