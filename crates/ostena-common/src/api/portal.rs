@@ -17,6 +17,12 @@ use super::web::WireError;
 pub const MAX_CATALOG_ITEMS: usize = 500;
 /// Longest filter of a catalogue, in characters.
 pub const MAX_CATALOG_FILTER: usize = 64;
+/// Shortest reason to replay the recording of another user's session,
+/// in characters, spaces at both ends not counted.
+pub const MIN_REPLAY_REASON: usize = 10;
+/// Longest reason to replay the recording of another user's session, in
+/// characters.
+pub const MAX_REPLAY_REASON: usize = 256;
 /// Largest response of a catalogue: [`MAX_CATALOG_ITEMS`] entries of names
 /// at their longest.
 pub const MAX_CATALOG_BODY: usize = 512 * 1024;
@@ -184,6 +190,47 @@ pub fn catalog_filter(query: Option<&str>) -> Result<Option<String>, WireError> 
         ));
     }
     Ok(Some(filter))
+}
+
+/// The reason of `GET /api/v1/access-sessions/{id}/recording?reason=…`,
+/// mandatory to replay the session of another user (plan M3, R8):
+/// trimmed, [`MIN_REPLAY_REASON`] to [`MAX_REPLAY_REASON`] characters, no
+/// control character. `None` for an absent or empty `reason`.
+///
+/// # Errors
+///
+/// [`WireError::Field`] for another parameter, a repeated `reason`, a bad
+/// percent-encoding or a reason out of bounds.
+pub fn replay_reason(query: Option<&str>) -> Result<Option<String>, WireError> {
+    let Some(query) = query.filter(|q| !q.is_empty()) else {
+        return Ok(None);
+    };
+    let mut found = None;
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if name != "reason" || found.is_some() {
+            return Err(WireError::Field(
+                "reason",
+                "seul le paramètre reason, une fois",
+            ));
+        }
+        found = Some(percent_decode(value).ok_or(WireError::Field("reason", "encodage invalide"))?);
+    }
+    let reason = found.unwrap_or_default();
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Ok(None);
+    }
+    let length = reason.chars().count();
+    if !(MIN_REPLAY_REASON..=MAX_REPLAY_REASON).contains(&length)
+        || reason.chars().any(char::is_control)
+    {
+        return Err(WireError::Field(
+            "reason",
+            "motif de 10 à 256 caractères, sans caractère de contrôle",
+        ));
+    }
+    Ok(Some(reason.to_owned()))
 }
 
 /// `application/x-www-form-urlencoded` value: `+` is a space, `%XX` a
@@ -1098,6 +1145,13 @@ pub fn fuzz(data: &[u8]) {
     {
         assert!(filter.chars().count() <= MAX_CATALOG_FILTER);
     }
+    if let Ok(text) = std::str::from_utf8(data)
+        && let Ok(Some(reason)) = replay_reason(Some(text))
+    {
+        let length = reason.chars().count();
+        assert!((MIN_REPLAY_REASON..=MAX_REPLAY_REASON).contains(&length));
+        assert_eq!(reason.trim(), reason);
+    }
 }
 
 #[cfg(test)]
@@ -1243,6 +1297,46 @@ mod tests {
             assert!(catalog_filter(Some(bad)).is_err(), "{bad}");
         }
         assert!(catalog_filter(Some(&format!("q={}", "é".repeat(64)))).is_ok());
+    }
+
+    #[test]
+    fn the_replay_reason_is_one_bounded_parameter() {
+        assert_eq!(replay_reason(None), Ok(None));
+        assert_eq!(replay_reason(Some("")), Ok(None));
+        assert_eq!(replay_reason(Some("reason=")), Ok(None));
+        assert_eq!(replay_reason(Some("reason=+++")), Ok(None));
+        assert_eq!(
+            replay_reason(Some("reason=+incident+INC-4211+%C3%A9t%C3%A9+")),
+            Ok(Some("incident INC-4211 été".into()))
+        );
+        for bad in [
+            "x=1",
+            "reason=incident+42&reason=incident+43",
+            "reason=incident+42&x=1",
+            "reason=%zz",
+            "reason=incident%0a42",
+            "reason=court",
+            &format!("reason={}", "a".repeat(257)),
+        ] {
+            assert!(replay_reason(Some(bad)).is_err(), "{bad}");
+        }
+        assert!(replay_reason(Some(&format!("reason={}", "é".repeat(256)))).is_ok());
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn replay_reasons_round_trip(reason in "[a-zA-Z0-9éà][a-zA-Z0-9éà ,.-]{8,250}[a-zA-Z0-9éà]") {
+            let encoded: String = reason
+                .bytes()
+                .map(|b| match b {
+                    b' ' => "+".to_owned(),
+                    b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' => char::from(b).to_string(),
+                    _ => format!("%{b:02X}"),
+                })
+                .collect();
+            let parsed = replay_reason(Some(&format!("reason={encoded}")));
+            proptest::prop_assert_eq!(parsed, Ok(Some(reason)));
+        }
     }
 
     #[test]
