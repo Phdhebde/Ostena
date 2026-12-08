@@ -331,3 +331,53 @@ async fn the_target_of_the_grant_is_a_resource_too() {
         Packet::ChannelResponse { error: 0, .. }
     ));
 }
+
+fn resident_bytes() -> u64 {
+    ostena_platform::memory::resident_bytes().unwrap_or(0)
+}
+
+/// Memory per established tunnel, measured on demand (Linux):
+///
+/// ```text
+/// cargo test --release -p ostena-cli --bin ostena -- --ignored --nocapture memory_per_tunnel
+/// ```
+///
+/// Both ends run in this process (the test client and its TLS too): the
+/// figure is an upper bound of the gateway side. The native RDP session
+/// behind the channel is measured by `ostena-rdp` (`tests/footprint.rs`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "measure on demand"]
+#[allow(clippy::print_stdout, reason = "the result is printed")]
+async fn memory_per_tunnel() {
+    const TUNNELS: usize = 50;
+    let running = start("").await;
+    let chunk = vec![b'a'; ostena_tsgu::serve::READ_CHUNK];
+    // One tunnel first: the code and the allocator warmed up.
+    let mut held = Vec::with_capacity(TUNNELS + 1);
+    let open = async |held: &mut Vec<_>| {
+        let ((mut r, mut w), mut from, _) = tunnel(&running, GRANT).await;
+        send(&mut w, &client::channel_create(NAME, 3389)).await;
+        let _ = read_packets(&mut r, &mut from, 1).await;
+        // 256 KiB each way through the channel.
+        for _ in 0..16 {
+            send(&mut w, &client::data(&chunk)).await;
+            let _ = read_packets(&mut r, &mut from, 1).await;
+        }
+        held.push((r, w, from));
+    };
+    open(&mut held).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let before = resident_bytes();
+    for _ in 0..TUNNELS {
+        open(&mut held).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let after = resident_bytes();
+    let per_tunnel = after.saturating_sub(before) / TUNNELS as u64;
+    println!(
+        "FOOTPRINT tunnels={TUNNELS} resident_before={before} resident_after={after} \
+         per_tunnel_bytes={per_tunnel} (gateway and test client together)"
+    );
+    assert!(before > 0, "resident memory readable (Linux)");
+    drop(held);
+}
