@@ -57,6 +57,11 @@ pub enum RfbError {
     /// target than the user name (the code of the cause in the reason).
     #[error("[RFB-E014] accès VNC natif refusé : {0}")]
     Denied(String),
+    /// The browser stream of a VNC desktop of the portal broke the frame
+    /// protocol or failed (ADR-0029, section 9); also the code of a
+    /// clipboard text refused, the session going on.
+    #[error("[RFB-E015] flux du navigateur refusé : {0}")]
+    Browser(String),
 }
 
 impl RfbError {
@@ -87,6 +92,7 @@ impl RfbError {
             Self::Client(_) => "RFB-E012",
             Self::ListenerTls(_) => "RFB-E013",
             Self::Denied(_) => "RFB-E014",
+            Self::Browser(_) => "RFB-E015",
         }
     }
 

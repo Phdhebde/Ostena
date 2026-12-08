@@ -14,6 +14,8 @@ license.workspace = true
 # code in its inflater, already in the lockfile (MIT OR Zlib OR Apache-2.0).
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 ostena-common.workspace = true
+# The frames of the portal (ADR-0006): the VNC desktop of the browser.
+ostena-frame.workspace = true
 ostena-crypto.workspace = true
 ostena-scope.workspace = true
 ostena-session.workspace = true

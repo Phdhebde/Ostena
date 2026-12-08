@@ -9,7 +9,8 @@
 //! (the scope control refuses the addresses of this host): the path is
 //! checked up to the connection, which times out, then reported closed to
 //! the core. A wrong grant, and a user name naming another resource, are
-//! refused before that.
+//! refused before that. Then the same target through the VNC desktop of the
+//! portal: a browser stream, the frames negotiated, the end reported.
 
 #![cfg(target_os = "linux")]
 #![allow(
@@ -32,6 +33,9 @@ use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::testing::{TestPki, valid};
 use ostena_crypto::pki::{ListenerAuthority, pem_certificate, pem_private_key};
 use ostena_crypto::tls::target::TargetTrust;
+use ostena_frame::header::{Direction, Flags};
+use ostena_frame::payload::Payload;
+use ostena_frame::{Decoded, Outgoing, SUPPORTED_VERSIONS, Sender, decode_stream};
 use ostena_grant::Rights;
 use ostena_rfb::handshake::{Credentials, HandshakeConfig, Legacy, handshake};
 use ostena_rfb::{Limits, RfbError};
@@ -192,6 +196,42 @@ async fn viewer(port: u16, pki: &TestPki, username: &str, grant: &str) -> Result
     handshake(tcp, &config).await.map(|_| ())
 }
 
+/// Opens a browser stream with `grant`, sends Hello, and tells whether the
+/// agent answers HelloAck.
+async fn browser_hello(core: &TestCore, grant: &str) -> bool {
+    let (answer, mut channel) = core.open_browser(grant).await.unwrap();
+    assert!(
+        matches!(answer, ostena_tunnel::browser::Answer::Opened { .. }),
+        "{answer:?}"
+    );
+    let hello = Outgoing::new(
+        &Payload::Hello {
+            versions: SUPPORTED_VERSIONS,
+            capabilities: 0,
+        },
+        Direction::ToGateway,
+        0,
+        Flags::NONE,
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    Sender::new(Direction::ToGateway)
+        .encode(&hello, &mut out)
+        .unwrap();
+    channel.send.write_all(&out).await.unwrap();
+    let mut buf = Vec::new();
+    let mut chunk = vec![0u8; 4096];
+    loop {
+        if let Decoded::Frame(frame, _) = decode_stream(&buf, Direction::ToBrowser).unwrap() {
+            return matches!(frame.payload, Payload::HelloAck { .. });
+        }
+        match channel.recv.read(&mut chunk).await {
+            Ok(Some(n)) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+            _ => return false,
+        }
+    }
+}
+
 #[test]
 fn the_native_listener_checks_the_grant_then_joins_the_target() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -285,4 +325,23 @@ fn the_native_listener_checks_the_grant_then_joins_the_target() {
         closed[1].1.starts_with("[RFB-E001]") || closed[1].1.starts_with("[RFB-E008]"),
         "{closed:?}"
     );
+
+    // The VNC desktop of the portal (ADR-0029, section 9): the same grant
+    // presented on a browser stream, the frames negotiated, then the same
+    // target, which answers nothing; the end is reported to the core.
+    let grant = core
+        .issue_vnc_grant(group, (TARGET, 5900), &params("kvm01"), login, Rights::NONE)
+        .unwrap();
+    let negotiated = runtime.block_on(browser_hello(&core, &grant));
+    assert!(negotiated, "HelloAck attendu");
+    agent.wait_events("vnc.web_target_failed", 1);
+    agent.wait_events("vnc.web_session_closed", 1);
+    for _ in 0..400 {
+        closed = core.sessions_closed();
+        if closed.len() >= 3 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(closed.len(), 3, "{closed:?}");
 }

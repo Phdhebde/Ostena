@@ -19,12 +19,17 @@
 //!   bounded and filtered, the updates of the target relayed as raw
 //!   rectangles in the format of the client (ADR-0029, section 8).
 //!
+//! - **Portal** ([`browser`]): the VNC desktop of the portal over
+//!   `ostena-frame`, the screen as bitmap updates the WebAssembly module
+//!   paints, the inputs as keysyms (ADR-0029, section 9).
+//!
 //! No database, no API: the crate is tested and fuzzed alone.
 //!
-//! Codes: `RFB-E001` to `RFB-E014` ([`RfbError`]).
+//! Codes: `RFB-E001` to `RFB-E015` ([`RfbError`]).
 
 #![forbid(unsafe_code)]
 
+pub mod browser;
 mod decode;
 mod driver;
 mod error;

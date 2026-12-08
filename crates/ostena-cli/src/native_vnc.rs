@@ -180,7 +180,7 @@ fn sha256_hex(text: &str) -> Option<[u8; 32]> {
 
 /// Where the secrets of the accounts are read.
 #[derive(Debug, Clone)]
-struct Secrets {
+pub(crate) struct Secrets {
     dir: PathBuf,
     credentials: Option<PathBuf>,
     protection: Protection,
@@ -201,7 +201,7 @@ impl Secrets {
 /// The parameters of the driver for `params`: the trust of a VeNCrypt
 /// target (its pin, else the PKI of `[agent.vnc]`), the legacy types
 /// declared, the secret read now.
-fn target_params(
+pub(crate) fn target_params(
     params: &VncTargetParams,
     anchors: Option<&Arc<Vec<TrustAnchor>>>,
     secrets: Option<&Secrets>,
@@ -258,14 +258,14 @@ fn target_params(
 }
 
 /// The clipboard as the rights of the grant say.
-fn relay_policy(rights: Rights) -> RelayPolicy {
+pub(crate) fn relay_policy(rights: Rights) -> RelayPolicy {
     RelayPolicy {
         clipboard_to_target: rights.contains(Rights::CLIPBOARD_TO_TARGET),
         clipboard_to_client: rights.contains(Rights::CLIPBOARD_FROM_TARGET),
     }
 }
 
-fn end_reason(reason: EndReason) -> &'static str {
+pub(crate) fn end_reason(reason: EndReason) -> &'static str {
     match reason {
         EndReason::Closed => "session fermée",
         EndReason::Revoked => "session révoquée",
@@ -623,7 +623,7 @@ async fn follow_revocations(
 }
 
 /// The store of the secrets of `[agent.vnc]`, if any.
-fn secrets(agent: &AgentConfig) -> Option<Secrets> {
+pub(crate) fn secrets(agent: &AgentConfig) -> Option<Secrets> {
     let vnc = agent.vnc.as_ref()?;
     Some(Secrets {
         dir: vnc.accounts_dir.clone()?,
