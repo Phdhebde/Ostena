@@ -1128,6 +1128,29 @@ impl StreamReader {
         }
     }
 
+    /// The next unit of a recording (Matroska, web journal), written as
+    /// received; its end reason goes to `out`.
+    fn next_unit(&mut self, out: &mut Received) -> Result<Option<Item>, RecorderError> {
+        match self {
+            Self::Cast(_) => Err(RecorderError::Malformed(
+                "enregistrement dans un transcript",
+            )),
+            Self::Mkv(r) => Ok(r.next_unit()?.map(|unit| {
+                if let Content::End { reason, .. } = unit.content {
+                    out.reason = Some(reason);
+                }
+                let message = matches!(unit.content, Content::Message { .. });
+                Item::Unit(unit.raw, message)
+            })),
+            Self::Web(r) => Ok(r.next_line()?.map(|line| {
+                if let Some(end) = line.event.end {
+                    out.reason = Some(end);
+                }
+                Item::Unit(line.raw, true)
+            })),
+        }
+    }
+
     /// Output bytes (asciicast), bytes on the video track (Matroska), or
     /// body bytes sent to the browser (web journal).
     fn output_bytes(&self) -> u64 {
@@ -1288,27 +1311,8 @@ async fn read_stream(
                                 break 'stream;
                             }
                         },
-                        StreamReader::Mkv(r) => match r.next_unit() {
-                            Ok(Some(unit)) => {
-                                if let Content::End { reason, .. } = unit.content {
-                                    out.reason = Some(reason);
-                                }
-                                let message = matches!(unit.content, Content::Message { .. });
-                                Item::Unit(unit.raw, message)
-                            }
-                            Ok(None) => break,
-                            Err(e) => {
-                                out.failure = Some(e);
-                                break 'stream;
-                            }
-                        },
-                        StreamReader::Web(r) => match r.next_line() {
-                            Ok(Some(line)) => {
-                                if let Some(end) = line.event.end {
-                                    out.reason = Some(end);
-                                }
-                                Item::Unit(line.raw, true)
-                            }
+                        reader => match reader.next_unit(&mut out) {
+                            Ok(Some(item)) => item,
                             Ok(None) => break,
                             Err(e) => {
                                 out.failure = Some(e);

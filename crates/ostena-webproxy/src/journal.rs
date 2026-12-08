@@ -123,6 +123,44 @@ fn json_str(v: &str) -> String {
     s
 }
 
+/// How a session ended, as its last line says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    /// Closed by the user or the core.
+    Closed,
+    /// Its maximum length or its idle delay is reached.
+    Expired,
+    /// Revoked.
+    Revoked,
+    /// The agent stops.
+    Shutdown,
+    /// An error, the journal itself included.
+    Error,
+}
+
+impl End {
+    /// The `reason` field.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Expired => "expired",
+            Self::Revoked => "revoked",
+            Self::Shutdown => "shutdown",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// The last line of the journal of `session`, without its final newline:
+/// it tells a complete journal from a cut one.
+pub fn end_line(ts_ms: u64, session: &str, end: End) -> String {
+    format!(
+        "{{\"v\":\"{FORMAT}\",\"ts_ms\":{ts_ms},\"session\":{},\"kind\":\"end\",\"reason\":\"{}\"}}",
+        json_str(session),
+        end.as_str()
+    )
+}
+
 /// Where the events go: the agent sends them to the core with the session
 /// recording (ADR-0030, PR 7).
 pub trait Journal: Send + Sync {
@@ -168,7 +206,7 @@ impl Journal for MemoryJournal {
 }
 
 /// Now, in Unix milliseconds.
-pub(crate) fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
@@ -209,6 +247,38 @@ mod tests {
         let line = e.to_json_line();
         assert!(!line.contains("code"));
         assert!(line.contains('…'));
+    }
+
+    #[test]
+    fn the_lines_are_what_the_reader_of_the_core_takes() {
+        use ostena_recorder::web::{JournalReader, Kind as Read, Limits};
+        let mut stream = String::new();
+        for kind in [Kind::Request, Kind::Denied, Kind::WsOpen, Kind::WsClose] {
+            let mut e = event();
+            e.kind = kind;
+            stream.push_str(&e.to_json_line());
+            stream.push('\n');
+        }
+        stream.push_str(&end_line(9, "s-1", End::Revoked));
+        stream.push('\n');
+        let mut reader = JournalReader::new(Limits::default(), "s-1");
+        reader.feed(stream.as_bytes());
+        let mut kinds = Vec::new();
+        while let Some(line) = reader.next_line().unwrap() {
+            kinds.push(line.event.kind);
+        }
+        reader.finish().unwrap();
+        assert_eq!(
+            kinds,
+            [
+                Read::Request,
+                Read::Denied,
+                Read::WsOpen,
+                Read::WsClose,
+                Read::End
+            ]
+        );
+        assert_eq!(reader.end(), Some(ostena_recorder::EndReason::Revoked));
     }
 
     #[test]
