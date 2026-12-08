@@ -41,8 +41,9 @@ use crate::api::ApiError;
 /// A sealed recording served to the portal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingFile {
-    /// Its media type: `video/x-matroska` (RDP) or
-    /// `application/x-asciicast` (SSH).
+    /// Its media type: `video/x-matroska` (RDP),
+    /// `application/x-asciicast` (SSH) or `application/jsonl` (journal of
+    /// a web application).
     pub content_type: &'static str,
     /// The file, as sealed.
     pub bytes: Vec<u8>,

@@ -4,6 +4,7 @@
 - **Date** : 2026-12-07
 - **Révision** : 2026-12-07, PR 3b : magasin de cookies, relais des WebSocket, journal `web-jsonl-v1` (« Mise en œuvre des PR 3a et 3b »)
 - **Révision** : 2026-12-07, PR 7a : configuration, inventaire, PDP, lancement et relais du core, service sur l'agent (« Mise en œuvre de la PR 7a »)
+- **Révision** : 2026-12-08, PR 7b1 : journal par le flux d'enregistrement, chiffré et scellé, lu dans le portail ; bouton du catalogue (« Mise en œuvre de la PR 7b1 »)
 - **Amende** : [ADR-0013](0013-applications-web-et-navigateur-isole.md)
 
 ## Contexte
@@ -124,7 +125,7 @@ Les équipements web ne proposent pas ML-KEM et sont presque toujours certifiés
 
 ### 7. Journal `web-jsonl-v1`
 
-Le moteur émet un événement par requête relayée ou refusée, **sans aucun corps ni valeur d'en-tête** : une ligne JSON par événement, format décrit dans [docs/formats/web-jsonl-v1.md](../formats/web-jsonl-v1.md). Champs : version, horodatage, session, origine de la cible, méthode, chemin sans la requête ni le fragment (ils portent souvent des jetons), statut, octets reçus et envoyés, durée, et pour un refus son code `WPX-E…` (avec le code `SCP-E…` du périmètre). Les WebSocket ont un événement d'ouverture et un de fermeture avec leurs volumes. Le journal part vers le core par le flux d'enregistrement de la session (ADR-0008, ADR-0016) avec la PR 7.
+Le moteur émet un événement par requête relayée ou refusée, **sans aucun corps ni valeur d'en-tête** : une ligne JSON par événement, format décrit dans [docs/formats/web-jsonl-v1.md](../formats/web-jsonl-v1.md). Champs : version, horodatage, session, origine de la cible, méthode, chemin sans la requête ni le fragment (ils portent souvent des jetons), statut, octets reçus et envoyés, durée, et pour un refus son code `WPX-E…` (avec le code `SCP-E…` du périmètre). Les WebSocket ont un événement d'ouverture et un de fermeture avec leurs volumes. Le journal part vers le core par le flux d'enregistrement de la session (ADR-0008, ADR-0016), avec une ligne de fin (PR 7b1).
 
 ### 8. Codes
 
@@ -185,7 +186,19 @@ La PR 7 est scindée : **7a** (configuration, inventaire, PDP, lancement et rela
 
 **Codes** ajoutés : `APP-E001` (pas de session valide pour cet hôte : cookie absent, inconnu, session terminée ou autre source, `401`), `APP-E002` (code de lancement absent, inconnu, utilisé ou expiré, `403`), `APP-E003` (chemin réservé du core, `404`), `APP-E004` (agent de la session injoignable, `502`), `APP-E005` (hôte et nom présenté de deux mondes différents, `421`), `GTW-E007` (domaine des applications non configuré), `INV-E007`, `INV-E008`, `WPX-E012` à `WPX-E014`.
 
-**Reste pour la PR 7b** : journal par le flux d'enregistrement et liste des requêtes d'une session dans le portail, bouton du catalogue, authentification vers l'application (formulaire, Basic, en-tête ; NTLM et Kerberos à évaluer), tests Playwright avec une application locale.
+**Reste pour la PR 7b** : journal par le flux d'enregistrement et liste des requêtes d'une session dans le portail, bouton du catalogue (PR 7b1, plus bas), authentification vers l'application (formulaire, Basic, en-tête ; NTLM et Kerberos à évaluer), tests Playwright avec une application locale.
+
+### Mise en œuvre de la PR 7b1
+
+**Journal par le flux d'enregistrement.** L'agent ouvre le flux d'enregistrement de la session (classe `Recording`, ADR-0016) **avant** de servir la première requête, puis y écrit une ligne `web-jsonl-v1` par événement. `Journal::record` ne doit pas bloquer (une ligne `request` est écrite quand son corps se termine) : les lignes passent par une file non bornée dont les octets sont comptés. Le journal échoue fermé, comme les transcripts : flux refusé ou perdu (sans grâce : les flux du navigateur passent par la même connexion du tunnel), core qui n'acquitte plus, ou plus de 1 Mio en attente (`recording::BUFFER`), et la session est coupée (`web.journal_lost`, journal de l'agent).
+
+**Ligne de fin.** À la fin de la session, l'agent attend que ses connexions se ferment (deux secondes au plus : leurs dernières requêtes sont journalisées quand leurs corps tombent), puis écrit une ligne `{"kind":"end","reason":…}` et finit le flux. Le format gagne ce type (`docs/formats/web-jsonl-v1.md`) : sans lui, un journal coupé entre deux lignes passerait pour complet. Un journal sans ligne de fin est scellé incomplet (`REC-E005`) ; rien ne peut suivre la fin.
+
+**Core.** Un flux d'enregistrement d'une session `web` de l'agent est accepté (migration 27 : format `web-jsonl` de `session_transcript`) et lu par un lecteur strict, sans dépendance (`ostena_recorder::web`) : lignes UTF-8 de 16 Kio au plus, objets JSON plats (chaînes et entiers non signés), champs du format typés, session de chaque ligne égale à celle du flux, refus avec son code, 256 Mio au plus. Les lignes sont écrites telles que reçues dans `<session>.jsonl`, par l'écrivain chiffrant de l'ADR-0035 (contenu 3), et scellées sur le chiffré : `transcript.sealed` avec `format = "web-jsonl"`, `events` = lignes, `output_bytes` = octets rendus au navigateur, `reason` = celle de la ligne de fin. La purge (ADR-0033) et `ostena audit verify --transcripts` (fichiers `.jsonl` ; une session web sans journal scellé est une erreur `AUD-E019` une fois qu'elle a dû finir) les traitent comme les autres enregistrements. Cible de fuzz `recorder_web`.
+
+**Portail.** La page des sessions ouvre le journal d'une session web scellée (bouton « Journal », route de rejeu existante, `application/jsonl`, consultation tracée par `recording.viewed`) : une ligne par requête (heure, type, méthode, origine, chemin, statut, octets, durée, code), affichage borné à 5 000 requêtes, fin de session ou mention d'un journal incomplet. Le catalogue gagne un bouton « Application web » : le grant porte l'URL de lancement, ouverte dans un nouvel onglet sans `opener` ni `Referer`, avec un lien de secours si le navigateur a bloqué l'onglet.
+
+**Reste pour la PR 7b2 et suivantes** : authentification vers l'application (formulaire, Basic, en-tête ; NTLM et Kerberos à évaluer), tests Playwright contre une console du laboratoire.
 
 ## Conséquences
 
