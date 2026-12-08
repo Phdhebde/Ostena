@@ -1,7 +1,8 @@
 //! The browser streams of the agent (ADR-0020, § 4): the SSH terminal of
 //! the portal when `[agent.ssh]` is configured, the RDP sessions when
 //! `[agent.rdp]` is ([`crate::web_rdp`]), the web applications when
-//! `[agent.web]` is ([`crate::web_apps`]), nothing otherwise (`GTW-E006`
+//! `[agent.web]` is ([`crate::web_apps`]), the VNC desktops when
+//! `[agent.vnc]` is ([`crate::web_vnc`]), nothing otherwise (`GTW-E006`
 //! once the grant is consumed).
 //!
 //! A terminal session is one of the agent's sessions, in the manager shared
@@ -145,6 +146,9 @@ pub(crate) struct Drivers {
     /// The web applications (ADR-0030), when `[agent.web]` is configured.
     #[cfg(feature = "web")]
     pub web: Option<crate::web_apps::WebApps>,
+    /// The VNC desktops (ADR-0029), when `[agent.vnc]` is configured.
+    #[cfg(feature = "vnc")]
+    pub vnc: Option<crate::web_vnc::WebVnc>,
 }
 
 impl BrowserDriver for Drivers {
@@ -155,6 +159,12 @@ impl BrowserDriver for Drivers {
             Protocol::Rdp => self.rdp.is_some(),
             #[cfg(feature = "web")]
             Protocol::Web => self.web.is_some(),
+            #[cfg(feature = "vnc")]
+            Protocol::Vnc => self.vnc.is_some(),
+            #[allow(
+                unreachable_patterns,
+                reason = "reachable only when a protocol is compiled out"
+            )]
             _ => false,
         }
     }
@@ -175,6 +185,15 @@ impl BrowserDriver for Drivers {
                 Some(web) => web.run(session, channel).await,
                 None => ended("protocole non servi dans le navigateur"),
             },
+            #[cfg(feature = "vnc")]
+            Protocol::Vnc => match &self.vnc {
+                Some(vnc) => vnc.run(session, channel).await,
+                None => ended("protocole non servi dans le navigateur"),
+            },
+            #[allow(
+                unreachable_patterns,
+                reason = "reachable only when a protocol is compiled out"
+            )]
             _ => ended("protocole non servi dans le navigateur"),
         }
     }

@@ -87,6 +87,11 @@ ostena-rdp = { workspace = true, optional = true }
 ostena-core = { workspace = true, features = ["testing"] }
 # The login tests run the core listener with a test PKI.
 ostena-crypto = { workspace = true, features = ["testing"] }
+# The VNC desktop of the portal through the real agent (`agent_vnc`): the
+# test plays the browser (frames) and reads the recordings received by the
+# test core. Workspace crates, linked by ostena-rfb.
+ostena-frame.workspace = true
+ostena-recorder.workspace = true
 
 # The RDP sessions of the portal through the real agent (`agent_rdp`):
 # the test plays the browser (frames) and reads the recording received by

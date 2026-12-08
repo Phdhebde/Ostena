@@ -14,6 +14,8 @@ mod core;
 #[cfg(target_os = "linux")]
 mod core_credential;
 #[cfg(target_os = "linux")]
+mod core_epochs;
+#[cfg(target_os = "linux")]
 mod core_inventory;
 mod core_link;
 mod enroll;
@@ -31,12 +33,16 @@ mod sessions;
 mod setup;
 #[cfg(feature = "ssh")]
 mod ssh;
+#[cfg(feature = "vnc")]
+mod vnc_recording;
 #[cfg(feature = "web")]
 mod web_apps;
 #[cfg(all(windows, feature = "rdp"))]
 mod web_rdp;
 #[cfg(feature = "ssh")]
 mod web_ssh;
+#[cfg(feature = "vnc")]
+mod web_vnc;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -947,8 +953,18 @@ enum CoreAuditCommand {
         #[arg(long)]
         out: PathBuf,
         /// Export only what follows this head (partial export anchored on it).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "epoch")]
         from_head: Option<u64>,
+        /// Export the closed epoch N alone (ADR-0034), anchored on the
+        /// closing head of the previous epoch.
+        #[arg(long)]
+        epoch: Option<u64>,
+    },
+    /// The epochs of the chain (ADR-0034): list, retirement of a closed
+    /// epoch by the owner of the database.
+    Epoch {
+        #[command(subcommand)]
+        command: CoreEpochCommand,
     },
     /// Print the last signed head, in text form, to keep outside the bastion.
     Head {
@@ -985,14 +1001,41 @@ enum CoreAuditCommand {
     },
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreEpochCommand {
+    /// List the epochs: retired, closed, current.
+    List {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+    },
+    /// Retire a closed epoch from the database, as the owner of the schema
+    /// (`migration_user`): its export (`ostena core audit export --epoch`)
+    /// is compared with the database first; the oldest epoch only, once its
+    /// last record is older than `core.retention.audit_days`.
+    Retire {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+        /// Number of the epoch.
+        epoch: u64,
+        /// Its export, kept outside the bastion.
+        #[arg(long)]
+        export: PathBuf,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 enum AuditCommand {
     /// Verify an audit export with the public keys of the head signer.
     /// Exit code 0 intact and covered by a signed head, 1 error, 2 warnings
     /// only, 3 usage or input/output error.
     Verify {
-        /// Export file.
-        export: PathBuf,
+        /// Export file; several in chain order for consecutive epochs
+        /// (ADR-0034): each is verified, then their link.
+        #[arg(required = true, num_args = 1..)]
+        exports: Vec<PathBuf>,
         /// Public key file of the head signer (`ostena-p256-public-key-v1`),
         /// once per trusted key.
         #[arg(long = "key", required = true)]
@@ -1649,7 +1692,7 @@ fn run_release(command: ReleaseCommand) -> ExitCode {
 fn run_audit(command: AuditCommand) -> ExitCode {
     match command {
         AuditCommand::Verify {
-            export,
+            exports,
             keys,
             heads,
             transcripts,
@@ -1658,7 +1701,7 @@ fn run_audit(command: AuditCommand) -> ExitCode {
             clock_tolerance_ms,
             head_gap_tolerance_secs,
         } => audit::verify(&audit::VerifyArgs {
-            export: &export,
+            exports: &exports,
             keys: &keys,
             heads: &heads,
             transcripts: transcripts.as_deref(),
@@ -1706,7 +1749,19 @@ fn run_core(command: CoreCommand) -> ExitCode {
                 config,
                 out,
                 from_head,
-            } => core::audit_export(&config, &out, from_head),
+                epoch,
+            } => core::audit_export(&config, &out, from_head, epoch),
+            CoreAuditCommand::Epoch {
+                command: CoreEpochCommand::List { config },
+            } => core_epochs::list(&config),
+            CoreAuditCommand::Epoch {
+                command:
+                    CoreEpochCommand::Retire {
+                        config,
+                        epoch,
+                        export,
+                    },
+            } => core_epochs::retire(&config, epoch, &export),
             CoreAuditCommand::Head { config } => core::audit_head(&config),
             CoreAuditCommand::Verify {
                 config,

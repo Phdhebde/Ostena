@@ -316,6 +316,19 @@ event_kinds! {
     /// number of events of the person in it and the range of the chain
     /// read. Granting: nothing is served unless it is recorded.
     UserDataExported => "user.data_exported",
+    /// The current epoch of the chain was closed (ADR-0034): its number and
+    /// its first seq. Granting; the head signed right after it, covering
+    /// it, is the closing head of the epoch.
+    AuditEpochClosed => "audit.epoch_closed",
+    /// The next epoch started, linked to the closing head of the previous
+    /// one (`head_no`, `head_hash`), with the key of the signer (`kid`,
+    /// `p256_public`). Granting, written right after the closing head.
+    AuditEpochStarted => "audit.epoch_started",
+    /// A closed epoch was retired from the database by its owner, after
+    /// the comparison of its export (ADR-0034): epoch, first and last seq,
+    /// closing head, heads deleted, SHA-256 of the export, retention.
+    /// Granting, in the transaction of the deletion.
+    AuditEpochRetired => "audit.epoch_retired",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -353,6 +366,8 @@ pub mod field {
     pub const LAST_SEQ: &str = "last_seq";
     /// Head number.
     pub const HEAD_NO: &str = "head_no";
+    /// Number of an epoch of the chain, from 1 (ADR-0034).
+    pub const EPOCH: &str = "epoch";
     /// Hash of a head (`audit.head_timestamped`).
     pub const HEAD_HASH: &str = "head_hash";
     /// `genTime` of a time-stamp token, Unix milliseconds.
@@ -749,6 +764,7 @@ pub mod field {
         WEB_TLS12,
         WEB_HOST,
         RETENTION_DAYS,
+        EPOCH,
         PURGED_BEFORE,
         PURGED_SESSIONS,
         PURGED_GRANTS,
@@ -932,7 +948,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 110);
+        assert_eq!(names.len(), 113);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

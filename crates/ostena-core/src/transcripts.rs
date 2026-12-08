@@ -114,7 +114,7 @@ const WRITE_QUEUE: usize = 16;
 pub enum Format {
     /// SSH: asciicast v2, written by the core (ADR-0016).
     Asciicast,
-    /// RDP: Matroska, written by the agent (ADR-0023).
+    /// RDP and VNC: Matroska, written by the agent (ADR-0023, ADR-0029).
     Mkv,
 }
 
@@ -735,8 +735,8 @@ async fn new_key(
     Ok(Some(key))
 }
 
-/// Registers the transcript of `session` for `agent`: an open SSH or RDP
-/// session of this agent, not yet recorded; its format follows the
+/// Registers the transcript of `session` for `agent`: an open SSH, RDP or
+/// VNC session of this agent, not yet recorded; its format follows the
 /// protocol. `None`: not recordable.
 async fn register(
     pool: &PgPool,
@@ -750,7 +750,7 @@ async fn register(
                 CASE g.protocol WHEN 'ssh' THEN 'asciicast' ELSE 'mkv' END
          FROM access_session s JOIN access_grant g ON g.jti = s.jti
          WHERE s.id = $1::text::uuid AND s.agent_id = $2::text::uuid
-           AND s.closed_at IS NULL AND g.protocol IN ('ssh', 'rdp')
+           AND s.closed_at IS NULL AND g.protocol IN ('ssh', 'rdp', 'vnc')
          ON CONFLICT (session_id) DO NOTHING
          RETURNING format",
         session.to_string(),
