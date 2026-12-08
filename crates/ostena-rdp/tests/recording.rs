@@ -199,6 +199,7 @@ async fn recorded_session() -> (Vec<u8>, Vec<u8>) {
                 to_browser,
                 acks,
                 clipboard: None,
+                drives: None,
             },
             observer: Some(observer),
             clipboard: ClipboardPolicy::DENIED,
