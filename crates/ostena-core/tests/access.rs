@@ -1977,20 +1977,17 @@ fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
             .await
             .unwrap();
         }
-        // VNC on a resource without VNC settings; VNC only on its native
-        // listener, and that listener serves VNC only.
+        // VNC on a resource without VNC settings; the native listener
+        // serves VNC only.
         let mut no_vnc = native("srv-lab01");
         no_vnc.account = "root".into();
         assert_eq!(web_grant(no_vnc).await.unwrap_err().code, "INV-E009");
-        assert!(
-            web_grant(request(
-                "kvm-lab01",
-                AccessProtocol::Vnc,
-                AccessChannel::Web
-            ))
-            .await
-            .is_err()
-        );
+        let mut sized = request("kvm-lab01", AccessProtocol::Vnc, AccessChannel::Web);
+        sized.desktop = Some(ostena_common::api::web::Desktop {
+            width: 1280,
+            height: 720,
+        });
+        assert!(web_grant(sized).await.is_err());
         assert!(
             web_grant(request(
                 "kvm-lab01",
@@ -2083,6 +2080,49 @@ fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
                 VncCredentials::Account
             )
         );
+
+        // The VNC desktop of the portal (ADR-0029, section 9): a grant of
+        // channel `web`, presented on the browser gateway, opened with the
+        // same VNC parameters; the core cuts the browser stream itself, so
+        // no login session goes to the agent.
+        let issued = web_grant(request(
+            "kvm-lab01",
+            AccessProtocol::Vnc,
+            AccessChannel::Web,
+        ))
+        .await
+        .unwrap();
+        let granted = last_record(&f.pool, "access.web_granted").await;
+        assert_eq!(text(&granted, "protocol"), "vnc");
+        access::present_web_grant(
+            &f.pool,
+            &f.authority,
+            &access::Presenter {
+                subject: f.user,
+                login_session: f.login,
+                client_address: "192.0.2.7:443",
+            },
+            &issued.grant,
+            false,
+            now(),
+        )
+        .await
+        .unwrap();
+        let opened = f.open(&issued.grant).await.unwrap();
+        opened.params.validate().unwrap();
+        let CoreMessage::SessionParams {
+            protocol,
+            vnc,
+            login_session,
+            ..
+        } = &opened.params
+        else {
+            panic!("pas des paramètres de session");
+        };
+        assert_eq!(*protocol, SessionProtocol::Vnc);
+        assert_eq!(login_session, &None);
+        let vnc: VncTargetParams = serde_json::from_value(vnc.clone().unwrap()).unwrap();
+        assert_eq!(vnc.resource, "kvm-lab01");
         f.db.drop_database().await;
     });
 }

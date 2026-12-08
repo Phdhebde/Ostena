@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT body FROM audit_record WHERE event = $1 ORDER BY seq DESC LIMIT 1000",
+  "query": "SELECT body FROM audit_record WHERE seq = $1",
   "describe": {
     "columns": [
       {
@@ -17,12 +17,12 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Int8"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "57d9caa2ba9bff433df21f616f8a8d234aa8767f1b37c37c98cab676711267b9"
+  "hash": "cc1539af91f8a238294149cd5284cbeefdedb683258cda8ce98fd051c40fbd1b"
 }

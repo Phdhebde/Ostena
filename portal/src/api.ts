@@ -203,7 +203,7 @@ export interface AccessGrant {
 /** Asks an SSH terminal to `account@resource`: the core decides, and
  *  signs a grant valid one minute, used once by the gateway. */
 /** The protocols the portal opens in the browser. */
-export type AccessProtocol = "ssh" | "rdp";
+export type AccessProtocol = "ssh" | "rdp" | "vnc";
 
 /** The size of an RDP desktop, in pixels (200 to 8192 per side). */
 export interface Desktop {
@@ -215,7 +215,8 @@ export interface Desktop {
 export const DESKTOP_MIN = 200;
 export const DESKTOP_MAX = 8192;
 
-/** Asks for an access: a terminal (SSH), or a desktop of `desktop` (RDP). */
+/** Asks for an access: a terminal (SSH), a desktop of `desktop` (RDP), or
+ *  the desktop a VNC target imposes (VNC). */
 export async function requestAccess(
   resource: string,
   account: string,

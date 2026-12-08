@@ -28,6 +28,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use crate::RfbError;
 use crate::framebuffer::Rect;
 use crate::messages::Event;
+use crate::recording::{self, ScreenRecording};
 use crate::server::{
     BELL, ClientMessage, ClientProgress, DESKTOP_SIZE, NativeClient, desktop_size, encode_raw,
     parse_client_message, server_cut_text, update_header,
@@ -99,6 +100,8 @@ pub enum Cause {
     Target,
     /// The client broke the protocol.
     Client,
+    /// The recording of the screen was lost (`RFB-E016`).
+    Recording,
 }
 
 impl Cause {
@@ -108,6 +111,7 @@ impl Cause {
             Self::ClientClosed => "client_closed",
             Self::Target => "target",
             Self::Client => "client",
+            Self::Recording => "recording",
         }
     }
 }
@@ -183,11 +187,14 @@ fn lock(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
 }
 
 /// Relays between `client` and `session` until one side ends; `activity`
-/// is called at each input of the client.
+/// is called at each input of the client. With `recording`, the screen is
+/// recorded ([`crate::recording`]) after each update sent to the client; a
+/// lost recording ends the relay ([`Cause::Recording`]).
 pub async fn relay<C, T>(
     client: NativeClient<C>,
     session: Arc<Session<T>>,
     policy: RelayPolicy,
+    recording: Option<ScreenRecording>,
     activity: impl Fn() + Send + Sync,
 ) -> RelayEnd
 where
@@ -216,11 +223,13 @@ where
             Err(e @ RfbError::Client(_)) => (Cause::Client, Err(e)),
             Err(e) => (Cause::Target, Err(e)),
         },
-        r = from_target(&mut out, &session, &shared, policy) => match r {
+        r = from_target(&mut out, &session, &shared, policy, recording.as_ref()) => match r {
             Err(e @ RfbError::Client(_)) => (Cause::Client, Err(e)),
+            Err(e @ RfbError::Recording(_)) => (Cause::Recording, Err(e)),
             Err(e) => (Cause::Target, Err(e)),
             Ok(()) => (Cause::Target, Ok(())),
         },
+        e = recording::ask_for_pictures(&session, recording.as_ref()) => (Cause::Target, Err(e)),
     };
     let _ = out.writer.shutdown().await;
     RelayEnd {
@@ -356,6 +365,7 @@ async fn from_target<W, T>(
     session: &Session<T>,
     shared: &Mutex<Shared>,
     policy: RelayPolicy,
+    recording: Option<&ScreenRecording>,
 ) -> Result<(), RfbError>
 where
     W: AsyncWrite + Unpin,
@@ -364,8 +374,16 @@ where
     loop {
         match session.next_event().await? {
             Event::UpdateBegin | Event::Ignored => {}
-            Event::Region(rect) => lock(shared).add(rect),
+            Event::Region(rect) => {
+                if let Some(r) = recording {
+                    r.region(&rect);
+                }
+                lock(shared).add(rect);
+            }
             Event::Resized { width, height } => {
+                if let Some(r) = recording {
+                    r.resized(width, height);
+                }
                 let mut s = lock(shared);
                 s.size = (width, height);
                 if !s.desktop_size {
@@ -391,6 +409,7 @@ where
                     }
                 };
                 let Some((full, resized, dirty, format)) = taken else {
+                    picture(session, recording).await?;
                     continue;
                 };
                 let message = session
@@ -422,6 +441,7 @@ where
                 out.send(&message).await?;
                 out.updates += 1;
                 out.latency.record(started.elapsed());
+                picture(session, recording).await?;
             }
             Event::Bell => out.send(&BELL).await?,
             Event::CutText(text) => {
@@ -439,6 +459,22 @@ where
                 }
             }
         }
+    }
+}
+
+/// A picture of the screen for the recording, at the end of an update.
+async fn picture<T>(
+    session: &Session<T>,
+    recording: Option<&ScreenRecording>,
+) -> Result<(), RfbError>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    match recording {
+        Some(r) if !session.with_framebuffer(|fb| r.picture(fb)).await => Err(RfbError::Recording(
+            "file pleine ou flux vers le core fermé".into(),
+        )),
+        _ => Ok(()),
     }
 }
 
