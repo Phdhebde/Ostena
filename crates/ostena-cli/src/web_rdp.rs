@@ -49,7 +49,8 @@ use ostena_rdp::driver::{
 };
 use ostena_rdp::egfx::GraphicsObserver;
 use ostena_rdp::recording::{self as rdp_recording, Recording};
-use ostena_rdp::session::{BrowserLink, ClipboardLink};
+use ostena_rdp::server::drive::DrivePolicy;
+use ostena_rdp::session::{BrowserLink, ClipboardLink, DriveLink};
 use ostena_rdp::target_sessions::TargetNames;
 use ostena_session::{Claim, Driver as _, DriverConnection as _, EndReason, SessionManager};
 use ostena_tunnel::browser::Ended;
@@ -585,6 +586,7 @@ impl WebRdp {
                     to_browser,
                     acks,
                     clipboard: session_clipboard,
+                    drives: None,
                 },
                 observer: Some(observer),
                 clipboard,
@@ -725,7 +727,7 @@ impl WebRdp {
     ) -> NativeEnded {
         use ostena_rdp::server::relay::NativeClient;
         let session_id = session.session_id;
-        let client = match NativeClient::open(accepted.transport, &accepted.result).await {
+        let mut client = match NativeClient::open(accepted.transport, &accepted.result).await {
             Ok(client) => client,
             Err(e) => return NativeEnded::refused(session_id, &e),
         };
@@ -737,6 +739,15 @@ impl WebRdp {
         let label = format!(
             "{}@{resource}",
             params.account.chars().take(64).collect::<String>()
+        );
+        // The channels the grant allows and the client joined (ADR-0028
+        // section 4): the clipboard under the policy of the portal, the
+        // drives filtered by the relay.
+        let rights = session.grant.claims.rights;
+        let channels = client.serve_channels(
+            ClipboardPolicy::new(rights, self.0.clipboard_max_size),
+            DrivePolicy::new(rights),
+            &label,
         );
         let claim = Claim {
             protocol: ostena_session::Protocol::Rdp,
@@ -779,7 +790,7 @@ impl WebRdp {
                 gateway,
                 session,
                 (params, label, observer),
-                client,
+                (client, channels),
                 &mut managed,
                 &mut recorder.pump,
             )
@@ -800,12 +811,22 @@ impl WebRdp {
         gateway: &Gateway,
         session: &Session,
         (params, label, observer): (RdpSessionParams, String, Box<dyn GraphicsObserver>),
-        client: ostena_rdp::server::relay::NativeClient,
+        (client, (serve_clipboard, serve_drives)): (
+            ostena_rdp::server::relay::NativeClient,
+            (bool, bool),
+        ),
         managed: &mut ostena_session::Session,
         pump: &mut Pump,
     ) -> Result<(NativeEnded, EndReason), RdpError> {
         use ostena_rdp::server::relay::{RelayCause, RelayLink};
         let (decoder, avc444, native) = client.graphics()?;
+        let rights = session.grant.claims.rights;
+        let ChannelLinks {
+            session_clipboard,
+            relay_clipboard,
+            session_drives,
+            relay_drives,
+        } = ChannelLinks::new(serve_clipboard, serve_drives);
         let driver = self.driver(self.realms(gateway).await)?;
         let (to_client, relayed) = mpsc::channel(QUEUE);
         let (acks_tx, acks) = mpsc::channel(QUEUE);
@@ -818,11 +839,11 @@ impl WebRdp {
                 link: BrowserLink {
                     to_browser: to_client,
                     acks,
-                    clipboard: None,
+                    clipboard: session_clipboard,
+                    drives: session_drives,
                 },
                 observer: Some(observer),
-                // No clipboard on the direct door yet (ADR-0028, PR 8c).
-                clipboard: ClipboardPolicy::new(ostena_grant::Rights::NONE, 0),
+                clipboard: ClipboardPolicy::new(rights, self.0.clipboard_max_size),
                 native: Some(native),
             }),
         };
@@ -850,6 +871,8 @@ impl WebRdp {
             relayed,
             acks: acks_tx,
             inputs,
+            clipboard: relay_clipboard,
+            drives: relay_drives,
         };
         let result = tokio::select! {
             end = client.relay(link) => {
@@ -881,6 +904,52 @@ impl WebRdp {
         // Logs the Windows session off (ADR-0026) before the report.
         connection.close().await;
         result
+    }
+}
+
+/// The channel links of a native session, between the session loop and
+/// the relay, for the channels served.
+struct ChannelLinks {
+    session_clipboard: Option<ClipboardLink>,
+    relay_clipboard: Option<ostena_rdp::server::relay::NativeClipLink>,
+    session_drives: Option<DriveLink>,
+    relay_drives: Option<ostena_rdp::server::relay::NativeDriveLink>,
+}
+
+impl ChannelLinks {
+    fn new(clipboard: bool, drives: bool) -> Self {
+        use ostena_rdp::server::relay::{NativeClipLink, NativeDriveLink};
+        let mut links = Self {
+            session_clipboard: None,
+            relay_clipboard: None,
+            session_drives: None,
+            relay_drives: None,
+        };
+        if clipboard {
+            let (to_browser, from_target) = mpsc::channel(CLIPBOARD_QUEUE);
+            let (to_target, from_browser) = mpsc::channel(CLIPBOARD_QUEUE);
+            links.session_clipboard = Some(ClipboardLink {
+                to_browser,
+                from_browser,
+            });
+            links.relay_clipboard = Some(NativeClipLink {
+                to_target,
+                from_target,
+            });
+        }
+        if drives {
+            let (to_client, from_target) = mpsc::channel(QUEUE);
+            let (to_target, from_client) = mpsc::channel(QUEUE);
+            links.session_drives = Some(DriveLink {
+                to_client,
+                from_client,
+            });
+            links.relay_drives = Some(NativeDriveLink {
+                to_target,
+                from_target,
+            });
+        }
+        links
     }
 }
 

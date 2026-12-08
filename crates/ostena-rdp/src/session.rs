@@ -175,6 +175,20 @@ pub struct BrowserLink {
     pub acks: mpsc::Receiver<GraphicsAck>,
     /// The clipboard, when the functions of the right allow it.
     pub clipboard: Option<ClipboardLink>,
+    /// The drive redirection of a native client, when the functions of the
+    /// right allow it (ADR-0028 section 4).
+    pub drives: Option<DriveLink>,
+}
+
+/// The `rdpdr` messages between the session loop and the relay of a native
+/// client, which filters them ([`crate::server::drive`]): the loop only
+/// reassembles and chunks them.
+#[derive(Debug)]
+pub struct DriveLink {
+    /// Complete messages of the target, towards the relay.
+    pub to_client: mpsc::Sender<Vec<u8>>,
+    /// Complete messages for the target, filtered by the relay.
+    pub from_client: mpsc::Receiver<Vec<u8>>,
 }
 
 /// The clipboard texts between the session loop and the browser bridge.
@@ -217,6 +231,7 @@ pub struct Demux {
     native: Option<NativeOutput>,
     relay: Vec<Relayed>,
     copied: Vec<Copied>,
+    drive: Vec<Vec<u8>>,
 }
 
 impl std::fmt::Debug for SessionLoop {
@@ -318,6 +333,26 @@ impl SessionLoop {
         self
     }
 
+    /// The same loop passing the `rdpdr` messages of the target to the
+    /// relay of a native client and back (after
+    /// [`SessionLoop::with_native_graphics`], with a [`DriveLink`] in its
+    /// link); nothing is passed when the target did not join the channel.
+    #[must_use]
+    pub fn with_drives(mut self) -> Self {
+        let served = self
+            .demux
+            .graphics
+            .as_mut()
+            .is_some_and(GraphicsPipeline::set_drives);
+        if !served {
+            tracing::debug!("canal rdpdr non joint par la cible : lecteurs non servis");
+            if let Some(link) = self.browser.as_mut() {
+                link.drives = None;
+            }
+        }
+        self
+    }
+
     /// Runs until the target ends the session, `stop` turns true, or an
     /// error. Input frames from `inputs` are written to the target.
     pub async fn run(
@@ -335,12 +370,13 @@ impl SessionLoop {
             if *stop.borrow() {
                 break SessionEnd::Stopped;
             }
-            let (acks, copied) = match self.browser.as_mut() {
+            let (acks, copied, drive) = match self.browser.as_mut() {
                 Some(l) => (
                     Some(&mut l.acks),
                     l.clipboard.as_mut().map(|c| &mut c.from_browser),
+                    l.drives.as_mut().map(|d| &mut d.from_client),
                 ),
-                None => (None, None),
+                None => (None, None, None),
             };
             tokio::select! {
                 biased;
@@ -356,6 +392,11 @@ impl SessionLoop {
                 }
                 text = next_copied(copied) => {
                     if let Err(e) = self.forward_copied(text).await {
+                        break SessionEnd::Failed(e);
+                    }
+                }
+                message = next_drive(drive) => {
+                    if let Err(e) = self.forward_drive(message).await {
                         break SessionEnd::Failed(e);
                     }
                 }
@@ -423,6 +464,24 @@ impl SessionLoop {
         Ok(())
     }
 
+    /// Writes an `rdpdr` message the relay filtered; `None` when the relay
+    /// stopped sending (the drives are no longer served).
+    async fn forward_drive(&mut self, message: Option<Vec<u8>>) -> Result<(), RdpError> {
+        let Some(message) = message else {
+            if let Some(link) = self.browser.as_mut() {
+                link.drives = None;
+            }
+            return Ok(());
+        };
+        let Some(pipeline) = self.demux.graphics.as_ref() else {
+            return Ok(());
+        };
+        if let Some(frame) = pipeline.drive_to_target(&message)? {
+            self.transport.write_all(&frame).await?;
+        }
+        Ok(())
+    }
+
     /// Writes the acknowledgement of the browser; `None` when the browser
     /// left (the session stops).
     async fn forward_ack(&mut self, ack: Option<GraphicsAck>) -> Result<(), RdpError> {
@@ -476,6 +535,13 @@ impl SessionLoop {
                 && clip.to_browser.send(text).await.is_err()
             {
                 tracing::debug!("presse-papiers du navigateur fermé : texte de la cible ignoré");
+            }
+        }
+        for message in std::mem::take(&mut self.demux.drive) {
+            if let Some(drives) = self.browser.as_ref().and_then(|l| l.drives.as_ref())
+                && drives.to_client.send(message).await.is_err()
+            {
+                return Err(RdpError::Channel("relais des lecteurs parti".into()));
             }
         }
         for relayed in std::mem::take(&mut self.demux.relay) {
@@ -586,6 +652,7 @@ impl Demux {
             native: None,
             relay: Vec::new(),
             copied: Vec::new(),
+            drive: Vec::new(),
         }
     }
 
@@ -728,6 +795,7 @@ impl Demux {
             self.responses.extend(out.to_target);
             self.relay.extend(out.to_browser);
             self.copied.extend(out.clipboard.map(Copied));
+            self.drive.extend(out.drive);
             Ok(Step::Continue)
         } else {
             // No other static channel is joined.
@@ -820,6 +888,14 @@ impl Demux {
 async fn next_copied(copied: Option<&mut mpsc::Receiver<SecretString>>) -> Option<SecretString> {
     match copied {
         Some(c) => c.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The next `rdpdr` message of the relay; never ready without drives.
+async fn next_drive(drive: Option<&mut mpsc::Receiver<Vec<u8>>>) -> Option<Vec<u8>> {
+    match drive {
+        Some(d) => d.recv().await,
         None => std::future::pending().await,
     }
 }

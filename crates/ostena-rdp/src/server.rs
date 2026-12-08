@@ -17,6 +17,8 @@
 
 pub mod accept;
 pub mod admission;
+pub mod clip;
+pub mod drive;
 pub mod dvc;
 pub mod login;
 pub mod nla;
