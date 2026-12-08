@@ -65,7 +65,7 @@ export const en: Record<Key, string> = {
   "catalog.openLabel": "Open an SSH terminal on {account}@{resource}",
   "catalog.openRdpLabel": "Open an RDP desktop on {account}@{resource}",
   "catalog.rdpDirect": "Direct RDP",
-  "catalog.rdpDirectLabel": "Get the grant of the RDP direct door for {account}@{resource}",
+  "catalog.rdpDirectLabel": "Get the Direct RDP grant for {account}@{resource}",
   "catalog.rdpFile": ".rdp file",
   "catalog.rdpFileLabel": "Download a signed .rdp file for {account}@{resource}",
   "catalog.rdpFileSaved": "File {file} saved: open it with your RDP client.",

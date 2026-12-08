@@ -65,7 +65,7 @@ export const fr = {
   "catalog.openLabel": "Ouvrir un terminal SSH sur {account}@{resource}",
   "catalog.openRdpLabel": "Ouvrir un bureau RDP sur {account}@{resource}",
   "catalog.rdpDirect": "RDP direct",
-  "catalog.rdpDirectLabel": "Obtenir le grant de la porte directe RDP pour {account}@{resource}",
+  "catalog.rdpDirectLabel": "Obtenir le grant RDP direct pour {account}@{resource}",
   "catalog.rdpFile": "Fichier .rdp",
   "catalog.rdpFileLabel": "Télécharger un fichier .rdp signé pour {account}@{resource}",
   "catalog.rdpFileSaved": "Fichier {file} enregistré : ouvrez-le avec votre client RDP.",
