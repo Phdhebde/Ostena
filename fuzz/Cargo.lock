@@ -1764,6 +1764,7 @@ dependencies = [
  "ostena-common",
  "ostena-crypto",
  "ostena-frame",
+ "ostena-recorder",
  "ostena-scope",
  "ostena-session",
  "thiserror",
