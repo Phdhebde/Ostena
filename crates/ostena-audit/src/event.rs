@@ -259,7 +259,9 @@ event_kinds! {
     /// A signed-in user denied a device authorization in the portal.
     DeviceDenied => "device.denied",
     /// A sealed session recording was served to the player of the portal
-    /// (ADR-0023): granting, nothing is served without it.
+    /// (ADR-0023): granting, nothing is served without it. The session of
+    /// another user, for the audit role, carries `role` and the mandatory
+    /// `reason` (plan M3, R8).
     RecordingViewed => "recording.viewed",
     /// A grant of the direct door of the native RDP server was issued and
     /// pushed to the connected agents of its group (ADR-0028): granting.
@@ -270,6 +272,11 @@ event_kinds! {
     /// The core refused to certify the listener key of an agent (code,
     /// reason).
     RdpListenerRefused => "rdp.listener_refused",
+    /// A signed single-use `.rdp` file was issued with its grant
+    /// (ADR-0028, section 3): jti, life of the grant, mode (`direct` or
+    /// `gateway`), signature algorithm. Granting, in the transaction that
+    /// records the grant.
+    AccessRdpFileIssued => "access.rdp_file_issued",
     /// A launch code of a web application was exchanged for the cookie of
     /// one public host of its session (ADR-0030, section 4).
     WebAppLaunched => "web_app.launched",
@@ -558,7 +565,9 @@ pub mod field {
     /// A Kerberos client principal, `name@REALM`.
     pub const PRINCIPAL: &str = "principal";
     /// The algorithm that signed an assertion of an identity provider
-    /// (`ES256`, `RS256`, `PS256`; ADR-0009).
+    /// (`ES256`, `RS256`, `PS256`; ADR-0009), or a `.rdp` file
+    /// (`ecdsa-p256-sha256`, `rsa-pkcs1-sha256`, `none` in development;
+    /// ADR-0028).
     pub const SIGNATURE_ALGORITHM: &str = "signature_algorithm";
     /// The second factor of a login: `totp`, `webauthn`, `source` (attested
     /// by the identity provider), `radius` or `pending`.
@@ -583,6 +592,11 @@ pub mod field {
     /// The door of a native access (ADR-0028, ADR-0029): `rdp-direct`,
     /// `vnc-native`.
     pub const DOOR: &str = "door";
+    /// The life of a grant, seconds (a `.rdp` file, ADR-0028).
+    pub const TTL_SECS: &str = "ttl_secs";
+    /// How a `.rdp` file reaches the agent: `direct` (the direct door of
+    /// the native RDP server) or `gateway` (its RD Gateway), ADR-0028.
+    pub const RDP_FILE_MODE: &str = "rdp_file_mode";
     /// The VNC port of a resource (ADR-0029).
     pub const VNC_PORT: &str = "vnc_port";
     /// How a VNC target is secured: `vencrypt` or `legacy` (ADR-0029).
@@ -752,6 +766,8 @@ pub mod field {
         RDP_MODE,
         RDP_TARGET_NAME,
         DOOR,
+        TTL_SECS,
+        RDP_FILE_MODE,
         VNC_PORT,
         VNC_SECURITY,
         VNC_TARGET_NAME,
@@ -948,7 +964,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 113);
+        assert_eq!(names.len(), 114);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

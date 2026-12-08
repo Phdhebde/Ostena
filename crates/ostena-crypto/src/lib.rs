@@ -25,6 +25,8 @@
 //!   nothing better (ADR-0029, proposed deviation of ADR-0009);
 //! - [`sha256`] — digests;
 //! - [`release`] — signed release manifests (ADR-0017);
+//! - [`rdp_file`] — the CMS signature of the single-use `.rdp` files
+//!   (ADR-0028): ECDSA P-256, RSA PKCS#1 v1.5 as the accepted fallback;
 //! - [`websocket`] — the `Sec-WebSocket-Accept` value; with the TOTP and
 //!   the Kerberos AES-SHA1 types, the only SHA-1 (ADR-0009).
 
@@ -40,6 +42,7 @@ pub mod p256;
 pub mod password;
 pub mod pki;
 pub mod rand;
+pub mod rdp_file;
 pub mod recording;
 pub mod release;
 pub mod sealed;

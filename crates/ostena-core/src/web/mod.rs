@@ -138,11 +138,13 @@ pub enum WebCode {
     /// A recording that the portal does not serve: larger than its limit,
     /// or no longer the file that was sealed (ADR-0023).
     Recording,
+    /// The replay of another user's session needs a reason (plan M3, R8).
+    ReplayReason,
 }
 
 impl WebCode {
     /// Every code.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::NoSession,
         Self::Origin,
         Self::CrossSite,
@@ -155,6 +157,7 @@ impl WebCode {
         Self::Negotiate,
         Self::SourceReauthenticate,
         Self::Recording,
+        Self::ReplayReason,
     ];
 
     /// The code, e.g. `WEB-E001`.
@@ -172,6 +175,7 @@ impl WebCode {
             Self::Negotiate => "WEB-E010",
             Self::SourceReauthenticate => "WEB-E011",
             Self::Recording => "WEB-E012",
+            Self::ReplayReason => "WEB-E013",
         }
     }
 
@@ -185,7 +189,7 @@ impl WebCode {
                 StatusCode::FORBIDDEN
             }
             Self::NotFound => StatusCode::NOT_FOUND,
-            Self::Body => StatusCode::BAD_REQUEST,
+            Self::Body | Self::ReplayReason => StatusCode::BAD_REQUEST,
             Self::NoPortal => StatusCode::SERVICE_UNAVAILABLE,
             Self::Recording => StatusCode::UNPROCESSABLE_ENTITY,
         }
@@ -207,6 +211,9 @@ impl WebCode {
                 "session d'une source d'identité : reconnexion par la source exigée pour cette action"
             }
             Self::Recording => "enregistrement trop grand pour le portail, ou altéré",
+            Self::ReplayReason => {
+                "motif obligatoire (10 à 256 caractères) pour rejouer la session d'un autre utilisateur"
+            }
         }
     }
 }
@@ -1426,7 +1433,13 @@ async fn device<B: WebBackend>(
 async fn recording<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<Bytes>>, WebError> {
     let id = c.params.id.ok_or_else(recording_unknown)?;
     let session = c.session()?;
-    let file = c.shared.backend.recording(session, id, c.peer).await?;
+    let reason = ostena_common::api::portal::replay_reason(c.query.as_deref())
+        .map_err(|e| WebError::body(&e))?;
+    let file = c
+        .shared
+        .backend
+        .recording(session, id, reason, c.peer)
+        .await?;
     // The audit role read the session of another user: a use of the role,
     // recorded if it is cumulated (ADR-0022).
     if file.by_audit && cumulates(&session.roles) {
@@ -1657,13 +1670,15 @@ mod tests {
             codes,
             [
                 "WEB-E001", "WEB-E002", "WEB-E003", "WEB-E004", "WEB-E005", "WEB-E006", "WEB-E007",
-                "WEB-E008", "WEB-E009", "WEB-E010", "WEB-E011", "WEB-E012"
+                "WEB-E008", "WEB-E009", "WEB-E010", "WEB-E011", "WEB-E012", "WEB-E013"
             ]
         );
         let statuses: Vec<_> = WebCode::ALL.iter().map(|c| c.status().as_u16()).collect();
         assert_eq!(
             statuses,
-            [401, 403, 403, 403, 404, 400, 401, 503, 401, 401, 403, 422]
+            [
+                401, 403, 403, 403, 404, 400, 401, 503, 401, 401, 403, 422, 400
+            ]
         );
     }
 

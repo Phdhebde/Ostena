@@ -83,6 +83,19 @@ async fn host_names(tx: &mut Tx<'_>, group: Uuid) -> Result<Vec<String>, sqlx::E
     .unwrap_or_default())
 }
 
+/// [`host_names`] in the transaction of the caller (the `.rdp` files,
+/// ADR-0028).
+///
+/// # Errors
+///
+/// The database error.
+pub(crate) async fn host_names_in(
+    tx: &mut Tx<'_>,
+    group: Uuid,
+) -> Result<Vec<String>, sqlx::Error> {
+    host_names(tx, group).await
+}
+
 /// The DNS names of `group` (`ssh_host_names`): those of the native RDP
 /// listeners of its agents too (ADR-0028).
 ///

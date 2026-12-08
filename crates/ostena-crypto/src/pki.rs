@@ -140,6 +140,15 @@ pub(crate) fn listener_params(common_name: &str, permitted: &[String]) -> Certif
     params
 }
 
+/// The publisher of the `.rdp` files (ADR-0028): an end entity, digital
+/// signature and code signing.
+pub(crate) fn rdp_publisher_params(common_name: &str) -> CertificateParams {
+    let mut params = named(common_name);
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::CodeSigning];
+    params
+}
+
 fn load_key(pkcs8: &SecretBytes) -> Result<KeyPair, PkiError> {
     // SECRET-EXPOSURE: the CA key is loaded by rcgen to sign certificates.
     #[expect(clippy::disallowed_methods)]
@@ -300,6 +309,53 @@ impl RootAuthority {
             public_key,
             &self.issuer(),
         )
+    }
+
+    /// Signs the certificate of the publisher of the `.rdp` files for
+    /// `public_key` (generated on the core, ADR-0028): digital signature
+    /// and code signing only, no name, no authority. The workstations
+    /// declare it as a trusted publisher.
+    ///
+    /// # Errors
+    ///
+    /// [`PkiError::Validity`] or [`PkiError::Issuance`].
+    pub fn sign_rdp_publisher(
+        &self,
+        public_key: &p256::VerifyingKey,
+        common_name: &str,
+        validity: Validity,
+    ) -> Result<CertificateDer<'static>, PkiError> {
+        sign(
+            rdp_publisher_params(common_name),
+            validity,
+            public_key,
+            &self.issuer(),
+        )
+    }
+
+    /// Tests: the publisher certificate of an RSA key (PKCS#1 public key).
+    #[cfg(test)]
+    pub(crate) fn sign_rdp_publisher_rsa(
+        &self,
+        pkcs1: &[u8],
+        validity: Validity,
+    ) -> Result<CertificateDer<'static>, PkiError> {
+        struct Rsa<'a>(&'a [u8]);
+        impl PublicKeyData for Rsa<'_> {
+            fn der_bytes(&self) -> &[u8] {
+                self.0
+            }
+            fn algorithm(&self) -> &'static SignatureAlgorithm {
+                &rcgen::PKCS_RSA_SHA256
+            }
+        }
+        let mut params = rdp_publisher_params("Test RSA publisher");
+        validity.apply(&mut params)?;
+        params.serial_number = Some(random_serial()?);
+        let cert = params
+            .signed_by(&Rsa(pkcs1), &self.issuer())
+            .map_err(|_| PkiError::Issuance)?;
+        Ok(cert.der().clone())
     }
 
     /// Signs the core server certificate for `public_key` (generated on the
