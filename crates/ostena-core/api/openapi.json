@@ -3845,7 +3845,10 @@
               "spki_sha256": [],
               "mode": "proxy",
               "tls12": false,
-              "paths": []
+              "paths": [],
+              "auth": {
+                "kind": "none"
+              }
             },
             "vnc": null
           },
@@ -4097,7 +4100,10 @@
               "paths": [
                 "/ui",
                 "/api"
-              ]
+              ],
+              "auth": {
+                "kind": "none"
+              }
             },
             "vnc": null
           },
@@ -4303,7 +4309,8 @@
           "spki_sha256",
           "mode",
           "tls12",
-          "paths"
+          "paths",
+          "auth"
         ],
         "properties": {
           "origins": {
@@ -4341,6 +4348,52 @@
               "maxLength": 256
             },
             "description": "Préfixes de chemins autorisés ; vide : tous les chemins. Défaut : vide."
+          },
+          "auth": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "basic",
+                  "header",
+                  "form"
+                ],
+                "description": "none : rien ; basic : Authorization Basic (RFC 7617) ; header : un en-tête nommé, préfixe puis secret ; form : formulaire de connexion posté à l'ouverture."
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9-]{1,64}$",
+                "description": "header : nom de l'en-tête (ni Host, ni Cookie, ni en-tête du proxy)."
+              },
+              "prefix": {
+                "type": "string",
+                "maxLength": 64,
+                "description": "header : texte écrit avant le secret (ex. « Bearer »). Défaut : vide."
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^/\\S*$",
+                "maxLength": 256,
+                "description": "form : chemin du formulaire sur l'origine d'entrée."
+              },
+              "username_field": {
+                "type": "string",
+                "maxLength": 64,
+                "description": "form : champ du compte."
+              },
+              "password_field": {
+                "type": "string",
+                "maxLength": 64,
+                "description": "form : champ du secret."
+              }
+            },
+            "description": "Authentification que l'agent joue auprès de l'application avec le compte de l'accès et son secret, lu sur l'agent ([agent.web] accounts_dir) ; jamais le secret lui-même (PR 7b2). Défaut : none. Les champs autres que kind dépendent de kind."
           }
         },
         "description": "Réglages d'application web d'une ressource (ADR-0030).",
@@ -4352,7 +4405,10 @@
             "spki_sha256": [],
             "mode": "proxy",
             "tls12": false,
-            "paths": []
+            "paths": [],
+            "auth": {
+              "kind": "none"
+            }
           },
           {
             "origins": [
@@ -4367,7 +4423,13 @@
             "tls12": true,
             "paths": [
               "/ui"
-            ]
+            ],
+            "auth": {
+              "kind": "form",
+              "path": "/ui/login",
+              "username_field": "user",
+              "password_field": "password"
+            }
           }
         ]
       },

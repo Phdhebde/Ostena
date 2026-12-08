@@ -730,9 +730,19 @@ fn web_session_params_are_an_object_for_web_only() {
         spki_sha256: vec![],
         tls12: false,
         paths: vec![],
+        auth: ostena_common::api::portal::WebAuth::Header {
+            name: "X-Api-Key".into(),
+            prefix: String::new(),
+        },
     }
     .to_value();
     assert!(!object.as_object().unwrap().contains_key("paths"));
+    let back: WebTargetParams = serde_json::from_value(object.clone()).unwrap();
+    assert_eq!(back.auth.kind(), "header");
+    let mut without = object.clone();
+    without.as_object_mut().unwrap().remove("auth");
+    let back: WebTargetParams = serde_json::from_value(without).unwrap();
+    assert_eq!(back.auth.kind(), "none", "an older core plays nothing");
     assert!(
         params(SessionProtocol::Web, Some(object.clone()))
             .validate()

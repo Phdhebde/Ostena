@@ -693,6 +693,10 @@ pub struct WebTargetParams {
     /// Allowed path prefixes; none: every path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
+    /// The authentication the agent plays, with `account` and its secret
+    /// on the agent (PR 7b2); never the secret itself.
+    #[serde(default)]
+    pub auth: ostena_common::api::portal::WebAuth,
 }
 
 impl WebTargetParams {
