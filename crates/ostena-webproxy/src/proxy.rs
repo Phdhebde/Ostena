@@ -39,6 +39,7 @@ pub struct WebSession<P> {
     limits: crate::site::Limits,
     jar: Jar,
     journal: Arc<dyn Journal>,
+    auth: crate::auth::AppAuth,
 }
 
 /// What the journal needs to know about a request, gathered on the way.
@@ -99,7 +100,118 @@ impl<P: Pinning> WebSession<P> {
             limits: spec.limits,
             jar: Jar::default(),
             journal,
+            auth: spec.auth,
         })
+    }
+
+    /// Plays the login form of the session, if it has one (PR 7b2): a `GET`
+    /// of the login page, then the `POST` of the form to the entry origin,
+    /// each journaled (`login`); the cookies they set go to the jar. To be
+    /// called once, before the first browser request.
+    ///
+    /// # Errors
+    ///
+    /// The [`Denial`] of a request that could not be sent, or
+    /// [`Code::Login`] when the application answers the form with neither
+    /// a success nor a redirect.
+    pub async fn login(&self) -> Result<(), Denial> {
+        let Some((path, body)) = self.auth.form() else {
+            return Ok(());
+        };
+        self.login_request(Method::GET, path, None).await?;
+        let status = self.login_request(Method::POST, path, Some(body)).await?;
+        if status.is_success() || status.is_redirection() {
+            Ok(())
+        } else {
+            Err(Denial::new(
+                Code::Login,
+                format!("formulaire de connexion refusé ({})", status.as_u16()),
+            ))
+        }
+    }
+
+    /// One request of the login form to the entry origin, journaled: its
+    /// status.
+    async fn login_request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<zeroize::Zeroizing<Vec<u8>>>,
+    ) -> Result<hyper::StatusCode, Denial> {
+        let trace = Trace {
+            started: Instant::now(),
+            method: method.to_string(),
+            path: path.split('?').next().unwrap_or("/").to_owned(),
+            index: Some(0),
+            bytes_in: Arc::new(AtomicU64::new(0)),
+        };
+        let result = self.send_login(method, path, body, &trace).await;
+        let (status, denial) = match &result {
+            Ok(status) => (status.as_u16(), None),
+            Err(d) => (d.code.status().as_u16(), Some(d)),
+        };
+        self.journal
+            .record(&self.event(&trace, Kind::Login, status, 0, denial));
+        result
+    }
+
+    async fn send_login(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<zeroize::Zeroizing<Vec<u8>>>,
+        trace: &Trace,
+    ) -> Result<hyper::StatusCode, Denial> {
+        let upstream = &self.upstreams[0];
+        let origin = upstream.origin();
+        let uri = Uri::try_from(path)
+            .map_err(|_| Denial::new(Code::InvalidSpec, "chemin du formulaire invalide"))?;
+        let value = |s: &str| {
+            HeaderValue::from_str(s).map_err(|_| Denial::new(Code::InvalidSpec, "en-tête invalide"))
+        };
+        let mut headers = hyper::HeaderMap::new();
+        headers.insert(header::HOST, value(&origin.authority())?);
+        headers.insert(header::ACCEPT, HeaderValue::from_static("text/html"));
+        let host = jar_host(origin.host());
+        let now = unix_secs();
+        if let Some(cookies) = self.jar.header(&host, uri.path(), now) {
+            headers.insert(header::COOKIE, value(&cookies)?);
+        }
+        let body: UpstreamBody = match body {
+            Some(form) => {
+                headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/x-www-form-urlencoded"),
+                );
+                // Same origin as the login page, as a browser posting it.
+                headers.insert(header::ORIGIN, value(&origin.to_string())?);
+                headers.insert(header::REFERER, value(&format!("{origin}{}", uri.path()))?);
+                trace.bytes_in.store(form.len() as u64, Ordering::Relaxed);
+                Full::new(Bytes::from_owner(SecretBody(form)))
+                    .map_err(|never| match never {})
+                    .boxed_unsync()
+            }
+            None => Full::new(Bytes::new())
+                .map_err(|never| match never {})
+                .boxed_unsync(),
+        };
+        let mut request = Request::new(body);
+        *request.method_mut() = method;
+        *request.uri_mut() = uri.clone();
+        *request.version_mut() = Version::HTTP_11;
+        *request.headers_mut() = headers;
+        let mut sender = upstream.sender(&*self.scope).await?;
+        let resp = tokio::time::timeout(self.limits.response_timeout, sender.send_request(request))
+            .await
+            .map_err(|_| Denial::new(Code::Upstream, "réponse hors délai"))?
+            .map_err(|e| Denial::new(Code::Upstream, format!("{origin}: {e}")))?;
+        for value in resp.headers().get_all(header::SET_COOKIE) {
+            if let Ok(v) = value.to_str() {
+                self.jar.store(&host, uri.path(), v, now);
+            }
+        }
+        // The page itself is not read: its connection is not reused.
+        Ok(resp.status())
     }
 
     /// The cookie jar of the session (kept on the bastion).
@@ -218,6 +330,7 @@ impl<P: Pinning> WebSession<P> {
 
         let (mut parts, body) = req.into_parts();
         rewrite_request(&mut parts.headers, &self.mapping, index)?;
+        self.auth.apply(&mut parts.headers)?;
         let upstream = &self.upstreams[index];
         let host = jar_host(upstream.origin().host());
         let path = parts
@@ -276,6 +389,7 @@ impl<P: Pinning> WebSession<P> {
         let upstream_upgrade = upgraded.then(|| hyper::upgrade::on(&mut resp));
         let (mut parts, body) = resp.into_parts();
         rewrite_response(&mut parts.headers, &self.mapping)?;
+        self.auth.strip_response(&mut parts.headers);
         self.secure(&mut parts.headers, index);
 
         if let (Some(client), Some(app)) = (client_upgrade, upstream_upgrade) {
@@ -485,6 +599,15 @@ fn is_websocket<B>(req: &Request<B>) -> Result<bool, Denial> {
 }
 
 /// The host as the cookie jar knows it.
+/// The body of the login form, zeroed when hyper drops it.
+struct SecretBody(zeroize::Zeroizing<Vec<u8>>);
+
+impl AsRef<[u8]> for SecretBody {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 fn jar_host(host: &Host) -> String {
     match host {
         Host::Name(n) => n.as_str().to_owned(),

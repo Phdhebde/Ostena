@@ -35,6 +35,9 @@ pub enum Code {
     UploadDenied,
     /// `WPX-E014`: download refused (no download function).
     DownloadDenied,
+    /// `WPX-E015`: the login form of the application refused the account
+    /// (PR 7b2).
+    Login,
 }
 
 impl Code {
@@ -55,6 +58,7 @@ impl Code {
             Self::PathDenied => "WPX-E012",
             Self::UploadDenied => "WPX-E013",
             Self::DownloadDenied => "WPX-E014",
+            Self::Login => "WPX-E015",
         }
     }
 
@@ -72,7 +76,8 @@ impl Code {
             | Self::Scope
             | Self::Connect
             | Self::Certificate
-            | Self::Upstream => StatusCode::BAD_GATEWAY,
+            | Self::Upstream
+            | Self::Login => StatusCode::BAD_GATEWAY,
             Self::InvalidSpec => StatusCode::INTERNAL_SERVER_ERROR,
             Self::BadRequest => StatusCode::BAD_REQUEST,
         }

@@ -19,6 +19,9 @@
 //!   ([`cookie`]): they never reach the browser;
 //! - applies the rights of the session: allowed paths, upload and
 //!   download ([`rights`]);
+//! - authenticates to the application with the account of the access and
+//!   its secret, which never reach the browser: Basic, a header, or a login
+//!   form whose cookies stay in the jar ([`auth`]);
 //! - relays `WebSocket` connections byte for byte once the application accepted them;
 //! - journals every request without body nor header value
 //!   ([`journal`], `web-jsonl-v1`);
@@ -29,6 +32,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod auth;
 mod body;
 pub mod cookie;
 mod error;
@@ -43,6 +47,7 @@ pub mod url;
 #[doc(hidden)]
 pub mod fuzz;
 
+pub use auth::AppAuth;
 pub use error::{Code, Denial, SpecError};
 pub use journal::{End, Journal, MemoryJournal, NoJournal, WebEvent};
 pub use ostena_crypto::tls::webapp::{WebTls, WebTrust};

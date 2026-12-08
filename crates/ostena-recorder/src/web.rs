@@ -57,6 +57,8 @@ pub enum Kind {
     WsOpen,
     /// The end of a WebSocket.
     WsClose,
+    /// A request of the login form, sent by the bastion itself.
+    Login,
     /// The end of the journal, last line.
     End,
 }
@@ -68,6 +70,7 @@ impl Kind {
             "denied" => Some(Self::Denied),
             "ws_open" => Some(Self::WsOpen),
             "ws_close" => Some(Self::WsClose),
+            "login" => Some(Self::Login),
             "end" => Some(Self::End),
             _ => None,
         }
