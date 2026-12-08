@@ -172,6 +172,7 @@ impl Recording {
         let mut pending = Vec::with_capacity(FLUSH);
         let writer = GraphicsWriter::new(
             &Header {
+                profile: ostena_recorder::graphics::Profile::Rdp,
                 session: options.session,
                 started_ms: options.started_ms,
                 width: options.width,

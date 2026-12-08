@@ -339,3 +339,105 @@ fn file_that_is_not_an_export_exits_1() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stdout(&out).contains("[AUD-E004]"));
 }
+
+/// Two epochs (ADR-0034): the export of the first one, closed, and the
+/// export of the rest, anchored on its closing head.
+fn two_epochs(name: &str) -> (PathBuf, PathBuf, PathBuf, Head) {
+    let dir = temp(name);
+    let key = SigningKey::generate().unwrap().0;
+    let key_file = dir.join("audit.pub");
+    std::fs::write(&key_file, pki::encode_public_key(&key.verifying_key())).unwrap();
+    let chain_id = ChainId::random().unwrap();
+    let mut tip = ChainTip::empty(chain_id);
+    let mut last: Option<Head> = None;
+    let mut time = T0;
+    let mut first = ExportWriter::new(Vec::new(), chain_id, T0 + 60_000, 1).unwrap();
+    let mut append = |tip: &mut ChainTip, event: Event| {
+        time += 1000;
+        tip.append(event, time).unwrap()
+    };
+    let core = |kind| Event::new(kind, Outcome::Success, ActorKind::Core, "core");
+    let r1 = append(&mut tip, core(EventKind::AuditChainStarted));
+    first.record(&r1.body).unwrap();
+    let closed = append(
+        &mut tip,
+        core(EventKind::AuditEpochClosed)
+            .u64(field::EPOCH, 1)
+            .u64(field::FIRST_SEQ, 1),
+    );
+    first.record(&closed.body).unwrap();
+    let head = UnsignedHead::after(
+        last.as_ref(),
+        chain_id,
+        closed.seq,
+        closed.hash,
+        T0 + 5000,
+        60,
+    )
+    .sign(&key)
+    .unwrap();
+    first.head(&head).unwrap();
+    last = Some(head);
+    let started = append(
+        &mut tip,
+        core(EventKind::AuditEpochStarted)
+            .u64(field::EPOCH, 2)
+            .u64(field::HEAD_NO, head.head_no())
+            .bytes(field::HEAD_HASH, head.hash()),
+    );
+    let mut second = ExportWriter::new(Vec::new(), chain_id, T0 + 60_000, started.seq).unwrap();
+    second.head(&head).unwrap();
+    second.record(&started.body).unwrap();
+    let next = UnsignedHead::after(
+        last.as_ref(),
+        chain_id,
+        started.seq,
+        started.hash,
+        T0 + 6000,
+        60,
+    )
+    .sign(&key)
+    .unwrap();
+    second.head(&next).unwrap();
+    let (one, two) = (dir.join("epoch-1.ostaud"), dir.join("rest.ostaud"));
+    std::fs::write(&one, first.finish().unwrap()).unwrap();
+    std::fs::write(&two, second.finish().unwrap()).unwrap();
+    (key_file, one, two, head)
+}
+
+#[test]
+fn consecutive_epochs_are_verified_with_their_link() {
+    let (key, one, two, head) = two_epochs("epochs");
+    let out = ostena(&["audit", "verify", s(&one), s(&two), "--key", s(&key)]);
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains("Se termine par l'époque n° 1"), "{text}");
+    assert!(text.contains("Commence l'époque n° 2"), "{text}");
+    assert!(text.contains("2 export(s) qui se suivent"), "{text}");
+    // Out of order: each verifies, the link does not.
+    let out = ostena(&["audit", "verify", s(&two), s(&one), "--key", s(&key)]);
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("AUD-E023"), "{text}");
+    // An external head of the first epoch is checked against the first
+    // export, and the JSON lists the link findings.
+    let out = ostena(&[
+        "audit",
+        "verify",
+        s(&one),
+        s(&two),
+        "--key",
+        s(&key),
+        "--head",
+        &head.to_text(),
+        "--json",
+    ]);
+    let value: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{value}");
+    assert_eq!(value["exports"].as_array().unwrap().len(), 2);
+    assert_eq!(value["exports"][0]["ends_closed"], true);
+    assert_eq!(value["links"].as_array().unwrap().len(), 0);
+    // The rest alone verifies too: anchored on a trusted closing head.
+    let out = ostena(&["audit", "verify", s(&two), "--key", s(&key)]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+}

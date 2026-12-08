@@ -9,7 +9,8 @@
 //! (the scope control refuses the addresses of this host): the path is
 //! checked up to the connection, which times out, then reported closed to
 //! the core. A wrong grant, and a user name naming another resource, are
-//! refused before that.
+//! refused before that. Then the same target through the VNC desktop of the
+//! portal: a browser stream, the frames negotiated, the end reported.
 
 #![cfg(target_os = "linux")]
 #![allow(
@@ -32,7 +33,12 @@ use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::testing::{TestPki, valid};
 use ostena_crypto::pki::{ListenerAuthority, pem_certificate, pem_private_key};
 use ostena_crypto::tls::target::TargetTrust;
+use ostena_frame::header::{Direction, Flags};
+use ostena_frame::payload::Payload;
+use ostena_frame::{Decoded, Outgoing, SUPPORTED_VERSIONS, Sender, decode_stream};
 use ostena_grant::Rights;
+use ostena_recorder::EndReason;
+use ostena_recorder::graphics::{Content, GraphicsReader, Limits as RecordingLimits, Profile};
 use ostena_rfb::handshake::{Credentials, HandshakeConfig, Legacy, handshake};
 use ostena_rfb::{Limits, RfbError};
 use ostena_tunnel::control::{CoreMessage, VncTargetParams};
@@ -192,6 +198,42 @@ async fn viewer(port: u16, pki: &TestPki, username: &str, grant: &str) -> Result
     handshake(tcp, &config).await.map(|_| ())
 }
 
+/// Opens a browser stream with `grant`, sends Hello, and tells whether the
+/// agent answers HelloAck.
+async fn browser_hello(core: &TestCore, grant: &str) -> bool {
+    let (answer, mut channel) = core.open_browser(grant).await.unwrap();
+    assert!(
+        matches!(answer, ostena_tunnel::browser::Answer::Opened { .. }),
+        "{answer:?}"
+    );
+    let hello = Outgoing::new(
+        &Payload::Hello {
+            versions: SUPPORTED_VERSIONS,
+            capabilities: 0,
+        },
+        Direction::ToGateway,
+        0,
+        Flags::NONE,
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    Sender::new(Direction::ToGateway)
+        .encode(&hello, &mut out)
+        .unwrap();
+    channel.send.write_all(&out).await.unwrap();
+    let mut buf = Vec::new();
+    let mut chunk = vec![0u8; 4096];
+    loop {
+        if let Decoded::Frame(frame, _) = decode_stream(&buf, Direction::ToBrowser).unwrap() {
+            return matches!(frame.payload, Payload::HelloAck { .. });
+        }
+        match channel.recv.read(&mut chunk).await {
+            Ok(Some(n)) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+            _ => return false,
+        }
+    }
+}
+
 #[test]
 fn the_native_listener_checks_the_grant_then_joins_the_target() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -270,19 +312,66 @@ fn the_native_listener_checks_the_grant_then_joins_the_target() {
     assert!(refused.is_err(), "{refused:?}");
     agent.wait_events("vnc.native_target_failed", 1);
     agent.wait_events("vnc.native_session_closed", 1);
-    let mut closed = Vec::new();
-    for _ in 0..400 {
-        closed = core.sessions_closed();
-        if closed.len() >= 2 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(closed.len(), 2, "{closed:?}");
+    let closed = sessions_closed(&core, 2);
     assert!(closed[0].1.contains("ne désigne pas"), "{closed:?}");
     // Refused at once, or dropped until the deadline (runners of the CI).
     assert!(
         closed[1].1.starts_with("[RFB-E001]") || closed[1].1.starts_with("[RFB-E008]"),
         "{closed:?}"
     );
+
+    // The VNC desktop of the portal (ADR-0029, section 9): the same grant
+    // presented on a browser stream, the frames negotiated, then the same
+    // target, which answers nothing; the end is reported to the core.
+    let grant = core
+        .issue_vnc_grant(group, (TARGET, 5900), &params("kvm01"), login, Rights::NONE)
+        .unwrap();
+    let negotiated = runtime.block_on(browser_hello(&core, &grant));
+    assert!(negotiated, "HelloAck attendu");
+    agent.wait_events("vnc.web_target_failed", 1);
+    agent.wait_events("vnc.web_session_closed", 1);
+    let closed = sessions_closed(&core, 3);
+
+    // Each session that went for the target is recorded (ADR-0029, section
+    // 10).
+    for (id, _) in &closed[1..] {
+        recorded_without_screen(&runtime, &core, id);
+    }
+}
+
+/// The `n` sessions reported closed to the core.
+fn sessions_closed(core: &TestCore, n: usize) -> Vec<(String, String)> {
+    let mut closed = Vec::new();
+    for _ in 0..400 {
+        closed = core.sessions_closed();
+        if closed.len() >= n {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(closed.len(), n, "{closed:?}");
+    closed
+}
+
+/// The recording of a session whose target never answered: a screen of
+/// 0 × 0, no picture, the end in error.
+fn recorded_without_screen(runtime: &tokio::runtime::Runtime, core: &TestCore, id: &str) {
+    let session = Uuid::parse(id).unwrap();
+    let (bytes, finished) = runtime
+        .block_on(core.finished_recording(session, Duration::from_secs(10)))
+        .expect("enregistrement reçu");
+    assert!(finished);
+    let mut reader = GraphicsReader::new(RecordingLimits::default());
+    reader.feed(&bytes);
+    let mut contents = Vec::new();
+    while let Some(unit) = reader.next_unit().unwrap() {
+        contents.push(unit.content);
+    }
+    reader.finish().unwrap();
+    let [Content::Header(header), Content::End { reason, .. }] = contents.as_slice() else {
+        panic!("{contents:?}");
+    };
+    assert_eq!(header.profile, Profile::Vnc);
+    assert_eq!((header.width, header.height), (0, 0));
+    assert_eq!(*reason, EndReason::Error);
 }

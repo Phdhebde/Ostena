@@ -1,9 +1,9 @@
 <script lang="ts">
   // The catalogue (ADR-0020, PR 16): the accounts the user may open now, as
   // the access decision point of the core decides them. A terminal opens in
-  // one click from here, an RDP desktop too (ADR-0019), and a web
-  // application in a tab of its own, under its own origin (ADR-0030);
-  // nothing is decided in the browser.
+  // one click from here, an RDP desktop too (ADR-0019), a VNC desktop
+  // (ADR-0029), and a web application in a tab of its own, under its own
+  // origin (ADR-0030); nothing is decided in the browser.
   import { onMount } from "svelte";
   import { DESKTOP_MAX, DESKTOP_MIN, catalog, requestAccess } from "./api";
   import type { AccessGrant, AccessProtocol, Catalog, CatalogItem, Desktop, Protocol } from "./api";
@@ -15,7 +15,7 @@
     clientError: boolean;
     screenReader: boolean;
     setReader: (on: boolean) => void;
-    /** An access granted; `desktop` for RDP, null for SSH. */
+    /** An access granted; `desktop` for RDP, null for SSH and VNC. */
     onOpen: (grant: AccessGrant, desktop: Desktop | null) => void;
     /** A refusal: the code to show, or null when the session ended. */
     onFailure: (e: unknown) => string | null;
@@ -206,6 +206,18 @@
                           })}
                           aria-describedby={openError?.key === keyOf(item) ? `erreur-${keyOf(item)}` : undefined}
                           onclick={() => open(item, "rdp")}>{t("catalog.open.rdp")}</button
+                        >
+                      {:else if a.browser && a.protocol === "vnc"}
+                        <button
+                          type="button"
+                          class="inline"
+                          disabled={clientVersion === null || opening !== null}
+                          aria-label={t("catalog.openVncLabel", {
+                            account: item.account,
+                            resource: item.resource,
+                          })}
+                          aria-describedby={openError?.key === keyOf(item) ? `erreur-${keyOf(item)}` : undefined}
+                          onclick={() => open(item, "vnc")}>{t("catalog.open.vnc")}</button
                         >
                       {:else if a.browser && a.protocol === "web"}
                         <button
