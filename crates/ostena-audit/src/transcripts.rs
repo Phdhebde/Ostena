@@ -162,6 +162,7 @@ pub fn check(report: &mut Report, dir: &Path) -> Result<(), AuditError> {
             let known = match ext {
                 Some(e) if e.eq_ignore_ascii_case("cast") => name.len() == 41,
                 Some(e) if e.eq_ignore_ascii_case("mkv") => name.len() == 40,
+                Some(e) if e.eq_ignore_ascii_case("jsonl") => name.len() == 42,
                 _ => false,
             };
             known && !sealed.contains(name)
@@ -171,8 +172,8 @@ pub fn check(report: &mut Report, dir: &Path) -> Result<(), AuditError> {
     for file in unsealed {
         report.add(Finding::TranscriptUnsealed { file });
     }
-    // Every SSH or RDP session opened in the export has its transcript or
-    // recording sealed in it, unless it may still have been running at
+    // Every SSH, RDP or web session opened in the export has its
+    // transcript, recording or journal sealed in it, unless it may still have been running at
     // export time.
     let export_ms = report.export_time_ms.unwrap_or(u64::MAX);
     let sessions = std::mem::take(&mut report.ssh_sessions);
@@ -473,6 +474,41 @@ mod tests {
                 .contains("04040404-0404-0404-0404-040404040404.mkv")
         );
         assert!(r.findings[3].to_string().contains(".mkv"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The journal of a web session (ADR-0030) is sealed and checked like
+    /// a recording: `.jsonl`, an unsealed one reported, a web session
+    /// without its journal an error once it must have ended.
+    #[test]
+    fn web_journals_are_checked_against_their_seals() {
+        let dir =
+            std::env::temp_dir().join(format!("ostena-audit-journals-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let jsonl = |session: u8, content: &[u8]| TranscriptSeal {
+            extension: "jsonl",
+            ..seal(session, content, true)
+        };
+        let content = b"{\"v\":\"web-jsonl-v1\"}\n";
+        let ok = jsonl(1, content);
+        assert_eq!(ok.file_name(), "01010101-0101-0101-0101-010101010101.jsonl");
+        std::fs::write(dir.join(ok.file_name()), content).unwrap();
+        let altered = jsonl(2, content);
+        std::fs::write(dir.join(altered.file_name()), b"{}\n").unwrap();
+        std::fs::write(dir.join(jsonl(3, content).file_name()), content).unwrap();
+        let mut r = report(vec![ok, altered]);
+        r.ssh_sessions = vec![SshSession {
+            seq: 200,
+            session: [9; 16],
+            opened_ms: 0,
+            max_session_secs: 60,
+            extension: "jsonl",
+        }];
+        check(&mut r, &dir).unwrap();
+        let codes: Vec<&str> = r.findings.iter().map(Finding::code).collect();
+        assert_eq!(codes, ["AUD-E018", "AUD-W005", "AUD-E019"]);
+        assert!(r.findings[2].to_string().contains(".jsonl"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -80,6 +80,8 @@ Le transport est décrit par l'ADR-0015, les mots de passe et le TOTP par l'ADR-
 | `AUTH-E008` | 400 | interrogation avant l'intervalle (`slow_down`) : attendre 5 s de plus |
 | `AUTH-E009` | 400 | code de poste inconnu, expiré ou déjà utilisé (`expired_token`) |
 | `AUTH-E010` | 403 | autorisation refusée dans le portail, ou compte désactivé depuis l'approbation (`access_denied`) |
+| `AUTH-E011` | 413 | (`POST /v1/audit/user-export`, rôle `audit`) document de l'export d'une personne au-delà de 32 Mio : le demander par plages (`since`) |
+| `AUTH-E012` | 404 | (`POST /v1/audit/user-export`, rôle `audit`) aucun compte de ce nom ; répondu seulement à une session valide du rôle `audit`, les autres reçoivent `AUTH-E001` |
 
 **Codes du client** :
 

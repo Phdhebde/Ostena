@@ -322,9 +322,11 @@ const FOOTPRINT_GROUP: &str = "2f6c9a4e-1b2c-4d5e-8f90-a1b2c3d4e5f6";
 /// cost exceeds; that rule stays for every other regression. Linux: the
 /// highest measure, +2.31 MiB (static musl binary, after the core grew in
 /// the same binary), plus about 0.4 MiB of noise; raised from 2.25 MiB by
-/// the project lead on 2026-11-25.
+/// the project lead on 2026-11-25; raised to 3 MiB on 2026-12-08 (highest
+/// measure +2.84 MiB, file-backed pages only, after the core grew again in
+/// the same binary; rule of the project lead of 2026-11-30, ADR-0009).
 #[cfg(not(windows))]
-const SSH_ACCEPTED_BYTES: u64 = 11 * 1024 * 1024 / 4;
+const SSH_ACCEPTED_BYTES: u64 = 3 * 1024 * 1024;
 /// Windows: the highest CI measure, 1 404 928 bytes without link (agent with
 /// SSH only, Windows Server 2025, with the RDP wiring), plus 10 %: accepted
 /// by the project lead on 2026-11-30 (ADR-0009, revision of 2026-11-30),
@@ -1202,7 +1204,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Fuzz target run by `cargo xtask fuzz`.
-const FUZZ_TARGETS: [&str; 60] = [
+const FUZZ_TARGETS: [&str; 61] = [
     "grant_decode",
     "scope_target",
     "scope_policy",
@@ -1222,6 +1224,7 @@ const FUZZ_TARGETS: [&str; 60] = [
     "recorder_decode",
     "recorder_cast",
     "recorder_graphics",
+    "recorder_web",
     "recording_open",
     "rdp_x224",
     "rdp_mcs_gcc",

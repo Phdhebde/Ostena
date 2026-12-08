@@ -1,10 +1,11 @@
 <script lang="ts">
   // The sessions of the user (ADR-0020, PR 16): native and portal, with
   // their end and the state of their recording. A sealed RDP or VNC
-  // recording is replayed here (ADR-0023, ADR-0029); the replay of SSH
-  // transcripts comes later.
+  // recording is replayed here (ADR-0023, ADR-0029), the journal of a web
+  // application read (ADR-0030); the replay of SSH transcripts comes later.
   import { onMount, tick } from "svelte";
   import { accessSessions } from "./api";
+  import JournalView from "./JournalView.svelte";
   import ReplayView from "./ReplayView.svelte";
   import type { AccessSession } from "./api";
   import { formatDate, refusalMessage, t } from "./i18n.svelte";
@@ -38,7 +39,7 @@
   /** Whether the portal replays the recording of `s`: RDP or VNC, sealed. */
   function replayable(s: AccessSession): boolean {
     return (
-      (s.protocol === "rdp" || s.protocol === "vnc") &&
+      (s.protocol === "rdp" || s.protocol === "vnc" || s.protocol === "web") &&
       (s.recording === "sealed" || s.recording === "incomplete")
     );
   }
@@ -64,7 +65,9 @@
   }
 </script>
 
-{#if replaying !== null}
+{#if replaying !== null && replaying.protocol === "web"}
+  <JournalView session={replaying} onLeave={leaveReplay} {onFailure} />
+{:else if replaying !== null}
   <ReplayView session={replaying} onLeave={leaveReplay} {onFailure} />
 {:else}
   <section class="page" aria-labelledby="titre-sessions">
@@ -108,9 +111,11 @@
                       class="secondary inline"
                       id={`rejeu-${s.id}`}
                       onclick={() => replay(s)}
-                      aria-label={t("sessions.replayOf", { target: `${s.account}@${s.resource}` })}
+                      aria-label={t(s.protocol === "web" ? "sessions.journalOf" : "sessions.replayOf", {
+                        target: `${s.account}@${s.resource}`,
+                      })}
                     >
-                      {t("sessions.replayAction")}
+                      {t(s.protocol === "web" ? "sessions.journalAction" : "sessions.replayAction")}
                     </button>
                   {:else if s.recording !== null && s.protocol === "ssh"}
                     <span class="muted">{t("sessions.replaySoon")}</span>

@@ -25,8 +25,16 @@ pub const LOGOUT_PATH: &str = "/v1/logout";
 pub const SSH_HOSTS_PATH: &str = "/v1/ssh-hosts";
 /// Path of the keyed hash of a login name (`ostena audit hmac`, audit role).
 pub const NAME_HMAC_PATH: &str = "/v1/audit/name-hmac";
-/// Largest body, in either direction.
+/// Path of the export of the data of a person (`ostena audit user-export`,
+/// audit role).
+pub const USER_EXPORT_PATH: &str = "/v1/audit/user-export";
+/// Largest body, in either direction, but the answer of a
+/// [`UserExportRequest`].
 pub const MAX_BODY: usize = 16 * 1024;
+/// Largest answer of a [`UserExportRequest`]: the document is built in
+/// memory by the core, which refuses a larger one (`AUTH-E011`); a range
+/// (`since`) makes it smaller.
+pub const MAX_USER_EXPORT: usize = 32 * 1024 * 1024;
 /// Longest user name, in bytes: a name of 64 bytes and a domain suffix
 /// (ADR-0021).
 pub const MAX_USERNAME: usize = 320;
@@ -631,6 +639,101 @@ impl NameHmacResponse {
     }
 }
 
+/// Client → core: `POST /v1/audit/user-export`, the data the core holds
+/// on a person (right of access, GDPR art. 15). Reserved to the audit
+/// role. The fields of a [`LogoutRequest`], the name of the person and the
+/// start of the range of events, signed by the session key under their own
+/// domain ([`user_export_message`]). The answer is the document itself
+/// (JSON, at most [`MAX_USER_EXPORT`] bytes).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserExportRequest {
+    /// [`PROTOCOL`].
+    pub protocol: u16,
+    /// The login session of the auditor.
+    pub login_session: String,
+    /// The certificate of that session (OpenSSH line).
+    pub certificate: String,
+    /// When the request was signed, Unix seconds (within
+    /// ±[`LOGOUT_SKEW_SECS`]).
+    pub issued_at: u64,
+    /// The login name of the person ([`is_username`]).
+    pub name: String,
+    /// Only the events of the audit chain recorded from this time, Unix
+    /// seconds; every event still in the database without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    /// ECDSA P-256 / SHA-256 signature `r ‖ s` (64 bytes, base64url) of
+    /// [`user_export_message`].
+    pub signature: String,
+}
+
+/// Domain separation of the signature of a [`UserExportRequest`].
+const USER_EXPORT_DOMAIN: &[u8] = b"ostena-audit-user-export-v1\0";
+
+/// The bytes signed by a [`UserExportRequest`]: the domain, the session,
+/// the time, the range (a marker byte, then its start) and the name (last,
+/// its length known from the request).
+pub fn user_export_message(
+    login_session: &str,
+    issued_at: u64,
+    since: Option<u64>,
+    name: &str,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(USER_EXPORT_DOMAIN.len() + 36 + 17 + name.len());
+    out.extend_from_slice(USER_EXPORT_DOMAIN);
+    out.extend_from_slice(login_session.as_bytes());
+    out.extend_from_slice(&issued_at.to_be_bytes());
+    match since {
+        Some(t) => {
+            out.push(1);
+            out.extend_from_slice(&t.to_be_bytes());
+        }
+        None => out.push(0),
+    }
+    out.extend_from_slice(name.as_bytes());
+    out
+}
+
+impl UserExportRequest {
+    /// The fields shared with a signed [`LogoutRequest`], to check the
+    /// session and the signature the same way.
+    pub fn signed_part(&self) -> LogoutRequest {
+        LogoutRequest {
+            protocol: self.protocol,
+            login_session: self.login_session.clone(),
+            certificate: self.certificate.clone(),
+            issued_at: self.issued_at,
+            signature: self.signature.clone(),
+        }
+    }
+
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let request: Self = parse_json(body)?;
+        LogoutRequest::parse(
+            &serde_json::to_vec(&request.signed_part())
+                .map_err(|e| WireError::Json(e.to_string()))?,
+        )?;
+        if !is_username(&request.name) {
+            return Err(WireError::Field(
+                "name",
+                "identifiant en minuscules attendu",
+            ));
+        }
+        // Signed as eight bytes; a time beyond `i64` means nothing to the
+        // database.
+        if request.since.is_some_and(|t| t > i64::MAX as u64 / 1000) {
+            return Err(WireError::Field("since", "instant Unix en secondes"));
+        }
+        Ok(request)
+    }
+}
+
 /// Core → client: a refusal, with its stable code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -705,6 +808,13 @@ pub fn fuzz(data: &[u8]) {
         let again = serde_json::to_vec(&r).ok();
         assert_eq!(
             again.and_then(|b| NameHmacResponse::parse(&b).ok()),
+            Some(r)
+        );
+    }
+    if let Ok(r) = UserExportRequest::parse(data) {
+        let again = serde_json::to_vec(&r).ok();
+        assert_eq!(
+            again.and_then(|b| UserExportRequest::parse(&b).ok()),
             Some(r)
         );
     }

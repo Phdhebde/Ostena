@@ -37,6 +37,7 @@ pub mod store;
 pub mod testing;
 pub mod timestamping;
 pub mod transcripts;
+pub mod user_export;
 pub mod web;
 
 pub use error::CoreError;

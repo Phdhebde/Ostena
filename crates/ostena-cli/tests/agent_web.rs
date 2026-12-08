@@ -8,8 +8,10 @@
 //! nothing (the scope control refuses the addresses of this host): the
 //! path is checked up to the connection, refused or timed out
 //! (`WPX-E006`), and the rights of the grant are checked before it (read
-//! only `WPX-E003`, allowed paths `WPX-E012`). The full path to a console
-//! is the end-to-end test of the portal.
+//! only `WPX-E003`, allowed paths `WPX-E012`). Every request is in the
+//! journal of the session (`web-jsonl-v1`) that the test core receives; a
+//! core that refuses the journal leaves no session open. The full path to
+//! a console is the end-to-end test of the portal.
 
 #![allow(
     clippy::unwrap_used,
@@ -30,6 +32,7 @@ use hyper_util::rt::TokioIo;
 use ostena_common::config::scope::{AllowRuleSpec, PolicySpec};
 use ostena_crypto::pki::pem_certificate;
 use ostena_grant::Rights;
+use ostena_recorder::web::Kind;
 use ostena_tunnel::browser::Answer;
 use ostena_tunnel::control::{CoreMessage, WebTargetParams};
 use ostena_tunnel::testing::{Behaviour, TestCore, valid};
@@ -172,6 +175,51 @@ async fn request(core: &TestCore, session: Uuid, method: &str, path: &str) -> (u
     (status, String::from_utf8_lossy(&body).into_owned())
 }
 
+/// The grant keys and the scope policy of the group, pushed to the agent.
+async fn configure(core: &TestCore) {
+    core.push(&CoreMessage::KeySet {
+        version: 1,
+        keys: vec![core.grant_key()],
+    })
+    .await;
+    core.push(&CoreMessage::Policy {
+        version: 1,
+        policy: PolicySpec {
+            gateway_group: GROUP.into(),
+            allow: vec![AllowRuleSpec {
+                label: Some("tests".into()),
+                networks: vec!["10.0.0.0/8".into()],
+                ports: vec!["1-65535".into()],
+            }],
+            ..PolicySpec::default()
+        },
+    })
+    .await;
+}
+
+/// The journal of the session: the three refusals, then its end line.
+fn check_journal(journal: Vec<u8>, session: Uuid) {
+    let mut reader = ostena_recorder::web::JournalReader::new(
+        ostena_recorder::web::Limits::default(),
+        &session.to_string(),
+    );
+    reader.feed(&journal);
+    let mut kinds = Vec::new();
+    while let Some(line) = reader.next_line().unwrap() {
+        kinds.push(line.event.kind);
+    }
+    reader.finish().unwrap();
+    assert_eq!(
+        kinds,
+        [Kind::Denied, Kind::Denied, Kind::Denied, Kind::End],
+        "{}",
+        String::from_utf8_lossy(&journal)
+    );
+    let text = String::from_utf8(journal).unwrap();
+    assert!(text.contains("\"code\":\"WPX-E003\"") && text.contains("\"code\":\"WPX-E012\""));
+    assert!(text.contains("\"reason\":\"closed\""));
+}
+
 #[test]
 fn a_web_session_is_served_on_request_streams() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -184,26 +232,7 @@ fn a_web_session_is_served_on_request_streams() {
         .unwrap();
     let agent = Agent::start(&core, "agent-web");
     agent.wait_event("agent.core_connected");
-    runtime.block_on(async {
-        core.push(&CoreMessage::KeySet {
-            version: 1,
-            keys: vec![core.grant_key()],
-        })
-        .await;
-        core.push(&CoreMessage::Policy {
-            version: 1,
-            policy: PolicySpec {
-                gateway_group: GROUP.into(),
-                allow: vec![AllowRuleSpec {
-                    label: Some("tests".into()),
-                    networks: vec!["10.0.0.0/8".into()],
-                    ports: vec!["1-65535".into()],
-                }],
-                ..PolicySpec::default()
-            },
-        })
-        .await;
-    });
+    runtime.block_on(configure(&core));
     let group = Uuid::parse(GROUP).unwrap();
 
     // A read-only session (no function), TLS 1.2 admitted: logged.
@@ -264,6 +293,13 @@ fn a_web_session_is_served_on_request_streams() {
         closed.iter().any(|(s, _)| *s == session.to_string()),
         "{closed:?}"
     );
+    // Its journal reached the core, one line per request, without any
+    // query, and ends with its end line.
+    let (journal, finished) = runtime
+        .block_on(core.finished_recording(session, Duration::from_secs(10)))
+        .expect("journal reçu");
+    assert!(finished);
+    check_journal(journal, session);
     // Its request streams open nothing more.
     runtime.block_on(async {
         let channel = core.open_transfer(session).await.unwrap();
@@ -280,4 +316,60 @@ fn a_web_session_is_served_on_request_streams() {
                 .is_err()
         );
     });
+}
+
+/// A core that refuses the journal of a web session: the agent serves
+/// nothing of it (fail closed).
+#[test]
+fn a_web_session_without_its_journal_is_cut() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let core = runtime
+        .block_on(async {
+            TestCore::start(
+                Limits::default(),
+                Behaviour {
+                    refuse_recordings: true,
+                    ..Behaviour::default()
+                },
+            )
+        })
+        .unwrap();
+    let agent = Agent::start(&core, "agent-web-nojournal");
+    agent.wait_event("agent.core_connected");
+    runtime.block_on(configure(&core));
+    agent.wait_event("agent.policy_applied");
+    agent.wait_event("agent.keyset_applied");
+    let grant = core
+        .issue_web_grant(
+            Uuid::parse(GROUP).unwrap(),
+            APP,
+            443,
+            &params(false),
+            Rights::WEB_WRITE,
+        )
+        .unwrap();
+    let session = runtime.block_on(async {
+        match core.open_browser(&grant).await.unwrap() {
+            (Answer::Opened { session }, _channel) => session,
+            (other, _) => panic!("réponse inattendue : {other:?}"),
+        }
+    });
+    agent.wait_event("web.journal_lost");
+    let mut closed = Vec::new();
+    for _ in 0..400 {
+        closed = core.sessions_closed();
+        if closed.iter().any(|(s, _)| *s == session.to_string()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        closed.iter().any(|(s, _)| *s == session.to_string()),
+        "{closed:?}"
+    );
+    assert!(core.refused_recordings().contains(&session));
 }

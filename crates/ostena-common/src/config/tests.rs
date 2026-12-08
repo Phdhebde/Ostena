@@ -1245,6 +1245,29 @@ fn core_section_defaults_are_safe() {
     assert_eq!(core.keys()[3].0, "core.grant_signing_key");
     assert_eq!(core.keys().len(), 4);
     assert!(core.ssh.is_none());
+    assert!(audit.siem_pseudonym_key.is_none());
+}
+
+#[test]
+fn core_siem_pseudonym_key() {
+    let c = parse(&CORE.replace(
+        "audit = { signing_key = { credential = \"audit.key\" } }",
+        "audit = { signing_key = { credential = \"audit.key\" }, \
+         siem_pseudonym_key = { credential = \"siem-pseudonym.key\" } }",
+    ));
+    assert_eq!(production_codes(&c), Vec::new());
+    let core = c.core.as_ref().unwrap();
+    assert_eq!(
+        core.audit.siem_pseudonym_key,
+        Some(KeySource::Credential("siem-pseudonym.key".into()))
+    );
+    // A private key like the others: its file is checked, tolerated in
+    // clear as they are.
+    assert!(
+        core.keys()
+            .iter()
+            .any(|(name, _)| *name == "core.audit.siem_pseudonym_key")
+    );
 }
 
 #[test]

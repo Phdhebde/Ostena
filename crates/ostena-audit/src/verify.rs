@@ -279,6 +279,7 @@ impl SshSession {
             None => "cast",
             Some(Value::Text(p)) if p == "ssh" => "cast",
             Some(Value::Text(p)) if p == "rdp" => "mkv",
+            Some(Value::Text(p)) if p == "web" => "jsonl",
             Some(_) => return None,
         };
         let session = match get(crate::field::ACCESS_SESSION)? {
@@ -395,6 +396,7 @@ impl TranscriptPurge {
             None => "cast",
             Some(Value::Text(f)) if f == "asciicast" => "cast",
             Some(Value::Text(f)) if f == "mkv" => "mkv",
+            Some(Value::Text(f)) if f == "web-jsonl" => "jsonl",
             Some(_) => return None,
         };
         Some(Self {
@@ -448,6 +450,7 @@ impl TranscriptSeal {
         let extension = match get(crate::field::FORMAT) {
             None => "cast",
             Some(Value::Text(f)) if f == "mkv" => "mkv",
+            Some(Value::Text(f)) if f == "web-jsonl" => "jsonl",
             Some(_) => return None,
         };
         Some(Self {

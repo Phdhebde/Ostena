@@ -44,7 +44,7 @@ pub mod url;
 pub mod fuzz;
 
 pub use error::{Code, Denial, SpecError};
-pub use journal::{Journal, MemoryJournal, NoJournal, WebEvent};
+pub use journal::{End, Journal, MemoryJournal, NoJournal, WebEvent};
 pub use ostena_crypto::tls::webapp::{WebTls, WebTrust};
 pub use proxy::{ProxyBody, WebSession};
 pub use site::{Limits, Mapping, OriginSpec, PublicSite, SessionSpec};

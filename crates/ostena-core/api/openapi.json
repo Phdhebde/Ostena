@@ -1192,7 +1192,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Le fichier tel que scellé : Matroska pour une session RDP, asciicast v2 pour une session SSH.",
+            "description": "Le fichier tel que scellé, déchiffré : Matroska pour une session RDP, asciicast v2 pour une session SSH, journal web-jsonl-v1 pour une application web.",
             "content": {
               "video/x-matroska": {
                 "schema": {
@@ -1204,6 +1204,12 @@
                 "schema": {
                   "type": "string",
                   "contentMediaType": "application/x-asciicast"
+                }
+              },
+              "application/jsonl": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "application/jsonl"
                 }
               }
             }

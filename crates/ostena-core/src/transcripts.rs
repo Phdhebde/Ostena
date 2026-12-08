@@ -35,6 +35,14 @@
 //! `format = "mkv"`; the counts are its messages (`events`) and its bytes
 //! on the video track (`output_bytes`).
 //!
+//! **Web journals** (ADR-0030) too: a stream for a web session of the
+//! agent is read line by line by the strict reader of `web-jsonl-v1`
+//! (`ostena_recorder::web`, the session of each line checked), written as
+//! received to `<session>.jsonl`, and sealed with `format = "web-jsonl"`;
+//! the counts are its lines (`events`) and the body bytes sent to the
+//! browser (`output_bytes`). It is complete with its `end` line, which
+//! gives the end reason of the seal.
+//!
 //! **Acknowledgements and resumption.** The core acknowledges on the
 //! stream the transcript bytes written to the file (flushed to the kernel,
 //! synced at the end). When the stream of a session is lost with its
@@ -66,6 +74,7 @@ use ostena_crypto::recording::{
 };
 use ostena_platform::worm::{self, Protection};
 use ostena_recorder::graphics::{self, Content, GraphicsReader};
+use ostena_recorder::web;
 use ostena_recorder::{
     CastWriter, Decoder, EndReason, Frame, Limits, NoteKind, RecorderError, Sealed,
 };
@@ -116,6 +125,9 @@ pub enum Format {
     Asciicast,
     /// RDP and VNC: Matroska, written by the agent (ADR-0023, ADR-0029).
     Mkv,
+    /// Web application: the `web-jsonl-v1` journal, written by the agent
+    /// (ADR-0030).
+    WebJsonl,
 }
 
 impl Format {
@@ -124,6 +136,7 @@ impl Format {
         match self {
             Self::Asciicast => "asciicast",
             Self::Mkv => "mkv",
+            Self::WebJsonl => "web-jsonl",
         }
     }
 
@@ -132,6 +145,7 @@ impl Format {
         match self {
             Self::Asciicast => "cast",
             Self::Mkv => "mkv",
+            Self::WebJsonl => "jsonl",
         }
     }
 
@@ -140,12 +154,13 @@ impl Format {
         match self {
             Self::Asciicast => Contents::Asciicast,
             Self::Mkv => Contents::Matroska,
+            Self::WebJsonl => Contents::WebJsonl,
         }
     }
 
     /// The format of a name.
     pub fn parse(name: &str) -> Option<Self> {
-        [Self::Asciicast, Self::Mkv]
+        [Self::Asciicast, Self::Mkv, Self::WebJsonl]
             .into_iter()
             .find(|f| f.name() == name)
     }
@@ -206,6 +221,7 @@ pub struct Transcripts {
     key_id: String,
     limits: Limits,
     graphics_limits: graphics::Limits,
+    web_limits: web::Limits,
     /// Files append only while written, immutable once sealed.
     worm: bool,
     /// The master keys of the recordings (ADR-0035); `None`: written in
@@ -385,6 +401,7 @@ impl Transcripts {
             key_id,
             limits: Limits::default(),
             graphics_limits: graphics::Limits::default(),
+            web_limits: web::Limits::default(),
             worm,
             keys: None,
             recording: Mutex::default(),
@@ -735,8 +752,8 @@ async fn new_key(
     Ok(Some(key))
 }
 
-/// Registers the transcript of `session` for `agent`: an open SSH, RDP or
-/// VNC session of this agent, not yet recorded; its format follows the
+/// Registers the transcript of `session` for `agent`: an open SSH, RDP,
+/// VNC or web session of this agent, not yet recorded; its format follows the
 /// protocol. `None`: not recordable.
 async fn register(
     pool: &PgPool,
@@ -747,10 +764,11 @@ async fn register(
     let inserted = sqlx::query_scalar!(
         "INSERT INTO session_transcript (session_id, agent_id, started_at, format)
          SELECT s.id, s.agent_id, $3,
-                CASE g.protocol WHEN 'ssh' THEN 'asciicast' ELSE 'mkv' END
+                CASE g.protocol WHEN 'ssh' THEN 'asciicast'
+                                WHEN 'web' THEN 'web-jsonl' ELSE 'mkv' END
          FROM access_session s JOIN access_grant g ON g.jti = s.jti
          WHERE s.id = $1::text::uuid AND s.agent_id = $2::text::uuid
-           AND s.closed_at IS NULL AND g.protocol IN ('ssh', 'rdp', 'vnc')
+           AND s.closed_at IS NULL AND g.protocol IN ('ssh', 'rdp', 'vnc', 'web')
          ON CONFLICT (session_id) DO NOTHING
          RETURNING format",
         session.to_string(),
@@ -831,7 +849,7 @@ fn write_file(
     };
     let mut writer = match format {
         Format::Asciicast => FileWriter::Cast(CastWriter::new(out, session.to_bytes())),
-        Format::Mkv => FileWriter::Raw {
+        Format::Mkv | Format::WebJsonl => FileWriter::Raw {
             out,
             hasher: ostena_crypto::sha256::Hasher::new(),
             messages: 0,
@@ -1071,13 +1089,18 @@ async fn remember_command(pool: &PgPool, session: Uuid, command: &Command) {
 enum StreamReader {
     Cast(Decoder),
     Mkv(GraphicsReader),
+    Web(web::JournalReader),
 }
 
 impl StreamReader {
-    fn new(format: Format, store: &Transcripts) -> Self {
+    fn new(format: Format, store: &Transcripts, session: Uuid) -> Self {
         match format {
             Format::Asciicast => Self::Cast(Decoder::new(store.limits)),
             Format::Mkv => Self::Mkv(GraphicsReader::new(store.graphics_limits)),
+            Format::WebJsonl => Self::Web(web::JournalReader::new(
+                store.web_limits,
+                &session.to_string(),
+            )),
         }
     }
 
@@ -1085,6 +1108,7 @@ impl StreamReader {
         match self {
             Self::Cast(d) => d.feed(bytes),
             Self::Mkv(r) => r.feed(bytes),
+            Self::Web(r) => r.feed(bytes),
         }
     }
 
@@ -1092,6 +1116,7 @@ impl StreamReader {
         match self {
             Self::Cast(d) => d.pending(),
             Self::Mkv(r) => r.pending(),
+            Self::Web(r) => r.pending(),
         }
     }
 
@@ -1099,14 +1124,40 @@ impl StreamReader {
         match self {
             Self::Cast(d) => d.finish(),
             Self::Mkv(r) => r.finish(),
+            Self::Web(r) => r.finish(),
         }
     }
 
-    /// Output bytes (asciicast), or bytes on the video track (Matroska).
+    /// The next unit of a recording (Matroska, web journal), written as
+    /// received; its end reason goes to `out`.
+    fn next_unit(&mut self, out: &mut Received) -> Result<Option<Item>, RecorderError> {
+        match self {
+            Self::Cast(_) => Err(RecorderError::Malformed(
+                "enregistrement dans un transcript",
+            )),
+            Self::Mkv(r) => Ok(r.next_unit()?.map(|unit| {
+                if let Content::End { reason, .. } = unit.content {
+                    out.reason = Some(reason);
+                }
+                let message = matches!(unit.content, Content::Message { .. });
+                Item::Unit(unit.raw, message)
+            })),
+            Self::Web(r) => Ok(r.next_line()?.map(|line| {
+                if let Some(end) = line.event.end {
+                    out.reason = Some(end);
+                }
+                Item::Unit(line.raw, true)
+            })),
+        }
+    }
+
+    /// Output bytes (asciicast), bytes on the video track (Matroska), or
+    /// body bytes sent to the browser (web journal).
     fn output_bytes(&self) -> u64 {
         match self {
             Self::Cast(d) => d.output_bytes(),
             Self::Mkv(r) => r.counts().video_bytes,
+            Self::Web(r) => r.bytes_out(),
         }
     }
 }
@@ -1218,7 +1269,7 @@ async fn read_stream(
     format: Format,
 ) -> Received {
     let Resumption { streams, wait } = resumption;
-    let mut decoder = StreamReader::new(format, store);
+    let mut decoder = StreamReader::new(format, store, session);
     let mut buf = vec![0u8; READ_CHUNK];
     let mut received = 0u64;
     let mut out = Received {
@@ -1260,14 +1311,8 @@ async fn read_stream(
                                 break 'stream;
                             }
                         },
-                        StreamReader::Mkv(r) => match r.next_unit() {
-                            Ok(Some(unit)) => {
-                                if let Content::End { reason, .. } = unit.content {
-                                    out.reason = Some(reason);
-                                }
-                                let message = matches!(unit.content, Content::Message { .. });
-                                Item::Unit(unit.raw, message)
-                            }
+                        reader => match reader.next_unit(&mut out) {
+                            Ok(Some(item)) => item,
                             Ok(None) => break,
                             Err(e) => {
                                 out.failure = Some(e);
@@ -1439,7 +1484,7 @@ pub async fn receive(
             let event = refuse(
                 &mut channel,
                 REFUSED,
-                "session inconnue, d'un autre agent, close, ni SSH ni RDP, ou déjà enregistrée",
+                "session inconnue, d'un autre agent, close, ni SSH, ni RDP, ni web, ou déjà enregistrée",
             );
             protect(pool, recorder, event).await;
             return;

@@ -102,7 +102,6 @@ ostena-recorder.workspace = true
 # the test core. Workspace crates, already linked by the RDP driver.
 [target.'cfg(windows)'.dev-dependencies]
 ostena-frame.workspace = true
-ostena-recorder.workspace = true
 
 [dev-dependencies]
 # The gateway logic of the agent (`rd_gateway`) is tested on Linux too,
@@ -111,6 +110,9 @@ ostena-tsgu = { workspace = true, features = ["client"] }
 # Its test listener certificate, on Windows as on Linux.
 ostena-crypto = { workspace = true, features = ["testing"] }
 proptest.workspace = true
+# The reader of the core checks the web journal of the agent; the RDP
+# test reads the recording received by the test core.
+ostena-recorder.workspace = true
 # The enrolment tests run the binary against the in-process test core.
 ostena-tunnel = { workspace = true, features = ["testing"] }
 # Paused Tokio time: the trust dates are reached without real delay.
