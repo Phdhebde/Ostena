@@ -2014,7 +2014,7 @@
         }
       },
       "AccessRefused": {
-        "description": "Accès refusé, avec le code de la décision : ACC-E003 (session révoquée), ACC-E005 (utilisateur désactivé), ACC-E006 (aucun droit valide), INV-E001 (ressource inconnue), INV-E003 (compte inconnu), INV-E004 (clé d'hôte de la cible non épinglée) ; WEB-E002, WEB-E003 : voir CrossSite. Le message est un libellé générique ; la cause est dans la chaîne d'audit (access.web_refused).",
+        "description": "Accès refusé, avec le code de la décision : ACC-E003 (session révoquée), ACC-E005 (utilisateur désactivé), ACC-E006 (aucun droit valide), ACC-E011 (fichiers .rdp non configurés), INV-E001 (ressource inconnue), INV-E003 (compte inconnu), INV-E004 (clé d'hôte de la cible non épinglée) ; WEB-E002, WEB-E003 : voir CrossSite. Le message est un libellé générique ; la cause est dans la chaîne d'audit (access.web_refused).",
         "content": {
           "application/json": {
             "schema": {
@@ -2652,10 +2652,11 @@
             "enum": [
               "web",
               "rdp-direct",
+              "rdp-file",
               "vnc-native"
             ],
             "default": "web",
-            "description": "Où le grant sera présenté : web, la passerelle du navigateur (par défaut) ; rdp-direct, la porte directe du serveur RDP natif des agents (ADR-0028), où le grant sert de mot de passe de compte#ressource. Le core le pousse alors aux agents connectés du groupe et enregistre access.native_granted. rdp-direct sert RDP seul, sans bureau (desktop null) : le client natif choisit le sien. vnc-native : l'écoute VNC native des agents (ADR-0029), où le grant sert de mot de passe VeNCrypt X509Plain, copié par l'utilisateur ; elle sert VNC seul, sans bureau, et VNC n'est servi que par elle."
+            "description": "Où le grant sera présenté : web, la passerelle du navigateur (par défaut) ; rdp-direct, la porte directe du serveur RDP natif des agents (ADR-0028), où le grant sert de mot de passe de compte#ressource. Le core le pousse alors aux agents connectés du groupe et enregistre access.native_granted. rdp-direct sert RDP seul, sans bureau (desktop null) : le client natif choisit le sien. rdp-file : un fichier .rdp à usage unique, signé (ADR-0028, section 3), rendu dans rdp_file ; sans RD Gateway, il vise la porte directe (compte#ressource) et le grant, poussé aux agents comme pour rdp-direct, se colle comme mot de passe ; RDP seul, sans bureau ; sans [core.rdp_files], ACC-E011. vnc-native : l'écoute VNC native des agents (ADR-0029), où le grant sert de mot de passe VeNCrypt X509Plain, copié par l'utilisateur ; elle sert VNC seul, sans bureau, et VNC n'est servi que par elle."
           }
         },
         "examples": [
@@ -2695,7 +2696,7 @@
             "channel": "vnc-native"
           }
         ],
-        "description": "Le bureau (`desktop`) est exigé pour RDP sur la passerelle du navigateur, refusé pour SSH, le web et sur la porte directe (`channel` = `rdp-direct`)."
+        "description": "Le bureau (`desktop`) est exigé pour RDP sur la passerelle du navigateur, refusé pour SSH, le web, la porte directe et les fichiers .rdp (`channel` = `rdp-direct` ou `rdp-file`)."
       },
       "AccessGrant": {
         "type": "object",
@@ -2741,6 +2742,11 @@
             "maxLength": 512,
             "pattern": "^https://\\S+$",
             "description": "Web seulement (présent si et seulement si protocol vaut web) : le core a présenté le grant lui-même et ouvert la session ; le portail ouvre cette URL de lancement (https://<étiquette>.<domaine des applications>/.ostena/launch?code=…) une fois, dans les 60 s."
+          },
+          "rdp_file": {
+            "type": "string",
+            "maxLength": 65536,
+            "description": "Canal rdp-file seulement : le fichier .rdp signé (lignes terminées par CRLF), à enregistrer sous <ressource>.rdp (application/x-rdp). Il ne porte le grant qu'en mode RD Gateway (gatewayaccesstoken) ; en mode direct, le grant se colle comme mot de passe."
           }
         },
         "examples": [
@@ -2763,7 +2769,8 @@
           }
         ],
         "x-ostena-optional": [
-          "launch"
+          "launch",
+          "rdp_file"
         ]
       },
       "SecondFactorRequest": {
