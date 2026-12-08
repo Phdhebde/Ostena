@@ -42,21 +42,8 @@ impl PgAuthenticator {
         };
         let now = unix_now();
         let mut tx = self.pool.begin().await?;
-        let auditor = sqlx::query_scalar!(
-            r#"SELECT true AS "auditor!" FROM login_session s
-               JOIN app_user u ON u.id = s.user_id
-               JOIN user_role r ON r.user_id = s.user_id AND r.role = 'audit'
-               WHERE s.id = $1::text::uuid AND s.certificate_sha256 = $2
-                 AND s.user_id = $3::text::uuid AND s.revoked_at IS NULL
-                 AND s.expires_at > $4 AND u.state = 'active'"#,
-            session.to_string(),
-            &sha256[..],
-            subject.to_string(),
-            i64_of(now),
-        )
-        .fetch_optional(&mut *tx)
-        .await?;
-        if auditor.is_none() {
+        let auditor = is_auditor(&mut tx, session, &sha256, subject, now).await?;
+        if !auditor {
             return Err(Failure::Refused(Cause::NotAuditor, Some(subject)));
         }
         let tag = mac.tag(&request.name);
@@ -98,4 +85,30 @@ impl PgAuthenticator {
             length,
         })
     }
+}
+
+/// Whether the login session `session` (certificate `sha256`) of `subject`
+/// is valid at `now` and its user active and of the audit role.
+pub(super) async fn is_auditor(
+    conn: &mut sqlx::PgConnection,
+    session: ostena_tunnel::Uuid,
+    sha256: &[u8; 32],
+    subject: ostena_tunnel::Uuid,
+    now: u64,
+) -> Result<bool, CoreError> {
+    let auditor = sqlx::query_scalar!(
+        r#"SELECT true AS "auditor!" FROM login_session s
+           JOIN app_user u ON u.id = s.user_id
+           JOIN user_role r ON r.user_id = s.user_id AND r.role = 'audit'
+           WHERE s.id = $1::text::uuid AND s.certificate_sha256 = $2
+             AND s.user_id = $3::text::uuid AND s.revoked_at IS NULL
+             AND s.expires_at > $4 AND u.state = 'active'"#,
+        session.to_string(),
+        &sha256[..],
+        subject.to_string(),
+        i64_of(now),
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(auditor.is_some())
 }

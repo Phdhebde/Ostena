@@ -1,0 +1,162 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.session_id::text AS \"session!\", t.format, t.state, t.started_at,\n                  t.sealed_at, t.sha256, t.size, t.end_reason, t.code,\n                  t.wrapped_key IS NOT NULL OR t.key_destroyed_at IS NOT NULL AS \"encrypted!\",\n                  t.key_kid, t.key_destroyed_at, t.purged_at\n           FROM session_transcript t\n           JOIN access_session s ON s.id = t.session_id\n           JOIN access_grant g ON g.jti = s.jti\n           JOIN login_session l ON l.id = g.login_session_id\n           WHERE l.user_id = $1::text::uuid ORDER BY t.started_at, t.session_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "format",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "format"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "started_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "sealed_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "sealed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "sha256",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "end_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "end_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "encrypted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "key_kid",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "key_kid"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "key_destroyed_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "key_destroyed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "purged_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "purged_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "60ac41dd7cbe0b96e4bc1fef81035f99df80ba7bafe37bb7ce242299e9153e92"
+}
