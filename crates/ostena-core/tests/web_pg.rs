@@ -197,6 +197,7 @@ async fn fixture(test: &str) -> Option<Fixture> {
         policies: policies.clone(),
         agents: agents.clone(),
         relays: Arc::default(),
+        rdp_files: None,
     };
     let pki = TestPki::new("web-pg").unwrap();
     let server = pki.server(&["core.test"]).unwrap();

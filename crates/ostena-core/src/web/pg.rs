@@ -75,6 +75,8 @@ pub struct WebAccess {
     pub agents: Arc<dyn Agents>,
     /// The gateway sessions, cut by the revocation of their login session.
     pub relays: Arc<Relays>,
+    /// The signed `.rdp` files, with `[core.rdp_files]` (ADR-0028).
+    pub rdp_files: Option<Arc<crate::rdp_file::RdpFiles>>,
 }
 
 impl std::fmt::Debug for WebAccess {
@@ -1088,10 +1090,9 @@ impl WebBackend for PgWebBackend {
                 })
             }
             Some(web) => {
-                access::web_grant(
+                access::portal_grant(
                     self.auth.pool(),
-                    &web.policies,
-                    &web.grants,
+                    (&web.policies, &web.grants, web.rdp_files.as_deref()),
                     &request_of,
                     |group| web.agents.pick(group),
                     unix_now(),
@@ -1112,7 +1113,9 @@ impl WebBackend for PgWebBackend {
                     jti = %issued.content.jti,
                     agent = %issued.agent,
                 );
-                if request.channel == AccessChannel::RdpDirect
+                // The direct door, and the files that target it
+                // (ADR-0028): the agents keep the grant for NTLM.
+                if request.channel.is_native_rdp()
                     && let Some(web) = &self.access
                 {
                     push_direct_grant(web.agents.as_ref(), &request_of, &issued).await;
@@ -1125,6 +1128,7 @@ impl WebBackend for PgWebBackend {
                     expires_at: issued.content.expires_at,
                     max_session_secs: issued.content.claims.max_session_secs,
                     launch: None,
+                    rdp_file: issued.rdp_file,
                 })
             }
             Err(refusal) => {
