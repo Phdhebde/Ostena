@@ -109,9 +109,12 @@
 
   // The native RDP client (ADR-0028): the grant of the direct door, to
   // paste as password of `account#resource`, and, for a file, the signed
-  // `.rdp` saved at once. The grant is forgotten at its end of validity.
+  // `.rdp` saved at once. A file of the RD Gateway carries the grant
+  // itself: nothing to paste, the grant is not shown. The grant is
+  // forgotten at its end of validity.
   let native = $state<{ key: string; grant: AccessGrant; channel: NativeRdpChannel } | null>(null);
   let copied = $state(false);
+  const viaGateway = (grant: AccessGrant) => grant.rdp_file?.includes("\r\ngatewayaccesstoken:") ?? false;
   let forget: ReturnType<typeof setTimeout> | undefined;
 
   async function openNative(item: CatalogItem, channel: NativeRdpChannel) {
@@ -321,25 +324,29 @@
                     {#if native.channel === "rdp-file"}
                       <p>{t("catalog.rdpFileSaved", { file: `${item.resource}.rdp` })}</p>
                     {/if}
-                    <p>
-                      {t("catalog.rdpUser")} <code class="mono">{native.grant.account}#{native.grant.resource}</code>
-                    </p>
-                    <label for={`grant-${keyOf(item)}`}>
-                      {t("catalog.rdpGrant", { until: formatDate(native.grant.expires_at) })}
-                    </label>
-                    <input
-                      id={`grant-${keyOf(item)}`}
-                      class="mono"
-                      type="text"
-                      readonly
-                      autocomplete="off"
-                      spellcheck="false"
-                      value={native.grant.grant}
-                      onfocus={(e) => e.currentTarget.select()}
-                    />
-                    <button type="button" class="secondary inline" onclick={copyGrant}>
-                      {copied ? t("catalog.rdpCopied") : t("catalog.rdpCopy")}
-                    </button>
+                    {#if viaGateway(native.grant)}
+                      <p>{t("catalog.rdpGateway", { until: formatDate(native.grant.expires_at) })}</p>
+                    {:else}
+                      <p>
+                        {t("catalog.rdpUser")} <code class="mono">{native.grant.account}#{native.grant.resource}</code>
+                      </p>
+                      <label for={`grant-${keyOf(item)}`}>
+                        {t("catalog.rdpGrant", { until: formatDate(native.grant.expires_at) })}
+                      </label>
+                      <input
+                        id={`grant-${keyOf(item)}`}
+                        class="mono"
+                        type="text"
+                        readonly
+                        autocomplete="off"
+                        spellcheck="false"
+                        value={native.grant.grant}
+                        onfocus={(e) => e.currentTarget.select()}
+                      />
+                      <button type="button" class="secondary inline" onclick={copyGrant}>
+                        {copied ? t("catalog.rdpCopied") : t("catalog.rdpCopy")}
+                      </button>
+                    {/if}
                   </div>
                 {/if}
                 {#if openError?.key === keyOf(item)}

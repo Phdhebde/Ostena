@@ -2,8 +2,8 @@
 //!
 //! A file names the agent and the account; it carries no secret but, in
 //! RD Gateway mode, the grant (a bearer authorization valid once, 60 s by
-//! default). On the direct door, the file names `account#resource` and the
-//! portal shows the grant to paste as password.
+//! default, `gatewayaccesstoken`). On the direct door, the file names
+//! `account#resource` and the portal shows the grant to paste as password.
 //!
 //! - **Properties**: the public properties of the `.rdp` files, one per
 //!   line, `name:type:value`, CRLF. Redirections follow the functions of
@@ -31,6 +31,9 @@ pub struct RdpFiles {
     pub ttl_secs: u32,
     /// Port of the direct door of the agents.
     pub direct_port: u16,
+    /// Port of the RD Gateway of the agents when the files name it
+    /// (`mode = "gateway"`); none: the direct door.
+    pub gateway_port: Option<u16>,
 }
 
 impl std::fmt::Debug for RdpFiles {
@@ -39,6 +42,7 @@ impl std::fmt::Debug for RdpFiles {
             .field("algorithm", &self.algorithm())
             .field("ttl_secs", &self.ttl_secs)
             .field("direct_port", &self.direct_port)
+            .field("gateway_port", &self.gateway_port)
             .finish_non_exhaustive()
     }
 }
@@ -50,6 +54,22 @@ impl RdpFiles {
         self.publisher
             .as_ref()
             .map_or("none", |p| p.algorithm().as_str())
+    }
+
+    /// The door of the files for the agents named `host`.
+    pub fn mode<'a>(&self, host: &'a str) -> Mode<'a> {
+        match self.gateway_port {
+            Some(port) => Mode::Gateway { host, port },
+            None => Mode::Direct {
+                host,
+                port: self.direct_port,
+            },
+        }
+    }
+
+    /// Whether the agents keep the grant of a file for the direct door.
+    pub fn direct(&self) -> bool {
+        self.gateway_port.is_none()
     }
 
     /// The algorithm of the publisher, if any.
@@ -69,6 +89,16 @@ pub enum Mode<'a> {
         /// Port of their direct door.
         port: u16,
     },
+    /// The RD Gateway of the agents: the grant in the file as PAA cookie
+    /// (`gatewayaccesstoken`), TLS alone inside the channel.
+    Gateway {
+        /// DNS name of the agents of the group, the gateway and the
+        /// resource of the channel alike (the name of the listener
+        /// certificate the client checks inside).
+        host: &'a str,
+        /// Port of their RD Gateway.
+        port: u16,
+    },
 }
 
 impl Mode<'_> {
@@ -76,6 +106,7 @@ impl Mode<'_> {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Direct { .. } => "direct",
+            Self::Gateway { .. } => "gateway",
         }
     }
 }
@@ -151,8 +182,15 @@ fn redirections(rights: Rights) -> Vec<Property> {
     ]
 }
 
-/// The properties of the file of `account@resource` in `mode`.
-fn properties(account: &str, resource: &str, rights: Rights, mode: Mode<'_>) -> Vec<Property> {
+/// The properties of the file of `account@resource` in `mode`; `grant`
+/// goes into the file of the gateway mode only.
+fn properties(
+    account: &str,
+    resource: &str,
+    rights: Rights,
+    mode: Mode<'_>,
+    grant: &str,
+) -> Vec<Property> {
     let mut out = match mode {
         Mode::Direct { host, port } => vec![
             text("full address", "Full Address", format!("{host}:{port}")),
@@ -161,6 +199,24 @@ fn properties(account: &str, resource: &str, rights: Rights, mode: Mode<'_>) -> 
             int("enablecredsspsupport", "EnableCredSspSupport", 1),
             int("prompt for credentials", "Prompt For Credentials", 1),
             int("gatewayusagemethod", "GatewayUsageMethod", 0),
+        ],
+        Mode::Gateway { host, port } => vec![
+            // The channel goes to the native server of the agent whatever
+            // it names: the name of the listener certificate.
+            text("full address", "Full Address", host),
+            text(
+                "gatewayhostname",
+                "GatewayHostname",
+                format!("{host}:{port}"),
+            ),
+            int("gatewayusagemethod", "GatewayUsageMethod", 1),
+            int("gatewayprofileusagemethod", "GatewayProfileUsageMethod", 1),
+            // Cookie: the grant, verified when the tunnel is created.
+            int("gatewaycredentialssource", "GatewayCredentialsSource", 5),
+            text("gatewayaccesstoken", "GatewayAccessToken", grant),
+            // TLS alone inside: no credentials to type.
+            int("enablecredsspsupport", "EnableCredSspSupport", 0),
+            int("prompt for credentials", "Prompt For Credentials", 0),
         ],
     };
     out.extend([
@@ -218,8 +274,9 @@ fn render(props: &[Property], publisher: Option<&Publisher>) -> Result<String, R
     Ok(out)
 }
 
-/// The file of `account@resource` in `mode`, for a grant of `rights`,
-/// signed by `files`' publisher if any.
+/// The file of `account@resource` in `mode`, for `grant` of `rights`,
+/// signed by `files`' publisher if any. The direct mode never writes the
+/// grant.
 ///
 /// # Errors
 ///
@@ -230,9 +287,10 @@ pub fn file(
     resource: &str,
     rights: Rights,
     mode: Mode<'_>,
+    grant: &str,
 ) -> Result<String, RdpFileError> {
     render(
-        &properties(account, resource, rights, mode),
+        &properties(account, resource, rights, mode, grant),
         files.publisher.as_ref(),
     )
 }

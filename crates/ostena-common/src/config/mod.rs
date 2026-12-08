@@ -28,13 +28,14 @@ use serde::Deserialize;
 pub use self::core::{
     APP_ROLE, CoreAdminConfig, CoreApprovalConfig, CoreAuditConfig, CoreConfig, CoreLoginConfig,
     CoreRdpFilesConfig, CoreRetentionConfig, CoreSshConfig, CoreWebConfig, DatabaseConfig,
-    DatabaseTcp, GROUP_ROLES, HttpTarget, KeySource, OWNER_ROLE, RdpFileSignatureSetting,
-    TimestampingConfig, TotpAlgorithmSetting, WormSetting, is_apps_domain, is_web_origin,
+    DatabaseTcp, GROUP_ROLES, HttpTarget, KeySource, OWNER_ROLE, RdpFileModeSetting,
+    RdpFileSignatureSetting, TimestampingConfig, TotpAlgorithmSetting, WormSetting, is_apps_domain,
+    is_web_origin,
 };
 pub use agent::{
-    AgentConfig, AgentRdpConfig, AgentSessionsConfig, AgentSshConfig, AgentVncConfig,
-    AgentVncNativeConfig, AgentWebConfig, InfrastructureEndpoint, RdpKerberosRealm, SecretStorage,
-    SessionBounds, SshPaths, TunnelTransport,
+    AgentConfig, AgentRdGatewayConfig, AgentRdpConfig, AgentSessionsConfig, AgentSshConfig,
+    AgentVncConfig, AgentVncNativeConfig, AgentWebConfig, InfrastructureEndpoint, RdpKerberosRealm,
+    SecretStorage, SessionBounds, SshPaths, TunnelTransport,
 };
 pub use identity::{
     ASSERTION_ALGORITHMS, ClaimGroupRule, CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion,

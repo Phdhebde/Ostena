@@ -1338,11 +1338,12 @@ async fn open_app<B: WebBackend>(
     let backend = c.shared.backend.clone();
     let peer = c.peer;
     let opened = (stream.session, stream.jti);
-    let registered = stream.site.clone().and_then(|(label, hosts)| {
+    let registered = stream.site.clone().and_then(|(label, hosts, entry)| {
         c.shared.apps.open(
             apps::NewApp {
                 label,
                 hosts,
+                entry: apps::entry_path(entry.as_deref()),
                 session: stream.session,
                 jti: stream.jti,
                 agent: stream.agent,

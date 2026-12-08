@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE access_grant g SET presented_at = $3\n           WHERE jti = $1 AND channel = 'web' AND login_session_id = $2::text::uuid\n             AND presented_at IS NULL AND consumed_at IS NULL AND expires_at > $3\n             AND (protocol = 'web') = $4\n           RETURNING agent_id::text AS \"agent!\", web_token,\n                     (SELECT cardinality(r.web_origins) FROM resource r\n                      WHERE r.id = g.resource_id) AS origins,\n                     (SELECT r.web_paths[1] FROM resource r\n                      WHERE r.id = g.resource_id) AS entry",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "agent!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "web_token",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "web_token"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "origins",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "entry",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Text",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "cfd1327abe43612a158d68f986320e44abc9bf9b145e9399048b51e60745b3a7"
+}

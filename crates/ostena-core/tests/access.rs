@@ -1783,6 +1783,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
             ),
             ttl_secs: 120,
             direct_port: 3390,
+            gateway_port: None,
         };
         let portal_grant = |r: access::WebRequest| {
             let f = &f;
@@ -1827,6 +1828,43 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
         assert_eq!(text(&record, "signature_algorithm"), "ecdsa-p256-sha256");
         assert_eq!(text(&record, "door"), "rdp-file");
         // Opened on the direct door like a grant of `rdp-direct`.
+        let opened = f.open(&issued.grant).await.unwrap();
+        let CoreMessage::SessionParams { login_session, .. } = &opened.params else {
+            panic!("pas des paramètres de session");
+        };
+        assert_eq!(login_session.as_deref(), Some(f.login.to_string().as_str()));
+
+        // The RD Gateway mode (PR 9b): the grant goes into the file, as
+        // the cookie of the tunnel; nothing to type.
+        let gateway_files = ostena_core::rdp_file::RdpFiles {
+            publisher: None,
+            ttl_secs: 60,
+            direct_port: 3390,
+            gateway_port: Some(8443),
+        };
+        let issued = access::portal_grant(
+            &f.pool,
+            (&f.policies, &f.authority, Some(&gateway_files)),
+            &file_request,
+            |_| Some(AGENT),
+            now(),
+        )
+        .await
+        .unwrap();
+        let file = issued.rdp_file.clone().unwrap();
+        assert!(file.contains("full address:s:bastion.lab\r\n"), "{file}");
+        assert!(
+            file.contains("gatewayhostname:s:bastion.lab:8443\r\n"),
+            "{file}"
+        );
+        assert!(
+            file.contains(&format!("gatewayaccesstoken:s:{}\r\n", issued.grant)),
+            "{file}"
+        );
+        assert!(!file.contains("username:"), "{file}");
+        let record = last_record(&f.pool, "access.rdp_file_issued").await;
+        assert_eq!(text(&record, "rdp_file_mode"), "gateway");
+        assert_eq!(text(&record, "signature_algorithm"), "none");
         let opened = f.open(&issued.grant).await.unwrap();
         let CoreMessage::SessionParams { login_session, .. } = &opened.params else {
             panic!("pas des paramètres de session");
