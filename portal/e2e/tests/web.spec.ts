@@ -27,7 +27,7 @@ test("catalogue : une application web s'ouvre authentifiée, en lecture seule", 
   // Firefox has no host-resolver rules: the disposable origin of the
   // session, drawn by the core, would need a DNS name for each test.
   test.skip(info.project.name !== "chromium", "origines jetables résolues par Chromium seul");
-  const user = userFor(info, 17);
+  const user = userFor(info, 18);
   await page.goto("/");
   await login(page, user);
   await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();

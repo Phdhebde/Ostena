@@ -28,11 +28,14 @@
 #   OSTENA_E2E_KEEP=1      conserve le dossier de travail
 #   OSTENA_E2E_SSH=0       sans agent ni cible : les tests du terminal sont
 #                          sautés
+#   OSTENA_E2E_VNC=0|1     bureau VNC (QEMU dans l'espace de noms de la
+#                          cible) ; par défaut, s'il y a l'agent et QEMU
 #
 # Prérequis : node, et `npm ci` fait dans portal/e2e/ (Playwright et ses
 # navigateurs : `npx playwright install`, jamais dans le build hors ligne) ;
 # pour le terminal, ip (iproute2), sshd et ssh-keygen, root ou sudo (espace
-# de noms réseau de la cible) ; pour la console web, python3 et openssl.
+# de noms réseau de la cible) ; pour le bureau VNC, qemu-system-x86_64 ;
+# pour la console web, python3 et openssl.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -57,6 +60,17 @@ if [ "$ssh_target" = "1" ]; then
   done
   [ -x "$sshd_bin" ] || die "sshd absent (ou OSTENA_E2E_SSH=0)"
 fi
+# The VNC desktop (ADR-0029, section 9): a QEMU VNC server in the network
+# namespace of the target, as the interoperability tests of ostena-rfb.
+qemu_bin="$(command -v qemu-system-x86_64 || true)"
+vnc_target="${OSTENA_E2E_VNC:-}"
+if [ -z "$vnc_target" ]; then
+  if [ "$ssh_target" = "1" ] && [ -n "$qemu_bin" ]; then vnc_target=1; else vnc_target=0; fi
+fi
+if [ "$vnc_target" = "1" ]; then
+  [ "$ssh_target" = "1" ] || die "OSTENA_E2E_VNC=1 demande l'agent (OSTENA_E2E_SSH=1)"
+  [ -n "$qemu_bin" ] || die "qemu-system-x86_64 absent (ou OSTENA_E2E_VNC=0)"
+fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/ostena-e2e.XXXXXX")"
 chmod 700 "$work"
@@ -73,9 +87,11 @@ cleanup() {
   [ -z "$agent_pid" ] || kill "$agent_pid" 2>/dev/null || true
   [ -z "$console_pid" ] || $SUDO kill "$console_pid" 2>/dev/null || true
   [ -z "$core_pid" ] || kill "$core_pid" 2>/dev/null || true
-  if [ -f "$work/target/sshd.pid" ]; then
-    $SUDO kill "$(cat "$work/target/sshd.pid")" 2>/dev/null || true
-  fi
+  for pid in sshd qemu; do
+    if [ -f "$work/target/$pid.pid" ]; then
+      $SUDO kill "$(cat "$work/target/$pid.pid")" 2>/dev/null || true
+    fi
+  done
   if [ -n "$netns_made" ]; then
     $SUDO ip link del "${veth}a" 2>/dev/null || true
     $SUDO ip netns del "$ns" 2>/dev/null || true
@@ -225,10 +241,10 @@ for project in chromium firefox; do
   # 1 to 3: login page; 4 and 5: terminal; 6 to 11: catalogue, language,
   # keyboard, expiry, revocation and its administrator; 12: administration
   # of the inventory; 13: security keys; 14: RDP desktop; 15 and 16: access
-  # request and its approver; 17: web application (portal.spec.ts,
-  # terminal.spec.ts, catalog.spec.ts, admin.spec.ts, keys.spec.ts,
-  # rdp.spec.ts, approval.spec.ts, web.spec.ts).
-  for slot in $(seq 1 17); do
+  # request and its approver; 17: VNC desktop; 18: web application
+  # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
+  # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts).
+  for slot in $(seq 1 18); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -257,11 +273,13 @@ done
 # agent never reaches loopback nor its own addresses (scope control).
 ssh_env=()
 rdp_env=()
+vnc_env=()
 web_env=()
 if [ "$ssh_target" = "1" ]; then
   target_host=10.79.0.2
   agent_addr=10.79.0.1
   target_port=2022
+  vnc_port=5900
   console_port=8443
   target_user="$(id -un)"
   mkdir -p "$work/agent" "$work/target"
@@ -287,10 +305,13 @@ control_endpoint = "$work/agent/run/agent.sock"
 
 [[agent.scope.allow]]
 networks = ["10.79.0.0/24"]
-ports = ["$target_port", "$console_port"]
+ports = ["$target_port", "$vnc_port", "$console_port"]
 
 [agent.ssh]
 listen = ["127.0.0.1:$((port + 4))"]
+
+[agent.vnc]
+connect_timeout_secs = 5
 
 # Development mode: the secrets of the web accounts in clear (CFG-P028).
 [agent.web]
@@ -338,7 +359,8 @@ EOF
   "$bin" agent ssh-key --config "$work/agent/ostena.toml" --from "$agent_addr" --pty --line \
     > "$work/target/authorized_keys"
 
-  printf '[[allow]]\nnetworks = ["10.79.0.0/24"]\nports = ["%s", "%s"]\n' "$target_port" "$console_port" \
+  printf '[[allow]]\nnetworks = ["10.79.0.0/24"]\nports = ["%s", "%s", "%s"]\n' \
+    "$target_port" "$vnc_port" "$console_port" \
     > "$work/policy.toml"
   core group policy e2e "$work/policy.toml" > /dev/null
   wait_log agent.policy_applied agent
@@ -381,6 +403,25 @@ EOF
   done
   ssh_env=(OSTENA_E2E_SSH_RESOURCE=srv-e2e OSTENA_E2E_SSH_ACCOUNT="$target_user")
   rdp_env=(OSTENA_E2E_RDP_RESOURCE=win-e2e)
+  if [ "$vnc_target" = "1" ]; then
+    # QEMU without disk: its BIOS writes on the standard VGA screen (720x400
+    # in text mode), which the recording must show; a VNC server without
+    # authentication (legacy type None, an accepted deviation of the
+    # development mode, ADR-0029).
+    $SUDO ip netns exec "$ns" ${SUDO:+sudo -u "$target_user"} "$qemu_bin" \
+      -machine pc -accel tcg -nodefaults -vga std -display none -m 32 \
+      -vnc "$target_host:$((vnc_port - 5900))" \
+      -daemonize -pidfile "$work/target/qemu.pid" > "$work/target/qemu.log" 2>&1 \
+      || die "QEMU n'a pas démarré : $(cat "$work/target/qemu.log" 2>/dev/null)"
+    core resource add kvm-e2e --host "$target_host" --group e2e --vnc-port "$vnc_port" \
+      --vnc-security legacy --vnc-legacy none --vnc-credentials none > /dev/null
+    core account add --resource kvm-e2e console > /dev/null
+    for project in chromium firefox; do
+      core rule create --user "e2e-$project-17" --account console@kvm-e2e --protocol vnc \
+        --days 1 --max-session-mins 30 > /dev/null
+    done
+    vnc_env=(OSTENA_E2E_VNC_RESOURCE=kvm-e2e)
+  fi
   # The web console (ADR-0030): TLS 1.3, its key pinned in the inventory,
   # HTTP Basic with the account admin, whose secret only the agent holds.
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
@@ -404,7 +445,7 @@ EOF
   core account add --resource bmc-e2e admin > /dev/null
   # Read-only (no function): the console's form is refused (WPX-E003).
   for project in chromium firefox; do
-    core rule create --user "e2e-$project-17" --account admin@bmc-e2e --protocol web \
+    core rule create --user "e2e-$project-18" --account admin@bmc-e2e --protocol web \
       --days 1 --max-session-mins 30 > /dev/null
   done
   web_env=(OSTENA_E2E_WEB_RESOURCE=bmc-e2e)
@@ -420,7 +461,8 @@ status=0
   psql_args="[\"psql\",\"-h\",\"$db_socket\",\"-U\",\"$db_user\",\"-d\",\"$db\"]"
   env OSTENA_E2E_ORIGIN="$origin" OSTENA_E2E_USERS="$users" OSTENA_E2E_RESULTS="$work/results" \
     OSTENA_E2E_PSQL="$psql_args" \
-    "${ssh_env[@]}" "${rdp_env[@]}" "${web_env[@]}" npx --no-install playwright test "$@"
+    "${ssh_env[@]}" "${rdp_env[@]}" "${vnc_env[@]}" "${web_env[@]}" \
+    npx --no-install playwright test "$@"
 ) || status=$?
 
 # The browsers also report CSP violations to the core.

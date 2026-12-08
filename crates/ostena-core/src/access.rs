@@ -1078,22 +1078,22 @@ fn wanted_functions(protocol: AccessProtocol) -> Functions {
 
 /// The desktop of a grant: part of an RDP grant of the browser gateway
 /// (ADR-0019); none on the direct door, whose native client chooses its own
-/// (ADR-0028), which serves RDP only; none for VNC, served on the native
-/// listener only (ADR-0029), which serves VNC only.
+/// (ADR-0028), which serves RDP only; none for VNC, whose target imposes
+/// its screen, in the portal or on the native listener (ADR-0029), which
+/// serves VNC only.
 fn desktop_of(request: &WebRequest) -> Result<Option<Desktop>, Refusal> {
-    let vnc_native = request.channel == AccessChannel::VncNative;
-    if vnc_native != (request.protocol == AccessProtocol::Vnc) {
+    if request.channel == AccessChannel::VncNative && request.protocol != AccessProtocol::Vnc {
         return Err(Refusal::new(
             GRANT_UNKNOWN,
-            "l'écoute VNC native ne sert que VNC, et VNC n'est servi que par elle".to_owned(),
+            "l'écoute VNC native ne sert que VNC".to_owned(),
         ));
     }
-    if vnc_native {
+    if request.protocol == AccessProtocol::Vnc {
         return match request.desktop {
             None => Ok(None),
             Some(_) => Err(Refusal::new(
                 GRANT_UNKNOWN,
-                "taille du bureau dans une demande de l'écoute VNC native".to_owned(),
+                "taille du bureau dans une demande VNC".to_owned(),
             )),
         };
     }
@@ -1458,8 +1458,8 @@ fn verify(
 
 /// A grant of the registry must not be consumed yet (`GRT-E010`) and must
 /// be for SSH, for RDP from the portal (ADR-0019) or its direct door
-/// (ADR-0028), for a web application (ADR-0030) or for the native VNC
-/// listener (ADR-0029); returns its protocol.
+/// (ADR-0028), for a web application (ADR-0030) or for VNC from the portal
+/// or its native listener (ADR-0029); returns its protocol.
 fn unused_grant(
     consumed: bool,
     protocol: &str,
@@ -1481,9 +1481,10 @@ fn unused_grant(
         }
         // A web application, to the portal only (ADR-0030).
         Some(AccessProtocol::Web) if channel == "web" => Ok(AccessProtocol::Web),
-        // VNC, to the native listener only until the web client
-        // (ADR-0029).
-        Some(AccessProtocol::Vnc) if channel == "vnc-native" => Ok(AccessProtocol::Vnc),
+        // VNC, to the portal and to the native listener (ADR-0029).
+        Some(AccessProtocol::Vnc) if matches!(channel, "web" | "vnc-native") => {
+            Ok(AccessProtocol::Vnc)
+        }
         _ => Err(Refusal::new(
             GRANT_UNKNOWN,
             format!("grant {} d'un protocole non servi", checked.jti),

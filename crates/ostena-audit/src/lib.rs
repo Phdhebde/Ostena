@@ -10,6 +10,7 @@
 //! - [`head`] — signed heads v1, their text form and the trusted keys;
 //! - [`export`] — the streamed export container v1;
 //! - [`verify`] — the streaming verifier, its findings and its report;
+//! - [`epoch`] — the epochs of a chain and the link of their exports;
 //! - [`timestamp`] — the RFC 3161 time-stamps of the heads, as records;
 //! - [`siem`] — OCSF events in RFC 5424 messages, framed as RFC 5425 says.
 //!
@@ -19,6 +20,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod epoch;
 mod error;
 pub mod event;
 pub mod export;

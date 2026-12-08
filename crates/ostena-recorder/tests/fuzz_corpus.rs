@@ -49,7 +49,7 @@ fn replay_graphics_corpus() {
     replay("recorder_graphics", ostena_recorder::fuzz::graphics);
 }
 
-/// An RDP recording: a frame with an H.264 stream on the video track, a
+/// An RDP recording, then a VNC one. RDP: a frame with an H.264 stream on the video track, a
 /// solid fill, a bitmap update, the end; and the same cut short.
 fn graphics_seeds() -> Vec<(&'static str, Vec<u8>)> {
     use ostena_recorder::graphics::{GraphicsWriter, Header};
@@ -63,6 +63,7 @@ fn graphics_seeds() -> Vec<(&'static str, Vec<u8>)> {
     let mut out = Vec::new();
     let mut w = GraphicsWriter::new(
         &Header {
+            profile: ostena_recorder::graphics::Profile::Rdp,
             session: [3; 16],
             started_ms: 1_800_000_000_000,
             width: 64,
@@ -80,21 +81,63 @@ fn graphics_seeds() -> Vec<(&'static str, Vec<u8>)> {
     w.pdu(6_000, &pdu(0x0004, &[0; 16]), &mut out);
     w.bitmap(6_001, &[1, 0, 1, 0, 9, 9], &mut out);
     w.end(6_002, EndReason::Closed, &mut out);
+    let vnc = vnc_seed();
     vec![
         ("seed-session.bin", out.clone()),
         ("seed-truncated.bin", out[..out.len() - 5].to_vec()),
+        ("seed-vnc.bin", vnc),
     ]
 }
 
-#[test]
-fn complete_graphics_seed_reads_to_the_end() {
-    let (_, data) = &graphics_seeds()[0];
-    let mut r = ostena_recorder::graphics::GraphicsReader::new(
-        ostena_recorder::graphics::Limits::default(),
+/// A VNC recording: a key picture, a changed area, a new size, the end.
+fn vnc_seed() -> Vec<u8> {
+    use ostena_recorder::graphics::{GraphicsWriter, Header, Profile};
+    use ostena_recorder::h264::Encoder;
+    let mut out = Vec::new();
+    let mut w = GraphicsWriter::new(
+        &Header {
+            profile: Profile::Vnc,
+            session: [5; 16],
+            started_ms: 1_800_000_000_000,
+            width: 32,
+            height: 16,
+        },
+        &mut out,
     );
-    r.feed(data);
-    while r.next_unit().unwrap().is_some() {}
-    assert!(r.finish().is_ok());
+    let mut screen = vec![0x0010_2030u32; 32 * 16];
+    let mut encoder = Encoder::new(32, 16, 1 << 16).unwrap();
+    let mut au = Vec::new();
+    encoder.encode(&screen, &mut au).unwrap().unwrap();
+    w.screen(0, (32, 16), &au, &mut out);
+    screen[3] = 0x00ff_ffff;
+    encoder.mark(3, 0, 1, 1);
+    au.clear();
+    encoder.encode(&screen, &mut au).unwrap().unwrap();
+    w.screen(200, (32, 16), &au, &mut out);
+    let mut encoder = Encoder::new(16, 16, 1 << 16).unwrap();
+    au.clear();
+    encoder
+        .encode(&[0x0080_8080; 256], &mut au)
+        .unwrap()
+        .unwrap();
+    w.screen(400, (16, 16), &au, &mut out);
+    w.end(401, EndReason::Closed, &mut out);
+    out
+}
+
+#[test]
+fn complete_graphics_seeds_read_to_the_end() {
+    for (name, data) in graphics_seeds() {
+        if name.contains("truncated") {
+            continue;
+        }
+        let mut r = ostena_recorder::graphics::GraphicsReader::new(
+            ostena_recorder::graphics::Limits::default(),
+        );
+        r.feed(&data);
+        while r.next_unit().unwrap().is_some() {}
+        assert!(r.finish().is_ok(), "{name}");
+    }
 }
 
 fn stream(frames: &[Frame]) -> Vec<u8> {

@@ -63,6 +63,12 @@ fn sample() -> Vec<u8> {
     s.extend(rect_header(1, 0, 10, 10, encoding::EXTENDED_DESKTOP_SIZE));
     s.extend_from_slice(&[1, 0, 0, 0]);
     s.extend_from_slice(&[0; 16]);
+    // The same size again, as QEMU answers a non-incremental request.
+    s.extend_from_slice(&[0, 0, 0, 2]);
+    s.extend(rect_header(0, 0, 10, 10, encoding::EXTENDED_DESKTOP_SIZE));
+    s.extend_from_slice(&[1, 0, 0, 0]);
+    s.extend_from_slice(&[0; 16]);
+    s.extend(rect_header(0, 0, 10, 10, encoding::DESKTOP_SIZE));
     // An empty update.
     s.extend_from_slice(&[0, 0, 0, 0]);
     s
@@ -107,6 +113,10 @@ fn sample_stream() {
                 height: 10
             },
             Event::UpdateEnd,
+            Event::UpdateBegin,
+            Event::Ignored,
+            Event::Ignored,
+            Event::UpdateEnd,
             Event::UpdateEnd,
         ]
     );
@@ -133,6 +143,23 @@ fn pixels_of_the_sample() {
     assert_eq!(fb.pixel(4, 4), 0x03_0201);
     assert_eq!(fb.pixel(7, 3), 0x07_0809);
     assert_eq!(fb.pixel(7, 7), 0xaa_bbcc);
+}
+
+#[test]
+fn the_same_size_keeps_the_screen() {
+    let mut d = Decoder::new(2, 1, Limits::default()).unwrap();
+    let mut s = vec![0, 0, 0, 1];
+    s.extend(rect_header(0, 0, 2, 1, encoding::RAW));
+    s.extend_from_slice(&[1, 2, 3, 0, 4, 5, 6, 0]);
+    s.extend_from_slice(&[0, 0, 0, 1]);
+    s.extend(rect_header(0, 0, 2, 1, encoding::EXTENDED_DESKTOP_SIZE));
+    s.extend_from_slice(&[1, 0, 0, 0]);
+    s.extend_from_slice(&[0; 16]);
+    let (events, error) = run(&s, usize::MAX, &mut d);
+    assert_eq!(error, None);
+    assert!(events.contains(&Event::Ignored));
+    assert!(!events.iter().any(|e| matches!(e, Event::Resized { .. })));
+    assert_eq!(d.framebuffer().pixels(), &[0x03_0201, 0x06_0504]);
 }
 
 #[test]

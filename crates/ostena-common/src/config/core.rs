@@ -143,8 +143,8 @@ pub struct CoreRetentionConfig {
     pub recordings_days: u32,
     /// The audit chain, in days ([`AUDIT_DAYS`]): at least the two other
     /// periods, the chain being the proof of the sessions and the seals.
-    /// Validated and documented; its purge comes with the epochs of the
-    /// chain (ADR-0034).
+    /// Applied by epochs (ADR-0034): a closed epoch whose last record is
+    /// older can be retired by the owner of the database.
     pub audit_days: u32,
     /// Operational rows of the sessions (access sessions, grants, login
     /// and portal sessions), from their end, in days ([`SESSIONS_DAYS`]).
@@ -503,6 +503,15 @@ const fn default_head_max_records() -> u32 {
     DEFAULT_HEAD_MAX_RECORDS
 }
 
+/// Default length of an epoch of the audit chain, days (ADR-0034).
+pub const DEFAULT_EPOCH_DAYS: u32 = 30;
+/// Bounds of `core.audit.epoch_days`.
+pub const EPOCH_DAYS: (u32, u32) = (1, 365);
+
+const fn default_epoch_days() -> u32 {
+    DEFAULT_EPOCH_DAYS
+}
+
 /// `[core.audit]`: the audit chain of the core (ADR-0012).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -520,6 +529,12 @@ pub struct CoreAuditConfig {
     /// A head as soon as this many records are not covered, 1 to 100000.
     #[serde(default = "default_head_max_records")]
     pub head_max_records: u32,
+    /// Length of an epoch of the chain, 1 to 365 days (ADR-0034): the core
+    /// closes the current epoch once its first record is this old. Its
+    /// records are kept from `core.retention.audit_days` to `audit_days`
+    /// plus this length before their epoch can be retired.
+    #[serde(default = "default_epoch_days")]
+    pub epoch_days: u32,
     /// Write-once storage of the sealed files (transcripts, recordings):
     /// append only while written, immutable once sealed (ADR-0012,
     /// « Stockage en ajout seul »).
@@ -829,6 +844,13 @@ fn audit_bounds(audit: &CoreAuditConfig, out: &mut Vec<Violation>) {
         u64::from(audit.head_max_records),
         1,
         100_000,
+    );
+    bounds(
+        out,
+        "core.audit.epoch_days",
+        u64::from(audit.epoch_days),
+        u64::from(EPOCH_DAYS.0),
+        u64::from(EPOCH_DAYS.1),
     );
     if let Some(ts) = &audit.timestamping {
         if ts.target().is_none() {

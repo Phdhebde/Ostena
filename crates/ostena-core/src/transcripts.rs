@@ -123,7 +123,7 @@ const WRITE_QUEUE: usize = 16;
 pub enum Format {
     /// SSH: asciicast v2, written by the core (ADR-0016).
     Asciicast,
-    /// RDP: Matroska, written by the agent (ADR-0023).
+    /// RDP and VNC: Matroska, written by the agent (ADR-0023, ADR-0029).
     Mkv,
     /// Web application: the `web-jsonl-v1` journal, written by the agent
     /// (ADR-0030).
@@ -752,8 +752,8 @@ async fn new_key(
     Ok(Some(key))
 }
 
-/// Registers the transcript of `session` for `agent`: an open SSH, RDP or
-/// web session of this agent, not yet recorded; its format follows the
+/// Registers the transcript of `session` for `agent`: an open SSH, RDP,
+/// VNC or web session of this agent, not yet recorded; its format follows the
 /// protocol. `None`: not recordable.
 async fn register(
     pool: &PgPool,
@@ -768,7 +768,7 @@ async fn register(
                                 WHEN 'web' THEN 'web-jsonl' ELSE 'mkv' END
          FROM access_session s JOIN access_grant g ON g.jti = s.jti
          WHERE s.id = $1::text::uuid AND s.agent_id = $2::text::uuid
-           AND s.closed_at IS NULL AND g.protocol IN ('ssh', 'rdp', 'web')
+           AND s.closed_at IS NULL AND g.protocol IN ('ssh', 'rdp', 'vnc', 'web')
          ON CONFLICT (session_id) DO NOTHING
          RETURNING format",
         session.to_string(),

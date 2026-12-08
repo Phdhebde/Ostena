@@ -7,7 +7,11 @@
 //
 // To go back, the player starts again from the beginning (no key frame in
 // the file, ADR-0023, § 3); forward, it draws without waiting.
+//
+// A VNC recording (ADR-0029, section 10) has pictures of the screen only
+// (kind 3), decoded by WebCodecs (ScreenViewer).
 
+import { ScreenViewer } from "../vnc/screen";
 import { Ticker } from "./ticker";
 import { RdpViewer } from "./viewer";
 import type { BitmapScreen, EgfxSurfaces } from "./viewer";
@@ -37,6 +41,7 @@ export interface FreeableSurfaces extends EgfxSurfaces {
 
 const KIND_EGFX = 1;
 const KIND_BITMAP = 2;
+const KIND_SCREEN = 3;
 /** Longest run of drawing in one animation frame, ms: the page stays
  *  responsive while the player catches up. */
 const SLICE_MS = 12;
@@ -52,6 +57,8 @@ export class Player {
   private screen: FreeableScreen;
   private surfaces: FreeableSurfaces;
   private viewer: RdpViewer;
+  /** The pictures of a VNC recording, from its first one. */
+  private screens: ScreenViewer | null = null;
   /** The message read and not yet drawn: its time and kind. */
   private ahead: { time: number; kind: number } | null = null;
   /** Position in the recording, ms. */
@@ -184,6 +191,9 @@ export class Player {
           this.viewer.egfx(data);
         } else if (this.ahead.kind === KIND_BITMAP) {
           this.viewer.bitmap(data);
+        } else if (this.ahead.kind === KIND_SCREEN) {
+          this.screens ??= new ScreenViewer(this.canvas);
+          this.screens.picture(data);
         }
       } catch {
         // A message the viewer cannot draw: the recording goes on, as the
@@ -204,6 +214,8 @@ export class Player {
   }
 
   private release(): void {
+    this.screens?.close();
+    this.screens = null;
     this.viewer.close();
     this.screen.free();
     this.surfaces.free();

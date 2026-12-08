@@ -217,6 +217,30 @@ async fn none_and_every_encoding_give_the_same_screen() {
         assert_eq!((sw, sh), (w, h), "encoding {encoding}");
         assert!(pixels == first, "encoding {encoding}: another screen");
     }
+    // QEMU answers a non-incremental request with ExtendedDesktopSize of
+    // the same size, then the rectangle asked for: the screen is kept.
+    let pixel = Rect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    };
+    conn.request_update(false, &pixel).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let event = tokio::time::timeout_at(deadline.into(), conn.next_event())
+            .await
+            .expect("update expected")
+            .unwrap();
+        assert!(
+            !matches!(event, Event::Resized { .. }),
+            "same size: no resize"
+        );
+        if event == Event::UpdateEnd {
+            break;
+        }
+    }
+    assert!(whole_screen(&conn).await.2 == *first, "the screen is kept");
     // Inputs reach the target without error.
     conn.pointer(0, 10, 10).await.unwrap();
     conn.key(true, 0x61).await.unwrap();

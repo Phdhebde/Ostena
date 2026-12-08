@@ -35,7 +35,7 @@ pub(crate) fn fail(text: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn runtime(threads: usize) -> Result<tokio::runtime::Runtime, String> {
+pub(crate) fn runtime(threads: usize) -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(threads)
         .enable_all()
@@ -44,9 +44,9 @@ fn runtime(threads: usize) -> Result<tokio::runtime::Runtime, String> {
 }
 
 /// A configuration loaded for the core.
-struct Loaded {
-    config: Config,
-    core: CoreConfig,
+pub(crate) struct Loaded {
+    pub(crate) config: Config,
+    pub(crate) core: CoreConfig,
     /// Weakenings and waivers in effect: (code, message).
     waivers: Vec<(String, String)>,
 }
@@ -62,7 +62,7 @@ fn load(path: &Path) -> Result<Loaded, String> {
 
 /// [`load`] for `db init` and `migrate`, run under other accounts than the
 /// service: its keys and transcripts, private to it, are not checked.
-fn load_for_database(path: &Path) -> Result<Loaded, String> {
+pub(crate) fn load_for_database(path: &Path) -> Result<Loaded, String> {
     loaded(config::load_for_database(
         path,
         ostena_platform::permission_checker(),
@@ -432,7 +432,12 @@ pub(crate) fn agent_revoke(path: &Path, agent: &str) -> ExitCode {
 /// `ostena core audit export`: the chain, or its part after head
 /// `from_head`, to `out` (created with mode 0600, never overwritten); then
 /// records `audit.exported`.
-pub(crate) fn audit_export(path: &Path, out: &Path, from_head: Option<u64>) -> ExitCode {
+pub(crate) fn audit_export(
+    path: &Path,
+    out: &Path,
+    from_head: Option<u64>,
+    epoch: Option<u64>,
+) -> ExitCode {
     init_admin_logging(path);
     if out.exists() {
         return fail(&format!("{} existe déjà : jamais écrasé", out.display()));
@@ -441,7 +446,10 @@ pub(crate) fn audit_export(path: &Path, out: &Path, from_head: Option<u64>) -> E
     let outcome = admin(path, async move |pool| {
         let file = private_file::create_new(&target, Reader::CurrentProcess)
             .map_err(|e| CoreError::AuditWrite(format!("{} : {e}", target.display())))?;
-        let written = core_audit::export(&pool, BufWriter::new(file), from_head).await;
+        let written = match epoch {
+            Some(epoch) => ostena_core::epochs::export(&pool, BufWriter::new(file), epoch).await,
+            None => core_audit::export(&pool, BufWriter::new(file), from_head).await,
+        };
         let summary = match written.and_then(|(writer, summary)| {
             let file = writer
                 .into_inner()
@@ -471,8 +479,11 @@ pub(crate) fn audit_export(path: &Path, out: &Path, from_head: Option<u64>) -> E
 
 fn export_line(out: &Path, summary: &ExportSummary) -> String {
     format!(
-        "{}\tchaîne {}\tenregistrements {} (n° {} à {})\ttêtes {}",
+        "{}{}\tchaîne {}\tenregistrements {} (n° {} à {})\ttêtes {}",
         out.display(),
+        summary
+            .epoch
+            .map_or_else(String::new, |e| format!("\tépoque {e}")),
         summary.chain_id,
         summary.records,
         summary.first_seq,
