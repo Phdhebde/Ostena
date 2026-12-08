@@ -149,7 +149,8 @@ pub enum Code {
     /// Agent: invalid `[agent.rdp]` (bound, workstation, realm, KDC).
     AgentRdp,
     /// Agent: secrets of the resource accounts in clear on disk
-    /// (`agent.rdp.secret_storage = "plain"`).
+    /// (`secret_storage = "plain"` in `[agent.rdp]`, `[agent.vnc]` or
+    /// `[agent.web]`).
     RdpSecretsInClear,
     /// Core: no `[core.retention]`, so no retention period chosen for the
     /// recordings, the sessions and the audit chain (ADR-0033); short

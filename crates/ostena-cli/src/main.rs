@@ -472,6 +472,15 @@ struct WebArgs {
     /// until it exists).
     #[arg(long = "web-mode", requires = "web_origin", default_value = "proxy")]
     mode: String,
+    /// Authentication of the agent to the web application: `none`
+    /// (default), `basic`, `header` or `form`; the secret is the one of
+    /// the account, read by the agent (`agent.web.accounts_dir`).
+    #[arg(long = "web-auth", requires = "web_origin", default_value = "none")]
+    auth: String,
+    /// Parameters of `--web-auth`, in order: `header`: name, then prefix
+    /// (may be empty); `form`: login path, user field, password field.
+    #[arg(long = "web-auth-param", requires = "web_origin")]
+    auth_param: Vec<String>,
 }
 
 /// The VNC flags of `ostena core resource add` (ADR-0029).
@@ -1726,7 +1735,7 @@ fn run_rule(command: CoreRuleCommand) -> ExitCode {
 #[cfg(target_os = "linux")]
 fn run_resource(command: CoreResourceCommand) -> ExitCode {
     use core_inventory as inv;
-    use ostena_common::api::portal::{RdpMode, ResourceRdp, ResourceWeb, WebMode};
+    use ostena_common::api::portal::{RdpMode, ResourceRdp, ResourceWeb, WebAuth, WebMode};
     match command {
         CoreResourceCommand::Add {
             config,
@@ -1741,39 +1750,49 @@ fn run_resource(command: CoreResourceCommand) -> ExitCode {
             rdp_mode,
             web,
             vnc,
-        } => inv::resource_add(
-            &config,
-            &inv::NewResourceArgs {
-                name,
-                host,
-                port,
-                group,
-                host_key,
-                rdp: rdp_port.map(|port| ResourceRdp {
+        } => {
+            let Some(auth) = WebAuth::stored(&web.auth, &web.auth_param) else {
+                return core::fail(
+                    "--web-auth : none, basic, header (nom, préfixe) ou form \
+                     (chemin, champ utilisateur, champ mot de passe), \
+                     paramètres par --web-auth-param",
+                );
+            };
+            inv::resource_add(
+                &config,
+                &inv::NewResourceArgs {
+                    name,
+                    host,
                     port,
-                    target_name: rdp_name,
-                    certificate_sha256: rdp_certificate_sha256,
-                    mode: RdpMode::parse(&rdp_mode).unwrap_or(RdpMode::RestrictedAdmin),
-                }),
-                rdp_mode,
-                web: (!web.origin.is_empty()).then(|| ResourceWeb {
-                    origins: web.origin.clone(),
-                    spki_sha256: web.spki_sha256.clone(),
-                    mode: WebMode::parse(&web.mode).unwrap_or(WebMode::Proxy),
-                    tls12: web.tls12,
-                    paths: web.path.clone(),
-                }),
-                web_mode: web.mode,
-                vnc: vnc.port.map(|port| inv::VncArgs {
-                    port,
-                    security: vnc.security.clone(),
-                    target_name: vnc.name.clone(),
-                    certificate_sha256: vnc.certificate_sha256.clone(),
-                    legacy: vnc.legacy.clone(),
-                    credentials: vnc.credentials.clone(),
-                }),
-            },
-        ),
+                    group,
+                    host_key,
+                    rdp: rdp_port.map(|port| ResourceRdp {
+                        port,
+                        target_name: rdp_name,
+                        certificate_sha256: rdp_certificate_sha256,
+                        mode: RdpMode::parse(&rdp_mode).unwrap_or(RdpMode::RestrictedAdmin),
+                    }),
+                    rdp_mode,
+                    web: (!web.origin.is_empty()).then(|| ResourceWeb {
+                        origins: web.origin.clone(),
+                        spki_sha256: web.spki_sha256.clone(),
+                        mode: WebMode::parse(&web.mode).unwrap_or(WebMode::Proxy),
+                        tls12: web.tls12,
+                        paths: web.path.clone(),
+                        auth,
+                    }),
+                    web_mode: web.mode,
+                    vnc: vnc.port.map(|port| inv::VncArgs {
+                        port,
+                        security: vnc.security.clone(),
+                        target_name: vnc.name.clone(),
+                        certificate_sha256: vnc.certificate_sha256.clone(),
+                        legacy: vnc.legacy.clone(),
+                        credentials: vnc.credentials.clone(),
+                    }),
+                },
+            )
+        }
         CoreResourceCommand::List { config } => inv::resource_list(&config),
         CoreResourceCommand::TimeZone { config, name, zone } => {
             inv::resource_time_zone(&config, &name, zone.as_deref())

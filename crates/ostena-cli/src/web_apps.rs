@@ -33,9 +33,12 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use hyper_util::rt::TokioIo;
-use ostena_common::config::AgentConfig;
+use std::path::PathBuf;
+
+use ostena_common::config::{AgentConfig, AgentWebConfig, SecretStorage};
 use ostena_crypto::tls::TrustAnchor;
 use ostena_grant::Rights;
+use ostena_platform::account_secrets::{self, Protection};
 use ostena_scope::PinnedTarget;
 use ostena_session::{Claim, EndReason, SessionManager};
 use ostena_tunnel::browser::Ended;
@@ -44,8 +47,8 @@ use ostena_tunnel::gateway::{Gateway, Session};
 use ostena_tunnel::{Channel, TunnelError, Uuid, recording};
 use ostena_webproxy::journal::{self, End};
 use ostena_webproxy::{
-    AppOrigin, Code, Denial, Journal, OriginSpec, Pinning, PublicSite, SessionSpec, WebEvent,
-    WebSession, WebTls, WebTrust,
+    AppAuth, AppOrigin, Code, Denial, Journal, OriginSpec, Pinning, PublicSite, SessionSpec,
+    WebEvent, WebSession, WebTls, WebTrust,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -280,7 +283,49 @@ pub(crate) struct WebApps {
     sessions: SessionManager,
     /// The CA bundle of `[agent.web]`, for the applications without pins.
     anchors: Option<Arc<Vec<TrustAnchor>>>,
+    /// Where the secrets of the accounts are read (`[agent.web]`).
+    secrets: Option<Arc<Secrets>>,
     open: Arc<Mutex<HashMap<Uuid, Open>>>,
+}
+
+/// Where the secrets of the accounts are read.
+#[derive(Debug)]
+struct Secrets {
+    dir: PathBuf,
+    credentials: Option<PathBuf>,
+    protection: Protection,
+}
+
+impl Secrets {
+    fn of(web: &AgentWebConfig) -> Option<Self> {
+        Some(Self {
+            dir: web.accounts_dir.clone()?,
+            // systemd decrypts the credentials of the unit (Linux).
+            credentials: std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from),
+            protection: match web.secret_storage {
+                SecretStorage::Platform => Protection::Platform,
+                SecretStorage::Plain => Protection::Plain,
+            },
+        })
+    }
+}
+
+/// The authentication of `params`, with the secret of its account when
+/// its kind plays one.
+fn auth_of(params: &WebTargetParams, secrets: Option<&Secrets>) -> Result<AppAuth, String> {
+    AppAuth::of(&params.auth, &params.account, || {
+        let secrets = secrets.ok_or(
+            "l'application s'authentifie avec le secret du compte et \
+             [agent.web] accounts_dir est absent",
+        )?;
+        account_secrets::read(
+            &secrets.dir,
+            secrets.credentials.as_deref(),
+            &params.account,
+            secrets.protection,
+        )
+        .map_err(|e| format!("secret du compte : {e}"))
+    })
 }
 
 fn ended(reason: impl Into<String>) -> Ended {
@@ -316,6 +361,7 @@ fn spec_of(
     params: &WebTargetParams,
     rights: Rights,
     anchors: Option<&Arc<Vec<TrustAnchor>>>,
+    auth: AppAuth,
 ) -> Result<SessionSpec, String> {
     if !params.spki_sha256.is_empty() && params.spki_sha256.len() != params.origins.len() {
         return Err("une empreinte par origine, ou aucune".into());
@@ -350,6 +396,7 @@ fn spec_of(
         upload: rights.contains(Rights::FILE_UPLOAD),
         download: rights.contains(Rights::FILE_DOWNLOAD),
         limits: ostena_webproxy::Limits::default(),
+        auth,
     })
 }
 
@@ -381,6 +428,7 @@ impl WebApps {
             gateway,
             sessions,
             anchors,
+            secrets: Secrets::of(web).map(Arc::new),
             open: Arc::default(),
         }))
     }
@@ -400,16 +448,20 @@ impl WebApps {
         else {
             return Err(ended("paramètres web absents de la réponse du core"));
         };
-        let spec = spec_of(
-            session_id,
-            &params,
-            session.grant.claims.rights,
-            self.anchors.as_ref(),
-        )
-        .map_err(|e| {
-            tracing::warn!(event = "web.session_refused", session = %session_id, "{e}");
-            ended(format!("application web refusée : {e}"))
-        })?;
+        let spec = auth_of(&params, self.secrets.as_deref())
+            .and_then(|auth| {
+                spec_of(
+                    session_id,
+                    &params,
+                    session.grant.claims.rights,
+                    self.anchors.as_ref(),
+                    auth,
+                )
+            })
+            .map_err(|e| {
+                tracing::warn!(event = "web.session_refused", session = %session_id, "{e}");
+                ended(format!("application web refusée : {e}"))
+            })?;
         if params.tls12 {
             // Accepted deviation (ADR-0030, section 6), per application.
             tracing::warn!(
@@ -468,6 +520,17 @@ impl WebApps {
                 return ended(format!("limite atteinte ({})", e.code()));
             }
         };
+        // The login form, if any, before the first request of the browser;
+        // a failure leaves the user on the login page of the application.
+        if let Err(e) = engine.login().await {
+            tracing::warn!(
+                event = "web.login_failed",
+                session = %session_id,
+                cause = e.code.as_str(),
+                "connexion à l'application web refusée : {}",
+                e.reason
+            );
+        }
         let (end, ended_rx) = watch::channel(false);
         let (live, mut drained) = mpsc::channel(1);
         self.lock().insert(
@@ -563,6 +626,7 @@ impl WebApps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ostena_common::api::portal::WebAuth;
 
     fn params() -> WebTargetParams {
         WebTargetParams {
@@ -577,13 +641,14 @@ mod tests {
             spki_sha256: vec!["ab".repeat(32), "cd".repeat(32)],
             tls12: false,
             paths: vec!["/ui".into()],
+            auth: WebAuth::default(),
         }
     }
 
     #[test]
     fn the_rights_of_the_grant_decide() {
         let id = Uuid::from_bytes([1; 16]);
-        let spec = spec_of(id, &params(), Rights::NONE, None).unwrap();
+        let spec = spec_of(id, &params(), Rights::NONE, None, AppAuth::None).unwrap();
         assert!(spec.read_only && !spec.upload && !spec.download);
         assert_eq!(spec.paths, vec!["/ui".to_owned()]);
         assert_eq!(spec.origins.len(), 2);
@@ -592,14 +657,17 @@ mod tests {
         let all = Rights::WEB_WRITE
             .with(Rights::FILE_UPLOAD)
             .with(Rights::FILE_DOWNLOAD);
-        let spec = spec_of(id, &params(), all, None).unwrap();
+        let spec = spec_of(id, &params(), all, None, AppAuth::None).unwrap();
         assert!(!spec.read_only && spec.upload && spec.download);
         let tls12 = WebTargetParams {
             tls12: true,
             ..params()
         };
         assert_eq!(
-            spec_of(id, &tls12, all, None).unwrap().origins[0].tls,
+            spec_of(id, &tls12, all, None, AppAuth::None)
+                .unwrap()
+                .origins[0]
+                .tls,
             WebTls::AllowTls12
         );
     }
@@ -668,16 +736,46 @@ mod tests {
     }
 
     #[test]
+    fn the_secret_of_the_account_is_read_on_the_agent() {
+        let dir = std::env::temp_dir().join(format!("ostena-web-secrets-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let basic = WebTargetParams {
+            auth: WebAuth::Basic {},
+            ..params()
+        };
+        assert!(auth_of(&params(), None).is_ok(), "nothing to read");
+        assert!(auth_of(&basic, None).unwrap_err().contains("accounts_dir"));
+        let secrets = Secrets {
+            dir: dir.clone(),
+            credentials: None,
+            protection: Protection::Plain,
+        };
+        assert!(auth_of(&basic, Some(&secrets)).is_err(), "no file");
+        std::fs::write(dir.join(format!("{}.cred", basic.account)), b"s3cr3t").unwrap();
+        let auth = auth_of(&basic, Some(&secrets)).unwrap();
+        assert_eq!(format!("{auth:?}"), "basic");
+        let id = Uuid::from_bytes([1; 16]);
+        assert_eq!(
+            format!(
+                "{:?}",
+                spec_of(id, &basic, Rights::NONE, None, auth).unwrap().auth
+            ),
+            "basic"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn trust_is_never_nothing() {
         let id = Uuid::from_bytes([1; 16]);
         let pki = WebTargetParams {
             spki_sha256: vec![],
             ..params()
         };
-        assert!(spec_of(id, &pki, Rights::NONE, None).is_err());
+        assert!(spec_of(id, &pki, Rights::NONE, None, AppAuth::None).is_err());
         let anchors = Arc::new(Vec::new());
         assert!(matches!(
-            spec_of(id, &pki, Rights::NONE, Some(&anchors))
+            spec_of(id, &pki, Rights::NONE, Some(&anchors), AppAuth::None)
                 .unwrap()
                 .origins[0]
                 .trust,
@@ -701,7 +799,10 @@ mod tests {
                 ..params()
             },
         ] {
-            assert!(spec_of(id, &bad, Rights::NONE, None).is_err(), "{bad:?}");
+            assert!(
+                spec_of(id, &bad, Rights::NONE, None, AppAuth::None).is_err(),
+                "{bad:?}"
+            );
         }
         assert_eq!(sha256_hex(&"0f".repeat(32)), Some([0x0f; 32]));
         assert_eq!(sha256_hex("0f"), None);
