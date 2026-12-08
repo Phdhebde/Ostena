@@ -1113,9 +1113,12 @@ impl WebBackend for PgWebBackend {
                     agent = %issued.agent,
                 );
                 // The direct door, and the files that target it
-                // (ADR-0028): the agents keep the grant for NTLM.
-                if request.channel.is_native_rdp()
-                    && let Some(web) = &self.access
+                // (ADR-0028): the agents keep the grant for NTLM. Never
+                // the grant of a file of the RD Gateway.
+                if let Some(web) = &self.access
+                    && (request.channel == AccessChannel::RdpDirect
+                        || (request.channel == AccessChannel::RdpFile
+                            && web.rdp_files.as_ref().is_some_and(|f| f.direct())))
                 {
                     push_direct_grant(web.agents.as_ref(), &request_of, &issued).await;
                 }
