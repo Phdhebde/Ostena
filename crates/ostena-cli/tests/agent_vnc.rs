@@ -37,6 +37,8 @@ use ostena_frame::header::{Direction, Flags};
 use ostena_frame::payload::Payload;
 use ostena_frame::{Decoded, Outgoing, SUPPORTED_VERSIONS, Sender, decode_stream};
 use ostena_grant::Rights;
+use ostena_recorder::EndReason;
+use ostena_recorder::graphics::{Content, GraphicsReader, Limits as RecordingLimits, Profile};
 use ostena_rfb::handshake::{Credentials, HandshakeConfig, Legacy, handshake};
 use ostena_rfb::{Limits, RfbError};
 use ostena_tunnel::control::{CoreMessage, VncTargetParams};
@@ -310,15 +312,7 @@ fn the_native_listener_checks_the_grant_then_joins_the_target() {
     assert!(refused.is_err(), "{refused:?}");
     agent.wait_events("vnc.native_target_failed", 1);
     agent.wait_events("vnc.native_session_closed", 1);
-    let mut closed = Vec::new();
-    for _ in 0..400 {
-        closed = core.sessions_closed();
-        if closed.len() >= 2 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(closed.len(), 2, "{closed:?}");
+    let closed = sessions_closed(&core, 2);
     assert!(closed[0].1.contains("ne désigne pas"), "{closed:?}");
     // Refused at once, or dropped until the deadline (runners of the CI).
     assert!(
@@ -336,12 +330,48 @@ fn the_native_listener_checks_the_grant_then_joins_the_target() {
     assert!(negotiated, "HelloAck attendu");
     agent.wait_events("vnc.web_target_failed", 1);
     agent.wait_events("vnc.web_session_closed", 1);
+    let closed = sessions_closed(&core, 3);
+
+    // Each session that went for the target is recorded (ADR-0029, section
+    // 10).
+    for (id, _) in &closed[1..] {
+        recorded_without_screen(&runtime, &core, id);
+    }
+}
+
+/// The `n` sessions reported closed to the core.
+fn sessions_closed(core: &TestCore, n: usize) -> Vec<(String, String)> {
+    let mut closed = Vec::new();
     for _ in 0..400 {
         closed = core.sessions_closed();
-        if closed.len() >= 3 {
+        if closed.len() >= n {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(closed.len(), 3, "{closed:?}");
+    assert_eq!(closed.len(), n, "{closed:?}");
+    closed
+}
+
+/// The recording of a session whose target never answered: a screen of
+/// 0 × 0, no picture, the end in error.
+fn recorded_without_screen(runtime: &tokio::runtime::Runtime, core: &TestCore, id: &str) {
+    let session = Uuid::parse(id).unwrap();
+    let (bytes, finished) = runtime
+        .block_on(core.finished_recording(session, Duration::from_secs(10)))
+        .expect("enregistrement reçu");
+    assert!(finished);
+    let mut reader = GraphicsReader::new(RecordingLimits::default());
+    reader.feed(&bytes);
+    let mut contents = Vec::new();
+    while let Some(unit) = reader.next_unit().unwrap() {
+        contents.push(unit.content);
+    }
+    reader.finish().unwrap();
+    let [Content::Header(header), Content::End { reason, .. }] = contents.as_slice() else {
+        panic!("{contents:?}");
+    };
+    assert_eq!(header.profile, Profile::Vnc);
+    assert_eq!((header.width, header.height), (0, 0));
+    assert_eq!(*reason, EndReason::Error);
 }

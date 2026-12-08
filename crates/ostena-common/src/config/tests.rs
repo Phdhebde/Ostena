@@ -130,7 +130,7 @@ fn codes_are_stable_and_unique() {
         "CFG-P017", "CFG-V019", "CFG-P018", "CFG-P019", "CFG-V020", "CFG-P020", "CFG-P021",
         "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
         "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-V024", "CFG-P029",
-        "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P036",
+        "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -3168,17 +3168,14 @@ fn v026_vnc_native_addresses_names_bounds_and_driver() {
 }
 
 #[test]
-fn p035_vnc_native_is_refused_in_production_until_recorded() {
+fn vnc_native_is_admitted_in_production_now_recorded() {
     let c = parse(&format!("{AGENT}{VNC}{VNC_NATIVE}"));
     assert!(c.validate().is_ok());
-    assert_eq!(production_codes(&c), vec![Code::VncNativeUnrecorded]);
+    assert_eq!(production_codes(&c), Vec::<Code>::new());
     let c = parse(&format!(
         "{AGENT}{VNC}\n[agent.vnc_native]\nlisten = [\"0.0.0.0:5900\"]\nnames = [\"gw\"]\n"
     ));
-    assert_eq!(
-        production_codes(&c),
-        vec![Code::VncNativeUnrecorded, Code::NativeListenUnspecified]
-    );
+    assert_eq!(production_codes(&c), vec![Code::NativeListenUnspecified]);
     let c = parse(&format!("{AGENT}{VNC}secret_storage = \"plain\"\n"));
     assert_eq!(production_codes(&c), vec![Code::RdpSecretsInClear]);
 }

@@ -33,6 +33,8 @@ mod sessions;
 mod setup;
 #[cfg(feature = "ssh")]
 mod ssh;
+#[cfg(feature = "vnc")]
+mod vnc_recording;
 #[cfg(feature = "web")]
 mod web_apps;
 #[cfg(all(windows, feature = "rdp"))]

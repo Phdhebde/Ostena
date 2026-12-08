@@ -1,7 +1,8 @@
 <script lang="ts">
   // The sessions of the user (ADR-0020, PR 16): native and portal, with
-  // their end and the state of their recording. A sealed RDP recording is
-  // replayed here (ADR-0023); the replay of SSH transcripts comes later.
+  // their end and the state of their recording. A sealed RDP or VNC
+  // recording is replayed here (ADR-0023, ADR-0029); the replay of SSH
+  // transcripts comes later.
   import { onMount, tick } from "svelte";
   import { accessSessions } from "./api";
   import ReplayView from "./ReplayView.svelte";
@@ -34,9 +35,12 @@
 
   onMount(load);
 
-  /** Whether the portal replays the recording of `s`: RDP, sealed. */
+  /** Whether the portal replays the recording of `s`: RDP or VNC, sealed. */
   function replayable(s: AccessSession): boolean {
-    return s.protocol === "rdp" && (s.recording === "sealed" || s.recording === "incomplete");
+    return (
+      (s.protocol === "rdp" || s.protocol === "vnc") &&
+      (s.recording === "sealed" || s.recording === "incomplete")
+    );
   }
 
   function replay(s: AccessSession) {

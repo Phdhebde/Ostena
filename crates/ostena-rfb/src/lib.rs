@@ -23,9 +23,13 @@
 //!   `ostena-frame`, the screen as bitmap updates the WebAssembly module
 //!   paints, the inputs as keysyms (ADR-0029, section 9).
 //!
+//! - **Recording** ([`recording`]): the screen of a session, encoded in
+//!   H.264 at a low frame rate and written in the recording format of the
+//!   agent (ADR-0029, section 10), for the bridge and the relay alike.
+//!
 //! No database, no API: the crate is tested and fuzzed alone.
 //!
-//! Codes: `RFB-E001` to `RFB-E015` ([`RfbError`]).
+//! Codes: `RFB-E001` to `RFB-E016` ([`RfbError`]).
 
 #![forbid(unsafe_code)]
 
@@ -38,6 +42,7 @@ pub mod framebuffer;
 pub mod fuzz;
 pub mod handshake;
 pub mod messages;
+pub mod recording;
 pub mod relay;
 pub mod server;
 mod session;

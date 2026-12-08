@@ -47,6 +47,8 @@ use ostena_rfb::{Limits, RfbError, TargetParams, VncDriver, VncPolicy};
 use ostena_session::{Claim, EndReason, SessionManager};
 use ostena_tunnel::control::VncTargetParams;
 use ostena_tunnel::gateway::{Gateway, Session};
+
+use crate::vnc_recording::{LOST, VncRecording};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
@@ -474,6 +476,56 @@ impl Listener {
                 return (format!("limite atteinte ({})", e.code()), 0);
             }
         };
+        let Some(gateway) = self.gateway.get() else {
+            pending.refuse().await;
+            managed.finish(EndReason::Error);
+            return ("pas de lien avec le core".to_owned(), 0);
+        };
+        // The recording first (ADR-0029, section 10): without it, nothing
+        // reaches the target.
+        let mut recording = match VncRecording::open(gateway, session_id).await {
+            Ok(recording) => recording,
+            Err(e) => {
+                tracing::warn!(event = "vnc.native_target_refused", code = LOST, session = %session_id, "{e}");
+                pending.refuse().await;
+                managed.finish(EndReason::Error);
+                return (e, 0);
+            }
+        };
+        let (reason, bytes, end) = self
+            .joined(
+                pending,
+                session,
+                params,
+                peer,
+                target,
+                (&mut managed, &mut recording),
+            )
+            .await;
+        // Before the session leaves the manager: a stop of the agent waits
+        // for the recording before closing the link.
+        recording.end(session_id, end).await;
+        managed.finish(end);
+        (reason, bytes)
+    }
+
+    /// The target joined, then the relay: the reason of the end, the bytes
+    /// written to the client, the end.
+    async fn joined(
+        &self,
+        pending: Pending<TcpStream>,
+        session: &Session,
+        params: &VncTargetParams,
+        peer: SocketAddr,
+        target: TargetParams,
+        (managed, recording): (&mut ostena_session::Session, &mut VncRecording),
+    ) -> (String, u64, EndReason) {
+        let session_id = session.session_id;
+        if let Err(e) = recording.refused().await {
+            tracing::warn!(event = "vnc.native_target_refused", code = LOST, session = %session_id, "{e}");
+            pending.refuse().await;
+            return (e, 0, EndReason::Error);
+        }
         let connected = tokio::select! {
             connected = ostena_session::Driver::connect(
                 &self.driver,
@@ -483,8 +535,7 @@ impl Listener {
             ) => connected,
             reason = managed.ended() => {
                 pending.refuse().await;
-                managed.finish(reason);
-                return (end_reason(reason).to_owned(), 0);
+                return (end_reason(reason).to_owned(), 0, reason);
             }
         };
         let vnc = match connected {
@@ -492,8 +543,7 @@ impl Listener {
             Err(e) => {
                 tracing::warn!(event = "vnc.native_target_failed", code = e.code(), session = %session_id, "{e}");
                 pending.refuse().await;
-                managed.finish(EndReason::Error);
-                return (e.to_string(), 0);
+                return (e.to_string(), 0, EndReason::Error);
             }
         };
         let (width, height) = (vnc.init().width, vnc.init().height);
@@ -501,8 +551,7 @@ impl Listener {
             Ok(client) => client,
             Err(e) => {
                 vnc.shutdown().await;
-                managed.finish(EndReason::Error);
-                return (e.to_string(), 0);
+                return (e.to_string(), 0, EndReason::Error);
             }
         };
         tracing::info!(
@@ -515,8 +564,14 @@ impl Listener {
         );
         let activity = managed.activity();
         let policy = relay_policy(session.grant.claims.rights);
-        let relayed = relay(client, vnc.clone(), policy, move || activity.touch());
-        let (reason, bytes) = tokio::select! {
+        let relayed = relay(
+            client,
+            vnc.clone(),
+            policy,
+            Some(recording.screen()),
+            move || activity.touch(),
+        );
+        let ended = tokio::select! {
             end = relayed => {
                 let reason = match &end.result {
                     Ok(()) => end.cause.as_str().to_owned(),
@@ -529,16 +584,17 @@ impl Listener {
                     updates = end.updates,
                     latency_p99_us = end.latency.percentile(99),
                 );
-                managed.finish(if end.result.is_ok() { EndReason::Closed } else { EndReason::Error });
-                (reason, end.bytes_to_client)
+                let how = if end.result.is_ok() { EndReason::Closed } else { EndReason::Error };
+                (reason, end.bytes_to_client, how)
             }
-            reason = managed.ended() => {
-                managed.finish(reason);
-                (end_reason(reason).to_owned(), 0)
+            reason = managed.ended() => (end_reason(reason).to_owned(), 0, reason),
+            e = recording.lost() => {
+                tracing::warn!(event = "vnc.native_relay_ended", code = LOST, session = %session_id, "{e} : session coupée");
+                (e, 0, EndReason::Error)
             }
         };
         vnc.shutdown().await;
-        (reason, bytes)
+        ended
     }
 }
 

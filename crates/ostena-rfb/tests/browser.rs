@@ -17,8 +17,10 @@ use ostena_common::config::scope::{AllowRuleSpec, FloorExceptionSpec, PolicySpec
 use ostena_frame::header::{Direction, Flags};
 use ostena_frame::payload::{GraphicsKind, KeyInput, KeyKind, Opaque, Payload, PointerInput};
 use ostena_frame::{Decoded, Outgoing, Receiver, SUPPORTED_VERSIONS, Sender, decode_stream};
+use ostena_recorder::graphics::{Content, GraphicsReader, Limits as ReadLimits, Message};
 use ostena_rfb::browser::{Bridge, CLIPBOARD_REFUSED, Cause, ClipboardPolicy};
 use ostena_rfb::handshake::{Credentials, Legacy};
+use ostena_rfb::recording::{self, EndReason, Options, ScreenRecording};
 use ostena_rfb::server::{ClientMessage, ClientProgress, parse_client_message};
 use ostena_rfb::{Limits, TargetParams, VncDriver, VncPolicy};
 use ostena_session::Driver;
@@ -115,6 +117,17 @@ async fn target(seen: Arc<Mutex<Seen>>) -> u16 {
                 }
             };
             match message {
+                // One pixel asked again (the recording): that pixel only,
+                // unchanged.
+                ClientMessage::UpdateRequest {
+                    incremental: false,
+                    rect,
+                } if rect.width == 1 && rect.height == 1 => {
+                    let mut u = vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1];
+                    u.extend_from_slice(&0i32.to_be_bytes());
+                    u.extend_from_slice(&0x0011_2233u32.to_le_bytes());
+                    s.write_all(&u).await.unwrap();
+                }
                 ClientMessage::UpdateRequest {
                     incremental: false, ..
                 } => {
@@ -266,6 +279,7 @@ fn pixel_at(update: &[u8], x: usize) -> Option<u32> {
 
 async fn bridged(
     clipboard: ClipboardPolicy,
+    recording: Option<ScreenRecording>,
 ) -> (
     Browser,
     Arc<Mutex<Seen>>,
@@ -295,6 +309,9 @@ async fn bridged(
     let (reader, writer) = tokio::io::split(agent_side);
     let bridge = tokio::spawn(async move {
         let mut bridge = Bridge::new(reader, writer).with_clipboard(clipboard);
+        if let Some(recording) = recording {
+            bridge = bridge.with_recording(recording);
+        }
         bridge.negotiate().await.unwrap();
         bridge.run(&session, || {}).await
     });
@@ -322,7 +339,7 @@ async fn the_screen_inputs_and_clipboard_cross_the_bridge() {
         from_target: true,
         max_size: 16,
     };
-    let (mut b, seen, bridge) = bridged(policy).await;
+    let (mut b, seen, bridge) = bridged(policy, None).await;
     assert_eq!(b.next().await, Some(Got::HelloAck(0b11)));
     assert_eq!(b.next().await, Some(Got::Size(WIDTH, HEIGHT)));
     // The first screen (black, before the target painted), then the
@@ -389,7 +406,7 @@ async fn the_screen_inputs_and_clipboard_cross_the_bridge() {
 
 #[tokio::test]
 async fn without_the_functions_nothing_of_the_clipboard_crosses() {
-    let (mut b, seen, bridge) = bridged(ClipboardPolicy::DENIED).await;
+    let (mut b, seen, bridge) = bridged(ClipboardPolicy::DENIED, None).await;
     assert_eq!(b.next().await, Some(Got::HelloAck(0)));
     b.send(&Payload::ClipboardText(Opaque::new(b"secret")))
         .await;
@@ -411,4 +428,58 @@ async fn without_the_functions_nothing_of_the_clipboard_crosses() {
     assert_eq!(end.cause, Cause::Browser);
     assert_eq!(end.result.unwrap_err().code(), "RFB-E015");
     assert_eq!(seen.lock().unwrap().cut_text, Vec::<Vec<u8>>::new());
+}
+
+#[tokio::test]
+async fn the_screen_is_recorded_after_the_browser() {
+    let (recording, feed) = ScreenRecording::start(Options {
+        session: [1; 16],
+        started_ms: 1_800_000_000_000,
+        budget: recording::BUDGET,
+    });
+    let (to_pump, mut pieces) = tokio::sync::mpsc::channel(64);
+    let forward = tokio::spawn(feed.forward(to_pump));
+    let (mut b, _, bridge) = bridged(ClipboardPolicy::DENIED, Some(recording.clone())).await;
+    assert_eq!(b.next().await, Some(Got::HelloAck(0)));
+    let mut painted = false;
+    while !painted {
+        if let Some(Got::Bitmap(update)) = b.next().await {
+            painted = pixel_at(&update, 5) == Some(0x0011_2233);
+        }
+    }
+    // A change right after the first picture waits; the bridge asks the
+    // target for an update once the interval is over.
+    b.key(0x0063, true, KeyKind::Keysym).await;
+    tokio::time::sleep(recording::INTERVAL * 3).await;
+    b.send(&Payload::Close { reason: 1 }).await;
+    let end = bridge.await.unwrap();
+    assert_eq!(end.cause, Cause::BrowserClosed(1));
+    recording.finish(EndReason::Closed);
+    drop(recording);
+    let mut bytes = Vec::new();
+    while let Some(piece) = pieces.recv().await {
+        bytes.extend(piece);
+    }
+    assert!(forward.await.unwrap());
+    let mut reader = GraphicsReader::new(ReadLimits::default());
+    reader.feed(&bytes);
+    let mut pictures = Vec::new();
+    while let Some(unit) = reader.next_unit().unwrap() {
+        if let Content::Message {
+            message:
+                Message::Screen {
+                    width,
+                    height,
+                    h264,
+                },
+            ..
+        } = unit.content
+        {
+            pictures.push((width, height, ostena_recorder::graphics::is_key(&h264)));
+        }
+    }
+    reader.finish().unwrap();
+    assert!(pictures.len() >= 2, "{pictures:?}");
+    assert_eq!(pictures[0], (WIDTH, HEIGHT, true));
+    assert!(pictures[1..].iter().all(|p| *p == (WIDTH, HEIGHT, false)));
 }

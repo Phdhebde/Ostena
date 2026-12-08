@@ -304,3 +304,26 @@ proptest! {
         }
     }
 }
+
+#[test]
+#[ignore = "timing, run on demand in release"]
+fn timing_full_hd() {
+    let (width, height) = (1920u16, 1080u16);
+    let mut encoder = Encoder::new(width, height, 3 << 20).unwrap();
+    let noisy: Vec<u32> = (0..u32::from(width) * u32::from(height))
+        .map(|i| i.wrapping_mul(2_654_435_761) & 0x00ff_ffff)
+        .collect();
+    let flat = screen(width, height, 5);
+    let mut out = Vec::new();
+    for (name, px) in [("noise", &noisy), ("bands", &flat), ("noise", &noisy)] {
+        encoder.mark(0, 0, width, height);
+        out.clear();
+        let t = std::time::Instant::now();
+        let p = encoder.encode(px, &mut out).unwrap();
+        eprintln!("{name}: {:?} {} octets {:?}", t.elapsed(), out.len(), p);
+    }
+    encoder.mark(0, 0, 200, 40);
+    let t = std::time::Instant::now();
+    let p = encoder.encode(&flat, &mut out).unwrap();
+    eprintln!("line: {:?} {:?}", t.elapsed(), p);
+}
