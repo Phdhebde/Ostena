@@ -160,7 +160,7 @@ Trois rôles (la PR 10c étend la contrainte de `user_role` ; aujourd'hui seul `
 |---|---|
 | `admin` | utilisateurs, groupes et inventaire |
 | `policy` | règles d'autorisation et droits |
-| `audit` | lecture de la chaîne d'audit, des sessions et de leurs transcripts ; rien d'autre |
+| `audit` | lecture de la chaîne d'audit, des sessions et de leurs transcripts, export des données d'une personne (`ostena audit user-export`, plan M3, R6) ; rien d'autre |
 
 **`audit` est incompatible avec `admin` et avec `policy`.** La demande vise le cumul « politique et audit » ; on l'étend à `admin`, parce qu'ajouter un utilisateur à un groupe, ou un compte à un groupe de comptes, **accorde** un accès aussi sûrement qu'une règle : sans cela, la séparation se contourne en changeant de rôle. `admin` et `policy` restent cumulables : ils élargissent tous deux les accès, les séparer ne protège pas l'audit.
 
