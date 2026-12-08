@@ -69,6 +69,7 @@ export const en: Record<Key, string> = {
   "catalog.rdpFile": ".rdp file",
   "catalog.rdpFileLabel": "Download a signed .rdp file for {account}@{resource}",
   "catalog.rdpFileSaved": "File {file} saved: open it with your RDP client.",
+  "catalog.rdpGateway": "The file opens the session through the gateway of the bastion, with no password to type; open it before {until}.",
   "catalog.rdpUser": "User name:",
   "catalog.rdpGrant": "Single-use password, valid until {until}:",
   "catalog.rdpCopy": "Copy",

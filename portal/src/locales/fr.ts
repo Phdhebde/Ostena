@@ -69,6 +69,7 @@ export const fr = {
   "catalog.rdpFile": "Fichier .rdp",
   "catalog.rdpFileLabel": "Télécharger un fichier .rdp signé pour {account}@{resource}",
   "catalog.rdpFileSaved": "Fichier {file} enregistré : ouvrez-le avec votre client RDP.",
+  "catalog.rdpGateway": "Le fichier ouvre la session par la passerelle du bastion, sans mot de passe à saisir ; ouvrez-le avant {until}.",
   "catalog.rdpUser": "Nom d'utilisateur :",
   "catalog.rdpGrant": "Mot de passe à usage unique, valable jusqu'à {until} :",
   "catalog.rdpCopy": "Copier",
