@@ -18,6 +18,7 @@
 - **Révisé** : 2026-12-07 — `CFG-V024`, `CFG-P029`, `CFG-P030` et `CFG-P031`, section `[agent.rdp_native]` du serveur RDP natif (ADR-0028, écarts acceptés le 2026-12-07)
 - **Révisé** : 2026-12-07 — `CFG-P034`, durées de conservation absentes, et bornes de `[core.retention]` sous `CFG-V012` (ADR-0033)
 - **Révisé** : 2026-12-07 — `CFG-V025`, `CFG-V026` et `CFG-P036`, sections `[agent.vnc]` et `[agent.vnc_native]` de l'écoute VNC native ; `CFG-P028` et `CFG-P029` s'y appliquent aussi (ADR-0029, PR 6b)
+- **Révisé** : 2026-12-08 — `CFG-P032` et `CFG-P033`, section `[core.rdp_files]` des fichiers `.rdp` signés (ADR-0028, PR 8c2)
 - **Révisé** : 2026-12-07 — `CFG-V023`, section `[core.notice]`, et premier code d'avertissement `CFG-W001` (lot RGPD du jalon M3, R1)
 - **Révisé** : 2026-12-07 — `CFG-P035`, enregistrements en clair faute de `core.ssh.recording_key` (ADR-0035)
 
@@ -110,6 +111,8 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-P034` | production | `[core.retention]` absente : aucune durée de conservation choisie pour les enregistrements, les sessions et la chaîne d'audit (ADR-0033, décision du mainteneur du projet du 2026-12-07). En développement, durées courtes (7, 7 et 30 jours), journalisées. Les bornes des trois durées (`recordings_days` et `sessions_days` de 1 à 1095, `audit_days` de 30 à 3650 et au moins les deux autres) relèvent de `CFG-V012` |
 | `CFG-P035` | production | `[core.ssh]` sans `recording_key` : les enregistrements (transcripts SSH, enregistrements graphiques) seraient écrits en clair (ADR-0035, décision du mainteneur du projet du 2026-12-07). En développement, accepté, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage. `recording_previous_keys` (anciennes clés maîtresses, lecture seule) ne remplace pas `recording_key` |
 | `CFG-P036` | production | `[agent.vnc_native]` présent : l'écoute VNC native n'enregistre pas encore l'écran (ADR-0029, section 10, PR 6d) ; refusé en production jusqu'à l'enregistrement |
+| `CFG-P032` | production | `[core.rdp_files] sign = false` : fichiers `.rdp` du portail non signés (ADR-0028) |
+| `CFG-P033` | toléré, journalisé | `[core.rdp_files] signature = "rsa"` : fichiers `.rdp` signés en RSA PKCS#1 v1.5 / SHA-256, 3072 à 4096 bits, repli accepté (ADR-0009, ADR-0028, 2026-12-07) ; jamais refusé, signalé à chaque démarrage |
 
 | `CFG-V023` | cohérence | section `[core.notice]` : texte et fichier donnés pour une même langue, aucun texte français (`fr` ou `fr_file`), texte vide après retrait des blancs, de plus de 4 096 octets, ou avec un caractère de contrôle autre que la fin de ligne ou une marque bidirectionnelle ou invisible ; au démarrage du core, fichier illisible ou contenu refusé par les mêmes règles (un chemin relatif ou vide donne `CFG-V008` ou `CFG-V003`) |
 | `CFG-W001` | avertissement | mention d'information des personnes enregistrées non personnalisée : le texte modèle, ou un texte qui garde un blanc `[[…]]`, est en vigueur. Jamais refusé : journalisé à chaque démarrage en production (`config.warning`, champ `code`), pas écrit dans l'audit |
