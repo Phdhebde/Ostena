@@ -56,7 +56,7 @@ use ostena_common::api::device::{
 };
 use ostena_common::api::login::{
     self, LoginRequest, LoginResponse, LogoutRequest, NameHmacRequest, NameHmacResponse, SshAccess,
-    SshHostsRequest, SshHostsResponse,
+    SshHostsRequest, SshHostsResponse, UserExportRequest,
 };
 use ostena_common::api::web::{Channel, SecondProof};
 use ostena_common::config::CoreLoginConfig;
@@ -118,7 +118,7 @@ enum Cause {
     /// code): not counted as a failure of the account.
     Radius(&'static str),
     /// A request reserved to the audit role, from a session without it
-    /// (`ostena audit hmac`).
+    /// (`ostena audit hmac`, `ostena audit user-export`).
     NotAuditor,
 }
 
@@ -212,6 +212,7 @@ struct Attempt<'a> {
 
 mod federated;
 mod name_hmac;
+mod user_export;
 mod webauthn;
 
 pub(crate) use federated::{FederatedOpening, FederatedReauthentication, SecondFactor};
@@ -1720,6 +1721,28 @@ impl Authenticator for PgAuthenticator {
             reason = cause.as_str(),
             client_addr = %peer,
             "empreinte d'un identifiant refusée"
+        );
+        Err(self.invalid_credentials(start).await)
+    }
+
+    async fn user_export(
+        &self,
+        request: UserExportRequest,
+        peer: SocketAddr,
+    ) -> Result<Vec<u8>, ApiError> {
+        let start = tokio::time::Instant::now();
+        let (cause, user) = match self.export_user(&request, peer).await {
+            Ok(answer) => return answer,
+            Err(Failure::Broken(e)) => return Err(broken(&e)),
+            Err(Failure::Refused(cause, user)) => (cause, user),
+            Err(Failure::Recorded(cause, user)) => (cause, Some(user)),
+        };
+        tracing::info!(
+            event = "audit.user_export_refused",
+            user = ?user.map(|u| u.to_string()),
+            reason = cause.as_str(),
+            client_addr = %peer,
+            "export des données d'une personne refusé"
         );
         Err(self.invalid_credentials(start).await)
     }

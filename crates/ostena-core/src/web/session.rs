@@ -389,15 +389,18 @@ pub trait WebBackend: Send + Sync + 'static {
     /// /api/v1/access-sessions/{id}/recording`, ADR-0023): of a session of
     /// the user of `session`, or of any session for the audit role. It is
     /// served once `recording.viewed` is written. A session unknown,
-    /// hidden, or without a sealed file is `WEB-E005` alike. A store
-    /// without recordings has none.
+    /// hidden, or without a sealed file is `WEB-E005` alike. The session
+    /// of another user needs a `reason`, written in `recording.viewed`
+    /// (`WEB-E013` without it, plan M3, R8). A store without recordings
+    /// has none.
     fn recording(
         &self,
         session: &SessionRecord,
         id: Uuid,
+        reason: Option<String>,
         peer: SocketAddr,
     ) -> impl Future<Output = Result<RecordingFile, WebError>> + Send {
-        let _ = (session, id, peer);
+        let _ = (session, id, reason, peer);
         std::future::ready(Err(super::recording_unknown()))
     }
 

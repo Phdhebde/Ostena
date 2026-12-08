@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT min(seq) AS first_seq, max(seq) AS last_seq FROM audit_record",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "first_seq",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "last_seq",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "cd06b034e355da7c125adb0ea97c2e9dafa6fea9223391581b9952a30533ae8e"
+}

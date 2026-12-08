@@ -1,0 +1,99 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT password_hash IS NOT NULL AS \"password!\",\n                  extract(epoch FROM password_changed_at)::bigint AS password_changed_at,\n                  totp_secret IS NOT NULL AS \"totp!\", totp_pending, totp_algorithm,\n                  extract(epoch FROM totp_enrolled_at)::bigint AS totp_enrolled_at,\n                  failed_attempts, locked_until,\n                  extract(epoch FROM last_success_at)::bigint AS last_success_at\n           FROM user_credential WHERE user_id = $1::text::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "password!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "password_changed_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "totp!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "totp_pending",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "user_credential",
+            "name": "totp_pending"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "totp_algorithm",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_credential",
+            "name": "totp_algorithm"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "totp_enrolled_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "failed_attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "user_credential",
+            "name": "failed_attempts"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "locked_until",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "user_credential",
+            "name": "locked_until"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "last_success_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      false,
+      true,
+      null,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "1cd0c5ebd18f7a8ccbb92dc60f786dbef5ab84487e540be4ef7427f461a7e83d"
+}

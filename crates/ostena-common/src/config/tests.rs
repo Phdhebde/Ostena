@@ -130,7 +130,7 @@ fn codes_are_stable_and_unique() {
         "CFG-P017", "CFG-V019", "CFG-P018", "CFG-P019", "CFG-V020", "CFG-P020", "CFG-P021",
         "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
         "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-V024", "CFG-P029",
-        "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026",
+        "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P032", "CFG-P033",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -1244,6 +1244,29 @@ fn core_section_defaults_are_safe() {
     assert_eq!(core.keys()[3].0, "core.grant_signing_key");
     assert_eq!(core.keys().len(), 4);
     assert!(core.ssh.is_none());
+    assert!(audit.siem_pseudonym_key.is_none());
+}
+
+#[test]
+fn core_siem_pseudonym_key() {
+    let c = parse(&CORE.replace(
+        "audit = { signing_key = { credential = \"audit.key\" } }",
+        "audit = { signing_key = { credential = \"audit.key\" }, \
+         siem_pseudonym_key = { credential = \"siem-pseudonym.key\" } }",
+    ));
+    assert_eq!(production_codes(&c), Vec::new());
+    let core = c.core.as_ref().unwrap();
+    assert_eq!(
+        core.audit.siem_pseudonym_key,
+        Some(KeySource::Credential("siem-pseudonym.key".into()))
+    );
+    // A private key like the others: its file is checked, tolerated in
+    // clear as they are.
+    assert!(
+        core.keys()
+            .iter()
+            .any(|(name, _)| *name == "core.audit.siem_pseudonym_key")
+    );
 }
 
 #[test]
@@ -3192,4 +3215,88 @@ fn vnc_native_is_admitted_in_production_now_recorded() {
     assert_eq!(production_codes(&c), vec![Code::NativeListenUnspecified]);
     let c = parse(&format!("{AGENT}{VNC}secret_storage = \"plain\"\n"));
     assert_eq!(production_codes(&c), vec![Code::RdpSecretsInClear]);
+}
+
+// ------------------------------------------------------- core.rdp_files
+
+const RDP_FILES: &str = "[core.rdp_files]\npublisher_certificate = \"/etc/ostena/rdp-publisher.pem\"\n\
+                         publisher_private_key = { credential = \"rdp-publisher.key\" }\n";
+
+/// ADR-0028: the signed `.rdp` files, ECDSA, 60 s, port 3389 by default.
+#[test]
+fn rdp_files_parse_with_safe_defaults() {
+    assert!(parse(CORE).core.unwrap().rdp_files.is_none());
+    let c = core_with(RDP_FILES);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    assert_eq!(tolerated_codes(&c), Vec::new());
+    let files = c.core.unwrap().rdp_files.unwrap();
+    assert_eq!(files.ttl_secs, 60);
+    assert!(files.sign);
+    assert_eq!(files.signature, RdpFileSignatureSetting::Ecdsa);
+    assert_eq!(files.direct_port, 3389);
+}
+
+/// The life of the grant is that the verifier admits; the publisher is
+/// required to sign.
+#[test]
+fn rdp_files_bounds_and_publisher() {
+    for ttl in [29, 301] {
+        let c = core_with(&format!("{RDP_FILES}ttl_secs = {ttl}\n"));
+        assert_eq!(core_codes(&c), vec![Code::CoreBounds], "{ttl}");
+    }
+    for ttl in [30, 300] {
+        assert_eq!(
+            core_codes(&core_with(&format!("{RDP_FILES}ttl_secs = {ttl}\n"))),
+            Vec::new()
+        );
+    }
+    let c = core_with("[core.rdp_files]\n");
+    assert_eq!(core_codes(&c), vec![Code::CoreBounds]);
+    let c = core_with(&format!("{RDP_FILES}direct_port = 0\n"));
+    assert_eq!(core_codes(&c), vec![Code::CoreBounds]);
+    let c = core_with(
+        "[core.rdp_files]\npublisher_certificate = \"relative.pem\"\n\
+                       publisher_private_key = { credential = \"k\" }\n",
+    );
+    assert_eq!(core_codes(&c), vec![Code::RelativePath]);
+}
+
+/// `sign = false` is refused in production (`CFG-P032`), logged in
+/// development.
+#[test]
+fn p032_unsigned_rdp_files_are_refused_in_production() {
+    let c = core_with("[core.rdp_files]\nsign = false\n");
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), vec![Code::RdpFilesUnsigned]);
+    let message = c.validate_for_production().unwrap_err().to_string();
+    assert!(
+        message.contains("[CFG-P032] core.rdp_files.sign"),
+        "{message}"
+    );
+    let dev = parse(&format!(
+        "mode = \"development\"\n{CORE}[core.rdp_files]\nsign = false\n"
+    ));
+    assert!(
+        dev.weakenings()
+            .iter()
+            .any(|v| v.code == Code::RdpFilesUnsigned)
+    );
+}
+
+/// RSA is the accepted fallback: admitted in production, logged at every
+/// start (`CFG-P033`).
+#[test]
+fn p033_rsa_rdp_files_are_tolerated_and_logged() {
+    let c = core_with(&format!("{RDP_FILES}signature = \"rsa\"\n"));
+    assert_eq!(core_codes(&c), Vec::new());
+    assert!(c.validate_for_production().is_ok());
+    assert_eq!(tolerated_codes(&c), vec![Code::RdpFilesRsa]);
+    assert!(toml_refuses(&format!(
+        "{CORE}{RDP_FILES}signature = \"dsa\"\n"
+    )));
+}
+
+fn toml_refuses(text: &str) -> bool {
+    Config::from_toml_str(text).is_err()
 }

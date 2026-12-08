@@ -113,6 +113,7 @@ Un droit porte la liste de ses **fonctions** au-delà du terminal et des command
 | `ACC-E008` | grant inconnu du core |
 | `ACC-E009` | trop de demandes de l'agent (limite par agent) |
 | `ACC-E010` | aucun droit valide ne garde les fonctions signées dans le grant |
+| `ACC-E011` | fichiers `.rdp` non configurés sur le core (`[core.rdp_files]`, ADR-0028) |
 | `INV-E001` | ressource inconnue |
 | `INV-E002` | ressource d'un autre groupe de passerelles |
 | `INV-E003` | compte inconnu sur la ressource |

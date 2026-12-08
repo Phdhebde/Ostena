@@ -1088,6 +1088,25 @@ enum AuditCommand {
         #[arg(long)]
         dir: Option<PathBuf>,
     },
+    /// The data the core holds on a person (right of access): account,
+    /// roles, rights, sessions, recordings with their seal and the events
+    /// of the audit chain that concern them, as one JSON document. For a
+    /// user of the audit role (session of `ostena login`); the export is
+    /// recorded (`user.data_exported`). Exit code 0, or 1 if refused.
+    UserExport {
+        /// Login name of the person.
+        name: String,
+        /// File to create (mode 0600, never overwritten).
+        #[arg(long)]
+        out: PathBuf,
+        /// Only the events recorded from this date (`YYYY-MM-DD`, UTC), for
+        /// a long history.
+        #[arg(long)]
+        since: Option<String>,
+        /// The directory of the session files, ~/.ostena by default.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1150,6 +1169,34 @@ enum CaCommand {
     Listener {
         #[command(subcommand)]
         command: ListenerCommand,
+    },
+    /// The publisher of the signed `.rdp` files of the portal (ADR-0028).
+    RdpPublisher {
+        #[command(subcommand)]
+        command: RdpPublisherCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RdpPublisherCommand {
+    /// Certify the publisher key of the `.rdp` files with the root (shares
+    /// on standard input): code signing, no name.
+    Sign {
+        /// Directory holding the root copy.
+        #[arg(long)]
+        root: PathBuf,
+        /// Public key file from `ostena ca key new`.
+        #[arg(long)]
+        public_key: PathBuf,
+        /// Common name of the publisher, shown by the clients.
+        #[arg(long)]
+        name: String,
+        /// Validity in days.
+        #[arg(long, default_value_t = 365)]
+        days: u32,
+        /// Certificate to create (PEM).
+        #[arg(long)]
+        out: PathBuf,
     },
 }
 
@@ -1659,6 +1706,16 @@ fn run_ca(command: CaCommand) -> ExitCode {
                     out,
                 },
         } => ca::listener_sign(&root, &public_key, (&name, &permitted), days, &out),
+        CaCommand::RdpPublisher {
+            command:
+                RdpPublisherCommand::Sign {
+                    root,
+                    public_key,
+                    name,
+                    days,
+                    out,
+                },
+        } => ca::rdp_publisher_sign(&root, &public_key, &name, days, &out),
     }
 }
 
@@ -1703,6 +1760,12 @@ fn run_audit(command: AuditCommand) -> ExitCode {
         AuditCommand::Hmac { name, stdin, dir } => {
             login::name_hmac(dir.as_deref(), name.as_deref(), stdin)
         }
+        AuditCommand::UserExport {
+            name,
+            out,
+            since,
+            dir,
+        } => login::user_export(dir.as_deref(), &name, &out, since.as_deref()),
     }
 }
 
