@@ -653,7 +653,7 @@ pub struct StartInfo {
 /// What leaves the core besides the chain itself: the time-stamps of the
 /// heads and the SIEM export (ADR-0012).
 struct Exports {
-    timestamper: Option<Timestamper>,
+    timestamper: Option<Arc<Timestamper>>,
     forwarders: Vec<Forwarder>,
 }
 
@@ -661,7 +661,7 @@ impl Exports {
     /// Reads the anchors, bundles and keys of both.
     fn load(config: &CoreConfig, info: &StartInfo) -> Result<Self, CoreError> {
         Ok(Self {
-            timestamper: Timestamper::of(&config.audit)?,
+            timestamper: Timestamper::of(&config.audit)?.map(Arc::new),
             forwarders: Forwarder::load_all(
                 &info.audit_outputs,
                 credentials_directory().as_deref(),
@@ -768,6 +768,24 @@ fn retention(shared: &Shared, config: &CoreConfig) -> JoinHandle<()> {
         config.retention(),
         Arc::new(SystemClock),
     ))
+    .spawn()
+}
+
+/// The epochs of the audit chain (ADR-0034).
+fn epoch_keeper(
+    shared: &Shared,
+    signer: &Arc<HeadSigner>,
+    stamping: Option<Arc<Timestamper>>,
+    config: &CoreConfig,
+) -> JoinHandle<()> {
+    crate::epochs::Keeper::new(
+        shared.store.pool().clone(),
+        signer.clone(),
+        stamping,
+        shared.recorder.clone(),
+        (config.audit.epoch_days, config.retention().audit_days),
+        Arc::new(SystemClock),
+    )
     .spawn()
 }
 
@@ -1029,10 +1047,12 @@ impl RunningCore {
         // Tokens issued while the core was stopped.
         shared.enrollment.wake().await.map_err(startup)?;
         let notices = listen(shared.store.pool()).await?;
+        let stamping = exports.timestamper.clone();
         let exporting = exports.spawn(shared.store.pool(), &recorder);
         let writer = tokio::spawn(audit::run_writer(shared.store.pool().clone(), recorder));
         let mut tasks = background(&listener, notices, &shared, &signer, identity.as_ref());
         tasks.push(retention(&shared, config));
+        tasks.push(epoch_keeper(&shared, &signer, stamping, config));
         tasks.extend(exporting);
         tracing::info!(
             event = "core.started",
