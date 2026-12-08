@@ -296,6 +296,7 @@ export const en: Record<Key, string> = {
   "refusal.WEB-E011": "Confirm your identity for this action: one-time code, security key or identity source.",
   "refusal.WEB-E009": "Enter your one-time code first.",
   "refusal.WEB-E012": "This recording cannot be replayed in the portal (too large, or different from its seal).",
+  "refusal.WEB-E013": "Replaying the session of another user requires a reason of 10 to 256 characters.",
   "refusal.SSO-E001": "Unknown identity source.",
   "refusal.SSO-E002": "The sign-in expired or was started in another browser. Start again.",
   "refusal.SSO-E003": "The identity source refused the sign-in.",

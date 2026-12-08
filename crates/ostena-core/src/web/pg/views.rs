@@ -232,11 +232,14 @@ impl PgWebBackend {
         Ok(AccessSessionList { sessions })
     }
 
-    /// `GET /api/v1/access-sessions/{id}/recording` (ADR-0023, § 7).
+    /// `GET /api/v1/access-sessions/{id}/recording` (ADR-0023, § 7). The
+    /// session of another user, for the audit role, needs a reason, written
+    /// in `recording.viewed` (plan M3, R8); the user's own needs none.
     pub(super) async fn recording_of(
         &self,
         session: &SessionRecord,
         id: Uuid,
+        reason: Option<String>,
         peer: SocketAddr,
     ) -> Result<RecordingFile, WebError> {
         let Some(transcripts) = self.transcripts.clone() else {
@@ -265,6 +268,13 @@ impl PgWebBackend {
         if !owner && !session.roles.contains(&Role::Audit) {
             return Err(recording_unknown());
         }
+        // Checked once the role is: to anyone else, the session stays
+        // hidden.
+        let reason = if owner {
+            None
+        } else {
+            Some(reason.ok_or_else(|| WebError::from(WebCode::ReplayReason))?)
+        };
         let (Some(format), Some(sha256), Some(size)) = (
             Format::parse(&row.format),
             row.sha256.and_then(|d| <[u8; 32]>::try_from(d).ok()),
@@ -292,8 +302,10 @@ impl PgWebBackend {
         .u64(field::SIZE, size)
         .text(field::CHANNEL, Channel::Web.as_str())
         .text(field::CLIENT_ADDR, peer.to_string());
-        if !owner {
-            event = event.text(field::ROLE, Role::Audit.as_str());
+        if let Some(reason) = &reason {
+            event = event
+                .text(field::ROLE, Role::Audit.as_str())
+                .text(field::REASON, reason.as_str());
         }
         let appended = async {
             let mut tx = self.auth.pool().begin().await?;

@@ -1168,7 +1168,7 @@
       "get": {
         "operationId": "getRecording",
         "summary": "L'enregistrement scellé d'une session, pour le lecteur du portail (ADR-0023).",
-        "description": "D'une session de l'utilisateur, ou de toute session pour le rôle audit. Seuls les enregistrements scellés, complets ou non, sont servis, après vérification de leur taille et de leur SHA-256 contre le sceau, et une fois l'événement recording.viewed écrit dans la chaîne d'audit (sinon 503). 256 Mio au plus. Une session inconnue, d'un autre utilisateur hors du rôle audit, en cours d'enregistrement ou sans fichier donne la même réponse 404.",
+        "description": "D'une session de l'utilisateur, ou de toute session pour le rôle audit. Seuls les enregistrements scellés, complets ou non, sont servis, après vérification de leur taille et de leur SHA-256 contre le sceau, et une fois l'événement recording.viewed écrit dans la chaîne d'audit (sinon 503). 256 Mio au plus. Une session inconnue, d'un autre utilisateur hors du rôle audit, en cours d'enregistrement ou sans fichier donne la même réponse 404. Pour le rôle audit, la session d'un autre utilisateur exige un motif (reason), écrit dans recording.viewed.",
         "parameters": [
           {
             "name": "id",
@@ -1177,6 +1177,16 @@
             "description": "La session d'accès, UUID canonique en minuscules.",
             "schema": {
               "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "description": "Motif de la consultation, obligatoire pour la session d'un autre utilisateur (rôle audit, plan M3, R8) et écrit dans recording.viewed ; ignoré pour une session de l'utilisateur. 10 à 256 caractères après retrait des espaces de début et de fin, sans caractère de contrôle, encodé en application/x-www-form-urlencoded.",
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
             }
           }
         ],
@@ -1194,6 +1204,16 @@
                 "schema": {
                   "type": "string",
                   "contentMediaType": "application/x-asciicast"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "WEB-E013 : session d'un autre utilisateur sans motif ; WEB-E006 : paramètre reason mal formé ou hors bornes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }

@@ -296,6 +296,7 @@ export const fr = {
   "refusal.WEB-E011": "Confirmez votre identité pour cette action : code à usage unique, clé de sécurité ou source d'identité.",
   "refusal.WEB-E009": "Saisissez d'abord votre code à usage unique.",
   "refusal.WEB-E012": "Cet enregistrement ne peut pas être rejoué dans le portail (trop grand, ou différent de son sceau).",
+  "refusal.WEB-E013": "Rejouer la session d'un autre utilisateur exige un motif de 10 à 256 caractères.",
   "refusal.SSO-E001": "Source d'identité inconnue.",
   "refusal.SSO-E002": "La connexion a expiré ou a été ouverte dans un autre navigateur. Recommencez.",
   "refusal.SSO-E003": "La source d'identité a refusé la connexion.",

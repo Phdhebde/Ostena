@@ -981,9 +981,10 @@ impl WebBackend for PgWebBackend {
         &self,
         session: &SessionRecord,
         id: Uuid,
+        reason: Option<String>,
         peer: SocketAddr,
     ) -> Result<RecordingFile, WebError> {
-        self.recording_of(session, id, peer).await
+        self.recording_of(session, id, reason, peer).await
     }
 
     async fn inventory(&self) -> Result<InventoryView, WebError> {
