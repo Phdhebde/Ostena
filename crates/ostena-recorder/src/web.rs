@@ -15,11 +15,12 @@
 //!   if they are strings or unsigned integers.
 //!
 //! The units it returns are the bytes received, line by line: the core
-//! writes them as they are. A stream is complete when it ends after a full
-//! line (the agent finishes the stream at the end of the session; a lost
-//! connection is told apart by the transport).
+//! writes them as they are. The journal ends with exactly one `end` line,
+//! which names the end of the session, and nothing after it: a journal cut
+//! between two lines is incomplete, never taken for a complete one.
 
 use crate::error::RecorderError;
+use crate::event::EndReason;
 
 /// Version tag of every line.
 pub const FORMAT: &str = "web-jsonl-v1";
@@ -56,6 +57,8 @@ pub enum Kind {
     WsOpen,
     /// The end of a WebSocket.
     WsClose,
+    /// The end of the journal, last line.
+    End,
 }
 
 impl Kind {
@@ -65,6 +68,7 @@ impl Kind {
             "denied" => Some(Self::Denied),
             "ws_open" => Some(Self::WsOpen),
             "ws_close" => Some(Self::WsClose),
+            "end" => Some(Self::End),
             _ => None,
         }
     }
@@ -81,6 +85,8 @@ pub struct Event {
     pub bytes_in: u64,
     /// The `bytes_out` field.
     pub bytes_out: u64,
+    /// For the `end` line: the end of the session.
+    pub end: Option<EndReason>,
 }
 
 /// One line read: its bytes as received (newline included) and its event.
@@ -102,6 +108,7 @@ pub struct JournalReader {
     received: u64,
     lines: u64,
     bytes_out: u64,
+    end: Option<EndReason>,
 }
 
 impl JournalReader {
@@ -116,6 +123,7 @@ impl JournalReader {
             received: 0,
             lines: 0,
             bytes_out: 0,
+            end: None,
         }
     }
 
@@ -144,6 +152,11 @@ impl JournalReader {
         self.bytes_out
     }
 
+    /// The end of the session, once the `end` line is read.
+    pub fn end(&self) -> Option<EndReason> {
+        self.end
+    }
+
     /// The next complete line, `None` until more bytes are fed.
     ///
     /// # Errors
@@ -156,6 +169,14 @@ impl JournalReader {
             return Err(RecorderError::Limit("taille maximale du journal web"));
         }
         let rest = &self.buf[self.pos..];
+        if self.end.is_some() {
+            if rest.is_empty() {
+                return Ok(None);
+            }
+            return Err(RecorderError::Malformed(
+                "octets après la fin du journal web",
+            ));
+        }
         let Some(end) = rest.iter().position(|&b| b == b'\n') else {
             if rest.len() >= MAX_LINE {
                 return Err(RecorderError::Limit("ligne du journal web trop longue"));
@@ -170,15 +191,19 @@ impl JournalReader {
         self.pos += end + 1;
         self.lines += 1;
         self.bytes_out = self.bytes_out.saturating_add(event.bytes_out);
+        self.end = event.end;
         Ok(Some(Line { raw, event }))
     }
 
-    /// Checks that the stream ended after a full line.
+    /// Checks that the stream ended with its `end` line.
     ///
     /// # Errors
     ///
-    /// [`RecorderError::Incomplete`] for a line left unfinished.
+    /// [`RecorderError::Incomplete`] for a journal without its end line.
     pub fn finish(&self) -> Result<(), RecorderError> {
+        if self.end.is_none() {
+            return Err(RecorderError::Incomplete("journal web sans ligne de fin"));
+        }
         if self.pending() > 0 {
             return Err(RecorderError::Incomplete("ligne du journal web inachevée"));
         }
@@ -225,6 +250,23 @@ pub fn parse_line(line: &[u8], session: &str) -> Result<Event, RecorderError> {
     let kind = Kind::parse(text_of("kind")?)
         .ok_or(RecorderError::Malformed("type d'événement web inconnu"))?;
     number_of("ts_ms")?;
+    if kind == Kind::End {
+        let end = match text_of("reason")? {
+            "closed" => EndReason::Closed,
+            "expired" => EndReason::Expired,
+            "revoked" => EndReason::Revoked,
+            "shutdown" => EndReason::Shutdown,
+            "error" => EndReason::Error,
+            _ => return Err(RecorderError::Malformed("fin de session web inconnue")),
+        };
+        return Ok(Event {
+            kind,
+            status: 0,
+            bytes_in: 0,
+            bytes_out: 0,
+            end: Some(end),
+        });
+    }
     number_of("duration_ms")?;
     text_of("origin")?;
     text_of("method")?;
@@ -251,6 +293,7 @@ pub fn parse_line(line: &[u8], session: &str) -> Result<Event, RecorderError> {
         status,
         bytes_in: number_of("bytes_in")?,
         bytes_out: number_of("bytes_out")?,
+        end: None,
     })
 }
 
@@ -431,6 +474,12 @@ mod tests {
         )
     }
 
+    fn end_line() -> String {
+        format!(
+            "{{\"v\":\"web-jsonl-v1\",\"ts_ms\":1796000000999,\"session\":\"{SESSION}\",\"kind\":\"end\",\"reason\":\"closed\"}}\n"
+        )
+    }
+
     fn read_all(stream: &[u8], chunk: usize) -> (Vec<Line>, Result<(), RecorderError>) {
         let mut reader = JournalReader::new(Limits::default(), SESSION);
         let mut out = Vec::new();
@@ -453,10 +502,11 @@ mod tests {
         let denied = format!(
             "{{\"v\":\"web-jsonl-v1\",\"ts_ms\":1,\"session\":\"{SESSION}\",\"kind\":\"denied\",\"origin\":\"https://meta.lan.example\",\"method\":\"GET\",\"path\":\"/\",\"status\":502,\"bytes_in\":0,\"bytes_out\":9,\"duration_ms\":1,\"code\":\"WPX-E005\",\"scope_code\":\"SCP-E011\"}}\n"
         );
-        let stream = format!("{}{denied}", line(""));
-        let (lines, end) = read_all(stream.as_bytes(), 7);
-        end.unwrap();
-        assert_eq!(lines.len(), 2);
+        let stream = format!("{}{denied}{}", line(""), end_line());
+        let (lines, outcome) = read_all(stream.as_bytes(), 7);
+        outcome.unwrap();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[2].event.end, Some(EndReason::Closed));
         assert_eq!(lines[0].event.kind, Kind::Request);
         assert_eq!(lines[0].event.bytes_out, 5120);
         assert_eq!(lines[1].event.kind, Kind::Denied);
@@ -471,7 +521,7 @@ mod tests {
             line(",\"later\":\"\\u00e9\\ud83d\\ude00\\n\",\"n\":0").as_bytes(),
             3,
         );
-        end.unwrap();
+        assert_eq!(end.unwrap_err().code(), "REC-E005", "no end line");
         assert_eq!(lines.len(), 1);
     }
 
@@ -498,11 +548,13 @@ mod tests {
             line("").replace("/ui/index.html", "\\x"),
             line("").replace("/ui/index.html", "\\ud800"),
             line("").replace('}', "} x"),
+            end_line().replace("closed", "other"),
+            end_line().replace(",\"reason\":\"closed\"", ""),
             "[]\n".to_owned(),
             "\n".to_owned(),
         ] {
             let (lines, end) = read_all(bad.as_bytes(), 64);
-            assert!(lines.is_empty(), "{bad}");
+            assert_eq!(lines, [], "{bad}");
             assert_eq!(end.unwrap_err().code(), "REC-E001", "{bad}");
         }
         let (_, end) = read_all(b"{\"v\":\xff}\n", 64);
@@ -519,12 +571,20 @@ mod tests {
         let full = line("");
         let cut = &full.as_bytes()[..full.len() - 1];
         let (lines, end) = read_all(cut, 64);
-        assert!(lines.is_empty());
+        assert_eq!(lines, []);
         assert_eq!(end.unwrap_err().code(), "REC-E005");
         let mut small = JournalReader::new(Limits { max_bytes: 10 }, SESSION);
         small.feed(full.as_bytes());
         assert_eq!(small.next_line().unwrap_err().code(), "REC-E003");
-        assert_eq!(read_all(b"", 1).1, Ok(()));
+        assert_eq!(read_all(b"", 1).1.unwrap_err().code(), "REC-E005");
+        let after = format!("{}{}", end_line(), line(""));
+        let (lines, outcome) = read_all(after.as_bytes(), 64);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            outcome.unwrap_err().code(),
+            "REC-E001",
+            "nothing after the end"
+        );
     }
 
     proptest! {
@@ -535,9 +595,10 @@ mod tests {
                 let escaped = p.replace('\\', "\\\\").replace('"', "\\\"");
                 stream.push_str(&line("").replace("/ui/index.html", &escaped));
             }
+            stream.push_str(&end_line());
             let (lines, end) = read_all(stream.as_bytes(), chunk);
             prop_assert!(end.is_ok());
-            prop_assert_eq!(lines.len(), paths.len());
+            prop_assert_eq!(lines.len(), paths.len() + 1);
             let raw: Vec<u8> = lines.iter().flat_map(|l| l.raw.clone()).collect();
             prop_assert_eq!(raw, stream.into_bytes());
         }
