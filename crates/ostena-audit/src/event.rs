@@ -310,6 +310,12 @@ event_kinds! {
     /// name (ADR-0016, amendment of 2026-12-07): the hash, its key
     /// identifier and the length, never the name.
     AuditNameHmacComputed => "audit.name_hmac_computed",
+    /// A user of the audit role exported the data of a person (`ostena
+    /// audit user-export`, right of access, GDPR art. 15): the person
+    /// (`user_id`), the SHA-256 and size of the document served, the
+    /// number of events of the person in it and the range of the chain
+    /// read. Granting: nothing is served unless it is recorded.
+    UserDataExported => "user.data_exported",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -926,7 +932,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 109);
+        assert_eq!(names.len(), 110);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
