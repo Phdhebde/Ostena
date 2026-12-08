@@ -98,9 +98,11 @@ ostena-recorder.workspace = true
 # the test core. Workspace crates, already linked by the RDP driver.
 [target.'cfg(windows)'.dev-dependencies]
 ostena-frame.workspace = true
-ostena-recorder.workspace = true
 
 [dev-dependencies]
+# The reader of the core checks the web journal of the agent; the RDP
+# test reads the recording received by the test core.
+ostena-recorder.workspace = true
 # The enrolment tests run the binary against the in-process test core.
 ostena-tunnel = { workspace = true, features = ["testing"] }
 # Paused Tokio time: the trust dates are reached without real delay.

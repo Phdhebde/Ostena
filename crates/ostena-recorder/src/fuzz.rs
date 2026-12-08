@@ -185,3 +185,49 @@ pub fn graphics(data: &[u8]) {
         }
     }
 }
+
+/// Reads a web journal fed in chunks of `chunk` bytes: the lines, then the
+/// outcome.
+fn read_web_chunked(
+    stream: &[u8],
+    chunk: usize,
+) -> (Vec<crate::web::Line>, Result<(), RecorderError>) {
+    let mut reader = crate::web::JournalReader::new(crate::web::Limits { max_bytes: 1 << 20 }, "s");
+    let mut lines = Vec::new();
+    for piece in stream.chunks(chunk.max(1)) {
+        reader.feed(piece);
+        loop {
+            match reader.next_line() {
+                Ok(Some(line)) => lines.push(line),
+                Ok(None) => break,
+                Err(e) => return (lines, Err(e)),
+            }
+        }
+    }
+    let end = reader.finish();
+    (lines, end)
+}
+
+/// The reader of a web journal (`web-jsonl-v1`, ADR-0030) on untrusted
+/// input: the first byte sets the chunk size, the rest is the stream. Must
+/// never panic; the outcome must not depend on the chunking; the lines are
+/// the stream, each ended by its newline.
+pub fn web(data: &[u8]) {
+    let Some((&chunk, stream)) = data.split_first() else {
+        return;
+    };
+    let (lines, end) = read_web_chunked(stream, usize::from(chunk));
+    let (whole, whole_end) = read_web_chunked(stream, stream.len());
+    assert_eq!(lines, whole, "lines independent of the chunking");
+    assert_eq!(
+        end.as_ref().map_err(RecorderError::code),
+        whole_end.as_ref().map_err(RecorderError::code),
+        "outcome independent of the chunking"
+    );
+    let raw: Vec<u8> = lines.iter().flat_map(|l| l.raw.iter().copied()).collect();
+    assert_eq!(&stream[..raw.len()], raw.as_slice(), "lines are the stream");
+    assert!(lines.iter().all(|l| l.raw.ends_with(b"\n")));
+    if end.is_ok() {
+        assert_eq!(raw.len(), stream.len(), "a complete stream is all lines");
+    }
+}

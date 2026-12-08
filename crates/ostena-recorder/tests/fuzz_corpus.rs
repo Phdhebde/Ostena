@@ -1,5 +1,6 @@
 //! Replays the cargo-fuzz corpora (`fuzz/corpus/recorder_decode`,
-//! `fuzz/corpus/recorder_cast` and `fuzz/corpus/recorder_graphics`) on the
+//! `fuzz/corpus/recorder_cast`, `fuzz/corpus/recorder_graphics` and
+//! `fuzz/corpus/recorder_web`) on the
 //! stable toolchain, so that every
 //! input the fuzzer kept is a regression test.
 
@@ -36,6 +37,11 @@ fn replay_decode_corpus() {
 #[test]
 fn replay_cast_corpus() {
     replay("recorder_cast", ostena_recorder::fuzz::cast);
+}
+
+#[test]
+fn replay_web_corpus() {
+    replay("recorder_web", ostena_recorder::fuzz::web);
 }
 
 #[test]

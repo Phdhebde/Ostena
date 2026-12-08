@@ -1,6 +1,8 @@
 # Format `web-jsonl-v1` : journal des sessions d'application web
 
-Le moteur `ostena-webproxy` (ADR-0030, mode 1) écrit un événement par requête relayée ou refusée et deux par WebSocket. Le journal est un fichier JSON Lines (RFC 8259, UTF-8) : **une ligne par événement**, terminée par `\n`, sans retour à la ligne à l'intérieur. Il part vers le core avec l'enregistrement de la session (ADR-0030, PR 7).
+Le moteur `ostena-webproxy` (ADR-0030, mode 1) écrit un événement par requête relayée ou refusée et deux par WebSocket. Le journal est un fichier JSON Lines (RFC 8259, UTF-8) : **une ligne par événement**, terminée par `\n`, sans retour à la ligne à l'intérieur, et **une ligne de fin** (`end`) qui le clôt.
+
+L'agent l'envoie au core sur le flux d'enregistrement de la session (ADR-0016), ouvert avant la première requête servie. Le core lit chaque ligne avec un lecteur strict (`ostena_recorder::web`), l'écrit telle quelle dans `<session>.jsonl`, chiffrée par l'écrivain des enregistrements (ADR-0035, contenu 3), et la scelle (`transcript.sealed`, `format = "web-jsonl"`, sceau sur le chiffré). Le portail le lit déchiffré dans la page des sessions.
 
 ## Ce que le journal ne contient jamais
 
@@ -11,7 +13,7 @@ Le moteur `ostena-webproxy` (ADR-0030, mode 1) écrit un événement par requêt
 
 ## Champs
 
-Les champs paraissent toujours dans cet ordre ; `code` et `scope_code` seulement quand ils ont une valeur.
+Les champs paraissent toujours dans cet ordre ; `code` et `scope_code` seulement quand ils ont une valeur. La ligne de fin a ses propres champs (plus bas).
 
 | Champ | Type | Contenu |
 |---|---|---|
@@ -37,8 +39,19 @@ Les champs paraissent toujours dans cet ordre ; `code` et `scope_code` seulement
 | `denied` | une requête refusée par le bastion et jamais relayée : hôte inconnu, origine étrangère, lecture seule, redirection hors liste, périmètre, connexion, certificat, réponse invalide, WebSocket refusée, requête mal formée |
 | `ws_open` | l'application a accepté une WebSocket (`101`) |
 | `ws_close` | la WebSocket est terminée, avec ses volumes dans les deux sens |
+| `end` | la session est terminée : dernière ligne du journal |
+
+## Ligne de fin
+
+Champs, dans cet ordre : `v`, `ts_ms`, `session`, `kind` (`"end"`), `reason`, qui vaut `closed` (fermée par l'utilisateur ou le core), `expired` (durée maximale ou inactivité), `revoked`, `shutdown` (arrêt de l'agent) ou `error`. Elle est écrite une fois les connexions de la session fermées (deux secondes au plus), pour que leurs dernières requêtes la précèdent.
+
+Un journal se termine par **exactement une** ligne de fin, et rien après. Sans elle, il est **incomplet** (`REC-E005`), même coupé entre deux lignes : session coupée parce que le journal n'était plus pris par le core, connexion perdue, arrêt du core.
 
 Une redirection refusée (`WPX-E004`) est un `denied` : la requête a atteint l'application mais sa réponse n'a pas atteint le navigateur.
+
+## Ce que le lecteur du core refuse
+
+Un journal mal formé est refusé (`REC-E001`) et la session coupée : ligne hors UTF-8 ou au-delà de 16 Kio, objet JSON non plat (valeur autre qu'une chaîne ou un entier non signé), clé répétée, champ du format absent ou mal typé, version autre que `web-jsonl-v1`, session autre que celle du flux, type inconnu, statut hors de 100 à 599, refus sans `code`, octets après la ligne de fin. Au-delà de 256 Mio, le journal est refusé (`REC-E003`). Les champs inconnus, chaînes ou entiers, sont admis (section « Évolution »).
 
 ## Exemples
 
@@ -46,6 +59,7 @@ Une redirection refusée (`WPX-E004`) est un `denied` : la requête a atteint l'
 {"v":"web-jsonl-v1","ts_ms":1796000000123,"session":"5f0c…","kind":"request","origin":"https://bmc.lan.example","method":"GET","path":"/ui/index.html","status":200,"bytes_in":0,"bytes_out":5120,"duration_ms":4}
 {"v":"web-jsonl-v1","ts_ms":1796000000456,"session":"5f0c…","kind":"denied","origin":"https://bmc.lan.example","method":"GET","path":"/redirect","status":502,"bytes_in":0,"bytes_out":9,"duration_ms":3,"code":"WPX-E004"}
 {"v":"web-jsonl-v1","ts_ms":1796000000789,"session":"5f0c…","kind":"denied","origin":"https://meta.lan.example","method":"GET","path":"/","status":502,"bytes_in":0,"bytes_out":9,"duration_ms":1,"code":"WPX-E005","scope_code":"SCP-E011"}
+{"v":"web-jsonl-v1","ts_ms":1796000900000,"session":"5f0c…","kind":"end","reason":"closed"}
 ```
 
 ## Évolution

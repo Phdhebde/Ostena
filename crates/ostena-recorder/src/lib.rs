@@ -28,6 +28,7 @@ pub mod event;
 pub mod graphics;
 pub mod h264;
 pub mod mkv;
+pub mod web;
 pub mod wire;
 
 #[doc(hidden)]

@@ -28,6 +28,8 @@ hyper-util = { workspace = true, features = ["server", "http1", "service"] }
 ostena-common.workspace = true
 ostena-crypto = { workspace = true, features = ["testing"] }
 proptest.workspace = true
+# The reader of the core checks the lines the engine writes.
+ostena-recorder.workspace = true
 serde_json.workspace = true
 
 [lints]

@@ -1817,6 +1817,220 @@ fn an_rdp_recording_is_written_as_received_and_sealed() {
     });
 }
 
+/// The journal of a web application session (ADR-0030): read line by line,
+/// written as received, sealed with its format; a line of another session
+/// is refused.
+#[test]
+fn a_web_journal_is_written_as_received_and_sealed() {
+    block_on(async {
+        let Some(db) = TestDb::create("a_web_journal_is_written_and_sealed").await else {
+            return;
+        };
+        db.migrate().await;
+        let pool = db.pool().await;
+        let dir =
+            Dir(std::env::temp_dir().join(format!("ostena-core-web-jnl-{}", std::process::id())));
+        unprotect(&dir.0);
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let pki = TestPki::new("Ostena web journal").unwrap();
+        let group = Uuid::parse(GROUP).unwrap();
+        let agent_id = Uuid::random().unwrap();
+        let (agent_key, agent_pkcs8) = SigningKey::generate().unwrap();
+        let agent_cert = pki
+            .issuing
+            .issue_agent(
+                &agent_key.verifying_key(),
+                GROUP,
+                &agent_id.to_string(),
+                valid(),
+            )
+            .unwrap();
+        let fingerprint = tls::fingerprint(&agent_cert);
+        let keys = keys(pki, &dir.0.join("transcripts"));
+        let store = PgStore::new(pool.clone(), Arc::new(AgentCache::default()));
+        ostena_core::audit::ensure_genesis(&pool).await.unwrap();
+        store.register(fingerprint, group, agent_id).await.unwrap();
+        inventory::create_group(&pool, Some(group), "lab", &["bastion.lab".into()])
+            .await
+            .unwrap();
+        inventory::set_group_policy(&pool, "lab", &allow_lab())
+            .await
+            .unwrap();
+        let user = inventory::add_user(&pool, "alice", "Alice").await.unwrap();
+        let target = SigningKey::generate().unwrap().0.verifying_key();
+        inventory::add_resource(&pool, "srv-lab01", "10.20.0.5", 22, "lab", &target)
+            .await
+            .unwrap();
+        inventory::add_account(&pool, "srv-lab01", "root")
+            .await
+            .unwrap();
+        inventory::grant_right(
+            &pool,
+            "alice",
+            "srv-lab01",
+            "root",
+            now() + 86_400,
+            1800,
+            Functions::NONE,
+        )
+        .await
+        .unwrap();
+        let port = free_port();
+        let core = RunningCore::start(
+            &config(port),
+            PgStore::new(pool.clone(), Arc::new(AgentCache::default())),
+            &keys,
+            &StartInfo::default(),
+        )
+        .await
+        .unwrap();
+        // SECRET-EXPOSURE: test only, the key file `agent enroll` would write.
+        #[expect(clippy::disallowed_methods)]
+        let key_pem = pem_private_key(&agent_pkcs8).expose_secret().to_vec();
+        let (gateway, link) = agent(&dir.0, port, &keys, &pem_certificate(&agent_cert), &key_pem);
+        until("politique, clés et confiance SSH", || {
+            let v = gateway.state().versions();
+            v.policy.is_some() && v.keyset.is_some() && v.ssh_trust.is_some()
+        })
+        .await;
+        let (host_key, _) = SigningKey::generate().unwrap();
+        let message = ostena_tunnel::ssh::host_key_message(&host_key, &fingerprint).unwrap();
+        link.send(&message).await.unwrap();
+        until("certificat d'hôte", || {
+            gateway
+                .state()
+                .ssh_trust()
+                .is_some_and(|t| t.host_certificate.is_some())
+        })
+        .await;
+        let cert = [0xc6; 32];
+        let login = open_login(&pool, user, cert).await;
+        let access = SshAccess {
+            subject: user,
+            login_session: login,
+            certificate_sha256: cert,
+            account: "root".into(),
+            resource: "srv-lab01".into(),
+            client_address: "192.0.2.7:50022".parse().unwrap(),
+        };
+        let replay = MemoryReplayStore::default();
+        let as_web = |session: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "UPDATE access_grant SET protocol = 'web'
+                     WHERE jti = (SELECT jti FROM access_session WHERE id = $1::uuid)",
+                )
+                .bind(session.to_string())
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+
+        let journal_line = |session: Uuid, kind: &str, extra: &str| {
+            format!(
+                "{{\"v\":\"web-jsonl-v1\",\"ts_ms\":1796000000123,\"session\":\"{session}\",\"kind\":\"{kind}\",\"origin\":\"https://bmc.lan.example\",\"method\":\"GET\",\"path\":\"/ui\",\"status\":200,\"bytes_in\":0,\"bytes_out\":512,\"duration_ms\":4{extra}}}\n"
+            )
+        };
+
+        // A journal of two lines, sent in pieces that cut them.
+        let opened = gateway
+            .open_ssh_session(&access, now(), &replay)
+            .await
+            .unwrap();
+        let session_id = opened.session.session_id;
+        as_web(session_id).await;
+        let file = format!(
+            "{}{}{{\"v\":\"web-jsonl-v1\",\"ts_ms\":1796000000999,\"session\":\"{session_id}\",\"kind\":\"end\",\"reason\":\"revoked\"}}\n",
+            journal_line(session_id, "request", ""),
+            journal_line(session_id, "denied", ",\"code\":\"WPX-E003\"")
+        )
+        .into_bytes();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let pumped = tokio::spawn(ostena_tunnel::recording::pump(rx, opened.recording));
+        for piece in file.chunks(9) {
+            tx.send(piece.to_vec()).await.unwrap();
+        }
+        drop(tx);
+        pumped.await.unwrap().unwrap();
+        assert_eq!(until_sealed(&pool, session_id).await, "sealed");
+        let transcripts = keys.transcripts.as_ref().unwrap();
+        let path = transcripts.path(session_id, ostena_core::transcripts::Format::WebJsonl);
+        assert!(path.to_string_lossy().ends_with(".jsonl"));
+        assert_eq!(std::fs::read(&path).unwrap(), file, "written as received");
+        let (format, events, out): (String, i64, i64) = sqlx::query_as(
+            "SELECT format, events, output_bytes FROM session_transcript
+             WHERE session_id = $1::uuid",
+        )
+        .bind(session_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((format.as_str(), events, out), ("web-jsonl", 3, 1024));
+        let seals: Vec<Vec<u8>> = sqlx::query_scalar(
+            "SELECT body FROM audit_record WHERE event = 'transcript.sealed' ORDER BY seq",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let seal = ostena_audit::Record::decode(seals.last().unwrap()).unwrap();
+        let field = |name: &str| {
+            seal.fields
+                .iter()
+                .find(|f| f.name == name)
+                .map(|f| f.value.clone())
+        };
+        assert_eq!(
+            field("format"),
+            Some(ostena_audit::Value::Text("web-jsonl".into()))
+        );
+        assert_eq!(
+            field("reason"),
+            Some(ostena_audit::Value::Text("revoked".into()))
+        );
+        assert_eq!(
+            field("sha256"),
+            Some(ostena_audit::Value::Bytes(
+                ostena_crypto::sha256::digest(&file).to_vec()
+            ))
+        );
+
+        // A line of another session: refused, sealed incomplete with the
+        // valid lines before it.
+        let opened = gateway
+            .open_ssh_session(&access, now(), &replay)
+            .await
+            .unwrap();
+        let bad_id = opened.session.session_id;
+        as_web(bad_id).await;
+        let valid = journal_line(bad_id, "request", "");
+        let bad = format!("{valid}{}", journal_line(session_id, "request", ""));
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let pumped = tokio::spawn(ostena_tunnel::recording::pump(rx, opened.recording));
+        tx.send(bad.into_bytes()).await.unwrap();
+        drop(tx);
+        assert!(pumped.await.unwrap().is_err(), "the agent sees the refusal");
+        assert_eq!(until_sealed(&pool, bad_id).await, "incomplete");
+        let refusal_code: String =
+            sqlx::query_scalar("SELECT code FROM session_transcript WHERE session_id = $1::uuid")
+                .bind(bad_id.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(refusal_code, "REC-E001");
+        let kept =
+            std::fs::read(transcripts.path(bad_id, ostena_core::transcripts::Format::WebJsonl))
+                .unwrap();
+        assert!(valid.as_bytes().starts_with(&kept), "only what was valid");
+
+        drop(gateway);
+        core.stop().await;
+        unprotect(&dir.0);
+    });
+}
+
 /// The listener certificate of the native RDP server (ADR-0028): the agent
 /// sends its listener key and names over the tunnel; the core certifies the
 /// names of the group with its listener authority, and refuses the others.

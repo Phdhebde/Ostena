@@ -17,9 +17,18 @@
 //!
 //! The cookies of the application stay in the jar of the session on the
 //! agent; the browser never sees them.
+//!
+//! The **journal** (`web-jsonl-v1`, ADR-0030): every request, relayed or
+//! refused, is one line sent to the core on the recording stream of the
+//! session, opened before the first request is served; the core writes it
+//! encrypted and seals it (ADR-0035). It fails closed, as the transcripts
+//! (ADR-0016): a journal the core does not take (stream refused or lost,
+//! more than [`JOURNAL_BUDGET`] bytes waiting) cuts the session. The
+//! last line names the end of the session.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -32,12 +41,13 @@ use ostena_session::{Claim, EndReason, SessionManager};
 use ostena_tunnel::browser::Ended;
 use ostena_tunnel::control::WebTargetParams;
 use ostena_tunnel::gateway::{Gateway, Session};
-use ostena_tunnel::{Channel, Uuid};
+use ostena_tunnel::{Channel, TunnelError, Uuid, recording};
+use ostena_webproxy::journal::{self, End};
 use ostena_webproxy::{
-    AppOrigin, Code, Denial, NoJournal, OriginSpec, Pinning, PublicSite, SessionSpec, WebSession,
-    WebTls, WebTrust,
+    AppOrigin, Code, Denial, Journal, OriginSpec, Pinning, PublicSite, SessionSpec, WebEvent,
+    WebSession, WebTls, WebTrust,
 };
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 /// Buffer of one relayed connection, each direction.
 const PIPE: usize = 64 * 1024;
@@ -45,6 +55,190 @@ const PIPE: usize = 64 * 1024;
 const MAX_HEADERS: usize = 64;
 /// Reading the head of a request.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+/// Journal bytes waiting for the core at most: beyond, the session is cut
+/// (as the transcript buffer of ADR-0016).
+const JOURNAL_BUDGET: usize = recording::BUFFER;
+/// How long the end of a session waits for its connections to close, so
+/// that their last requests are in the journal.
+const DRAIN: Duration = Duration::from_secs(2);
+
+/// The journal of one session, sent to the core on its recording stream.
+///
+/// [`Journal::record`] must not block: the lines go through an unbounded
+/// queue whose bytes are counted; past [`JOURNAL_BUDGET`] the journal
+/// fails, which ends the session.
+struct StreamJournal {
+    session: String,
+    queue: Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>,
+    queued: Arc<AtomicUsize>,
+    budget: usize,
+    failed: watch::Sender<bool>,
+}
+
+impl StreamJournal {
+    /// The journal of `session` and the queue the forwarding task reads.
+    fn new(session: Uuid, budget: usize) -> (Self, mpsc::UnboundedReceiver<Vec<u8>>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (failed, _) = watch::channel(false);
+        (
+            Self {
+                session: session.to_string(),
+                queue: Mutex::new(Some(tx)),
+                queued: Arc::default(),
+                budget,
+                failed,
+            },
+            rx,
+        )
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<mpsc::UnboundedSender<Vec<u8>>>> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Queues one line; `within_budget`: refused beyond the budget.
+    fn push(&self, mut line: Vec<u8>, within_budget: bool) {
+        line.push(b'\n');
+        let mut queue = self.lock();
+        let Some(tx) = queue.as_ref() else {
+            return;
+        };
+        let len = line.len();
+        let queued = self.queued.fetch_add(len, Ordering::AcqRel) + len;
+        if (within_budget && queued > self.budget) || tx.send(line).is_err() {
+            self.queued.fetch_sub(len, Ordering::AcqRel);
+            // Dropped: the core sees a journal without its end line.
+            *queue = None;
+            drop(queue);
+            tracing::warn!(
+                event = "web.journal_lost",
+                session = %self.session,
+                queued,
+                "journal de l'application web non pris par le core : session coupée"
+            );
+            self.failed.send_replace(true);
+        }
+    }
+
+    /// Writes the end line and closes the journal.
+    fn close(&self, end: End) {
+        let line = journal::end_line(journal::now_ms(), &self.session, end);
+        self.push(line.into_bytes(), false);
+        self.lock().take();
+    }
+
+    /// Resolves when the journal failed.
+    async fn failure(&self) {
+        let mut failed = self.failed.subscribe();
+        let _ = failed.wait_for(|f| *f).await;
+    }
+}
+
+impl Journal for StreamJournal {
+    fn record(&self, event: &WebEvent) {
+        self.push(event.to_json_line().into_bytes(), true);
+    }
+}
+
+type PumpResult = Result<Result<(), TunnelError>, tokio::task::JoinError>;
+
+/// The transcript pump of a journal (ADR-0016), in a task of its own.
+struct JournalPump(tokio::task::JoinHandle<Result<(), TunnelError>>);
+
+impl JournalPump {
+    /// Opens the recording stream of `session` and starts its journal.
+    async fn start(
+        gateway: &OnceLock<Gateway>,
+        session: Uuid,
+    ) -> Result<(Arc<StreamJournal>, Self), Ended> {
+        let Some(gateway) = gateway.get() else {
+            return Err(ended("pas de lien avec le core"));
+        };
+        let stream = gateway.open_recording(session).await.map_err(|e| {
+            tracing::warn!(
+                event = "web.journal_lost",
+                cause = %e.code(),
+                session = %session,
+                "flux du journal impossible à ouvrir : {e}"
+            );
+            ended("journal impossible")
+        })?;
+        let (journal, lines) = StreamJournal::new(session, JOURNAL_BUDGET);
+        let journal = Arc::new(journal);
+        let (to_pump, pieces) = mpsc::channel(recording::QUEUE);
+        tokio::spawn(forward(lines, journal.queued.clone(), to_pump));
+        // Without grace: the browser streams go through the same tunnel
+        // connection, and do not survive its loss either.
+        let pump = tokio::spawn(recording::run(
+            pieces,
+            stream,
+            recording::Options::default(),
+        ));
+        Ok((journal, Self(pump)))
+    }
+
+    /// Waits for the pump (`pumped` if it already returned): every byte
+    /// acknowledged by the core, or the loss, logged.
+    async fn finish(self, pumped: Option<PumpResult>, session: Uuid) {
+        let pumped = match pumped {
+            Some(result) => result,
+            None => self.0.await,
+        };
+        let lost = match pumped {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(e),
+            Err(_) => Some(TunnelError::ConnectionLost(
+                "pompe du journal arrêtée".into(),
+            )),
+        };
+        if let Some(e) = lost {
+            tracing::warn!(
+                event = "web.journal_lost",
+                session = %session,
+                code = e.code(),
+                "journal de l'application web incomplet : {e}"
+            );
+        }
+    }
+}
+
+/// Moves the queued lines to the transcript pump, waiting for room.
+async fn forward(
+    mut lines: mpsc::UnboundedReceiver<Vec<u8>>,
+    queued: Arc<AtomicUsize>,
+    to: mpsc::Sender<Vec<u8>>,
+) {
+    while let Some(line) = lines.recv().await {
+        let len = line.len();
+        if to.send(line).await.is_err() {
+            return;
+        }
+        queued.fetch_sub(len, Ordering::AcqRel);
+    }
+}
+
+/// The end of a session as the core is told it.
+fn end_text(reason: EndReason) -> &'static str {
+    match reason {
+        EndReason::Closed => "session fermée par le core",
+        EndReason::Revoked => "session révoquée",
+        EndReason::Expired => "durée maximale atteinte",
+        EndReason::Idle => "inactivité",
+        EndReason::Shutdown => "arrêt de l'agent",
+        EndReason::Error => "erreur",
+    }
+}
+
+/// The end of a session as its journal says it.
+fn journal_end(reason: EndReason) -> End {
+    match reason {
+        EndReason::Closed => End::Closed,
+        EndReason::Revoked => End::Revoked,
+        EndReason::Expired | EndReason::Idle => End::Expired,
+        EndReason::Shutdown => End::Shutdown,
+        EndReason::Error => End::Error,
+    }
+}
 
 /// The scope control of the gateway group: the local ceiling and the
 /// policy pushed by the core, both (as for every driver).
@@ -70,11 +264,13 @@ impl Pinning for GatewayPinning {
 
 type Engine = WebSession<GatewayPinning>;
 
-/// One open web session: its engine, its traffic mark and its end.
+/// One open web session: its engine, its traffic mark, its end, and the
+/// mark its connections hold while they run.
 struct Open {
     engine: Arc<Engine>,
     activity: ostena_session::Activity,
     ended: watch::Receiver<bool>,
+    live: mpsc::Sender<()>,
 }
 
 /// The web applications of this agent.
@@ -193,28 +389,27 @@ impl WebApps {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Runs the web session `session` as long as its lifeline `channel`.
-    pub(crate) async fn run(&self, session: Session, channel: Channel) -> Ended {
+    /// The parameters of the core and the description of the session for
+    /// the engine.
+    fn prepare(&self, session: &Session) -> Result<(WebTargetParams, SessionSpec), Ended> {
         let session_id = session.session_id;
         let Some(params) = session
             .web
             .clone()
             .and_then(|v| serde_json::from_value::<WebTargetParams>(v).ok())
         else {
-            return ended("paramètres web absents de la réponse du core");
+            return Err(ended("paramètres web absents de la réponse du core"));
         };
-        let spec = match spec_of(
+        let spec = spec_of(
             session_id,
             &params,
             session.grant.claims.rights,
             self.anchors.as_ref(),
-        ) {
-            Ok(spec) => spec,
-            Err(e) => {
-                tracing::warn!(event = "web.session_refused", session = %session_id, "{e}");
-                return ended(format!("application web refusée : {e}"));
-            }
-        };
+        )
+        .map_err(|e| {
+            tracing::warn!(event = "web.session_refused", session = %session_id, "{e}");
+            ended(format!("application web refusée : {e}"))
+        })?;
         if params.tls12 {
             // Accepted deviation (ADR-0030, section 6), per application.
             tracing::warn!(
@@ -224,14 +419,30 @@ impl WebApps {
                 "TLS 1.2 admis pour cette application web (écart accepté)"
             );
         }
+        Ok((params, spec))
+    }
+
+    /// Runs the web session `session` as long as its lifeline `channel`.
+    pub(crate) async fn run(&self, session: Session, channel: Channel) -> Ended {
+        let session_id = session.session_id;
+        let (params, spec) = match self.prepare(&session) {
+            Ok(prepared) => prepared,
+            Err(e) => return e,
+        };
+        // The journal stream first: no request is served unrecorded.
+        let (journal, mut pump) = match JournalPump::start(&self.gateway, session_id).await {
+            Ok(started) => started,
+            Err(e) => return e,
+        };
         let engine = match WebSession::new(
             spec,
             Arc::new(GatewayPinning(self.gateway.clone())),
-            Arc::new(NoJournal),
+            journal.clone(),
         ) {
             Ok(engine) => Arc::new(engine),
             Err(e) => {
                 tracing::warn!(event = "web.session_refused", session = %session_id, "{e}");
+                journal.close(End::Error);
                 return ended(format!("application web refusée : {e}"));
             }
         };
@@ -253,16 +464,19 @@ impl WebApps {
                     session = %session_id,
                     "limite des sessions de l'agent atteinte : {e}"
                 );
+                journal.close(End::Error);
                 return ended(format!("limite atteinte ({})", e.code()));
             }
         };
         let (end, ended_rx) = watch::channel(false);
+        let (live, mut drained) = mpsc::channel(1);
         self.lock().insert(
             session_id,
             Open {
                 engine,
                 activity: managed.activity(),
                 ended: ended_rx,
+                live,
             },
         );
         tracing::info!(
@@ -275,6 +489,7 @@ impl WebApps {
             mut send, mut recv, ..
         } = channel;
         let mut buf = [0u8; 64];
+        let mut pumped = None;
         let reason = tokio::select! {
             reason = managed.ended() => reason,
             () = async {
@@ -282,30 +497,37 @@ impl WebApps {
                 // of the session.
                 while let Ok(Some(_)) = recv.read(&mut buf).await {}
             } => EndReason::Closed,
+            () = journal.failure() => EndReason::Error,
+            result = &mut pump.0 => {
+                pumped = Some(result);
+                EndReason::Error
+            }
         };
         let _ = end.send(true);
         self.lock().remove(&session_id);
+        // The connections close (their last requests are journaled as their
+        // bodies drop), within a bound.
+        let _ = tokio::time::timeout(DRAIN, drained.recv()).await;
+        journal.close(journal_end(reason));
         let _ = send.finish();
         managed.finish(reason);
-        ended(match reason {
-            EndReason::Closed => "session fermée par le core",
-            EndReason::Revoked => "session révoquée",
-            EndReason::Expired => "durée maximale atteinte",
-            EndReason::Idle => "inactivité",
-            EndReason::Shutdown => "arrêt de l'agent",
-            EndReason::Error => "erreur",
-        })
+        pump.finish(pumped, session_id).await;
+        ended(end_text(reason))
     }
 
     /// Serves the requests of one connection of the browser, relayed by the
     /// core on `channel`, for the web session `session`; an unknown session
     /// has its stream reset.
     pub(crate) fn attach(&self, session: Uuid, channel: Channel) {
-        let found = self
-            .lock()
-            .get(&session)
-            .map(|o| (o.engine.clone(), o.activity.clone(), o.ended.clone()));
-        let Some((engine, activity, mut ended)) = found else {
+        let found = self.lock().get(&session).map(|o| {
+            (
+                o.engine.clone(),
+                o.activity.clone(),
+                o.ended.clone(),
+                o.live.clone(),
+            )
+        });
+        let Some((engine, activity, mut ended, live)) = found else {
             tracing::warn!(event = "web.stream_refused", session = %session, "session web inconnue");
             channel.refuse();
             return;
@@ -333,6 +555,7 @@ impl WebApps {
                 _ = connection => {}
                 _ = ended.wait_for(|e| *e) => {}
             }
+            drop(live);
         });
     }
 }
@@ -379,6 +602,69 @@ mod tests {
             spec_of(id, &tls12, all, None).unwrap().origins[0].tls,
             WebTls::AllowTls12
         );
+    }
+
+    fn event(path: &str) -> WebEvent {
+        WebEvent {
+            ts_ms: 1,
+            session: Uuid::from_bytes([1; 16]).to_string(),
+            kind: journal::Kind::Request,
+            origin: "https://bmc.example".into(),
+            method: "GET".into(),
+            path: path.into(),
+            status: 200,
+            bytes_in: 0,
+            bytes_out: 10,
+            duration_ms: 1,
+            code: None,
+            scope_code: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_journal_ends_with_its_end_line() {
+        let id = Uuid::from_bytes([1; 16]);
+        let (journal, mut lines) = StreamJournal::new(id, JOURNAL_BUDGET);
+        journal.record(&event("/a"));
+        journal.close(End::Revoked);
+        journal.record(&event("/late"));
+        let mut stream = Vec::new();
+        while let Some(line) = lines.recv().await {
+            stream.extend_from_slice(&line);
+        }
+        let mut reader = ostena_recorder::web::JournalReader::new(
+            ostena_recorder::web::Limits::default(),
+            &id.to_string(),
+        );
+        reader.feed(&stream);
+        let mut count = 0;
+        while reader.next_line().unwrap().is_some() {
+            count += 1;
+        }
+        reader.finish().unwrap();
+        assert_eq!(count, 2, "nothing after the end line");
+        assert_eq!(reader.end(), Some(ostena_recorder::EndReason::Revoked));
+        assert!(!*journal.failed.borrow());
+    }
+
+    #[tokio::test]
+    async fn a_journal_beyond_its_budget_fails_closed() {
+        let id = Uuid::from_bytes([1; 16]);
+        let (journal, mut lines) = StreamJournal::new(id, 400);
+        journal.record(&event("/a"));
+        assert!(!*journal.failed.borrow());
+        journal.record(&event(&"/b".repeat(200)));
+        tokio::time::timeout(Duration::from_secs(1), journal.failure())
+            .await
+            .unwrap();
+        // The end line no longer goes: the core sees a cut journal.
+        journal.close(End::Closed);
+        let mut count = 0;
+        while lines.recv().await.is_some() {
+            count += 1;
+        }
+        assert_eq!(count, 1);
+        assert_eq!(journal_end(EndReason::Idle), End::Expired);
     }
 
     #[test]

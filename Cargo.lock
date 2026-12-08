@@ -2493,6 +2493,7 @@ dependencies = [
  "hyper-util",
  "ostena-common",
  "ostena-crypto",
+ "ostena-recorder",
  "ostena-scope",
  "proptest",
  "serde_json",
