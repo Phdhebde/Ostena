@@ -424,6 +424,7 @@ async fn write_server_seed_corpus() {
             label: "seed".into(),
             graphics,
             clipboard: false,
+            drives: false,
         };
         let established =
             tokio::time::timeout(Duration::from_secs(20), establish(target.addr, params))
@@ -550,6 +551,7 @@ async fn write_seed_corpus() {
             label: "seed".into(),
             graphics: false,
             clipboard: false,
+            drives: false,
         };
         let established =
             tokio::time::timeout(Duration::from_secs(20), establish(target.addr, params))
@@ -610,4 +612,197 @@ async fn write_seed_corpus() {
             write("rdp_session", format!("{scenario}-stream"), &input);
         }
     }
+}
+
+#[test]
+fn replay_rdp_server_rdpdr_corpus() {
+    replay("rdp_server_rdpdr", ostena_rdp::fuzz::server_rdpdr);
+}
+
+#[test]
+fn replay_rdp_server_cliprdr_corpus() {
+    replay("rdp_server_cliprdr", ostena_rdp::fuzz::server_cliprdr);
+}
+
+/// Messages prefixed by their length on two bytes.
+fn length_prefixed(messages: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for m in messages {
+        out.extend_from_slice(&u16::try_from(m.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(m);
+    }
+    out
+}
+
+/// The drive seed (`rdp_server_rdpdr`, side byte first: 0 the target, 1 the
+/// client): an open, a read and its data, a write, a query answered by a
+/// truncated error, a close; the first byte asks for file-download.
+fn drive_seed(write: bool) -> Vec<u8> {
+    use ostena_rdp::rdpdr::{major, packet};
+    use support::{rdpdr_pdu, rdpdr_request};
+    let side = |side: u8, message: Vec<u8>| {
+        let mut out = vec![side | if write { 0x80 } else { 0 }];
+        out.extend_from_slice(&message);
+        out
+    };
+    let response = |completion: u32, status: u32, tail: &[u8]| {
+        let mut b = Vec::new();
+        for v in [1u32, completion, status] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(tail);
+        rdpdr_pdu(packet::DEVICE_IOCOMPLETION, &b)
+    };
+    let path: Vec<u8> = "\\a.txt"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut create = 0x8000_0000u32.to_le_bytes().to_vec();
+    create.extend_from_slice(&[0; 16]);
+    create.extend_from_slice(&1u32.to_le_bytes());
+    create.extend_from_slice(&0u32.to_le_bytes());
+    create.extend_from_slice(&u32::try_from(path.len()).unwrap().to_le_bytes());
+    create.extend_from_slice(&path);
+    let mut read = 16u32.to_le_bytes().to_vec();
+    read.extend_from_slice(&[0; 28]);
+    let mut write_body = 3u32.to_le_bytes().to_vec();
+    write_body.extend_from_slice(&[0; 28]);
+    write_body.extend_from_slice(b"abc");
+    let mut data = 4u32.to_le_bytes().to_vec();
+    data.extend_from_slice(b"data");
+    length_prefixed(&[
+        side(
+            0,
+            rdpdr_pdu(packet::SERVER_ANNOUNCE, &[1, 0, 12, 0, 1, 0, 0, 0]),
+        ),
+        side(
+            1,
+            rdpdr_pdu(packet::CLIENTID_CONFIRM, &[1, 0, 12, 0, 1, 0, 0, 0]),
+        ),
+        side(0, rdpdr_request(1, 0, 1, major::CREATE, &create)),
+        side(1, response(1, 0, &[5, 0, 0, 0, 0])),
+        side(0, rdpdr_request(1, 5, 2, major::READ, &read)),
+        side(1, response(2, 0, &data)),
+        side(0, rdpdr_request(1, 5, 3, major::WRITE, &write_body)),
+        side(1, response(3, 0, &[3, 0, 0, 0, 0])),
+        side(
+            0,
+            rdpdr_request(1, 5, 4, major::QUERY_INFORMATION, &[0; 32]),
+        ),
+        side(1, response(4, 0xC000_0022, &[])),
+        side(0, rdpdr_request(1, 5, 5, major::DEVICE_CONTROL, &[0; 32])),
+        side(0, rdpdr_request(1, 5, 6, major::CLOSE, &[0; 32])),
+        side(1, response(6, 0, &[0; 4])),
+    ])
+}
+
+/// The native clipboard seed (`rdp_server_cliprdr`): the capabilities and
+/// a copy of the client, its text, a paste of the client, a file stream
+/// request.
+fn native_clipboard_seed() -> Vec<u8> {
+    use ironrdp_cliprdr::pdu::{
+        Capabilities, ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags,
+        ClipboardPdu, ClipboardProtocolVersion, FileContentsFlags, FileContentsRequest,
+        FormatDataRequest, FormatDataResponse, FormatList,
+    };
+    use ironrdp_core::encode_vec;
+    let pdus = [
+        ClipboardPdu::Capabilities(Capabilities::new(
+            ClipboardProtocolVersion::V2,
+            ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES,
+        )),
+        ClipboardPdu::FormatList(
+            FormatList::new_unicode(
+                &[ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)],
+                true,
+            )
+            .unwrap(),
+        ),
+        ClipboardPdu::FormatDataResponse(FormatDataResponse::new_data(
+            ostena_rdp::cliprdr::encode_unicode_text("copied"),
+        )),
+        ClipboardPdu::FormatDataRequest(FormatDataRequest {
+            format: ClipboardFormatId::CF_UNICODETEXT,
+        }),
+        ClipboardPdu::FileContentsRequest(FileContentsRequest {
+            stream_id: 1,
+            index: 0,
+            flags: FileContentsFlags::RANGE,
+            position: 0,
+            requested_size: 8,
+            data_id: None,
+        }),
+    ];
+    length_prefixed(
+        &pdus
+            .iter()
+            .map(|p| encode_vec(p).unwrap())
+            .collect::<Vec<_>>(),
+    )
+}
+
+#[test]
+#[ignore = "writes files; run on demand"]
+fn write_native_channel_seeds() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus");
+    std::fs::create_dir_all(dir.join("rdp_server_rdpdr")).unwrap();
+    std::fs::write(
+        dir.join("rdp_server_rdpdr/seed-read-only"),
+        drive_seed(false),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("rdp_server_rdpdr/seed-read-write"),
+        drive_seed(true),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("rdp_server_cliprdr")).unwrap();
+    std::fs::write(
+        dir.join("rdp_server_cliprdr/seed-copy-paste"),
+        native_clipboard_seed(),
+    )
+    .unwrap();
+}
+
+/// The drive seeds reach the policy: the filter forwards the read, refuses
+/// the device control, completes the truncated error.
+#[test]
+fn drive_seed_reaches_the_policy() {
+    use ostena_grant::Rights;
+    use ostena_rdp::server::drive::{DriveFilter, DriveOut, DrivePolicy};
+    let seed = drive_seed(false);
+    let mut filter = DriveFilter::new(
+        DrivePolicy::new(Rights::DRIVE_REDIRECTION.with(Rights::FILE_UPLOAD)).unwrap(),
+        "seed",
+    );
+    // The drive announced, as the fuzz target does.
+    let mut list = 1u32.to_le_bytes().to_vec();
+    list.extend_from_slice(&ostena_rdp::rdpdr::device_type::FILESYSTEM.to_le_bytes());
+    list.extend_from_slice(&1u32.to_le_bytes());
+    list.extend_from_slice(b"C\0\0\0\0\0\0\0");
+    list.extend_from_slice(&0u32.to_le_bytes());
+    let mut out = DriveOut::default();
+    filter
+        .from_client(
+            &support::rdpdr_pdu(ostena_rdp::rdpdr::packet::DEVICELIST_ANNOUNCE, &list),
+            &mut out,
+        )
+        .unwrap();
+    let mut rest = seed.as_slice();
+    while rest.len() >= 2 {
+        let len = usize::from(u16::from_le_bytes([rest[0], rest[1]]));
+        let (side, body) = rest[2..2 + len].split_first().unwrap();
+        rest = &rest[2 + len..];
+        if side & 1 == 0 {
+            filter.from_target(body, &mut out).unwrap();
+        } else {
+            filter.from_client(body, &mut out).unwrap();
+        }
+    }
+    let counters = filter.counters();
+    assert_eq!(counters.bytes_read, 4);
+    assert_eq!(counters.completed, 1);
+    // The write (no file-download) and the device control.
+    assert_eq!(counters.refused, 2);
 }
