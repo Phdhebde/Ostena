@@ -146,6 +146,7 @@ fn client(server: &Server, user: &str, grant: &str, restricted_admin: bool) -> C
         label: "native".into(),
         graphics: false,
         clipboard: false,
+        drives: false,
     }
 }
 

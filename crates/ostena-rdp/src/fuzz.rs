@@ -202,6 +202,19 @@ pub fn server_relay(data: &[u8]) {
     crate::server::relay::fuzz_relay(data);
 }
 
+/// Native server: the drive redirection filter (`rdpdr`), messages of the
+/// target and of the client through the policy of the grant, see
+/// [`crate::server::drive::fuzz_drive`].
+pub fn server_rdpdr(data: &[u8]) {
+    crate::server::drive::fuzz_drive(data);
+}
+
+/// Native server: the clipboard server of the client (`cliprdr`), see
+/// [`crate::server::clip::fuzz_clipboard`].
+pub fn server_cliprdr(data: &[u8]) {
+    crate::server::clip::fuzz_clipboard(data);
+}
+
 /// Native server: CredSSP on the server side. Each `TSRequest` of the
 /// client (DER, its length in its header) goes through the checks of the
 /// server (version, name of the `AUTHENTICATE_MESSAGE`) and `CredSspServer`

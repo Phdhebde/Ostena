@@ -190,6 +190,10 @@ fn check_session(session: &Session, login: &DirectLogin) -> Result<(), RdpError>
 impl GrantCheck for Check {
     type Verified = Session;
 
+    fn rights(&self, verified: &Session) -> ostena_grant::Rights {
+        verified.grant.claims.rights
+    }
+
     fn verify<'a>(
         &'a self,
         login: &'a DirectLogin,

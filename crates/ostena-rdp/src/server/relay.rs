@@ -25,9 +25,18 @@
 //!      requests are ignored and counted; a shutdown request or an MCS
 //!      disconnection ends the session.
 //!
-//! No other channel is served here: the clipboard and the drives come with
-//! PR 8c, and a static channel the client joined but that the agent does
-//! not serve is ignored.
+//! 4. The channels the grant allows (ADR-0028 section 4), joined with the
+//!    client only then ([`super::accept::declare_granted`]) and served once
+//!    [`NativeClient::serve_channels`] found them on both sides:
+//!    - the clipboard (`cliprdr`): the agent is the clipboard server of the
+//!      client ([`super::clip`]) and hands text to the clipboard of the
+//!      target, which applies the policy of the portal;
+//!    - the drives (`rdpdr`): every message filtered by
+//!      [`super::drive::DriveFilter`], the session loop only reassembling
+//!      and chunking them on the side of the target.
+//!
+//! A static channel the client joined but that the agent does not serve is
+//! ignored.
 
 use std::time::{Duration, Instant};
 
@@ -46,9 +55,14 @@ use ironrdp_pdu::{Action, find_size};
 use ostena_frame::{DecoderCapabilities, GraphicsAck, GraphicsKind};
 use tokio::sync::mpsc;
 
+use ostena_common::secret::SecretString;
+
+use super::clip::{NativeClipOut, NativeClipboard};
+use super::drive::{DriveCounters, DriveFilter, DriveOut, DrivePolicy};
 use super::dvc::{ClientEvent, ServerDvc};
 use super::output::POINTER_CACHE;
 use crate::channels::{DRDYNVC, StaticChannels, encode_static_indication};
+use crate::cliprdr::{self, ClipboardPolicy};
 use crate::driver::NativeGraphics;
 use crate::egfx::Egfx;
 use crate::error::RdpError;
@@ -145,6 +159,10 @@ pub struct NativeClient {
     pointer_cache: u16,
     width: u16,
     height: u16,
+    /// The clipboard server and the identifier of `cliprdr` on the client.
+    clipboard: Option<(u16, NativeClipboard)>,
+    /// The drive filter and the identifier of `rdpdr` on the client.
+    drives: Option<(u16, DriveFilter)>,
 }
 
 impl std::fmt::Debug for NativeClient {
@@ -153,6 +171,8 @@ impl std::fmt::Debug for NativeClient {
             .field("drdynvc", &self.drdynvc)
             .field("profile", &self.profile)
             .field("pointer_cache", &self.pointer_cache)
+            .field("clipboard", &self.clipboard.is_some())
+            .field("drives", &self.drives.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -166,6 +186,33 @@ pub struct RelayLink {
     pub acks: mpsc::Sender<GraphicsAck>,
     /// Fast-path inputs of the client, encoded again, for the target.
     pub inputs: mpsc::Sender<Vec<u8>>,
+    /// The clipboard texts, when served.
+    pub clipboard: Option<NativeClipLink>,
+    /// The `rdpdr` messages, when the drives are served.
+    pub drives: Option<NativeDriveLink>,
+}
+
+/// The clipboard texts between the relay and the session loop.
+pub struct NativeClipLink {
+    /// Text the client copied, for the clipboard of the target.
+    pub to_target: mpsc::Sender<SecretString>,
+    /// Text the clipboard of the target fetched, for the client.
+    pub from_target: mpsc::Receiver<SecretString>,
+}
+
+impl std::fmt::Debug for NativeClipLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeClipLink").finish_non_exhaustive()
+    }
+}
+
+/// The `rdpdr` messages between the relay and the session loop.
+#[derive(Debug)]
+pub struct NativeDriveLink {
+    /// Messages filtered, for the target.
+    pub to_target: mpsc::Sender<Vec<u8>>,
+    /// Messages of the target, to filter.
+    pub from_target: mpsc::Receiver<Vec<u8>>,
 }
 
 /// Why a relay ended.
@@ -198,6 +245,8 @@ pub struct RelayEnd {
     /// Added latency, in microseconds, of the messages relayed: from the
     /// complete message on the agent to its write to the client (p99).
     pub latency_p99_us: u64,
+    /// What the drive filter counted.
+    pub drives: DriveCounters,
 }
 
 fn refused(m: impl std::fmt::Display) -> RdpError {
@@ -329,6 +378,8 @@ impl NativeClient {
             pointer_cache: pointer_cache(result),
             width,
             height,
+            clipboard: None,
+            drives: None,
         };
         async move {
             if client.drdynvc.is_some() {
@@ -338,6 +389,31 @@ impl NativeClient {
             }
             Ok(client)
         }
+    }
+
+    /// Serves the channels the grant allows and the client joined: the
+    /// clipboard under `clipboard`, the drives under `drives`; the target
+    /// session is then asked for the same channels. Returns whether each
+    /// one is served.
+    pub fn serve_channels(
+        &mut self,
+        clipboard: ClipboardPolicy,
+        drives: Option<DrivePolicy>,
+        label: &str,
+    ) -> (bool, bool) {
+        self.clipboard = clipboard
+            .any()
+            .then(|| self.channels.id_of(cliprdr::CHANNEL))
+            .flatten()
+            .map(|id| (id, NativeClipboard::new(clipboard, label)));
+        self.drives = drives
+            .and_then(|policy| {
+                self.channels
+                    .id_of(crate::rdpdr::CHANNEL)
+                    .map(|id| (id, policy))
+            })
+            .map(|(id, policy)| (id, DriveFilter::new(policy, label)));
+        (self.clipboard.is_some(), self.drives.is_some())
     }
 
     /// The desktop size the client asked for.
@@ -442,8 +518,12 @@ impl NativeClient {
     pub async fn relay(mut self, mut link: RelayLink) -> RelayEnd {
         let mut end = RelayEnd::empty();
         let mut latency = Latency::default();
+        let started = self.start_clipboard().await;
         let result: Result<RelayCause, RdpError> = loop {
-            match self.drain(&link, &mut end).await {
+            if let Err(e) = &started {
+                break Err(e.clone());
+            }
+            match self.drain(&mut link, &mut end).await {
                 Ok(Some(cause)) => break Ok(cause),
                 Ok(None) => {}
                 Err(e) => break Err(e),
@@ -462,6 +542,26 @@ impl NativeClient {
                         Err(e) => break Err(e),
                     }
                 }
+                text = next_of(link.clipboard.as_mut().map(|c| &mut c.from_target)) => {
+                    let Some(text) = text else {
+                        link.clipboard = None;
+                        continue;
+                    };
+                    if let Err(e) = self.clipboard_from_target(text).await {
+                        break Err(e);
+                    }
+                }
+                message = next_of(link.drives.as_mut().map(|d| &mut d.from_target)) => {
+                    // The session no longer passes the drives (the target
+                    // did not join `rdpdr`): the session goes on without.
+                    let Some(message) = message else {
+                        link.drives = None;
+                        continue;
+                    };
+                    if let Err(e) = self.drive_message(&message, false, &mut link).await {
+                        break Err(e);
+                    }
+                }
                 filled = self.transport.fill() => {
                     if let Err(e) = filled {
                         break match e {
@@ -472,6 +572,10 @@ impl NativeClient {
                 }
             }
         };
+        if let Some((_, drives)) = self.drives.as_mut() {
+            drives.finish();
+            end.drives = drives.counters();
+        }
         end.latency_p99_us = latency.p99();
         match result {
             Ok(cause) => end.cause = cause,
@@ -490,6 +594,94 @@ impl NativeClient {
         }
         self.transport.close().await;
         end
+    }
+
+    /// Writes `message` on the static channel `channel` of the client.
+    async fn send_static(&mut self, channel: u16, message: &[u8]) -> Result<(), RdpError> {
+        let frame = encode_static_indication(self.user, channel, message)?;
+        self.transport.write_all(&frame).await
+    }
+
+    /// The capabilities and Monitor Ready of the clipboard server.
+    async fn start_clipboard(&mut self) -> Result<(), RdpError> {
+        let Some((id, clipboard)) = self.clipboard.as_ref() else {
+            return Ok(());
+        };
+        let (id, start) = (*id, clipboard.start()?);
+        for pdu in start {
+            self.send_static(id, &pdu).await?;
+        }
+        Ok(())
+    }
+
+    /// Offers the text the clipboard of the target fetched to the client.
+    async fn clipboard_from_target(&mut self, text: SecretString) -> Result<(), RdpError> {
+        let Some((id, clipboard)) = self.clipboard.as_mut() else {
+            return Ok(());
+        };
+        let id = *id;
+        let mut out = NativeClipOut::default();
+        clipboard.from_target(text, &mut out)?;
+        for pdu in out.to_client {
+            self.send_static(id, &pdu).await?;
+        }
+        Ok(())
+    }
+
+    /// A message of the clipboard of the client.
+    async fn clipboard_message(
+        &mut self,
+        message: &[u8],
+        link: &RelayLink,
+    ) -> Result<(), RdpError> {
+        let Some((id, clipboard)) = self.clipboard.as_mut() else {
+            return Ok(());
+        };
+        let id = *id;
+        let mut out = NativeClipOut::default();
+        clipboard.process(message, &mut out)?;
+        for pdu in out.to_client {
+            self.send_static(id, &pdu).await?;
+        }
+        if let (Some(text), Some(clip)) = (out.to_target, link.clipboard.as_ref())
+            && clip.to_target.send(text).await.is_err()
+        {
+            tracing::debug!("presse-papiers de la cible fermé : texte du client ignoré");
+        }
+        Ok(())
+    }
+
+    /// An `rdpdr` message of the client (`from_client`) or of the target,
+    /// through the filter; the messages for the target are dropped once the
+    /// session no longer takes them.
+    async fn drive_message(
+        &mut self,
+        message: &[u8],
+        from_client: bool,
+        link: &mut RelayLink,
+    ) -> Result<(), RdpError> {
+        let Some((id, drives)) = self.drives.as_mut() else {
+            return Ok(());
+        };
+        let id = *id;
+        let mut out = DriveOut::default();
+        if from_client {
+            drives.from_client(message, &mut out)?;
+        } else {
+            drives.from_target(message, &mut out)?;
+        }
+        for message in out.to_client {
+            self.send_static(id, &message).await?;
+        }
+        for message in out.to_target {
+            let Some(drives) = link.drives.as_ref() else {
+                break;
+            };
+            if drives.to_target.send(message).await.is_err() {
+                link.drives = None;
+            }
+        }
+        Ok(())
     }
 
     /// Writes one message of the session to the client; the bytes written.
@@ -517,7 +709,7 @@ impl NativeClient {
     /// Handles every complete frame of the client pending.
     async fn drain(
         &mut self,
-        link: &RelayLink,
+        link: &mut RelayLink,
         end: &mut RelayEnd,
     ) -> Result<Option<RelayCause>, RdpError> {
         while let Some((action, frame)) = next_frame(&mut self.transport)? {
@@ -549,6 +741,20 @@ impl NativeClient {
                         && !self.graphics_message(&data, link, end).await?
                     {
                         return Ok(Some(RelayCause::SessionEnded));
+                    }
+                }
+                ClientFrame::Channel(id, chunk)
+                    if self.clipboard.as_ref().is_some_and(|(c, _)| *c == id) =>
+                {
+                    if let Some((_, message)) = self.channels.feed(id, chunk)? {
+                        self.clipboard_message(&message, link).await?;
+                    }
+                }
+                ClientFrame::Channel(id, chunk)
+                    if self.drives.as_ref().is_some_and(|(d, _)| *d == id) =>
+                {
+                    if let Some((_, message)) = self.channels.feed(id, chunk)? {
+                        self.drive_message(&message, true, link).await?;
                     }
                 }
                 ClientFrame::Channel(..) | ClientFrame::Other => end.ignored += 1,
@@ -703,7 +909,16 @@ impl RelayEnd {
             acks: 0,
             ignored: 0,
             latency_p99_us: 0,
+            drives: DriveCounters::default(),
         }
+    }
+}
+
+/// The next message of an optional receiver; never ready without one.
+async fn next_of<T>(receiver: Option<&mut mpsc::Receiver<T>>) -> Option<T> {
+    match receiver {
+        Some(r) => r.recv().await,
+        None => std::future::pending().await,
     }
 }
 

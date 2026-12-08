@@ -67,6 +67,10 @@ pub struct ConnectParams {
     /// declared (browser sessions only, ADR-0019 section 11). Without it,
     /// the target is never offered the channel.
     pub clipboard: bool,
+    /// The grant allows the drive redirection and the native client joined
+    /// `rdpdr`: the channel is declared (native sessions only, ADR-0028
+    /// section 4). Without it, the target is never offered the channel.
+    pub drives: bool,
 }
 
 impl std::fmt::Debug for ConnectParams {
@@ -78,6 +82,7 @@ impl std::fmt::Debug for ConnectParams {
             .field("label", &self.label)
             .field("graphics", &self.graphics)
             .field("clipboard", &self.clipboard)
+            .field("drives", &self.drives)
             .finish_non_exhaustive()
     }
 }
@@ -352,20 +357,24 @@ struct Observed {
     removed: u32,
 }
 
-/// Declares the static channels of a browser session: DRDYNVC, and
-/// `cliprdr` only with a clipboard function (refused by default).
+/// Declares the static channels of a session: DRDYNVC, `cliprdr` only with
+/// a clipboard function, `rdpdr` only with the drive redirection of a
+/// native client (refused by default).
 fn declare_channels(
     connector: &mut ClientConnector,
     params: &ConnectParams,
 ) -> Result<(), RdpError> {
-    if !params.graphics {
-        return Ok(());
-    }
     // One processor type for every declared channel: each instance is
     // attached under its own key (a typed attach would replace it).
-    let mut names = vec![DRDYNVC];
+    let mut names = Vec::new();
+    if params.graphics {
+        names.push(DRDYNVC);
+    }
     if params.clipboard {
         names.push(crate::cliprdr::CHANNEL);
+    }
+    if params.drives {
+        names.push(crate::rdpdr::CHANNEL);
     }
     for name in names {
         if !connector.attach_dynamic_static_channel(Declared::new(name)?) {
