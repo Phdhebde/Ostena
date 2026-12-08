@@ -183,14 +183,14 @@ pub enum Code {
     /// Agent: invalid `[agent.vnc_native]` (address, name, bound, no
     /// `[agent.vnc]`, address of the native RDP listener).
     AgentVncNative,
-    /// Agent: native VNC listener while the VNC sessions are not recorded
-    /// yet (ADR-0029, section 10).
-    VncNativeUnrecorded,
+    // `CFG-P036` (native VNC listener while the VNC sessions were not
+    // recorded) is retired since the screen is recorded (ADR-0029,
+    // section 10): never reused.
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 62] = [
+    pub const ALL: [Self; 61] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -252,7 +252,6 @@ impl Code {
         Self::RecordingsInClear,
         Self::AgentVnc,
         Self::AgentVncNative,
-        Self::VncNativeUnrecorded,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -319,7 +318,6 @@ impl Code {
             Self::RecordingsInClear => "CFG-P035",
             Self::AgentVnc => "CFG-V025",
             Self::AgentVncNative => "CFG-V026",
-            Self::VncNativeUnrecorded => "CFG-P036",
         }
     }
 
@@ -359,7 +357,6 @@ impl Code {
                 | Self::NativeTls12
                 | Self::RdpNativeDirect
                 | Self::RecordingsInClear
-                | Self::VncNativeUnrecorded
         )
     }
 }

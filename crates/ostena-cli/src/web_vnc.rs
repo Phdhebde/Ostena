@@ -14,10 +14,10 @@
 //!   The core cuts the browser stream of a revoked login session itself.
 //! - The clipboard follows the functions of the grant (none yet in the
 //!   rights model: refused, `vnc.clipboard_refused`).
-//! - **Production**: refused while the screen is not recorded (PR 6d):
-//!   `[agent.vnc]` in production serves no VNC desktop to the portal
-//!   (`agent.vnc_web_disabled`), the browser session is refused
-//!   (`GTW-E006`).
+//! - Every session is recorded (ADR-0029, section 10,
+//!   [`crate::vnc_recording`]): the recording stream is opened before the
+//!   target is joined; a recording refused or lost ends the session
+//!   (`RFB-E016`).
 //! - Events: `vnc.web_session_opened` (security of the target, size of the
 //!   screen) and `vnc.web_session_closed` (reason, cause, updates, inputs,
 //!   bytes, latency, duration) in the journal; the core writes
@@ -40,6 +40,7 @@ use ostena_tunnel::gateway::{Gateway, Session};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::native_vnc::{Secrets, end_reason, secrets, target_params};
+use crate::vnc_recording::{LOST, VncRecording};
 
 /// Buffer between the tunnel stream and the bridge.
 const PIPE: usize = 256 * 1024;
@@ -62,8 +63,7 @@ struct Shared {
 pub(crate) struct WebVnc(Arc<Shared>);
 
 /// Starts the VNC desktops of the portal when `[agent.vnc]` is
-/// configured, their sessions in `sessions`; `None` without it, or in
-/// production while the screen is not recorded.
+/// configured, their sessions in `sessions`; `None` without it.
 ///
 /// # Errors
 ///
@@ -77,14 +77,6 @@ pub(crate) fn start(
     let Some(vnc) = &agent.vnc else {
         return Ok(None);
     };
-    if mode == Mode::Production {
-        tracing::warn!(
-            event = "agent.vnc_web_disabled",
-            code = "RFB-E009",
-            "bureaux VNC du portail non servis en production tant que l'écran n'est pas enregistré"
-        );
-        return Ok(None);
-    }
     let failed = |e: String| format!("[{}] {e}", crate::native_vnc::NATIVE_UNUSABLE);
     let anchors = match &vnc.pki_ca_bundle {
         None => None,
@@ -220,19 +212,38 @@ impl WebVnc {
                 return ended(format!("limite atteinte ({})", e.code()), 0);
             }
         };
-        if s.gateway.get().is_none() {
+        let Some(gateway) = s.gateway.get() else {
             managed.finish(EndReason::Error);
             return ended("pas de lien avec le core", 0);
-        }
+        };
+        // The recording first: without it, nothing reaches the target.
+        let mut recording = match VncRecording::open(gateway, session_id).await {
+            Ok(recording) => recording,
+            Err(e) => {
+                tracing::warn!(event = "vnc.web_refused", code = LOST, session = %session_id, "{e}");
+                managed.finish(EndReason::Error);
+                return ended(e, 0);
+            }
+        };
         let (bridge_side, inbound, outbound) = pipe(channel);
         let (reader, writer) = tokio::io::split(bridge_side);
-        let bridge =
-            Bridge::new(reader, writer).with_clipboard(clipboard_of(session.grant.claims.rights));
+        let bridge = Bridge::new(reader, writer)
+            .with_clipboard(clipboard_of(session.grant.claims.rights))
+            .with_recording(recording.screen());
         let (reason, end, bytes) = self
-            .session(bridge, &session, &params, target, &mut managed)
+            .session(
+                bridge,
+                &session,
+                &params,
+                target,
+                (&mut managed, &mut recording),
+            )
             .await;
         inbound.abort();
         let _ = outbound.await;
+        // Before the session leaves the manager: a stop of the agent waits
+        // for the recording before closing the link.
+        recording.end(session_id, end).await;
         managed.finish(end);
         tracing::info!(
             event = "vnc.web_session_closed",
@@ -253,7 +264,7 @@ impl WebVnc {
         session: &Session,
         params: &VncTargetParams,
         target: ostena_rfb::TargetParams,
-        managed: &mut ostena_session::Session,
+        (managed, recording): (&mut ostena_session::Session, &mut VncRecording),
     ) -> (String, EndReason, u64)
     where
         R: tokio::io::AsyncRead + Unpin + Send,
@@ -264,6 +275,10 @@ impl WebVnc {
         if let Err(e) = bridge.negotiate().await {
             tracing::warn!(event = "vnc.web_refused", code = e.code(), session = %session_id, "{e}");
             return (e.to_string(), EndReason::Error, 0);
+        }
+        if let Err(e) = recording.refused().await {
+            tracing::warn!(event = "vnc.web_refused", code = LOST, session = %session_id, "{e}");
+            return (e, EndReason::Error, 0);
         }
         let connected = tokio::select! {
             connected = ostena_session::Driver::connect(
@@ -306,6 +321,10 @@ impl WebVnc {
                 }
             }
             reason = managed.ended() => (format!("coupée ({})", reason.as_str()), reason, 0),
+            e = recording.lost() => {
+                tracing::warn!(event = "vnc.web_bridge_ended", code = LOST, session = %session_id, "{e} : session coupée");
+                (e, EndReason::Error, 0)
+            }
         };
         vnc.shutdown().await;
         (reason, end, bytes)
