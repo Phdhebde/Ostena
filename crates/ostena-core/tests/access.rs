@@ -1758,6 +1758,80 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
         assert_eq!((rdp.width, rdp.height), (0, 0));
         // Used once.
         assert_eq!(f.open(&issued.grant).await.unwrap_err().code, "GRT-E010");
+
+        // A signed `.rdp` file (ADR-0028, section 3): refused without
+        // `[core.rdp_files]`; issued with it, for the direct door of the
+        // group's DNS name, its grant living `ttl_secs`.
+        let file_request = access::WebRequest {
+            channel: AccessChannel::RdpFile,
+            ..request("win-lab01", AccessProtocol::Rdp, None)
+        };
+        assert_eq!(
+            web_grant(file_request.clone()).await.unwrap_err().code,
+            "ACC-E011"
+        );
+        let pki = ostena_crypto::pki::testing::TestPki::new("files").unwrap();
+        let (chain, key) = pki.rdp_publisher().unwrap();
+        let files = ostena_core::rdp_file::RdpFiles {
+            publisher: Some(
+                ostena_crypto::rdp_file::Publisher::from_pem(
+                    chain.as_bytes(),
+                    &key,
+                    ostena_crypto::rdp_file::Algorithm::EcdsaP256,
+                )
+                .unwrap(),
+            ),
+            ttl_secs: 120,
+            direct_port: 3390,
+        };
+        let portal_grant = |r: access::WebRequest| {
+            let f = &f;
+            let files = &files;
+            async move {
+                access::portal_grant(
+                    &f.pool,
+                    (&f.policies, &f.authority, Some(files)),
+                    &r,
+                    |_| Some(AGENT),
+                    now(),
+                )
+                .await
+            }
+        };
+        let mut with_desktop = file_request.clone();
+        with_desktop.desktop = desktop;
+        assert!(portal_grant(with_desktop).await.is_err());
+        let issued = portal_grant(file_request.clone()).await.unwrap();
+        assert_eq!(issued.content.expires_at - issued.content.issued_at, 120);
+        let file = issued.rdp_file.clone().unwrap();
+        assert!(
+            file.contains("full address:s:bastion.lab:3390\r\n"),
+            "{file}"
+        );
+        assert!(
+            file.contains("username:s:CORP\\adm#win-lab01\r\n"),
+            "{file}"
+        );
+        assert!(file.contains("\r\nsignature:s:"), "{file}");
+        assert!(!file.contains(&issued.grant));
+        let channel: String = sqlx::query_scalar("SELECT channel FROM access_grant WHERE jti = $1")
+            .bind(&issued.content.jti.to_bytes()[..])
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(channel, "rdp-file");
+        let granted = last_record(&f.pool, "access.native_granted").await;
+        assert_eq!(text(&granted, "door"), "rdp-file");
+        let record = last_record(&f.pool, "access.rdp_file_issued").await;
+        assert_eq!(text(&record, "rdp_file_mode"), "direct");
+        assert_eq!(text(&record, "signature_algorithm"), "ecdsa-p256-sha256");
+        assert_eq!(text(&record, "door"), "rdp-file");
+        // Opened on the direct door like a grant of `rdp-direct`.
+        let opened = f.open(&issued.grant).await.unwrap();
+        let CoreMessage::SessionParams { login_session, .. } = &opened.params else {
+            panic!("pas des paramètres de session");
+        };
+        assert_eq!(login_session.as_deref(), Some(f.login.to_string().as_str()));
         f.db.drop_database().await;
     });
 }

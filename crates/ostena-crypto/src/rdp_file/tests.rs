@@ -86,6 +86,7 @@ fn read(value: &str) -> Read {
 fn an_ecdsa_signature_verifies_with_the_publisher_certificate() {
     let publisher = ecdsa_publisher();
     assert_eq!(publisher.algorithm(), Algorithm::EcdsaP256);
+    assert!(publisher.p256_public_key().is_some());
     let content = "full address:s:gw.example\r\n"
         .encode_utf16()
         .flat_map(u16::to_le_bytes);

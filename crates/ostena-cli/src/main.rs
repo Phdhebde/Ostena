@@ -1099,6 +1099,34 @@ enum CaCommand {
         #[command(subcommand)]
         command: ListenerCommand,
     },
+    /// The publisher of the signed `.rdp` files of the portal (ADR-0028).
+    RdpPublisher {
+        #[command(subcommand)]
+        command: RdpPublisherCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RdpPublisherCommand {
+    /// Certify the publisher key of the `.rdp` files with the root (shares
+    /// on standard input): code signing, no name.
+    Sign {
+        /// Directory holding the root copy.
+        #[arg(long)]
+        root: PathBuf,
+        /// Public key file from `ostena ca key new`.
+        #[arg(long)]
+        public_key: PathBuf,
+        /// Common name of the publisher, shown by the clients.
+        #[arg(long)]
+        name: String,
+        /// Validity in days.
+        #[arg(long, default_value_t = 365)]
+        days: u32,
+        /// Certificate to create (PEM).
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1607,6 +1635,16 @@ fn run_ca(command: CaCommand) -> ExitCode {
                     out,
                 },
         } => ca::listener_sign(&root, &public_key, (&name, &permitted), days, &out),
+        CaCommand::RdpPublisher {
+            command:
+                RdpPublisherCommand::Sign {
+                    root,
+                    public_key,
+                    name,
+                    days,
+                    out,
+                },
+        } => ca::rdp_publisher_sign(&root, &public_key, &name, days, &out),
     }
 }
 

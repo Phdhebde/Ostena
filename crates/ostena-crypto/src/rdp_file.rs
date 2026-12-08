@@ -208,6 +208,20 @@ impl Publisher {
         }
     }
 
+    /// The public key of an ECDSA publisher, for the rule « one key, one
+    /// use » of the core; none for RSA.
+    pub fn p256_public_key(&self) -> Option<crate::p256::VerifyingKey> {
+        match &self.key {
+            Key::Ecdsa(pair) => pair
+                .public_key()
+                .as_ref()
+                .try_into()
+                .ok()
+                .and_then(|bytes| crate::p256::VerifyingKey::from_bytes(bytes).ok()),
+            Key::Rsa(_) => None,
+        }
+    }
+
     /// End of validity of the publisher certificate, Unix seconds.
     pub fn not_after(&self) -> u64 {
         self.not_after

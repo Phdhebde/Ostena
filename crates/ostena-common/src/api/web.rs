@@ -1088,6 +1088,22 @@ mod tests {
     }
 
     #[test]
+    fn a_rdp_file_request_is_rdp_without_desktop() {
+        let file = AccessRequest::parse(
+            br#"{"resource":"win-01","account":"adm","protocol":"rdp","channel":"rdp-file"}"#,
+        )
+        .unwrap();
+        assert_eq!((file.channel, file.desktop), (AccessChannel::RdpFile, None));
+        assert!(file.channel.is_native_rdp() && !AccessChannel::VncNative.is_native_rdp());
+        for bad in [
+            &br#"{"resource":"srv-01","account":"root","protocol":"ssh","channel":"rdp-file"}"#[..],
+            br#"{"resource":"srv-01","account":"root","protocol":"rdp","channel":"rdp-file","desktop":{"width":1280,"height":720}}"#,
+        ] {
+            assert!(AccessRequest::parse(bad).is_err());
+        }
+    }
+
+    #[test]
     fn access_messages_are_strict() {
         let ok = br#"{"resource":"srv-01","account":"root","protocol":"ssh"}"#;
         let r = AccessRequest::parse(ok).unwrap();
@@ -1118,12 +1134,6 @@ mod tests {
         );
         let again = serde_json::to_vec(&direct).unwrap();
         assert_eq!(AccessRequest::parse(&again).unwrap(), direct);
-        let file = AccessRequest::parse(
-            br#"{"resource":"win-01","account":"adm","protocol":"rdp","channel":"rdp-file"}"#,
-        )
-        .unwrap();
-        assert_eq!((file.channel, file.desktop), (AccessChannel::RdpFile, None));
-        assert!(file.channel.is_native_rdp() && !AccessChannel::VncNative.is_native_rdp());
         let vnc = AccessRequest::parse(
             br#"{"resource":"kvm-01","account":"vnc","protocol":"vnc","channel":"vnc-native"}"#,
         )
@@ -1142,8 +1152,6 @@ mod tests {
             // The direct door: RDP, without a desktop.
             br#"{"resource":"srv-01","account":"root","protocol":"ssh","channel":"rdp-direct"}"#,
             br#"{"resource":"srv-01","account":"root","protocol":"rdp","channel":"rdp-direct","desktop":{"width":1280,"height":720}}"#,
-            br#"{"resource":"srv-01","account":"root","protocol":"ssh","channel":"rdp-file"}"#,
-            br#"{"resource":"srv-01","account":"root","protocol":"rdp","channel":"rdp-file","desktop":{"width":1280,"height":720}}"#,
             // The native VNC listener: VNC only, VNC there only, no desktop.
             br#"{"resource":"srv-01","account":"root","protocol":"vnc"}"#,
             br#"{"resource":"srv-01","account":"root","protocol":"ssh","channel":"vnc-native"}"#,
