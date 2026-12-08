@@ -130,6 +130,7 @@ fn keys(pki: TestPki, totp: Arc<TotpKey>, transcripts: &Path) -> Keys {
             .unwrap(),
         )),
         listener: None,
+        rdp_files: None,
         totp: Some(totp),
         transcripts: Some(Arc::new(
             // Browser streams write no transcript: rights only, so that the

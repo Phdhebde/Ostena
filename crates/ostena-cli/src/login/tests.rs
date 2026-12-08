@@ -259,6 +259,7 @@ mod against_the_listener {
     };
     use ostena_common::api::login::{
         NameHmacRequest, NameHmacResponse, SshAccess, SshHostsRequest, SshHostsResponse,
+        UserExportRequest,
     };
     use ostena_core::api::{ApiCode, ApiError, Authenticator, Limits, LoginListener};
     use ostena_crypto::p256::{Signature, SigningKey, VerifyingKey};
@@ -479,6 +480,46 @@ mod against_the_listener {
                 kid: "cd".repeat(8),
                 length: request.name.len() as u64,
             })
+        }
+
+        async fn user_export(
+            &self,
+            request: UserExportRequest,
+            _peer: SocketAddr,
+        ) -> Result<Vec<u8>, ApiError> {
+            let public = self.public.lock().unwrap().unwrap();
+            let signature: [u8; 64] = URL_SAFE_NO_PAD
+                .decode(&request.signature)
+                .unwrap()
+                .try_into()
+                .unwrap();
+            // The name and the range are signed, under their own domain.
+            public
+                .verify(
+                    &login::user_export_message(
+                        &request.login_session,
+                        request.issued_at,
+                        request.since,
+                        &request.name,
+                    ),
+                    &Signature::from_bytes(&signature),
+                )
+                .map_err(|_| ApiError::invalid_credentials())?;
+            if request.name == "nobody" {
+                return Err(ApiError::new(
+                    ApiCode::UnknownPerson,
+                    "aucun compte de ce nom",
+                ));
+            }
+            if request.name == "other" {
+                return Ok(b"{\"format\":\"other\"}".to_vec());
+            }
+            Ok(format!(
+                "{{\"format\":\"ostena-user-export/1\",\"name\":\"{}\",\"since\":{}}}",
+                request.name,
+                request.since.unwrap_or(0)
+            )
+            .into_bytes())
         }
     }
 
@@ -916,5 +957,69 @@ mod against_the_listener {
                 Err(LoginError::Usage(_))
             ));
         });
+    }
+
+    #[test]
+    fn audit_user_export_signs_and_writes_a_private_file() {
+        runtime().block_on(async {
+            let f = Fixture::start("user-export").await;
+            assert!(matches!(
+                user_export::user_export_in(&f.dir(), "jdupont", None).await,
+                Err(LoginError::Usage(_))
+            ));
+            login_with(&f.options(), secret("good"), secret("123456"))
+                .await
+                .unwrap();
+            let document = user_export::user_export_in(&f.dir(), " Corp/JDupont", Some(86_400))
+                .await
+                .unwrap();
+            let doc: serde_json::Value = serde_json::from_slice(&document).unwrap();
+            assert_eq!(doc["name"], "corp/jdupont");
+            assert_eq!(doc["since"], 86_400);
+            // The refusal of the core, with its code.
+            assert!(matches!(
+                user_export::user_export_in(&f.dir(), "nobody", None).await,
+                Err(LoginError::Refused { code, .. }) if code == "AUTH-E012"
+            ));
+            // Another document is not written.
+            assert!(matches!(
+                user_export::user_export_in(&f.dir(), "other", None).await,
+                Err(LoginError::Response(_))
+            ));
+            let out = f.dir().join("bob.json");
+            let written = user_export::write_document(&out, &document).unwrap();
+            assert_eq!(fs::read(&out).unwrap(), document);
+            assert_eq!(written.size, document.len());
+            assert_eq!(written.sha256.len(), 64);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+            // Never overwritten.
+            assert!(user_export::write_document(&out, b"{}").is_err());
+        });
+    }
+}
+
+#[test]
+fn since_dates_are_utc_midnights() {
+    assert_eq!(user_export::since_of("1970-01-01").unwrap(), 0);
+    assert_eq!(user_export::since_of("2000-03-01").unwrap(), 951_868_800);
+    assert_eq!(user_export::since_of("2024-02-29").unwrap(), 1_709_164_800);
+    assert_eq!(user_export::since_of("1700000000").unwrap(), 1_700_000_000);
+    for bad in [
+        "",
+        "2023-02-29",
+        "2024-13-01",
+        "2024-1-01",
+        "1969-12-31",
+        "x",
+        "2024-00-10",
+    ] {
+        assert!(user_export::since_of(bad).is_err(), "{bad}");
     }
 }

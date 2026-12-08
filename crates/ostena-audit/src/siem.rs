@@ -8,6 +8,9 @@
 //!   from the outcome, the time of the record, `MSGID` `audit`, the JSON
 //!   as `MSG`. The JSON is plain ASCII (every other character escaped), so
 //!   the message needs no byte order mark;
+//! - [`pseudonymized`] — the record as a pseudonymized collector receives
+//!   it (plan M3, R8): names, addresses, accounts and free texts replaced
+//!   by keyed pseudonyms, computed by the caller;
 //! - [`frame`] and [`FrameDecoder`] — the octet-counting framing, written
 //!   and read back strictly;
 //! - [`parse_message`] — a strict reader of RFC 5424 headers, for the tests
@@ -185,6 +188,54 @@ pub fn ocsf(record: &Record, version: &str) -> String {
         }
     }
     out.push_str("}}");
+    out
+}
+
+/// Text fields that name or describe a person, replaced by a pseudonym
+/// in [`pseudonymized`]: login and display names, directory names and
+/// principals, target accounts (often named after a person), and free
+/// texts (reasons).
+pub const PSEUDONYMIZED_TEXT: &[&str] = &[
+    "account",
+    "directory_dn",
+    "display_name",
+    "name",
+    "principal",
+    "reason",
+];
+
+/// Address fields (`ip:port`): the address alone is replaced, so that one
+/// address keeps one pseudonym whatever the port; the port is dropped.
+pub const PSEUDONYMIZED_ADDRESS: &[&str] = &["client_addr", "peer_addr"];
+
+/// `record` with its personal texts replaced by `pseudonym(text)`, for a
+/// SIEM that must not receive them (plan M3, R8): the fields of
+/// [`PSEUDONYMIZED_TEXT`], the address of the fields of
+/// [`PSEUDONYMIZED_ADDRESS`], and the actor of an administrator (an
+/// account of the system) or of a peer (an address). A user actor is
+/// already their identifier (UUID), kept as it is, like every UUID: it
+/// stays resolvable on the bastion only. The same text gives the same
+/// pseudonym in every field, so that events still correlate.
+pub fn pseudonymized(record: &Record, pseudonym: &dyn Fn(&str) -> String) -> Record {
+    let address = |text: &str| {
+        text.parse::<std::net::SocketAddr>()
+            .map_or_else(|_| pseudonym(text), |a| pseudonym(&a.ip().to_string()))
+    };
+    let mut out = record.clone();
+    match out.actor_kind {
+        ActorKind::Admin => out.actor = pseudonym(&record.actor),
+        ActorKind::Peer => out.actor = address(&record.actor),
+        ActorKind::Core | ActorKind::Agent | ActorKind::User => {}
+    }
+    for field in &mut out.fields {
+        if let Value::Text(text) = &field.value {
+            if PSEUDONYMIZED_TEXT.contains(&field.name.as_str()) {
+                field.value = Value::Text(pseudonym(text));
+            } else if PSEUDONYMIZED_ADDRESS.contains(&field.name.as_str()) {
+                field.value = Value::Text(address(text));
+            }
+        }
+    }
     out
 }
 

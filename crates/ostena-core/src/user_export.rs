@@ -1,0 +1,912 @@
+//! The data the core holds on a person (right of access, GDPR art. 15;
+//! plan M3, R6): `ostena audit user-export`, for a user of the audit role.
+//!
+//! One JSON document, built in a read-only snapshot of the database:
+//!
+//! - the account: names, source, state, dates; the presence of a password,
+//!   of a TOTP secret and of `WebAuthn` keys, never a secret nor a hash;
+//! - roles, groups, rights and the rules that name the person or one of
+//!   their groups, access requests;
+//! - login sessions, access sessions, and the recordings of these sessions
+//!   with their seal (SHA-256 and size of the stored file: of the
+//!   encrypted file when it is encrypted, ADR-0035, so that `sha256sum`
+//!   checks it without any key), never their content;
+//! - the events of the audit chain that concern the person, each as its
+//!   OCSF event (the format of the SIEM export, ADR-0012): the person is
+//!   the actor, or one of its UUID fields names the person, one of their
+//!   login sessions or one of their access sessions.
+//!
+//! The chain may have lost its oldest records with their epoch (plan M3,
+//! R4): the document states the first and last positions read and whether
+//! earlier ones are gone, without depending on how they went. The rows
+//! purged by the retention (ADR-0033) are absent the same way.
+//!
+//! The document is built in memory, at most `max` bytes: a person with a
+//! long history is exported in ranges (`since`).
+
+use std::collections::HashSet;
+use std::io::{self, Write};
+
+use ostena_audit::Record;
+use ostena_audit::siem::ocsf;
+use ostena_tunnel::Uuid;
+use serde::Serialize;
+use sqlx::{PgConnection, PgPool};
+
+use crate::audit::PAGE;
+use crate::error::CoreError;
+use crate::store::{i64_of, unix_now, uuid};
+
+/// Version of the document, in its field `format`.
+pub const FORMAT: &str = "ostena-user-export/1";
+
+/// What [`build`] found.
+#[derive(Debug)]
+pub enum Built {
+    /// No account of that name.
+    Unknown,
+    /// The document would be larger than the limit.
+    TooLarge,
+    /// The document.
+    Done(UserExport),
+}
+
+/// A built document and what the audit chain records of it.
+#[derive(Debug)]
+pub struct UserExport {
+    /// The JSON document.
+    pub document: Vec<u8>,
+    /// The person.
+    pub user: Uuid,
+    /// SHA-256 of [`Self::document`].
+    pub sha256: [u8; 32],
+    /// Events of the person in the document.
+    pub events: u64,
+    /// First and last positions of the chain read, if any record was.
+    pub range: Option<(u64, u64)>,
+}
+
+#[derive(Serialize)]
+struct Person {
+    id: String,
+    name: String,
+    display_name: String,
+    state: String,
+    source: String,
+    external_id: Option<String>,
+    directory_dn: Option<String>,
+    directory_disabled: bool,
+    synced_at: Option<i64>,
+    created_at: i64,
+    disabled_at: Option<i64>,
+}
+
+#[derive(Serialize, Default)]
+struct Credentials {
+    password: bool,
+    password_changed_at: Option<i64>,
+    /// `none`, `pending` or `enrolled`.
+    totp: &'static str,
+    totp_algorithm: Option<String>,
+    totp_enrolled_at: Option<i64>,
+    failed_attempts: i32,
+    locked_until: Option<i64>,
+    last_success_at: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct WebAuthnKey {
+    id: String,
+    name: String,
+    algorithm: i32,
+    created_at: i64,
+    last_used_at: Option<i64>,
+    disabled_at: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct RoleItem {
+    role: String,
+    granted_at: i64,
+    granted_by: String,
+}
+
+#[derive(Serialize)]
+struct GroupItem {
+    name: String,
+    source: String,
+    added_at: i64,
+}
+
+#[derive(Serialize)]
+struct RightItem {
+    id: String,
+    resource: String,
+    account: String,
+    protocol: String,
+    functions: Vec<String>,
+    valid_from: i64,
+    valid_until: i64,
+    max_session_secs: i32,
+    created_by: String,
+    created_at: i64,
+    revoked_at: Option<i64>,
+    revoked_by: Option<String>,
+}
+
+#[derive(Serialize)]
+struct RuleItem {
+    id: String,
+    /// The group of the person the rule names, or none: the person.
+    user_group: Option<String>,
+    resource: Option<String>,
+    account: Option<String>,
+    account_group: Option<String>,
+    protocols: Vec<String>,
+    effect: String,
+    functions: Vec<String>,
+    max_session_secs: Option<i32>,
+    valid_from: i64,
+    valid_until: Option<i64>,
+    created_by: String,
+    created_at: i64,
+    revoked_at: Option<i64>,
+    revoked_by: Option<String>,
+}
+
+#[derive(Serialize)]
+struct RequestItem {
+    id: String,
+    resource: String,
+    account: String,
+    protocol: String,
+    functions: Vec<String>,
+    starts_at: Option<i64>,
+    duration_secs: i32,
+    reason: String,
+    basis: String,
+    state: String,
+    created_at: i64,
+    expires_at: i64,
+    decided_at: Option<i64>,
+    decision_reason: Option<String>,
+    ended_at: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct LoginItem {
+    id: String,
+    channel: String,
+    started_at: i64,
+    expires_at: i64,
+    revoked_at: Option<i64>,
+    revoked_by: Option<String>,
+    revocation_reason: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SessionItem {
+    id: String,
+    login_session: String,
+    resource: String,
+    account: String,
+    protocol: String,
+    channel: String,
+    opened_at: i64,
+    closed_at: Option<i64>,
+    close_reason: Option<String>,
+    bytes_to_target: Option<i64>,
+    bytes_from_target: Option<i64>,
+    litigation_hold: bool,
+}
+
+#[derive(Serialize)]
+struct RecordingItem {
+    access_session: String,
+    format: String,
+    state: String,
+    started_at: i64,
+    sealed_at: Option<i64>,
+    /// Of the stored file, encrypted or not (ADR-0035).
+    sha256: Option<String>,
+    size: Option<i64>,
+    end_reason: Option<String>,
+    code: Option<String>,
+    encrypted: bool,
+    recording_kid: Option<String>,
+    /// The wrapped key was destroyed: the file can no longer be read.
+    key_destroyed_at: Option<i64>,
+    purged_at: Option<i64>,
+}
+
+/// Everything but the events, in the order of the document.
+#[derive(Serialize)]
+struct Header<'a> {
+    format: &'static str,
+    generated_at: u64,
+    person: &'a Person,
+    credentials: &'a Credentials,
+    webauthn_keys: &'a [WebAuthnKey],
+    roles: &'a [RoleItem],
+    user_groups: &'a [GroupItem],
+    rights: &'a [RightItem],
+    rules: &'a [RuleItem],
+    access_requests: &'a [RequestItem],
+    login_sessions: &'a [LoginItem],
+    access_sessions: &'a [SessionItem],
+    recordings: &'a [RecordingItem],
+}
+
+/// What the document says of the chain, after its events.
+#[derive(Serialize)]
+struct ChainPart {
+    chain_id: Option<String>,
+    first_seq: Option<u64>,
+    last_seq: Option<u64>,
+    /// The chain no longer holds its first records (an epoch removed).
+    earlier_records_removed: bool,
+    since: Option<u64>,
+    event_count: u64,
+}
+
+/// A buffer that refuses to grow beyond `max` bytes.
+struct Capped {
+    buf: Vec<u8>,
+    max: usize,
+    over: bool,
+}
+
+impl Write for Capped {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > self.max {
+            self.over = true;
+            return Err(io::Error::other("document trop grand"));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Whether `record` concerns the person: they are its actor, or one of its
+/// UUID fields names them, one of their login sessions or one of their
+/// access sessions.
+pub fn concerns<S: std::hash::BuildHasher>(
+    record: &Record,
+    user: &Uuid,
+    ids: &HashSet<[u8; 16], S>,
+) -> bool {
+    use ostena_audit::{ActorKind, Value};
+    if record.actor_kind == ActorKind::User && record.actor == user.to_string() {
+        return true;
+    }
+    record.fields.iter().any(|f| match &f.value {
+        Value::Uuid(u) => ids.contains(u),
+        _ => false,
+    })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    crate::name_mac::hex(bytes)
+}
+
+fn written(e: &io::Error, out: &Capped) -> Option<CoreError> {
+    (!out.over).then(|| CoreError::Invalid(format!("export d'une personne : {e}")))
+}
+
+/// Builds the document of the person `name`, at most `max` bytes, with the
+/// events recorded from `since` (Unix seconds) if given.
+///
+/// # Errors
+///
+/// [`CoreError::Database`], [`CoreError::AuditChain`] for a record that
+/// does not decode.
+pub async fn build(
+    pool: &PgPool,
+    name: &str,
+    since: Option<u64>,
+    max: usize,
+) -> Result<Built, CoreError> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let Some(person) = person(&mut tx, name).await? else {
+        return Ok(Built::Unknown);
+    };
+    let user = uuid(&person.id)?;
+    let id = person.id.as_str();
+
+    let (credentials, webauthn_keys, held_roles, user_groups) = account(&mut tx, id).await?;
+    let (rights, rules, access_requests) = access(&mut tx, id).await?;
+    let (login_sessions, access_sessions, recordings) = sessions(&mut tx, id).await?;
+    // The UUIDs that point at the person in the chain.
+    let mut ids: HashSet<[u8; 16]> = HashSet::new();
+    ids.insert(user.to_bytes());
+    for text in login_sessions
+        .iter()
+        .map(|l| l.id.as_str())
+        .chain(access_sessions.iter().map(|s| s.id.as_str()))
+    {
+        ids.insert(uuid(text)?.to_bytes());
+    }
+
+    let mut out = Capped {
+        buf: Vec::with_capacity(64 * 1024),
+        max,
+        over: false,
+    };
+    let header = Header {
+        format: FORMAT,
+        generated_at: unix_now(),
+        person: &person,
+        credentials: &credentials,
+        webauthn_keys: &webauthn_keys,
+        roles: &held_roles,
+        user_groups: &user_groups,
+        rights: &rights,
+        rules: &rules,
+        access_requests: &access_requests,
+        login_sessions: &login_sessions,
+        access_sessions: &access_sessions,
+        recordings: &recordings,
+    };
+    // The header object, left open for the events.
+    let mut head = match serde_json::to_vec(&header) {
+        Ok(h) => h,
+        Err(e) => return Err(CoreError::Invalid(format!("export d'une personne : {e}"))),
+    };
+    head.pop();
+    let opened = out
+        .write_all(&head)
+        .and_then(|()| out.write_all(b",\"events\":["));
+    if let Err(e) = opened {
+        return written(&e, &out).map_or(Ok(Built::TooLarge), Err);
+    }
+
+    let bounds =
+        sqlx::query!(r#"SELECT min(seq) AS first_seq, max(seq) AS last_seq FROM audit_record"#)
+            .fetch_one(&mut *tx)
+            .await?;
+    let Some((chain_id, events)) = write_events(&mut tx, &user, &ids, since, &mut out).await?
+    else {
+        return Ok(Built::TooLarge);
+    };
+    tx.commit().await?;
+
+    let first = bounds.first_seq.and_then(|s| u64::try_from(s).ok());
+    let last = bounds.last_seq.and_then(|s| u64::try_from(s).ok());
+    let tail = ChainPart {
+        chain_id: chain_id.map(|c| c.to_string()),
+        first_seq: first,
+        last_seq: last,
+        earlier_records_removed: first.is_some_and(|f| f > 1),
+        since,
+        event_count: events,
+    };
+    let tail = match serde_json::to_vec(&tail) {
+        Ok(t) => t,
+        Err(e) => return Err(CoreError::Invalid(format!("export d'une personne : {e}"))),
+    };
+    // `],"chain":{…}}`
+    let closed = out
+        .write_all(b"],\"chain\":")
+        .and_then(|()| out.write_all(&tail))
+        .and_then(|()| out.write_all(b"}\n"));
+    if let Err(e) = closed {
+        return written(&e, &out).map_or(Ok(Built::TooLarge), Err);
+    }
+    let document = out.buf;
+    let sha256 = ostena_crypto::sha256::digest(&document);
+    Ok(Built::Done(UserExport {
+        document,
+        user,
+        sha256,
+        events,
+        range: first.zip(last),
+    }))
+}
+
+/// The account of `name`, if any.
+async fn person(conn: &mut PgConnection, name: &str) -> Result<Option<Person>, CoreError> {
+    let Some(p) = sqlx::query!(
+        r#"SELECT id::text AS "id!", name, display_name, state, source, external_id,
+                  directory_dn, directory_disabled, synced_at,
+                  extract(epoch FROM created_at)::bigint AS "created_at!",
+                  extract(epoch FROM disabled_at)::bigint AS disabled_at
+           FROM app_user WHERE name = $1"#,
+        name,
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Person {
+        id: p.id,
+        name: p.name,
+        display_name: p.display_name,
+        state: p.state,
+        source: p.source,
+        external_id: p.external_id,
+        directory_dn: p.directory_dn,
+        directory_disabled: p.directory_disabled,
+        synced_at: p.synced_at,
+        created_at: p.created_at,
+        disabled_at: p.disabled_at,
+    }))
+}
+
+/// Writes the events of the chain that concern the person to `out`, comma
+/// separated; `None` when the document grows beyond its limit. Returns the
+/// chain and the number of events.
+async fn write_events(
+    conn: &mut PgConnection,
+    user: &Uuid,
+    ids: &HashSet<[u8; 16]>,
+    since: Option<u64>,
+    out: &mut Capped,
+) -> Result<Option<(Option<ostena_audit::ChainId>, u64)>, CoreError> {
+    let version = env!("CARGO_PKG_VERSION");
+    let since_ts = since.map(i64_of);
+    let mut chain_id = None;
+    let mut events = 0u64;
+    let mut after = 0i64;
+    loop {
+        let page = sqlx::query!(
+            r#"SELECT seq, body FROM audit_record
+               WHERE seq > $1
+                 AND ($3::bigint IS NULL OR recorded_at >= to_timestamp($3::bigint))
+               ORDER BY seq LIMIT $2"#,
+            after,
+            PAGE,
+            since_ts,
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        if page.is_empty() {
+            break;
+        }
+        for row in page {
+            after = row.seq;
+            let record = Record::decode(&row.body).map_err(|e| {
+                CoreError::AuditChain(format!("enregistrement n° {} illisible : {e}", row.seq))
+            })?;
+            chain_id.get_or_insert(record.chain_id);
+            if !concerns(&record, user, ids) {
+                continue;
+            }
+            let json = ocsf(&record, version);
+            let wrote = if events > 0 {
+                out.write_all(b",")
+            } else {
+                Ok(())
+            }
+            .and_then(|()| out.write_all(json.as_bytes()));
+            if let Err(e) = wrote {
+                return written(&e, out).map_or(Ok(None), Err);
+            }
+            events += 1;
+        }
+    }
+    Ok(Some((chain_id, events)))
+}
+
+/// The account: credentials (never a secret), `WebAuthn` keys, roles and
+/// groups.
+async fn account(
+    conn: &mut PgConnection,
+    id: &str,
+) -> Result<(Credentials, Vec<WebAuthnKey>, Vec<RoleItem>, Vec<GroupItem>), CoreError> {
+    let credentials = sqlx::query!(
+        r#"SELECT password_hash IS NOT NULL AS "password!",
+                  extract(epoch FROM password_changed_at)::bigint AS password_changed_at,
+                  totp_secret IS NOT NULL AS "totp!", totp_pending, totp_algorithm,
+                  extract(epoch FROM totp_enrolled_at)::bigint AS totp_enrolled_at,
+                  failed_attempts, locked_until,
+                  extract(epoch FROM last_success_at)::bigint AS last_success_at
+           FROM user_credential WHERE user_id = $1::text::uuid"#,
+        id,
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    .map_or_else(
+        || Credentials {
+            totp: "none",
+            ..Credentials::default()
+        },
+        |c| Credentials {
+            password: c.password,
+            password_changed_at: c.password_changed_at,
+            totp: match (c.totp, c.totp_pending) {
+                (false, _) => "none",
+                (true, true) => "pending",
+                (true, false) => "enrolled",
+            },
+            totp_algorithm: c.totp_algorithm,
+            totp_enrolled_at: c.totp_enrolled_at,
+            failed_attempts: c.failed_attempts,
+            locked_until: c.locked_until,
+            last_success_at: c.last_success_at,
+        },
+    );
+
+    let webauthn_keys: Vec<WebAuthnKey> = sqlx::query!(
+        r#"SELECT id::text AS "id!", name, algorithm,
+                  extract(epoch FROM created_at)::bigint AS "created_at!",
+                  extract(epoch FROM last_used_at)::bigint AS last_used_at,
+                  extract(epoch FROM disabled_at)::bigint AS disabled_at
+           FROM webauthn_credential WHERE user_id = $1::text::uuid ORDER BY created_at, id"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| WebAuthnKey {
+        id: r.id,
+        name: r.name,
+        algorithm: r.algorithm,
+        created_at: r.created_at,
+        last_used_at: r.last_used_at,
+        disabled_at: r.disabled_at,
+    })
+    .collect();
+
+    let held_roles: Vec<RoleItem> = sqlx::query!(
+        r#"SELECT role, extract(epoch FROM granted_at)::bigint AS "granted_at!", granted_by
+           FROM user_role WHERE user_id = $1::text::uuid ORDER BY role"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| RoleItem {
+        role: r.role,
+        granted_at: r.granted_at,
+        granted_by: r.granted_by,
+    })
+    .collect();
+
+    let user_groups: Vec<GroupItem> = sqlx::query!(
+        r#"SELECT g.name, m.source, extract(epoch FROM m.added_at)::bigint AS "added_at!"
+           FROM user_group_member m JOIN user_group g ON g.id = m.group_id
+           WHERE m.user_id = $1::text::uuid ORDER BY g.name"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| GroupItem {
+        name: r.name,
+        source: r.source,
+        added_at: r.added_at,
+    })
+    .collect();
+
+    Ok((credentials, webauthn_keys, held_roles, user_groups))
+}
+
+/// Rights, rules that name the person or one of their groups, access
+/// requests.
+async fn access(
+    conn: &mut PgConnection,
+    id: &str,
+) -> Result<(Vec<RightItem>, Vec<RuleItem>, Vec<RequestItem>), CoreError> {
+    let rights: Vec<RightItem> = sqlx::query!(
+        r#"SELECT r.id::text AS "id!", res.name AS resource, a.name AS account, r.protocol,
+                  r.functions, r.valid_from, r.valid_until, r.max_session_secs, r.created_by,
+                  extract(epoch FROM r.created_at)::bigint AS "created_at!",
+                  extract(epoch FROM r.revoked_at)::bigint AS revoked_at, r.revoked_by
+           FROM access_right r
+           JOIN target_account a ON a.id = r.account_id
+           JOIN resource res ON res.id = a.resource_id
+           WHERE r.user_id = $1::text::uuid ORDER BY r.created_at, r.id"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| RightItem {
+        id: r.id,
+        resource: r.resource,
+        account: r.account,
+        protocol: r.protocol,
+        functions: r.functions,
+        valid_from: r.valid_from,
+        valid_until: r.valid_until,
+        max_session_secs: r.max_session_secs,
+        created_by: r.created_by,
+        created_at: r.created_at,
+        revoked_at: r.revoked_at,
+        revoked_by: r.revoked_by,
+    })
+    .collect();
+
+    let applying: Vec<RuleItem> = sqlx::query!(
+        r#"SELECT r.id::text AS "id!", g.name AS "user_group?", res.name AS "resource?",
+                  a.name AS "account?", ag.name AS "account_group?", r.protocols, r.effect,
+                  r.functions, r.max_session_secs, r.valid_from, r.valid_until, r.created_by,
+                  extract(epoch FROM r.created_at)::bigint AS "created_at!",
+                  extract(epoch FROM r.revoked_at)::bigint AS revoked_at, r.revoked_by
+           FROM access_rule r
+           LEFT JOIN user_group g ON g.id = r.user_group_id
+           LEFT JOIN target_account a ON a.id = r.account_id
+           LEFT JOIN resource res ON res.id = a.resource_id
+           LEFT JOIN account_group ag ON ag.id = r.account_group_id
+           WHERE r.user_id = $1::text::uuid
+              OR r.user_group_id IN (SELECT group_id FROM user_group_member
+                                     WHERE user_id = $1::text::uuid)
+           ORDER BY r.created_at, r.id"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| RuleItem {
+        id: r.id,
+        user_group: r.user_group,
+        resource: r.resource,
+        account: r.account,
+        account_group: r.account_group,
+        protocols: r.protocols,
+        effect: r.effect,
+        functions: r.functions,
+        max_session_secs: r.max_session_secs,
+        valid_from: r.valid_from,
+        valid_until: r.valid_until,
+        created_by: r.created_by,
+        created_at: r.created_at,
+        revoked_at: r.revoked_at,
+        revoked_by: r.revoked_by,
+    })
+    .collect();
+
+    let access_requests = requests(conn, id).await?;
+    Ok((rights, applying, access_requests))
+}
+
+/// The access requests of the person. The decider is another person:
+/// their identity stays out.
+async fn requests(conn: &mut PgConnection, id: &str) -> Result<Vec<RequestItem>, CoreError> {
+    Ok(sqlx::query!(
+        r#"SELECT q.id::text AS "id!", res.name AS resource, a.name AS account, q.protocol,
+                  q.functions, q.starts_at, q.duration_secs, q.reason, q.basis, q.state,
+                  q.created_at, q.expires_at, q.decided_at, q.decision_reason, q.ended_at
+           FROM access_request q
+           JOIN target_account a ON a.id = q.account_id
+           JOIN resource res ON res.id = a.resource_id
+           WHERE q.requester_id = $1::text::uuid ORDER BY q.created_at, q.id"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| RequestItem {
+        id: r.id,
+        resource: r.resource,
+        account: r.account,
+        protocol: r.protocol,
+        functions: r.functions,
+        starts_at: r.starts_at,
+        duration_secs: r.duration_secs,
+        reason: r.reason,
+        basis: r.basis,
+        state: r.state,
+        created_at: r.created_at,
+        expires_at: r.expires_at,
+        decided_at: r.decided_at,
+        decision_reason: r.decision_reason,
+        ended_at: r.ended_at,
+    })
+    .collect())
+}
+
+/// Login sessions, access sessions and their recordings.
+async fn sessions(
+    conn: &mut PgConnection,
+    id: &str,
+) -> Result<(Vec<LoginItem>, Vec<SessionItem>, Vec<RecordingItem>), CoreError> {
+    let login_sessions: Vec<LoginItem> = sqlx::query!(
+        r#"SELECT id::text AS "id!", channel, started_at, expires_at,
+                  extract(epoch FROM revoked_at)::bigint AS revoked_at, revoked_by,
+                  revocation_reason
+           FROM login_session WHERE user_id = $1::text::uuid ORDER BY started_at, id"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| LoginItem {
+        id: r.id,
+        channel: r.channel,
+        started_at: r.started_at,
+        expires_at: r.expires_at,
+        revoked_at: r.revoked_at,
+        revoked_by: r.revoked_by,
+        revocation_reason: r.revocation_reason,
+    })
+    .collect();
+
+    let access_sessions: Vec<SessionItem> = sqlx::query!(
+        r#"SELECT s.id::text AS "id!", g.login_session_id::text AS "login_session!",
+                  res.name AS resource, g.account, g.protocol, g.channel, s.opened_at,
+                  s.closed_at, s.close_reason, s.bytes_to_target, s.bytes_from_target,
+                  EXISTS (SELECT 1 FROM retention_hold h WHERE h.session_id = s.id)
+                      AS "held!"
+           FROM access_session s
+           JOIN access_grant g ON g.jti = s.jti
+           JOIN login_session l ON l.id = g.login_session_id
+           JOIN resource res ON res.id = g.resource_id
+           WHERE l.user_id = $1::text::uuid ORDER BY s.opened_at, s.id"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| SessionItem {
+        id: r.id,
+        login_session: r.login_session,
+        resource: r.resource,
+        account: r.account,
+        protocol: r.protocol,
+        channel: r.channel,
+        opened_at: r.opened_at,
+        closed_at: r.closed_at,
+        close_reason: r.close_reason,
+        bytes_to_target: r.bytes_to_target,
+        bytes_from_target: r.bytes_from_target,
+        litigation_hold: r.held,
+    })
+    .collect();
+
+    let recordings: Vec<RecordingItem> = sqlx::query!(
+        r#"SELECT t.session_id::text AS "session!", t.format, t.state, t.started_at,
+                  t.sealed_at, t.sha256, t.size, t.end_reason, t.code,
+                  t.wrapped_key IS NOT NULL OR t.key_destroyed_at IS NOT NULL AS "encrypted!",
+                  t.key_kid, t.key_destroyed_at, t.purged_at
+           FROM session_transcript t
+           JOIN access_session s ON s.id = t.session_id
+           JOIN access_grant g ON g.jti = s.jti
+           JOIN login_session l ON l.id = g.login_session_id
+           WHERE l.user_id = $1::text::uuid ORDER BY t.started_at, t.session_id"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| RecordingItem {
+        access_session: r.session,
+        format: r.format,
+        state: r.state,
+        started_at: r.started_at,
+        sealed_at: r.sealed_at,
+        sha256: r.sha256.as_deref().map(hex),
+        size: r.size,
+        end_reason: r.end_reason,
+        code: r.code,
+        encrypted: r.encrypted,
+        recording_kid: r.key_kid,
+        key_destroyed_at: r.key_destroyed_at,
+        purged_at: r.purged_at,
+    })
+    .collect();
+
+    Ok((login_sessions, access_sessions, recordings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ostena_audit::{ActorKind, ChainId, Field, Outcome, Value};
+    use proptest::prelude::*;
+
+    fn record(actor_kind: ActorKind, actor: &str, fields: Vec<Field>) -> Record {
+        Record {
+            chain_id: ChainId::from_bytes([1; 16]),
+            seq: 2,
+            prev_hash: [0; 32],
+            time_ms: 1,
+            outcome: Outcome::Success,
+            actor_kind,
+            actor: actor.into(),
+            event: "login.succeeded".into(),
+            fields,
+        }
+    }
+
+    fn uuid_field(name: &str, u: [u8; 16]) -> Field {
+        Field {
+            name: name.into(),
+            value: Value::Uuid(u),
+        }
+    }
+
+    #[test]
+    fn records_of_the_person_are_found() {
+        let user = Uuid::from_bytes([7; 16]);
+        let session = [8; 16];
+        let ids: HashSet<[u8; 16]> = [user.to_bytes(), session].into_iter().collect();
+        assert!(concerns(
+            &record(ActorKind::User, &user.to_string(), vec![]),
+            &user,
+            &ids
+        ));
+        // Admin actions on the person, events of their sessions.
+        assert!(concerns(
+            &record(
+                ActorKind::Admin,
+                "root",
+                vec![uuid_field("user_id", user.to_bytes())]
+            ),
+            &user,
+            &ids
+        ));
+        assert!(concerns(
+            &record(
+                ActorKind::Agent,
+                "agent",
+                vec![uuid_field("access_session", session)]
+            ),
+            &user,
+            &ids
+        ));
+        // Another user; the name of the person as an actor of another kind,
+        // or as text, is not an identifier.
+        assert!(!concerns(
+            &record(
+                ActorKind::User,
+                &Uuid::from_bytes([9; 16]).to_string(),
+                vec![]
+            ),
+            &user,
+            &ids
+        ));
+        assert!(!concerns(
+            &record(ActorKind::Admin, &user.to_string(), vec![]),
+            &user,
+            &ids
+        ));
+        assert!(!concerns(
+            &record(
+                ActorKind::Peer,
+                "192.0.2.1",
+                vec![Field {
+                    name: "user_id".into(),
+                    value: Value::Bytes(user.to_bytes().to_vec()),
+                }]
+            ),
+            &user,
+            &ids
+        ));
+    }
+
+    #[test]
+    fn the_buffer_is_capped() {
+        let mut out = Capped {
+            buf: Vec::new(),
+            max: 4,
+            over: false,
+        };
+        assert!(out.write_all(b"abcd").is_ok());
+        assert!(out.write_all(b"e").is_err());
+        assert!(out.over);
+        assert_eq!(out.buf, b"abcd");
+    }
+
+    proptest! {
+        #[test]
+        fn only_listed_uuids_match(
+            listed in proptest::collection::vec(any::<[u8; 16]>(), 0..8),
+            other in any::<[u8; 16]>(),
+        ) {
+            let user = Uuid::from_bytes([0xee; 16]);
+            let mut ids: HashSet<[u8; 16]> = listed.iter().copied().collect();
+            ids.insert(user.to_bytes());
+            let r = record(ActorKind::Agent, "a", vec![uuid_field("x", other)]);
+            prop_assert_eq!(concerns(&r, &user, &ids), ids.contains(&other));
+        }
+    }
+}

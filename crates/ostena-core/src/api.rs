@@ -43,7 +43,7 @@ use ostena_common::api::device::{
 };
 use ostena_common::api::login::{
     self, ErrorResponse, LoginRequest, LoginResponse, LogoutRequest, NameHmacRequest,
-    NameHmacResponse, SshHostsRequest, SshHostsResponse, WireError,
+    NameHmacResponse, SshHostsRequest, SshHostsResponse, UserExportRequest, WireError,
 };
 use ostena_common::config::CoreLoginConfig;
 use ostena_crypto::tls::ServerConfig;
@@ -80,6 +80,12 @@ pub enum ApiCode {
     DeviceExpired,
     /// The user denied the authorization (`access_denied`).
     DeviceDenied,
+    /// The export of a person would exceed
+    /// [`login::MAX_USER_EXPORT`]: to ask in ranges.
+    ExportTooLarge,
+    /// No account of the name asked for an export (answered to a user of
+    /// the audit role only).
+    UnknownPerson,
 }
 
 impl ApiCode {
@@ -96,6 +102,8 @@ impl ApiCode {
             Self::DeviceSlowDown => "AUTH-E008",
             Self::DeviceExpired => "AUTH-E009",
             Self::DeviceDenied => "AUTH-E010",
+            Self::ExportTooLarge => "AUTH-E011",
+            Self::UnknownPerson => "AUTH-E012",
         }
     }
 
@@ -110,6 +118,8 @@ impl ApiCode {
             | Self::DeviceSlowDown
             | Self::DeviceExpired => StatusCode::BAD_REQUEST,
             Self::DeviceDenied => StatusCode::FORBIDDEN,
+            Self::ExportTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::UnknownPerson => StatusCode::NOT_FOUND,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
@@ -215,6 +225,17 @@ pub trait Authenticator: Send + Sync + 'static {
         request: NameHmacRequest,
         peer: SocketAddr,
     ) -> impl Future<Output = Result<NameHmacResponse, ApiError>> + Send {
+        let _ = (request, peer);
+        std::future::ready(Err(ApiError::unavailable()))
+    }
+
+    /// The data the core holds on a person, a JSON document, for a user of
+    /// the audit role (`ostena audit user-export`, plan M3, R6).
+    fn user_export(
+        &self,
+        request: UserExportRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<Vec<u8>, ApiError>> + Send {
         let _ = (request, peer);
         std::future::ready(Err(ApiError::unavailable()))
     }
@@ -771,6 +792,22 @@ async fn poll<A: Authenticator>(
     result
 }
 
+/// `POST /v1/audit/user-export`: the document, as the core built it.
+async fn user_export<A: Authenticator>(
+    body: &[u8],
+    peer: SocketAddr,
+    shared: &Shared<A>,
+) -> Result<Response<Full<Bytes>>, ApiError> {
+    match UserExportRequest::parse(body) {
+        Ok(r) => shared
+            .authenticator
+            .user_export(r, peer)
+            .await
+            .map(|document| json_response(StatusCode::OK, document)),
+        Err(e) => Err(wire_error(&e)),
+    }
+}
+
 async fn handle<A: Authenticator>(
     request: Request<Incoming>,
     peer: SocketAddr,
@@ -781,6 +818,7 @@ async fn handle<A: Authenticator>(
     let is_hosts = path == login::SSH_HOSTS_PATH;
     let is_authorize = path == DEVICE_AUTHORIZE_PATH;
     let is_name_hmac = path == login::NAME_HMAC_PATH;
+    let is_user_export = path == login::USER_EXPORT_PATH;
     // A poll carries a random device code of 256 bits, and the core makes
     // it wait its interval: it does not spend the attempts of the address.
     let is_poll = path == DEVICE_TOKEN_PATH;
@@ -788,6 +826,7 @@ async fn handle<A: Authenticator>(
         && !is_hosts
         && !is_authorize
         && !is_name_hmac
+        && !is_user_export
         && !is_poll
         && path != login::LOGOUT_PATH
     {
@@ -853,6 +892,7 @@ async fn handle<A: Authenticator>(
             })
             .await
         }
+        Ok(()) if is_user_export => user_export(&body, peer, shared).await,
         Ok(()) if is_hosts => {
             json_answer(SshHostsRequest::parse(&body), |r| {
                 shared.authenticator.ssh_hosts(r, peer)
@@ -892,6 +932,8 @@ mod tests {
             ApiCode::DeviceSlowDown,
             ApiCode::DeviceExpired,
             ApiCode::DeviceDenied,
+            ApiCode::ExportTooLarge,
+            ApiCode::UnknownPerson,
         ];
         let codes: Vec<_> = all.iter().map(|c| c.as_str()).collect();
         assert_eq!(
@@ -906,7 +948,9 @@ mod tests {
                 "AUTH-E007",
                 "AUTH-E008",
                 "AUTH-E009",
-                "AUTH-E010"
+                "AUTH-E010",
+                "AUTH-E011",
+                "AUTH-E012"
             ]
         );
         assert_eq!(

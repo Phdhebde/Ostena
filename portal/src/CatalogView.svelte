@@ -5,8 +5,16 @@
   // (ADR-0029), and a web application in a tab of its own, under its own
   // origin (ADR-0030); nothing is decided in the browser.
   import { onMount } from "svelte";
-  import { DESKTOP_MAX, DESKTOP_MIN, catalog, requestAccess } from "./api";
-  import type { AccessGrant, AccessProtocol, Catalog, CatalogItem, Desktop, Protocol } from "./api";
+  import { DESKTOP_MAX, DESKTOP_MIN, catalog, requestAccess, requestNativeRdp, saveRdpFile } from "./api";
+  import type {
+    AccessGrant,
+    AccessProtocol,
+    Catalog,
+    CatalogItem,
+    Desktop,
+    NativeRdpChannel,
+    Protocol,
+  } from "./api";
   import { formatDate, refusalMessage, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
 
@@ -99,9 +107,71 @@
     }
   }
 
+  // The native RDP client (ADR-0028): the grant of the direct door, to
+  // paste as password of `account#resource`, and, for a file, the signed
+  // `.rdp` saved at once. The grant is forgotten at its end of validity.
+  let native = $state<{ key: string; grant: AccessGrant; channel: NativeRdpChannel } | null>(null);
+  let copied = $state(false);
+  let forget: ReturnType<typeof setTimeout> | undefined;
+
+  async function openNative(item: CatalogItem, channel: NativeRdpChannel) {
+    if (opening !== null) {
+      return;
+    }
+    opening = keyOf(item);
+    openError = null;
+    native = null;
+    copied = false;
+    try {
+      const grant = await requestNativeRdp(item.resource, item.account, channel);
+      if (channel === "rdp-file" && grant.rdp_file !== undefined) {
+        saveRdpFile(`${item.resource}.rdp`, grant.rdp_file);
+      }
+      native = { key: keyOf(item), grant, channel };
+      clearTimeout(forget);
+      forget = setTimeout(
+        () => {
+          native = null;
+        },
+        Math.max(0, grant.expires_at * 1000 - Date.now()),
+      );
+    } catch (e) {
+      const code = onFailure(e);
+      if (code !== null) {
+        openError = { key: keyOf(item), code };
+      }
+    } finally {
+      opening = null;
+    }
+  }
+
+  async function copyGrant() {
+    if (native !== null) {
+      await navigator.clipboard.writeText(native.grant.grant);
+      copied = true;
+    }
+  }
+
   // The end of the authorisation: the latest of the protocols of the item.
   const until = (item: CatalogItem) => Math.max(...item.accesses.map((a) => a.valid_until));
 </script>
+
+{#snippet nativeRdp(item: CatalogItem)}
+  <button
+    type="button"
+    class="secondary inline"
+    disabled={opening !== null}
+    aria-label={t("catalog.rdpDirectLabel", { account: item.account, resource: item.resource })}
+    onclick={() => openNative(item, "rdp-direct")}>{t("catalog.rdpDirect")}</button
+  >
+  <button
+    type="button"
+    class="secondary inline"
+    disabled={opening !== null}
+    aria-label={t("catalog.rdpFileLabel", { account: item.account, resource: item.resource })}
+    onclick={() => openNative(item, "rdp-file")}>{t("catalog.rdpFile")}</button
+  >
+{/snippet}
 
 <section class="page" aria-labelledby="titre-catalog">
   <h1 id="titre-catalog" tabindex="-1">{t("catalog.title")}</h1>
@@ -207,6 +277,7 @@
                           aria-describedby={openError?.key === keyOf(item) ? `erreur-${keyOf(item)}` : undefined}
                           onclick={() => open(item, "rdp")}>{t("catalog.open.rdp")}</button
                         >
+                        {@render nativeRdp(item)}
                       {:else if a.browser && a.protocol === "vnc"}
                         <button
                           type="button"
@@ -231,6 +302,8 @@
                           aria-describedby={openError?.key === keyOf(item) ? `erreur-${keyOf(item)}` : undefined}
                           onclick={() => open(item, "web")}>{t("catalog.open.web")}</button
                         >
+                      {:else if a.protocol === "rdp"}
+                        {@render nativeRdp(item)}
                       {:else}
                         <span class="native">{t("catalog.native", { protocol: protocolName(a.protocol) })}</span>
                       {/if}
@@ -242,6 +315,32 @@
                     {t("catalog.webOpened")}
                     <a href={launched.url} target="_blank" rel="noopener noreferrer">{t("catalog.webLink")}</a>
                   </p>
+                {/if}
+                {#if native !== null && native.key === keyOf(item)}
+                  <div class="native-grant" role="status">
+                    {#if native.channel === "rdp-file"}
+                      <p>{t("catalog.rdpFileSaved", { file: `${item.resource}.rdp` })}</p>
+                    {/if}
+                    <p>
+                      {t("catalog.rdpUser")} <code class="mono">{native.grant.account}#{native.grant.resource}</code>
+                    </p>
+                    <label for={`grant-${keyOf(item)}`}>
+                      {t("catalog.rdpGrant", { until: formatDate(native.grant.expires_at) })}
+                    </label>
+                    <input
+                      id={`grant-${keyOf(item)}`}
+                      class="mono"
+                      type="text"
+                      readonly
+                      autocomplete="off"
+                      spellcheck="false"
+                      value={native.grant.grant}
+                      onfocus={(e) => e.currentTarget.select()}
+                    />
+                    <button type="button" class="secondary inline" onclick={copyGrant}>
+                      {copied ? t("catalog.rdpCopied") : t("catalog.rdpCopy")}
+                    </button>
+                  </div>
                 {/if}
                 {#if openError?.key === keyOf(item)}
                   <p id={`erreur-${keyOf(item)}`} class="error" role="alert">

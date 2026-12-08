@@ -41,7 +41,7 @@ use crate::authn::PgAuthenticator;
 use crate::cache::AgentCache;
 use crate::credential::TotpKey;
 use crate::error::CoreError;
-use crate::forwarding::Forwarder;
+use crate::forwarding::{Forwarder, Pseudonyms};
 use crate::grant_keys::GrantAuthority;
 use crate::identity::Directories;
 use crate::name_mac::NameMac;
@@ -113,6 +113,9 @@ pub struct Keys {
     /// validity of their certificates in days, if `[core.rdp_native]` is
     /// set (ADR-0028).
     pub listener: Option<(Arc<ostena_crypto::pki::ListenerAuthority>, u32)>,
+    /// The signed `.rdp` files of the portal, if `[core.rdp_files]` is set
+    /// (ADR-0028).
+    pub rdp_files: Option<Arc<crate::rdp_file::RdpFiles>>,
 }
 
 /// Writes `core.started`, with the version and the tunnel address.
@@ -176,6 +179,49 @@ fn load_listener(
             )
         })?;
     Ok((authority, public, rdp.listener_certificate_days))
+}
+
+/// The `.rdp` files of `[core.rdp_files]` (ADR-0028): the publisher, when
+/// they are signed, must be of the algorithm chosen and valid now.
+fn load_rdp_files(
+    files: &ostena_common::config::CoreRdpFilesConfig,
+    credentials: Option<&Path>,
+) -> Result<crate::rdp_file::RdpFiles, CoreError> {
+    use ostena_common::config::RdpFileSignatureSetting;
+    use ostena_crypto::rdp_file::{Algorithm, Publisher};
+    let publisher = match (
+        files.sign,
+        &files.publisher_certificate,
+        &files.publisher_private_key,
+    ) {
+        (true, Some(certificate), Some(key)) => {
+            let field = "core.rdp_files.publisher_private_key";
+            let key = read_key(field, key, credentials)?;
+            let algorithm = match files.signature {
+                RdpFileSignatureSetting::Ecdsa => Algorithm::EcdsaP256,
+                RdpFileSignatureSetting::Rsa => Algorithm::Rsa,
+            };
+            let publisher = Publisher::from_pem(&read(certificate)?, &key, algorithm)
+                .map_err(|e| CoreError::Keys(format!("core.rdp_files : {e}")))?;
+            if publisher.not_after() <= ostena_grant::unix_now() {
+                return Err(CoreError::Keys(
+                    "core.rdp_files.publisher_certificate : certificat expiré".into(),
+                ));
+            }
+            Some(publisher)
+        }
+        (true, _, _) => {
+            return Err(CoreError::Keys(
+                "core.rdp_files : éditeur requis pour signer".into(),
+            ));
+        }
+        (false, _, _) => None,
+    };
+    Ok(crate::rdp_file::RdpFiles {
+        publisher,
+        ttl_secs: files.ttl_secs,
+        direct_port: files.direct_port,
+    })
 }
 
 /// Reads a private key: a plain file (`CFG-P012`), or a systemd credential
@@ -382,6 +428,18 @@ impl Keys {
         if let Some((_, public, _)) = &listener {
             publics.push(("core.rdp_native.listener_private_key", *public));
         }
+        let rdp_files = config
+            .rdp_files
+            .as_ref()
+            .map(|files| load_rdp_files(files, credentials))
+            .transpose()?;
+        if let Some(public) = rdp_files
+            .as_ref()
+            .and_then(|f| f.publisher.as_ref())
+            .and_then(ostena_crypto::rdp_file::Publisher::p256_public_key)
+        {
+            publics.push(("core.rdp_files.publisher_private_key", public));
+        }
         distinct_keys(&publics)?;
         let totp = match &config.login {
             Some(login) => {
@@ -415,6 +473,7 @@ impl Keys {
             directories,
             saml: saml.map(Arc::new),
             listener: listener.map(|(authority, _, days)| (Arc::new(authority), days)),
+            rdp_files: rdp_files.map(Arc::new),
         })
     }
 }
@@ -613,6 +672,8 @@ struct Shared {
     /// The listener authority of the native RDP listeners and the validity
     /// of their certificates, days (ADR-0028).
     listener: Option<(Arc<ostena_crypto::pki::ListenerAuthority>, u32)>,
+    /// The signed `.rdp` files (ADR-0028).
+    rdp_files: Option<Arc<crate::rdp_file::RdpFiles>>,
     transcripts: Option<Arc<Transcripts>>,
     /// The decision point of the accesses (ADR-0022).
     policies: Arc<Policies>,
@@ -662,10 +723,20 @@ impl Exports {
     fn load(config: &CoreConfig, info: &StartInfo) -> Result<Self, CoreError> {
         Ok(Self {
             timestamper: Timestamper::of(&config.audit)?.map(Arc::new),
-            forwarders: Forwarder::load_all(
-                &info.audit_outputs,
-                credentials_directory().as_deref(),
-            )?,
+            forwarders: {
+                let credentials = credentials_directory();
+                let forwarders = Forwarder::load_all(&info.audit_outputs, credentials.as_deref())?;
+                match &config.audit.siem_pseudonym_key {
+                    Some(key) => {
+                        let pseudonyms = Arc::new(Pseudonyms::load(key, credentials.as_deref())?);
+                        forwarders
+                            .into_iter()
+                            .map(|f| f.with_pseudonyms(pseudonyms.clone()))
+                            .collect()
+                    }
+                    None => forwarders,
+                }
+            },
         })
     }
 
@@ -954,6 +1025,7 @@ fn web_access(shared: &Shared) -> WebAccess {
             cache: shared.cache.clone(),
         }),
         relays: shared.relays.clone(),
+        rdp_files: shared.rdp_files.clone(),
     }
 }
 
@@ -1024,6 +1096,7 @@ impl RunningCore {
             grants: Arc::new(grants),
             ssh: keys.ssh.clone(),
             listener: keys.listener.clone(),
+            rdp_files: keys.rdp_files.clone(),
             transcripts: keys.transcripts.clone(),
             policies,
             resync: tokio::sync::Notify::new(),
