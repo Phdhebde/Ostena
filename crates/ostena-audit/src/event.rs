@@ -621,6 +621,10 @@ pub mod field {
     pub const WEB_PATHS: &str = "web_paths";
     /// 1 when TLS 1.2 is admitted towards a web application.
     pub const WEB_TLS12: &str = "web_tls12";
+    /// The authentication the agent plays towards a web application:
+    /// `none`, `basic`, `header` or `form` (ADR-0030, PR 7b2); never the
+    /// secret.
+    pub const WEB_AUTH: &str = "web_auth";
     /// The public host of a web application session
     /// (`<id>.<apps domain>`).
     pub const WEB_HOST: &str = "web_host";
@@ -778,6 +782,7 @@ pub mod field {
         WEB_TRUST,
         WEB_PATHS,
         WEB_TLS12,
+        WEB_AUTH,
         WEB_HOST,
         RETENTION_DAYS,
         EPOCH,

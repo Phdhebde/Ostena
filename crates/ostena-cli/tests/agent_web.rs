@@ -149,6 +149,7 @@ fn params(tls12: bool) -> WebTargetParams {
         spki_sha256: vec!["ab".repeat(32)],
         tls12,
         paths: vec!["/ui".into()],
+        auth: ostena_common::api::portal::WebAuth::default(),
     }
 }
 
@@ -372,4 +373,34 @@ fn a_web_session_without_its_journal_is_cut() {
         "{closed:?}"
     );
     assert!(core.refused_recordings().contains(&session));
+}
+
+/// An application that authenticates with the secret of the account, on
+/// an agent without `[agent.web] accounts_dir`: refused before anything
+/// is served, the cause in the log, never a secret.
+#[test]
+fn a_web_session_without_the_secret_it_plays_is_refused() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let core = runtime
+        .block_on(async { TestCore::start(Limits::default(), Behaviour::default()) })
+        .unwrap();
+    let agent = Agent::start(&core, "agent-web-nosecret");
+    agent.wait_event("agent.core_connected");
+    runtime.block_on(configure(&core));
+    agent.wait_event("agent.policy_applied");
+    agent.wait_event("agent.keyset_applied");
+    let params = WebTargetParams {
+        auth: ostena_common::api::portal::WebAuth::Basic {},
+        ..params(false)
+    };
+    let grant = core
+        .issue_web_grant(Uuid::parse(GROUP).unwrap(), APP, 443, &params, Rights::NONE)
+        .unwrap();
+    let _answer = runtime.block_on(core.open_browser(&grant)).unwrap();
+    let refused = agent.wait_event("web.session_refused");
+    assert!(refused[0].contains("accounts_dir"), "{refused:?}");
 }

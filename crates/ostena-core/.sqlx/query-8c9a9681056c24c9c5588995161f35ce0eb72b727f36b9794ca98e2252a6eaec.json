@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id::text AS \"id!\", r.name, r.host, r.port, g.name AS \"group!\",\n                  r.ssh_host_p256_public IS NOT NULL AS \"pinned!\",\n                  r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,\n                  r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,\n                  r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,\n                  r.vnc_legacy, r.vnc_credentials,\n                  coalesce(array_agg(a.name ORDER BY a.name)\n                           FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),\n                           '{}') AS \"accounts!\"\n           FROM resource r JOIN gateway_group g ON g.id = r.gateway_group\n           LEFT JOIN target_account a ON a.resource_id = r.id\n           WHERE r.disabled_at IS NULL\n           GROUP BY r.id, g.name ORDER BY r.name",
+  "query": "SELECT id::text AS \"id!\", gateway_group::text AS \"group!\", host, port,\n                  ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,\n                  rdp_mode, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,\n                  web_auth, web_auth_params, vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,\n                  vnc_legacy, vnc_credentials\n           FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE",
   "describe": {
     "columns": [
       {
@@ -11,14 +11,9 @@
       },
       {
         "ordinal": 1,
-        "name": "name",
+        "name": "group!",
         "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "resource",
-            "name": "name"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 2,
@@ -44,23 +39,17 @@
       },
       {
         "ordinal": 4,
-        "name": "group!",
-        "type_info": "Text",
+        "name": "ssh_host_p256_public",
+        "type_info": "Bytea",
         "origin": {
           "Table": {
-            "table": "gateway_group",
-            "name": "name"
+            "table": "resource",
+            "name": "ssh_host_p256_public"
           }
         }
       },
       {
         "ordinal": 5,
-        "name": "pinned!",
-        "type_info": "Bool",
-        "origin": "Expression"
-      },
-      {
-        "ordinal": 6,
         "name": "rdp_port",
         "type_info": "Int4",
         "origin": {
@@ -71,7 +60,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 6,
         "name": "rdp_target_name",
         "type_info": "Text",
         "origin": {
@@ -82,7 +71,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 7,
         "name": "rdp_certificate_sha256",
         "type_info": "Bytea",
         "origin": {
@@ -93,7 +82,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 8,
         "name": "rdp_mode",
         "type_info": "Text",
         "origin": {
@@ -104,7 +93,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 9,
         "name": "web_origins",
         "type_info": "TextArray",
         "origin": {
@@ -115,7 +104,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 10,
         "name": "web_spki_sha256",
         "type_info": "ByteaArray",
         "origin": {
@@ -126,7 +115,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 11,
         "name": "web_mode",
         "type_info": "Text",
         "origin": {
@@ -137,7 +126,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 12,
         "name": "web_tls12",
         "type_info": "Bool",
         "origin": {
@@ -148,7 +137,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 13,
         "name": "web_paths",
         "type_info": "TextArray",
         "origin": {
@@ -159,7 +148,29 @@
         }
       },
       {
+        "ordinal": 14,
+        "name": "web_auth",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "web_auth"
+          }
+        }
+      },
+      {
         "ordinal": 15,
+        "name": "web_auth_params",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "web_auth_params"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
         "name": "vnc_port",
         "type_info": "Int4",
         "origin": {
@@ -170,7 +181,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "vnc_security",
         "type_info": "Text",
         "origin": {
@@ -181,7 +192,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "vnc_target_name",
         "type_info": "Text",
         "origin": {
@@ -192,7 +203,7 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "vnc_certificate_sha256",
         "type_info": "Bytea",
         "origin": {
@@ -203,7 +214,7 @@
         }
       },
       {
-        "ordinal": 19,
+        "ordinal": 20,
         "name": "vnc_legacy",
         "type_info": "TextArray",
         "origin": {
@@ -214,7 +225,7 @@
         }
       },
       {
-        "ordinal": 20,
+        "ordinal": 21,
         "name": "vnc_credentials",
         "type_info": "Text",
         "origin": {
@@ -223,24 +234,19 @@
             "name": "vnc_credentials"
           }
         }
-      },
-      {
-        "ordinal": 21,
-        "name": "accounts!",
-        "type_info": "TextArray",
-        "origin": "Expression"
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Text"
+      ]
     },
     "nullable": [
       null,
-      false,
-      false,
-      false,
-      false,
       null,
+      false,
+      false,
+      true,
       true,
       true,
       true,
@@ -250,14 +256,15 @@
       true,
       false,
       false,
+      false,
+      false,
       true,
       true,
       true,
       true,
       false,
-      true,
-      null
+      true
     ]
   },
-  "hash": "5e3a942b0ebc4e7e1aed53aa28194e8580f5762b36a14c84dad990bdc5366d18"
+  "hash": "8c9a9681056c24c9c5588995161f35ce0eb72b727f36b9794ca98e2252a6eaec"
 }

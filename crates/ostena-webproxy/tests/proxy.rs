@@ -18,14 +18,15 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use ostena_common::config::Mode;
 use ostena_common::config::scope::{AllowRuleSpec, FloorExceptionSpec, PolicySpec};
+use ostena_common::secret::SecretString;
 use ostena_crypto::tls::target::testing::{KeyKind, Versions, self_signed, server_config};
 use ostena_crypto::tls::webapp::spki_sha256;
 use ostena_scope::{
     CompiledPolicy, Hostname, LocalAddresses, ResolveError, Resolver, Scope, SharedLocalAddresses,
 };
 use ostena_webproxy::{
-    AppOrigin, Limits, MemoryJournal, OriginSpec, ProxyBody, PublicSite, SessionSpec, WebSession,
-    WebTls, WebTrust,
+    AppAuth, AppOrigin, Limits, MemoryJournal, OriginSpec, ProxyBody, PublicSite, SessionSpec,
+    WebSession, WebTls, WebTrust,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -100,6 +101,7 @@ struct Seen {
     requests: AtomicUsize,
     connections: AtomicUsize,
     last_headers: Mutex<Vec<(String, String)>>,
+    last_body: Mutex<String>,
 }
 
 type AppBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
@@ -172,6 +174,35 @@ async fn app(
         "/download" => {
             // 1 MiB in 64 chunks, streamed.
             Response::builder().body(Chunks(64).boxed())
+        }
+        "/protected" => Response::builder()
+            .status(StatusCode::UNAUTHORIZED)
+            .header("www-authenticate", "Basic realm=\"bmc\"")
+            .body(full(String::new())),
+        "/form-login" if req.method() == hyper::Method::GET => Response::builder()
+            .header("set-cookie", "pre=1; Path=/")
+            .body(full("<form>".into())),
+        "/form-login" => {
+            let had_pre = req
+                .headers()
+                .get("cookie")
+                .is_some_and(|c| c.to_str().unwrap_or("").contains("pre=1"));
+            let form =
+                String::from_utf8(req.into_body().collect().await.unwrap().to_bytes().to_vec())
+                    .unwrap();
+            let accepted = had_pre && form == "user=admin&pass=s3cr%26t";
+            *seen.last_body.lock().unwrap() = form;
+            if accepted {
+                Response::builder()
+                    .status(StatusCode::FOUND)
+                    .header("location", "/ui")
+                    .header("set-cookie", "SID=form-session; Path=/; HttpOnly")
+                    .body(full(String::new()))
+            } else {
+                Response::builder()
+                    .status(StatusCode::UNAUTHORIZED)
+                    .body(full("bad".into()))
+            }
         }
         _ => Response::builder().body(full("ok".into())),
     };
@@ -282,6 +313,7 @@ async fn fixture_with(
             response_timeout: Duration::from_secs(5),
             max_idle_per_origin: max_idle,
         },
+        auth: AppAuth::None,
     };
     edit(&mut spec);
     let journal = Arc::new(MemoryJournal::default());
@@ -835,5 +867,110 @@ fn websocket_is_refused_in_read_only_and_other_upgrades_always() {
         let resp = f.session.handle(h2c).await;
         assert_eq!(body(resp).await, "WPX-E009\n");
         assert_eq!(f.seen.requests.load(Ordering::SeqCst), 0);
+    });
+}
+
+fn header_seen(f: &Fixture, name: &str) -> Vec<String> {
+    f.seen
+        .last_headers
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(k, _)| k == name)
+        .map(|(_, v)| v.clone())
+        .collect()
+}
+
+/// Basic authentication played by the bastion (PR 7b2): the header of the
+/// browser is replaced, the application never prompts the browser.
+#[test]
+fn basic_authentication_is_played_by_the_bastion() {
+    rt().block_on(async {
+        let f = fixture_with(false, None, &[], 4, |s| {
+            s.auth = AppAuth::Basic {
+                user: "admin".into(),
+                password: SecretString::from("pw".to_owned()),
+            };
+        })
+        .await;
+        let req = get("/ui", 0)
+            .header("authorization", "Basic Zm9yZ2VkOnBhc3M=")
+            .body(empty())
+            .unwrap();
+        assert_eq!(f.session.handle(req).await.status(), StatusCode::OK);
+        assert_eq!(header_seen(&f, "authorization"), ["Basic YWRtaW46cHc="]);
+        let resp = f
+            .session
+            .handle(get("/protected", 0).body(empty()).unwrap())
+            .await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert!(!resp.headers().contains_key("www-authenticate"));
+        assert!(f.journal.lines().iter().all(|l| !l.contains("YWRtaW46cHc")));
+    });
+}
+
+/// A header played by the bastion replaces the one of the browser.
+#[test]
+fn an_authentication_header_is_played_by_the_bastion() {
+    rt().block_on(async {
+        let f = fixture_with(false, None, &[], 4, |s| {
+            s.auth = AppAuth::Header {
+                name: "X-Api-Key".into(),
+                prefix: "Token ".into(),
+                secret: SecretString::from("k-123".to_owned()),
+            };
+        })
+        .await;
+        let req = get("/ui", 0)
+            .header("x-api-key", "forged")
+            .body(empty())
+            .unwrap();
+        assert_eq!(f.session.handle(req).await.status(), StatusCode::OK);
+        assert_eq!(header_seen(&f, "x-api-key"), ["Token k-123"]);
+    });
+}
+
+/// The login form: the page first (its cookie), then the form; the
+/// session cookie stays in the jar and goes with the next requests; both
+/// requests are journaled, without the secret.
+#[test]
+fn the_login_form_is_played_and_its_cookie_kept() {
+    rt().block_on(async {
+        let form = |password: &str| {
+            let password = password.to_owned();
+            move |s: &mut SessionSpec| {
+                s.auth = AppAuth::Form {
+                    path: "/form-login".into(),
+                    username_field: "user".into(),
+                    password_field: "pass".into(),
+                    user: "admin".into(),
+                    password: SecretString::from(password),
+                };
+            }
+        };
+        let f = fixture_with(false, None, &[], 4, form("s3cr&t")).await;
+        f.session.login().await.unwrap();
+        assert_eq!(
+            *f.seen.last_body.lock().unwrap(),
+            "user=admin&pass=s3cr%26t"
+        );
+        assert_eq!(
+            header_seen(&f, "origin"),
+            [format!("https://{APP}:{}", f.port)]
+        );
+        let lines = f.journal.lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines.iter().all(|l| l.contains("\"kind\":\"login\"")));
+        assert!(lines[1].contains("\"method\":\"POST\"") && lines[1].contains("\"status\":302"));
+        assert!(lines.iter().all(|l| !l.contains("s3cr")));
+        let resp = f.session.handle(get("/ui", 0).body(empty()).unwrap()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(!resp.headers().contains_key("set-cookie"));
+        let cookie = header_seen(&f, "cookie").join("; ");
+        assert!(cookie.contains("SID=form-session"), "{cookie}");
+
+        let refused = fixture_with(false, None, &[], 4, form("wrong")).await;
+        let e = refused.session.login().await.unwrap_err();
+        assert_eq!(e.code.as_str(), "WPX-E015");
     });
 }

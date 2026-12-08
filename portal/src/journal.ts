@@ -6,7 +6,7 @@
 /** One request of the journal. */
 export interface JournalRequest {
   tsMs: number;
-  kind: "request" | "denied" | "ws_open" | "ws_close";
+  kind: "request" | "denied" | "login" | "ws_open" | "ws_close";
   origin: string;
   method: string;
   path: string;
@@ -32,7 +32,7 @@ export interface Journal {
 /** Most requests kept for display. */
 export const MAX_SHOWN = 5000;
 
-const KINDS = new Set(["request", "denied", "ws_open", "ws_close"]);
+const KINDS = new Set(["request", "denied", "login", "ws_open", "ws_close"]);
 
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
 const count = (v: unknown): number => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0);

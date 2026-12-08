@@ -2853,6 +2853,20 @@ fn agent_web_section() {
     ));
     assert_eq!(agent_codes(&c), vec![Code::RelativePath]);
     assert!(Config::from_toml_str(&format!("{AGENT}\n[agent.web]\nother = 1\n")).is_err());
+    let c = parse(&format!(
+        "{AGENT}\n[agent.web]\naccounts_dir = \"relatif\"\n"
+    ));
+    assert_eq!(agent_codes(&c), vec![Code::RelativePath]);
+    let c = parse(&format!(
+        "{AGENT}\n[agent.web]\naccounts_dir = \"/etc/ostena/web-accounts\"\n"
+    ));
+    assert!(c.validate().is_ok());
+    assert_eq!(production_codes(&c), []);
+    let c = parse(&format!(
+        "{AGENT}\n[agent.web]\nsecret_storage = \"plain\"\n"
+    ));
+    assert!(c.validate().is_ok());
+    assert_eq!(production_codes(&c), vec![Code::RdpSecretsInClear]);
 }
 
 fn agent_rdp(extra: &str) -> Config {

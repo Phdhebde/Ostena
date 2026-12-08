@@ -391,7 +391,7 @@ async fn allowed(
         r#"SELECT id::text AS "id!", gateway_group::text AS "group!", host, port,
                   ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,
                   rdp_mode, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
-                  vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,
+                  web_auth, web_auth_params, vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,
                   vnc_legacy, vnc_credentials
            FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE"#,
         resource,
@@ -435,6 +435,7 @@ async fn allowed(
             r.web_mode.as_deref(),
             r.web_tls12,
             r.web_paths,
+            (&r.web_auth, &r.web_auth_params),
         ),
         crate::inventory::VncSettings::stored(
             r.vnc_port,
@@ -1916,6 +1917,7 @@ fn session_params(
                         spki_sha256: w.spki_sha256.iter().flatten().map(|p| hex(*p)).collect(),
                         tls12: w.tls12,
                         paths: w.paths,
+                        auth: w.auth,
                     }
                     .to_value(),
                 ),

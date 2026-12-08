@@ -22,6 +22,8 @@ pub enum Kind {
     WsOpen,
     /// The end of a WebSocket, with its volumes.
     WsClose,
+    /// A request of the login form, sent by the bastion itself (PR 7b2).
+    Login,
 }
 
 impl Kind {
@@ -32,6 +34,7 @@ impl Kind {
             Self::Denied => "denied",
             Self::WsOpen => "ws_open",
             Self::WsClose => "ws_close",
+            Self::Login => "login",
         }
     }
 }
@@ -253,7 +256,13 @@ mod tests {
     fn the_lines_are_what_the_reader_of_the_core_takes() {
         use ostena_recorder::web::{JournalReader, Kind as Read, Limits};
         let mut stream = String::new();
-        for kind in [Kind::Request, Kind::Denied, Kind::WsOpen, Kind::WsClose] {
+        for kind in [
+            Kind::Request,
+            Kind::Denied,
+            Kind::WsOpen,
+            Kind::WsClose,
+            Kind::Login,
+        ] {
             let mut e = event();
             e.kind = kind;
             stream.push_str(&e.to_json_line());
@@ -275,6 +284,7 @@ mod tests {
                 Read::Denied,
                 Read::WsOpen,
                 Read::WsClose,
+                Read::Login,
                 Read::End
             ]
         );

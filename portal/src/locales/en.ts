@@ -144,6 +144,7 @@ export const en: Record<Key, string> = {
   "journal.kind": "Type",
   "journal.kind.request": "relayed",
   "journal.kind.denied": "refused",
+  "journal.kind.login": "application login",
   "journal.kind.ws_open": "WebSocket opened",
   "journal.kind.ws_close": "WebSocket closed",
   "journal.method": "Method",

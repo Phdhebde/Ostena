@@ -20,7 +20,7 @@ Les champs paraissent toujours dans cet ordre ; `code` et `scope_code` seulement
 | `v` | chaîne | toujours `"web-jsonl-v1"` |
 | `ts_ms` | entier | instant où l'événement est complet, en millisecondes depuis l'époque Unix (UTC) |
 | `session` | chaîne | identifiant de la session d'application |
-| `kind` | chaîne | `request`, `denied`, `ws_open` ou `ws_close` (plus bas) |
+| `kind` | chaîne | `request`, `denied`, `login`, `ws_open` ou `ws_close` (plus bas) |
 | `origin` | chaîne | origine autorisée de l'application (`https://hôte[:port]`) ; vide si la requête n'a pas pu être rattachée à une origine de la session |
 | `method` | chaîne | méthode HTTP reçue du navigateur |
 | `path` | chaîne | chemin reçu du navigateur, sans requête ni fragment ; coupé à 1 024 octets et terminé par `…` au-delà |
@@ -37,6 +37,7 @@ Les champs paraissent toujours dans cet ordre ; `code` et `scope_code` seulement
 |---|---|
 | `request` | une requête relayée à l'application, écrit quand le corps de la réponse a été entièrement rendu, ou abandonné par le navigateur (`bytes_out` dit alors ce qui a été rendu) |
 | `denied` | une requête refusée par le bastion et jamais relayée : hôte inconnu, origine étrangère, lecture seule, redirection hors liste, périmètre, connexion, certificat, réponse invalide, WebSocket refusée, requête mal formée |
+| `login` | une requête jouée par l'agent pour la connexion par formulaire de l'application (PR 7b2), à l'ouverture de la session et avant toute requête du navigateur : le `GET` de la page puis le `POST` du formulaire, sur l'origine d'entrée ; `bytes_in` est la taille du formulaire envoyé (jamais son contenu), `status` celui de l'application ; une réponse ni `2xx` ni `3xx` au `POST` porte `code` = `WPX-E015` |
 | `ws_open` | l'application a accepté une WebSocket (`101`) |
 | `ws_close` | la WebSocket est terminée, avec ses volumes dans les deux sens |
 | `end` | la session est terminée : dernière ligne du journal |

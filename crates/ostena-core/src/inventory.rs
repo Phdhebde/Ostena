@@ -10,7 +10,7 @@
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::portal::{
     RdpMode, ResourceRdp, ResourceVnc, ResourceWeb, VncCredentials, VncLegacy, VncSecurity,
-    WebMode, is_sha256_hex,
+    WebAuth, WebMode, is_sha256_hex,
 };
 use ostena_common::api::web::Role;
 use ostena_common::config::Mode;
@@ -807,6 +807,8 @@ pub struct WebSettings {
     pub tls12: bool,
     /// Allowed path prefixes; none: every path.
     pub paths: Vec<String>,
+    /// The authentication the agent plays (PR 7b2).
+    pub auth: WebAuth,
 }
 
 impl WebSettings {
@@ -845,12 +847,28 @@ impl WebSettings {
             )
         };
         ostena_webproxy::rights::check_prefixes(&web.paths).map_err(|e| invalid(e.0))?;
+        match &web.auth {
+            WebAuth::None {} | WebAuth::Basic {} => {}
+            WebAuth::Header { name, .. } => {
+                ostena_webproxy::auth::check_header_name(name)
+                    .map_err(|e| invalid(format!("authentification web : {e}")))?;
+            }
+            WebAuth::Form {
+                path,
+                username_field,
+                password_field,
+            } => {
+                ostena_webproxy::auth::check_form(path, username_field, password_field)
+                    .map_err(|e| invalid(format!("authentification web : {e}")))?;
+            }
+        }
         Ok(Self {
             origins,
             spki_sha256,
             mode: web.mode,
             tls12: web.tls12,
             paths: web.paths.clone(),
+            auth: web.auth.clone(),
         })
     }
 
@@ -867,6 +885,7 @@ impl WebSettings {
             mode: self.mode,
             tls12: self.tls12,
             paths: self.paths.clone(),
+            auth: self.auth.clone(),
         }
     }
 
@@ -878,8 +897,10 @@ impl WebSettings {
         mode: Option<&str>,
         tls12: bool,
         paths: Vec<String>,
+        (auth, auth_params): (&str, &[String]),
     ) -> Option<Self> {
         let origins = origins?;
+        let auth = WebAuth::stored(auth, auth_params)?;
         let mode = WebMode::parse(mode?)?;
         let spki_sha256 = match spki_sha256 {
             None => None,
@@ -895,6 +916,7 @@ impl WebSettings {
             mode,
             tls12,
             paths,
+            auth,
         })
     }
 }
@@ -1006,7 +1028,8 @@ fn settings_fields(
                 },
             )
             .text(field::WEB_PATHS, truncate(&web.paths.join(" ")))
-            .u64(field::WEB_TLS12, u64::from(web.tls12));
+            .u64(field::WEB_TLS12, u64::from(web.tls12))
+            .text(field::WEB_AUTH, web.auth.kind());
     }
     if let Some(vnc) = vnc {
         event = vnc.fields(event);
@@ -1062,9 +1085,10 @@ pub async fn add_resource_by(
                                rdp_port, rdp_target_name, rdp_certificate_sha256, rdp_mode,
                                web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
                                vnc_port, vnc_security, vnc_target_name,
-                               vnc_certificate_sha256, vnc_legacy, vnc_credentials)
+                               vnc_certificate_sha256, vnc_legacy, vnc_credentials,
+                               web_auth, web_auth_params)
          VALUES ($1::text::uuid, $2, $3, $4, $5, $6::text::uuid, $7, $8, $9, $10,
-                 $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)",
+                 $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)",
         id.to_string(),
         name,
         host,
@@ -1086,6 +1110,8 @@ pub async fn add_resource_by(
         vnc.and_then(|v| v.certificate_sha256).map(|c| c.to_vec()),
         &vnc.map(VncSettings::legacy_names).unwrap_or_default(),
         vnc.map(|v| v.credentials.as_str()),
+        web.map_or("none", |w| w.auth.kind()),
+        &web.map(|w| w.auth.params()).unwrap_or_default(),
     )
     .execute(&mut *tx)
     .await
@@ -1177,6 +1203,7 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                   r.ssh_host_p256_public IS NOT NULL AS "pinned!",
                   r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,
                   r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,
+                  r.web_auth, r.web_auth_params,
                   r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,
                   r.vnc_legacy, r.vnc_credentials,
                   coalesce(array_agg(a.name ORDER BY a.name)
@@ -1213,6 +1240,7 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                     r.web_mode.as_deref(),
                     r.web_tls12,
                     r.web_paths,
+                    (&r.web_auth, &r.web_auth_params),
                 )
                 .map(|w| w.view()),
                 vnc: VncSettings::stored(
@@ -1436,6 +1464,48 @@ mod tests {
         assert!(is_account("DOMAIN\\admin user"));
         for bad in ["", " root", "root ", "ro\not", &"a".repeat(257)] {
             assert!(!is_account(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn web_authentication_is_checked_and_stored() {
+        let web = |auth: WebAuth| ResourceWeb {
+            origins: vec!["https://10.20.0.7".into()],
+            spki_sha256: vec![],
+            mode: WebMode::Proxy,
+            tls12: false,
+            paths: vec![],
+            auth,
+        };
+        let form = WebAuth::Form {
+            path: "/login".into(),
+            username_field: "user".into(),
+            password_field: "pass".into(),
+        };
+        let settings = WebSettings::of(&web(form.clone())).unwrap();
+        let (kind, params) = (settings.auth.kind(), settings.auth.params());
+        assert_eq!(WebAuth::stored(kind, &params), Some(form));
+        for bad in [
+            WebAuth::Header {
+                name: "Cookie".into(),
+                prefix: String::new(),
+            },
+            WebAuth::Header {
+                name: "X-Forwarded-User".into(),
+                prefix: String::new(),
+            },
+            WebAuth::Form {
+                path: "//evil/login".into(),
+                username_field: "user".into(),
+                password_field: "pass".into(),
+            },
+            WebAuth::Form {
+                path: "/login".into(),
+                username_field: "same".into(),
+                password_field: "same".into(),
+            },
+        ] {
+            assert!(WebSettings::of(&web(bad.clone())).is_err(), "{bad:?}");
         }
     }
 

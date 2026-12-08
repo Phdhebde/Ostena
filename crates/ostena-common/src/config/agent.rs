@@ -101,6 +101,16 @@ pub struct AgentWebConfig {
     /// applications can be opened. Never the public or system roots.
     #[serde(default)]
     pub ca_bundle: Option<PathBuf>,
+    /// Directory of the secrets of the resource accounts that the agent
+    /// presents to the applications (`basic`, `header`, `form`), one file
+    /// per account, protected like those of `[agent.rdp]`; absent: only
+    /// the applications without authentication are opened.
+    #[serde(default)]
+    pub accounts_dir: Option<PathBuf>,
+    /// How the secrets are protected at rest: `platform` (default) or
+    /// `plain` (`CFG-P028`, refused in production).
+    #[serde(default)]
+    pub secret_storage: SecretStorage,
 }
 
 /// Default bound of the native RDP connections not yet authenticated.
@@ -845,6 +855,9 @@ fn web_consistency(web: &AgentWebConfig, out: &mut Vec<Violation>) {
     if let Some(bundle) = &web.ca_bundle {
         path_rule(out, "agent.web.ca_bundle", bundle);
     }
+    if let Some(dir) = &web.accounts_dir {
+        path_rule(out, "agent.web.accounts_dir", dir);
+    }
 }
 
 /// Rules of `[agent.rdp]` (`CFG-V022`, `CFG-V008` for a relative path).
@@ -1128,6 +1141,18 @@ pub(crate) fn weakenings(agent: &AgentConfig, out: &mut Vec<Violation>) {
         out.push(Violation::new(
             Code::RdpSecretsInClear,
             "agent.vnc.secret_storage = \"plain\" : les mots de passe des comptes de ressource \
+             sont en clair sur le disque de l'agent ; en production, ils sont chiffrés (DPAPI \
+             sous Windows, credential systemd lié au TPM sous Linux).",
+        ));
+    }
+    if agent
+        .web
+        .as_ref()
+        .is_some_and(|w| w.secret_storage == SecretStorage::Plain)
+    {
+        out.push(Violation::new(
+            Code::RdpSecretsInClear,
+            "agent.web.secret_storage = \"plain\" : les secrets des comptes de ressource \
              sont en clair sur le disque de l'agent ; en production, ils sont chiffrés (DPAPI \
              sous Windows, credential systemd lié au TPM sous Linux).",
         ));

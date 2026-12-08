@@ -166,6 +166,8 @@ pub struct SessionSpec {
     pub download: bool,
     /// Bounds.
     pub limits: Limits,
+    /// How the agent authenticates to the application (PR 7b2).
+    pub auth: crate::auth::AppAuth,
 }
 
 impl SessionSpec {
@@ -190,6 +192,7 @@ impl SessionSpec {
             return Err(SpecError("identifiant de session invalide".into()));
         }
         crate::rights::check_prefixes(&self.paths)?;
+        self.auth.validate()?;
         if self.limits.max_idle_per_origin > 64 {
             return Err(SpecError("trop de connexions inactives par origine".into()));
         }

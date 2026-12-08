@@ -373,6 +373,11 @@ fn web_application_end_to_end() {
             mode: ostena_common::api::portal::WebMode::Proxy,
             tls12: false,
             paths: vec!["/ui".into()],
+            auth: ostena_common::api::portal::WebAuth::Form {
+                path: "/ui/login".into(),
+                username_field: "user".into(),
+                password_field: "password".into(),
+            },
         })
         .unwrap();
         inventory::add_resource_by(
@@ -510,6 +515,10 @@ fn web_application_end_to_end() {
         assert_eq!(params["apps_domain"], DOMAIN);
         assert_eq!(params["origins"][0], "https://10.20.0.7");
         assert_eq!(params["paths"][0], "/ui");
+        // The authentication of the inventory, never a secret.
+        assert_eq!(params["auth"]["kind"], "form");
+        assert_eq!(params["auth"]["path"], "/ui/login");
+        assert_eq!(params["auth"]["password_field"], "password");
 
         // Before the launch: no cookie, no session.
         let (status, _, body) = fetch(addr, &root, host, host, "/ui/", None).await;
