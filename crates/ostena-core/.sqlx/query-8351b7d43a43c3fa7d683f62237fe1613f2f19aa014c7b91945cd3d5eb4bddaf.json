@@ -1,0 +1,181 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id::text AS \"id!\", g.name AS \"user_group?\", res.name AS \"resource?\",\n                  a.name AS \"account?\", ag.name AS \"account_group?\", r.protocols, r.effect,\n                  r.functions, r.max_session_secs, r.valid_from, r.valid_until, r.created_by,\n                  extract(epoch FROM r.created_at)::bigint AS \"created_at!\",\n                  extract(epoch FROM r.revoked_at)::bigint AS revoked_at, r.revoked_by\n           FROM access_rule r\n           LEFT JOIN user_group g ON g.id = r.user_group_id\n           LEFT JOIN target_account a ON a.id = r.account_id\n           LEFT JOIN resource res ON res.id = a.resource_id\n           LEFT JOIN account_group ag ON ag.id = r.account_group_id\n           WHERE r.user_id = $1::text::uuid\n              OR r.user_group_id IN (SELECT group_id FROM user_group_member\n                                     WHERE user_id = $1::text::uuid)\n           ORDER BY r.created_at, r.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "user_group?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_group",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "resource?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "account?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "target_account",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "account_group?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_group",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "protocols",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "protocols"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "effect",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "effect"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "functions",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "functions"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "max_session_secs",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "max_session_secs"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "valid_from",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "valid_from"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "valid_until",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "valid_until"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "created_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "created_at!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "revoked_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "revoked_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "revoked_by"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      null,
+      null,
+      true
+    ]
+  },
+  "hash": "8351b7d43a43c3fa7d683f62237fe1613f2f19aa014c7b91945cd3d5eb4bddaf"
+}

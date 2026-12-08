@@ -379,3 +379,71 @@ proptest! {
         prop_assert_eq!(NameHmacRequest::parse(&body).unwrap(), r);
     }
 }
+
+fn user_export_request(name: &str, since: Option<u64>) -> UserExportRequest {
+    UserExportRequest {
+        protocol: 1,
+        login_session: "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70".into(),
+        certificate: "ecdsa-sha2-nistp256-cert-v01@openssh.com AAAA".into(),
+        issued_at: 1_800_000_000,
+        name: name.into(),
+        since,
+        signature: "A".repeat(86),
+    }
+}
+
+#[test]
+fn user_export_requests_are_checked() {
+    let r = user_export_request("corp/jdupont", None);
+    let body = serde_json::to_vec(&r).unwrap();
+    assert!(!String::from_utf8_lossy(&body).contains("since"));
+    assert_eq!(UserExportRequest::parse(&body).unwrap(), r);
+    let ranged = user_export_request("jdupont", Some(1_700_000_000));
+    assert_eq!(
+        UserExportRequest::parse(&serde_json::to_vec(&ranged).unwrap()).unwrap(),
+        ranged
+    );
+    for name in ["", "Jdupont", "a b", &"a".repeat(65)] {
+        let bad = serde_json::to_vec(&user_export_request(name, None)).unwrap();
+        assert!(
+            matches!(
+                UserExportRequest::parse(&bad),
+                Err(WireError::Field("name", _))
+            ),
+            "{name}"
+        );
+    }
+    let far = serde_json::to_vec(&user_export_request("jdupont", Some(u64::MAX))).unwrap();
+    assert!(matches!(
+        UserExportRequest::parse(&far),
+        Err(WireError::Field("since", _))
+    ));
+    let mut bad = r.clone();
+    bad.signature.pop();
+    assert!(UserExportRequest::parse(&serde_json::to_vec(&bad).unwrap()).is_err());
+    // Its own domain; the range and the name are signed.
+    let m = user_export_message(&r.login_session, r.issued_at, None, &r.name);
+    assert!(m.starts_with(b"ostena-audit-user-export-v1\0"));
+    assert!(m.ends_with(b"corp/jdupont"));
+    assert_ne!(m, name_hmac_message(&r.login_session, r.issued_at, &r.name));
+    assert_ne!(
+        m,
+        user_export_message(&r.login_session, r.issued_at, Some(0), &r.name)
+    );
+    assert_ne!(
+        user_export_message(&r.login_session, r.issued_at, Some(1), &r.name),
+        user_export_message(&r.login_session, r.issued_at, Some(2), &r.name)
+    );
+}
+
+proptest! {
+    #[test]
+    fn user_export_requests_round_trip(
+        name in "[a-z0-9][a-z0-9._-]{0,63}",
+        since in proptest::option::of(0u64..=9_223_372_036_854_775),
+    ) {
+        let r = user_export_request(&name, since);
+        let body = serde_json::to_vec(&r).unwrap();
+        prop_assert_eq!(UserExportRequest::parse(&body).unwrap(), r);
+    }
+}

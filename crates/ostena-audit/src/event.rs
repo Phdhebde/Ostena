@@ -317,6 +317,12 @@ event_kinds! {
     /// name (ADR-0016, amendment of 2026-12-07): the hash, its key
     /// identifier and the length, never the name.
     AuditNameHmacComputed => "audit.name_hmac_computed",
+    /// A user of the audit role exported the data of a person (`ostena
+    /// audit user-export`, right of access, GDPR art. 15): the person
+    /// (`user_id`), the SHA-256 and size of the document served, the
+    /// number of events of the person in it and the range of the chain
+    /// read. Granting: nothing is served unless it is recorded.
+    UserDataExported => "user.data_exported",
     /// The current epoch of the chain was closed (ADR-0034): its number and
     /// its first seq. Granting; the head signed right after it, covering
     /// it, is the closing head of the epoch.
@@ -958,7 +964,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 113);
+        assert_eq!(names.len(), 114);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
