@@ -7,7 +7,11 @@
 # a network namespace (as lab/demo-m1.sh), with a right for the terminal
 # tests; then runs Playwright in portal/e2e/. Fails if the core logged a CSP
 # report (web.csp_report), or if no transcript of a portal terminal session
-# was sealed with the output of the command typed in the browser.
+# was sealed with the output of the command typed in the browser. With the
+# agent, a web console (tests/portal/console.py, HTTP Basic) in the same
+# namespace is opened from the catalogue by the proxy of the web
+# applications (ADR-0030): the agent authenticates with the secret of the
+# account, and the journal of the session must be sealed, encrypted.
 #
 # Usage : tests/portal/e2e.sh [arguments de playwright test]
 #   e.g. tests/portal/e2e.sh --project chromium
@@ -28,7 +32,7 @@
 # Prérequis : node, et `npm ci` fait dans portal/e2e/ (Playwright et ses
 # navigateurs : `npx playwright install`, jamais dans le build hors ligne) ;
 # pour le terminal, ip (iproute2), sshd et ssh-keygen, root ou sudo (espace
-# de noms réseau de la cible).
+# de noms réseau de la cible) ; pour la console web, python3 et openssl.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -48,7 +52,7 @@ SUDO=""
 [ "$(id -u)" -eq 0 ] || SUDO="sudo"
 sshd_bin="$(command -v sshd || echo /usr/sbin/sshd)"
 if [ "$ssh_target" = "1" ]; then
-  for tool in ip ssh-keygen; do
+  for tool in ip ssh-keygen python3 openssl; do
     command -v "$tool" > /dev/null || die "outil absent : $tool (ou OSTENA_E2E_SSH=0)"
   done
   [ -x "$sshd_bin" ] || die "sshd absent (ou OSTENA_E2E_SSH=0)"
@@ -61,11 +65,13 @@ ns="ostena-e2e-$$"
 veth="oe2e$$"
 core_pid=""
 agent_pid=""
+console_pid=""
 netns_made=""
 db_made=""
 cleanup() {
   status=$?
   [ -z "$agent_pid" ] || kill "$agent_pid" 2>/dev/null || true
+  [ -z "$console_pid" ] || $SUDO kill "$console_pid" 2>/dev/null || true
   [ -z "$core_pid" ] || kill "$core_pid" 2>/dev/null || true
   if [ -f "$work/target/sshd.pid" ]; then
     $SUDO kill "$(cat "$work/target/sshd.pid")" 2>/dev/null || true
@@ -117,6 +123,7 @@ chmod 700 "$work/credentials"
   "$bin" ca key new --key-out "$work/credentials/server.key" --public-out server.pub > /dev/null
   # localhost for the browsers, 127.0.0.1 for the agent.
   "$bin" ca server sign --root media1 --public-key server.pub --name localhost --name 127.0.0.1 \
+    --name '*.apps-e2e.test' \
     --out "$work/server.pem" < shares.txt > /dev/null 2>&1
   "$bin" ca key new --key-out "$work/credentials/issuing.key" --public-out issuing.pub > /dev/null
   "$bin" ca issuing sign --root media1 --public-key issuing.pub --name "Ostena e2e issuing" \
@@ -169,6 +176,9 @@ origin = "$origin"
 # one source (16), which the core then closes (NS_ERROR_NET_RESET). The
 # limit itself is covered by the tests of the core (`Sources`, login API).
 connections_per_source = 256
+# The disposable origins of the web applications (ADR-0030): the browsers
+# map *.apps-e2e.test to 127.0.0.1 (playwright.config.ts).
+apps_domain = "apps-e2e.test"
 
 # The information notice of the login page (portal.spec.ts): French
 # inline, English in a file.
@@ -215,10 +225,10 @@ for project in chromium firefox; do
   # 1 to 3: login page; 4 and 5: terminal; 6 to 11: catalogue, language,
   # keyboard, expiry, revocation and its administrator; 12: administration
   # of the inventory; 13: security keys; 14: RDP desktop; 15 and 16: access
-  # request and its approver (portal.spec.ts, terminal.spec.ts,
-  # catalog.spec.ts, admin.spec.ts, keys.spec.ts, rdp.spec.ts,
-  # approval.spec.ts).
-  for slot in $(seq 1 16); do
+  # request and its approver; 17: web application (portal.spec.ts,
+  # terminal.spec.ts, catalog.spec.ts, admin.spec.ts, keys.spec.ts,
+  # rdp.spec.ts, approval.spec.ts, web.spec.ts).
+  for slot in $(seq 1 17); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -247,10 +257,12 @@ done
 # agent never reaches loopback nor its own addresses (scope control).
 ssh_env=()
 rdp_env=()
+web_env=()
 if [ "$ssh_target" = "1" ]; then
   target_host=10.79.0.2
   agent_addr=10.79.0.1
   target_port=2022
+  console_port=8443
   target_user="$(id -un)"
   mkdir -p "$work/agent" "$work/target"
   cp "$work/root.pem" "$work/agent/root.pem"
@@ -275,10 +287,15 @@ control_endpoint = "$work/agent/run/agent.sock"
 
 [[agent.scope.allow]]
 networks = ["10.79.0.0/24"]
-ports = ["$target_port"]
+ports = ["$target_port", "$console_port"]
 
 [agent.ssh]
 listen = ["127.0.0.1:$((port + 4))"]
+
+# Development mode: the secrets of the web accounts in clear (CFG-P028).
+[agent.web]
+accounts_dir = "$work/agent/web-accounts"
+secret_storage = "plain"
 EOF
   "$bin" agent enroll --timeout 10 --config "$work/agent/ostena.toml" --token-file "$work/token" > /dev/null
   "$bin" agent run --config "$work/agent/ostena.toml" > "$work/agent.log" 2>&1 &
@@ -321,7 +338,8 @@ EOF
   "$bin" agent ssh-key --config "$work/agent/ostena.toml" --from "$agent_addr" --pty --line \
     > "$work/target/authorized_keys"
 
-  printf '[[allow]]\nnetworks = ["10.79.0.0/24"]\nports = ["%s"]\n' "$target_port" > "$work/policy.toml"
+  printf '[[allow]]\nnetworks = ["10.79.0.0/24"]\nports = ["%s", "%s"]\n' "$target_port" "$console_port" \
+    > "$work/policy.toml"
   core group policy e2e "$work/policy.toml" > /dev/null
   wait_log agent.policy_applied agent
   core resource add srv-e2e --host "$target_host" --port "$target_port" --group e2e \
@@ -363,6 +381,33 @@ EOF
   done
   ssh_env=(OSTENA_E2E_SSH_RESOURCE=srv-e2e OSTENA_E2E_SSH_ACCOUNT="$target_user")
   rdp_env=(OSTENA_E2E_RDP_RESOURCE=win-e2e)
+  # The web console (ADR-0030): TLS 1.3, its key pinned in the inventory,
+  # HTTP Basic with the account admin, whose secret only the agent holds.
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
+    -subj "/CN=console.e2e" -keyout "$work/target/console.key" -out "$work/target/console.pem" \
+    2> /dev/null
+  console_pin="$(openssl x509 -in "$work/target/console.pem" -pubkey -noout \
+    | openssl pkey -pubin -outform der | sha256sum | cut -d' ' -f1)"
+  mkdir -m 700 "$work/agent/web-accounts"
+  console_secret="console e2e $RANDOM$RANDOM"
+  printf '%s' "$console_secret" > "$work/agent/web-accounts/admin.cred"
+  chmod 600 "$work/agent/web-accounts/admin.cred"
+  cp "$work/agent/web-accounts/admin.cred" "$work/target/console.secret"
+  chmod 644 "$work/target/console.key" "$work/target/console.secret"
+  $SUDO ip netns exec "$ns" ${SUDO:+sudo -u "$target_user"} python3 "$repo/tests/portal/console.py" \
+    "$target_host" "$console_port" "$work/target/console.pem" "$work/target/console.key" \
+    admin "$work/target/console.secret" 2> "$work/console.log" &
+  console_pid=$!
+  core resource add bmc-e2e --host "$target_host" --port "$console_port" --group e2e \
+    --web-origin "https://$target_host:$console_port" --web-spki-sha256 "$console_pin" \
+    --web-path /ui --web-auth basic > /dev/null
+  core account add --resource bmc-e2e admin > /dev/null
+  # Read-only (no function): the console's form is refused (WPX-E003).
+  for project in chromium firefox; do
+    core rule create --user "e2e-$project-17" --account admin@bmc-e2e --protocol web \
+      --days 1 --max-session-mins 30 > /dev/null
+  done
+  web_env=(OSTENA_E2E_WEB_RESOURCE=bmc-e2e)
   echo "agent : groupe e2e, cible $target_user@$target_host:$target_port (journal : $work/agent.log)"
 fi
 
@@ -375,7 +420,7 @@ status=0
   psql_args="[\"psql\",\"-h\",\"$db_socket\",\"-U\",\"$db_user\",\"-d\",\"$db\"]"
   env OSTENA_E2E_ORIGIN="$origin" OSTENA_E2E_USERS="$users" OSTENA_E2E_RESULTS="$work/results" \
     OSTENA_E2E_PSQL="$psql_args" \
-    "${ssh_env[@]}" "${rdp_env[@]}" npx --no-install playwright test "$@"
+    "${ssh_env[@]}" "${rdp_env[@]}" "${web_env[@]}" npx --no-install playwright test "$@"
 ) || status=$?
 
 # The browsers also report CSP violations to the core.
@@ -399,6 +444,16 @@ if [ "$ssh_target" = "1" ]; then
     die "la sortie de la commande est en clair dans les transcripts"
   fi
   echo "transcripts scellés : $(grep -c transcript.sealed "$work/core.log")"
+  # The journal of the web sessions (web-jsonl-v1): sealed, encrypted at
+  # rest, and the secret of the account never in it nor in the logs.
+  compgen -G "$work/transcripts/*.jsonl" > /dev/null || die "aucun journal web scellé"
+  for journal in "$work/transcripts"/*.jsonl; do
+    [ "$(head -c 8 "$journal")" = "OSTRECE1" ] || die "journal web non chiffré : $journal"
+  done
+  grep -q "^GET /ui" "$work/console.log" || die "la console n'a reçu aucune requête"
+  if grep -rlF "$console_secret" "$work/core.log" "$work/agent.log" "$work/transcripts" > /dev/null; then
+    die "le secret du compte web paraît dans un journal"
+  fi
   rows=""
   for file in "$work"/results/latency-*.json; do
     [ -f "$file" ] || continue
