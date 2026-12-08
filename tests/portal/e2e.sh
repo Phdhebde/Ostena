@@ -385,11 +385,12 @@ EOF
   ssh_env=(OSTENA_E2E_SSH_RESOURCE=srv-e2e OSTENA_E2E_SSH_ACCOUNT="$target_user")
   rdp_env=(OSTENA_E2E_RDP_RESOURCE=win-e2e)
   if [ "$vnc_target" = "1" ]; then
-    # QEMU, paused, with its standard VGA screen (720x400 in text mode)
-    # and a VNC server without authentication (legacy type None, an
-    # accepted deviation of the development mode, ADR-0029).
+    # QEMU without disk: its BIOS writes on the standard VGA screen (720x400
+    # in text mode), which the recording must show; a VNC server without
+    # authentication (legacy type None, an accepted deviation of the
+    # development mode, ADR-0029).
     $SUDO ip netns exec "$ns" ${SUDO:+sudo -u "$target_user"} "$qemu_bin" \
-      -machine pc -accel tcg -nodefaults -vga std -S -display none \
+      -machine pc -accel tcg -nodefaults -vga std -display none -m 32 \
       -vnc "$target_host:$((vnc_port - 5900))" \
       -daemonize -pidfile "$work/target/qemu.pid" > "$work/target/qemu.log" 2>&1 \
       || die "QEMU n'a pas démarré : $(cat "$work/target/qemu.log" 2>/dev/null)"

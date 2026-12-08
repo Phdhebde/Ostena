@@ -213,7 +213,7 @@ export const fr = {
   "desktop.open": "Session ouverte. L'écran est enregistré, ni le clavier ni la souris. Ctrl+Alt+Maj+F12 rend le focus au portail.",
   "desktop.label": "Bureau distant de {label}",
   "vnc.title": "Bureau VNC",
-  "vnc.open": "Session ouverte. Ctrl+Alt+Maj+F12 rend le focus au portail.",
+  "vnc.open": "Session ouverte. L'écran est enregistré, ni le clavier ni la souris. Ctrl+Alt+Maj+F12 rend le focus au portail.",
 
   "duration.minutes": "{count} min",
   "duration.hours": "{count} h",

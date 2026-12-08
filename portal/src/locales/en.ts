@@ -213,7 +213,7 @@ export const en: Record<Key, string> = {
   "desktop.open": "Session open. The screen is recorded, neither the keyboard nor the mouse. Ctrl+Alt+Shift+F12 gives the focus back to the portal.",
   "desktop.label": "Remote desktop of {label}",
   "vnc.title": "VNC desktop",
-  "vnc.open": "Session open. Ctrl+Alt+Shift+F12 gives the focus back to the portal.",
+  "vnc.open": "Session open. The screen is recorded, neither the keyboard nor the mouse. Ctrl+Alt+Shift+F12 gives the focus back to the portal.",
 
   "duration.minutes": "{count} min",
   "duration.hours": "{count} h",
