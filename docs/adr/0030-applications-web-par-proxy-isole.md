@@ -5,6 +5,7 @@
 - **Révision** : 2026-12-07, PR 3b : magasin de cookies, relais des WebSocket, journal `web-jsonl-v1` (« Mise en œuvre des PR 3a et 3b »)
 - **Révision** : 2026-12-07, PR 7a : configuration, inventaire, PDP, lancement et relais du core, service sur l'agent (« Mise en œuvre de la PR 7a »)
 - **Révision** : 2026-12-08, PR 7b1 : journal par le flux d'enregistrement, chiffré et scellé, lu dans le portail ; bouton du catalogue (« Mise en œuvre de la PR 7b1 »)
+- **Révision** : 2026-12-08, PR 7b3 : test de bout en bout contre une console du laboratoire ; lancement vers le premier chemin autorisé (« Mise en œuvre de la PR 7b3 »)
 - **Révision** : 2026-12-08, PR 7b2 : authentification de l'agent auprès de l'application (Basic, en-tête, formulaire) avec le secret du compte lu sur l'agent (« Mise en œuvre de la PR 7b2 »)
 - **Amende** : [ADR-0013](0013-applications-web-et-navigateur-isole.md)
 
@@ -64,7 +65,7 @@ Pourquoi pas tout dans le core : le core n'atteint aucune cible, et lui faire te
 Le détail du lancement est fixé par la PR 7 ; ses invariants :
 
 - le portail obtient le grant (`POST /api/v1/access`, protocole 4 « Web » de l'ADR-0004) et un **code de lancement** à usage unique (60 s, 256 bits, lié à la session de connexion et à sa source) pour chaque hôte public ;
-- la navigation vers `https://<jeton>.<domaine>/.ostena/launch?code=…` échange le code contre un cookie `__Host-ostena_app` (`Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`, sans `Domain`), puis la page renvoie vers `/` par une redirection interne à l'origine (`<meta http-equiv="refresh">`, sans script), pour que le cookie `Strict` soit envoyé ;
+- la navigation vers `https://<jeton>.<domaine>/.ostena/launch?code=…` échange le code contre un cookie `__Host-ostena_app` (`Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`, sans `Domain`), puis la page renvoie vers `/` (vers le premier chemin autorisé de l'application quand elle en a, PR 7b3) par une redirection interne à l'origine (`<meta http-equiv="refresh">`, sans script), pour que le cookie `Strict` soit envoyé ;
 - ce cookie ne vaut que pour cet hôte, que pour la durée de la session d'application, et tombe avec la session de connexion du portail (révocation, déconnexion, changement de source) ;
 - le préfixe `/.ostena/` est réservé au core sur les hôtes d'application et n'est jamais relayé.
 
@@ -178,7 +179,7 @@ La PR 7 est scindée : **7a** (configuration, inventaire, PDP, lancement et rela
 
 **Ouverture** (`POST /api/v1/access`, protocole `web`). Le core émet le grant, tire l'étiquette de l'origine publique (26 caractères base32, 130 bits, gardée dans la ligne du grant), puis **présente lui-même le grant** à l'agent sur un flux navigateur, la *ligne de vie* de la session : l'agent ouvre la session par le chemin commun (grant vérifié et consommé, `session_params` portant les origines, les empreintes, `tls12`, les chemins, l'étiquette et le domaine), et la session vit autant que ce flux. La réponse porte `launch`, l'URL de lancement de l'hôte d'entrée.
 
-**Lancement et relais sur le core.** Sur l'écouteur `core.web`, le SNI et `Host` décident : un hôte sous le domaine des applications ne touche jamais l'API, l'origine du portail jamais le relais, un mélange des deux est refusé (`421`, `APP-E005`). Codes de lancement : 256 bits, 60 s, usage unique, un par hôte, gardés par leur empreinte SHA-256 ; le lancement de l'hôte *n* pose son cookie puis enchaîne, par `<meta http-equiv="refresh">`, vers le lancement de l'hôte *n + 1* avec un nouveau code, le dernier renvoyant vers `/` de l'hôte d'entrée. Le cookie `__Host-ostena_app` (256 bits, empreinte gardée) ne vaut que pour son hôte ; avec `core.web.bind_source`, code et cookie ne valent que depuis la source de la session de connexion. Chaque requête admise est relayée, sans aucun en-tête `Cookie`, sur un nouveau flux `Transfer` du tunnel portant l'identifiant de la session : l'agent y sert HTTP/1.1 avec le moteur. Les réponses propres au core sur un hôte d'application portent une CSP `default-src 'none'`, `no-store`, `no-referrer`.
+**Lancement et relais sur le core.** Sur l'écouteur `core.web`, le SNI et `Host` décident : un hôte sous le domaine des applications ne touche jamais l'API, l'origine du portail jamais le relais, un mélange des deux est refusé (`421`, `APP-E005`). Codes de lancement : 256 bits, 60 s, usage unique, un par hôte, gardés par leur empreinte SHA-256 ; le lancement de l'hôte *n* pose son cookie puis enchaîne, par `<meta http-equiv="refresh">`, vers le lancement de l'hôte *n + 1* avec un nouveau code, le dernier renvoyant vers `/` de l'hôte d'entrée (vers son premier chemin autorisé depuis la PR 7b3). Le cookie `__Host-ostena_app` (256 bits, empreinte gardée) ne vaut que pour son hôte ; avec `core.web.bind_source`, code et cookie ne valent que depuis la source de la session de connexion. Chaque requête admise est relayée, sans aucun en-tête `Cookie`, sur un nouveau flux `Transfer` du tunnel portant l'identifiant de la session : l'agent y sert HTTP/1.1 avec le moteur. Les réponses propres au core sur un hôte d'application portent une CSP `default-src 'none'`, `no-store`, `no-referrer`.
 
 **Fin.** La session d'application se termine avec sa session de connexion (déconnexion, révocation, inactivité), à sa durée maximale, quand l'agent ferme la ligne de vie (inactivité, quotas, arrêt) ou à l'arrêt du core ; ses cookies n'ouvrent alors plus rien. Sur l'agent, la session est dans le gestionnaire commun (quotas par utilisateur et par cible, délai d'inactivité, durée maximale) ; chaque requête marque l'activité.
 
@@ -211,6 +212,14 @@ La PR 7 est scindée : **7a** (configuration, inventaire, PDP, lancement et rela
 **Limites.** Un formulaire qui exige un jeton lu dans la page (champ caché anti-CSRF) n'est pas pris en charge ; le secret part en clair dans le TLS épinglé ou validé de la section 6, comme un mot de passe saisi par l'utilisateur, sans primitive cryptographique nouvelle. NTLM et Kerberos vers les applications ne sont pas faits : ils demandent les primitives de `ostena-rdp` (NTLM) ou un client Kerberos sur l'agent Debian ; à décider.
 
 **Reste** : tests Playwright contre une console du laboratoire ; NTLM et Kerberos vers les applications.
+
+### Mise en œuvre de la PR 7b3
+
+**Bout en bout.** `tests/portal/e2e.sh` lance, dans l'espace de noms réseau de la cible SSH, une console web de laboratoire (`tests/portal/console.py`, outil de test seulement : HTTPS TLS 1.3, clé épinglée dans l'inventaire, authentification HTTP Basic), inscrite avec `--web-auth basic` ; l'agent de test lit le secret du compte dans `[agent.web] accounts_dir`. `portal/e2e/tests/web.spec.ts` ouvre l'application depuis le catalogue : nouvel onglet sans `opener` ni `Referer`, origine jetable de la session, console affichée sans que le navigateur envoie ni reçoive d'en-tête `Authorization`, formulaire refusé en lecture seule (`WPX-E003`), chemin hors liste refusé (`WPX-E012`), puis déconnexion du portail, qui ferme la session d'application. Le script exige ensuite un journal `.jsonl` scellé et chiffré, la requête reçue par la console, et l'absence du secret dans les journaux du core, de l'agent et les enregistrements. Le domaine des applications du test, `apps-e2e.test`, est résolu vers `127.0.0.1` par Chromium seul (`--host-resolver-rules`) : le test est sauté dans Firefox, qui n'a pas de règle équivalente pour un nom tiré à chaque session.
+
+**Lancement vers le premier chemin autorisé.** Le test a montré qu'une application bornée à des chemins (`--web-path /ui`) ne s'ouvrait pas : le lancement menait à `/`, refusé (`WPX-E012`). Il mène désormais au premier chemin autorisé de l'application, pris tel quel s'il ne contient que des caractères de chemin simples (`[A-Za-z0-9/._~-]`), sinon à `/`.
+
+**Reste** : NTLM et Kerberos vers les applications.
 
 ## Conséquences
 
