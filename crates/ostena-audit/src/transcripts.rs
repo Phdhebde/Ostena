@@ -223,6 +223,11 @@ mod tests {
             timestamps: 0,
             timestamps_verified: 0,
             last_timestamp: None,
+            chain_id: None,
+            anchor: None,
+            epoch_started: None,
+            epoch_closed: None,
+            ends_closed: false,
         }
     }
 

@@ -1,6 +1,6 @@
-//! The recording of an RDP session (ADR-0023): what the agent relayed to
-//! the browser, as a Matroska file written live by the agent and read
-//! back strictly by the core, the verifier and the player.
+//! The recording of an RDP session (ADR-0023), or of a VNC screen
+//! (ADR-0029, section 10): a Matroska file written live by the agent and
+//! read back strictly by the core, the verifier and the player.
 //!
 //! **File**: an EBML header, a segment of unknown size with its `Info`
 //! (the session as `SegmentUUID`, its start as `DateUTC`, milliseconds as
@@ -15,6 +15,12 @@
 //!   players. Its samples are **cut out** of their EGFX PDU (block kind
 //!   [`kind::SPLICED`]), never stored twice: the PDU is rebuilt by putting
 //!   the video block back at the offset its private block names.
+//!
+//! **VNC profile** (`S_OSTENA/VNC`): the private track carries only
+//! [`kind::SCREEN`] blocks (the size of the screen), each followed by its
+//! picture on the video track, encoded by the agent ([`crate::h264`]); the
+//! first picture, and the first after a change of size, is a key picture.
+//! A file has one profile; the kinds of the other are refused.
 //!
 //! A cluster opens with the first block, then with the first block at
 //! [`CLUSTER_SPAN_MS`] or more after the start of the current cluster. An
@@ -38,6 +44,9 @@ pub mod kind {
     pub const SPLICED: u8 = 2;
     /// A bitmap update (`TS_UPDATE_BITMAP_DATA`), as relayed.
     pub const BITMAP: u8 = 3;
+    /// A picture of a VNC screen, the next block on the video track:
+    /// `width u16 ‖ height u16` (VNC profile only).
+    pub const SCREEN: u8 = 4;
     /// The end: `reason u8`.
     pub const END: u8 = 15;
 }
@@ -48,6 +57,8 @@ pub const TRACK_GRAPHICS: u8 = 1;
 pub const TRACK_VIDEO: u8 = 2;
 /// Codec of the private track.
 pub const CODEC_GRAPHICS: &str = "S_OSTENA/RDPGFX";
+/// Codec of the private track of a VNC recording.
+pub const CODEC_SCREEN: &str = "S_OSTENA/VNC";
 /// Codec of the video track.
 pub const CODEC_VIDEO: &str = "V_MPEG4/ISO/AVC";
 /// Longest span of a cluster.
@@ -63,9 +74,37 @@ const MAX_BLOCK: usize = MAX_MESSAGE + 16;
 /// Length of an EGFX PDU header.
 const PDU_HEADER: usize = 8;
 
+/// What a recording records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Profile {
+    /// What the agent relayed of an RDP session (ADR-0023).
+    #[default]
+    Rdp,
+    /// The screen of a VNC session, encoded by the agent (ADR-0029).
+    Vnc,
+}
+
+impl Profile {
+    const fn codec(self) -> &'static str {
+        match self {
+            Self::Rdp => CODEC_GRAPHICS,
+            Self::Vnc => CODEC_SCREEN,
+        }
+    }
+
+    const fn names(self) -> (&'static [u8], &'static [u8]) {
+        match self {
+            Self::Rdp => (b"rdp-graphics", b"rdp-h264"),
+            Self::Vnc => (b"vnc-screen", b"vnc-h264"),
+        }
+    }
+}
+
 /// What the header of a recording says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
+    /// What is recorded.
+    pub profile: Profile,
     /// The access session.
     pub session: [u8; 16],
     /// Start, Unix milliseconds (agent clock).
@@ -127,15 +166,20 @@ impl Header {
         // Metadata.
         put_uint(&mut graphics, mkv::TRACK_TYPE, 0x21);
         put_uint(&mut graphics, mkv::FLAG_LACING, 0);
-        put_bytes(&mut graphics, mkv::CODEC_ID, CODEC_GRAPHICS.as_bytes());
-        put_bytes(&mut graphics, mkv::NAME, b"rdp-graphics");
+        let (graphics_name, video_name) = self.profile.names();
+        put_bytes(
+            &mut graphics,
+            mkv::CODEC_ID,
+            self.profile.codec().as_bytes(),
+        );
+        put_bytes(&mut graphics, mkv::NAME, graphics_name);
         let mut video = Vec::with_capacity(48);
         put_uint(&mut video, mkv::TRACK_NUMBER, TRACK_VIDEO.into());
         put_uint(&mut video, mkv::TRACK_UID, TRACK_VIDEO.into());
         put_uint(&mut video, mkv::TRACK_TYPE, 1);
         put_uint(&mut video, mkv::FLAG_LACING, 0);
         put_bytes(&mut video, mkv::CODEC_ID, CODEC_VIDEO.as_bytes());
-        put_bytes(&mut video, mkv::NAME, b"rdp-h264");
+        put_bytes(&mut video, mkv::NAME, video_name);
         let mut pixels = Vec::with_capacity(8);
         put_uint(&mut pixels, mkv::PIXEL_WIDTH, self.width.into());
         put_uint(&mut pixels, mkv::PIXEL_HEIGHT, self.height.into());
@@ -174,11 +218,15 @@ impl Header {
             }
         }
         let mut size = None;
+        let mut profile = Profile::Rdp;
         for (id, entry) in mkv::children(tracks)? {
             if id != mkv::TRACK_ENTRY {
                 return Err(bad);
             }
             for (id, body) in mkv::children(entry)? {
+                if id == mkv::CODEC_ID && body == CODEC_SCREEN.as_bytes() {
+                    profile = Profile::Vnc;
+                }
                 if id == mkv::VIDEO {
                     let mut w = None;
                     let mut h = None;
@@ -199,6 +247,7 @@ impl Header {
             return Err(bad);
         };
         let header = Self {
+            profile,
             session,
             started_ms,
             width,
@@ -305,6 +354,28 @@ impl GraphicsWriter {
         self.block(time_ms, TRACK_VIDEO, is_key(stream), &[stream], out);
     }
 
+    /// A picture of a VNC screen of `width` × `height`: an access unit of
+    /// [`crate::h264`] (VNC profile).
+    pub fn screen(
+        &mut self,
+        time_ms: u64,
+        (width, height): (u16, u16),
+        h264: &[u8],
+        out: &mut Vec<u8>,
+    ) {
+        let mut size = [0; 4];
+        size[..2].copy_from_slice(&width.to_be_bytes());
+        size[2..].copy_from_slice(&height.to_be_bytes());
+        self.block(
+            time_ms,
+            TRACK_GRAPHICS,
+            true,
+            &[&[kind::SCREEN], &size],
+            out,
+        );
+        self.block(time_ms, TRACK_VIDEO, is_key(h264), &[h264], out);
+    }
+
     /// A bitmap update.
     pub fn bitmap(&mut self, time_ms: u64, update: &[u8], out: &mut Vec<u8>) {
         self.block(
@@ -362,6 +433,15 @@ pub enum Message {
     Egfx(Vec<u8>),
     /// A bitmap update.
     Bitmap(Vec<u8>),
+    /// A picture of a VNC screen.
+    Screen {
+        /// Size of the screen.
+        width: u16,
+        /// Size of the screen.
+        height: u16,
+        /// Its access unit (Annex B).
+        h264: Vec<u8>,
+    },
 }
 
 /// What a unit of the stream carries.
@@ -423,6 +503,9 @@ pub struct GraphicsReader {
     pos: usize,
     received: u64,
     header: bool,
+    profile: Profile,
+    /// Size of the last VNC picture.
+    screen: Option<(u16, u16)>,
     cluster: Option<u64>,
     /// The cluster just opened has no block yet.
     cluster_empty: bool,
@@ -440,6 +523,8 @@ impl GraphicsReader {
             pos: 0,
             received: 0,
             header: false,
+            profile: Profile::Rdp,
+            screen: None,
             cluster: None,
             cluster_empty: false,
             last: 0,
@@ -509,7 +594,51 @@ impl GraphicsReader {
             .split_first()
             .ok_or(RecorderError::Malformed("bloc vide"))?;
         let mut video_bytes = 0;
+        let vnc = self.profile == Profile::Vnc;
+        if vnc != (k == kind::SCREEN) && k != kind::END {
+            return Err(RecorderError::Malformed("sorte de bloc d'un autre profil"));
+        }
+        let mut screen = self.screen;
         let content = match k {
+            kind::SCREEN => {
+                let [w0, w1, h0, h1] = body else {
+                    return Err(RecorderError::Malformed("taille d'écran"));
+                };
+                let size = (
+                    u16::from_be_bytes([*w0, *w1]),
+                    u16::from_be_bytes([*h0, *h1]),
+                );
+                if size.0 == 0 || size.1 == 0 {
+                    return Err(RecorderError::Malformed("taille d'écran"));
+                }
+                let mut cursor = after;
+                let Some((video, _)) = self.block_at(&mut cursor, &mut cluster)? else {
+                    return Ok(None);
+                };
+                if video.track != TRACK_VIDEO || video.time != time || video.payload.is_empty() {
+                    return Err(RecorderError::Malformed("écran sans son image"));
+                }
+                if video.key != is_key(video.payload) {
+                    return Err(RecorderError::Malformed("drapeau d'image clé"));
+                }
+                // A new size (or the first picture) starts with a key one.
+                if screen != Some(size) && !video.key {
+                    return Err(RecorderError::Malformed("nouvel écran sans image clé"));
+                }
+                screen = Some(size);
+                video_bytes = video.payload.len() as u64;
+                let h264 = video.payload.to_vec();
+                at = cursor;
+                Content::Message {
+                    time_ms: time,
+                    message: Message::Screen {
+                        width: size.0,
+                        height: size.1,
+                        h264,
+                    },
+                    video_bytes,
+                }
+            }
             kind::PDU => {
                 check_pdu(body)?;
                 Content::Message {
@@ -573,8 +702,13 @@ impl GraphicsReader {
             }
             _ => return Err(RecorderError::Malformed("sorte de bloc inconnue")),
         };
-        let end = if k == kind::SPLICED { at } else { after };
+        let end = if matches!(k, kind::SPLICED | kind::SCREEN) {
+            at
+        } else {
+            after
+        };
         self.commit_blocks(start, end)?;
+        self.screen = screen;
         if matches!(content, Content::Message { .. }) {
             self.counts.messages += 1;
             self.counts.video_bytes += video_bytes;
@@ -778,6 +912,7 @@ impl GraphicsReader {
         let raw = buf[..at].to_vec();
         let header = Header::decode(&raw, ebml_end)?;
         self.header = true;
+        self.profile = header.profile;
         self.pos += at;
         Ok(Some(Unit {
             raw,

@@ -13,6 +13,7 @@ use std::fmt;
 use std::io::Read;
 
 use crate::AuditError;
+use crate::epoch::{EpochClose, EpochStart, EpochTracker};
 use crate::export::{ExportReader, Frame};
 use crate::head::{Head, TrustedKeys};
 use crate::ids::ChainId;
@@ -218,6 +219,17 @@ pub enum Finding {
         file: String,
         /// Seq of its purge record.
         seq: u64,
+    },
+    /// `AUD-E023`: the epochs of the chain do not follow (ADR-0034): an
+    /// epoch closed without its closing head or without the start of the
+    /// next one, an epoch started without the close of the previous one,
+    /// an epoch record that is malformed, or exports of epochs that do not
+    /// follow each other ([`crate::epoch::link`]).
+    Epoch {
+        /// Seq of the record concerned, if any.
+        seq: Option<u64>,
+        /// What is wrong.
+        why: String,
     },
     /// `AUD-W006`: a transcript sealed as incomplete (stream cut, core
     /// stopped): it is intact, but the session may not be in full.
@@ -485,6 +497,7 @@ impl Finding {
             Self::TimestampBeforeHead { .. } => "AUD-W009",
             Self::TranscriptPurgeUncovered { .. } => "AUD-W010",
             Self::TranscriptPurgedPresent { .. } => "AUD-W011",
+            Self::Epoch { .. } => "AUD-E023",
         }
     }
 
@@ -684,7 +697,17 @@ impl Finding {
                 "[{code}] transcript {file} purgé (enregistrement n° {seq}) mais encore présent \
                  dans le répertoire : suppression échouée ou pas encore faite"
             ),
-            // Errors are written by `Display::fmt`.
+            Self::Epoch {
+                seq: Some(seq),
+                why,
+            } => write!(
+                f,
+                "[{code}] époques rompues à l'enregistrement n° {seq} : {why}"
+            ),
+            Self::Epoch { seq: None, why } => {
+                write!(f, "[{code}] enchaînement des époques rompu : {why}")
+            }
+            // Other errors are written by `Display::fmt`.
             _ => write!(f, "[{code}]"),
         }
     }
@@ -758,6 +781,17 @@ pub struct Report {
     /// The last head whose time-stamp verified, and its `genTime` (Unix
     /// ms): the chain up to this head existed then.
     pub last_timestamp: Option<(u64, u64)>,
+    /// The chain read.
+    pub chain_id: Option<ChainId>,
+    /// The anchor of a partial export: number and hash of the head.
+    pub anchor: Option<(u64, Digest)>,
+    /// The epoch started by the first record after the anchor (ADR-0034).
+    pub epoch_started: Option<EpochStart>,
+    /// The last epoch closed in the export and sealed by its closing head.
+    pub epoch_closed: Option<EpochClose>,
+    /// Whether the export ends on that closed epoch: its last record is
+    /// the `audit.epoch_closed`, covered by the closing head.
+    pub ends_closed: bool,
 }
 
 impl Report {
@@ -843,6 +877,8 @@ pub struct Verifier {
     timestamps: u64,
     timestamps_verified: u64,
     last_timestamp: Option<(u64, u64)>,
+    anchor_head: Option<(u64, Digest)>,
+    epochs: EpochTracker,
 }
 
 impl Verifier {
@@ -877,6 +913,8 @@ impl Verifier {
             timestamps: 0,
             timestamps_verified: 0,
             last_timestamp: None,
+            anchor_head: None,
+            epochs: EpochTracker::default(),
         };
         for head in options.external_heads {
             match head.verify(&verifier.keys) {
@@ -987,6 +1025,7 @@ impl Verifier {
             return Err(finding);
         }
         self.anchored = true;
+        self.anchor_head = Some((head.head_no(), head.hash()));
         self.tip = Some((head.record_seq(), head.record_hash()));
         self.covered_seq = Some(head.record_seq());
         self.last_head = Some(LastHead {
@@ -1196,6 +1235,14 @@ impl Verifier {
                 self.check_external(&mut first, record.seq, &hash);
                 self.collect_transcripts(&mut first, &record);
                 self.check_timestamp(&mut first, &record);
+                let after_anchor = if self.records == 0 {
+                    self.anchor_head
+                } else {
+                    None
+                };
+                for finding in self.epochs.record(&record, after_anchor) {
+                    self.flag(&mut first, finding);
+                }
                 record.seq
             }
         };
@@ -1291,6 +1338,8 @@ impl Verifier {
         self.remember_head(head);
         if matches_tip {
             self.covered_seq = Some(head.record_seq());
+            self.epochs
+                .head(head.record_seq(), head.head_no(), head.hash());
         }
         first.map_or(Ok(()), Err)
     }
@@ -1306,7 +1355,10 @@ impl Verifier {
                 });
             }
         }
-        if let (Some(now), Some(head)) = (export_time_ms, self.last_head) {
+        let ends_closed = self.epochs.ends_closed(self.last_seq);
+        // A closed epoch is exported long after its closing head: its age
+        // says nothing of a truncation (ADR-0034).
+        if let (Some(now), Some(head), false) = (export_time_ms, self.last_head, ends_closed) {
             let allowed_secs = u64::from(head.heartbeat_secs).saturating_mul(2);
             let age_ms = now.saturating_sub(head.time_ms);
             if age_ms > allowed_secs.saturating_mul(1000) {
@@ -1364,6 +1416,11 @@ impl Verifier {
             timestamps: self.timestamps,
             timestamps_verified: self.timestamps_verified,
             last_timestamp: self.last_timestamp,
+            chain_id: self.chain_id,
+            anchor: self.anchor_head,
+            epoch_started: self.epochs.started,
+            epoch_closed: self.epochs.closed,
+            ends_closed,
         }
     }
 }

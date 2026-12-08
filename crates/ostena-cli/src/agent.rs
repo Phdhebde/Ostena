@@ -867,6 +867,20 @@ async fn serve_until_stopped(
                 return false;
             }
         };
+    // The VNC desktops of the portal (ADR-0029, section 9).
+    #[cfg(feature = "vnc")]
+    let web_vnc =
+        match crate::web_vnc::start(agent, mode, info.gateway.clone(), shared_sessions.clone()) {
+            Ok(vnc) => vnc,
+            Err(e) => {
+                tracing::error!(event = "agent.vnc_web_unavailable", "{e}");
+                refresher.abort();
+                if let Some(link) = info.link.get() {
+                    link.stop().await;
+                }
+                return false;
+            }
+        };
     #[cfg(feature = "web")]
     let transfers = web
         .clone()
@@ -881,6 +895,8 @@ async fn serve_until_stopped(
         rdp,
         #[cfg(feature = "web")]
         web,
+        #[cfg(feature = "vnc")]
+        vnc: web_vnc,
     };
     #[cfg(not(feature = "ssh"))]
     let drivers = ostena_tunnel::browser::NoDriver;

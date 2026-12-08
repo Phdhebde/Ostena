@@ -83,6 +83,9 @@ pub struct Received {
     pub code: u16,
     /// The bytes of a terminal output, empty otherwise.
     pub data: Vec<u8>,
+    /// The size of a `DisplaySize` (width, height), `(0, 0)` otherwise:
+    /// the screen a VNC target imposes (ADR-0029, section 9).
+    pub size: (u16, u16),
 }
 
 impl Session {
@@ -249,6 +252,7 @@ impl Session {
             Payload::Close { reason } => received.code = reason,
             Payload::Error { code, .. } => received.code = code,
             Payload::TerminalOutput(data) => received.data = data.as_bytes().to_vec(),
+            Payload::DisplaySize(size) => received.size = (size.width, size.height),
             Payload::GraphicsPdu { kind, data } => {
                 if self.graphics.len() + data.as_bytes().len() > MAX_GRAPHICS {
                     return Err(FrameError {
@@ -411,6 +415,29 @@ impl Session {
         }))
     }
 
+    /// Queues a key of a VNC session (ADR-0029, section 9): an X keysym,
+    /// pressed or released. Inputs go ahead of everything else.
+    ///
+    /// # Errors
+    ///
+    /// Before the `HelloAck` (`FRM-E013`), a keysym of more than 29 bits
+    /// (`FRM-E008`); the scheduler is full (`FRM-E012`).
+    pub fn keysym(&mut self, keysym: u32, pressed: bool) -> Result<(), FrameError> {
+        self.negotiated("touche avant la négociation")?;
+        if keysym >> 29 != 0 {
+            return Err(FrameError {
+                code: Code::InvalidField,
+                reason: "keysym hors bornes",
+            });
+        }
+        self.push(&Payload::Key(ostena_frame::payload::KeyInput {
+            code: keysym,
+            kind: ostena_frame::payload::KeyKind::Keysym,
+            pressed,
+            modifiers: 0,
+        }))
+    }
+
     /// Queues the state of the pointer of an RDP session: its position on
     /// the desktop, the buttons held (bit 0 left, 1 right, 2 middle) and
     /// the wheel turns.
@@ -500,6 +527,12 @@ pub fn clipboard_to_target() -> u32 {
 #[wasm_bindgen(js_name = clipboardFromTarget)]
 pub fn clipboard_from_target() -> u32 {
     SessionFunctions::CLIPBOARD_FROM_TARGET.bits()
+}
+
+/// The type code of `DisplaySize` (the screen of a VNC target).
+#[wasm_bindgen(js_name = displaySizeType)]
+pub fn display_size_type() -> u8 {
+    FrameType::DisplaySize as u8
 }
 
 /// The code of the `HelloAck` frame type.
@@ -608,6 +641,13 @@ impl Client {
         self.last.code
     }
 
+    /// The size of the last frame received if a `DisplaySize`, as
+    /// `width << 16 | height`; 0 otherwise.
+    #[wasm_bindgen(js_name = lastSize)]
+    pub fn last_size(&self) -> u32 {
+        (u32::from(self.last.size.0) << 16) | u32::from(self.last.size.1)
+    }
+
     /// The terminal output of the last frame received (taken: a second
     /// call returns nothing).
     #[wasm_bindgen(js_name = takeData)]
@@ -686,7 +726,16 @@ impl Client {
         self.session.key(scancode, pressed).map_err(code)
     }
 
-    /// Queues the pointer state of an RDP session.
+    /// Queues a key of a VNC session (X keysym).
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    pub fn keysym(&mut self, keysym: u32, pressed: bool) -> Result<(), String> {
+        self.session.keysym(keysym, pressed).map_err(code)
+    }
+
+    /// Queues the pointer state of an RDP or VNC session.
     ///
     /// # Errors
     ///

@@ -912,6 +912,27 @@ fn verify(lab: &Lab, export: &Path) -> (i32, String) {
     )
 }
 
+/// A young chain is in its first epoch (ADR-0034), with none to export.
+fn first_epoch_is_current(lab: &Lab) {
+    let epochs = command(&["core", "audit", "epoch", "list"], &lab.core_config);
+    assert!(
+        epochs.starts_with("époque 1\ten cours\tdepuis le n° 1"),
+        "{epochs}"
+    );
+    let none = Command::new(env!("CARGO_BIN_EXE_ostena"))
+        .args(["core", "audit", "export", "--epoch", "1", "--out"])
+        .arg(lab.dir.join("epoch-1.ostaud"))
+        .arg("--config")
+        .arg(&lab.core_config)
+        .output()
+        .unwrap();
+    assert!(
+        !none.status.success(),
+        "the current epoch was exported as closed"
+    );
+    assert!(!lab.dir.join("epoch-1.ostaud").exists());
+}
+
 /// The audit chain of the demonstration: exported, then verified offline
 /// with the public key only; a graceful stop ends it with `core.stopped`
 /// and a last head; an edit by the database owner is found.
@@ -944,6 +965,7 @@ fn audit_chain_is_exported_and_verified(lab: &Lab, db: &TestDb, core: &mut Proce
     assert!(!refused.status.success(), "an export was overwritten");
     let head = command(&["core", "audit", "head"], &lab.core_config);
     assert!(head.starts_with("ostena-audit-head-v1:"), "{head}");
+    first_epoch_is_current(lab);
     let online = Command::new(env!("CARGO_BIN_EXE_ostena"))
         .args(["core", "audit", "verify", "--key"])
         .arg(lab.dir.join("audit.pub"))

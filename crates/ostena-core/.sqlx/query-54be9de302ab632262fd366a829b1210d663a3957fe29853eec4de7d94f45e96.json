@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT head_no FROM audit_head WHERE record_seq = $1 ORDER BY head_no LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "head_no",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "audit_head",
+            "name": "head_no"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "54be9de302ab632262fd366a829b1210d663a3957fe29853eec4de7d94f45e96"
+}
