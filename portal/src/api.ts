@@ -330,9 +330,15 @@ export async function accessSessions(): Promise<AccessSession[]> {
 }
 
 /** The sealed recording of session `id`, for the player (ADR-0023): the
- *  file as sealed. Each call is recorded in the audit chain. */
-export async function recording(id: string): Promise<Uint8Array> {
-  const response = await call("GET", `/api/v1/access-sessions/${encodeURIComponent(id)}/recording`);
+ *  file as sealed. Each call is recorded in the audit chain. The session
+ *  of another user, for the audit role, needs a `reason` (10 to 256
+ *  characters, `WEB-E013` without it), written in `recording.viewed`. */
+export async function recording(id: string, reason?: string): Promise<Uint8Array> {
+  const query = reason === undefined ? "" : `?${new URLSearchParams({ reason }).toString()}`;
+  const response = await call(
+    "GET",
+    `/api/v1/access-sessions/${encodeURIComponent(id)}/recording${query}`,
+  );
   if (!response.ok) {
     throw await refusal(response);
   }

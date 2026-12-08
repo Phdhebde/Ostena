@@ -259,7 +259,9 @@ event_kinds! {
     /// A signed-in user denied a device authorization in the portal.
     DeviceDenied => "device.denied",
     /// A sealed session recording was served to the player of the portal
-    /// (ADR-0023): granting, nothing is served without it.
+    /// (ADR-0023): granting, nothing is served without it. The session of
+    /// another user, for the audit role, carries `role` and the mandatory
+    /// `reason` (plan M3, R8).
     RecordingViewed => "recording.viewed",
     /// A grant of the direct door of the native RDP server was issued and
     /// pushed to the connected agents of its group (ADR-0028): granting.
