@@ -673,11 +673,7 @@ pub(crate) mod native {
                     }
                 };
                 let Some(settings) = settings else {
-                    refused(format!(
-                        "[{}] pas de certificat d'écoute",
-                        super::GATEWAY_UNUSABLE
-                    ))
-                    .await;
+                    refused(format!("[{GATEWAY_UNUSABLE}] pas de certificat d'écoute")).await;
                     return;
                 };
                 let login = match login::parse(
