@@ -196,12 +196,15 @@ export interface AccessGrant {
   protocol: AccessProtocol;
   expires_at: number;
   max_session_secs: number;
+  /** For a web application: the launch URL of its public host, to open
+   *  once within 60 s (ADR-0030). */
+  launch?: string;
 }
 
 /** Asks an SSH terminal to `account@resource`: the core decides, and
  *  signs a grant valid one minute, used once by the gateway. */
 /** The protocols the portal opens in the browser. */
-export type AccessProtocol = "ssh" | "rdp";
+export type AccessProtocol = "ssh" | "rdp" | "web";
 
 /** The size of an RDP desktop, in pixels (200 to 8192 per side). */
 export interface Desktop {
@@ -213,7 +216,8 @@ export interface Desktop {
 export const DESKTOP_MIN = 200;
 export const DESKTOP_MAX = 8192;
 
-/** Asks for an access: a terminal (SSH), or a desktop of `desktop` (RDP). */
+/** Asks for an access: a terminal (SSH), a desktop of `desktop` (RDP), or
+ *  a web application (its launch URL in `launch`). */
 export async function requestAccess(
   resource: string,
   account: string,

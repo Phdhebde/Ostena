@@ -1,8 +1,9 @@
 <script lang="ts">
   // The catalogue (ADR-0020, PR 16): the accounts the user may open now, as
   // the access decision point of the core decides them. A terminal opens in
-  // one click from here, an RDP desktop too (ADR-0019); nothing is decided
-  // in the browser.
+  // one click from here, an RDP desktop too (ADR-0019), and a web
+  // application in a tab of its own, under its own origin (ADR-0030);
+  // nothing is decided in the browser.
   import { onMount } from "svelte";
   import { DESKTOP_MAX, DESKTOP_MIN, catalog, requestAccess } from "./api";
   import type { AccessGrant, AccessProtocol, Catalog, CatalogItem, Desktop, Protocol } from "./api";
@@ -30,6 +31,9 @@
   let error = $state<string | null>(null);
   let opening = $state<string | null>(null);
   let openError = $state<{ key: string; code: string } | null>(null);
+  /** The launch URL of the last web application opened, by item: a link
+   *  in case the browser kept the tab from opening. */
+  let launched = $state<{ key: string; url: string } | null>(null);
 
   async function load() {
     loading = true;
@@ -70,7 +74,19 @@
     }
     opening = keyOf(item);
     openError = null;
+    launched = null;
     try {
+      if (protocol === "web") {
+        const grant = await requestAccess(item.resource, item.account, "web");
+        if (grant.launch === undefined || !grant.launch.startsWith("https://")) {
+          throw new Error("launch");
+        }
+        // Another origin, no link back to the portal (noopener) and no
+        // referrer: the application cannot reach this window.
+        window.open(grant.launch, "_blank", "noopener,noreferrer");
+        launched = { key: keyOf(item), url: grant.launch };
+        return;
+      }
       const desktop = protocol === "rdp" ? desktopSize() : null;
       onOpen(await requestAccess(item.resource, item.account, protocol, desktop), desktop);
     } catch (e) {
@@ -191,12 +207,30 @@
                           aria-describedby={openError?.key === keyOf(item) ? `erreur-${keyOf(item)}` : undefined}
                           onclick={() => open(item, "rdp")}>{t("catalog.open.rdp")}</button
                         >
+                      {:else if a.browser && a.protocol === "web"}
+                        <button
+                          type="button"
+                          class="inline"
+                          disabled={opening !== null}
+                          aria-label={t("catalog.openWebLabel", {
+                            account: item.account,
+                            resource: item.resource,
+                          })}
+                          aria-describedby={openError?.key === keyOf(item) ? `erreur-${keyOf(item)}` : undefined}
+                          onclick={() => open(item, "web")}>{t("catalog.open.web")}</button
+                        >
                       {:else}
                         <span class="native">{t("catalog.native", { protocol: protocolName(a.protocol) })}</span>
                       {/if}
                     </li>
                   {/each}
                 </ul>
+                {#if launched?.key === keyOf(item)}
+                  <p class="hint" role="status">
+                    {t("catalog.webOpened")}
+                    <a href={launched.url} target="_blank" rel="noopener noreferrer">{t("catalog.webLink")}</a>
+                  </p>
+                {/if}
                 {#if openError?.key === keyOf(item)}
                   <p id={`erreur-${keyOf(item)}`} class="error" role="alert">
                     {refusalMessage(openError.code)} <span class="code">({openError.code})</span>
