@@ -1872,7 +1872,7 @@ fn a_web_journal_is_written_as_received_and_sealed() {
             }
         };
 
-        let line = |session: Uuid, kind: &str, extra: &str| {
+        let journal_line = |session: Uuid, kind: &str, extra: &str| {
             format!(
                 "{{\"v\":\"web-jsonl-v1\",\"ts_ms\":1796000000123,\"session\":\"{session}\",\"kind\":\"{kind}\",\"origin\":\"https://bmc.lan.example\",\"method\":\"GET\",\"path\":\"/ui\",\"status\":200,\"bytes_in\":0,\"bytes_out\":512,\"duration_ms\":4{extra}}}\n"
             )
@@ -1887,8 +1887,8 @@ fn a_web_journal_is_written_as_received_and_sealed() {
         as_web(session_id).await;
         let file = format!(
             "{}{}{{\"v\":\"web-jsonl-v1\",\"ts_ms\":1796000000999,\"session\":\"{session_id}\",\"kind\":\"end\",\"reason\":\"revoked\"}}\n",
-            line(session_id, "request", ""),
-            line(session_id, "denied", ",\"code\":\"WPX-E003\"")
+            journal_line(session_id, "request", ""),
+            journal_line(session_id, "denied", ",\"code\":\"WPX-E003\"")
         )
         .into_bytes();
         let (tx, rx) = tokio::sync::mpsc::channel(4);
@@ -1948,8 +1948,8 @@ fn a_web_journal_is_written_as_received_and_sealed() {
             .unwrap();
         let bad_id = opened.session.session_id;
         as_web(bad_id).await;
-        let valid = line(bad_id, "request", "");
-        let bad = format!("{valid}{}", line(session_id, "request", ""));
+        let valid = journal_line(bad_id, "request", "");
+        let bad = format!("{valid}{}", journal_line(session_id, "request", ""));
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let pumped = tokio::spawn(ostena_tunnel::recording::pump(rx, opened.recording));
         tx.send(bad.into_bytes()).await.unwrap();
