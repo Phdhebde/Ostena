@@ -24,16 +24,18 @@ const bytes = (s) => new TextEncoder().encode(s);
 test("requests and end are read", () => {
   const j = readJournal(
     bytes(
-      request("/ui") +
+      request("/login", { kind: "login", method: "POST", status: 302 }) +
+        request("/ui") +
         request("/admin", { kind: "denied", status: 403, code: "WPX-E012" }) +
         line({ ts_ms: 2, kind: "end", reason: "closed" }),
     ),
   );
-  assert.equal(j.requests.length, 2);
-  assert.equal(j.requests[0].path, "/ui");
-  assert.equal(j.requests[0].bytesOut, 5120);
-  assert.equal(j.requests[1].code, "WPX-E012");
-  assert.equal(j.requests[1].scopeCode, null);
+  assert.equal(j.requests.length, 3);
+  assert.equal(j.requests[0].kind, "login");
+  assert.equal(j.requests[1].path, "/ui");
+  assert.equal(j.requests[1].bytesOut, 5120);
+  assert.equal(j.requests[2].code, "WPX-E012");
+  assert.equal(j.requests[2].scopeCode, null);
   assert.equal(j.end, "closed");
   assert.equal(j.unreadable, 0);
 });

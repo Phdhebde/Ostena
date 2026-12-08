@@ -133,6 +133,7 @@ export const fr = {
   "journal.kind": "Type",
   "journal.kind.request": "relayée",
   "journal.kind.denied": "refusée",
+  "journal.kind.login": "connexion à l'application",
   "journal.kind.ws_open": "WebSocket ouverte",
   "journal.kind.ws_close": "WebSocket fermée",
   "journal.method": "Méthode",
