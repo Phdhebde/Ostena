@@ -7,9 +7,9 @@
 //!   three shares of that secret (two rebuild it), and
 //!   writes `root.pem`, `root.name` and `root.key.sealed` to every `--out`
 //!   directory (one per removable medium);
-//! - `issuing sign`, `server sign` and `listener sign` certify a public key generated on the
-//!   core (`key new`) with the root, after reading two shares on
-//!   standard input.
+//! - `issuing sign`, `server sign`, `listener sign` and `rdp-publisher sign`
+//!   certify a public key generated on the core (`key new`) with the root,
+//!   after reading two shares on standard input.
 //!
 //! Nothing is overwritten. Private key files are created with mode 0600.
 
@@ -347,6 +347,26 @@ pub(crate) fn listener_sign(
         let root = open_root(root)?;
         let cert = root
             .sign_listener(&key, name, permitted, validity(days))
+            .map_err(|e| e.to_string())?;
+        write_certificate(out, &cert)
+    })();
+    result.map_or_else(|e| fail(&e), |()| ExitCode::SUCCESS)
+}
+
+/// `ostena ca rdp-publisher sign`: the publisher of the signed `.rdp` files
+/// (ADR-0028), whose certificate the workstations trust as a publisher.
+pub(crate) fn rdp_publisher_sign(
+    root: &Path,
+    public_key: &Path,
+    name: &str,
+    days: u32,
+    out: &Path,
+) -> ExitCode {
+    let result = (|| {
+        let key = read_public_key(public_key)?;
+        let root = open_root(root)?;
+        let cert = root
+            .sign_rdp_publisher(&key, name, validity(days))
             .map_err(|e| e.to_string())?;
         write_certificate(out, &cert)
     })();

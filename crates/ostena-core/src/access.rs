@@ -39,6 +39,7 @@ use crate::error::CoreError;
 use crate::functions::{Function, Functions};
 use crate::grant_keys::GrantAuthority;
 use crate::policy::{self, Policies};
+use crate::rdp_file::RdpFiles;
 use crate::store::{i64_of, truncate, uuid};
 use ostena_policy::{AccountId, Code, Decision, Protocol as PolicyProtocol, Request, UserId};
 
@@ -101,6 +102,7 @@ pub fn label(code: &str) -> &'static str {
         USER_INACTIVE => "utilisateur inconnu ou désactivé",
         NO_RIGHT => "aucun droit valide",
         SSH_DISABLED => "accès SSH non configuré sur le core",
+        RDP_FILES_DISABLED => "fichiers .rdp non configurés sur le core",
         GRANT_UNKNOWN => "grant inconnu du core",
         RESOURCE_UNKNOWN => "ressource inconnue de l'inventaire",
         OTHER_GROUP => "ressource d'un autre groupe de passerelles",
@@ -123,6 +125,9 @@ pub fn label(code: &str) -> &'static str {
     }
 }
 
+/// `ACC-E011`: `.rdp` files not configured on the core
+/// (`[core.rdp_files]`, ADR-0028).
+pub const RDP_FILES_DISABLED: &str = "ACC-E011";
 /// `ACC-E001`: login session unknown.
 pub const LOGIN_UNKNOWN: &str = "ACC-E001";
 /// `ACC-E002`: login session expired.
@@ -1023,6 +1028,8 @@ pub struct WebIssued {
     /// Web: the label of the public origin of the session, and its
     /// number of origins.
     pub site: Option<(String, usize)>,
+    /// Channel `rdp-file`: the signed `.rdp` file (ADR-0028).
+    pub rdp_file: Option<String>,
 }
 
 /// The rights a web session may carry: upload, download, write (ADR-0030).
@@ -1096,7 +1103,7 @@ fn desktop_of(request: &WebRequest) -> Result<Option<Desktop>, Refusal> {
             )),
         };
     }
-    let direct = request.channel == AccessChannel::RdpDirect;
+    let direct = request.channel.is_native_rdp();
     match (request.protocol, request.desktop) {
         (AccessProtocol::Rdp, None) if direct => Ok(None),
         (AccessProtocol::Rdp, Some(_)) if direct => Err(Refusal::new(
@@ -1153,6 +1160,61 @@ pub async fn web_grant(
     pick: impl FnOnce(Uuid) -> Option<Uuid>,
     now: u64,
 ) -> Result<WebIssued, Refusal> {
+    issue_web(pool, (policies, authority, None), request, pick, now).await
+}
+
+/// As [`web_grant`], for every channel, the `.rdp` files of `files`
+/// included (ADR-0028, section 3): a grant of channel `rdp-file` lives
+/// `files.ttl_secs`, and its signed file is written with it, the granting
+/// `access.rdp_file_issued` in the same transaction. Without `files`, a
+/// file is refused (`ACC-E011`); without a DNS name of the group to write
+/// in it, too (`INV-E005`).
+///
+/// # Errors
+///
+/// As [`web_grant`].
+pub async fn portal_grant(
+    pool: &PgPool,
+    (policies, authority, files): (&Policies, &GrantAuthority, Option<&RdpFiles>),
+    request: &WebRequest,
+    pick: impl FnOnce(Uuid) -> Option<Uuid>,
+    now: u64,
+) -> Result<WebIssued, Refusal> {
+    issue_web(pool, (policies, authority, files), request, pick, now).await
+}
+
+/// The DNS name the file of `group` names: the first of the group.
+async fn file_host(tx: &mut Tx<'_>, group: Uuid) -> Result<String, Refusal> {
+    crate::pushes::host_names_in(tx, group)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            Refusal::new(
+                NO_HOST_NAME,
+                format!("aucun nom DNS pour le groupe {group} (gateway_group.ssh_host_names)"),
+            )
+        })
+}
+
+#[allow(clippy::too_many_lines, reason = "one transaction, read in order")]
+async fn issue_web(
+    pool: &PgPool,
+    (policies, authority, files): (&Policies, &GrantAuthority, Option<&RdpFiles>),
+    request: &WebRequest,
+    pick: impl FnOnce(Uuid) -> Option<Uuid>,
+    now: u64,
+) -> Result<WebIssued, Refusal> {
+    let file_of = match (request.channel, files) {
+        (AccessChannel::RdpFile, None) => {
+            return Err(Refusal::new(
+                RDP_FILES_DISABLED,
+                "[core.rdp_files] absente : aucun fichier .rdp".to_owned(),
+            ));
+        }
+        (AccessChannel::RdpFile, Some(files)) => Some(files),
+        _ => None,
+    };
     let mut tx = pool.begin().await?;
     // Lock order (ADR-0014): the user, then the login session.
     let user = UserLock::take(&mut tx, request.subject).await?;
@@ -1195,10 +1257,31 @@ pub async fn web_grant(
         max_session_secs,
         binding: Binding::of(request.login_session.to_bytes(), &request.account),
     };
-    let (content, signed) = authority
-        .issuer()
-        .issue_grant(&claims, now)
-        .map_err(|e| Refusal::new("CORE-E006", format!("signature du grant : {e}")))?;
+    let host = match file_of {
+        Some(_) => Some(file_host(&mut tx, group).await?),
+        None => None,
+    };
+    let issued = match file_of {
+        Some(files) => authority
+            .issuer()
+            .issue_grant_for(&claims, now, files.ttl_secs),
+        None => authority.issuer().issue_grant(&claims, now),
+    };
+    let (content, signed) =
+        issued.map_err(|e| Refusal::new("CORE-E006", format!("signature du grant : {e}")))?;
+    let rdp_file = match (file_of, &host) {
+        (Some(files), Some(host)) => {
+            let mode = crate::rdp_file::Mode::Direct {
+                host,
+                port: files.direct_port,
+            };
+            let text =
+                crate::rdp_file::file(files, &request.account, &request.resource, rights, mode)
+                    .map_err(|e| Refusal::new("CORE-E006", format!("fichier .rdp : {e}")))?;
+            Some((text, files, mode.as_str()))
+        }
+        _ => None,
+    };
     sqlx::query!(
         "INSERT INTO access_grant (jti, login_session_id, right_id, agent_id, gateway_group,
                                    resource_id, account, protocol, max_session_secs,
@@ -1241,8 +1324,18 @@ pub async fn web_grant(
         .u64(field::MAX_SESSION_SECS, u64::from(max_session_secs))
         .u64(field::EXPIRES_AT, content.expires_at);
     let event = allowed.record(event);
-    // Granting, last statement before the commit.
-    let appended = audit::append(&mut tx, event).await?;
+    // Granting, last statements before the commit.
+    let mut appended = audit::append(&mut tx, event).await?;
+    if let Some((_, files, mode)) = &rdp_file {
+        let issued = web_event(EventKind::AccessRdpFileIssued, Outcome::Success, request)
+            .bytes(field::JTI, content.jti.to_bytes())
+            .uuid(field::GROUP_ID, group.to_bytes())
+            .u64(field::TTL_SECS, content.expires_at - content.issued_at)
+            .u64(field::EXPIRES_AT, content.expires_at)
+            .text(field::RDP_FILE_MODE, *mode)
+            .text(field::SIGNATURE_ALGORITHM, files.algorithm());
+        appended = audit::append(&mut tx, issued).await?;
+    }
     tx.commit()
         .await
         .map_err(|e| Refusal::new("CORE-E010", e.to_string()))?;
@@ -1252,6 +1345,7 @@ pub async fn web_grant(
         agent,
         appended,
         site,
+        rdp_file: rdp_file.map(|(text, _, _)| text),
     })
 }
 
@@ -1470,7 +1564,7 @@ fn unused_grant(
         Some(AccessProtocol::Ssh) => Ok(AccessProtocol::Ssh),
         // RDP is served to the browser gateway and to the direct door of
         // the native server (ADR-0028), never to `ostena login`.
-        Some(AccessProtocol::Rdp) if matches!(channel, "web" | "rdp-direct") => {
+        Some(AccessProtocol::Rdp) if matches!(channel, "web" | "rdp-direct" | "rdp-file") => {
             Ok(AccessProtocol::Rdp)
         }
         // A web application, to the portal only (ADR-0030).
@@ -1752,9 +1846,13 @@ impl Opening {
         login: Uuid,
         resource: String,
     ) -> Self {
-        let native = [AccessChannel::RdpDirect, AccessChannel::VncNative]
-            .iter()
-            .any(|c| c.as_str() == channel);
+        let native = [
+            AccessChannel::RdpDirect,
+            AccessChannel::RdpFile,
+            AccessChannel::VncNative,
+        ]
+        .iter()
+        .any(|c| c.as_str() == channel);
         Self {
             desktop,
             login_session: native.then(|| login.to_string()),
