@@ -36,35 +36,35 @@ Les mêmes qu'en M2 :
 
 | PR | Branche | Lot | Contenu | ADR | Dépend de | État |
 |----|---------|-----|---------|-----|-----------|------|
-| 1 | `m3/rdp-native-adr` | L10 | ADR du RDP natif : où écoutent le serveur RDP et la RD Gateway (agent Windows, zone d'administration), CredSSP terminé à la passerelle, grant dans le champ mot de passe ou jeton RD Gateway, fichiers `.rdp` à usage unique signés, `utilisateur#cible` sur 3389, enregistrement par le même flux que le portail (ADR-0019, ADR-0023), RDPDR soumis aux droits. | 0028 | — | à faire |
-| 2 | `m3/vnc-client` | L8 | Crate `ostena-rfb` : client vers les cibles RFB 3.3 à 3.8, authentification VNC, VeNCrypt, ARD ; encodages raw, CopyRect, Tight, ZRLE ; cibles de fuzz ; tests contre le serveur VNC de QEMU dans la CI. ADR du VNC (écoute native, client web, enregistrement). | 0029 | — | à faire |
-| 3 | `m3/webproxy-core` | L9 | Crate `ostena-webproxy` : sous-domaine par session, magasin de cookies côté bastion, réécriture des en-têtes et redirections, WebSocket, corps en flux, épinglage TLS des équipements, anti-SSRF par `ostena-scope` (redirections, DNS rebinding) ; cibles de fuzz. ADR du proxy, qui amende l'ADR-0013 : proxy en M3, navigateur isolé en v1 (décision du mainteneur du projet, 2026-12-07). | 0030 | — | à faire |
-| 4 | `m3/time-windows` | L11 | Fenêtres horaires récurrentes au fuseau de la cible, dates de validité, durée maximale de session dans le PDP ; coupure d'une session en cours dans les 30 s après avertissement ; tests de propriétés (changements d'heure, 29 février, fenêtres à cheval sur minuit). ADR des fenêtres et de l'approbation. | 0031 | — | à faire |
-| R1 | `m3/privacy-notice` | RGPD | Voir le lot RGPD. | — | — | à faire |
-| R2 | `m3/unknown-login-hmac` | RGPD | Voir le lot RGPD. | 0016 | — | à faire |
+| 1 | `m3/rdp-native-adr` | L10 | ADR du RDP natif : où écoutent le serveur RDP et la RD Gateway (agent Windows, zone d'administration), CredSSP terminé à la passerelle, grant dans le champ mot de passe ou jeton RD Gateway, fichiers `.rdp` à usage unique signés, `utilisateur#cible` sur 3389, enregistrement par le même flux que le portail (ADR-0019, ADR-0023), RDPDR soumis aux droits. | 0028 | — | fait (#141) |
+| 2 | `m3/vnc-client` | L8 | Crate `ostena-rfb` : client vers les cibles RFB 3.3 à 3.8, authentification VNC, VeNCrypt, ARD ; encodages raw, CopyRect, Tight, ZRLE ; cibles de fuzz ; tests contre le serveur VNC de QEMU dans la CI. ADR du VNC (écoute native, client web, enregistrement). | 0029 | — | fait (#144) |
+| 3 | `m3/webproxy-core` | L9 | Crate `ostena-webproxy` : sous-domaine par session, magasin de cookies côté bastion, réécriture des en-têtes et redirections, WebSocket, corps en flux, épinglage TLS des équipements, anti-SSRF par `ostena-scope` (redirections, DNS rebinding) ; cibles de fuzz. ADR du proxy, qui amende l'ADR-0013 : proxy en M3, navigateur isolé en v1 (décision du mainteneur du projet, 2026-12-07). | 0030 | — | fait (#142, #143) |
+| 4 | `m3/time-windows` | L11 | Fenêtres horaires récurrentes au fuseau de la cible, dates de validité, durée maximale de session dans le PDP ; coupure d'une session en cours dans les 30 s après avertissement ; tests de propriétés (changements d'heure, 29 février, fenêtres à cheval sur minuit). ADR des fenêtres et de l'approbation. | 0031 | — | fait (#145, #148) |
+| R1 | `m3/privacy-notice` | RGPD | Voir le lot RGPD. | — | — | fait (#146) |
+| R2 | `m3/unknown-login-hmac` | RGPD | Voir le lot RGPD. | 0016 | — | fait (#147) |
 
 ### Vague 2 : protocoles natifs, proxy, approbation, données personnelles
 
 | PR | Branche | Lot | Contenu | ADR | Dépend de | État |
 |----|---------|-----|---------|-----|-----------|------|
-| 5 | `m3/approval` | L11 | Demande d'accès motivée hors fenêtre ou hors droit, approbation simple par un second compte (jamais le demandeur), expiration automatique, notification dans le portail ; événements d'audit ; écrans du portail ; E2E. | 0031 | 4 | à faire |
-| 6 | `m3/vnc-native-web` | L8 | Écoute RFB 3.8 + VeNCrypt (TLS 1.3, mot de passe à usage unique = grant) sur l'agent ; client VNC web dans le portail sur `ostena-frame` ; enregistrement (décodage, encodage H.264 basse cadence) ; TigerVNC viewer en CI ; latence ≤ 8 ms p99. | 0029 | 2 | à faire |
-| 7 | `m3/webproxy-portal` | L9 | Applications web dans l'inventaire et le PDP (lecture seule, chemins autorisés, téléchargement et téléversement séparés), authentification vers l'application (formulaire, Basic, en-tête ; NTLM et Kerberos si le temps le permet), journal `web-jsonl-v1` sans corps, lancement depuis le portail ; consoles du laboratoire. | 0030 | 3 | à faire |
-| 8 | `m3/rdp-native-server` | L10 | Serveur RDP sur l'agent Windows (IronRDP serveur) : TLS + CredSSP terminés à la passerelle, relais EGFX sans réencodage, `utilisateur#cible`, `.rdp` signés émis par le portail ; RDPDR soumis aux droits, `REG-RDP-01` ; cibles de fuzz X.224, MCS, CredSSP côté serveur ; `mstsc` et `xfreerdp` en CI. | 0028 | 1 | à faire |
-| 9 | `m3/rd-gateway` | L10 | Crate `ostena-tsgu` : RD Gateway MS-TSGU (HTTP et WebSocket), jeton court ; cibles de fuzz ; `mstsc` par la RD Gateway en CI. | 0028 | 1, 8 | à faire |
-| R3, R4, R5, R6, R8 | voir le lot | RGPD | Voir le lot RGPD, selon les décisions du lancement. | | | à faire |
+| 5 | `m3/approval` | L11 | Demande d'accès motivée hors fenêtre ou hors droit, approbation simple par un second compte (jamais le demandeur), expiration automatique, notification dans le portail ; événements d'audit ; écrans du portail ; E2E. | 0031 | 4 | fait (#151, #153) |
+| 6 | `m3/vnc-native-web` | L8 | Écoute RFB 3.8 + VeNCrypt (TLS 1.3, mot de passe à usage unique = grant) sur l'agent ; client VNC web dans le portail sur `ostena-frame` ; enregistrement (décodage, encodage H.264 basse cadence) ; TigerVNC viewer en CI ; latence ≤ 8 ms p99. | 0029 | 2 | fait (#154, #160, #162, #165, #166, #167) |
+| 7 | `m3/webproxy-portal` | L9 | Applications web dans l'inventaire et le PDP (lecture seule, chemins autorisés, téléchargement et téléversement séparés), authentification vers l'application (formulaire, Basic, en-tête ; NTLM et Kerberos si le temps le permet), journal `web-jsonl-v1` sans corps, lancement depuis le portail ; consoles du laboratoire. | 0030 | 3 | fait (#157, #171, #173, #175) |
+| 8 | `m3/rdp-native-server` | L10 | Serveur RDP sur l'agent Windows (IronRDP serveur) : TLS + CredSSP terminés à la passerelle, relais EGFX sans réencodage, `utilisateur#cible`, `.rdp` signés émis par le portail ; RDPDR soumis aux droits, `REG-RDP-01` ; cibles de fuzz X.224, MCS, CredSSP côté serveur ; `mstsc` et `xfreerdp` en CI. | 0028 | 1 | fait (#150, #155, #156, #163, #169) |
+| 9 | `m3/rd-gateway` | L10 | Crate `ostena-tsgu` : RD Gateway MS-TSGU (HTTP et WebSocket), jeton court ; cibles de fuzz ; `mstsc` par la RD Gateway en CI. | 0028 | 1, 8 | fait (#159, #174) |
+| R3, R4, R5, R6, R8 | voir le lot | RGPD | Voir le lot RGPD, selon les décisions du lancement. | | | fait (voir le lot) |
 
 ### Vague 3 : installation, performances, sécurité, documentation, démonstration
 
 | PR | Branche | Lot | Contenu | ADR | Dépend de | État |
 |----|---------|-----|---------|-----|-----------|------|
-| 10 | `m3/all-in-one` | L15 (part) | Nœud tout-en-un (core, PostgreSQL, agent Debian) installé hors ligne depuis les paquets en moins de 30 min, chronométré en CI ; `docs/guide-installation.md`. | 0032 | 6, 7, 8 | à faire |
-| 11 | `m3/benchmarks` | — | Bancs NF-01 et NF-02 en CI pour les quatre accès (SSH, RDP passthrough, VNC, navigateur) avec seuils bloquants ; explication du p99 frappe → image de M2. | — | 6, 8 | à faire |
-| 12 | `m3/siem-lab` | L6 | SIEM du laboratoire (récepteur syslog TLS) : les événements OCSF et les têtes de chaîne y arrivent et sont vérifiés par la démo. | — | 5 | à faire |
-| 13 | `m3/pentest` | L16 | Test d'intrusion interne (portail, API, tunnel, écoutes natives, proxy web) selon une grille écrite d'avance ; corrections ; rapport dans `docs/securite/`. | — | 5 à 9 | à faire |
-| 14 | `m3/user-guide` | — | Guide utilisateur (portail, clients natifs, demandes d'accès) ; rejeu SSH dans le portail ; lecteur au-delà de 256 Mio. | — | 5 à 9 | à faire |
-| 15 | `m3/demo` | — | `lab/demo-m3.sh`, job CI avec vidéo, `docs/demo-m3.md` et matrice de traçabilité ; puis fusion de `dev` dans `main`. | — | toutes | à faire |
-| R7 | voir le lot | RGPD | Voir le lot RGPD. | | | à faire |
+| 10 | `m3/all-in-one` | L15 (part) | Nœud tout-en-un (core, PostgreSQL, agent Debian) installé hors ligne depuis les paquets en moins de 30 min, chronométré en CI ; `docs/guide-installation.md`. | 0032 | 6, 7, 8 | vague 3, attend le feu vert du mainteneur |
+| 11 | `m3/benchmarks` | — | Bancs NF-01 et NF-02 en CI pour les quatre accès (SSH, RDP passthrough, VNC, navigateur) avec seuils bloquants ; explication du p99 frappe → image de M2. | — | 6, 8 | vague 3, attend le feu vert du mainteneur |
+| 12 | `m3/siem-lab` | L6 | SIEM du laboratoire (récepteur syslog TLS) : les événements OCSF et les têtes de chaîne y arrivent et sont vérifiés par la démo. | — | 5 | vague 3, attend le feu vert du mainteneur |
+| 13 | `m3/pentest` | L16 | Test d'intrusion interne (portail, API, tunnel, écoutes natives, proxy web) selon une grille écrite d'avance ; corrections ; rapport dans `docs/securite/`. | — | 5 à 9 | vague 3, attend le feu vert du mainteneur |
+| 14 | `m3/user-guide` | — | Guide utilisateur (portail, clients natifs, demandes d'accès) ; rejeu SSH dans le portail ; lecteur au-delà de 256 Mio. | — | 5 à 9 | vague 3, attend le feu vert du mainteneur |
+| 15 | `m3/demo` | — | `lab/demo-m3.sh`, job CI avec vidéo, `docs/demo-m3.md` et matrice de traçabilité ; puis fusion de `dev` dans `main`. | — | toutes | vague 3, attend le feu vert du mainteneur |
+| R7 | voir le lot | RGPD | Voir le lot RGPD. | | | vague 3, attend le feu vert du mainteneur |
 
 ## Parallélisme
 
@@ -107,14 +107,14 @@ Déjà en place, à garder : modèle de données réduit (ni courriel ni télép
 
 | PR | Branche | Écart | Contenu | ADR | Dépend de | État |
 |----|---------|-------|---------|-----|-----------|------|
-| R1 | `m3/privacy-notice` | E2 | Message exact du bureau RDP (« l'écran est enregistré ») ; mention d'information configurable (`[core.notice]`, FR/EN) sur la page de connexion et en bannière SSH native (`SSH_MSG_USERAUTH_BANNER`) ; avertissement au démarrage en production si le texte modèle n'est pas personnalisé. | — | — | à faire |
-| R2 | `m3/unknown-login-hmac` | E4 | Pour un nom inconnu, `login.refused` ne porte que la longueur et un HMAC sous une clé du core, comme les commandes SSH. | 0016 (amendement) | — | à faire |
-| R3 | `m3/retention` | E1 | `[core.retention]` (`recordings_days`, `audit_days`, `sessions_days`) ; purge des tables opérationnelles ; purge des enregistrements échus scellée par `recording.purged`, reconnue par `ostena audit verify --transcripts` ; gel pour contentieux, avec motif, journalisé. | à numéroter | — | à faire |
-| R4 | `m3/audit-epochs` | E1 | Époques de la chaîne d'audit : clôture par une tête signée et horodatée, export, retrait en bloc sous le compte propriétaire de la base (le rôle du service reste sans `DELETE`), époque suivante liée à la tête de clôture. Reprend le point « Troncature sous la dernière tête » de [points-a-trancher.md](points-a-trancher.md). | à numéroter | R3 | à faire |
-| R5 | `m3/recording-encryption` | E3 | Chiffrement AES-256-GCM par morceaux de chaque enregistrement (`ostena-crypto`), clé par enregistrement enveloppée par une clé du core (systemd-creds lié au TPM) ; sceau sur le chiffré, vérification sans la clé ; effacement cryptographique. Mesure de l'empreinte et de la latence. | à numéroter | — | à faire |
-| R6 | `m3/user-export` | E5 | `ostena core user export <nom>` : fiche, rôles, droits, sessions, événements de la personne, liste des enregistrements avec empreintes ; export tracé (`user.data_exported`), réservé au rôle `audit`. | — | R3 | à faire |
-| R7 | `m3/privacy-docs` | E7, E9 | `docs/conformite/` : inventaire des données (champ, finalité, durée par défaut, destinataires), fiche de registre (art. 30), modèle d'AIPD au format de l'outil PIA de la CNIL, texte modèle d'information, note pour le CSE, réglages recommandés ; conservation dans le SIEM. | — | R1, R3, R5 | à faire |
-| R8 | `m3/replay-reason` | E8, E9 | Motif obligatoire pour rejouer la session d'un autre, écrit dans `recording.viewed` ; export SIEM pseudonymisé en option. | — | — | à faire |
+| R1 | `m3/privacy-notice` | E2 | Message exact du bureau RDP (« l'écran est enregistré ») ; mention d'information configurable (`[core.notice]`, FR/EN) sur la page de connexion et en bannière SSH native (`SSH_MSG_USERAUTH_BANNER`) ; avertissement au démarrage en production si le texte modèle n'est pas personnalisé. | — | — | fait (#146) |
+| R2 | `m3/unknown-login-hmac` | E4 | Pour un nom inconnu, `login.refused` ne porte que la longueur et un HMAC sous une clé du core, comme les commandes SSH. | 0016 (amendement) | — | fait (#147) |
+| R3 | `m3/retention` | E1 | `[core.retention]` (`recordings_days`, `audit_days`, `sessions_days`) ; purge des tables opérationnelles ; purge des enregistrements échus scellée par `recording.purged`, reconnue par `ostena audit verify --transcripts` ; gel pour contentieux, avec motif, journalisé. | à numéroter | — | fait (#152) |
+| R4 | `m3/audit-epochs` | E1 | Époques de la chaîne d'audit : clôture par une tête signée et horodatée, export, retrait en bloc sous le compte propriétaire de la base (le rôle du service reste sans `DELETE`), époque suivante liée à la tête de clôture. Reprend le point « Troncature sous la dernière tête » de [points-a-trancher.md](points-a-trancher.md). | à numéroter | R3 | fait (#164) |
+| R5 | `m3/recording-encryption` | E3 | Chiffrement AES-256-GCM par morceaux de chaque enregistrement (`ostena-crypto`), clé par enregistrement enveloppée par une clé du core (systemd-creds lié au TPM) ; sceau sur le chiffré, vérification sans la clé ; effacement cryptographique. Mesure de l'empreinte et de la latence. | à numéroter | — | fait (#158, #161) |
+| R6 | `m3/user-export` | E5 | `ostena core user export <nom>` : fiche, rôles, droits, sessions, événements de la personne, liste des enregistrements avec empreintes ; export tracé (`user.data_exported`), réservé au rôle `audit`. | — | R3 | fait (#168) |
+| R7 | `m3/privacy-docs` | E7, E9 | `docs/conformite/` : inventaire des données (champ, finalité, durée par défaut, destinataires), fiche de registre (art. 30), modèle d'AIPD au format de l'outil PIA de la CNIL, texte modèle d'information, note pour le CSE, réglages recommandés ; conservation dans le SIEM. | — | R1, R3, R5 | vague 3, attend le feu vert du mainteneur |
+| R8 | `m3/replay-reason` | E8, E9 | Motif obligatoire pour rejouer la session d'un autre, écrit dans `recording.viewed` ; export SIEM pseudonymisé en option. | — | — | fait (#170, #172) |
 | R9 | `m3/audit-pseudonyms` (après M3) | E6 | Identifiant stable seul dans la chaîne, noms résolus depuis une table modifiable à l'affichage et à l'export ; table jointe à l'export, signée à part. | à numéroter | R4 | après M3 (décision du 2026-12-07) |
 
 ### Décisions à prendre au lancement du jalon
