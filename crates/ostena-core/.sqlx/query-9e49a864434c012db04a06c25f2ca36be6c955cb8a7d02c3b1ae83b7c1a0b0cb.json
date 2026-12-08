@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO session_transcript (session_id, agent_id, started_at, format)\n         SELECT s.id, s.agent_id, $3,\n                CASE g.protocol WHEN 'ssh' THEN 'asciicast'\n                                WHEN 'web' THEN 'web-jsonl' ELSE 'mkv' END\n         FROM access_session s JOIN access_grant g ON g.jti = s.jti\n         WHERE s.id = $1::text::uuid AND s.agent_id = $2::text::uuid\n           AND s.closed_at IS NULL AND g.protocol IN ('ssh', 'rdp', 'web')\n         ON CONFLICT (session_id) DO NOTHING\n         RETURNING format",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "format",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "format"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9e49a864434c012db04a06c25f2ca36be6c955cb8a7d02c3b1ae83b7c1a0b0cb"
+}

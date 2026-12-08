@@ -305,6 +305,7 @@ impl PgWebBackend {
             content_type: match format {
                 Format::Mkv => "video/x-matroska",
                 Format::Asciicast => "application/x-asciicast",
+                Format::WebJsonl => "application/jsonl",
             },
             bytes,
             by_audit: !owner,
