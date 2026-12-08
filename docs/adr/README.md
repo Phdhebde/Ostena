@@ -36,4 +36,5 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0030](0030-applications-web-par-proxy-isole.md) | Applications web par proxy isolé | Accepté |
 | [0031](0031-fenetres-horaires-et-approbation.md) | Fenêtres horaires et approbation | Proposé |
 | [0033](0033-conservation-et-purge.md) | Conservation et purge | Accepté |
+| [0034](0034-epoques-de-la-chaine-d-audit.md) | Époques de la chaîne d'audit | Proposé |
 | [0035](0035-chiffrement-des-enregistrements.md) | Chiffrement des enregistrements au repos | Accepté |

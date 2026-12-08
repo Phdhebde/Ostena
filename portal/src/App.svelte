@@ -28,6 +28,7 @@
   import RequestsView from "./RequestsView.svelte";
   import KeysView from "./KeysView.svelte";
   import RdpView from "./RdpView.svelte";
+  import VncView from "./VncView.svelte";
   import { supported as keysSupported } from "./webauthn";
   import TerminalView from "./TerminalView.svelte";
 
@@ -478,6 +479,8 @@
         </button>
       </form>
     </section>
+  {:else if open && access && access.protocol === "vnc"}
+    <VncView {access} onLeave={leaveTerminal} />
   {:else if open && access && desktop}
     <RdpView {access} {desktop} onLeave={leaveTerminal} />
   {:else if open && access}

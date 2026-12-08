@@ -2,7 +2,7 @@
 
 - **Statut** : Accepté (décision du mainteneur du projet du 2026-12-07 : chiffrement par enregistrement livré avant toute installation chez un pilote ; la consigne de volume chiffré reste dans la documentation d'exploitation)
   - PR R5a (jalon M3, lot RGPD, écart E3) : format, `ostena_crypto::recording`, tests de propriétés, cible de fuzz `recording_open`, banc et mesure de mémoire.
-  - PR R5b : clé maîtresse dans la configuration (`CFG-P035`), migration 23, écriture chiffrée par le core, sceau sur le chiffré, effacement cryptographique à la purge, rejeu déchiffré dans le portail. Les enregistrements VNC et le journal des applications web, que le core ne stocke pas encore, passeront par le même écrivain.
+  - PR R5b : clé maîtresse dans la configuration (`CFG-P035`), migration 23, écriture chiffrée par le core, sceau sur le chiffré, effacement cryptographique à la purge, rejeu déchiffré dans le portail. Les enregistrements VNC passent par le même écrivain depuis la PR 6d2 de l'ADR-0029 ; le journal des applications web, que le core ne stocke pas encore, y passera aussi.
 - **Date** : 2026-12-07
 - **Complète** : ADR-0009 (choix cryptographiques), ADR-0011 (clés du core), ADR-0016 (transcripts), ADR-0023 (enregistrements RDP), ADR-0033 (conservation et purge)
 

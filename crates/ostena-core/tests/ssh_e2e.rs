@@ -1374,6 +1374,59 @@ fn an_encrypted_recording_is_sealed_over_its_ciphertext() {
             }
         };
 
+        // A VNC session (ADR-0029, section 10): the screen recorded by the
+        // agent, a Matroska file of the VNC profile, sealed as "mkv".
+        let opened = gateway
+            .open_ssh_session(&access, now(), &replay)
+            .await
+            .unwrap();
+        let session_id = opened.session.session_id;
+        sqlx::query(
+            "UPDATE access_grant SET protocol = 'vnc'
+             WHERE jti = (SELECT jti FROM access_session WHERE id = $1::uuid)",
+        )
+        .bind(session_id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut file = Vec::new();
+        let mut writer = GraphicsWriter::new(
+            &Header {
+                profile: ostena_recorder::graphics::Profile::Vnc,
+                session: session_id.to_bytes(),
+                started_ms: now() * 1000,
+                width: 32,
+                height: 32,
+            },
+            &mut file,
+        );
+        let mut encoder = ostena_recorder::h264::Encoder::new(32, 32, 1 << 16).unwrap();
+        let mut picture = Vec::new();
+        encoder
+            .encode(&[0x0030_6090; 32 * 32], &mut picture)
+            .unwrap()
+            .unwrap();
+        writer.screen(0, (32, 32), &picture, &mut file);
+        writer.end(200, EndReason::Closed, &mut file);
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let pumped = tokio::spawn(ostena_tunnel::recording::pump(rx, opened.recording));
+        tx.send(file.clone()).await.unwrap();
+        drop(tx);
+        pumped.await.unwrap().unwrap();
+        assert_eq!(until_sealed(&pool, session_id).await, "sealed");
+        let (format, events, video): (String, i64, i64) = sqlx::query_as(
+            "SELECT format, events, output_bytes FROM session_transcript
+             WHERE session_id = $1::uuid",
+        )
+        .bind(session_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (format.as_str(), events, video),
+            ("mkv", 1, i64::try_from(picture.len()).unwrap())
+        );
+
         // A recording: header, a solid fill, a spliced H.264 picture, end.
         let opened = gateway
             .open_ssh_session(&access, now(), &replay)
@@ -1384,6 +1437,7 @@ fn an_encrypted_recording_is_sealed_over_its_ciphertext() {
         let mut file = Vec::new();
         let mut writer = GraphicsWriter::new(
             &Header {
+                profile: ostena_recorder::graphics::Profile::Rdp,
                 session: session_id.to_bytes(),
                 started_ms: now() * 1000,
                 width: 64,
@@ -1645,6 +1699,7 @@ fn an_rdp_recording_is_written_as_received_and_sealed() {
         let mut file = Vec::new();
         let mut writer = GraphicsWriter::new(
             &Header {
+                profile: ostena_recorder::graphics::Profile::Rdp,
                 session: session_id.to_bytes(),
                 started_ms: now() * 1000,
                 width: 64,
@@ -1722,6 +1777,7 @@ fn an_rdp_recording_is_written_as_received_and_sealed() {
         let mut bad = Vec::new();
         let mut writer = GraphicsWriter::new(
             &Header {
+                profile: ostena_recorder::graphics::Profile::Rdp,
                 session: bad_id.to_bytes(),
                 started_ms: now() * 1000,
                 width: 64,

@@ -1,5 +1,6 @@
 <script lang="ts">
-  // The replay of a sealed RDP recording (ADR-0023, § 7). The file is
+  // The replay of a sealed RDP or VNC recording (ADR-0023, § 7; ADR-0029,
+  // section 10). The file is
   // fetched once (each fetch is recorded in the audit chain by the core),
   // then read and drawn in the browser.
   import { onDestroy, onMount } from "svelte";

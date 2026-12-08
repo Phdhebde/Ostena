@@ -195,7 +195,14 @@ async fn agent_named(target_port: u16, names: &[&str]) -> Agent {
             .unwrap();
         let (w, h) = (session.init().width, session.init().height);
         let client = pending.accept(w, h, "vnc01").await.unwrap();
-        let end = relay(client, Arc::new(session), RelayPolicy::default(), || {}).await;
+        let end = relay(
+            client,
+            Arc::new(session),
+            RelayPolicy::default(),
+            None,
+            || {},
+        )
+        .await;
         let _ = tx.send(end);
     });
     Agent {
