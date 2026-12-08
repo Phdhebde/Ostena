@@ -1272,13 +1272,16 @@ async fn issue_web(
         issued.map_err(|e| Refusal::new("CORE-E006", format!("signature du grant : {e}")))?;
     let rdp_file = match (file_of, &host) {
         (Some(files), Some(host)) => {
-            let mode = crate::rdp_file::Mode::Direct {
-                host,
-                port: files.direct_port,
-            };
-            let text =
-                crate::rdp_file::file(files, &request.account, &request.resource, rights, mode)
-                    .map_err(|e| Refusal::new("CORE-E006", format!("fichier .rdp : {e}")))?;
+            let mode = files.mode(host);
+            let text = crate::rdp_file::file(
+                files,
+                &request.account,
+                &request.resource,
+                rights,
+                mode,
+                &signed.to_text(),
+            )
+            .map_err(|e| Refusal::new("CORE-E006", format!("fichier .rdp : {e}")))?;
             Some((text, files, mode.as_str()))
         }
         _ => None,

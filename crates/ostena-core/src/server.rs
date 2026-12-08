@@ -187,7 +187,7 @@ fn load_rdp_files(
     files: &ostena_common::config::CoreRdpFilesConfig,
     credentials: Option<&Path>,
 ) -> Result<crate::rdp_file::RdpFiles, CoreError> {
-    use ostena_common::config::RdpFileSignatureSetting;
+    use ostena_common::config::{RdpFileModeSetting, RdpFileSignatureSetting};
     use ostena_crypto::rdp_file::{Algorithm, Publisher};
     let publisher = match (
         files.sign,
@@ -221,6 +221,7 @@ fn load_rdp_files(
         publisher,
         ttl_secs: files.ttl_secs,
         direct_port: files.direct_port,
+        gateway_port: (files.mode == RdpFileModeSetting::Gateway).then_some(files.gateway_port),
     })
 }
 

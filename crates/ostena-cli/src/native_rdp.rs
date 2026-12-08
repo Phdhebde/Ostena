@@ -68,7 +68,7 @@ fn settings(
 }
 
 /// Builds the settings of the listeners from each certified identity.
-fn follow_certificate(
+pub(crate) fn follow_certificate(
     mut certified: Certified,
     (versions, login_grace): (NativeVersions, Duration),
     out: watch::Sender<Option<Arc<ListenerSettings>>>,
@@ -284,35 +284,47 @@ impl Listener {
     }
 
     async fn session(&self, accepted: ostena_rdp::server::accept::Accepted<Session>) {
-        let session = accepted.verified.clone();
-        let session_id = session.session_id;
-        tracing::info!(
-            event = "rdp.native_session_opened",
-            session = %session_id,
-            door = "direct",
-            client_name = %accepted.client.name,
-            client_build = accepted.client.build,
-            protocol = ?accepted.protocol,
-            tls_version = %accepted.tls_version,
-            peer = %accepted.peer,
-            credssp_rounds = accepted.credssp_rounds,
-        );
-        let started = Instant::now();
-        let ended = Box::pin(self.rdp.run_native(&session, accepted)).await;
-        tracing::info!(
-            event = "rdp.native_session_closed",
-            session = %session_id,
-            reason = %ended.reason,
-            bytes_to_client = ended.bytes_to_client,
-            inputs = ended.inputs,
-            latency_p99_us = ended.latency_p99_us,
-            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        );
-        if let Some(gateway) = self.check.gateway.get() {
-            gateway
-                .report_closed(session_id, ended.reason, 0, ended.bytes_to_client)
-                .await;
-        }
+        run_session(&self.rdp, &self.check.gateway, accepted, "direct").await;
+    }
+}
+
+/// Runs the session of an accepted native connection on the driver of the
+/// portal, then reports it closed (`door`: `direct` or `gateway`).
+pub(crate) async fn run_session(
+    rdp: &WebRdp,
+    gateway: &OnceLock<Gateway>,
+    accepted: ostena_rdp::server::accept::Accepted<Session>,
+    door: &'static str,
+) {
+    let session = accepted.verified.clone();
+    let session_id = session.session_id;
+    tracing::info!(
+        event = "rdp.native_session_opened",
+        session = %session_id,
+        door,
+        client_name = %accepted.client.name,
+        client_build = accepted.client.build,
+        protocol = ?accepted.protocol,
+        tls_version = %accepted.tls_version,
+        peer = %accepted.peer,
+        credssp_rounds = accepted.credssp_rounds,
+    );
+    let started = Instant::now();
+    let ended = Box::pin(rdp.run_native(&session, accepted)).await;
+    tracing::info!(
+        event = "rdp.native_session_closed",
+        session = %session_id,
+        door,
+        reason = %ended.reason,
+        bytes_to_client = ended.bytes_to_client,
+        inputs = ended.inputs,
+        latency_p99_us = ended.latency_p99_us,
+        duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    );
+    if let Some(gateway) = gateway.get() {
+        gateway
+            .report_closed(session_id, ended.reason, 0, ended.bytes_to_client)
+            .await;
     }
 }
 
@@ -329,7 +341,7 @@ impl Drop for NativeRdp {
     }
 }
 
-async fn bind(listen: &[String]) -> Result<Vec<TcpListener>, String> {
+pub(crate) async fn bind(listen: &[String]) -> Result<Vec<TcpListener>, String> {
     let mut out = Vec::with_capacity(listen.len());
     for address in listen {
         let addr: SocketAddr = address
@@ -421,7 +433,7 @@ fn options(native: &AgentRdpNativeConfig) -> (NativeVersions, Duration) {
 
 /// Cuts the native sessions of a portal session the core revokes (the
 /// SSH server cuts them too when it shares their manager).
-async fn follow_revocations(
+pub(crate) async fn follow_revocations(
     mut revocations: broadcast::Receiver<ostena_tunnel::Uuid>,
     rdp: WebRdp,
 ) {

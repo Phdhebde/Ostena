@@ -22,7 +22,7 @@ ssh = ["ostena-ssh/russh", "dep:ostena-session"]
 # release binary, off for the references of `cargo xtask footprint`. The
 # driver is linked into the Windows agent only (decision of the project
 # lead, 2026-11-30): on Linux, this feature links nothing.
-rdp = ["ssh", "dep:ostena-rdp"]
+rdp = ["ssh", "dep:ostena-rdp", "dep:ostena-tsgu"]
 # The web applications of the portal (ADR-0030), with the SSH server and its
 # session manager: on in a release binary, off for the references of
 # `cargo xtask footprint`.
@@ -81,6 +81,10 @@ ostena-policy.workspace = true
 # not link it.
 [target.'cfg(windows)'.dependencies]
 ostena-rdp = { workspace = true, optional = true }
+# The RD Gateway of the Windows agent (ADR-0028, door 3): a workspace crate
+# whose dependencies are already linked (ostena-ws by the portal side,
+# base64, tokio).
+ostena-tsgu = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The demonstration test creates its own database.
@@ -100,6 +104,12 @@ ostena-recorder.workspace = true
 ostena-frame.workspace = true
 
 [dev-dependencies]
+# The gateway logic of the agent (`rd_gateway`) is tested on Linux too,
+# with the test client of [MS-TSGU].
+ostena-tsgu = { workspace = true, features = ["client"] }
+# Its test listener certificate, on Windows as on Linux.
+ostena-crypto = { workspace = true, features = ["testing"] }
+proptest.workspace = true
 # The reader of the core checks the web journal of the agent; the RDP
 # test reads the recording received by the test core.
 ostena-recorder.workspace = true
