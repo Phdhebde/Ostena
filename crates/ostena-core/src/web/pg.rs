@@ -1124,6 +1124,7 @@ impl WebBackend for PgWebBackend {
                     expires_at: issued.content.expires_at,
                     max_session_secs: issued.content.claims.max_session_secs,
                     launch: None,
+                    rdp_file: None,
                 })
             }
             Err(refusal) => {

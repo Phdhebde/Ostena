@@ -76,6 +76,10 @@ pub struct CoreConfig {
     /// certificate is issued and the native listeners do not open.
     #[serde(default)]
     pub rdp_native: Option<CoreRdpNativeConfig>,
+    /// The single-use signed `.rdp` files of the portal (ADR-0028,
+    /// section 3): absent, the portal issues none (`ACC-E011`).
+    #[serde(default)]
+    pub rdp_files: Option<CoreRdpFilesConfig>,
     /// `ostena login` (ADR-0010, step 1): absent, the login listener is not
     /// started.
     #[serde(default)]
@@ -216,6 +220,61 @@ pub struct CoreRdpNativeConfig {
     /// again after two thirds.
     #[serde(default = "default_listener_certificate_days")]
     pub listener_certificate_days: u32,
+}
+
+/// Default life of the grant of a `.rdp` file, seconds (ADR-0028).
+pub const DEFAULT_RDP_FILE_TTL_SECS: u32 = 60;
+/// Default port of the direct door of the native RDP listeners.
+pub const DEFAULT_RDP_DIRECT_PORT: u16 = 3389;
+
+const fn default_rdp_file_ttl_secs() -> u32 {
+    DEFAULT_RDP_FILE_TTL_SECS
+}
+
+const fn default_rdp_direct_port() -> u16 {
+    DEFAULT_RDP_DIRECT_PORT
+}
+
+/// The signature algorithm of the `.rdp` files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RdpFileSignatureSetting {
+    /// ECDSA P-256 / SHA-256 (ADR-0009), the default.
+    #[default]
+    Ecdsa,
+    /// RSA PKCS#1 v1.5 / SHA-256, 3072 to 4096 bits: the accepted fallback
+    /// for a client that refuses ECDSA, logged at every start (`CFG-P033`).
+    Rsa,
+}
+
+/// `[core.rdp_files]`: the single-use signed `.rdp` files (ADR-0028,
+/// section 3).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreRdpFilesConfig {
+    /// Life of the grant a file carries, 30 to 300 s (the bound of the
+    /// verifier of the agents).
+    #[serde(default = "default_rdp_file_ttl_secs")]
+    pub ttl_secs: u32,
+    /// Sign the files; `false` in development only (`CFG-P032`).
+    #[serde(default = "default_true")]
+    pub sign: bool,
+    /// The algorithm of the publisher key: `ecdsa` (default) or `rsa`
+    /// (`CFG-P033`).
+    #[serde(default)]
+    pub signature: RdpFileSignatureSetting,
+    /// The publisher certificate chain (PEM, publisher first), required
+    /// with `sign`: `ostena ca rdp-publisher sign`, or the PKI the
+    /// workstations already trust.
+    #[serde(default)]
+    pub publisher_certificate: Option<PathBuf>,
+    /// Its private key (PKCS#8), required with `sign`.
+    #[serde(default)]
+    pub publisher_private_key: Option<KeySource>,
+    /// Port of the direct door of the native RDP listeners of the agents
+    /// (`[agent.rdp_native] listen`), written in the files.
+    #[serde(default = "default_rdp_direct_port")]
+    pub direct_port: u16,
 }
 
 /// `[core.ssh]`: the SSH certificate authorities of the core (ADR-0014).
@@ -762,6 +821,13 @@ impl CoreConfig {
             ));
         }
         if let Some(key) = self
+            .rdp_files
+            .as_ref()
+            .and_then(|f| f.publisher_private_key.as_ref())
+        {
+            keys.push(("core.rdp_files.publisher_private_key", key));
+        }
+        if let Some(key) = self
             .identity
             .as_ref()
             .and_then(|i| i.saml_signing_key.as_ref())
@@ -1125,6 +1191,35 @@ fn rdp_native_rules(rdp: &CoreRdpNativeConfig, out: &mut Vec<Violation>) {
     }
 }
 
+/// Rules of `[core.rdp_files]` (ADR-0028): the life of the grant, and the
+/// publisher with `sign`.
+fn rdp_files_rules(files: &CoreRdpFilesConfig, out: &mut Vec<Violation>) {
+    bounds(
+        out,
+        "core.rdp_files.ttl_secs",
+        u64::from(files.ttl_secs),
+        30,
+        300,
+    );
+    if files.direct_port == 0 {
+        out.push(Violation::new(
+            Code::CoreBounds,
+            "core.rdp_files.direct_port = 0 : port de la porte directe attendu.",
+        ));
+    }
+    match (&files.publisher_certificate, &files.publisher_private_key) {
+        (Some(certificate), Some(_)) => {
+            path_rule(out, "core.rdp_files.publisher_certificate", certificate);
+        }
+        (None, None) if !files.sign => {}
+        _ => out.push(Violation::new(
+            Code::CoreBounds,
+            "core.rdp_files : publisher_certificate et publisher_private_key vont ensemble, \
+             et sont requis avec sign = true.",
+        )),
+    }
+}
+
 /// The certificate paths of the core and `[core.rdp_native]`.
 fn certificate_rules(core: &CoreConfig, out: &mut Vec<Violation>) {
     path_rule(out, "core.tls_root_ca", &core.tls_root_ca);
@@ -1132,6 +1227,9 @@ fn certificate_rules(core: &CoreConfig, out: &mut Vec<Violation>) {
     path_rule(out, "core.issuing_certificate", &core.issuing_certificate);
     if let Some(rdp) = &core.rdp_native {
         rdp_native_rules(rdp, out);
+    }
+    if let Some(files) = &core.rdp_files {
+        rdp_files_rules(files, out);
     }
 }
 
@@ -1301,6 +1399,14 @@ pub(crate) fn weakenings(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) 
              peut pas les effacer de façon cryptographique (ADR-0035).",
         ));
     }
+    if core.rdp_files.as_ref().is_some_and(|f| !f.sign) {
+        out.push(Violation::new(
+            Code::RdpFilesUnsigned,
+            "core.rdp_files.sign = false : les fichiers .rdp du portail ne sont pas signés ; \
+             le poste ne peut pas distinguer un fichier piégé d'un fichier du bastion \
+             (ADR-0028).",
+        ));
+    }
     if core.audit.worm == WormSetting::Disabled {
         out.push(Violation::new(
             Code::WormDisabled,
@@ -1360,6 +1466,18 @@ pub(crate) fn tolerated(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) {
             "core.login.totp_algorithm = « sha1 » : les nouveaux enrôlements TOTP utilisent \
              HMAC-SHA-1, écart accepté (ADR-0009) pour les applications d'authentification ; \
              « sha256 » le supprime.",
+        ));
+    }
+    if core
+        .rdp_files
+        .as_ref()
+        .is_some_and(|f| f.sign && f.signature == RdpFileSignatureSetting::Rsa)
+    {
+        out.push(Violation::new(
+            Code::RdpFilesRsa,
+            "core.rdp_files.signature = « rsa » : les fichiers .rdp sont signés en RSA PKCS#1 \
+             v1.5 / SHA-256 (3072 à 4096 bits), repli accepté (ADR-0009, ADR-0028) pour un \
+             client qui refuse ECDSA ; « ecdsa » le supprime.",
         ));
     }
     provider_waivers(core, out);
