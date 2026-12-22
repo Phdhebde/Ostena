@@ -54,9 +54,12 @@ closure=$(apt-cache depends --recurse --no-recommends --no-suggests --no-conflic
 real=$(for p in $closure; do
     if apt-cache policy "$p" | grep -q 'Candidate: [^(]'; then echo "$p"; fi
 done)
-cd /tmp
-# shellcheck disable=SC2086
-apt-get download --print-uris $real
+# The candidate of each package: version, path in its archive, size, SHA-256.
+for p in $real; do
+    apt-cache show --no-all-versions "$p" | awk '
+        /^Version:/ { v = $2 } /^Filename:/ { f = $2 } /^Size:/ { s = $2 } /^SHA256:/ { h = $2 }
+        END { print v, f, s, h }'
+done
 IN
 
 {
@@ -65,17 +68,12 @@ IN
     echo "# Image : $digest ; paquets : $PACKAGES"
     echo "# <origine> <chemin dans l'archive> <taille> <sha256>"
     echo "snapshot $snapshot"
-    sed -n "s|^'\([^']*\)' [^ ]* \([0-9]*\) SHA256:\([0-9a-f]\{64\}\)\$|\1 \2 \3|p" "$work/uris" \
-        | while read -r url size sha; do
-            case "$url" in
-            https://deb.debian.org/debian-security/* | http://deb.debian.org/debian-security/*)
-                echo "debian-security ${url#*/debian-security/} $size $sha" ;;
-            https://deb.debian.org/debian/* | http://deb.debian.org/debian/*)
-                echo "debian ${url#*/debian/} $size $sha" ;;
-            https://apt.postgresql.org/pub/repos/apt/*)
-                echo "pgdg ${url#https://apt.postgresql.org/pub/repos/apt/} $size $sha" ;;
-            *) echo "unexpected origin: $url" >&2; exit 1 ;;
-            esac
-        done | sort -k2
+    while read -r version path size sha; do
+        case "$path" in
+        pool/updates/*) origin=debian-security ;;
+        *) case "$version" in *pgdg*) origin=pgdg ;; *) origin=debian ;; esac ;;
+        esac
+        echo "$origin $path $size $sha"
+    done <"$work/uris" | sort -k2
 }
 [ "$(grep -c '' "$work/uris")" -gt 0 ] || { echo "no package resolved" >&2; exit 1; }
