@@ -1,21 +1,19 @@
 //! The native listener end to end (ADR-0029, section 8): a VNC client
 //! (the client of this crate, VeNCrypt X509Plain) joins the listener side,
 //! which verifies the password, opens a session with a scripted target
-//! and relays. Also the latency bench of the relay (objective ≤ 8 ms p99,
-//! measured, PR 11 makes it blocking).
+//! and relays. The latency of the relay has its bench (`benches/relay.rs`).
 
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
     clippy::print_stderr,
-    clippy::print_stdout,
-    reason = "test helpers outside #[test] functions, bench output"
+    reason = "test helpers outside #[test] functions"
 )]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ostena_common::config::Mode;
 use ostena_common::config::scope::{AllowRuleSpec, FloorExceptionSpec, PolicySpec};
@@ -315,53 +313,6 @@ async fn a_client_that_trusts_another_root_stops_before_its_credentials() {
     let other = TestPki::new("Autre racine").unwrap();
     let refused = native_client(&agent, GRANT, TargetTrust::Pki(vec![other.root_anchor()])).await;
     assert!(matches!(refused, Err(RfbError::Tls(_))), "{refused:?}");
-}
-
-/// Latency bench of the relay (ADR-0029: ≤ 8 ms p99 added): key from the
-/// client, update of the target, its answer written to the client. The
-/// relay measures what it adds itself; the round trip is printed beside.
-#[tokio::test]
-async fn bench_latency_of_the_relay() {
-    let rounds: u32 = std::env::var("OSTENA_BENCH_VNC_ROUNDS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(500);
-    let keys = Arc::new(AtomicUsize::new(0));
-    let agent = agent(target(keys).await).await;
-    let trust = TargetTrust::Pki(vec![agent.identity_pki.root_anchor()]);
-    let client = native_client(&agent, GRANT, trust).await.unwrap();
-    update(&client).await;
-    let mut round_trips = Vec::with_capacity(usize::try_from(rounds).unwrap());
-    for i in 0..rounds {
-        let keysym = 0x100 + i;
-        let started = Instant::now();
-        client.key(true, keysym).await.unwrap();
-        loop {
-            update(&client).await;
-            let x = u16::try_from(keysym % u32::from(WIDTH)).unwrap();
-            if client.with_framebuffer(|fb| fb.pixel(x, 0)).await == keysym {
-                break;
-            }
-        }
-        round_trips.push(u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX));
-    }
-    client.shutdown().await;
-    drop(client);
-    let end = agent.ended.await.unwrap();
-    round_trips.sort_unstable();
-    let rt99 = round_trips[(round_trips.len() - 1) * 99 / 100];
-    let p50 = end.latency.percentile(50).unwrap();
-    let p99 = end.latency.percentile(99).unwrap();
-    println!(
-        "{{\"bench\":\"vnc-native-relay\",\"rounds\":{rounds},\"relay_p50_us\":{p50},\
-         \"relay_p99_us\":{p99},\"round_trip_p99_us\":{rt99},\"objective_p99_us\":8000}}"
-    );
-    if let Some(max) = std::env::var("OSTENA_BENCH_VNC_MAX_P99_US")
-        .ok()
-        .and_then(|v| v.parse::<u32>().ok())
-    {
-        assert!(p99 <= max, "p99 {p99} µs > {max} µs");
-    }
 }
 
 /// `TigerVNC` viewer against the listener (job `vnc-interop`): VeNCrypt

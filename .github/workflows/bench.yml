@@ -1,0 +1,104 @@
+name: Access benches (nightly)
+
+# The latency added by Ostena (NF-01) and the setup of a session (NF-02), for
+# the four accesses, held to their objectives: a miss fails the job. Method,
+# figures and what is not covered: docs/bancs.md. The same benches run
+# locally: `cargo xtask bench native`, `cargo xtask bench portal`.
+#
+# Every night, on 3 runners at most, once fuzz-nightly.yml is over (01:17,
+# four hours at worst). Scheduled and manual runs exist only for the workflow
+# files of main: before that, and for the pull requests that change a bench,
+# ci.yml calls this file (job bench).
+on:
+  schedule:
+    - cron: "43 5 * * *"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      browser:
+        description: Also the portal, in a browser (longer to build)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  native:
+    # Not in forks.
+    if: github.repository == 'Phdhebde/Ostena'
+    strategy:
+      fail-fast: false
+      matrix:
+        # The gateway runs on both; the RDP one on Windows only.
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          shared-key: bench
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: cargo xtask bench native
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-native-${{ matrix.os }}
+          path: target/bench/
+          if-no-files-found: ignore
+          retention-days: 90
+
+  # The whole path of a browser: portal, core, PostgreSQL, tunnel, agent and
+  # OpenSSH server, with the optimised binary.
+  portal:
+    if: github.repository == 'Phdhebde/Ostena' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || inputs.browser)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      OSTENA_TEST_DB_SOCKET: /var/run/postgresql
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: portal/.node-version
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          shared-key: bench-portal
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: cargo xtask portal
+      - run: cargo build --release --locked -p ostena-cli
+      - name: PostgreSQL 16, local connections by peer only; OpenSSH server (terminal target)
+        run: |
+          sudo systemctl start postgresql.service
+          psql --version | grep -q ' 16\.'
+          sudo -u postgres createuser --createdb --createrole "$USER"
+          echo "OSTENA_TEST_DB_USER=$USER" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server
+      - working-directory: portal/e2e
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx --no-install playwright install --with-deps chromium
+      - run: cargo xtask bench portal
+        env:
+          OSTENA_BIN: ${{ github.workspace }}/target/release/ostena
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-portal
+          path: |
+            target/bench/
+            portal/e2e/test-results/
+          if-no-files-found: ignore
+          retention-days: 90
