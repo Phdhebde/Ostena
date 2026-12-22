@@ -129,7 +129,7 @@ pub fn packets(data: &[u8]) {
         let was_open = tunnel.is_open();
         match tunnel.on_packet(p) {
             Ok(Step::Authenticate(_)) => {
-                assert!(tunnel.authorized(0).is_ok(), "authenticating");
+                assert!(tunnel.authorized(0, Some("a\nb")).is_ok(), "authenticating");
             }
             Ok(Step::OpenChannel(_)) => {
                 assert!(tunnel.channel_opened().is_ok(), "opening");

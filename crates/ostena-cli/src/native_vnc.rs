@@ -126,6 +126,14 @@ impl Drop for Slot<'_> {
     }
 }
 
+/// The desktop name sent to the client, which viewers show as the title of
+/// their window: the resource, and that the session is recorded. RFB has no
+/// message for the whole information notice; ASCII only (RFC 6143, section
+/// 7.3.2).
+fn desktop_name(resource: &str) -> String {
+    format!("{resource} - session enregistree / recorded session")
+}
+
 /// Whether the user name sent by the client designates the resource of
 /// the grant: none, `resource`, or `account#resource` (case ignored).
 fn designates(username: &str, params: &VncTargetParams) -> bool {
@@ -547,7 +555,10 @@ impl Listener {
             }
         };
         let (width, height) = (vnc.init().width, vnc.init().height);
-        let client = match pending.accept(width, height, &params.resource).await {
+        let client = match pending
+            .accept(width, height, &desktop_name(&params.resource))
+            .await
+        {
             Ok(client) => client,
             Err(e) => {
                 vnc.shutdown().await;

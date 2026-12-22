@@ -22,13 +22,13 @@
 ```toml
 [core.retention]
 recordings_days = 180   # transcripts et enregistrements, après leur scellement (1 à 1095)
-sessions_days = 365     # sessions d'accès, grants, sessions de connexion et du portail (1 à 1095)
+sessions_days = 365     # sessions d'accès, grants, connexions, demandes d'accès (1 à 1095)
 audit_days = 365        # chaîne d'audit (30 à 3650, au moins les deux autres)
 ```
 
 - Les trois champs sont obligatoires dès que la section existe ; hors bornes ou `audit_days` plus court qu'une autre durée : `CFG-V012`. Sans la section, le core refuse de démarrer en production (`CFG-P034`), comme `ostena core migrate`.
 - 180 jours pour les enregistrements : c'est la donnée la plus intrusive ; 6 mois couvrent la détection d'un incident et son enquête. 365 jours pour la chaîne et les sessions : borne haute de la recommandation de la CNIL sur la journalisation. Raccourcir `recordings_days` est la mesure la plus efficace pour réduire le risque.
-- La purge passe toutes les heures : `recording.purged` scelle chaque suppression, puis le fichier est retiré ; `retention.purged` compte les lignes supprimées. Une session dont l'enregistrement n'est pas encore purgé est gardée.
+- La purge passe toutes les heures : `recording.purged` scelle chaque suppression, puis le fichier est retiré ; `retention.purged` compte les lignes supprimées. Une session dont l'enregistrement n'est pas encore purgé est gardée. Une demande d'accès terminée part avec ses motifs et la règle née de son approbation.
 - Vérification : `ostena audit verify --transcripts` reconnaît les fichiers purgés (comptés, sans erreur).
 
 ## 2. Époques de la chaîne d'audit (R4)
@@ -92,6 +92,8 @@ ostena audit user-export jdupont --out jdupont.json --since 2026-06-01   # long 
 ## 7. Information : `[core.notice]` (R1)
 
 Personnalisez la mention ([textes modèles](information-des-personnes.md)) ; le journal du core ne doit plus montrer `CFG-W001` au démarrage. Les durées écrites doivent être celles du § 1.
+
+Pour le RDP natif, préférez la RD Gateway (`[core.rdp_files] mode = "gateway"`) à la porte directe : c'est la seule qui affiche la mention dans le client ([détail](information-des-personnes.md#où-elle-saffiche)).
 
 ## 8. Rôles et habilitations
 

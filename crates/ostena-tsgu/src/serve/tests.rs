@@ -15,6 +15,7 @@ const GRANT: &str = "eyJhbGciOiJFUzI1NiJ9.good.sig";
 
 struct Echo {
     opened: AtomicUsize,
+    notice: Option<Arc<str>>,
 }
 
 impl Backend for Echo {
@@ -40,6 +41,7 @@ impl Backend for Echo {
                 authorized: "srv01.corp.example".into(),
                 redirect: redirect::DISABLE_PRINTER | redirect::DISABLE_PNP,
                 label: format!("session-{}", credential.door.as_str()),
+                notice: self.notice.clone(),
             })
         })
     }
@@ -96,6 +98,14 @@ fn peer(last: u8) -> SocketAddr {
 fn backend() -> Arc<Echo> {
     Arc::new(Echo {
         opened: AtomicUsize::new(0),
+        notice: None,
+    })
+}
+
+fn backend_with_notice() -> Arc<Echo> {
+    Arc::new(Echo {
+        opened: AtomicUsize::new(0),
+        notice: Some("Mention\nNotice".into()),
     })
 }
 
@@ -408,6 +418,51 @@ async fn refused_requests_get_an_http_answer() {
     let (answer, e) = http_refusal(b"GET / HTTP/1.0\r\n\r\n").await;
     assert_eq!(e.code(), "TSG-E001");
     assert!(answer.starts_with("HTTP/1.1 400 "));
+}
+
+/// The notice waits for the user longer than the login grace, but not for
+/// ever; the grace starts again once it is accepted.
+#[tokio::test(start_paused = true)]
+async fn the_user_has_time_to_read_the_notice() {
+    let caps = crate::packet::caps::MESSAGING_CONSENT_SIGN;
+    for (reading, accepted) in [
+        (Duration::from_secs(60), true),
+        (CONSENT_GRACE + Duration::from_secs(1), false),
+    ] {
+        let backend = backend_with_notice();
+        let pairing = Arc::new(Pairing::new());
+        let (conn, task) = spawn(&backend, &pairing, peer(70));
+        let (mut r, mut w) = tokio::io::split(conn);
+        w.write_all(&client::websocket_request(&[])).await.unwrap();
+        let mut from = FromGateway::new(true);
+        send_ws(&mut w, &client::handshake(auth::PAA)).await;
+        send_ws(&mut w, &client::tunnel_create_with(caps, Some(GRANT))).await;
+        let got = read_packets(&mut r, &mut from, 2).await;
+        assert!(matches!(
+            decode(&got[1]).unwrap(),
+            Packet::TunnelResponse { status: 0, consent: Some(text), .. }
+                if text == "Mention\r\nNotice"
+        ));
+        assert_eq!(backend.opened.load(Ordering::Relaxed), 0);
+        tokio::time::sleep(reading).await;
+        if !accepted {
+            let e = task.await.unwrap().unwrap_err();
+            assert_eq!(e.code(), "TSG-E006");
+            assert_eq!(backend.opened.load(Ordering::Relaxed), 0);
+            continue;
+        }
+        send_ws(&mut w, &client::tunnel_auth("POSTE-01")).await;
+        let _ = read_packets(&mut r, &mut from, 1).await;
+        // Then the usual grace, to its end.
+        tokio::time::sleep(settings().login_grace * 4 / 5).await;
+        send_ws(&mut w, &client::channel_create("srv01.corp.example", 3389)).await;
+        let got = read_packets(&mut r, &mut from, 1).await;
+        assert!(matches!(
+            decode(&got[0]).unwrap(),
+            Packet::ChannelResponse { error: 0, .. }
+        ));
+        assert_eq!(backend.opened.load(Ordering::Relaxed), 1);
+    }
 }
 
 #[tokio::test(start_paused = true)]

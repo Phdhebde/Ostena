@@ -159,6 +159,8 @@ L'écran décodé par l'agent est encodé en **H.264 à basse cadence** (images 
 - **Pas de nouvelle cible de fuzz** : le seul analyseur exposé au navigateur est celui d'`ostena-frame`, déjà couvert (`frame_decode`, `frame_reassembly`) ; le découpage en tuiles est couvert par des tests de propriétés.
 - **Tests** : unitaires et de propriétés du pont (tuiles, boutons, Latin-1), bout en bout du pont contre une cible RFB scriptée (`ostena-rfb/tests/browser.rs`), agent réel (`ostena-cli/tests/agent_vnc.rs`), core (`tests/access.rs`), et Playwright (`portal/e2e/tests/vnc.spec.ts`) contre un serveur VNC QEMU dans l'espace de noms réseau de la cible (`tests/portal/e2e.sh`, `qemu-system-x86` dans le job `portal-e2e`).
 
+**Mention d'information (2026-12-22).** RFB n'a aucun message du serveur à la personne : ni la RFC 6143 ni VeNCrypt ne permettent d'afficher la mention de `[core.notice]`. L'écoute native le rappelle par le nom du bureau de `ServerInit` (RFC 6143, § 7.3.2), que les clients montrent en titre de fenêtre : « `<ressource>` - session enregistree / recorded session », en ASCII. Ce rappel ne remplace pas la mention : le grant VNC natif vient du portail, où elle est affichée.
+
 ## Conséquences
 
 - Un quatrième protocole sans nouvelle bibliothèque protocolaire ; une seule nouvelle dépendance (`miniz_oxide`), déjà dans le graphe. `des`, `md-5` et `crypto-bigint`, déjà présents, deviennent des dépendances directes d'`ostena-crypto`, liées aux deux agents et au core.

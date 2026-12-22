@@ -409,9 +409,13 @@ fn sanitize(text: &str) -> String {
         .collect()
 }
 
-/// The banner as sent: CRLF line endings (RFC 4252 section 5.4).
+/// The banner as sent: CRLF line endings (RFC 4252 section 5.4), the last
+/// line ended too, so that what the client prints next (on the same
+/// terminal) starts on its own line.
 fn banner_text(notice: &str) -> String {
-    notice.replace('\n', "\r\n")
+    let mut text = notice.trim_end_matches('\n').replace('\n', "\r\n");
+    text.push_str("\r\n");
+    text
 }
 
 fn limited(peer: SocketAddr, listener: SocketAddr, what: &'static str) {

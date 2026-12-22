@@ -146,6 +146,7 @@ fn refusals() {
         status: 0,
         tunnel_id: None,
         caps: None,
+        consent: None,
     });
     soh[14] = 0x4;
     assert!(decode(&soh).is_err());
@@ -161,6 +162,35 @@ fn refusals() {
             .encode(&mut out)
             .is_err()
     );
+}
+
+/// The layout of `HTTP_TUNNEL_RESPONSE_OPTIONAL` with a consent message:
+/// after the capabilities, an `HTTP_UNICODE_STRING`.
+#[test]
+fn consent_message_layout_and_bounds() {
+    let response = |text: &str| Packet::TunnelResponse {
+        server_version: 0,
+        status: 0,
+        tunnel_id: Some(1),
+        caps: Some(caps::MESSAGING_CONSENT_SIGN),
+        consent: Some(text.into()),
+    };
+    let raw = bytes(&response("a\r\n"));
+    // version, status, fieldsPresent = 0x13, reserved, id, caps, message.
+    assert_eq!(&raw[14..18], &[0x13, 0, 0, 0]);
+    assert_eq!(&raw[18..26], &[1, 0, 0, 0, 4, 0, 0, 0]);
+    assert_eq!(&raw[26..], &[8, 0, b'a', 0, b'\r', 0, b'\n', 0, 0, 0]);
+    assert!(decode(&raw).is_ok());
+    // No other control character.
+    let mut escape = raw.clone();
+    escape[28] = 0x1b;
+    assert!(decode(&escape).is_err());
+    let mut out = Vec::new();
+    let longest = MAX_CONSENT / 2 - 1;
+    assert!(response(&"x".repeat(longest)).encode(&mut out).is_ok());
+    assert!(decode(&out).is_ok());
+    out.clear();
+    assert!(response(&"x".repeat(longest + 1)).encode(&mut out).is_err());
 }
 
 #[test]
@@ -225,13 +255,15 @@ fn packet() -> impl Strategy<Value = Vec<u8>> {
         (
             any::<u32>(),
             proptest::option::of(any::<u32>()),
-            proptest::option::of(any::<u32>())
+            proptest::option::of(any::<u32>()),
+            proptest::option::of("[a-zé€\\r\\n ]{0,600}")
         )
-            .prop_map(|(s, t, c)| bytes(&Packet::TunnelResponse {
+            .prop_map(|(s, t, c, m)| bytes(&Packet::TunnelResponse {
                 server_version: 0,
                 status: s,
                 tunnel_id: t,
-                caps: c
+                caps: c,
+                consent: m
             })),
         (string(), proptest::option::of(0usize..64)).prop_map(|(n, soh)| bytes(
             &Packet::TunnelAuth {
@@ -339,7 +371,7 @@ fn write_packet_seeds() {
         client::keepalive(),
         client::close_channel(),
     ];
-    let seeds: [(&str, Vec<u8>); 4] = [
+    let seeds: [(&str, Vec<u8>); 5] = [
         ("seed-sequence", sequence.concat()),
         ("seed-handshake-ntlm", client::handshake(auth::SSPI_NTLM)),
         (
@@ -347,6 +379,16 @@ fn write_packet_seeds() {
             [client::handshake(auth::PAA), client::tunnel_create(None)].concat(),
         ),
         ("seed-data", client::data(&[7; 600])),
+        (
+            "seed-consent",
+            bytes(&Packet::TunnelResponse {
+                server_version: 0,
+                status: 0,
+                tunnel_id: Some(1),
+                caps: Some(caps::MESSAGING_CONSENT_SIGN),
+                consent: Some("Mention\r\nNotice".into()),
+            }),
+        ),
     ];
     let dir = root.join("tsgu_packets");
     std::fs::create_dir_all(&dir).unwrap();

@@ -9,6 +9,12 @@
 //! [`Tunnel::channel_opened`], relay data. On an error, it sends
 //! [`Tunnel::refusal`] (if any) and closes.
 //!
+//! The information notice of the recorded persons goes in the tunnel
+//! response as the consent message (section 2.2.10.21): the client shows
+//! it and goes on once the user accepts it. Only to a client that
+//! announces the capability; the others go on without it
+//! ([`NoticeDelivery`]).
+//!
 //! Refused: any version other than 1.0; smart card and SSPI NTLM extended
 //! authentication; reauthentication; the UDP transport (never announced);
 //! an extended authentication message; a second channel; data before the
@@ -17,7 +23,7 @@
 use ostena_common::secret::SecretString;
 
 use crate::TsgError;
-use crate::packet::{self, ChannelCreate, PROTOCOL_RDP, Packet, auth, hresult};
+use crate::packet::{self, ChannelCreate, PROTOCOL_RDP, Packet, auth, caps, hresult};
 
 /// How the tunnel is authenticated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +40,29 @@ impl Door {
         match self {
             Self::Paa => "paa",
             Self::Basic => "basic",
+        }
+    }
+}
+
+/// What became of the information notice of a tunnel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeDelivery {
+    /// Sent as the consent message.
+    Sent,
+    /// The client does not announce the consent message
+    /// (`HTTP_CAPABILITY_MESSAGING_CONSENT_SIGN`).
+    Unsupported,
+    /// No notice to send.
+    Absent,
+}
+
+impl NoticeDelivery {
+    /// Its name in the events.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sent => "sent",
+            Self::Unsupported => "unsupported",
+            Self::Absent => "absent",
         }
     }
 }
@@ -95,6 +124,7 @@ pub struct Tunnel {
     tunnel_id: u32,
     channel_id: u32,
     redirect: u32,
+    client_caps: u32,
     client_name: Option<String>,
 }
 
@@ -119,6 +149,7 @@ impl Tunnel {
             tunnel_id,
             channel_id,
             redirect: packet::redirect::DISABLE_ALL,
+            client_caps: 0,
             client_name: None,
         }
     }
@@ -210,6 +241,7 @@ impl Tunnel {
                         why: "mot de passe Basic absent".into(),
                     })?,
                 };
+                self.client_caps = create.caps;
                 self.state = State::Authenticating;
                 Ok(Step::Authenticate(Credential { door, grant }))
             }
@@ -257,23 +289,41 @@ impl Tunnel {
     }
 
     /// The grant is verified: the tunnel response to send. `redirect` are
-    /// the redirection flags announced to the client ([`packet::redirect`]).
+    /// the redirection flags announced to the client ([`packet::redirect`]);
+    /// `notice` is the information notice (LF line endings), sent as the
+    /// consent message when the client can show it.
     ///
     /// # Errors
     ///
     /// `TSG-E003` if no credential was being verified.
-    pub fn authorized(&mut self, redirect: u32) -> Result<Packet<'static>, TsgError> {
+    pub fn authorized(
+        &mut self,
+        redirect: u32,
+        notice: Option<&str>,
+    ) -> Result<(Packet<'static>, NoticeDelivery), TsgError> {
         if self.state != State::Authenticating {
             return Err(TsgError::packet("aucune authentification en cours"));
         }
         self.redirect = redirect;
         self.state = State::Created;
-        Ok(Packet::TunnelResponse {
+        let shown = self.client_caps & caps::MESSAGING_CONSENT_SIGN != 0;
+        let (consent, delivery) = match notice {
+            None => (None, NoticeDelivery::Absent),
+            Some(_) if !shown => (None, NoticeDelivery::Unsupported),
+            Some(text) => (Some(text.replace('\n', "\r\n")), NoticeDelivery::Sent),
+        };
+        let response = Packet::TunnelResponse {
             server_version: 0,
             status: hresult::S_OK,
             tunnel_id: Some(self.tunnel_id),
-            caps: Some(0),
-        })
+            caps: Some(if consent.is_some() {
+                caps::MESSAGING_CONSENT_SIGN
+            } else {
+                0
+            }),
+            consent,
+        };
+        Ok((response, delivery))
     }
 
     /// The channel is admitted and its connection open: the channel
@@ -321,6 +371,7 @@ impl Tunnel {
                 status: code,
                 tunnel_id: None,
                 caps: None,
+                consent: None,
             }),
             State::Created => Some(Packet::TunnelAuthResponse {
                 error: code,
