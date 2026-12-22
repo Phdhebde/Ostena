@@ -126,6 +126,7 @@ fn write_seed_corpus() {
             cols: 132,
             rows: 43,
         }),
+        Payload::KeyboardLayout { layout: 0x040c },
     ];
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus");
     let mut stream = Vec::new();

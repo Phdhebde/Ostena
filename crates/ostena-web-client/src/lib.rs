@@ -371,6 +371,23 @@ impl Session {
         })
     }
 
+    /// Queues the keyboard layout of the user (Windows identifier, 0 when
+    /// unknown), which the agent waits for before it joins the target. A
+    /// gateway that negotiated an older version than 3 does not know it:
+    /// nothing is queued, the target keeps its own layout.
+    ///
+    /// # Errors
+    ///
+    /// Before the `HelloAck` (`FRM-E013`); the scheduler is full
+    /// (`FRM-E012`).
+    pub fn keyboard_layout(&mut self, layout: u32) -> Result<(), FrameError> {
+        self.negotiated("disposition du clavier avant la négociation")?;
+        if self.version() < FrameType::KeyboardLayout.since() {
+            return Ok(());
+        }
+        self.push(&Payload::KeyboardLayout { layout })
+    }
+
     /// Queues the acknowledgement of graphics frame `frame_id`, decoded
     /// and drawn (the target paces itself on it).
     ///
@@ -668,6 +685,16 @@ impl Client {
     #[wasm_bindgen(js_name = helloGraphics)]
     pub fn hello_graphics(&mut self, capabilities: u32) -> Result<(), String> {
         self.session.hello_graphics(capabilities).map_err(code)
+    }
+
+    /// Queues the keyboard layout of the user, right after the `HelloAck`.
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    #[wasm_bindgen(js_name = keyboardLayout)]
+    pub fn keyboard_layout(&mut self, layout: u32) -> Result<(), String> {
+        self.session.keyboard_layout(layout).map_err(code)
     }
 
     /// Queues the acknowledgement of a graphics frame drawn.

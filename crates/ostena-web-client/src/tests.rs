@@ -34,6 +34,7 @@ impl Gateway {
             Payload::Ping { token } => Payload::Ping { token },
             Payload::TerminalSize(size) => Payload::TerminalSize(size),
             Payload::Close { reason } => Payload::Close { reason },
+            Payload::KeyboardLayout { layout } => Payload::KeyboardLayout { layout },
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -403,6 +404,27 @@ proptest! {
         }
         prop_assert!(client.version() <= CURRENT_VERSION);
     }
+}
+
+/// The keyboard layout leaves first after the negotiation of v3; an older
+/// gateway, which would refuse the frame, is sent nothing.
+#[test]
+fn the_keyboard_layout_goes_to_a_gateway_that_knows_it() {
+    let mut early = Session::new();
+    assert_eq!(
+        early.keyboard_layout(0x040c).unwrap_err().code,
+        Code::NotNegotiated
+    );
+    let (mut client, mut gateway) = negotiated(3);
+    client.key(0x1E, true).unwrap();
+    client.keyboard_layout(0x040c).unwrap();
+    assert_eq!(
+        gateway.take(&client.next_frame().unwrap().unwrap()),
+        Payload::KeyboardLayout { layout: 0x040c }
+    );
+    let (mut client, _) = negotiated(2);
+    client.keyboard_layout(0x040c).unwrap();
+    assert_eq!(client.next_frame().unwrap(), None);
 }
 
 #[test]

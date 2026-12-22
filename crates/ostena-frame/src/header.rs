@@ -1,5 +1,5 @@
-//! Fixed 16-byte header and the type table (ADR-0006): the v1 types, and
-//! the terminal and graphics types of v2.
+//! Fixed 16-byte header and the type table (ADR-0006): the v1 types, the
+//! terminal and graphics types of v2, the keyboard layout of v3.
 //!
 //! | Offset | Size | Field |
 //! |---|---|---|
@@ -26,7 +26,7 @@ pub const MAX_FRAGMENT: usize = 16 * 1024;
 pub const NEGOTIATION_VERSION: u8 = 0;
 
 /// Highest version this crate implements.
-pub const CURRENT_VERSION: u8 = 2;
+pub const CURRENT_VERSION: u8 = 3;
 
 /// Largest terminal input fragment (v2, `TerminalInput`): a paste is split
 /// so that a keystroke never waits behind more than this.
@@ -172,6 +172,9 @@ frame_types! {
     /// `FRAME_ACKNOWLEDGE` or `QOE_FRAME_ACKNOWLEDGE`), sent by the browser
     /// after decoding: the target paces itself on what the browser absorbs.
     GraphicsAck = 0x14, since 2, TO_GATEWAY, Control, 16, false;
+    /// Keyboard layout of the user (v3, RDP): the first frame after the
+    /// `HelloAck`, before the gateway joins the target.
+    KeyboardLayout = 0x15, since 3, TO_GATEWAY, Control, 4, false;
     /// Screen update (video or image), fragmentable.
     DisplayUpdate = 0x20, since 1, TO_BROWSER, Display, 9 + MAX_FRAGMENT, true;
     /// Size imposed by the gateway.
@@ -357,6 +360,8 @@ mod tests {
         assert!(!FrameType::GraphicsPdu.allowed(Direction::ToGateway));
         assert!(FrameType::GraphicsAck.allowed(Direction::ToGateway));
         assert!(!FrameType::GraphicsAck.allowed(Direction::ToBrowser));
+        assert!(FrameType::KeyboardLayout.allowed(Direction::ToGateway));
+        assert!(!FrameType::KeyboardLayout.allowed(Direction::ToBrowser));
     }
 
     #[test]
@@ -395,7 +400,7 @@ mod tests {
             assert!(t.since() <= CURRENT_VERSION);
         }
         // Error and Close keep any negotiated version.
-        for version in [1, 2] {
+        for version in 1..=CURRENT_VERSION {
             let mut h = [0u8; HEADER_LEN];
             Header {
                 version,
@@ -407,6 +412,29 @@ mod tests {
             }
             .write(&mut h);
             assert!(Header::parse(&h, Direction::ToBrowser).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_keyboard_layout_is_v3_only() {
+        assert_eq!(FrameType::KeyboardLayout.since(), 3);
+        for version in 1..=CURRENT_VERSION {
+            let mut h = [0u8; HEADER_LEN];
+            Header {
+                version,
+                frame_type: FrameType::KeyboardLayout,
+                flags: Flags::NONE,
+                channel: 0,
+                length: 4,
+                sequence: 1,
+            }
+            .write(&mut h);
+            let parsed = Header::parse(&h, Direction::ToGateway);
+            if version < 3 {
+                assert_eq!(parsed.unwrap_err().code, Code::Version);
+            } else {
+                assert!(parsed.is_ok());
+            }
         }
     }
 
