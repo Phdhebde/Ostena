@@ -941,18 +941,6 @@ jobs:
         with:
           path: target/bundle-cache
           key: bundle-${{ hashFiles('packaging/bundle/debian12-amd64.lock') }}
-      # TEMPORARY (first resolution of the lock): removed once committed.
-      - name: Lock of the bundle
-        run: |
-          if ! grep -q '^pgdg ' packaging/bundle/debian12-amd64.lock 2>/dev/null; then
-            bash packaging/bundle/resolve.sh > packaging/bundle/debian12-amd64.lock
-          fi
-          cat packaging/bundle/debian12-amd64.lock
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bundle-lock
-          path: packaging/bundle/debian12-amd64.lock
-          retention-days: 7
       - name: Offline bundle, built twice and compared
         run: |
           cargo xtask offline-bundle --debs deb --out out/bundle

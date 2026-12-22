@@ -41,6 +41,22 @@ cleanup() {
             docker exec "$NODE" journalctl -u "$unit" --no-pager -o cat -n 80 2>/dev/null || true
             echo "::endgroup::"
         done
+        if docker exec "$NODE" test -f /etc/ostena/credentials/server.key.cred; then
+            # Which setting of the unit keeps a credential from the service.
+            echo "::group::credentials diagnostics"
+            for props in "" "-p ProtectSystem=strict" "-p PrivateDevices=yes" "-p UMask=0077" \
+                "-p CapabilityBoundingSet=CAP_LINUX_IMMUTABLE -p AmbientCapabilities=CAP_LINUX_IMMUTABLE" \
+                "-p NoNewPrivileges=yes" "-p ProtectProc=invisible -p ProcSubset=pid" "-p PrivateIPC=yes -p RemoveIPC=yes" \
+                "-p KeyringMode=private" "-p StateDirectory=ostena-core"; do
+                echo "--- $props"
+                # shellcheck disable=SC2086
+                docker exec "$NODE" systemd-run --quiet --wait --pipe -p User=ostena_core $props \
+                    -p LoadCredentialEncrypted=server.key:/etc/ostena/credentials/server.key.cred \
+                    sh -c 'ls -la "$CREDENTIALS_DIRECTORY"; head -c1 "$CREDENTIALS_DIRECTORY/server.key" >/dev/null && echo readable' 2>&1 || true
+            done
+            docker exec "$NODE" sh -c 'mount | grep -E " /run( |/)"; ls -la /run/credentials' || true
+            echo "::endgroup::"
+        fi
     fi
     docker rm -f "$NODE" "$TARGET" "$WS" "$tag-prep" >/dev/null 2>&1 || true
     docker volume rm "$VOLUME" >/dev/null 2>&1 || true
@@ -95,6 +111,9 @@ prepare "$tag-node-img" '["/sbin/init"]' '
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
     apt-get install -qq -y --no-install-recommends systemd systemd-sysv dbus iproute2
+    # Docker images refuse to start services from maintainer scripts; an
+    # installed Debian does not.
+    rm -f /usr/sbin/policy-rc.d
     # An offline node: no APT source, no cached index.
     rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
     apt-get clean
