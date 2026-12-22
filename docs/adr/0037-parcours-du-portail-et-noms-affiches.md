@@ -21,7 +21,11 @@ Contraintes : CSP stricte sans script ni style en ligne (ADR-0020), aucune nouve
 - Le compte regroupe les clés, l'affichage et, selon les rôles, l'administration et l'audit, qui sortent du parcours courant.
 - Aucun droit ne change : le portail n'affiche que ce que l'API donne, et le core décide de chaque ouverture (ADR-0022).
 
-### 2. Un nom affiché, facultatif, par ressource
+### 2. Une session toujours sombre
+
+Le terminal, les bureaux distants et les relectures occupent toute la fenêtre sur un fond sombre (`#0f090b`), dans les deux thèmes. Le portail reste clair ou sombre, à rang égal. C'est un **écart à l'ADR-0020 (section 5)**, qui déclinait les couleurs du terminal par thème : le fond sombre sépare d'un coup d'œil la machine distante du portail, et une seule palette ANSI est à vérifier. Le test des contrastes exige toujours 4,5:1 pour chaque couleur sur ce fond.
+
+### 3. Un nom affiché, facultatif, par ressource
 
 - Colonne `resource.display_name` (migration 29) : 1 à 64 caractères, sans caractère de contrôle, sans espace au bord, sans caractère invisible ou de direction (un nom lu pour choisir une cible doit se lire comme il est écrit). Il n'est pas unique.
 - Le nom affiché **ne sert jamais à décider ni à joindre une cible**. Le grant, la politique, la chaîne d'audit et le client natif gardent le nom de la ressource.
@@ -29,6 +33,20 @@ Contraintes : CSP stricte sans script ni style en ligne (ADR-0020), aucune nouve
 - Il se fixe par `POST /api/v1/admin/resource-display-names` (rôle `admin`, authentification de moins de 5 minutes) ou par `ostena core resource display-name`.
 - Événement `resource.display_name_set`, classé **accordant** : un nom trompeur peut mener un utilisateur vers une autre cible que celle qu'il croit ouvrir. Champs `resource_id`, `resource`, `display_name` (`-` effacé). Si la chaîne n'est pas inscriptible, le changement est refusé.
 - Les listes d'audit et de sessions montrent le nom affiché **actuel** ; la chaîne garde le nom technique et chaque changement de nom.
+
+### 4. Correspondance avec les ADR antérieurs
+
+| Avant (ADR-0019, 0020, 0021, 0023, 0029, 0031) | Maintenant |
+|---|---|
+| « Catalogue », `#catalog`, `CatalogView` | Accueil, `#home` (`#catalog` y mène), `HomeView` et `AccessDetails` |
+| `TerminalView`, `RdpView`, `VncView`, « Fermer la session », « Retour » | `Passage`, `SessionView` et `SessionPill`, « Quitter », « Aller ailleurs » |
+| « Mes sessions », « Rejouer » | « Historique », « Revoir » |
+| « Mes demandes », « Approbations » | « Demandes », « À valider » |
+| « Clés de sécurité », `#keys`, `KeysView` | page du compte, `#account` (`#keys` y mène) |
+| « Sessions (audit) », « Administration » | pages `#audit`, `#admin` et `#groups`, ouvertes depuis le compte selon les rôles |
+| choix du thème et de la langue dans l'en-tête | page de connexion et page du compte |
+
+Les codes, les routes de l'API, les événements d'audit et les règles d'accessibilité de ces ADR ne changent pas.
 
 ## Conséquences
 

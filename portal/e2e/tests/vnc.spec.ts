@@ -1,4 +1,4 @@
-// A VNC desktop from the catalogue (ADR-0029, section 9): the button of a
+// A VNC desktop from the home page (ADR-0029, section 9): the tile of a
 // VNC access, the request of the portal (protocol, no desktop size: the
 // target imposes its screen), the grant of the core, then the session
 // through the Debian agent to a QEMU VNC server in the network namespace
@@ -6,7 +6,7 @@
 // shortcut and the closing by the user; then the replay of its recording
 // (ADR-0029, section 10).
 import { expect, test } from "@playwright/test";
-import { axe, clean, login, userFor, watch } from "./common";
+import { axe, clean, enter, home, login, quit, sessionStatus, tile, userFor, watch } from "./common";
 
 const resource = process.env.OSTENA_E2E_VNC_RESOURCE ?? "";
 
@@ -31,16 +31,13 @@ test("catalogue : un bureau VNC s'ouvre puis se ferme", async ({ page }, info) =
   const user = userFor(info, 17);
   await page.goto("/");
   await login(page, user);
-  await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
-  const row = page.getByRole("row", { name: new RegExp(resource) });
-  await expect(row).toContainText("console");
-  await expect(row).toContainText("Bureau VNC");
+  await expect(home(page)).toBeVisible();
+  await expect(tile(page, resource)).toContainText("Écran distant");
   await axe(page);
 
-  await expect(page.getByText("Client de session prêt (protocole ostena-frame v2).")).toBeVisible();
   const asked = page.waitForRequest((r) => r.url().endsWith("/api/v1/access") && r.method() === "POST");
   const granted = page.waitForResponse((r) => r.url().endsWith("/api/v1/access"));
-  await page.getByRole("button", { name: `Ouvrir un bureau VNC sur console@${resource}` }).click();
+  await enter(page, resource);
   const body = (await asked).postDataJSON() as { protocol: string; desktop?: unknown };
   expect(body.protocol).toBe("vnc");
   expect(body.desktop ?? null).toBeNull();
@@ -49,8 +46,7 @@ test("catalogue : un bureau VNC s'ouvre puis se ferme", async ({ page }, info) =
   expect(((await response.json()) as { protocol: string }).protocol).toBe("vnc");
 
   // The session opens; the canvas takes the size of the screen of QEMU.
-  await expect(page.getByRole("heading", { name: /Bureau VNC/ })).toBeVisible();
-  await expect(page.getByRole("status")).toContainText(
+  await expect(sessionStatus(page)).toContainText(
     "Session ouverte. L'écran est enregistré, ni le clavier ni la souris.",
     { timeout: 15_000 },
   );
@@ -71,23 +67,20 @@ test("catalogue : un bureau VNC s'ouvre puis se ferme", async ({ page }, info) =
   // the user closes the session.
   await canvas.click();
   await page.keyboard.press("Control+Alt+Shift+F12");
-  await expect(page.getByRole("button", { name: "Fermer la session" })).toBeFocused();
-  await page.getByRole("button", { name: "Fermer la session" }).click();
-  await expect(page.getByRole("status")).toContainText("La session est terminée.", { timeout: 10_000 });
-  await page.getByRole("button", { name: "Retour" }).click();
-  await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
+  await expect(page.getByRole("button", { name: `${resource}, enregistré. Options de la session` })).toBeFocused();
+  await quit(page, resource);
 
   // The recording, sealed by the core, replayed from the sessions: the
   // canvas takes the size of the screen; the pictures are drawn where
   // WebCodecs decodes H.264.
-  await page.getByRole("link", { name: "Mes sessions" }).click();
-  const replay = page.getByRole("button", { name: `Rejouer la session console@${resource}` });
+  await page.getByRole("link", { name: "Historique" }).click();
+  const replay = page.getByRole("button", { name: `Revoir ${resource}, console@${resource}` });
   await expect(async () => {
     await page.getByRole("button", { name: "Actualiser" }).click();
     await expect(replay.first()).toBeVisible({ timeout: 1_000 });
   }).toPass({ timeout: 20_000 });
   await replay.first().click();
-  const screen = page.getByLabel(`Écran enregistré de la session console@${resource}`);
+  const screen = page.getByLabel(`Écran enregistré de console@${resource}`);
   // The screen changes while it plays (the BIOS goes on): the most lit
   // picture drawn, sampled at each animation frame.
   await screen.evaluate((c: HTMLCanvasElement) => {

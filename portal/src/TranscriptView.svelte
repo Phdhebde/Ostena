@@ -10,25 +10,23 @@
   import type { AccessSession } from "./api";
   import type { CastPlayer, Marker } from "./cast-player.ts";
   import type { ReplayTerminal } from "./cast-terminal.ts";
-  import { formatDate, refusalMessage, t } from "./i18n.svelte";
-  import type { Key } from "./i18n.svelte";
+  import { t } from "./i18n.svelte";
   import type { Ending } from "./rdp/replay";
+  import { screenReader } from "./prefs.svelte";
+  import ReplayShell from "./ReplayShell.svelte";
+  import { techOf } from "./targets";
 
   interface Props {
     session: AccessSession;
     /** The reason given by the audit role for the session of another
      *  user (plan M3, R8); `undefined` for the user's own. */
     reason?: string | undefined;
-    screenReader?: boolean;
     onLeave: () => void;
     onFailure: (e: unknown) => string | null;
   }
-  let { session, reason, screenReader = false, onLeave, onFailure }: Props = $props();
-
-  const SPEEDS = [1, 2, 4, 8] as const;
+  let { session, reason, onLeave, onFailure }: Props = $props();
 
   let screen: HTMLElement;
-  let backButton: HTMLButtonElement;
   let terminal: ReplayTerminal | null = null;
   let player: CastPlayer | null = null;
   let phase = $state<"loading" | "ready" | "failed">("loading");
@@ -47,11 +45,6 @@
   const MAX_MARKERS = 500;
   let droppedMarkers = $state(0);
 
-  const label = $derived(`${session.account}@${session.resource}`);
-  const duration = $derived(
-    session.closed_at === null ? null : Math.max(0, session.closed_at - session.opened_at) * 1000,
-  );
-
   onMount(async () => {
     try {
       const [bytes, players, terminals, replay] = await Promise.all([
@@ -64,7 +57,7 @@
         return;
       }
       clock = replay.clock;
-      terminal = await terminals.openReplayTerminal(screen, screenReader);
+      terminal = await terminals.openReplayTerminal(screen, screenReader());
       if (destroyed) {
         terminal.dispose();
         return;
@@ -107,7 +100,6 @@
         failure = UNREACHABLE;
       }
       phase = "failed";
-      backButton?.focus();
     }
   });
 
@@ -140,92 +132,52 @@
     playing = false;
   }
 
-  function changeSpeed(e: Event) {
-    speed = Number((e.currentTarget as HTMLSelectElement).value);
-    player?.setSpeed(speed);
-  }
-
-  function failureMessage(code: string): string {
-    if (code === "WEB-E005") {
-      return t("replay.unavailable");
-    }
-    if (code.startsWith("REC-")) {
-      return t("replay.unreadable");
-    }
-    return refusalMessage(code);
-  }
-
-  function endMessage(end: Ending): string {
-    return end.complete ? t("replay.ended") : t("replay.cut", { code: end.error ?? "REC-E005" });
+  function changeSpeed(next: number) {
+    speed = next;
+    player?.setSpeed(next);
   }
 </script>
 
-<section class="replay-view" aria-labelledby="titre-rejeu">
-  <div class="replay-bar">
-    <h1 id="titre-rejeu">
-      {t("replay.title")} <span class="mono">{label}</span>
-    </h1>
-    <button type="button" class="secondary" bind:this={backButton} onclick={onLeave}>
-      {t("replay.back")}
-    </button>
-  </div>
-  <p class="muted">
-    {t("replay.opened", { date: formatDate(session.opened_at) })}
-    · {t(`protocol.${session.protocol}` as Key)}
-    · {t(session.recording === null ? "recording.none" : (`recording.${session.recording}` as Key))}
-    {#if command !== null}
-      · {t("transcript.command")} <span class="mono">{command}</span>
-    {/if}
-  </p>
-  {#if phase === "loading"}
-    <p class="status" role="status">{t("replay.loading")}</p>
-  {:else if phase === "failed" && failure !== null}
-    <p class="error" role="alert">{failureMessage(failure)} <span class="code">({failure})</span></p>
-  {/if}
-  <div class="replay-controls" hidden={phase !== "ready"}>
-    <button type="button" onclick={toggle}>
-      {playing ? t("replay.pause") : t("replay.play")}
-    </button>
-    <button type="button" class="secondary" onclick={restart}>{t("replay.restart")}</button>
-    <label>
-      {t("replay.speed")}
-      <select value={speed} onchange={changeSpeed}>
-        {#each SPEEDS as s (s)}
-          <option value={s}>{s}×</option>
-        {/each}
-      </select>
-    </label>
-    <span class="mono" role="timer" aria-live="off">
-      {clock(position)}{duration === null ? "" : ` / ${clock(duration)}`}
-    </span>
-    {#if duration !== null && duration > 0}
-      <progress max={duration} value={Math.min(position, duration)} aria-label={t("replay.progress")}></progress>
-    {/if}
-  </div>
-  {#if ending !== null}
-    <p class="status" role="status">{endMessage(ending)}</p>
-  {/if}
-  {#if unreadable > 0}
-    <p class="muted">{t("transcript.unreadable", { count: unreadable })}</p>
-  {/if}
+<ReplayShell
+  {session}
+  {phase}
+  {failure}
+  {playing}
+  {position}
+  {speed}
+  {ending}
+  {clock}
+  onToggle={toggle}
+  onRestart={restart}
+  onSpeed={changeSpeed}
+  {onLeave}
+>
   <div
     class="terminal-screen transcript-screen"
     hidden={phase !== "ready"}
     bind:this={screen}
     role="region"
-    aria-label={t("transcript.screen", { target: label })}
+    aria-label={t("transcript.screen", { target: techOf(session) })}
   ></div>
-  {#if markers.length > 0}
-    <section aria-labelledby="titre-marqueurs">
-      <h2 id="titre-marqueurs">{t("transcript.markers")}</h2>
-      <ol class="transcript-markers">
-        {#each markers as m, i (i)}
-          <li><span class="mono">{clock(m.at)}</span> <span class="mono">{m.label}</span></li>
-        {/each}
-      </ol>
-      {#if droppedMarkers > 0}
-        <p class="muted">{t("transcript.moreMarkers", { count: droppedMarkers })}</p>
-      {/if}
-    </section>
-  {/if}
-</section>
+  {#snippet notes()}
+    {#if command !== null}
+      <p>{t("transcript.command")} <span class="mono">{command}</span></p>
+    {/if}
+    {#if unreadable > 0}
+      <p>{t("transcript.unreadable", { count: unreadable })}</p>
+    {/if}
+    {#if markers.length > 0}
+      <details>
+        <summary>{t("transcript.markers", { count: markers.length + droppedMarkers })}</summary>
+        <ol class="transcript-markers">
+          {#each markers as m, i (i)}
+            <li><span class="mono">{clock(m.at)}</span> <span class="mono">{m.label}</span></li>
+          {/each}
+        </ol>
+        {#if droppedMarkers > 0}
+          <p>{t("transcript.moreMarkers", { count: droppedMarkers })}</p>
+        {/if}
+      </details>
+    {/if}
+  {/snippet}
+</ReplayShell>

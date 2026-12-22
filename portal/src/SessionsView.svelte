@@ -14,18 +14,20 @@
   import ReplayView from "./ReplayView.svelte";
   import TranscriptView from "./TranscriptView.svelte";
   import type { AccessSession } from "./api";
-  import { formatDate, refusalMessage, t } from "./i18n.svelte";
+  import ErrorNote from "./ErrorNote.svelte";
+  import Icon from "./Icon.svelte";
+  import { formatDay, formatDuration, formatTime, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
+  import { nameOf, techOf } from "./targets";
 
   interface Props {
-    screenReader?: boolean;
     /** The list of the audit role: every user, with a reason to replay
      *  the session of another; `me` is the user name of the portal. */
     audit?: boolean;
     me?: string;
     onFailure: (e: unknown) => string | null;
   }
-  let { screenReader = false, audit = false, me = "", onFailure }: Props = $props();
+  let { audit = false, me = "", onFailure }: Props = $props();
 
   /** Bounds of a reason, as the core checks them (WEB-E006 otherwise). */
   const MIN_REASON = 10;
@@ -40,7 +42,7 @@
   let asking = $state<AccessSession | null>(null);
   let draft = $state("");
   let filter = $state("");
-  let reasonField = $state<HTMLTextAreaElement | null>(null);
+  let reasonDialog = $state<HTMLDialogElement | null>(null);
   let returnTo: string | null = null;
 
   const draftLength = $derived([...draft.trim()].length);
@@ -71,7 +73,8 @@
       asking = s;
       draft = "";
       await tick();
-      reasonField?.focus();
+      reasonDialog?.showModal();
+      document.getElementById("audit-reason")?.focus();
       return;
     }
     reason = undefined;
@@ -110,118 +113,127 @@
     }
   }
 
-  function stateOf(s: AccessSession): string {
-    if (s.closed_at === null || s.end === null) {
-      return t("sessions.open");
+  /** The sessions, one group per day. */
+  let days = $derived.by(() => {
+    const out: { day: string; sessions: AccessSession[] }[] = [];
+    for (const s of sessions ?? []) {
+      const day = formatDay(s.opened_at);
+      const last = out[out.length - 1];
+      if (last !== undefined && last.day === day) {
+        last.sessions.push(s);
+      } else {
+        out.push({ day, sessions: [s] });
+      }
     }
-    return t("sessions.closedAt", { date: formatDate(s.closed_at), reason: t(`end.${s.end}` as Key) });
+    return out;
+  });
+
+  /** When, how long, what, and how it ended when that is worth a word. */
+  function describe(s: AccessSession): string {
+    const kind = t(`kind.${s.protocol}` as Key);
+    const channel = s.channel === "cli" ? ` ${t("sessions.native")}` : "";
+    if (s.closed_at === null || s.end === null) {
+      return `${t("sessions.since", { time: formatTime(s.opened_at) })} ${kind}${channel}.`;
+    }
+    const passed = t("sessions.lasted", {
+      time: formatTime(s.opened_at),
+      duration: formatDuration(s.closed_at - s.opened_at),
+    });
+    const end = s.end === "closed" ? "" : ` ${t(`end.${s.end}` as Key)}`;
+    return `${passed} ${kind}${channel}.${end}`;
   }
 </script>
 
 {#if replaying !== null && replaying.protocol === "web"}
   <JournalView session={replaying} {reason} onLeave={leaveReplay} {onFailure} />
-{:else if replaying !== null && replaying.protocol === "ssh"}
-  <TranscriptView session={replaying} {reason} {screenReader} onLeave={leaveReplay} {onFailure} />
-{:else if replaying !== null}
-  <ReplayView session={replaying} {reason} onLeave={leaveReplay} {onFailure} />
 {:else}
-  <section class="page" aria-labelledby="titre-sessions">
-    <h1 id="titre-sessions" tabindex="-1">{t(audit ? "audit.title" : "sessions.title")}</h1>
-    <p>{t(audit ? "audit.intro" : "sessions.intro")}</p>
-    {#if audit}
-      <form class="filter" role="search" onsubmit={search}>
-        <label for="audit-filter">{t("audit.filter")}</label>
-        <input id="audit-filter" type="search" maxlength="64" bind:value={filter} />
-        <button type="submit" class="secondary inline" disabled={loading}>{t("audit.search")}</button>
-      </form>
-    {/if}
-    {#if asking !== null}
-      <form class="card reason" aria-labelledby="titre-motif" onsubmit={confirmReason}>
-        <h2 id="titre-motif">{t("audit.reasonTitle", { target: `${asking.account}@${asking.resource}`, user: asking.user ?? "" })}</h2>
-        <p>{t("audit.reasonIntro")}</p>
+  {#if replaying !== null && replaying.protocol === "ssh"}
+    <TranscriptView session={replaying} {reason} onLeave={leaveReplay} {onFailure} />
+  {:else if replaying !== null}
+    <ReplayView session={replaying} {reason} onLeave={leaveReplay} {onFailure} />
+  {/if}
+  {#if audit}<a class="back" href="#account"><Icon name="back" />{t("title.account")}</a>{/if}
+  <div class="heading">
+    <h1 id={audit ? "titre-audit" : "titre-sessions"} tabindex="-1">{t(audit ? "audit.title" : "sessions.title")}</h1>
+    <button type="button" class="secondary" onclick={load} disabled={loading}>{t("sessions.refresh")}</button>
+  </div>
+  {#if audit}
+    <p class="lead">{t("audit.intro")}</p>
+    <form class="search" role="search" onsubmit={search}>
+      <label class="visually-hidden" for="audit-filter">{t("audit.filter")}</label>
+      <Icon name="search" />
+      <input id="audit-filter" type="search" maxlength="64" placeholder={t("audit.filter")} bind:value={filter} />
+      <button type="submit" disabled={loading}>{t("audit.search")}</button>
+    </form>
+  {/if}
+  {#if asking !== null}
+    <dialog class="confirm" bind:this={reasonDialog} onclose={cancelReason} aria-labelledby="titre-motif">
+      <form onsubmit={confirmReason}>
+        <h2 id="titre-motif">{t("audit.reasonTitle", { target: nameOf(asking), user: asking.user ?? "" })}</h2>
+        <p class="muted">{t("audit.reasonIntro")}</p>
         <div class="field">
           <label for="audit-reason">{t("audit.reason")}</label>
           <textarea
             id="audit-reason"
-            bind:this={reasonField}
             bind:value={draft}
             rows="3"
             maxlength={MAX_REASON}
             required
             aria-describedby="audit-reason-help"
           ></textarea>
-          <p id="audit-reason-help" class="muted">
+          <p id="audit-reason-help" class="hint">
             {t("audit.reasonHelp", { count: draftLength, min: MIN_REASON, max: MAX_REASON })}
           </p>
         </div>
-        <button type="submit" disabled={draftLength < MIN_REASON || draftLength > MAX_REASON}>
+        <button type="submit" class="wide" disabled={draftLength < MIN_REASON || draftLength > MAX_REASON}>
           {t("audit.reasonConfirm")}
         </button>
-        <button type="button" class="secondary" onclick={cancelReason}>{t("audit.reasonCancel")}</button>
+        <button type="button" class="link wide" onclick={() => reasonDialog?.close()}>{t("common.cancel")}</button>
       </form>
-    {/if}
-    {#if error}
-      <p class="error" role="alert">{refusalMessage(error)} <span class="code">({error})</span></p>
-    {/if}
-    {#if sessions === null}
-      <p class="status">{loading ? t("sessions.loading") : ""}</p>
-    {:else if sessions.length === 0}
-      <p class="empty">{t("sessions.empty")}</p>
-    {:else}
-      <div class="table-wrap">
-        <table>
-          <caption>{t("sessions.caption")}</caption>
-          <thead>
-            <tr>
-              <th scope="col">{t("sessions.opened")}</th>
-              {#if audit}
-                <th scope="col">{t("audit.user")}</th>
+    </dialog>
+  {/if}
+  {#if error}<ErrorNote code={error} />{/if}
+  {#if sessions === null}
+    <p class="muted">{error === null ? t("sessions.loading") : ""}</p>
+  {:else if sessions.length === 0}
+    <p class="lead">{t("sessions.empty")}</p>
+  {:else}
+    {#each days as d (d.day)}
+      <section>
+        <h2 class="day">{d.day}</h2>
+        <ul class="lines">
+          {#each d.sessions as s (s.id)}
+            <li class="line">
+              <div class="line-text">
+                <h3 class="line-name">{nameOf(s)}</h3>
+                <p class="muted">
+                  {#if audit}<strong>{s.user ?? ""}</strong>.{/if}
+                  {describe(s)} <span class="mono">{techOf(s)}</span>
+                </p>
+              </div>
+              <span class="muted">
+                {t(s.recording === null ? "recording.none" : (`recording.${s.recording}` as Key))}
+              </span>
+              {#if replayable(s)}
+                <button
+                  type="button"
+                  class="secondary"
+                  id={`rejeu-${s.id}`}
+                  onclick={() => void replay(s)}
+                  aria-label={t(s.protocol === "web" ? "sessions.journalOf" : "sessions.replayOf", {
+                    name: nameOf(s),
+                    target: techOf(s),
+                  })}
+                >
+                  {#if s.protocol !== "web"}<Icon name="play" />{/if}{t(
+                    s.protocol === "web" ? "sessions.journalAction" : "sessions.replayAction",
+                  )}
+                </button>
               {/if}
-              <th scope="col">{t("sessions.target")}</th>
-              <th scope="col">{t("sessions.protocol")}</th>
-              <th scope="col">{t("sessions.channel")}</th>
-              <th scope="col">{t("sessions.state")}</th>
-              <th scope="col">{t("sessions.recording")}</th>
-              <th scope="col">{t("sessions.replay")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each sessions as s (s.id)}
-              <tr>
-                <td>{formatDate(s.opened_at)}</td>
-                {#if audit}
-                  <td class="mono">{s.user ?? ""}</td>
-                {/if}
-                <th scope="row" class="mono">{s.account}@{s.resource}</th>
-                <td>{t(`protocol.${s.protocol}` as Key)}</td>
-                <td>{t(`channel.${s.channel}` as Key)}</td>
-                <td>{stateOf(s)}</td>
-                <td>{t(s.recording === null ? "recording.none" : (`recording.${s.recording}` as Key))}</td>
-                <td>
-                  {#if replayable(s)}
-                    <button
-                      type="button"
-                      class="secondary inline"
-                      id={`rejeu-${s.id}`}
-                      onclick={() => void replay(s)}
-                      aria-label={t(s.protocol === "web" ? "sessions.journalOf" : "sessions.replayOf", {
-                        target: `${s.account}@${s.resource}`,
-                      })}
-                    >
-                      {t(s.protocol === "web" ? "sessions.journalAction" : "sessions.replayAction")}
-                    </button>
-                  {:else}
-                    <span class="muted">{t("sessions.replayNone")}</span>
-                  {/if}
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    {/if}
-    <button type="button" class="secondary inline" onclick={load} disabled={loading}>
-      {t("sessions.refresh")}
-    </button>
-  </section>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/each}
+  {/if}
 {/if}

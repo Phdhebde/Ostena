@@ -3,7 +3,7 @@
 // to another origin, zero CSP violation, no console error, and no axe
 // violation of the WCAG 2.0 and 2.1 A and AA rules, in both themes.
 import { expect, test } from "@playwright/test";
-import { axe, clean, login, userFor, watch } from "./common";
+import { axe, clean, gate, home, login, userFor, watch } from "./common";
 
 test.beforeEach(async ({ context, page }) => {
   await watch(context, page);
@@ -26,24 +26,25 @@ for (const scheme of ["light", "dark"] as const) {
       expect(response?.status()).toBe(200);
       expect(response?.headers()["content-security-policy"]).toContain("default-src 'none'");
       expect(await page.evaluate((s) => matchMedia(`(prefers-color-scheme: ${s})`).matches, scheme)).toBe(true);
-      await expect(page.getByRole("heading", { name: "Connexion au bastion" })).toBeVisible();
+      await expect(gate(page)).toBeVisible();
       const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-      expect(background).toBe(scheme === "light" ? "rgb(250, 247, 248)" : "rgb(21, 16, 18)");
+      expect(background).toBe(scheme === "light" ? "rgb(250, 247, 245)" : "rgb(21, 13, 16)");
       await axe(page);
 
       await login(page, user);
-      await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
-      await expect(page.getByText("Client de session prêt (protocole ostena-frame v2).")).toBeVisible();
-      // No right: an empty catalogue, said in words.
-      await expect(page.getByText("Aucun accès autorisé.")).toBeVisible();
+      await expect(home(page)).toBeVisible();
+      // No right: an empty home page, said in words.
+      await expect(page.getByText("Aucun accès ne vous est ouvert pour l'instant.")).toBeVisible();
       await axe(page);
-      await page.getByRole("link", { name: "Mes sessions" }).click();
-      await expect(page.getByRole("heading", { name: "Mes sessions" })).toBeFocused();
+      await page.getByRole("link", { name: "Historique" }).click();
+      await expect(page.getByRole("heading", { name: "Vos derniers passages" })).toBeFocused();
       await expect(page.getByText("Aucune session.")).toBeVisible();
       await axe(page);
 
+      await page.getByRole("link", { name: /^Compte de / }).click();
+      await axe(page);
       await page.getByRole("button", { name: "Se déconnecter" }).click();
-      await expect(page.getByRole("heading", { name: "Connexion au bastion" })).toBeVisible();
+      await expect(gate(page)).toBeVisible();
       await clean(page);
     });
   });
@@ -68,7 +69,7 @@ test("thème imposé par l'utilisateur avant le premier affichage", async ({ pag
   await page.reload();
   expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe("dark");
   const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-  expect(background).toBe("rgb(21, 16, 18)");
+  expect(background).toBe("rgb(21, 13, 16)");
   await axe(page);
   await clean(page);
 });
