@@ -4,7 +4,7 @@ Le jalon M3 est le **MVP pilote** décrit dans le [plan](plan-m3.md). Ce documen
 
 Quatre états, et pas d'autre : **prouvé** (tout ce que demande l'exigence au jalon M3 a été joué), **partiel** (une part a été jouée, l'autre est nommée), **non tenu**, **non mesuré**. Ce qui n'a pas été joué n'est jamais présenté comme acquis.
 
-**Exécution de référence.** Exécution [51154287941](https://github.com/Phdhebde/Ostena/actions/runs/51154287941) du 2026-12-22, dans le laboratoire Windows, sur les binaires et le MSI construits et signés par la CI de la PR #191 ([51152398459](https://github.com/Phdhebde/Ostena/actions/runs/51152398459), commit `f94df4a`, tous les jobs verts). Les douze étapes ont réussi. L'artefact `demo-m3` (30 jours) contient les vidéos, les captures, `results.md`, `siem-report.json` et `audit-verify.txt`.
+**Exécution de référence.** Exécution [51154287941](https://github.com/Phdhebde/Ostena/actions/runs/51154287941) du 2026-12-22, dans le laboratoire Windows, sur les binaires et le MSI construits et signés par la CI de la PR #192 ([51152398459](https://github.com/Phdhebde/Ostena/actions/runs/51152398459), commit `f94df4a`, tous les jobs verts). Les douze étapes ont réussi. L'artefact `demo-m3` (30 jours) contient les vidéos, les captures, `results.md`, `siem-report.json` et `audit-verify.txt`.
 
 **Vérification des références.** `tests/docs/demo-m3-refs.sh`, lancé par le job `checks`, vérifie que chaque test, fichier et job cité existe et que chaque exigence a son état.
 

@@ -63,7 +63,7 @@ Les mêmes qu'en M2 :
 | 12 | `m3/siem-lab` | L6 | SIEM du laboratoire (récepteur syslog TLS) : les événements OCSF et les têtes de chaîne y arrivent et sont vérifiés par la démo. | — | 5 | vague 3, attend le feu vert du mainteneur |
 | 13 | `m3/pentest` | L16 | Test d'intrusion interne (portail, API, tunnel, écoutes natives, proxy web) selon une grille écrite d'avance ; corrections ; rapport dans `docs/securite/`. | — | 5 à 9 | vague 3, attend le feu vert du mainteneur |
 | 14 | `m3/user-guide` | — | Guide utilisateur (portail, clients natifs, demandes d'accès) ; rejeu SSH dans le portail ; lecteur au-delà de 256 Mio. | — | 5 à 9 | vague 3, attend le feu vert du mainteneur |
-| 15 | `m3/demo` | — | `lab/demo-m3.sh`, job CI avec vidéo, `docs/demo-m3.md` et matrice de traçabilité ; puis fusion de `dev` dans `main`. | — | toutes | en revue (#191) : [dossier de preuves](demo-m3.md) ; `mstsc` non joué ; la fusion dans `main` reste au mainteneur |
+| 15 | `m3/demo` | — | `lab/demo-m3.sh`, job CI avec vidéo, `docs/demo-m3.md` et matrice de traçabilité ; puis fusion de `dev` dans `main`. | — | toutes | en revue (#192) : [dossier de preuves](demo-m3.md) ; `mstsc` non joué ; la fusion dans `main` reste au mainteneur |
 | R7 | voir le lot | RGPD | Voir le lot RGPD. | | | vague 3, attend le feu vert du mainteneur |
 
 ## Parallélisme
