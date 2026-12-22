@@ -108,6 +108,8 @@ jobs:
       - run: tests/ci/plan.sh
       # The tests cited by the evidence of the M2 exit criteria exist.
       - run: bash tests/docs/demo-m2-refs.sh
+      # Same for M3, and each requirement has its state.
+      - run: bash tests/docs/demo-m3-refs.sh
       - run: cargo deny --locked check
       - run: cargo deny --manifest-path fuzz/Cargo.toml --locked check
       # The glue tool of ostena-web-client: its own lockfile (ADR-0020).

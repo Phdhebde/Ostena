@@ -17,7 +17,7 @@ Ce document découpe le jalon M3 en PR, avec leurs dépendances et ce qui peut a
 
 Hors du code, et donc hors de ce plan : le site pilote et son interlocuteur côté exploitation (mainteneur du projet).
 
-Reports de M2 repris ici : RDPDR et `REG-RDP-01` (avec le RDP natif), rejeu SSH dans le portail, enregistrements de plus de 256 Mio dans le lecteur, p99 frappe → image isolé à 3,9 s inexpliqué (avec les bancs), Windows Server 2016 dans le laboratoire. RemoteFX progressif et AVC444 restent après M3, sauf si les bancs ou le pilote les exigent.
+Reports de M2 repris ici : RDPDR et `REG-RDP-01` (avec le RDP natif), rejeu SSH dans le portail, enregistrements de plus de 256 Mio dans le lecteur, p99 frappe → image isolé à 3,9 s inexpliqué (avec les bancs), Windows Server 2016 dans le laboratoire. AVC444 reste après M3, sauf si les bancs ou le pilote l'exigent. RemoteFX progressif devait attendre aussi : la démonstration a montré que Windows Server 2022 s'en sert de temps en temps même quand H.264 est négocié, et que le bureau du portail gardait alors des trous ; il est décodé depuis le 2026-12-22 ([ADR-0019](adr/0019-driver-rdp-et-passthrough-navigateur.md)).
 
 ## Règles de travail
 
@@ -63,7 +63,7 @@ Les mêmes qu'en M2 :
 | 12 | `m3/siem-lab` | L6 | SIEM du laboratoire (récepteur syslog TLS) : les événements OCSF et les têtes de chaîne y arrivent et sont vérifiés par la démo. | — | 5 | vague 3, attend le feu vert du mainteneur |
 | 13 | `m3/pentest` | L16 | Test d'intrusion interne (portail, API, tunnel, écoutes natives, proxy web) selon une grille écrite d'avance ; corrections ; rapport dans `docs/securite/`. | — | 5 à 9 | vague 3, attend le feu vert du mainteneur |
 | 14 | `m3/user-guide` | — | Guide utilisateur (portail, clients natifs, demandes d'accès) ; rejeu SSH dans le portail ; lecteur au-delà de 256 Mio. | — | 5 à 9 | vague 3, attend le feu vert du mainteneur |
-| 15 | `m3/demo` | — | `lab/demo-m3.sh`, job CI avec vidéo, `docs/demo-m3.md` et matrice de traçabilité ; puis fusion de `dev` dans `main`. | — | toutes | vague 3, attend le feu vert du mainteneur |
+| 15 | `m3/demo` | — | `lab/demo-m3.sh`, job CI avec vidéo, `docs/demo-m3.md` et matrice de traçabilité ; puis fusion de `dev` dans `main`. | — | toutes | en revue (#191) : [dossier de preuves](demo-m3.md) ; `mstsc` non joué ; la fusion dans `main` reste au mainteneur |
 | R7 | voir le lot | RGPD | Voir le lot RGPD. | | | vague 3, attend le feu vert du mainteneur |
 
 ## Parallélisme
