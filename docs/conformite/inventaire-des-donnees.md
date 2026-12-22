@@ -2,7 +2,7 @@
 
 > Ce n'est pas un avis juridique (voir le [README](README.md)). Les colonnes « base légale » et « destinataires » sont des suggestions à valider par le responsable de traitement.
 
-Relevé sur la branche `dev` du 2026-12-22 : schéma PostgreSQL du core (`crates/ostena-core/migrations/`, migrations 1 à 28), événements de la chaîne d'audit (`crates/ostena-audit/src/event.rs`), fichiers d'enregistrement ([ADR-0016](../adr/0016-transcripts-des-sessions.md), [ADR-0023](../adr/0023-enregistrement-des-sessions-rdp.md), [ADR-0029](../adr/0029-acces-vnc.md), [ADR-0030](../adr/0030-applications-web-par-proxy-isole.md)) et données de l'agent ([ADR-0012](../adr/0012-chaine-d-audit-du-core.md), [ADR-0016](../adr/0016-transcripts-des-sessions.md)).
+Relevé sur la branche `dev` du 2026-12-22 : schéma PostgreSQL du core (`crates/ostena-core/migrations/`, migrations 1 à 30), événements de la chaîne d'audit (`crates/ostena-audit/src/event.rs`), fichiers d'enregistrement ([ADR-0016](../adr/0016-transcripts-des-sessions.md), [ADR-0023](../adr/0023-enregistrement-des-sessions-rdp.md), [ADR-0029](../adr/0029-acces-vnc.md), [ADR-0030](../adr/0030-applications-web-par-proxy-isole.md)) et données de l'agent ([ADR-0012](../adr/0012-chaine-d-audit-du-core.md), [ADR-0016](../adr/0016-transcripts-des-sessions.md)).
 
 ## Légende
 
@@ -36,8 +36,8 @@ Relevé sur la branche `dev` du 2026-12-22 : schéma PostgreSQL du core (`crates
 | Clés WebAuthn | `webauthn_credential` : `credential_id`, `public_key`, `name` (nom donné par la personne), `created_at`, `last_used_at` | F1 | IL | aucune purge (désactivées, jamais supprimées) | SYS ; nom et dates : P, AU | clair (clés publiques) |
 | Rôles d'administration | `user_role` : `role`, `granted_at`, `granted_by` (compte de la base) | F4 | IL | jusqu'au retrait du rôle | AD, AU, SYS | clair |
 | Groupes | `user_group_member` : groupe, `source`, `added_at` | F1 | IL | jusqu'au retrait par la synchronisation ou l'administrateur | AD, PO, AU, SYS | clair |
-| Droits et règles | `access_right` (personne, compte cible, protocole, validité, `created_by`, `revoked_by`) ; `access_rule` qui nomme la personne ou son groupe | F1, F4 | IL | aucune purge | PO, AD, AU, SYS | clair |
-| Demandes d'accès | `access_request` : demandeur, compte, protocole, plage, **motif** (10 à 500 caractères, texte libre), décideur, **motif de la décision** | F4 | IL | aucune purge (voir « Limites connues ») | P, PO, AU, SYS | clair en base ; HMAC dans la chaîne (`reason_hmac`) |
+| Droits et règles (hors règles nées d'une approbation) | `access_right` (personne, compte cible, protocole, validité, `created_by`, `revoked_by`) ; `access_rule` qui nomme la personne ou son groupe | F1, F4 | IL | aucune purge | PO, AD, AU, SYS | clair |
+| Demandes d'accès | `access_request` : demandeur, compte, protocole, plage, **motif** (10 à 500 caractères, texte libre), décideur, **motif de la décision** | F4 | IL | `sessions_days` après la fin de la demande (refus, annulation, expiration, ou fin de la plage approuvée), avec la règle née de l'approbation, une fois sans grant | P, PO, AU, SYS | clair en base ; HMAC dans la chaîne (`reason_hmac`) |
 
 ## 2. Connexions et sessions (base du core)
 
@@ -108,7 +108,6 @@ Ni courriel, ni téléphone, ni photo, ni donnée de localisation autre que l'ad
 
 Constatées dans le code de `dev` du 2026-12-22, à prendre en compte dans le registre et l'AIPD :
 
-1. **Pas de suppression des comptes** : `ostena core user disable` désactive un compte et révoque ses sessions, mais `app_user`, `user_credential` (empreinte du mot de passe, secret TOTP chiffré), `webauthn_credential`, `access_right`, `user_group_member` et les règles qui la nomment restent. Aucune commande ne les efface. L'organisme doit documenter cette conservation (le compte est la référence des événements prouvés par la chaîne) ou attendre une évolution du produit.
-2. **Demandes d'accès non purgées** : `access_request` (avec ses motifs en clair) n'est pas encore dans la purge de `[core.retention]`, bien que l'[ADR-0033](../adr/0033-conservation-et-purge.md), § 4, l'annonce.
-3. **Noms en clair dans la chaîne d'audit** jusqu'au retrait de leur époque (écart E6, R9 après M3).
-4. **Mention d'information** : affichée sur la page de connexion du portail et en bannière SSH native seulement. Les accès natifs RDP (`mstsc`, RD Gateway) et VNC ne l'affichent pas : l'information passe alors par d'autres moyens (notice, charte, note de service). Le texte modèle livré (`crates/ostena-common/notice/information.fr.txt`) ne cite pas encore VNC ni les applications web : le [texte proposé ici](information-des-personnes.md) les ajoute.
+1. **Pas de suppression des comptes** : `ostena core user disable` désactive un compte et révoque ses sessions, mais `app_user`, `user_credential` (empreinte du mot de passe, secret TOTP chiffré), `webauthn_credential`, `access_right`, `user_group_member` et les règles qui la nomment restent. Aucune commande ne les efface. C'est la seule donnée personnelle de la base que le produit garde sans durée. L'organisme doit documenter cette conservation (le compte est la référence des événements prouvés par la chaîne) ou attendre une évolution du produit.
+2. **Noms en clair dans la chaîne d'audit** jusqu'au retrait de leur époque (écart E6, R9 après M3).
+3. **Mention d'information** : affichée sur la page de connexion du portail, en bannière SSH native et en message de consentement par la RD Gateway. La porte RDP directe (`mstsc` sur l'écoute de l'agent) et VNC natif ne peuvent pas l'afficher, faute de message dans ces protocoles ; aucun grant de ces portes ne s'obtient hors du portail. Détail et moyens de compenser : [information des personnes](information-des-personnes.md#où-elle-saffiche).
