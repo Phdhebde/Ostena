@@ -47,6 +47,9 @@ test(`RDP natif : ${door}`, async ({ page }) => {
   await expect(grant).toBeVisible();
   if (door === "gateway") {
     await expect(grant).toContainText("sans mot de passe à saisir");
+    // FreeRDP asks for a name and a password on its terminal, even when
+    // the server asks for none: these reach nobody.
+    args.push("/u:unused", "/p:unused");
   } else {
     const values = grant.locator("code");
     const login = (await values.nth(0).textContent()) ?? "";
