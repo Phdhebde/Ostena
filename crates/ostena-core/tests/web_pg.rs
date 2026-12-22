@@ -690,10 +690,44 @@ fn administrators_change_the_inventory_from_the_portal() {
         .await;
         assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
 
+        // The display name of a resource: set, then refused with a character
+        // that hides or reorders the text.
+        let reply = send(
+            "POST",
+            "/api/v1/admin/resource-display-names",
+            root.clone(),
+            r#"{"resource":"srv-lab02","display_name":"Base de production"}"#.into(),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        for bad in [r"a\u202eb", " a", "", r"a\nb"] {
+            let reply = send(
+                "POST",
+                "/api/v1/admin/resource-display-names",
+                root.clone(),
+                format!(r#"{{"resource":"srv-lab02","display_name":"{bad}"}}"#),
+            )
+            .await;
+            assert_eq!(reply.code(), "WEB-E006", "{bad}");
+        }
+        let reply = send(
+            "POST",
+            "/api/v1/admin/resource-display-names",
+            root.clone(),
+            r#"{"resource":"absent","display_name":null}"#.into(),
+        )
+        .await;
+        assert_eq!(reply.code(), "CORE-E009");
+
         let after = view().await;
         assert_eq!(after.resources.len(), 2);
         assert_eq!(after.resources[1].name, "srv-lab02");
         assert_eq!(after.resources[1].accounts, ["admin"]);
+        assert_eq!(
+            after.resources[1].display_name.as_deref(),
+            Some("Base de production")
+        );
+        assert_eq!(after.resources[0].display_name, None);
         assert_eq!(after.account_groups.len(), 1);
         assert_eq!(after.account_groups[0].name, "linux-root");
         assert_eq!(after.account_groups[0].members.len(), 1);
@@ -703,6 +737,7 @@ fn administrators_change_the_inventory_from_the_portal() {
         f.flushed().await;
         for event in [
             "resource.created",
+            "resource.display_name_set",
             "target_account.created",
             "account_group.created",
             "account_group.member_added",

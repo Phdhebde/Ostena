@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT q.id::text AS \"id!\", u.name AS requester, r.name AS resource,\n                  a.name AS account, q.protocol, q.functions, q.starts_at, q.duration_secs,\n                  q.reason, q.basis, q.state, q.created_at, q.expires_at,\n                  d.name AS \"decided_by?\", q.decided_at, q.decision_reason,\n                  ar.valid_from AS \"valid_from?\", ar.valid_until AS \"valid_until?\"\n           FROM access_request q\n           JOIN app_user u ON u.id = q.requester_id\n           JOIN target_account a ON a.id = q.account_id\n           JOIN resource r ON r.id = a.resource_id\n           LEFT JOIN app_user d ON d.id = q.decided_by\n           LEFT JOIN access_rule ar ON ar.request_id = q.id\n           WHERE $5::bool OR CASE WHEN $1::text IS NOT NULL THEN q.requester_id = $1::text::uuid\n                      ELSE q.state = 'pending' AND q.expires_at > $3\n                           AND ($2::text IS NULL OR q.requester_id <> $2::text::uuid)\n                 END\n           ORDER BY q.created_at DESC, q.id\n           LIMIT $4",
+  "query": "SELECT q.id::text AS \"id!\", u.name AS requester, r.name AS resource,\n                  r.display_name, a.name AS account, q.protocol, q.functions, q.starts_at, q.duration_secs,\n                  q.reason, q.basis, q.state, q.created_at, q.expires_at,\n                  d.name AS \"decided_by?\", q.decided_at, q.decision_reason,\n                  ar.valid_from AS \"valid_from?\", ar.valid_until AS \"valid_until?\"\n           FROM access_request q\n           JOIN app_user u ON u.id = q.requester_id\n           JOIN target_account a ON a.id = q.account_id\n           JOIN resource r ON r.id = a.resource_id\n           LEFT JOIN app_user d ON d.id = q.decided_by\n           LEFT JOIN access_rule ar ON ar.request_id = q.id\n           WHERE $5::bool OR CASE WHEN $1::text IS NOT NULL THEN q.requester_id = $1::text::uuid\n                      ELSE q.state = 'pending' AND q.expires_at > $3\n                           AND ($2::text IS NULL OR q.requester_id <> $2::text::uuid)\n                 END\n           ORDER BY q.created_at DESC, q.id\n           LIMIT $4",
   "describe": {
     "columns": [
       {
@@ -33,6 +33,17 @@
       },
       {
         "ordinal": 3,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "account",
         "type_info": "Text",
         "origin": {
@@ -43,7 +54,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "protocol",
         "type_info": "Text",
         "origin": {
@@ -54,7 +65,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "functions",
         "type_info": "TextArray",
         "origin": {
@@ -65,7 +76,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "starts_at",
         "type_info": "Int8",
         "origin": {
@@ -76,7 +87,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "duration_secs",
         "type_info": "Int4",
         "origin": {
@@ -87,7 +98,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "reason",
         "type_info": "Text",
         "origin": {
@@ -98,7 +109,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "basis",
         "type_info": "Text",
         "origin": {
@@ -109,7 +120,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "state",
         "type_info": "Text",
         "origin": {
@@ -120,7 +131,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "created_at",
         "type_info": "Int8",
         "origin": {
@@ -131,7 +142,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "expires_at",
         "type_info": "Int8",
         "origin": {
@@ -142,7 +153,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "decided_by?",
         "type_info": "Text",
         "origin": {
@@ -153,7 +164,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "decided_at",
         "type_info": "Int8",
         "origin": {
@@ -164,7 +175,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "decision_reason",
         "type_info": "Text",
         "origin": {
@@ -175,7 +186,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "valid_from?",
         "type_info": "Int8",
         "origin": {
@@ -186,7 +197,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "valid_until?",
         "type_info": "Int8",
         "origin": {
@@ -210,6 +221,7 @@
       null,
       false,
       false,
+      true,
       false,
       false,
       false,
@@ -227,5 +239,5 @@
       true
     ]
   },
-  "hash": "b45af50f485932f02f3be025d8d6bc624c827cc4b9f4e6d4e16881434c61b4c5"
+  "hash": "9b644b8b72dc5b822c8ef7be9d9eb0ff01b4933b9220f7da80098df18e4c5453"
 }

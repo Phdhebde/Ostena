@@ -783,7 +783,7 @@ async fn select(
 ) -> Result<Vec<AccessRequestItem>, CoreError> {
     let rows = sqlx::query!(
         r#"SELECT q.id::text AS "id!", u.name AS requester, r.name AS resource,
-                  a.name AS account, q.protocol, q.functions, q.starts_at, q.duration_secs,
+                  r.display_name, a.name AS account, q.protocol, q.functions, q.starts_at, q.duration_secs,
                   q.reason, q.basis, q.state, q.created_at, q.expires_at,
                   d.name AS "decided_by?", q.decided_at, q.decision_reason,
                   ar.valid_from AS "valid_from?", ar.valid_until AS "valid_until?"
@@ -814,6 +814,7 @@ async fn select(
                 id: uuid(&r.id)?.to_string(),
                 requester: r.requester,
                 resource: r.resource,
+                display_name: r.display_name,
                 account: r.account,
                 protocol: WireProtocol::parse(&r.protocol).unwrap_or(WireProtocol::Ssh),
                 functions: r.functions,
