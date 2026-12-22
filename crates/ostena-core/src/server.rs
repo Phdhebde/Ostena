@@ -540,6 +540,26 @@ pub fn load_totp_key(
     TotpKey::from_bytes(&bytes, &[])
 }
 
+/// The keyed hash of the reasons alone, for `ostena core user erase`, under
+/// the key of the command hashes; `None` without `[core.ssh]`.
+///
+/// # Errors
+///
+/// [`CoreError::Keys`].
+pub fn load_reason_mac(
+    config: &CoreConfig,
+    credentials: Option<&Path>,
+) -> Result<Option<NameMac>, CoreError> {
+    let Some(ssh) = &config.ssh else {
+        return Ok(None);
+    };
+    let field = "core.ssh.command_mac_key";
+    let bytes = read_key(field, &ssh.command_mac_key, credentials)?;
+    HmacKey::new(&bytes)
+        .map(|key| Some(NameMac::new(key)))
+        .map_err(|e| CoreError::Keys(format!("{field} : {e}")))
+}
+
 /// `$CREDENTIALS_DIRECTORY`, set by systemd for the credentials of the unit.
 pub fn credentials_directory() -> Option<PathBuf> {
     std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from)
@@ -838,6 +858,7 @@ fn retention(shared: &Shared, config: &CoreConfig) -> JoinHandle<()> {
         shared.recorder.clone(),
         shared.transcripts.clone(),
         config.retention(),
+        crate::erasure::directories(config),
         Arc::new(SystemClock),
     ))
     .spawn()

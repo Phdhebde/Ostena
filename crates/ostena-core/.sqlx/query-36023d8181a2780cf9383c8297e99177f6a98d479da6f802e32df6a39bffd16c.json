@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM user_group_member WHERE user_id = ANY($1::text[]::uuid[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "36023d8181a2780cf9383c8297e99177f6a98d479da6f802e32df6a39bffd16c"
+}

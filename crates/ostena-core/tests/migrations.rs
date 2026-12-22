@@ -345,3 +345,48 @@ fn reverting_identity_sources_keeps_directory_users_disabled() {
         db.drop_database().await;
     });
 }
+
+/// Migration 31: an erased account stays erased through a return to
+/// migration 30; the accounts their directory had disabled get three days.
+#[test]
+fn erased_accounts_survive_a_return_to_migration_30() {
+    block_on(async {
+        let Some(db) = TestDb::create("erased_accounts_survive_a_return_to_migration_30").await
+        else {
+            return;
+        };
+        let owner = db.owner_pool().await;
+        MIGRATOR.run_to(31, &owner).await.unwrap();
+        for sql in [
+            "INSERT INTO app_user (id, name, display_name, state, disabled_at, erased_at)
+             VALUES ('11111111-1111-1111-1111-111111111111',
+                     '11111111-1111-1111-1111-111111111111', 'compte effacé', 'disabled',
+                     to_timestamp(1000), 1000)",
+            "INSERT INTO app_user (id, name, display_name, source, external_id, state,
+                                   disabled_at, directory_disabled)
+             VALUES ('22222222-2222-2222-2222-222222222222', 'corp/jdupont', 'Jean Dupont',
+                     'corp', '0101', 'disabled', now(), true)",
+        ] {
+            sqlx::query(sql).execute(&owner).await.unwrap();
+        }
+        // A row that keeps anything of the person is not an erased one.
+        assert!(
+            sqlx::query("UPDATE app_user SET erased_at = 1 WHERE source = 'corp'")
+                .execute(&owner)
+                .await
+                .is_err()
+        );
+        schema::revert(&owner, 30).await.unwrap();
+        MIGRATOR.run_to(31, &owner).await.unwrap();
+        let rows: Vec<(Option<i64>, bool)> = sqlx::query_as(
+            "SELECT erased_at, source_gone_at > extract(epoch FROM now()) + 2 * 86400 IS TRUE
+             FROM app_user ORDER BY id",
+        )
+        .fetch_all(&owner)
+        .await
+        .unwrap();
+        assert_eq!(rows, [(Some(1000), false), (None, true)]);
+        owner.close().await;
+        db.drop_database().await;
+    });
+}

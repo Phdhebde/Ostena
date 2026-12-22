@@ -37,8 +37,8 @@
 | Finalités déterminées, explicites et légitimes ? | Sécurité de l'administration du SI : contrôle d'accès, traçabilité, enquête après incident, preuve (F1 à F4). Pas d'évaluation de la productivité. | `[[exclusions écrites dans la charte]]` |
 | Fondement ? | Intérêt légitime (art. 6, 1, f) à sécuriser le SI, obligation de sécurité (art. 32) ; obligation légale (art. 6, 1, c) le cas échéant. | `[[mise en balance : intérêt de l'organisme, attentes raisonnables des administrateurs, garanties ci-dessous]]` |
 | Données adéquates, pertinentes et limitées ? | Modèle réduit : ni courriel ni téléphone ; aucune frappe, aucune entrée clavier ou souris, ni leurs instants ; commandes SSH et identifiants inconnus en empreinte HMAC dans la chaîne ; contenu des fichiers transférés et corps des requêtes web non enregistrés. | `[[faut-il enregistrer tous les protocoles et toutes les cibles ? Les droits et règles peuvent limiter l'accès, pas désactiver l'enregistrement]]` |
-| Données exactes et à jour ? | Comptes synchronisés avec l'annuaire (renommage suivi, suppression = désactivation) ; horodatage par le core, têtes horodatées RFC 3161 en option. | `[[procédure de départ d'un administrateur]]` |
-| Durées de conservation ? | Obligatoires en production (`CFG-P034`) ; suggestions 180 jours pour les enregistrements, 365 pour les sessions et la chaîne ; purge automatique et scellée ; gel pour contentieux motivé. | `[[durées retenues et justification]]` ; comptes sans purge automatique ([limites connues](inventaire-des-donnees.md#limites-connues)) |
+| Données exactes et à jour ? | Comptes synchronisés avec l'annuaire (renommage suivi, suppression = désactivation, puis effacement après `accounts_days`) ; horodatage par le core, têtes horodatées RFC 3161 en option. | `[[procédure de départ d'un administrateur]]` |
+| Durées de conservation ? | Obligatoires en production (`CFG-P034`) ; suggestions 180 jours pour les enregistrements, 365 pour les sessions, la chaîne et les comptes désactivés ; purge automatique et scellée ; facteurs d'authentification supprimés à la désactivation ; gel pour contentieux motivé. | `[[durées retenues et justification]]` ; ce qui reste après l'effacement d'un compte ([limites connues](inventaire-des-donnees.md#limites-connues)) |
 
 ### 2.2 Mesures protectrices des droits des personnes
 
@@ -122,7 +122,7 @@
 | Séquestre de la clé maîtresse des enregistrements | `[[…]]` | avant la mise en service |
 | Minuterie de retrait des époques échues | `[[…]]` | `[[…]]` |
 | Revue périodique des consultations (`recording.viewed`) | `[[…]]` | `[[périodicité]]` |
-| Procédure de départ (désactivation, conservation des données de référence) | `[[…]]` | `[[…]]` |
+| Procédure de départ (désactivation le jour même, effacement après `accounts_days`) | `[[…]]` | `[[…]]` |
 | Information pour les accès natifs RDP et VNC (charte, note de service) | `[[…]]` | `[[…]]` |
 
 ### 4.2 Avis

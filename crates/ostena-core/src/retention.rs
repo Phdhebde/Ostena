@@ -18,9 +18,13 @@
 //!   ended (denied, withdrawn, expired, or approved and their range over),
 //!   with their reasons and the rule their approval created. One
 //!   `retention.purged` record gives the counts.
+//! - **Accounts** ([`crate::erasure`]): the factors of the disabled accounts,
+//!   then the accounts disabled for longer than `accounts_days`, erased
+//!   (`user.erased`), then the emptied rows nothing refers to any more.
 //! - **Litigation holds** ([`add_hold`], [`remove_hold`]): a held access
 //!   session keeps its recording, its row, its grant, its login session,
-//!   and the approved access request it was opened under.
+//!   the approved access request it was opened under, and the accounts of
+//!   its user and of who approved it.
 //!   Adding or removing one needs a reason and writes `retention.hold_added`
 //!   or `retention.hold_removed`.
 //!
@@ -43,6 +47,7 @@ use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
 use crate::audit::{self, Appended, Clock, Recorder, Tx};
+use crate::erasure;
 use crate::error::CoreError;
 use crate::store::{i64_of, notify_audit, truncate, uuid};
 use crate::transcripts::{Format, Transcripts};
@@ -80,6 +85,12 @@ pub struct Purged {
     pub login_sessions: u64,
     /// Access requests deleted, with the rules of their approvals.
     pub access_requests: u64,
+    /// Disabled accounts whose factors were deleted.
+    pub factors: u64,
+    /// Accounts erased, their row emptied.
+    pub accounts: u64,
+    /// Emptied rows deleted, once nothing referred to them.
+    pub emptied_rows: u64,
 }
 
 /// The purge of a core.
@@ -88,6 +99,7 @@ pub struct Retention {
     recorder: Arc<Recorder>,
     transcripts: Option<Arc<Transcripts>>,
     periods: CoreRetentionConfig,
+    directories: Vec<String>,
     clock: Arc<dyn Clock>,
 }
 
@@ -109,12 +121,14 @@ struct Doomed {
 impl Retention {
     /// The purge of `pool` for `periods`; without `transcripts` (no
     /// `[core.ssh]`), no file is purged, and the sessions that have one
-    /// are kept.
+    /// are kept. `directories` are the sources that are synchronised
+    /// ([`crate::erasure::directories`]).
     pub fn new(
         pool: PgPool,
         recorder: Arc<Recorder>,
         transcripts: Option<Arc<Transcripts>>,
         periods: CoreRetentionConfig,
+        directories: Vec<String>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
@@ -122,6 +136,7 @@ impl Retention {
             recorder,
             transcripts,
             periods,
+            directories,
             clock,
         }
     }
@@ -151,7 +166,7 @@ impl Retention {
         self.clock.now_ms() / 1000
     }
 
-    /// One pass: the recordings, then the operational rows.
+    /// One pass: the recordings, the operational rows, then the accounts.
     ///
     /// # Errors
     ///
@@ -174,6 +189,7 @@ impl Retention {
                 break;
             }
         }
+        self.purge_accounts(&mut purged).await?;
         if purged != Purged::default() {
             tracing::info!(
                 event = "retention.purged",
@@ -184,6 +200,9 @@ impl Retention {
                 grants = purged.grants,
                 login_sessions = purged.login_sessions,
                 access_requests = purged.access_requests,
+                factors = purged.factors,
+                accounts = purged.accounts,
+                emptied_rows = purged.emptied_rows,
                 "purge de conservation"
             );
         }
@@ -464,6 +483,82 @@ impl Retention {
         let largest = counts.0.max(counts.1).max(counts.2).max(counts.3);
         Ok(usize::try_from(largest).unwrap_or(usize::MAX))
     }
+
+    /// The accounts, by batches of one transaction: the factors of the
+    /// disabled ones, those past `accounts_days`, the emptied rows free of
+    /// any reference.
+    async fn purge_accounts(&self, purged: &mut Purged) -> Result<(), CoreError> {
+        let now = self.now();
+        loop {
+            let mut tx = self.begin().await?;
+            let erased = erasure::erase_due_factors(&mut tx, now).await?;
+            let events = erased
+                .iter()
+                .map(|(id, factors)| {
+                    erasure::factors_event(core_event(EventKind::UserFactorsErased), *id, factors)
+                })
+                .collect();
+            self.seal(tx, events).await?;
+            purged.factors += erased.len() as u64;
+            if erased.len() < BATCH {
+                break;
+            }
+        }
+        let limit = self.limit(self.periods.accounts_days);
+        loop {
+            let mut tx = self.begin().await?;
+            let due = erasure::due_accounts(&mut tx, limit, now, &self.directories).await?;
+            if due.is_empty() {
+                break;
+            }
+            erasure::erase(&mut tx, &due, now).await?;
+            let events = due
+                .iter()
+                .map(|id| {
+                    Ok(core_event(EventKind::UserErased)
+                        .uuid(field::USER_ID, uuid(id)?.to_bytes())
+                        .text(field::ORIGIN, "retention")
+                        .u64(field::RETENTION_DAYS, u64::from(self.periods.accounts_days)))
+                })
+                .collect::<Result<_, CoreError>>()?;
+            self.seal(tx, events).await?;
+            purged.accounts += due.len() as u64;
+            for id in &due {
+                tracing::info!(event = "user.erased", user = %id, origin = "retention", "compte effacé à échéance");
+            }
+            if due.len() < BATCH {
+                break;
+            }
+        }
+        loop {
+            let mut tx = self.begin().await?;
+            let removed = erasure::remove_emptied(&mut tx).await?;
+            tx.commit().await?;
+            purged.emptied_rows += removed as u64;
+            if removed < BATCH {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// A transaction that holds the lock of the purge.
+    async fn begin(&self) -> Result<Tx<'static>, CoreError> {
+        let mut tx = self.pool.begin().await?;
+        lock(&mut tx).await?;
+        Ok(tx)
+    }
+
+    /// Writes the granting `events` and commits: without them, nothing of
+    /// the batch is deleted.
+    async fn seal(&self, mut tx: Tx<'static>, events: Vec<Event>) -> Result<(), CoreError> {
+        let appended = append_all(&mut tx, events).await?;
+        tx.commit()
+            .await
+            .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
+        self.recorder.critical(&appended);
+        Ok(())
+    }
 }
 
 /// Deletes one batch of the access requests ended before `limit`, with the
@@ -521,8 +616,8 @@ pub struct Hold {
     pub held_by: String,
 }
 
-/// The reason of a hold, trimmed, if acceptable.
-fn hold_reason(reason: &str) -> Result<&str, CoreError> {
+/// The reason of a hold or of an erasure, trimmed, if acceptable.
+pub(crate) fn reason_of(reason: &str) -> Result<&str, CoreError> {
     let reason = reason.trim();
     let chars = reason.chars().count();
     if !(MIN_HOLD_REASON..=MAX_HOLD_REASON).contains(&chars) || reason.chars().any(char::is_control)
@@ -552,7 +647,7 @@ pub async fn add_hold(
     reason: &str,
     now: u64,
 ) -> Result<bool, CoreError> {
-    let reason = hold_reason(reason)?;
+    let reason = reason_of(reason)?;
     let mut tx = pool.begin().await?;
     lock(&mut tx).await?;
     let actor = audit::admin_actor(&mut tx).await?;
@@ -603,7 +698,7 @@ pub async fn add_hold(
 /// [`CoreError::NotFound`] for a session not held; [`CoreError::Database`]
 /// or [`CoreError::AuditWrite`].
 pub async fn remove_hold(pool: &PgPool, session: Uuid, reason: &str) -> Result<(), CoreError> {
-    let reason = hold_reason(reason)?;
+    let reason = reason_of(reason)?;
     let mut tx = pool.begin().await?;
     lock(&mut tx).await?;
     let actor = audit::admin_actor(&mut tx).await?;
@@ -651,7 +746,7 @@ pub async fn holds(pool: &PgPool) -> Result<Vec<Hold>, CoreError> {
         .collect()
 }
 
-async fn lock(tx: &mut Tx<'_>) -> Result<(), CoreError> {
+pub(crate) async fn lock(tx: &mut Tx<'_>) -> Result<(), CoreError> {
     sqlx::query!("SELECT pg_advisory_xact_lock($1)", LOCK)
         .execute(&mut **tx)
         .await?;
@@ -666,7 +761,7 @@ async fn append_all(tx: &mut Tx<'_>, events: Vec<Event>) -> Result<Vec<Appended>
 }
 
 /// Writes a granting record and commits; the record is the last statement.
-async fn commit_granting(mut tx: Tx<'_>, event: Event) -> Result<(), CoreError> {
+pub(crate) async fn commit_granting(mut tx: Tx<'_>, event: Event) -> Result<(), CoreError> {
     notify_audit(&mut tx).await?;
     audit::append(&mut tx, event).await?;
     tx.commit()
@@ -701,14 +796,14 @@ mod tests {
 
     #[test]
     fn hold_reasons_are_bounded() {
-        assert!(hold_reason("court").is_err());
-        assert!(hold_reason("   courtcourt   ").is_ok());
+        assert!(reason_of("court").is_err());
+        assert!(reason_of("   courtcourt   ").is_ok());
         assert_eq!(
-            hold_reason("  plainte n° 2026-114  ").unwrap(),
+            reason_of("  plainte n° 2026-114  ").unwrap(),
             "plainte n° 2026-114"
         );
-        assert!(hold_reason(&"x".repeat(MAX_HOLD_REASON)).is_ok());
-        assert!(hold_reason(&"x".repeat(MAX_HOLD_REASON + 1)).is_err());
-        assert!(hold_reason("plainte\nn° 2026-114").is_err());
+        assert!(reason_of(&"x".repeat(MAX_HOLD_REASON)).is_ok());
+        assert!(reason_of(&"x".repeat(MAX_HOLD_REASON + 1)).is_err());
+        assert!(reason_of("plainte\nn° 2026-114").is_err());
     }
 }

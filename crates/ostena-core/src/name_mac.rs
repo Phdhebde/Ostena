@@ -17,6 +17,9 @@ use ostena_crypto::hmac::{HmacKey, TAG_LEN};
 /// Domain of the tag of a login name.
 const NAME_DOMAIN: &[u8] = b"ostena/login-name/v1\0";
 
+/// Domain of the tag of the reason of an erasure (ADR-0033, section 7).
+const ERASURE_DOMAIN: &[u8] = b"ostena/erasure-reason/v1\0";
+
 /// Domain of the key identifier: the one of the command key, the same key
 /// gives the same `kid` in `access.ssh_exec` and in `login.refused`.
 pub(crate) const KEY_ID_DOMAIN: &[u8] = b"ostena/ssh-exec/key-id/v1\0";
@@ -55,6 +58,12 @@ impl NameMac {
     /// ADR-0021): `HMAC(key, "ostena/login-name/v1\0" ‖ name)`.
     pub fn tag(&self, name: &str) -> [u8; TAG_LEN] {
         self.key.tag(&[NAME_DOMAIN, name.as_bytes()])
+    }
+
+    /// The tag of the reason `reason` of the erasure of the account `user`:
+    /// `HMAC(key, "ostena/erasure-reason/v1\0" ‖ user ‖ reason)`.
+    pub fn erasure_reason_tag(&self, user: &[u8; 16], reason: &str) -> [u8; TAG_LEN] {
+        self.key.tag(&[ERASURE_DOMAIN, user, reason.as_bytes()])
     }
 
     /// The identifier of the key.
@@ -98,6 +107,22 @@ mod tests {
         let key = HmacKey::new(&bytes).unwrap();
         let tag = key.tag(&[b"ostena/ssh-exec/key-id/v1\0"]);
         assert_eq!(mac(1).kid(), hex(&tag[..8]));
+    }
+
+    #[test]
+    fn an_erasure_reason_has_its_own_domain() {
+        let user = [7; 16];
+        let tag = mac(1).erasure_reason_tag(&user, "départ, dossier 12");
+        let mut message = b"ostena/erasure-reason/v1\0".to_vec();
+        message.extend_from_slice(&user);
+        message.extend_from_slice("départ, dossier 12".as_bytes());
+        let key = HmacKey::new(&SecretBytes::from((1..=32).collect::<Vec<u8>>())).unwrap();
+        assert_eq!(tag, key.tag(&[&message]));
+        assert_ne!(
+            tag,
+            mac(1).erasure_reason_tag(&[8; 16], "départ, dossier 12")
+        );
+        assert_ne!(tag, mac(1).tag("départ, dossier 12"));
     }
 
     #[test]

@@ -19,7 +19,9 @@
 //! The chain may have lost its oldest records with their epoch (plan M3,
 //! R4): the document states the first and last positions read and whether
 //! earlier ones are gone, without depending on how they went. The rows
-//! purged by the retention (ADR-0033) are absent the same way.
+//! purged by the retention (ADR-0033) are absent the same way. An erased
+//! account has no name any more: it is unknown here, and a new account of
+//! the same name is another person.
 //!
 //! The document is built in memory, at most `max` bytes: a person with a
 //! long history is exported in ranges (`since`).
@@ -417,7 +419,7 @@ async fn person(conn: &mut PgConnection, name: &str) -> Result<Option<Person>, C
                   directory_dn, directory_disabled, synced_at,
                   extract(epoch FROM created_at)::bigint AS "created_at!",
                   extract(epoch FROM disabled_at)::bigint AS disabled_at
-           FROM app_user WHERE name = $1"#,
+           FROM app_user WHERE name = $1 AND erased_at IS NULL"#,
         name,
     )
     .fetch_optional(&mut *conn)

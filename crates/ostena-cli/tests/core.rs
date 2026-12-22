@@ -319,7 +319,7 @@ fn lab(db: &TestDb) -> Lab {
              totp_key = {{ credential = \"totp.key\" }}\nssh_hosts = [\"bastion.lab\"]\n\n\
              [core.audit]\nsigning_key = {{ credential = \"audit.key\" }}\nhead_interval_secs = 1\n\
              heartbeat_secs = 60\n\n\
-             [core.retention]\nrecordings_days = 180\naudit_days = 365\nsessions_days = 365\n\n\
+             [core.retention]\nrecordings_days = 180\naudit_days = 365\nsessions_days = 365\naccounts_days = 365\n\n\
              [core.database]\nport = {}\nname = \"{}\"\nuser = \"{}\"\nmigration_user = \"{}\"\n\
              {connection}",
         p("root.pem"),
@@ -383,7 +383,7 @@ fn lab(db: &TestDb) -> Lab {
 fn refused_without_retention(lab: &Lab, production: &Path) {
     let unset = lab.dir.join("core-production-no-retention.toml");
     let text = std::fs::read_to_string(production).unwrap().replace(
-        "[core.retention]\nrecordings_days = 180\naudit_days = 365\nsessions_days = 365\n",
+        "[core.retention]\nrecordings_days = 180\naudit_days = 365\nsessions_days = 365\naccounts_days = 365\n",
         "",
     );
     assert!(!text.contains("[core.retention]"));
@@ -746,9 +746,22 @@ fn inventory_is_administered(lab: &Lab, agent: &mut Process) {
         ),
         "{resources}"
     );
+    let reason = "demande d'effacement n° 2026-031";
+    let erase = ["core", "user", "erase", "alice", "--reason", reason];
+    let (ok, shown, err) = run_with_input(&erase, Some(config), "");
+    assert!(
+        !ok && format!("{shown}{err}").contains("CORE-E012"),
+        "{shown}{err}"
+    );
     command(&["core", "user", "disable", "alice"], config);
     let users = command(&["core", "user", "list"], config);
     assert!(users.contains("alice\tAlice Martin\tdisabled"), "{users}");
+    // The keyed hash of the reason needs the credential of the core.
+    let (ok, shown, err) = run_with_input(&erase, Some(config), "");
+    assert!(ok, "{err}");
+    assert!(shown.contains("alice effacé"), "{shown}");
+    let users = command(&["core", "user", "list"], config);
+    assert!(!users.contains("Alice Martin"), "{users}");
 }
 
 /// Runs `args` with `CREDENTIALS_DIRECTORY` and `input` on its standard

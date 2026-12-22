@@ -14,9 +14,9 @@ Quatre états, et pas d'autre : **prouvé** (tout ce que demande l'exigence au j
 |---|---|---|
 | 1. Exigences F-01 à F-07, F-09, F-14, NF-01, NF-02, NF-03, NF-06, NF-07, NF-08 vérifiées | **partiel** | 5 prouvées, 10 partielles, aucune non tenue en entier (section 2). Le manque le plus lourd : `mstsc` n'a jamais ouvert de session |
 | 2. Bancs : SSH ≤ 3 ms, RDP passthrough ≤ 5 ms, navigateur ≤ 10 ms au p99 ; connexion < 5 s au p95 | **partiel** | tenu pour SSH, RDP passthrough, VNC et le terminal du navigateur ([bancs](bancs.md)) ; bureaux RDP et VNC du navigateur non mesurés de bout en bout |
-| 3. Test d'intrusion interne sans vulnérabilité critique ouverte | **prouvé** | aucune critique ni haute ouverte ; une moyenne ouverte et justifiée, PT-M3-03 ([rapport](securite/rapport-test-intrusion-m3.md)) |
-| 4. Guides d'installation et d'utilisation publiés | **partiel** | [guide d'installation](guide-installation.md) publié et joué par la CI ; guide utilisateur en revue (PR #183) à la date de ce dossier |
-| 5. Lot RGPD terminé | **prouvé** | lignes R1 à R8 et R10 du plan faites, [dossier de conformité](conformite/README.md) livré ; R9 est après M3 par décision |
+| 3. Test d'intrusion interne sans vulnérabilité critique ouverte | **prouvé** | aucune critique ni haute ouverte ; les trois failles moyennes ou basses trouvées (PT-M3-01 à 03) sont corrigées ([rapport](securite/rapport-test-intrusion-m3.md)) |
+| 4. Guides d'installation et d'utilisation publiés | **prouvé** | [guide d'installation](guide-installation.md) publié et joué par la CI, [guide utilisateur](guide-utilisateur.md) publié |
+| 5. Lot RGPD terminé | **prouvé** | lignes R1 à R8 et R10 à R12 du plan faites, [dossier de conformité](conformite/README.md) livré ; R9 est après M3 par décision. L'effacement des comptes (R11) et la mention avant un accès RDP natif (R12) sont arrivés après l'exécution de référence : prouvés par leurs tests, pas par la démonstration |
 | 6. Lots L8, L9, L10 et L11a terminés | **partiel** | code fusionné et joué ici ; le lot L10 demandait `mstsc` en CI, qui n'y est pas |
 
 ## 2. Matrice de traçabilité
@@ -119,7 +119,6 @@ La matrice demandée par l'[ADR-0028](adr/0028-rdp-natif-et-rd-gateway.md), sect
 | Client parti avant le bureau par la RD Gateway (mention d'information refusée, par exemple) | la session compte comme ouverte sans enregistrement : `ostena audit verify --transcripts` avertit (`AUD-W007`), puis donne une erreur (`AUD-E019`) une fois la durée de la session passée ; limite déjà écrite dans l'[ADR-0016](adr/0016-transcripts-des-sessions.md), atteinte ici par un geste ordinaire |
 | Taille du bureau fixée à l'ouverture | agrandir la fenêtre agrandit l'image, pas le bureau |
 | Formulaire de connexion à jeton changeant non rempli par le proxy | le mot de passe de l'équipement est connu de l'utilisateur |
-| PT-M3-03 : enregistrement servi en entier depuis la mémoire | un lecteur lent peut épuiser la mémoire du core |
 
 ## 6. Ce qui n'est pas prouvé
 

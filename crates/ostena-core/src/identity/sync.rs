@@ -11,10 +11,14 @@
 //!   locked in the directory, deleted from it (or out of its filter), or out
 //!   of every ruled group when `require_group` is set; their open login
 //!   sessions are revoked (`login_session.revoked`, protective) and the
-//!   running core tells the agents, which cut the sessions;
+//!   running core tells the agents, which cut the sessions. Disabled or
+//!   expired, their factors go in the same transaction
+//!   (`user.factors_erased`); for the other reasons, which an incident of
+//!   the directory also gives, three days later ([`crate::erasure`]);
 //! - **enabled again** (`identity.user_reenabled`, granting): only a user
 //!   that the source itself disabled (`directory_disabled`); a disabling by
-//!   an administrator stays;
+//!   an administrator stays. Once its factors are gone, its logins are
+//!   refused until a new enrolment;
 //! - **password changed** in the directory after a login session opened:
 //!   that session is revoked (`login_session.revoked`).
 //!
@@ -35,6 +39,7 @@ use tokio::task::JoinHandle;
 use super::Directories;
 use super::directory::{DirUser, DirectorySource, IdentityError};
 use crate::audit::{self, Appended, Recorder, Tx};
+use crate::erasure::{self, DOUBT_SECS};
 use crate::error::CoreError;
 use crate::store::{Notice, i64_of, notify_audit, notify_notice, truncate, unix_now, uuid};
 
@@ -117,6 +122,27 @@ fn core_event(kind: EventKind, outcome: Outcome, source: &str) -> Event {
 const ABSENT: &str = "absent de l'annuaire";
 /// The reason written when no ruled group admits the user any more.
 const OUT_OF_GROUPS: &str = "hors des groupes autorisés de la source";
+/// Whether an incident of the directory (a lock provoked by failed logins, a
+/// lost group, a wrong filter, a truncated answer) gives `reason` as well as
+/// a departure does.
+fn doubtful(reason: &str) -> bool {
+    !matches!(
+        reason,
+        super::directory::DISABLED | super::directory::EXPIRED
+    )
+}
+
+/// Since when the refusal `reason` given at `now` is established
+/// (`app_user.source_gone_at`): at once for a statement of the source,
+/// after [`DOUBT_SECS`] otherwise.
+pub(super) fn gone_at(reason: &str, now: u64) -> u64 {
+    if doubtful(reason) {
+        now.saturating_add(DOUBT_SECS)
+    } else {
+        now
+    }
+}
+
 /// The reason of the revocations after a password change.
 const PASSWORD_CHANGED: &str = "mot de passe changé dans l'annuaire";
 
@@ -246,7 +272,8 @@ impl Identity {
         }
         let known = sqlx::query!(
             r#"SELECT external_id AS "external_id!" FROM app_user
-               WHERE source = $1 AND state = 'active' AND external_id IS NOT NULL"#,
+               WHERE source = $1 AND external_id IS NOT NULL
+                 AND (state = 'active' OR source_gone_at IS NULL)"#,
             source.name,
         )
         .fetch_all(&self.pool)
@@ -329,6 +356,10 @@ impl Identity {
     }
 
     /// Applies what the directory says of `user` to the core.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one transaction: the row, then what the source says of it"
+    )]
     async fn apply(
         &self,
         source: &DirectorySource,
@@ -354,16 +385,20 @@ impl Identity {
             return self.create(tx, source, user, &name, now).await;
         };
         let id = uuid(&row.id)?;
+        let refused = user.disabled.or((!admitted).then_some(OUT_OF_GROUPS));
         let renamed = row.name != name;
         let changed = renamed || row.display_name != user.display_name || row.dn != user.dn;
         let updated = sqlx::query!(
-            "UPDATE app_user SET name = $2, display_name = $3, directory_dn = $4, synced_at = $5
+            "UPDATE app_user SET name = $2, display_name = $3, directory_dn = $4, synced_at = $5,
+                    source_gone_at = CASE WHEN $6::bigint IS NULL THEN NULL
+                                          ELSE LEAST(source_gone_at, $6) END
              WHERE id = $1::text::uuid",
             id.to_string(),
             name,
             user.display_name,
             user.dn,
             i64_of(now),
+            refused.map(|reason| i64_of(gone_at(reason, now))),
         )
         .execute(&mut *tx)
         .await;
@@ -380,7 +415,6 @@ impl Identity {
             }
             return Err(e.into());
         }
-        let refused = user.disabled.or((!admitted).then_some(OUT_OF_GROUPS));
         let active = row.state == "active";
         let mut appended = Vec::new();
         let change = match (active, refused) {
@@ -492,7 +526,8 @@ impl Identity {
         Ok(Change::Created(id))
     }
 
-    /// Disables the active user of `source` whose entry is gone.
+    /// Disables the active user of `source` whose entry is gone; for a user
+    /// an administrator disabled, only notes that it is gone.
     async fn absent(
         &self,
         source: &DirectorySource,
@@ -500,8 +535,8 @@ impl Identity {
     ) -> Result<Change, CoreError> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query!(
-            r#"SELECT id::text AS "id!", name FROM app_user
-               WHERE source = $1 AND external_id = $2 AND state = 'active' FOR UPDATE"#,
+            r#"SELECT id::text AS "id!", name, state = 'active' AS "active!" FROM app_user
+               WHERE source = $1 AND external_id = $2 FOR UPDATE"#,
             source.name,
             external_id,
         )
@@ -511,6 +546,19 @@ impl Identity {
             return Ok(Change::Ignored);
         };
         let id = uuid(&row.id)?;
+        if !row.active {
+            let gone = i64_of(gone_at(ABSENT, unix_now()));
+            sqlx::query!(
+                "UPDATE app_user SET source_gone_at = LEAST(source_gone_at, $2)
+                 WHERE id = $1::text::uuid",
+                id.to_string(),
+                gone,
+            )
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            return Ok(Change::Ignored);
+        }
         let mut appended = Vec::new();
         let revoked = disable(&mut tx, id, &row.name, &source.name, ABSENT, &mut appended).await?;
         tx.commit().await?;
@@ -576,6 +624,18 @@ pub(super) async fn set_groups(
     groups: &[String],
 ) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
+    // Erased since the caller looked: nothing is given to an emptied row.
+    let known = sqlx::query_scalar!(
+        r#"SELECT true AS "known!" FROM app_user
+           WHERE id = $1::text::uuid AND erased_at IS NULL FOR SHARE"#,
+        user.to_string(),
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if known.is_none() {
+        tx.rollback().await?;
+        return Ok(());
+    }
     let current = sqlx::query_scalar!(
         r#"SELECT g.name FROM user_group_member m JOIN user_group g ON g.id = m.group_id
            WHERE m.user_id = $1::text::uuid AND m.source = $2"#,
@@ -676,7 +736,8 @@ pub(super) async fn reenable(
     source: &str,
 ) -> Result<Appended, CoreError> {
     sqlx::query!(
-        "UPDATE app_user SET state = 'active', disabled_at = NULL, directory_disabled = false
+        "UPDATE app_user SET state = 'active', disabled_at = NULL, directory_disabled = false,
+                source_gone_at = NULL
          WHERE id = $1::text::uuid",
         id.to_string(),
     )
@@ -692,8 +753,9 @@ pub(super) async fn reenable(
     .await
 }
 
-/// Disables `id` (locked by the caller) for `reason` given by its source
-/// and revokes its open login sessions. Returns how many.
+/// Disables `id` (locked by the caller) for `reason` given by its source,
+/// revokes its open login sessions and deletes its factors, unless the
+/// reason is in doubt ([`gone_at`]). Returns how many sessions.
 pub(super) async fn disable(
     tx: &mut Tx<'_>,
     id: Uuid,
@@ -703,12 +765,19 @@ pub(super) async fn disable(
     appended: &mut Vec<Appended>,
 ) -> Result<usize, CoreError> {
     sqlx::query!(
-        "UPDATE app_user SET state = 'disabled', disabled_at = now(), directory_disabled = true
+        "UPDATE app_user SET state = 'disabled', disabled_at = now(), directory_disabled = true,
+                source_gone_at = $2
          WHERE id = $1::text::uuid",
         id.to_string(),
+        i64_of(gone_at(reason, unix_now())),
     )
     .execute(&mut **tx)
     .await?;
+    let factors = if doubtful(reason) {
+        None
+    } else {
+        erasure::erase_factors(tx, id).await?
+    };
     let revoked = revoke(tx, id, source, reason, None, unix_now(), appended).await?;
     appended.extend(
         audit::append_protective(
@@ -721,6 +790,19 @@ pub(super) async fn disable(
         )
         .await,
     );
+    if let Some(factors) = factors {
+        appended.extend(
+            audit::append_protective(
+                tx,
+                erasure::factors_event(
+                    core_event(EventKind::UserFactorsErased, Outcome::Success, source),
+                    id,
+                    &factors,
+                ),
+            )
+            .await,
+        );
+    }
     Ok(revoked)
 }
 

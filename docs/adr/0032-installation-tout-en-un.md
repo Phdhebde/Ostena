@@ -1,6 +1,6 @@
 # ADR-0032 : Installation tout-en-un hors ligne
 
-- **Statut** : Proposé
+- **Statut** : Accepté
 - **Date** : 2026-12-22
 
 ## Contexte

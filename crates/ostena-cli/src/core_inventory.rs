@@ -15,7 +15,7 @@ use ostena_common::api::portal::{
 use ostena_common::api::web::Role;
 use ostena_common::config::scope::PolicySpec;
 use ostena_core::functions::Functions;
-use ostena_core::{access, credential, inventory, login, retention};
+use ostena_core::{access, credential, erasure, inventory, login, retention, server};
 use ostena_tunnel::Uuid;
 
 use crate::core::{admin, admin_core, fail, init_admin_logging};
@@ -168,9 +168,33 @@ pub(crate) fn user_list(path: &Path) -> ExitCode {
 pub(crate) fn user_disable(path: &Path, name: &str) -> ExitCode {
     init_admin_logging(path);
     done(admin(path, async move |pool| {
-        inventory::disable_user(&pool, name)
-            .await
-            .map(|n| format!("{name} désactivé, {n} session(s) de connexion révoquée(s)"))
+        inventory::disable_user(&pool, name).await.map(|n| {
+            format!("{name} désactivé, facteurs supprimés, {n} session(s) de connexion révoquée(s)")
+        })
+    }))
+}
+
+/// `ostena core user erase` (ADR-0033, section 7).
+pub(crate) fn user_erase(path: &Path, name: &str, reason: &str) -> ExitCode {
+    init_admin_logging(path);
+    done(admin_core(path, async move |pool, core| {
+        let mac = server::load_reason_mac(&core, server::credentials_directory().as_deref())?;
+        erasure::erase_user(
+            &pool,
+            name,
+            reason,
+            mac.as_ref(),
+            core.retention().accounts_days,
+            &erasure::directories(&core),
+            now(),
+        )
+        .await
+        .map(|id| {
+            format!(
+                "{name} effacé (compte {id}) ; notez le motif dans votre registre, le bastion \
+                 n'en garde que l'empreinte"
+            )
+        })
     }))
 }
 

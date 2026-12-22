@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE app_user SET source_gone_at = LEAST(source_gone_at, $2)\n                 WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ad7ad30c03b42401eb69d8bb6862534f336b6b2082d5a445c8a60d420ec5e7f1"
+}

@@ -21,6 +21,7 @@ use ostena_tunnel::Uuid;
 use sqlx::PgPool;
 
 use crate::audit::{self, Tx};
+use crate::erasure;
 use crate::error::CoreError;
 use crate::functions::Functions;
 use crate::store::{Notice, i64_of, notify_audit, notify_notice, truncate, unix_now, uuid};
@@ -399,14 +400,15 @@ pub async fn add_user(pool: &PgPool, name: &str, display_name: &str) -> Result<U
     Ok(id)
 }
 
-/// Every user, by name.
+/// Every user, by name; the erased accounts have none and are left out.
 ///
 /// # Errors
 ///
 /// [`CoreError::Database`].
 pub async fn list_users(pool: &PgPool) -> Result<Vec<UserRow>, CoreError> {
     let rows = sqlx::query!(
-        r#"SELECT id::text AS "id!", name, display_name, state FROM app_user ORDER BY name"#
+        r#"SELECT id::text AS "id!", name, display_name, state FROM app_user
+           WHERE erased_at IS NULL ORDER BY name"#
     )
     .fetch_all(pool)
     .await?;
@@ -422,8 +424,9 @@ pub async fn list_users(pool: &PgPool) -> Result<Vec<UserRow>, CoreError> {
         .collect()
 }
 
-/// Disables the user `name` and revokes their login sessions still valid;
-/// the running core tells the agents concerned. Returns how many sessions
+/// Disables the user `name`, revokes their login sessions still valid and
+/// deletes their factors (password digest, TOTP secret, `WebAuthn` keys;
+/// `user.factors_erased`); the running core tells the agents concerned. Returns how many sessions
 /// were revoked. Disabling a disabled user revokes what is left, if
 /// anything, and audits only that: `user.disabled` is written once.
 ///
@@ -433,10 +436,11 @@ pub async fn list_users(pool: &PgPool) -> Result<Vec<UserRow>, CoreError> {
 pub async fn disable_user(pool: &PgPool, name: &str) -> Result<usize, CoreError> {
     let mut tx = pool.begin().await?;
     let actor = audit::admin_actor(&mut tx).await?;
+    let factors_actor = actor.clone();
     // Lock order (ADR-0014): the user, then their login sessions.
     let user = sqlx::query!(
         r#"SELECT id::text AS "id!", state = 'active' AS "active!"
-           FROM app_user WHERE name = $1 FOR UPDATE"#,
+           FROM app_user WHERE name = $1 AND erased_at IS NULL FOR UPDATE"#,
         name,
     )
     .fetch_optional(&mut *tx)
@@ -452,6 +456,9 @@ pub async fn disable_user(pool: &PgPool, name: &str) -> Result<usize, CoreError>
         .execute(&mut *tx)
         .await?;
     }
+    // The factors go with the account (ADR-0033, section 7), also those of
+    // an account its source had disabled.
+    let factors = erasure::erase_factors(&mut tx, id).await?;
     let sessions = sqlx::query_scalar!(
         r#"UPDATE login_session
            SET revoked_at = now(), revoked_by = $2, revocation_reason = 'utilisateur désactivé'
@@ -467,7 +474,7 @@ pub async fn disable_user(pool: &PgPool, name: &str) -> Result<usize, CoreError>
         .iter()
         .map(|s| uuid(s))
         .collect::<Result<Vec<_>, _>>()?;
-    if !user.active && sessions.is_empty() {
+    if !user.active && sessions.is_empty() && factors.is_none() {
         // Already disabled, nothing left: nothing changes.
         tx.rollback().await?;
         return Ok(0);
@@ -494,6 +501,17 @@ pub async fn disable_user(pool: &PgPool, name: &str) -> Result<usize, CoreError>
                 .uuid(field::USER_ID, id.to_bytes())
                 .text(field::NAME, name)
                 .u64(field::REVOKED_SESSIONS, sessions.len() as u64),
+        )
+        .await;
+    }
+    if let Some(factors) = factors {
+        audit::append_protective(
+            &mut tx,
+            erasure::factors_event(
+                admin_event(EventKind::UserFactorsErased, factors_actor),
+                id,
+                &factors,
+            ),
         )
         .await;
     }
@@ -602,7 +620,8 @@ pub async fn user_roles(pool: &PgPool, name: &str) -> Result<Vec<Role>, CoreErro
 
 async fn user_id(tx: &mut Tx<'_>, name: &str) -> Result<Uuid, CoreError> {
     let id = sqlx::query_scalar!(
-        r#"SELECT id::text AS "id!" FROM app_user WHERE name = $1"#,
+        r#"SELECT id::text AS "id!" FROM app_user
+           WHERE name = $1 AND erased_at IS NULL FOR SHARE"#,
         name
     )
     .fetch_optional(&mut **tx)

@@ -166,6 +166,10 @@ pub enum Code {
     /// Core: the information notice still has blanks of the template
     /// (`[[…]]`); a warning at every start in production, never a refusal.
     NoticeBlanks,
+    /// Core: `core.retention.accounts_days` shorter than `audit_days`: the
+    /// audit chain still names an erased account until its epoch is
+    /// retired; a warning at every start, never a refusal.
+    AccountsBeforeAudit,
     /// Agent: invalid `[agent.rdp_native]` (address, name, bound, no
     /// `[agent.rdp]`).
     AgentRdpNative,
@@ -200,7 +204,7 @@ pub enum Code {
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 64] = [
+    pub const ALL: [Self; 65] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -255,6 +259,7 @@ impl Code {
         Self::RetentionUnset,
         Self::CoreNotice,
         Self::NoticeBlanks,
+        Self::AccountsBeforeAudit,
         Self::AgentRdpNative,
         Self::NativeListenUnspecified,
         Self::NativeTls12,
@@ -324,6 +329,7 @@ impl Code {
             Self::RetentionUnset => "CFG-P034",
             Self::CoreNotice => "CFG-V023",
             Self::NoticeBlanks => "CFG-W001",
+            Self::AccountsBeforeAudit => "CFG-W002",
             Self::AgentRdpNative => "CFG-V024",
             Self::NativeListenUnspecified => "CFG-P029",
             Self::NativeTls12 => "CFG-P030",

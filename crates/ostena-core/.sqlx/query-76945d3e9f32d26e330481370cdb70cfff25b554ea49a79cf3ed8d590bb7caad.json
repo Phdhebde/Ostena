@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE app_user SET name = $2, display_name = $3, directory_dn = $4, synced_at = $5,\n                    source_gone_at = CASE WHEN $6::bigint IS NULL THEN NULL\n                                          ELSE LEAST(source_gone_at, $6) END\n             WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "76945d3e9f32d26e330481370cdb70cfff25b554ea49a79cf3ed8d590bb7caad"
+}

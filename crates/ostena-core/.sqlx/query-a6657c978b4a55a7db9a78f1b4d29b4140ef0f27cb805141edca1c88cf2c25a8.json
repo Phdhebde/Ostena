@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id::text AS \"id!\", name FROM app_user\n               WHERE source = $1 AND external_id = $2 AND state = 'active' FOR UPDATE",
+  "query": "SELECT id::text AS \"id!\", name, state = 'active' AS \"active!\" FROM app_user\n               WHERE source = $1 AND external_id = $2 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -19,6 +19,12 @@
             "name": "name"
           }
         }
+      },
+      {
+        "ordinal": 2,
+        "name": "active!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -29,8 +35,9 @@
     },
     "nullable": [
       null,
-      false
+      false,
+      null
     ]
   },
-  "hash": "459c7bf47ef792a024e8b9aa1e784e0de680b62ab472dd8f57ab4ffc0b0c0303"
+  "hash": "a6657c978b4a55a7db9a78f1b4d29b4140ef0f27cb805141edca1c88cf2c25a8"
 }
