@@ -10,6 +10,9 @@
 //   OSTENA_DEMO_USER     JSON file {name, password, secret}
 //   OSTENA_DEMO_RDP      "resource=account" of the desktop
 //   OSTENA_DEMO_TYPED    file written on the target by the text typed
+//   OSTENA_DEMO_CAPTURE  1: keeps the graphics frames received, in
+//                        graphics.bin (length u32 LE, then the frame), to
+//                        study a picture drawn wrong
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -23,6 +26,7 @@ const typedFile = process.env.OSTENA_DEMO_TYPED ?? "C:\\ostena-m3-portail.txt";
 /** Letters, digits and the symbols of a US keyboard, with and without
  *  Shift, but those cmd and PowerShell would read. */
 const TYPED = "Ostena M3 {a+b} [c;d] 'e' f_g=h:i,j?k!l@m#n*o~p/q (R) 0123456789";
+const capture = process.env.OSTENA_DEMO_CAPTURE === "1";
 const m = new Measures("portal-desktop");
 
 /** Frame types (ADR-0006, v2), at byte 1 of the header. */
@@ -31,8 +35,14 @@ const GRAPHICS_PDU = 0x25;
 
 test.beforeEach(async ({ context }) => {
   await context.addInitScript(
-    ([key, graphics]) => {
-      const record = { keys: [] as number[], graphics: [] as number[], sent: 0, received: 0 };
+    ([key, graphics, keep]) => {
+      const record = {
+        keys: [] as number[],
+        graphics: [] as number[],
+        frames: [] as Uint8Array[],
+        sent: 0,
+        received: 0,
+      };
       (window as unknown as { __rdp: typeof record }).__rdp = record;
       const bytes = (data: unknown): Uint8Array | undefined =>
         data instanceof ArrayBuffer
@@ -49,6 +59,9 @@ test.beforeEach(async ({ context }) => {
             record.received += b?.length ?? 0;
             if (b?.[1] === graphics) {
               record.graphics.push(performance.now());
+              if (keep) {
+                record.frames.push(b.slice());
+              }
             }
           });
         }
@@ -60,7 +73,7 @@ test.beforeEach(async ({ context }) => {
         }
       };
     },
-    [KEY, GRAPHICS_PDU],
+    [KEY, GRAPHICS_PDU, capture] as const,
   );
 });
 
@@ -102,6 +115,21 @@ async function keyToImage(page: Page, count: number): Promise<number[]> {
   return samples.sort((a, b) => a - b);
 }
 
+/** Writes the graphics frames received so far in graphics.bin. */
+async function saveFrames(page: Page) {
+  const base64 = await page.evaluate(async () => {
+    const { frames } = (window as unknown as { __rdp: { frames: Uint8Array[] } }).__rdp;
+    const parts = frames.flatMap((f) => [new Uint8Array(new Uint32Array([f.length]).buffer), f]);
+    const reader = new FileReader();
+    const url = await new Promise<string>((resolve) => {
+      reader.onload = () => resolve(reader.result as string);
+      reader.readAsDataURL(new Blob(parts as BlobPart[]));
+    });
+    return url.slice(url.indexOf(",") + 1);
+  });
+  writeFileSync(join(output, "graphics.bin"), Buffer.from(base64, "base64"));
+}
+
 /** Where the desktop is in the window, and whether all of it is seen. */
 async function layout(page: Page) {
   return page.locator(".desktop-screen").evaluate((zone) => {
@@ -121,6 +149,12 @@ async function layout(page: Page) {
     };
   });
 }
+
+test.afterEach(async ({ page }) => {
+  if (capture) {
+    await saveFrames(page);
+  }
+});
 
 test("bureau Windows Server 2022 dans le portail", async ({ page }) => {
   const errors: string[] = [];
@@ -164,16 +198,18 @@ test("bureau Windows Server 2022 dans le portail", async ({ page }) => {
     // command line) or a command line.
     await page.waitForTimeout(4000);
     await shot(page, "12-bureau");
-    let text = await screenText(canvas);
-    for (let i = 0; i < 20 && !/number to select|C:\\|PS /i.test(text); i += 1) {
-      await page.waitForTimeout(1500);
-      text = await screenText(canvas);
-    }
-    if (/number to select|Exit to command line/i.test(text)) {
+    // Not "C:\\" alone: the title of the logon window has it too.
+    const ready = /select an option|PS C:\\/i;
+    const text = await shows(canvas, ready, 90_000);
+    if (!/PS C:\\/i.test(text)) {
       await page.keyboard.type("15");
       await page.keyboard.press("Enter");
-      await page.waitForTimeout(5000);
+      await shows(canvas, /PS C:\\/i, 60_000);
     }
+    // A cleared screen: what is read next was typed.
+    await page.keyboard.type("cls", { delay: 40 });
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(1500);
     await page.keyboard.type("hostname", { delay: 40 });
     await page.keyboard.press("Enter");
     await shows(canvas, new RegExp(resource, "i"));

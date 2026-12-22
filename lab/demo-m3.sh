@@ -135,7 +135,6 @@ EOF
   sleep 1
   $SUDO ip link del ost-m3-fw 2>/dev/null || true
   $SUDO ip link del ost-m3-n 2>/dev/null || true
-  $SUDO iptables -D FORWARD -i ost-dmz -o ost-dmz -j ACCEPT 2>/dev/null || true
   $SUDO sed -i '/# ostena-demo-m3$/d' /etc/hosts 2>/dev/null || true
   if [ -n "$AIO_NODE" ] && [ "${OSTENA_DEMO_KEEP:-0}" != 1 ]; then
     docker rm -f "$AIO_NODE" "$AIO_WS" "$AIO_TARGET" "$siem_ctr" "$fw_ctr" > /dev/null 2>&1 || true
@@ -253,9 +252,15 @@ ok "certificats signés à la cérémonie, core redémarré en production ; coll
 # --- 3. Hyperviseur et pare-feu ------------------------------------------------------
 step "Hyperviseur QEMU (console VNC VeNCrypt) et équipement réseau"
 mkdir -p "$work/hv-tls"
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=hyperviseur.exemple.lan" \
-  -keyout "$work/hv-tls/server-key.pem" -out "$work/hv-tls/server-cert.pem" 2> /dev/null
-cp "$work/hv-tls/server-cert.pem" "$work/hv-tls/ca-cert.pem"
+# A certification authority of the hypervisor and its certificate: QEMU
+# refuses a server certificate that is an authority.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=Hyperviseur" \
+  -keyout "$work/hv-ca.key" -out "$work/hv-tls/ca-cert.pem" 2> /dev/null
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=hyperviseur.exemple.lan" \
+  -keyout "$work/hv-tls/server-key.pem" -out "$work/hv.csr" 2> /dev/null
+openssl x509 -req -in "$work/hv.csr" -CA "$work/hv-tls/ca-cert.pem" -CAkey "$work/hv-ca.key" -days 2 -set_serial 1 \
+  -extfile <(printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:hyperviseur.exemple.lan\n') \
+  -out "$work/hv-tls/server-cert.pem" 2> /dev/null
 vnc_sha=$(openssl x509 -in "$work/hv-tls/server-cert.pem" -outform der | sha256sum | cut -d' ' -f1)
 accel=tcg
 [ ! -w /dev/kvm ] || accel=kvm
@@ -331,7 +336,6 @@ if [ "$windows" = 1 ]; then
   # Frames between two ports of the bridge also cross the filters when
   # Docker has loaded br_netfilter: the agent to its core, and nothing else.
   $SUDO nft insert rule inet ostena_lab forward iifname "ost-dmz" oifname "ost-dmz" ip daddr "$dmz_node" meta l4proto '{ tcp, udp }' th dport 8443 accept
-  $SUDO iptables -I FORWARD -i ost-dmz -o ost-dmz -j ACCEPT
   # The administration zone (this host) to the two native listeners, and
   # nothing else: the zone stays closed otherwise (lab.sh smoke).
   $SUDO nft insert rule inet ostena_lab output oifname "ost-dmz" ip daddr "$gw_ip" tcp dport '{ 443, 3390 }' accept
