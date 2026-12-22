@@ -1,10 +1,26 @@
-// The signed-in portal end to end (ADR-0020, PR 16): the catalogue and its
-// two-click launch, the sessions of the user, the second language, the
+// The signed-in portal end to end (ADR-0020, PR 16): the destinations and
+// their two-click launch, the sessions of the user, the second language, the
 // keyboard alone, the expiry of the session and its revocation by an
 // administrator, which cuts the open terminal. Zero request elsewhere,
 // zero CSP violation, axe in both themes and both languages.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { axe, clean, database, login, origin, sql, userFor, watch } from "./common";
+import {
+  axe,
+  clean,
+  database,
+  enter,
+  gate,
+  home,
+  login,
+  origin,
+  quit,
+  sessionOpen,
+  setTheme,
+  sql,
+  tile,
+  userFor,
+  watch,
+} from "./common";
 import { totp } from "./totp.mjs";
 
 const resource = process.env.OSTENA_E2E_SSH_RESOURCE ?? "";
@@ -46,59 +62,66 @@ test("catalogue : lancement en deux clics, puis mes sessions", async ({ page }, 
   const user = userFor(info, 7);
   await page.goto("/");
   await login(page, user);
-  // First click: the catalogue is the page after the login.
-  await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
-  // Not an administrator: no administration in the navigation.
-  await expect(page.getByRole("link", { name: "Administration" })).toHaveCount(0);
-  const row = page.getByRole("row", { name: new RegExp(`${resource}`) });
-  await expect(row).toContainText(account);
-  await expect(row).toContainText("Terminal SSH");
+  // First click: the destinations are the page after the login.
+  await expect(home(page)).toBeVisible();
+  await expect(tile(page, resource)).toContainText("Terminal");
   await axe(page);
 
-  // The filter is applied by the core.
-  await page.getByLabel("Filtrer").fill("absente");
-  await page.getByRole("button", { name: "Chercher" }).click();
-  await expect(page.getByText("Aucun accès ne correspond au filtre.")).toBeVisible();
-  await page.getByLabel("Filtrer").fill(`${account}@${resource}`);
-  await page.getByRole("button", { name: "Chercher" }).click();
-  await expect(page.getByText("1 compte(s) affiché(s).")).toBeVisible();
+  // The technical name and the native clients are in the details.
+  await page.getByRole("button", { name: `Détails de ${resource}, ${account}@${resource}` }).click();
+  const details = page.getByRole("dialog", { name: resource });
+  await expect(details.getByText(`${account}@${resource}`).first()).toBeVisible();
+  await expect(details.getByRole("button", { name: "Ouvrir le terminal" })).toBeVisible();
+  await axe(page);
+  await page.keyboard.press("Escape");
+  await expect(details).toHaveCount(0);
+
+  // The search narrows the tiles, by name or by technical name.
+  const search = page.getByLabel("Chercher une destination");
+  await search.fill("absente");
+  await expect(page.getByText("Rien à ce nom.")).toBeVisible();
+  await search.fill(`${account}@${resource}`);
+  await expect(page.getByText("1 destination(s) trouvée(s).")).toBeAttached();
+  await search.fill("");
+
+  // Not an administrator: no administration in the account.
+  await page.getByRole("link", { name: /^Compte de / }).click();
+  await expect(page.getByRole("link", { name: /Autoriser un ordinateur/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Administration/ })).toHaveCount(0);
 
   // The dark theme, chosen in the portal, applies at once.
-  await page.getByLabel("Thème").selectOption("dark");
+  await page.getByRole("radio", { name: "Sombre" }).check();
   expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe("dark");
-  expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe("rgb(21, 16, 18)");
+  expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe("rgb(21, 13, 16)");
   await axe(page);
 
   // Second click: the terminal.
-  await expect(page.getByText("Client de session prêt (protocole ostena-frame v2).")).toBeVisible();
-  await page.getByRole("button", { name: `Ouvrir un terminal SSH sur ${account}@${resource}` }).click();
-  await expect(page.getByRole("status")).toContainText("Session ouverte", { timeout: 10_000 });
+  await page.getByRole("link", { name: "Accueil", exact: true }).click();
+  await axe(page);
+  await enter(page, resource);
+  await sessionOpen(page);
   await page.keyboard.type("echo catalogue-$((40+2))");
   await page.keyboard.press("Enter");
   await expect.poll(async () => screen(page)).toContain("catalogue-42");
-  await page.getByRole("button", { name: "Fermer la session" }).click();
-  await expect(page.getByRole("status")).toContainText("La session est terminée.");
-  await page.getByRole("button", { name: "Retour" }).click();
-  await expect(page.getByRole("heading", { name: "Catalogue" })).toBeFocused();
+  await quit(page, resource);
 
   // My sessions: the one just closed, from the portal, recorded.
-  await page.getByRole("link", { name: "Mes sessions" }).click();
-  await expect(page.getByRole("heading", { name: "Mes sessions" })).toBeFocused();
-  const session = page.getByRole("row", { name: new RegExp(`${account}@${resource}`) }).first();
-  await expect(session).toContainText("Portail");
+  await page.getByRole("link", { name: "Historique" }).click();
+  await expect(page.getByRole("heading", { name: "Vos derniers passages" })).toBeFocused();
+  const session = page.locator("li.line").filter({ hasText: `${account}@${resource}` }).first();
   await expect
     .poll(async () => {
       await page.getByRole("button", { name: "Actualiser" }).click();
       return (await session.textContent()) ?? "";
     })
-    .toMatch(/Fermée le .* : terminée.*Scellé/);
+    .toMatch(/Terminal\..*Enregistrement scellé/s);
   await axe(page);
 
   // The transcript, replayed in a terminal that only shows (ADR-0016):
   // the output of the command typed above, then the end of the replay.
-  await session.getByRole("button", { name: `Rejouer la session ${account}@${resource}` }).click();
-  await expect(page.getByRole("heading", { name: /Rejeu/ })).toBeVisible();
-  const replayed = page.getByRole("region", { name: `Terminal enregistré de la session ${account}@${resource}` });
+  await session.getByRole("button", { name: `Revoir ${resource}, ${account}@${resource}` }).click();
+  await expect(page.getByRole("heading", { name: `Enregistrement de ${resource}` })).toBeVisible();
+  const replayed = page.getByRole("region", { name: `Terminal enregistré de ${account}@${resource}` });
   await expect(replayed).toBeVisible();
   await page.getByLabel("Vitesse").selectOption("8");
   await expect.poll(async () => (await replayed.locator(".xterm-rows").textContent()) ?? "").toContain("catalogue-42");
@@ -108,9 +131,9 @@ test("catalogue : lancement en deux clics, puis mes sessions", async ({ page }, 
   await page.keyboard.type("rien");
   await expect(replayed.locator(".xterm-rows")).not.toContainText("rien");
   await axe(page);
-  await page.getByRole("button", { name: "Retour aux sessions" }).click();
-  await expect(page.getByRole("heading", { name: "Mes sessions" })).toBeVisible();
-  await page.getByLabel("Thème").selectOption("system");
+  await page.getByRole("button", { name: "Revenir à la liste" }).click();
+  await expect(page.getByRole("heading", { name: "Vos derniers passages" })).toBeVisible();
+  await setTheme(page, "Auto");
   await clean(page);
 });
 
@@ -121,69 +144,73 @@ test("audit : rejeu de la session d'un autre utilisateur avec un motif", async (
   const auditor = userFor(info, 19);
   await page.goto("/");
   await login(page, auditor);
-  await page.getByRole("link", { name: "Sessions (audit)" }).click();
-  await expect(page.getByRole("heading", { name: "Sessions de tous les utilisateurs" })).toBeFocused();
-  await page.getByLabel("Utilisateur, compte ou ressource").fill(owner);
+  await page.getByRole("link", { name: /^Compte de / }).click();
+  await page.getByRole("link", { name: /^Audit/ }).click();
+  await expect(page.getByRole("heading", { name: "Toutes les sessions" })).toBeFocused();
+  await page.getByLabel("Personne, compte ou machine").fill(owner);
   await page.getByRole("button", { name: "Chercher" }).click();
-  const row = page.getByRole("row", { name: new RegExp(`${account}@${resource}`) }).first();
+  const row = page.locator("li.line").filter({ hasText: `${account}@${resource}` }).first();
   await expect(row).toContainText(owner);
-  await expect(row).toContainText("Scellé");
+  await expect(row).toContainText("Enregistrement scellé");
   await axe(page);
 
   // A reason is asked first; too short, it cannot be sent.
-  await row.getByRole("button", { name: `Rejouer la session ${account}@${resource}` }).click();
-  const reason = page.getByLabel("Motif", { exact: true });
+  await row.getByRole("button", { name: `Revoir ${resource}, ${account}@${resource}` }).click();
+  const reason = page.getByLabel("Raison", { exact: true });
   await expect(reason).toBeFocused();
-  const confirm = page.getByRole("button", { name: "Rejouer avec ce motif" });
+  const confirm = page.getByRole("button", { name: "Revoir avec cette raison" });
   await reason.fill("court");
   await expect(confirm).toBeDisabled();
   await axe(page);
   await reason.fill("Contrôle E2E de la demande INC-4211");
   await confirm.click();
-  const replayed = page.getByRole("region", { name: `Terminal enregistré de la session ${account}@${resource}` });
+  const replayed = page.getByRole("region", { name: `Terminal enregistré de ${account}@${resource}` });
   await page.getByLabel("Vitesse").selectOption("8");
   await expect.poll(async () => (await replayed.locator(".xterm-rows").textContent()) ?? "").toContain("catalogue-42");
-  await page.getByRole("button", { name: "Retour aux sessions" }).click();
-  await expect(page.getByRole("heading", { name: "Sessions de tous les utilisateurs" })).toBeVisible();
+  await page.getByRole("button", { name: "Revenir à la liste" }).click();
+  await expect(page.getByRole("heading", { name: "Toutes les sessions" })).toBeVisible();
   await clean(page);
 });
 
 test("seconde langue : anglais choisi, retenu, et accessible", async ({ page }, info) => {
   const user = userFor(info, 6);
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Connexion au bastion" })).toBeVisible();
+  await expect(gate(page)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.lang)).toBe("fr");
   await page.getByLabel("Langue").selectOption("en");
-  await expect(page.getByRole("heading", { name: "Sign in to the bastion" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Hello", exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.lang)).toBe("en");
   // Kept, and applied before the first paint.
   await page.reload();
-  await expect(page.getByRole("heading", { name: "Sign in to the bastion" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Hello", exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.lang)).toBe("en");
   await axe(page);
 
   // A refusal, in English, with its code.
   await page.getByLabel("Username").fill(user.name);
   await page.getByLabel("Password").fill("not the password");
-  await page.getByLabel("One-time code").fill("000000");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByLabel("Six-digit code").fill("000000");
+  await page.getByRole("button", { name: "Enter", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("Wrong username, password or one-time code. (AUTH-E001)");
 
   await page.getByLabel("Password").fill(user.password);
-  await page.getByLabel("One-time code").fill(totp(user.secret, 1));
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
-  await expect(page.getByText("No authorised access.")).toBeVisible();
-  for (const scheme of ["light", "dark"] as const) {
-    await page.getByLabel("Theme").selectOption(scheme);
+  await page.getByLabel("Six-digit code").fill(totp(user.secret, 1));
+  await page.getByRole("button", { name: "Enter", exact: true }).click();
+  await expect(home(page)).toBeVisible();
+  await expect(page.getByText("No access is open to you yet.")).toBeVisible();
+  await axe(page);
+  await page.getByRole("link", { name: /^Account of / }).click();
+  for (const scheme of ["Light", "Dark"]) {
+    await page.getByRole("radio", { name: scheme }).check();
     await axe(page);
   }
-  await page.getByRole("link", { name: "My sessions" }).click();
-  await expect(page.getByRole("heading", { name: "My sessions" })).toBeFocused();
+  await page.getByRole("link", { name: "History" }).click();
+  await expect(page.getByRole("heading", { name: "Your last visits" })).toBeFocused();
   await expect(page.getByText("No session.")).toBeVisible();
   await axe(page);
+  await page.getByRole("link", { name: /^Account of / }).click();
   await page.getByRole("button", { name: "Sign out" }).click();
-  await expect(page.getByRole("heading", { name: "Sign in to the bastion" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Hello", exact: true })).toBeVisible();
   await page.getByLabel("Theme").selectOption("system");
   await page.getByLabel("Language").selectOption("fr");
   // The refused login (401) is reported by the browser in the console.
@@ -206,34 +233,36 @@ test("clavier seul : connexion, catalogue, terminal et navigation", async ({ pag
   await expect(page.getByLabel("Mot de passe")).toBeFocused();
   await page.keyboard.type(user.password);
   await page.keyboard.press("Tab");
-  await expect(page.getByLabel("Code à usage unique")).toBeFocused();
+  await expect(page.getByLabel("Code à six chiffres")).toBeFocused();
   await page.keyboard.type(totp(user.secret, 1));
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
-  await expect(page.getByText("Client de session prêt (protocole ostena-frame v2).")).toBeVisible();
+  await expect(home(page)).toBeVisible();
 
-  const open = page.getByRole("button", { name: `Ouvrir un terminal SSH sur ${account}@${resource}` });
+  const open = tile(page, resource).locator("[data-go]");
   await tabTo(page, open);
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("status")).toContainText("Session ouverte", { timeout: 10_000 });
+  await sessionOpen(page);
   await page.keyboard.type("echo clavier-$((40+2))");
   await page.keyboard.press("Enter");
   await expect.poll(async () => screen(page)).toContain("clavier-42");
   // The terminal takes Tab: the documented shortcut gives the focus back.
   await page.keyboard.press("Control+Alt+Shift+F12");
-  await expect(page.getByRole("button", { name: "Fermer la session" })).toBeFocused();
+  await expect(page.getByRole("button", { name: `${resource}, enregistré. Options de la session` })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: `Quitter ${resource}` })).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("button", { name: "Retour" })).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("heading", { name: "Catalogue" })).toBeFocused();
+  await expect(home(page)).toBeFocused();
 
   // The navigation, then the logout, both in the header before the content.
-  await tabTo(page, page.getByRole("link", { name: "Mes sessions" }), 20, "Shift+Tab");
+  await tabTo(page, page.getByRole("link", { name: "Historique" }), 20, "Shift+Tab");
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("heading", { name: "Mes sessions" })).toBeFocused();
-  await tabTo(page, page.getByRole("button", { name: "Se déconnecter" }), 20, "Shift+Tab");
+  await expect(page.getByRole("heading", { name: "Vos derniers passages" })).toBeFocused();
+  await tabTo(page, page.getByRole("link", { name: /^Compte de / }), 20, "Shift+Tab");
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("heading", { name: "Connexion au bastion" })).toBeVisible();
+  await expect(page.locator("#titre-account")).toBeFocused();
+  await tabTo(page, page.getByRole("button", { name: "Se déconnecter" }));
+  await page.keyboard.press("Enter");
+  await expect(gate(page)).toBeVisible();
   await clean(page);
 });
 
@@ -242,7 +271,7 @@ test("expiration : la session inactive renvoie à la connexion, qui le dit", asy
   const user = userFor(info, 9);
   await page.goto("/");
   await login(page, user);
-  await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
+  await expect(home(page)).toBeVisible();
   // An hour without activity, for the core: beyond the idle delay.
   const id = await loginSession(page);
   if (!/^[0-9a-f-]{36}$/.test(id)) {
@@ -250,8 +279,8 @@ test("expiration : la session inactive renvoie à la connexion, qui le dit", asy
   }
   sql(`UPDATE web_session SET authenticated_at = authenticated_at - 3600,
          last_activity_at = authenticated_at - 3600 WHERE login_session_id = '${id}'`);
-  await page.getByRole("link", { name: "Mes sessions" }).click();
-  await expect(page.getByRole("heading", { name: "Connexion au bastion" })).toBeVisible();
+  await page.getByRole("link", { name: "Historique" }).click();
+  await expect(gate(page)).toBeVisible();
   await expect(page.getByRole("alert")).toContainText(
     "Votre session a expiré ou a été révoquée. Reconnectez-vous. (WEB-E001)",
   );
@@ -266,10 +295,10 @@ test("révocation par un administrateur : le terminal ouvert est coupé", async 
   const user = userFor(info, 10);
   await page.goto("/");
   await login(page, user);
-  await expect(page.getByText("Client de session prêt (protocole ostena-frame v2).")).toBeVisible();
+  await expect(home(page)).toBeVisible();
   const id = await loginSession(page);
-  await page.getByRole("button", { name: `Ouvrir un terminal SSH sur ${account}@${resource}` }).click();
-  await expect(page.getByRole("status")).toContainText("Session ouverte", { timeout: 10_000 });
+  await enter(page, resource);
+  await sessionOpen(page);
 
   // The administrator, in a browser of their own, revokes the login session.
   const admin = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: "fr-FR" });
@@ -277,7 +306,7 @@ test("révocation par un administrateur : le terminal ouvert est coupé", async 
   await watch(admin, adminPage);
   await adminPage.goto("/");
   await login(adminPage, userFor(info, 11));
-  await expect(adminPage.getByRole("heading", { name: "Catalogue" })).toBeVisible();
+  await expect(home(adminPage)).toBeVisible();
   const status = await adminPage.evaluate(async (session) => {
     const response = await fetch(`/api/v1/login-sessions/${session}`, {
       method: "DELETE",
@@ -290,11 +319,8 @@ test("révocation par un administrateur : le terminal ouvert est coupé", async 
   await clean(adminPage);
   await admin.close();
 
-  // The terminal is cut, then the portal goes back to its login page.
-  await expect(page.getByRole("button", { name: "Retour" })).toBeFocused({ timeout: 10_000 });
-  await axe(page, [".terminal-screen"]);
-  await page.getByRole("button", { name: "Retour" }).click();
-  await expect(page.getByRole("heading", { name: "Connexion au bastion" })).toBeVisible();
+  // The terminal is cut, and the portal goes back to its login page.
+  await expect(gate(page)).toBeVisible();
   await expect(page.getByRole("alert")).toContainText("(WEB-E001)");
   // The session check after the cut (401) is reported in the console.
   await clean(page, [/401/]);

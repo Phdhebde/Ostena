@@ -742,7 +742,7 @@ impl Default for Options {
 }
 
 /// Result of a verification.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     /// Records read.
     pub records: u64,

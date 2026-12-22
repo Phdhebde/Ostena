@@ -1229,6 +1229,7 @@ async fn run<B: WebBackend>(
         | Handler::AdminAddResource
         | Handler::AdminAddAccount
         | Handler::AdminAddAccountGroup
+        | Handler::AdminDisplayName
         | Handler::AdminAddMember
         | Handler::AdminRemoveMember => portal_view(route.handler, &c, body).await,
         Handler::Recording => recording(&c).await,
@@ -1534,13 +1535,16 @@ async fn change_inventory<B: WebBackend>(
     body: &[u8],
 ) -> Result<Response<Full<Bytes>>, WebError> {
     use ostena_common::api::portal::{
-        AccountGroupMember, NewAccountGroup, NewResource, parse_account,
+        AccountGroupMember, NewAccountGroup, NewResource, ResourceDisplayName, parse_account,
     };
     use session::InventoryChange;
     let bad = |e: WireError| WebError::body(&e);
     let change = match handler {
         Handler::AdminAddResource => {
             InventoryChange::Resource(Box::new(NewResource::parse(body).map_err(bad)?))
+        }
+        Handler::AdminDisplayName => {
+            InventoryChange::DisplayName(ResourceDisplayName::parse(body).map_err(bad)?)
         }
         Handler::AdminAddAccount => InventoryChange::Account(parse_account(body).map_err(bad)?),
         Handler::AdminAddAccountGroup => {

@@ -7,22 +7,9 @@
 import "@xterm/xterm/css/xterm.css";
 import "./terminal.css";
 import { Terminal } from "@xterm/xterm";
-import type { ITheme } from "@xterm/xterm";
 import type { CastScreen } from "./cast-player.ts";
 import { withConstructableStyles } from "./constructable";
 import themes from "./terminal-theme.json";
-
-function dark(): boolean {
-  const forced = document.documentElement.dataset["theme"];
-  if (forced === "dark" || forced === "light") {
-    return forced === "dark";
-  }
-  return window.matchMedia("(prefers-color-scheme: dark)").matches;
-}
-
-function theme(): ITheme {
-  return dark() ? themes.dark : themes.light;
-}
 
 /** A replay terminal in the page. */
 export interface ReplayTerminal extends CastScreen {
@@ -38,7 +25,7 @@ export async function openReplayTerminal(
   const term = new Terminal({
     fontFamily: '"JetBrains Mono", ui-monospace, monospace',
     fontSize: 15,
-    theme: theme(),
+    theme: themes.session,
     cursorBlink: false,
     disableStdin: true,
     scrollback: 5000,
@@ -46,20 +33,10 @@ export async function openReplayTerminal(
     allowProposedApi: false,
   });
   withConstructableStyles(() => term.open(element));
-  const schemes = window.matchMedia("(prefers-color-scheme: dark)");
-  const retheme = () => {
-    term.options.theme = theme();
-  };
-  schemes.addEventListener("change", retheme);
-  window.addEventListener("ostena-theme", retheme);
   return {
     write: (data) => term.write(data),
     resize: (cols, rows) => term.resize(cols, rows),
     reset: () => term.reset(),
-    dispose: () => {
-      schemes.removeEventListener("change", retheme);
-      window.removeEventListener("ostena-theme", retheme);
-      term.dispose();
-    },
+    dispose: () => term.dispose(),
   };
 }

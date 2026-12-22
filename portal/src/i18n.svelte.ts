@@ -10,7 +10,6 @@ export type { Key };
 export type Lang = "fr" | "en";
 export const LANGS: readonly Lang[] = ["fr", "en"];
 
-const CATALOGUES: Record<Lang, Record<Key, string>> = { fr, en };
 const STORED = "ostena.lang";
 
 function initial(): Lang {
@@ -53,9 +52,12 @@ export function setLang(next: Lang) {
   }
 }
 
+/** French punctuation stays with its word: its space does not break. */
+const unbroken = (text: string) => text.replace(/ (?=[?!:;»])|(?<=«) /g, "\u00a0");
+
 /** The text of `key` in the current language, `{name}` replaced. */
 export function t(key: Key, params: Record<string, string | number> = {}): string {
-  const text = CATALOGUES[state.lang][key];
+  const text = state.lang === "fr" ? unbroken(fr[key]) : en[key];
   return text.replace(/\{([a-z]+)\}/g, (whole, name: string) =>
     name in params ? String(params[name]) : whole,
   );
@@ -73,10 +75,60 @@ export function endingMessage(reason: number): string {
   return key in fr ? t(key as Key) : t("ending.1");
 }
 
-/** A Unix time as a date and time of the current language. */
-export function formatDate(unix: number): string {
-  return new Intl.DateTimeFormat(state.lang === "fr" ? "fr-FR" : "en-GB", {
-    dateStyle: "short",
-    timeStyle: "short",
-  }).format(new Date(unix * 1000));
+const locale = () => (state.lang === "fr" ? "fr-FR" : "en-GB");
+const dayOf = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+
+/** The days between now and `unix`: 0 today, 1 tomorrow, -1 yesterday. */
+export function daysFromToday(unix: number): number {
+  return Math.round((dayOf(new Date(unix * 1000)) - dayOf(new Date())) / 86_400_000);
+}
+
+/** The time of a Unix time, hours and minutes. */
+export function formatTime(unix: number): string {
+  return new Intl.DateTimeFormat(locale(), { hour: "2-digit", minute: "2-digit" }).format(new Date(unix * 1000));
+}
+
+/** The day of a Unix time, in words. */
+export function formatDay(unix: number): string {
+  const days = daysFromToday(unix);
+  if (days === 0 || days === -1) {
+    return t(days === 0 ? "day.today" : "day.yesterday");
+  }
+  return new Intl.DateTimeFormat(locale(), { weekday: "long", day: "numeric", month: "long" }).format(
+    new Date(unix * 1000),
+  );
+}
+
+/** When something happens, as short as the day allows. */
+export function formatWhen(unix: number): string {
+  const days = daysFromToday(unix);
+  const time = formatTime(unix);
+  if (days === 0) {
+    return t("when.today", { time });
+  }
+  if (days === 1) {
+    return t("when.tomorrow", { time });
+  }
+  if (days === -1) {
+    return t("when.yesterday", { time });
+  }
+  const day = new Intl.DateTimeFormat(locale(), { day: "numeric", month: "long" }).format(new Date(unix * 1000));
+  return t("when.date", { day, time });
+}
+
+/** A length of time, in hours and minutes (at least one minute). */
+export function formatDuration(secs: number): string {
+  const minutes = Math.max(1, Math.round(secs / 60));
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (hours === 0) {
+    return t("duration.minutes", { count: rest });
+  }
+  return rest === 0 ? t("duration.hours", { count: hours }) : t("duration.both", { hours, minutes: rest });
+}
+
+/** The text of `key` around `{target}`, which the page shows apart. */
+export function around(key: Key, params: Record<string, string | number> = {}): [string, string] {
+  const [before = "", after = ""] = t(key, params).split("{target}");
+  return [before, after];
 }

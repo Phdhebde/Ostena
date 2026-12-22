@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id::text AS \"id!\", r.name, r.host, r.port, g.name AS \"group!\",\n                  r.ssh_host_p256_public IS NOT NULL AS \"pinned!\",\n                  r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,\n                  r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,\n                  r.web_auth, r.web_auth_params,\n                  r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,\n                  r.vnc_legacy, r.vnc_credentials,\n                  coalesce(array_agg(a.name ORDER BY a.name)\n                           FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),\n                           '{}') AS \"accounts!\"\n           FROM resource r JOIN gateway_group g ON g.id = r.gateway_group\n           LEFT JOIN target_account a ON a.resource_id = r.id\n           WHERE r.disabled_at IS NULL\n           GROUP BY r.id, g.name ORDER BY r.name",
+  "query": "SELECT r.id::text AS \"id!\", r.name, r.host, r.port, g.name AS \"group!\",\n                  r.ssh_host_p256_public IS NOT NULL AS \"pinned!\",\n                  r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,\n                  r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,\n                  r.web_auth, r.web_auth_params,\n                  r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,\n                  r.vnc_legacy, r.vnc_credentials, r.display_name,\n                  coalesce(array_agg(a.name ORDER BY a.name)\n                           FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),\n                           '{}') AS \"accounts!\"\n           FROM resource r JOIN gateway_group g ON g.id = r.gateway_group\n           LEFT JOIN target_account a ON a.resource_id = r.id\n           WHERE r.disabled_at IS NULL\n           GROUP BY r.id, g.name ORDER BY r.name",
   "describe": {
     "columns": [
       {
@@ -248,6 +248,17 @@
       },
       {
         "ordinal": 23,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 24,
         "name": "accounts!",
         "type_info": "TextArray",
         "origin": "Expression"
@@ -280,8 +291,9 @@
       true,
       false,
       true,
+      true,
       null
     ]
   },
-  "hash": "eb31bbc2112b873bdfd2d503fa8bc5873ad0971dd441d430313b775d9e07b036"
+  "hash": "76df50beab4e674c8abb92a80839bfcb7aa5557753f2ca9ef8946e845d4f68ff"
 }

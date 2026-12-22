@@ -220,11 +220,21 @@ impl SamlProvider {
         format!("{origin}{ACS_PATH}")
     }
 
-    fn rules<'a>(&'a self, sp_entity_id: &'a str, acs_url: &'a str) -> Rules<'a> {
+    /// The single logout service under `origin`.
+    pub fn slo_url(origin: &str) -> String {
+        format!("{origin}{SLO_PATH}")
+    }
+
+    fn rules<'a>(
+        &'a self,
+        sp_entity_id: &'a str,
+        (acs_url, slo_url): (&'a str, &'a str),
+    ) -> Rules<'a> {
         Rules {
             idp_entity_id: &self.idp_entity_id,
             sp_entity_id,
             acs_url,
+            slo_url,
             keys: &self.keys,
             algorithms: &self.algorithms,
             skew_secs: self.skew,
@@ -282,8 +292,12 @@ impl SamlProvider {
         expected: Option<&str>,
         now: u64,
     ) -> Result<Assertion, SsoError> {
-        let (sp, acs) = (self.sp_entity_id(origin), Self::acs_url(origin));
-        let assertion = saml::validate_response(response, &self.rules(&sp, &acs), now)
+        let (sp, acs, slo) = (
+            self.sp_entity_id(origin),
+            Self::acs_url(origin),
+            Self::slo_url(origin),
+        );
+        let assertion = saml::validate_response(response, &self.rules(&sp, (&acs, &slo)), now)
             .map_err(|e| saml_error(&e))?;
         match (assertion.in_response_to.as_deref(), expected) {
             (Some(answered), Some(expected)) if answered == expected => Ok(assertion),
@@ -356,8 +370,12 @@ impl SamlProvider {
         origin: &str,
         now: u64,
     ) -> Result<LogoutRequest, SsoError> {
-        let (sp, acs) = (self.sp_entity_id(origin), Self::acs_url(origin));
-        saml::validate_logout_request(request, &self.rules(&sp, &acs), now)
+        let (sp, acs, slo) = (
+            self.sp_entity_id(origin),
+            Self::acs_url(origin),
+            Self::slo_url(origin),
+        );
+        saml::validate_logout_request(request, &self.rules(&sp, (&acs, &slo)), now)
             .map_err(|e| saml_error(&e))
     }
 

@@ -1,0 +1,51 @@
+#!/bin/sh
+# postinst of ostena-core (ADR-0032). Idempotent: dpkg may run `configure`
+# again. The core is configured by the administrator
+# (docs/guide-installation.md), never by this script.
+set -e
+
+CONFIG=/etc/ostena/core.toml
+UNIT=ostena-core.service
+
+case "$1" in
+configure)
+    # Two system accounts (ADR-0011): the service, which only takes the
+    # role ostena_app, and the migrations, which alone take ostena_owner.
+    # Distinct from the account of the agent (ostena), so that a core and an
+    # agent on one node share neither files nor database access.
+    for account in ostena_core ostena_admin; do
+        if ! getent passwd "$account" >/dev/null; then
+            useradd --system --user-group --no-create-home --home-dir /nonexistent \
+                --shell /usr/sbin/nologin "$account"
+        fi
+    done
+    install -d -m 0755 /etc/ostena /etc/ostena/ca
+    # Encrypted credentials, read by systemd (root) only.
+    install -d -m 0700 /etc/ostena/credentials
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload || true
+    fi
+    if [ -n "$2" ] && [ -f "$CONFIG" ] && [ -d /run/systemd/system ] \
+        && systemctl is-enabled --quiet "$UNIT" 2>/dev/null; then
+        # Upgrade of a configured core: the prerm stopped it; the schema
+        # follows the new binary (the core never migrates itself), then the
+        # service starts again.
+        runuser -u ostena_admin -- /usr/bin/ostena core migrate --config "$CONFIG"
+        systemctl start "$UNIT"
+    elif [ ! -f "$CONFIG" ]; then
+        cat <<'TXT'
+ostena-core : le core n'est pas encore configuré. Voir le guide d'installation
+(docs/guide-installation.md) ; exemple de configuration :
+/usr/share/ostena/core.toml.example.
+TXT
+    fi
+    ;;
+abort-upgrade | abort-remove | abort-deconfigure)
+    ;;
+*)
+    echo "postinst called with unknown argument '$1'" >&2
+    exit 1
+    ;;
+esac
+
+exit 0

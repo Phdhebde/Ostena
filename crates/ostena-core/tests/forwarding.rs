@@ -11,12 +11,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{TestDb, block_on};
+use ostena_audit::siem::check::{Received, check};
 use ostena_audit::siem::{FrameDecoder, parse_message};
-use ostena_audit::{ActorKind, Event, EventKind, Outcome, Record, Value, field};
-use ostena_core::audit;
+use ostena_audit::{
+    ActorKind, Event, EventKind, Head, Options, Outcome, Record, TrustedKeys, Value, field,
+    unix_now_ms,
+};
+use ostena_core::audit::{self, Cadence, HeadSigner, ManualClock};
 use ostena_core::cache::AgentCache;
 use ostena_core::forwarding::Forwarder;
 use ostena_core::store::PgStore;
+use ostena_crypto::p256::SigningKey;
 use ostena_crypto::tls::ServerName;
 use ostena_crypto::tls::syslog::syslog_client_config;
 use ostena_crypto::tls::syslog::testing::collector_config;
@@ -100,6 +105,11 @@ async fn append(pool: &PgPool, n: u64) {
     tx.commit().await.unwrap();
 }
 
+/// Whether a received message carries a head.
+fn is_head(message: &str) -> bool {
+    parse_message(message.as_bytes()).unwrap().msg_id == "head"
+}
+
 /// The seq of a received message, read from its OCSF `metadata.sequence`.
 fn sequence(message: &str) -> u64 {
     let parsed = parse_message(message.as_bytes()).unwrap();
@@ -123,6 +133,9 @@ async fn until(rx: &mut mpsc::UnboundedReceiver<String>, seq: u64) -> Vec<u64> {
     let mut seqs = Vec::new();
     let received = tokio::time::timeout(Duration::from_secs(20), async {
         while let Some(message) = rx.recv().await {
+            if is_head(&message) {
+                continue;
+            }
             let s = sequence(&message);
             seqs.push(s);
             if s == seq {
@@ -278,6 +291,147 @@ fn an_untrusted_collector_is_refused_and_recorded_once() {
         );
         task.abort();
         server.abort();
+        drop(store);
+        db.drop_database().await;
+    });
+}
+
+/// The head carried by a received message.
+fn head_of(message: &str) -> Head {
+    let json = std::str::from_utf8(parse_message(message.as_bytes()).unwrap().msg).unwrap();
+    let start = json.find("ostena-audit-head-v1:").unwrap();
+    Head::from_text(&json[start..start + 21 + 364]).unwrap()
+}
+
+/// Receives messages until the head `head_no` arrives; every message.
+async fn until_head(rx: &mut mpsc::UnboundedReceiver<String>, head_no: u64) -> Vec<String> {
+    let mut all = Vec::new();
+    let received = tokio::time::timeout(Duration::from_secs(20), async {
+        while let Some(message) = rx.recv().await {
+            let done = is_head(&message) && head_of(&message).head_no() == head_no;
+            all.push(message);
+            if done {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(received.is_ok(), "tête n° {head_no} non reçue");
+    all
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "one scenario, step by step")]
+fn heads_follow_their_records_and_the_copy_is_proved_against_an_export() {
+    block_on(async {
+        let Some(db) =
+            TestDb::create("heads_follow_their_records_and_the_copy_is_proved_against_an_export")
+                .await
+        else {
+            return;
+        };
+        db.migrate().await;
+        let store = PgStore::new(db.pool().await, Arc::new(AgentCache::default()));
+        let pool = store.pool().clone();
+        audit::ensure_genesis(&pool).await.unwrap();
+        let writer = tokio::spawn(audit::run_writer(pool.clone(), store.recorder()));
+        let key = Arc::new(SigningKey::generate().unwrap().0);
+        let mut keys = TrustedKeys::new();
+        keys.insert(key.verifying_key()).unwrap();
+        let clock = Arc::new(ManualClock::new(unix_now_ms()));
+        let signer = HeadSigner::new(
+            pool.clone(),
+            key,
+            Cadence {
+                head_interval: Duration::from_secs(10),
+                heartbeat_secs: 60,
+                max_records: 1000,
+            },
+            clock.clone(),
+            store.recorder(),
+        );
+        for n in 0..3 {
+            append(&pool, n).await;
+        }
+        let first = signer.sign_now().await.unwrap().unwrap();
+
+        let ca = TargetCa::new("siem ca").unwrap();
+        let (port, mut rx, server) = collector(&ca).await;
+        let task = forwarder(port, &ca).spawn(pool.clone(), store.recorder());
+        let mut received = until_head(&mut rx, first.head_no()).await;
+        // The head comes after the records it covers.
+        let seqs: Vec<u64> = received
+            .iter()
+            .filter(|m| !is_head(m))
+            .map(|m| sequence(m))
+            .collect();
+        assert_eq!(seqs, (1..=first.record_seq()).collect::<Vec<_>>());
+
+        for n in 3..6 {
+            append(&pool, n).await;
+        }
+        clock.advance(Duration::from_secs(2));
+        let second = signer.sign_now().await.unwrap().unwrap();
+        received.extend(until_head(&mut rx, second.head_no()).await);
+
+        // After a reconnection, the last head covering the position goes
+        // again, then the following ones.
+        task.abort();
+        server.abort();
+        drop(rx);
+        let (port2, mut rx2, server2) = collector(&ca).await;
+        let again = Forwarder::new(
+            format!("siem.test:{port}"),
+            "127.0.0.1".into(),
+            port2,
+            ServerName::try_from("siem.test").unwrap(),
+            syslog_client_config(&[ca.anchor()], None).unwrap(),
+            "core-test".into(),
+        );
+        let position = again.position(&pool).await.unwrap();
+        let task2 = again.spawn(pool.clone(), store.recorder());
+        append(&pool, 6).await;
+        clock.advance(Duration::from_secs(2));
+        let third = signer.sign_now().await.unwrap().unwrap();
+        let resumed = until_head(&mut rx2, third.head_no()).await;
+        let heads: Vec<u64> = resumed
+            .iter()
+            .filter(|m| is_head(m))
+            .map(|m| head_of(m).head_no())
+            .collect();
+        let expected_first = if position >= second.record_seq() {
+            second.head_no()
+        } else if position >= first.record_seq() {
+            first.head_no()
+        } else {
+            1
+        };
+        assert_eq!(heads.first(), Some(&expected_first), "{heads:?}");
+        assert_eq!(heads.last(), Some(&third.head_no()));
+        received.extend(resumed);
+        task2.abort();
+        server2.abort();
+
+        // What the collector received, against an export of the chain.
+        let (export, _) = audit::export(&pool, Vec::new(), None).await.unwrap();
+        let mut copy = Received::new(keys.clone());
+        for message in &received {
+            copy.push(message.as_bytes());
+        }
+        let report = check(copy, export.as_slice(), Options::default(), None).unwrap();
+        assert_eq!(report.errors, 0, "{:?}", report.findings);
+        assert_eq!(report.export.errors, 0, "{:?}", report.export.findings);
+        assert_eq!(report.covered_seq, Some(third.record_seq()));
+        assert!(report.matched >= third.record_seq());
+
+        // A record missing from the copy is found.
+        let mut copy = Received::new(keys);
+        for message in received.iter().filter(|m| is_head(m) || sequence(m) != 2) {
+            copy.push(message.as_bytes());
+        }
+        let report = check(copy, export.as_slice(), Options::default(), None).unwrap();
+        assert!(report.has("AUD-E024"), "{:?}", report.findings);
+        drop(writer);
         drop(store);
         db.drop_database().await;
     });

@@ -440,8 +440,10 @@ fn idle_and_moved_sessions_are_revoked() {
 
         // A background request does not push the idle deadline back.
         let (quiet, info) = f.login("alice", "127.0.0.1").await;
+        // Read once: the clock may pass to the next second meanwhile.
+        let since = now() - 600;
         sqlx::query("UPDATE web_session SET authenticated_at = $1, last_activity_at = $1 WHERE cookie_sha256 = $2")
-            .bind(i64::try_from(now() - 600).unwrap())
+            .bind(i64::try_from(since).unwrap())
             .bind(digest_of(&quiet))
             .execute(&f.pool)
             .await
@@ -452,7 +454,7 @@ fn idle_and_moved_sessions_are_revoked() {
             .insert("x-ostena-background", "1".parse().unwrap());
         let reply = f.connect("127.0.0.1").await.send(background).await;
         let seen = SessionInfo::parse(&reply.body).unwrap();
-        assert_eq!(seen.idle_expires_at, now() - 600 + 900);
+        assert_eq!(seen.idle_expires_at, since + 900);
         // An active request does.
         let reply = f.get(&quiet, "127.0.0.1").await;
         let seen = SessionInfo::parse(&reply.body).unwrap();
@@ -688,10 +690,44 @@ fn administrators_change_the_inventory_from_the_portal() {
         .await;
         assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
 
+        // The display name of a resource: set, then refused with a character
+        // that hides or reorders the text.
+        let reply = send(
+            "POST",
+            "/api/v1/admin/resource-display-names",
+            root.clone(),
+            r#"{"resource":"srv-lab02","display_name":"Base de production"}"#.into(),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        for bad in [r"a\u202eb", " a", "", r"a\nb"] {
+            let reply = send(
+                "POST",
+                "/api/v1/admin/resource-display-names",
+                root.clone(),
+                format!(r#"{{"resource":"srv-lab02","display_name":"{bad}"}}"#),
+            )
+            .await;
+            assert_eq!(reply.code(), "WEB-E006", "{bad}");
+        }
+        let reply = send(
+            "POST",
+            "/api/v1/admin/resource-display-names",
+            root.clone(),
+            r#"{"resource":"absent","display_name":null}"#.into(),
+        )
+        .await;
+        assert_eq!(reply.code(), "CORE-E009");
+
         let after = view().await;
         assert_eq!(after.resources.len(), 2);
         assert_eq!(after.resources[1].name, "srv-lab02");
         assert_eq!(after.resources[1].accounts, ["admin"]);
+        assert_eq!(
+            after.resources[1].display_name.as_deref(),
+            Some("Base de production")
+        );
+        assert_eq!(after.resources[0].display_name, None);
         assert_eq!(after.account_groups.len(), 1);
         assert_eq!(after.account_groups[0].name, "linux-root");
         assert_eq!(after.account_groups[0].members.len(), 1);
@@ -701,6 +737,7 @@ fn administrators_change_the_inventory_from_the_portal() {
         f.flushed().await;
         for event in [
             "resource.created",
+            "resource.display_name_set",
             "target_account.created",
             "account_group.created",
             "account_group.member_added",

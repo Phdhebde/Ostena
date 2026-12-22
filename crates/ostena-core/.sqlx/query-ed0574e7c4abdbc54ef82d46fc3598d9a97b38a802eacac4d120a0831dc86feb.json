@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT s.id::text AS \"id!\", r.name AS resource, g.account, g.protocol,\n                      g.channel, s.opened_at, s.closed_at, s.close_reason,\n                      CASE WHEN t.purged_at IS NULL THEN t.state END AS \"recording?\",\n                      u.name AS \"user!\"\n               FROM access_session s\n               JOIN access_grant g ON g.jti = s.jti\n               JOIN login_session l ON l.id = g.login_session_id\n               JOIN app_user u ON u.id = l.user_id\n               JOIN resource r ON r.id = g.resource_id\n               LEFT JOIN session_transcript t ON t.session_id = s.id\n               WHERE $1::text IS NULL\n                  OR strpos(lower(u.name), lower($1)) > 0\n                  OR strpos(lower(g.account || '@' || r.name), lower($1)) > 0\n               ORDER BY s.opened_at DESC, s.id\n               LIMIT $2",
+  "query": "SELECT s.id::text AS \"id!\", r.name AS resource, r.display_name,\n                      g.account, g.protocol,\n                      g.channel, s.opened_at, s.closed_at, s.close_reason,\n                      CASE WHEN t.purged_at IS NULL THEN t.state END AS \"recording?\",\n                      u.name AS \"user!\"\n               FROM access_session s\n               JOIN access_grant g ON g.jti = s.jti\n               JOIN login_session l ON l.id = g.login_session_id\n               JOIN app_user u ON u.id = l.user_id\n               JOIN resource r ON r.id = g.resource_id\n               LEFT JOIN session_transcript t ON t.session_id = s.id\n               WHERE $1::text IS NULL\n                  OR strpos(lower(u.name), lower($1)) > 0\n                  OR strpos(lower(g.account || '@' || r.name), lower($1)) > 0\n                  OR strpos(lower(r.display_name), lower($1)) > 0\n               ORDER BY s.opened_at DESC, s.id\n               LIMIT $2",
   "describe": {
     "columns": [
       {
@@ -22,6 +22,17 @@
       },
       {
         "ordinal": 2,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "account",
         "type_info": "Text",
         "origin": {
@@ -32,7 +43,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "protocol",
         "type_info": "Text",
         "origin": {
@@ -43,7 +54,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "channel",
         "type_info": "Text",
         "origin": {
@@ -54,7 +65,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "opened_at",
         "type_info": "Int8",
         "origin": {
@@ -65,7 +76,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "closed_at",
         "type_info": "Int8",
         "origin": {
@@ -76,7 +87,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "close_reason",
         "type_info": "Text",
         "origin": {
@@ -87,13 +98,13 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "recording?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "user!",
         "type_info": "Text",
         "origin": {
@@ -113,6 +124,7 @@
     "nullable": [
       null,
       false,
+      true,
       false,
       false,
       false,
@@ -123,5 +135,5 @@
       false
     ]
   },
-  "hash": "b06aab1a97f91e8b9eece680be730911dcf3aae2b9b4f52992f4784eb9cc3e0b"
+  "hash": "ed0574e7c4abdbc54ef82d46fc3598d9a97b38a802eacac4d120a0831dc86feb"
 }

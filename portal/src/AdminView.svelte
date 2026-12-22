@@ -1,358 +1,450 @@
 <script lang="ts">
   // The minimal administration of the inventory (ADR-0020, PR 16b), for the
-  // role admin: resources, accounts, groups of accounts and their members.
-  // The core audits every change; the ones that grant ask for an
-  // authentication of less than five minutes (WEB-E007, WEB-E011): the view
-  // asks for it again (Reauth), then retries the change once.
+  // role admin: destinations and their display name (ADR-0037), accounts,
+  // groups of accounts and their members. The core audits every change; the
+  // ones that grant ask for an authentication of less than five minutes
+  // (WEB-E007, WEB-E011): asked again (Reauth), then the change is retried
+  // once.
   import { onMount, tick } from "svelte";
   import { admin, inventory, needsFreshAuthentication } from "./api";
-  import type { AccountGroupMember, InventoryView, SessionInfo } from "./api";
-  import Reauth from "./Reauth.svelte";
-  import { refusalMessage, t } from "./i18n.svelte";
+  import type { AccountGroupMember, InventoryView, ResourceItem, SessionInfo } from "./api";
+  import ErrorNote from "./ErrorNote.svelte";
+  import Icon from "./Icon.svelte";
+  import ReauthDialog from "./ReauthDialog.svelte";
+  import { t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
+  import { plain } from "./targets";
 
   interface Props {
     session: SessionInfo;
+    /** The groups of accounts, or the destinations. */
+    groups: boolean;
     onFailure: (e: unknown) => string | null;
   }
-  let { session, onFailure }: Props = $props();
+  let { session, groups, onFailure }: Props = $props();
 
   let view = $state<InventoryView | null>(null);
-  let loading = $state(false);
   let busy = $state(false);
   let error = $state<string | null>(null);
-  let done = $state<string | null>(null);
-  // The change waiting for a recent authentication.
-  let pending = $state<{ action: () => Promise<void>; done: Key } | null>(null);
+  let done = $state("");
+  // The change waiting for a recent authentication, and what follows it.
+  let pending = $state<{ action: () => Promise<void>; done: Key; then: () => void } | null>(null);
 
-  let resource = $state({ name: "", host: "", port: 22, group: "", ssh_host_key: "" });
-  let account = $state({ resource: "", account: "" });
+  const EMPTY = { name: "", display: "", host: "", port: 22, group: "", ssh_host_key: "" };
+  let query = $state("");
+  let selected = $state<string | null>(null);
+  let adding = $state(false);
+  let fresh = $state({ ...EMPTY });
+  let display = $state("");
+  let account = $state("");
+  let selectedGroup = $state<string | null>(null);
   let groupName = $state("");
-  let member = $state({ group: "", target: "" });
+  let member = $state("");
 
-  // Every account of the inventory, for the members.
-  let accounts = $derived(
-    (view?.resources ?? []).flatMap((r) =>
-      r.accounts.map((a) => ({ resource: r.name, account: a, key: `${a}@${r.name}` })),
+  const labelOf = (r: ResourceItem) => r.display_name ?? r.name;
+  let found = $derived(
+    (view?.resources ?? []).filter((r) =>
+      plain(`${labelOf(r)} ${r.name} ${r.host} ${r.group}`).includes(plain(query.trim())),
     ),
   );
+  let resource = $derived(view?.resources.find((r) => r.name === selected) ?? null);
+  let group = $derived(view?.account_groups.find((g) => g.name === selectedGroup) ?? null);
+  // Every account of the inventory out of the group, for its members.
+  let others = $derived(
+    (view?.resources ?? [])
+      .flatMap((r) => r.accounts.map((a) => ({ resource: r.name, account: a, key: `${a}@${r.name}` })))
+      .filter((a) => !(group?.members ?? []).some((m) => m.resource === a.resource && m.account === a.account)),
+  );
+  const groupsOf = (r: ResourceItem, a: string) =>
+    (view?.account_groups ?? [])
+      .filter((g) => g.members.some((m) => m.resource === r.name && m.account === a))
+      .map((g) => g.name);
+
+  function protocolsOf(r: ResourceItem): string {
+    return [
+      ...(r.rdp === null ? [] : ["RDP"]),
+      ...(r.vnc === null ? [] : ["VNC"]),
+      ...(r.host_key_pinned ? ["SSH"] : []),
+      ...(r.web === null ? [] : ["Web"]),
+    ].join(", ");
+  }
 
   async function load() {
-    loading = true;
     try {
       view = await inventory();
     } catch (e) {
       error = onFailure(e);
-    } finally {
-      loading = false;
     }
   }
 
   onMount(load);
 
-  async function run(action: () => Promise<void>, message: Key): Promise<boolean> {
+  async function run(action: () => Promise<void>, message: Key, then: () => void = () => {}) {
     busy = true;
     error = null;
-    done = null;
     try {
       await action();
       done = t(message);
       await load();
-      return true;
+      then();
+      await tick();
+      document.getElementById("admin-result")?.focus();
     } catch (e) {
       if (needsFreshAuthentication(e)) {
-        pending = { action, done: message };
-        return false;
+        pending = { action, done: message, then };
+        return;
       }
       error = onFailure(e);
-      return false;
     } finally {
       busy = false;
     }
   }
 
   async function confirmed() {
-    if (pending === null) {
-      return;
+    if (pending !== null) {
+      const { action, done: message, then } = pending;
+      pending = null;
+      await run(action, message, then);
     }
-    const { action, done: message } = pending;
-    pending = null;
-    await run(action, message);
+  }
+
+  async function focusPanel() {
+    error = null;
     await tick();
-    document.getElementById("admin-result")?.focus();
+    document.getElementById("titre-panel")?.focus();
   }
 
-  async function addResource(event: SubmitEvent) {
+  function choose(r: ResourceItem) {
+    adding = false;
+    selected = r.name;
+    display = r.display_name ?? "";
+    account = "";
+    void focusPanel();
+  }
+
+  function startAdding() {
+    selected = null;
+    adding = true;
+    void focusPanel();
+  }
+
+  function addResource(event: SubmitEvent) {
     event.preventDefault();
-    const r = { ...resource, name: resource.name.trim(), host: resource.host.trim(), rdp: null };
-    if (await run(() => admin.addResource(r), "admin.done.resource")) {
-      resource = { name: "", host: "", port: 22, group: resource.group, ssh_host_key: "" };
+    const { display: shown, ...rest } = fresh;
+    const r = { ...rest, name: rest.name.trim(), host: rest.host.trim(), rdp: null };
+    const label = shown.trim();
+    void run(
+      async () => {
+        await admin.addResource(r);
+        if (label !== "") {
+          await admin.setDisplayName(r.name, label);
+        }
+      },
+      "admin.done.resource",
+      () => {
+        fresh = { ...EMPTY, group: r.group };
+        adding = false;
+        selected = r.name;
+        display = label;
+      },
+    );
+  }
+
+  function rename(event: SubmitEvent) {
+    event.preventDefault();
+    if (resource !== null) {
+      const name = resource.name;
+      const label = display.trim();
+      void run(() => admin.setDisplayName(name, label === "" ? null : label), "admin.done.display");
     }
   }
 
-  async function addAccount(event: SubmitEvent) {
+  function addAccount(event: SubmitEvent) {
     event.preventDefault();
-    const a = { resource: account.resource, account: account.account.trim() };
-    if (await run(() => admin.addAccount(a), "admin.done.account")) {
-      account = { resource: account.resource, account: "" };
+    if (resource !== null) {
+      const a = { resource: resource.name, account: account.trim() };
+      void run(() => admin.addAccount(a), "admin.done.account", () => {
+        account = "";
+      });
     }
   }
 
-  async function addGroup(event: SubmitEvent) {
+  function addGroup(event: SubmitEvent) {
     event.preventDefault();
     const name = groupName.trim();
-    if (await run(() => admin.addAccountGroup(name), "admin.done.group")) {
+    void run(() => admin.addAccountGroup(name), "admin.done.group", () => {
       groupName = "";
-    }
+      selectedGroup = name;
+    });
   }
 
-  async function addMember(event: SubmitEvent) {
+  function addMember(event: SubmitEvent) {
     event.preventDefault();
-    const target = accounts.find((a) => a.key === member.target);
-    if (target === undefined) {
-      return;
+    const target = others.find((a) => a.key === member);
+    if (target !== undefined && group !== null) {
+      const m: AccountGroupMember = { group: group.name, resource: target.resource, account: target.account };
+      void run(() => admin.addMember(m), "admin.done.member", () => {
+        member = "";
+      });
     }
-    const m: AccountGroupMember = { group: member.group, resource: target.resource, account: target.account };
-    await run(() => admin.addMember(m), "admin.done.member");
-  }
-
-  async function removeMember(m: AccountGroupMember) {
-    await run(() => admin.removeMember(m), "admin.done.removed");
-    await tick();
-    document.getElementById("admin-result")?.focus();
   }
 </script>
 
-<section class="page admin" aria-labelledby="titre-admin">
-  <h1 id="titre-admin" tabindex="-1">{t("admin.title")}</h1>
-  <p>{t("admin.intro")}</p>
+{#if pending}
+  <ReauthDialog {session} onDone={confirmed} onCancel={() => (pending = null)} {onFailure} />
+{/if}
 
-  <p id="admin-result" class="status" role="status" tabindex="-1">{done ?? ""}</p>
-  {#if error}
-    <p class="error" role="alert">{refusalMessage(error)} <span class="code">({error})</span></p>
-  {/if}
-
-  {#if pending}
-    <Reauth
-      {session}
-      onDone={confirmed}
-      onCancel={() => {
-        pending = null;
-      }}
-      {onFailure}
-    />
-  {/if}
-
-  {#if view === null}
-    <p class="status">{loading ? t("admin.loading") : ""}</p>
-  {:else}
-    {#if view.truncated}
-      <p class="hint">{t("admin.truncated")}</p>
-    {/if}
-    <h2>{t("admin.resources")}</h2>
-    {#if view.resources.length === 0}
-      <p class="empty">{t("admin.noResource")}</p>
+<div class="admin">
+  <section class="admin-list" aria-labelledby={groups ? "titre-groups" : "titre-admin"}>
+    <div class="heading">
+      <h1 id={groups ? "titre-groups" : "titre-admin"} tabindex="-1">
+        {t(groups ? "admin.groups" : "admin.resources")}
+      </h1>
+      {#if !groups && !adding}
+        <button type="button" onclick={startAdding}><Icon name="plus" />{t("admin.add")}</button>
+      {/if}
+    </div>
+    <p id="admin-result" class={done === "" ? "visually-hidden" : "good"} role="status" tabindex="-1">{done}</p>
+    {#if error}<ErrorNote code={error} />{/if}
+    {#if view === null}
+      <p class="muted">{error === null ? t("admin.loading") : ""}</p>
     {:else}
-      <div class="table-wrap">
-        <table>
-          <caption>{t("admin.resources")}</caption>
-          <thead>
-            <tr>
-              <th scope="col">{t("catalog.resource")}</th>
-              <th scope="col">{t("admin.address")}</th>
-              <th scope="col">{t("admin.gatewayGroup")}</th>
-              <th scope="col">{t("admin.hostKey")}</th>
-              <th scope="col">{t("admin.accounts")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each view.resources as r (r.name)}
-              <tr>
-                <th scope="row" class="mono">{r.name}</th>
-                <td class="mono">{r.host}:{r.port}</td>
-                <td class="mono">{r.group}</td>
-                <td>{r.host_key_pinned ? t("admin.pinned") : t("admin.notPinned")}</td>
-                <td class="mono">{r.accounts.join(", ")}</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    {/if}
-
-    <h2>{t("admin.groups")}</h2>
-    {#if view.account_groups.length === 0}
-      <p class="empty">{t("admin.noGroup")}</p>
-    {:else}
-      <div class="table-wrap">
-        <table>
-          <caption>{t("admin.groups")}</caption>
-          <thead>
-            <tr>
-              <th scope="col">{t("admin.group")}</th>
-              <th scope="col">{t("admin.members")}</th>
-            </tr>
-          </thead>
-          <tbody>
+      {#if view.truncated}<p class="hint">{t("admin.truncated")}</p>{/if}
+      {#if groups}
+        {#if view.account_groups.length === 0}
+          <p class="lead">{t("admin.noGroup")}</p>
+        {:else}
+          <ul class="lines">
             {#each view.account_groups as g (g.name)}
-              <tr>
-                <th scope="row" class="mono">{g.name}</th>
-                <td>
-                  {#if g.members.length === 0}
-                    <span class="muted">{t("admin.noMember")}</span>
-                  {:else}
-                    <ul class="members">
-                      {#each g.members as m (`${m.account}@${m.resource}`)}
-                        <li>
-                          <span class="mono">{m.account}@{m.resource}</span>
-                          <button
-                            type="button"
-                            class="secondary small"
-                            disabled={busy}
-                            aria-label={t("admin.removeLabel", {
-                              account: m.account,
-                              resource: m.resource,
-                              group: g.name,
-                            })}
-                            onclick={() => removeMember({ group: g.name, ...m })}>{t("admin.remove")}</button
-                          >
-                        </li>
-                      {/each}
-                    </ul>
-                  {/if}
-                </td>
-              </tr>
+              <li>
+                <button
+                  type="button"
+                  class="line line-go"
+                  aria-pressed={g.name === selectedGroup}
+                  onclick={() => {
+                    selectedGroup = g.name;
+                    member = "";
+                    void focusPanel();
+                  }}
+                >
+                  <span class="line-text mono">{g.name}</span>
+                  <span class="muted">{t("admin.memberCount", { count: g.members.length })}</span>
+                </button>
+              </li>
             {/each}
-          </tbody>
-        </table>
-      </div>
-    {/if}
-
-    <h2>{t("admin.changes")}</h2>
-    <div class="forms">
-      <form class="card" aria-labelledby="titre-add-resource" onsubmit={addResource}>
-        <h3 id="titre-add-resource">{t("admin.addResource")}</h3>
-        <div class="field">
-          <label for="resource-name">{t("admin.name")}</label>
-          <input
-            id="resource-name"
-            required
-            maxlength="63"
-            autocapitalize="none"
-            spellcheck="false"
-            bind:value={resource.name}
-            aria-describedby="resource-name-aide"
-          />
-          <p id="resource-name-aide" class="hint">{t("admin.nameHint")}</p>
+          </ul>
+        {/if}
+        <form class="inline-form" aria-label={t("admin.addGroup")} onsubmit={addGroup}>
+          <div class="field">
+            <label for="group-name">{t("admin.addGroup")}</label>
+            <input
+              id="group-name"
+              class="mono"
+              required
+              maxlength="63"
+              autocapitalize="none"
+              spellcheck="false"
+              bind:value={groupName}
+              aria-describedby="group-name-aide"
+            />
+            <p id="group-name-aide" class="hint">{t("admin.groupHint")}</p>
+          </div>
+          <button type="submit" class="secondary" disabled={busy}><Icon name="plus" />{t("admin.create")}</button>
+        </form>
+      {:else}
+        <div class="search">
+          <label class="visually-hidden" for="admin-search">{t("admin.search")}</label>
+          <Icon name="search" />
+          <input id="admin-search" type="search" maxlength="64" placeholder={t("admin.search")} bind:value={query} />
         </div>
+        {#if found.length === 0}
+          <p class="lead">{t(view.resources.length === 0 ? "admin.noResource" : "admin.noMatch")}</p>
+        {:else}
+          <ul class="lines">
+            {#each found as r (r.name)}
+              <li>
+                <button type="button" class="line line-go" aria-pressed={r.name === selected} onclick={() => choose(r)}>
+                  <span class="line-text">
+                    <span class="line-name">{labelOf(r)}</span>
+                    <span class="mono muted">{r.name}</span>
+                  </span>
+                  <span class="muted">{protocolsOf(r)}</span>
+                  <span class="mono muted">{r.group}</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {/if}
+    {/if}
+  </section>
+
+  {#if view !== null && !groups && adding}
+    <form class="card panel" aria-labelledby="titre-panel" onsubmit={addResource}>
+      <h2 id="titre-panel" tabindex="-1">{t("admin.addResource")}</h2>
+      <div class="field">
+        <label for="resource-display">{t("admin.display")}</label>
+        <input id="resource-display" maxlength="64" bind:value={fresh.display} aria-describedby="resource-display-aide" />
+        <p id="resource-display-aide" class="hint">{t("admin.displayHint")}</p>
+      </div>
+      <div class="field">
+        <label for="resource-name">{t("admin.name")}</label>
+        <input
+          id="resource-name"
+          class="mono"
+          required
+          maxlength="63"
+          autocapitalize="none"
+          spellcheck="false"
+          bind:value={fresh.name}
+          aria-describedby="resource-name-aide"
+        />
+        <p id="resource-name-aide" class="hint">{t("admin.nameHint")}</p>
+      </div>
+      <div class="pair">
         <div class="field">
           <label for="resource-host">{t("admin.host")}</label>
           <input
             id="resource-host"
+            class="mono"
             required
             maxlength="253"
             autocapitalize="none"
             spellcheck="false"
-            bind:value={resource.host}
+            bind:value={fresh.host}
           />
         </div>
         <div class="field">
           <label for="resource-port">{t("admin.port")}</label>
-          <input id="resource-port" type="number" required min="1" max="65535" bind:value={resource.port} />
+          <input id="resource-port" class="mono" type="number" required min="1" max="65535" bind:value={fresh.port} />
         </div>
-        <div class="field">
-          <label for="resource-group">{t("admin.gatewayGroup")}</label>
-          <select id="resource-group" required bind:value={resource.group}>
-            <option value="" disabled>{t("admin.choose")}</option>
-            {#each view.gateway_groups as g (g)}
-              <option value={g}>{g}</option>
-            {/each}
-          </select>
-        </div>
-        <div class="field">
-          <label for="resource-key">{t("admin.hostKey")}</label>
-          <textarea
-            id="resource-key"
-            required
-            maxlength="1024"
-            rows="3"
-            spellcheck="false"
-            bind:value={resource.ssh_host_key}
-            aria-describedby="resource-key-aide"
-          ></textarea>
-          <p id="resource-key-aide" class="hint">{t("admin.hostKeyHint")}</p>
-        </div>
+      </div>
+      <div class="field">
+        <label for="resource-group">{t("admin.gatewayGroup")}</label>
+        <select id="resource-group" required bind:value={fresh.group}>
+          <option value="" disabled>{t("admin.choose")}</option>
+          {#each view.gateway_groups as g (g)}
+            <option value={g}>{g}</option>
+          {/each}
+        </select>
+      </div>
+      <div class="field">
+        <label for="resource-key">{t("admin.hostKey")}</label>
+        <textarea
+          id="resource-key"
+          class="mono"
+          required
+          maxlength="1024"
+          rows="3"
+          spellcheck="false"
+          bind:value={fresh.ssh_host_key}
+          aria-describedby="resource-key-aide"
+        ></textarea>
+        <p id="resource-key-aide" class="hint">{t("admin.hostKeyHint")}</p>
+      </div>
+      <div class="actions">
         <button type="submit" disabled={busy}>{t("admin.add")}</button>
-      </form>
-
-      <form class="card" aria-labelledby="titre-add-account" onsubmit={addAccount}>
-        <h3 id="titre-add-account">{t("admin.addAccount")}</h3>
+        <button type="button" class="secondary" onclick={() => (adding = false)}>{t("common.cancel")}</button>
+      </div>
+    </form>
+  {:else if !groups && resource !== null}
+    {@const r = resource}
+    <section class="card panel" aria-labelledby="titre-panel">
+      <div>
+        <h2 id="titre-panel" tabindex="-1">{labelOf(r)}</h2>
+        <p class="mono muted">{r.name}</p>
+      </div>
+      <dl class="facts">
+        <dt>{t("admin.address")}</dt>
+        <dd class="mono">{r.host}:{r.port}</dd>
+        <dt>{t("admin.accesses")}</dt>
+        <dd>{protocolsOf(r) || t("admin.noAccess")}</dd>
+        <dt>{t("admin.gatewayGroup")}</dt>
+        <dd class="mono">{r.group}</dd>
+        <dt>{t("admin.hostKey")}</dt>
+        <dd>{t(r.host_key_pinned ? "admin.pinned" : "admin.notPinned")}</dd>
+      </dl>
+      <form onsubmit={rename}>
         <div class="field">
-          <label for="account-resource">{t("catalog.resource")}</label>
-          <select id="account-resource" required bind:value={account.resource}>
-            <option value="" disabled>{t("admin.choose")}</option>
-            {#each view.resources as r (r.name)}
-              <option value={r.name}>{r.name}</option>
-            {/each}
-          </select>
+          <label for="display-name">{t("admin.display")}</label>
+          <input
+            id="display-name"
+            maxlength="64"
+            placeholder={r.name}
+            bind:value={display}
+            aria-describedby="display-name-aide"
+          />
+          <p id="display-name-aide" class="hint">{t("admin.displayHint")}</p>
         </div>
+        <button type="submit" class="secondary" disabled={busy || display.trim() === (r.display_name ?? "")}>
+          {t("admin.rename")}
+        </button>
+      </form>
+      <h3>{t("admin.accounts")}</h3>
+      {#if r.accounts.length > 0}
+        <ul class="rows">
+          {#each r.accounts as a (a)}
+            <li>
+              <span class="row-text mono">{a}</span>
+              <span class="muted">{groupsOf(r, a).join(", ") || t("admin.inNoGroup")}</span>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="muted">{t("admin.noAccount")}</p>
+      {/if}
+      <form onsubmit={addAccount}>
         <div class="field">
-          <label for="account-name">{t("catalog.account")}</label>
+          <label for="account-name">{t("admin.addAccount")}</label>
           <input
             id="account-name"
+            class="mono"
             required
             maxlength="256"
             autocapitalize="none"
             spellcheck="false"
-            bind:value={account.account}
+            bind:value={account}
           />
         </div>
-        <button type="submit" disabled={busy}>{t("admin.add")}</button>
+        <button type="submit" class="secondary" disabled={busy}><Icon name="plus" />{t("admin.addAccountAction")}</button>
       </form>
-
-      <form class="card" aria-labelledby="titre-add-group" onsubmit={addGroup}>
-        <h3 id="titre-add-group">{t("admin.addGroup")}</h3>
+    </section>
+  {:else if groups && group !== null}
+    {@const g = group}
+    <section class="card panel" aria-labelledby="titre-panel">
+      <h2 id="titre-panel" class="mono" tabindex="-1">{g.name}</h2>
+      <p class="muted">{t("admin.groupIntro")}</p>
+      {#if g.members.length === 0}
+        <p>{t("admin.noMember")}</p>
+      {:else}
+        <ul class="rows">
+          {#each g.members as m (`${m.account}@${m.resource}`)}
+            <li>
+              <span class="row-text mono">{m.account}@{m.resource}</span>
+              <button
+                type="button"
+                class="secondary"
+                disabled={busy}
+                aria-label={t("admin.removeLabel", { account: m.account, resource: m.resource, group: g.name })}
+                onclick={() => run(() => admin.removeMember({ group: g.name, ...m }), "admin.done.removed")}
+                >{t("admin.remove")}</button
+              >
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <form aria-label={t("admin.addMember")} onsubmit={addMember}>
         <div class="field">
-          <label for="group-name">{t("admin.name")}</label>
-          <input
-            id="group-name"
-            required
-            maxlength="63"
-            autocapitalize="none"
-            spellcheck="false"
-            bind:value={groupName}
-            aria-describedby="group-name-aide"
-          />
-          <p id="group-name-aide" class="hint">{t("admin.groupHint")}</p>
-        </div>
-        <button type="submit" disabled={busy}>{t("admin.create")}</button>
-      </form>
-
-      <form class="card" aria-labelledby="titre-add-member" onsubmit={addMember}>
-        <h3 id="titre-add-member">{t("admin.addMember")}</h3>
-        <div class="field">
-          <label for="member-group">{t("admin.group")}</label>
-          <select id="member-group" required bind:value={member.group}>
+          <label for="member-account">{t("admin.addMember")}</label>
+          <select id="member-account" class="mono" required bind:value={member}>
             <option value="" disabled>{t("admin.choose")}</option>
-            {#each view.account_groups as g (g.name)}
-              <option value={g.name}>{g.name}</option>
-            {/each}
-          </select>
-        </div>
-        <div class="field">
-          <label for="member-account">{t("catalog.account")}</label>
-          <select id="member-account" required bind:value={member.target}>
-            <option value="" disabled>{t("admin.choose")}</option>
-            {#each accounts as a (a.key)}
+            {#each others as a (a.key)}
               <option value={a.key}>{a.key}</option>
             {/each}
           </select>
         </div>
-        <button type="submit" disabled={busy}>{t("admin.add")}</button>
+        <button type="submit" disabled={busy}><Icon name="plus" />{t("admin.addMemberAction")}</button>
       </form>
-    </div>
+    </section>
   {/if}
-  <button type="button" class="secondary inline" onclick={load} disabled={loading}>
-    {t("catalog.refresh")}
-  </button>
-</section>
+</div>
