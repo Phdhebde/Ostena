@@ -240,7 +240,9 @@ printf '| **Total** | | **%.1f** |\n' "$total" >>"$work/times.md"
 
 # --- Checks -------------------------------------------------------------------
 echo "=== Checks"
-grep -q '^session ouverte sur cible en tant que exploit$' "$work/out/session" \
+# The SSH banner of the bastion (notice to the recorded persons, on standard
+# error) may end without a newline: the line of the command follows it.
+grep -q 'session ouverte sur cible en tant que exploit$' "$work/out/session" \
     || fail "the SSH session through the node did not reach the target"
 for unit in ostena-core ostena-agent postgresql@16-main; do
     [ "$(docker exec "$NODE" systemctl is-active "$unit")" = active ] || fail "$unit is not active"
@@ -268,7 +270,7 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
         echo "## Nœud tout-en-un hors ligne (docs/guide-installation.md)"
         echo
         printf 'Installation chronométrée : **%.0f s** (limite %s s). Session SSH par le nœud : `%s`.\n\n' \
-            "$total" "$LIMIT" "$(grep '^session ouverte' "$work/out/session")"
+            "$total" "$LIMIT" "$(grep -o 'session ouverte.*' "$work/out/session")"
         cat "$work/times.md"
     } >>"$GITHUB_STEP_SUMMARY"
 fi
