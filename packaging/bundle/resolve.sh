@@ -53,8 +53,11 @@ apt-get update -qq >/dev/null
 closure=$(apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts \
     --no-breaks --no-replaces --no-enhances $PACKAGES | grep -E '^[a-z0-9][a-z0-9.+-]*$' | sort -u)
 # Virtual names have no candidate: keep the real packages only.
+# (sed reads the whole output: grep -q would stop apt-cache with SIGPIPE,
+# which pipefail turns into a failure.)
 real=$(for p in $closure; do
-    if apt-cache policy "$p" | grep -q 'Candidate: [^(]'; then echo "$p"; fi
+    candidate=$(apt-cache policy "$p" | sed -n 's/^ *Candidate: //p')
+    if [ -n "$candidate" ] && [ "$candidate" != "(none)" ]; then echo "$p"; fi
 done)
 # The candidate of each package: version, path in its archive, size, SHA-256.
 for p in $real; do
