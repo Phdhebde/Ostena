@@ -195,6 +195,8 @@ install -m 0644 /root/transfert/root.pem /root/transfert/issuing.pem /root/trans
 
 Chaque clé est chiffrée par `systemd-creds`, liée au TPM 2.0 quand il existe (et à la clé de l'hôte), puis effacée. Seul systemd la déchiffre, au démarrage du service, dans un dossier que le compte du service est seul à lire.
 
+> Nœud dans un conteneur (systemd en PID 1, laboratoire) : systemd monte ce dossier dans un espace de montage à part puis le déplace sous `/run/credentials`, ce qui ne parvient au système que si `/` propage les montages. systemd rend `/` partagé au démarrage d'une machine, pas dans un conteneur. Rendez-le partagé avant de lancer systemd (`mount --make-rshared /`, comme le fait la CI), sinon le core échoue sur `CORE-E006 … Permission denied` (dossier des credentials vide).
+
 <!-- aio: node credentials -->
 ```bash
 . /root/ostena-installation.env
