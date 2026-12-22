@@ -382,6 +382,12 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 - **Annonce** : le portail annonce `TILES` toujours, et `AVC420` quand WebCodecs l'accepte. Un navigateur sans WebCodecs obtient donc le repli tuiles (10.x avec `AVC_DISABLED`, puis 8.0) au lieu d'un refus.
 - **Reste à faire** : RemoteFX progressif (`WireToSurface2`) et RemoteFX (`CAVIDEO`), comptés et ignorés (`EgfxScreen.skipped`) ; aucun des deux n'est envoyé par la cible de la démonstration. Restent aussi AVC444, le changement de taille, et la mesure de latence du repli dans un navigateur.
 
+**Amendement du 2026-12-22 : RemoteFX progressif dessiné.**
+
+- **Constat** (démonstration M3, `docs/demo-m3.md`) : le Windows Server 2022 du laboratoire envoie aussi du RemoteFX progressif, quelques images par session (6 `WireToSurface2` sur 184 bitmaps dans la capture d'une ouverture). Le portail les ignorait : des tuiles de 64 × 64 restaient noires, puis étaient recopiées par le cache de surfaces ; du texte manquait à l'écran, et au rejeu, sans aucune erreur. L'affirmation contraire de la PR 13c était fausse.
+- **Décision** : `rdp::egfx` décode `WireToSurface2` (`CAPROGRESSIVE`) avec `ProgressiveDecoder` d'`ironrdp-graphics`, déjà dans le module. Les tuiles sont gardées par surface pour leurs raffinements, et rendues avec elle ; un contexte supprimé ne les efface pas ([MS-RDPEGFX] 3.3.1.2). Borne : 8 160 tuiles en tout (quatre sorties 4K, environ 37 Kio par tuile peinte), vérifiée avant le décodage.
+- **Reste à faire** : RemoteFX (`CAVIDEO`), toujours compté et ignoré.
+
 **Pas encore raccordé** : le core n'a ni inventaire ni décision d'accès RDP, et l'agent ne lie pas encore `ostena-rdp` (décision d'empreinte de la section 1 à prendre au raccordement). Le pont est donc testé de bout en bout contre la cible de test (`tests/browser.rs`), pas encore depuis le portail.
 
 ### 11. Mise en œuvre (PR 17a) : presse-papiers du navigateur

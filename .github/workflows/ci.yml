@@ -108,6 +108,8 @@ jobs:
       - run: tests/ci/plan.sh
       # The tests cited by the evidence of the M2 exit criteria exist.
       - run: bash tests/docs/demo-m2-refs.sh
+      # Same for M3, and each requirement has its state.
+      - run: bash tests/docs/demo-m3-refs.sh
       - run: cargo deny --locked check
       - run: cargo deny --manifest-path fuzz/Cargo.toml --locked check
       # The glue tool of ostena-web-client: its own lockfile (ADR-0020).
@@ -253,6 +255,7 @@ jobs:
   # QEMU (paused machine): None, VNC Authentication, VeNCrypt X509Vnc with a
   # pinned certificate and with the PKI, the same screen through raw,
   # CopyRect, ZRLE and Tight. OSTENA_REQUIRE_QEMU makes the test mandatory.
+  # And the native listeners with free clients: TigerVNC, FreeRDP.
   vnc-interop:
     needs: changes
     if: contains(needs.changes.outputs.jobs, ' vnc-interop ')
@@ -266,7 +269,7 @@ jobs:
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         with:
           save-if: ${{ github.event_name != 'pull_request' }}
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 tigervnc-viewer xvfb xauth ffmpeg
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 tigervnc-viewer freerdp3-x11 xdotool xvfb xauth ffmpeg
       - run: cargo test --locked -p ostena-rfb --test qemu
         env:
           OSTENA_REQUIRE_QEMU: "1"
@@ -280,6 +283,11 @@ jobs:
       - run: cargo test --locked -p ostena-rfb --test native
         env:
           OSTENA_REQUIRE_TIGERVNC: "1"
+      # The direct door of native RDP (ADR-0028): FreeRDP, which sends NTLM
+      # without SPNEGO, up to the desktop of a test target.
+      - run: cargo test --locked -p ostena-rdp --test native_relay
+        env:
+          OSTENA_REQUIRE_FREERDP: "1"
 
   # The core against PostgreSQL 16 as in production (ADR-0011): Unix socket,
   # `peer` authentication, a role named after the runner account, allowed to
@@ -1178,6 +1186,28 @@ jobs:
       artifacts: ostena-test-signed
       outputs-name: demo-m2
       command: bash lab/demo-m2-ci.sh
+
+  # The M3 demonstration in the lab (lab/demo-m3.sh, docs/demo-m3.md): the
+  # all-in-one node installed offline by the guide, a Windows Server 2022
+  # desktop in the portal and with a native client (direct door, .rdp file,
+  # RD Gateway), the VNC console of a hypervisor, the web console of a
+  # firewall, an approved access cut at the end of its range (15 minutes in
+  # real time), the events proved in the SIEM. Artifact demo-m3: videos,
+  # screenshots, results.md, reports. About 50 minutes: weekly run and
+  # manual runs only, outside ci-ok, after demo-m2 (one lab at a time).
+  demo-m3:
+    needs: [changes, release-linux, release-sign, demo-m2]
+    if: >-
+      !cancelled() && needs.release-linux.result == 'success' && needs.release-sign.result == 'success'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/lab.yml
+    with:
+      artifacts: ostena-test-signed siem-collector-x86_64-unknown-linux-musl
+      outputs-name: demo-m3
+      command: bash lab/demo-m3-ci.sh
 
   # Container images of the core and of PostgreSQL (ADR-0027): built twice
   # from the release binary and compared (reproducible OCI archives), signed

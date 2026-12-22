@@ -11,6 +11,7 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
+    clippy::print_stderr,
     clippy::too_many_lines,
     reason = "test helpers outside #[test] functions"
 )]
@@ -32,17 +33,19 @@ use ostena_crypto::pki::testing::TestPki;
 use ostena_crypto::tls::native::{NativeVersions, listener_public_key, native_listener_config};
 use ostena_crypto::tls::target::TargetTrust;
 use ostena_frame::{DecoderCapabilities, GraphicsAck, GraphicsKind};
+use ostena_grant::Rights;
 use ostena_rdp::RdpError;
 use ostena_rdp::connect::{ConnectParams, establish};
 use ostena_rdp::credssp::{Authentication, Mechanism};
 use ostena_rdp::egfx::Egfx;
-use ostena_rdp::server::accept::{GrantCheck, ListenerSettings, accept};
+use ostena_rdp::server::accept::{GrantCheck, ListenerSettings, accept, accept_inner};
 use ostena_rdp::server::admission::{Admission, AdmissionBounds};
 use ostena_rdp::server::login::{self, DirectLogin};
 use ostena_rdp::server::pending::PendingGrants;
 use ostena_rdp::server::relay::{NativeClient, RelayCause, RelayLink};
 use ostena_rdp::session::{BrowserLink, SessionEnd, SessionLoop};
-use support::{GRAPHICS_FRAMES, Options, PASSWORD, Script, Target, USER};
+use ostena_rdp::transport::Transport;
+use support::{ECHO_DESKTOP, GRAPHICS_FRAMES, Options, PASSWORD, Script, Target, USER};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 
@@ -98,6 +101,7 @@ async fn agent(
     settings: ListenerSettings,
     pending: Arc<PendingGrants>,
     target: Arc<Target>,
+    desktop: (u16, u16),
 ) -> (ostena_rdp::server::relay::RelayEnd, SessionEnd, Vec<u32>) {
     let admission = Admission::new(AdmissionBounds {
         max_unauthenticated: 4,
@@ -105,13 +109,24 @@ async fn agent(
     });
     let (tcp, peer) = listener.accept().await.unwrap();
     let slot = admission.admit(peer.ip()).unwrap();
-    let accepted = accept(tcp, slot, &settings, &pending, &Accept)
+    // Without a pending grant: the connection a gateway tunnel carries.
+    let accepted = if pending.is_empty() {
+        accept_inner(
+            Transport::new(tcp),
+            &settings,
+            login::parse(LOGIN, None).unwrap(),
+            (),
+            Rights::NONE,
+        )
         .await
-        .unwrap();
+    } else {
+        accept(tcp, slot, &settings, &pending, &Accept).await
+    }
+    .unwrap();
     let client = NativeClient::open(accepted.transport, &accepted.result)
         .await
         .unwrap();
-    assert_eq!(client.desktop(), (1600, 900));
+    assert_eq!(client.desktop(), desktop);
     let (decoder, avc444, native) = client.graphics().unwrap();
     assert!(native.graphics);
     let offered: Vec<u32> = client
@@ -183,7 +198,13 @@ async fn the_graphics_of_the_target_reach_the_native_client_as_they_came() {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let agent = tokio::spawn(agent(listener, settings, pending, target.clone()));
+    let agent = tokio::spawn(agent(
+        listener,
+        settings,
+        pending,
+        target.clone(),
+        (1600, 900),
+    ));
 
     // The native client: the grant as password, the graphics channel taken,
     // AVC420 decoded (it advertises 8.1 with AVC420, and 8.0).
@@ -324,4 +345,126 @@ async fn the_graphics_of_the_target_reach_the_native_client_as_they_came() {
             0x1E
         ))
     );
+}
+
+/// `FreeRDP` against the direct door (job `vnc-interop`), up to the desktop
+/// of the test target: without a Kerberos ticket it sends NTLM bare,
+/// without SPNEGO, as `mstsc` does. Its keys reach the target, and it
+/// acknowledges the frames they bring.
+#[tokio::test]
+async fn freerdp_opens_the_desktop_with_the_grant() {
+    freerdp(true).await;
+}
+
+/// `FreeRDP` on the connection an RD Gateway tunnel carries: TLS alone, no
+/// credentials checked, the user being the one of the tunnel.
+#[tokio::test]
+async fn freerdp_opens_the_desktop_of_a_gateway_tunnel() {
+    freerdp(false).await;
+}
+
+/// Skipped without `xfreerdp3`, `xvfb-run` and `xdotool`, unless
+/// `OSTENA_REQUIRE_FREERDP` is set.
+async fn freerdp(direct: bool) {
+    const TOOLS: [&str; 3] = ["xfreerdp3", "xvfb-run", "xdotool"];
+    let found = |tool: &str| {
+        std::process::Command::new("sh")
+            .args(["-c", &format!("command -v {tool}")])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    if !TOOLS.into_iter().all(found) {
+        assert!(
+            std::env::var_os("OSTENA_REQUIRE_FREERDP").is_none(),
+            "requis : {TOOLS:?}"
+        );
+        eprintln!("un outil absent parmi {TOOLS:?} : test sauté");
+        return;
+    }
+    let target = Arc::new(Target::start(Options {
+        script: Script::Echo,
+        ..Options::default()
+    }));
+    let pki = TestPki::new("native").unwrap();
+    let identity = pki.server(&["localhost"]).unwrap();
+    let settings = ListenerSettings {
+        tls: native_listener_config(&identity, NativeVersions::Tls13).unwrap(),
+        public_key: listener_public_key(&identity).unwrap(),
+        login_grace: Duration::from_secs(20),
+    };
+    let pending = Arc::new(PendingGrants::new());
+    if direct {
+        pending
+            .push(
+                login::parse(LOGIN, None).unwrap().key(),
+                SecretString::from(GRANT.to_owned()),
+                Duration::from_secs(60),
+                Instant::now(),
+            )
+            .unwrap();
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut agent = tokio::spawn(agent(
+        listener,
+        settings,
+        pending,
+        target.clone(),
+        ECHO_DESKTOP,
+    ));
+
+    let dir = std::env::temp_dir().join(format!("ostena-freerdp-{direct}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // The certificate of the test is given by its fingerprint.
+    let fingerprint: Vec<String> = ostena_crypto::tls::fingerprint(identity.certificate())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let arguments = dir.join("arguments");
+    // FreeRDP asks for a name and a password even when nothing reads them.
+    let credentials = if direct {
+        format!("/u:{LOGIN}\n/p:{GRANT}")
+    } else {
+        "/sec:tls\n/u:unused\n/p:unused".to_owned()
+    };
+    std::fs::write(
+        &arguments,
+        format!(
+            "/v:localhost:{port}\n{credentials}\n/size:{}x{}\n/cert:fingerprint:sha256:{}\n",
+            ECHO_DESKTOP.0,
+            ECHO_DESKTOP.1,
+            fingerprint.join(":")
+        ),
+    )
+    .unwrap();
+    // Five keys, then the end of the client.
+    let script = format!(
+        "cd '{0}'; xfreerdp3 /args-from:stdin < arguments > client.log 2>&1 & \
+         c=$!; sleep 6; w=$(xdotool search --onlyvisible --class freerdp | tail -n 1); \
+         xdotool windowfocus $w; xdotool type --delay 200 azert; sleep 2; kill $c; wait $c",
+        dir.display()
+    );
+    let home = dir.clone();
+    let status = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("xvfb-run")
+            .args(["-a", "-s", "-screen 0 1400x900x24", "sh", "-c", &script])
+            .env("HOME", home)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+    })
+    .await
+    .unwrap();
+    let log = std::fs::read_to_string(dir.join("client.log")).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    let ended = tokio::time::timeout(Duration::from_secs(10), &mut agent).await;
+    agent.abort();
+    let Ok(Ok((end, session, offered))) = ended else {
+        panic!("session jamais ouverte ou jamais finie ({status:?})\nxfreerdp3 : {log}");
+    };
+    let seen = Arc::try_unwrap(target).ok().expect("one owner left").join();
+    eprintln!("cible : {:?} ; session : {session:?}", seen.error);
+    eprintln!("relais : {end:?} ; versions EGFX : {offered:x?}\nxfreerdp3 : {log}");
+    assert!(end.inputs >= 5, "{end:?}");
+    assert!(end.relayed >= 6 && end.acks >= 5, "{end:?}");
 }

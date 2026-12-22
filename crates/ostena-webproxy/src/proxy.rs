@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use http_body_util::{BodyExt, Full};
-use hyper::body::{Body, Bytes};
+use hyper::body::{Body, Bytes, Incoming};
+use hyper::client::conn::http1::SendRequest;
 use hyper::header::{self, HeaderName, HeaderValue};
 use hyper::{Method, Request, Response, Uri, Version};
 use hyper_util::rt::TokioIo;
@@ -200,7 +201,7 @@ impl<P: Pinning> WebSession<P> {
         *request.uri_mut() = uri.clone();
         *request.version_mut() = Version::HTTP_11;
         *request.headers_mut() = headers;
-        let mut sender = upstream.sender(&*self.scope).await?;
+        let (mut sender, _) = upstream.sender(&*self.scope).await?;
         let resp = tokio::time::timeout(self.limits.response_timeout, sender.send_request(request))
             .await
             .map_err(|_| Denial::new(Code::Upstream, "réponse hors délai"))?
@@ -356,6 +357,9 @@ impl<P: Pinning> WebSession<P> {
         parts.uri =
             Uri::try_from(path).map_err(|_| Denial::new(Code::BadRequest, "chemin invalide"))?;
         parts.version = Version::HTTP_11;
+        // What [`Self::exchange`] may send twice.
+        let again =
+            (is_safe(&parts.method) && !websocket && body.is_end_stream()).then(|| parts.clone());
         let body: UpstreamBody = Counted::new(
             body.map_err(Into::into).boxed_unsync(),
             trace.bytes_in.clone(),
@@ -363,14 +367,7 @@ impl<P: Pinning> WebSession<P> {
         .boxed_unsync();
         let upstream_req = Request::from_parts(parts, body);
 
-        let mut sender = upstream.sender(&*self.scope).await?;
-        let mut resp = tokio::time::timeout(
-            self.limits.response_timeout,
-            sender.send_request(upstream_req),
-        )
-        .await
-        .map_err(|_| Denial::new(Code::Upstream, "réponse hors délai"))?
-        .map_err(|e| Denial::new(Code::Upstream, format!("{}: {e}", upstream.origin())))?;
+        let (mut resp, sender) = self.exchange(upstream, upstream_req, again).await?;
 
         for value in resp.headers().get_all(header::SET_COOKIE) {
             if let Ok(v) = value.to_str() {
@@ -411,6 +408,38 @@ impl<P: Pinning> WebSession<P> {
         Ok(self.metered(parts, body, sender, index, trace))
     }
 
+    /// Sends `req` and waits for the head of its response; the connection is
+    /// returned with it. An application closes an idle connection when it
+    /// wants, sometimes as a request leaves on it: `again`, the head of a
+    /// safe request without a body, is then sent once more, on a new
+    /// connection (RFC 9112, 9.3.1).
+    async fn exchange(
+        &self,
+        upstream: &Arc<Upstream>,
+        req: Request<UpstreamBody>,
+        again: Option<hyper::http::request::Parts>,
+    ) -> Result<(Response<Incoming>, SendRequest<UpstreamBody>), Denial> {
+        let late = |_| Denial::new(Code::Upstream, "réponse hors délai");
+        let limit = self.limits.response_timeout;
+        let (mut sender, reused) = upstream.sender(&*self.scope).await?;
+        let mut answer = tokio::time::timeout(limit, sender.send_request(req))
+            .await
+            .map_err(late)?;
+        if let (Err(_), true, Some(parts)) = (&answer, reused, again) {
+            sender = upstream.connect(&*self.scope).await?;
+            let none = Full::new(Bytes::new())
+                .map_err(|never| match never {})
+                .boxed_unsync();
+            answer =
+                tokio::time::timeout(limit, sender.send_request(Request::from_parts(parts, none)))
+                    .await
+                    .map_err(late)?;
+        }
+        let resp = answer
+            .map_err(|e| Denial::new(Code::Upstream, format!("{}: {e}", upstream.origin())))?;
+        Ok((resp, sender))
+    }
+
     /// The checks of the session on a browser request: read-only, allowed
     /// paths, upload, provenance; whether it opens a WebSocket.
     fn check_request<B>(&self, req: &Request<B>) -> Result<bool, Denial> {
@@ -442,8 +471,8 @@ impl<P: Pinning> WebSession<P> {
     fn metered(
         &self,
         parts: hyper::http::response::Parts,
-        body: hyper::body::Incoming,
-        sender: hyper::client::conn::http1::SendRequest<UpstreamBody>,
+        body: Incoming,
+        sender: SendRequest<UpstreamBody>,
         index: usize,
         trace: &Trace,
     ) -> Response<ProxyBody> {

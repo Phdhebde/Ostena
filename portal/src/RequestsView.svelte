@@ -1,7 +1,7 @@
 <script lang="ts">
   // The access requests of the user (ADR-0031, § 8) and their state: the
   // ones that wait first, then the decided ones.
-  import { onMount, tick } from "svelte";
+  import { tick } from "svelte";
   import { accessRequests, cancelAccessRequest } from "./api";
   import type { AccessRequestItem } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
@@ -12,11 +12,13 @@
   import { nameOf, techOf } from "./targets";
 
   interface Props {
+    /** Changes when a request of the user was decided meanwhile. */
+    decisions: number;
     onFailure: (e: unknown) => string | null;
     /** The requests changed (a cancellation). */
     onChange: () => void;
   }
-  let { onFailure, onChange }: Props = $props();
+  let { decisions, onFailure, onChange }: Props = $props();
 
   let requests = $state<AccessRequestItem[] | null>(null);
   let busy = $state(false);
@@ -25,15 +27,23 @@
   let pending = $derived((requests ?? []).filter((r) => r.state === "pending"));
   let decided = $derived((requests ?? []).filter((r) => r.state !== "pending"));
 
-  async function load() {
+  async function load(background = false) {
     try {
-      requests = await accessRequests();
+      requests = await accessRequests(background);
     } catch (e) {
       error = onFailure(e);
     }
   }
 
-  onMount(load);
+  // At the opening, then when a decision is announced: the page never says
+  // « En attente » under the notice of the decision. This second reading is
+  // not an activity of the session.
+  let first = true;
+  $effect(() => {
+    void decisions;
+    void load(!first);
+    first = false;
+  });
 
   async function cancel(r: AccessRequestItem) {
     if (busy) {

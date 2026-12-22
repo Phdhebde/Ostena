@@ -250,7 +250,21 @@ async fn start_app() -> (u16, [u8; 32], Arc<Seen>) {
                 let Ok(tls) = acceptor.accept(tcp).await else {
                     return;
                 };
-                let svc = service_fn(move |req| app(req, seen.clone(), port));
+                let served = AtomicUsize::new(0);
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    // `/closing`: the connection is closed on its second
+                    // request, without a response.
+                    let stale =
+                        served.fetch_add(1, Ordering::SeqCst) > 0 && req.uri().path() == "/closing";
+                    let seen = seen.clone();
+                    async move {
+                        if stale {
+                            return Err(std::io::Error::other("closed"));
+                        }
+                        let Ok(resp) = app(req, seen, port).await;
+                        Ok(resp)
+                    }
+                });
                 let _ = hyper::server::conn::http1::Builder::new()
                     .serve_connection(TokioIo::new(tls), svc)
                     .with_upgrades()
@@ -522,6 +536,27 @@ fn connections_are_reused() {
         }
         assert_eq!(f.seen.requests.load(Ordering::SeqCst), 3);
         assert_eq!(f.seen.connections.load(Ordering::SeqCst), 1);
+    });
+}
+
+#[test]
+fn a_reused_connection_closed_by_the_application_is_replaced_once() {
+    rt().block_on(async {
+        let f = fixture(false, None, &[], 4).await;
+        for _ in 0..2 {
+            let req = get("/closing", 0).body(empty()).unwrap();
+            assert_eq!(body(f.session.handle(req).await).await, "ok");
+        }
+        assert_eq!(f.seen.connections.load(Ordering::SeqCst), 2);
+        // The application may have acted on a POST: never sent again.
+        let mut post = get("/closing", 0).body(empty()).unwrap();
+        *post.method_mut() = hyper::Method::POST;
+        let origin = format!("https://{TOKEN}.{DOMAIN}");
+        post.headers_mut().insert("origin", origin.parse().unwrap());
+        let resp = f.session.handle(post).await;
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(body(resp).await.trim(), "WPX-E008");
+        assert_eq!(f.seen.connections.load(Ordering::SeqCst), 2);
     });
 }
 

@@ -63,6 +63,25 @@ test("catalogue : un bureau VNC s'ouvre puis se ferme", async ({ page }, info) =
   // the test waits for the lines of the BIOS, more than a cursor.
   await expect.poll(() => canvas.evaluate(lit), { timeout: 30_000 }).toBeGreaterThan(1_000);
 
+  // The window made lower than the screen: all of it is still seen, with
+  // its proportions and nothing to scroll.
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 1000, height: 300 });
+  const fit = await page.locator(".desktop-screen").evaluate((zone) => {
+    const box = (zone.querySelector("canvas") as HTMLCanvasElement).getBoundingClientRect();
+    return {
+      scrolls: zone.scrollHeight > zone.clientHeight || zone.scrollWidth > zone.clientWidth,
+      inside: box.bottom <= zone.getBoundingClientRect().bottom + 0.5,
+      ratio: box.width / box.height,
+    };
+  });
+  expect(fit.scrolls).toBe(false);
+  expect(fit.inside).toBe(true);
+  expect(fit.ratio).toBeCloseTo(width / height, 1);
+  if (size !== null) {
+    await page.setViewportSize(size);
+  }
+
   // The focus goes back to the portal with the documented shortcut, then
   // the user closes the session.
   await canvas.click();

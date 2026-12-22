@@ -5,7 +5,9 @@
 //!   client is checked against the **pending direct grant** of the pair
 //!   `account#target` named in the `AUTHENTICATE` message
 //!   ([`PendingGrants`]); a pair without a pending grant is refused before
-//!   any check.
+//!   any check. A client that has no Kerberos ticket to offer sends NTLM
+//!   bare, without the SPNEGO wrapping (`mstsc`, FreeRDP): the form of its
+//!   first token chooses the one of the whole exchange.
 //! - CredSSP version 6 required from the client (`RDP-E027`).
 //! - `pubKeyAuth` binds the public key of the listener certificate to the
 //!   exchange ([MS-CSSP]): a relay of the TLS fails here.
@@ -270,7 +272,17 @@ fn check_token(
     check_named(token, pending, now)
 }
 
-fn server_mode() -> ServerMode {
+/// Whether the first token of a client is an NTLM message without SPNEGO
+/// around it.
+fn is_bare_ntlm(token: Option<&[u8]>) -> bool {
+    token.is_some_and(|t| t.starts_with(NTLMSSP))
+}
+
+/// How sspi reads the exchange: NTLM either way, `bare` or inside SPNEGO.
+fn server_mode(bare: bool) -> ServerMode {
+    if bare {
+        return ServerMode::Ntlm(NtlmConfig::new(SERVER_NAME.to_owned()));
+    }
     ServerMode::Negotiate(NegotiateConfig {
         protocol_config: Box::new(NtlmConfig::new(SERVER_NAME.to_owned())),
         package_list: Some("!kerberos,ntlm".to_owned()),
@@ -323,8 +335,8 @@ pub async fn authenticate(
         now,
         seen: seen.clone(),
     };
-    let mut server = CredSspServer::new(public_key, proxy, server_mode())
-        .map_err(|e| RdpError::Protocol(format!("CredSSP : {}", e.description)))?;
+    let mut start = Some((public_key, proxy));
+    let mut server = None;
     let take_refusal = |fallback: RdpError| {
         seen.lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -334,12 +346,23 @@ pub async fn authenticate(
     };
     let mut rounds = 0u32;
     let mut ntlm = false;
-    let mut initial = true;
+    let mut initial = false;
     for _ in 0..MAX_ROUNDS {
         let bytes = read_pdu(transport, MAX_TS_REQUEST, ts_request_size).await?;
         let request = TsRequest::from_buffer(&bytes)
             .map_err(|e| RdpError::Protocol(format!("TSRequest du client : {e}")))?;
         check_request(&request)?;
+        if let Some((public_key, proxy)) = start.take() {
+            let bare = is_bare_ntlm(request.nego_tokens.as_deref());
+            initial = !bare;
+            server = Some(
+                CredSspServer::new(public_key, proxy, server_mode(bare))
+                    .map_err(|e| RdpError::Protocol(format!("CredSSP : {}", e.description)))?,
+            );
+        }
+        let Some(server) = server.as_mut() else {
+            return Err(RdpError::Protocol("CredSSP sans serveur".into()));
+        };
         if let Some(token) = request.nego_tokens.as_deref() {
             ntlm |= carries_ntlm(token);
             if let Err(refusal) = check_token(token, &mut initial, pending, now) {
@@ -455,11 +478,10 @@ pub fn fuzz_exchange(data: &[u8]) {
     // An uncompressed P-256 point stands for the listener key.
     let mut key = vec![4u8; 65];
     key[1] = 0x6b;
-    let Ok(mut server) = CredSspServer::new(key, proxy, server_mode()) else {
-        return;
-    };
+    let mut start = Some((key, proxy));
+    let mut server = None;
     let mut rest = data;
-    let mut initial = true;
+    let mut initial = false;
     for _ in 0..MAX_ROUNDS {
         let Ok(Some(size)) = ts_request_size(rest) else {
             return;
@@ -474,6 +496,14 @@ pub fn fuzz_exchange(data: &[u8]) {
         if check_request(&request).is_err() {
             return;
         }
+        if let Some((key, proxy)) = start.take() {
+            let bare = is_bare_ntlm(request.nego_tokens.as_deref());
+            initial = !bare;
+            server = CredSspServer::new(key, proxy, server_mode(bare)).ok();
+        }
+        let Some(server) = server.as_mut() else {
+            return;
+        };
         if let Some(token) = request.nego_tokens.as_deref()
             && check_token(token, &mut initial, &pending, now).is_err()
         {
@@ -620,7 +650,67 @@ mod tests {
         assert!(!check_neg_init(&KERBEROS_FIRST).unwrap());
     }
 
+    /// A `NEGOTIATE_MESSAGE` of version 2 ([MS-NLMP] 2.2.1.1), no domain
+    /// nor workstation.
+    fn negotiate_message() -> Vec<u8> {
+        let mut m = NTLMSSP.to_vec();
+        m.extend_from_slice(&1u32.to_le_bytes());
+        m.extend_from_slice(&0xE208_8297_u32.to_le_bytes());
+        m.extend_from_slice(&[0; 16]);
+        m.extend_from_slice(&[10, 0, 0, 0, 0, 0, 0, 15]);
+        m
+    }
+
+    /// `mstsc` and `FreeRDP`, without a Kerberos ticket, send NTLM without
+    /// SPNEGO around it: it is answered in the same form.
+    #[tokio::test]
+    async fn a_bare_ntlm_client_is_answered_in_the_same_form() {
+        let token = negotiate_message();
+        assert!(is_bare_ntlm(Some(&token)));
+        assert!(!is_bare_ntlm(Some(&NEG_TOKEN_INIT)));
+        assert!(!is_bare_ntlm(None));
+        let proxy = GrantProxy {
+            pending: Arc::new(PendingGrants::new()),
+            now: Instant::now(),
+            seen: Arc::default(),
+        };
+        let mut key = vec![4u8; 65];
+        key[1] = 0x6b;
+        let mut server = CredSspServer::new(key, proxy, server_mode(true)).unwrap();
+        let request = TsRequest {
+            nego_tokens: Some(token),
+            ..TsRequest::default()
+        };
+        let GeneratorState::Completed(Ok(ServerState::ReplyNeeded(answer))) =
+            server.process(request).start()
+        else {
+            panic!("CHALLENGE_MESSAGE expected");
+        };
+        let answer = answer.nego_tokens.unwrap();
+        assert!(answer.starts_with(NTLMSSP));
+        assert_eq!(le32(&answer, 8), Some(2));
+    }
+
     proptest::proptest! {
+        #[test]
+        fn a_bare_ntlm_exchange_never_panics(
+            first in proptest::collection::vec(proptest::num::u8::ANY, 0..64),
+            second in proptest::collection::vec(proptest::num::u8::ANY, 0..160),
+            cut in proptest::num::u8::ANY,
+        ) {
+            let mut bytes = Vec::new();
+            let mut opening = if cut.is_multiple_of(2) { negotiate_message() } else { NTLMSSP.to_vec() };
+            opening.extend_from_slice(&first);
+            let mut closing = authenticate_message("CORP", "admin#srv01");
+            closing.extend_from_slice(&second);
+            closing.truncate(usize::from(cut).max(8));
+            for token in [opening, closing] {
+                let request = TsRequest { nego_tokens: Some(token), ..TsRequest::default() };
+                request.encode_ts_request(&mut bytes).unwrap();
+            }
+            fuzz_exchange(&bytes);
+        }
+
         #[test]
         fn the_first_token_never_panics(token in proptest::collection::vec(proptest::num::u8::ANY, 0..64)) {
             let _ = check_neg_init(&token);

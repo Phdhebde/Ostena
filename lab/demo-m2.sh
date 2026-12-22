@@ -573,7 +573,7 @@ pw=0
   env OSTENA_DEMO_ORIGIN="$origin" OSTENA_DEMO_USER="$work/alice.json" \
     OSTENA_DEMO_SSH="srv-linux $target_user" OSTENA_DEMO_RDP="${rdp_env# }" \
     OSTENA_DEMO_OUTPUT="$out" OSTENA_DEMO_CHANNEL="$channel" \
-    npx --no-install playwright test --config demo.config.ts
+    npx --no-install playwright test --config demo.config.ts demo-m2
 ) || pw=$?
 video=$(find "$out/playwright" -name '*.webm' 2>/dev/null | head -1)
 [ -z "$video" ] || cp "$video" "$out/demo-m2.webm"

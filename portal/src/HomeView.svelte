@@ -3,7 +3,7 @@
   // ones used first. One click opens the session in the browser; a closed
   // destination leads to a request. Nothing is decided here: the core gives
   // the catalogue and decides on each opening (ADR-0022).
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { accessRequests, accessSessions, catalog } from "./api";
   import type { AccessProtocol, AccessRequestItem, Catalog, CatalogAccess, CatalogItem, Protocol } from "./api";
   import AccessDetails from "./AccessDetails.svelte";
@@ -18,11 +18,14 @@
 
   interface Props {
     firstName: string;
+    /** Counts the returns to this page, which stays under the sessions: at
+     *  each one, a right may have ended since (or been granted). */
+    visits: number;
     onOpen: (target: Target, from: Point) => void;
     onRequest: (resource: string, account: string, protocol: Protocol) => void;
     onFailure: (e: unknown) => string | null;
   }
-  let { firstName, onOpen, onRequest, onFailure }: Props = $props();
+  let { firstName, visits, onOpen, onRequest, onFailure }: Props = $props();
 
   /** Beyond these, a compact list: a page of tiles stays readable. */
   const MAX_TILES = 12;
@@ -38,24 +41,35 @@
   let recent: { resource: string; account: string }[] = [];
   let later: number | undefined;
 
-  onMount(async () => {
+  onMount(load);
+
+  let seen = untrack(() => visits);
+  $effect(() => {
+    if (visits !== seen) {
+      seen = visits;
+      void load();
+    }
+  });
+
+  async function load() {
     try {
       // The order and the requests only help: the catalogue alone counts.
       const [items, sessions, mine] = await Promise.all([
-        catalog(""),
+        catalog(searched),
         accessSessions().catch(() => []),
         accessRequests(true).catch(() => []),
       ]);
       recent = sessions;
       requests = mine;
       known = items.items.some((i) => sessions.some((s) => techOf(s) === techOf(i)));
+      error = null;
       await keepTitle("titre-home", () => {
         list = { ...items, items: byLastUse(items.items, recent) };
       });
     } catch (e) {
       error = onFailure(e);
     }
-  });
+  }
 
   let shown = $derived((list?.items ?? []).filter((i) => matches(i, query)));
   // The large tile: the last destination used, open now, first of the page.

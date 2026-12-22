@@ -74,7 +74,7 @@ pr() { # name, code, jobs, file...
 pr "documentation" false "" docs/a.md README.md
 pr "core" true "linux core-db" crates/ostena-core/src/lib.rs docs/a.md
 pr "portal" true "portal release-linux portal-e2e" portal/src/App.svelte
-pr "RDP" true "linux core-db windows-tests rdp-windows" crates/ostena-rdp/src/lib.rs
+pr "RDP" true "linux core-db windows-tests rdp-windows vnc-interop" crates/ostena-rdp/src/lib.rs
 pr "two parts" true "linux core-db vnc-interop ssh-interop windows-tests" \
     crates/ostena-rfb/src/lib.rs crates/ostena-ssh/src/lib.rs
 pr "installation guide" true "release-linux all-in-one" docs/guide-installation.md
