@@ -4,6 +4,7 @@
   - PR R3 (jalon M3, lot RGPD, écart E1) : `[core.retention]`, `CFG-P034`, purge des enregistrements et des tables opérationnelles, `recording.purged` reconnu par `ostena audit verify --transcripts`, gel pour contentieux, migration 20.
   - PR R4 : purge de la chaîne d'audit par époques (ADR-0034), qui applique `audit_days`.
   - PR R5b (ADR-0035) : la purge détruit aussi la clé enveloppée d'un enregistrement chiffré, dans la transaction de `recording.purged` (`crypto_erased = true`) : effacement cryptographique de toutes les copies du fichier.
+  - Amendement du 2026-12-22 : purge des demandes d'accès (§ 4), migration 30.
 - **Date** : 2026-12-07
 - **Complète** : ADR-0011 (rôles séparés de la base), ADR-0012 (chaîne d'audit, stockage en ajout seul), ADR-0016 (transcripts), ADR-0023 (enregistrements RDP)
 
@@ -59,19 +60,20 @@ Un fichier purgé encore présent, intact, donne `AUD-W011` (suppression échou�
 
 ### 4. Purge des tables opérationnelles
 
-Dans la même passe, par lots, avec le même verrou, et `retention.purged` (accordant, compteurs de sessions, grants et sessions de connexion supprimés, limite, durée) quand un lot a supprimé quelque chose :
+Dans la même passe, par lots, avec le même verrou, et `retention.purged` (accordant, compteurs de sessions, grants, sessions de connexion et demandes d'accès supprimés, limite, durée) quand un lot a supprimé quelque chose :
 
 1. les **sessions d'accès** finies avant `maintenant - sessions_days`, non gelées, dont l'enregistrement est retiré (`removed_at`) ou qui n'en ont pas, avec leur ligne `session_transcript` ;
 2. les **grants** échus avant la limite qui n'ont pas (ou plus) de session ;
-3. les **sessions de connexion** échues avant la limite qui n'ont plus de grant, avec leur session du portail (`web_session`) et leurs flux de fournisseur d'identité.
+3. les **sessions de connexion** échues avant la limite qui n'ont plus de grant, avec leur session du portail (`web_session`) et leurs flux de fournisseur d'identité ;
+4. les **demandes d'accès** (`access_request`, ADR-0031) terminées avant la limite, avec leurs motifs et la règle née de leur approbation. La fin est le refus, l'annulation, l'expiration ou, pour une demande approuvée, la fin de sa plage. Une demande reste tant qu'un grant émis sous sa règle existe : une session non purgée, ou gelée, garde ainsi le motif qui l'a permise.
 
-Une session d'accès dont l'enregistrement n'est pas encore purgé (`sessions_days` plus court que `recordings_days`, ou core sans `[core.ssh]` qui ne peut pas retirer le fichier) est gardée : la ligne est l'index du fichier. Les tables qui s'ajouteront (demandes d'accès de l'approbation, ADR-0031) entreront dans cette purge avec la même règle.
+Une session d'accès dont l'enregistrement n'est pas encore purgé (`sessions_days` plus court que `recordings_days`, ou core sans `[core.ssh]` qui ne peut pas retirer le fichier) est gardée : la ligne est l'index du fichier.
 
-Droits (ADR-0011) : la migration 20 accorde `DELETE` au rôle `ostena_app` sur `access_session`, `access_grant`, `login_session`, `web_session` et `session_transcript`, qui ne sont pas la preuve des sessions (la chaîne l'est). `audit_record` et `audit_head` gardent l'insertion seule : la purge ne les touche pas.
+Droits (ADR-0011) : la migration 20 accorde `DELETE` au rôle `ostena_app` sur `access_session`, `access_grant`, `login_session`, `web_session` et `session_transcript`, qui ne sont pas la preuve des sessions (la chaîne l'est). La migration 30 y ajoute `access_request` et `access_rule` ; un déclencheur refuse la suppression d'une règle qui n'est pas née d'une approbation, ou dont la plage n'est pas finie : les règles d'un administrateur se révoquent, elles ne s'effacent pas. `audit_record` et `audit_head` gardent l'insertion seule : la purge ne les touche pas.
 
 ### 5. Gel pour contentieux
 
-`ostena core retention hold add <session> --reason <motif>`, `hold remove <session> --reason <motif>`, `hold list`. Le motif est obligatoire (10 à 256 caractères, sans caractère de contrôle). Une session d'accès gelée garde son enregistrement, sa ligne, son grant et sa session de connexion tant que le gel existe. L'ajout et le retrait écrivent `retention.hold_added` et `retention.hold_removed` (accordants, acteur le compte de la base, avec le motif) ; la table `retention_hold` garde le motif, l'heure et l'auteur. Geler une session dont l'enregistrement est déjà purgé est permis (les lignes restent) et la commande le dit.
+`ostena core retention hold add <session> --reason <motif>`, `hold remove <session> --reason <motif>`, `hold list`. Le motif est obligatoire (10 à 256 caractères, sans caractère de contrôle). Une session d'accès gelée garde son enregistrement, sa ligne, son grant, sa session de connexion et la demande approuvée sous laquelle elle a été ouverte tant que le gel existe. L'ajout et le retrait écrivent `retention.hold_added` et `retention.hold_removed` (accordants, acteur le compte de la base, avec le motif) ; la table `retention_hold` garde le motif, l'heure et l'auteur. Geler une session dont l'enregistrement est déjà purgé est permis (les lignes restent) et la commande le dit.
 
 Le verrou consultatif partagé entre la purge et les gels garantit qu'un gel validé avant un lot est vu par ce lot, et qu'un lot en cours finit avant qu'un gel soit posé.
 

@@ -1,6 +1,7 @@
 //! The information notice pushed by the core is sent by the agent SSH
 //! server as its authentication banner (`SSH_MSG_USERAUTH_BANNER`, RFC 4252
-//! section 5.4), before any authentication, with CRLF line endings.
+//! section 5.4), before any authentication, with CRLF line endings, the
+//! last line included.
 
 #![allow(
     clippy::unwrap_used,
@@ -72,7 +73,12 @@ fn the_notice_is_sent_before_the_authentication() {
     runtime.block_on(async {
         assert_eq!(
             banner_of(Some("Mention\nd'information\n\nNotice")).await,
-            Some("Mention\r\nd'information\r\n\r\nNotice".to_owned())
+            Some("Mention\r\nd'information\r\n\r\nNotice\r\n".to_owned())
+        );
+        // Already ended: not doubled.
+        assert_eq!(
+            banner_of(Some("Notice\n")).await,
+            Some("Notice\r\n".to_owned())
         );
         assert_eq!(banner_of(None).await, None);
     });

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT q.id::text AS \"id!\"\n           FROM access_request q\n           LEFT JOIN access_rule r ON r.request_id = q.id\n           WHERE CASE q.state\n                     WHEN 'pending' THEN q.expires_at\n                     WHEN 'approved' THEN GREATEST(q.decided_at, r.valid_until)\n                     ELSE COALESCE(q.decided_at, q.ended_at)\n                 END < $1\n             AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.rule_id = r.id)\n           ORDER BY q.created_at, q.id\n           LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "dfefe80c919625048d0710b5eaf94eb8869fa7500be91b83578cc4693971ab6e"
+}

@@ -26,15 +26,15 @@ Ce dossier aide l'organisme qui déploie Ostena à tenir ses obligations de prot
 
 Garanti par le logiciel (vérifiable dans le code et les ADR cités) :
 
-- **aucune donnée conservée sans durée choisie** en production : sans `[core.retention]`, le core refuse de démarrer (`CFG-P034`, [ADR-0033](../adr/0033-conservation-et-purge.md)) ;
+- **sessions, enregistrements, demandes d'accès et journal conservés pour une durée choisie** en production (les comptes et leurs droits n'en ont pas encore, voir plus bas) : sans `[core.retention]`, le core refuse de démarrer (`CFG-P034`, [ADR-0033](../adr/0033-conservation-et-purge.md)) ;
 - **enregistrements chiffrés au repos**, une clé par enregistrement, effacement cryptographique à la purge (`CFG-P035` en production, [ADR-0035](../adr/0035-chiffrement-des-enregistrements.md)) ;
-- **information** sur la page de connexion du portail et en bannière SSH native (`[core.notice]`, avertissement `CFG-W001` tant que le modèle n'est pas personnalisé) ;
+- **information** sur la page de connexion du portail en bannière SSH native et par la RD Gateway (`[core.notice]`, avertissement `CFG-W001` tant que le modèle n'est pas personnalisé) ;
 - **aucune frappe** enregistrée en SSH, ni clavier ni souris en RDP et VNC ; commandes SSH et identifiants inconnus en empreinte HMAC dans la chaîne d'audit ([ADR-0016](../adr/0016-transcripts-des-sessions.md), [ADR-0023](../adr/0023-enregistrement-des-sessions-rdp.md)) ;
 - **consultation des enregistrements** réservée à la personne elle-même et au rôle `audit`, tracée (`recording.viewed`), avec un motif obligatoire pour la session d'autrui ;
 - **droit d'accès** outillé (`ostena audit user-export`, tracé par `user.data_exported`) ;
 - **export SIEM pseudonymisé** en option (`core.audit.siem_pseudonym_key`).
 
-Non couvert aujourd'hui (voir « Limites connues » de l'[inventaire](inventaire-des-donnees.md#limites-connues)) : suppression d'un compte utilisateur et de ses données de référence, purge des demandes d'accès, mention d'information dans les accès natifs RDP et VNC, pseudonymisation de la chaîne d'audit elle-même (R9, après M3).
+Non couvert aujourd'hui (voir « Limites connues » de l'[inventaire](inventaire-des-donnees.md#limites-connues)) : suppression d'un compte utilisateur et de ses données de référence, mention d'information dans les clients RDP directs et VNC (ces protocoles ne le permettent pas), pseudonymisation de la chaîne d'audit elle-même (R9, après M3).
 
 ## Mise à jour
 

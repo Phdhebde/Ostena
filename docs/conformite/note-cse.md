@@ -45,7 +45,7 @@ Objectifs : réduire le risque d'intrusion et d'abus de droits ; détecter et an
 |---|---|
 | Enregistrements des sessions | `[[par exemple 6 mois]]` |
 | Journal d'audit | `[[par exemple 1 an]]`, plus le temps de clore la période en cours (`[[30 jours]]`) |
-| Sessions et connexions | `[[par exemple 1 an]]` |
+| Sessions, connexions et demandes d'accès | `[[par exemple 1 an]]` |
 
 La suppression est automatique à l'échéance ; un enregistrement supprimé devient illisible dans toutes ses copies (destruction de sa clé de chiffrement). Une session visée par un contentieux peut être conservée au-delà, sur décision motivée et tracée.
 
@@ -55,8 +55,8 @@ Enregistrements chiffrés, un par un ; disques et sauvegardes chiffrés ; authen
 
 ### 7. Information des salariés
 
-- mention affichée à chaque connexion au portail et aux accès SSH ;
-- notice complète `[[charte d'administration, intranet]]`, remise avant le premier accès, notamment pour les accès natifs RDP et VNC qui n'affichent pas la mention ;
+- mention affichée à chaque connexion au portail, aux accès SSH et aux accès RDP par la RD Gateway ;
+- notice complète `[[charte d'administration, intranet]]`, remise avant le premier accès, notamment pour les accès natifs RDP directs et VNC, dont les clients n'affichent pas la mention ;
 - interlocuteur : délégué à la protection des données `[[contact]]`.
 
 ### 8. Documents joints

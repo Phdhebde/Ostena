@@ -7,7 +7,7 @@
 - **Révision** : 2026-11-25, classe de flux `enregistrement` pour les transcripts, quatre flux par session (jalon M1, PR 8, ADR-0016)
 - **Révision** : 2026-11-26, repli TLS 1.3 sur TCP : multiplexeur, écoute TCP du core, mode `auto` et `tunnel.fallback` (jalon M2, PR 2a et 2b)
 - **Révision** : 2026-11-26, grâce de reconnexion des sessions SSH, reprise du flux de transcript, nouvelle tentative rapprochée pendant la grâce (jalon M2, PR 2c, ADR-0016)
-- **Révision** : 2026-12-07, message `notice` : mention d'information envoyée en bannière par le serveur SSH de l'agent (jalon M3, R1)
+- **Révision** : 2026-12-07, message `notice` : mention d'information envoyée en bannière par le serveur SSH de l'agent (jalon M3, R1), et depuis le 2026-12-22 en message de consentement par sa RD Gateway (ADR-0028)
 
 ## Contexte
 
