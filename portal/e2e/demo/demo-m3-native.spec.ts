@@ -53,9 +53,10 @@ test(`RDP natif : ${door}`, async ({ page }) => {
   } else {
     const values = grant.locator("code");
     const login = (await values.nth(0).textContent()) ?? "";
-    args.push(`/u:${login}`, `/p:${(await values.nth(1).textContent()) ?? ""}`);
+    args.push(`/p:${(await values.nth(1).textContent()) ?? ""}`);
+    // The file names the user already.
     if (door === "rdp-direct") {
-      args.push(`/v:${process.env.OSTENA_DEMO_NATIVE_HOST ?? ""}`);
+      args.push(`/u:${login}`, `/v:${process.env.OSTENA_DEMO_NATIVE_HOST ?? ""}`);
     }
   }
   // The password shown is used once, within a minute: it is still masked
