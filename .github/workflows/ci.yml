@@ -618,7 +618,8 @@ jobs:
         run: tests/rdp/windows-target-events.ps1
         shell: pwsh
 
-  # Agent packages (ADR-0024), built offline on Linux: the .deb with dpkg-deb
+  # Packages (ADR-0024, ADR-0032), built offline on Linux: the .deb (ostena,
+  # ostena-agent, ostena-core) with dpkg-deb
   # from the static musl binary (built twice: it must be reproducible), the
   # MSI with wixl (msitools) around the signed ostena.exe. The MSI is signed
   # by msi-sign.
@@ -643,11 +644,14 @@ jobs:
       - name: .deb, built twice and compared
         run: |
           chmod +x bin/linux/ostena
-          deb=$(packaging/debian/build-deb.sh bin/linux/ostena out/deb)
-          again=$(packaging/debian/build-deb.sh bin/linux/ostena out/deb-again)
-          cmp "$deb" "$again"
-          dpkg-deb --info "$deb"
-          dpkg-deb --contents "$deb"
+          packaging/debian/build-deb.sh bin/linux/ostena out/deb
+          packaging/debian/build-deb.sh bin/linux/ostena out/deb-again
+          for deb in out/deb/*.deb; do
+            cmp "$deb" "out/deb-again/$(basename "$deb")"
+            dpkg-deb --info "$deb"
+            dpkg-deb --contents "$deb"
+          done
+          test "$(ls out/deb/*.deb | wc -l)" = 3
       - run: packaging/windows/build-msi.sh bin/windows/ostena.exe out/msi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -778,7 +782,7 @@ jobs:
           IMAGE: ${{ matrix.image }}
         run: |
           chmod +x core/test_core
-          bash tests/packaging/debian-install.sh "$IMAGE" deb/*.deb core/test_core
+          bash tests/packaging/debian-install.sh "$IMAGE" deb core/test_core
 
   # SSH latency (CLAUDE.md: at most 3 ms added at p99 by SSH, session set up
   # in less than 5 s): the agent relay and the tunnel, on every run. The

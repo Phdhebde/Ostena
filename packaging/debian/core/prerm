@@ -1,0 +1,27 @@
+#!/bin/sh
+# prerm of ostena-core (ADR-0032). Idempotent.
+set -e
+
+UNIT=ostena-core.service
+
+case "$1" in
+remove | deconfigure)
+    if [ -d /run/systemd/system ]; then
+        systemctl disable --now "$UNIT" 2>/dev/null \
+            || echo "ostena-core : arrêt du service impossible, voir journalctl -u $UNIT" >&2
+    fi
+    ;;
+upgrade | failed-upgrade)
+    # Stopped during the upgrade: the new binary migrates the schema before
+    # the service starts again (postinst).
+    if [ -d /run/systemd/system ]; then
+        systemctl stop "$UNIT" 2>/dev/null || true
+    fi
+    ;;
+*)
+    echo "prerm called with unknown argument '$1'" >&2
+    exit 1
+    ;;
+esac
+
+exit 0
