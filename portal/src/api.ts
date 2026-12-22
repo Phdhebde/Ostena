@@ -363,11 +363,26 @@ export interface AccessSession {
   closed_at: number | null;
   end: SessionEnd | null;
   recording: "recording" | "sealed" | "incomplete" | null;
+  /** The user of the session: in the list of the audit role only. */
+  user?: string;
 }
 
 /** The sessions of the user, most recent first. */
 export async function accessSessions(): Promise<AccessSession[]> {
   const response = await call("GET", "/api/v1/access-sessions");
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const body = (await response.json()) as { sessions: AccessSession[] };
+  return body.sessions;
+}
+
+/** The sessions of every user, for the audit role (plan M3, R8), most
+ *  recent first; `filter` is looked for in the user name and in
+ *  `account@resource`. */
+export async function auditSessions(filter: string): Promise<AccessSession[]> {
+  const query = filter === "" ? "" : `?${new URLSearchParams({ q: filter }).toString()}`;
+  const response = await call("GET", `/api/v1/audit/access-sessions${query}`);
   if (!response.ok) {
     throw await refusal(response);
   }

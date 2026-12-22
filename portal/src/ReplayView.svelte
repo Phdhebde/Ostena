@@ -12,10 +12,13 @@
 
   interface Props {
     session: AccessSession;
+    /** The reason given by the audit role for the session of another
+     *  user (plan M3, R8); `undefined` for the user's own. */
+    reason?: string | undefined;
     onLeave: () => void;
     onFailure: (e: unknown) => string | null;
   }
-  let { session, onLeave, onFailure }: Props = $props();
+  let { session, reason, onLeave, onFailure }: Props = $props();
 
   const SPEEDS = [1, 2, 4, 8] as const;
 
@@ -40,7 +43,7 @@
   onMount(async () => {
     try {
       const [bytes, module, wasm] = await Promise.all([
-        recording(session.id),
+        recording(session.id, reason),
         import("./rdp/replay"),
         import("./client").then((m) => m.loadPlayer()),
       ]);

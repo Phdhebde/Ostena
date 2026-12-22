@@ -241,10 +241,11 @@ for project in chromium firefox; do
   # 1 to 3: login page; 4 and 5: terminal; 6 to 11: catalogue, language,
   # keyboard, expiry, revocation and its administrator; 12: administration
   # of the inventory; 13: security keys; 14: RDP desktop; 15 and 16: access
-  # request and its approver; 17: VNC desktop; 18: web application
+  # request and its approver; 17: VNC desktop; 18: web application; 19:
+  # auditor who replays the session of another user
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
   # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts).
-  for slot in $(seq 1 18); do
+  for slot in $(seq 1 19); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -266,6 +267,8 @@ for project in chromium firefox; do
   core user role-grant "e2e-$project-12" admin > /dev/null
   # The approver of the access requests (ADR-0031, § 8).
   core user role-grant "e2e-$project-16" policy > /dev/null
+  # The auditor who replays the session of another user (plan M3, R8).
+  core user role-grant "e2e-$project-19" audit > /dev/null
 done
 
 # The terminal: an agent with [agent.ssh] (development mode, like the

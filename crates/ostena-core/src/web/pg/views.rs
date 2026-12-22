@@ -205,30 +205,79 @@ impl PgWebBackend {
         let sessions = rows
             .into_iter()
             .map(|r| {
-                let opened_at = u64_of(r.opened_at);
-                let closed_at = r.closed_at.map(|c| u64_of(c).max(opened_at));
-                Ok(AccessSessionItem {
-                    id: uuid(&r.id)?.to_string(),
+                SessionRow {
+                    id: r.id,
                     resource: r.resource,
                     account: r.account,
-                    protocol: Protocol::parse(&r.protocol).unwrap_or(Protocol::Ssh),
-                    channel: if r.channel == "web" {
-                        SessionChannel::Web
-                    } else {
-                        SessionChannel::Cli
-                    },
-                    opened_at,
-                    closed_at,
-                    end: closed_at.map(|_| {
-                        r.close_reason
-                            .as_deref()
-                            .map_or(SessionEnd::Other, SessionEnd::of_reason)
-                    }),
-                    recording: r.recording.as_deref().and_then(Recording::parse),
-                })
+                    protocol: r.protocol,
+                    channel: r.channel,
+                    opened_at: r.opened_at,
+                    closed_at: r.closed_at,
+                    close_reason: r.close_reason,
+                    recording: r.recording,
+                    user: None,
+                }
+                .item()
             })
             .collect::<Result<Vec<_>, CoreError>>()
             .map_err(|e| broken(&e))?;
+        Ok(AccessSessionList { sessions })
+    }
+
+    /// `GET /api/v1/audit/access-sessions` (role `audit`, plan M3, R8):
+    /// the sessions of every user, most recent first, filtered by user
+    /// name or `account@resource` (case ignored), each with its user.
+    pub(super) async fn audit_sessions_of(
+        &self,
+        session: &SessionRecord,
+        filter: Option<String>,
+    ) -> Result<AccessSessionList, WebError> {
+        let rows = sqlx::query!(
+            r#"SELECT s.id::text AS "id!", r.name AS resource, g.account, g.protocol,
+                      g.channel, s.opened_at, s.closed_at, s.close_reason,
+                      CASE WHEN t.purged_at IS NULL THEN t.state END AS "recording?",
+                      u.name AS "user!"
+               FROM access_session s
+               JOIN access_grant g ON g.jti = s.jti
+               JOIN login_session l ON l.id = g.login_session_id
+               JOIN app_user u ON u.id = l.user_id
+               JOIN resource r ON r.id = g.resource_id
+               LEFT JOIN session_transcript t ON t.session_id = s.id
+               WHERE $1::text IS NULL
+                  OR strpos(lower(u.name), lower($1)) > 0
+                  OR strpos(lower(g.account || '@' || r.name), lower($1)) > 0
+               ORDER BY s.opened_at DESC, s.id
+               LIMIT $2"#,
+            filter,
+            i64_of(MAX_ACCESS_SESSIONS as u64),
+        )
+        .fetch_all(self.auth.pool())
+        .await
+        .map_err(|e| broken(&e.into()))?;
+        let sessions = rows
+            .into_iter()
+            .map(|r| {
+                SessionRow {
+                    id: r.id,
+                    resource: r.resource,
+                    account: r.account,
+                    protocol: r.protocol,
+                    channel: r.channel,
+                    opened_at: r.opened_at,
+                    closed_at: r.closed_at,
+                    close_reason: r.close_reason,
+                    recording: r.recording,
+                    user: Some(r.user),
+                }
+                .item()
+            })
+            .collect::<Result<Vec<_>, CoreError>>()
+            .map_err(|e| broken(&e))?;
+        tracing::info!(
+            event = "audit.sessions_listed",
+            login_session = %session.login_session,
+            count = sessions.len(),
+        );
         Ok(AccessSessionList { sessions })
     }
 
@@ -383,6 +432,47 @@ async fn read_recording(
             tracing::error!(event = "web.unavailable", "lecture interrompue : {e}");
             Err(recording_unknown())
         }
+    }
+}
+
+/// A row of the sessions of the portal, from either list.
+struct SessionRow {
+    id: String,
+    resource: String,
+    account: String,
+    protocol: String,
+    channel: String,
+    opened_at: i64,
+    closed_at: Option<i64>,
+    close_reason: Option<String>,
+    recording: Option<String>,
+    user: Option<String>,
+}
+
+impl SessionRow {
+    fn item(self) -> Result<AccessSessionItem, CoreError> {
+        let opened_at = u64_of(self.opened_at);
+        let closed_at = self.closed_at.map(|c| u64_of(c).max(opened_at));
+        Ok(AccessSessionItem {
+            id: uuid(&self.id)?.to_string(),
+            resource: self.resource,
+            account: self.account,
+            protocol: Protocol::parse(&self.protocol).unwrap_or(Protocol::Ssh),
+            channel: if self.channel == "web" {
+                SessionChannel::Web
+            } else {
+                SessionChannel::Cli
+            },
+            opened_at,
+            closed_at,
+            end: closed_at.map(|_| {
+                self.close_reason
+                    .as_deref()
+                    .map_or(SessionEnd::Other, SessionEnd::of_reason)
+            }),
+            recording: self.recording.as_deref().and_then(Recording::parse),
+            user: self.user,
+        })
     }
 }
 

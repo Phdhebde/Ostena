@@ -385,6 +385,18 @@ pub trait WebBackend: Send + Sync + 'static {
         std::future::ready(Ok(AccessSessionList { sessions: vec![] }))
     }
 
+    /// The sessions of every user, most recent first, filtered by user
+    /// name, account or resource (`GET /api/v1/audit/access-sessions`,
+    /// role `audit`, plan M3, R8). Each names its user.
+    fn audit_sessions(
+        &self,
+        session: &SessionRecord,
+        filter: Option<String>,
+    ) -> impl Future<Output = Result<AccessSessionList, WebError>> + Send {
+        let _ = (session, filter);
+        std::future::ready(Ok(AccessSessionList { sessions: vec![] }))
+    }
+
     /// The sealed recording of session `id` (`GET
     /// /api/v1/access-sessions/{id}/recording`, ADR-0023): of a session of
     /// the user of `session`, or of any session for the audit role. It is

@@ -1232,6 +1232,7 @@ async fn run<B: WebBackend>(
         | Handler::AdminAddMember
         | Handler::AdminRemoveMember => portal_view(route.handler, &c, body).await,
         Handler::Recording => recording(&c).await,
+        Handler::AuditSessions => audit_sessions(&c).await,
         Handler::RevokeLoginSession => revoke_login_session(&c, body).await,
         Handler::AccessRequests
         | Handler::CreateAccessRequest
@@ -1456,6 +1457,22 @@ async fn recording<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<By
         .headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static(file.content_type));
     Ok(response)
+}
+
+/// `GET /api/v1/audit/access-sessions?q=…` (role `audit`, plan M3, R8):
+/// the sessions of every user, filtered by user, account or resource (the
+/// router records the use of the role if it is cumulated, ADR-0022).
+async fn audit_sessions<B: WebBackend>(
+    c: &Context<'_, B>,
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let filter = ostena_common::api::portal::catalog_filter(c.query.as_deref())
+        .map_err(|e| WebError::body(&e))?;
+    let list = c
+        .shared
+        .backend
+        .audit_sessions(c.session()?, filter)
+        .await?;
+    Ok(json(StatusCode::OK, &list))
 }
 
 /// `404` `WEB-E005` for a recording unknown, hidden from the user, being
