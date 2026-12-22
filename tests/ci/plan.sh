@@ -77,6 +77,8 @@ pr "portal" true "portal release-linux portal-e2e" portal/src/App.svelte
 pr "RDP" true "linux core-db windows-tests rdp-windows" crates/ostena-rdp/src/lib.rs
 pr "two parts" true "linux core-db vnc-interop ssh-interop windows-tests" \
     crates/ostena-rfb/src/lib.rs crates/ostena-ssh/src/lib.rs
+pr "installation guide" true "release-linux all-in-one" docs/guide-installation.md
+pr "offline bundle" true "linux windows-tests release-linux all-in-one" xtask/src/bundle.rs packaging/bundle/debian12-amd64.lock
 pr "lockfile" true all Cargo.lock
 pr "the CI itself" true all .github/ci-plan.sh
 pr "unknown file" true all something/new.bin

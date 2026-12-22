@@ -928,7 +928,7 @@ jobs:
   # node to an OpenSSH target.
   all-in-one:
     needs: [changes, release-linux]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' all-in-one ')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
