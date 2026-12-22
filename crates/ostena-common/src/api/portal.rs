@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::login::{is_account, is_resource, is_uuid};
+use super::login::{is_account, is_resource, is_username, is_uuid};
 use super::web::WireError;
 
 /// Most entries of a catalogue: beyond, the core sets `truncated` and the
@@ -347,6 +347,10 @@ pub struct AccessSessionItem {
     pub end: Option<SessionEnd>,
     /// Its recording, if there is one.
     pub recording: Option<Recording>,
+    /// The user of the session: only in the list of the audit role
+    /// (`GET /api/v1/audit/access-sessions`), absent from the user's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
 }
 
 /// Core → browser: `GET /api/v1/access-sessions`, the sessions of the
@@ -375,6 +379,9 @@ impl AccessSessionList {
             }
             if !is_resource(&s.resource) || !is_account(&s.account) {
                 return Err(WireError::Field("resource", "ressource ou compte invalide"));
+            }
+            if s.user.as_deref().is_some_and(|u| !is_username(u)) {
+                return Err(WireError::Field("user", "identifiant invalide"));
             }
             if s.closed_at.is_some() != s.end.is_some()
                 || s.closed_at.is_some_and(|c| c < s.opened_at)
@@ -1750,6 +1757,7 @@ mod tests {
             closed_at: None,
             end: None,
             recording: Some(Recording::Recording),
+            user: None,
         };
         let closed = AccessSessionItem {
             closed_at: Some(160),
@@ -1761,8 +1769,22 @@ mod tests {
             sessions: vec![closed.clone(), open.clone()],
         };
         let body = serde_json::to_vec(&list).unwrap();
+        assert!(!String::from_utf8_lossy(&body).contains("\"user\""));
         assert_eq!(AccessSessionList::parse(&body).unwrap(), list);
+        // The list of the audit role names the user of each session.
+        let audited = AccessSessionList {
+            sessions: vec![AccessSessionItem {
+                user: Some("alice".into()),
+                ..closed.clone()
+            }],
+        };
+        let body = serde_json::to_vec(&audited).unwrap();
+        assert_eq!(AccessSessionList::parse(&body).unwrap(), audited);
         for bad in [
+            AccessSessionItem {
+                user: Some("bad name\n".into()),
+                ..closed.clone()
+            },
             AccessSessionItem {
                 end: None,
                 ..closed.clone()

@@ -25,7 +25,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::{TestDb, block_on};
 use hyper::StatusCode;
 use ostena_audit::{Record, Value};
-use ostena_common::api::portal::{Created, InventoryView};
+use ostena_common::api::portal::{AccessSessionList, Created, InventoryView};
 use ostena_common::api::web::{AccessGrant, LoginSessionList, Role, SessionInfo};
 use ostena_common::config::CoreLoginConfig;
 use ostena_common::config::WormSetting;
@@ -1135,6 +1135,79 @@ async fn web_session_of_alice(f: &Fixture, cookie: &str, info: &SessionInfo) -> 
         panic!("pas de paramètres de session");
     };
     Uuid::parse(&session_id).unwrap()
+}
+
+/// The sessions of every user, for the audit role (plan M3, R8): refused
+/// to anyone else, filtered, each naming its user; the user's own list
+/// never names one.
+#[test]
+fn the_audit_role_lists_the_sessions_of_every_user() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_audit_sessions").await else {
+            return;
+        };
+        let (alice, info) = f.login("alice", "127.0.0.1").await;
+        let session = web_session_of_alice(&f, &alice, &info).await;
+        let get = |path: &'static str, cookie: String| {
+            let fx = &f;
+            async move {
+                fx.connect("127.0.0.1")
+                    .await
+                    .send(bare("GET", path, Some(&cookie)))
+                    .await
+            }
+        };
+        // The user's own list: no user named.
+        let reply = get("/api/v1/access-sessions", alice.clone()).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let own = AccessSessionList::parse(&reply.body).unwrap();
+        assert_eq!(own.sessions.len(), 1);
+        assert_eq!(own.sessions[0].user, None);
+        // Without the audit role: refused.
+        let reply = get("/api/v1/audit/access-sessions", alice.clone()).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::FORBIDDEN, "WEB-E004".into())
+        );
+        assert!(
+            inventory::grant_role(&f.pool, "root", Role::Audit, Separation::CumulationAllowed)
+                .await
+                .unwrap()
+        );
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        f.flushed().await;
+        let before = audit_count(&f.pool, "admin.role_cumulation_used").await;
+        let reply = get("/api/v1/audit/access-sessions", root.clone()).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let all = AccessSessionList::parse(&reply.body).unwrap();
+        assert_eq!(all.sessions.len(), 1);
+        assert_eq!(all.sessions[0].id, session.to_string());
+        assert_eq!(all.sessions[0].user.as_deref(), Some("alice"));
+        // Filtered by user, by account@resource; a filter that matches
+        // nothing; a malformed query.
+        for (path, count) in [
+            ("/api/v1/audit/access-sessions?q=ALI", 1),
+            ("/api/v1/audit/access-sessions?q=root%40", 1),
+            ("/api/v1/audit/access-sessions?q=personne", 0),
+        ] {
+            let reply = get(path, root.clone()).await;
+            assert_eq!(reply.status, StatusCode::OK, "{path}");
+            let list = AccessSessionList::parse(&reply.body).unwrap();
+            assert_eq!(list.sessions.len(), count, "{path}");
+        }
+        let reply = get("/api/v1/audit/access-sessions?x=1", root.clone()).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::BAD_REQUEST, "WEB-E006".into())
+        );
+        f.flushed().await;
+        // Each call is a use of the audit role cumulated with admin.
+        assert_eq!(
+            audit_count(&f.pool, "admin.role_cumulation_used").await,
+            before + 5
+        );
+        f.end().await;
+    });
 }
 
 /// `REG-RDP-07`, the player side: the sealed recording of a session is

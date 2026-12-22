@@ -1253,6 +1253,47 @@
         }
       }
     },
+    "/api/v1/audit/access-sessions": {
+      "get": {
+        "operationId": "listAuditSessions",
+        "summary": "Les sessions de tous les utilisateurs, pour le rôle audit, les plus récentes d'abord.",
+        "description": "100 au plus, chacune avec l'identifiant de son utilisateur (`user`). Sert la page « Sessions (audit) » du portail : le rejeu de la session d'un autre utilisateur passe par GET /api/v1/access-sessions/{id}/recording avec un motif (reason, plan M3, R8), écrit dans recording.viewed. Lire la liste n'écrit rien dans la chaîne d'audit ; l'usage du rôle audit cumulé avec un autre est consigné (admin.role_cumulation_used).",
+        "x-ostena-role": "audit",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Filtre : 1 à 64 caractères, sans caractère de contrôle, cherché sans casse dans l'identifiant de l'utilisateur et dans « compte@ressource ». Seul paramètre admis, une fois.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Les sessions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessSessionList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/api/v1/device/lookup": {
       "post": {
         "operationId": "lookupDevice",
@@ -3503,6 +3544,9 @@
           "end",
           "recording"
         ],
+        "x-ostena-optional": [
+          "user"
+        ],
         "properties": {
           "id": {
             "$ref": "#/components/schemas/Uuid"
@@ -3552,6 +3596,10 @@
                 "type": "null"
               }
             ]
+          },
+          "user": {
+            "$ref": "#/components/schemas/Username",
+            "description": "L'utilisateur de la session : seulement dans la liste du rôle audit (GET /api/v1/audit/access-sessions)."
           }
         },
         "examples": [
@@ -3576,6 +3624,18 @@
             "closed_at": 1799990600,
             "end": "closed",
             "recording": "sealed"
+          },
+          {
+            "id": "5a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "channel": "cli",
+            "opened_at": 1799990000,
+            "closed_at": 1799990600,
+            "end": "closed",
+            "recording": "sealed",
+            "user": "alice"
           }
         ]
       },

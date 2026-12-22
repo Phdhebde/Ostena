@@ -127,6 +127,8 @@ pub enum Handler {
     AccessSessions,
     /// The sealed recording of a session, for the player (ADR-0023).
     Recording,
+    /// The sessions of every user, for the audit role (plan M3, R8).
+    AuditSessions,
     /// The minimal inventory, for its administration.
     AdminInventory,
     /// Adds a resource.
@@ -415,6 +417,14 @@ pub static ROUTES: &[Route] = &[
         "/api/v1/access-sessions/{id}/recording",
         Access::Session,
         Handler::Recording,
+    ),
+    // The sessions of every user, whose recordings the audit role replays
+    // with a reason (plan M3, R8).
+    route(
+        Verb::Get,
+        "/api/v1/audit/access-sessions",
+        Access::Role(Role::Audit),
+        Handler::AuditSessions,
     ),
     route(
         Verb::Get,
