@@ -110,8 +110,12 @@ impl Upstream {
         Ok(p)
     }
 
-    /// An idle connection ready to send, or a new one.
-    pub(crate) async fn sender<P: Pinning>(self: &Arc<Self>, scope: &P) -> Result<Sender, Denial> {
+    /// An idle connection ready to send, or a new one; whether it already
+    /// served, and may then be closed by the application at any moment.
+    pub(crate) async fn sender<P: Pinning>(
+        self: &Arc<Self>,
+        scope: &P,
+    ) -> Result<(Sender, bool), Denial> {
         loop {
             let candidate = self
                 .idle
@@ -126,13 +130,14 @@ impl Upstream {
                 .await
                 .is_ok_and(|r| r.is_ok())
             {
-                return Ok(s);
+                return Ok((s, true));
             }
         }
-        self.connect(scope).await
+        Ok((self.connect(scope).await?, false))
     }
 
-    async fn connect<P: Pinning>(&self, scope: &P) -> Result<Sender, Denial> {
+    /// A new connection.
+    pub(crate) async fn connect<P: Pinning>(&self, scope: &P) -> Result<Sender, Denial> {
         let pinned = self.pin(scope).await?;
         let tcp = self.tcp(pinned.addrs()).await?;
         let name = match self.origin.host() {
