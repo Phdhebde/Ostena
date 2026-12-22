@@ -32,8 +32,8 @@
   import { supported as keysSupported } from "./webauthn";
   import TerminalView from "./TerminalView.svelte";
 
-  type View = "catalog" | "requests" | "approvals" | "sessions" | "device" | "keys" | "admin";
-  const VIEWS: readonly View[] = ["catalog", "requests", "approvals", "sessions", "device", "keys", "admin"];
+  type View = "catalog" | "requests" | "approvals" | "sessions" | "audit" | "device" | "keys" | "admin";
+  const VIEWS: readonly View[] = ["catalog", "requests", "approvals", "sessions", "audit", "device", "keys", "admin"];
 
   let session = $state<SessionInfo | null>(null);
   let ready = $state(false);
@@ -64,7 +64,13 @@
   // (the core refuses it anyway, WEB-E004).
   // The approvals for the role policy only (APR-E011 otherwise).
   let isPolicy = $derived(session?.roles.includes("policy") ?? false);
-  let views = $derived(VIEWS.filter((v) => (v !== "admin" || isAdmin) && (v !== "approvals" || isPolicy)));
+  // The sessions of every user for the role audit only (WEB-E004 otherwise).
+  let isAudit = $derived(session?.roles.includes("audit") ?? false);
+  let views = $derived(
+    VIEWS.filter(
+      (v) => (v !== "admin" || isAdmin) && (v !== "approvals" || isPolicy) && (v !== "audit" || isAudit),
+    ),
+  );
   /** The account asked for from the catalogue, for the request form. */
   let draft = $state<{ resource: string; account: string; protocol: Protocol } | null>(null);
   // The notifications (ADR-0031, § 8): light polling, every 30 s, of the
@@ -513,6 +519,8 @@
       <ApprovalsView {session} onFailure={failed} onChange={() => void poll()} />
     {:else if shown === "sessions"}
       <SessionsView {screenReader} onFailure={failed} />
+    {:else if shown === "audit"}
+      <SessionsView audit me={session.username} {screenReader} onFailure={failed} />
     {:else if shown === "device"}
       <DeviceView onFailure={failed} />
     {:else if shown === "keys"}

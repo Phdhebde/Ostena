@@ -114,6 +114,40 @@ test("catalogue : lancement en deux clics, puis mes sessions", async ({ page }, 
   await clean(page);
 });
 
+test("audit : rejeu de la session d'un autre utilisateur avec un motif", async ({ page }, info) => {
+  test.skip(!ssh, "pas de cible SSH");
+  // The session of the user of the test above, sealed.
+  const owner = userFor(info, 7).name;
+  const auditor = userFor(info, 19);
+  await page.goto("/");
+  await login(page, auditor);
+  await page.getByRole("link", { name: "Sessions (audit)" }).click();
+  await expect(page.getByRole("heading", { name: "Sessions de tous les utilisateurs" })).toBeFocused();
+  await page.getByLabel("Utilisateur, compte ou ressource").fill(owner);
+  await page.getByRole("button", { name: "Chercher" }).click();
+  const row = page.getByRole("row", { name: new RegExp(`${account}@${resource}`) }).first();
+  await expect(row).toContainText(owner);
+  await expect(row).toContainText("Scellé");
+  await axe(page);
+
+  // A reason is asked first; too short, it cannot be sent.
+  await row.getByRole("button", { name: `Rejouer la session ${account}@${resource}` }).click();
+  const reason = page.getByLabel("Motif", { exact: true });
+  await expect(reason).toBeFocused();
+  const confirm = page.getByRole("button", { name: "Rejouer avec ce motif" });
+  await reason.fill("court");
+  await expect(confirm).toBeDisabled();
+  await axe(page);
+  await reason.fill("Contrôle E2E de la demande INC-4211");
+  await confirm.click();
+  const replayed = page.getByRole("region", { name: `Terminal enregistré de la session ${account}@${resource}` });
+  await page.getByLabel("Vitesse").selectOption("8");
+  await expect.poll(async () => (await replayed.locator(".xterm-rows").textContent()) ?? "").toContain("catalogue-42");
+  await page.getByRole("button", { name: "Retour aux sessions" }).click();
+  await expect(page.getByRole("heading", { name: "Sessions de tous les utilisateurs" })).toBeVisible();
+  await clean(page);
+});
+
 test("seconde langue : anglais choisi, retenu, et accessible", async ({ page }, info) => {
   const user = userFor(info, 6);
   await page.goto("/");

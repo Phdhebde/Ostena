@@ -13,10 +13,13 @@
 
   interface Props {
     session: AccessSession;
+    /** The reason given by the audit role for the session of another
+     *  user (plan M3, R8); `undefined` for the user's own. */
+    reason?: string | undefined;
     onLeave: () => void;
     onFailure: (e: unknown) => string | null;
   }
-  let { session, onLeave, onFailure }: Props = $props();
+  let { session, reason, onLeave, onFailure }: Props = $props();
 
   let backButton: HTMLButtonElement;
   let journal = $state<Journal | null>(null);
@@ -26,7 +29,7 @@
 
   onMount(async () => {
     try {
-      journal = readJournal(await recording(session.id));
+      journal = readJournal(await recording(session.id, reason));
     } catch (e) {
       failure = e instanceof ApiError ? (onFailure(e) ?? e.code) : UNREACHABLE;
       backButton?.focus();
