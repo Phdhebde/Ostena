@@ -18,7 +18,7 @@
 //! - **Input** frames from the caller are written as they come, and touch
 //!   the activity of the session (idle delay).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ironrdp_connector::connection_activation::ConnectionActivationState;
 use ironrdp_connector::{ConnectionResult, MonotonicInstant, Sequence as _};
@@ -95,6 +95,38 @@ pub struct Counters {
     pub logon_session: Option<u32>,
     /// What the clipboard counted (transfers, refusals).
     pub clipboard: ClipboardCounters,
+    /// The longest the target took to draw after an input.
+    pub answers: Answers,
+}
+
+/// How long the target takes to draw after an input: tells a slow target
+/// from a slow bastion. An input that changes nothing on the screen waits
+/// for whatever the target draws next, and counts as well: a long time is
+/// a question to the target, not a proof that it was slow.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Answers {
+    waiting: Option<Instant>,
+    longest: Duration,
+}
+
+impl Answers {
+    /// An input was written to the target.
+    fn input(&mut self, now: Instant) {
+        self.waiting.get_or_insert(now);
+    }
+
+    /// The target drew.
+    fn drawn(&mut self, now: Instant) {
+        if let Some(since) = self.waiting.take() {
+            self.longest = self.longest.max(now.saturating_duration_since(since));
+        }
+    }
+
+    /// The longest answer.
+    #[must_use]
+    pub fn longest(&self) -> Duration {
+        self.longest
+    }
 }
 
 /// Continuous Auto-Detect ([MS-RDPBCGR] 3.2.5.17).
@@ -406,6 +438,7 @@ impl SessionLoop {
                             break SessionEnd::Failed(e);
                         }
                         self.demux.counters.inputs += 1;
+                        self.demux.counters.answers.input(Instant::now());
                         if let Some(a) = &activity {
                             a.touch();
                         }
@@ -545,6 +578,7 @@ impl SessionLoop {
             }
         }
         for relayed in std::mem::take(&mut self.demux.relay) {
+            self.demux.counters.answers.drawn(relayed.received);
             if let Some(link) = &self.browser
                 && link.to_browser.send(relayed).await.is_err()
             {
@@ -979,6 +1013,24 @@ mod tests {
 
     const IO: u16 = 1003;
     const USER: u16 = 1007;
+
+    #[test]
+    fn the_longest_answer_runs_from_the_first_input_unanswered() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut answers = Answers::default();
+        // Drawn without an input: nothing to answer.
+        answers.drawn(at(5));
+        assert_eq!(answers.longest(), Duration::ZERO);
+        answers.input(at(10));
+        answers.input(at(30));
+        answers.drawn(at(50));
+        assert_eq!(answers.longest(), Duration::from_millis(40));
+        answers.drawn(at(500));
+        answers.input(at(600));
+        answers.drawn(at(610));
+        assert_eq!(answers.longest(), Duration::from_millis(40));
+    }
 
     fn frame(info: SaveSessionInfoPdu) -> Vec<u8> {
         let share = encode_vec(&ShareControlHeader {
