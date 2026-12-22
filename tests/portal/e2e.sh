@@ -251,10 +251,11 @@ for project in chromium firefox; do
   # of the inventory; 13: security keys; 14: RDP desktop; 15 and 16: access
   # request and its approver; 17: VNC desktop; 18: web application; 19:
   # auditor who replays the session of another user; 20: administrator who
-  # names a destination; 21: grant for the native RDP client
+  # names a destination; 21: grant for the native RDP client; 22: keyboard
+  # of the RDP desktops
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
   # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts).
-  for slot in $(seq 1 21); do
+  for slot in $(seq 1 22); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null

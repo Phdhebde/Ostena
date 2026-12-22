@@ -44,6 +44,8 @@ export interface Ending {
 }
 
 export interface DesktopOptions {
+  /** The keyboard layout to announce to the target (layouts.ts). */
+  layout: number;
   /** Called on Ctrl+Alt+Shift+F12, which gives the focus back to the
    *  portal (the desktop takes every key, Tab included). */
   escape: () => void;
@@ -252,6 +254,9 @@ export async function openDesktop(
           }
         }
       } else if (type === helloAckType()) {
+        // First after the negotiation: the agent waits for it before it
+        // joins the target.
+        client.keyboardLayout(options.layout);
         ready = true;
         options.onOpen();
       } else if (type === clipboardTextType()) {

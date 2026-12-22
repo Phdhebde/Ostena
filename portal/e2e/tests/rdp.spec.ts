@@ -103,3 +103,21 @@ test("client natif : la mention d'information se lit avant le grant, au clavier"
   await expect(notice).toHaveCount(0);
   await clean(page, [/Failed to load resource/, /NetworkError/]);
 });
+
+test("compte : le clavier des bureaux Windows se choisit et se garde", async ({ page }, info) => {
+  await page.goto("/");
+  await login(page, userFor(info, 22));
+  await expect(home(page)).toBeVisible();
+  await page.getByRole("link", { name: /^Compte de / }).click();
+  const keyboard = page.getByLabel("Clavier des bureaux Windows");
+  // Found by the portal at first, and said (a no-break space before « : »).
+  await expect(keyboard).toHaveValue("");
+  await expect(keyboard.locator("option:checked")).toHaveText(/^Automatique\s: \S/);
+  await keyboard.selectOption({ label: "Belge (AZERTY)" });
+  await axe(page);
+  await page.reload();
+  await expect(keyboard).toHaveValue(String(0x080c));
+  await keyboard.selectOption("");
+  expect(await page.evaluate(() => window.localStorage.getItem("ostena.keyboard"))).toBeNull();
+  await clean(page);
+});
