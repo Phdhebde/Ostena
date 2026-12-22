@@ -39,6 +39,8 @@
 #                          aucun secret (contrôlé à la fin)
 #   OSTENA_DEMO_CHANNEL    canal Playwright (défaut : chrome si Google Chrome
 #                          est installé, sinon Chromium de Playwright)
+#   OSTENA_DEMO_SCONFIG=0  sur les cibles RDP, SConfig ne démarre pas à
+#                          l'ouverture de session (docs/bancs.md, section 6)
 #   OSTENA_DEMO_DB_SOCKET, OSTENA_DEMO_DB_SUPERUSER  PostgreSQL 16 (défaut :
 #                          /var/run/postgresql, postgres)
 #
@@ -564,6 +566,13 @@ ok "session SSH native par l'agent, ${native_ms} ms"
 
 # --- 8. Portail ---------------------------------------------------------------------
 step "Portail (Playwright, vidéo) : terminal SSH, bureaux RDP ${rdp_targets[*]}, rejeu"
+if [ "${OSTENA_DEMO_SCONFIG:-1}" = 0 ]; then
+  printf '%s\n' "\$ErrorActionPreference = 'Stop'" "Set-SConfig -AutoLaunch \$false" \
+    "Write-Output 'SConfig : pas de lancement automatique'" > "$work/sconfig.ps1"
+  for t in "${rdp_targets[@]}"; do
+    on_vm "$t" "$work/sconfig.ps1" 120 | sed "s/^/      $t : /" || die "SConfig sur $t"
+  done
+fi
 channel="${OSTENA_DEMO_CHANNEL-}"
 if [ -z "${OSTENA_DEMO_CHANNEL+x}" ] && command -v google-chrome > /dev/null; then channel=chrome; fi
 info "navigateur : ${channel:-chromium de Playwright}"

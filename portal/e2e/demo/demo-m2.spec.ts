@@ -173,11 +173,12 @@ async function keyToImage(page: Page, count: number, name: string): Promise<Keys
       await page.keyboard.press(key);
       await page
         .waitForFunction(
-          ([n, g]) => {
+          (n) => {
             const r = (window as unknown as { __rdp: Recorded }).__rdp;
-            return r.keys.length > n && r.graphics.length > g;
+            const sent = r.keys[n];
+            return sent !== undefined && (r.graphics.at(-1) ?? 0) >= sent;
           },
-          [t, before.graphics.length],
+          t,
           { timeout: 10_000 },
         )
         .catch(() => undefined);
