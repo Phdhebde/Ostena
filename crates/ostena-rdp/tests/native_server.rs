@@ -139,6 +139,7 @@ fn client(server: &Server, user: &str, grant: &str, restricted_admin: bool) -> C
             width: 1600,
             height: 900,
         },
+        keyboard: ostena_rdp::keyboard::KeyboardLayout::from_native(0x0001_0407),
         client_name: "ADMIN-WS".into(),
         hardware_id: [1, 2, 3, 4],
         profile: None,
@@ -196,6 +197,7 @@ async fn the_grant_as_password_opens_the_direct_door() {
         ),
         (1600, 900)
     );
+    assert_eq!(accepted.client.keyboard_layout, 0x0001_0407);
     assert!(accepted.credssp_rounds >= 3);
     assert!(accepted.result.auto_reconnect.is_none());
     // The client sees the desktop size it asked for.

@@ -191,6 +191,7 @@ async fn recorded_session() -> (Vec<u8>, Vec<u8>) {
             profile: None,
             license: None,
         },
+        keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
         label: "admin@target".into(),
         graphics: Some(Graphics {
             decoder: negotiated.decoder,
@@ -253,10 +254,12 @@ impl Browser {
             match decode_stream(&self.buf, Direction::ToBrowser).unwrap() {
                 Decoded::Frame(frame, used) => {
                     self.receiver.accept(&frame).unwrap();
-                    assert!(matches!(frame.payload, Payload::HelloAck { .. }));
+                    let Payload::HelloAck { version, .. } = frame.payload else {
+                        panic!("HelloAck expected");
+                    };
                     self.buf.drain(..used);
-                    self.sender.set_version(2);
-                    self.receiver.set_version(2);
+                    self.sender.set_version(version);
+                    self.receiver.set_version(version);
                     return;
                 }
                 Decoded::Incomplete { .. } => {

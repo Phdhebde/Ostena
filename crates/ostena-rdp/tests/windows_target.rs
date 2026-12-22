@@ -152,6 +152,7 @@ fn params(lab: &Lab, mode: RdpMode, sha256: &str) -> TargetParams {
             profile: None,
             license: None,
         },
+        keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
         label: format!("{}@windows", lab.user),
         graphics: None,
     }
@@ -481,4 +482,80 @@ async fn disconnected_session_is_logged_off_before_the_next_connection() {
     assert!(during[0].state.is_live());
     next.close().await;
     wait_sessions(&lab, "session fermée à la fin", <[TargetSession]>::is_empty).await;
+}
+
+/// The key of the programs Windows starts at logon.
+const WINLOGON: &str = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
+const USERINIT: &str = r"C:\Windows\system32\userinit.exe,";
+/// The script and its answer, in a directory every account can write.
+const KEYBOARD_SCRIPT: &str = r"C:\Users\Public\ostena-keyboard.ps1";
+const KEYBOARD_ANSWER: &str = r"C:\Users\Public\ostena-keyboard.txt";
+
+fn set_userinit(value: &str) {
+    let status = std::process::Command::new("reg.exe")
+        .args(["add", WINLOGON, "/v", "Userinit", "/t", "REG_SZ", "/d"])
+        .args([value, "/f"])
+        .status()
+        .unwrap();
+    assert!(status.success(), "reg.exe : {status}");
+}
+
+/// Gives the logon of the runner back, even after a failed test.
+struct LogonProbe;
+
+impl LogonProbe {
+    fn install() -> Self {
+        let _ = std::fs::remove_file(KEYBOARD_ANSWER);
+        std::fs::write(
+            KEYBOARD_SCRIPT,
+            format!(
+                "Add-Type -AssemblyName System.Windows.Forms\r\n\
+                 $l = [System.Windows.Forms.InputLanguage]::CurrentInputLanguage.Handle.ToInt64()\r\n\
+                 [IO.File]::WriteAllText('{KEYBOARD_ANSWER}.new', ('{{0:x4}}' -f ($l -band 0xffff)))\r\n\
+                 Move-Item -Force '{KEYBOARD_ANSWER}.new' '{KEYBOARD_ANSWER}'\r\n"
+            ),
+        )
+        .unwrap();
+        set_userinit(&format!(
+            "{USERINIT}powershell.exe -NoProfile -ExecutionPolicy Bypass \
+             -WindowStyle Hidden -File {KEYBOARD_SCRIPT},"
+        ));
+        Self
+    }
+}
+
+impl Drop for LogonProbe {
+    fn drop(&mut self) {
+        set_userinit(USERINIT);
+        let _ = std::fs::remove_file(KEYBOARD_SCRIPT);
+        let _ = std::fs::remove_file(KEYBOARD_ANSWER);
+    }
+}
+
+/// The layout announced is the one Windows gives to the session: a program
+/// started at logon reads its input language. French, on a runner in
+/// English (the layout the session has when none is announced).
+#[tokio::test]
+async fn the_session_has_the_keyboard_layout_announced() {
+    let Some(lab) = lab() else { return };
+    let _probe = LogonProbe::install();
+    let pinned = pinned(&lab).await;
+    let mut params = params(&lab, RdpMode::Delegation, &lab.sha256);
+    params.keyboard = ostena_rdp::keyboard::KeyboardLayout::from_portal(0x040c);
+    let connection = driver(&lab, false, true)
+        .connect(&pinned, params, Duration::from_secs(30))
+        .await
+        .unwrap_or_else(|e| panic!("{} : {e}", e.code()));
+    let mut answer = None;
+    for _ in 0..180 {
+        answer = std::fs::read_to_string(KEYBOARD_ANSWER).ok();
+        if answer.is_some() || connection.is_closed() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    println!("disposition de la session : {answer:?}");
+    connection.close().await;
+    wait_sessions(&lab, "session fermée à la fin", <[TargetSession]>::is_empty).await;
+    assert_eq!(answer.as_deref(), Some("040c"));
 }

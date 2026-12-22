@@ -170,6 +170,9 @@ pub struct ClientSettings {
     pub desktop_width: u16,
     /// See [`ClientSettings::desktop_width`].
     pub desktop_height: u16,
+    /// Keyboard layout announced, as it came: checked before the target
+    /// ([`crate::keyboard::KeyboardLayout::from_native`]).
+    pub keyboard_layout: u32,
     /// Early capability flags.
     pub early_capabilities: u32,
     /// Static channels requested, by name.
@@ -202,6 +205,7 @@ pub fn client_settings(pdu: &[u8]) -> Option<ClientSettings> {
         build: blocks.core.client_build,
         desktop_width: blocks.core.desktop_width,
         desktop_height: blocks.core.desktop_height,
+        keyboard_layout: blocks.core.keyboard_layout,
         early_capabilities: blocks
             .core
             .optional_data

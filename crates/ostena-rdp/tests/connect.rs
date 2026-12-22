@@ -42,6 +42,7 @@ fn params(trust: TargetTrust, mechanism: Mechanism, restricted_admin: bool) -> C
             width: 1280,
             height: 720,
         },
+        keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
         client_name: "OST-0123456789".into(),
         hardware_id: [1, 2, 3, 4],
         profile: None,

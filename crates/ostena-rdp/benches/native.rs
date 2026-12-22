@@ -110,6 +110,7 @@ fn params(name: &str, fingerprint: [u8; 32], user: &str, password: &str) -> Conn
             width: ECHO_DESKTOP.0,
             height: ECHO_DESKTOP.1,
         },
+        keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
         client_name: "OST-BENCH".into(),
         hardware_id: [1, 2, 3, 4],
         profile: None,

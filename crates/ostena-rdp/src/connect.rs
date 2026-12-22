@@ -33,6 +33,7 @@ use crate::channels::{DRDYNVC, Declared};
 use crate::credssp::{self, Authentication};
 use crate::error::RdpError;
 use crate::guard::{self, Confirmed};
+use crate::keyboard::KeyboardLayout;
 use crate::profile::{
     Licenses, ServerSettings, StoredLicense, TargetProfile, server_settings, to_hex,
 };
@@ -49,6 +50,8 @@ pub struct ConnectParams {
     pub auth: Authentication,
     /// Desktop size requested.
     pub desktop: DesktopSize,
+    /// Keyboard layout of the user, for the scancodes of the session.
+    pub keyboard: KeyboardLayout,
     /// Client name presented (licences; [`crate::profile::client_identity`]).
     pub client_name: String,
     /// Hardware identifier presented (licences).
@@ -79,6 +82,7 @@ impl std::fmt::Debug for ConnectParams {
             .field("server_name", &self.server_name)
             .field("auth", &self.auth)
             .field("desktop", &self.desktop)
+            .field("keyboard", &self.keyboard)
             .field("label", &self.label)
             .field("graphics", &self.graphics)
             .field("clipboard", &self.clipboard)
@@ -266,7 +270,7 @@ fn connector_config(params: &ConnectParams, licenses: Arc<Licenses>) -> Config {
         keyboard_type: gcc::KeyboardType::IBM_ENHANCED,
         keyboard_subtype: 0,
         keyboard_functional_keys_count: 12,
-        keyboard_layout: 0,
+        keyboard_layout: params.keyboard.id(),
         connection_type: gcc::ConnectionType::Lan,
         ime_file_name: String::new(),
         bitmap: None,

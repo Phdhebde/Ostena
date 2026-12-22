@@ -91,6 +91,7 @@ fn connect_params(server: &str, trust: TargetTrust, auth: Authentication) -> Con
             width: 1280,
             height: 720,
         },
+        keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
         client_name: "ADMIN-WS".into(),
         hardware_id: [1, 2, 3, 4],
         profile: None,
