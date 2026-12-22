@@ -1262,7 +1262,10 @@ jobs:
           OSTENA_LAB_SIEM: "1"
         run: |
           chmod +x siem-bin/siem_collector
-          packaging/docker/build-image.sh siem siem-bin/siem_collector
+          # As the other images of this job: an OCI archive, then loaded
+          # (the containerd store refuses rewrite-timestamp with unpack).
+          packaging/docker/build-image.sh siem siem-bin/siem_collector --oci "$RUNNER_TEMP/siem.oci.tar"
+          docker load -i "$RUNNER_TEMP/siem.oci.tar"
           packaging/docker/lab.sh destroy
           packaging/docker/lab.sh init localhost 127.0.0.1
           packaging/docker/lab.sh up
