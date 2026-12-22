@@ -259,7 +259,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -su
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=hyperviseur.exemple.lan" \
   -keyout "$work/hv-tls/server-key.pem" -out "$work/hv.csr" 2> /dev/null
 openssl x509 -req -in "$work/hv.csr" -CA "$work/hv-tls/ca-cert.pem" -CAkey "$work/hv-ca.key" -days 2 -set_serial 1 \
-  -extfile <(printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:hyperviseur.exemple.lan\n') \
+  -extfile <(printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:hyperviseur.exemple.lan\n') \
   -out "$work/hv-tls/server-cert.pem" 2> /dev/null
 vnc_sha=$(openssl x509 -in "$work/hv-tls/server-cert.pem" -outform der | sha256sum | cut -d' ' -f1)
 accel=tcg
