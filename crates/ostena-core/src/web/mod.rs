@@ -1435,12 +1435,12 @@ async fn device<B: WebBackend>(
 async fn recording<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<Bytes>>, WebError> {
     let id = c.params.id.ok_or_else(recording_unknown)?;
     let session = c.session()?;
-    let reason = ostena_common::api::portal::replay_reason(c.query.as_deref())
+    let query = ostena_common::api::portal::recording_query(c.query.as_deref())
         .map_err(|e| WebError::body(&e))?;
     let file = c
         .shared
         .backend
-        .recording(session, id, reason, c.peer)
+        .recording(session, id, query.reason, query.from, c.peer)
         .await?;
     // The audit role read the session of another user: a use of the role,
     // recorded if it is cumulated (ADR-0022).
@@ -1456,8 +1456,17 @@ async fn recording<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<By
     response
         .headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static(file.content_type));
+    if let Some((offset, index)) = file.next
+        && let Ok(next) = HeaderValue::from_str(&format!("{offset}.{index}"))
+    {
+        response.headers_mut().insert(RECORDING_NEXT, next);
+    }
     Ok(response)
 }
+
+/// Header of a window of a recording: where the next one starts, absent
+/// after the last (plan M3, PR 14b).
+const RECORDING_NEXT: HeaderName = HeaderName::from_static("ostena-recording-next");
 
 /// `GET /api/v1/audit/access-sessions?q=…` (role `audit`, plan M3, R8):
 /// the sessions of every user, filtered by user, account or resource (the

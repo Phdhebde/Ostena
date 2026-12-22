@@ -1210,6 +1210,121 @@ fn the_audit_role_lists_the_sessions_of_every_user() {
     });
 }
 
+/// Plan M3, PR 14b: a recording read by windows, each with the position
+/// of the next; the seal is checked and `recording.viewed` written once
+/// per opening; a forged position is refused; the audit role gives its
+/// reason on every window.
+#[test]
+fn recordings_are_served_by_windows() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_recording_windows").await else {
+            return;
+        };
+        let (alice, info) = f.login("alice", "127.0.0.1").await;
+        let session = web_session_of_alice(&f, &alice, &info).await;
+        // 9 MiB and a bit: three windows.
+        let mut bytes = b"{\"version\": 2, \"width\": 80, \"height\": 24}\n".to_vec();
+        while bytes.len() < (9 << 20) + 5 {
+            bytes.extend_from_slice(b"[0.5, \"o\", \"line of output\\r\\n\"]\n");
+        }
+        std::fs::write(f.transcripts.path(session, Format::Asciicast), &bytes).unwrap();
+        sqlx::query(
+            "INSERT INTO session_transcript (session_id, agent_id, started_at, format, state,
+                                             sealed_at, sha256, size, events, output_bytes,
+                                             end_reason)
+             VALUES ($1::text::uuid, $2::text::uuid, $3, 'asciicast', 'sealed', $3, $4, $5,
+                     1, 0, 'closed')",
+        )
+        .bind(session.to_string())
+        .bind(AGENT.to_string())
+        .bind(i64::try_from(now()).unwrap())
+        .bind(&ostena_crypto::sha256::digest(&bytes)[..])
+        .bind(i64::try_from(bytes.len()).unwrap())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        let fx = &f;
+        let get = |query: String, cookie: String| async move {
+            fx.connect("127.0.0.1")
+                .await
+                .send(bare(
+                    "GET",
+                    &format!("/api/v1/access-sessions/{session}/recording?{query}"),
+                    Some(&cookie),
+                ))
+                .await
+        };
+        let read_all = |cookie: String, reason: &'static str| async move {
+            let mut out = Vec::new();
+            let mut from = "0.0".to_owned();
+            let mut windows = 0;
+            loop {
+                let reply = get(format!("{reason}from={from}"), cookie.clone()).await;
+                assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+                assert!(reply.body.len() <= 4 << 20);
+                assert_eq!(
+                    reply.headers.get("content-type").unwrap(),
+                    "application/x-asciicast"
+                );
+                out.extend_from_slice(&reply.body);
+                windows += 1;
+                match reply.headers.get("ostena-recording-next") {
+                    Some(next) => from = next.to_str().unwrap().to_owned(),
+                    None => return (out, windows),
+                }
+            }
+        };
+        let (out, windows) = read_all(alice.clone(), "").await;
+        assert_eq!(out, bytes);
+        assert_eq!(windows, 3);
+        f.flushed().await;
+        // One consultation for the three windows.
+        assert_eq!(audit_count(&f.pool, "recording.viewed").await, 1);
+        // Read again from the start: another consultation.
+        let (out, _) = read_all(alice.clone(), "").await;
+        assert_eq!(out, bytes);
+        f.flushed().await;
+        assert_eq!(audit_count(&f.pool, "recording.viewed").await, 2);
+        // A position the core did not give, malformed or past the end.
+        for from in ["1.1", "99999999999.0"] {
+            let reply = get(format!("from={from}"), alice.clone()).await;
+            assert_eq!(
+                (reply.status, reply.code()),
+                (StatusCode::BAD_REQUEST, "WEB-E006".into()),
+                "{from}"
+            );
+        }
+        // A window of a replay not opened in this login session opens it.
+        let (alice2, _) = f.login("alice", "127.0.0.1").await;
+        let reply = get("from=4194304.0".into(), alice2).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        assert_eq!(reply.body, bytes[4 << 20..8 << 20]);
+        f.flushed().await;
+        assert_eq!(audit_count(&f.pool, "recording.viewed").await, 3);
+        // The audit role: a reason on every window.
+        assert!(
+            inventory::grant_role(&f.pool, "root", Role::Audit, Separation::CumulationAllowed)
+                .await
+                .unwrap()
+        );
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let reply = get("from=0.0".into(), root.clone()).await;
+        assert_eq!(reply.code(), "WEB-E013");
+        let (out, _) = read_all(root.clone(), "reason=Incident+INC-4211+rejeu&").await;
+        assert_eq!(out, bytes);
+        f.flushed().await;
+        assert_eq!(audit_count(&f.pool, "recording.viewed").await, 4);
+        // An altered file: the opening refuses it.
+        std::fs::write(f.transcripts.path(session, Format::Asciicast), b"altered").unwrap();
+        let reply = get("from=0.0".into(), alice.clone()).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::UNPROCESSABLE_ENTITY, "WEB-E012".into())
+        );
+        f.end().await;
+    });
+}
+
 /// `REG-RDP-07`, the player side: the sealed recording of a session is
 /// served to its user and to the audit role only, checked against its
 /// seal, and each consultation is in the audit chain (ADR-0023, § 7).

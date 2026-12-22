@@ -177,6 +177,43 @@ pub enum Served {
     Altered,
 }
 
+/// A window of a sealed file read for the player
+/// ([`Transcripts::read_window`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum WindowRead {
+    /// Plaintext, and where the next window starts (`None` at the end).
+    Bytes {
+        /// The plaintext of the window.
+        plain: Vec<u8>,
+        /// Position of the next window.
+        next: Option<Cursor>,
+    },
+    /// Not the file that was sealed: another size, a chunk that does not
+    /// authenticate, or cut before its end though sealed complete.
+    Altered,
+    /// A position that is not one the core gave.
+    BadCursor,
+}
+
+/// Where a window of a sealed file starts: the offset in the stored file
+/// and, for an encrypted file, the number of the chunk there (ADR-0035).
+/// `Cursor::START` is the start of the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    /// Offset in the stored file.
+    pub offset: u64,
+    /// Number of the chunk at `offset` (0 for a plaintext file).
+    pub index: u64,
+}
+
+impl Cursor {
+    /// The start of the file.
+    pub const START: Self = Self {
+        offset: 0,
+        index: 0,
+    };
+}
+
 /// Why a sealed file cannot be read for the player.
 #[derive(Debug, thiserror::Error)]
 pub enum Unreadable {
@@ -512,6 +549,100 @@ impl Transcripts {
             return Ok(Served::Altered);
         }
         Ok(Served::Bytes(plain))
+    }
+
+    /// Whether the stored file of `session` is the sealed one (size and
+    /// SHA-256 of the stored bytes), read in a bounded buffer: the check
+    /// made when a replay by windows opens (ADR-0023, § 7).
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read.
+    pub fn matches_seal(
+        &self,
+        session: Uuid,
+        format: Format,
+        (sha256, size): ([u8; 32], u64),
+    ) -> Result<bool, Unreadable> {
+        let file = File::open(self.path(session, format)).map_err(Unreadable::Io)?;
+        let mut limited = file.take(size.saturating_add(1));
+        let mut hasher = ostena_crypto::sha256::Hasher::new();
+        let mut buf = vec![0u8; WRITE_BUFFER];
+        loop {
+            let n = limited.read(&mut buf).map_err(Unreadable::Io)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        Ok(hasher.len() == size && hasher.finish() == sha256)
+    }
+
+    /// One window of the sealed file of `session`, from `cursor`: at least
+    /// `want` bytes of plaintext (whole chunks for an encrypted file), or
+    /// up to the end. The seal is checked when the replay opens
+    /// ([`Self::matches_seal`]); each window checks the size of the file,
+    /// and each chunk of an encrypted file authenticates. An incomplete
+    /// recording ends at its last authentic chunk.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read, or its key cannot be unwrapped.
+    pub fn read_window(
+        &self,
+        session: Uuid,
+        format: Format,
+        (size, complete): (u64, bool),
+        key: Option<(&[u8], &str)>,
+        cursor: Cursor,
+        want: usize,
+    ) -> Result<WindowRead, Unreadable> {
+        use std::io::{Seek, SeekFrom};
+        let mut file = File::open(self.path(session, format)).map_err(Unreadable::Io)?;
+        if file.metadata().map_err(Unreadable::Io)?.len() != size {
+            return Ok(WindowRead::Altered);
+        }
+        if cursor.offset > size || (cursor.offset == 0 && cursor.index != 0) {
+            return Ok(WindowRead::BadCursor);
+        }
+        file.seek(SeekFrom::Start(cursor.offset))
+            .map_err(Unreadable::Io)?;
+        let Some(key) = key else {
+            if cursor.index != 0 {
+                return Ok(WindowRead::BadCursor);
+            }
+            let left = size - cursor.offset;
+            let take = left.min(want as u64);
+            let mut plain = vec![0u8; usize::try_from(take).unwrap_or(0)];
+            file.read_exact(&mut plain).map_err(Unreadable::Io)?;
+            let offset = cursor.offset + take;
+            return Ok(WindowRead::Bytes {
+                plain,
+                next: (offset < size).then_some(Cursor { offset, index: 0 }),
+            });
+        };
+        let data_key = self.data_key(session, format, key)?;
+        let window = ostena_crypto::recording::read_window(
+            &mut file,
+            &data_key,
+            (session.to_bytes(), format.content()),
+            (cursor.offset == 0, cursor.index),
+            want,
+        )
+        .map_err(Unreadable::Io)?;
+        let next = match window.end {
+            None => Some(Cursor {
+                offset: cursor.offset + window.consumed,
+                index: window.next_index,
+            }),
+            Some(Ok(())) => None,
+            Some(Err(OpenError::Truncated)) if !complete => None,
+            Some(Err(_)) => return Ok(WindowRead::Altered),
+        };
+        Ok(WindowRead::Bytes {
+            plain: window.plain,
+            next,
+        })
     }
 
     /// Removes the sealed file of `session` from the write-once storage
@@ -1827,6 +1958,173 @@ mod tests {
             altered.len() as u64,
         );
         assert_eq!(read(seal, key, false).unwrap(), Served::Altered);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Reads every window of `session` from the start: the plaintext and
+    /// the last outcome.
+    fn windows(
+        t: &Transcripts,
+        session: Uuid,
+        size: u64,
+        key: Option<(&[u8], &str)>,
+        complete: bool,
+        want: usize,
+    ) -> Result<Vec<u8>, WindowRead> {
+        let mut cursor = Cursor::START;
+        let mut out = Vec::new();
+        loop {
+            match t
+                .read_window(session, Format::Mkv, (size, complete), key, cursor, want)
+                .unwrap()
+            {
+                WindowRead::Bytes { plain, next } => {
+                    assert!(plain.len() >= want.min(1) || next.is_none());
+                    out.extend_from_slice(&plain);
+                    match next {
+                        Some(n) => {
+                            assert!(n.offset > cursor.offset);
+                            cursor = n;
+                        }
+                        None => return Ok(out),
+                    }
+                }
+                other => return Err(other),
+            }
+        }
+    }
+
+    /// Plan M3, PR 14b: a sealed file read by windows, plaintext or
+    /// encrypted, gives the plaintext back; the seal is checked at the
+    /// opening; a file of another size, an altered chunk, a cut file
+    /// sealed complete or a forged position are refused.
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one scenario: in clear, then encrypted")]
+    fn sealed_files_are_read_by_windows() {
+        let dir = dir("windows");
+        let t = Transcripts::open(
+            &dir,
+            HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
+            WormSetting::Disabled,
+        )
+        .unwrap()
+        .with_recording_keys(RecordingKeys::new(master(1), vec![]));
+        let session = Uuid::from_bytes([5; 16]);
+        let plain: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
+        let path = t.path(session, Format::Mkv);
+
+        // In clear (written before encryption, or in development).
+        std::fs::write(&path, &plain).unwrap();
+        let size = plain.len() as u64;
+        let seal = (ostena_crypto::sha256::digest(&plain), size);
+        assert!(t.matches_seal(session, Format::Mkv, seal).unwrap());
+        assert!(
+            !t.matches_seal(session, Format::Mkv, ([0; 32], size))
+                .unwrap()
+        );
+        assert!(
+            !t.matches_seal(session, Format::Mkv, (seal.0, size - 1))
+                .unwrap()
+        );
+        for want in [1, 1000, 65_536, 1 << 20] {
+            assert_eq!(
+                windows(&t, session, size, None, true, want),
+                Ok(plain.clone())
+            );
+        }
+        assert_eq!(
+            windows(&t, session, size + 1, None, true, 10),
+            Err(WindowRead::Altered)
+        );
+        let forged = |cursor| {
+            t.read_window(session, Format::Mkv, (size, true), None, cursor, 10)
+                .unwrap()
+        };
+        assert_eq!(
+            forged(Cursor {
+                offset: size + 1,
+                index: 0
+            }),
+            WindowRead::BadCursor
+        );
+        assert_eq!(
+            forged(Cursor {
+                offset: 10,
+                index: 1
+            }),
+            WindowRead::BadCursor
+        );
+        assert_eq!(
+            forged(Cursor {
+                offset: 0,
+                index: 3
+            }),
+            WindowRead::BadCursor
+        );
+        std::fs::remove_file(&path).unwrap();
+
+        // Encrypted, flushed in short chunks here and there.
+        let master = master(1);
+        let (key, wrapped) = master
+            .new_data_key(session.to_bytes(), Contents::Matroska)
+            .unwrap();
+        let mut writer =
+            EncryptWriter::new(Vec::new(), key, session.to_bytes(), Contents::Matroska).unwrap();
+        for piece in plain.chunks(77_777) {
+            writer.write_all(piece).unwrap();
+            writer.flush().unwrap();
+        }
+        let (file, written) = writer.finish().unwrap();
+        std::fs::write(&path, &file).unwrap();
+        let key = Some((wrapped.as_slice(), master.kid()));
+        assert!(
+            t.matches_seal(session, Format::Mkv, (written.sha256, written.size))
+                .unwrap()
+        );
+        for want in [1, 1000, 65_536, 1 << 20] {
+            assert_eq!(
+                windows(&t, session, written.size, key, true, want),
+                Ok(plain.clone())
+            );
+        }
+        // A position off a chunk boundary does not authenticate.
+        assert_eq!(
+            t.read_window(
+                session,
+                Format::Mkv,
+                (written.size, true),
+                key,
+                Cursor {
+                    offset: 100,
+                    index: 1
+                },
+                10
+            )
+            .unwrap(),
+            WindowRead::Altered
+        );
+        // Cut: refused if sealed complete, up to the last authentic chunk
+        // if sealed incomplete.
+        let cut = &file[..file.len() - 30];
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, cut).unwrap();
+        let size = cut.len() as u64;
+        assert_eq!(
+            windows(&t, session, size, key, true, 50_000),
+            Err(WindowRead::Altered)
+        );
+        let served = windows(&t, session, size, key, false, 50_000).unwrap();
+        assert!(!served.is_empty() && plain.starts_with(&served));
+        // An altered chunk is never served.
+        let mut altered = file.clone();
+        altered[200_000] ^= 1;
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, &altered).unwrap();
+        let size = altered.len() as u64;
+        assert_eq!(
+            windows(&t, session, size, key, false, 50_000),
+            Err(WindowRead::Altered)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

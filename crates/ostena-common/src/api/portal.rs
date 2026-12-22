@@ -202,22 +202,88 @@ pub fn catalog_filter(query: Option<&str>) -> Result<Option<String>, WireError> 
 /// [`WireError::Field`] for another parameter, a repeated `reason`, a bad
 /// percent-encoding or a reason out of bounds.
 pub fn replay_reason(query: Option<&str>) -> Result<Option<String>, WireError> {
+    let parsed = recording_query(query)?;
+    if parsed.from.is_some() {
+        return Err(WireError::Field(
+            "reason",
+            "seul le paramètre reason, une fois",
+        ));
+    }
+    Ok(parsed.reason)
+}
+
+/// The query of `GET /api/v1/access-sessions/{id}/recording`: the reason of
+/// the replay of another user's session ([`replay_reason`]), and the
+/// position of a window (`from=<offset>.<chunk>`, plan M3, PR 14b), each at
+/// most once.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RecordingQuery {
+    /// The reason, trimmed; `None` if absent or empty.
+    pub reason: Option<String>,
+    /// The position of the window asked for: offset in the stored file and
+    /// number of its chunk; `None` for the whole file.
+    pub from: Option<(u64, u64)>,
+}
+
+/// Parses the query of the recording route.
+///
+/// # Errors
+///
+/// [`WireError::Field`]: another parameter, a repeated one, a reason out
+/// of bounds, a malformed position.
+pub fn recording_query(query: Option<&str>) -> Result<RecordingQuery, WireError> {
+    let mut parsed = RecordingQuery::default();
     let Some(query) = query.filter(|q| !q.is_empty()) else {
-        return Ok(None);
+        return Ok(parsed);
     };
-    let mut found = None;
+    let mut reason_seen = false;
     for pair in query.split('&') {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if name != "reason" || found.is_some() {
-            return Err(WireError::Field(
-                "reason",
-                "seul le paramètre reason, une fois",
-            ));
+        match name {
+            "reason" if !reason_seen => {
+                reason_seen = true;
+                let raw =
+                    percent_decode(value).ok_or(WireError::Field("reason", "encodage invalide"))?;
+                parsed.reason = checked_reason(&raw)?;
+            }
+            "from" if parsed.from.is_none() => {
+                parsed.from = Some(window_position(value).ok_or(WireError::Field(
+                    "from",
+                    "position <octet>.<morceau> attendue",
+                ))?);
+            }
+            "reason" | "from" => {
+                return Err(WireError::Field("reason", "chaque paramètre une fois"));
+            }
+            _ => {
+                return Err(WireError::Field(
+                    "reason",
+                    "seuls les paramètres reason et from",
+                ));
+            }
         }
-        found = Some(percent_decode(value).ok_or(WireError::Field("reason", "encodage invalide"))?);
     }
-    let reason = found.unwrap_or_default();
-    let reason = reason.trim();
+    Ok(parsed)
+}
+
+/// `<offset>.<chunk>`, decimal, without sign nor leading zero.
+fn window_position(value: &str) -> Option<(u64, u64)> {
+    let (offset, index) = value.split_once('.')?;
+    let number = |s: &str| -> Option<u64> {
+        if s.is_empty()
+            || s.len() > 20
+            || !s.bytes().all(|b| b.is_ascii_digit())
+            || (s.len() > 1 && s.starts_with('0'))
+        {
+            return None;
+        }
+        s.parse().ok()
+    };
+    Some((number(offset)?, number(index)?))
+}
+
+fn checked_reason(raw: &str) -> Result<Option<String>, WireError> {
+    let reason = raw.trim();
     if reason.is_empty() {
         return Ok(None);
     }
@@ -1301,6 +1367,15 @@ pub fn fuzz(data: &[u8]) {
         assert!(filter.chars().count() <= MAX_CATALOG_FILTER);
     }
     if let Ok(text) = std::str::from_utf8(data)
+        && let Ok(query) = recording_query(Some(text))
+        && let Some((offset, index)) = query.from
+    {
+        assert_eq!(
+            recording_query(Some(&format!("from={offset}.{index}"))).map(|q| q.from),
+            Ok(Some((offset, index)))
+        );
+    }
+    if let Ok(text) = std::str::from_utf8(data)
         && let Ok(Some(reason)) = replay_reason(Some(text))
     {
         let length = reason.chars().count();
@@ -1550,6 +1625,46 @@ mod tests {
             assert!(replay_reason(Some(bad)).is_err(), "{bad}");
         }
         assert!(replay_reason(Some(&format!("reason={}", "é".repeat(256)))).is_ok());
+    }
+
+    #[test]
+    fn the_recording_query_has_a_reason_and_a_window() {
+        assert_eq!(recording_query(None), Ok(RecordingQuery::default()));
+        assert_eq!(
+            recording_query(Some("from=0.0")),
+            Ok(RecordingQuery {
+                reason: None,
+                from: Some((0, 0))
+            })
+        );
+        assert_eq!(
+            recording_query(Some("reason=incident+INC-4211&from=4194332.64")),
+            Ok(RecordingQuery {
+                reason: Some("incident INC-4211".into()),
+                from: Some((4_194_332, 64))
+            })
+        );
+        assert_eq!(
+            recording_query(Some("from=18446744073709551615.1")).map(|q| q.from),
+            Ok(Some((u64::MAX, 1)))
+        );
+        for bad in [
+            "from=1",
+            "from=.1",
+            "from=1.",
+            "from=01.1",
+            "from=-1.0",
+            "from=1.2.3",
+            "from=18446744073709551616.0",
+            "from=1.0&from=2.0",
+            "from=+1.0",
+            "x=1",
+            "reason=court&from=0.0",
+        ] {
+            assert!(recording_query(Some(bad)).is_err(), "{bad}");
+        }
+        // The reason alone, as before.
+        assert!(replay_reason(Some("from=0.0")).is_err());
     }
 
     proptest::proptest! {

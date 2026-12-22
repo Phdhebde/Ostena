@@ -4,8 +4,10 @@
 //! administration of the inventory (role `admin`).
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use hyper::StatusCode;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
@@ -26,7 +28,7 @@ use crate::error::CoreError;
 use crate::inventory::{self, Admin};
 use crate::policy;
 use crate::store::{i64_of, unix_now, uuid};
-use crate::transcripts::{Format, Served, Transcripts};
+use crate::transcripts::{Cursor, Format, Served, Transcripts, WindowRead};
 use crate::web::session::{InventoryChange, RecordingFile, SessionRecord};
 use crate::web::{WebCode, WebError, recording_unknown};
 
@@ -284,11 +286,20 @@ impl PgWebBackend {
     /// `GET /api/v1/access-sessions/{id}/recording` (ADR-0023, § 7). The
     /// session of another user, for the audit role, needs a reason, written
     /// in `recording.viewed` (plan M3, R8); the user's own needs none.
+    ///
+    /// Without `from`, the whole file, 256 MiB at most. With `from`, one
+    /// window of at most [`WINDOW`] bytes and the position of the next
+    /// (plan M3, PR 14b): the replay of a recording of any size in bounded
+    /// memory. A replay by windows opens at `from = 0.0`, or when its
+    /// opening is no longer known: the seal is then checked and
+    /// `recording.viewed` written; the next windows of the same login
+    /// session need neither.
     pub(super) async fn recording_of(
         &self,
         session: &SessionRecord,
         id: Uuid,
         reason: Option<String>,
+        from: Option<Cursor>,
         peer: SocketAddr,
     ) -> Result<RecordingFile, WebError> {
         let Some(transcripts) = self.transcripts.clone() else {
@@ -337,8 +348,50 @@ impl PgWebBackend {
             _ => None,
         };
         let complete = row.state == "sealed";
-        let bytes = read_recording(transcripts, id, format, (sha256, size), key, complete).await?;
-        // Granting: nothing is served if the consultation is not recorded.
+        let content_type = match format {
+            Format::Mkv => "video/x-matroska",
+            Format::Asciicast => "application/x-asciicast",
+            Format::WebJsonl => "application/jsonl",
+        };
+        let opening = (session.login_session, id);
+        let Some(from) = from else {
+            let bytes =
+                read_recording(transcripts, id, format, (sha256, size), key, complete).await?;
+            self.viewed(session, id, format, size, reason.as_deref(), peer)
+                .await?;
+            return Ok(RecordingFile {
+                content_type,
+                bytes,
+                next: None,
+                by_audit: !owner,
+            });
+        };
+        if from == Cursor::START || !self.openings.touch(opening, Instant::now()) {
+            check_seal(transcripts.clone(), id, format, (sha256, size)).await?;
+            self.viewed(session, id, format, size, reason.as_deref(), peer)
+                .await?;
+            self.openings.open(opening, Instant::now());
+        }
+        let (bytes, next) = read_window(transcripts, id, format, size, key, complete, from).await?;
+        Ok(RecordingFile {
+            content_type,
+            bytes,
+            next: next.map(|c| (c.offset, c.index)),
+            by_audit: !owner,
+        })
+    }
+
+    /// Writes `recording.viewed`, granting: nothing is served if the
+    /// consultation is not recorded.
+    async fn viewed(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        format: Format,
+        size: u64,
+        reason: Option<&str>,
+        peer: SocketAddr,
+    ) -> Result<(), WebError> {
         let mut event = Event::new(
             EventKind::RecordingViewed,
             Outcome::Success,
@@ -351,10 +404,10 @@ impl PgWebBackend {
         .u64(field::SIZE, size)
         .text(field::CHANNEL, Channel::Web.as_str())
         .text(field::CLIENT_ADDR, peer.to_string());
-        if let Some(reason) = &reason {
+        if let Some(reason) = reason {
             event = event
                 .text(field::ROLE, Role::Audit.as_str())
-                .text(field::REASON, reason.as_str());
+                .text(field::REASON, reason);
         }
         let appended = async {
             let mut tx = self.auth.pool().begin().await?;
@@ -369,18 +422,133 @@ impl PgWebBackend {
             event = "recording.viewed",
             access_session = %id,
             login_session = %session.login_session,
-            by_audit = !owner,
+            by_audit = reason.is_some(),
         );
-        Ok(RecordingFile {
-            content_type: match format {
-                Format::Mkv => "video/x-matroska",
-                Format::Asciicast => "application/x-asciicast",
-                Format::WebJsonl => "application/jsonl",
-            },
-            bytes,
-            by_audit: !owner,
-        })
+        Ok(())
     }
+}
+
+/// Largest window of a replay by windows (plan M3, PR 14b): what the core
+/// holds for one request, and the browser for one step of its player.
+pub(super) const WINDOW: usize = 4 << 20;
+
+/// Replays by windows opened, by login session and access session: the
+/// next windows need neither the check of the seal nor a new
+/// `recording.viewed`. Bounded: past [`MAX_OPENINGS`], the oldest is
+/// forgotten, and its next window opens the replay again.
+#[derive(Debug, Default)]
+pub(crate) struct Openings(Mutex<HashMap<(Uuid, Uuid), Instant>>);
+
+/// Most replays by windows remembered.
+const MAX_OPENINGS: usize = 1024;
+/// A replay paused longer than this opens again (seal checked, consultation
+/// recorded).
+const OPENING_IDLE: Duration = Duration::from_mins(30);
+
+impl Openings {
+    /// Records the opening of `key` at `now`.
+    pub(crate) fn open(&self, key: (Uuid, Uuid), now: Instant) {
+        let Ok(mut map) = self.0.lock() else {
+            return;
+        };
+        if map.len() >= MAX_OPENINGS {
+            map.retain(|_, at| now.saturating_duration_since(*at) < OPENING_IDLE);
+        }
+        if map.len() >= MAX_OPENINGS
+            && let Some(oldest) = map.iter().min_by_key(|(_, at)| **at).map(|(k, _)| *k)
+        {
+            map.remove(&oldest);
+        }
+        map.insert(key, now);
+    }
+
+    /// Whether `key` is open and recent; if so, it is renewed.
+    pub(crate) fn touch(&self, key: (Uuid, Uuid), now: Instant) -> bool {
+        let Ok(mut map) = self.0.lock() else {
+            return false;
+        };
+        match map.get_mut(&key) {
+            Some(at) if now.saturating_duration_since(*at) < OPENING_IDLE => {
+                *at = now;
+                true
+            }
+            Some(_) => {
+                map.remove(&key);
+                false
+            }
+            None => false,
+        }
+    }
+}
+
+/// Checks the stored file of `id` against its seal, off the runtime
+/// (`WEB-E012` otherwise).
+async fn check_seal(
+    transcripts: Arc<Transcripts>,
+    id: Uuid,
+    format: Format,
+    seal: ([u8; 32], u64),
+) -> Result<(), WebError> {
+    let checked =
+        tokio::task::spawn_blocking(move || transcripts.matches_seal(id, format, seal)).await;
+    match checked {
+        Ok(Ok(true)) => Ok(()),
+        Ok(Ok(false)) => Err(altered(id)),
+        Ok(Err(e)) => Err(unreadable(id, &e)),
+        Err(e) => {
+            tracing::error!(event = "web.unavailable", "lecture interrompue : {e}");
+            Err(recording_unknown())
+        }
+    }
+}
+
+/// One window of the sealed file of `id`, off the runtime.
+async fn read_window(
+    transcripts: Arc<Transcripts>,
+    id: Uuid,
+    format: Format,
+    size: u64,
+    key: Option<(Vec<u8>, String)>,
+    complete: bool,
+    from: Cursor,
+) -> Result<(Vec<u8>, Option<Cursor>), WebError> {
+    let read = tokio::task::spawn_blocking(move || {
+        let key = key.as_ref().map(|(w, k)| (w.as_slice(), k.as_str()));
+        transcripts.read_window(id, format, (size, complete), key, from, WINDOW)
+    })
+    .await;
+    match read {
+        Ok(Ok(WindowRead::Bytes { plain, next })) => Ok((plain, next)),
+        Ok(Ok(WindowRead::Altered)) => Err(altered(id)),
+        Ok(Ok(WindowRead::BadCursor)) => Err(WebError::body(&WireError::Field(
+            "from",
+            "position non donnée par le core",
+        ))),
+        Ok(Err(e)) => Err(unreadable(id, &e)),
+        Err(e) => {
+            tracing::error!(event = "web.unavailable", "lecture interrompue : {e}");
+            Err(recording_unknown())
+        }
+    }
+}
+
+fn altered(id: Uuid) -> WebError {
+    tracing::error!(
+        event = "web.recording_altered",
+        code = WebCode::Recording.as_str(),
+        access_session = %id,
+        "enregistrement différent de son sceau : non servi (ostena audit verify)"
+    );
+    WebCode::Recording.into()
+}
+
+fn unreadable(id: Uuid, e: &crate::transcripts::Unreadable) -> WebError {
+    tracing::error!(
+        event = "web.recording_unreadable",
+        access_session = %id,
+        "enregistrement illisible : {e}"
+    );
+    recording_unknown()
 }
 
 /// The sealed file of `id`, read off the runtime, decrypted as it is read

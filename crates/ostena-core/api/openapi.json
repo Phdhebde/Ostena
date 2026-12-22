@@ -1168,7 +1168,7 @@
       "get": {
         "operationId": "getRecording",
         "summary": "L'enregistrement scellé d'une session, pour le lecteur du portail (ADR-0023).",
-        "description": "D'une session de l'utilisateur, ou de toute session pour le rôle audit. Seuls les enregistrements scellés, complets ou non, sont servis, après vérification de leur taille et de leur SHA-256 contre le sceau, et une fois l'événement recording.viewed écrit dans la chaîne d'audit (sinon 503). 256 Mio au plus. Une session inconnue, d'un autre utilisateur hors du rôle audit, en cours d'enregistrement ou sans fichier donne la même réponse 404. Pour le rôle audit, la session d'un autre utilisateur exige un motif (reason), écrit dans recording.viewed.",
+        "description": "D'une session de l'utilisateur, ou de toute session pour le rôle audit. Seuls les enregistrements scellés, complets ou non, sont servis, après vérification de leur taille et de leur SHA-256 contre le sceau, et une fois l'événement recording.viewed écrit dans la chaîne d'audit (sinon 503). Sans from, le fichier entier, 256 Mio au plus. Avec from, une fenêtre de 4 Mio au plus (morceaux entiers pour un enregistrement chiffré) et, dans l'en-tête Ostena-Recording-Next, la position de la suivante (absente après la dernière) : le lecteur rejoue un enregistrement de toute taille en mémoire bornée (plan M3, PR 14b). La lecture par fenêtres s'ouvre à from=0.0, ou quand son ouverture n'est plus connue du core (autre session de connexion, plus de 30 min sans fenêtre) : le sceau est alors vérifié sur tout le fichier et recording.viewed écrit ; les fenêtres suivantes vérifient la taille du fichier, et chaque morceau d'un enregistrement chiffré s'authentifie. Une session inconnue, d'un autre utilisateur hors du rôle audit, en cours d'enregistrement ou sans fichier donne la même réponse 404. Pour le rôle audit, la session d'un autre utilisateur exige un motif (reason), écrit dans recording.viewed.",
         "parameters": [
           {
             "name": "id",
@@ -1188,11 +1188,21 @@
               "type": "string",
               "maxLength": 2048
             }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Position d'une fenêtre : 0.0 pour le début, puis la valeur de l'en-tête Ostena-Recording-Next de la fenêtre précédente (<octet>.<morceau>, décimaux sans zéro de tête). Une position que le core n'a pas donnée est refusée (WEB-E006, ou WEB-E012 si un morceau ne s'authentifie pas).",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})\\.(0|[1-9][0-9]{0,19})$"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Le fichier tel que scellé, déchiffré : Matroska pour une session RDP, asciicast v2 pour une session SSH, journal web-jsonl-v1 pour une application web.",
+            "description": "Le fichier tel que scellé, déchiffré : Matroska pour une session RDP, asciicast v2 pour une session SSH, journal web-jsonl-v1 pour une application web. Avec from : une fenêtre du fichier déchiffré.",
             "content": {
               "video/x-matroska": {
                 "schema": {
@@ -1212,10 +1222,19 @@
                   "contentMediaType": "application/jsonl"
                 }
               }
+            },
+            "headers": {
+              "Ostena-Recording-Next": {
+                "description": "Avec from seulement : position de la fenêtre suivante, absente après la dernière.",
+                "schema": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]{0,19})\\.(0|[1-9][0-9]{0,19})$"
+                }
+              }
             }
           },
           "400": {
-            "description": "WEB-E013 : session d'un autre utilisateur sans motif ; WEB-E006 : paramètre reason mal formé ou hors bornes.",
+            "description": "WEB-E013 : session d'un autre utilisateur sans motif ; WEB-E006 : paramètre reason mal formé ou hors bornes, position from mal formée ou non donnée par le core.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1231,7 +1250,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "422": {
-            "description": "WEB-E012 : enregistrement trop grand pour le portail (plus de 256 Mio), ou différent de son sceau (à vérifier avec ostena audit verify).",
+            "description": "WEB-E012 : enregistrement trop grand pour être servi entier (plus de 256 Mio : le lire par fenêtres), ou différent de son sceau (à vérifier avec ostena audit verify).",
             "content": {
               "application/json": {
                 "schema": {
