@@ -1,25 +1,27 @@
 name: CI
 
-# Public repository: GitHub-hosted runners cost nothing, so every pull request
-# runs everything, Windows included. Hence:
-# - pushes to dev and main run the same jobs and save the caches that pull
-#   requests restore (pull requests only read them, so the cache stays small);
-# - the merge queue (merge_group) runs them again on the merged result;
-# - a weekly run on main also catches new RustSec advisories and runs the
-#   benches;
-# - documentation-only changes run the light checks only (job `changes`),
-#   so that the required check `ci-ok` still reports on them;
+# The account runs 20 jobs at once, for free: machine time costs nothing, but
+# waiting does. Hence the whole suite runs once per content, on dev
+# (.github/ci-plan.sh decides, tests/ci/plan.sh tests it):
+# - a pull request to dev runs the checks and the tests of what it changes;
+# - a push to dev runs everything, one run at a time: the pushes that arrive
+#   meanwhile are tested together by the next run. It saves the caches that
+#   pull requests restore (they only read them, so the cache stays small);
+# - from dev to main, nothing runs again if dev passed on exactly the same
+#   content; the push to main then builds and publishes the images;
+# - the merge queue, manual runs and the weekly run on main (which also
+#   catches new RustSec advisories and runs the benches) run everything;
 # - GitHub-hosted runners only: a self-hosted runner would execute the code of
 #   pull requests from forks.
 #
 # Duration: each release binary is built once, by a job that does only that,
 # and tested by the jobs that download it; the jobs with different builds have
 # different names, because rust-cache names the caches after the job (two
-# systems of one matrix would share one cache). The account runs 20 jobs at
-# once: a new job here delays the other pull requests.
+# systems of one matrix would share one cache).
 #
-# Branch protection of dev and main requires the single check `ci-ok`, which
-# succeeds only when every job succeeded or was skipped as documentation-only.
+# A new job: add it to ci-plan.sh, to the needs of ci-ok, and give it the
+# `if` of the others. The check to require on dev and main is `ci-ok` alone: it
+# succeeds when every planned job succeeded and no other failed.
 on:
   pull_request:
   push:
@@ -34,8 +36,8 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its previous run; runs on dev and main
-# go to the end, so that each one saves its caches.
+# A new push to a pull request cancels its previous run. Runs on dev and main
+# go to the end; of those that wait, GitHub keeps the most recent only.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -50,48 +52,39 @@ env:
 
 # Third-party actions are pinned by commit SHA; the tag is in the comment.
 jobs:
-  # Whether the change touches more than documentation: docs/**, *.md and
-  # LICENSE only skip the build jobs. Scheduled and manual runs, and pushes
-  # without a known previous commit, run everything.
+  # The jobs to run (.github/ci-plan.sh): the parts changed by a pull request
+  # to dev, everything on dev, nothing again from dev to main when dev passed
+  # on the same content.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # The results of the runs of dev.
+      actions: read
     outputs:
-      code: ${{ steps.diff.outputs.code }}
+      code: ${{ steps.plan.outputs.code }}
+      jobs: ${{ steps.plan.outputs.jobs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - id: diff
+      - id: plan
         env:
           EVENT: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          MQ_BASE: ${{ github.event.merge_group.base_sha }}
-          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          PUSH_AFTER: ${{ github.event.after }}
+          REF: ${{ github.ref }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        # Not a pipe, which would hide a failure of the plan.
         run: |
-          case "$EVENT" in
-            pull_request) base="$PR_BASE"; head="$PR_HEAD" ;;
-            merge_group) base="$MQ_BASE"; head="$MQ_HEAD" ;;
-            push) base="$PUSH_BEFORE"; head="$PUSH_AFTER" ;;
-            *) base=""; head="" ;;
-          esac
-          code=true
-          if [ -n "$base" ] && [ -n "$head" ] && ! [[ "$base" =~ ^0+$ ]] \
-             && files="$(git diff --name-only "$base" "$head")"; then
-            code=false
-            while IFS= read -r f; do
-              case "$f" in
-                docs/*|*.md|LICENSE) ;;
-                *) code=true ;;
-              esac
-            done <<< "$files"
-          fi
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "Code changed: $code"
+          .github/ci-plan.sh > "$RUNNER_TEMP/plan"
+          cat "$RUNNER_TEMP/plan"
+          cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
 
   # Light checks gathered in one job: one checkout and one toolchain for all.
   checks:
@@ -112,6 +105,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo fmt --manifest-path tools/wasm-bindgen/Cargo.toml --check
       - run: cargo xtask check-secrets
+      - run: tests/ci/plan.sh
       # The tests cited by the evidence of the M2 exit criteria exist.
       - run: bash tests/docs/demo-m2-refs.sh
       - run: cargo deny --locked check
@@ -142,7 +136,7 @@ jobs:
 
   linux:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' linux ')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -178,7 +172,7 @@ jobs:
   # The build goes to the release job as an artifact.
   portal:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' portal ')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -234,7 +228,7 @@ jobs:
   # Needs Docker.
   ssh-interop:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' ssh-interop ')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -261,7 +255,7 @@ jobs:
   # CopyRect, ZRLE and Tight. OSTENA_REQUIRE_QEMU makes the test mandatory.
   vnc-interop:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' vnc-interop ')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -297,7 +291,7 @@ jobs:
   # Uses the PostgreSQL preinstalled on the runner (sudo).
   core-db:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' core-db ')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -393,7 +387,7 @@ jobs:
   # Static release binary, with the portal: the Linux release artifact.
   release-linux:
     needs: [changes, portal]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' release-linux ')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -438,12 +432,26 @@ jobs:
           name: ostena-x86_64-unknown-linux-musl
           path: target/x86_64-unknown-linux-musl/release/ostena
           retention-days: 7
+      # The test collector of the laboratory SIEM (plan M3, line 12): an
+      # example of ostena-audit, never in the binary; built here beside the
+      # binary (same dependencies), run by the job docker.
+      - name: Laboratory SIEM collector (static, tests only)
+        run: |
+          cargo build --release --locked -p ostena-audit --example siem_collector \
+            --target x86_64-unknown-linux-musl
+          file target/x86_64-unknown-linux-musl/release/examples/siem_collector \
+            | grep -Eq 'static(-pie)? linked|statically linked'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: siem-collector-x86_64-unknown-linux-musl
+          path: target/x86_64-unknown-linux-musl/release/examples/siem_collector
+          retention-days: 7
 
   # The agents without SSH and the test core that `cargo xtask footprint`
   # compares with the release binary (ADR-0009), built beside it.
   references-linux:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' references-linux ')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -475,7 +483,7 @@ jobs:
   # the idle footprint. Needs a full VM with systemd. Nothing is built here.
   agent-linux:
     needs: [changes, release-linux, references-linux]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' agent-linux ')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -503,7 +511,7 @@ jobs:
   # the offline build.
   portal-e2e:
     needs: [changes, release-linux]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' portal-e2e ')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -549,7 +557,7 @@ jobs:
   # tests of xtask). Longer runs: fuzz-nightly.yml.
   fuzz-smoke:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' fuzz-smoke ')
     strategy:
       fail-fast: false
       matrix:
@@ -584,7 +592,7 @@ jobs:
 
   windows-tests:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' windows-tests ')
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
@@ -602,7 +610,7 @@ jobs:
   # tested on each Windows Server.
   release-windows:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' release-windows ')
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -641,7 +649,7 @@ jobs:
   # ADR-0019), built beside it.
   references-windows:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' references-windows ')
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -673,7 +681,7 @@ jobs:
   # built here.
   agent-windows:
     needs: [changes, release-windows, references-windows]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' agent-windows ')
     strategy:
       fail-fast: false
       matrix:
@@ -717,7 +725,7 @@ jobs:
   # the summary of the job.
   rdp-windows:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' rdp-windows ')
     strategy:
       fail-fast: false
       matrix:
@@ -753,7 +761,7 @@ jobs:
   # by msi-sign.
   package:
     needs: [changes, release-linux, release-windows]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' package ')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -796,7 +804,7 @@ jobs:
   # job (ADR-0024); signtool is part of the Windows SDK of the runner.
   msi-sign:
     needs: [changes, package]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' msi-sign ')
     runs-on: windows-2025
     timeout-minutes: 10
     steps:
@@ -821,7 +829,7 @@ jobs:
   # a non-administrator, repair, removal (tests/packaging/windows-msi.ps1).
   install-windows:
     needs: [changes, msi-sign, release-windows, references-windows]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' install-windows ')
     strategy:
       fail-fast: false
       matrix:
@@ -887,7 +895,7 @@ jobs:
   # reinstallation, removal, purge (tests/packaging/debian-install.sh).
   install-debian:
     needs: [changes, package, references-linux]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' install-debian ')
     strategy:
       fail-fast: false
       matrix:
@@ -961,7 +969,7 @@ jobs:
   # Displayed only, never a gate (ADR-0005).
   bench-ssh:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' bench-ssh ')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -987,7 +995,7 @@ jobs:
   # signature and the public test key.
   release-sign:
     needs: [changes, checks, release-linux, release-windows, package, msi-sign]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' release-sign ')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1058,7 +1066,7 @@ jobs:
   # migrations, which the script creates).
   demo-m1:
     needs: [changes, release-sign]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' demo-m1 ')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1190,13 +1198,13 @@ jobs:
   # with an ephemeral test key (ADR-0017), then the laboratory of
   # packaging/docker started in production mode: PostgreSQL without network
   # (peer on the shared socket), roles, schema, core with write-once files,
-  # and the portal loaded by a browser (hybrid post-quantum TLS). No image
-  # is pushed to a registry.
+  # and the portal loaded by a browser (hybrid post-quantum TLS); then the
+  # laboratory SIEM. No image is pushed to a registry.
   docker:
     needs: [changes, release-linux]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' docker ')
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1279,8 +1287,38 @@ jobs:
           # Stop and start again: db init and migrate are idempotent.
           packaging/docker/lab.sh down
           packaging/docker/lab.sh up
+      # Laboratory SIEM (plan M3, line 12; docs/exploitation/siem.md): a
+      # new laboratory with the test collector (syslog over TLS, RFC 5425),
+      # the core exporting its audit to it, pseudonymized; lab/siem-check.sh
+      # proves the copy received complete and intact against an export
+      # (signed heads, no gap, events identical), and an altered copy
+      # refused. The collector image is never pushed.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: siem-collector-x86_64-unknown-linux-musl
+          path: siem-bin
+      - name: Laboratory SIEM, production mode
+        env:
+          OSTENA_LAB_MODE: production
+          OSTENA_LAB_SIEM: "1"
+        run: |
+          chmod +x siem-bin/siem_collector
+          # As the other images of this job: an OCI archive, then loaded
+          # (the containerd store refuses rewrite-timestamp with unpack).
+          packaging/docker/build-image.sh siem siem-bin/siem_collector --oci "$RUNNER_TEMP/siem.oci.tar"
+          docker load -i "$RUNNER_TEMP/siem.oci.tar"
+          packaging/docker/lab.sh destroy
+          packaging/docker/lab.sh init localhost 127.0.0.1
+          packaging/docker/lab.sh up
+          lab/siem-check.sh --activity --tamper --timeout 240
+          {
+            echo "## SIEM du laboratoire"
+            echo '```'
+            cat packaging/docker/run/siem-report.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - if: failure()
-        run: docker compose -f packaging/docker/compose.yaml logs --tail 80 || true
+        run: docker compose -f packaging/docker/compose.yaml --profile siem logs --tail 80 || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ostena-images-test-signed
@@ -1297,7 +1335,9 @@ jobs:
   docker-publish:
     needs: [ci-ok, docker, release-linux]
     if: >-
-      github.event_name == 'push'
+      !cancelled()
+      && needs.ci-ok.result == 'success'
+      && github.event_name == 'push'
       && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
       && needs.docker.result == 'success'
     runs-on: ubuntu-24.04
@@ -1371,8 +1411,8 @@ jobs:
           push images/ostena-postgres.oci.tar ostena-postgres $PG_TAGS
           skopeo logout ghcr.io
 
-  # The single required check of the branch protection: every job must have
-  # succeeded, or been skipped by `changes` for a documentation-only change.
+  # The single check to require: every job of the plan succeeded, and no job
+  # outside it failed.
   ci-ok:
     if: always()
     needs:
@@ -1406,14 +1446,16 @@ jobs:
     timeout-minutes: 5
     steps:
       - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-          CODE: ${{ needs.changes.outputs.code }}
+          NEEDS: ${{ toJSON(needs) }}
+          JOBS: ${{ needs.changes.outputs.jobs }}
         run: |
-          echo "results: $RESULTS (code changed: $CODE)"
-          for r in $RESULTS; do
-            case "$r" in
-              success) ;;
-              skipped) [ "$CODE" = "false" ] || { echo "::error::a job was skipped"; exit 1; } ;;
-              *) echo "::error::a job ended with $r"; exit 1 ;;
+          status=0
+          while read -r job result; do
+            planned=false
+            [[ " changes checks $JOBS " == *" $job "* ]] && planned=true
+            case "$planned:$result" in
+              *:success | false:skipped) echo "$job: $result" ;;
+              *) echo "::error::$job: $result (planned: $planned)"; status=1 ;;
             esac
-          done
+          done < <(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "$NEEDS")
+          exit "$status"

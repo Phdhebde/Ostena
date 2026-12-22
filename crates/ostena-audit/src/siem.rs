@@ -14,12 +14,19 @@
 //! - [`frame`] and [`FrameDecoder`] — the octet-counting framing, written
 //!   and read back strictly;
 //! - [`parse_message`] — a strict reader of RFC 5424 headers, for the tests
-//!   and for whoever checks what a collector received.
+//!   and for whoever checks what a collector received;
+//! - [`head_message`] — the signed heads, sent too, so that the collector
+//!   keeps copies of them outside the bastion;
+//! - [`check`] — the proof that what a collector received is complete and
+//!   intact, against an export of the chain (`ostena audit verify-siem`).
 //!
 //! The transport (TLS 1.3 through `ostena-crypto`) is the core's.
 
 use std::fmt::Write as _;
 
+use ostena_crypto::hmac::HmacKey;
+
+use crate::head::Head;
 use crate::record::{ActorKind, Outcome, Record, Value};
 
 /// The OCSF schema version written in `metadata.version`.
@@ -117,6 +124,59 @@ fn uuid_text(bytes: &[u8; 16]) -> String {
     s
 }
 
+/// The OCSF fields common to records and heads, up to and including the
+/// actor: `{"activity_id":99,…,"actor":{…}}` without the closing brace.
+struct Common<'a> {
+    event: &'a str,
+    chain: &'a str,
+    sequence: u64,
+    uid: &'a str,
+    outcome: Outcome,
+    time_ms: u64,
+    actor: &'a str,
+    actor_kind: ActorKind,
+}
+
+fn common(out: &mut String, c: &Common<'_>, version: &str) {
+    let (severity_id, _, status) = levels(c.outcome);
+    let (user_type_id, user_type) = user_type(c.actor_kind);
+    out.push_str("{\"activity_id\":99,\"activity_name\":\"Other\",\"category_name\":\"Uncategorized\",\"category_uid\":0,\"class_name\":\"Base Event\",\"class_uid\":0");
+    out.push_str(",\"message\":");
+    json_string(out, c.event);
+    out.push_str(",\"metadata\":{\"correlation_uid\":");
+    json_string(out, c.chain);
+    out.push_str(",\"event_code\":");
+    json_string(out, c.event);
+    out.push_str(PRODUCT_PREFIX);
+    json_string(out, version);
+    let _ = write!(
+        out,
+        "}},\"sequence\":{},\"uid\":\"{}\",\"version\":\"{OCSF_VERSION}\"}}",
+        c.sequence, c.uid
+    );
+    let _ = write!(
+        out,
+        ",\"severity_id\":{severity_id},\"status\":\"{status}\",\"status_detail\":\"{}\",\"status_id\":{}",
+        outcome_name(c.outcome),
+        if c.outcome == Outcome::Success { 1 } else { 2 }
+    );
+    let _ = write!(
+        out,
+        ",\"time\":{},\"type_name\":\"Base Event: Other\",\"type_uid\":99",
+        c.time_ms
+    );
+    out.push_str(",\"actor\":{\"user\":{\"name\":");
+    json_string(out, c.actor);
+    let _ = write!(
+        out,
+        ",\"type\":\"{user_type}\",\"type_id\":{user_type_id}}}}}"
+    );
+}
+
+/// What precedes the product version in every event: the version is
+/// the only part of an event that depends on the binary that sent it.
+const PRODUCT_PREFIX: &str = ",\"log_name\":\"audit\",\"product\":{\"name\":\"Ostena\",\"vendor_name\":\"Ostena\",\"version\":";
+
 /// The OCSF event of `record` (JSON, one line, ASCII), written by the
 /// product at `version`.
 ///
@@ -126,43 +186,22 @@ fn uuid_text(bytes: &[u8; 16]) -> String {
 /// twice; every field of the record is kept under `unmapped`, binary
 /// values in hexadecimal.
 pub fn ocsf(record: &Record, version: &str) -> String {
-    let (severity_id, _, status) = levels(record.outcome);
-    let (user_type_id, user_type) = user_type(record.actor_kind);
+    let chain = record.chain_id.to_string();
+    let uid = format!("{chain}:{}", record.seq);
     let mut out = String::with_capacity(512 + record.fields.len() * 64);
-    out.push_str("{\"activity_id\":99,\"activity_name\":\"Other\",\"category_name\":\"Uncategorized\",\"category_uid\":0,\"class_name\":\"Base Event\",\"class_uid\":0");
-    out.push_str(",\"message\":");
-    json_string(&mut out, &record.event);
-    out.push_str(",\"metadata\":{\"correlation_uid\":");
-    json_string(&mut out, &record.chain_id.to_string());
-    out.push_str(",\"event_code\":");
-    json_string(&mut out, &record.event);
-    out.push_str(",\"log_name\":\"audit\",\"product\":{\"name\":\"Ostena\",\"vendor_name\":\"Ostena\",\"version\":");
-    json_string(&mut out, version);
-    let _ = write!(
-        out,
-        "}},\"sequence\":{},\"uid\":\"{}:{}\",\"version\":\"{OCSF_VERSION}\"}}",
-        record.seq, record.chain_id, record.seq
-    );
-    let _ = write!(
-        out,
-        ",\"severity_id\":{severity_id},\"status\":\"{status}\",\"status_detail\":\"{}\",\"status_id\":{}",
-        outcome_name(record.outcome),
-        if record.outcome == Outcome::Success {
-            1
-        } else {
-            2
-        }
-    );
-    let _ = write!(
-        out,
-        ",\"time\":{},\"type_name\":\"Base Event: Other\",\"type_uid\":99",
-        record.time_ms
-    );
-    out.push_str(",\"actor\":{\"user\":{\"name\":");
-    json_string(&mut out, &record.actor);
-    let _ = write!(
-        out,
-        ",\"type\":\"{user_type}\",\"type_id\":{user_type_id}}}}}"
+    common(
+        &mut out,
+        &Common {
+            event: &record.event,
+            chain: &chain,
+            sequence: record.seq,
+            uid: &uid,
+            outcome: record.outcome,
+            time_ms: record.time_ms,
+            actor: &record.actor,
+            actor_kind: record.actor_kind,
+        },
+        version,
     );
     out.push_str(",\"unmapped\":{");
     for (i, field) in record.fields.iter().enumerate() {
@@ -285,12 +324,81 @@ pub fn message(record: &Record, host: &str, version: &str) -> Vec<u8> {
     let (_, severity, _) = levels(record.outcome);
     let pri = u16::from(FACILITY) * 8 + u16::from(severity);
     format!(
-        "<{pri}>1 {} {} ostena - audit - {}",
+        "<{pri}>1 {} {} ostena - {MSGID_RECORD} - {}",
         rfc3339_ms(record.time_ms),
         hostname(host),
         ocsf(record, version)
     )
     .into_bytes()
+}
+
+/// The event name of a head sent to a collector (not a record of the
+/// chain: `metadata.uid` is `<chain>:head:<number>`).
+pub const HEAD_EVENT: &str = "audit.head";
+/// `MSGID` of the message of a record.
+pub const MSGID_RECORD: &str = "audit";
+/// `MSGID` of the message of a head.
+pub const MSGID_HEAD: &str = "head";
+
+/// The OCSF event of a signed head (JSON, one line, ASCII), written by the
+/// product at `version`: event [`HEAD_EVENT`], `metadata.sequence` the
+/// record it covers, the time of the head, the core as actor, and under
+/// `unmapped` its text form (`head`, self-verifying with the public key),
+/// its number and the seq it covers. A collector keeps these heads outside
+/// the bastion: copies against which a later export is compared
+/// (`ostena audit verify --head`, `ostena audit verify-siem`).
+pub fn head_ocsf(head: &Head, version: &str) -> String {
+    let chain = head.chain_id().to_string();
+    let uid = format!("{chain}:head:{}", head.head_no());
+    let mut out = String::with_capacity(1024);
+    common(
+        &mut out,
+        &Common {
+            event: HEAD_EVENT,
+            chain: &chain,
+            sequence: head.record_seq(),
+            uid: &uid,
+            outcome: Outcome::Success,
+            time_ms: head.time_ms(),
+            actor: "core",
+            actor_kind: ActorKind::Core,
+        },
+        version,
+    );
+    let _ = write!(
+        out,
+        ",\"unmapped\":{{\"head\":\"{}\",\"head_no\":{},\"record_seq\":{}}}}}",
+        head.to_text(),
+        head.head_no(),
+        head.record_seq()
+    );
+    out
+}
+
+/// The RFC 5424 message of a signed head, from `host`:
+/// `<110>1 TIMESTAMP HOSTNAME ostena - head - JSON` (log audit,
+/// informational).
+pub fn head_message(head: &Head, host: &str, version: &str) -> Vec<u8> {
+    let (_, severity, _) = levels(Outcome::Success);
+    let pri = u16::from(FACILITY) * 8 + u16::from(severity);
+    format!(
+        "<{pri}>1 {} {} ostena - {MSGID_HEAD} - {}",
+        rfc3339_ms(head.time_ms()),
+        hostname(host),
+        head_ocsf(head, version)
+    )
+    .into_bytes()
+}
+
+/// Domain of the pseudonyms of the SIEM export.
+const PSEUDONYM_DOMAIN: &[u8] = b"ostena/siem-pseudonym/v1\0";
+
+/// The pseudonym of `text` under `key` (plan M3, R8): `ps-` and the first
+/// 16 bytes, in hexadecimal, of
+/// `HMAC-SHA-256(key, "ostena/siem-pseudonym/v1\0" ‖ text)`.
+pub fn pseudonym(key: &HmacKey, text: &str) -> String {
+    let tag = key.tag(&[PSEUDONYM_DOMAIN, text.as_bytes()]);
+    format!("ps-{}", hex(&tag[..16]))
 }
 
 /// `message` framed by octet counting (RFC 5425, section 4.3):
@@ -493,6 +601,8 @@ pub fn parse_message(message: &[u8]) -> Result<Message<'_>, SiemError> {
         msg: rest,
     })
 }
+
+pub mod check;
 
 #[cfg(test)]
 mod tests;

@@ -4,6 +4,7 @@
 #
 #   packaging/docker/build-image.sh core <static musl binary> [--oci <file>]
 #   packaging/docker/build-image.sh postgres [--oci <file>]
+#   packaging/docker/build-image.sh siem <static musl binary> [--oci <file>]
 #
 # core: the image `ostena/core:<version>`, FROM scratch, with the given
 #   binary (the release artifact ostena-x86_64-unknown-linux-musl, portal
@@ -13,6 +14,9 @@
 # postgres: the image `ostena/postgres:16`, from the official image pinned
 #   by digest in postgres/Dockerfile (to be loaded beforehand in an
 #   isolated environment: `docker load`).
+# siem: the image `ostena/siem-lab:lab` of the laboratory SIEM collector
+#   (tests only, never shipped), FROM scratch, with the static musl build of
+#   `cargo build --release -p ostena-audit --example siem_collector`.
 #
 # Reproducible: the timestamps of the layers and of the image config are set
 # to SOURCE_DATE_EPOCH (default: date of the last commit), so two builds of
@@ -20,7 +24,7 @@
 #
 # Variables:
 #   OSTENA_IMAGE_TAG   tag of the images (default: version of the binary for
-#                      core, 16 for postgres)
+#                      core, 16 for postgres, lab for siem)
 #   POSTGRES_IMAGE     base image of postgres (default: the pinned digest)
 #   SOURCE_DATE_EPOCH  timestamp of the image (Unix seconds)
 #
@@ -29,13 +33,13 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
-usage() { sed -n '4,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '4,9p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 die() { echo "build-image: $*" >&2; exit 1; }
 
 [ $# -ge 1 ] || usage
 kind="$1"; shift
 binary=""
-if [ "$kind" = core ]; then
+if [ "$kind" = core ] || [ "$kind" = siem ]; then
   [ $# -ge 1 ] || usage
   binary="$1"; shift
 fi
@@ -118,6 +122,33 @@ case "$kind" in
     docker buildx build --platform linux/amd64 "${build_args[@]}" \
       --tag "ostena/postgres:$tag" "${outputs[@]}" "$ctx"
     echo "image ostena/postgres:$tag"
+    ;;
+  siem)
+    [ -f "$binary" ] || die "binaire absent : $binary"
+    info="$(file -b "$binary")"
+    case "$info" in
+      *"static-pie linked"*|*"statically linked"*) ;;
+      *) die "binaire non statique ($info) : construisez la cible x86_64-unknown-linux-musl" ;;
+    esac
+    tag="${OSTENA_IMAGE_TAG:-lab}"
+    root="$ctx/root"
+    install -d -m 0755 "$root/etc/siem" "$root/usr/local/bin" "$root/var/lib"
+    install -d -m 0750 "$root/var/lib/siem"
+    install -m 0555 "$binary" "$root/usr/local/bin/siem-collector"
+    tar_opts=(--format=pax --sort=name --mtime="@$SOURCE_DATE_EPOCH" --numeric-owner
+      --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime -C "$root")
+    tar "${tar_opts[@]}" --owner=0 --group=0 --no-recursion -cf "$ctx/rootfs.tar" \
+      etc etc/siem usr usr/local usr/local/bin usr/local/bin/siem-collector var var/lib
+    tar "${tar_opts[@]}" --owner=10003 --group=10000 --no-recursion -rf "$ctx/rootfs.tar" \
+      var/lib/siem
+    rm -rf "$root"
+    cp "$here/siem/Dockerfile" "$ctx/"
+    touch -d "@$SOURCE_DATE_EPOCH" "$ctx/Dockerfile" "$ctx/rootfs.tar"
+    docker buildx build --network none --platform linux/amd64 \
+      --build-arg "OSTENA_REVISION=$revision" \
+      --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
+      --tag "ostena/siem-lab:$tag" "${outputs[@]}" "$ctx"
+    echo "image ostena/siem-lab:$tag (collecteur SIEM du laboratoire, révision $revision)"
     ;;
   *) usage ;;
 esac

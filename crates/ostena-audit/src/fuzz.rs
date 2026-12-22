@@ -105,3 +105,39 @@ pub fn syslog(data: &[u8]) {
         "frames re-encode to the same bytes"
     );
 }
+
+/// Separates the export from what the collector received in an input of
+/// [`siem_check`].
+pub const SIEM_SEPARATOR: &[u8] = b"--SIEM--";
+
+/// Reads untrusted bytes as an export, then [`SIEM_SEPARATOR`], then what
+/// a collector received (RFC 5425 frames, and the same bytes as one
+/// message per line), and compares them (`ostena audit verify-siem`), with
+/// [`FUZZ_KEY`] trusted. Must never panic.
+pub fn siem_check(data: &[u8]) {
+    use crate::siem::FrameDecoder;
+    use crate::siem::check::{Received, check};
+
+    let (export, data) = data
+        .windows(SIEM_SEPARATOR.len())
+        .position(|w| w == SIEM_SEPARATOR)
+        .map_or((data, data), |at| {
+            (&data[..at], &data[at + SIEM_SEPARATOR.len()..])
+        });
+    let mut received = Received::new(keys());
+    let mut frames = FrameDecoder::new();
+    frames.push(data);
+    while let Ok(Some(message)) = frames.next_message() {
+        received.push(&message);
+    }
+    for line in data.split(|&b| b == b'\n') {
+        received.push(line);
+    }
+    let pseudonym = |t: &str| format!("ps-{}", t.len());
+    if let Ok(report) = check(received, export, Options::default(), Some(&pseudonym)) {
+        let _ = report.exit_code();
+        for finding in &report.findings {
+            let _ = finding.to_string();
+        }
+    }
+}

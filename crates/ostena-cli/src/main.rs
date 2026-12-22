@@ -7,6 +7,7 @@
 
 mod agent;
 mod audit;
+mod audit_siem;
 mod ca;
 mod control;
 #[cfg(target_os = "linux")]
@@ -1100,6 +1101,41 @@ enum AuditCommand {
         #[arg(long, default_value_t = 60)]
         head_gap_tolerance_secs: u64,
     },
+    /// Prove that what a SIEM collector received (`[[audit.outputs]]`) is
+    /// complete and intact, against an export of the chain: every head
+    /// received valid and held by the export, every record up to the last
+    /// head received present, every event received identical to the
+    /// event of its record. Exit code 0 complete and intact, 1 error, 2
+    /// warnings only, 3 usage or input/output error.
+    VerifySiem {
+        /// What the collector received: the RFC 5425 stream (`--format
+        /// frames`) or one message per line (`--format lines`).
+        #[arg(long)]
+        received: PathBuf,
+        /// How the collector stored it.
+        #[arg(long, value_enum, default_value_t = audit_siem::Format::Frames)]
+        format: audit_siem::Format,
+        /// Export of the chain (`ostena core audit export`), made after the
+        /// messages were received.
+        #[arg(long)]
+        export: PathBuf,
+        /// Public key file of the head signer, once per trusted key.
+        #[arg(long = "key", required = true)]
+        keys: Vec<PathBuf>,
+        /// The key of `core.audit.siem_pseudonym_key`, when the collector
+        /// receives pseudonyms: they are computed again to compare.
+        #[arg(long)]
+        pseudonym_key: Option<PathBuf>,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Accepted backward step of the clock between records, in ms.
+        #[arg(long, default_value_t = 5_000)]
+        clock_tolerance_ms: u64,
+        /// Accepted delay of a head beyond its heartbeat, in seconds.
+        #[arg(long, default_value_t = 60)]
+        head_gap_tolerance_secs: u64,
+    },
     /// The keyed hash of a login name, computed by the core for a user of
     /// the audit role (session of `ostena login`), to compare with the
     /// `name_hmac` of a `login.refused`. The request is recorded
@@ -1780,6 +1816,25 @@ fn run_audit(command: AuditCommand) -> ExitCode {
             heads: &heads,
             transcripts: transcripts.as_deref(),
             tsa_ca: &tsa_ca,
+            json,
+            clock_tolerance_ms,
+            head_gap_tolerance_secs,
+        }),
+        AuditCommand::VerifySiem {
+            received,
+            format,
+            export,
+            keys,
+            pseudonym_key,
+            json,
+            clock_tolerance_ms,
+            head_gap_tolerance_secs,
+        } => audit_siem::verify_siem(&audit_siem::VerifySiemArgs {
+            received: &received,
+            format,
+            export: &export,
+            keys: &keys,
+            pseudonym_key: pseudonym_key.as_deref(),
             json,
             clock_tolerance_ms,
             head_gap_tolerance_secs,
