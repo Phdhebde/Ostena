@@ -7,7 +7,7 @@ L'installation et le réglage du bastion relèvent de l'exploitation : voir [doc
 ## 1. Principes
 
 - **Vous ne recevez jamais le mot de passe d'une ressource.** Le bastion décide, puis il vous remet un **grant** : un jeton signé, à **usage unique**, valable **60 secondes**, qui porte l'autorisation et jamais le secret. La passerelle du groupe de ressources (l'agent) ouvre ensuite la session vers la cible avec ses propres secrets.
-- **Chaque session est tracée.** Ce que montre le terminal ou l'écran est enregistré, chiffré au repos et scellé dans la chaîne d'audit. Ce qui est enregistré et pour combien de temps est indiqué par la mention d'information, sur la page de connexion du portail et avant chaque connexion SSH.
+- **Chaque session est tracée.** Ce que montre le terminal ou l'écran est enregistré, chiffré au repos et scellé dans la chaîne d'audit. Ce qui est enregistré et pour combien de temps est indiqué par la mention d'information, sur la page de connexion du portail, avant chaque connexion SSH et à l'ouverture d'un fichier `.rdp` qui passe par la RD Gateway.
 - **Les droits sont limités dans le temps.** Un droit a une date de fin. Il peut aussi avoir une fenêtre horaire, par exemple les jours ouvrés de 8 h à 18 h. La session est coupée à la fin du droit ou de la fenêtre, avec un avertissement 15 secondes avant pour SSH.
 - **Le bastion décide à chaque connexion.** Un alias, un fichier `.rdp` ou un onglet resté ouvert ne donne aucun accès : un droit retiré coupe aussi les sessions déjà ouvertes, en 30 secondes au plus.
 
@@ -189,7 +189,11 @@ Le client vérifie la signature du fichier et le certificat de la passerelle : n
 
 ### 3.4 RD Gateway
 
-La RD Gateway de la passerelle Windows (port 443) transporte RDP dans HTTPS, ce qui traverse les pare-feux qui ne laissent passer que le web. Elle se règle par le fichier `.rdp` de la section 3.3 : vous n'avez rien à configurer. La passerelle n'accepte que le jeton du fichier (ou, si l'exploitation l'a activé, le grant en mot de passe sur TLS) ; l'authentification NTLM de la passerelle et le transport UDP sont refusés. Le nom de serveur demandé doit être celui de la ressource du jeton (`TSG-E005`).
+La RD Gateway de la passerelle Windows (port 443) transporte RDP dans HTTPS, ce qui traverse les pare-feux qui ne laissent passer que le web. Elle se règle par le fichier `.rdp` de la section 3.3 : vous n'avez rien à configurer.
+
+Avant d'ouvrir la session, votre client affiche la **mention d'information** de votre organisation : ce qui est enregistré, pourquoi, combien de temps. Vous avez deux minutes pour l'accepter ; au-delà, ou si vous refusez, aucune session n'est ouverte et rien n'est enregistré : téléchargez un nouveau fichier. Un client qui ne sait pas afficher ce message se connecte sans lui ; la session est enregistrée de la même façon. Le RDP direct (section 3.2) n'a pas de message équivalent.
+
+La passerelle n'accepte que le jeton du fichier (ou, si l'exploitation l'a activé, le grant en mot de passe sur TLS) ; l'authentification NTLM de la passerelle et le transport UDP sont refusés. Le nom de serveur demandé doit être celui de la ressource du jeton (`TSG-E005`).
 
 ### 3.5 VNC natif
 
@@ -199,6 +203,8 @@ La passerelle peut écouter en **RFB 3.8 avec VeNCrypt** (TLS 1.3, sous-type *X5
 - **Mot de passe** : un grant VNC du canal natif, valable 60 secondes et une seule fois.
 
 Le portail n'a pas encore de bouton pour ce grant : il s'obtient par l'API du portail (`POST /api/v1/access`, protocole `vnc`, canal `vnc-native`), voir la [référence OpenAPI](../crates/ostena-core/api/openapi.json). L'**écran distant** du portail (section 2.5) reste le chemin le plus simple.
+
+VNC ne permet pas d'afficher la mention d'information : le titre de la fenêtre le rappelle (« `ressource` - session enregistree / recorded session »).
 
 En cas de refus, le client affiche seulement « acces refuse » : la cause est dans le journal de la passerelle.
 
@@ -267,7 +273,7 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | `RDP-E031` | mode du client refusé (Restricted Admin, Remote Credential Guard, reconnexion automatique) | désactivez ce mode dans le client |
 | `TSG-E002` | client de passerelle en NTLM ou UDP | ouvrez le fichier `.rdp` du portail tel quel |
 | `TSG-E004` | jeton absent, expiré ou déjà utilisé | téléchargez un nouveau fichier `.rdp` |
-| `TSG-E005` | serveur demandé différent de la ressource du jeton | ne modifiez pas le fichier `.rdp` |
+| `TSG-E005` | serveur demandé différent de la ressource du jeton, ou session du portail révoquée pendant la lecture de la mention | ne modifiez pas le fichier `.rdp` ; reconnectez-vous au portail et téléchargez-en un nouveau |
 | VNC : « acces refuse » | grant refusé, ou nom d'une autre ressource | demandez un nouveau grant ; vérifiez le nom d'utilisateur |
 | `ACC-E011` | fichiers `.rdp` non activés sur le bastion | utilisez **Mot de passe unique**, ou ouvrez le **Bureau Windows** dans le portail |
 
