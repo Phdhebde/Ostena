@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hyper::StatusCode;
+use hyper::body::Bytes;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::portal::{
     AccessSessionItem, AccessSessionList, AccountGroupItem, AccountRef, Catalog, CatalogAccess,
@@ -19,6 +20,7 @@ use ostena_common::api::portal::{
 use ostena_common::api::web::{Channel, Role, WireError};
 use ostena_policy::{CatalogEntry, Protocol as PolicyProtocol};
 use ostena_tunnel::Uuid;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::{PgWebBackend, broken, u64_of};
 use crate::access;
@@ -28,7 +30,7 @@ use crate::error::CoreError;
 use crate::inventory::{self, Admin};
 use crate::policy;
 use crate::store::{i64_of, unix_now, uuid};
-use crate::transcripts::{Cursor, Format, Served, Transcripts, WindowRead};
+use crate::transcripts::{Cursor, Format, Transcripts, WindowRead};
 use crate::web::session::{InventoryChange, RecordingFile, SessionRecord};
 use crate::web::{WebCode, WebError, recording_unknown};
 
@@ -296,10 +298,11 @@ impl PgWebBackend {
     /// session of another user, for the audit role, needs a reason, written
     /// in `recording.viewed` (plan M3, R8); the user's own needs none.
     ///
-    /// Without `from`, the whole file, 256 MiB at most. With `from`, one
-    /// window of at most [`WINDOW`] bytes and the position of the next
-    /// (plan M3, PR 14b): the replay of a recording of any size in bounded
-    /// memory. A replay by windows opens at `from = 0.0`, or when its
+    /// With `from`, one window of [`WINDOW`] bytes (to the end of its last
+    /// chunk) and the position of the next (plan M3, PR 14b): the replay of
+    /// a recording of any size in bounded memory. Without `from`, the whole
+    /// file if it holds in one window. The windows read or being sent at
+    /// the same time are bounded ([`ReadSlots`], PT-M3-03). A replay by windows opens at `from = 0.0`, or when its
     /// opening is no longer known: the seal is then checked and
     /// `recording.viewed` written; the next windows of the same login
     /// session need neither.
@@ -362,26 +365,40 @@ impl PgWebBackend {
             Format::Asciicast => "application/x-asciicast",
             Format::WebJsonl => "application/jsonl",
         };
-        let opening = (session.login_session, id);
-        let Some(from) = from else {
-            let bytes =
-                read_recording(transcripts, id, format, (sha256, size), key, complete).await?;
-            self.viewed(session, id, format, size, reason.as_deref(), peer)
-                .await?;
-            return Ok(RecordingFile {
-                content_type,
-                bytes,
-                next: None,
-                by_audit: !owner,
-            });
-        };
-        if from == Cursor::START || !self.openings.touch(opening, Instant::now()) {
-            check_seal(transcripts.clone(), id, format, (sha256, size)).await?;
-            self.viewed(session, id, format, size, reason.as_deref(), peer)
-                .await?;
-            self.openings.open(opening, Instant::now());
+        if from.is_none() && size > WINDOW as u64 {
+            tracing::warn!(
+                event = "web.recording_too_large",
+                access_session = %id,
+                size,
+                max = WINDOW,
+                "enregistrement trop grand pour être servi entier : à lire par fenêtres"
+            );
+            return Err(WebCode::Recording.into());
         }
-        let (bytes, next) = read_window(transcripts, id, format, size, key, complete, from).await?;
+        let opening = (session.login_session, id);
+        // Held until the window is sent: what the core holds for the
+        // replays is bounded, whatever the pace of the clients.
+        let mut slot = self.reads.acquire(session.user).await?;
+        let known = from.is_some_and(|c| c != Cursor::START)
+            && self.openings.touch(opening, Instant::now());
+        if !known {
+            slot = check_seal(transcripts.clone(), id, format, (sha256, size), slot).await?;
+            self.viewed(session, id, format, size, reason.as_deref(), peer)
+                .await?;
+            if from.is_some() {
+                self.openings.open(opening, Instant::now());
+            }
+        }
+        let (bytes, next) = read_window(
+            transcripts,
+            id,
+            format,
+            (size, complete),
+            key,
+            from.unwrap_or(Cursor::START),
+            slot,
+        )
+        .await?;
         Ok(RecordingFile {
             content_type,
             bytes,
@@ -490,20 +507,115 @@ impl Openings {
     }
 }
 
+/// Windows of recordings held at the same time by the core, from the check
+/// of the seal to the last byte sent: 64 MiB with [`WINDOW`].
+const MAX_READS: usize = 16;
+/// Of which one user holds at most these: a client that reads slowly does
+/// not keep the others from their replays.
+const MAX_READS_PER_USER: usize = 4;
+/// Longest wait for a slot, then `503` `WEB-E014`.
+const READ_WAIT: Duration = Duration::from_secs(5);
+
+/// The bound of the reads of recordings (PT-M3-03): each slot goes with
+/// the read, off the runtime, then with the body of the response
+/// ([`HeldWindow`]).
+#[derive(Debug)]
+pub(crate) struct ReadSlots {
+    all: Arc<Semaphore>,
+    users: Mutex<HashMap<Uuid, Arc<Semaphore>>>,
+}
+
+/// One read of a recording, released when dropped.
+#[derive(Debug)]
+struct ReadSlot {
+    _user: OwnedSemaphorePermit,
+    _all: OwnedSemaphorePermit,
+}
+
+impl Default for ReadSlots {
+    fn default() -> Self {
+        Self {
+            all: Arc::new(Semaphore::new(MAX_READS)),
+            users: Mutex::default(),
+        }
+    }
+}
+
+impl ReadSlots {
+    /// The semaphore of `user`; those nobody holds nor waits for are
+    /// forgotten.
+    fn of(&self, user: Uuid) -> Option<Arc<Semaphore>> {
+        let mut users = self.users.lock().ok()?;
+        users.retain(|_, s| Arc::strong_count(s) > 1);
+        Some(
+            users
+                .entry(user)
+                .or_insert_with(|| Arc::new(Semaphore::new(MAX_READS_PER_USER)))
+                .clone(),
+        )
+    }
+
+    /// A slot for `user`, waited for at most [`READ_WAIT`] (`WEB-E014`).
+    async fn acquire(&self, user: Uuid) -> Result<ReadSlot, WebError> {
+        let busy = || WebError::from(WebCode::ReplayBusy);
+        let of_user = self.of(user).ok_or_else(busy)?;
+        let taken = tokio::time::timeout(READ_WAIT, async {
+            // The user's first: waiting for it holds nothing of the others.
+            let user = of_user.acquire_owned().await.ok()?;
+            let all = self.all.clone().acquire_owned().await.ok()?;
+            Some(ReadSlot {
+                _user: user,
+                _all: all,
+            })
+        })
+        .await;
+        if let Ok(Some(slot)) = taken {
+            return Ok(slot);
+        }
+        tracing::warn!(
+            event = "web.recording_busy",
+            code = WebCode::ReplayBusy.as_str(),
+            user = %user,
+            max = MAX_READS,
+            max_per_user = MAX_READS_PER_USER,
+            "trop de lectures d'enregistrements en cours"
+        );
+        Err(busy())
+    }
+}
+
+/// The bytes of a window with the slot of their read: the slot is released
+/// when the server drops the body, once sent or once the connection ends.
+struct HeldWindow {
+    plain: Vec<u8>,
+    _slot: ReadSlot,
+}
+
+impl AsRef<[u8]> for HeldWindow {
+    fn as_ref(&self) -> &[u8] {
+        &self.plain
+    }
+}
+
 /// Checks the stored file of `id` against its seal, off the runtime
-/// (`WEB-E012` otherwise).
+/// (`WEB-E012` otherwise). The slot goes with the read, which goes on when
+/// the client leaves, and comes back.
 async fn check_seal(
     transcripts: Arc<Transcripts>,
     id: Uuid,
     format: Format,
     seal: ([u8; 32], u64),
-) -> Result<(), WebError> {
-    let checked =
-        tokio::task::spawn_blocking(move || transcripts.matches_seal(id, format, seal)).await;
+    slot: ReadSlot,
+) -> Result<ReadSlot, WebError> {
+    let checked = tokio::task::spawn_blocking(move || {
+        let matches = transcripts.matches_seal(id, format, seal);
+        (matches, slot)
+    })
+    .await;
     match checked {
-        Ok(Ok(true)) => Ok(()),
-        Ok(Ok(false)) => Err(altered(id)),
-        Ok(Err(e)) => Err(unreadable(id, &e)),
+        Ok((Ok(true), slot)) => Ok(slot),
+        Ok((Ok(false), _)) => Err(altered(id)),
+        Ok((Err(e), _)) => Err(unreadable(id, &e)),
         Err(e) => {
             tracing::error!(event = "web.unavailable", "lecture interrompue : {e}");
             Err(recording_unknown())
@@ -511,29 +623,33 @@ async fn check_seal(
     }
 }
 
-/// One window of the sealed file of `id`, off the runtime.
+/// One window of the sealed file of `id`, off the runtime, holding `slot`
+/// until it is sent.
 async fn read_window(
     transcripts: Arc<Transcripts>,
     id: Uuid,
     format: Format,
-    size: u64,
+    sealed: (u64, bool),
     key: Option<(Vec<u8>, String)>,
-    complete: bool,
     from: Cursor,
-) -> Result<(Vec<u8>, Option<Cursor>), WebError> {
+    slot: ReadSlot,
+) -> Result<(Bytes, Option<Cursor>), WebError> {
     let read = tokio::task::spawn_blocking(move || {
         let key = key.as_ref().map(|(w, k)| (w.as_slice(), k.as_str()));
-        transcripts.read_window(id, format, (size, complete), key, from, WINDOW)
+        let read = transcripts.read_window(id, format, sealed, key, from, WINDOW);
+        (read, slot)
     })
     .await;
     match read {
-        Ok(Ok(WindowRead::Bytes { plain, next })) => Ok((plain, next)),
-        Ok(Ok(WindowRead::Altered)) => Err(altered(id)),
-        Ok(Ok(WindowRead::BadCursor)) => Err(WebError::body(&WireError::Field(
+        Ok((Ok(WindowRead::Bytes { plain, next }), slot)) => {
+            Ok((Bytes::from_owner(HeldWindow { plain, _slot: slot }), next))
+        }
+        Ok((Ok(WindowRead::Altered), _)) => Err(altered(id)),
+        Ok((Ok(WindowRead::BadCursor), _)) => Err(WebError::body(&WireError::Field(
             "from",
             "position non donnée par le core",
         ))),
-        Ok(Err(e)) => Err(unreadable(id, &e)),
+        Ok((Err(e), _)) => Err(unreadable(id, &e)),
         Err(e) => {
             tracing::error!(event = "web.unavailable", "lecture interrompue : {e}");
             Err(recording_unknown())
@@ -558,58 +674,6 @@ fn unreadable(id: Uuid, e: &crate::transcripts::Unreadable) -> WebError {
         "enregistrement illisible : {e}"
     );
     recording_unknown()
-}
-
-/// The sealed file of `id`, read off the runtime, decrypted as it is read
-/// if it is encrypted (ADR-0035), and checked against its seal
-/// (`WEB-E012` otherwise).
-async fn read_recording(
-    transcripts: Arc<Transcripts>,
-    id: Uuid,
-    format: Format,
-    seal: ([u8; 32], u64),
-    key: Option<(Vec<u8>, String)>,
-    complete: bool,
-) -> Result<Vec<u8>, WebError> {
-    let read = tokio::task::spawn_blocking(move || {
-        let key = key.as_ref().map(|(w, k)| (w.as_slice(), k.as_str()));
-        transcripts.read_sealed(id, format, seal, key, complete, MAX_SERVED_RECORDING)
-    })
-    .await;
-    match read {
-        Ok(Ok(Served::Bytes(bytes))) => Ok(bytes),
-        Ok(Ok(Served::TooLarge(size))) => {
-            tracing::warn!(
-                event = "web.recording_too_large",
-                access_session = %id,
-                size,
-                max = MAX_SERVED_RECORDING,
-                "enregistrement trop grand pour le lecteur du portail"
-            );
-            Err(WebCode::Recording.into())
-        }
-        Ok(Ok(Served::Altered)) => {
-            tracing::error!(
-                event = "web.recording_altered",
-                code = WebCode::Recording.as_str(),
-                access_session = %id,
-                "enregistrement différent de son sceau : non servi (ostena audit verify)"
-            );
-            Err(WebCode::Recording.into())
-        }
-        Ok(Err(e)) => {
-            tracing::error!(
-                event = "web.recording_unreadable",
-                access_session = %id,
-                "enregistrement illisible : {e}"
-            );
-            Err(recording_unknown())
-        }
-        Err(e) => {
-            tracing::error!(event = "web.unavailable", "lecture interrompue : {e}");
-            Err(recording_unknown())
-        }
-    }
 }
 
 /// A row of the sessions of the portal, from either list.
@@ -654,10 +718,6 @@ impl SessionRow {
         })
     }
 }
-
-/// Largest recording the player of the portal is served: read whole in
-/// the memory of the core (ADR-0023, § 7).
-pub(super) const MAX_SERVED_RECORDING: u64 = 256 << 20;
 
 /// A refusal of a change of the inventory: the code of the core, never its
 /// message (the portal translates the code).

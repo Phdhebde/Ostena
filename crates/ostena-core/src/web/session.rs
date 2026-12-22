@@ -11,6 +11,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hyper::body::Bytes;
 use hyper::header::{COOKIE, HeaderMap};
 use ostena_common::api::portal::{
     AccessSessionList, AccountGroupMember, AccountRef, Catalog, Created, InventoryView,
@@ -45,8 +46,10 @@ pub struct RecordingFile {
     /// `application/x-asciicast` (SSH) or `application/jsonl` (journal of
     /// a web application).
     pub content_type: &'static str,
-    /// The file, as sealed, or one window of it.
-    pub bytes: Vec<u8>,
+    /// The file, as sealed, or one window of it. The PostgreSQL store ties
+    /// the slot of the read to these bytes: it is released once they are
+    /// sent (PT-M3-03).
+    pub bytes: Bytes,
     /// Where the next window starts (offset in the stored file, number of
     /// its chunk); `None` for the whole file or the last window.
     pub next: Option<(u64, u64)>,

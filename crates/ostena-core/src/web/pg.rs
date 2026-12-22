@@ -117,6 +117,8 @@ pub struct PgWebBackend {
     approvals: Option<crate::approval::Approvals>,
     /// The replays by windows opened (plan M3, PR 14b).
     openings: views::Openings,
+    /// The bound of the reads of recordings (PT-M3-03).
+    reads: views::ReadSlots,
 }
 
 impl PgWebBackend {
@@ -133,6 +135,7 @@ impl PgWebBackend {
             transcripts: None,
             approvals: None,
             openings: views::Openings::default(),
+            reads: views::ReadSlots::default(),
         }
     }
 

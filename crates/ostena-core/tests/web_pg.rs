@@ -1351,6 +1351,37 @@ fn recordings_are_served_by_windows() {
         assert_eq!(out, bytes);
         f.flushed().await;
         assert_eq!(audit_count(&f.pool, "recording.viewed").await, 4);
+        // Without `from`, never more than a window in the memory of the core
+        // (PT-M3-03): refused before anything is read or recorded.
+        let reply = get(String::new(), alice.clone()).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::UNPROCESSABLE_ENTITY, "WEB-E012".into())
+        );
+        f.flushed().await;
+        assert_eq!(audit_count(&f.pool, "recording.viewed").await, 4);
+        // PT-M3-03: the windows a user does not read are bounded, whatever
+        // the connections; the others still replay, and a window sent or
+        // given up releases its slot.
+        let path = format!("/api/v1/access-sessions/{session}/recording?from=0.0");
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            let mut connection = f.connect("127.0.0.1").await;
+            let response = connection.start(bare("GET", &path, Some(&alice))).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            held.push((connection, response));
+        }
+        let reply = get("from=0.0".into(), alice.clone()).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::SERVICE_UNAVAILABLE, "WEB-E014".into())
+        );
+        let (out, _) = read_all(root.clone(), "reason=Incident+INC-4211+rejeu&").await;
+        assert_eq!(out, bytes);
+        drop(held.pop());
+        let (out, _) = read_all(alice.clone(), "").await;
+        assert_eq!(out, bytes);
+        drop(held);
         // An altered file: the opening refuses it.
         std::fs::write(f.transcripts.path(session, Format::Asciicast), b"altered").unwrap();
         let reply = get("from=0.0".into(), alice.clone()).await;

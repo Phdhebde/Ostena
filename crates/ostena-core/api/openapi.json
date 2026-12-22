@@ -1168,7 +1168,7 @@
       "get": {
         "operationId": "getRecording",
         "summary": "L'enregistrement scellé d'une session, pour le lecteur du portail (ADR-0023).",
-        "description": "D'une session de l'utilisateur, ou de toute session pour le rôle audit. Seuls les enregistrements scellés, complets ou non, sont servis, après vérification de leur taille et de leur SHA-256 contre le sceau, et une fois l'événement recording.viewed écrit dans la chaîne d'audit (sinon 503). Sans from, le fichier entier, 256 Mio au plus. Avec from, une fenêtre de 4 Mio au plus (morceaux entiers pour un enregistrement chiffré) et, dans l'en-tête Ostena-Recording-Next, la position de la suivante (absente après la dernière) : le lecteur rejoue un enregistrement de toute taille en mémoire bornée (plan M3, PR 14b). La lecture par fenêtres s'ouvre à from=0.0, ou quand son ouverture n'est plus connue du core (autre session de connexion, plus de 30 min sans fenêtre) : le sceau est alors vérifié sur tout le fichier et recording.viewed écrit ; les fenêtres suivantes vérifient la taille du fichier, et chaque morceau d'un enregistrement chiffré s'authentifie. Une session inconnue, d'un autre utilisateur hors du rôle audit, en cours d'enregistrement ou sans fichier donne la même réponse 404. Pour le rôle audit, la session d'un autre utilisateur exige un motif (reason), écrit dans recording.viewed.",
+        "description": "D'une session de l'utilisateur, ou de toute session pour le rôle audit. Seuls les enregistrements scellés, complets ou non, sont servis, après vérification de leur taille et de leur SHA-256 contre le sceau, et une fois l'événement recording.viewed écrit dans la chaîne d'audit (sinon 503). Sans from, le fichier entier s'il tient dans une fenêtre (4 Mio), sinon WEB-E012. Seize lectures simultanées au plus pour tout le core, quatre par utilisateur, chacune jusqu'à la fin de l'envoi (sinon WEB-E014 après 5 s d'attente). Avec from, une fenêtre de 4 Mio au plus (morceaux entiers pour un enregistrement chiffré) et, dans l'en-tête Ostena-Recording-Next, la position de la suivante (absente après la dernière) : le lecteur rejoue un enregistrement de toute taille en mémoire bornée (plan M3, PR 14b). La lecture par fenêtres s'ouvre à from=0.0, ou quand son ouverture n'est plus connue du core (autre session de connexion, plus de 30 min sans fenêtre) : le sceau est alors vérifié sur tout le fichier et recording.viewed écrit ; les fenêtres suivantes vérifient la taille du fichier, et chaque morceau d'un enregistrement chiffré s'authentifie. Une session inconnue, d'un autre utilisateur hors du rôle audit, en cours d'enregistrement ou sans fichier donne la même réponse 404. Pour le rôle audit, la session d'un autre utilisateur exige un motif (reason), écrit dans recording.viewed.",
         "parameters": [
           {
             "name": "id",
@@ -1250,7 +1250,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "422": {
-            "description": "WEB-E012 : enregistrement trop grand pour être servi entier (plus de 256 Mio : le lire par fenêtres), ou différent de son sceau (à vérifier avec ostena audit verify).",
+            "description": "WEB-E012 : enregistrement trop grand pour être servi entier (plus de 4 Mio sans from : le lire par fenêtres), ou différent de son sceau (à vérifier avec ostena audit verify).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1260,7 +1260,7 @@
             }
           },
           "503": {
-            "description": "AUTH-E006 : la consultation n'a pas pu être écrite dans la chaîne d'audit ; rien n'est servi.",
+            "description": "AUTH-E006 : la consultation n'a pas pu être écrite dans la chaîne d'audit ; rien n'est servi. WEB-E014 : trop de lectures d'enregistrements en cours, à réessayer.",
             "content": {
               "application/json": {
                 "schema": {
