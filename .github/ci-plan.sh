@@ -83,7 +83,7 @@ jobs_of() {
         .github/* | deny.toml) ;;
         portal/* | tests/portal/* | tools/wasm-bindgen/*) echo "$PORTAL" ;;
         crates/ostena-web-client/* | crates/ostena-core/src/web/*) echo "linux core-db $PORTAL" ;;
-        crates/ostena-rdp/* | third_party/*) echo "linux core-db windows-tests rdp-windows" ;;
+        crates/ostena-rdp/* | third_party/*) echo "linux core-db windows-tests rdp-windows vnc-interop" ;;
         crates/ostena-rfb/* | crates/ostena-recorder/*) echo "linux core-db vnc-interop" ;;
         crates/ostena-ssh/* | crates/ostena-tunnel/*) echo "linux core-db windows-tests ssh-interop" ;;
         # The code of the agent service and of its control pipe.
