@@ -58,6 +58,7 @@ test("demande hors fenêtre, approbation, coupure à la fin", async ({ browser, 
   m.set("opened_after_approval_ms", Date.now() - approved);
   await page.keyboard.type("echo session approuvee");
   await page.keyboard.press("Enter");
+  await page.waitForTimeout(2000);
   await shot(page, "54-session");
   // Used until the end: the cut is not the one of an idle session.
   const end = approved + 15 * 60_000;
