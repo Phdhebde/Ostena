@@ -36,3 +36,7 @@ tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread"] 
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "relay"
+harness = false

@@ -28,6 +28,10 @@
 #   OSTENA_E2E_KEEP=1      conserve le dossier de travail
 #   OSTENA_E2E_SSH=0       sans agent ni cible : les tests du terminal sont
 #                          sautés
+#   OSTENA_E2E_BENCH       banc de latence (`cargo xtask bench portal`,
+#                          portal/e2e/bench) : fichier où écrire ses
+#                          échantillons ; sans bureau VNC, et sans les
+#                          contrôles propres aux tests
 #   OSTENA_E2E_VNC=0|1     bureau VNC (QEMU dans l'espace de noms de la
 #                          cible) ; par défaut, s'il y a l'agent et QEMU
 #
@@ -63,7 +67,9 @@ fi
 # The VNC desktop (ADR-0029, section 9): a QEMU VNC server in the network
 # namespace of the target, as the interoperability tests of ostena-rfb.
 qemu_bin="$(command -v qemu-system-x86_64 || true)"
+bench="${OSTENA_E2E_BENCH:-}"
 vnc_target="${OSTENA_E2E_VNC:-}"
+[ -z "$bench" ] || vnc_target=0
 if [ -z "$vnc_target" ]; then
   if [ "$ssh_target" = "1" ] && [ -n "$qemu_bin" ]; then vnc_target=1; else vnc_target=0; fi
 fi
@@ -80,11 +86,13 @@ veth="oe2e$$"
 core_pid=""
 agent_pid=""
 console_pid=""
+echo_pid=""
 netns_made=""
 db_made=""
 cleanup() {
   status=$?
   [ -z "$agent_pid" ] || kill "$agent_pid" 2>/dev/null || true
+  [ -z "$echo_pid" ] || kill "$echo_pid" 2>/dev/null || true
   [ -z "$console_pid" ] || $SUDO kill "$console_pid" 2>/dev/null || true
   [ -z "$core_pid" ] || kill "$core_pid" 2>/dev/null || true
   for pid in sshd qemu; do
@@ -457,6 +465,15 @@ EOF
   echo "agent : groupe e2e, cible $target_user@$target_host:$target_port (journal : $work/agent.log)"
 fi
 
+bench_env=()
+if [ -n "$bench" ]; then
+  node "$repo/tests/bench/ws-echo.mjs" > "$work/echo.port" &
+  echo_pid=$!
+  for _ in $(seq 1 50); do [ -s "$work/echo.port" ] && break; sleep 0.1; done
+  [ -s "$work/echo.port" ] || die "l'écho WebSocket du banc n'a pas démarré"
+  bench_env=(OSTENA_E2E_BENCH="$bench" OSTENA_E2E_BENCH_ECHO="$(cat "$work/echo.port")")
+fi
+
 echo "core : $origin (journal : $work/core.log)"
 status=0
 (
@@ -466,7 +483,7 @@ status=0
   psql_args="[\"psql\",\"-h\",\"$db_socket\",\"-U\",\"$db_user\",\"-d\",\"$db\"]"
   env OSTENA_E2E_ORIGIN="$origin" OSTENA_E2E_USERS="$users" OSTENA_E2E_RESULTS="$work/results" \
     OSTENA_E2E_PSQL="$psql_args" \
-    "${ssh_env[@]}" "${rdp_env[@]}" "${vnc_env[@]}" "${web_env[@]}" \
+    "${ssh_env[@]}" "${rdp_env[@]}" "${vnc_env[@]}" "${web_env[@]}" "${bench_env[@]}" \
     npx --no-install playwright test "$@"
 ) || status=$?
 
@@ -476,6 +493,10 @@ if grep -q web.csp_report "$work/core.log"; then
   die "rapport CSP reçu par le core"
 fi
 [ "$status" -eq 0 ] || die "playwright : code $status"
+if [ -n "$bench" ]; then
+  echo "banc du portail : échantillons dans $bench"
+  exit 0
+fi
 
 if [ "$ssh_target" = "1" ]; then
   # Same transcript as the native access: sealed by the core, with the

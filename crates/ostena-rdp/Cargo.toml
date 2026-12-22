@@ -64,3 +64,7 @@ workspace = true
 [[bench]]
 name = "graphics"
 harness = false
+
+[[bench]]
+name = "native"
+harness = false

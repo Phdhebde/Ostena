@@ -644,6 +644,9 @@ fn log_end(label: &str, end: &SessionEnd, counters: &Counters) {
         fast_path = counters.fast_path,
         reactivations = counters.reactivations,
         inputs = counters.inputs,
+        target_answer_max_ms =
+            u64::try_from(counters.answers.longest().as_millis()).unwrap_or(u64::MAX),
+        target_answers_slow = counters.answers.slow(),
     );
 }
 

@@ -638,6 +638,7 @@ impl WebRdp {
                     relayed = end.relayed,
                     bytes_to_browser = end.bytes_to_browser,
                     latency_p99_us = p99,
+                    latency_max_us = end.latency.percentile(100).unwrap_or(0),
                 );
                 match end.result {
                     Ok(()) => Ok(("fermée".to_owned(), EndReason::Closed)),

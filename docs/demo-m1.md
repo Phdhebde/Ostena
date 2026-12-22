@@ -74,7 +74,7 @@ Les codes de `ostena audit verify` sont décrits dans la [vérification de l'aud
 
 ### Mesure
 
-Le script affiche le temps entre le lancement de `ssh` et la fin de la commande sur la cible, connexion comprise. L'objectif est de moins de 5 s. En local, la mesure est d'environ 0,2 s. La latence ajoutée par le relais est mesurée à part par `cargo xtask bench-ssh` (job `bench-ssh`).
+Le script affiche le temps entre le lancement de `ssh` et la fin de la commande sur la cible, connexion comprise. L'objectif est de moins de 5 s. En local, la mesure est d'environ 0,2 s. La latence ajoutée par le relais est mesurée à part par `cargo xtask bench native` (job `bench`, [bancs](bancs.md) ; `bench-ssh` à l'époque de M1).
 
 ## En CI : job `demo-m1`
 

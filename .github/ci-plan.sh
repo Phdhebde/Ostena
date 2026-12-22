@@ -19,7 +19,7 @@ set -euo pipefail
 # Every job that ci-ok waits for, except changes and checks, which always run.
 ALL="linux portal ssh-interop vnc-interop core-db release-linux references-linux
 agent-linux portal-e2e fuzz-smoke windows-tests release-windows
-references-windows agent-windows rdp-windows bench-ssh package msi-sign
+references-windows agent-windows rdp-windows bench package msi-sign
 install-windows install-debian all-in-one release-sign demo-m1 docker"
 
 PORTAL="portal release-linux portal-e2e"
@@ -76,6 +76,10 @@ jobs_of() {
         # Used by everything, or the CI itself.
         Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/*) echo "$ALL" ;;
         .github/workflows/ci.yml | .github/ci-plan.sh) echo "$ALL" ;;
+        # The access benches and their gate (docs/bancs.md).
+        .github/workflows/bench.yml | tests/bench/* | portal/e2e/bench*) echo "bench" ;;
+        xtask/src/bench.rs) echo "linux windows-tests bench" ;;
+        crates/*/benches/*) echo "linux bench" ;;
         .github/* | deny.toml) ;;
         portal/* | tests/portal/* | tools/wasm-bindgen/*) echo "$PORTAL" ;;
         crates/ostena-web-client/* | crates/ostena-core/src/web/*) echo "linux core-db $PORTAL" ;;

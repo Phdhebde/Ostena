@@ -157,7 +157,7 @@ jobs:
       - run: cargo build --locked --release -p ostena-frame -p ostena-web-client --target wasm32-unknown-unknown
       - run: cargo clippy --locked -p ostena-web-client --target wasm32-unknown-unknown -- -D warnings
       # Displayed only: no regression gate yet (ADR-0005). On dev and main.
-      # The SSH latency benches run in their own job (bench-ssh).
+      # The latency benches of the accesses, with their gate: job bench.
       - if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           cargo bench --locked -p ostena-scope
@@ -276,12 +276,10 @@ jobs:
         env:
           OSTENA_REQUIRE_FFMPEG: "1"
       # The native listener (ADR-0029, section 8): TigerVNC viewer in
-      # VeNCrypt X509Plain, and the latency bench of the relay (objective
-      # 8 ms p99, printed; blocking with the benches of PR 11).
-      - run: cargo test --locked -p ostena-rfb --test native -- --nocapture
+      # VeNCrypt X509Plain. Its latency: job bench.
+      - run: cargo test --locked -p ostena-rfb --test native
         env:
           OSTENA_REQUIRE_TIGERVNC: "1"
-          OSTENA_BENCH_VNC_ROUNDS: "2000"
 
   # The core against PostgreSQL 16 as in production (ADR-0011): Unix socket,
   # `peer` authentication, a role named after the runner account, allowed to
@@ -963,29 +961,17 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - run: bash tests/packaging/all-in-one.sh out/bundle/ostena-bundle-*-debian12-amd64.tar
 
-  # SSH latency (CLAUDE.md: at most 3 ms added at p99 by SSH, session set up
-  # in less than 5 s): the agent relay and the tunnel, on every run. The
-  # summary of the job shows the table; the raw results are an artifact.
-  # Displayed only, never a gate (ADR-0005).
-  bench-ssh:
+  # Added latency and session setup of the accesses, held to their objectives
+  # (docs/bancs.md): bench.yml, also played every night. Here for the pull
+  # requests that change a bench, with the browser; and on dev, without it.
+  bench:
     needs: changes
-    if: contains(needs.changes.outputs.jobs, ' bench-ssh ')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
-        with:
-          save-if: ${{ github.event_name != 'pull_request' }}
-      - run: cargo xtask bench-ssh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bench-ssh-latency
-          path: target/bench/
-          retention-days: 90
+    if: contains(needs.changes.outputs.jobs, ' bench ')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/bench.yml
+    with:
+      browser: ${{ github.event_name == 'pull_request' }}
 
   # Signed deliverables (ADR-0017), with a TEST key drawn for this run only
   # and never kept: the Linux and Windows release binaries, the agent
@@ -1467,7 +1453,7 @@ jobs:
       - references-windows
       - agent-windows
       - rdp-windows
-      - bench-ssh
+      - bench
       - package
       - msi-sign
       - install-windows

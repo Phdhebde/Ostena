@@ -43,9 +43,14 @@ Tasks:
                  --build-references only builds the reference agents and the test
                  core into DIR; --binaries measures those of DIR, with the release
                  agent copied next to them, and builds nothing
-  bench-ssh      Run the SSH latency benches (agent relay, tunnel), write
-                 target/bench/ssh-latency.jsonl and .md, and append the summary
-                 to $GITHUB_STEP_SUMMARY if set; displayed only, not a gate
+  bench [native|portal]
+                 Run the access benches and fail if an objective of latency or of
+                 session setup is missed or not measured (docs/bancs.md): native
+                 (default), the SSH, RDP, VNC and tunnel benches of the crates;
+                 portal, the SSH terminal of the portal in Chromium, end to end
+                 (tests/portal/e2e.sh and its environment). Raw samples and
+                 summary in target/bench/, summary appended to
+                 $GITHUB_STEP_SUMMARY if set
   fuzz [SECS] [--shard I/N | TARGET...]
                  Run fuzz targets, each for SECS (default 60, all targets);
                  --shard runs the part I of N of the whole list
@@ -80,7 +85,7 @@ fn main() -> ExitCode {
         Some("portal") => portal::portal(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("sbom") => sbom(),
         Some("footprint") => footprint(&std::env::args().skip(2).collect::<Vec<_>>()),
-        Some("bench-ssh") => bench_ssh(),
+        Some("bench") => access_bench(std::env::args().nth(2).as_deref()),
         Some("fuzz") => fuzz(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("offline-bundle") => {
             bundle::offline_bundle(&std::env::args().skip(2).collect::<Vec<_>>())
@@ -255,42 +260,54 @@ fn sbom() -> Result<()> {
     Ok(())
 }
 
-/// The SSH latency benches, gathered into one summary (ADR-0005: not a
-/// gate).
-fn bench_ssh() -> Result<()> {
-    let out_dir = workspace_root()?.join("target").join("bench");
+/// The benches of the native suite: package, bench.
+const NATIVE_BENCHES: [(&str, &str); 4] = [
+    ("ostena-ssh", "relay"),
+    ("ostena-rdp", "native"),
+    ("ostena-rfb", "relay"),
+    ("ostena-tunnel", "latency"),
+];
+
+/// Runs a suite of access benches and holds it to its objectives.
+fn access_bench(suite: Option<&str>) -> Result<()> {
+    let (suite, name) = match suite {
+        None | Some("native") => (bench::Suite::Native, "native"),
+        Some("portal") => (bench::Suite::Portal, "portal"),
+        Some(other) => return Err(format!("unknown bench suite: {other}").into()),
+    };
+    let root = workspace_root()?;
+    let out_dir = root.join("target").join("bench");
     fs::create_dir_all(&out_dir)?;
-    let lines = out_dir.join("ssh-latency.jsonl");
+    let lines = out_dir.join(format!("{name}.jsonl"));
     if lines.exists() {
         fs::remove_file(&lines)?;
     }
-    for args in [
-        ["bench", "--locked", "-p", "ostena-ssh", "--bench", "relay"],
-        [
-            "bench",
-            "--locked",
-            "-p",
-            "ostena-tunnel",
-            "--bench",
-            "latency",
-        ],
-    ] {
-        let mut cmd = cargo();
-        cmd.args(args).env("OSTENA_BENCH_OUT", &lines);
-        run(cmd)?;
+    match suite {
+        bench::Suite::Native => {
+            // Built first: nothing compiles while a bench runs.
+            for only_build in [true, false] {
+                for (package, bench) in NATIVE_BENCHES {
+                    let mut cmd = cargo();
+                    cmd.args(["bench", "--locked", "-p", package, "--bench", bench]);
+                    if only_build {
+                        cmd.arg("--no-run");
+                    }
+                    cmd.env("OSTENA_BENCH_OUT", &lines);
+                    run(cmd)?;
+                }
+            }
+        }
+        bench::Suite::Portal => {
+            let mut cmd = Command::new("bash");
+            cmd.arg(root.join("tests/portal/e2e.sh"))
+                .args(["--config", "bench.config.ts"])
+                .env("OSTENA_E2E_BENCH", &lines);
+            run(cmd)?;
+        }
     }
-    let text = fs::read_to_string(&lines)?;
-    let results = text
-        .lines()
-        .map(|l| bench::parse_line(l).ok_or_else(|| format!("unreadable bench line: {l}")))
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    // relay (round trip, session setup), tunnel over QUIC and over TCP.
-    if results.len() != 4 {
-        return Err(format!("expected 4 bench results, got {}", results.len()).into());
-    }
-    let commit = std::env::var("GITHUB_SHA").ok();
-    let summary = bench::markdown(&results, commit.as_deref());
-    fs::write(out_dir.join("ssh-latency.md"), &summary)?;
+    let outcomes = bench::outcomes(suite, &fs::read_to_string(&lines)?)?;
+    let summary = bench::markdown(&outcomes, &machine());
+    fs::write(out_dir.join(format!("{name}.md")), &summary)?;
     if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") {
         use std::io::Write as _;
         fs::OpenOptions::new()
@@ -298,9 +315,34 @@ fn bench_ssh() -> Result<()> {
             .create(true)
             .open(path)?
             .write_all(summary.as_bytes())?;
+        println!("{}", bench::annotation(&outcomes, &machine()));
     }
     print!("{summary}");
-    Ok(())
+    let failures = bench::failures(&outcomes);
+    if failures.is_empty() {
+        return Ok(());
+    }
+    Err(format!("objectives missed:\n  {}", failures.join("\n  ")).into())
+}
+
+/// The machine of a measure, for its table.
+fn machine() -> String {
+    let processor = fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|l| l.strip_prefix("model name")?.split_once(": "))
+                .map(|(_, name)| name.to_owned())
+        })
+        .or_else(|| std::env::var("PROCESSOR_IDENTIFIER").ok())
+        .unwrap_or_else(|| "processeur inconnu".to_owned());
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let mut text = format!("{processor}, {cores} cœurs, {}", std::env::consts::OS);
+    if let Ok(run) = std::env::var("GITHUB_RUN_ID") {
+        let commit = std::env::var("GITHUB_SHA").unwrap_or_default();
+        text = format!("{text} ; exécution {run}, commit `{commit}`");
+    }
+    text
 }
 
 /// Moves every `*.cdx.json` found under `dir` into `out_dir`.
