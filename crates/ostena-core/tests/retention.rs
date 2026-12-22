@@ -549,15 +549,39 @@ fn the_purge_deletes_the_ended_access_requests() {
         assert_eq!((purged.sessions, purged.access_requests), (1, 1));
         assert_eq!(f.ids(requests).await, [7, 8].map(request));
 
-        // The service cannot delete the rule of an administrator.
-        let e = sqlx::query("DELETE FROM access_rule WHERE request_id IS NULL")
-            .execute(&f.pool)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            e.as_database_error().unwrap().code().as_deref(),
-            Some("42501")
-        );
+        // The service cannot delete the rule of an administrator, nor the
+        // rule of an approval whose range is not over, nor a request whose
+        // rule stays; and it cannot make one rule pass for another.
+        f.db.execute(&format!(
+            "UPDATE access_rule SET valid_until = {} WHERE id = '{}'",
+            f.now + DAY,
+            rule(8)
+        ))
+        .await;
+        for (sql, code) in [
+            ("DELETE FROM access_rule WHERE request_id IS NULL", "42501"),
+            (
+                "DELETE FROM access_rule WHERE request_id IS NOT NULL",
+                "42501",
+            ),
+            (
+                "DELETE FROM access_request WHERE state = 'approved'",
+                "23503",
+            ),
+            ("UPDATE access_rule SET valid_until = 1", "42501"),
+            ("UPDATE access_rule SET request_id = NULL", "42501"),
+            ("ALTER TABLE access_rule DISABLE TRIGGER ALL", "42501"),
+            ("SET session_replication_role = replica", "42501"),
+            ("TRUNCATE access_rule CASCADE", "42501"),
+        ] {
+            let e = sqlx::query(sql).execute(&f.pool).await.unwrap_err();
+            assert_eq!(
+                e.as_database_error().unwrap().code().as_deref(),
+                Some(code),
+                "{sql}: {e}"
+            );
+        }
+        assert_eq!(f.ids(rules).await, [8, 9].map(rule));
         let (codes, _) = f.verify().await;
         assert!(!codes.iter().any(|c| c.starts_with("AUD-E")), "{codes:?}");
         f.drop().await;

@@ -60,6 +60,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("resource", &["INSERT", "SELECT"]),
     ("resource.disabled_at", &["UPDATE"]),
     ("resource.time_zone", &["UPDATE"]),
+    ("resource.display_name", &["UPDATE"]),
     (
         "session_transcript",
         &["DELETE", "INSERT", "SELECT", "UPDATE"],

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT a.id::text AS \"id!\", a.name AS account, r.name AS resource,\n                      r.ssh_host_p256_public IS NOT NULL AS \"pinned!\",\n                      r.rdp_port IS NOT NULL AS \"rdp!\",\n                      coalesce(r.web_mode = 'proxy', false) AS \"web!\",\n                      r.vnc_port IS NOT NULL AS \"vnc!\"\n               FROM target_account a JOIN resource r ON r.id = a.resource_id\n               WHERE a.id = ANY($1::text[]::uuid[])\n                 AND a.disabled_at IS NULL AND r.disabled_at IS NULL\n                 AND ($2::text IS NULL\n                      OR strpos(lower(a.name || '@' || r.name), lower($2)) > 0)\n               ORDER BY r.name, a.name\n               LIMIT $3",
+  "query": "SELECT a.id::text AS \"id!\", a.name AS account, r.name AS resource,\n                      r.ssh_host_p256_public IS NOT NULL AS \"pinned!\",\n                      r.rdp_port IS NOT NULL AS \"rdp!\",\n                      coalesce(r.web_mode = 'proxy', false) AS \"web!\",\n                      r.vnc_port IS NOT NULL AS \"vnc!\", r.display_name\n               FROM target_account a JOIN resource r ON r.id = a.resource_id\n               WHERE a.id = ANY($1::text[]::uuid[])\n                 AND a.disabled_at IS NULL AND r.disabled_at IS NULL\n                 AND ($2::text IS NULL\n                      OR strpos(lower(a.name || '@' || r.name), lower($2)) > 0\n                      OR strpos(lower(r.display_name), lower($2)) > 0)\n               ORDER BY r.name, a.name\n               LIMIT $3",
   "describe": {
     "columns": [
       {
@@ -54,6 +54,17 @@
         "name": "vnc!",
         "type_info": "Bool",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "display_name"
+          }
+        }
       }
     ],
     "parameters": {
@@ -70,8 +81,9 @@
       null,
       null,
       null,
-      null
+      null,
+      true
     ]
   },
-  "hash": "79c78df33763c5f7bed8c04e4f2d09c21e551277eeb923e0be486ef90962d8ff"
+  "hash": "16ee6db9c3ee5ae41206cc258bf5bd8b63bf2f8269399a8f9c208b624db7a90c"
 }

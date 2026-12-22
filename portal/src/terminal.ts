@@ -10,7 +10,6 @@ import "@xterm/xterm/css/xterm.css";
 import "./terminal.css";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import type { ITheme } from "@xterm/xterm";
 import { loadClient } from "./client";
 import { withConstructableStyles } from "./constructable";
 import themes from "./terminal-theme.json";
@@ -69,18 +68,6 @@ export interface TerminalHandle {
 
 const CODE = /^[A-Z]{2,5}-E[0-9]{3}$/;
 
-function dark(): boolean {
-  const forced = document.documentElement.dataset["theme"];
-  if (forced === "dark" || forced === "light") {
-    return forced === "dark";
-  }
-  return window.matchMedia("(prefers-color-scheme: dark)").matches;
-}
-
-function theme(): ITheme {
-  return dark() ? themes.dark : themes.light;
-}
-
 function gatewayUrl(): string {
   const url = new URL("/api/v1/gateway", window.location.href);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -101,7 +88,7 @@ export async function openTerminal(
   const term = new Terminal({
     fontFamily: '"JetBrains Mono", ui-monospace, monospace',
     fontSize: 15,
-    theme: theme(),
+    theme: themes.session,
     cursorBlink: !reduced,
     scrollback: 5000,
     screenReaderMode: options.screenReader,
@@ -123,13 +110,6 @@ export async function openTerminal(
   let reason = LOST;
   let drain: number | undefined;
 
-  const schemes = window.matchMedia("(prefers-color-scheme: dark)");
-  const retheme = () => {
-    term.options.theme = theme();
-  };
-  schemes.addEventListener("change", retheme);
-  // A theme forced from the portal's menu.
-  window.addEventListener("ostena-theme", retheme);
   const observer = new ResizeObserver(() => {
     if (!ended) {
       fit.fit();
@@ -144,8 +124,6 @@ export async function openTerminal(
     ended = true;
     window.clearTimeout(drain);
     observer.disconnect();
-    schemes.removeEventListener("change", retheme);
-    window.removeEventListener("ostena-theme", retheme);
     term.options.disableStdin = true;
     term.options.cursorBlink = false;
     client.free();

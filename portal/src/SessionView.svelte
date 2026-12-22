@@ -1,0 +1,170 @@
+<script lang="ts">
+  // A session of the portal: a terminal (ADR-0020), an RDP desktop
+  // (ADR-0019) or a VNC desktop (ADR-0029). The module of the protocol is
+  // loaded here, on demand. The view stays in the page while the user is
+  // elsewhere in the portal (`front` false): the session goes on.
+  import { onDestroy, onMount, tick } from "svelte";
+  import type { AccessGrant, Desktop } from "./api";
+  import { endingMessage, refusalMessage, t } from "./i18n.svelte";
+  import type { Key } from "./i18n.svelte";
+  import { screenReader } from "./prefs.svelte";
+  import Ring from "./Ring.svelte";
+  import SessionPill from "./SessionPill.svelte";
+  import type { Target } from "./targets";
+  import { techOf } from "./targets";
+
+  /** How a session ended: a reason (0: lost) and the code of the core. */
+  export interface Ending {
+    reason: number;
+    code: string | null;
+  }
+  interface Handle {
+    close: () => void;
+    focus: () => void;
+    dispose: () => void;
+  }
+  interface Props {
+    target: Target;
+    grant: AccessGrant;
+    desktop: Desktop | null;
+    front: boolean;
+    onOpen: () => void;
+    /** The end of the session; `left` when the user closed it. */
+    onEnd: (ending: Ending, left: boolean) => void;
+    onAside: () => void;
+    onAgain: () => void;
+    onLeave: () => void;
+  }
+  let { target, grant, desktop, front, onOpen, onEnd, onAside, onAgain, onLeave }: Props = $props();
+
+  let screen = $state<HTMLElement | null>(null);
+  let canvas = $state<HTMLCanvasElement | null>(null);
+  let pill = $state<SessionPill | null>(null);
+  let title = $state<HTMLElement | null>(null);
+  let handle: Handle | null = null;
+  let phase = $state<"opening" | "open" | "ended">("opening");
+  let ending = $state<Ending | null>(null);
+  let size = $state<{ width: number; height: number } | null>(null);
+  let deadline = $state(0);
+  let destroyed = false;
+  let quitting = false;
+
+  const events = {
+    escape: () => pill?.focus(),
+    onOpen: () => {
+      deadline = Date.now() + grant.max_session_secs * 1000;
+      phase = "open";
+      onOpen();
+      // Hidden until now: the keyboard once it is shown.
+      void tick().then(() => {
+        if (front) {
+          handle?.focus();
+        }
+      });
+    },
+    onEnd: (end: Ending) => finish(end),
+  };
+
+  function finish(end: Ending) {
+    if (phase === "ended" || destroyed) {
+      return;
+    }
+    ending = end;
+    phase = "ended";
+    onEnd(end, quitting);
+    void tick().then(() => title?.focus());
+  }
+
+  async function start(): Promise<Handle> {
+    if (target.protocol === "ssh") {
+      const { openTerminal } = await import("./terminal");
+      return openTerminal(screen!, grant.grant, { ...events, screenReader: screenReader() });
+    }
+    if (target.protocol === "vnc") {
+      const { openVnc } = await import("./vnc/desktop");
+      return openVnc(canvas!, grant.grant, {
+        ...events,
+        onSize: (width, height) => {
+          size = { width, height };
+        },
+      });
+    }
+    const { openDesktop } = await import("./rdp/desktop");
+    return openDesktop(canvas!, grant.grant, events);
+  }
+
+  onMount(async () => {
+    try {
+      handle = await start();
+      if (destroyed) {
+        handle.dispose();
+      }
+    } catch {
+      finish({ reason: 0, code: target.protocol === "ssh" ? "PORTAL-E003" : "PORTAL-E006" });
+    }
+  });
+
+  onDestroy(() => {
+    destroyed = true;
+    handle?.dispose();
+  });
+
+  // Back in front: the keyboard goes to the session again.
+  $effect(() => {
+    if (front && phase === "open") {
+      void tick().then(() => handle?.focus());
+    }
+  });
+
+  function quit() {
+    quitting = true;
+    handle?.close();
+  }
+
+  const endTitle = (reason: number) =>
+    t((reason >= 1 && reason <= 4 ? `ending.title.${reason}` : "ending.title.0") as Key);
+</script>
+
+<section
+  class={`session ${front && phase !== "opening" ? "front" : ""}`}
+  inert={!front || phase === "opening"}
+  aria-label={t("session.region", { name: target.name })}
+>
+  <p class="visually-hidden status" role="status" data-state={phase}>
+    {#if phase === "open"}
+      {t(target.protocol === "ssh" ? "terminal.open" : "desktop.open")}
+    {:else if ending}
+      {endingMessage(ending.reason)}
+    {/if}
+  </p>
+  {#if phase === "ended" && ending}
+    <div class="end">
+      <Ring kind="drawn" />
+      <h1 bind:this={title} tabindex="-1">{endTitle(ending.reason)}</h1>
+      <p class="lead">{target.name}. {endingMessage(ending.reason)}</p>
+      {#if ending.code}
+        <p>{refusalMessage(ending.code)} <span class="code">({ending.code})</span></p>
+      {/if}
+      <div class="actions centred">
+        <button type="button" onclick={onAgain}>{t("session.again")}</button>
+        <button type="button" class="secondary" onclick={onLeave}>{t("session.elsewhere")}</button>
+      </div>
+    </div>
+  {:else if phase === "open"}
+    <SessionPill bind:this={pill} {target} {deadline} onQuit={quit} {onAside} onResume={() => handle?.focus()} />
+  {/if}
+  {#if target.protocol === "ssh"}
+    <div class="terminal-screen" hidden={phase === "ended"} bind:this={screen}></div>
+  {:else}
+    <div class="desktop-screen" hidden={phase === "ended"}>
+      <canvas
+        bind:this={canvas}
+        width={desktop?.width ?? 640}
+        height={desktop?.height ?? 480}
+        data-width={size?.width}
+        data-height={size?.height}
+        aria-label={t("desktop.label", { label: techOf(target) })}
+      ></canvas>
+    </div>
+  {/if}
+</section>

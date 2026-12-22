@@ -11,7 +11,11 @@ GRANT DELETE ON access_rule TO ostena_app;
 
 -- The service only deletes the rules of the approvals, once their range is
 -- over: the rules written by an administrator are revoked, never deleted.
-CREATE FUNCTION access_rule_deletion() RETURNS trigger LANGUAGE plpgsql AS $$
+-- It cannot turn one into the other (no UPDATE on request_id nor
+-- valid_until), and the search path is pinned so that a setting of its
+-- session does not change what now() and the comparison mean.
+CREATE FUNCTION access_rule_deletion() RETURNS trigger LANGUAGE plpgsql
+    SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF OLD.request_id IS NULL
        OR OLD.valid_until IS NULL

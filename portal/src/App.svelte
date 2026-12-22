@@ -6,94 +6,120 @@
     accessRequests,
     approvals,
     currentSession,
-    keyProof,
-    login,
     logout,
     notice as loadNotice,
-    providerStart,
     providers,
-    secondFactor,
+    requestAccess,
     sessionEnded,
   } from "./api";
-  import type { AccessGrant, Desktop, Notice, Protocol, Provider, RequestState, SecondProof, SessionInfo } from "./api";
-  import { LANGS, lang, refusalMessage, setLang, t } from "./i18n.svelte";
-  import type { Key, Lang } from "./i18n.svelte";
-  import { setTheme, theme } from "./prefs.svelte";
-  import type { Theme } from "./prefs.svelte";
-  import CatalogView from "./CatalogView.svelte";
-  import DeviceView from "./DeviceView.svelte";
-  import SessionsView from "./SessionsView.svelte";
+  import type { AccessGrant, Desktop, Notice, Protocol, Provider, RequestState, SessionInfo } from "./api";
+  import AccountView from "./AccountView.svelte";
   import AdminView from "./AdminView.svelte";
   import ApprovalsView from "./ApprovalsView.svelte";
+  import DeviceView from "./DeviceView.svelte";
+  import ErrorNote from "./ErrorNote.svelte";
+  import Gate from "./Gate.svelte";
+  import HomeView from "./HomeView.svelte";
+  import Icon from "./Icon.svelte";
+  import Passage from "./Passage.svelte";
+  import RequestForm from "./RequestForm.svelte";
   import RequestsView from "./RequestsView.svelte";
-  import KeysView from "./KeysView.svelte";
-  import RdpView from "./RdpView.svelte";
-  import VncView from "./VncView.svelte";
-  import { supported as keysSupported } from "./webauthn";
-  import TerminalView from "./TerminalView.svelte";
+  import Ring from "./Ring.svelte";
+  import SessionView from "./SessionView.svelte";
+  import type { Ending } from "./SessionView.svelte";
+  import SessionsView from "./SessionsView.svelte";
+  import { endingMessage, refusalMessage, t } from "./i18n.svelte";
+  import type { Key } from "./i18n.svelte";
+  import { desktopSize, nameOf } from "./targets";
+  import type { Point, Target } from "./targets";
 
-  type View = "catalog" | "requests" | "approvals" | "sessions" | "audit" | "device" | "keys" | "admin";
-  const VIEWS: readonly View[] = ["catalog", "requests", "approvals", "sessions", "audit", "device", "keys", "admin"];
+  const VIEWS = [
+    "home",
+    "requests",
+    "request",
+    "approvals",
+    "sessions",
+    "audit",
+    "account",
+    "device",
+    "admin",
+    "groups",
+  ] as const;
+  type View = (typeof VIEWS)[number];
+  /** Addresses of the portal before ADR-0037, kept for the bookmarks. */
+  const ALIASES: Record<string, View> = { catalog: "home", keys: "account" };
 
   let session = $state<SessionInfo | null>(null);
   let ready = $state(false);
-  let busy = $state(false);
   let error = $state<string | null>(null);
-  let username = $state("");
-  let password = $state("");
-  let totp = $state("");
-  let factor = $state("");
-  // A security key in place of the code, where the browser has WebAuthn.
-  const keys = keysSupported();
-  let passwordField = $state<HTMLInputElement | null>(null);
-  let usernameField = $state<HTMLInputElement | null>(null);
   let sources = $state<Provider[]>([]);
   // The information notice of the login page, loaded once (`[core.notice]`).
   let notice = $state<Notice | null>(null);
-  let noticeText = $derived(notice === null ? null : lang() === "fr" ? notice.fr : notice.en);
-  let clientVersion = $state<number | null>(null);
   // A session waiting for its second factor is not open yet.
   let open = $derived(session !== null && !session.second_factor_pending);
-  let clientError = $state(false);
-  let access = $state<AccessGrant | null>(null);
-  /** The desktop of an RDP access, null for a terminal. */
-  let desktop = $state<Desktop | null>(null);
-  let screenReader = $state(false);
-  let isAdmin = $derived(session?.roles.includes("admin") ?? false);
-  // The views of the session: the administration for the role admin only
-  // (the core refuses it anyway, WEB-E004).
-  // The approvals for the role policy only (APR-E011 otherwise).
-  let isPolicy = $derived(session?.roles.includes("policy") ?? false);
-  // The sessions of every user for the role audit only (WEB-E004 otherwise).
-  let isAudit = $derived(session?.roles.includes("audit") ?? false);
-  let views = $derived(
-    VIEWS.filter(
-      (v) => (v !== "admin" || isAdmin) && (v !== "approvals" || isPolicy) && (v !== "audit" || isAudit),
-    ),
-  );
-  /** The account asked for from the catalogue, for the request form. */
+  let view = $state<View>(viewOfHash());
+
+  // The views of a role only: the core refuses them anyway (WEB-E004,
+  // APR-E011).
+  const has = (role: string) => session?.roles.includes(role) ?? false;
+  function allowed(v: View): boolean {
+    switch (v) {
+      case "admin":
+      case "groups":
+        return has("admin");
+      case "approvals":
+        return has("policy");
+      case "audit":
+        return has("audit");
+      default:
+        return true;
+    }
+  }
+  let shown = $derived<View>(allowed(view) ? view : "home");
+  let nav = $derived<View[]>(["home", "requests", "sessions", ...(has("policy") ? (["approvals"] as const) : [])]);
+  /** The entry of the navigation a view belongs to. */
+  let section = $derived<View>(shown === "request" ? "requests" : shown);
+
+  /** The account asked for from the home page, for the request form. */
   let draft = $state<{ resource: string; account: string; protocol: Protocol } | null>(null);
+
   // The notifications (ADR-0031, § 8): light polling, every 30 s, of the
   // requests of the user and of the pending approvals.
+  interface Flash {
+    text: string;
+    link?: { href: string; label: string };
+    again?: Target;
+    alert?: boolean;
+  }
   let waiting = $state(0);
-  let flash = $state<string | null>(null);
+  let flash = $state<Flash | null>(null);
   let known: Map<string, RequestState> | null = null;
-  let view = $state<View>(viewOfHash());
-  let shown = $derived<View>(views.includes(view) ? view : "catalog");
   let watch: number | undefined;
 
-  // The WebAssembly client, loaded once a session is open.
+  // The sessions open in this page: at most one in front, the others go on
+  // behind the portal ("elsewhere without leaving").
+  interface Live {
+    id: number;
+    target: Target;
+    grant: AccessGrant;
+    desktop: Desktop | null;
+    open: boolean;
+  }
+  let live = $state<Live[]>([]);
+  let front = $state<number | null>(null);
+  let nextId = 1;
+  let passage = $state<{
+    id: number;
+    target: Target;
+    from: Point;
+    failure: { code: string | null; reason: number } | null;
+  } | null>(null);
+  let waitingLive = $derived(live.filter((l) => l.open && l.id !== front));
+
+  // The title of the page follows what it shows.
   $effect(() => {
-    if (open && clientVersion === null && !clientError) {
-      import("./client")
-        .then((m) => m.loadClient())
-        .then((v) => {
-          clientVersion = v;
-        })
-        .catch(() => {
-          clientError = true;
-        });
-    }
+    const at = live.find((l) => l.id === front)?.target.name ?? (open ? t(`title.${shown}` as Key) : null);
+    document.title = at === null ? "Ostena" : `${at} · Ostena`;
   });
 
   function codeOf(e: unknown): string {
@@ -102,16 +128,16 @@
 
   function viewOfHash(): View {
     const wanted = window.location.hash.replace(/^#/, "");
-    return (VIEWS as readonly string[]).includes(wanted) ? (wanted as View) : "catalog";
+    return ALIASES[wanted] ?? VIEWS.find((v) => v === wanted) ?? "home";
   }
 
   // A hint that a session may be open (never the session itself, which is
   // an HttpOnly cookie): without it, a first visit does not ask the core and
   // gets no 401. The logout clears it (Clear-Site-Data clears it too).
   const HINT = "ostena.session";
-  function hint(open: boolean) {
+  function hint(on: boolean) {
     try {
-      if (open) {
+      if (on) {
         window.sessionStorage.setItem(HINT, "1");
       } else {
         window.sessionStorage.removeItem(HINT);
@@ -128,28 +154,14 @@
     }
   }
 
-  // The screen reader mode of the terminal: a local preference.
-  const READER = "ostena.screen-reader";
-  function setReader(on: boolean) {
-    screenReader = on;
-    try {
-      window.localStorage.setItem(READER, on ? "1" : "0");
-    } catch {
-      // Storage refused: the choice holds for this page only.
-    }
-  }
-
   /** The session of the portal ended (expired, revoked): back to the login
    *  page, which says why. */
   async function ended() {
     hint(false);
-    session = null;
-    access = null;
-    forget();
-    error = "WEB-E001";
     sources = await providers().catch(() => []);
-    await tick();
-    document.getElementById("username")?.focus();
+    error = "WEB-E001";
+    forget();
+    session = null;
   }
 
   /** Every refusal of a view: the end of the session, or its own code. */
@@ -165,11 +177,11 @@
   // revocation by an administrator): checked every 30 s without counting
   // as an activity, and when the tab comes back.
   async function check() {
-    if (!open || access !== null) {
+    if (!open) {
       return;
     }
     try {
-      if ((await currentSession()) === null) {
+      if ((await currentSession()) === null && open) {
         await ended();
       }
     } catch {
@@ -177,7 +189,7 @@
     }
   }
   function visible() {
-    if (document.visibilityState === "visible") {
+    if (document.visibilityState === "visible" && front === null) {
       void check();
     }
   }
@@ -186,20 +198,16 @@
    *  of the user was decided, or when more requests wait for a decision.
    *  Background calls: not an activity of the session. */
   async function poll() {
-    if (!open || access !== null) {
+    if (!open || front !== null) {
       return;
     }
     try {
       const mine = await accessRequests(true);
       const previous = known;
       known = new Map(mine.map((r) => [r.id, r.state]));
-      const decided = previous === null ? [] : mine.filter((r) => previous.get(r.id) === "pending" && r.state !== "pending");
-      let message: string | null = null;
-      const r = decided[0];
-      if (r !== undefined) {
-        message = t(`notice.${r.state}` as Key, { target: `${r.account}@${r.resource}` });
-      }
-      if (isPolicy) {
+      const r = previous === null ? undefined : mine.find((m) => previous.get(m.id) === "pending" && m.state !== "pending");
+      let message = r === undefined ? null : t(`notice.${r.state}` as Key, { target: nameOf(r) });
+      if (has("policy")) {
         const count = (await approvals(true)).length;
         if (count > waiting && previous !== null && message === null) {
           message = t("notice.waiting", { count });
@@ -207,7 +215,7 @@
         waiting = count;
       }
       if (message !== null) {
-        flash = message;
+        flash = { text: message };
       }
     } catch (e) {
       if (sessionEnded(e)) {
@@ -217,26 +225,34 @@
     }
   }
 
-  /** Nothing of a closed session is kept for the next one. */
+  /** Nothing of a closed session is kept for the next one: its remote
+   *  sessions are closed with their views. */
   function forget() {
     known = null;
     waiting = 0;
     flash = null;
     draft = null;
+    live = [];
+    front = null;
+    passage = null;
   }
 
-  function requestFromCatalog(resource: string, account: string, protocol: Protocol) {
+  function askFor(resource: string, account: string, protocol: Protocol) {
     draft = { resource, account, protocol };
-    window.location.hash = "#requests";
+    window.location.hash = "#request";
   }
 
   async function navigate(next: View) {
+    if (next !== "request") {
+      draft = null;
+    }
     view = next;
     await tick();
+    window.scrollTo(0, 0);
     document.getElementById(`titre-${shown}`)?.focus();
   }
   function hashChanged() {
-    if (open && access === null) {
+    if (open && front === null) {
       void navigate(viewOfHash());
     }
   }
@@ -269,7 +285,9 @@
     window.addEventListener("hashchange", hashChanged);
     document.addEventListener("visibilitychange", visible);
     watch = window.setInterval(() => {
-      void check().then(poll);
+      if (front === null) {
+        void check().then(poll);
+      }
     }, 30_000);
     // Shown on the login page; without it, the page still works.
     loadNotice()
@@ -278,17 +296,13 @@
       })
       .catch(() => {});
     try {
-      screenReader = window.localStorage.getItem(READER) === "1";
-    } catch {
-      screenReader = false;
-    }
-    try {
-      session = hinted() || returned.back ? await currentSession() : null;
-      hint(session !== null);
-      void poll();
-      if (session === null) {
+      const current = hinted() || returned.back ? await currentSession() : null;
+      if (current === null) {
         sources = await providers();
       }
+      session = current;
+      hint(session !== null);
+      void poll();
     } catch (e) {
       error = codeOf(e);
     } finally {
@@ -302,311 +316,313 @@
     window.clearInterval(watch);
   });
 
-  async function submitFactor(event: SubmitEvent) {
-    event.preventDefault();
-    const code = factor.trim();
-    await lift(async () => ({ totp: code }));
-  }
-
-  async function lift(proof: () => Promise<SecondProof>) {
-    if (busy) {
-      return;
-    }
-    busy = true;
+  async function opened(next: SessionInfo) {
+    session = next;
     error = null;
-    try {
-      session = await secondFactor(await proof());
+    hint(true);
+    if (open) {
       void poll();
-    } catch (e) {
-      error = codeOf(e);
-    } finally {
-      factor = "";
-      busy = false;
-    }
-  }
-
-  async function submit(event: SubmitEvent) {
-    event.preventDefault();
-    const code = totp.trim();
-    await signIn(async () => ({ totp: code }));
-  }
-
-  /** The password and a security key: the code is not needed. */
-  async function signInWithKey() {
-    if (!(usernameField?.reportValidity() ?? false) || !(passwordField?.reportValidity() ?? false)) {
-      return;
-    }
-    await signIn(keyProof);
-  }
-
-  async function signIn(second: () => Promise<SecondProof>) {
-    if (busy) {
-      return;
-    }
-    busy = true;
-    error = null;
-    try {
-      session = await login(username.trim(), password, await second());
-      hint(true);
-      view = viewOfHash();
-      void poll();
-    } catch (e) {
-      error = codeOf(e);
-    } finally {
-      // The factors never outlive the attempt.
-      password = "";
-      totp = "";
-      busy = false;
+      await navigate(viewOfHash());
     }
   }
 
   async function signOut() {
-    busy = true;
     error = null;
     try {
       const next = await logout();
       hint(false);
-      session = null;
-      access = null;
-      forget();
       if (next !== null) {
         // The provider ends its own session too.
         window.location.assign(next);
         return;
       }
       sources = await providers().catch(() => []);
+      forget();
+      session = null;
     } catch (e) {
       error = codeOf(e);
-    } finally {
-      busy = false;
     }
   }
 
-  async function leaveTerminal() {
-    access = null;
-    // The session may have ended with the terminal (revocation).
-    await check();
-    if (open) {
-      await navigate(view);
+  /** Opens a destination: a web application in a tab of its own, under its
+   *  own origin (ADR-0030); a terminal or a desktop through the passage. */
+  async function go(target: Target, from: Point) {
+    if (passage !== null && passage.failure === null) {
+      return;
+    }
+    flash = null;
+    if (target.protocol === "web") {
+      await goWeb(target);
+      return;
+    }
+    const same = live.find(
+      (l) =>
+        l.open &&
+        l.target.resource === target.resource &&
+        l.target.account === target.account &&
+        l.target.protocol === target.protocol,
+    );
+    if (same !== undefined) {
+      front = same.id;
+      return;
+    }
+    const id = nextId;
+    nextId += 1;
+    passage = { id, target, from, failure: null };
+    try {
+      // The client first: the grant lasts one minute.
+      await import("./client").then((m) => m.loadClient()).catch(() => {
+        throw new ApiError("PORTAL-E002");
+      });
+      const desktop = target.protocol === "rdp" ? desktopSize() : null;
+      const grant = await requestAccess(target.resource, target.account, target.protocol, desktop);
+      if (passage?.id === id) {
+        live.push({ id, target, grant, desktop, open: false });
+      }
+    } catch (e) {
+      const code = failed(e);
+      if (code !== null && passage?.id === id) {
+        passage.failure = { code, reason: 0 };
+      }
     }
   }
+
+  async function goWeb(target: Target) {
+    try {
+      const { launch } = await requestAccess(target.resource, target.account, "web");
+      if (launch === undefined || !launch.startsWith("https://")) {
+        throw new ApiError(UNREACHABLE);
+      }
+      // Another origin, no link back to the portal (noopener) and no
+      // referrer: the application cannot reach this window.
+      window.open(launch, "_blank", "noopener,noreferrer");
+      flash = {
+        text: t("web.opened", { name: target.name }),
+        link: { href: launch, label: t("web.link") },
+      };
+    } catch (e) {
+      const code = failed(e);
+      if (code !== null) {
+        flash = { text: `${refusalMessage(code)} (${code})`, alert: true };
+      }
+    }
+  }
+
+  function sessionOpened(id: number) {
+    const l = live.find((x) => x.id === id);
+    if (l === undefined) {
+      return;
+    }
+    l.open = true;
+    front = id;
+    // The session is over the passage already: this one goes once hidden.
+    window.setTimeout(() => {
+      if (passage?.id === id) {
+        passage = null;
+      }
+    }, 800);
+  }
+
+  function sessionClosed(id: number, ending: Ending, left: boolean) {
+    const l = live.find((x) => x.id === id);
+    if (l === undefined) {
+      return;
+    }
+    if (!l.open) {
+      drop(id);
+      if (passage?.id === id) {
+        passage.failure = ending;
+      }
+    } else if (left) {
+      drop(id);
+      void home({ text: t("session.quitDone", { name: l.target.name }), again: l.target });
+    } else if (front !== id) {
+      drop(id);
+      flash = { text: `${l.target.name}. ${endingMessage(ending.reason)}`, again: l.target };
+    }
+    // The session of the portal may have ended with it (revocation).
+    void check();
+  }
+
+  function drop(id: number) {
+    live = live.filter((l) => l.id !== id);
+    if (front === id) {
+      front = null;
+    }
+  }
+
+  /** Back to the home page, whatever the address was. */
+  async function home(message: Flash | null = null) {
+    front = null;
+    flash = message;
+    if (viewOfHash() !== "home") {
+      window.history.replaceState(null, "", "/");
+    }
+    await navigate("home");
+  }
+
+  /** The user gives the opening up: its session, if any, is closed. */
+  async function giveUp() {
+    if (passage !== null) {
+      drop(passage.id);
+      passage = null;
+    }
+    await tick();
+    document.getElementById(`titre-${shown}`)?.focus();
+  }
+
+  const centre = (): Point => ({ x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2) });
+  const firstName = $derived(session?.display_name.split(/\s+/)[0] ?? "");
+  const initials = $derived(
+    (session?.display_name ?? "")
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w.charAt(0).toUpperCase())
+      .join(""),
+  );
 </script>
 
-<a class="skip" href="#contenu">{t("app.skip")}</a>
-<header class="banner">
-  <div class="brand">
-    <svg class="symbol" viewBox="0 0 128 128" aria-hidden="true" focusable="false">
-      <path class="arc" d="M83.08 90.53 A36 36 0 1 0 44.92 90.53" />
-      <rect class="bar" x="59" y="70" width="10" height="38" rx="5" />
-    </svg>
-    <span class="name">ostena</span>
-  </div>
-  {#if ready && open && session && access === null}
-    <nav aria-label={t("app.nav")}>
-      <ul>
-        {#each views as v (v)}
-          <li>
-            <a href={`#${v}`} aria-current={shown === v ? "page" : undefined}>
-              {t(`nav.${v}`)}{#if v === "approvals" && waiting > 0}
-                <span class="badge">{t("nav.waiting", { count: waiting })}</span>
+<a class="skip" href="#contenu" onclick={(e) => {
+  // Not a view of the portal: the address stays as it is.
+  e.preventDefault();
+  document.getElementById("contenu")?.focus();
+}}>{t("app.skip")}</a>
+
+{#if !ready}
+  <p class="visually-hidden" role="status">{t("app.loading")}</p>
+{:else if session === null || session.second_factor_pending}
+  <Gate
+    pending={session}
+    {sources}
+    {notice}
+    reason={error}
+    onSession={(s) => void opened(s)}
+    onCancel={() => void signOut()}
+  />
+{:else}
+  <div class="shell" inert={passage !== null || front !== null} hidden={front !== null && passage === null}>
+    {#if shown === "admin" || shown === "groups"}
+      <header class="admin-band">
+        <Ring /><span class="admin-title">{t("title.admin")}</span>
+        <nav aria-label={t("title.admin")}>
+          <a href="#admin" aria-current={shown === "admin" ? "page" : undefined}>{t("admin.resources")}</a>
+          <a href="#groups" aria-current={shown === "groups" ? "page" : undefined}>{t("admin.groups")}</a>
+        </nav>
+        <a class="leave" href="#account"><Icon name="back" />{t("admin.leave")}</a>
+      </header>
+    {:else}
+      <header class="top">
+        <a class="brand" href="#home" aria-label={t("app.home")}><Ring /><span class="name">ostena</span></a>
+        <nav class="main-nav" aria-label={t("app.nav")}>
+          {#each nav as v (v)}
+            <a href={`#${v}`} aria-current={section === v ? "page" : undefined}>
+              {t(`title.${v}` as Key)}{#if v === "approvals" && waiting > 0}
+                <span class="badge">{waiting}<span class="visually-hidden">&nbsp;{t("nav.waiting")}</span></span>
               {/if}
             </a>
-          </li>
-        {/each}
-      </ul>
-    </nav>
-  {/if}
-  <div class="tools">
-    <div class="prefs" role="group" aria-label={t("app.preferences")}>
-      <label>
-        <span>{t("app.language")}</span>
-        <select value={lang()} onchange={(e) => setLang(e.currentTarget.value as Lang)}>
-          {#each LANGS as l (l)}
-            <option value={l} lang={l}>{l === "fr" ? "Français" : "English"}</option>
           {/each}
-        </select>
-      </label>
-      <label>
-        <span>{t("app.theme")}</span>
-        <select value={theme()} onchange={(e) => setTheme(e.currentTarget.value as Theme)}>
-          <option value="system">{t("app.theme.system")}</option>
-          <option value="light">{t("app.theme.light")}</option>
-          <option value="dark">{t("app.theme.dark")}</option>
-        </select>
-      </label>
-    </div>
-    {#if ready && open && session}
-      <p class="who">
-        {t("app.signedInAs", { name: session.display_name, username: session.username })}
-      </p>
-      <button type="button" class="secondary small" onclick={signOut} disabled={busy}>
-        {t("app.signOut")}
-      </button>
+        </nav>
+        <a class="avatar" href="#account">
+          <span aria-hidden="true">{initials}</span>
+          <span class="visually-hidden">{t("app.account", { name: session.display_name })}</span>
+        </a>
+      </header>
     {/if}
-  </div>
-</header>
-
-<main id="contenu" tabindex="-1">
-  {#if !ready}
-    <p class="status" role="status">{t("app.loading")}</p>
-  {:else if session && session.second_factor_pending}
-    <section class="card" aria-labelledby="titre-facteur">
-      <h1 id="titre-facteur">{t("factor.title")}</h1>
-      <p>{t("factor.intro", { name: session.display_name, username: session.username })}</p>
-      <form onsubmit={submitFactor}>
-        <div class="field">
-          <label for="factor">{t("login.totp")}</label>
-          <input
-            id="factor"
-            name="factor"
-            autocomplete="one-time-code"
-            inputmode="numeric"
-            pattern="[0-9]{'{'}6{'}'}"
-            required
-            maxlength="6"
-            bind:value={factor}
-            aria-describedby={error ? "erreur facteur-aide" : "facteur-aide"}
-          />
-          <p id="facteur-aide" class="hint">{t("login.totpHint")}</p>
-        </div>
-        {#if error}
-          <p id="erreur" class="error" role="alert">
-            {refusalMessage(error)} <span class="code">({error})</span>
+    <main id="contenu" class={`view-${shown}`} tabindex="-1">
+      {#if flash}
+        <div class={`flash ${flash.alert ? "bad" : ""}`} role={flash.alert ? "alert" : "status"}>
+          <p>
+            {flash.text}
+            {#if flash.link}
+              {t("web.nothing")}
+              <a href={flash.link.href} target="_blank" rel="noopener noreferrer">{flash.link.label}</a>
+            {/if}
           </p>
-        {/if}
-        <button type="submit" disabled={busy}>{t("factor.submit")}</button>
-        {#if keys}
-          <button type="button" class="secondary" onclick={() => lift(keyProof)} disabled={busy}>
-            {t("factor.key")}
+          {#if flash.again}
+            {@const again = flash.again}
+            <button type="button" class="secondary" onclick={() => void go(again, centre())}>{t("session.again")}</button>
+          {/if}
+          <button type="button" class="round" aria-label={t("notice.dismiss")} onclick={() => (flash = null)}>
+            <Icon name="close" />
           </button>
-        {/if}
-        <button type="button" class="secondary" onclick={signOut} disabled={busy}>
-          {t("factor.cancel")}
-        </button>
-      </form>
-    </section>
-  {:else if open && access && access.protocol === "vnc"}
-    <VncView {access} onLeave={leaveTerminal} />
-  {:else if open && access && desktop}
-    <RdpView {access} {desktop} onLeave={leaveTerminal} />
-  {:else if open && access}
-    <TerminalView {access} {screenReader} onLeave={leaveTerminal} />
-  {:else if open && session}
-    {#if flash}
-      <div class="flash" role="status">
-        <p>{flash}</p>
-        <button type="button" class="secondary small" onclick={() => (flash = null)}>{t("notice.dismiss")}</button>
-      </div>
-    {/if}
-    {#if shown === "catalog"}
-      <CatalogView
-        {clientVersion}
-        {clientError}
-        {screenReader}
-        {setReader}
-        onOpen={(grant, size) => {
-          access = grant;
-          desktop = size;
-        }}
-        onFailure={failed}
-        onRequest={requestFromCatalog}
-      />
-    {:else if shown === "requests"}
-      {#key draft}
-        <RequestsView {draft} onFailure={failed} onChange={() => void poll()} />
-      {/key}
-    {:else if shown === "approvals"}
-      <ApprovalsView {session} onFailure={failed} onChange={() => void poll()} />
-    {:else if shown === "sessions"}
-      <SessionsView {screenReader} onFailure={failed} />
-    {:else if shown === "audit"}
-      <SessionsView audit me={session.username} {screenReader} onFailure={failed} />
-    {:else if shown === "device"}
-      <DeviceView onFailure={failed} />
-    {:else if shown === "keys"}
-      <KeysView {session} onFailure={failed} />
-    {:else}
-      <AdminView {session} onFailure={failed} />
-    {/if}
-  {:else}
-    <section class="card" aria-labelledby="titre-connexion">
-      <h1 id="titre-connexion">{t("login.title")}</h1>
-      <form onsubmit={submit} novalidate={false}>
-        <div class="field">
-          <label for="username">{t("login.username")}</label>
-          <input
-            id="username"
-            name="username"
-            autocomplete="username"
-            autocapitalize="none"
-            spellcheck="false"
-            required
-            maxlength="64"
-            bind:this={usernameField}
-            bind:value={username}
-            aria-describedby={error ? "erreur" : undefined}
-          />
-        </div>
-        <div class="field">
-          <label for="password">{t("login.password")}</label>
-          <input
-            id="password"
-            name="password"
-            type="password"
-            autocomplete="current-password"
-            required
-            maxlength="1024"
-            bind:this={passwordField}
-            bind:value={password}
-            aria-describedby={error ? "erreur" : undefined}
-          />
-        </div>
-        <div class="field">
-          <label for="totp">{t("login.totp")}</label>
-          <input
-            id="totp"
-            name="totp"
-            autocomplete="one-time-code"
-            inputmode="numeric"
-            pattern="[0-9]{'{'}6{'}'}"
-            required
-            maxlength="6"
-            bind:value={totp}
-            aria-describedby={error ? "erreur totp-aide" : "totp-aide"}
-          />
-          <p id="totp-aide" class="hint">{t("login.totpHint")}</p>
-        </div>
-        {#if error}
-          <p id="erreur" class="error" role="alert">
-            {refusalMessage(error)} <span class="code">({error})</span>
-          </p>
-        {/if}
-        <button type="submit" disabled={busy}>{t("login.submit")}</button>
-        {#if keys}
-          <button type="button" class="secondary" onclick={signInWithKey} disabled={busy}>
-            {t("login.key")}
-          </button>
-        {/if}
-      </form>
-      {#if sources.length > 0}
-        <div class="providers" role="group" aria-label={t("login.providers")}>
-          <p class="hint">{t("login.providersHint")}</p>
-          {#each sources as provider (provider.source)}
-            <a class="button secondary" href={providerStart(provider)}>{provider.label}</a>
-          {/each}
         </div>
       {/if}
-    </section>
-    {#if noticeText}
-      <section class="card notice" aria-labelledby="titre-mention">
-        <h2 id="titre-mention">{t("login.notice")}</h2>
-        <p class="notice-text">{noticeText}</p>
-      </section>
-    {/if}
+      {#each waitingLive as l (l.id)}
+        <button type="button" class="now" onclick={() => (front = l.id)}>
+          <span class="now-text">
+            <span class="recorded">{t("sessions.now")}</span>
+            <span class="now-name">{l.target.name}</span>
+          </span>
+          <span class="tile-call">{t("session.again")}</span>
+        </button>
+      {/each}
+      {#if shown === "home"}
+        <HomeView {firstName} onOpen={(target, from) => void go(target, from)} onRequest={askFor} onFailure={failed} />
+      {:else if shown === "requests"}
+        <RequestsView onFailure={failed} onChange={() => void poll()} />
+      {:else if shown === "request"}
+        {#key draft}
+          <RequestForm
+            {draft}
+            onFailure={failed}
+            onSent={() => {
+              flash = { text: t("requests.sent") };
+              void poll();
+              window.location.hash = "#requests";
+            }}
+          />
+        {/key}
+      {:else if shown === "approvals"}
+        <ApprovalsView {session} onFailure={failed} onChange={() => void poll()} />
+      {:else if shown === "sessions"}
+        <SessionsView onFailure={failed} />
+      {:else if shown === "audit"}
+        <SessionsView audit me={session.username} onFailure={failed} />
+      {:else if shown === "device"}
+        <DeviceView onFailure={failed} />
+      {:else if shown === "account"}
+        <AccountView {session} admin={has("admin")} audit={has("audit")} onSignOut={signOut} onFailure={failed} />
+      {:else}
+        <AdminView {session} groups={shown === "groups"} onFailure={failed} />
+      {/if}
+      {#if error}
+        <ErrorNote code={error} />
+      {/if}
+    </main>
+  </div>
+
+  {#if passage !== null}
+    {@const p = passage}
+    <Passage
+      target={p.target}
+      from={p.from}
+      failure={p.failure}
+      onRetry={() => void go(p.target, p.from)}
+      onRequest={() => {
+        passage = null;
+        askFor(p.target.resource, p.target.account, p.target.protocol);
+      }}
+      onLeave={() => void giveUp()}
+    />
   {/if}
-  {#if ready && open && error}
-    <p class="error" role="alert">
-      {refusalMessage(error)} <span class="code">({error})</span>
-    </p>
-  {/if}
-</main>
+  {#each live as l (l.id)}
+    <SessionView
+      target={l.target}
+      grant={l.grant}
+      desktop={l.desktop}
+      front={!l.open || front === l.id}
+      onOpen={() => sessionOpened(l.id)}
+      onEnd={(ending, left) => sessionClosed(l.id, ending, left)}
+      onAside={() => void home()}
+      onAgain={() => {
+        const target = l.target;
+        drop(l.id);
+        void go(target, centre());
+      }}
+      onLeave={() => {
+        drop(l.id);
+        void home();
+      }}
+    />
+  {/each}
+{/if}

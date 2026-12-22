@@ -100,6 +100,7 @@ export async function clean(page: Page, expectedConsole: RegExp[] = [], extraExt
 }
 
 export async function axe(page: Page, exclude: string[] = []) {
+  await still(page);
   let builder = new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]);
   for (const selector of exclude) {
     builder = builder.exclude(selector);
@@ -112,6 +113,58 @@ export async function login(page: Page, user: User, password = user.password) {
   await page.getByLabel("Identifiant").fill(user.name);
   await page.getByLabel("Mot de passe").fill(password);
   // The confirmation of the enrolment used the current step.
-  await page.getByLabel("Code à usage unique").fill(totp(user.secret, 1));
-  await page.getByRole("button", { name: "Se connecter", exact: true }).click();
+  await page.getByLabel("Code à six chiffres").fill(totp(user.secret, 1));
+  await page.getByRole("button", { name: "Entrer", exact: true }).click();
+}
+
+/** The home page: its title greets the user (ADR-0037). */
+export function home(page: Page) {
+  return page.locator("#titre-home");
+}
+
+/** The login page. */
+export function gate(page: Page) {
+  return page.getByRole("heading", { name: "Bonjour", exact: true });
+}
+
+/** The tile of a destination of the home page, by its name. */
+export function tile(page: Page, name: string) {
+  return page.locator("#destinations li").filter({ hasText: name });
+}
+
+/** Opens the destination `name` from its tile. */
+export async function enter(page: Page, name: string) {
+  await tile(page, name).locator("[data-go]").click();
+}
+
+/** What the session says of itself, for a screen reader first. */
+export function sessionStatus(page: Page) {
+  return page.locator(".session .status");
+}
+
+/** The session open and in front, once its animation is over: a page is
+ *  checked as it stays. */
+export async function sessionOpen(page: Page) {
+  await expect(sessionStatus(page)).toContainText("Session ouverte", { timeout: 15_000 });
+  await still(page);
+}
+
+/** Waits for the end of the animations of the page. */
+export async function still(page: Page) {
+  await page.waitForFunction(() =>
+    document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getTiming().iterations === Infinity),
+  );
+}
+
+/** Leaves the session `name` by its pill, back to the home page. */
+export async function quit(page: Page, name: string) {
+  await page.getByRole("button", { name: `Quitter ${name}` }).click();
+  await expect(home(page)).toBeFocused();
+  await expect(page.getByText(`Vous avez quitté ${name}.`)).toBeVisible();
+}
+
+/** Forces a theme, from the page of the account. */
+export async function setTheme(page: Page, theme: "Auto" | "Clair" | "Sombre") {
+  await page.getByRole("link", { name: /^Compte de / }).click();
+  await page.getByRole("radio", { name: theme }).check();
 }

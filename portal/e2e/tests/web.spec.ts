@@ -1,4 +1,4 @@
-// A web application from the catalogue (ADR-0030): the button of a web
+// A web application from the home page (ADR-0030): the tile of a web
 // access opens the console of the lab (tests/portal/console.py) in a new
 // tab, under the disposable origin of the session. The console asks for
 // HTTP Basic: it answers only because the agent presents the account and
@@ -7,7 +7,7 @@
 // to its paths (WPX-E012). tests/portal/e2e.sh then checks that the journal
 // of the session was sealed, encrypted.
 import { expect, test } from "@playwright/test";
-import { axe, clean, login, userFor, watch } from "./common";
+import { axe, clean, enter, home, login, tile, userFor, watch } from "./common";
 
 const resource = process.env.OSTENA_E2E_WEB_RESOURCE ?? "";
 const appHost = /^[a-z2-7]{26}\.apps-e2e\.test$/;
@@ -30,20 +30,19 @@ test("catalogue : une application web s'ouvre authentifiée, en lecture seule", 
   const user = userFor(info, 18);
   await page.goto("/");
   await login(page, user);
-  await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
-  const row = page.getByRole("row", { name: new RegExp(resource) });
-  await expect(row).toContainText("admin");
+  await expect(home(page)).toBeVisible();
+  await expect(tile(page, resource)).toContainText("Application web");
   await axe(page);
 
   const opened = context.waitForEvent("page");
   const granted = page.waitForResponse((r) => r.url().endsWith("/api/v1/access"));
-  await page.getByRole("button", { name: `Ouvrir l'application web ${resource} avec le compte admin, dans un nouvel onglet` }).click();
+  await enter(page, resource);
   const response = await granted;
   expect(response.status()).toBe(200);
   const grant = (await response.json()) as { protocol: string; launch?: string };
   expect(grant.protocol).toBe("web");
   expect(appHost.test(new URL(grant.launch ?? "").hostname)).toBe(true);
-  await expect(page.getByText("Application ouverte dans un nouvel onglet.")).toBeVisible();
+  await expect(page.getByText(`${resource} s'est ouvert dans un nouvel onglet.`)).toBeVisible();
 
   // The launch, then the console: no prompt, the browser never sends nor
   // receives the credentials.
@@ -77,6 +76,7 @@ test("catalogue : une application web s'ouvre authentifiée, en lecture seule", 
   // The end of the portal session ends the application session, whose
   // journal is then sealed (checked by tests/portal/e2e.sh).
   await clean(page);
+  await page.getByRole("link", { name: /^Compte de / }).click();
   await page.getByRole("button", { name: "Se déconnecter" }).click();
   await expect(page.getByLabel("Identifiant")).toBeVisible();
 });

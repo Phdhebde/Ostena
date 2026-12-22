@@ -31,6 +31,31 @@ export function setTheme(next: Theme) {
   } catch {
     // Storage refused: the choice holds for this page only.
   }
-  // The terminal follows the theme (terminal.ts listens).
-  window.dispatchEvent(new Event("ostena-theme"));
+}
+
+// The screen reader mode of the terminal: a local preference.
+const READER = "ostena.screen-reader";
+
+function storedReader(): boolean {
+  try {
+    return window.localStorage.getItem(READER) === "1";
+  } catch {
+    return false;
+  }
+}
+
+const reader = $state<{ on: boolean }>({ on: storedReader() });
+
+/** Whether the terminals speak to a screen reader. */
+export function screenReader(): boolean {
+  return reader.on;
+}
+
+export function setScreenReader(on: boolean) {
+  reader.on = on;
+  try {
+    window.localStorage.setItem(READER, on ? "1" : "0");
+  } catch {
+    // Storage refused: the choice holds for this page only.
+  }
 }

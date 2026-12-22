@@ -235,6 +235,9 @@ event_kinds! {
     /// The time zone of a resource was set or cleared (ADR-0031): granting,
     /// it moves the windows that follow the target.
     ResourceTimeZoneSet => "resource.time_zone_set",
+    /// The display name of a resource was set or cleared: granting, users
+    /// choose their target by it.
+    ResourceDisplayNameSet => "resource.display_name_set",
     /// An account that holds incompatible administration roles, allowed by
     /// `core.admin.allow_role_cumulation`, used one of them (best effort).
     AdminRoleCumulationUsed => "admin.role_cumulation_used",
@@ -425,7 +428,7 @@ pub mod field {
     pub const JTI: &str = "jti";
     /// A name: user, resource, group.
     pub const NAME: &str = "name";
-    /// Display name of a user.
+    /// Display name of a user, or of a resource (`-` when cleared).
     pub const DISPLAY_NAME: &str = "display_name";
     /// Resource name, as asked.
     pub const RESOURCE: &str = "resource";
@@ -973,7 +976,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 114);
+        assert_eq!(names.len(), 115);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
