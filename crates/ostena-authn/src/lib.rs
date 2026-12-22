@@ -82,6 +82,7 @@ pub mod fuzz {
             idp_entity_id: "https://idp.test/saml",
             sp_entity_id: "https://core.test/api/v1/sso/saml/metadata",
             acs_url: "https://core.test/api/v1/sso/saml/acs",
+            slo_url: "https://core.test/api/v1/sso/saml/slo",
             keys: &[],
             algorithms: &[Algorithm::Es256, Algorithm::Rs256],
             skew_secs: 60,

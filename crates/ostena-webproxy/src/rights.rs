@@ -53,8 +53,9 @@ pub fn check_prefixes(prefixes: &[String]) -> Result<(), SpecError> {
 ///
 /// With prefixes, a path the application could read otherwise than the
 /// bastion is refused: an encoded `.`, `/` or `\`, a `\`, a `.` or `..`
-/// segment, or an empty segment (`//`), so that the prefix compared is the
-/// one the application serves. A prefix matches on a segment boundary:
+/// segment, including one followed by segment parameters (`..;x`, which
+/// some servers read as `..`), or an empty segment (`//`), so that the
+/// prefix compared is the one the application serves. A prefix matches on a segment boundary:
 /// `/ui` allows `/ui` and `/ui/x`, not `/uix`.
 pub fn path_allowed(path: &str, prefixes: &[String]) -> bool {
     if prefixes.is_empty() {
@@ -70,7 +71,10 @@ pub fn path_allowed(path: &str, prefixes: &[String]) -> bool {
     {
         return false;
     }
-    if path.split('/').any(|s| s == "." || s == "..") {
+    if path.split('/').any(|s| {
+        let s = s.split_once(';').map_or(s, |(name, _)| name);
+        s == "." || s == ".."
+    }) {
         return false;
     }
     prefixes.iter().any(|p| {
@@ -148,6 +152,25 @@ mod tests {
         assert!(path_allowed("/anything/../x", &[]));
     }
 
+    /// PT-M3-01: a dot segment followed by segment parameters is read as a
+    /// dot segment by some servers, and left the allowed prefix.
+    #[test]
+    fn dot_segments_with_parameters_are_refused() {
+        let ui = p(&["/ui"]);
+        for no in [
+            "/ui/..;/admin",
+            "/ui/..;x=1/admin",
+            "/ui/.;/x",
+            "/ui/..;",
+            "/ui/a/..;jsessionid=1/../../admin",
+        ] {
+            assert!(!path_allowed(no, &ui), "{no}");
+        }
+        for ok in ["/ui/a;v=1", "/ui/x.js;jsessionid=abc", "/ui/...;x"] {
+            assert!(path_allowed(ok, &ui), "{ok}");
+        }
+    }
+
     #[test]
     fn prefixes_are_checked() {
         assert!(check_prefixes(&p(&["/", "/ui/", "/a-b_c.d~"])).is_ok());
@@ -191,6 +214,8 @@ mod tests {
         fn a_dot_segment_never_passes(a in "[a-z/]{0,8}", b in "[a-z/]{0,8}") {
             let prefixes = p(&["/"]);
             let path = format!("/{a}/../{b}");
+            prop_assert!(!path_allowed(&path, &prefixes));
+            let path = format!("/{a}/..;{b}");
             prop_assert!(!path_allowed(&path, &prefixes));
         }
 

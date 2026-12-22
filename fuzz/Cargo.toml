@@ -90,6 +90,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "siem_check"
+path = "fuzz_targets/siem_check.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tsp_response"
 path = "fuzz_targets/tsp_response.rs"
 test = false

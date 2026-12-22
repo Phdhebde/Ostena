@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
-# Builds the .deb of the gateway agent (ADR-0024) for Debian 12 and 13 with
-# dpkg-deb only, offline, from the static (musl) release binary.
+# Builds the .deb packages of Ostena for Debian 12 and 13 with dpkg-deb
+# only, offline, from the static (musl) release binary:
+#
+#   ostena        the binary, shared by the roles (ADR-0032)
+#   ostena-agent  the gateway agent: system user, service set up by the
+#                 binary (ADR-0024)
+#   ostena-core   the core: system users, hardened unit, example
+#                 configuration (ADR-0032)
 #
 #   packaging/debian/build-deb.sh <ostena (x86_64 musl)> <output directory>
 #
-# Reproducible for a given binary and commit: owners root:root, file times
-# set to SOURCE_DATE_EPOCH (the commit time by default), xz compression.
+# Prints the paths of the three packages. Reproducible for a given binary
+# and commit: owners root:root, file times set to SOURCE_DATE_EPOCH (the
+# commit time by default), xz compression.
 set -euo pipefail
 
 bin=${1:?path to the static ostena binary}
@@ -22,26 +29,46 @@ export SOURCE_DATE_EPOCH
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-pkg="$work/pkg"
-doc="$pkg/usr/share/doc/ostena-agent"
-install -d -m 0755 "$pkg/DEBIAN" "$pkg/usr/bin" "$doc"
-install -m 0755 "$bin" "$pkg/usr/bin/ostena"
-{
-    cat "$here/copyright"
-    sed -e 's/^$/./' -e 's/^/ /' "$root/LICENSE"
-} >"$doc/copyright"
-chmod 0644 "$doc/copyright"
-for script in postinst prerm postrm; do
-    install -m 0755 "$here/$script" "$pkg/DEBIAN/$script"
-done
-size=$(du -sk --exclude=DEBIAN "$pkg" | cut -f1)
-sed -e "s/@VERSION@/$version/" -e "s/@SIZE@/$size/" "$here/control" >"$pkg/DEBIAN/control"
-(cd "$pkg" && find usr -type f -print0 | sort -z | xargs -0 md5sum) >"$pkg/DEBIAN/md5sums"
-chmod 0644 "$pkg/DEBIAN/control" "$pkg/DEBIAN/md5sums"
-find "$pkg" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
-
 mkdir -p "$out"
-deb="$out/ostena-agent_${version}_amd64.deb"
-rm -f "$deb"
-dpkg-deb --root-owner-group -Zxz --build "$pkg" "$deb" >/dev/null
-echo "$deb"
+
+# build <package> <source directory>: the files are already under
+# $work/<package>; adds the copyright, the maintainer scripts found in the
+# source directory, the control file and the checksums.
+build() {
+    local name=$1 src=$2
+    local pkg="$work/$name"
+    local doc="$pkg/usr/share/doc/$name"
+    install -d -m 0755 "$pkg/DEBIAN" "$doc"
+    {
+        cat "$here/copyright"
+        sed -e 's/^$/./' -e 's/^/ /' "$root/LICENSE"
+    } >"$doc/copyright"
+    chmod 0644 "$doc/copyright"
+    local script
+    for script in postinst prerm postrm; do
+        [ ! -f "$src/$script" ] || install -m 0755 "$src/$script" "$pkg/DEBIAN/$script"
+    done
+    local size
+    size=$(du -sk --exclude=DEBIAN "$pkg" | cut -f1)
+    sed -e "s/@VERSION@/$version/g" -e "s/@SIZE@/$size/" "$src/control" >"$pkg/DEBIAN/control"
+    (cd "$pkg" && find usr -type f -print0 | sort -z | xargs -0 md5sum) >"$pkg/DEBIAN/md5sums"
+    chmod 0644 "$pkg/DEBIAN/control" "$pkg/DEBIAN/md5sums"
+    find "$pkg" -type d -exec chmod 0755 {} +
+    find "$pkg" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+    local deb="$out/${name}_${version}_amd64.deb"
+    rm -f "$deb"
+    dpkg-deb --root-owner-group -Zxz --build "$pkg" "$deb" >/dev/null
+    echo "$deb"
+}
+
+install -d -m 0755 "$work/ostena/usr/bin"
+install -m 0755 "$bin" "$work/ostena/usr/bin/ostena"
+build ostena "$here/ostena"
+
+install -d -m 0755 "$work/ostena-agent/usr"
+build ostena-agent "$here/agent"
+
+install -d -m 0755 "$work/ostena-core/usr/lib/systemd/system" "$work/ostena-core/usr/share/ostena"
+install -m 0644 "$here/core/ostena-core.service" "$work/ostena-core/usr/lib/systemd/system/"
+install -m 0644 "$here/core/core.toml.example" "$work/ostena-core/usr/share/ostena/"
+build ostena-core "$here/core"

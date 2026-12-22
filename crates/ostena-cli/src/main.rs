@@ -7,6 +7,7 @@
 
 mod agent;
 mod audit;
+mod audit_siem;
 mod ca;
 mod control;
 #[cfg(target_os = "linux")]
@@ -175,8 +176,33 @@ impl From<LoginArgs> for login::Options {
     }
 }
 
+/// Configuration of the core written by the `ostena-core` package
+/// (ADR-0032): distinct from the agent's, so that both run on one node.
 #[cfg(target_os = "linux")]
-const CORE_CONFIG: &str = "/etc/ostena/ostena.toml";
+const CORE_CONFIG: &str = "/etc/ostena/core.toml";
+/// Configuration of a core installed by hand (core-installation.md), which
+/// is also the agent's path.
+#[cfg(target_os = "linux")]
+const CORE_CONFIG_LEGACY: &str = "/etc/ostena/ostena.toml";
+
+/// Default `--config` of the core commands: [`CORE_CONFIG`] when it exists,
+/// otherwise [`CORE_CONFIG_LEGACY`].
+#[cfg(target_os = "linux")]
+fn core_config() -> PathBuf {
+    core_config_in(
+        std::path::Path::new(CORE_CONFIG),
+        std::path::Path::new(CORE_CONFIG_LEGACY),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn core_config_in(packaged: &std::path::Path, legacy: &std::path::Path) -> PathBuf {
+    if packaged.exists() {
+        packaged.to_path_buf()
+    } else {
+        legacy.to_path_buf()
+    }
+}
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, Subcommand)]
@@ -187,7 +213,7 @@ enum CoreDbCommand {
     /// the PostgreSQL superuser (sudo -u postgres). Idempotent.
     Init {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// The role allowed to create roles and databases, authenticated
         /// as the configuration says (peer on the socket in production).
@@ -204,7 +230,7 @@ enum CoreCommand {
     /// enrolment listeners. Connects as `user`, with the service role.
     Run {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
     /// Apply the embedded migrations, or only check them (exit code 1 if
@@ -212,7 +238,7 @@ enum CoreCommand {
     /// of the schema owner (run it under the administration account).
     Migrate {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Check only, change nothing.
         #[arg(long, conflicts_with = "revert_to")]
@@ -318,7 +344,7 @@ enum CoreGroupCommand {
     /// Create a gateway group; prints its identifier.
     Add {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Name, `[a-z0-9][a-z0-9._-]{0,62}`.
         name: String,
@@ -333,7 +359,7 @@ enum CoreGroupCommand {
     /// Replace the SSH host names of a group.
     HostNames {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Group name.
         name: String,
@@ -345,7 +371,7 @@ enum CoreGroupCommand {
     /// `[[scope.policies]]` entry); it is compiled as in production first.
     Policy {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Group name.
         name: String,
@@ -355,7 +381,7 @@ enum CoreGroupCommand {
     /// List the groups.
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
 }
@@ -366,7 +392,7 @@ enum CoreUserCommand {
     /// Create a user; prints its identifier.
     Add {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name, `[a-z0-9][a-z0-9._-]{0,63}`.
         name: String,
@@ -377,13 +403,13 @@ enum CoreUserCommand {
     /// List the users.
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
     /// Disable a user and revoke their login sessions.
     Disable {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
@@ -392,7 +418,7 @@ enum CoreUserCommand {
     /// lockout.
     SetPassword {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
@@ -404,7 +430,7 @@ enum CoreUserCommand {
     /// activate it with a code of the application. Needs the TOTP key of the core.
     TotpEnroll {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
@@ -419,7 +445,7 @@ enum CoreUserCommand {
     /// enrolment is confirmed.
     TotpReset {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
@@ -427,7 +453,7 @@ enum CoreUserCommand {
     /// Clear the failed logins and the lockout of a user.
     Unlock {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
@@ -436,7 +462,7 @@ enum CoreUserCommand {
     /// with the two others, ADR-0022).
     RoleGrant {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
@@ -446,7 +472,7 @@ enum CoreUserCommand {
     /// Take a role of the portal from a user.
     RoleRevoke {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
@@ -543,7 +569,7 @@ enum CoreResourceCommand {
     /// identifier.
     Add {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Name users type, `[a-z0-9][a-z0-9.-]{0,62}`.
         name: String,
@@ -587,14 +613,14 @@ enum CoreResourceCommand {
     /// List the resources and their accounts.
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
     /// Set the IANA time zone of a resource, for the windows that follow
     /// the target (ADR-0031); without a zone, clear it.
     TimeZone {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Resource name.
         name: String,
@@ -620,7 +646,7 @@ enum CoreAccountCommand {
     /// Add an account to a resource; prints its identifier.
     Add {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Resource name.
         #[arg(long)]
@@ -635,7 +661,7 @@ enum CoreAccountCommand {
 #[derive(Debug, clap::Args)]
 struct RightGrant {
     /// Configuration file.
-    #[arg(long, default_value = CORE_CONFIG)]
+    #[arg(long, default_value_os_t = core_config())]
     config: PathBuf,
     /// Login name.
     #[arg(long)]
@@ -668,13 +694,13 @@ enum CoreRightCommand {
     /// List the rights.
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
     /// Revoke a right: no new grant under it.
     Revoke {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Right identifier (UUID).
         right: String,
@@ -690,7 +716,7 @@ enum CoreRightCommand {
 )]
 struct RuleCreate {
     /// Configuration file.
-    #[arg(long, default_value = CORE_CONFIG)]
+    #[arg(long, default_value_os_t = core_config())]
     config: PathBuf,
     /// One user (login name).
     #[arg(
@@ -745,7 +771,7 @@ enum CoreScheduleCommand {
     /// create another one and a rule under it.
     Create {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Its name, `[a-z0-9][a-z0-9._-]{0,62}`.
         name: String,
@@ -765,7 +791,7 @@ enum CoreScheduleCommand {
     /// List the windows.
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
 }
@@ -776,7 +802,7 @@ enum CoreAccessRequestCommand {
     /// List the access requests, most recent first (100 at most).
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Only the pending ones, not expired.
         #[arg(long)]
@@ -792,13 +818,13 @@ enum CoreRuleCommand {
     /// List the access rules.
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
     /// Revoke an access rule: no new grant under it.
     Revoke {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Rule identifier (UUID).
         rule: String,
@@ -811,7 +837,7 @@ enum CoreAccountGroupCommand {
     /// Create a group of accounts; prints its identifier.
     Create {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Group name.
         name: String,
@@ -819,7 +845,7 @@ enum CoreAccountGroupCommand {
     /// Add an account (`account@resource`) to a group.
     Add {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Group name.
         group: String,
@@ -829,7 +855,7 @@ enum CoreAccountGroupCommand {
     /// Remove an account (`account@resource`) from a group.
     Remove {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Group name.
         group: String,
@@ -839,7 +865,7 @@ enum CoreAccountGroupCommand {
     /// List the groups of accounts and their members.
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
 }
@@ -850,7 +876,7 @@ enum CoreLoginCommand {
     /// Revoke a login session: the agents cut its SSH sessions.
     Revoke {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login session (UUID, key identifier of the user certificate).
         session: String,
@@ -877,7 +903,7 @@ enum CoreHoldCommand {
     /// until the hold is removed (`retention.hold_added`).
     Add {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Access session (UUID).
         session: String,
@@ -889,7 +915,7 @@ enum CoreHoldCommand {
     /// the next purge takes what is past its period.
     Remove {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Access session (UUID).
         session: String,
@@ -900,7 +926,7 @@ enum CoreHoldCommand {
     /// List the holds.
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
 }
@@ -912,7 +938,7 @@ enum CoreAccessCommand {
     /// not even to the audit chain; exit code 1 if refused.
     Check {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         #[arg(long)]
@@ -933,7 +959,7 @@ enum CoreAgentCommand {
     /// enrolment listener of the running core.
     Token {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Gateway group (UUID).
         #[arg(long)]
@@ -949,13 +975,13 @@ enum CoreAgentCommand {
     /// List the agents and their certificates.
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
     /// Revoke an agent and all its certificates; its tunnels are closed.
     Revoke {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Agent identifier (UUID).
         agent: String,
@@ -969,7 +995,7 @@ enum CoreAuditCommand {
     /// `ostena audit verify` on another workstation.
     Export {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// File to create (mode 0600, never overwritten).
         #[arg(long)]
@@ -991,14 +1017,14 @@ enum CoreAuditCommand {
     /// Print the last signed head, in text form, to keep outside the bastion.
     Head {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
     /// Verify the chain in the database with the public keys of the head
     /// signer. Exit codes of `ostena audit verify`.
     Verify {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Public key file of the head signer, once per trusted key.
         #[arg(long = "key", required = true)]
@@ -1015,7 +1041,7 @@ enum CoreAuditCommand {
     /// record `--seq`, so that the core signs heads again.
     AcknowledgeBreak {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// First record of the break.
         #[arg(long)]
@@ -1029,7 +1055,7 @@ enum CoreEpochCommand {
     /// List the epochs: retired, closed, current.
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
     /// Retire a closed epoch from the database, as the owner of the schema
@@ -1038,7 +1064,7 @@ enum CoreEpochCommand {
     /// last record is older than `core.retention.audit_days`.
     Retire {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Number of the epoch.
         epoch: u64,
@@ -1076,6 +1102,41 @@ enum AuditCommand {
         /// then verified (ADR-0012). Repeatable.
         #[arg(long = "tsa-ca")]
         tsa_ca: Vec<PathBuf>,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Accepted backward step of the clock between records, in ms.
+        #[arg(long, default_value_t = 5_000)]
+        clock_tolerance_ms: u64,
+        /// Accepted delay of a head beyond its heartbeat, in seconds.
+        #[arg(long, default_value_t = 60)]
+        head_gap_tolerance_secs: u64,
+    },
+    /// Prove that what a SIEM collector received (`[[audit.outputs]]`) is
+    /// complete and intact, against an export of the chain: every head
+    /// received valid and held by the export, every record up to the last
+    /// head received present, every event received identical to the
+    /// event of its record. Exit code 0 complete and intact, 1 error, 2
+    /// warnings only, 3 usage or input/output error.
+    VerifySiem {
+        /// What the collector received: the RFC 5425 stream (`--format
+        /// frames`) or one message per line (`--format lines`).
+        #[arg(long)]
+        received: PathBuf,
+        /// How the collector stored it.
+        #[arg(long, value_enum, default_value_t = audit_siem::Format::Frames)]
+        format: audit_siem::Format,
+        /// Export of the chain (`ostena core audit export`), made after the
+        /// messages were received.
+        #[arg(long)]
+        export: PathBuf,
+        /// Public key file of the head signer, once per trusted key.
+        #[arg(long = "key", required = true)]
+        keys: Vec<PathBuf>,
+        /// The key of `core.audit.siem_pseudonym_key`, when the collector
+        /// receives pseudonyms: they are computed again to compare.
+        #[arg(long)]
+        pseudonym_key: Option<PathBuf>,
         /// Print the report as JSON.
         #[arg(long)]
         json: bool,
@@ -1770,6 +1831,25 @@ fn run_audit(command: AuditCommand) -> ExitCode {
             clock_tolerance_ms,
             head_gap_tolerance_secs,
         }),
+        AuditCommand::VerifySiem {
+            received,
+            format,
+            export,
+            keys,
+            pseudonym_key,
+            json,
+            clock_tolerance_ms,
+            head_gap_tolerance_secs,
+        } => audit_siem::verify_siem(&audit_siem::VerifySiemArgs {
+            received: &received,
+            format,
+            export: &export,
+            keys: &keys,
+            pseudonym_key: pseudonym_key.as_deref(),
+            json,
+            clock_tolerance_ms,
+            head_gap_tolerance_secs,
+        }),
         AuditCommand::Hmac { name, stdin, dir } => {
             login::name_hmac(dir.as_deref(), name.as_deref(), stdin)
         }
@@ -2158,6 +2238,19 @@ mod tests {
         assert_eq!(usage_exit_code(&error, &[]), 2);
         let help = Cli::command().error(clap::error::ErrorKind::DisplayHelp, "x");
         assert_eq!(usage_exit_code(&help, &["core", "audit"]), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_core_config_of_the_package_comes_first() {
+        let dir = std::env::temp_dir().join(format!("ostena-core-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let packaged = dir.join("core.toml");
+        let legacy = dir.join("ostena.toml");
+        assert_eq!(super::core_config_in(&packaged, &legacy), legacy);
+        std::fs::write(&packaged, "").unwrap();
+        assert_eq!(super::core_config_in(&packaged, &legacy), packaged);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(target_os = "linux")]

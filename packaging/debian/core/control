@@ -1,0 +1,18 @@
+Package: ostena-core
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Ostena project <maintainers@ostena.invalid>
+Installed-Size: @SIZE@
+Depends: ostena (= @VERSION@), systemd (>= 252), passwd, postgresql-16 | postgresql (>= 16)
+Section: admin
+Priority: optional
+Homepage: https://github.com/Phdhebde/Ostena
+Description: Ostena administration bastion, core
+ Core of the Ostena administration bastion (PAM): identities, inventory,
+ access policies, grants, sealed audit chain, portal and API. It reaches
+ its local PostgreSQL database through the Unix socket only, with peer
+ authentication, under two system accounts (service and migrations).
+ .
+ The package installs the hardened systemd unit, whose keys are encrypted
+ systemd credentials, and an example configuration. It starts nothing
+ until the core is configured (docs/guide-installation.md).
