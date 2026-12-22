@@ -627,6 +627,123 @@ impl<R: Read> Read for DecryptReader<R> {
     }
 }
 
+/// A window of plaintext read by [`read_window`].
+#[derive(Debug, Default)]
+pub struct Window {
+    /// The plaintext of the chunks read, every one authenticated.
+    pub plain: Vec<u8>,
+    /// Encrypted bytes read: the next window starts this far after the
+    /// start of this one, at a chunk boundary.
+    pub consumed: u64,
+    /// Number of the next chunk.
+    pub next_index: u64,
+    /// `None` while the stream goes on; `Some(Ok(()))` once the final
+    /// chunk is read; `Some(Err(_))` when it stopped: the plaintext before
+    /// it stays authentic ([`OpenError::Truncated`] for a stream that ends
+    /// before its final chunk).
+    pub end: Option<Result<(), OpenError>>,
+}
+
+/// Reads whole chunks of the recording `recording` of type `content` from
+/// `inner`, until at least `want` bytes of plaintext or the end: the
+/// replay of a large recording by windows (ADR-0023, § 7, PR 14b of
+/// plan M3), without holding the file.
+///
+/// `inner` is positioned at the start of the file (`index` 0, `header`
+/// true: the header is checked first) or at the boundary of chunk `index`
+/// given by an earlier window (`header` false). A wrong position or
+/// number fails to authenticate, as a moved chunk does: the nonce and the
+/// associated data bind each chunk to its number and to its recording.
+///
+/// # Errors
+///
+/// An I/O error of `inner`.
+pub fn read_window<R: Read>(
+    inner: &mut R,
+    key: &DataKey,
+    (recording, content): ([u8; 16], Content),
+    (header_first, index): (bool, u64),
+    want: usize,
+) -> io::Result<Window> {
+    let head = header(recording, content);
+    let mut window = Window {
+        plain: Vec::new(),
+        consumed: 0,
+        next_index: index,
+        end: None,
+    };
+    if header_first {
+        let mut read = [0u8; HEADER_LEN];
+        if read_full(inner, &mut read)? < HEADER_LEN {
+            window.end = Some(Err(OpenError::Truncated));
+            return Ok(window);
+        }
+        if read != head {
+            window.end = Some(Err(OpenError::Format));
+            return Ok(window);
+        }
+        window.consumed = HEADER_LEN as u64;
+    }
+    let mut chunk = Vec::with_capacity(WORD_LEN + CHUNK + TAG_LEN);
+    while window.plain.len() < want {
+        let mut word = [0u8; WORD_LEN];
+        let n = read_full(inner, &mut word)?;
+        if n < WORD_LEN {
+            window.end = Some(Err(OpenError::Truncated));
+            return Ok(window);
+        }
+        let value = u32::from_be_bytes(word);
+        let last = value & FINAL != 0;
+        let len = (value & !FINAL) as usize;
+        if len > CHUNK || (len == 0 && !last) || window.next_index >= MAX_CHUNKS {
+            window.end = Some(Err(OpenError::Format));
+            return Ok(window);
+        }
+        chunk.clear();
+        chunk.resize(len + TAG_LEN, 0);
+        if read_full(inner, &mut chunk)? < len + TAG_LEN {
+            window.end = Some(Err(OpenError::Truncated));
+            return Ok(window);
+        }
+        let Ok(plain) = key.0.open_in_place(
+            nonce(window.next_index),
+            Aad::from(aad(&head, value)),
+            &mut chunk,
+        ) else {
+            window.end = Some(Err(OpenError::Decrypt));
+            return Ok(window);
+        };
+        window.plain.extend_from_slice(plain);
+        window.consumed += (WORD_LEN + len + TAG_LEN) as u64;
+        window.next_index += 1;
+        if last {
+            // Nothing may follow the final chunk.
+            let mut extra = [0u8; 1];
+            window.end = Some(if read_full(inner, &mut extra)? == 0 {
+                Ok(())
+            } else {
+                Err(OpenError::Format)
+            });
+            return Ok(window);
+        }
+    }
+    Ok(window)
+}
+
+/// Reads until `buf` is full or the end of `inner`; the bytes read.
+fn read_full<R: Read>(inner: &mut R, buf: &mut [u8]) -> io::Result<usize> {
+    let mut at = 0;
+    while at < buf.len() {
+        match inner.read(&mut buf[at..]) {
+            Ok(0) => break,
+            Ok(n) => at += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(at)
+}
+
 /// Entry point of the cargo-fuzz target `recording_open` and of the stable
 /// test that replays its corpus. Not part of the API.
 #[doc(hidden)]
@@ -635,6 +752,32 @@ pub mod fuzz {
 
     use super::{Content, DataKey, EncryptWriter, OpenError, Opener};
     use std::io::Write;
+
+    /// Reads `file` by windows of `want` bytes, each from the position the
+    /// previous one gave.
+    fn by_windows(file: &[u8], want: usize) -> (Vec<u8>, Result<(), OpenError>) {
+        let key = key();
+        let mut out = Vec::new();
+        let (mut offset, mut index) = (0usize, 0u64);
+        loop {
+            let mut at = file.get(offset..).unwrap_or_default();
+            let Ok(w) = super::read_window(
+                &mut at,
+                &key,
+                (RECORDING, Content::Asciicast),
+                (offset == 0, index),
+                want,
+            ) else {
+                return (out, Err(OpenError::Truncated));
+            };
+            out.extend_from_slice(&w.plain);
+            if let Some(end) = w.end {
+                return (out, end);
+            }
+            offset += usize::try_from(w.consumed).unwrap_or(usize::MAX);
+            index = w.next_index;
+        }
+    }
 
     /// The fixed key of the fuzz target.
     fn key() -> DataKey {
@@ -709,6 +852,10 @@ pub mod fuzz {
         let (whole, whole_end) = open_chunked(stream, stream.len());
         assert_eq!(end, whole_end, "outcome independent of the pieces");
         assert_eq!(plain, whole, "plaintext independent of the pieces");
+        // Read by windows, as the player is served: the same outcome.
+        let (windows, windows_end) = by_windows(stream, usize::from(chunk).max(1));
+        assert_eq!(windows_end, whole_end, "windows: same outcome");
+        assert_eq!(windows, whole, "windows: same plaintext");
         if end.is_ok() {
             // A header and at least the final chunk.
             assert!(stream.len() >= super::HEADER_LEN + super::CHUNK_OVERHEAD);
