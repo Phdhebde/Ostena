@@ -50,6 +50,8 @@
   const ALIASES: Record<string, View> = { catalog: "home", keys: "account" };
 
   let session = $state<SessionInfo | null>(null);
+  /** Returns to the home page, which reads its catalogue again. */
+  let visits = $state(0);
   let ready = $state(false);
   let error = $state<string | null>(null);
   let sources = $state<Provider[]>([]);
@@ -460,6 +462,7 @@
   async function home(message: Flash | null = null) {
     front = null;
     flash = message;
+    visits += 1;
     if (viewOfHash() !== "home") {
       window.history.replaceState(null, "", "/");
     }
@@ -562,7 +565,7 @@
         </button>
       {/each}
       {#if shown === "home"}
-        <HomeView {firstName} onOpen={(target, from) => void go(target, from)} onRequest={askFor} onFailure={failed} />
+        <HomeView {firstName} {visits} onOpen={(target, from) => void go(target, from)} onRequest={askFor} onFailure={failed} />
       {:else if shown === "requests"}
         <RequestsView {decisions} onFailure={failed} onChange={() => void poll()} />
       {:else if shown === "request"}

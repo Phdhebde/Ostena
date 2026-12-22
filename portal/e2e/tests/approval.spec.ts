@@ -115,5 +115,7 @@ test("approbation : demande hors fenêtre, approuvée par un second compte, sess
   await expect(page.getByRole("heading", { name: "Le temps est écoulé" })).toBeFocused();
   await page.getByRole("button", { name: "Aller ailleurs" }).click();
   await expect(home(page)).toBeVisible();
+  // The right ended with the session: the page no longer offers it.
+  await expect(tile(page, resource)).toContainText("Fermé à cette heure. Demander");
   await clean(page);
 });
