@@ -18,6 +18,11 @@
 //!   RDP, a portal session and the binding of the grant to it and to the
 //!   account. A session opened by the core and refused here, or whose
 //!   tunnel ends without a channel, is reported closed at once.
+//! - **Notice.** The information notice pushed by the core
+//!   (`[core.notice]`) goes to the client as the consent message of the
+//!   tunnel, before the channel: `mstsc` shows it and waits for the user
+//!   ([`ostena_tsgu::serve::CONSENT_GRACE`]). A portal session revoked
+//!   meanwhile opens no channel.
 //! - **Channel.** Its resource must be the target of the grant or a name of
 //!   the gateway ([`ostena_tsgu::resource_allowed`]); the connection goes,
 //!   in memory, to the native RDP server of the agent (TLS alone, the grant
@@ -39,9 +44,11 @@ use ostena_tsgu::http::HttpPolicy;
 use ostena_tsgu::packet::{ChannelCreate, redirect};
 use ostena_tsgu::serve::{Authorization, Backend, BoxFuture, Pairing, Served, Settings, serve};
 use ostena_tsgu::tunnel::Credential;
+use ostena_tunnel::Uuid;
 use ostena_tunnel::gateway::{Gateway, Session};
 use tokio::io::DuplexStream;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{broadcast, watch};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::server::TlsStream;
@@ -101,6 +108,8 @@ pub(crate) struct Admitted {
     pub(crate) account: String,
     /// DNS name of the target in the inventory, if any.
     pub(crate) target_name: Option<String>,
+    /// The portal session of the grant.
+    pub(crate) login_session: Uuid,
 }
 
 /// The verification of a grant by the core, and the report of a session
@@ -146,6 +155,25 @@ pub(crate) struct Tunnel<C: Core> {
     opened: Option<C::Opened>,
     admitted: Admitted,
     peer: SocketAddr,
+    /// The portal sessions revoked since before the grant was verified:
+    /// the session is not yet in the manager that cuts it.
+    revocations: broadcast::Receiver<Uuid>,
+}
+
+impl<C: Core> Tunnel<C> {
+    /// Whether the portal session of the grant was revoked while the
+    /// client had no channel yet (or revocations were lost).
+    fn revoked(&mut self) -> bool {
+        loop {
+            match self.revocations.try_recv() {
+                Ok(login) if login != self.admitted.login_session => {}
+                Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => return true,
+                Err(
+                    broadcast::error::TryRecvError::Empty | broadcast::error::TryRecvError::Closed,
+                ) => return false,
+            }
+        }
+    }
 }
 
 impl<C: Core> Drop for Tunnel<C> {
@@ -231,11 +259,20 @@ impl Drop for Slot {
     }
 }
 
+/// What the gateway follows of the core.
+pub(crate) struct CoreSide {
+    /// The information notice (`[core.notice]`).
+    pub(crate) notice: watch::Receiver<Option<Arc<str>>>,
+    /// The portal sessions revoked.
+    pub(crate) revocations: broadcast::Receiver<Uuid>,
+}
+
 /// What the connections of the gateway share.
 pub(crate) struct RdGateway<C: Core, I> {
     core: Arc<C>,
     inner: I,
     names: Vec<String>,
+    core_side: CoreSide,
     settings: Settings,
     admission: Arc<Admission>,
     pairing: Pairing<TlsStream<TcpStream>>,
@@ -258,6 +295,7 @@ impl<C: Core, I: Inner<C::Opened>> Backend for Connection<'_, C, I> {
         peer: SocketAddr,
     ) -> BoxFuture<'_, Result<Authorization<Tunnel<C>>, TsgError>> {
         Box::pin(async move {
+            let revocations = self.gateway.core_side.revocations.resubscribe();
             let (opened, admitted) = self.gateway.core.open(&credential.grant).await?;
             drop(credential);
             // Authenticated: no longer within the bounds of the others.
@@ -267,11 +305,13 @@ impl<C: Core, I: Inner<C::Opened>> Backend for Connection<'_, C, I> {
             Ok(Authorization {
                 redirect: redirect_flags(admitted.rights),
                 label: admitted.label.clone(),
+                notice: self.gateway.core_side.notice.borrow().clone(),
                 authorized: Tunnel {
                     core: self.gateway.core.clone(),
                     opened: Some(opened),
                     admitted,
                     peer,
+                    revocations,
                 },
             })
         })
@@ -289,6 +329,9 @@ impl<C: Core, I: Inner<C::Opened>> Backend for Connection<'_, C, I> {
                 tunnel.admitted.target_name.as_deref().unwrap_or_default(),
                 &self.gateway.names,
             )?;
+            if tunnel.revoked() {
+                return Err(TsgError::Resource("session du portail révoquée".into()));
+            }
             let opened = tunnel
                 .opened
                 .take()
@@ -310,6 +353,7 @@ impl<C: Core, I: Inner<C::Opened>> RdGateway<C, I> {
     pub(crate) fn new(
         core: Arc<C>,
         inner: I,
+        core_side: CoreSide,
         config: &AgentRdGatewayConfig,
         admission: Arc<Admission>,
     ) -> Self {
@@ -317,6 +361,7 @@ impl<C: Core, I: Inner<C::Opened>> RdGateway<C, I> {
             core,
             inner,
             names: config.names.clone(),
+            core_side,
             settings: settings(config),
             admission,
             pairing: Pairing::new(),
@@ -464,6 +509,7 @@ fn check_session(session: &Session) -> Result<Admitted, TsgError> {
         rights: session.grant.claims.rights,
         account: target.account,
         target_name: target.target_name,
+        login_session: portal,
     })
 }
 
@@ -541,7 +587,7 @@ pub(crate) mod native {
     use ostena_grant::FileReplayStore;
     use tokio::task::JoinHandle;
 
-    use super::{Admission, Channel, GATEWAY_UNUSABLE, GatewayCore, Inner, RdGateway};
+    use super::{Admission, Channel, CoreSide, GATEWAY_UNUSABLE, GatewayCore, Inner, RdGateway};
     use crate::listener_cert::Certified;
     use crate::web_rdp::WebRdp;
 
@@ -602,6 +648,10 @@ pub(crate) mod native {
                 rdp.clone(),
             )),
         ];
+        let core_side = CoreSide {
+            notice: core.state().subscribe_notice(),
+            revocations: core.subscribe_login_revocations(),
+        };
         let served = Arc::new(RdGateway::new(
             Arc::new(GatewayCore {
                 gateway: gateway.clone(),
@@ -612,6 +662,7 @@ pub(crate) mod native {
                 rdp: rdp.clone(),
                 gateway,
             },
+            core_side,
             config,
             Admission::new(
                 config.max_unauthenticated as usize,

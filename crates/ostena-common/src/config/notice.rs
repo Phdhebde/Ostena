@@ -1,7 +1,8 @@
 //! `[core.notice]`: the information notice for the persons whose sessions
 //! are recorded (GDPR art. 13). It is shown on the login page of the
 //! portal and sent as the banner of the native SSH access
-//! (`SSH_MSG_USERAUTH_BANNER`, RFC 4252 section 5.4).
+//! (`SSH_MSG_USERAUTH_BANNER`, RFC 4252 section 5.4) and as the consent
+//! message of the RD Gateway ([MS-TSGU] section 2.2.10.21).
 //!
 //! The notice is not a secret: it may be written in the configuration
 //! (`fr`, `en`) or in a file (`fr_file`, `en_file`). Without the section,
@@ -245,7 +246,7 @@ impl Notice {
                 Code::NoticeBlanks,
                 "mention d'information des personnes enregistrées non personnalisée : le texte \
                  modèle ou un texte avec des blancs « [[…]] » est affiché sur la page de \
-                 connexion et en bannière SSH ([core.notice], responsable du traitement, \
+                 connexion, en bannière SSH et par la RD Gateway ([core.notice], responsable du traitement, \
                  durées de conservation, contact du DPO).",
             )
         })

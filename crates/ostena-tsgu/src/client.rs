@@ -108,6 +108,11 @@ pub fn handshake(ext: u16) -> Vec<u8> {
 /// The tunnel creation, with the cookie in UTF-16LE and its terminating
 /// zero (the form of the string properties of the clients).
 pub fn tunnel_create(cookie: Option<&str>) -> Vec<u8> {
+    tunnel_create_with(packet::caps::QUAR_SOH, cookie)
+}
+
+/// The tunnel creation of a client that announces `caps`.
+pub fn tunnel_create_with(caps: u32, cookie: Option<&str>) -> Vec<u8> {
     let cookie = cookie.map(|c| {
         let mut raw = Vec::new();
         for unit in c.encode_utf16().chain([0]) {
@@ -116,7 +121,7 @@ pub fn tunnel_create(cookie: Option<&str>) -> Vec<u8> {
         Cookie::new(raw)
     });
     encode(&Packet::TunnelCreate(TunnelCreate {
-        caps: packet::caps::QUAR_SOH,
+        caps,
         reauth: None,
         cookie,
     }))

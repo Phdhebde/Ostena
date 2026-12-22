@@ -39,13 +39,17 @@ fn the_whole_sequence_with_a_cookie() {
     let ka = client::keepalive();
     assert!(matches!(step(&mut t, &ka).unwrap(), Step::Nothing));
     assert!(matches!(
-        t.authorized(redirect::DISABLE_PRINTER).unwrap(),
-        Packet::TunnelResponse {
-            status: 0,
-            tunnel_id: Some(7),
-            caps: Some(0),
-            ..
-        }
+        t.authorized(redirect::DISABLE_PRINTER, None).unwrap(),
+        (
+            Packet::TunnelResponse {
+                status: 0,
+                tunnel_id: Some(7),
+                caps: Some(0),
+                consent: None,
+                ..
+            },
+            NoticeDelivery::Absent
+        )
     ));
     let ta = client::tunnel_auth("POSTE-01");
     let Step::Reply(Packet::TunnelAuthResponse {
@@ -80,6 +84,31 @@ fn the_whole_sequence_with_a_cookie() {
     ));
     assert!(t.is_closed());
     assert!(step(&mut t, &data).is_err());
+}
+
+/// The notice is the consent message of a client that can show it, with
+/// the line endings of Windows; the others go on without it.
+#[test]
+fn the_notice_goes_to_the_clients_that_show_it() {
+    for (client_caps, delivery, announced, text) in [
+        (
+            caps::QUAR_SOH | caps::MESSAGING_CONSENT_SIGN,
+            NoticeDelivery::Sent,
+            caps::MESSAGING_CONSENT_SIGN,
+            Some("Mention\r\n\r\nNotice"),
+        ),
+        (caps::QUAR_SOH, NoticeDelivery::Unsupported, 0, None),
+    ] {
+        let mut t = Tunnel::new(None, 1, 2);
+        step(&mut t, &client::handshake(auth::PAA)).unwrap();
+        step(&mut t, &client::tunnel_create_with(client_caps, Some("g"))).unwrap();
+        let (packet, delivered) = t.authorized(0, Some("Mention\n\nNotice")).unwrap();
+        assert_eq!(delivered, delivery);
+        let Packet::TunnelResponse { caps, consent, .. } = packet else {
+            panic!("tunnel response expected");
+        };
+        assert_eq!((caps, consent.as_deref()), (Some(announced), text));
+    }
 }
 
 #[test]
@@ -171,7 +200,7 @@ fn refusals_and_their_packets() {
     t.channel_opened().unwrap();
     assert_eq!(step(&mut t, &cc).unwrap_err().code(), "TSG-E003");
     // The steps the caller calls out of their place.
-    assert!(t.authorized(0).is_err());
+    assert!(t.authorized(0, None).is_err());
     assert!(t.channel_opened().is_err());
 }
 
@@ -179,7 +208,7 @@ fn open_until_channel() -> Tunnel {
     let mut t = Tunnel::new(None, 1, 2);
     step(&mut t, &client::handshake(auth::PAA)).unwrap();
     step(&mut t, &client::tunnel_create(Some("g"))).unwrap();
-    t.authorized(0).unwrap();
+    t.authorized(0, None).unwrap();
     step(&mut t, &client::tunnel_auth("p")).unwrap();
     t
 }
@@ -223,7 +252,7 @@ proptest! {
         for i in order {
             let open = t.is_open();
             match step(&mut t, &packets[i]) {
-                Ok(Step::Authenticate(_)) => { t.authorized(0).unwrap(); }
+                Ok(Step::Authenticate(_)) => { t.authorized(0, None).unwrap(); }
                 Ok(Step::OpenChannel(_)) => { t.channel_opened().unwrap(); }
                 Ok(Step::Data(_)) => prop_assert!(open),
                 Ok(_) => {}

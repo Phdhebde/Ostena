@@ -79,7 +79,8 @@ Réglées dans `[core.retention]` ([ADR-0033](../adr/0033-conservation-et-purge.
 | Enregistrements des sessions | `recordings_days` (1 à 1095) | `[[…]]` | 180 jours |
 | Sessions, grants, sessions de connexion et du portail | `sessions_days` (1 à 1095) | `[[…]]` | 365 jours |
 | Chaîne d'audit | `audit_days` (30 à 3650, au moins les deux autres), appliqué par époques de `core.audit.epoch_days` jours | `[[…]]` | 365 jours (plus une époque, 30 jours par défaut, et le délai de retrait) |
-| Comptes, droits, demandes d'accès | pas de purge automatique (voir les [limites connues](inventaire-des-donnees.md#limites-connues)) | `[[procédure manuelle ou durée de l'habilitation]]` | — |
+| Demandes d'accès et motifs | purge automatique après `sessions_days` | `[[durée]]` | — |
+| Comptes, droits | pas de purge automatique (voir les [limites connues](inventaire-des-donnees.md#limites-connues)) | `[[procédure manuelle ou durée de l'habilitation]]` | — |
 | Exports de la chaîne et époques retirées | hors produit | `[[…]]` | à fixer, par exemple la durée de prescription utile à la preuve |
 | SIEM | hors produit | `[[…]]` | au plus la durée de la chaîne, pseudonymisé ([conservation hors produit](conservation-hors-produit.md)) |
 | Sauvegardes | hors produit | `[[…]]` | bornent la durée réelle de l'effacement cryptographique |
@@ -100,7 +101,7 @@ Résumé ; détail dans les [réglages recommandés](reglages-recommandes.md) et
 
 | Droit | Moyen |
 |---|---|
-| Information (art. 13) | mention `[core.notice]` sur la page de connexion et en bannière SSH ; notice complète et charte ([textes modèles](information-des-personnes.md)) |
+| Information (art. 13) | mention `[core.notice]` sur la page de connexion, en bannière SSH et par la RD Gateway ; notice complète et charte ([textes modèles](information-des-personnes.md)) |
 | Accès (art. 15) | `ostena audit user-export <nom> --out <fichier>` par un auditeur ; visionnage des enregistrements avec un auditeur, dans le portail |
 | Rectification (art. 16) | nom d'affichage et état du compte : dans la source d'identités ou par l'administrateur ; la chaîne d'audit, preuve scellée, ne se modifie pas |
 | Effacement (art. 17) | à l'échéance des durées ; pas de suppression anticipée des données de preuve tant que la finalité de sécurité le justifie `[[à motiver]]` |

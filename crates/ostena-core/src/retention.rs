@@ -14,10 +14,13 @@
 //! - **Operational rows** (`sessions_days`, from their end): access
 //!   sessions whose recording is gone (or that have none), then grants
 //!   without session, then login sessions without grant, with their portal
-//!   session and their identity provider flows. One `retention.purged`
-//!   record gives the counts.
+//!   session and their identity provider flows; then the access requests
+//!   ended (denied, withdrawn, expired, or approved and their range over),
+//!   with their reasons and the rule their approval created. One
+//!   `retention.purged` record gives the counts.
 //! - **Litigation holds** ([`add_hold`], [`remove_hold`]): a held access
-//!   session keeps its recording, its row, its grant and its login session.
+//!   session keeps its recording, its row, its grant, its login session,
+//!   and the approved access request it was opened under.
 //!   Adding or removing one needs a reason and writes `retention.hold_added`
 //!   or `retention.hold_removed`.
 //!
@@ -75,6 +78,8 @@ pub struct Purged {
     pub grants: u64,
     /// Login sessions deleted.
     pub login_sessions: u64,
+    /// Access requests deleted, with the rules of their approvals.
+    pub access_requests: u64,
 }
 
 /// The purge of a core.
@@ -178,6 +183,7 @@ impl Retention {
                 sessions = purged.sessions,
                 grants = purged.grants,
                 login_sessions = purged.login_sessions,
+                access_requests = purged.access_requests,
                 "purge de conservation"
             );
         }
@@ -434,13 +440,15 @@ impl Retention {
         )
         .execute(&mut *tx)
         .await?;
-        let counts = (sessions.len() as u64, grants, logins.len() as u64);
+        let requests = delete_requests(&mut tx, limit).await?;
+        let counts = (sessions.len() as u64, grants, logins.len() as u64, requests);
         let mut appended = Vec::new();
-        if counts != (0, 0, 0) {
+        if counts != (0, 0, 0, 0) {
             let event = core_event(EventKind::RetentionPurged)
                 .u64(field::PURGED_SESSIONS, counts.0)
                 .u64(field::PURGED_GRANTS, counts.1)
                 .u64(field::PURGED_LOGIN_SESSIONS, counts.2)
+                .u64(field::PURGED_ACCESS_REQUESTS, counts.3)
                 .u64(field::PURGED_BEFORE, limit)
                 .u64(field::RETENTION_DAYS, u64::from(self.periods.sessions_days));
             appended.push(audit::append(&mut tx, event).await?);
@@ -452,9 +460,52 @@ impl Retention {
         purged.sessions += counts.0;
         purged.grants += counts.1;
         purged.login_sessions += counts.2;
-        let largest = counts.0.max(counts.1).max(counts.2);
+        purged.access_requests += counts.3;
+        let largest = counts.0.max(counts.1).max(counts.2).max(counts.3);
         Ok(usize::try_from(largest).unwrap_or(usize::MAX))
     }
+}
+
+/// Deletes one batch of the access requests ended before `limit`, with the
+/// rules their approvals created; returns how many. An approved request
+/// ends with its range. It stays as long as a grant issued under its rule
+/// does: a session not purged yet, or held, keeps the reason it was allowed
+/// for.
+async fn delete_requests(tx: &mut Tx<'_>, limit: u64) -> Result<u64, CoreError> {
+    let requests = sqlx::query_scalar!(
+        r#"SELECT q.id::text AS "id!"
+           FROM access_request q
+           LEFT JOIN access_rule r ON r.request_id = q.id
+           WHERE CASE q.state
+                     WHEN 'pending' THEN q.expires_at
+                     WHEN 'approved' THEN GREATEST(q.decided_at, r.valid_until)
+                     ELSE COALESCE(q.decided_at, q.ended_at)
+                 END < $1
+             AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.rule_id = r.id)
+           ORDER BY q.created_at, q.id
+           LIMIT $2"#,
+        i64_of(limit),
+        i64_of(BATCH as u64),
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    if requests.is_empty() {
+        // No statement on the rules: it would raise the policy version.
+        return Ok(0);
+    }
+    sqlx::query!(
+        "DELETE FROM access_rule WHERE request_id = ANY($1::text[]::uuid[])",
+        &requests,
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "DELETE FROM access_request WHERE id = ANY($1::text[]::uuid[])",
+        &requests,
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(requests.len() as u64)
 }
 
 /// A litigation hold.
