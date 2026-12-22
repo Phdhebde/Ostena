@@ -929,11 +929,11 @@ fn gfx_open(
     seen: &mut Seen,
     to: (u16, u16),
     (width, height): (u16, u16),
-) -> Result<(), String> {
+) -> Result<bool, String> {
     use ironrdp_dvc::pdu::{
         CapabilitiesRequestPdu, CapsVersion, CreateRequestPdu, DrdynvcServerPdu,
     };
-    use ironrdp_egfx::pdu::{CapabilitiesV81Flags, CapabilitySet, GfxPdu};
+    use ironrdp_egfx::pdu::{CapabilitiesV8Flags, CapabilitiesV81Flags, CapabilitySet, GfxPdu};
     use ostena_rdp::testing::egfx::{confirm, create};
 
     dvc_send(
@@ -953,10 +953,20 @@ fn gfx_open(
         return Err("capacités graphiques attendues".into());
     };
     seen.graphics_advertised = advertise.0.iter().map(|s| s.version.0).collect();
-    let set = CapabilitySet::V8_1 {
+    let v8_1 = CapabilitySet::V8_1 {
         flags: CapabilitiesV81Flags::SMALL_CACHE | CapabilitiesV81Flags::AVC420_ENABLED,
     };
-    gfx_send(stream, to, &[confirm(&set), create(1, width, height)])
+    // A client built without H.264 does not offer it.
+    let avc420 = advertise.0.iter().any(|s| s.version == v8_1.version());
+    let set = if avc420 {
+        v8_1
+    } else {
+        CapabilitySet::V8 {
+            flags: CapabilitiesV8Flags::SMALL_CACHE,
+        }
+    };
+    gfx_send(stream, to, &[confirm(&set), create(1, width, height)])?;
+    Ok(avc420)
 }
 
 /// The graphics script ([`Script::Graphics`]).
@@ -991,7 +1001,7 @@ fn echo(stream: &mut Stream, seen: &mut Seen, user: u16, drdynvc: u16) -> Result
 
     let to = (user, drdynvc);
     let (width, height) = ECHO_DESKTOP;
-    gfx_open(stream, seen, to, ECHO_DESKTOP)?;
+    let avc420 = gfx_open(stream, seen, to, ECHO_DESKTOP)?;
     stream.keep = false;
     let mut encoder = ostena_rdp::testing::h264::Encoder::new(u32::from(width), u32::from(height));
     let row: Vec<(u32, u32)> = (0..u32::from(width) / 16).map(|x| (x, 10)).collect();
@@ -1013,6 +1023,18 @@ fn echo(stream: &mut Stream, seen: &mut Seen, user: u16, drdynvc: u16) -> Result
                 continue;
             }
             id += 1;
+            if !avc420 {
+                let left = u16::try_from(id % 80).unwrap() * 16;
+                let block = GfxPdu::WireToSurface1(WireToSurface1Pdu {
+                    surface_id: 1,
+                    codec_id: Codec1Type::Uncompressed,
+                    pixel_format: PixelFormat::XRgb,
+                    destination_rectangle: rect(left, 160, left + 16, 176),
+                    bitmap_data: vec![0xC0; 16 * 16 * 4],
+                });
+                gfx_send(stream, to, &[start(id), block, end(id)])?;
+                continue;
+            }
             let typed = [(id % 80, 10), (id % 80, 11)];
             let blocks: &[(u32, u32)] = if *code == ROW_KEY { &row } else { &typed };
             let h264 = encoder.p_frame(

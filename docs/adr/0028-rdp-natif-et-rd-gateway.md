@@ -298,3 +298,11 @@ Mention d'information (2026-12-22, critère de sortie du lot RGPD) :
 1. **Écart NTLM côté client (porte directe)** : MD4, HMAC-MD5 et RC4 de CredSSP avec NTLM, dans `ostena-rdp` sur l'agent Windows seul, pour prouver la connaissance d'un grant à usage unique. Accepté : la porte directe est admise en production, journalisée (`CFG-P031`).
 2. **Profil TLS des écouteurs natifs** (section 7) : groupes classiques P-256 et P-384 admis en repli des groupes hybrides, TLS 1.2 en option (`CFG-P030`) pour les postes qui n'ont pas TLS 1.3.
 3. **Signature des fichiers `.rdp`** : ECDSA P-256 par défaut ; si le laboratoire montre qu'un client pris en charge la refuse, RSA-3072 PKCS#1 v1.5 / SHA-256 sur le core (`CFG-P033`). Accepté.
+
+### Amendement du 2026-12-22 : client réel devant la porte directe
+
+La démonstration M3 est la première à placer un client RDP qui n'est pas le nôtre (FreeRDP 3) devant l'agent de production. La porte directe le refusait (`RDP-E012`) : sans ticket Kerberos, FreeRDP envoie NTLM **nu** dans CredSSP, sans l'enveloppe SPNEGO, alors que l'agent n'acceptait que l'enveloppe. D'après les commentaires de la bibliothèque `sspi`, `mstsc` fait de même ; ce n'est pas vérifié ici.
+
+- **Décision.** La forme du premier jeton fixe celle de tout l'échange : NTLM nu ou NTLM dans SPNEGO. Rien d'autre ne change : NTLM seul (Kerberos reste refusé), grant en attente exigé avant tout calcul, CredSSP version 6, liaison à la clé TLS, comparaison du grant de `TSCredentials`. Aucune primitive nouvelle (ADR-0009). L'enveloppe SPNEGO n'apportait pas de protection ici : elle protège le choix entre plusieurs mécanismes, et l'agent n'en admet qu'un.
+- **Preuves.** `crates/ostena-rdp/tests/native_relay.rs` ouvre un bureau avec FreeRDP par la porte directe et par la connexion intérieure d'un tunnel RD Gateway (job `vnc-interop`, qui rend FreeRDP obligatoire).
+- **Reste ouvert.** `mstsc`, Windows App et Remmina n'ont pas été joués : la matrice de [demo-m3](../demo-m3.md) le dit case par case.
