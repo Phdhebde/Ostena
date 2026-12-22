@@ -646,6 +646,18 @@ while IFS= read -r line; do
   [ -z "$v" ] || measure "RDP : latence de relais de l'agent Windows, p99 (rdp.web_ended)" "$v" "—" "≤ 5 ms (RDP passthrough)"
 done < <(grep '^{' "$work/rdp-web-ended.log" || true)
 cp "$work/rdp-web-ended.log" "$out/rdp-web-ended.jsonl"
+# How long the target took at most to draw after an input: a slow
+# keystroke of the portal is the target's if both agree (docs/bancs.md).
+sed 's/rdp\.web_ended/rdp.session_ended/' "$work/web-ended.ps1" > "$work/session-ended.ps1"
+on_vm gw2022 "$work/session-ended.ps1" 120 > "$out/rdp-session-ended.jsonl" 2>&1 || true
+while IFS= read -r line; do
+  v=$(printf '%s' "$line" | jq -r '(.fields // .).target_answer_max_ms // empty' 2>/dev/null || true)
+  [ -z "$v" ] || measure "RDP : plus longue attente de la cible après une entrée (rdp.session_ended)" "$v" ms "— (la cible, pas le bastion)"
+done < <(grep '^{' "$out/rdp-session-ended.jsonl" || true)
+for t in "${rdp_targets[@]}"; do
+  v=$(jq -r --arg k "rdp_${t}_key_to_image_slow" '.[$k] // empty' "$out/portal-measures.json")
+  [ -z "$v" ] || measure "RDP navigateur $t : frappes de plus d'une seconde" "$v" "—" "— (docs/bancs.md)"
+done
 {
   echo "## Démonstration M2 (lab/demo-m2.sh)"
   echo
