@@ -39,8 +39,6 @@
 #                          aucun secret (contrôlé à la fin)
 #   OSTENA_DEMO_CHANNEL    canal Playwright (défaut : chrome si Google Chrome
 #                          est installé, sinon Chromium de Playwright)
-#   OSTENA_DEMO_SCONFIG=0  sur les cibles RDP, SConfig ne démarre pas à
-#                          l'ouverture de session (docs/bancs.md, section 6)
 #   OSTENA_DEMO_DB_SOCKET, OSTENA_DEMO_DB_SUPERUSER  PostgreSQL 16 (défaut :
 #                          /var/run/postgresql, postgres)
 #
@@ -566,13 +564,6 @@ ok "session SSH native par l'agent, ${native_ms} ms"
 
 # --- 8. Portail ---------------------------------------------------------------------
 step "Portail (Playwright, vidéo) : terminal SSH, bureaux RDP ${rdp_targets[*]}, rejeu"
-if [ "${OSTENA_DEMO_SCONFIG:-1}" = 0 ]; then
-  printf '%s\n' "\$ErrorActionPreference = 'Stop'" "Set-SConfig -AutoLaunch \$false" \
-    "Write-Output 'SConfig : pas de lancement automatique'" > "$work/sconfig.ps1"
-  for t in "${rdp_targets[@]}"; do
-    on_vm "$t" "$work/sconfig.ps1" 120 | sed "s/^/      $t : /" || die "SConfig sur $t"
-  done
-fi
 channel="${OSTENA_DEMO_CHANNEL-}"
 if [ -z "${OSTENA_DEMO_CHANNEL+x}" ] && command -v google-chrome > /dev/null; then channel=chrome; fi
 info "navigateur : ${channel:-chromium de Playwright}"
@@ -662,10 +653,14 @@ on_vm gw2022 "$work/session-ended.ps1" 120 > "$out/rdp-session-ended.jsonl" 2>&1
 while IFS= read -r line; do
   v=$(printf '%s' "$line" | jq -r '(.fields // .).target_answer_max_ms // empty' 2>/dev/null || true)
   [ -z "$v" ] || measure "RDP : plus longue attente de la cible après une entrée (rdp.session_ended)" "$v" ms "— (la cible, pas le bastion)"
+  v=$(printf '%s' "$line" | jq -r '(.fields // .).target_answers_slow // empty' 2>/dev/null || true)
+  [ -z "$v" ] || measure "RDP : attentes de la cible de plus d'une seconde (rdp.session_ended)" "$v" "—" "— (la cible, pas le bastion)"
 done < <(grep '^{' "$out/rdp-session-ended.jsonl" || true)
 for t in "${rdp_targets[@]}"; do
   v=$(jq -r --arg k "rdp_${t}_key_to_image_slow" '.[$k] // empty' "$out/portal-measures.json")
   [ -z "$v" ] || measure "RDP navigateur $t : frappes de plus d'une seconde" "$v" "—" "— (docs/bancs.md)"
+  v=$(jq -r --arg k "rdp_${t}_settled_key_to_image_slow" '.[$k] // empty' "$out/portal-measures.json")
+  [ -z "$v" ] || measure "RDP navigateur $t, session ouverte depuis 30 s : frappes de plus d'une seconde" "$v" "—" "— (docs/bancs.md)"
 done
 {
   echo "## Démonstration M2 (lab/demo-m2.sh)"

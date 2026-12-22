@@ -201,6 +201,27 @@ async function keyToImage(page: Page, count: number, name: string): Promise<Keys
   return samples;
 }
 
+/** A series of keystrokes on the desktop of `resource`, and its measures. */
+async function probe(page: Page, resource: string, name: string, picture: string) {
+  const series = await keyToImage(page, 25, picture);
+  writeFileSync(join(output, `${name}-${resource}.json`), `${JSON.stringify(series, null, 2)}\n`);
+  const samples = series.flatMap((k) => (k.ms === null ? [] : [k.ms])).sort((x, y) => x - y);
+  if (samples.length === 0) {
+    return;
+  }
+  measure(`rdp_${resource}_${name}_samples`, samples.length);
+  measure(`rdp_${resource}_${name}_p50_ms`, percentile(samples, 50));
+  measure(`rdp_${resource}_${name}_p99_ms`, percentile(samples, 99));
+  measure(
+    `rdp_${resource}_${name}_slow`,
+    series
+      .map((k, index) => ({ ...k, index: index + 1 }))
+      .filter((k) => k.ms === null || k.ms > SLOW_MS)
+      .map((k) => `n° ${k.index} (${k.key}, à ${k.at} ms) : ${k.ms ?? "> 10 000"} ms`)
+      .join(" ; ") || "aucune",
+  );
+}
+
 test("démonstration M2 : terminal SSH, bureau RDP, rejeu", async ({ page }) => {
   page.on("console", (m) => {
     if (m.type() === "error") {
@@ -262,23 +283,11 @@ test("démonstration M2 : terminal SSH, bureau RDP, rejeu", async ({ page }) => 
       await page.keyboard.press("Enter");
       await page.waitForTimeout(3000);
       await shot(page, `0${n}-bureau-${resource}`);
-      const series = await keyToImage(page, 25, `0${n}-bureau-${resource}`);
-      writeFileSync(join(output, `key-to-image-${resource}.json`), `${JSON.stringify(series, null, 2)}\n`);
-      const samples = series.flatMap((k) => (k.ms === null ? [] : [k.ms])).sort((x, y) => x - y);
-      if (samples.length > 0) {
-        measure(`rdp_${resource}_key_to_image_samples`, samples.length);
-        measure(`rdp_${resource}_key_to_image_p50_ms`, percentile(samples, 50));
-        measure(`rdp_${resource}_key_to_image_p99_ms`, percentile(samples, 99));
-        measure(`rdp_${resource}_key_to_image_first_ms`, series[0]?.ms ?? "sans image");
-        measure(
-          `rdp_${resource}_key_to_image_slow`,
-          series
-            .map((k, index) => ({ ...k, index: index + 1 }))
-            .filter((k) => k.ms === null || k.ms > SLOW_MS)
-            .map((k) => `n° ${k.index} (${k.key}, à ${k.at} ms) : ${k.ms ?? "> 10 000"} ms`)
-            .join(" ; ") || "aucune",
-        );
-      }
+      // At once, then when the shell of the target has had time to start:
+      // docs/bancs.md, section 6.
+      await probe(page, resource, "key_to_image", `0${n}-bureau-${resource}`);
+      await page.waitForTimeout(20_000);
+      await probe(page, resource, "settled_key_to_image", `0${n}-bureau-${resource}-etabli`);
       await expect(status).toHaveAttribute("data-state", "open");
       await page.keyboard.press("Control+Alt+Shift+F12");
       await page.getByRole("button", { name: `Quitter ${resource}` }).click();
