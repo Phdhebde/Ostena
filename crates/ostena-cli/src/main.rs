@@ -406,13 +406,28 @@ enum CoreUserCommand {
         #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
-    /// Disable a user and revoke their login sessions.
+    /// Disable a user, revoke their login sessions and delete their
+    /// factors (password, TOTP, `WebAuthn` keys): there is no way back.
     Disable {
         /// Configuration file.
         #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
+    },
+    /// Erase a disabled user now, without waiting for
+    /// `core.retention.accounts_days` (ADR-0033): names, identifiers,
+    /// roles, rights. Needs the command MAC key of the core.
+    Erase {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Login name.
+        name: String,
+        /// Why (required, 10 to 256 characters). Not kept: the audit chain
+        /// has its length and keyed hash only.
+        #[arg(long)]
+        reason: String,
     },
     /// Set the password of a user (typed twice without echo); clears the
     /// lockout.
@@ -2157,6 +2172,11 @@ fn run_core_user(command: CoreUserCommand) -> ExitCode {
         } => inv::user_add(&config, &name, &display_name),
         CoreUserCommand::List { config } => inv::user_list(&config),
         CoreUserCommand::Disable { config, name } => inv::user_disable(&config, &name),
+        CoreUserCommand::Erase {
+            config,
+            name,
+            reason,
+        } => inv::user_erase(&config, &name, &reason),
         CoreUserCommand::SetPassword {
             config,
             name,
