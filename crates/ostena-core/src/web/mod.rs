@@ -1229,9 +1229,11 @@ async fn run<B: WebBackend>(
         | Handler::AdminAddResource
         | Handler::AdminAddAccount
         | Handler::AdminAddAccountGroup
+        | Handler::AdminDisplayName
         | Handler::AdminAddMember
         | Handler::AdminRemoveMember => portal_view(route.handler, &c, body).await,
         Handler::Recording => recording(&c).await,
+        Handler::AuditSessions => audit_sessions(&c).await,
         Handler::RevokeLoginSession => revoke_login_session(&c, body).await,
         Handler::AccessRequests
         | Handler::CreateAccessRequest
@@ -1458,6 +1460,22 @@ async fn recording<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<By
     Ok(response)
 }
 
+/// `GET /api/v1/audit/access-sessions?q=…` (role `audit`, plan M3, R8):
+/// the sessions of every user, filtered by user, account or resource (the
+/// router records the use of the role if it is cumulated, ADR-0022).
+async fn audit_sessions<B: WebBackend>(
+    c: &Context<'_, B>,
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let filter = ostena_common::api::portal::catalog_filter(c.query.as_deref())
+        .map_err(|e| WebError::body(&e))?;
+    let list = c
+        .shared
+        .backend
+        .audit_sessions(c.session()?, filter)
+        .await?;
+    Ok(json(StatusCode::OK, &list))
+}
+
 /// `404` `WEB-E005` for a recording unknown, hidden from the user, being
 /// written, or without its file.
 pub(crate) fn recording_unknown() -> WebError {
@@ -1508,13 +1526,16 @@ async fn change_inventory<B: WebBackend>(
     body: &[u8],
 ) -> Result<Response<Full<Bytes>>, WebError> {
     use ostena_common::api::portal::{
-        AccountGroupMember, NewAccountGroup, NewResource, parse_account,
+        AccountGroupMember, NewAccountGroup, NewResource, ResourceDisplayName, parse_account,
     };
     use session::InventoryChange;
     let bad = |e: WireError| WebError::body(&e);
     let change = match handler {
         Handler::AdminAddResource => {
             InventoryChange::Resource(Box::new(NewResource::parse(body).map_err(bad)?))
+        }
+        Handler::AdminDisplayName => {
+            InventoryChange::DisplayName(ResourceDisplayName::parse(body).map_err(bad)?)
         }
         Handler::AdminAddAccount => InventoryChange::Account(parse_account(body).map_err(bad)?),
         Handler::AdminAddAccountGroup => {

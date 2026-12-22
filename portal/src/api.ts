@@ -203,8 +203,6 @@ export interface AccessGrant {
   rdp_file?: string;
 }
 
-/** Asks an SSH terminal to `account@resource`: the core decides, and
- *  signs a grant valid one minute, used once by the gateway. */
 /** The protocols the portal opens in the browser. */
 export type AccessProtocol = "ssh" | "rdp" | "vnc" | "web";
 
@@ -213,10 +211,6 @@ export interface Desktop {
   width: number;
   height: number;
 }
-
-/** Bounds of a desktop side (the core refuses beyond). */
-export const DESKTOP_MIN = 200;
-export const DESKTOP_MAX = 8192;
 
 /** Asks for an access: a terminal (SSH), a desktop of `desktop` (RDP),
  *  the desktop a VNC target imposes (VNC), or a web application (its
@@ -330,6 +324,8 @@ export interface CatalogItem {
   resource: string;
   account: string;
   accesses: CatalogAccess[];
+  /** What the portal shows in place of the name (ADR-0037). */
+  display_name?: string;
 }
 
 /** `GET /api/v1/catalog`. */
@@ -363,11 +359,27 @@ export interface AccessSession {
   closed_at: number | null;
   end: SessionEnd | null;
   recording: "recording" | "sealed" | "incomplete" | null;
+  /** The user of the session: in the list of the audit role only. */
+  user?: string;
+  display_name?: string;
 }
 
 /** The sessions of the user, most recent first. */
 export async function accessSessions(): Promise<AccessSession[]> {
   const response = await call("GET", "/api/v1/access-sessions");
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const body = (await response.json()) as { sessions: AccessSession[] };
+  return body.sessions;
+}
+
+/** The sessions of every user, for the audit role (plan M3, R8), most
+ *  recent first; `filter` is looked for in the user name and in
+ *  `account@resource`. */
+export async function auditSessions(filter: string): Promise<AccessSession[]> {
+  const query = filter === "" ? "" : `?${new URLSearchParams({ q: filter }).toString()}`;
+  const response = await call("GET", `/api/v1/audit/access-sessions${query}`);
   if (!response.ok) {
     throw await refusal(response);
   }
@@ -488,6 +500,10 @@ export interface ResourceItem {
   accounts: string[];
   /** RDP settings, null for a target without RDP. */
   rdp: ResourceRdp | null;
+  /** Web application and VNC settings, null without them. */
+  web: object | null;
+  vnc: object | null;
+  display_name?: string;
 }
 
 /** One group of accounts and its members. */
@@ -548,6 +564,8 @@ async function change(method: string, path: string, body: unknown): Promise<void
 /** The changes of the inventory: each one is audited by the core. */
 export const admin = {
   addResource: (r: NewResource) => change("POST", "/api/v1/admin/resources", r),
+  setDisplayName: (resource: string, display_name: string | null) =>
+    change("POST", "/api/v1/admin/resource-display-names", { resource, display_name }),
   addAccount: (a: AccountRef) => change("POST", "/api/v1/admin/accounts", a),
   addAccountGroup: (name: string) => change("POST", "/api/v1/admin/account-groups", { name }),
   addMember: (m: AccountGroupMember) => change("POST", "/api/v1/admin/account-group-members", m),
@@ -583,6 +601,7 @@ export interface AccessRequestItem {
   id: string;
   requester: string;
   resource: string;
+  display_name?: string;
   account: string;
   protocol: Protocol;
   functions: string[];

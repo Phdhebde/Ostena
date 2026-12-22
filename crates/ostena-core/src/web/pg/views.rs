@@ -55,6 +55,7 @@ struct Named {
     web: bool,
     /// The resource has VNC settings: the desktop can open (ADR-0029).
     vnc: bool,
+    display_name: Option<String>,
 }
 
 impl PgWebBackend {
@@ -122,6 +123,7 @@ impl PgWebBackend {
                     resource: n.resource,
                     account: n.account,
                     accesses,
+                    display_name: n.display_name,
                 })
             })
             .collect();
@@ -148,12 +150,13 @@ impl PgWebBackend {
                       r.ssh_host_p256_public IS NOT NULL AS "pinned!",
                       r.rdp_port IS NOT NULL AS "rdp!",
                       coalesce(r.web_mode = 'proxy', false) AS "web!",
-                      r.vnc_port IS NOT NULL AS "vnc!"
+                      r.vnc_port IS NOT NULL AS "vnc!", r.display_name
                FROM target_account a JOIN resource r ON r.id = a.resource_id
                WHERE a.id = ANY($1::text[]::uuid[])
                  AND a.disabled_at IS NULL AND r.disabled_at IS NULL
                  AND ($2::text IS NULL
-                      OR strpos(lower(a.name || '@' || r.name), lower($2)) > 0)
+                      OR strpos(lower(a.name || '@' || r.name), lower($2)) > 0
+                      OR strpos(lower(r.display_name), lower($2)) > 0)
                ORDER BY r.name, a.name
                LIMIT $3"#,
             ids,
@@ -173,6 +176,7 @@ impl PgWebBackend {
                         rdp: r.rdp,
                         web: r.web,
                         vnc: r.vnc,
+                        display_name: r.display_name,
                     },
                 ))
             })
@@ -185,7 +189,8 @@ impl PgWebBackend {
         session: &SessionRecord,
     ) -> Result<AccessSessionList, ApiError> {
         let rows = sqlx::query!(
-            r#"SELECT s.id::text AS "id!", r.name AS resource, g.account, g.protocol,
+            r#"SELECT s.id::text AS "id!", r.name AS resource, r.display_name,
+                      g.account, g.protocol,
                       g.channel, s.opened_at, s.closed_at, s.close_reason,
                       CASE WHEN t.purged_at IS NULL THEN t.state END AS "recording?"
                FROM access_session s
@@ -205,30 +210,83 @@ impl PgWebBackend {
         let sessions = rows
             .into_iter()
             .map(|r| {
-                let opened_at = u64_of(r.opened_at);
-                let closed_at = r.closed_at.map(|c| u64_of(c).max(opened_at));
-                Ok(AccessSessionItem {
-                    id: uuid(&r.id)?.to_string(),
+                SessionRow {
+                    id: r.id,
                     resource: r.resource,
+                    display_name: r.display_name,
                     account: r.account,
-                    protocol: Protocol::parse(&r.protocol).unwrap_or(Protocol::Ssh),
-                    channel: if r.channel == "web" {
-                        SessionChannel::Web
-                    } else {
-                        SessionChannel::Cli
-                    },
-                    opened_at,
-                    closed_at,
-                    end: closed_at.map(|_| {
-                        r.close_reason
-                            .as_deref()
-                            .map_or(SessionEnd::Other, SessionEnd::of_reason)
-                    }),
-                    recording: r.recording.as_deref().and_then(Recording::parse),
-                })
+                    protocol: r.protocol,
+                    channel: r.channel,
+                    opened_at: r.opened_at,
+                    closed_at: r.closed_at,
+                    close_reason: r.close_reason,
+                    recording: r.recording,
+                    user: None,
+                }
+                .item()
             })
             .collect::<Result<Vec<_>, CoreError>>()
             .map_err(|e| broken(&e))?;
+        Ok(AccessSessionList { sessions })
+    }
+
+    /// `GET /api/v1/audit/access-sessions` (role `audit`, plan M3, R8):
+    /// the sessions of every user, most recent first, filtered by user
+    /// name or `account@resource` (case ignored), each with its user.
+    pub(super) async fn audit_sessions_of(
+        &self,
+        session: &SessionRecord,
+        filter: Option<String>,
+    ) -> Result<AccessSessionList, WebError> {
+        let rows = sqlx::query!(
+            r#"SELECT s.id::text AS "id!", r.name AS resource, r.display_name,
+                      g.account, g.protocol,
+                      g.channel, s.opened_at, s.closed_at, s.close_reason,
+                      CASE WHEN t.purged_at IS NULL THEN t.state END AS "recording?",
+                      u.name AS "user!"
+               FROM access_session s
+               JOIN access_grant g ON g.jti = s.jti
+               JOIN login_session l ON l.id = g.login_session_id
+               JOIN app_user u ON u.id = l.user_id
+               JOIN resource r ON r.id = g.resource_id
+               LEFT JOIN session_transcript t ON t.session_id = s.id
+               WHERE $1::text IS NULL
+                  OR strpos(lower(u.name), lower($1)) > 0
+                  OR strpos(lower(g.account || '@' || r.name), lower($1)) > 0
+                  OR strpos(lower(r.display_name), lower($1)) > 0
+               ORDER BY s.opened_at DESC, s.id
+               LIMIT $2"#,
+            filter,
+            i64_of(MAX_ACCESS_SESSIONS as u64),
+        )
+        .fetch_all(self.auth.pool())
+        .await
+        .map_err(|e| broken(&e.into()))?;
+        let sessions = rows
+            .into_iter()
+            .map(|r| {
+                SessionRow {
+                    id: r.id,
+                    resource: r.resource,
+                    display_name: r.display_name,
+                    account: r.account,
+                    protocol: r.protocol,
+                    channel: r.channel,
+                    opened_at: r.opened_at,
+                    closed_at: r.closed_at,
+                    close_reason: r.close_reason,
+                    recording: r.recording,
+                    user: Some(r.user),
+                }
+                .item()
+            })
+            .collect::<Result<Vec<_>, CoreError>>()
+            .map_err(|e| broken(&e))?;
+        tracing::info!(
+            event = "audit.sessions_listed",
+            login_session = %session.login_session,
+            count = sessions.len(),
+        );
         Ok(AccessSessionList { sessions })
     }
 
@@ -386,6 +444,49 @@ async fn read_recording(
     }
 }
 
+/// A row of the sessions of the portal, from either list.
+struct SessionRow {
+    id: String,
+    resource: String,
+    display_name: Option<String>,
+    account: String,
+    protocol: String,
+    channel: String,
+    opened_at: i64,
+    closed_at: Option<i64>,
+    close_reason: Option<String>,
+    recording: Option<String>,
+    user: Option<String>,
+}
+
+impl SessionRow {
+    fn item(self) -> Result<AccessSessionItem, CoreError> {
+        let opened_at = u64_of(self.opened_at);
+        let closed_at = self.closed_at.map(|c| u64_of(c).max(opened_at));
+        Ok(AccessSessionItem {
+            id: uuid(&self.id)?.to_string(),
+            resource: self.resource,
+            account: self.account,
+            protocol: Protocol::parse(&self.protocol).unwrap_or(Protocol::Ssh),
+            channel: if self.channel == "web" {
+                SessionChannel::Web
+            } else {
+                SessionChannel::Cli
+            },
+            opened_at,
+            closed_at,
+            end: closed_at.map(|_| {
+                self.close_reason
+                    .as_deref()
+                    .map_or(SessionEnd::Other, SessionEnd::of_reason)
+            }),
+            recording: self.recording.as_deref().and_then(Recording::parse),
+            user: self.user,
+            display_name: self.display_name,
+        })
+    }
+}
+
 /// Largest recording the player of the portal is served: read whole in
 /// the memory of the core (ADR-0023, § 7).
 pub(super) const MAX_SERVED_RECORDING: u64 = 256 << 20;
@@ -438,6 +539,7 @@ impl PgWebBackend {
                     web: r.web,
                     vnc: r.vnc,
                     accounts: r.accounts,
+                    display_name: r.display_name,
                 })
                 .collect(),
             account_groups: account_groups
@@ -519,6 +621,14 @@ impl PgWebBackend {
                 .await
                 .map(created)
             }
+            InventoryChange::DisplayName(d) => inventory::set_resource_display_name_by(
+                pool,
+                by,
+                &d.resource,
+                d.display_name.as_deref(),
+            )
+            .await
+            .map(|_| None),
             InventoryChange::Account(a) => {
                 inventory::add_account_by(pool, by, &a.resource, &a.account)
                     .await

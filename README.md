@@ -41,7 +41,7 @@ cargo test --workspace
 cargo xtask ci          # fmt, clippy, tests, cargo-deny, comme la CI
 ```
 
-Construction hors ligne : voir [CONTRIBUTING.md](CONTRIBUTING.md#construction-hors-ligne). Installation et exploitation du core : [docs/exploitation/](docs/exploitation/). Laboratoire ou exploitation du core et de PostgreSQL en conteneurs (Docker, Podman), l'agent restant natif : [docs/exploitation/docker.md](docs/exploitation/docker.md). Utilisation (portail, clients natifs, erreurs courantes) : [docs/guide-utilisateur.md](docs/guide-utilisateur.md).
+Construction hors ligne : voir [CONTRIBUTING.md](CONTRIBUTING.md#construction-hors-ligne). Installation et exploitation du core : [docs/exploitation/](docs/exploitation/). Protection des données (inventaire, registre, AIPD, information des personnes et du CSE) : [docs/conformite/](docs/conformite/README.md). Laboratoire ou exploitation du core et de PostgreSQL en conteneurs (Docker, Podman), l'agent restant natif : [docs/exploitation/docker.md](docs/exploitation/docker.md). Utilisation (portail, clients natifs, erreurs courantes) : [docs/guide-utilisateur.md](docs/guide-utilisateur.md).
 
 ## Contribuer
 

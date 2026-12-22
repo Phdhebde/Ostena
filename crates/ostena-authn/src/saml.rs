@@ -72,6 +72,9 @@ pub struct Rules<'a> {
     /// The assertion consumer service of the core (`Destination`,
     /// `Recipient`).
     pub acs_url: &'a str,
+    /// The single logout service of the core (`Destination` of a logout
+    /// request).
+    pub slo_url: &'a str,
     /// The signing keys of the provider.
     pub keys: &'a [PublicKey],
     /// The admitted signature algorithms.
@@ -587,6 +590,14 @@ pub fn validate_logout_request(
     verify_enveloped(&root, rules.keys, rules.algorithms)?
         .ok_or(SamlError::Signature("demande de déconnexion non signée"))?;
     check_issuer(&root, rules, true)?;
+    // A request signed for another service provider of the same identity
+    // provider names that one: refused here (PT-M3-02).
+    if root
+        .attribute("Destination")
+        .is_some_and(|d| d != rules.slo_url)
+    {
+        return Err(SamlError::Claims("destination inattendue"));
+    }
     let id = root.attribute("ID").ok_or(malformed("demande sans ID"))?;
     let issued = instant(&root, "IssueInstant")?.ok_or(malformed("IssueInstant absent"))?;
     let expires_at = match instant(&root, "NotOnOrAfter")? {
@@ -876,6 +887,7 @@ mod tests {
     const IDP: &str = "https://idp.test/saml";
     const SP: &str = "https://core.test/api/v1/sso/saml/metadata";
     const ACS: &str = "https://core.test/api/v1/sso/saml/acs";
+    const SLO: &str = "https://core.test/api/v1/sso/saml/slo";
     const NOW: u64 = 1_800_000_000;
 
     fn rules<'a>(keys: &'a [PublicKey], algorithms: &'a [Algorithm]) -> Rules<'a> {
@@ -883,6 +895,7 @@ mod tests {
             idp_entity_id: IDP,
             sp_entity_id: SP,
             acs_url: ACS,
+            slo_url: SLO,
             keys,
             algorithms,
             skew_secs: 60,
@@ -1056,6 +1069,24 @@ mod tests {
         let unsigned = logout_request(IDP, "_lr1", "nid-1", None, NOW);
         assert!(validate_logout_request(unsigned.as_bytes(), &r, NOW).is_err());
         assert!(validate_logout_request(request.as_bytes(), &r, NOW + 3600).is_err());
+
+        // PT-M3-02: a request signed by the provider for another service
+        // provider (its Destination) does not end the sessions here.
+        let with_destination = |destination: &str| {
+            let unsigned = logout_request(IDP, "_lr2", "nid-1", None, NOW).replacen(
+                " Version=",
+                &format!(" Destination=\"{destination}\" Version="),
+                1,
+            );
+            sign(&unsigned, "_lr2", &key, Algorithm::Es256)
+        };
+        let foreign = with_destination("https://other-sp.test/saml/slo");
+        assert!(matches!(
+            validate_logout_request(foreign.as_bytes(), &r, NOW),
+            Err(SamlError::Claims(_))
+        ));
+        let ours = with_destination(SLO);
+        assert!(validate_logout_request(ours.as_bytes(), &r, NOW).is_ok());
 
         assert_eq!(
             peek(request.as_bytes()).unwrap(),

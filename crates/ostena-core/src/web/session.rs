@@ -14,7 +14,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hyper::header::{COOKIE, HeaderMap};
 use ostena_common::api::portal::{
     AccessSessionList, AccountGroupMember, AccountRef, Catalog, Created, InventoryView,
-    NewAccountGroup, NewResource,
+    NewAccountGroup, NewResource, ResourceDisplayName,
 };
 use ostena_common::api::web::{
     AccessGrant, AccessRequest, LoginSessionList, NegotiateRequest, ProviderList,
@@ -251,6 +251,8 @@ fn webauthn_off() -> WebError {
 pub enum InventoryChange {
     /// A resource.
     Resource(Box<NewResource>),
+    /// The display name of a resource.
+    DisplayName(ResourceDisplayName),
     /// An account of a resource.
     Account(AccountRef),
     /// A group of accounts.
@@ -382,6 +384,18 @@ pub trait WebBackend: Send + Sync + 'static {
         session: &SessionRecord,
     ) -> impl Future<Output = Result<AccessSessionList, ApiError>> + Send {
         let _ = session;
+        std::future::ready(Ok(AccessSessionList { sessions: vec![] }))
+    }
+
+    /// The sessions of every user, most recent first, filtered by user
+    /// name, account or resource (`GET /api/v1/audit/access-sessions`,
+    /// role `audit`, plan M3, R8). Each names its user.
+    fn audit_sessions(
+        &self,
+        session: &SessionRecord,
+        filter: Option<String>,
+    ) -> impl Future<Output = Result<AccessSessionList, WebError>> + Send {
+        let _ = (session, filter);
         std::future::ready(Ok(AccessSessionList { sessions: vec![] }))
     }
 

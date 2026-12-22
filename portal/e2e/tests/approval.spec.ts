@@ -1,9 +1,24 @@
 // Simple approval end to end (ADR-0031, § 8): an access outside its window
-// is asked for from the catalogue, approved by a second account of the
+// is asked for from the home page, approved by a second account of the
 // role policy, then opened; the session ends with the temporary rule.
 // Zero request elsewhere, zero CSP violation, axe in both themes.
 import { expect, test } from "@playwright/test";
-import { axe, clean, database, login, origin, sql, userFor, watch } from "./common";
+import {
+  axe,
+  clean,
+  database,
+  enter,
+  home,
+  login,
+  origin,
+  sessionOpen,
+  sessionStatus,
+  setTheme,
+  sql,
+  tile,
+  userFor,
+  watch,
+} from "./common";
 
 const resource = process.env.OSTENA_E2E_SSH_RESOURCE ?? "";
 const account = process.env.OSTENA_E2E_SSH_ACCOUNT ?? "";
@@ -26,26 +41,27 @@ test("approbation : demande hors fenêtre, approuvée par un second compte, sess
   // The requester: a rule whose window is closed (tests/portal/e2e.sh).
   await page.goto("/");
   await login(page, requester);
-  await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
-  const row = page.getByRole("row", { name: new RegExp(resource) });
-  await expect(row).toContainText("SSH : hors fenêtre");
-  await expect(page.getByRole("button", { name: `Ouvrir un terminal SSH sur ${target}` })).toHaveCount(0);
+  await expect(home(page)).toBeVisible();
+  await expect(tile(page, resource)).toContainText("Fermé à cette heure. Demander");
   await axe(page);
-  await page.getByRole("button", { name: `Demander un accès SSH à ${target}` }).click();
+  await enter(page, resource);
 
-  // The form, filled from the catalogue; the reason is required.
-  await expect(page.getByRole("heading", { name: "Mes demandes" })).toBeVisible();
-  await expect(page.getByLabel("Ressource")).toHaveValue(resource);
-  await expect(page.getByLabel("Compte")).toHaveValue(account);
-  await expect(page.getByLabel("Motif")).toBeFocused();
-  await page.getByLabel("Motif").fill("Intervention planifiée sur le service e2e");
-  await page.getByRole("button", { name: "Envoyer la demande" }).click();
-  await expect(page.locator("#requests-result")).toHaveText("Demande envoyée.");
-  const mine = page.getByRole("row", { name: new RegExp(target) });
-  await expect(mine).toContainText("En attente");
-  await page.getByLabel("Thème").selectOption("dark");
+  // The sentence, filled from the destination; the reason is required.
+  await expect(page.getByLabel("Destination").locator("option:checked")).toHaveText(resource);
+  await expect(page.getByText(`Compte ${target}, SSH`)).toBeVisible();
+  const reason = page.getByLabel("Raison");
+  await expect(reason).toBeFocused();
   await axe(page);
-  await page.getByLabel("Thème").selectOption("light");
+  await reason.fill("Intervention planifiée sur le service e2e");
+  await page.getByRole("button", { name: "Envoyer" }).click();
+  await expect(page.getByText("Demande envoyée.")).toBeVisible();
+  const mine = page.locator("main").locator("section, li").filter({ hasText: target });
+  await expect(mine).toContainText("En attente");
+  await setTheme(page, "Sombre");
+  await page.getByRole("link", { name: "Demandes", exact: true }).click();
+  await expect(mine).toContainText("En attente");
+  await axe(page);
+  await setTheme(page, "Clair");
 
   // The approver, of the role policy, in a browser of their own.
   const other = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: "fr-FR" });
@@ -53,21 +69,25 @@ test("approbation : demande hors fenêtre, approuvée par un second compte, sess
   await watch(other, approver);
   await approver.goto("/");
   await login(approver, userFor(info, 16));
-  const link = approver.getByRole("link", { name: /Approbations/ });
+  const link = approver.getByRole("link", { name: /À valider/ });
   await expect(link).toContainText("1 en attente");
   await link.click();
-  await expect(approver.getByRole("heading", { name: "Approbations" })).toBeVisible();
-  await expect(approver.getByRole("heading", { name: target })).toBeVisible();
+  await expect(
+    approver.getByRole("heading", { name: new RegExp(`${requester.name} veut aller sur ${resource} pendant 1 h`) }),
+  ).toBeFocused();
+  await expect(approver.getByText(target)).toBeVisible();
   await expect(approver.getByText("Intervention planifiée sur le service e2e")).toBeVisible();
-  await expect(approver.getByText("Hors fenêtre horaire")).toBeVisible();
+  await expect(approver.getByText("Hors de ses heures habituelles.")).toBeVisible();
   await axe(approver);
-  await approver.getByLabel("Thème").selectOption("dark");
+  await setTheme(approver, "Sombre");
+  await link.click();
+  await expect(approver.getByText(target)).toBeVisible();
   await axe(approver);
   await approver
-    .getByRole("button", { name: `Approuver l'accès à ${target} demandé par ${requester.name}` })
+    .getByRole("button", { name: `Accepter la demande de ${requester.name} pour ${resource}` })
     .click();
-  await expect(approver.locator("#approvals-result")).toHaveText("Demande approuvée.");
-  await expect(approver.getByText("Aucune demande en attente.")).toBeVisible();
+  await expect(approver.locator("#approvals-result")).toHaveText("Demande acceptée.");
+  await expect(approver.getByRole("heading", { name: "Tout est décidé" })).toBeVisible();
   await clean(approver);
   await other.close();
 
@@ -78,18 +98,18 @@ test("approbation : demande hors fenêtre, approuvée par un second compte, sess
                              WHERE u.name = '${requester.name}' AND q.state = 'approved')`);
 
   // The requester sees the decision, then opens the terminal.
-  await page.getByRole("button", { name: "Actualiser" }).click();
-  await expect(mine).toContainText("Approuvée");
-  await page.getByRole("link", { name: "Catalogue" }).click();
-  await expect(page.getByText("Client de session prêt (protocole ostena-frame v2).")).toBeVisible();
-  await page.getByRole("button", { name: `Ouvrir un terminal SSH sur ${target}` }).click();
-  await expect(page.getByRole("status")).toContainText("Session ouverte", { timeout: 10_000 });
+  await page.getByRole("link", { name: "Demandes", exact: true }).click();
+  await expect(mine).toContainText("Acceptée");
+  await page.getByRole("link", { name: "Accueil", exact: true }).click();
+  await enter(page, resource);
+  await sessionOpen(page);
 
   // Cut at the end of the validity.
-  await expect(page.getByRole("status")).toContainText("La durée maximale de la session est atteinte.", {
+  await expect(sessionStatus(page)).toContainText("La durée maximale de la session est atteinte.", {
     timeout: 45_000,
   });
-  await page.getByRole("button", { name: "Retour" }).click();
-  await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Le temps est écoulé" })).toBeFocused();
+  await page.getByRole("button", { name: "Aller ailleurs" }).click();
+  await expect(home(page)).toBeVisible();
   await clean(page);
 });

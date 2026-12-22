@@ -3,7 +3,10 @@
 # PID 1 is systemd, connected to a test core running on the host. Runs on a
 # CI runner with Docker and passwordless sudo.
 #
-#   tests/packaging/debian-install.sh debian:12 ostena-agent_0.0.0_amd64.deb test_core
+#   tests/packaging/debian-install.sh debian:12 <directory of the .deb> test_core
+#
+# The directory holds ostena_*.deb (the binary) and ostena-agent_*.deb
+# (ADR-0032); ostena-core_*.deb is ignored here.
 #
 # Checks: postinst (system user, idempotent), `ostena agent setup` with the
 # root fingerprint, the service active and connected to the core, no
@@ -13,7 +16,7 @@
 set -euo pipefail
 
 IMAGE=${1:?Debian image, e.g. debian:12}
-DEB=${2:?path to the .deb}
+DEBS=${2:?directory of the .deb packages}
 TEST_CORE=${3:?path to the test_core example (host binary)}
 GROUP=2f6c9a4e-1b2c-4d5e-8f90-a1b2c3d4e5f6
 NAME=ostena-pkg-$$
@@ -38,7 +41,8 @@ fail() {
 
 echo "=== [$IMAGE] test core on the host"
 mkdir -p "$work/core"
-cp "$DEB" "$work/ostena-agent.deb"
+cp "$DEBS"/ostena_*_amd64.deb "$work/ostena.deb"
+cp "$DEBS"/ostena-agent_*_amd64.deb "$work/ostena-agent.deb"
 mkfifo "$work/core.in"
 "$TEST_CORE" "$work/core" "$GROUP" <"$work/core.in" >"$work/core.out" 2>&1 &
 core_pid=$!
@@ -69,7 +73,7 @@ dx cat /etc/debian_version
 dx systemctl --version | head -1
 
 echo "=== [$IMAGE] dpkg -i"
-dx dpkg -i /work/ostena-agent.deb
+dx dpkg -i /work/ostena.deb /work/ostena-agent.deb
 dx getent passwd ostena | grep -q ':/nonexistent:/usr/sbin/nologin$' || fail "system user ostena"
 # postinst is idempotent.
 dx /var/lib/dpkg/info/ostena-agent.postinst configure >/dev/null
@@ -146,7 +150,7 @@ fi
 grep -q core_address "$work/err.txt" || fail "no explanation for the refused core address"
 
 echo "=== [$IMAGE] reinstallation (upgrade path): the service restarts on the package binary"
-dx dpkg -i /work/ostena-agent.deb
+dx dpkg -i /work/ostena.deb /work/ostena-agent.deb
 for _ in $(seq 1 30); do [ "$(dx systemctl is-active $UNIT || true)" = active ] && break; sleep 1; done
 [ "$(dx systemctl is-active $UNIT || true)" = active ] || fail "the service is not active after reinstallation"
 dx grep -q '^ExecStart=/usr/bin/ostena agent run' /etc/systemd/system/$UNIT || fail "unit ExecStart"
@@ -154,13 +158,15 @@ dx grep -q '^ExecStart=/usr/bin/ostena agent run' /etc/systemd/system/$UNIT || f
 echo "=== [$IMAGE] removal: service gone, configuration and identity kept"
 dx dpkg -r ostena-agent
 dx test ! -e /etc/systemd/system/$UNIT || fail "unit left behind"
-dx test ! -e /usr/bin/ostena || fail "binary left behind"
+dx test -x /usr/bin/ostena || fail "binary of the package ostena removed with the agent"
 dx test -f /etc/ostena/ostena.toml || fail "configuration removed by dpkg -r"
 dx test -f /var/lib/ostena/agent.key || fail "identity removed by dpkg -r"
 [ "$(dx systemctl is-active $UNIT || true)" != active ] || fail "the service still runs"
 
 echo "=== [$IMAGE] purge"
 dx dpkg -P ostena-agent
+dx dpkg -P ostena
+dx test ! -e /usr/bin/ostena || fail "binary left behind"
 dx test ! -e /etc/ostena/ostena.toml || fail "configuration left after purge"
 dx test ! -e /var/lib/ostena || fail "state left after purge"
 echo "OK ($IMAGE)"

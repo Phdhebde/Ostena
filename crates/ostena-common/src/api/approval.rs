@@ -213,6 +213,9 @@ pub struct AccessRequestItem {
     pub requester: String,
     /// The resource.
     pub resource: String,
+    /// The display name of the resource, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// The account on the resource.
     pub account: String,
     /// The protocol.
@@ -481,6 +484,7 @@ mod tests {
             id: ID.into(),
             requester: "alice".into(),
             resource: "srv-lab01".into(),
+            display_name: None,
             account: "root".into(),
             protocol: Protocol::Ssh,
             functions: vec!["transfer".into()],

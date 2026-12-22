@@ -348,8 +348,9 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
     init_admin_logging(path);
     done(
         admin(path, async |pool| inventory::list_resources(&pool).await).map(|resources| {
-            let mut out =
-                String::from("ressource\tnom\tcible\tgroupe\tclé épinglée\trdp\tvnc\tweb\tcomptes");
+            let mut out = String::from(
+                "ressource\tnom\tcible\tgroupe\tclé épinglée\trdp\tvnc\tweb\tcomptes\tnom affiché",
+            );
             for r in resources {
                 let rdp = r.rdp.as_ref().map_or_else(
                     || "-".to_owned(),
@@ -386,7 +387,7 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
                 let vnc = r.vnc.as_ref().map_or_else(|| "-".to_owned(), vnc_label);
                 let _ = write!(
                     out,
-                    "\n{}\t{}\t{}:{}\t{}\t{}\t{rdp}\t{vnc}\t{web}\t{}",
+                    "\n{}\t{}\t{}:{}\t{}\t{}\t{rdp}\t{vnc}\t{web}\t{}\t{}",
                     r.id,
                     r.name,
                     r.host,
@@ -397,7 +398,8 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
                         "-".to_owned()
                     } else {
                         r.accounts.join(",")
-                    }
+                    },
+                    r.display_name.as_deref().unwrap_or("-")
                 );
             }
             out
@@ -713,6 +715,29 @@ pub(crate) fn resource_time_zone(path: &Path, name: &str, zone: Option<&str>) ->
     init_admin_logging(path);
     done(admin(path, async move |pool| {
         let changed = inventory::set_resource_time_zone(&pool, name, zone).await?;
+        Ok(if changed {
+            String::new()
+        } else {
+            "inchangé".into()
+        })
+    }))
+}
+
+/// `ostena core resource display-name`.
+pub(crate) fn resource_display_name(
+    path: &Path,
+    name: &str,
+    display_name: Option<&str>,
+) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let changed = inventory::set_resource_display_name_by(
+            &pool,
+            inventory::Admin::Database,
+            name,
+            display_name,
+        )
+        .await?;
         Ok(if changed {
             String::new()
         } else {

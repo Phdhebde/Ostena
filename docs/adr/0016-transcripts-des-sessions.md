@@ -3,6 +3,7 @@
 - **Statut** : Accepté, implémenté (jalon M1, PR 8) : format du flux, écrivain asciicast, primitives cryptographiques, capture par l'agent, réception, stockage et scellement par le core, vérification hors ligne.
 - **Date** : 2026-11-25
 - **Amendement** : 2026-12-07, jalon M3 (lot RGPD, R2) : empreinte à clé des identifiants inconnus dans `login.refused`, sous la clé des commandes, et `ostena audit hmac` pour le rôle audit (section « Amendement du 2026-12-07 »)
+- **Révision** : 2026-12-22, jalon M3 (PR 14a) : rejeu des transcripts dans le portail (section « Rejeu dans le portail »)
 - **Révision** : 2026-12-07, jalon M3 (lot RGPD, R5b, ADR-0035) : transcripts chiffrés au repos par le core (AES-256-GCM par morceaux, clé par enregistrement enveloppée par `core.ssh.recording_key`) ; le sceau couvre le fichier chiffré, toujours vérifiable sans clé
 - **Révision** : 2026-11-27, jalon M2 (PR 11a) : fichiers en ajout seul puis immuables (ADR-0012, `REC-E006`)
 - **Révision** : 2026-11-26, jalon M2 (PR 2c) : grâce de reconnexion. Accusés applicatifs du core, tampon borné sur l'agent, reprise du flux sur la nouvelle connexion, scellement différé ; l'échec fermé est gardé au-delà de la grâce ou du tampon.
@@ -120,6 +121,16 @@ L'agent ne journalise plus que la longueur d'une commande. Le core, qui reçoit 
 - Message authentifié : `ostena/ssh-exec/v1\0 ‖ identifiant de session (16 octets) ‖ commande` ; la même commande dans deux sessions donne deux empreintes.
 - Clé : 32 octets aléatoires, `ostena ca key new-mac --out <fichier>` (mode 0600, jamais écrasé), référencée par `[core.ssh] command_mac_key` comme les autres clés du core (credential systemd ou fichier). Une clé nulle ou de mauvaise taille est refusée au démarrage.
 - L'empreinte est dans l'événement `access.ssh_exec`, dans la ligne `session_transcript` et dans le sceau `transcript.sealed`, avec sa longueur et l'**identifiant de la clé** (`kid`) : les 16 premiers chiffres hexadécimaux de `HMAC(clé, "ostena/ssh-exec/key-id/v1\0")`. Il désigne la clé sans la révéler : après une rotation, on sait sous quelle clé recalculer une empreinte.
+
+### Rejeu dans le portail (jalon M3, PR 14a)
+
+La page « Mes sessions » ouvre le lecteur d'un transcript scellé, complet ou non, par la route des enregistrements (`GET /api/v1/access-sessions/{id}/recording`, ADR-0023, § 7) : mêmes droits, même vérification du sceau, même déchiffrement par le core (ADR-0035), même `recording.viewed`, même motif exigé du rôle audit pour la session d'un autre utilisateur (plan M3, R8), demandé par la page « Sessions (audit) » (ADR-0023, § 7). Le lecteur n'ajoute rien côté core.
+
+- **Lecture** : le lecteur (`portal/src/cast.ts`) lit l'asciicast ligne à ligne, au fil des octets reçus, sans dépendance nouvelle. L'en-tête est strict : version 2, `width` et `height` entiers de 1 à 9999 ; sinon le rejeu est refusé (`REC-E001`). Une ligne d'événement illisible, d'un type inconnu (`"i"`, que le core n'écrit pas) ou de plus de 1 Mio est sautée et comptée ; le temps d'un événement n'est jamais en arrière de celui du précédent.
+- **Affichage** : les sorties sont écrites à leur temps dans un terminal xterm.js (déjà embarqué pour le terminal du portail) qui ne fait que montrer : pas d'entrée (`disableStdin`, les réponses du terminal aux requêtes de la session sont perdues), pas de lien, pas de presse-papiers, aucune API proposée. Les séquences d'échappement de la session n'agissent que dans ce terminal, dans la page : c'est le lecteur isolé demandé par la section « Format » (risque du rejeu). Le terminal prend la taille de l'en-tête puis celle des événements `"r"`, pas celle de la page.
+- **Marqueurs** : les `"m"` (fin du shell, opérations sur les fichiers, transferts, refus) sont listés au fil du rejeu, 500 au plus, les suivants comptés.
+- **Commandes** : lecture, pause, recommencer, vitesse ×1 à ×8, comme le lecteur RDP. Un transcript incomplet s'arrête avec `REC-E005`.
+- **Mémoire** : le lecteur ne demande la suite du fichier qu'une fois presque joué ce qu'il a lu (256 événements d'avance) ; il ne garde que la ligne en cours et les événements non joués. Le fichier reçu du core reste en mémoire jusqu'à la lecture par plages (PR 14b).
 
 ### Amendement du 2026-12-07 : identifiants inconnus dans `login.refused`
 

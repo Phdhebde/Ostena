@@ -15,7 +15,9 @@
     secondFactor,
   } from "./api";
   import type { SecondProof, SessionInfo } from "./api";
-  import { refusalMessage, t } from "./i18n.svelte";
+  import ErrorNote from "./ErrorNote.svelte";
+  import Icon from "./Icon.svelte";
+  import { t } from "./i18n.svelte";
   import { supported } from "./webauthn";
 
   interface Props {
@@ -90,7 +92,7 @@
         // The view to come back to: the provider returns on `/?sso=ok`.
         window.sessionStorage.setItem("ostena.return", window.location.hash);
       } catch {
-        // Storage refused: back on the catalogue.
+        // Storage refused: back on the home page.
       }
       window.location.assign(url);
     } catch (e) {
@@ -100,9 +102,9 @@
   }
 </script>
 
-<form class="card reauth" aria-labelledby="titre-reauth" onsubmit={submit}>
+<form class="reauth" onsubmit={submit}>
   <h2 id="titre-reauth">{t("reauth.title")}</h2>
-  <p>{federated ? t("reauth.introSource") : t("reauth.intro")}</p>
+  <p class="muted">{federated ? t("reauth.introSource") : t("reauth.intro")}</p>
   {#if !federated}
     <div class="field">
       <label for="reauth-password">{t("login.password")}</label>
@@ -121,6 +123,7 @@
     <label for="reauth-totp">{t("login.totp")}</label>
     <input
       id="reauth-totp"
+      class="digits"
       autocomplete="one-time-code"
       inputmode="numeric"
       pattern="[0-9]{'{'}6{'}'}"
@@ -131,25 +134,15 @@
     />
     <p id="reauth-totp-aide" class="hint">{t("login.totpHint")}</p>
   </div>
-  {#if error}
-    <p id="reauth-erreur" class="error" role="alert">
-      {refusalMessage(error)} <span class="code">({error})</span>
-    </p>
-  {/if}
-  <div class="actions">
-    <button type="submit" class="inline" disabled={busy}>{t("reauth.submit")}</button>
-    {#if keys}
-      <button type="button" class="secondary inline" onclick={withKey} disabled={busy}>
-        {t("reauth.key")}
-      </button>
-    {/if}
-    {#if federated}
-      <button type="button" class="secondary inline" onclick={atProvider} disabled={busy}>
-        {t("reauth.provider")}
-      </button>
-    {/if}
-    <button type="button" class="secondary inline" onclick={onCancel} disabled={busy}>
-      {t("factor.cancel")}
+  {#if error}<ErrorNote code={error} id="reauth-erreur" />{/if}
+  <button type="submit" class="wide" disabled={busy}>{t("reauth.submit")}</button>
+  {#if keys}
+    <button type="button" class="secondary wide" onclick={withKey} disabled={busy}>
+      <Icon name="key" />{t("reauth.key")}
     </button>
-  </div>
+  {/if}
+  {#if federated}
+    <button type="button" class="secondary wide" onclick={atProvider} disabled={busy}>{t("reauth.provider")}</button>
+  {/if}
+  <button type="button" class="link wide" onclick={onCancel} disabled={busy}>{t("common.cancel")}</button>
 </form>

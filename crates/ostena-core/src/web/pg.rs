@@ -979,6 +979,14 @@ impl WebBackend for PgWebBackend {
         self.access_sessions_of(session).await
     }
 
+    async fn audit_sessions(
+        &self,
+        session: &SessionRecord,
+        filter: Option<String>,
+    ) -> Result<AccessSessionList, WebError> {
+        self.audit_sessions_of(session, filter).await
+    }
+
     async fn recording(
         &self,
         session: &SessionRecord,

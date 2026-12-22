@@ -1,0 +1,15 @@
+Package: ostena
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Ostena project <maintainers@ostena.invalid>
+Installed-Size: @SIZE@
+Replaces: ostena-agent (<< @VERSION@)
+Breaks: ostena-agent (<< @VERSION@)
+Section: admin
+Priority: optional
+Homepage: https://github.com/Phdhebde/Ostena
+Description: Ostena administration bastion, binary
+ The static ostena binary of the Ostena administration bastion (PAM),
+ shared by its roles: the core (package ostena-core) and the gateway agent
+ (package ostena-agent). It is also the administrator's client
+ (ostena login). This package starts nothing.

@@ -67,11 +67,30 @@ cargo build -p ostena-frame -p ostena-web-client --target wasm32-unknown-unknown
 
 Livrables signés ([ADR-0017](docs/adr/0017-signature-des-livrables.md)) : `ostena release sign` et `ostena release verify`. En CI, le job `release-sign` signe les binaires et les SBOM avec une clé de test tirée pour l'exécution (artefact `ostena-test-signed`).
 
-Le seul contrôle requis pour fusionner dans `dev` et `main` est `ci-ok` : il réussit quand tous les jobs ont réussi, ou ont été sautés parce que la PR ne touche que la documentation (`docs/`, `*.md`, `LICENSE`).
+### Intégration continue
+
+La suite complète tourne **une seule fois par contenu, sur `dev`** (`.github/ci-plan.sh` choisit les jobs, `tests/ci/plan.sh` le teste) :
+
+| Événement | Jobs |
+|---|---|
+| PR vers `dev` | contrôles rapides, et tests des parties modifiées ; rien d'autre que les contrôles pour la documentation |
+| Fusion dans `dev` | tout, un passage à la fois ; les fusions arrivées entre-temps sont testées ensemble par le passage suivant |
+| PR de `dev` vers `main` | rien de plus si `dev` est vert sur exactement ce contenu ; sinon tout |
+| Fusion dans `main` | construction et publication des images, dans la même condition ; sinon tout |
+| PR d'une autre branche vers `main` | tout |
+| Chaque nuit, chaque semaine | fuzzing long, laboratoire, suite complète sur `main` |
+
+- Une régression peut donc n'apparaître qu'après la fusion dans `dev`. **Si `dev` est rouge, on corrige ou on annule la PR en cause avant toute autre fusion.**
+- Le compte fait tourner 20 jobs à la fois : pas plus de 2 ou 3 PR en CI en même temps, et des poussées regroupées.
+- Pour lancer la suite complète sur une branche avant sa fusion : lancement manuel du workflow `CI` (il lance aussi les jobs du laboratoire).
+- Exception à la documentation : `docs/guide-installation.md` est exécuté tel quel par le job `all-in-one` (ADR-0032) ; une PR qui le modifie lance ce job.
+- Un nouveau job s'ajoute à la liste `ALL` de `.github/ci-plan.sh`, à la règle des fichiers qui le concernent et aux `needs` de `ci-ok` ; le test refuse un oubli.
+
+Le contrôle à exiger pour fusionner dans `dev` et `main` est `ci-ok` : il réussit quand tous les jobs prévus ont réussi.
 
 Outils : `cargo install --locked cargo-deny cargo-cyclonedx cargo-fuzz`.
 
-Fuzzing : le dossier `fuzz/` est hors du workspace et utilise le nightly épinglé dans `fuzz/rust-toolchain.toml`. libFuzzer ne fonctionne de façon fiable que sous Linux. Tout fichier gardé dans `fuzz/corpus/` est rejoué par `cargo test` sur la toolchain stable. En CI, chaque cible tourne 30 s sur chaque PR (toutes dans un même job) et 1 h chaque nuit (workflow `fuzz-nightly.yml`, plantages publiés en artefact). Une nouvelle cible s'ajoute à `FUZZ_TARGETS` dans xtask et aux deux matrices ; un test de xtask vérifie qu'elles concordent.
+Fuzzing : le dossier `fuzz/` est hors du workspace et utilise le nightly épinglé dans `fuzz/rust-toolchain.toml`. libFuzzer ne fonctionne de façon fiable que sous Linux. Tout fichier gardé dans `fuzz/corpus/` est rejoué par `cargo test` sur la toolchain stable. En CI, chaque cible tourne 30 s à chaque passage de `dev`, et sur les PR qui touchent `fuzz/` (en deux moitiés, job `fuzz-smoke`) et 1 h chaque nuit (workflow `fuzz-nightly.yml`, quatre cibles par machine, plantages publiés en artefact). Une nouvelle cible s'ajoute à `FUZZ_TARGETS` dans xtask : les deux workflows la prennent sans autre changement ; un test de xtask signale quand le passage de nuit a besoin d'un job de plus.
 
 ## Construction hors ligne
 
