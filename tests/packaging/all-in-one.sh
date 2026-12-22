@@ -42,21 +42,18 @@ cleanup() {
             echo "::endgroup::"
         done
         if docker exec "$NODE" test -f /etc/ostena/credentials/server.key.cred; then
-            # How systemd hands a credential to a service user here.
+            # Which setting of the unit keeps a credential from the service.
             echo "::group::credentials diagnostics"
-            docker exec "$NODE" systemd-run --quiet --unit=aio-cred-probe -p User=ostena_core \
-                -p LoadCredentialEncrypted=server.key:/etc/ostena/credentials/server.key.cred sleep 60 || true
-            sleep 2
-            docker exec "$NODE" sh -c '
-                systemctl status aio-cred-probe --no-pager | head -5
-                ls -la /run/credentials /run/credentials/aio-cred-probe.service
-                stat /run/credentials/aio-cred-probe.service /run/credentials/aio-cred-probe.service/server.key
-                grep credentials /proc/self/mountinfo
-                pid=$(systemctl show -p MainPID --value aio-cred-probe)
-                grep credentials /proc/$pid/mountinfo
-                ls -la /proc/$pid/root/run/credentials/aio-cred-probe.service
-                id ostena_core
-                systemd --version | head -1' 2>&1 || true
+            for props in "" "-p ProtectSystem=strict" "-p PrivateDevices=yes" "-p UMask=0077" \
+                "-p CapabilityBoundingSet=CAP_LINUX_IMMUTABLE -p AmbientCapabilities=CAP_LINUX_IMMUTABLE" \
+                "-p NoNewPrivileges=yes" "-p ProtectProc=invisible -p ProcSubset=pid" "-p PrivateIPC=yes -p RemoveIPC=yes" \
+                "-p KeyringMode=private" "-p StateDirectory=ostena-core"; do
+                echo "--- $props"
+                # shellcheck disable=SC2086
+                docker exec "$NODE" systemd-run --quiet --wait --pipe -p User=ostena_core $props \
+                    -p LoadCredentialEncrypted=server.key:/etc/ostena/credentials/server.key.cred \
+                    sh -c 'ls -la "$CREDENTIALS_DIRECTORY"; head -c1 "$CREDENTIALS_DIRECTORY/server.key" >/dev/null && echo readable' 2>&1 || true
+            done
             docker exec "$NODE" sh -c 'mount | grep -E " /run( |/)"; ls -la /run/credentials' || true
             echo "::endgroup::"
         fi
