@@ -30,7 +30,9 @@ docker pull -q "$IMAGE" >/dev/null
 digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
 snapshot=$(date -u +%Y%m%dT%H%M%SZ)
 
-docker run --rm -i -v "$work:/work:ro" -e PACKAGES="$PACKAGES" "$digest" bash -s >"$work/uris" <<'IN'
+# The script runs from a file: apt-get would read a script given on its
+# standard input.
+cat >"$work/inner.sh" <<'IN'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 cp /work/pgdg.asc /usr/share/keyrings/pgdg.asc
@@ -61,6 +63,7 @@ for p in $real; do
         END { print v, f, s, h }'
 done
 IN
+docker run --rm -v "$work:/work:ro" -e PACKAGES="$PACKAGES" "$digest" bash /work/inner.sh </dev/null >"$work/uris"
 
 {
     echo "# Paquets Debian 12 et PostgreSQL (PGDG) du bundle hors ligne (ADR-0032)."
