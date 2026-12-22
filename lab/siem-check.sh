@@ -23,7 +23,8 @@
 #      of the copy altered must be refused (AUD-E025, AUD-E024).
 #
 # Report (JSON) in packaging/docker/run/siem-report.json. Reused by the M3
-# demonstration (lab/demo-m3.sh).
+# demonstration (lab/demo-m3.sh), which names its own installation in the
+# file OSTENA_SIEM_HOOKS.
 #
 # Exit codes: 0 proved, 1 not proved (or the tampered copy accepted),
 # 2 usage.
@@ -48,12 +49,21 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[ -e "$run/siem.enabled" ] || die "laboratoire sans SIEM : OSTENA_LAB_SIEM=1 packaging/docker/lab.sh init"
+hooks="${OSTENA_SIEM_HOOKS:-}"
+[ -n "$hooks" ] || [ -e "$run/siem.enabled" ] || die "laboratoire sans SIEM : OSTENA_LAB_SIEM=1 packaging/docker/lab.sh init"
+# The state volume of the core, and the report.
+state=/var/lib/ostena
+report_file="$run/siem-report.json"
 core() { "${compose[@]}" exec -T core ostena "$@"; }
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 chmod 755 "$tmp"
 check() { "${compose[@]}" --profile siem run --rm --no-deps -T -v "$tmp:/check:ro" siem-check "$@"; }
+collector() { "${compose[@]}" --profile siem ps -q siem | head -n 1; }
+# Another installation than the container laboratory (lab/demo-m3.sh): the
+# file redefines state, report_file, core, check and collector.
+# shellcheck source=/dev/null
+[ -z "$hooks" ] || . "$hooks"
 
 if [ "$activity" = 1 ]; then
   echo "== Activité : événements d'audit"
@@ -68,13 +78,13 @@ fi
 export_chain() {
   local name
   name="siem-check-$(date +%s%N).ostaudit"
-  core core audit export --out "/var/lib/ostena/$name" > /dev/null
-  echo "/var/lib/ostena/$name"
+  core core audit export --out "$state/$name" > /dev/null
+  echo "$state/$name"
 }
 # What the collector received up to now, frozen as $tmp/received.syslog.
 copy_received() {
   local ctr
-  ctr="$("${compose[@]}" --profile siem ps -q siem | head -n 1)"
+  ctr="$(collector)"
   [ -n "$ctr" ] || die "conteneur siem introuvable"
   docker cp -q "$ctr:/var/lib/siem/received.syslog" "$tmp/received.syslog" || return 1
   chmod 644 "$tmp/received.syslog"
@@ -114,13 +124,13 @@ while :; do
     break
   fi
   if [ "$SECONDS" -ge "$deadline" ]; then
-    printf '%s\n' "$report" > "$run/siem-report.json"
+    printf '%s\n' "$report" > "$report_file"
     [ -z "$export" ] || verify "$export" "$received" || true
     die "non prouvé en ${timeout} s (code $code, dernière tête reçue : ${covered:-aucune})"
   fi
   sleep 5
 done
-printf '%s\n' "$report" > "$run/siem-report.json"
+printf '%s\n' "$report" > "$report_file"
 echo "== Copie du collecteur"
 verify "$export" "$received"
 
