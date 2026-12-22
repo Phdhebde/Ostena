@@ -93,6 +93,23 @@ test("catalogue : lancement en deux clics, puis mes sessions", async ({ page }, 
     })
     .toMatch(/Fermée le .* : terminée.*Scellé/);
   await axe(page);
+
+  // The transcript, replayed in a terminal that only shows (ADR-0016):
+  // the output of the command typed above, then the end of the replay.
+  await session.getByRole("button", { name: `Rejouer la session ${account}@${resource}` }).click();
+  await expect(page.getByRole("heading", { name: /Rejeu/ })).toBeVisible();
+  const replayed = page.getByRole("region", { name: `Terminal enregistré de la session ${account}@${resource}` });
+  await expect(replayed).toBeVisible();
+  await page.getByLabel("Vitesse").selectOption("8");
+  await expect.poll(async () => (await replayed.locator(".xterm-rows").textContent()) ?? "").toContain("catalogue-42");
+  await expect(page.getByText("Fin de l'enregistrement.")).toBeVisible({ timeout: 30_000 });
+  // The replay terminal takes no input.
+  await replayed.click();
+  await page.keyboard.type("rien");
+  await expect(replayed.locator(".xterm-rows")).not.toContainText("rien");
+  await axe(page);
+  await page.getByRole("button", { name: "Retour aux sessions" }).click();
+  await expect(page.getByRole("heading", { name: "Mes sessions" })).toBeVisible();
   await page.getByLabel("Thème").selectOption("system");
   await clean(page);
 });

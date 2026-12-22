@@ -512,7 +512,7 @@
     {:else if shown === "approvals"}
       <ApprovalsView {session} onFailure={failed} onChange={() => void poll()} />
     {:else if shown === "sessions"}
-      <SessionsView onFailure={failed} />
+      <SessionsView {screenReader} onFailure={failed} />
     {:else if shown === "device"}
       <DeviceView onFailure={failed} />
     {:else if shown === "keys"}

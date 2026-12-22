@@ -1,20 +1,23 @@
 <script lang="ts">
   // The sessions of the user (ADR-0020, PR 16): native and portal, with
   // their end and the state of their recording. A sealed RDP or VNC
-  // recording is replayed here (ADR-0023, ADR-0029), the journal of a web
-  // application read (ADR-0030); the replay of SSH transcripts comes later.
+  // recording is replayed here (ADR-0023, ADR-0029), an SSH transcript
+  // replayed in a terminal (ADR-0016), the journal of a web application
+  // read (ADR-0030).
   import { onMount, tick } from "svelte";
   import { accessSessions } from "./api";
   import JournalView from "./JournalView.svelte";
   import ReplayView from "./ReplayView.svelte";
+  import TranscriptView from "./TranscriptView.svelte";
   import type { AccessSession } from "./api";
   import { formatDate, refusalMessage, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
 
   interface Props {
+    screenReader?: boolean;
     onFailure: (e: unknown) => string | null;
   }
-  let { onFailure }: Props = $props();
+  let { screenReader = false, onFailure }: Props = $props();
 
   let sessions = $state<AccessSession[] | null>(null);
   let loading = $state(false);
@@ -36,12 +39,10 @@
 
   onMount(load);
 
-  /** Whether the portal replays the recording of `s`: RDP or VNC, sealed. */
+  /** Whether the portal replays the recording of `s`: sealed, complete or
+   *  not (every protocol has its player). */
   function replayable(s: AccessSession): boolean {
-    return (
-      (s.protocol === "rdp" || s.protocol === "vnc" || s.protocol === "web") &&
-      (s.recording === "sealed" || s.recording === "incomplete")
-    );
+    return s.recording === "sealed" || s.recording === "incomplete";
   }
 
   function replay(s: AccessSession) {
@@ -67,6 +68,8 @@
 
 {#if replaying !== null && replaying.protocol === "web"}
   <JournalView session={replaying} onLeave={leaveReplay} {onFailure} />
+{:else if replaying !== null && replaying.protocol === "ssh"}
+  <TranscriptView session={replaying} {screenReader} onLeave={leaveReplay} {onFailure} />
 {:else if replaying !== null}
   <ReplayView session={replaying} onLeave={leaveReplay} {onFailure} />
 {:else}
@@ -117,8 +120,6 @@
                     >
                       {t(s.protocol === "web" ? "sessions.journalAction" : "sessions.replayAction")}
                     </button>
-                  {:else if s.recording !== null && s.protocol === "ssh"}
-                    <span class="muted">{t("sessions.replaySoon")}</span>
                   {:else}
                     <span class="muted">{t("sessions.replayNone")}</span>
                   {/if}

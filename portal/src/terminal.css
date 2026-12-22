@@ -57,3 +57,26 @@
 .terminal-screen .xterm {
   height: 100%;
 }
+
+/* The replay of a transcript: the terminal keeps the recorded size, the
+   screen scrolls if it is larger than the page. */
+.transcript-screen {
+  height: auto;
+  max-height: 80vh;
+  overflow: auto;
+}
+
+.transcript-screen[hidden] {
+  display: none;
+}
+
+.transcript-screen .xterm {
+  height: auto;
+}
+
+.transcript-markers {
+  max-height: 16rem;
+  overflow: auto;
+  margin: 0;
+  padding-left: 1.5rem;
+}
