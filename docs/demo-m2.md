@@ -278,7 +278,7 @@ Tous décrits et confinés dans l'[ADR-0009](adr/0009-choix-cryptographiques.md)
 ### Limites connues
 
 - **Rejeu SSH dans le portail** : non livré, après M2 ; seuls les enregistrements RDP se rejouent dans le portail (les transcripts SSH se vérifient par `ostena audit verify`).
-- **Enregistrements de plus de 256 Mio** : refusés par le lecteur du portail (`WEB-E012`), après M2.
+- **Enregistrements de plus de 256 Mio** : refusés par le lecteur du portail (`WEB-E012`), après M2 (levé au jalon M3, PR 14b : lecture par fenêtres).
 - **`mswsock.dll`** : l'agent SSH seul la charge sous Windows sans lien, contrairement à la référence ; la cause n'est pas trouvée (point ouvert de l'ADR-0019 § 12).
 - **Fermeture d'une session Windows laissée** : jusqu'à 10,4 s mesurées sur Windows Server 2022 avant la connexion (section 2.4).
 - **Laboratoire jamais exécuté avec le code de `dev`** : `lab-agent`, `identities-lab.yml` et le test de l'agent RDP attendent un passage sur la branche par défaut ou un déclenchement manuel.
