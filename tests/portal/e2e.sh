@@ -251,10 +251,10 @@ for project in chromium firefox; do
   # of the inventory; 13: security keys; 14: RDP desktop; 15 and 16: access
   # request and its approver; 17: VNC desktop; 18: web application; 19:
   # auditor who replays the session of another user; 20: administrator who
-  # names a destination
+  # names a destination; 21: grant for the native RDP client
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
   # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts).
-  for slot in $(seq 1 20); do
+  for slot in $(seq 1 21); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -402,8 +402,10 @@ EOF
     --rdp-name win-e2e.e2e.test > /dev/null
   core account add --resource win-e2e 'E2E\adm' > /dev/null
   for project in chromium firefox; do
-    core rule create --user "e2e-$project-14" --account 'E2E\adm@win-e2e' --protocol rdp \
-      --days 1 --max-session-mins 30 > /dev/null
+    for slot in 14 21; do
+      core rule create --user "e2e-$project-$slot" --account 'E2E\adm@win-e2e' --protocol rdp \
+        --days 1 --max-session-mins 30 > /dev/null
+    done
   done
   # A window closed now (an hour, six hours from now, UTC): the access is
   # listed, refused, and asked for (approval.spec.ts).

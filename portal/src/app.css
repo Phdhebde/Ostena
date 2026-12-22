@@ -1551,6 +1551,14 @@ dialog::backdrop {
   background: var(--sand);
 }
 
+h4:has(+ .notice-box) {
+  margin-bottom: 0;
+}
+
+.notice-box + .actions {
+  margin-top: 0.75rem;
+}
+
 .native-grant {
   display: flex;
   flex-direction: column;
