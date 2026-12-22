@@ -1276,8 +1276,20 @@ jobs:
           dc exec -T core ostena core user role-grant alice admin
           dc exec -T core ostena core user list
           # The portal, over hybrid post-quantum TLS, in a browser.
-          timeout 60 google-chrome --headless=new --no-sandbox --ignore-certificate-errors \
-            --virtual-time-budget=5000 --dump-dom https://localhost:8446/ > "$RUNNER_TEMP/portal.html"
+          # Chrome drops a page being loaded when an interface appears or gets
+          # its address (ERR_NETWORK_CHANGED), as those of the containers just
+          # started do: that error alone is worth another load.
+          for try in 1 2 3 4 5; do
+            code=0
+            timeout 60 google-chrome --headless=new --no-sandbox --ignore-certificate-errors \
+              --virtual-time-budget=5000 --dump-dom https://localhost:8446/ \
+              > "$RUNNER_TEMP/portal.html" 2> "$RUNNER_TEMP/chrome.log" || code=$?
+            grep -q 'net::ERR_NETWORK_CHANGED' "$RUNNER_TEMP/chrome.log" || break
+            echo "page interrupted by a change of the network (load $try)"
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/chrome.log"
+          [ "$code" -eq 0 ]
           grep -q 'id="totp"' "$RUNNER_TEMP/portal.html"
           # Without CAP_LINUX_IMMUTABLE, the core refuses to start (REC-E006).
           code=0

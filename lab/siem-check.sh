@@ -12,10 +12,13 @@
 #      to prove;
 #   2. notes the tip of the chain, then waits until the collector has
 #      received a signed head covering it;
-#   3. exports the chain (ostena core audit export) and runs
-#      ostena audit verify-siem on what the collector received, with the
-#      public key of the audit and the key of the pseudonyms, in a container
-#      without network;
+#   3. copies what the collector received, then exports the chain (ostena
+#      core audit export) and runs ostena audit verify-siem on the copy, with
+#      the public key of the audit and the key of the pseudonyms, in a
+#      container without network. In this order: each export writes its own
+#      event (audit.exported) after the records it holds, and the collector
+#      gets it at once; read after the export, the file of the collector is
+#      ahead of it;
 #   4. with --tamper, also proves the verification is not blind: one event
 #      of the copy altered must be refused (AUD-E025, AUD-E024).
 #
@@ -47,7 +50,10 @@ done
 
 [ -e "$run/siem.enabled" ] || die "laboratoire sans SIEM : OSTENA_LAB_SIEM=1 packaging/docker/lab.sh init"
 core() { "${compose[@]}" exec -T core ostena "$@"; }
-check() { "${compose[@]}" --profile siem run --rm --no-deps -T siem-check "$@"; }
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+chmod 755 "$tmp"
+check() { "${compose[@]}" --profile siem run --rm --no-deps -T -v "$tmp:/check:ro" siem-check "$@"; }
 
 if [ "$activity" = 1 ]; then
   echo "== Activité : événements d'audit"
@@ -65,9 +71,17 @@ export_chain() {
   core core audit export --out "/var/lib/ostena/$name" > /dev/null
   echo "/var/lib/ostena/$name"
 }
+# What the collector received up to now, frozen as $tmp/received.syslog.
+copy_received() {
+  local ctr
+  ctr="$("${compose[@]}" --profile siem ps -q siem | head -n 1)"
+  [ -n "$ctr" ] || die "conteneur siem introuvable"
+  docker cp -q "$ctr:/var/lib/siem/received.syslog" "$tmp/received.syslog" || return 1
+  chmod 644 "$tmp/received.syslog"
+}
 verify() {
   local export="$1" received="$2"; shift 2
-  check audit verify-siem --received "$received" --export "$export" \
+  check audit verify-siem --received "/check/$received" --export "$export" \
     --key /var/lib/ceremony/audit.pub \
     --pseudonym-key /etc/ostena/keys/siem-pseudonym.key "$@"
 }
@@ -81,22 +95,27 @@ tip="$(check audit verify "$first" --key /var/lib/ceremony/audit.pub --json | fi
 [ -n "$tip" ] || die "export illisible"
 echo "dernier enregistrement : n° $tip ; attente d'une tête qui le couvre chez le collecteur"
 
-received=/var/lib/siem/received.syslog
+received=received.syslog
+export=
+report=
 deadline=$((SECONDS + timeout))
 code=1
 while :; do
-  export="$(export_chain)"
-  set +e
-  report="$(verify "$export" "$received" --json)"
-  code=$?
-  set -e
+  # The file of the collector exists once it has received something.
+  if copy_received; then
+    export="$(export_chain)"
+    set +e
+    report="$(verify "$export" "$received" --json)"
+    code=$?
+    set -e
+  fi
   covered="$(printf '%s' "$report" | field covered_seq)"
   if [ "$code" -eq 0 ] && [ -n "$covered" ] && [ "$covered" -ge "$tip" ]; then
     break
   fi
   if [ "$SECONDS" -ge "$deadline" ]; then
     printf '%s\n' "$report" > "$run/siem-report.json"
-    verify "$export" "$received" || true
+    [ -z "$export" ] || verify "$export" "$received" || true
     die "non prouvé en ${timeout} s (code $code, dernière tête reçue : ${covered:-aucune})"
   fi
   sleep 5
@@ -107,19 +126,12 @@ verify "$export" "$received"
 
 if [ "$tamper" = 1 ]; then
   echo "== Copie altérée : un événement modifié doit être refusé"
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
-  ctr="$("${compose[@]}" --profile siem ps -q siem | head -n 1)"
-  [ -n "$ctr" ] || die "conteneur siem introuvable"
-  docker cp -q "$ctr:$received" "$tmp/received.syslog"
+  cp "$tmp/received.syslog" "$tmp/altered.syslog"
   # Same length (the frame stays valid): the first success becomes a failure.
-  sed -i '0,/"status":"Success"/s//"status":"Failure"/' "$tmp/received.syslog"
-  chmod 755 "$tmp"
-  chmod 644 "$tmp/received.syslog"
+  sed -i '0,/"status":"Success"/s//"status":"Failure"/' "$tmp/altered.syslog"
+  chmod 644 "$tmp/altered.syslog"
   set +e
-  out="$("${compose[@]}" --profile siem run --rm --no-deps -T -v "$tmp:/check:ro" siem-check \
-    audit verify-siem --received /check/received.syslog --export "$export" \
-    --key /var/lib/ceremony/audit.pub --pseudonym-key /etc/ostena/keys/siem-pseudonym.key)"
+  out="$(verify "$export" altered.syslog)"
   bad=$?
   set -e
   printf '%s\n' "$out" | grep -E 'AUD-E02[45]|Résultat' || true
