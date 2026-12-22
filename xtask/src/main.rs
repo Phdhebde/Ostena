@@ -42,8 +42,9 @@ Tasks:
   bench-ssh      Run the SSH latency benches (agent relay, tunnel), write
                  target/bench/ssh-latency.jsonl and .md, and append the summary
                  to $GITHUB_STEP_SUMMARY if set; displayed only, not a gate
-  fuzz [SECS] [TARGET...]
-                 Run fuzz targets, each for SECS (default 60, all targets)
+  fuzz [SECS] [--shard I/N | TARGET...]
+                 Run fuzz targets, each for SECS (default 60, all targets);
+                 --shard runs the part I of N of the whole list
   check-release [BINARY]
                  Fail if a test-only feature is in the release build of ostena-cli,
                  if the SSH server is not linked, or if BINARY contains the test
@@ -1247,6 +1248,27 @@ const FUZZ_TARGETS: [&str; 42] = [
     "webauthn_cbor",
 ];
 
+/// The part `shard` (`I/N`, from 1) of the fuzz targets: one target out of
+/// N, so that the parts together run each target exactly once.
+fn fuzz_shard(shard: &str) -> Result<Vec<&'static str>> {
+    let (index, count) = shard
+        .split_once('/')
+        .and_then(|(i, n)| Some((i.parse::<usize>().ok()?, n.parse::<usize>().ok()?)))
+        .filter(|(i, n)| (1..=*n).contains(i) && *n <= FUZZ_TARGETS.len())
+        .ok_or_else(|| {
+            format!(
+                "--shard takes I/N, with I from 1 to N and N at most {}, not {shard}",
+                FUZZ_TARGETS.len()
+            )
+        })?;
+    Ok(FUZZ_TARGETS
+        .iter()
+        .copied()
+        .skip(index - 1)
+        .step_by(count)
+        .collect())
+}
+
 /// Runs each fuzz target (all by default) for `SECS` seconds with the nightly
 /// pinned in `fuzz/rust-toolchain.toml`. libFuzzer is only reliable on Linux
 /// (the CI runs it there).
@@ -1255,10 +1277,10 @@ fn fuzz(args: &[String]) -> Result<()> {
         .first()
         .map_or(Ok(60), |s| s.parse())
         .map_err(|_| "fuzz duration must be a number of seconds")?;
-    let targets: Vec<&str> = if args.len() > 1 {
-        args[1..].iter().map(String::as_str).collect()
-    } else {
-        FUZZ_TARGETS.to_vec()
+    let targets: Vec<&str> = match args.get(1..).unwrap_or_default() {
+        [] => FUZZ_TARGETS.to_vec(),
+        [flag, shard] if flag == "--shard" => fuzz_shard(shard)?,
+        named => named.iter().map(String::as_str).collect(),
     };
     if let Some(unknown) = targets.iter().find(|t| !FUZZ_TARGETS.contains(t)) {
         return Err(format!(
@@ -1381,33 +1403,64 @@ mod tests {
         assert_eq!(resident_bytes_of(r#"{"resident_bytes":null}"#), None);
     }
 
+    /// The shards `shard: [1, 2, ...]` of a workflow, checked against the
+    /// `--shard` of its command.
+    fn workflow_shards(file: &str, seconds: &str) -> usize {
+        let path = workspace_root()
+            .unwrap()
+            .join(".github/workflows")
+            .join(file);
+        let text = fs::read_to_string(path).unwrap();
+        let lines = || text.lines().map(str::trim);
+        let shards: Vec<usize> = lines()
+            .find_map(|l| l.strip_prefix("shard: [")?.strip_suffix(']'))
+            .unwrap_or_else(|| panic!("no shard matrix in {file}"))
+            .split(',')
+            .map(|n| n.trim().parse().unwrap())
+            .collect();
+        let count = shards.len();
+        assert_eq!(shards, (1..=count).collect::<Vec<_>>(), "{file}");
+        let command =
+            format!("- run: cargo xtask fuzz {seconds} --shard ${{{{ matrix.shard }}}}/{count}");
+        assert!(lines().any(|l| l == command), "{file} must run `{command}`");
+        count
+    }
+
     #[test]
     fn ci_runs_every_fuzz_target() {
-        let workflows = workspace_root().unwrap().join(".github/workflows");
-        let text = fs::read_to_string(workflows.join("fuzz-nightly.yml")).unwrap();
-        let line = text
-            .lines()
-            .map(str::trim)
-            .find_map(|l| l.strip_prefix("target: ["))
-            .expect("no fuzz matrix in fuzz-nightly.yml");
-        let mut listed: Vec<&str> = line
-            .trim_end_matches(']')
-            .split(',')
-            .map(str::trim)
-            .collect();
-        let mut expected = FUZZ_TARGETS.to_vec();
-        listed.sort_unstable();
-        expected.sort_unstable();
-        assert_eq!(
-            listed, expected,
-            "fuzz-nightly.yml is out of sync with FUZZ_TARGETS"
-        );
         // The smoke run names no target, so it runs all of them.
-        let ci = fs::read_to_string(workflows.join("ci.yml")).unwrap();
+        let ci = workspace_root().unwrap().join(".github/workflows/ci.yml");
+        let ci = fs::read_to_string(ci).unwrap();
         assert!(
             ci.lines().any(|l| l.trim() == "- run: cargo xtask fuzz 30"),
             "ci.yml must run `cargo xtask fuzz 30` without a target list"
         );
+        // A runner has 4 cores: at most 4 targets in a nightly job, or it
+        // would last two hours and hit its time limit.
+        let nightly = workflow_shards("fuzz-nightly.yml", "\"$SECONDS_PER_TARGET\"");
+        for i in 1..=nightly {
+            let targets = fuzz_shard(&format!("{i}/{nightly}")).unwrap();
+            assert!(
+                targets.len() <= 4,
+                "add a shard to fuzz-nightly.yml: {targets:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fuzz_shards_cover_each_target_once() {
+        for count in [1, 2, 16, FUZZ_TARGETS.len()] {
+            let mut run: Vec<&str> = (1..=count)
+                .flat_map(|i| fuzz_shard(&format!("{i}/{count}")).unwrap())
+                .collect();
+            let mut expected = FUZZ_TARGETS.to_vec();
+            run.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(run, expected, "{count} shards");
+        }
+        for bad in ["", "1", "0/2", "3/2", "1/0", "a/2", "1/1000"] {
+            assert!(fuzz_shard(bad).is_err(), "{bad}");
+        }
     }
 
     /// The campaign of the M2 exit criterion 5 covers ostena-frame, SSH and
