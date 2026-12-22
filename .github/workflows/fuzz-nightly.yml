@@ -1,8 +1,11 @@
 name: Fuzz (nightly)
 
-# Each fuzz target in parallel, one hour each, every night; crashes are
-# published as artifacts. Keep the list in sync with FUZZ_TARGETS in xtask
-# (checked by its tests). A manual run can choose the duration.
+# Every fuzz target (FUZZ_TARGETS in xtask), one hour each, every night;
+# crashes are published as artifacts. A manual run can choose the duration.
+#
+# A job runs 4 targets side by side, one per core of the runner, and 8 jobs
+# run at once: the account has 20, and the pull requests need the others. The
+# tests of xtask check that the shards cover every target, 4 at most each.
 on:
   schedule:
     - cron: "17 1 * * *"
@@ -29,8 +32,9 @@ jobs:
     if: github.repository == 'Phdhebde/Ostena'
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
-        target: [grant_decode, login_messages, web_messages, scope_target, scope_policy, frame_decode, frame_reassembly, tunnel_control_decode, tunnel_mux_decode, ssh_precheck, ssh_certificate, ssh_login, ssh_sftp, audit_decode, audit_verify, release_manifest, recorder_decode, recorder_cast, recorder_graphics, recorder_web, recording_open, rdp_x224, rdp_mcs_gcc, rdp_tsrequest, rdp_license, rdp_session, rdp_smb_negotiate, rdp_egfx, rdp_drdynvc, rdp_cliprdr, rdp_server_x224, rdp_server_mcs, rdp_server_credssp, rdp_server_relay, rdp_server_rdpdr, rdp_server_cliprdr, web_rdp_bitmap, web_rdp_egfx, ldap_message, ldap_filter, kerberos_token, kerberos_keytab, radius_packet, ws_frame, tsp_response, syslog_frame, oidc_jws, oidc_jwks, saml_xml, webauthn_cbor, webproxy_url, webproxy_headers, webproxy_cookie, rfb_handshake, rfb_server_messages, rfb_zrle, rfb_tight, rfb_native_client, tsgu_http, tsgu_packets, tsgu_websocket]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     runs-on: ubuntu-24.04
     timeout-minutes: 80
     steps:
@@ -51,7 +55,7 @@ jobs:
           workspaces: |
             . -> target
             fuzz -> target
-      - run: cargo xtask fuzz "$SECONDS_PER_TARGET" ${{ matrix.target }}
+      - run: cargo xtask fuzz "$SECONDS_PER_TARGET" --shard ${{ matrix.shard }}/16
         env:
           SECONDS_PER_TARGET: ${{ inputs.seconds || '3600' }}
       # Crash inputs (crash-*, leak-*, timeout-*, oom-*), to reproduce with
@@ -59,7 +63,7 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-crashes-${{ matrix.target }}
+          name: fuzz-crashes-${{ matrix.shard }}
           path: fuzz/artifacts/
           if-no-files-found: ignore
           retention-days: 90

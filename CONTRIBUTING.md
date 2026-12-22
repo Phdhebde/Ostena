@@ -71,7 +71,7 @@ Le seul contrôle requis pour fusionner dans `dev` et `main` est `ci-ok` : il r�
 
 Outils : `cargo install --locked cargo-deny cargo-cyclonedx cargo-fuzz`.
 
-Fuzzing : le dossier `fuzz/` est hors du workspace et utilise le nightly épinglé dans `fuzz/rust-toolchain.toml`. libFuzzer ne fonctionne de façon fiable que sous Linux. Tout fichier gardé dans `fuzz/corpus/` est rejoué par `cargo test` sur la toolchain stable. En CI, chaque cible tourne 30 s sur chaque PR (toutes dans un même job) et 1 h chaque nuit (workflow `fuzz-nightly.yml`, plantages publiés en artefact). Une nouvelle cible s'ajoute à `FUZZ_TARGETS` dans xtask et aux deux matrices ; un test de xtask vérifie qu'elles concordent.
+Fuzzing : le dossier `fuzz/` est hors du workspace et utilise le nightly épinglé dans `fuzz/rust-toolchain.toml`. libFuzzer ne fonctionne de façon fiable que sous Linux. Tout fichier gardé dans `fuzz/corpus/` est rejoué par `cargo test` sur la toolchain stable. En CI, chaque cible tourne 30 s sur chaque PR (en deux moitiés, job `fuzz-smoke`) et 1 h chaque nuit (workflow `fuzz-nightly.yml`, quatre cibles par machine, plantages publiés en artefact). Une nouvelle cible s'ajoute à `FUZZ_TARGETS` dans xtask : les deux workflows la prennent sans autre changement ; un test de xtask signale quand le passage de nuit a besoin d'un job de plus.
 
 ## Construction hors ligne
 
