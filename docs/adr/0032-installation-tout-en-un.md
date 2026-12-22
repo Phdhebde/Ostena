@@ -66,7 +66,7 @@ Sur le nœud, le bundle est un dépôt `file:` marqué `[trusted=yes]` : il n'a 
 
 `docs/guide-installation.md` est écrit pour l'exploitant, en blocs à copier. Chaque bloc porte un marqueur invisible `<!-- aio: <machine> <étape> -->` (nœud, poste de cérémonie, cible, poste d'administrateur), chaque transfert de fichier `<!-- aio-copy: … -->`. Le job CI `all-in-one` (`tests/packaging/all-in-one.sh`) :
 
-- prépare trois conteneurs Debian 12 sur un réseau Docker **interne** (aucune route vers l'extérieur) : le nœud a systemd en PID 1, aucune source APT, et la CI vérifie qu'il ne joint rien au-dehors ;
+- prépare trois conteneurs Debian 12 sur un réseau Docker **interne** (aucune route vers l'extérieur) : le nœud a systemd en PID 1, aucune source APT, et la CI vérifie qu'il ne joint rien au-dehors ; son `/` est rendu partagé (`mount --make-rshared /`) avant le démarrage de systemd, comme systemd le fait lui-même sur une machine : sans cela, les credentials montés par systemd n'atteignent pas le service ;
 - exécute les blocs **tels qu'ils sont écrits**, dans l'ordre, et fournit les saisies (parts de la racine, empreinte, mot de passe, codes TOTP) sur l'entrée standard ; les blocs lisent leurs saisies par `read`, sans écho pour les secrets, ce qui sert aussi l'exploitant ;
 - chronomètre chaque étape et **échoue au-delà de 30 minutes** au total ;
 - vérifie qu'une session `ssh compte@ressource@bastion` passe par l'agent du nœud jusqu'à la cible, que `transcript.sealed` est au journal du core, que PostgreSQL n'écoute sur aucun port TCP et que les trois services sont actifs.
