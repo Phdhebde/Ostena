@@ -110,12 +110,12 @@ La matrice demandée par l'[ADR-0028](adr/0028-rdp-natif-et-rd-gateway.md), sect
 | Connexion gardée ouverte puis fermée par l'équipement : page incomplète (`WPX-E008`) | scripts manquants dans la console OPNsense | `crates/ostena-webproxy/tests/proxy.rs::a_reused_connection_closed_by_the_application_is_replaced_once` |
 | Destination encore offerte sur la page d'accueil après la fin du droit | une ouverture vouée au refus | `portal/e2e/tests/approval.spec.ts` |
 | Demande « En attente » alors qu'elle est acceptée | la page ne se met pas à jour seule | `portal/e2e/tests/approval.spec.ts` |
+| Disposition du clavier annoncée à la cible toujours à 0 : touches fausses si celle de la cible diffère de celle du poste (corrigé après la démonstration, [ADR-0019](adr/0019-driver-rdp-et-passthrough-navigateur.md) section 14) | caractères faux dans le bureau Windows | `crates/ostena-rdp/tests/windows_target.rs::the_session_has_the_keyboard_layout_announced` |
 
 ### Laissés ouverts
 
 | Défaut ou limite | Effet |
 |---|---|
-| Disposition du clavier annoncée à la cible toujours à 0 (`crates/ostena-rdp/src/connect.rs`) | la cible prend sa disposition par défaut : touches fausses si elle diffère de celle du poste |
 | Client parti avant le bureau par la RD Gateway (mention d'information refusée, par exemple) | la session compte comme ouverte sans enregistrement : `ostena audit verify --transcripts` avertit (`AUD-W007`), puis donne une erreur (`AUD-E019`) une fois la durée de la session passée ; limite déjà écrite dans l'[ADR-0016](adr/0016-transcripts-des-sessions.md), atteinte ici par un geste ordinaire |
 | Taille du bureau fixée à l'ouverture | agrandir la fenêtre agrandit l'image, pas le bureau |
 | Formulaire de connexion à jeton changeant non rempli par le proxy | le mot de passe de l'équipement est connu de l'utilisateur |

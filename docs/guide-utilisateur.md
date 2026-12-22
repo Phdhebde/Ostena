@@ -79,6 +79,8 @@ Le copier-coller suit les habitudes du navigateur. Les transferts de fichiers, r
 
 Dans les deux cas, l'écran est enregistré, ni le clavier ni la souris.
 
+**Disposition du clavier (RDP)** : le portail annonce au serveur la disposition de votre clavier, pour que chaque touche donne son caractère. Il la reconnaît par le navigateur (Chrome, Edge) ou, à défaut, par sa langue. Si les caractères affichés ne sont pas ceux de vos touches, choisissez la vôtre dans votre compte, **Clavier des bureaux Windows**, puis ouvrez le bureau à nouveau. **Celle du serveur** n'annonce rien. Le choix reste dans ce navigateur.
+
 ### 2.6 Application web
 
 L'application s'ouvre dans un nouvel onglet. Si le navigateur le bloque, le portail affiche un lien **ouvrir l'application**, valable une minute et une seule fois.
@@ -177,6 +179,8 @@ La passerelle Windows peut écouter en RDP (port 3389, ou un autre port donné p
 2. Dans votre client RDP, connectez-vous à la passerelle (`passerelle.exemple.local`, ou `passerelle.exemple.local:port`), avec ce nom et ce mot de passe, **dans les 60 secondes**.
 
 La première fois dans une session du portail, la **mention d'information** de votre organisation s'affiche avant le mot de passe (ou le fichier `.rdp`) : lisez-la, puis **Continuer**. Les 60 secondes ne commencent qu'après. Si elle ne peut pas être lue, rien n'est délivré : réessayez.
+
+La disposition du clavier est celle de votre client.
 
 Le grant ne sert qu'une fois : une reconnexion demande un nouveau grant. L'authentification au niveau du réseau (NLA) est obligatoire. Les modes Restricted Admin, Remote Credential Guard et la reconnexion automatique sont refusés (`RDP-E031`). Le certificat de la passerelle est émis par la racine du bastion, que votre poste doit connaître (déploiement par stratégie de groupe ou Intune).
 
