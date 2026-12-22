@@ -432,6 +432,20 @@ jobs:
           name: ostena-x86_64-unknown-linux-musl
           path: target/x86_64-unknown-linux-musl/release/ostena
           retention-days: 7
+      # The test collector of the laboratory SIEM (plan M3, line 12): an
+      # example of ostena-audit, never in the binary; built here beside the
+      # binary (same dependencies), run by the job docker.
+      - name: Laboratory SIEM collector (static, tests only)
+        run: |
+          cargo build --release --locked -p ostena-audit --example siem_collector \
+            --target x86_64-unknown-linux-musl
+          file target/x86_64-unknown-linux-musl/release/examples/siem_collector \
+            | grep -Eq 'static(-pie)? linked|statically linked'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: siem-collector-x86_64-unknown-linux-musl
+          path: target/x86_64-unknown-linux-musl/release/examples/siem_collector
+          retention-days: 7
 
   # The agents without SSH and the test core that `cargo xtask footprint`
   # compares with the release binary (ADR-0009), built beside it.
@@ -1137,13 +1151,13 @@ jobs:
   # with an ephemeral test key (ADR-0017), then the laboratory of
   # packaging/docker started in production mode: PostgreSQL without network
   # (peer on the shared socket), roles, schema, core with write-once files,
-  # and the portal loaded by a browser (hybrid post-quantum TLS). No image
-  # is pushed to a registry.
+  # and the portal loaded by a browser (hybrid post-quantum TLS); then the
+  # laboratory SIEM. No image is pushed to a registry.
   docker:
     needs: [changes, release-linux]
     if: contains(needs.changes.outputs.jobs, ' docker ')
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1226,8 +1240,38 @@ jobs:
           # Stop and start again: db init and migrate are idempotent.
           packaging/docker/lab.sh down
           packaging/docker/lab.sh up
+      # Laboratory SIEM (plan M3, line 12; docs/exploitation/siem.md): a
+      # new laboratory with the test collector (syslog over TLS, RFC 5425),
+      # the core exporting its audit to it, pseudonymized; lab/siem-check.sh
+      # proves the copy received complete and intact against an export
+      # (signed heads, no gap, events identical), and an altered copy
+      # refused. The collector image is never pushed.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: siem-collector-x86_64-unknown-linux-musl
+          path: siem-bin
+      - name: Laboratory SIEM, production mode
+        env:
+          OSTENA_LAB_MODE: production
+          OSTENA_LAB_SIEM: "1"
+        run: |
+          chmod +x siem-bin/siem_collector
+          # As the other images of this job: an OCI archive, then loaded
+          # (the containerd store refuses rewrite-timestamp with unpack).
+          packaging/docker/build-image.sh siem siem-bin/siem_collector --oci "$RUNNER_TEMP/siem.oci.tar"
+          docker load -i "$RUNNER_TEMP/siem.oci.tar"
+          packaging/docker/lab.sh destroy
+          packaging/docker/lab.sh init localhost 127.0.0.1
+          packaging/docker/lab.sh up
+          lab/siem-check.sh --activity --tamper --timeout 240
+          {
+            echo "## SIEM du laboratoire"
+            echo '```'
+            cat packaging/docker/run/siem-report.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - if: failure()
-        run: docker compose -f packaging/docker/compose.yaml logs --tail 80 || true
+        run: docker compose -f packaging/docker/compose.yaml --profile siem logs --tail 80 || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ostena-images-test-signed
