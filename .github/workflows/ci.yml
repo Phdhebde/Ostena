@@ -1112,6 +1112,73 @@ jobs:
           path: images/
           retention-days: 7
 
+  # Laboratory SIEM (plan M3, line 12; docs/exploitation/siem.md): the
+  # container laboratory with its test collector (syslog over TLS, RFC
+  # 5425), the core exporting its audit to it, pseudonymized; then
+  # lab/siem-check.sh proves the copy received complete and intact against
+  # an export (signed heads, no gap, events identical), and that an
+  # altered copy is refused. The collector is a test tool, not the product.
+  siem-lab:
+    needs: [changes, release-linux]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      - run: rustup toolchain install
+      # aws-lc-sys compiles C for the musl target with musl-gcc.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          shared-key: siem-lab
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Build the test collector (static)
+        run: |
+          cargo build --release --locked -p ostena-audit --example siem_collector \
+            --target x86_64-unknown-linux-musl
+          file target/x86_64-unknown-linux-musl/release/examples/siem_collector
+      - name: Images
+        run: |
+          chmod +x bin/ostena
+          packaging/docker/build-image.sh core bin/ostena
+          packaging/docker/build-image.sh postgres
+          packaging/docker/build-image.sh siem \
+            target/x86_64-unknown-linux-musl/release/examples/siem_collector
+      - name: Laboratory with its SIEM, production mode
+        env:
+          OSTENA_LAB_MODE: production
+          OSTENA_LAB_SIEM: "1"
+        run: |
+          packaging/docker/lab.sh init localhost 127.0.0.1
+          packaging/docker/lab.sh up
+      - name: Events and heads received, complete and intact
+        run: lab/siem-check.sh --activity --tamper --timeout 240
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## SIEM du laboratoire"
+            echo '```'
+            cat packaging/docker/run/siem-report.json 2>/dev/null || echo "pas de rapport"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: failure()
+        run: |
+          docker compose -f packaging/docker/compose.yaml --profile siem logs --tail 80 core siem || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: siem-lab-report
+          path: packaging/docker/run/siem-report.json
+          retention-days: 14
+          if-no-files-found: ignore
+
   # Publication of the container images on the registry of the repository
   # (ghcr.io), decided by the maintainer on 2026-12-01: from main and from
   # version tags only, never from dev or a pull request, and only once every
@@ -1221,6 +1288,7 @@ jobs:
       - release-sign
       - demo-m1
       - docker
+      - siem-lab
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
