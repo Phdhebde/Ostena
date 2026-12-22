@@ -57,7 +57,9 @@ test(`RDP natif : ${door}`, async ({ page }) => {
   }
   // The password shown is used once, within a minute: it is still masked
   // in the picture.
-  await page.addStyleTag({ content: ".native-grant code { filter: blur(6px) }" });
+  await grant.locator("code").evaluateAll((values) => {
+    for (const value of values) (value as HTMLElement).style.filter = "blur(6px)";
+  });
   await shot(page, `${name}-0-portail`);
   try {
     const printed = execFileSync(process.env.OSTENA_DEMO_NATIVE ?? "", [name, join(output, "screenshots")], {
