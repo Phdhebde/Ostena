@@ -154,6 +154,7 @@ $( [ "$siem" = 0 ] || echo 'siem_pseudonym_key = { file = "/etc/ostena/keys/siem
 recordings_days = 180
 audit_days = 365
 sessions_days = 365
+accounts_days = 365
 
 [core.ssh]
 user_ca_key = { file = "/etc/ostena/keys/ssh-user-ca.key" }

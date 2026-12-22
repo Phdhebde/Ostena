@@ -122,6 +122,15 @@ event_kinds! {
     UserCreated => "user.created",
     /// A user was disabled (their login sessions revoked).
     UserDisabled => "user.disabled",
+    /// The factors of a disabled user were deleted (ADR-0033, section 7):
+    /// which ones (`factors`), never the name. Protective in the
+    /// transaction of the disabling, granting in the hourly pass.
+    UserFactorsErased => "user.factors_erased",
+    /// A disabled user was erased (ADR-0033, section 7): their UUID, the
+    /// origin (`command`, with the length and keyed hash of the reason, or
+    /// `retention`, with the period), never the name. Granting, in the
+    /// transaction of the erasure.
+    UserErased => "user.erased",
     /// `ostena login` succeeded: a login session opened and its user
     /// certificate issued (ADR-0010).
     LoginSucceeded => "login.succeeded",
@@ -665,6 +674,11 @@ pub mod field {
     /// Whether the purge destroyed the wrapped key of an encrypted
     /// recording (crypto-erasure, ADR-0035).
     pub const CRYPTO_ERASED: &str = "crypto_erased";
+    /// The factors deleted from a disabled account, comma separated
+    /// (`password`, `totp`, `webauthn`; ADR-0033).
+    pub const FACTORS: &str = "factors";
+    /// Why an account was erased: `command` or `retention` (ADR-0033).
+    pub const ORIGIN: &str = "origin";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -807,6 +821,8 @@ pub mod field {
         ENCRYPTED,
         RECORDING_KID,
         CRYPTO_ERASED,
+        FACTORS,
+        ORIGIN,
     ];
 }
 
@@ -976,7 +992,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 115);
+        assert_eq!(names.len(), 117);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

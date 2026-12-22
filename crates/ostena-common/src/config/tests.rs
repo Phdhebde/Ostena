@@ -129,9 +129,9 @@ fn codes_are_stable_and_unique() {
         "CFG-P014", "CFG-V015", "CFG-V016", "CFG-V017", "CFG-P015", "CFG-P016", "CFG-V018",
         "CFG-P017", "CFG-V019", "CFG-P018", "CFG-P019", "CFG-V020", "CFG-P020", "CFG-P021",
         "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
-        "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-V024", "CFG-P029",
-        "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P032", "CFG-P033",
-        "CFG-V027",
+        "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-W002", "CFG-V024",
+        "CFG-P029", "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P032",
+        "CFG-P033", "CFG-V027",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -1204,7 +1204,7 @@ tls_private_key = { credential = "server.key" }
 issuing_certificate = "/etc/ostena/ca/issuing.pem"
 issuing_private_key = { credential = "issuing.key" }
 grant_signing_key = { credential = "grant.key" }
-retention = { recordings_days = 180, audit_days = 365, sessions_days = 365 }
+retention = { recordings_days = 180, audit_days = 365, sessions_days = 365, accounts_days = 365 }
 audit = { signing_key = { credential = "audit.key" } }
 "#;
 
@@ -2413,7 +2413,7 @@ fn p024_worm_disabled_is_refused_in_production() {
 /// The core without `[core.retention]`.
 fn core_without_retention() -> String {
     CORE.replace(
-        "retention = { recordings_days = 180, audit_days = 365, sessions_days = 365 }\n",
+        "retention = { recordings_days = 180, audit_days = 365, sessions_days = 365, accounts_days = 365 }\n",
         "",
     )
 }
@@ -2453,6 +2453,7 @@ fn p034_retention_is_required_in_production() {
             recordings_days: 180,
             audit_days: 365,
             sessions_days: 365,
+            accounts_days: 365,
         }
     );
 }
@@ -2499,40 +2500,58 @@ fn p035_recordings_in_clear_are_refused_in_production() {
 
 #[test]
 fn retention_periods_are_bounded() {
-    let with = |r: &str, a: &str, s: &str| {
+    let with = |r: &str, a: &str, s: &str, u: &str| {
         let text = core_without_retention().replace(
             "audit = {",
             &format!(
-                "retention = {{ recordings_days = {r}, audit_days = {a}, sessions_days = {s} }}\n\
-                 audit = {{"
+                "retention = {{ recordings_days = {r}, audit_days = {a}, sessions_days = {s}, \
+                 accounts_days = {u} }}\naudit = {{"
             ),
         );
         parse(&text)
     };
-    assert_eq!(core_codes(&with("1", "30", "1")), Vec::new());
-    assert_eq!(core_codes(&with("1095", "3650", "1095")), Vec::new());
-    for (r, a, s) in [
-        ("0", "30", "1"),
-        ("1096", "3650", "1"),
-        ("1", "29", "1"),
-        ("1", "3651", "1"),
-        ("1", "30", "0"),
-        ("1", "3650", "1096"),
+    assert_eq!(core_codes(&with("1", "30", "1", "1")), Vec::new());
+    assert_eq!(
+        core_codes(&with("1095", "3650", "1095", "3650")),
+        Vec::new()
+    );
+    for (r, a, s, u) in [
+        ("0", "30", "1", "1"),
+        ("1096", "3650", "1", "1"),
+        ("1", "29", "1", "1"),
+        ("1", "3651", "1", "1"),
+        ("1", "30", "0", "1"),
+        ("1", "3650", "1096", "1"),
+        ("1", "30", "1", "0"),
+        ("1", "3650", "1", "3651"),
         // The chain is kept at least as long as what it proves.
-        ("200", "180", "1"),
-        ("1", "180", "200"),
+        ("200", "180", "1", "1"),
+        ("1", "180", "200", "1"),
     ] {
-        let c = with(r, a, s);
-        assert_eq!(core_codes(&c), vec![Code::CoreBounds], "{r} {a} {s}");
+        let c = with(r, a, s, u);
+        assert_eq!(core_codes(&c), vec![Code::CoreBounds], "{r} {a} {s} {u}");
     }
     // Every field is required, and no other is accepted.
     for text in [
-        "retention = { recordings_days = 180, audit_days = 365 }",
-        "retention = { recordings_days = 180, audit_days = 365, sessions_days = 365, logs_days = 1 }",
+        "retention = { recordings_days = 180, audit_days = 365, sessions_days = 365 }",
+        "retention = { recordings_days = 180, audit_days = 365, accounts_days = 365 }",
+        "retention = { recordings_days = 180, audit_days = 365, sessions_days = 365, \
+         accounts_days = 365, logs_days = 1 }",
     ] {
         let toml = core_without_retention().replace("audit = {", &format!("{text}\naudit = {{"));
         assert!(Config::from_toml_str(&toml).is_err(), "{text}");
     }
+    // Accounts erased before the chain is retired: a warning, no refusal.
+    let warning = |u: &str| {
+        let c = with("30", "365", "60", u);
+        assert_eq!(core_codes(&c), Vec::new());
+        assert_eq!(production_codes(&c), Vec::new());
+        c.core.unwrap().retention().accounts_warning()
+    };
+    let w = warning("364").unwrap();
+    assert_eq!(w.code.as_str(), "CFG-W002");
+    assert!(w.message.contains("364") && w.message.contains("365"));
+    assert!(warning("365").is_none());
 }
 
 // ---------------------------------------------------------------- time-stamps

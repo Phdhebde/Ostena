@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE login_session SET revocation_reason = NULL\n         WHERE user_id = ANY($1::text[]::uuid[]) AND revocation_reason IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "87e91ee576d4bc1a382f396ba6246ad6cf323a3844af020debaf44a1e4049744"
+}

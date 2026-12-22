@@ -153,6 +153,10 @@ pub struct CoreRetentionConfig {
     /// Operational rows of the sessions (access sessions, grants, login
     /// and portal sessions), from their end, in days ([`SESSIONS_DAYS`]).
     pub sessions_days: u32,
+    /// The disabled accounts, from their disabling, in days
+    /// ([`ACCOUNTS_DAYS`]): then erased, their row reduced to its UUID as
+    /// long as something kept refers to it.
+    pub accounts_days: u32,
 }
 
 /// Bounds of `core.retention.recordings_days`.
@@ -161,6 +165,8 @@ pub const RECORDINGS_DAYS: (u32, u32) = (1, 1095);
 pub const AUDIT_DAYS: (u32, u32) = (30, 3650);
 /// Bounds of `core.retention.sessions_days`.
 pub const SESSIONS_DAYS: (u32, u32) = (1, 1095);
+/// Bounds of `core.retention.accounts_days`.
+pub const ACCOUNTS_DAYS: (u32, u32) = (1, 3650);
 
 impl CoreRetentionConfig {
     /// Development only, without `[core.retention]` (`CFG-P034`): short
@@ -169,7 +175,25 @@ impl CoreRetentionConfig {
         recordings_days: 7,
         audit_days: 30,
         sessions_days: 7,
+        accounts_days: 7,
     };
+
+    /// The warning of accounts erased before the audit chain is retired
+    /// (`CFG-W002`): the chain keeps their names until then. Never a
+    /// refusal.
+    pub fn accounts_warning(&self) -> Option<Violation> {
+        (self.accounts_days < self.audit_days).then(|| {
+            Violation::new(
+                Code::AccountsBeforeAudit,
+                format!(
+                    "core.retention.accounts_days = {} est plus court que audit_days = {} : un \
+                     compte effacé garde son nom dans la chaîne d'audit jusqu'au retrait de \
+                     l'époque qui le nomme (ADR-0033, ADR-0034).",
+                    self.accounts_days, self.audit_days
+                ),
+            )
+        })
+    }
 }
 
 /// Shortest justification of `core.admin.allow_role_cumulation`, in
@@ -1018,6 +1042,11 @@ fn retention_bounds(retention: Option<&CoreRetentionConfig>, out: &mut Vec<Viola
             retention.sessions_days,
             SESSIONS_DAYS,
         ),
+        (
+            "core.retention.accounts_days",
+            retention.accounts_days,
+            ACCOUNTS_DAYS,
+        ),
     ] {
         bounds(out, field, u64::from(value), u64::from(min), u64::from(max));
     }
@@ -1445,11 +1474,11 @@ pub(crate) fn weakenings(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) 
             Code::RetentionUnset,
             format!(
                 "[core.retention] absente : aucune durée de conservation choisie pour les \
-                 enregistrements, les sessions et la chaîne d'audit (ADR-0033) ; en \
-                 développement, valeurs courtes : recordings_days = {}, sessions_days = {}, \
-                 audit_days = {}. Valeurs suggérées : 180 jours pour les enregistrements, 365 \
-                 pour le journal.",
-                d.recordings_days, d.sessions_days, d.audit_days
+                 enregistrements, les sessions, les comptes désactivés et la chaîne d'audit \
+                 (ADR-0033) ; en développement, valeurs courtes : recordings_days = {}, \
+                 sessions_days = {}, accounts_days = {}, audit_days = {}. Valeurs suggérées : \
+                 180 jours pour les enregistrements, 365 pour le reste.",
+                d.recordings_days, d.sessions_days, d.accounts_days, d.audit_days
             ),
         ));
     }

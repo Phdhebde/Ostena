@@ -141,14 +141,31 @@ pub fn check_password(password: &SecretString) -> Result<(), CoreError> {
 }
 
 async fn user_id(tx: &mut Tx<'_>, name: &str) -> Result<Uuid, CoreError> {
-    let id = sqlx::query_scalar!(
-        r#"SELECT id::text AS "id!" FROM app_user WHERE name = $1"#,
+    find_user(tx, name).await.map(|(id, _)| id)
+}
+
+/// The user `name`, who must be active to receive a factor: a disabled
+/// account keeps none (ADR-0033, section 7). A disabling waits for this
+/// transaction, or is seen by it.
+async fn active_user_id(tx: &mut Tx<'_>, name: &str) -> Result<Uuid, CoreError> {
+    match find_user(tx, name).await? {
+        (id, true) => Ok(id),
+        (_, false) => Err(invalid(format!(
+            "{name} est désactivé : aucun facteur n'est enrôlé"
+        ))),
+    }
+}
+
+async fn find_user(tx: &mut Tx<'_>, name: &str) -> Result<(Uuid, bool), CoreError> {
+    let row = sqlx::query!(
+        r#"SELECT id::text AS "id!", state = 'active' AS "active!" FROM app_user
+           WHERE name = $1 AND erased_at IS NULL FOR SHARE"#,
         name
     )
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| CoreError::NotFound(format!("utilisateur {name}")))?;
-    uuid(&id)
+    Ok((uuid(&row.id)?, row.active))
 }
 
 async fn commit_granting(mut tx: Tx<'_>, event: Event) -> Result<(), CoreError> {
@@ -193,7 +210,7 @@ pub async fn set_password(
         .encode();
     let mut tx = pool.begin().await?;
     let actor = audit::admin_actor(&mut tx).await?;
-    let id = user_id(&mut tx, name).await?;
+    let id = active_user_id(&mut tx, name).await?;
     sqlx::query!(
         "INSERT INTO user_credential (user_id, password_hash, password_changed_at)
          VALUES ($1::text::uuid, $2, now())
@@ -229,7 +246,7 @@ pub async fn enroll_totp(
     let secret = TotpSecret::generate(algorithm).map_err(|e| CoreError::Keys(e.to_string()))?;
     let mut tx = pool.begin().await?;
     let actor = audit::admin_actor(&mut tx).await?;
-    let id = user_id(&mut tx, name).await?;
+    let id = active_user_id(&mut tx, name).await?;
     let sealed = key.seal(id, &secret)?;
     sqlx::query!(
         "INSERT INTO user_credential (user_id, totp_secret, totp_algorithm, totp_pending)
@@ -268,7 +285,7 @@ pub async fn confirm_totp(
 ) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
     let actor = audit::admin_actor(&mut tx).await?;
-    let id = user_id(&mut tx, name).await?;
+    let id = active_user_id(&mut tx, name).await?;
     let row = sqlx::query!(
         r#"SELECT totp_secret, totp_algorithm, totp_pending FROM user_credential
            WHERE user_id = $1::text::uuid FOR UPDATE"#,

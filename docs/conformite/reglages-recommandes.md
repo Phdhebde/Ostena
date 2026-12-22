@@ -6,7 +6,7 @@
 
 | Sujet | Réglage ou commande | Par défaut en production | Recommandation |
 |---|---|---|---|
-| Durées | `[core.retention]` | **refus de démarrer sans** (`CFG-P034`) | 180 / 365 / 365 jours, justifiés |
+| Durées | `[core.retention]` | **refus de démarrer sans** (`CFG-P034`) | 180 / 365 / 365 / 365 jours, justifiés |
 | Époques de la chaîne | `core.audit.epoch_days` | 30 jours | garder 30 ; minuterie de retrait sous le compte propriétaire |
 | Chiffrement des enregistrements | `core.ssh.recording_key` | **refus de démarrer sans** (`CFG-P035`) | credential systemd lié au TPM, copie de séquestre |
 | Chiffrement des volumes | LUKS2 sur `/var/lib/ostena` et PostgreSQL | consigne, non vérifiée par le core | obligatoire |
@@ -15,6 +15,7 @@
 | Rejeu de la session d'autrui | motif `reason` (10 à 256 caractères) | **toujours exigé** (`WEB-E013`) | revue périodique des `recording.viewed` |
 | Droit d'accès | `ostena audit user-export` | rôle `audit` seulement | procédure de réponse écrite |
 | Séparation des rôles | `core.admin.allow_role_cumulation` | `false` | laisser `false` |
+| Départ d'une personne | `ostena core user disable`, puis `accounts_days` ou `ostena core user erase` | facteurs supprimés à la désactivation, compte effacé à l'échéance | désactiver le jour du départ |
 | Gel pour contentieux | `ostena core retention hold add/remove/list` | — | sur décision écrite, motif précis |
 
 ## 1. Durées de conservation : `[core.retention]`
@@ -23,11 +24,13 @@
 [core.retention]
 recordings_days = 180   # transcripts et enregistrements, après leur scellement (1 à 1095)
 sessions_days = 365     # sessions d'accès, grants, connexions, demandes d'accès (1 à 1095)
-audit_days = 365        # chaîne d'audit (30 à 3650, au moins les deux autres)
+audit_days = 365        # chaîne d'audit (30 à 3650, au moins les deux précédentes)
+accounts_days = 365     # comptes, après leur désactivation (1 à 3650)
 ```
 
-- Les trois champs sont obligatoires dès que la section existe ; hors bornes ou `audit_days` plus court qu'une autre durée : `CFG-V012`. Sans la section, le core refuse de démarrer en production (`CFG-P034`), comme `ostena core migrate`.
+- Les quatre champs sont obligatoires dès que la section existe ; hors bornes ou `audit_days` plus court que `recordings_days` ou `sessions_days` : `CFG-V012`. Sans la section, le core refuse de démarrer en production (`CFG-P034`), comme `ostena core migrate`.
 - 180 jours pour les enregistrements : c'est la donnée la plus intrusive ; 6 mois couvrent la détection d'un incident et son enquête. 365 jours pour la chaîne et les sessions : borne haute de la recommandation de la CNIL sur la journalisation. Raccourcir `recordings_days` est la mesure la plus efficace pour réduire le risque.
+- 365 jours pour les comptes, comme la chaîne : tant qu'elle garde des enregistrements d'une personne, la base relie son UUID à son nom. Plus court, l'écart est signalé au démarrage (`CFG-W002`) sans être refusé.
 - La purge passe toutes les heures : `recording.purged` scelle chaque suppression, puis le fichier est retiré ; `retention.purged` compte les lignes supprimées. Une session dont l'enregistrement n'est pas encore purgé est gardée. Une demande d'accès terminée part avec ses motifs et la règle née de son approbation.
 - Vérification : `ostena audit verify --transcripts` reconnaît les fichiers purgés (comptés, sans erreur).
 
@@ -84,7 +87,7 @@ ostena audit user-export jdupont --out jdupont-2026-12-08.json # source/nom pour
 ostena audit user-export jdupont --out jdupont.json --since 2026-06-01   # long historique
 ```
 
-- Format `ostena-user-export/1` (JSON) : fiche, présence des facteurs (jamais un secret), clés WebAuthn sans clé publique, rôles, groupes, droits, règles, demandes d'accès, sessions, sceaux des enregistrements, événements de la chaîne au format OCSF. Le contenu des enregistrements n'y est pas : la personne les visionne avec un auditeur, dans le portail.
+- Format `ostena-user-export/1` (JSON) : fiche, présence des facteurs (jamais un secret), clés WebAuthn sans clé publique, rôles, groupes, droits, règles, demandes d'accès, sessions, sceaux des enregistrements, événements de la chaîne au format OCSF. Répondez à une demande d'accès **avant** d'effacer le compte : un compte effacé n'a plus de nom, son export n'est plus possible. Le contenu des enregistrements n'y est pas : la personne les visionne avec un auditeur, dans le portail.
 - Fichier en mode 0600, jamais écrasé ; son SHA-256 est gardé dans la chaîne (`user.data_exported`), écrite avant que le document parte. 32 Mio au plus (`AUTH-E011`).
 - Les données purgées et les époques retirées n'y sont plus : pour ces dernières, chercher dans l'export de l'époque conservé hors du bastion.
 - Transmettez le document par un canal sûr, puis supprimez la copie de travail. Détail : [vérification de l'audit](../exploitation/audit-verification.md#données-dune-personne-droit-daccès).
@@ -113,4 +116,8 @@ Motif de 10 à 256 caractères, écrit dans la chaîne (`retention.hold_added`, 
 
 ## 10. Départ d'un administrateur
 
-`ostena core user disable <nom>` désactive le compte et révoque ses sessions ; pour un compte d'annuaire, la désactivation ou la suppression dans l'annuaire produit le même effet à la synchronisation suivante. Le produit ne supprime pas encore la fiche ni les données de référence du compte ([limites connues](inventaire-des-donnees.md#limites-connues)) : documentez cette conservation dans le registre.
+1. **Le jour du départ**, désactivez la personne dans l'annuaire, ou par `ostena core user disable <nom>` pour un compte local. Ses sessions sont révoquées, son mot de passe, son secret TOTP et ses clés WebAuthn supprimés.
+2. **Rien d'autre à faire** : `accounts_days` jours après, la purge efface le compte (`user.erased`).
+3. **Sur demande d'effacement** (art. 17), sans attendre l'échéance, lancez `ostena core user erase <nom> --reason "<motif>"` ([commande complète](../exploitation/core-installation.md#effacement-des-comptes)). Notez le motif et la date dans votre registre : le bastion n'en garde que l'empreinte.
+
+L'effacement est refusé pour un compte actif, un compte lié à une session gelée, ou un compte que sa source présente encore : retirez-le d'abord de l'annuaire. Ce qui reste ensuite, dont le nom dans la chaîne d'audit, est décrit dans les [limites connues](inventaire-des-donnees.md#limites-connues).

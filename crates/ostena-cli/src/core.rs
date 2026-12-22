@@ -151,6 +151,14 @@ async fn serve(loaded: Loaded) -> Result<(), CoreError> {
     // Separate administration roles (ADR-0022), POL-E006.
     policy::enforce_role_separation(&pool, policy::separation(&core.admin), config.mode).await?;
     let store = PgStore::new(pool, Arc::new(AgentCache::default()));
+    if let Some(warning) = core.retention().accounts_warning() {
+        tracing::warn!(
+            event = "config.warning",
+            code = warning.code.as_str(),
+            "{}",
+            warning.message
+        );
+    }
     let info = StartInfo {
         waivers,
         audit_outputs: config.audit.outputs.clone(),

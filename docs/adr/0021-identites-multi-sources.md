@@ -128,6 +128,7 @@ Chaque source porte des règles « groupe de l'annuaire → groupe d'utilisateur
 | `identity.user_provisioned` | accordant | utilisateur créé depuis sa source |
 | `identity.user_reenabled` | accordant | utilisateur réactivé par sa source |
 | `user.disabled` | protecteur | désactivé par sa source (motif : `reason`, source : `identity_source`) |
+| `user.factors_erased` | protecteur | facteurs supprimés avec la désactivation, ou 72 heures après si la source ne fait que se taire ; un compte réactivé s'enrôle de nouveau (ADR-0033, § 7, amendement du 2026-12-22) |
 | `login_session.revoked` | protecteur | session révoquée par la source (`revoked_by` `core:identity/<source>`) |
 | `user_group.created` | accordant | groupe d'utilisateurs créé par une règle |
 | `user_group.member_added` | accordant | appartenance donnée par une règle |

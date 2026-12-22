@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE access_rule SET revoked_at = now(), revoked_by = 'core'\n         WHERE user_id = ANY($1::text[]::uuid[]) AND revoked_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "27520840e47854c9c05f33a36a860fd17a0dd562c1f5bd72d49d3b18d0367ae1"
+}
