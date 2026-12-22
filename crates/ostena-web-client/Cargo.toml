@@ -28,9 +28,6 @@ wasm-bindgen.workspace = true
 ironrdp-graphics.workspace = true
 
 [dev-dependencies]
-# Writes the RemoteFX progressive streams of the tests (already read by
-# ironrdp-graphics).
-ironrdp-pdu.workspace = true
 proptest.workspace = true
 
 [lints]

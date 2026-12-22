@@ -392,66 +392,42 @@ fn wire2(id: u16, codec: u16, data: &[u8]) -> Vec<u8> {
     pdu(WIRE_TO_SURFACE_2, &b)
 }
 
-/// One plain tile of 64 × 64 at the tile `at`, shown in `region` (x, y, w, h).
+/// What the tile of `seed-progressive` shows, and with its chroma planes
+/// exchanged.
+const RED: [u8; 3] = [200, 30, 40];
+const BLUE: [u8; 3] = [48, 68, 225];
+
+/// One plain tile of 64 × 64, `RED` or `BLUE`, at the tile `at`, shown in
+/// `region` (x, y, w, h): the stream of the fuzz seed `seed-progressive`
+/// (written with the encoder of `ironrdp-graphics`), its fields changed.
 fn progressive(rgb: [u8; 3], at: (u16, u16), region: (u16, u16, u16, u16)) -> Vec<u8> {
-    use ironrdp_graphics::progressive::{
-        COEFFICIENTS_PER_COMPONENT, encode_first_pass, rgba_to_ycbcr,
-    };
-    use ironrdp_pdu::codecs::rfx::RfxRectangle;
-    use ironrdp_pdu::codecs::rfx::progressive::{
-        ComponentCodecQuant, ProgressiveBlock, ProgressiveContextPdu, ProgressiveFrameBeginPdu,
-        ProgressiveFrameEndPdu, ProgressiveRegion, ProgressiveSyncPdu, ProgressiveTile, TileSimple,
-        encode_progressive_stream,
-    };
-    let quant = ComponentCodecQuant::LOSSLESS;
-    let pixels = [rgb[0], rgb[1], rgb[2], 255].repeat(COEFFICIENTS_PER_COMPONENT);
-    let mut planes = [(); 3].map(|()| vec![0i16; COEFFICIENTS_PER_COMPONENT]);
-    let [y, cb, cr] = &mut planes;
-    rgba_to_ycbcr(&pixels, y, cb, cr);
-    let [y, cb, cr] = planes.map(|mut plane| {
-        let mut out = vec![0u8; 16 * 1024];
-        let len = encode_first_pass(&mut plane, &mut out, &quant, &quant, false).unwrap();
-        out.truncate(len);
-        out
-    });
-    encode_progressive_stream(&[
-        ProgressiveBlock::Sync(ProgressiveSyncPdu),
-        ProgressiveBlock::Context(ProgressiveContextPdu {
-            context_id: 0,
-            tile_size: TILE_DIM,
-            flags: 0,
-        }),
-        ProgressiveBlock::FrameBegin(ProgressiveFrameBeginPdu {
-            frame_index: 0,
-            region_count: 1,
-        }),
-        ProgressiveBlock::Region(ProgressiveRegion {
-            tile_size: 64,
-            rects: vec![RfxRectangle {
-                x: region.0,
-                y: region.1,
-                width: region.2,
-                height: region.3,
-            }],
-            quant_vals: vec![quant],
-            quant_prog_vals: vec![],
-            flags: 0,
-            tiles: vec![ProgressiveTile::Simple(TileSimple {
-                quant_idx_y: 0,
-                quant_idx_cb: 0,
-                quant_idx_cr: 0,
-                x_idx: at.0,
-                y_idx: at.1,
-                flags: 0,
-                y_data: &y,
-                cb_data: &cb,
-                cr_data: &cr,
-                tail_data: &[],
-            })],
-        }),
-        ProgressiveBlock::FrameEnd(ProgressiveFrameEndPdu),
-    ])
-    .unwrap()
+    // StartFrame, the header of the WireToSurface2, then its stream, up to
+    // the EndFrame.
+    const STREAM: usize = 16 + 21;
+    // SYNC, CONTEXT, FRAME_BEGIN, then REGION: its rectangle, its table of
+    // quantisation, and its TILE_SIMPLE.
+    const RECT: usize = 12 + 10 + 12 + 18;
+    const TILE: usize = RECT + 8 + 5;
+    let seed = include_bytes!("../../../../../fuzz/corpus/web_rdp_egfx/seed-progressive");
+    let mut s = seed[STREAM..seed.len() - 12].to_vec();
+    let mut put = |at: usize, v: u16| s[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    put(RECT, region.0);
+    put(RECT + 2, region.1);
+    put(RECT + 4, region.2);
+    put(RECT + 6, region.3);
+    put(TILE + 9, at.0);
+    put(TILE + 11, at.1);
+    if rgb == BLUE {
+        // Cb and Cr exchanged, with their lengths.
+        let len = |i: usize| usize::from(u16::from_le_bytes([s[TILE + i], s[TILE + i + 1]]));
+        let (y, cb, cr) = (len(14), len(16), len(18));
+        let data = TILE + 22 + y;
+        s[data..data + cb + cr].rotate_left(cb);
+        let lengths = [s[TILE + 16], s[TILE + 17]];
+        s.copy_within(TILE + 18..TILE + 20, TILE + 16);
+        s[TILE + 18..TILE + 20].copy_from_slice(&lengths);
+    }
+    s
 }
 
 #[test]
@@ -462,7 +438,7 @@ fn remotefx_progressive_paints_its_region() {
         .unwrap();
     g.take_changed();
     let near = |p: [u8; 4], rgb: [u8; 3]| p[3] == 255 && (0..3).all(|i| p[i].abs_diff(rgb[i]) <= 6);
-    let red = [200, 30, 40];
+    let red = RED;
     let stream = progressive(red, (1, 0), (70, 10, 60, 60));
     g.apply(&wire2(1, CODEC_CAPROGRESSIVE, &stream)).unwrap();
     assert!(
@@ -497,8 +473,8 @@ fn remotefx_progressive_shows_a_tile_of_the_same_frame_only() {
     let end = pdu(END_FRAME, &[0; 4]);
     // The first bitmap shows the left of its tile; the second one, with
     // another tile, the rest of the first.
-    let first = progressive([200, 30, 40], (0, 0), (0, 0, 8, 64));
-    let second = progressive([40, 30, 200], (1, 0), (8, 0, 120, 64));
+    let first = progressive(RED, (0, 0), (0, 0, 8, 64));
+    let second = progressive(BLUE, (1, 0), (8, 0, 120, 64));
     let wires = |id| {
         [
             wire2(id, CODEC_CAPROGRESSIVE, &first),
@@ -521,7 +497,7 @@ fn remotefx_progressive_shows_a_tile_of_the_same_frame_only() {
 #[test]
 fn remotefx_progressive_is_checked_and_bounded() {
     let mut g = graphics();
-    let stream = progressive([1, 2, 3], (0, 0), (0, 0, 4, 4));
+    let stream = progressive(RED, (0, 0), (0, 0, 4, 4));
     assert_eq!(g.apply(&wire2(1, 8, &stream)), Err(EgfxError::Unsupported));
     assert_eq!(
         g.apply(&wire2(9, CODEC_CAPROGRESSIVE, &stream)),
