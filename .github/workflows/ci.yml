@@ -1193,6 +1193,28 @@ jobs:
       outputs-name: demo-m2
       command: bash lab/demo-m2-ci.sh
 
+  # The M3 demonstration in the lab (lab/demo-m3.sh, docs/demo-m3.md): the
+  # all-in-one node installed offline by the guide, a Windows Server 2022
+  # desktop in the portal and with a native client (direct door, .rdp file,
+  # RD Gateway), the VNC console of a hypervisor, the web console of a
+  # firewall, an approved access cut at the end of its range (15 minutes in
+  # real time), the events proved in the SIEM. Artifact demo-m3: videos,
+  # screenshots, results.md, reports. About 50 minutes: weekly run and
+  # manual runs only, outside ci-ok, after demo-m2 (one lab at a time).
+  demo-m3:
+    needs: [changes, release-linux, release-sign, demo-m2]
+    if: >-
+      !cancelled() && needs.release-linux.result == 'success' && needs.release-sign.result == 'success'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/lab.yml
+    with:
+      artifacts: ostena-test-signed siem-collector-x86_64-unknown-linux-musl
+      outputs-name: demo-m3
+      command: bash lab/demo-m3-ci.sh
+
   # Container images of the core and of PostgreSQL (ADR-0027): built twice
   # from the release binary and compared (reproducible OCI archives), signed
   # with an ephemeral test key (ADR-0017), then the laboratory of
