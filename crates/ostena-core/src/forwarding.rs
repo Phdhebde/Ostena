@@ -12,6 +12,12 @@
 //! cannot be reached delays the export, logged at every attempt and
 //! recorded once per run of failures (`audit.forward_failed`).
 //!
+//! The signed heads go too (`MSGID` `head`, event `audit.head`), each after
+//! the records it covers: the collector keeps copies of them outside the
+//! bastion, against which an export is later compared (`ostena audit
+//! verify-siem`). After a reconnection, the last head covering the
+//! position is sent again, then every head after it.
+//!
 //! The chain stays the proof: a SIEM holds a copy, never the reference.
 //!
 //! With `core.audit.siem_pseudonym_key` (plan M3, R8), the collectors
@@ -26,8 +32,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ostena_audit::siem::{frame, message, pseudonymized};
-use ostena_audit::{ActorKind, Event, EventKind, Outcome, Record, Value, field};
+use ostena_audit::siem::{frame, head_message, message, pseudonym, pseudonymized};
+use ostena_audit::{ActorKind, Event, EventKind, Head, Outcome, Record, Value, field};
 use ostena_common::config::{KeySource, Output, SyslogTls, Transport};
 use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::tls::syslog::syslog_client_config;
@@ -92,9 +98,6 @@ impl ForwardError {
     }
 }
 
-/// Domain of the pseudonyms of the SIEM export.
-const PSEUDONYM_DOMAIN: &[u8] = b"ostena/siem-pseudonym/v1\0";
-
 /// The keyed pseudonyms of the SIEM export. Implements neither `Debug`
 /// nor `Clone`.
 pub struct Pseudonyms {
@@ -126,8 +129,7 @@ impl Pseudonyms {
 
     /// The pseudonym of `text`.
     pub fn of(&self, text: &str) -> String {
-        let tag = self.key.tag(&[PSEUDONYM_DOMAIN, text.as_bytes()]);
-        format!("ps-{}", crate::name_mac::hex(&tag[..16]))
+        pseudonym(&self.key, text)
     }
 }
 
@@ -282,6 +284,12 @@ impl Forwarder {
         }
     }
 
+    /// The framed RFC 5424 message of a signed head (never pseudonymized:
+    /// it holds no personal data).
+    pub fn framed_head(&self, head: &Head, version: &str) -> Vec<u8> {
+        frame(&head_message(head, &self.hostname, version))
+    }
+
     /// The same, recording its position every `interval` (tests).
     #[must_use]
     pub fn with_position_interval(mut self, interval: Duration) -> Self {
@@ -413,6 +421,17 @@ impl Forwarder {
         };
         let version = env!("CARGO_PKG_VERSION");
         let mut sent = *confirmed;
+        // The last head sent: the one before the last head covering the
+        // position, so that this one goes again.
+        let mut heads_sent = loop {
+            match last_head_covering(pool, sent).await {
+                Ok(head_no) => break head_no.saturating_sub(1),
+                Err(e) => {
+                    tracing::warn!(event = "audit.forward_failed", destination = %self.destination, "lecture des têtes impossible : {e}");
+                    tokio::time::sleep(POLL).await;
+                }
+            }
+        };
         // Records other than positions sent since the last position.
         let mut unrecorded = false;
         let mut recorded_at = Instant::now();
@@ -425,13 +444,25 @@ impl Forwarder {
                     continue;
                 }
             };
-            if batch.is_empty() {
+            let through = batch.last().map_or(sent, |r| r.seq);
+            // The heads of what is sent now, after it; tried again at the
+            // next round if they cannot be read.
+            let heads = read_heads(pool, heads_sent, through)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!(event = "audit.forward_failed", destination = %self.destination, "lecture des têtes impossible : {e}");
+                    Vec::new()
+                });
+            if batch.is_empty() && heads.is_empty() {
                 tokio::time::sleep(POLL).await;
             } else {
-                let mut bytes = Vec::with_capacity(batch.len() * 1024);
+                let mut bytes = Vec::with_capacity(batch.len() * 1024 + heads.len() * 1024);
                 for record in &batch {
                     bytes.extend(self.framed(record, version));
                     unrecorded |= record.event != EventKind::AuditForwarded.name();
+                }
+                for head in &heads {
+                    bytes.extend(self.framed_head(head, version));
                 }
                 let write = async {
                     stream.write_all(&bytes).await?;
@@ -441,7 +472,8 @@ impl Forwarder {
                     .await
                     .map_err(|_| lost("délai d'écriture dépassé".into()))?
                     .map_err(|e| lost(e.to_string()))?;
-                sent = batch.last().map_or(sent, |r| r.seq);
+                sent = through;
+                heads_sent = heads.last().map_or(heads_sent, Head::head_no);
             }
             if unrecorded && recorded_at.elapsed() >= self.position_interval {
                 recorder.emit(position_event(&self.destination, sent));
@@ -451,6 +483,40 @@ impl Forwarder {
             }
         }
     }
+}
+
+/// The number of the last head covering a record up to `seq`, 0 if none.
+async fn last_head_covering(pool: &PgPool, seq: u64) -> Result<u64, CoreError> {
+    let seq = i64::try_from(seq).unwrap_or(i64::MAX);
+    let head_no = sqlx::query_scalar!(
+        r#"SELECT COALESCE(max(head_no), 0) AS "head_no!" FROM audit_head WHERE record_seq <= $1"#,
+        seq
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(u64::try_from(head_no).unwrap_or(0))
+}
+
+/// The heads after `head_no` covering records up to `seq`, at most
+/// [`BATCH`], in order.
+async fn read_heads(pool: &PgPool, head_no: u64, seq: u64) -> Result<Vec<Head>, CoreError> {
+    let after = i64::try_from(head_no).unwrap_or(i64::MAX);
+    let seq = i64::try_from(seq).unwrap_or(i64::MAX);
+    let rows = sqlx::query!(
+        "SELECT head_no, body FROM audit_head WHERE head_no > $1 AND record_seq <= $2 \
+         ORDER BY head_no LIMIT $3",
+        after,
+        seq,
+        BATCH
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Head::decode(&row.body)
+                .map_err(|e| CoreError::AuditChain(format!("tête n° {} : {e}", row.head_no)))
+        })
+        .collect()
 }
 
 /// The records after `seq`, at most [`BATCH`], in order.
