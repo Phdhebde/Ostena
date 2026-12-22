@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Tests of .github/ci-plan.sh, on a repository made for them and a `gh` that
+# answers what each case says; then ci.yml against the list of the plan.
+#
+#   tests/ci/plan.sh
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+plan="$root/.github/ci-plan.sh"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+failures=0
+
+fail() {
+    echo "::error::$*"
+    failures=$((failures + 1))
+}
+
+mkdir "$work/bin"
+cat > "$work/bin/gh" <<'GH'
+#!/usr/bin/env bash
+# The run of one commit, or the last commit that passed.
+case "$2" in
+    *head_sha=*) [ -n "${FAKE_RESULT:-}" ] && echo "$FAKE_RESULT" ;;
+    *) echo "${FAKE_LAST:-}" ;;
+esac
+GH
+chmod +x "$work/bin/gh"
+export PATH="$work/bin:$PATH" GH_REPO=owner/repo
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+
+git init -q -b main "$work/repo"
+cd "$work/repo"
+commit() { # file...: one commit that changes them; prints its id
+    local f
+    for f in "$@"; do
+        mkdir -p "$(dirname "$f")"
+        echo "$RANDOM$RANDOM" >> "$f"
+    done
+    git add -A
+    git commit -qm "$*"
+    git rev-parse HEAD
+}
+
+# expect NAME CODE JOBS, the environment of the event being set before it.
+# JOBS: the exact list, `all`, or `error`.
+expect() {
+    local out status=0 jobs want
+    out="$("$plan" 2> "$work/err")" || status=$?
+    if [ "$3" = error ]; then
+        [ "$status" -ne 0 ] || fail "$1: expected an error"
+        return
+    fi
+    [ "$status" -eq 0 ] || { fail "$1: $(cat "$work/err")"; return; }
+    want="$3"
+    if [ "$want" = all ]; then want="$all"; fi
+    jobs="$(sed -n 's/^jobs=//p' <<< "$out" | xargs -n1 | sort | xargs)"
+    want="$(xargs -n1 <<< "$want" | sort | xargs)"
+    [ "$jobs" = "$want" ] || fail "$1: jobs '$jobs', expected '$want'"
+    grep -qx "code=$2" <<< "$out" || fail "$1: expected code=$2"
+}
+
+all="$(sed -n '/^ALL="/,/"$/p' "$plan" | tr -d '"' | sed 's/^ALL=//' | xargs)"
+base="$(commit README.md crates/ostena-core/src/lib.rs)"
+
+pr() { # name, code, jobs, file...
+    local name="$1" code="$2" jobs="$3" head
+    shift 3
+    git checkout -q --detach "$base"
+    head="$(commit "$@")"
+    EVENT=pull_request BASE_REF=dev HEAD_REF=x BASE="$base" HEAD="$head" REF=x \
+        expect "$name" "$code" "$jobs"
+}
+pr "documentation" false "" docs/a.md README.md
+pr "core" true "linux core-db" crates/ostena-core/src/lib.rs docs/a.md
+pr "portal" true "portal release-linux portal-e2e" portal/src/App.svelte
+pr "RDP" true "linux core-db windows-tests rdp-windows" crates/ostena-rdp/src/lib.rs
+pr "two parts" true "linux core-db vnc-interop ssh-interop windows-tests" \
+    crates/ostena-rfb/src/lib.rs crates/ostena-ssh/src/lib.rs
+pr "lockfile" true all Cargo.lock
+pr "the CI itself" true all .github/ci-plan.sh
+pr "unknown file" true all something/new.bin
+pr "laboratory only" true "" lab/x.sh
+
+# What dev gained since the branch left it is not part of the pull request.
+git checkout -q --detach "$base"
+head="$(commit portal/x.ts)"
+git checkout -q --detach "$base"
+ahead="$(commit Cargo.lock)"
+EVENT=pull_request BASE_REF=dev HEAD_REF=x BASE="$ahead" HEAD="$head" REF=x \
+    expect "dev moved on" true "portal release-linux portal-e2e"
+
+# Pushes to dev.
+git checkout -q --detach "$base"
+code="$(commit crates/ostena-core/src/lib.rs)"
+docs="$(commit docs/b.md)"
+push_dev() { EVENT=push REF=refs/heads/dev BASE_REF='' HEAD_REF='' BASE='' HEAD="$docs" expect "$@"; }
+FAKE_LAST="$code" push_dev "dev, documentation since the last green" false ""
+FAKE_LAST="$base" push_dev "dev, code never tested before documentation" true all
+FAKE_LAST="" push_dev "dev, no answer" true all
+
+# dev to main.
+dev="$docs"
+git checkout -q --detach "$base"
+git merge -q --no-ff -m merge "$dev"
+merge="$(git rev-parse HEAD)"
+to_main() { EVENT=pull_request BASE_REF=main HEAD_REF=dev REF=x BASE="$base" HEAD="$dev" expect "$@"; }
+FAKE_RESULT=success to_main "dev to main, green" true ""
+FAKE_RESULT=running to_main "dev to main, running" true error
+FAKE_RESULT=failure to_main "dev to main, red" true all
+FAKE_RESULT=none to_main "dev to main, no run" true all
+FAKE_RESULT="" to_main "dev to main, the API fails" true all
+on_main() { EVENT=push REF=refs/heads/main BASE_REF='' HEAD_REF='' BASE="$base" HEAD="$merge" expect "$@"; }
+FAKE_RESULT=success on_main "main, green on dev" true "portal release-linux docker"
+FAKE_RESULT=failure on_main "main, red on dev" true all
+
+# main has a commit of its own: dev did not test this content.
+git checkout -q --detach "$base"
+git checkout -q --detach "$(commit xtask/hotfix.rs)"
+git merge -q --no-ff -m merge "$dev"
+merge="$(git rev-parse HEAD)"
+FAKE_RESULT=success to_main "dev to main, main differs" true all
+FAKE_RESULT=success on_main "main differs" true all
+EVENT=pull_request BASE_REF=main HEAD_REF=fix REF=x BASE="$base" HEAD="$dev" FAKE_RESULT=success \
+    expect "another branch to main" true all
+for event in schedule workflow_dispatch merge_group; do
+    EVENT=$event REF=refs/heads/main BASE_REF='' HEAD_REF='' BASE='' HEAD="$merge" expect "$event" true all
+done
+
+# ci.yml: ci-ok waits for the jobs of the plan, and each runs when planned.
+# A job missing from the plan would never run.
+ci="$root/.github/workflows/ci.yml"
+needs="$(sed -n '/^  ci-ok:/,/runs-on:/s/^      - //p' "$ci" | grep -vxE 'changes|checks' | sort | xargs)"
+[ "$needs" = "$(xargs -n1 <<< "$all" | sort | xargs)" ] \
+    || fail "ALL of ci-plan.sh and the needs of ci-ok differ: $needs"
+for job in $all; do
+    sed -n "/^  $job:/,/runs-on:/p" "$ci" \
+        | grep -qF "if: contains(needs.changes.outputs.jobs, ' $job ')" \
+        || fail "ci.yml: $job does not follow the plan"
+done
+
+[ "$failures" -eq 0 ] || exit 1
+echo "ci-plan: all tests passed"
