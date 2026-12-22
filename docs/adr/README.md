@@ -38,3 +38,4 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0033](0033-conservation-et-purge.md) | Conservation et purge | Accepté |
 | [0034](0034-epoques-de-la-chaine-d-audit.md) | Époques de la chaîne d'audit | Proposé |
 | [0035](0035-chiffrement-des-enregistrements.md) | Chiffrement des enregistrements au repos | Accepté |
+| [0037](0037-parcours-du-portail-et-noms-affiches.md) | Parcours du portail et noms affichés | Accepté |

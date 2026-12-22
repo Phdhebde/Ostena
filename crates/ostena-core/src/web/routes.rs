@@ -133,6 +133,8 @@ pub enum Handler {
     AdminInventory,
     /// Adds a resource.
     AdminAddResource,
+    /// Sets or clears the display name of a resource.
+    AdminDisplayName,
     /// Adds an account to a resource.
     AdminAddAccount,
     /// Creates a group of accounts.
@@ -441,6 +443,16 @@ pub static ROUTES: &[Route] = &[
             "/api/v1/admin/resources",
             Access::Role(Role::Admin),
             Handler::AdminAddResource,
+        )
+    },
+    // Granting: it changes what the users read before they choose a target.
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/resource-display-names",
+            Access::Role(Role::Admin),
+            Handler::AdminDisplayName,
         )
     },
     Route {

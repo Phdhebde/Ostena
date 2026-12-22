@@ -9,8 +9,8 @@
 
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::portal::{
-    RdpMode, ResourceRdp, ResourceVnc, ResourceWeb, VncCredentials, VncLegacy, VncSecurity,
-    WebAuth, WebMode, is_sha256_hex,
+    MAX_DISPLAY_NAME, RdpMode, ResourceRdp, ResourceVnc, ResourceWeb, VncCredentials, VncLegacy,
+    VncSecurity, WebAuth, WebMode, is_display_name, is_sha256_hex,
 };
 use ostena_common::api::web::Role;
 use ostena_common::config::Mode;
@@ -648,6 +648,8 @@ pub struct ResourceRow {
     pub vnc: Option<ResourceVnc>,
     /// Its accounts, by name.
     pub accounts: Vec<String>,
+    /// Its display name, when it has one.
+    pub display_name: Option<String>,
 }
 
 /// The RDP settings of a resource (ADR-0019), checked.
@@ -1137,6 +1139,58 @@ pub async fn add_resource_by(
     Ok(id)
 }
 
+/// Sets the display name of the resource `resource` (`None` clears it):
+/// what the portal shows in place of its name, never what the core decides
+/// on. Returns whether it changed.
+///
+/// # Errors
+///
+/// [`CoreError::Invalid`] for an invalid name, [`CoreError::NotFound`] for
+/// an unknown resource, [`CoreError::AuditWrite`].
+pub async fn set_resource_display_name_by(
+    pool: &PgPool,
+    by: Admin,
+    resource: &str,
+    display_name: Option<&str>,
+) -> Result<bool, CoreError> {
+    if display_name.is_some_and(|n| !is_display_name(n)) {
+        return Err(invalid(format!(
+            "nom affiché : 1 à {MAX_DISPLAY_NAME} caractères visibles, sans espace au bord"
+        )));
+    }
+    let mut tx = pool.begin().await?;
+    let actor = by.actor(&mut tx).await?;
+    let Some(row) = sqlx::query!(
+        r#"SELECT id::text AS "id!", display_name FROM resource
+           WHERE name = $1 AND disabled_at IS NULL FOR UPDATE"#,
+        resource
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Err(CoreError::NotFound(format!("ressource {resource}")));
+    };
+    if row.display_name.as_deref() == display_name {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    sqlx::query!(
+        "UPDATE resource SET display_name = $2 WHERE id = $1::text::uuid",
+        row.id,
+        display_name,
+    )
+    .execute(&mut *tx)
+    .await?;
+    let event = by
+        .event(EventKind::ResourceDisplayNameSet, actor)
+        .uuid(field::RESOURCE_ID, uuid(&row.id)?.to_bytes())
+        .text(field::RESOURCE, resource)
+        .text(field::DISPLAY_NAME, truncate(display_name.unwrap_or("-")));
+    commit_granting(tx, event).await?;
+    tracing::info!(event = "resource.display_name_set", resource);
+    Ok(true)
+}
+
 /// Adds the account `account` to the resource `resource`.
 ///
 /// # Errors
@@ -1205,7 +1259,7 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                   r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,
                   r.web_auth, r.web_auth_params,
                   r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,
-                  r.vnc_legacy, r.vnc_credentials,
+                  r.vnc_legacy, r.vnc_credentials, r.display_name,
                   coalesce(array_agg(a.name ORDER BY a.name)
                            FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),
                            '{}') AS "accounts!"
@@ -1253,6 +1307,7 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                 )
                 .map(|v| v.view()),
                 accounts: r.accounts,
+                display_name: r.display_name,
             })
         })
         .collect()

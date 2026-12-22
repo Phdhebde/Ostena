@@ -102,6 +102,9 @@ pub struct CatalogItem {
     pub account: String,
     /// Its protocols, in the order of [`Protocol::ALL`], never empty.
     pub accesses: Vec<CatalogAccess>,
+    /// The display name of the resource, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 /// Core → browser: `GET /api/v1/catalog`, the accounts the user may open
@@ -133,6 +136,7 @@ impl Catalog {
             if !is_resource(&item.resource) || !is_account(&item.account) {
                 return Err(WireError::Field("items", "ressource ou compte invalide"));
             }
+            check_display_name(item.display_name.as_deref())?;
             if item.accesses.is_empty()
                 || item
                     .accesses
@@ -351,6 +355,9 @@ pub struct AccessSessionItem {
     /// (`GET /api/v1/audit/access-sessions`), absent from the user's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// The display name of the resource, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 /// Core → browser: `GET /api/v1/access-sessions`, the sessions of the
@@ -383,6 +390,7 @@ impl AccessSessionList {
             if s.user.as_deref().is_some_and(|u| !is_username(u)) {
                 return Err(WireError::Field("user", "identifiant invalide"));
             }
+            check_display_name(s.display_name.as_deref())?;
             if s.closed_at.is_some() != s.end.is_some()
                 || s.closed_at.is_some_and(|c| c < s.opened_at)
             {
@@ -413,6 +421,34 @@ pub fn is_group(s: &str) -> bool {
         && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
         && b.iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(c))
+}
+
+/// Longest display name of a resource, in characters.
+pub const MAX_DISPLAY_NAME: usize = 64;
+
+/// A display name of a resource: 1 to [`MAX_DISPLAY_NAME`] characters, no
+/// control character, no space at its ends, and none of the invisible
+/// characters that change the order or the look of a text (a name shown to
+/// choose a target must read as it is written).
+pub fn is_display_name(s: &str) -> bool {
+    let invisible = |c: char| {
+        matches!(c,
+            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    (1..=MAX_DISPLAY_NAME).contains(&s.chars().count())
+        && s.trim() == s
+        && !s.chars().any(|c| c.is_control() || invisible(c))
+}
+
+fn check_display_name(name: Option<&str>) -> Result<(), WireError> {
+    if name.is_some_and(|n| !is_display_name(n)) {
+        return Err(WireError::Field(
+            "display_name",
+            "1 à 64 caractères visibles, sans espace au bord",
+        ));
+    }
+    Ok(())
 }
 
 /// A host of a target, as the inventory stores it: 1 to 253 bytes, no
@@ -1014,6 +1050,9 @@ pub struct ResourceItem {
     pub vnc: Option<ResourceVnc>,
     /// Its accounts, by name.
     pub accounts: Vec<String>,
+    /// Its display name, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 /// One group of accounts and its members.
@@ -1161,6 +1200,36 @@ impl NewResource {
                 "clé d'hôte SSH, réglages RDP, VNC ou d'application web",
             ));
         }
+        Ok(r)
+    }
+}
+
+/// Browser → core: `POST /api/v1/admin/resource-display-names`, the display
+/// name of a resource, set or cleared.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceDisplayName {
+    /// The resource.
+    pub resource: String,
+    /// Its display name; `null` clears it.
+    pub display_name: Option<String>,
+}
+
+impl ResourceDisplayName {
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let r: Self = parse_bounded(body, super::web::MAX_BODY)?;
+        if !is_resource(&r.resource) {
+            return Err(WireError::Field(
+                "resource",
+                "[a-z0-9][a-z0-9.-], 1 à 63 octets",
+            ));
+        }
+        check_display_name(r.display_name.as_deref())?;
         Ok(r)
     }
 }
@@ -1470,6 +1539,7 @@ mod tests {
                 resource: "srv-lab01".into(),
                 account: "root".into(),
                 accesses: vec![access(Protocol::Ssh), access(Protocol::Rdp)],
+                display_name: Some("Serveur du laboratoire".into()),
             }],
             truncated: false,
             policy_version: 7,
@@ -1480,6 +1550,14 @@ mod tests {
         let mut unsorted = catalog.clone();
         unsorted.items[0].accesses.reverse();
         assert!(Catalog::parse(&serde_json::to_vec(&unsorted).unwrap()).is_err());
+        for bad in ["", " a", "a\u{202e}b", "a\nb", &"é".repeat(65)] {
+            let mut named = catalog.clone();
+            named.items[0].display_name = Some(bad.to_owned());
+            assert!(
+                Catalog::parse(&serde_json::to_vec(&named).unwrap()).is_err(),
+                "{bad:?}"
+            );
+        }
         let mut twice = catalog.clone();
         twice.items[0].accesses = vec![access(Protocol::Ssh), access(Protocol::Ssh)];
         assert!(Catalog::parse(&serde_json::to_vec(&twice).unwrap()).is_err());
@@ -1578,12 +1656,8 @@ mod tests {
         );
         let parsed = NewResource::parse(rdp.as_bytes()).unwrap();
         assert_eq!(parsed.rdp.unwrap().mode, RdpMode::RestrictedAdmin);
-        assert!(
-            NewResource::parse(
-                br#"{"name":"w","host":"h","port":22,"group":"lab","rdp":{"port":3389,"mode":"delegation"}}"#
-            )
-            .is_ok()
-        );
+        let rdp = br#"{"name":"w","host":"h","port":22,"group":"lab","rdp":{"port":3389,"mode":"delegation"}}"#;
+        assert!(NewResource::parse(rdp).is_ok());
         for bad in [
             // Neither SSH nor RDP.
             r#"{"name":"w","host":"h","port":22,"group":"lab"}"#.to_owned(),
@@ -1657,6 +1731,7 @@ mod tests {
                     credentials: VncCredentials::Password,
                 }),
                 accounts: vec!["root".into()],
+                display_name: None,
             }],
             account_groups: vec![AccountGroupItem {
                 name: "linux".into(),
@@ -1758,6 +1833,7 @@ mod tests {
             end: None,
             recording: Some(Recording::Recording),
             user: None,
+            display_name: None,
         };
         let closed = AccessSessionItem {
             closed_at: Some(160),

@@ -601,6 +601,17 @@ enum CoreResourceCommand {
         /// IANA time zone, e.g. `America/New_York`.
         zone: Option<String>,
     },
+    /// Set the display name of a resource, shown by the portal in place of
+    /// its name; without one, clear it.
+    DisplayName {
+        /// Configuration file.
+        #[arg(long, default_value = CORE_CONFIG)]
+        config: PathBuf,
+        /// Resource name.
+        name: String,
+        /// 1 to 64 characters, e.g. `Base de production`.
+        display_name: Option<String>,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -1917,6 +1928,11 @@ fn run_resource(command: CoreResourceCommand) -> ExitCode {
         CoreResourceCommand::TimeZone { config, name, zone } => {
             inv::resource_time_zone(&config, &name, zone.as_deref())
         }
+        CoreResourceCommand::DisplayName {
+            config,
+            name,
+            display_name,
+        } => inv::resource_display_name(&config, &name, display_name.as_deref()),
     }
 }
 

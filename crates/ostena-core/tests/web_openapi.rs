@@ -12,8 +12,9 @@ use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, DeviceLookup
 use ostena_common::api::portal::{
     AccessSessionItem, AccessSessionList, AccountGroupItem, AccountGroupMember, Catalog,
     CatalogAccess, CatalogItem, Created, InventoryView, NewAccountGroup, NewResource, Protocol,
-    RdpMode, Recording, ResourceItem, ResourceRdp, ResourceVnc, ResourceWeb, SessionChannel,
-    SessionEnd, VncCredentials, VncLegacy, VncSecurity, WebMode, parse_account,
+    RdpMode, Recording, ResourceDisplayName, ResourceItem, ResourceRdp, ResourceVnc, ResourceWeb,
+    SessionChannel, SessionEnd, VncCredentials, VncLegacy, VncSecurity, WebMode, is_display_name,
+    parse_account,
 };
 use ostena_common::api::web::{
     AccessChannel, AccessGrant, AccessProtocol, AccessRequest, Channel, Desktop, ErrorBody,
@@ -213,6 +214,14 @@ fn admin_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         }
         "AccountRef" => serde_json::to_value(parse_account(bytes).unwrap()).unwrap(),
         "NewResource" => serde_json::to_value(NewResource::parse(bytes).unwrap()).unwrap(),
+        "ResourceDisplayName" => {
+            serde_json::to_value(ResourceDisplayName::parse(bytes).unwrap()).unwrap()
+        }
+        "DisplayName" => {
+            let display_name: String = serde_json::from_slice(bytes).unwrap();
+            assert!(is_display_name(&display_name));
+            serde_json::to_value(display_name).unwrap()
+        }
         "NewAccountGroup" => serde_json::to_value(NewAccountGroup::parse(bytes).unwrap()).unwrap(),
         "AccountGroupMember" => {
             serde_json::to_value(AccountGroupMember::parse(bytes).unwrap()).unwrap()

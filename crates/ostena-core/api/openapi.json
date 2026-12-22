@@ -1452,6 +1452,48 @@
         }
       }
     },
+    "/api/v1/admin/resource-display-names": {
+      "post": {
+        "operationId": "adminSetResourceDisplayName",
+        "summary": "Fixe ou efface le nom affiché d'une ressource.",
+        "description": "Le portail montre ce nom à la place du nom technique ; il ne sert ni à décider ni à joindre la cible. Exige une authentification de moins de 5 minutes (WEB-E007). Le changement est scellé dans la chaîne d'audit (`resource.display_name_set`) avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`.",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceDisplayName"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/InventoryNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/InventoryRefused"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
     "/api/v1/admin/accounts": {
       "post": {
         "operationId": "adminAddAccount",
@@ -3391,6 +3433,9 @@
           "account",
           "accesses"
         ],
+        "x-ostena-optional": [
+          "display_name"
+        ],
         "properties": {
           "resource": {
             "type": "string",
@@ -3409,6 +3454,9 @@
             "items": {
               "$ref": "#/components/schemas/CatalogAccess"
             }
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
           }
         },
         "examples": [
@@ -3545,7 +3593,8 @@
           "recording"
         ],
         "x-ostena-optional": [
-          "user"
+          "user",
+          "display_name"
         ],
         "properties": {
           "id": {
@@ -3600,6 +3649,9 @@
           "user": {
             "$ref": "#/components/schemas/Username",
             "description": "L'utilisateur de la session : seulement dans la liste du rôle audit (GET /api/v1/audit/access-sessions)."
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
           }
         },
         "examples": [
@@ -3816,6 +3868,9 @@
           "web",
           "vnc"
         ],
+        "x-ostena-optional": [
+          "display_name"
+        ],
         "properties": {
           "name": {
             "type": "string",
@@ -3880,6 +3935,9 @@
               }
             ],
             "description": "Réglages VNC (ADR-0029) ; null pour une cible sans VNC."
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
           }
         },
         "examples": [
@@ -4215,6 +4273,44 @@
           }
         ],
         "description": "Une clé d'hôte SSH, des réglages RDP ou d'application web, éventuellement plusieurs."
+      },
+      "ResourceDisplayName": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "display_name"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Nom affiché par le portail, sans caractère de contrôle ni invisible ; null l'efface."
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-lab01",
+            "display_name": "Serveur du laboratoire"
+          }
+        ]
+      },
+      "DisplayName": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "description": "Nom affiché de la ressource ; absent sans nom affiché.",
+        "examples": [
+          "Serveur du laboratoire"
+        ]
       },
       "NewAccountGroup": {
         "type": "object",
@@ -4783,6 +4879,9 @@
           "valid_from",
           "valid_until"
         ],
+        "x-ostena-optional": [
+          "display_name"
+        ],
         "properties": {
           "id": {
             "$ref": "#/components/schemas/Uuid"
@@ -4871,6 +4970,9 @@
               "null"
             ],
             "description": "Fin de la règle créée par l'approbation : la session est coupée au plus tard alors."
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
           }
         },
         "examples": [
