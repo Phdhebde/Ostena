@@ -130,7 +130,7 @@ La page « Mes sessions » ouvre le lecteur d'un transcript scellé, complet ou 
 - **Affichage** : les sorties sont écrites à leur temps dans un terminal xterm.js (déjà embarqué pour le terminal du portail) qui ne fait que montrer : pas d'entrée (`disableStdin`, les réponses du terminal aux requêtes de la session sont perdues), pas de lien, pas de presse-papiers, aucune API proposée. Les séquences d'échappement de la session n'agissent que dans ce terminal, dans la page : c'est le lecteur isolé demandé par la section « Format » (risque du rejeu). Le terminal prend la taille de l'en-tête puis celle des événements `"r"`, pas celle de la page.
 - **Marqueurs** : les `"m"` (fin du shell, opérations sur les fichiers, transferts, refus) sont listés au fil du rejeu, 500 au plus, les suivants comptés.
 - **Commandes** : lecture, pause, recommencer, vitesse ×1 à ×8, comme le lecteur RDP. Un transcript incomplet s'arrête avec `REC-E005`.
-- **Mémoire** : le lecteur ne demande la suite du fichier qu'une fois presque joué ce qu'il a lu (256 événements d'avance) ; il ne garde que la ligne en cours et les événements non joués. Le fichier reçu du core reste en mémoire jusqu'à la lecture par plages (PR 14b).
+- **Mémoire** : le lecteur ne demande la suite du fichier qu'une fois presque joué ce qu'il a lu (256 événements d'avance) ; il ne garde que la ligne en cours et les événements non joués. Le fichier vient par fenêtres de 4 Mio (PR 14b, ADR-0023, § 7) : la page tient une fenêtre à la fois.
 
 ### Amendement du 2026-12-07 : identifiants inconnus dans `login.refused`
 

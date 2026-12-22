@@ -4,7 +4,7 @@
 - **Date** : 2026-12-22.
 - **Grille** : [grille-test-intrusion-m3.md](grille-test-intrusion-m3.md), écrite et versionnée avant le déroulé.
 - **Code testé** : branche `dev` au commit `6f2611d` (vagues 1 et 2 de M3, PR #141 à #186).
-- **Conclusion** : **aucune vulnérabilité critique ni haute ouverte**. Le critère de sortie du jalon (« aucune vulnérabilité critique ouverte ») est tenu. Trois constats sont relevés : deux corrigés dans la PR du lot, un moyen laissé ouvert avec sa justification, plus des observations de défense en profondeur.
+- **Conclusion** : **aucune vulnérabilité critique ni haute ouverte**. Le critère de sortie du jalon (« aucune vulnérabilité critique ouverte ») est tenu. Trois constats sont relevés, tous corrigés : deux dans la PR du lot, le troisième (PT-M3-03) dans la PR de lecture des enregistrements par fenêtres, plus des observations de défense en profondeur.
 
 ## 1. Périmètre
 
@@ -26,7 +26,7 @@ Gravité selon la section 2 de la grille (plages CVSS 3.1).
 |---|---|---|---|---|
 | PT-M3-01 | C6.5 | Moyenne | 4,2 | corrigé (commit `e59cd7a`) |
 | PT-M3-02 | C2.5 | Basse | 3,7 | corrigé (commit `dba6730`) |
-| PT-M3-03 | C8.2 | Moyenne | 6,5 | ouvert, justifié |
+| PT-M3-03 | C8.2 | Moyenne | 6,5 | corrigé (PR #182) |
 
 ### PT-M3-01 — Chemins autorisés d'une application web contournables par un segment `..;`
 
@@ -47,9 +47,9 @@ Gravité selon la section 2 de la grille (plages CVSS 3.1).
 
 - **Gravité** : moyenne, `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:H` (6,5).
 - **Description** : `GET /api/v1/access-sessions/{id}/recording` lit l'enregistrement entier en mémoire, déchiffré, jusqu'à 256 Mio (`MAX_SERVED_RECORDING`, ADR-0023 § 7), puis le garde le temps de l'envoi au navigateur. Rien ne borne le nombre de lectures simultanées : avec les 16 connexions par source admises par défaut, un utilisateur qui possède un long enregistrement (ou un titulaire du rôle `audit`) peut faire tenir plusieurs Gio au core en lisant lentement les réponses, et le faire tomber par manque de mémoire. Chaque consultation est tracée dans la chaîne d'audit avant d'être servie : l'attaque n'est pas anonyme et laisse une trace.
-- **Pourquoi ouvert** : un sémaphore autour de la seule lecture ne suffit pas, la mémoire reste tenue pendant l'envoi ; le correctif sûr est de servir l'enregistrement en flux (déchiffrement par blocs, vérification du sceau en fin de flux et coupure de la réponse si elle échoue) avec une borne de concurrence, ce qui change le contrat de l'ADR-0023 § 7 (lecture entière avant de servir, pour ne jamais livrer un octet d'un fichier altéré). Changement structurant, à faire dans une PR suivante avec son amendement d'ADR.
-- **Contournement en attendant** : `core.web.connections_per_source` abaissé ; surveillance de `web.recording_too_large` et des événements `recording.viewed`.
-- **Correctif proposé** (PR suivante `m3/pentest-b`) : réponse en flux, au plus N lectures simultanées pour tout le core (attente bornée puis `503`), sceau vérifié avant le dernier bloc ; ou, a minima, un sémaphore dont le jeton accompagne le corps de la réponse jusqu'à la fin de l'envoi.
+- **Correctif** (PR #182, plan M3, ligne 14) : plus aucun chemin ne lit un enregistrement entier en mémoire. Le lecteur du portail lit par fenêtres de 4 Mio (`?from=`) ; sans `from`, un fichier de plus de 4 Mio est refusé (`WEB-E012`) avant toute lecture. Le sceau est vérifié sur le fichier entier, par tampon de taille fixe, à l'ouverture de la lecture ; chaque morceau d'un enregistrement chiffré s'authentifie ensuite. Au plus 16 lectures simultanées pour tout le core, dont 4 par utilisateur : la place est tenue de la vérification du sceau à la fin de l'envoi, une lecture de plus attend 5 s puis reçoit 503 `WEB-E014`. Le core tient donc environ 64 Mio au plus pour les rejeux, quelle que soit la lenteur des clients. ADR-0023 § 7 et ADR-0035 § 6 révisés.
+- **Reste, accepté** : un enregistrement en clair (antérieur au chiffrement, ou mode développement) n'a pas d'authentification par morceau entre l'ouverture et les fenêtres suivantes (ADR-0023 § 7) ; en production, les enregistrements sont chiffrés (`CFG-P035`).
+- **Non-régression** : `web_pg::recordings_are_served_by_windows` (refus au-delà d'une fenêtre sans `from`, cinquième lecture d'un utilisateur refusée pendant que quatre réponses ne sont pas lues, autre utilisateur servi, place rendue à l'abandon).
 
 ## 4. Observations (sans constat)
 
@@ -78,5 +78,4 @@ Chaque cas de la grille non cité en section 3 est conforme. Points vérifiés n
 
 ## 6. Suites
 
-- PT-M3-03 : PR suivante `m3/pentest-b` (réponse en flux et borne de concurrence, amendement de l'ADR-0023).
 - Rejouer la grille à chaque jalon ; tout nouveau constat critique ou haut non corrigé est décrit au seul mainteneur, jamais dans le dépôt public.

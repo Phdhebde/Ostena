@@ -370,6 +370,93 @@ fn writer_errors_stick() {
     assert!(writer.finish().is_err());
 }
 
+/// Reads `file` window after window, each from the position the previous
+/// one gave, as the core serves the player.
+fn read_windows(file: &[u8], want: usize) -> (Vec<u8>, Result<(), OpenError>) {
+    let key = fixed_key();
+    let mut out = Vec::new();
+    let (mut offset, mut index) = (0u64, 0u64);
+    loop {
+        let mut at = &file[usize::try_from(offset).unwrap()..];
+        let w = read_window(
+            &mut at,
+            &key,
+            (REC, Content::Asciicast),
+            (offset == 0, index),
+            want,
+        )
+        .unwrap();
+        out.extend_from_slice(&w.plain);
+        if let Some(end) = w.end {
+            return (out, end);
+        }
+        assert!(w.consumed > 0);
+        offset += w.consumed;
+        index = w.next_index;
+    }
+}
+
+#[test]
+fn windows_refuse_a_wrong_position() {
+    let plain: Vec<u8> = (0..(3 * CHUNK))
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    let file = encrypt_with(fixed_key(), &plain, &[]);
+    let key = fixed_key();
+    let first = read_window(
+        &mut &file[..],
+        &key,
+        (REC, Content::Asciicast),
+        (true, 0),
+        1,
+    )
+    .unwrap();
+    assert_eq!(first.plain, plain[..CHUNK]);
+    assert_eq!(first.end, None);
+    let next = usize::try_from(first.consumed).unwrap();
+    // The right position, the wrong number; a position off the boundary;
+    // the header expected where a chunk is; another recording.
+    for (start, index, header) in [(next, 0, false), (next + 1, 1, false), (next, 1, true)] {
+        let w = read_window(
+            &mut &file[start..],
+            &key,
+            (REC, Content::Asciicast),
+            (header, index),
+            10,
+        )
+        .unwrap();
+        assert_eq!(w.plain, Vec::<u8>::new());
+        assert!(matches!(w.end, Some(Err(_))), "{start} {index} {header}");
+    }
+    let w = read_window(
+        &mut &file[next..],
+        &key,
+        ([1; 16], Content::Asciicast),
+        (false, 1),
+        10,
+    )
+    .unwrap();
+    assert_eq!(w.end, Some(Err(OpenError::Decrypt)));
+    let w = read_window(
+        &mut &file[next..],
+        &key,
+        (REC, Content::Asciicast),
+        (false, 1),
+        10,
+    )
+    .unwrap();
+    assert_eq!(w.plain, plain[CHUNK..2 * CHUNK]);
+    // Data after the final chunk.
+    let mut longer = file.clone();
+    longer.push(0);
+    let (out, end) = read_windows(&longer, usize::MAX);
+    assert_eq!(out, plain);
+    assert_eq!(end, Err(OpenError::Format));
+    // Empty file, short header.
+    assert_eq!(read_windows(&[], 10).1, Err(OpenError::Truncated));
+    assert_eq!(read_windows(&file[..5], 10).1, Err(OpenError::Truncated));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
@@ -403,6 +490,41 @@ proptest! {
         prop_assert!(end.is_err());
         prop_assert!(plain.starts_with(&out));
         let (out, end) = open_with(fixed_key(), &file[..cut.index(file.len())], 13);
+        prop_assert_eq!(end, Err(OpenError::Truncated));
+        prop_assert!(plain.starts_with(&out));
+    }
+
+    /// Read by windows of any size, from the start then from each next
+    /// position: the plaintext back, complete, as the opener gives it.
+    #[test]
+    fn windows_round_trip(
+        plain in proptest::collection::vec(any::<u8>(), 0..(3 * CHUNK)),
+        cuts in proptest::collection::vec(0usize..(CHUNK + 10), 0..6),
+        want in 1usize..(2 * CHUNK),
+    ) {
+        let file = encrypt_with(fixed_key(), &plain, &cuts);
+        let (out, end) = read_windows(&file, want);
+        prop_assert_eq!(end, Ok(()));
+        prop_assert_eq!(out, plain);
+    }
+
+    /// A tampered or cut file read by windows only ever yields a prefix
+    /// of the plaintext, and never ends as complete.
+    #[test]
+    fn windows_tampering(
+        plain in proptest::collection::vec(any::<u8>(), 0..2000),
+        cuts in proptest::collection::vec(0usize..500, 0..4),
+        at in any::<proptest::sample::Index>(),
+        flip in 1u8..=255,
+        cut in any::<proptest::sample::Index>(),
+    ) {
+        let file = encrypt_with(fixed_key(), &plain, &cuts);
+        let mut altered = file.clone();
+        altered[at.index(file.len())] ^= flip;
+        let (out, end) = read_windows(&altered, 100);
+        prop_assert!(end.is_err());
+        prop_assert!(plain.starts_with(&out));
+        let (out, end) = read_windows(&file[..cut.index(file.len())], 100);
         prop_assert_eq!(end, Err(OpenError::Truncated));
         prop_assert!(plain.starts_with(&out));
     }

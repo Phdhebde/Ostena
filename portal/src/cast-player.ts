@@ -208,7 +208,7 @@ export class CastPlayer {
         if (generation !== this.generation) {
           return;
         }
-        this.failure = typeof e === "string" ? e : "REC-E005";
+        this.failure = failureCode(e);
         this.exhausted = true;
       } finally {
         if (generation === this.generation) {
@@ -285,6 +285,50 @@ export class CastPlayer {
     this.onProgress(this.position);
     this.onEnd(this.ended);
   }
+}
+
+/** The code of a failure of the feed: a code thrown as such, or the code
+ *  of a refusal of the core; `REC-E005` (cut) otherwise. */
+function failureCode(e: unknown): string {
+  if (typeof e === "string") {
+    return e;
+  }
+  if (typeof e === "object" && e !== null && "code" in e && typeof e.code === "string") {
+    return e.code;
+  }
+  return "REC-E005";
+}
+
+/** A window of a recording and the position of the next (`null` after
+ *  the last). */
+export interface FetchedWindow {
+  bytes: Uint8Array;
+  next: string | null;
+}
+
+/** A feed of a recording read window after window from the core (plan M3,
+ *  PR 14b): one window is asked for at a time, when the player needs it;
+ *  the first position is `first`. A refusal of the core (its code) stops
+ *  the feed. */
+export function windowFeed(
+  fetchWindow: (from: string) => Promise<FetchedWindow>,
+  first = "0.0",
+): Feed {
+  let from: string | null = first;
+  let closed = false;
+  return {
+    next: async () => {
+      if (from === null || closed) {
+        return null;
+      }
+      const window = await fetchWindow(from);
+      from = window.next;
+      return window.bytes;
+    },
+    close: () => {
+      closed = true;
+    },
+  };
 }
 
 /** A feed of bytes already in memory, in chunks of `size` (default 1 MiB). */

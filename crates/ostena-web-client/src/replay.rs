@@ -4,6 +4,11 @@
 //! portal holds the file once.
 //!
 //! [`Recording`] is plain Rust, tested natively; [`Replay`] is its binding.
+//!
+//! The recording is fed window after window (plan M3, PR 14b): when the
+//! bytes fed are all read, [`Recording::starving`] says so until the next
+//! window comes, and [`Recording::end_input`] says there is none. The
+//! reader holds only what it has not yet returned.
 //! The portal draws each message at its time with the viewer of the live
 //! session: kind 1 is EGFX PDUs, kind 2 a bitmap update, as the gateway
 //! hands them over; a VNC recording (ADR-0029, section 10) has kind 3
@@ -33,15 +38,31 @@ pub struct Recording {
     complete: bool,
     /// Why the reading stopped before the end block.
     error: Option<String>,
+    /// No more bytes will come.
+    input_ended: bool,
+    /// The bytes fed are all read: the next window is awaited.
+    starving: bool,
 }
 
 impl Recording {
-    /// The recording in `bytes`, its header read.
+    /// The whole recording in `bytes`, its header read.
     ///
     /// # Errors
     ///
     /// The header is missing or malformed (`REC-E…`).
     pub fn new(bytes: &[u8]) -> Result<Self, String> {
+        let mut recording = Self::first_window(bytes)?;
+        recording.end_input();
+        Ok(recording)
+    }
+
+    /// The first window of a recording, its header read; the next ones
+    /// come by [`Self::feed`].
+    ///
+    /// # Errors
+    ///
+    /// The header is missing or malformed (`REC-E…`).
+    pub fn first_window(bytes: &[u8]) -> Result<Self, String> {
         let mut reader = GraphicsReader::new(Limits::default());
         reader.feed(bytes);
         let header = match reader.next_unit() {
@@ -60,7 +81,29 @@ impl Recording {
             current: None,
             complete: false,
             error: None,
+            input_ended: false,
+            starving: false,
         })
+    }
+
+    /// Takes the next window of the recording.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        if self.input_ended {
+            return;
+        }
+        self.reader.feed(bytes);
+        self.starving = false;
+    }
+
+    /// No more bytes will come: a message cut at the end is `REC-E005`.
+    pub fn end_input(&mut self) {
+        self.input_ended = true;
+        self.starving = false;
+    }
+
+    /// Whether the reading waits for the next window.
+    pub fn starving(&self) -> bool {
+        self.starving
     }
 
     /// Reads the next message; `false` at the end, complete or not.
@@ -100,6 +143,11 @@ impl Recording {
                     false
                 }
             },
+            // More bytes may come: the next window is awaited.
+            Ok(None) if !self.input_ended => {
+                self.starving = true;
+                false
+            }
             // The bytes end before the end block: cut, sealed incomplete.
             Ok(None) => {
                 self.error = Some("REC-E005".into());
@@ -169,6 +217,33 @@ impl Replay {
     #[wasm_bindgen(constructor)]
     pub fn new(bytes: &[u8]) -> Result<Self, String> {
         Recording::new(bytes).map(|recording| Self { recording })
+    }
+
+    /// The first window of a recording read by windows, its header read.
+    ///
+    /// # Errors
+    ///
+    /// The code (`REC-E…`) of a missing or malformed header.
+    #[wasm_bindgen(js_name = firstWindow)]
+    pub fn first_window(bytes: &[u8]) -> Result<Replay, String> {
+        Recording::first_window(bytes).map(|recording| Self { recording })
+    }
+
+    /// Takes the next window.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.recording.feed(bytes);
+    }
+
+    /// No more windows will come.
+    #[wasm_bindgen(js_name = endInput)]
+    pub fn end_input(&mut self) {
+        self.recording.end_input();
+    }
+
+    /// Whether the reading waits for the next window: `next()` gave
+    /// `false` without the end.
+    pub fn starving(&self) -> bool {
+        self.recording.starving()
     }
 
     /// Desktop width at the start.
@@ -282,6 +357,56 @@ mod tests {
         assert!(r.complete());
         assert_eq!(r.error(), None);
         assert!(!r.advance());
+    }
+
+    /// Plan M3, PR 14b: fed window after window, of any size from the
+    /// header on, the same messages, the reader waiting between windows
+    /// and holding only what it has not returned.
+    #[test]
+    fn windows_give_the_same_messages() {
+        let (bytes, _) = recording(true);
+        let mut whole = Recording::new(&bytes).unwrap();
+        let mut expected = Vec::new();
+        while whole.advance() {
+            let (time, kind, _) = whole.current().unwrap();
+            expected.push((time, kind, whole.take().unwrap()));
+        }
+        // The header is in the first window (4 MiB in the portal): the
+        // shortest first window that holds it.
+        let header_len = (1..bytes.len())
+            .find(|n| Recording::first_window(&bytes[..*n]).is_ok())
+            .unwrap();
+        for size in [1, 2, 7, 33, 1000] {
+            let (first, rest) = bytes.split_at(header_len);
+            let mut r = Recording::first_window(first).unwrap();
+            let mut windows = rest.chunks(size);
+            let mut read = Vec::new();
+            loop {
+                if r.advance() {
+                    let (time, kind, _) = r.current().unwrap();
+                    read.push((time, kind, r.take().unwrap()));
+                    continue;
+                }
+                if !r.starving() {
+                    break;
+                }
+                assert!(r.reader.pending() <= size + header_len + 64);
+                match windows.next() {
+                    Some(w) => r.feed(w),
+                    None => r.end_input(),
+                }
+            }
+            assert_eq!(read, expected, "{size}");
+            assert!(r.complete(), "{size}");
+        }
+        // Cut: the end of the input says so.
+        let (bytes, _) = recording(false);
+        let mut r = Recording::first_window(&bytes).unwrap();
+        while r.advance() {}
+        assert!(r.starving());
+        r.end_input();
+        assert!(!r.advance());
+        assert_eq!(r.error(), Some("REC-E005"));
     }
 
     #[test]

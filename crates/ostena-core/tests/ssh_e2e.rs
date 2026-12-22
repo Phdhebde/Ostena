@@ -1556,22 +1556,26 @@ fn an_encrypted_recording_is_sealed_over_its_ciphertext() {
             Some(ostena_audit::Value::Text(master.kid().into()))
         );
         // The player of the portal is served the plaintext.
+        let format = ostena_core::transcripts::Format::Mkv;
+        let size = on_disk.len() as u64;
+        let seal = (ostena_crypto::sha256::digest(&on_disk), size);
+        assert!(transcripts.matches_seal(session_id, format, seal).unwrap());
         let served = transcripts
-            .read_sealed(
+            .read_window(
                 session_id,
-                ostena_core::transcripts::Format::Mkv,
-                (
-                    ostena_crypto::sha256::digest(&on_disk),
-                    on_disk.len() as u64,
-                ),
+                format,
+                (size, true),
                 Some((&wrapped, &kid)),
-                true,
+                ostena_core::transcripts::Cursor::START,
                 1 << 20,
             )
             .unwrap();
         assert_eq!(
             served,
-            ostena_core::transcripts::Served::Bytes(file.clone())
+            ostena_core::transcripts::WindowRead::Bytes {
+                plain: file.clone(),
+                next: None
+            }
         );
 
         drop(gateway);

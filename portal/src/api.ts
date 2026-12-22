@@ -387,20 +387,65 @@ export async function auditSessions(filter: string): Promise<AccessSession[]> {
   return body.sessions;
 }
 
-/** The sealed recording of session `id`, for the player (ADR-0023): the
- *  file as sealed. Each call is recorded in the audit chain. The session
- *  of another user, for the audit role, needs a `reason` (10 to 256
- *  characters, `WEB-E013` without it), written in `recording.viewed`. */
-export async function recording(id: string, reason?: string): Promise<Uint8Array> {
-  const query = reason === undefined ? "" : `?${new URLSearchParams({ reason }).toString()}`;
+/** A window of a recording (plan M3, PR 14b): its bytes, and the
+ *  position of the next one (`null` after the last). */
+export interface RecordingWindow {
+  bytes: Uint8Array;
+  next: string | null;
+}
+
+/** Position of the first window of a recording. */
+export const FIRST_WINDOW = "0.0";
+
+const POSITION = /^(0|[1-9][0-9]{0,19})\.(0|[1-9][0-9]{0,19})$/;
+
+/** One window of the sealed recording of session `id`, from `from` (4 MiB
+ *  at most): the player reads a recording of any size in bounded memory.
+ *  The first window opens the replay (seal checked, `recording.viewed`
+ *  written by the core). The session of another user, for the audit role,
+ *  needs a `reason` (10 to 256 characters, `WEB-E013` without it), written
+ *  in `recording.viewed`. */
+export async function recordingWindow(
+  id: string,
+  from: string,
+  reason?: string,
+): Promise<RecordingWindow> {
+  const params = new URLSearchParams();
+  if (reason !== undefined) {
+    params.set("reason", reason);
+  }
+  params.set("from", from);
   const response = await call(
     "GET",
-    `/api/v1/access-sessions/${encodeURIComponent(id)}/recording${query}`,
+    `/api/v1/access-sessions/${encodeURIComponent(id)}/recording?${params.toString()}`,
   );
   if (!response.ok) {
     throw await refusal(response);
   }
-  return new Uint8Array(await response.arrayBuffer());
+  const next = response.headers.get("Ostena-Recording-Next");
+  if (next !== null && !POSITION.test(next)) {
+    throw new ApiError(UNREACHABLE);
+  }
+  return { bytes: new Uint8Array(await response.arrayBuffer()), next };
+}
+
+/** The whole sealed recording of session `id`, read window after window:
+ *  for the journal of a web application only, which is read at once. */
+export async function recording(id: string, reason?: string): Promise<Uint8Array> {
+  const windows: Uint8Array[] = [];
+  let from: string | null = FIRST_WINDOW;
+  while (from !== null) {
+    const window: RecordingWindow = await recordingWindow(id, from, reason);
+    windows.push(window.bytes);
+    from = window.next;
+  }
+  const whole = new Uint8Array(windows.reduce((size, w) => size + w.length, 0));
+  let at = 0;
+  for (const w of windows) {
+    whole.set(w, at);
+    at += w.length;
+  }
+  return whole;
 }
 
 /** Whether the session of the portal ended (expired, revoked, logged out

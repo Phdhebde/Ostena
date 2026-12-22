@@ -11,6 +11,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hyper::body::Bytes;
 use hyper::header::{COOKIE, HeaderMap};
 use ostena_common::api::portal::{
     AccessSessionList, AccountGroupMember, AccountRef, Catalog, Created, InventoryView,
@@ -45,8 +46,13 @@ pub struct RecordingFile {
     /// `application/x-asciicast` (SSH) or `application/jsonl` (journal of
     /// a web application).
     pub content_type: &'static str,
-    /// The file, as sealed.
-    pub bytes: Vec<u8>,
+    /// The file, as sealed, or one window of it. The PostgreSQL store ties
+    /// the slot of the read to these bytes: it is released once they are
+    /// sent (PT-M3-03).
+    pub bytes: Bytes,
+    /// Where the next window starts (offset in the stored file, number of
+    /// its chunk); `None` for the whole file or the last window.
+    pub next: Option<(u64, u64)>,
     /// The audit role was used: the session is not of the user.
     pub by_audit: bool,
 }
@@ -405,16 +411,18 @@ pub trait WebBackend: Send + Sync + 'static {
     /// served once `recording.viewed` is written. A session unknown,
     /// hidden, or without a sealed file is `WEB-E005` alike. The session
     /// of another user needs a `reason`, written in `recording.viewed`
-    /// (`WEB-E013` without it, plan M3, R8). A store without recordings
-    /// has none.
+    /// (`WEB-E013` without it, plan M3, R8). With `from`, one window of
+    /// the file from that position (plan M3, PR 14b). A store without
+    /// recordings has none.
     fn recording(
         &self,
         session: &SessionRecord,
         id: Uuid,
         reason: Option<String>,
+        from: Option<(u64, u64)>,
         peer: SocketAddr,
     ) -> impl Future<Output = Result<RecordingFile, WebError>> + Send {
-        let _ = (session, id, reason, peer);
+        let _ = (session, id, reason, from, peer);
         std::future::ready(Err(super::recording_unknown()))
     }
 

@@ -533,10 +533,13 @@ impl GraphicsReader {
         }
     }
 
-    /// Takes the next bytes of the stream.
+    /// Takes the next bytes of the stream. The bytes already returned in
+    /// units are dropped first: fed window after window (the player of
+    /// the portal, plan M3, PR 14b), the reader holds what it has not yet
+    /// returned, never the whole stream.
     pub fn feed(&mut self, bytes: &[u8]) {
-        if self.pos > 0 && self.pos == self.buf.len() {
-            self.buf.clear();
+        if self.pos > 0 {
+            self.buf.drain(..self.pos);
             self.pos = 0;
         }
         self.received += bytes.len() as u64;

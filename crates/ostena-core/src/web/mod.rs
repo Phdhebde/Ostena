@@ -140,11 +140,13 @@ pub enum WebCode {
     Recording,
     /// The replay of another user's session needs a reason (plan M3, R8).
     ReplayReason,
+    /// Too many windows of recordings are being read or sent (PT-M3-03).
+    ReplayBusy,
 }
 
 impl WebCode {
     /// Every code.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::NoSession,
         Self::Origin,
         Self::CrossSite,
@@ -158,6 +160,7 @@ impl WebCode {
         Self::SourceReauthenticate,
         Self::Recording,
         Self::ReplayReason,
+        Self::ReplayBusy,
     ];
 
     /// The code, e.g. `WEB-E001`.
@@ -176,6 +179,7 @@ impl WebCode {
             Self::SourceReauthenticate => "WEB-E011",
             Self::Recording => "WEB-E012",
             Self::ReplayReason => "WEB-E013",
+            Self::ReplayBusy => "WEB-E014",
         }
     }
 
@@ -190,7 +194,7 @@ impl WebCode {
             }
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Body | Self::ReplayReason => StatusCode::BAD_REQUEST,
-            Self::NoPortal => StatusCode::SERVICE_UNAVAILABLE,
+            Self::NoPortal | Self::ReplayBusy => StatusCode::SERVICE_UNAVAILABLE,
             Self::Recording => StatusCode::UNPROCESSABLE_ENTITY,
         }
     }
@@ -210,10 +214,11 @@ impl WebCode {
             Self::SourceReauthenticate => {
                 "session d'une source d'identité : reconnexion par la source exigée pour cette action"
             }
-            Self::Recording => "enregistrement trop grand pour le portail, ou altéré",
+            Self::Recording => "enregistrement trop grand pour être servi entier, ou altéré",
             Self::ReplayReason => {
                 "motif obligatoire (10 à 256 caractères) pour rejouer la session d'un autre utilisateur"
             }
+            Self::ReplayBusy => "trop de lectures d'enregistrements en cours, à réessayer",
         }
     }
 }
@@ -1436,12 +1441,12 @@ async fn device<B: WebBackend>(
 async fn recording<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<Bytes>>, WebError> {
     let id = c.params.id.ok_or_else(recording_unknown)?;
     let session = c.session()?;
-    let reason = ostena_common::api::portal::replay_reason(c.query.as_deref())
+    let query = ostena_common::api::portal::recording_query(c.query.as_deref())
         .map_err(|e| WebError::body(&e))?;
     let file = c
         .shared
         .backend
-        .recording(session, id, reason, c.peer)
+        .recording(session, id, query.reason, query.from, c.peer)
         .await?;
     // The audit role read the session of another user: a use of the role,
     // recorded if it is cumulated (ADR-0022).
@@ -1453,12 +1458,21 @@ async fn recording<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<By
             c.peer,
         );
     }
-    let mut response = Response::new(Full::new(Bytes::from(file.bytes)));
+    let mut response = Response::new(Full::new(file.bytes));
     response
         .headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static(file.content_type));
+    if let Some((offset, index)) = file.next
+        && let Ok(next) = HeaderValue::from_str(&format!("{offset}.{index}"))
+    {
+        response.headers_mut().insert(RECORDING_NEXT, next);
+    }
     Ok(response)
 }
+
+/// Header of a window of a recording: where the next one starts, absent
+/// after the last (plan M3, PR 14b).
+const RECORDING_NEXT: HeaderName = HeaderName::from_static("ostena-recording-next");
 
 /// `GET /api/v1/audit/access-sessions?q=…` (role `audit`, plan M3, R8):
 /// the sessions of every user, filtered by user, account or resource (the
@@ -1692,14 +1706,14 @@ mod tests {
             codes,
             [
                 "WEB-E001", "WEB-E002", "WEB-E003", "WEB-E004", "WEB-E005", "WEB-E006", "WEB-E007",
-                "WEB-E008", "WEB-E009", "WEB-E010", "WEB-E011", "WEB-E012", "WEB-E013"
+                "WEB-E008", "WEB-E009", "WEB-E010", "WEB-E011", "WEB-E012", "WEB-E013", "WEB-E014"
             ]
         );
         let statuses: Vec<_> = WebCode::ALL.iter().map(|c| c.status().as_u16()).collect();
         assert_eq!(
             statuses,
             [
-                401, 403, 403, 403, 404, 400, 401, 503, 401, 401, 403, 422, 400
+                401, 403, 403, 403, 404, 400, 401, 503, 401, 401, 403, 422, 400, 503
             ]
         );
     }

@@ -115,6 +115,10 @@ pub struct PgWebBackend {
     transcripts: Option<Arc<Transcripts>>,
     /// The access requests (ADR-0031, § 8).
     approvals: Option<crate::approval::Approvals>,
+    /// The replays by windows opened (plan M3, PR 14b).
+    openings: views::Openings,
+    /// The bound of the reads of recordings (PT-M3-03).
+    reads: views::ReadSlots,
 }
 
 impl PgWebBackend {
@@ -130,6 +134,8 @@ impl PgWebBackend {
             saml: Arc::default(),
             transcripts: None,
             approvals: None,
+            openings: views::Openings::default(),
+            reads: views::ReadSlots::default(),
         }
     }
 
@@ -992,9 +998,11 @@ impl WebBackend for PgWebBackend {
         session: &SessionRecord,
         id: Uuid,
         reason: Option<String>,
+        from: Option<(u64, u64)>,
         peer: SocketAddr,
     ) -> Result<RecordingFile, WebError> {
-        self.recording_of(session, id, reason, peer).await
+        let from = from.map(|(offset, index)| crate::transcripts::Cursor { offset, index });
+        self.recording_of(session, id, reason, from, peer).await
     }
 
     async fn inventory(&self) -> Result<InventoryView, WebError> {
