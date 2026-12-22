@@ -135,6 +135,7 @@ EOF
   sleep 1
   $SUDO ip link del ost-m3-fw 2>/dev/null || true
   $SUDO ip link del ost-m3-n 2>/dev/null || true
+  $SUDO iptables -D FORWARD -i ost-dmz -o ost-dmz -j ACCEPT 2>/dev/null || true
   $SUDO sed -i '/# ostena-demo-m3$/d' /etc/hosts 2>/dev/null || true
   if [ -n "$AIO_NODE" ] && [ "${OSTENA_DEMO_KEEP:-0}" != 1 ]; then
     docker rm -f "$AIO_NODE" "$AIO_WS" "$AIO_TARGET" "$siem_ctr" "$fw_ctr" > /dev/null 2>&1 || true
@@ -327,6 +328,10 @@ if [ "$windows" = 1 ]; then
   $SUDO ip link set ost-m3-n master ost-dmz up
   $SUDO ip link set ost-m3-p netns "$(docker inspect -f '{{.State.Pid}}' "$AIO_NODE")"
   node "ip link set ost-m3-p name dmz0 && ip addr add $dmz_node/24 dev dmz0 && ip link set dmz0 up"
+  # Frames between two ports of the bridge also cross the filters when
+  # Docker has loaded br_netfilter: the agent to its core, and nothing else.
+  $SUDO nft insert rule inet ostena_lab forward iifname "ost-dmz" oifname "ost-dmz" ip daddr "$dmz_node" meta l4proto '{ tcp, udp }' th dport 8443 accept
+  $SUDO iptables -I FORWARD -i ost-dmz -o ost-dmz -j ACCEPT
   # The administration zone (this host) to the two native listeners, and
   # nothing else: the zone stays closed otherwise (lab.sh smoke).
   $SUDO nft insert rule inet ostena_lab output oifname "ost-dmz" ip daddr "$gw_ip" tcp dport '{ 443, 3390 }' accept
