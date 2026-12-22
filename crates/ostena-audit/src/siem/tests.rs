@@ -308,3 +308,61 @@ proptest! {
         prop_assert_eq!(&p.fields[0].name, &name);
     }
 }
+
+#[test]
+fn the_ocsf_event_and_message_of_a_head() {
+    use ostena_crypto::p256::SigningKey;
+
+    use crate::head::UnsignedHead;
+
+    let key = SigningKey::generate().unwrap().0;
+    let head = UnsignedHead::after(
+        None,
+        ChainId::from_bytes([0xab; 16]),
+        42,
+        [7; 32],
+        1_795_782_896_500,
+        60,
+    )
+    .sign(&key)
+    .unwrap();
+    let json = head_ocsf(&head, "0.2.0");
+    assert!(json.is_ascii());
+    let chain = "abababab-abab-abab-abab-abababababab";
+    for part in [
+        "\"message\":\"audit.head\"",
+        &format!("\"uid\":\"{chain}:head:1\""),
+        "\"sequence\":42",
+        "\"severity_id\":1",
+        "\"time\":1795782896500",
+        "\"actor\":{\"user\":{\"name\":\"core\",\"type\":\"System\",\"type_id\":3}}",
+        &format!(
+            "\"unmapped\":{{\"head\":\"{}\",\"head_no\":1,\"record_seq\":42}}}}",
+            head.to_text()
+        ),
+    ] {
+        assert!(json.contains(part), "{part} in {json}");
+    }
+    assert!(json.ends_with("}}"));
+    let m = head_message(&head, "core", "0.2.0");
+    let parsed = parse_message(&m).unwrap();
+    assert_eq!((parsed.facility, parsed.severity), (13, 6));
+    assert_eq!(parsed.msg_id, "head");
+    assert_eq!(parsed.timestamp, "2026-11-27T12:34:56.500Z");
+    assert_eq!(parsed.msg, json.as_bytes());
+}
+
+#[test]
+fn pseudonyms_are_keyed() {
+    use ostena_common::secret::SecretBytes;
+    use ostena_crypto::hmac::HmacKey;
+
+    let a = HmacKey::new(&SecretBytes::from((1..=32).collect::<Vec<u8>>())).unwrap();
+    let b = HmacKey::new(&SecretBytes::from((2..=33).collect::<Vec<u8>>())).unwrap();
+    let p = pseudonym(&a, "alice");
+    assert_eq!(p.len(), 3 + 32);
+    assert!(p.starts_with("ps-"));
+    assert_eq!(p, pseudonym(&a, "alice"));
+    assert_ne!(p, pseudonym(&b, "alice"));
+    assert_ne!(p, pseudonym(&a, "alice "));
+}

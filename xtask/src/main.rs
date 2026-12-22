@@ -1251,6 +1251,7 @@ const FUZZ_TARGETS: [&str; 61] = [
     "ws_frame",
     "tsp_response",
     "syslog_frame",
+    "siem_check",
     "oidc_jws",
     "oidc_jwks",
     "saml_xml",
