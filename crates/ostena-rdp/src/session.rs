@@ -107,7 +107,11 @@ pub struct Counters {
 pub struct Answers {
     waiting: Option<Instant>,
     longest: Duration,
+    slow: u64,
 }
+
+/// An answer of the target longer than this is counted as slow.
+const SLOW_ANSWER: Duration = Duration::from_secs(1);
 
 impl Answers {
     /// An input was written to the target.
@@ -118,7 +122,9 @@ impl Answers {
     /// The target drew.
     fn drawn(&mut self, now: Instant) {
         if let Some(since) = self.waiting.take() {
-            self.longest = self.longest.max(now.saturating_duration_since(since));
+            let answer = now.saturating_duration_since(since);
+            self.longest = self.longest.max(answer);
+            self.slow += u64::from(answer > SLOW_ANSWER);
         }
     }
 
@@ -126,6 +132,12 @@ impl Answers {
     #[must_use]
     pub fn longest(&self) -> Duration {
         self.longest
+    }
+
+    /// Answers longer than a second.
+    #[must_use]
+    pub fn slow(&self) -> u64 {
+        self.slow
     }
 }
 
@@ -1030,6 +1042,10 @@ mod tests {
         answers.input(at(600));
         answers.drawn(at(610));
         assert_eq!(answers.longest(), Duration::from_millis(40));
+        assert_eq!(answers.slow(), 0);
+        answers.input(at(700));
+        answers.drawn(at(1_701));
+        assert_eq!(answers.slow(), 1);
     }
 
     fn frame(info: SaveSessionInfoPdu) -> Vec<u8> {
