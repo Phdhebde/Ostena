@@ -43,10 +43,14 @@ test("demande hors fenêtre, approbation, coupure à la fin", async ({ browser, 
   await shot(approver, "53-acceptee");
   await other.close();
 
-  await page.getByRole("link", { name: "Demandes", exact: true }).click();
+  // The requester waited on the page of the requests: the decision comes to
+  // it, without any action.
   await expect(page.locator("main").locator("section, li").filter({ hasText: `${account}@${resource}` })).toContainText(
     "Acceptée",
+    { timeout: 45_000 },
   );
+  m.set("decision_shown_ms", Date.now() - approved);
+  await shot(page, "53-demande-acceptee");
   await page.getByRole("link", { name: "Accueil", exact: true }).click();
   await tile(page, resource).click();
   const status = page.locator(".session .status");

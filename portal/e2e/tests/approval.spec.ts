@@ -35,7 +35,7 @@ test("approbation : demande hors fenêtre, approuvée par un second compte, sess
 }, info) => {
   test.skip(!ssh || !database, "pas de cible SSH ou pas d'accès à la base");
   // The cut comes about 25 s after the approval.
-  test.setTimeout(120_000);
+  test.setTimeout(150_000);
   const requester = userFor(info, 15);
 
   // The requester: a rule whose window is closed (tests/portal/e2e.sh).
@@ -62,6 +62,9 @@ test("approbation : demande hors fenêtre, approuvée par un second compte, sess
   await expect(mine).toContainText("En attente");
   await axe(page);
   await setTheme(page, "Clair");
+  // The requester waits on this page: the decision comes to it.
+  await page.getByRole("link", { name: "Demandes", exact: true }).click();
+  await expect(mine).toContainText("En attente");
 
   // The approver, of the role policy, in a browser of their own.
   const other = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: "fr-FR" });
@@ -91,15 +94,16 @@ test("approbation : demande hors fenêtre, approuvée par un second compte, sess
   await clean(approver);
   await other.close();
 
+  // Without any action of the requester (read every 30 s).
+  await expect(mine).toContainText("Acceptée", { timeout: 45_000 });
+
   // The temporary rule ends in 25 s (aged in the database: an approval
   // lasts 15 min at least).
   sql(`UPDATE access_rule SET valid_until = extract(epoch FROM now())::bigint + 25
         WHERE request_id = (SELECT q.id FROM access_request q JOIN app_user u ON u.id = q.requester_id
                              WHERE u.name = '${requester.name}' AND q.state = 'approved')`);
 
-  // The requester sees the decision, then opens the terminal.
-  await page.getByRole("link", { name: "Demandes", exact: true }).click();
-  await expect(mine).toContainText("Acceptée");
+  // The requester opens the terminal.
   await page.getByRole("link", { name: "Accueil", exact: true }).click();
   await enter(page, resource);
   await sessionOpen(page);

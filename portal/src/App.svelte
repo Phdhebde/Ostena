@@ -94,6 +94,8 @@
   let waiting = $state(0);
   let flash = $state<Flash | null>(null);
   let known: Map<string, RequestState> | null = null;
+  /** Counts the decisions seen: the page of the requests reads them again. */
+  let decisions = $state(0);
   let watch: number | undefined;
 
   // The sessions open in this page: at most one in front, the others go on
@@ -207,6 +209,9 @@
       known = new Map(mine.map((r) => [r.id, r.state]));
       const r = previous === null ? undefined : mine.find((m) => previous.get(m.id) === "pending" && m.state !== "pending");
       let message = r === undefined ? null : t(`notice.${r.state}` as Key, { target: nameOf(r) });
+      if (r !== undefined) {
+        decisions += 1;
+      }
       if (has("policy")) {
         const count = (await approvals(true)).length;
         if (count > waiting && previous !== null && message === null) {
@@ -559,7 +564,7 @@
       {#if shown === "home"}
         <HomeView {firstName} onOpen={(target, from) => void go(target, from)} onRequest={askFor} onFailure={failed} />
       {:else if shown === "requests"}
-        <RequestsView onFailure={failed} onChange={() => void poll()} />
+        <RequestsView {decisions} onFailure={failed} onChange={() => void poll()} />
       {:else if shown === "request"}
         {#key draft}
           <RequestForm
