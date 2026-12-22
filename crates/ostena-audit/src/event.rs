@@ -638,6 +638,9 @@ pub mod field {
     pub const PURGED_GRANTS: &str = "purged_grants";
     /// Login sessions deleted by a purge.
     pub const PURGED_LOGIN_SESSIONS: &str = "purged_login_sessions";
+    /// Access requests deleted by a purge, with the rules of their
+    /// approvals.
+    pub const PURGED_ACCESS_REQUESTS: &str = "purged_access_requests";
     /// An access request (ADR-0031, § 8).
     pub const ACCESS_REQUEST: &str = "access_request";
     /// Start of a validity range, Unix seconds.
@@ -790,6 +793,7 @@ pub mod field {
         PURGED_SESSIONS,
         PURGED_GRANTS,
         PURGED_LOGIN_SESSIONS,
+        PURGED_ACCESS_REQUESTS,
         ACCESS_REQUEST,
         VALID_FROM,
         DURATION_SECS,

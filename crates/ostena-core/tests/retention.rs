@@ -351,6 +351,7 @@ fn the_purge_follows_the_periods_and_respects_the_holds() {
                 sessions: 2,
                 grants: 3,
                 login_sessions: 1,
+                access_requests: 0,
             }
         );
         // Files: 1 and 3 gone, 2 (held) and 4 (recent) kept.
@@ -423,6 +424,142 @@ fn the_purge_follows_the_periods_and_respects_the_holds() {
             "{codes:?}"
         );
         assert_eq!(purged_files, 3);
+        f.drop().await;
+    });
+}
+
+/// ADR-0033, section 4: the ended access requests go with their reasons and
+/// the rule of their approval; the recent ones, and the one a held session
+/// was opened under, stay. The rules of an administrator are never deleted.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one scenario, step by step")]
+fn the_purge_deletes_the_ended_access_requests() {
+    const APPROVER: &str = "77777777-7777-7777-7777-777777777777";
+    fn request(n: u8) -> String {
+        format!("a{n:07x}-0000-4000-8000-000000000000")
+    }
+    fn rule(n: u8) -> String {
+        format!("b{n:07x}-0000-4000-8000-000000000000")
+    }
+    block_on(async {
+        let Some(f) = Fixture::new("the_purge_deletes_the_ended_access_requests").await else {
+            return;
+        };
+        f.db.execute(&format!(
+            "INSERT INTO app_user (id, name, display_name) VALUES ('{APPROVER}', 'bob', 'Bob');"
+        ))
+        .await;
+        // (number, state, age of its end in days)
+        for (n, state, days) in [
+            (1, "denied", 100),
+            (2, "expired", 100),
+            (3, "cancelled", 100),
+            (4, "pending", 100),
+            (5, "approved", 100),
+            (6, "approved", 100),
+            (7, "denied", 10),
+            (8, "approved", 10),
+        ] {
+            let end = f.now - days * DAY;
+            let created = end - 7200;
+            let decided = matches!(state, "approved" | "denied");
+            let (by, at) = if decided {
+                (format!("'{APPROVER}'"), created.to_string())
+            } else {
+                ("NULL".into(), "NULL".into())
+            };
+            let ended = if matches!(state, "expired" | "cancelled") {
+                end.to_string()
+            } else {
+                "NULL".into()
+            };
+            f.db.execute(&format!(
+                "INSERT INTO access_request (id, requester_id, account_id, protocol,
+                     duration_secs, reason, basis, state, created_at, expires_at, decided_by,
+                     decided_at, decision_reason, ended_at)
+                 VALUES ('{}', '{USER}', '{ACCOUNT}', 'ssh', 3600, 'incident sur le serveur',
+                     'no_rule', '{state}', {created}, {end}, {by}, {at},
+                     'motif de la décision', {ended});",
+                request(n)
+            ))
+            .await;
+            if state == "approved" {
+                f.db.execute(&format!(
+                    "INSERT INTO access_rule (id, user_id, account_id, protocols, effect,
+                         max_session_secs, valid_from, valid_until, created_by, request_id)
+                     VALUES ('{}', '{USER}', '{ACCOUNT}', '{{ssh}}', 'allow', 3600, {created},
+                         {end}, 'user:{APPROVER}', '{}');",
+                    rule(n),
+                    request(n)
+                ))
+                .await;
+            }
+        }
+        // An administrator's rule, over for as long.
+        f.db.execute(&format!(
+            "INSERT INTO access_rule (id, user_id, account_id, protocols, effect,
+                 max_session_secs, valid_from, valid_until, created_by)
+             VALUES ('{}', '{USER}', '{ACCOUNT}', '{{ssh}}', 'allow', 3600, {}, {}, 'admin');",
+            rule(9),
+            f.now - 200 * DAY,
+            f.now - 100 * DAY
+        ))
+        .await;
+        // Session 1, held, was opened under the approval of request 6.
+        f.login(1, 100 * DAY, false).await;
+        f.session(1, 1, 100 * DAY, true).await;
+        f.db.execute(&format!(
+            "UPDATE access_grant SET right_id = NULL, rule_id = '{}'",
+            rule(6)
+        ))
+        .await;
+        retention::add_hold(
+            &f.pool,
+            session(1),
+            "plainte n° 2026-116, à conserver",
+            f.now,
+        )
+        .await
+        .unwrap();
+
+        // Nothing is due 80 days earlier.
+        let early = f.retention(f.now - 80 * DAY).purge().await.unwrap();
+        assert_eq!(early, Purged::default());
+
+        let purged = f.retention(f.now).purge().await.unwrap();
+        assert_eq!(
+            purged,
+            Purged {
+                access_requests: 5,
+                ..Purged::default()
+            }
+        );
+        let requests = "SELECT id::text FROM access_request ORDER BY id";
+        let rules = "SELECT id::text FROM access_rule ORDER BY id";
+        assert_eq!(f.ids(requests).await, [6, 7, 8].map(request));
+        assert_eq!(f.ids(rules).await, [6, 8, 9].map(rule));
+        assert_eq!(f.count("retention.purged").await, 1);
+        assert_eq!(f.retention(f.now).purge().await.unwrap(), Purged::default());
+
+        // The hold removed, request 6 goes with the session.
+        retention::remove_hold(&f.pool, session(1), "classement sans suite le 2026-12-01")
+            .await
+            .unwrap();
+        let purged = f.retention(f.now).purge().await.unwrap();
+        assert_eq!((purged.sessions, purged.access_requests), (1, 1));
+        assert_eq!(f.ids(requests).await, [7, 8].map(request));
+
+        // The service cannot delete the rule of an administrator.
+        let e = sqlx::query("DELETE FROM access_rule WHERE request_id IS NULL")
+            .execute(&f.pool)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            e.as_database_error().unwrap().code().as_deref(),
+            Some("42501")
+        );
+        let (codes, _) = f.verify().await;
+        assert!(!codes.iter().any(|c| c.starts_with("AUD-E")), "{codes:?}");
         f.drop().await;
     });
 }
