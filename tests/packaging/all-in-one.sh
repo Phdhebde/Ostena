@@ -259,7 +259,7 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
         echo "## Nœud tout-en-un hors ligne (docs/guide-installation.md)"
         echo
         printf 'Installation chronométrée : **%.0f s** (limite %s s). Session SSH par le nœud : `%s`.\n\n' \
-            "$total" "$LIMIT" "$(cat "$work/out/session")"
+            "$total" "$LIMIT" "$(grep '^session ouverte' "$work/out/session")"
         cat "$work/times.md"
     } >>"$GITHUB_STEP_SUMMARY"
 fi

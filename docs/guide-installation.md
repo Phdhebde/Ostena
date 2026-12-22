@@ -283,6 +283,11 @@ GROUPE_ID=$(cat /proc/sys/kernel/random/uuid)
 echo "GROUPE_ID=$GROUPE_ID" >> /root/ostena-installation.env
 runuser -u ostena_core -- ostena core group add noeud --id "$GROUPE_ID" --host-name "$NOM_BASTION"
 (umask 077; runuser -u ostena_core -- ostena core agent token --group "$GROUPE_ID" --out - > /root/transfert/jeton.txt)
+# Le core ouvre l'écoute d'enrôlement (8444/UDP) dans les secondes qui suivent.
+for i in $(seq 1 30); do
+  journalctl -u ostena-core -o cat | grep -q enroll.listener_opened && break
+  sleep 1
+done
 ostena agent setup --core-address 127.0.0.1:8443 --gateway-group "$GROUPE_ID" \
   --root-ca /etc/ostena/ca/root.pem --root-fingerprint "$EMPREINTE_RACINE" \
   --token-file /root/transfert/jeton.txt
