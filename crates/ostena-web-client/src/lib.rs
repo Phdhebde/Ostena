@@ -879,7 +879,7 @@ impl EgfxScreen {
             .unwrap_or_default()
     }
 
-    /// Bitmaps skipped (`RemoteFX`, `RemoteFX` progressive: not decoded).
+    /// Bitmaps skipped (`RemoteFX`: not decoded).
     pub fn skipped(&self) -> u32 {
         self.graphics.skipped()
     }

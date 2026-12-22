@@ -74,7 +74,7 @@ interface Pending {
 }
 
 /** A step that waits for the H.264 pictures before it. */
-type Step = { pdu: Uint8Array } | { end: number };
+type Step = { pdu: Uint8Array } | { end: number; pdu: Uint8Array };
 
 export class RdpViewer {
   private readonly ctx: CanvasRenderingContext2D;
@@ -143,7 +143,7 @@ export class RdpViewer {
         break;
       }
       if ("end" in step) {
-        this.endFrame(step.end);
+        this.endFrame(step.end, step.pdu);
       } else {
         this.run(step.pdu);
       }
@@ -171,7 +171,9 @@ export class RdpViewer {
     }
   }
 
-  private endFrame(id: number): void {
+  private endFrame(id: number, pdu: Uint8Array): void {
+    // The surfaces follow the frames too (RemoteFX progressive).
+    this.surfaces.apply(pdu);
     this.paint();
     this.endedAt.set(id, performance.now());
     this.acks.ended(id);
@@ -214,9 +216,9 @@ export class RdpViewer {
       if (cmd === CMD_END_FRAME) {
         const id = view.getUint32(offset + 8, true);
         if (this.pending.length > 0) {
-          this.waiting.push({ end: id });
+          this.waiting.push({ end: id, pdu });
         } else {
-          this.endFrame(id);
+          this.endFrame(id, pdu);
         }
       } else if (this.pending.length > 0) {
         this.waiting.push({ pdu });
@@ -234,7 +236,6 @@ export class RdpViewer {
     const cmd = view.getUint16(0, true);
     if (cmd === CMD_START_FRAME) {
       this.frameId = view.getUint32(12, true);
-      return;
     }
     if (cmd === CMD_WIRE_TO_SURFACE_1 && view.getUint16(10, true) === CODEC_AVC420) {
       this.avc420(view);
@@ -275,7 +276,7 @@ export class RdpViewer {
     );
   }
 
-  /** Bitmaps the surfaces skipped (RemoteFX, RemoteFX progressive). */
+  /** Bitmaps the surfaces skipped (RemoteFX). */
   get skipped(): number {
     return this.surfaces.skipped();
   }
