@@ -7,6 +7,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod bench;
+mod bundle;
 mod json;
 mod pe;
 mod portal;
@@ -52,6 +53,16 @@ Tasks:
                  Fail if a test-only feature is in the release build of ostena-cli,
                  if the SSH server is not linked, or if BINARY contains the test
                  core, lacks the SSH server or imports a GUI or COM DLL statically
+  offline-bundle --debs DIR [--lock FILE] [--cache DIR] [--out DIR]
+                 [--mirror ORIGIN=URL]... [--offline]
+                 Build the offline installation bundle of an all-in-one node
+                 (ADR-0032): the ostena, ostena-core and ostena-agent .deb of DIR
+                 and the Debian and PostgreSQL packages pinned by the lock
+                 (default packaging/bundle/debian12-amd64.lock), checked against
+                 their size and SHA-256, in a flat APT repository archived as
+                 target/bundle/ostena-bundle-<version>-debian12-amd64.tar
+                 (reproducible). Packages missing from the cache
+                 (target/bundle-cache) are fetched with curl unless --offline
   help           Print this message
 ";
 
@@ -71,6 +82,9 @@ fn main() -> ExitCode {
         Some("footprint") => footprint(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("bench-ssh") => bench_ssh(),
         Some("fuzz") => fuzz(&std::env::args().skip(2).collect::<Vec<_>>()),
+        Some("offline-bundle") => {
+            bundle::offline_bundle(&std::env::args().skip(2).collect::<Vec<_>>())
+        }
         Some("check-release") => check_release(std::env::args().nth(2).as_deref()),
         None | Some("help" | "-h" | "--help") => {
             print!("{USAGE}");

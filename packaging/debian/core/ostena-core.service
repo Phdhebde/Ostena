@@ -1,0 +1,67 @@
+# Unit of the ostena-core package (ADR-0032). Keys: encrypted systemd
+# credentials (systemd-creds encrypt), one per key of core.toml; another
+# key (SIEM, RDP listener, .rdp publisher) is added by a drop-in:
+#   systemctl edit ostena-core   ->   LoadCredentialEncrypted=<name>:<file>
+[Unit]
+Description=Ostena core
+Documentation=https://github.com/Phdhebde/Ostena
+Wants=network-online.target postgresql.service
+After=network-online.target postgresql.service
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/ostena core run --config /etc/ostena/core.toml
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+User=ostena_core
+Group=ostena_core
+UMask=0077
+
+LoadCredentialEncrypted=server.key:/etc/ostena/credentials/server.key.cred
+LoadCredentialEncrypted=issuing.key:/etc/ostena/credentials/issuing.key.cred
+LoadCredentialEncrypted=grant.key:/etc/ostena/credentials/grant.key.cred
+LoadCredentialEncrypted=audit.key:/etc/ostena/credentials/audit.key.cred
+LoadCredentialEncrypted=ssh-user-ca.key:/etc/ostena/credentials/ssh-user-ca.key.cred
+LoadCredentialEncrypted=ssh-host-ca.key:/etc/ostena/credentials/ssh-host-ca.key.cred
+LoadCredentialEncrypted=ssh-command-mac.key:/etc/ostena/credentials/ssh-command-mac.key.cred
+LoadCredentialEncrypted=totp.key:/etc/ostena/credentials/totp.key.cred
+LoadCredentialEncrypted=recording.key:/etc/ostena/credentials/recording.key.cred
+
+# Transcripts and recordings, append-only then immutable (core.audit.worm,
+# ADR-0012): the only capability of the service.
+StateDirectory=ostena-core
+StateDirectoryMode=0700
+AmbientCapabilities=CAP_LINUX_IMMUTABLE
+CapabilityBoundingSet=CAP_LINUX_IMMUTABLE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+PrivateIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

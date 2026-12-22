@@ -20,12 +20,15 @@ set -euo pipefail
 ALL="linux portal ssh-interop vnc-interop core-db release-linux references-linux
 agent-linux portal-e2e fuzz-smoke windows-tests release-windows
 references-windows agent-windows rdp-windows bench-ssh package msi-sign
-install-windows install-debian release-sign demo-m1 docker"
+install-windows install-debian all-in-one release-sign demo-m1 docker"
 
 PORTAL="portal release-linux portal-e2e"
+# The all-in-one node, installed by docs/guide-installation.md as written
+# (ADR-0032): that guide is code.
+AIO="release-linux all-in-one"
 PACKAGES="portal release-linux references-linux agent-linux release-windows
 references-windows agent-windows package msi-sign install-windows
-install-debian docker"
+install-debian docker $AIO"
 # What docker-publish needs (ADR-0027).
 PUBLISH="portal release-linux docker"
 
@@ -51,7 +54,8 @@ everything() {
 docs_only() {
     local files
     files="$(git diff --name-only "$1" "$2")" || return 1
-    ! grep -qvE '^docs/|\.md$|^LICENSE$|^$' <<< "$files"
+    ! grep -qvE '^docs/|\.md$|^LICENSE$|^$' <<< "$files" \
+        && ! grep -qx 'docs/guide-installation.md' <<< "$files"
 }
 
 tree() { git rev-parse --verify --quiet "$1^{tree}"; }
@@ -66,6 +70,8 @@ dev_result() {
 # The jobs for one file of a pull request to dev.
 jobs_of() {
     case "$1" in
+        docs/guide-installation.md | packaging/bundle/*) echo "$AIO" ;;
+        xtask/src/bundle.rs) echo "linux windows-tests $AIO" ;;
         docs/* | *.md | LICENSE) ;;
         # Used by everything, or the CI itself.
         Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/*) echo "$ALL" ;;

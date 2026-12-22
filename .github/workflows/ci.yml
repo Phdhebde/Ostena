@@ -754,7 +754,8 @@ jobs:
         run: tests/rdp/windows-target-events.ps1
         shell: pwsh
 
-  # Agent packages (ADR-0024), built offline on Linux: the .deb with dpkg-deb
+  # Packages (ADR-0024, ADR-0032), built offline on Linux: the .deb (ostena,
+  # ostena-agent, ostena-core) with dpkg-deb
   # from the static musl binary (built twice: it must be reproducible), the
   # MSI with wixl (msitools) around the signed ostena.exe. The MSI is signed
   # by msi-sign.
@@ -779,11 +780,14 @@ jobs:
       - name: .deb, built twice and compared
         run: |
           chmod +x bin/linux/ostena
-          deb=$(packaging/debian/build-deb.sh bin/linux/ostena out/deb)
-          again=$(packaging/debian/build-deb.sh bin/linux/ostena out/deb-again)
-          cmp "$deb" "$again"
-          dpkg-deb --info "$deb"
-          dpkg-deb --contents "$deb"
+          packaging/debian/build-deb.sh bin/linux/ostena out/deb
+          packaging/debian/build-deb.sh bin/linux/ostena out/deb-again
+          for deb in out/deb/*.deb; do
+            cmp "$deb" "out/deb-again/$(basename "$deb")"
+            dpkg-deb --info "$deb"
+            dpkg-deb --contents "$deb"
+          done
+          test "$(ls out/deb/*.deb | wc -l)" = 3
       - run: packaging/windows/build-msi.sh bin/windows/ostena.exe out/msi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -914,7 +918,50 @@ jobs:
           IMAGE: ${{ matrix.image }}
         run: |
           chmod +x core/test_core
-          bash tests/packaging/debian-install.sh "$IMAGE" deb/*.deb core/test_core
+          bash tests/packaging/debian-install.sh "$IMAGE" deb core/test_core
+
+  # All-in-one node (ADR-0032): the offline bundle built twice and compared
+  # (the .deb of the release binary, Debian and PGDG packages pinned by the
+  # lock, cached by its digest), then docs/guide-installation.md run step
+  # by step, as written, on a Debian 12 node without any network out,
+  # timed: more than 30 minutes fails. Ends with an SSH session through the
+  # node to an OpenSSH target.
+  all-in-one:
+    needs: [changes, release-linux]
+    if: contains(needs.changes.outputs.jobs, ' all-in-one ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      # The packages as the job package builds them (reproducible), without
+      # waiting for the Windows build that the MSI needs.
+      - run: |
+          chmod +x bin/ostena
+          packaging/debian/build-deb.sh bin/ostena deb
+      - run: rustup toolchain install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/bundle-cache
+          key: bundle-${{ hashFiles('packaging/bundle/debian12-amd64.lock') }}
+      - name: Offline bundle, built twice and compared
+        run: |
+          cargo xtask offline-bundle --debs deb --out out/bundle
+          cargo xtask offline-bundle --debs deb --out out/bundle-again --offline
+          cmp out/bundle/*.tar out/bundle-again/*.tar
+          ls -l out/bundle
+          {
+            echo "## Bundle hors ligne"
+            echo
+            echo "\`$(cat out/bundle/*.tar.sha256)\` ($(stat -c %s out/bundle/*.tar) octets, $(grep -c '^pgdg\|^debian' packaging/bundle/debian12-amd64.lock) paquets épinglés)"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+      - run: bash tests/packaging/all-in-one.sh out/bundle/ostena-bundle-*-debian12-amd64.tar
 
   # SSH latency (CLAUDE.md: at most 3 ms added at p99 by SSH, session set up
   # in less than 5 s): the agent relay and the tunnel, on every run. The
@@ -1391,6 +1438,7 @@ jobs:
       - msi-sign
       - install-windows
       - install-debian
+      - all-in-one
       - release-sign
       - demo-m1
       - docker
