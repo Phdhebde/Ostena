@@ -285,6 +285,7 @@ heartbeat_secs = 60
 recordings_days = 180
 audit_days = 365
 sessions_days = 365
+accounts_days = 365
 
 [core.database]
 socket_dir = "$db_socket"

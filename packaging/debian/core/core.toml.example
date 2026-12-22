@@ -18,6 +18,7 @@ grant_signing_key = { credential = "grant.key" }
 [core.retention]                        # ADR-0033, required in production (CFG-P034)
 recordings_days = 180
 sessions_days = 365
+accounts_days = 365
 audit_days = 365
 
 [core.audit]
