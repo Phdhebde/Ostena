@@ -475,6 +475,8 @@ for u in alice carole; do
   totp_code "$secret" | secret_run user totp-enroll "$u" --confirm --stdin > /dev/null
   jq -n --arg n "$u" --arg p "$password" --arg s "$secret" '{name: $n, password: $p, secret: $s}' > "$work/$u.json"
   chmod 600 "$work/$u.json"
+  # The step of the confirmation is used (portal/e2e/demo/common.ts).
+  touch "$work/$u.json.step-$(($(date +%s) / 30))"
 done
 core user role-grant carole policy > /dev/null
 rule() { core rule create --user alice --days 1 --max-session-mins 60 "$@" > /dev/null; }

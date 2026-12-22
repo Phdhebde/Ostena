@@ -3,7 +3,7 @@
 // and what a remote screen shows, read from the canvas of the portal
 // (pixels, and its text by tesseract, a tool of the lab only).
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { totp } from "../tests/totp.mjs";
@@ -18,9 +18,38 @@ export const output = process.env.OSTENA_DEMO_OUTPUT ?? "demo-results";
 const shots = join(output, "screenshots");
 mkdirSync(shots, { recursive: true });
 
+const files = new WeakMap<User, string>();
+
 /** The user of the JSON file named by the variable `name`. */
 export function userOf(name: string): User {
-  return JSON.parse(readFileSync(process.env[name] ?? "", "utf8")) as User;
+  const file = process.env[name] ?? "";
+  const user = JSON.parse(readFileSync(file, "utf8")) as User;
+  files.set(user, file);
+  return user;
+}
+
+/** A TOTP code never given before: a code works once per user, whatever
+ *  the journey, and the core admits one step of drift. The steps used are
+ *  files next to the one of the user, taken by one journey only. */
+async function freshCode(user: User): Promise<string> {
+  const file = files.get(user) ?? "";
+  for (;;) {
+    const now = Math.floor(Date.now() / 30_000);
+    for (const offset of [0, 1]) {
+      // The core refuses a step before the last one used.
+      const later = existsSync(`${file}.step-${now + offset + 1}`);
+      if (later) {
+        continue;
+      }
+      try {
+        writeFileSync(`${file}.step-${now + offset}`, "", { flag: "wx" });
+        return totp(user.secret, offset);
+      } catch {
+        // Used: the next one.
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
 }
 
 /** What a journey measured, written at every step in `<file>.json`. */
@@ -38,13 +67,12 @@ export async function shot(page: Page, name: string) {
   await page.screenshot({ path: join(shots, `${name}.png`) });
 }
 
-/** Logs in with the password and the TOTP code `steps` ahead: a code
- *  works once, and the core admits one step of drift. */
-export async function login(page: Page, user: User, steps = 1) {
+/** Logs in with the password and a fresh TOTP code. */
+export async function login(page: Page, user: User) {
   await page.goto("/");
   await page.getByLabel("Identifiant").fill(user.name);
   await page.getByLabel("Mot de passe").fill(user.password);
-  await page.getByLabel("Code à six chiffres").fill(totp(user.secret, steps));
+  await page.getByLabel("Code à six chiffres").fill(await freshCode(user));
   await page.getByRole("button", { name: "Entrer", exact: true }).click();
   await expect(page.locator("#titre-home")).toBeVisible();
 }
