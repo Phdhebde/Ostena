@@ -382,7 +382,18 @@ fn requests_are_withdrawn_and_expire() {
             code(f.approvals.approve(f.bob, late, None, t + 300).await),
             ApprovalCode::NotPending
         );
-        assert_eq!(f.approvals.expire_due(t + 300).await.unwrap(), 1);
+        // The refused approval above rolls its transaction back in the
+        // background, and a sweep skips a locked row: as the core does, sweep
+        // again until the row is free.
+        let mut expired = 0;
+        for _ in 0..100 {
+            expired = f.approvals.expire_due(t + 300).await.unwrap();
+            if expired > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(expired, 1);
         records(&f.pool, "access_request.expired", 1).await;
         let mine = f.approvals.of_requester(f.alice).await.unwrap();
         let states: Vec<_> = mine.iter().map(|r| r.state).collect();
