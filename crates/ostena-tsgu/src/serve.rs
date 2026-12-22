@@ -9,6 +9,8 @@
 //! - the request head, the pairing of the two HTTP connections and the
 //!   tunnel up to the open channel must fit in `login_grace`
 //!   (`TSG-E006`);
+//! - once the information notice is sent as the consent message, the user
+//!   has [`CONSENT_GRACE`] to accept it, then `login_grace` starts again;
 //! - at most `max_parked` connections of the HTTP transport wait for their
 //!   other half, which must come from the same address;
 //! - data packets towards the client carry at most [`READ_CHUNK`] bytes.
@@ -21,8 +23,8 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ostena_common::secret::SecretString;
@@ -34,12 +36,17 @@ use crate::TsgError;
 use crate::body::BodyDecoder;
 use crate::http::{self, Body, HttpAuth, HttpPolicy, Transport};
 use crate::packet::{MAX_PACKET, Packet, PacketReader};
-use crate::tunnel::{Credential, Step, Tunnel};
+use crate::tunnel::{Credential, NoticeDelivery, Step, Tunnel};
 
 /// Largest read from either side, and largest data packet sent.
 pub const READ_CHUNK: usize = 16 * 1024;
 /// Largest WebSocket message accepted: two packets.
 pub const MAX_WS_MESSAGE: usize = 2 * MAX_PACKET;
+
+/// Delay given to the user, already authenticated, to read the
+/// information notice and accept it. A client that refuses it closes the
+/// tunnel.
+pub const CONSENT_GRACE: Duration = Duration::from_secs(120);
 
 /// The settings of a gateway (`[agent.rd_gateway]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +69,9 @@ pub struct Authorization<A> {
     pub redirect: u32,
     /// Label of the session in the events (its identifier).
     pub label: String,
+    /// The information notice of the recorded persons, if any: shown by
+    /// the client before the channel ([`Tunnel::authorized`]).
+    pub notice: Option<Arc<str>>,
 }
 
 /// A boxed future, for the trait methods of [`Backend`].
@@ -306,9 +316,16 @@ where
                     };
                     reader.inbound.feed(&leftover)?;
                     let writer = ClientWriter::new(w, true);
-                    run(reader, writer, basic, peer, deadline, backend)
-                        .await
-                        .map(Served::Closed)
+                    run(
+                        reader,
+                        writer,
+                        basic,
+                        peer,
+                        (deadline, settings.login_grace),
+                        backend,
+                    )
+                    .await
+                    .map(Served::Closed)
                 }
                 transport => {
                     let id = request
@@ -353,9 +370,16 @@ where
                     };
                     reader.inbound.feed(&leftover)?;
                     let writer = ClientWriter::new(out, false);
-                    run(reader, writer, in_basic.or(basic), peer, deadline, backend)
-                        .await
-                        .map(Served::Closed)
+                    run(
+                        reader,
+                        writer,
+                        in_basic.or(basic),
+                        peer,
+                        (deadline, settings.login_grace),
+                        backend,
+                    )
+                    .await
+                    .map(Served::Closed)
                 }
             }
         }
@@ -584,7 +608,7 @@ async fn run<R, W, B>(
     mut writer: ClientWriter<W>,
     basic: Option<SecretString>,
     peer: SocketAddr,
-    deadline: tokio::time::Instant,
+    (mut deadline, login_grace): (tokio::time::Instant, Duration),
     backend: &B,
 ) -> Result<Summary, TsgError>
 where
@@ -595,6 +619,7 @@ where
     let mut tunnel = Tunnel::new(basic, next_id(), next_id());
     let mut authorized: Option<B::Authorized> = None;
     let mut label = String::new();
+    let mut awaiting_consent = false;
     let mut inner: Option<InnerHalves<B::Inner>> = None;
     let started = Instant::now();
     let mut from_client = 0u64;
@@ -616,6 +641,10 @@ where
             };
             match step {
                 Step::Reply(reply) => {
+                    // The user accepted the notice: the tunnel goes on.
+                    if std::mem::take(&mut awaiting_consent) {
+                        deadline = tokio::time::Instant::now() + login_grace;
+                    }
                     if let Err(e) = writer.send(&reply, &mut out).await {
                         break 'tunnel Err(e);
                     }
@@ -631,10 +660,11 @@ where
                         Ok(auth) => auth,
                         Err(e) => break 'tunnel Err(e),
                     };
-                    let reply = match tunnel.authorized(auth.redirect) {
-                        Ok(reply) => reply,
-                        Err(e) => break 'tunnel Err(e),
-                    };
+                    let (reply, notice) =
+                        match tunnel.authorized(auth.redirect, auth.notice.as_deref()) {
+                            Ok(authorized) => authorized,
+                            Err(e) => break 'tunnel Err(e),
+                        };
                     label = auth.label;
                     authorized = Some(auth.authorized);
                     tracing::info!(
@@ -642,10 +672,15 @@ where
                         session = %label,
                         door = door.as_str(),
                         transport = if writer.ws { "websocket" } else { "http" },
+                        notice = notice.as_str(),
                         peer = %peer,
                     );
                     if let Err(e) = writer.send(&reply, &mut out).await {
                         break 'tunnel Err(e);
+                    }
+                    if notice == NoticeDelivery::Sent {
+                        awaiting_consent = true;
+                        deadline = tokio::time::Instant::now() + CONSENT_GRACE;
                     }
                 }
                 Step::OpenChannel(channel) => {

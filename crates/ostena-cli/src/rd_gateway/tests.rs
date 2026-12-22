@@ -17,6 +17,8 @@ use super::*;
 
 const NAME: &str = "rdg.corp.example.test";
 const GRANT: &str = "the-grant-of-the-rdp-file";
+const PORTAL: Uuid = Uuid::from_bytes([7; 16]);
+const NOTICE: &str = "Mention d'information\nNotice";
 
 fn config(extra: &str) -> AgentRdGatewayConfig {
     let text =
@@ -112,6 +114,7 @@ impl Core for FakeCore {
                     rights: Rights::NONE,
                     account: "CORP\\adm".into(),
                     target_name: Some("srv01.corp.example.test".into()),
+                    login_session: PORTAL,
                 },
             ))
         })
@@ -153,6 +156,7 @@ struct Running {
     core: Arc<FakeCore>,
     echo: Echo,
     admission: Arc<Admission>,
+    revocations: broadcast::Sender<Uuid>,
 }
 
 async fn start(extra: &str) -> Running {
@@ -165,9 +169,15 @@ async fn start(extra: &str) -> Running {
     let echo = Echo::default();
     let config = config(extra);
     let admission = Admission::new(4, 2);
+    let (revocations, revoked) = broadcast::channel(4);
+    let (_, notice) = watch::channel(Some(Arc::from(NOTICE)));
     let gateway = Arc::new(RdGateway::new(
         core.clone(),
         echo.clone(),
+        CoreSide {
+            notice,
+            revocations: revoked,
+        },
         &config,
         admission.clone(),
     ));
@@ -180,6 +190,7 @@ async fn start(extra: &str) -> Running {
         core,
         echo,
         admission,
+        revocations,
     }
 }
 
@@ -314,6 +325,52 @@ async fn another_resource_is_refused_and_the_session_reported_closed() {
     .await
     .expect("the session is reported closed");
     assert!(running.echo.channels.lock().unwrap().is_empty());
+}
+
+/// The notice pushed by the core reaches a client that shows consent
+/// messages, before any channel; the longest one fits.
+#[tokio::test]
+async fn the_notice_is_the_consent_message() {
+    use ostena_common::config::notice::BANNER_MAX_BYTES;
+    use ostena_tsgu::packet::{MAX_CONSENT, caps};
+    // Every line feed becomes CRLF; then the terminating zero.
+    const { assert!(2 * (2 * BANNER_MAX_BYTES + 1) <= MAX_CONSENT) };
+
+    let running = start("").await;
+    let (mut r, mut w) = connect(&running).await;
+    w.write_all(&client::websocket_request(&[])).await.unwrap();
+    let mut from = FromGateway::new(true);
+    send(&mut w, &client::handshake(auth::PAA)).await;
+    let create = client::tunnel_create_with(caps::MESSAGING_CONSENT_SIGN, Some(GRANT));
+    send(&mut w, &create).await;
+    let got = read_packets(&mut r, &mut from, 2).await;
+    assert!(matches!(
+        decode(&got[1]).unwrap(),
+        Packet::TunnelResponse { status: 0, consent: Some(text), .. }
+            if text == "Mention d'information\r\nNotice"
+    ));
+    assert!(running.echo.channels.lock().unwrap().is_empty());
+}
+
+/// A portal session revoked while its user reads the notice opens no
+/// channel; the revocation of another one changes nothing.
+#[tokio::test]
+async fn a_session_revoked_before_its_channel_is_refused() {
+    for (revoked, open) in [(Uuid::from_bytes([8; 16]), true), (PORTAL, false)] {
+        let running = start("").await;
+        let ((mut r, mut w), mut from, _) = tunnel(&running, GRANT).await;
+        running.revocations.send(revoked).unwrap();
+        send(&mut w, &client::channel_create(NAME, 3389)).await;
+        let got = read_packets(&mut r, &mut from, 1).await;
+        let Packet::ChannelResponse { error, .. } = decode(&got[0]).unwrap() else {
+            panic!("channel response expected");
+        };
+        assert_eq!(error == hresult::S_OK, open);
+        assert_eq!(
+            running.echo.channels.lock().unwrap().len(),
+            usize::from(open)
+        );
+    }
 }
 
 #[tokio::test]

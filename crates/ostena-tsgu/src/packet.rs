@@ -30,6 +30,11 @@ pub const MAX_DATA: usize = 0xffff;
 /// Largest `HTTP_UNICODE_STRING` accepted (resource and client names), in
 /// bytes: 255 UTF-16 code units and the terminating zero.
 pub const MAX_STRING: usize = 512;
+/// Largest consent message accepted (`HTTP_UNICODE_STRING`), in bytes: the
+/// information notice of the core in both languages (8 194 bytes of UTF-8
+/// at most, so as many UTF-16 code units, every line feed doubled) and the
+/// terminating zero.
+pub const MAX_CONSENT: usize = 32 * 1024 + 16;
 /// Most resources (main and alternate) a channel creation may name.
 pub const MAX_RESOURCES: usize = 16;
 /// Largest statement of health accepted (and ignored) in a tunnel
@@ -83,7 +88,7 @@ pub mod auth {
 }
 
 /// Capabilities of the tunnel (`HTTP_CAPABILITY_TYPE`). The gateway
-/// announces none of them.
+/// announces the consent message only, when it sends one.
 pub mod caps {
     /// Statement of health.
     pub const QUAR_SOH: u32 = 0x1;
@@ -148,6 +153,7 @@ const TUNNEL_FIELD_PAA_COOKIE: u16 = 0x1;
 const TUNNEL_FIELD_REAUTH: u16 = 0x2;
 const TUNNEL_RESPONSE_FIELD_TUNNEL_ID: u16 = 0x1;
 const TUNNEL_RESPONSE_FIELD_CAPS: u16 = 0x2;
+const TUNNEL_RESPONSE_FIELD_CONSENT_MSG: u16 = 0x10;
 const TUNNEL_AUTH_FIELD_SOH: u16 = 0x1;
 const TUNNEL_AUTH_RESPONSE_FIELD_REDIR_FLAGS: u16 = 0x1;
 const TUNNEL_AUTH_RESPONSE_FIELD_IDLE_TIMEOUT: u16 = 0x2;
@@ -294,6 +300,8 @@ pub enum Packet<'a> {
         tunnel_id: Option<u32>,
         /// Capabilities of the server.
         caps: Option<u32>,
+        /// The consent message, shown by the client before it goes on.
+        consent: Option<String>,
     },
     /// `HTTP_TUNNEL_AUTH_PACKET`.
     TunnelAuth {
@@ -420,11 +428,15 @@ impl Packet<'_> {
                 status,
                 tunnel_id,
                 caps,
+                consent,
             } => {
                 put16(out, *server_version);
                 put32(out, *status);
                 let fields = tunnel_id.map_or(0, |_| TUNNEL_RESPONSE_FIELD_TUNNEL_ID)
-                    | caps.map_or(0, |_| TUNNEL_RESPONSE_FIELD_CAPS);
+                    | caps.map_or(0, |_| TUNNEL_RESPONSE_FIELD_CAPS)
+                    | consent
+                        .as_ref()
+                        .map_or(0, |_| TUNNEL_RESPONSE_FIELD_CONSENT_MSG);
                 put16(out, fields);
                 put16(out, 0);
                 if let Some(id) = tunnel_id {
@@ -432,6 +444,9 @@ impl Packet<'_> {
                 }
                 if let Some(caps) = caps {
                     put32(out, *caps);
+                }
+                if let Some(text) = consent {
+                    put_blob(out, &utf16z_within(text, MAX_CONSENT)?);
                 }
             }
             Self::TunnelAuth { client_name, soh } => {
@@ -534,11 +549,16 @@ fn put_blob(out: &mut Vec<u8>, blob: &[u8]) {
 
 /// `text` in UTF-16LE with its terminating zero, within [`MAX_STRING`].
 fn utf16z(text: &str) -> Result<Vec<u8>, TsgError> {
+    utf16z_within(text, MAX_STRING)
+}
+
+/// `text` in UTF-16LE with its terminating zero, within `max` bytes.
+fn utf16z_within(text: &str, max: usize) -> Result<Vec<u8>, TsgError> {
     let mut out = Vec::with_capacity(2 * text.len() + 2);
     for unit in text.encode_utf16().chain([0]) {
         out.extend_from_slice(&unit.to_le_bytes());
     }
-    if out.len() > MAX_STRING {
+    if out.len() > max {
         return Err(TsgError::packet("chaîne trop longue"));
     }
     Ok(out)
@@ -588,8 +608,31 @@ impl<'a> Reader<'a> {
     /// An `HTTP_UNICODE_STRING`: UTF-16LE, an optional terminating zero,
     /// no other control character.
     fn string(&mut self) -> Result<String, TsgError> {
+        let text = self.text(MAX_STRING)?;
+        if text.chars().any(char::is_control) {
+            return Err(TsgError::packet("caractère de contrôle dans une chaîne"));
+        }
+        Ok(text)
+    }
+
+    /// The consent message: as [`string`](Self::string), longer, over
+    /// several lines.
+    fn consent(&mut self) -> Result<String, TsgError> {
+        let text = self.text(MAX_CONSENT)?;
+        if text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\r' | '\n'))
+        {
+            return Err(TsgError::packet("caractère de contrôle dans une chaîne"));
+        }
+        Ok(text)
+    }
+
+    /// An `HTTP_UNICODE_STRING` of at most `max` bytes with its
+    /// terminating zero.
+    fn text(&mut self, max: usize) -> Result<String, TsgError> {
         let raw = self.blob()?;
-        if raw.len() > MAX_STRING || !raw.len().is_multiple_of(2) {
+        if raw.len() > max || !raw.len().is_multiple_of(2) {
             return Err(TsgError::packet("chaîne invalide"));
         }
         let mut units: Vec<u16> = raw
@@ -600,14 +643,10 @@ impl<'a> Reader<'a> {
             units.pop();
         }
         // Room for the terminating zero when it is encoded again.
-        if 2 * (units.len() + 1) > MAX_STRING {
+        if 2 * (units.len() + 1) > max {
             return Err(TsgError::packet("chaîne trop longue"));
         }
-        let text = String::from_utf16(&units).map_err(|_| TsgError::packet("chaîne invalide"))?;
-        if text.chars().any(char::is_control) {
-            return Err(TsgError::packet("caractère de contrôle dans une chaîne"));
-        }
-        Ok(text)
+        String::from_utf16(&units).map_err(|_| TsgError::packet("chaîne invalide"))
     }
 
     fn end(&self) -> Result<(), TsgError> {
@@ -702,7 +741,12 @@ pub fn decode(input: &[u8]) -> Result<Packet<'_>, TsgError> {
             let status = r.u32()?;
             let fields = r.u16()?;
             r.u16()?;
-            if fields & !(TUNNEL_RESPONSE_FIELD_TUNNEL_ID | TUNNEL_RESPONSE_FIELD_CAPS) != 0 {
+            if fields
+                & !(TUNNEL_RESPONSE_FIELD_TUNNEL_ID
+                    | TUNNEL_RESPONSE_FIELD_CAPS
+                    | TUNNEL_RESPONSE_FIELD_CONSENT_MSG)
+                != 0
+            {
                 return Err(TsgError::packet(
                     "champ non pris en charge (réponse du tunnel)",
                 ));
@@ -717,11 +761,17 @@ pub fn decode(input: &[u8]) -> Result<Packet<'_>, TsgError> {
             } else {
                 None
             };
+            let consent = if fields & TUNNEL_RESPONSE_FIELD_CONSENT_MSG != 0 {
+                Some(r.consent()?)
+            } else {
+                None
+            };
             Packet::TunnelResponse {
                 server_version,
                 status,
                 tunnel_id,
                 caps,
+                consent,
             }
         }
         kind::TUNNEL_AUTH => {
