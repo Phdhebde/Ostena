@@ -2,29 +2,36 @@
   // The details of a destination: every way in, in the browser or with the
   // usual client of the user (ADR-0028 for RDP, ADR-0010 for SSH). The
   // grant of the native RDP client is shown until its end of validity, then
-  // forgotten.
-  import { onDestroy, onMount } from "svelte";
+  // forgotten; the information notice comes before the first one, since RDP
+  // has no message to show it in the client.
+  import { onDestroy, onMount, tick } from "svelte";
   import { requestNativeRdp, saveRdpFile } from "./api";
-  import type { AccessGrant, CatalogAccess, CatalogItem, NativeRdpChannel } from "./api";
+  import type { AccessGrant, CatalogAccess, CatalogItem, NativeRdpChannel, Notice } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
   import { formatDuration, formatWhen, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
+  import type { NoticeGate } from "./native-notice";
+  import NoticeText from "./NoticeText.svelte";
   import { mainAccess, nameOf, techOf } from "./targets";
 
   interface Props {
     item: CatalogItem;
+    nativeNotice: NoticeGate;
     onOpen: (access: CatalogAccess, event: Event) => void;
     onRequest: (access: CatalogAccess) => void;
     onFailure: (e: unknown) => string | null;
     onClose: () => void;
   }
-  let { item, onOpen, onRequest, onFailure, onClose }: Props = $props();
+  let { item, nativeNotice, onOpen, onRequest, onFailure, onClose }: Props = $props();
 
   let dialog: HTMLDialogElement;
   let busy = $state(false);
   let error = $state<string | null>(null);
   let native = $state<{ grant: AccessGrant; channel: NativeRdpChannel } | null>(null);
+  // The notice to read before the grant of `channel` is asked for.
+  let reading = $state<{ notice: Notice; channel: NativeRdpChannel } | null>(null);
+  let noticeBox = $state<HTMLElement | null>(null);
   let copied = $state<string | null>(null);
   let now = $state(Date.now());
   let clock: number | undefined;
@@ -56,6 +63,13 @@
     error = null;
     native = null;
     try {
+      const notice = await nativeNotice.toShow();
+      if (notice !== null) {
+        reading = { notice, channel };
+        await tick();
+        noticeBox?.focus();
+        return;
+      }
       const grant = await requestNativeRdp(item.resource, item.account, channel);
       if (channel === "rdp-file" && grant.rdp_file !== undefined) {
         saveRdpFile(`${item.resource}.rdp`, grant.rdp_file);
@@ -67,6 +81,22 @@
     } finally {
       busy = false;
     }
+  }
+
+  /** After the notice: the grant asked for, or back to the choice. The
+   *  keyboard goes back to the button the user pressed first. */
+  async function leaveNotice(goOn: boolean) {
+    const channel = reading?.channel;
+    reading = null;
+    if (channel === undefined) {
+      return;
+    }
+    if (goOn) {
+      nativeNotice.read();
+      await getNative(channel);
+    }
+    await tick();
+    document.getElementById(`native-${channel}`)?.focus();
   }
 
   async function copy(value: string) {
@@ -136,14 +166,38 @@
     <section class="ways" aria-labelledby="titre-rdp">
       <h3 id="titre-rdp">{t("details.rdp")}</h3>
       <p class="muted">{t("details.rdpIntro")}</p>
-      <div class="actions">
-        <button type="button" class="secondary" disabled={busy} onclick={() => getNative("rdp-file")}>
-          <Icon name="down" />{t("details.rdpFile")}
-        </button>
-        <button type="button" class="secondary" disabled={busy} onclick={() => getNative("rdp-direct")}>
-          <Icon name="key" />{t("details.rdpDirect")}
-        </button>
-      </div>
+      {#if reading !== null}
+        <h4 id="titre-mention">{t("login.notice")}</h4>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (scrolled with the keyboard) -->
+        <div class="notice-box" role="region" aria-labelledby="titre-mention" tabindex="0" bind:this={noticeBox}>
+          <NoticeText notice={reading.notice} />
+        </div>
+        <div class="actions">
+          <button type="button" onclick={() => leaveNotice(true)}>{t("details.noticeContinue")}</button>
+          <button type="button" class="secondary" onclick={() => leaveNotice(false)}>{t("common.cancel")}</button>
+        </div>
+      {:else}
+        <div class="actions">
+          <button
+            type="button"
+            id="native-rdp-file"
+            class="secondary"
+            disabled={busy}
+            onclick={() => getNative("rdp-file")}
+          >
+            <Icon name="down" />{t("details.rdpFile")}
+          </button>
+          <button
+            type="button"
+            id="native-rdp-direct"
+            class="secondary"
+            disabled={busy}
+            onclick={() => getNative("rdp-direct")}
+          >
+            <Icon name="key" />{t("details.rdpDirect")}
+          </button>
+        </div>
+      {/if}
       {#if native !== null}
         <div class="native-grant" role="status">
           {#if native.channel === "rdp-file"}

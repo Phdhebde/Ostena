@@ -562,8 +562,8 @@
     "/api/v1/notice": {
       "get": {
         "operationId": "notice",
-        "summary": "La mention d'information des personnes enregistrées, affichée sur la page de connexion.",
-        "description": "Texte de `[core.notice]` en français et en anglais (le texte modèle du dépôt à défaut ; l'anglais reprend le français s'il n'est pas configuré). Texte brut : fins de ligne LF, aucun autre caractère de contrôle, 4 096 octets au plus par langue. La même mention est envoyée en bannière par l'accès SSH natif et en message de consentement par la RD Gateway. RDP direct et VNC natif n'ont aucun message équivalent : un client de l'API l'affiche avant de demander un grant `rdp-direct`, `rdp-file` ou `vnc-native`.",
+        "summary": "La mention d'information des personnes enregistrées, affichée sur la page de connexion et avant un grant pour un client natif.",
+        "description": "Texte de `[core.notice]` en français et en anglais (le texte modèle du dépôt à défaut ; l'anglais reprend le français s'il n'est pas configuré). Texte brut : fins de ligne LF, aucun autre caractère de contrôle, 4 096 octets au plus par langue. La même mention est envoyée en bannière par l'accès SSH natif et en message de consentement par la RD Gateway. RDP direct et VNC natif n'ont aucun message équivalent : le portail l'affiche avant de demander un grant `rdp-direct` ou `rdp-file`, et un client de l'API l'affiche avant de demander un grant `rdp-direct`, `rdp-file` ou `vnc-native`.",
         "security": [],
         "responses": {
           "200": {
@@ -2987,10 +2987,15 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
+          "configured",
           "fr",
           "en"
         ],
         "properties": {
+          "configured": {
+            "type": "boolean",
+            "description": "`[core.notice]` est écrite ; faux pour le texte modèle du dépôt, que le portail montre à la connexion mais pas avant un grant."
+          },
           "fr": {
             "type": "string",
             "minLength": 1,
@@ -3006,6 +3011,7 @@
         },
         "examples": [
           {
+            "configured": true,
             "fr": "Ce bastion enregistre vos sessions d'administration.",
             "en": "This bastion records your administration sessions."
           }

@@ -21,6 +21,7 @@
   import Gate from "./Gate.svelte";
   import HomeView from "./HomeView.svelte";
   import Icon from "./Icon.svelte";
+  import { noticeGate } from "./native-notice";
   import Passage from "./Passage.svelte";
   import RequestForm from "./RequestForm.svelte";
   import RequestsView from "./RequestsView.svelte";
@@ -57,6 +58,8 @@
   let sources = $state<Provider[]>([]);
   // The information notice of the login page, loaded once (`[core.notice]`).
   let notice = $state<Notice | null>(null);
+  // The same notice, read before a grant for a native client.
+  const nativeNotice = noticeGate(loadNotice);
   // A session waiting for its second factor is not open yet.
   let open = $derived(session !== null && !session.second_factor_pending);
   let view = $state<View>(viewOfHash());
@@ -242,6 +245,7 @@
     live = [];
     front = null;
     passage = null;
+    nativeNotice.forget();
   }
 
   function askFor(resource: string, account: string, protocol: Protocol) {
@@ -565,7 +569,14 @@
         </button>
       {/each}
       {#if shown === "home"}
-        <HomeView {firstName} {visits} onOpen={(target, from) => void go(target, from)} onRequest={askFor} onFailure={failed} />
+        <HomeView
+          {firstName}
+          {visits}
+          {nativeNotice}
+          onOpen={(target, from) => void go(target, from)}
+          onRequest={askFor}
+          onFailure={failed}
+        />
       {:else if shown === "requests"}
         <RequestsView {decisions} onFailure={failed} onChange={() => void poll()} />
       {:else if shown === "request"}

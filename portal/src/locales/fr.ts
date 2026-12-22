@@ -110,6 +110,7 @@ export const fr = {
   "details.rdpIntro": "Le fichier s'ouvre avec votre client RDP. L'accès direct demande un mot de passe à usage unique.",
   "details.rdpFile": "Fichier .rdp",
   "details.rdpDirect": "Mot de passe unique",
+  "details.noticeContinue": "Continuer",
   "details.rdpSaved": "Fichier {file} enregistré : ouvrez-le avec votre client RDP.",
   "details.rdpGateway": "Il passe par la passerelle du bastion, sans mot de passe à saisir.",
   "details.user": "Nom d'utilisateur",

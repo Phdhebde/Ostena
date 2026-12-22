@@ -110,6 +110,7 @@ export const en: Record<Key, string> = {
   "details.rdpIntro": "The file opens with your RDP client. The direct access asks for a one-time password.",
   "details.rdpFile": ".rdp file",
   "details.rdpDirect": "One-time password",
+  "details.noticeContinue": "Continue",
   "details.rdpSaved": "File {file} saved: open it with your RDP client.",
   "details.rdpGateway": "It goes through the gateway of the bastion, with no password to type.",
   "details.user": "User name",

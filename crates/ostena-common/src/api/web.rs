@@ -264,11 +264,13 @@ pub struct ProviderItem {
 }
 
 /// Core → browser: `GET /api/v1/notice`, the information notice of the
-/// persons whose sessions are recorded, shown on the login page
-/// (`[core.notice]`).
+/// persons whose sessions are recorded, shown on the login page and before
+/// a grant for a native client that cannot show it (`[core.notice]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NoticeBody {
+    /// `[core.notice]` is written; false for the template of the product.
+    pub configured: bool,
     /// In French.
     pub fr: String,
     /// In English.
@@ -279,6 +281,7 @@ impl NoticeBody {
     /// The body of `notice`.
     pub fn of(notice: &crate::config::Notice) -> Self {
         Self {
+            configured: notice.configured,
             fr: notice.fr.clone(),
             en: notice.en.clone(),
         }

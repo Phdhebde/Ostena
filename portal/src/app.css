@@ -1543,6 +1543,14 @@ dialog::backdrop {
   border-top: 1px solid var(--line);
 }
 
+.notice-box {
+  max-height: 18rem;
+  padding: 1rem 1.25rem;
+  overflow-y: auto;
+  border-radius: 1.25rem;
+  background: var(--sand);
+}
+
 .native-grant {
   display: flex;
   flex-direction: column;

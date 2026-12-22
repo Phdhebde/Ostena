@@ -160,6 +160,8 @@ pub(crate) fn rules(notice: &CoreNoticeConfig, out: &mut Vec<Violation>) {
 /// The notice in effect, checked and normalised.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
+    /// Written in `[core.notice]`: false for the template shown without it.
+    pub configured: bool,
     /// In French.
     pub fr: String,
     /// In English (the French text when none is configured).
@@ -206,6 +208,7 @@ impl Notice {
     pub fn template() -> Self {
         // The templates are checked by a test: never refused here.
         Self {
+            configured: false,
             fr: normalize(TEMPLATE_FR).unwrap_or_default(),
             en: normalize(TEMPLATE_EN).unwrap_or_default(),
         }
@@ -230,7 +233,11 @@ impl Notice {
         })?;
         let en = language("en", config.en.as_ref(), config.en_file.as_ref())?
             .unwrap_or_else(|| fr.clone());
-        Ok(Self { fr, en })
+        Ok(Self {
+            configured: true,
+            fr,
+            en,
+        })
     }
 
     /// Whether a blank of the template (`[[…]]`) is left in either
@@ -317,6 +324,7 @@ mod tests {
             ..CoreNoticeConfig::default()
         };
         let notice = Notice::load(Some(&config)).unwrap();
+        assert!(notice.configured && !Notice::template().configured);
         assert_eq!(notice.fr, "Texte\npersonnalisé");
         assert_eq!(notice.en, "Custom text");
         assert!(!notice.has_blanks() && notice.blanks_warning().is_none());
@@ -356,7 +364,12 @@ mod tests {
             if let (Ok(fr), Ok(en)) = (normalize(&text), normalize(&other)) {
                 prop_assert!(fr.len() <= NOTICE_MAX_BYTES);
                 prop_assert!(!fr.chars().any(|c| c.is_control() && c != '\n'));
-                let banner = Notice { fr, en }.banner();
+                let banner = Notice {
+                    configured: true,
+                    fr,
+                    en,
+                }
+                .banner();
                 prop_assert!(is_banner(&banner));
             }
         }

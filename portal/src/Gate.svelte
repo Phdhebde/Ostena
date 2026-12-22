@@ -8,6 +8,7 @@
   import type { Notice, Provider, SecondProof, SessionInfo } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
+  import NoticeText from "./NoticeText.svelte";
   import Ring from "./Ring.svelte";
   import { LANGS, lang, setLang, t } from "./i18n.svelte";
   import type { Lang } from "./i18n.svelte";
@@ -38,7 +39,6 @@
   let passwordField = $state<HTMLInputElement | null>(null);
   let error = $derived(refused ?? reason);
   let form = $derived(sources.length === 0 || byPassword);
-  let noticeText = $derived(notice === null ? null : lang() === "fr" ? notice.fr : notice.en);
 
   onMount(() => {
     // Sent back here by the end of the session: ready to sign in again.
@@ -176,10 +176,10 @@
     {/if}
   </main>
   <footer>
-    {#if noticeText && pending === null}
+    {#if notice !== null && pending === null}
       <section aria-labelledby="titre-mention">
         <h2 id="titre-mention">{t("login.notice")}</h2>
-        <p class="notice-text">{noticeText}</p>
+        <NoticeText {notice} />
       </section>
     {/if}
     <div class="prefs" role="group" aria-label={t("app.preferences")}>
