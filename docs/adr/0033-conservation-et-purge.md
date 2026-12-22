@@ -5,6 +5,7 @@
   - PR R4 : purge de la chaîne d'audit par époques (ADR-0034), qui applique `audit_days`.
   - PR R5b (ADR-0035) : la purge détruit aussi la clé enveloppée d'un enregistrement chiffré, dans la transaction de `recording.purged` (`crypto_erased = true`) : effacement cryptographique de toutes les copies du fichier.
   - Amendement du 2026-12-22 : purge des demandes d'accès (§ 4), migration 30.
+  - Amendement du 2026-12-22 (R11, décision du mainteneur du projet) : effacement des comptes (§ 7), `accounts_days`, `ostena core user erase`, facteurs supprimés à la désactivation, `user.erased`, `user.factors_erased`, `CFG-W002`, migration 31.
 - **Date** : 2026-12-07
 - **Complète** : ADR-0011 (rôles séparés de la base), ADR-0012 (chaîne d'audit, stockage en ajout seul), ADR-0016 (transcripts), ADR-0023 (enregistrements RDP)
 
@@ -23,17 +24,20 @@ Contraintes : la preuve d'intégrité ne doit pas s'affaiblir (une suppression d
 
 ### 1. Configuration
 
-Section `[core.retention]`, trois durées en jours, **toutes obligatoires** quand la section est présente : une durée est un choix du responsable de traitement, jamais une valeur par défaut du produit.
+Section `[core.retention]`, quatre durées en jours, **toutes obligatoires** quand la section est présente : une durée est un choix du responsable de traitement, jamais une valeur par défaut du produit.
 
 | Champ | Point de départ | Bornes |
 |---|---|---|
 | `recordings_days` | scellement du transcript ou de l'enregistrement | 1 à 1095 |
 | `sessions_days` | fin de la session (fermeture, ou ouverture plus durée maximale si elle n'a pas été fermée), échéance du grant ou de la session de connexion | 1 à 1095 |
 | `audit_days` | enregistrement de la chaîne | 30 à 3650, et au moins `recordings_days` et `sessions_days` |
+| `accounts_days` (amendement du 2026-12-22) | désactivation du compte (`disabled_at`) | 1 à 3650 |
 
 `audit_days` est au moins la plus longue des deux autres durées : la chaîne prouve les sessions et scelle les enregistrements, elle ne doit pas disparaître avant ce qu'elle prouve. Hors bornes : `CFG-V012`.
 
-**Production** : sans `[core.retention]`, le core refuse de démarrer (`CFG-P034`), comme les commandes d'administration qui valident la configuration. **Développement** : valeurs courtes (7 jours pour les enregistrements et les sessions, 30 pour la chaîne), journalisées et écrites dans l'audit (`config.waiver`) à chaque démarrage.
+`accounts_days` plus court qu'`audit_days` n'est pas refusé, mais signalé à chaque démarrage (`CFG-W002`, `config.warning`) : les enregistrements de la chaîne qui ne portent que l'UUID de la personne ne se relient alors plus à un nom par la base.
+
+**Production** : sans `[core.retention]`, le core refuse de démarrer (`CFG-P034`), comme les commandes d'administration qui valident la configuration. **Développement** : valeurs courtes (7 jours pour les enregistrements, les sessions et les comptes, 30 pour la chaîne), journalisées et écrites dans l'audit (`config.waiver`) à chaque démarrage.
 
 La documentation d'exploitation suggère **180 jours** (6 mois) pour les enregistrements et **365 jours** (1 an) pour le journal et les sessions, borne haute de la recommandation de la CNIL sur la journalisation. Ce sont des suggestions : le responsable de traitement fixe et justifie ses durées dans son registre.
 
@@ -73,7 +77,7 @@ Droits (ADR-0011) : la migration 20 accorde `DELETE` au rôle `ostena_app` sur `
 
 ### 5. Gel pour contentieux
 
-`ostena core retention hold add <session> --reason <motif>`, `hold remove <session> --reason <motif>`, `hold list`. Le motif est obligatoire (10 à 256 caractères, sans caractère de contrôle). Une session d'accès gelée garde son enregistrement, sa ligne, son grant, sa session de connexion et la demande approuvée sous laquelle elle a été ouverte tant que le gel existe. L'ajout et le retrait écrivent `retention.hold_added` et `retention.hold_removed` (accordants, acteur le compte de la base, avec le motif) ; la table `retention_hold` garde le motif, l'heure et l'auteur. Geler une session dont l'enregistrement est déjà purgé est permis (les lignes restent) et la commande le dit.
+`ostena core retention hold add <session> --reason <motif>`, `hold remove <session> --reason <motif>`, `hold list`. Le motif est obligatoire (10 à 256 caractères, sans caractère de contrôle). Une session d'accès gelée garde son enregistrement, sa ligne, son grant, sa session de connexion la demande approuvée sous laquelle elle a été ouverte, le compte de son utilisateur et celui de l'approbateur, tant que le gel existe. L'ajout et le retrait écrivent `retention.hold_added` et `retention.hold_removed` (accordants, acteur le compte de la base, avec le motif) ; la table `retention_hold` garde le motif, l'heure et l'auteur. Geler une session dont l'enregistrement est déjà purgé est permis (les lignes restent) et la commande le dit.
 
 Le verrou consultatif partagé entre la purge et les gels garantit qu'un gel validé avant un lot est vu par ce lot, et qu'un lot en cours finit avant qu'un gel soit posé.
 
@@ -82,6 +86,49 @@ Le verrou consultatif partagé entre la purge et les gels garantit qu'un gel val
 - La chaîne d'audit n'est pas purgée ici : `audit_days` est validé et documenté, sa purge vient avec les époques (ADR-0034, PR R4), sous le compte propriétaire de la base.
 - Les copies hors du bastion (export SIEM, sauvegardes, exports `ostena core audit export`) suivent leurs propres durées, fixées par l'exploitant (écart E9, PR R7).
 
+### 7. Effacement des comptes (amendement du 2026-12-22)
+
+Jusqu'ici, un compte désactivé gardait sans limite sa fiche, l'empreinte de son mot de passe, son secret TOTP, ses clés WebAuthn, ses rôles, ses groupes et ses droits.
+
+**À la désactivation, les facteurs partent.** `ostena core user disable`, la synchronisation LDAPS et la connexion fédérée suppriment l'empreinte du mot de passe, le secret TOTP et les clés WebAuthn dans la transaction de la désactivation (`user.factors_erased`, champ `factors`). Un compte réactivé par sa source n'a plus de second facteur : sa connexion est refusée jusqu'à un nouvel enrôlement. Restent utilisables les seconds facteurs qui ne sont pas dans le bastion (RADIUS, authentification forte attestée par le fournisseur). Les compteurs d'échecs et le verrouillage restent jusqu'à l'effacement. Un compte désactivé ne reçoit plus ni mot de passe ni TOTP.
+
+**Trois jours de doute quand la source se tait.** La synchronisation désactive tout compte que l'annuaire ne montre plus. Une base de recherche déplacée, une réplique vide, un droit de lecture perdu ou un groupe vidé par erreur désactivent ainsi tout le monde à la fois ; quelqu'un qui peut verrouiller des comptes dans l'annuaire a le même effet. Supprimer aussitôt les facteurs rendrait cet incident irréversible : tous les administrateurs seraient à réenrôler, au moment où ils ont besoin du bastion. La règle distingue donc :
+
+| Ce que dit la source | Compte et sessions | Facteurs |
+|---|---|---|
+| compte désactivé ou expiré ; `ostena core user disable` | désactivé, sessions coupées aussitôt | supprimés dans la même transaction |
+| compte absent, verrouillé, ou sorti des groupes admis | désactivé, sessions coupées aussitôt | supprimés par la passe horaire **72 heures** après, sauf si la source le montre de nouveau entre-temps |
+
+Les 72 heures couvrent une fin de semaine. Pendant ce délai, le compte est inactif et ses facteurs ne servent à rien. La passe horaire supprime aussi les facteurs des comptes désactivés avant la migration 31 : tout de suite pour ceux d'un administrateur du bastion, 72 heures après la migration pour ceux que leur source avait désactivés.
+
+**À l'échéance, ou sur commande, le compte est effacé.** La passe horaire efface les comptes désactivés depuis plus de `accounts_days` ; `ostena core user erase <nom> --reason <motif>` le fait sans attendre. Dans une transaction, sous le verrou de la purge :
+
+1. la fiche est réduite à son UUID : nom remplacé par l'UUID, nom d'affichage « compte effacé », source, identifiant externe, DN et dates effacés (`erased_at`) ;
+2. facteurs, rôles, groupes, autorisations de poste, sessions du portail et flux de fournisseur d'identité sont supprimés, le motif de révocation des sessions de connexion aussi ;
+3. droits, règles et demandes sont supprimés. Ceux sous lesquels un grant encore gardé a été émis restent, révoqués ; leurs motifs, et ceux des décisions prises par la personne, deviennent « motif effacé avec le compte » ;
+4. **`user.erased`** (accordant) est écrit : UUID, origine (`retention` ou `command`), jamais le nom.
+
+La fiche vide n'existe que parce que des sessions, des grants ou des décisions encore gardés la désignent ; elle est supprimée dès que plus rien ne le fait (au plus tard avec `sessions_days`). Le nom est libre aussitôt : une personne de même nom reçoit un nouvel UUID, sans aucun lien avec l'ancien compte.
+
+**Refus.** Un compte n'est pas effacé :
+
+- tant qu'il est actif ;
+- tant qu'une session gelée pour contentieux est la sienne, ou a été ouverte sous une demande qu'il a décidée ;
+- tant que sa source peut encore le présenter comme actif : elle le recréerait, actif, alors qu'un administrateur l'avait bloqué. La synchronisation note depuis quand la source le refuse (`source_gone_at`, 72 heures plus tard en cas de doute). Une source qui n'est pas un annuaire synchronisé (fournisseur OIDC ou SAML, source retirée de la configuration) ne dit rien entre deux connexions : son silence pendant `accounts_days` en tient lieu.
+
+**Motif de la commande.** Obligatoire (10 à 256 caractères), il n'est gardé nulle part : la chaîne a sa longueur et son empreinte à clé (`reason_hmac`, `kid`), HMAC-SHA-256 sous `core.ssh.command_mac_key`, domaine `ostena/erasure-reason/v1`, liée à l'UUID du compte. L'administrateur le note dans son registre, et l'empreinte permet de vérifier ce qu'il a noté. Sans `[core.ssh]`, seule la longueur est écrite.
+
+**Droits** (migration 31) : `DELETE` sur `app_user`, `user_credential`, `webauthn_credential` et `access_right`, `UPDATE (reason)` sur `access_request`, chacun borné par un déclencheur. Le rôle du service ne peut vider qu'un compte désactivé et non gelé, ne supprime qu'une fiche déjà vidée, ne modifie plus une fiche vidée, ne supprime pas les facteurs d'un compte actif ni les droits d'un compte non effacé. La migration descendante garde les fiches vidées ; la remontée les reconnaît.
+
+**Ce que l'effacement ne touche pas** :
+
+- la chaîne d'audit, qui garde le nom en clair jusqu'au retrait de l'époque (ADR-0034 ; pseudonymes prévus par R9) ;
+- les enregistrements des sessions, soumis à `recordings_days` ;
+- les noms de comptes cibles (`target_account.name`, `access_grant.account`), qui peuvent être nominatifs : ce sont des comptes des systèmes administrés ;
+- le texte libre écrit par d'autres (motif d'un gel, motif de la demande d'un collègue) ;
+- le nom du compte du système d'exploitation d'un administrateur qui a lancé une commande (`created_by`, `granted_by`, `revoked_by`) ;
+- les copies hors du bastion (§ 6).
+
 ## Conséquences
 
 - Un déploiement en production ne démarre pas sans durées choisies ; une mise à jour exige d'ajouter la section avant `ostena core run` (et avant `ostena core migrate`, qui valide la même configuration).
@@ -89,3 +136,4 @@ Le verrou consultatif partagé entre la purge et les gels garantit qu'un gel val
 - Le rôle du service peut supprimer des lignes opérationnelles : un compte du service compromis pourrait effacer des sessions de ces tables, mais pas leurs enregistrements `access.session_opened`, `transcript.sealed` ni `recording.purged` de la chaîne, ni contourner l'enregistrement accordant écrit avant chaque retrait de fichier.
 - La passe horaire est bornée (lots de 500, une transaction par lot) ; elle ne touche pas aux chemins des sessions et n'ajoute aucune latence.
 - Nouveaux événements : `recording.purged`, `retention.purged`, `retention.hold_added`, `retention.hold_removed` ; nouveaux codes : `CFG-P034`, `AUD-W010`, `AUD-W011`.
+- Amendement du 2026-12-22 : `accounts_days` est obligatoire ; une mise à jour l'ajoute à `[core.retention]` **avant** `ostena core migrate`, sinon la configuration est refusée. La première passe après la mise à jour supprime les facteurs des comptes déjà désactivés et efface ceux qui le sont depuis plus de `accounts_days`. Une personne désactivée puis réactivée s'enrôle de nouveau. Nouveaux événements : `user.factors_erased` (protecteur à la désactivation, accordant dans la passe horaire), `user.erased` ; nouveau code : `CFG-W002`.

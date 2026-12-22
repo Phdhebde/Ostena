@@ -219,7 +219,7 @@ chmod 0644 /etc/ostena/core.toml
 grep -E '^(mode|ssh_hosts|origin)' /etc/ostena/core.toml
 ```
 
-`/etc/ostena/core.toml` ne contient aucun secret. Les commandes `ostena core …` le prennent par défaut. Personnalisez la mention d'information (`[core.notice]`) avant l'ouverture aux utilisateurs ; tant qu'elle manque, le core avertit à chaque démarrage (`CFG-W001`).
+`/etc/ostena/core.toml` ne contient aucun secret. Les commandes `ostena core …` le prennent par défaut. Personnalisez la mention d'information (`[core.notice]`) avant l'ouverture aux utilisateurs ; tant qu'elle manque, le core avertit à chaque démarrage (`CFG-W001`). Vérifiez aussi les quatre durées de `[core.retention]` (enregistrements, sessions, chaîne d'audit, comptes désactivés) : l'exemple reprend les valeurs suggérées, le choix revient à votre organisation ([conservation et purge](exploitation/core-installation.md#conservation-et-purge)). À une mise à jour depuis une version sans `accounts_days`, ajoutez ce champ avant `ostena core migrate`.
 
 ## 11. Base de données
 
