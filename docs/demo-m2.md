@@ -232,7 +232,7 @@ Playwright pilote le portail et enregistre la vidéo, publiée avec le rapport d
 > | 9 : 2 transcripts SSH et 1 enregistrement RDP scellés, export de l'audit, `ostena audit verify` hors ligne | vert (code 0) |
 > | 10 : mesures | voir ci-dessous |
 >
-> Mesures (non bloquantes) ; la valeur isolée de 3,9 s est analysée dans [bancs](bancs.md), section 6, et les bancs qui ont suivi M2 y sont décrits :
+> Mesures (non bloquantes) ; la valeur isolée de 3,9 s est depuis expliquée (attente de la cible, [bancs](bancs.md), section 6), et les bancs qui ont suivi M2 y sont décrits :
 >
 > | Mesure | Valeur |
 > |---|---|

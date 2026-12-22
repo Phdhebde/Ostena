@@ -64,7 +64,31 @@ Machine virtuelle partagée, Intel Xeon à 2,10 GHz, 4 cœurs, Linux ; binaires 
 
 Contrôle du seuil : avec un retard artificiel de 3 ms par paquet dans le relais SSH, le banc mesure 4,372 ms [4,335 ; 4,552] et échoue.
 
-<!-- github-results -->
+### Exécuteurs GitHub, 2026-12-22
+
+[Exécution 51084192879](https://github.com/Phdhebde/Ostena/actions/runs/51084192879), machines virtuelles partagées de 4 cœurs ; durées en millisecondes. Ajout au p99, médiane [extrêmes].
+
+| Latence ajoutée | Linux (Xeon 6975P-C) | Windows Server 2022 (EPYC) | Seuil | État |
+|---|---|---|---|---|
+| SSH natif | **0,029** [0,026 ; 0,030] | **0,029** [0,026 ; 0,037] | 3 | tenu |
+| RDP passthrough, un caractère | **0,039** [0,031 ; 0,045] | **0,047** [0,036 ; 0,179] | 5 | tenu |
+| RDP passthrough, 31 Ko | **0,186** [0,175 ; 0,227] | **0,195** [0,181 ; 0,497] | 5 | tenu |
+| VNC natif | **0,018** [0,012 ; 0,021] | **0,023** [0,017 ; 0,033] | 8 | tenu |
+| Navigateur, bureau RDP : **part de l'agent seule** | **0,011** [0,007 ; 0,014] | **0,017** [−0,035 ; 0,023] | 10 | tenu pour cette part |
+| Navigateur, bureau VNC : **part de l'agent seule** | **0,011** [0,005 ; 0,019] | **0,009** [0,005 ; 0,054] | 8 | tenu pour cette part |
+| Navigateur, terminal SSH de bout en bout | **1,570** [1,380 ; 2,240] (EPYC 7763) | non mesuré | 10 | tenu sous Linux |
+| Tunnel QUIC / TCP | **0,024** / **0,019** | **0,021** / **0,032** | 1 | indicatif |
+
+| Établissement au p95 | Linux | Windows Server 2022 | Seuil | État |
+|---|---|---|---|---|
+| SSH natif, sans la décision du core | 2,8 | 3,7 | 5 000 | tenu |
+| RDP passthrough, sans la décision du core | 3,2 | 3,0 | 5 000 | tenu |
+| VNC natif, sans la décision du core | 23,0 | 25,1 | 5 000 | tenu |
+| Navigateur, terminal SSH, décision du core comprise | 153 | non mesuré | 5 000 | tenu sous Linux |
+
+L'agent RDP de production tourne sous Windows : c'est la colonne Windows qui compte pour lui.
+
+Une autre exécution, sur d'autres modèles de processeurs ([51096714872](https://github.com/Phdhebde/Ostena/actions/runs/51096714872)), donne le même ordre de grandeur : au plus 0,073 ms pour SSH, 0,426 ms pour le RDP, 0,050 ms pour le VNC et 1,290 ms dans le navigateur. Le plus grand extrême d'une répétition y est de 0,611 ms hors navigateur et de 1,850 ms dans le navigateur, loin des seuils.
 
 ## 4. Ce qui n'est pas couvert
 
@@ -86,22 +110,16 @@ Contrôle du seuil : avec un retard artificiel de 3 ms par paquet dans le relais
 
 La démonstration M2 a relevé, sur 50 frappes dans un bureau RDP du portail, un p50 de 3,7 ms et une valeur isolée de 3 857,8 ms ([exécution 46925407163](https://github.com/Phdhebde/Ostena/actions/runs/46925407163)) ; l'exécution 46890541817 avait donné 5,2 et 4 006,5 ms.
 
-**Établi :**
+**L'attente est dans la cible, pas dans Ostena.** Pour le savoir, l'agent mesure désormais le temps que met la cible à dessiner après une entrée (`target_answer_max_ms` et `target_answers_slow` dans `rdp.session_ended`), et la démonstration garde les frappes dans l'ordre. Elle a été rejouée dans le laboratoire le 2026-12-22 ([exécution 51103595514](https://github.com/Phdhebde/Ostena/actions/runs/51103595514)) :
 
-- Avec 50 échantillons, le « p99 » est leur maximum : une seule frappe, dans chacune des deux exécutions.
-- La mesure est un aller-retour complet, cible comprise. Elle attend la trame graphique *suivante*, pas celle que la frappe a causée : si la cible ne dessine rien, elle attend le prochain dessin, quelle qu'en soit la raison.
-- Le relais de l'agent, mesuré par lui-même dans la même session, est à 0,93 ms au p99.
-- La lecture du code (page, core, tunnel, agent) ne montre ni temporisation de cet ordre, ni donnée gardée sans être envoyée. Aucun défaut n'a été trouvé, donc rien n'a été corrigé.
+| | Vu dans la page | Vu par l'agent |
+|---|---|---|
+| Frappes de plus d'une seconde, à l'ouverture de la session | 3 sur 50 (n° 1, 9 et 10) : 3 433,7, 3 068,2 et 1 601,3 ms | 3 attentes de la cible de plus d'une seconde, la plus longue de 3 431 ms |
+| Relais de l'agent, pendant toute la session | — | p99 0,99 ms, maximum 3,3 ms |
+| 50 frappes de plus, dans la même session, 20 s plus tard | p50 3,2 ms, maximum 7,1 ms, aucune lente | aucune autre attente |
 
-**Non établi :** la place de la frappe lente dans la série n'avait pas été gardée, et rien ne mesurait le temps de réponse de la cible.
+- **Établi** : les frappes lentes sont celles que la cible a mis plus d'une seconde à dessiner, et elles n'existent que dans les premières secondes de la session. Aucun défaut n'a été trouvé dans Ostena, donc rien n'a été corrigé.
+- **Hypothèse** : la console de Windows Server 2022 (édition Core, 2 processeurs virtuels) charge PowerShell à l'ouverture de session et ne traite pas le clavier pendant ce temps. L'outil SConfig, lancé au même moment, ne semble pas en cause : avec son lancement automatique désactivé, les frappes 1, 9 et 10 restent lentes ([exécution 51096689061](https://github.com/Phdhebde/Ostena/actions/runs/51096689061)) ; l'effet de ce réglage sur la session n'a pas été vérifié à part. Le processus de Windows en cause n'a pas été identifié.
+- **Non vérifiable** : les exécutions de M2 n'avaient ni la mesure de l'agent ni l'ordre des frappes. Le même symptôme y a très probablement la même cause.
 
-**Hypothèse principale :** la cible. La sonde tapait dans la console d'un Windows Server 2022 en édition Core, où l'outil SConfig démarre à l'ouverture de session d'un administrateur. Pendant que PowerShell le charge ou redessine son menu, une touche reste en attente et rien ne s'affiche. Deux valeurs proches (3,9 et 4,0 s) vont dans le sens d'une cause répétable plutôt que d'un accident du réseau. Ce n'est pas démontré.
-
-**Ce qui a été ajouté pour trancher :**
-
-- `rdp.session_ended` porte `target_answer_max_ms`, la plus longue attente d'un dessin de la cible après une entrée ; `rdp.web_ended` porte `latency_max_us`, le maximum du relais.
-- La démonstration garde la série dans l'ordre (`key-to-image-*.json`), prend une capture d'écran à chaque frappe de plus d'une seconde et publie ces valeurs dans une annotation.
-
-Si une frappe lente revient avec `target_answer_max_ms` du même ordre, l'attente est dans la cible ; sinon elle est entre l'agent et la page.
-
-<!-- m2-replay -->
+Avec 50 échantillons, un « p99 » est leur maximum. Cette mesure de la démonstration reste un aller-retour complet, cible comprise, et ne juge pas l'objectif de 10 ms **ajoutés**.
