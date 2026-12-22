@@ -93,6 +93,8 @@ jobs_of() {
         xtask/*) echo "linux windows-tests" ;;
         # Run by hand or by the workflows of the lab.
         lab/demo-m1.sh) echo "$ALL" ;;
+        # The laboratory SIEM, played by the job docker.
+        lab/siem-check.sh) echo "$PUBLISH" ;;
         lab/* | tests/docs/*) ;;
         *)
             say "no rule for $1"
