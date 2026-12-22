@@ -16,6 +16,15 @@
 # the outside, if the installation takes more than AIO_LIMIT_SECS (default
 # 1800 s: 30 minutes), or if the SSH session through the node does not
 # work.
+#
+# For a demonstration that goes on from the installed node (lab/demo-m3.sh):
+#   AIO_NET=10.30.0   first three bytes of the site network (default 10.20.0,
+#                     the example of the guide), put in the blocks as the
+#                     operator does in step 1
+#   AIO_KEEP=<dir>    on success, keeps the machines running and writes there
+#                     what the next steps need: node.env (names of the
+#                     containers), admin.json (first administrator: a secret),
+#                     shares (two root shares: a secret), times.md, total
 set -euo pipefail
 
 BUNDLE=${1:?path to the bundle .tar}
@@ -24,6 +33,9 @@ GUIDE=${2:-$here/../../docs/guide-installation.md}
 LIMIT=${AIO_LIMIT_SECS:-1800}
 BASE_IMAGE=${AIO_BASE_IMAGE:-debian:12}
 PASSWORD="installation tout-en-un $$"
+SITE=${AIO_NET:-10.20.0}
+KEEP=${AIO_KEEP:-}
+[[ "$SITE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "AIO_NET: three bytes, as in 10.20.0" >&2; exit 2; }
 
 tag=aio-$$
 NET=$tag
@@ -41,6 +53,10 @@ cleanup() {
             docker exec "$NODE" journalctl -u "$unit" --no-pager -o cat -n 80 2>/dev/null || true
             echo "::endgroup::"
         done
+    fi
+    if [ "$status" -eq 0 ] && [ -n "$KEEP" ]; then
+        rm -rf "$work"
+        exit 0
     fi
     docker rm -f "$NODE" "$TARGET" "$WS" "$tag-prep" >/dev/null 2>&1 || true
     docker volume rm "$VOLUME" >/dev/null 2>&1 || true
@@ -78,6 +94,9 @@ awk -v dir="$work/steps" '
 ' "$GUIDE"
 steps=$(find "$work/steps" -type f | sort)
 [ -n "$steps" ] || fail "no aio step in $GUIDE"
+# The addresses of the site, in place of the example of the guide.
+# shellcheck disable=SC2086 # one path per word
+[ "$SITE" = 10.20.0 ] || sed -i "s/10\.20\.0\./$SITE./g" $steps
 echo "Guide: $(grep -c . <<<"$steps") steps ($(find "$work/steps" -name '*.block' | wc -l) blocks)"
 
 # --- Machines ---------------------------------------------------------------
@@ -124,16 +143,16 @@ prepare "$tag-ws-img" '["sleep", "infinity"]' '
     rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
     rm -rf /var/lib/apt/lists/*'
 
-docker network create --internal --subnet 10.20.0.0/24 "$NET" >/dev/null
+docker network create --internal --subnet "$SITE.0/24" "$NET" >/dev/null
 docker volume create "$VOLUME" >/dev/null
 # The node: systemd as PID 1 in its own cgroup namespace, privileged for the
 # sandboxing of the units; /var/lib/ostena-core on a volume (ext4 of the
 # host), which takes the append-only and immutable attributes.
-docker run -d --name "$NODE" --hostname bastion --network "$NET" --ip 10.20.0.10 \
+docker run -d --name "$NODE" --hostname bastion --network "$NET" --ip "$SITE.10" \
     --network-alias bastion.exemple.lan --privileged --cgroupns=private -e container=docker \
     --tmpfs /run --tmpfs /run/lock -v "$VOLUME:/var/lib/ostena-core" "$tag-node-img" >/dev/null
-docker run -d --name "$TARGET" --hostname cible --network "$NET" --ip 10.20.0.20 "$tag-target-img" >/dev/null
-docker run -d --name "$WS" --hostname poste --network "$NET" --ip 10.20.0.30 "$tag-ws-img" >/dev/null
+docker run -d --name "$TARGET" --hostname cible --network "$NET" --ip "$SITE.20" "$tag-target-img" >/dev/null
+docker run -d --name "$WS" --hostname poste --network "$NET" --ip "$SITE.30" "$tag-ws-img" >/dev/null
 for _ in $(seq 1 120); do
     state=$(docker exec "$NODE" systemctl is-system-running 2>/dev/null || true)
     case "$state" in running | degraded) break ;; esac
@@ -273,5 +292,19 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             "$total" "$LIMIT" "$(grep -o 'session ouverte.*' "$work/out/session")"
         cat "$work/times.md"
     } >>"$GITHUB_STEP_SUMMARY"
+fi
+if [ -n "$KEEP" ]; then
+    mkdir -p "$KEEP"
+    chmod 700 "$KEEP"
+    printf 'AIO_NODE=%s\nAIO_TARGET=%s\nAIO_WS=%s\nAIO_NETWORK=%s\nAIO_VOLUME=%s\nAIO_IMAGES="%s"\n' \
+        "$NODE" "$TARGET" "$WS" "$NET" "$VOLUME" "$tag-node-img $tag-target-img $tag-ws-img" >"$KEEP/node.env"
+    (
+        umask 077
+        input_for issuing >"$KEEP/shares"
+        printf '{"name":"admin1","password":"%s","secret":"%s"}\n' "$PASSWORD" \
+            "$(sed -n 's/^ *clé : //p' "$work/out/administrateur")" >"$KEEP/admin.json"
+    )
+    cp "$work/times.md" "$KEEP/times.md"
+    echo "$total" >"$KEEP/total"
 fi
 echo "OK"
