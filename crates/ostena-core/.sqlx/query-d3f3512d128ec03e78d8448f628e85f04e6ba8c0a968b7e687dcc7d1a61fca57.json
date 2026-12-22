@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.id::text AS \"id!\" FROM app_user u\n           WHERE u.state = 'disabled' AND u.erased_at IS NULL\n             AND u.disabled_at < to_timestamp($1::bigint)\n             AND (u.source = 'local'\n                  OR u.source_gone_at <= $2\n                  OR (u.source <> ALL($3::text[]) AND COALESCE(u.synced_at, 0) < $1))\n             AND NOT account_held(u.id)\n           ORDER BY u.disabled_at, u.id\n           LIMIT $4\n           FOR UPDATE OF u",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "TextArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d3f3512d128ec03e78d8448f628e85f04e6ba8c0a968b7e687dcc7d1a61fca57"
+}

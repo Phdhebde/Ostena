@@ -23,15 +23,19 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::{TestDb, block_on};
 use ostena_common::api::login::LoginRequest;
-use ostena_common::config::{CoreLoginConfig, DirectoryTlsVersion, LdapSourceConfig};
+use ostena_common::config::{
+    CoreLoginConfig, CoreRetentionConfig, DirectoryTlsVersion, LdapSourceConfig,
+};
 use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_core::api::{ApiCode, Authenticator};
-use ostena_core::audit::{self, Recorder};
+use ostena_core::audit::{self, ManualClock, Recorder};
 use ostena_core::authn::PgAuthenticator;
 use ostena_core::credential::{self, TotpKey};
 use ostena_core::identity::{Directories, DirectorySource, Identity, Route};
 use ostena_core::inventory;
+use ostena_core::retention::{Purged, Retention};
 use ostena_core::ssh_ca::SshAuthorities;
+use ostena_core::{erasure, identity};
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::pem_certificate;
 use ostena_crypto::tls::ServerConfig;
@@ -426,6 +430,53 @@ async fn open_sessions(pool: &PgPool, user: &str) -> i64 {
     .unwrap()
 }
 
+/// Whether `user` has a TOTP secret, and how many WebAuthn keys.
+async fn factors(pool: &PgPool, user: &str) -> (bool, i64) {
+    sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM user_credential
+                        WHERE user_id = $1::uuid AND totp_secret IS NOT NULL),
+                (SELECT count(*) FROM webauthn_credential WHERE user_id = $1::uuid)",
+    )
+    .bind(user)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Gives `user` a TOTP secret and a WebAuthn key.
+async fn give_factors(db: &TestDb, user: &str) {
+    db.execute(&format!(
+        "INSERT INTO user_credential (user_id, totp_secret, totp_algorithm, totp_enrolled_at)
+         VALUES ('{user}', decode(repeat('ab', 49), 'hex'), 'sha1', now())
+         ON CONFLICT (user_id) DO UPDATE SET totp_secret = EXCLUDED.totp_secret,
+             totp_algorithm = 'sha1', totp_enrolled_at = now();
+         INSERT INTO webauthn_credential (id, user_id, credential_id, public_key, algorithm, name)
+         VALUES (gen_random_uuid(), '{user}', decode(md5(random()::text), 'hex'),
+                 decode(repeat('01', 65), 'hex'), -7, 'clé');"
+    ))
+    .await;
+}
+
+/// The purge of the core, `days` from now, accounts erased after 10 days.
+async fn purge(f: &Fixture, days: u64) -> Purged {
+    Retention::new(
+        f.pool.clone(),
+        f.recorder.clone(),
+        None,
+        CoreRetentionConfig {
+            recordings_days: 5,
+            audit_days: 30,
+            sessions_days: 5,
+            accounts_days: 10,
+        },
+        vec!["corp".into()],
+        Arc::new(ManualClock::new((now() + days * 86_400) * 1000)),
+    )
+    .purge()
+    .await
+    .unwrap()
+}
+
 /// Opens a login session of `user` directly, as a login would.
 async fn open_session(pool: &PgPool, user: &str) {
     let mut tx = pool.begin().await.unwrap();
@@ -691,7 +742,16 @@ fn directory_user_logs_in_and_is_cut_when_disabled() {
         f.identity.sync(&f.corp).await.unwrap();
         let (_, state, _) = user_state(&f.pool, "corp/jdupont").await.unwrap();
         assert_eq!(state, "active");
+        // Its factors went with the disabling: refused until a new
+        // enrolment, whatever the password and the former code.
+        assert_eq!(factors(&f.pool, &id).await, (false, 0));
+        let refused = login("jdupont", "jdupont password", code())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ApiCode::InvalidCredentials);
+        assert_eq!(open_sessions(&f.pool, &id).await, 0);
         assert!(f.recorder.flush(Duration::from_secs(5)).await);
+        assert_eq!(audit_count(&f.pool, "user.factors_erased").await, 1);
         assert_eq!(audit_count(&f.pool, "user.disabled").await, 1);
         assert_eq!(audit_count(&f.pool, "identity.user_reenabled").await, 1);
         assert_eq!(audit_count(&f.pool, "login_session.revoked").await, 3);
@@ -752,6 +812,206 @@ fn deleted_or_ungrouped_users_are_disabled() {
         assert_eq!(member, 1);
         assert!(f.recorder.flush(Duration::from_secs(5)).await);
         assert_eq!(audit_count(&f.pool, "user_group.member_removed").await, 1);
+        f.close().await;
+    });
+}
+
+/// ADR-0033, section 7: an explicit disabling in the directory deletes the
+/// factors at once; an absence, which an incident of the directory gives to
+/// everyone, only after three days, unless the account comes back.
+#[test]
+fn an_incident_of_the_directory_keeps_the_factors_for_three_days() {
+    block_on(async {
+        let Some(f) =
+            fixture("an_incident_of_the_directory_keeps_the_factors_for_three_days").await
+        else {
+            return;
+        };
+        f.identity.sync(&f.corp).await.unwrap();
+        let (jdupont, _, _) = user_state(&f.pool, "corp/jdupont").await.unwrap();
+        let (mmartin, _, _) = user_state(&f.pool, "corp/mmartin").await.unwrap();
+        for user in [&jdupont, &mmartin] {
+            give_factors(&f.db, user).await;
+            open_session(&f.pool, user).await;
+        }
+        // Both vanish: disabled and cut at once, factors kept.
+        let guids = [(JDUPONT_AD, 1_u8), (MMARTIN_AD, 2)];
+        for (dn, _) in guids {
+            f.directory.lock().unwrap().remove(dn);
+        }
+        assert_eq!(f.identity.sync(&f.corp).await.unwrap().disabled, 2);
+        for user in [&jdupont, &mmartin] {
+            assert_eq!(open_sessions(&f.pool, user).await, 0);
+            assert_eq!(factors(&f.pool, user).await, (true, 1));
+        }
+        assert_eq!(purge(&f, 2).await, Purged::default());
+        // Not erased by the command either while in doubt.
+        let erase = async |name: &str, at: u64| {
+            erasure::erase_user(
+                &f.pool,
+                name,
+                "départ, dossier 12",
+                None,
+                10,
+                &["corp".into()],
+                at,
+            )
+            .await
+        };
+        let e = erase("corp/mmartin", now()).await.unwrap_err();
+        assert!(e.to_string().contains("trois jours"), "{e}");
+        // jdupont is back: enabled again, with the factors.
+        ad_user(
+            &mut f.directory.lock().unwrap(),
+            JDUPONT_AD,
+            "jdupont",
+            1,
+            &[TIER0],
+        );
+        f.identity.sync(&f.corp).await.unwrap();
+        assert_eq!(
+            user_state(&f.pool, "corp/jdupont").await.unwrap().1,
+            "active"
+        );
+        // Three days later, those of mmartin go; jdupont keeps them.
+        let purged = purge(&f, 4).await;
+        assert_eq!((purged.factors, purged.accounts), (1, 0));
+        assert_eq!(factors(&f.pool, &mmartin).await, (false, 0));
+        assert_eq!(factors(&f.pool, &jdupont).await, (true, 1));
+        // Then the account, past its period.
+        let purged = purge(&f, 11).await;
+        assert_eq!(purged.accounts, 1);
+        assert!(user_state(&f.pool, "corp/mmartin").await.is_none());
+        // Back in the directory: another account, without anything.
+        ad_user(
+            &mut f.directory.lock().unwrap(),
+            MMARTIN_AD,
+            "mmartin",
+            2,
+            &[ADMINS],
+        );
+        assert_eq!(f.identity.sync(&f.corp).await.unwrap().created, 1);
+        let (again, state, _) = user_state(&f.pool, "corp/mmartin").await.unwrap();
+        assert_ne!(again, mmartin);
+        assert_eq!(state, "active");
+        assert_eq!(factors(&f.pool, &again).await, (false, 0));
+        f.close().await;
+    });
+}
+
+/// ADR-0033, section 7: an account an administrator disabled is not erased
+/// while its directory shows it as active, or the next synchronisation
+/// would create it again, active.
+#[test]
+fn an_account_still_active_in_its_directory_is_not_erased() {
+    block_on(async {
+        let Some(f) = fixture("an_account_still_active_in_its_directory_is_not_erased").await
+        else {
+            return;
+        };
+        f.identity.sync(&f.corp).await.unwrap();
+        let (id, _, _) = user_state(&f.pool, "corp/jdupont").await.unwrap();
+        give_factors(&f.db, &id).await;
+        inventory::disable_user(&f.pool, "corp/jdupont")
+            .await
+            .unwrap();
+        assert_eq!(factors(&f.pool, &id).await, (false, 0));
+        f.identity.sync(&f.corp).await.unwrap();
+        assert_eq!(purge(&f, 4000).await.accounts, 0);
+        let erase = async || {
+            erasure::erase_user(
+                &f.pool,
+                "corp/jdupont",
+                "départ, dossier 12",
+                None,
+                10,
+                &["corp".into()],
+                now(),
+            )
+            .await
+        };
+        let e = erase().await.unwrap_err();
+        assert!(e.to_string().contains("encore comme actif"), "{e}");
+        // Disabled there too: stated by the directory, so established. The
+        // account stays disabled by the administrator.
+        f.directory
+            .lock()
+            .unwrap()
+            .set(JDUPONT_AD, "userAccountControl", &[b"514"]);
+        f.identity.sync(&f.corp).await.unwrap();
+        let (_, state, by_source) = user_state(&f.pool, "corp/jdupont").await.unwrap();
+        assert_eq!((state.as_str(), by_source), ("disabled", false));
+        // Shown active again: refused again.
+        f.directory
+            .lock()
+            .unwrap()
+            .set(JDUPONT_AD, "userAccountControl", &[b"512"]);
+        f.identity.sync(&f.corp).await.unwrap();
+        assert!(erase().await.is_err());
+        // Deleted from it: noted by the full pass, established later.
+        f.directory.lock().unwrap().remove(JDUPONT_AD);
+        f.identity.sync(&f.corp).await.unwrap();
+        assert!(erase().await.is_err());
+        assert_eq!(purge(&f, 2).await.accounts, 0);
+        assert_eq!(purge(&f, 11).await.accounts, 1);
+        f.close().await;
+    });
+}
+
+/// The same for a provider, which says nothing between two logins: its
+/// silence for the period of the accounts is the proof.
+#[test]
+fn the_accounts_of_a_provider_follow_its_logins() {
+    block_on(async {
+        let Some(f) = fixture("the_accounts_of_a_provider_follow_its_logins").await else {
+            return;
+        };
+        let asserted = |admitted| identity::federated::Asserted {
+            external_id: "sub-1".into(),
+            login: "jdupont".into(),
+            display_name: "Jean Dupont".into(),
+            groups: Vec::new(),
+            admitted,
+        };
+        let login = async |admitted| {
+            identity::federated::provision(&f.pool, &f.recorder, "entra", &asserted(admitted))
+                .await
+                .unwrap()
+        };
+        let id = login(true).await.unwrap().to_string();
+        give_factors(&f.db, &id).await;
+        // Out of the groups: disabled, factors kept for three days.
+        assert!(login(false).await.is_err());
+        assert_eq!(factors(&f.pool, &id).await, (true, 1));
+        assert_eq!(purge(&f, 2).await.factors, 0);
+        assert_eq!(login(true).await.unwrap().to_string(), id);
+        assert_eq!(factors(&f.pool, &id).await, (true, 1));
+        assert!(login(false).await.is_err());
+        assert_eq!(purge(&f, 4).await.factors, 1);
+        assert_eq!(factors(&f.pool, &id).await, (false, 0));
+        assert_eq!(login(true).await.unwrap().to_string(), id);
+
+        // Disabled by an administrator: the provider may show it again.
+        inventory::disable_user(&f.pool, "entra/jdupont")
+            .await
+            .unwrap();
+        let e = erasure::erase_user(
+            &f.pool,
+            "entra/jdupont",
+            "départ, dossier 12",
+            None,
+            10,
+            &["corp".into()],
+            now(),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.to_string().contains("accounts_days"), "{e}");
+        assert_eq!(purge(&f, 9).await.accounts, 0);
+        let purged = purge(&f, 11).await;
+        assert_eq!((purged.accounts, purged.emptied_rows), (1, 1));
+        // Back later: another account.
+        assert_ne!(login(true).await.unwrap().to_string(), id);
         f.close().await;
     });
 }

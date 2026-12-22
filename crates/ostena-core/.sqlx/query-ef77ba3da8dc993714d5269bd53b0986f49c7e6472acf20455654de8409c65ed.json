@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM web_session WHERE login_session_id IN\n             (SELECT id FROM login_session WHERE user_id = ANY($1::text[]::uuid[]))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ef77ba3da8dc993714d5269bd53b0986f49c7e6472acf20455654de8409c65ed"
+}

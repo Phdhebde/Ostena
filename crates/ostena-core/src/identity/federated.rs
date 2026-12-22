@@ -4,7 +4,8 @@
 //! A provider says nothing between two logins: the user is created at the
 //! first login (`identity.user_provisioned`), then renamed, updated,
 //! enabled again (`identity.user_reenabled`) or disabled out of the ruled
-//! groups (`user.disabled`, its sessions revoked) at each login, and its
+//! groups (`user.disabled`, its sessions revoked, its factors deleted three
+//! days later: see [`crate::erasure`]) at each login, and its
 //! group memberships are set to the ones the assertion gives. A user
 //! disabled by an administrator stays disabled.
 
@@ -12,7 +13,7 @@ use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
 
-use super::sync::{disable, is_unique_violation, reenable, set_groups};
+use super::sync::{disable, gone_at, is_unique_violation, reenable, set_groups};
 use crate::audit::{self, Recorder};
 use crate::error::CoreError;
 use crate::store::{i64_of, notify_audit, truncate, unix_now, uuid};
@@ -193,12 +194,15 @@ pub async fn provision(
     };
     let id = uuid(&row.id)?;
     let updated = sqlx::query!(
-        "UPDATE app_user SET name = $2, display_name = $3, synced_at = $4
+        "UPDATE app_user SET name = $2, display_name = $3, synced_at = $4,
+                source_gone_at = CASE WHEN $5::bigint IS NULL THEN NULL
+                                      ELSE LEAST(source_gone_at, $5) END
          WHERE id = $1::text::uuid",
         id.to_string(),
         name,
         asserted.display_name,
         i64_of(now),
+        (!asserted.admitted).then(|| i64_of(gone_at(OUT_OF_GROUPS, now))),
     )
     .execute(&mut *tx)
     .await;

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM federated_flow WHERE user_id = ANY($1::text[]::uuid[])\n            OR login_session_id IN (SELECT id FROM login_session\n                                    WHERE user_id = ANY($1::text[]::uuid[]))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "78694ee4c6d9fdc6de44bc95a109acef3204f18df2ffe2232330d9f53c585d07"
+}

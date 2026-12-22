@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id::text AS \"id!\", state = 'active' AS \"active!\"\n           FROM app_user WHERE name = $1 FOR UPDATE",
+  "query": "SELECT id::text AS \"id!\", state = 'active' AS \"active!\"\n           FROM app_user WHERE name = $1 AND erased_at IS NULL FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -26,5 +26,5 @@
       null
     ]
   },
-  "hash": "6d314b40fc3bc1765d9bfdc7bd869a222849ed517821c147376dc080aed5ccb0"
+  "hash": "bda7a075ba94d82a75b6bae76ee64038602877116f9b979feab4daa775b2bda6"
 }

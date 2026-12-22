@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE user_credential\n             SET password_hash = NULL, password_changed_at = NULL, totp_secret = NULL,\n                 totp_algorithm = NULL, totp_pending = false, totp_enrolled_at = NULL,\n                 totp_last_step = 0\n             WHERE user_id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "88eb7272b7d329a5b8d5b46cf0ca78874db434761f6039a23b3c2a3ccb0b014c"
+}

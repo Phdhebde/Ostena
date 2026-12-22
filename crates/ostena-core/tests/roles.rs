@@ -27,6 +27,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("access_request.decided_by", &["UPDATE"]),
     ("access_request.decision_reason", &["UPDATE"]),
     ("access_request.ended_at", &["UPDATE"]),
+    ("access_request.reason", &["UPDATE"]),
     ("access_request.state", &["UPDATE"]),
     ("access_rule", &["DELETE", "INSERT", "SELECT"]),
     ("access_rule.revoked_at", &["UPDATE"]),
@@ -35,12 +36,12 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("access_schedule_slot", &["INSERT", "SELECT"]),
     ("account_group", &["INSERT", "SELECT"]),
     ("account_group_member", &["DELETE", "INSERT", "SELECT"]),
-    ("access_right", &["INSERT", "SELECT", "UPDATE"]),
+    ("access_right", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("access_session", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("agent", &["INSERT", "SELECT", "UPDATE"]),
     ("agent_certificate", &["INSERT", "SELECT", "UPDATE"]),
     ("agent_ssh", &["INSERT", "SELECT", "UPDATE"]),
-    ("app_user", &["INSERT", "SELECT", "UPDATE"]),
+    ("app_user", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("audit_head", &["INSERT", "SELECT"]),
     ("audit_record", &["INSERT", "SELECT"]),
     (
@@ -67,12 +68,15 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ),
     ("target_account", &["INSERT", "SELECT"]),
     ("target_account.disabled_at", &["UPDATE"]),
-    ("user_credential", &["INSERT", "SELECT", "UPDATE"]),
+    ("user_credential", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("user_group", &["INSERT", "SELECT"]),
     ("user_group_member", &["DELETE", "INSERT", "SELECT"]),
     ("user_role", &["DELETE", "INSERT", "SELECT"]),
     ("web_session", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
-    ("webauthn_credential", &["INSERT", "SELECT", "UPDATE"]),
+    (
+        "webauthn_credential",
+        &["DELETE", "INSERT", "SELECT", "UPDATE"],
+    ),
 ];
 
 /// The privileges of `grantee` (a role name, or `PUBLIC`) on the objects of

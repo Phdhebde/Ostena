@@ -18,6 +18,7 @@ use ostena_common::config::{CoreRetentionConfig, WormSetting};
 use ostena_core::audit::{self, Cadence, HeadSigner, ManualClock, Recorder};
 use ostena_core::retention::{self, Purged, Retention};
 use ostena_core::transcripts::{Format, Transcripts};
+use ostena_core::{credential, erasure, inventory};
 use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::p256::SigningKey;
 use ostena_tunnel::Uuid;
@@ -35,6 +36,7 @@ const PERIODS: CoreRetentionConfig = CoreRetentionConfig {
     recordings_days: 30,
     audit_days: 365,
     sessions_days: 60,
+    accounts_days: 90,
 };
 
 fn now() -> u64 {
@@ -228,6 +230,7 @@ impl Fixture {
             self.recorder.clone(),
             Some(self.transcripts.clone()),
             PERIODS,
+            vec!["corp".into()],
             Arc::new(ManualClock::new(at * 1000)),
         )
     }
@@ -351,7 +354,7 @@ fn the_purge_follows_the_periods_and_respects_the_holds() {
                 sessions: 2,
                 grants: 3,
                 login_sessions: 1,
-                access_requests: 0,
+                ..Purged::default()
             }
         );
         // Files: 1 and 3 gone, 2 (held) and 4 (recent) kept.
@@ -689,6 +692,483 @@ fn the_purge_destroys_the_wrapped_keys() {
         let (codes, purged_files) = f.verify().await;
         assert!(!codes.iter().any(|c| c.starts_with("AUD-E")), "{codes:?}");
         assert_eq!(purged_files, 2);
+        f.drop().await;
+    });
+}
+
+/// The person erased in the tests below: every column that may name them
+/// does.
+const PERSON: &str = "88888888-8888-8888-8888-888888888888";
+const OTHER: &str = "99999999-9999-9999-9999-999999999999";
+/// Fragments of the names, the DN and the identifiers of the person.
+const NAMES: [&str; 3] = ["mdurand", "Durand", "ext-4242"];
+
+impl Fixture {
+    /// The tables that hold a fragment of [`NAMES`] in any column, text or
+    /// bytes, the audit chain excepted.
+    async fn tables_naming(&self) -> Vec<String> {
+        let tables: Vec<String> = self
+            .ids(
+                "SELECT relname::text FROM pg_class
+                 WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
+                   AND relname NOT IN ('audit_record', 'audit_head') ORDER BY 1",
+            )
+            .await;
+        assert!(tables.len() > 30, "{tables:?}");
+        let mut found = Vec::new();
+        for table in tables {
+            for name in NAMES {
+                // The whole row as text: every column; the bytes in hex.
+                let n: Vec<String> = self
+                    .ids(&format!(
+                        "SELECT 'x' FROM \"{table}\" t
+                         WHERE position(lower('{name}') IN lower(t::text)) > 0
+                            OR position('{}' IN t::text) > 0 LIMIT 1",
+                        hex(name.as_bytes())
+                    ))
+                    .await;
+                if !n.is_empty() && found.last() != Some(&table) {
+                    found.push(table.clone());
+                }
+            }
+        }
+        found
+    }
+
+    /// The person, a user of the directory `corp` disabled `days` ago, with
+    /// everything an account may have.
+    async fn person(&self, days: u64) {
+        let now = self.now;
+        let login_id = login(0x81);
+        self.db
+            .execute(&format!(
+                "INSERT INTO app_user (id, name, display_name) VALUES ('{OTHER}', 'bob', 'Bob');
+                 INSERT INTO app_user (id, name, display_name, source, external_id, directory_dn,
+                                       state, disabled_at, directory_disabled, source_gone_at,
+                                       synced_at)
+                 VALUES ('{PERSON}', 'corp/mdurand', 'Martine Durand', 'corp', 'ext-4242',
+                         'CN=Martine Durand,DC=corp', 'disabled', to_timestamp({gone}), true,
+                         {gone}, {gone});
+                 INSERT INTO user_credential (user_id, password_hash, password_changed_at,
+                                              totp_secret, totp_algorithm, failed_attempts)
+                 VALUES ('{PERSON}', 'x', now(), decode(repeat('ab', 49), 'hex'), 'sha1', 2);
+                 INSERT INTO webauthn_credential (id, user_id, credential_id, public_key,
+                                                  algorithm, name)
+                 VALUES (gen_random_uuid(), '{PERSON}', decode(repeat('cd', 16), 'hex'),
+                         decode(repeat('01', 65), 'hex'), -7, 'clé de mdurand');
+                 INSERT INTO user_role (user_id, role, granted_by)
+                 VALUES ('{PERSON}', 'policy', 'peer:root');
+                 INSERT INTO user_group (id, name) VALUES ('{GROUP}', 'ops');
+                 INSERT INTO user_group_member (group_id, user_id, source)
+                 VALUES ('{GROUP}', '{PERSON}', 'corp');
+                 INSERT INTO device_authorization (id, device_code_sha256, user_code, p256_public,
+                     client_addr, requested_at, expires_at, next_poll_at, state, user_id,
+                     decided_at)
+                 VALUES (gen_random_uuid(), decode(repeat('0a', 32), 'hex'), 'BCDFGHJK',
+                         decode(repeat('01', 65), 'hex'), '192.0.2.7:1', {now}, {now} + 60, {now},
+                         'approved', '{PERSON}', {now});
+                 INSERT INTO login_session (id, user_id, channel, started_at, expires_at,
+                                            revoked_at, revoked_by, revocation_reason)
+                 VALUES ('{login_id}', '{PERSON}', 'web', {now} - 86400, {now} - 60000, now(),
+                         'user:{PERSON}', 'départ de Martine Durand');
+                 INSERT INTO web_session (login_session_id, cookie_sha256, source,
+                     authenticated_at, last_activity_at, identity_source, idp_subject)
+                 VALUES ('{login_id}', decode(repeat('0b', 32), 'hex'), '192.0.2.7',
+                         {now} - 86400, {now} - 86400, 'corp', 'ext-4242');
+                 INSERT INTO federated_flow (id, source, kind, browser_sha256, created_at,
+                                             expires_at, login_session_id)
+                 VALUES (gen_random_uuid(), 'corp', 'oidc', decode(repeat('0c', 32), 'hex'),
+                         {now}, {now} + 60, '{login_id}');",
+                gone = now - days * DAY,
+            ))
+            .await;
+        // Request 1: hers, approved, a grant and a session under its rule.
+        // Request 2: hers, denied. Request 3: of bob, that she approved.
+        // Right a1: never used; rule a2: of an administrator.
+        for (n, requester, decider, state) in [
+            (1, PERSON, OTHER, "approved"),
+            (2, PERSON, OTHER, "denied"),
+            (3, OTHER, PERSON, "denied"),
+        ] {
+            self.db
+                .execute(&format!(
+                    "INSERT INTO access_request (id, requester_id, account_id, protocol,
+                         duration_secs, reason, basis, state, created_at, expires_at, decided_by,
+                         decided_at, decision_reason)
+                     VALUES ('a000000{n}-0000-4000-8000-000000000000', '{requester}', '{ACCOUNT}',
+                         'ssh', 3600, '{}', 'no_rule', '{state}', {now} - 90000, {now} - 80000,
+                         '{decider}', {now} - 86400, 'vu avec Martine Durand');",
+                    if n == 3 {
+                        "incident sur le serveur"
+                    } else {
+                        "demande de mdurand, incident"
+                    }
+                ))
+                .await;
+        }
+        let rule = "b0000001-0000-4000-8000-000000000000";
+        self.db
+            .execute(&format!(
+                "INSERT INTO access_rule (id, user_id, account_id, protocols, effect,
+                     max_session_secs, valid_from, valid_until, created_by, request_id)
+                 VALUES ('{rule}', '{PERSON}', '{ACCOUNT}', '{{ssh}}', 'allow', 3600,
+                         {now} - 86400, {now} + 86400, 'user:{OTHER}',
+                         'a0000001-0000-4000-8000-000000000000'),
+                        ('b0000002-0000-4000-8000-000000000000', '{PERSON}', '{ACCOUNT}',
+                         '{{ssh}}', 'allow', 3600, {now} - 86400, {now} + 86400, 'peer:root',
+                         NULL);
+                 INSERT INTO access_right (id, user_id, account_id, protocol, valid_from,
+                                           valid_until, max_session_secs, created_by)
+                 VALUES (gen_random_uuid(), '{PERSON}', '{ACCOUNT}', 'ssh', {now} - 86400,
+                         {now} + 86400, 3600, 'peer:root');"
+            ))
+            .await;
+        self.session(0x71, 0x81, DAY, true).await;
+        self.db
+            .execute(&format!(
+                "UPDATE access_grant SET right_id = NULL, rule_id = '{rule}'
+                 WHERE login_session_id = '{login_id}'"
+            ))
+            .await;
+    }
+
+    async fn erase(&self, name: &str, reason: &str) -> Result<Uuid, ostena_core::CoreError> {
+        let mac = ostena_core::testing::name_mac();
+        erasure::erase_user(
+            &self.pool,
+            name,
+            reason,
+            Some(&mac),
+            PERIODS.accounts_days,
+            &["corp".into()],
+            self.now,
+        )
+        .await
+    }
+}
+
+/// ADR-0033, section 7: past its period, a disabled account leaves its name
+/// nowhere; what is still kept refers to its UUID only, and the row goes
+/// with the last reference. The chain verifies and names nobody new.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one scenario, step by step")]
+fn an_erased_account_leaves_its_name_nowhere() {
+    block_on(async {
+        let Some(f) = Fixture::new("an_erased_account_leaves_its_name_nowhere").await else {
+            return;
+        };
+        f.person(100).await;
+        // The scan sees the names wherever they were written.
+        assert_eq!(
+            f.tables_naming().await,
+            [
+                "access_request",
+                "app_user",
+                "login_session",
+                "web_session",
+                "webauthn_credential"
+            ]
+        );
+        // Eleven days earlier, 89 days after the disabling: its factors
+        // only (those left by a disabling before the update).
+        let early = f.retention(f.now - 11 * DAY).purge().await.unwrap();
+        assert_eq!(
+            early,
+            Purged {
+                factors: 1,
+                ..Purged::default()
+            }
+        );
+        assert_eq!(f.count("user.factors_erased").await, 1);
+
+        let purged = f.retention(f.now).purge().await.unwrap();
+        assert_eq!(
+            purged,
+            Purged {
+                accounts: 1,
+                ..Purged::default()
+            }
+        );
+        assert_eq!(f.tables_naming().await, Vec::<String>::new());
+        assert_eq!(
+            f.ids(&format!(
+                "SELECT name || '|' || display_name || '|' || source || '|' || state
+                 FROM app_user WHERE id = '{PERSON}' AND external_id IS NULL
+                   AND directory_dn IS NULL"
+            ))
+            .await,
+            [format!("{PERSON}|compte effacé|local|disabled")]
+        );
+        for table in [
+            "user_credential",
+            "webauthn_credential",
+            "user_role",
+            "user_group_member",
+            "device_authorization",
+            "access_right",
+        ] {
+            assert_eq!(
+                f.ids(&format!(
+                    "SELECT user_id::text FROM {table} WHERE user_id = '{PERSON}'"
+                ))
+                .await,
+                Vec::<String>::new(),
+                "{table}"
+            );
+        }
+        for table in ["web_session", "federated_flow"] {
+            assert_eq!(
+                f.ids(&format!("SELECT login_session_id::text FROM {table}"))
+                    .await,
+                Vec::<String>::new(),
+                "{table}"
+            );
+        }
+        // The rule and the request of the kept session stay, revoked and
+        // without reason; the request decided for bob too.
+        assert_eq!(
+            f.ids(&format!(
+                "SELECT id::text FROM access_rule
+                 WHERE user_id = '{PERSON}' AND revoked_at IS NOT NULL"
+            ))
+            .await,
+            ["b0000001-0000-4000-8000-000000000000"]
+        );
+        assert_eq!(
+            f.ids(&format!(
+                "SELECT id::text FROM access_rule WHERE user_id = '{PERSON}'"
+            ))
+            .await
+            .len(),
+            1
+        );
+        assert_eq!(
+            f.ids("SELECT left(id::text, 8) || reason FROM access_request ORDER BY id")
+                .await,
+            [
+                "a0000001motif effacé avec le compte",
+                "a0000003incident sur le serveur"
+            ]
+        );
+        // The active accounts are untouched.
+        assert_eq!(
+            f.ids("SELECT name FROM app_user WHERE state = 'active' ORDER BY name")
+                .await,
+            ["alice", "bob"]
+        );
+        assert_eq!(f.count("user.erased").await, 1);
+        for name in NAMES {
+            assert!(
+                !ostena_core::testing::chain_contains(&f.pool, name.as_bytes()).await,
+                "{name}"
+            );
+        }
+        // Again: nothing to do, the row is still referred to.
+        assert_eq!(f.retention(f.now).purge().await.unwrap(), Purged::default());
+
+        // The person has no export any more, and is in no list.
+        assert!(matches!(
+            ostena_core::user_export::build(&f.pool, "corp/mdurand", None, 1 << 20)
+                .await
+                .unwrap(),
+            ostena_core::user_export::Built::Unknown
+        ));
+        assert!(matches!(
+            ostena_core::user_export::build(&f.pool, PERSON, None, 1 << 20)
+                .await
+                .unwrap(),
+            ostena_core::user_export::Built::Unknown
+        ));
+        let users = inventory::list_users(&f.pool).await.unwrap();
+        assert_eq!(users.len(), 2);
+
+        // 62 days later the session, its grant and the requests go, and the
+        // row with them.
+        let purged = f.retention(f.now + 62 * DAY).purge().await.unwrap();
+        assert_eq!(
+            (purged.sessions, purged.accounts, purged.emptied_rows),
+            (1, 0, 1)
+        );
+        assert_eq!(
+            f.ids("SELECT id::text FROM app_user ORDER BY name").await,
+            [USER, OTHER]
+        );
+        assert_eq!(
+            f.ids(&format!(
+                "SELECT id::text FROM access_rule WHERE user_id = '{PERSON}'"
+            ))
+            .await,
+            Vec::<String>::new()
+        );
+        let (codes, _) = f.verify().await;
+        assert!(!codes.iter().any(|c| c.starts_with("AUD-E")), "{codes:?}");
+        f.drop().await;
+    });
+}
+
+/// A hold keeps the accounts it needs: the user of the session and who
+/// approved it; the command says why it refuses.
+#[test]
+fn a_held_or_active_account_is_not_erased() {
+    block_on(async {
+        let Some(f) = Fixture::new("a_held_or_active_account_is_not_erased").await else {
+            return;
+        };
+        f.person(100).await;
+        // The approver of the session has left too.
+        f.db.execute(&format!(
+            "UPDATE app_user SET state = 'disabled', disabled_at = to_timestamp({})
+             WHERE id = '{OTHER}'",
+            f.now - 100 * DAY
+        ))
+        .await;
+        retention::add_hold(&f.pool, session(0x71), "plainte n° 2026-117", f.now)
+            .await
+            .unwrap();
+        assert_eq!(f.retention(f.now).purge().await.unwrap().accounts, 0);
+        let reason = "départ de Martine Durand, dossier 12";
+        for name in ["corp/mdurand", "bob"] {
+            let e = f.erase(name, reason).await.unwrap_err();
+            assert_eq!(e.code(), "CORE-E012");
+            assert!(e.to_string().contains("gelée"), "{e}");
+        }
+        // Even the service role cannot, past the command.
+        let e = sqlx::query(
+            "UPDATE app_user SET name = id::text, display_name = 'compte effacé', erased_at = 1
+             WHERE name = 'bob'",
+        )
+        .execute(&f.pool)
+        .await
+        .unwrap_err();
+        assert_eq!(
+            e.as_database_error().unwrap().code().as_deref(),
+            Some("42501")
+        );
+        let e = f.erase("alice", reason).await.unwrap_err();
+        assert!(e.to_string().contains("actif"), "{e}");
+        assert_eq!(
+            f.erase("nobody", reason).await.unwrap_err().code(),
+            "CORE-E009"
+        );
+        retention::remove_hold(&f.pool, session(0x71), "classement sans suite")
+            .await
+            .unwrap();
+        assert_eq!(
+            f.erase("corp/mdurand", "court").await.unwrap_err().code(),
+            "CORE-E012"
+        );
+        // The hold removed, the command erases; the reason names the person
+        // and is written nowhere.
+        let id = f.erase("corp/mdurand", reason).await.unwrap();
+        assert_eq!(id.to_string(), PERSON);
+        assert_eq!(f.tables_naming().await, Vec::<String>::new());
+        for name in NAMES {
+            assert!(!ostena_core::testing::chain_contains(&f.pool, name.as_bytes()).await);
+        }
+        let tag = ostena_core::testing::name_mac().erasure_reason_tag(&id.to_bytes(), reason);
+        assert!(ostena_core::testing::chain_contains(&f.pool, &tag).await);
+        assert_eq!(
+            f.erase("corp/mdurand", reason).await.unwrap_err().code(),
+            "CORE-E009"
+        );
+        assert_eq!(
+            f.erase(PERSON, reason).await.unwrap_err().code(),
+            "CORE-E009"
+        );
+        let (codes, _) = f.verify().await;
+        assert!(!codes.iter().any(|c| c.starts_with("AUD-E")), "{codes:?}");
+        f.drop().await;
+    });
+}
+
+/// The disabling by the command deletes the factors; a disabled account
+/// gets none; its name, once erased, is free for someone else, who gets
+/// nothing of the former account.
+#[test]
+fn a_disabled_account_has_no_factor_and_its_name_is_reused() {
+    block_on(async {
+        let Some(f) = Fixture::new("a_disabled_account_has_no_factor_and_its_name_is_reused").await
+        else {
+            return;
+        };
+        let password =
+            || ostena_common::secret::SecretString::from("correct horse battery".to_owned());
+        credential::set_password(&f.pool, "alice", password())
+            .await
+            .unwrap();
+        f.db.execute(&format!(
+            "UPDATE user_credential SET totp_secret = decode(repeat('ab', 49), 'hex'),
+                    totp_algorithm = 'sha1', totp_enrolled_at = now(), failed_attempts = 3;
+             INSERT INTO webauthn_credential (id, user_id, credential_id, public_key, algorithm,
+                                              name)
+             VALUES (gen_random_uuid(), '{USER}', decode(repeat('cd', 16), 'hex'),
+                     decode(repeat('01', 65), 'hex'), -7, 'clé');"
+        ))
+        .await;
+        // The service cannot delete the credentials of an active account,
+        // nor the account, nor its rights, nor empty its row.
+        for sql in [
+            "DELETE FROM webauthn_credential",
+            "DELETE FROM user_credential",
+            "DELETE FROM access_right",
+            "DELETE FROM app_user",
+            "UPDATE app_user SET name = id::text, display_name = 'compte effacé',
+                    state = 'disabled', disabled_at = now(), erased_at = 1",
+            "TRUNCATE app_user CASCADE",
+            "ALTER TABLE app_user DISABLE TRIGGER ALL",
+        ] {
+            let e = sqlx::query(sql).execute(&f.pool).await.unwrap_err();
+            assert_eq!(
+                e.as_database_error().unwrap().code().as_deref(),
+                Some("42501"),
+                "{sql}: {e}"
+            );
+        }
+        inventory::disable_user(&f.pool, "alice").await.unwrap();
+        assert_eq!(
+            f.ids(
+                "SELECT concat(password_hash, totp_secret, totp_enrolled_at, '/', failed_attempts)
+                 FROM user_credential"
+            )
+            .await,
+            ["/3"]
+        );
+        assert_eq!(
+            f.ids("SELECT id::text FROM webauthn_credential").await,
+            Vec::<String>::new()
+        );
+        assert_eq!(f.count("user.factors_erased").await, 1);
+        assert_eq!(inventory::disable_user(&f.pool, "alice").await.unwrap(), 0);
+        assert_eq!(f.count("user.factors_erased").await, 1);
+        let e = credential::set_password(&f.pool, "alice", password())
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("désactivé"), "{e}");
+        // Disabled, but not erased yet: still not deletable.
+        for sql in ["DELETE FROM app_user", "DELETE FROM access_right"] {
+            assert!(sqlx::query(sql).execute(&f.pool).await.is_err(), "{sql}");
+        }
+
+        let old = f.erase("alice", "départ, dossier 12").await.unwrap();
+        // An emptied row does not change any more.
+        for sql in [
+            "UPDATE app_user SET display_name = 'Alice'",
+            "UPDATE app_user SET erased_at = NULL",
+        ] {
+            assert!(sqlx::query(sql).execute(&f.pool).await.is_err(), "{sql}");
+        }
+        let new = inventory::add_user(&f.pool, "alice", "Alice B.")
+            .await
+            .unwrap();
+        assert_ne!(old, new);
+        assert_eq!(inventory::list_rights(&f.pool).await.unwrap().len(), 0);
+        // Nothing refers to the former account: its row goes.
+        let purged = f.retention(f.now).purge().await.unwrap();
+        assert_eq!((purged.accounts, purged.emptied_rows), (0, 1));
+        assert_eq!(
+            f.ids("SELECT id::text FROM app_user").await,
+            [new.to_string()]
+        );
         f.drop().await;
     });
 }

@@ -15,6 +15,7 @@ pub mod credential;
 pub mod db;
 pub mod deadlines;
 pub mod epochs;
+pub mod erasure;
 mod error;
 pub mod forwarding;
 pub mod functions;

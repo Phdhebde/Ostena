@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE access_request SET decision_reason = $2\n         WHERE (requester_id = ANY($1::text[]::uuid[]) OR decided_by = ANY($1::text[]::uuid[]))\n           AND decision_reason <> $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "64a414c49131e4bf4a34039c64d5c070ea310b9386996209f51f7ed4b9721778"
+}
