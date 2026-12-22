@@ -12,6 +12,7 @@ Le RGPD (art. 13) et le Code du travail (L1222-4 : aucune information concernant
 ### Où elle s'affiche
 
 - sur la **page de connexion du portail** (servie par `GET /api/v1/notice`) ;
+- dans le **portail, avant un accès RDP natif** : le premier **Mot de passe unique** ou **Fichier .rdp** demandé dans une session du portail affiche la mention, et le grant n'est demandé qu'après **Continuer**. Elle n'est pas répétée tant que la page n'est pas rechargée ni la session fermée. Sans section `[core.notice]`, il n'y a pas d'étape de plus. Si la mention est illisible (réseau), aucun grant n'est demandé et l'erreur est affichée : le grant vient du même serveur, l'attente ne coûte donc rien, et personne n'ouvre une session enregistrée sans l'information ;
 - en **bannière SSH** de chaque agent, avant l'authentification (`SSH_MSG_USERAUTH_BANNER`) : `ssh` l'affiche avant de présenter le certificat. Le core la pousse aux agents par le tunnel ; ils l'appliquent à chaque connexion (`agent.notice_applied`).
 - en **message de consentement de la RD Gateway** ([MS-TSGU], § 2.2.10.21), avant l'ouverture du canal : le client l'affiche et attend l'accord de la personne, deux minutes au plus. Refuser ferme le tunnel, sans session ni enregistrement. Le journal de l'agent dit ce qu'il en a été (`tsg.tunnel_opened`, champ `notice`) : `sent`, ou `unsupported` pour un client qui n'annonce pas savoir l'afficher et qui se connecte alors sans elle. L'affichage par `mstsc` et Windows App reste à constater au laboratoire.
 
@@ -19,10 +20,10 @@ Ce que les protocoles ne permettent pas :
 
 | Accès natif | Message de la passerelle à la personne | Ce que fait Ostena |
 |---|---|---|
-| RDP direct (`compte#cible` ou fichier `.rdp` en mode direct) | aucun avant l'ouverture de la session : ni [MS-RDPBCGR], ni CredSSP, ni les propriétés des fichiers `.rdp` n'en portent | rien dans le client ; préférez la RD Gateway (`[core.rdp_files] mode = "gateway"`) |
+| RDP direct (`compte#cible` ou fichier `.rdp` en mode direct) | aucun avant l'ouverture de la session : ni [MS-RDPBCGR], ni CredSSP, ni les propriétés des fichiers `.rdp` n'en portent | le portail affiche la mention avant de délivrer le grant ; rien dans le client, ce que seule la RD Gateway permet (`[core.rdp_files] mode = "gateway"`) |
 | VNC natif | aucun dans RFB ([RFC 6143](https://www.rfc-editor.org/rfc/rfc6143)) | le nom du bureau, que les clients montrent en titre de fenêtre, dit « session enregistree / recorded session » : un rappel, pas la mention |
 
-Ces deux portes demandent un grant que seul le portail délivre : la personne est donc passée par la page de connexion, où la mention est affichée. Une session du portail ouverte par un fournisseur d'identité ou déjà en cours peut toutefois dater de plusieurs heures : pour ces accès, remettez la notice complète et la charte **avant** le premier accès. Un client de l'API affiche `GET /api/v1/notice` avant de demander un grant `rdp-direct`, `rdp-file` ou `vnc-native`.
+Ces deux portes demandent un grant. Pour RDP, le portail le délivre après avoir affiché la mention (ci-dessus). Pour **VNC natif**, le grant ne s'obtient que par l'API (`POST /api/v1/access`, canal `vnc-native`) : ni le portail ni la ligne de commande ne le proposent, aucun écran ne montre donc la mention à ce moment. Un client de l'API affiche `GET /api/v1/notice` avant de demander un grant `rdp-direct`, `rdp-file` ou `vnc-native` ; à défaut, remettez la notice complète et la charte **avant** le premier accès.
 
 Les écrans du portail le rappellent à l'ouverture : le terminal SSH annonce que ce qu'il affiche est enregistré, pas les frappes ; les bureaux RDP et VNC, que l'écran est enregistré, ni le clavier ni la souris.
 

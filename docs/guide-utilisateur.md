@@ -7,7 +7,7 @@ L'installation et le réglage du bastion relèvent de l'exploitation : voir [doc
 ## 1. Principes
 
 - **Vous ne recevez jamais le mot de passe d'une ressource.** Le bastion décide, puis il vous remet un **grant** : un jeton signé, à **usage unique**, valable **60 secondes**, qui porte l'autorisation et jamais le secret. La passerelle du groupe de ressources (l'agent) ouvre ensuite la session vers la cible avec ses propres secrets.
-- **Chaque session est tracée.** Ce que montre le terminal ou l'écran est enregistré, chiffré au repos et scellé dans la chaîne d'audit. Ce qui est enregistré et pour combien de temps est indiqué par la mention d'information, sur la page de connexion du portail, avant chaque connexion SSH et à l'ouverture d'un fichier `.rdp` qui passe par la RD Gateway.
+- **Chaque session est tracée.** Ce que montre le terminal ou l'écran est enregistré, chiffré au repos et scellé dans la chaîne d'audit. Ce qui est enregistré et pour combien de temps est indiqué par la mention d'information, sur la page de connexion du portail, avant chaque connexion SSH, avant le premier accès par Bureau à distance demandé dans le portail et à l'ouverture d'un fichier `.rdp` qui passe par la RD Gateway.
 - **Les droits sont limités dans le temps.** Un droit a une date de fin. Il peut aussi avoir une fenêtre horaire, par exemple les jours ouvrés de 8 h à 18 h. La session est coupée à la fin du droit ou de la fenêtre, avec un avertissement 15 secondes avant pour SSH.
 - **Le bastion décide à chaque connexion.** Un alias, un fichier `.rdp` ou un onglet resté ouvert ne donne aucun accès : un droit retiré coupe aussi les sessions déjà ouvertes, en 30 secondes au plus.
 
@@ -176,6 +176,8 @@ La passerelle Windows peut écouter en RDP (port 3389, ou un autre port donné p
 1. Sur l'accueil, ouvrez les détails de la destination (bouton **…**) puis, sous **Avec Bureau à distance**, cliquez **Mot de passe unique**. Le portail affiche le **Nom d'utilisateur** (`CORP\adm#win-lab01`) et le **Mot de passe à usage unique**, chacun avec un bouton de copie, et les secondes qui restent.
 2. Dans votre client RDP, connectez-vous à la passerelle (`passerelle.exemple.local`, ou `passerelle.exemple.local:port`), avec ce nom et ce mot de passe, **dans les 60 secondes**.
 
+La première fois dans une session du portail, la **mention d'information** de votre organisation s'affiche avant le mot de passe (ou le fichier `.rdp`) : lisez-la, puis **Continuer**. Les 60 secondes ne commencent qu'après. Si elle ne peut pas être lue, rien n'est délivré : réessayez.
+
 Le grant ne sert qu'une fois : une reconnexion demande un nouveau grant. L'authentification au niveau du réseau (NLA) est obligatoire. Les modes Restricted Admin, Remote Credential Guard et la reconnexion automatique sont refusés (`RDP-E031`). Le certificat de la passerelle est émis par la racine du bastion, que votre poste doit connaître (déploiement par stratégie de groupe ou Intune).
 
 ### 3.3 Fichier `.rdp` signé
@@ -191,7 +193,7 @@ Le client vérifie la signature du fichier et le certificat de la passerelle : n
 
 La RD Gateway de la passerelle Windows (port 443) transporte RDP dans HTTPS, ce qui traverse les pare-feux qui ne laissent passer que le web. Elle se règle par le fichier `.rdp` de la section 3.3 : vous n'avez rien à configurer.
 
-Avant d'ouvrir la session, votre client affiche la **mention d'information** de votre organisation : ce qui est enregistré, pourquoi, combien de temps. Vous avez deux minutes pour l'accepter ; au-delà, ou si vous refusez, aucune session n'est ouverte et rien n'est enregistré : téléchargez un nouveau fichier. Un client qui ne sait pas afficher ce message se connecte sans lui ; la session est enregistrée de la même façon. Le RDP direct (section 3.2) n'a pas de message équivalent.
+Avant d'ouvrir la session, votre client affiche la **mention d'information** de votre organisation : ce qui est enregistré, pourquoi, combien de temps. Vous avez deux minutes pour l'accepter ; au-delà, ou si vous refusez, aucune session n'est ouverte et rien n'est enregistré : téléchargez un nouveau fichier. Un client qui ne sait pas afficher ce message se connecte sans lui ; la session est enregistrée de la même façon. Pour le RDP direct (section 3.2), qui n'a pas de message équivalent, c'est le portail qui l'affiche.
 
 La passerelle n'accepte que le jeton du fichier (ou, si l'exploitation l'a activé, le grant en mot de passe sur TLS) ; l'authentification NTLM de la passerelle et le transport UDP sont refusés. Le nom de serveur demandé doit être celui de la ressource du jeton (`TSG-E005`).
 
