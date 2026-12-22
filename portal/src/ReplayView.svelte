@@ -1,10 +1,11 @@
 <script lang="ts">
   // The replay of a sealed RDP or VNC recording (ADR-0023, § 7; ADR-0029,
-  // section 10). The file is
-  // fetched once (each fetch is recorded in the audit chain by the core),
-  // then read and drawn in the browser.
+  // section 10). The file is fetched window after window (plan M3, PR 14b;
+  // each opening is recorded in the audit chain by the core), read and
+  // drawn in the browser: the page holds one window at a time, whatever
+  // the size of the recording.
   import { onDestroy, onMount } from "svelte";
-  import { ApiError, UNREACHABLE, recording } from "./api";
+  import { ApiError, FIRST_WINDOW, UNREACHABLE, recordingWindow } from "./api";
   import type { AccessSession } from "./api";
   import { formatDate, refusalMessage, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
@@ -42,21 +43,27 @@
 
   onMount(async () => {
     try {
-      const [bytes, module, wasm] = await Promise.all([
-        recording(session.id, reason),
+      const [module, feeds, wasm] = await Promise.all([
         import("./rdp/replay"),
+        import("./cast-player.ts"),
         import("./client").then((m) => m.loadPlayer()),
       ]);
       if (destroyed) {
         return;
       }
       clock = module.clock;
-      player = new module.Player(
+      const opened = await module.Player.create(
         canvas,
-        () => new wasm.Replay(bytes),
+        () => feeds.windowFeed((from) => recordingWindow(session.id, from, reason), FIRST_WINDOW),
+        (first) => wasm.Replay.firstWindow(first),
         (width, height) => new wasm.RdpScreen(width, height),
         () => new wasm.EgfxScreen(),
       );
+      if (destroyed) {
+        opened.close();
+        return;
+      }
+      player = opened;
       player.onProgress = (p) => {
         position = p;
         playing = player?.playing ?? false;
@@ -94,18 +101,29 @@
       player.pause();
     } else {
       if (ending !== null) {
-        ending = null;
-        player.restart();
+        void restart(true);
+        return;
       }
       player.play();
     }
     playing = player.playing;
   }
 
-  function restart() {
+  /** Back to the beginning (the recording is opened again), then plays if
+   *  `play`. */
+  async function restart(play = false) {
     ending = null;
-    player?.restart();
     playing = false;
+    try {
+      await player?.restart();
+      if (play) {
+        player?.play();
+        playing = player?.playing ?? false;
+      }
+    } catch (e) {
+      failure = e instanceof ApiError ? (onFailure(e) ?? e.code) : typeof e === "string" ? e : UNREACHABLE;
+      phase = "failed";
+    }
   }
 
   function changeSpeed(e: Event) {
@@ -151,7 +169,7 @@
     <button type="button" onclick={toggle}>
       {playing ? t("replay.pause") : t("replay.play")}
     </button>
-    <button type="button" class="secondary" onclick={restart}>{t("replay.restart")}</button>
+    <button type="button" class="secondary" onclick={() => void restart()}>{t("replay.restart")}</button>
     <label>
       {t("replay.speed")}
       <select value={speed} onchange={changeSpeed}>

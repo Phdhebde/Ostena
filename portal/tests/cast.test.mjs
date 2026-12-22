@@ -281,3 +281,55 @@ test("a feed without header is refused at the start", async () => {
     (e) => e === "REC-E001",
   );
 });
+
+test("the window feed asks one window at a time, from the position given", async () => {
+  const asked = [];
+  const windows = {
+    "0.0": { bytes: bytes(`${header}\n[0, "o", "a"]\n`), next: "60.0" },
+    "60.0": { bytes: bytes('[1, "o", "b"]\n'), next: null },
+  };
+  const feed = (await import("../src/cast-player.ts")).windowFeed(async (from) => {
+    asked.push(from);
+    return windows[from];
+  });
+  const time = manual();
+  const s = screen();
+  let ending = null;
+  const player = await CastPlayer.start(s, () => feed, true, time.clock);
+  assert.deepEqual(asked, ["0.0"]);
+  player.onEnd = (e) => {
+    ending = e;
+  };
+  player.play();
+  for (let i = 0; i < 30 && ending === null; i += 1) {
+    await time.advance(100);
+  }
+  assert.deepEqual(asked, ["0.0", "60.0"]);
+  assert.deepEqual(ending, { complete: true, error: undefined });
+  assert.deepEqual(
+    s.calls.filter((c) => c[0] === "write").map((c) => c[1]),
+    ["a", "b"],
+  );
+});
+
+test("a refusal of the core while playing ends with its code", async () => {
+  const { windowFeed } = await import("../src/cast-player.ts");
+  const refusal = Object.assign(new Error("refused"), { code: "WEB-E012" });
+  const feed = windowFeed(async (from) => {
+    if (from === "0.0") {
+      return { bytes: bytes(`${header}\n[0, "o", "a"]\n`), next: "9.0" };
+    }
+    throw refusal;
+  });
+  const time = manual();
+  let ending = null;
+  const player = await CastPlayer.start(screen(), () => feed, true, time.clock);
+  player.onEnd = (e) => {
+    ending = e;
+  };
+  player.play();
+  for (let i = 0; i < 10 && ending === null; i += 1) {
+    await time.advance(100);
+  }
+  assert.deepEqual(ending, { complete: false, error: "WEB-E012" });
+});

@@ -1,12 +1,14 @@
 <script lang="ts">
   // The replay of a sealed SSH transcript (ADR-0016, asciicast v2). The
-  // transcript is fetched from the route of the recordings (each fetch is
-  // recorded in the audit chain by the core), read as it comes and written
-  // at its time into a terminal that only shows. The markers of the
+  // transcript is fetched window after window from the route of the
+  // recordings (each opening is recorded in the audit chain by the core,
+  // plan M3, PR 14b), read as it comes and written at its time into a
+  // terminal that only shows: the memory of the page stays bounded
+  // whatever the size of the transcript. The markers of the
   // transcript (end of the shell, file operations) are listed as they are
   // played.
   import { onDestroy, onMount } from "svelte";
-  import { ApiError, UNREACHABLE, recording } from "./api";
+  import { ApiError, FIRST_WINDOW, UNREACHABLE, recordingWindow } from "./api";
   import type { AccessSession } from "./api";
   import type { CastPlayer, Marker } from "./cast-player.ts";
   import type { ReplayTerminal } from "./cast-terminal.ts";
@@ -54,8 +56,7 @@
 
   onMount(async () => {
     try {
-      const [bytes, players, terminals, replay] = await Promise.all([
-        recording(session.id, reason),
+      const [players, terminals, replay] = await Promise.all([
         import("./cast-player.ts"),
         import("./cast-terminal.ts"),
         import("./rdp/replay"),
@@ -72,7 +73,7 @@
       const opened = terminal;
       player = await players.CastPlayer.start(
         opened,
-        () => players.bytesFeed(bytes),
+        () => players.windowFeed((from) => recordingWindow(session.id, from, reason), FIRST_WINDOW),
         session.recording === "sealed",
       );
       if (destroyed) {

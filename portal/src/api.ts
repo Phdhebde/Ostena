@@ -406,6 +406,46 @@ export async function recording(id: string, reason?: string): Promise<Uint8Array
   return new Uint8Array(await response.arrayBuffer());
 }
 
+/** A window of a recording (plan M3, PR 14b): its bytes, and the
+ *  position of the next one (`null` after the last). */
+export interface RecordingWindow {
+  bytes: Uint8Array;
+  next: string | null;
+}
+
+/** Position of the first window of a recording. */
+export const FIRST_WINDOW = "0.0";
+
+const POSITION = /^(0|[1-9][0-9]{0,19})\.(0|[1-9][0-9]{0,19})$/;
+
+/** One window of the sealed recording of session `id`, from `from` (4 MiB
+ *  at most): the player reads a recording of any size in bounded memory.
+ *  The first window opens the replay (seal checked, `recording.viewed`
+ *  written by the core). */
+export async function recordingWindow(
+  id: string,
+  from: string,
+  reason?: string,
+): Promise<RecordingWindow> {
+  const params = new URLSearchParams();
+  if (reason !== undefined) {
+    params.set("reason", reason);
+  }
+  params.set("from", from);
+  const response = await call(
+    "GET",
+    `/api/v1/access-sessions/${encodeURIComponent(id)}/recording?${params.toString()}`,
+  );
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const next = response.headers.get("Ostena-Recording-Next");
+  if (next !== null && !POSITION.test(next)) {
+    throw new ApiError(UNREACHABLE);
+  }
+  return { bytes: new Uint8Array(await response.arrayBuffer()), next };
+}
+
 /** Whether the session of the portal ended (expired, revoked, logged out
  *  elsewhere): the portal goes back to its login page. */
 export function sessionEnded(e: unknown): boolean {

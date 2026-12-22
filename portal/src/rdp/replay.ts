@@ -10,7 +10,14 @@
 //
 // A VNC recording (ADR-0029, section 10) has pictures of the screen only
 // (kind 3), decoded by WebCodecs (ScreenViewer).
+//
+// The recording comes window after window (plan M3, PR 14b): the reader
+// says when it has read every byte fed (`starving`), the player then asks
+// its feed for the next window and waits, its clock stopped. The page
+// holds one window and the message being drawn, whatever the size of the
+// recording.
 
+import type { Feed } from "../cast-player.ts";
 import { ScreenViewer } from "../vnc/screen";
 import { Ticker } from "./ticker";
 import { RdpViewer } from "./viewer";
@@ -26,6 +33,12 @@ export interface ReplaySource {
   takeData(): Uint8Array;
   complete(): boolean;
   error(): string | undefined;
+  /** Takes the next window. */
+  feed(bytes: Uint8Array): void;
+  /** No more windows will come. */
+  endInput(): void;
+  /** `next()` gave `false` for want of bytes, not at the end. */
+  starving(): boolean;
   free(): void;
 }
 
@@ -52,7 +65,26 @@ export interface Ending {
   error: string | undefined;
 }
 
+/** The code of a failure of the feed: a code thrown as such, or the code
+ *  of a refusal of the core. */
+function failureCode(e: unknown): string {
+  if (typeof e === "string") {
+    return e;
+  }
+  if (typeof e === "object" && e !== null && "code" in e && typeof e.code === "string") {
+    return e.code;
+  }
+  return "REC-E005";
+}
+
 export class Player {
+  private feed: Feed;
+  /** A window is being fetched. */
+  private fetching = false;
+  /** The feed failed: its code ends the replay. */
+  private failure: string | null = null;
+  /** Incremented at each restart: a window of an older feed is dropped. */
+  private generation = 0;
   private source: ReplaySource;
   private screen: FreeableScreen;
   private surfaces: FreeableSurfaces;
@@ -76,17 +108,43 @@ export class Player {
   onProgress: (position: number) => void = () => {};
   onEnd: (ending: Ending) => void = () => {};
 
-  constructor(
+  private constructor(
     private readonly canvas: HTMLCanvasElement,
-    private readonly open: () => ReplaySource,
+    private readonly openFeed: () => Feed,
+    private readonly openSource: (first: Uint8Array) => ReplaySource,
     private readonly makeScreen: (width: number, height: number) => FreeableScreen,
     private readonly makeSurfaces: () => FreeableSurfaces,
+    feed: Feed,
+    first: Uint8Array,
   ) {
-    [this.source, this.screen, this.surfaces, this.viewer] = this.start();
+    this.feed = feed;
+    [this.source, this.screen, this.surfaces, this.viewer] = this.start(first);
   }
 
-  private start(): [ReplaySource, FreeableScreen, FreeableSurfaces, RdpViewer] {
-    const source = this.open();
+  /** Opens the recording: its first window, its header read (rejects with
+   *  the code of a refusal of the core, or `REC-E…`). */
+  static async create(
+    canvas: HTMLCanvasElement,
+    openFeed: () => Feed,
+    openSource: (first: Uint8Array) => ReplaySource,
+    makeScreen: (width: number, height: number) => FreeableScreen,
+    makeSurfaces: () => FreeableSurfaces,
+  ): Promise<Player> {
+    const feed = openFeed();
+    try {
+      const first = await feed.next();
+      if (first === null) {
+        throw "REC-E005";
+      }
+      return new Player(canvas, openFeed, openSource, makeScreen, makeSurfaces, feed, first);
+    } catch (e) {
+      feed.close();
+      throw e;
+    }
+  }
+
+  private start(first: Uint8Array): [ReplaySource, FreeableScreen, FreeableSurfaces, RdpViewer] {
+    const source = this.openSource(first);
     this.canvas.width = source.width();
     this.canvas.height = source.height();
     const screen = this.makeScreen(source.width(), source.height());
@@ -130,41 +188,79 @@ export class Player {
     this.origin = performance.now() - this.position / speed;
   }
 
-  /** Back to the beginning, paused. */
-  restart(): void {
+  /** Back to the beginning, paused: the recording is opened again from
+   *  its first window (rejects with the code of a refusal). */
+  async restart(): Promise<void> {
     this.pause();
+    this.feed.close();
+    this.generation += 1;
+    this.fetching = false;
+    this.failure = null;
+    const generation = this.generation;
+    const feed = this.openFeed();
+    const first = await feed.next();
+    if (generation !== this.generation) {
+      feed.close();
+      return;
+    }
+    if (first === null) {
+      throw "REC-E005";
+    }
     this.release();
-    [this.source, this.screen, this.surfaces, this.viewer] = this.start();
+    this.feed = feed;
+    [this.source, this.screen, this.surfaces, this.viewer] = this.start(first);
     this.ahead = null;
     this.position = 0;
     this.ended = null;
     this.onProgress(0);
   }
 
-  /** Goes to `position` (ms), paused: from the beginning if it is behind. */
-  seek(position: number): void {
-    const wasPlaying = this.playing;
-    if (position < this.position) {
-      this.restart();
-    }
-    this.pause();
-    this.drawUntil(position, Number.POSITIVE_INFINITY);
-    this.position = Math.max(this.position, position);
-    this.onProgress(this.position);
-    if (wasPlaying) {
-      this.play();
-    }
-  }
-
   /** One animation frame of drawing; whether to go on. */
   private tick(): boolean {
     const target = (performance.now() - this.origin) * this.speed;
     const caughtUp = this.drawUntil(target, performance.now() + SLICE_MS);
-    if (caughtUp) {
+    if (this.fetching) {
+      // Waiting for the next window: the clock waits as well.
+      this.origin = performance.now() - this.position / this.speed;
+    } else if (caughtUp) {
       this.position = target;
     }
     this.onProgress(this.position);
     return this.ended === null;
+  }
+
+  /** Asks the feed for the next window, once at a time. */
+  private refill(): void {
+    if (this.fetching) {
+      return;
+    }
+    this.fetching = true;
+    const generation = this.generation;
+    const source = this.source;
+    this.feed
+      .next()
+      .then((bytes) => {
+        if (generation !== this.generation) {
+          return;
+        }
+        if (bytes === null) {
+          source.endInput();
+        } else {
+          source.feed(bytes);
+        }
+      })
+      .catch((e: unknown) => {
+        if (generation !== this.generation) {
+          return;
+        }
+        this.failure = failureCode(e);
+        source.endInput();
+      })
+      .finally(() => {
+        if (generation === this.generation) {
+          this.fetching = false;
+        }
+      });
   }
 
   /** Draws the messages up to `target` ms, until `deadline`; whether it
@@ -172,7 +268,14 @@ export class Player {
   private drawUntil(target: number, deadline: number): boolean {
     for (;;) {
       if (this.ahead === null) {
+        if (this.fetching) {
+          return false;
+        }
         if (!this.source.next()) {
+          if (this.source.starving()) {
+            this.refill();
+            return false;
+          }
           this.finish();
           return true;
         }
@@ -208,7 +311,10 @@ export class Player {
     if (this.ended !== null) {
       return;
     }
-    this.ended = { complete: this.source.complete(), error: this.source.error() };
+    this.ended =
+      this.failure === null
+        ? { complete: this.source.complete(), error: this.source.error() }
+        : { complete: false, error: this.failure };
     this.pause();
     this.onEnd(this.ended);
   }
@@ -224,6 +330,8 @@ export class Player {
 
   close(): void {
     this.pause();
+    this.feed.close();
+    this.generation += 1;
     this.release();
   }
 }
