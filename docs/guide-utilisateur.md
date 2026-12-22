@@ -17,105 +17,127 @@ Dans ce guide, *ressource* désigne une machine ou une application inscrite dans
 
 ### 2.1 Connexion
 
-Ouvrez l'adresse du portail dans un navigateur récent. La page **Connexion au bastion** propose, selon le réglage de votre organisation :
+Ouvrez l'adresse du portail dans un navigateur récent. La page de connexion (**Bonjour**) propose, selon le réglage de votre organisation :
 
-- **Identifiant**, **Mot de passe** et **Code à usage unique** : les six chiffres affichés par votre application d'authentification (TOTP). L'heure de votre téléphone doit être juste, à 30 secondes près.
-- **Se connecter avec une clé de sécurité** (FIDO2), si vous en avez enregistré une (section 2.7).
-- **Ou connectez-vous avec :** une source d'identité de votre organisation (fournisseur OIDC ou SAML). Au retour, l'écran **Second facteur** demande un code à usage unique ou votre clé de sécurité, sauf si la source atteste déjà d'une authentification à plusieurs facteurs que le bastion admet.
-- **Session Windows (Kerberos).** Sur un poste du domaine dont le navigateur est configuré pour le portail, votre ticket Kerberos remplace l'identifiant et le mot de passe. Le second facteur reste demandé.
+- **Identifiant**, **Mot de passe** et **Code à six chiffres** : le code affiché par votre application d'authentification (TOTP). L'heure de votre téléphone doit être juste, à 30 secondes près. **Entrer** valide.
+- **Utiliser ma clé de sécurité** (FIDO2), à la place du code, si vous en avez enregistré une (section 2.7). Saisissez d'abord l'identifiant et le mot de passe.
+- **Continuer avec …** : une source d'identité de votre organisation (fournisseur OIDC ou SAML). Au retour, l'écran **Encore un pas** demande un code à six chiffres ou votre clé de sécurité, sauf si la source atteste déjà d'une authentification à plusieurs facteurs que le bastion admet. **Utiliser un mot de passe** et **Autre méthode** passent d'un mode à l'autre.
+- **Continuer avec …** pour la session Windows (Kerberos) : sur un poste du domaine dont le navigateur est configuré pour le portail, votre ticket Kerberos remplace l'identifiant et le mot de passe. Le second facteur reste demandé.
 
-Le menu **Préférences d'affichage** règle la langue (français ou anglais) et le thème (système, clair ou sombre). **Se déconnecter** ferme la session du portail. Une session inactive expire d'elle-même.
+La langue (français ou anglais) et le thème (**Auto**, **Clair** ou **Sombre**) se règlent au bas de cette page, puis dans votre compte. Une session inactive expire d'elle-même.
 
-Certaines actions qui accordent des droits (approuver une demande, autoriser un poste) demandent une authentification de **moins de 5 minutes**. Le portail affiche alors **Confirmer votre identité** : saisissez de nouveau un code, utilisez votre clé, ou repassez par votre source d'identité.
+Certaines actions (accepter une demande, autoriser un ordinateur, ajouter ou retirer une clé) demandent une authentification de **moins de 5 minutes**. Le portail affiche alors **C'est bien vous ?** : saisissez de nouveau votre mot de passe et un code, utilisez votre clé (**Confirmer avec ma clé**), ou repassez par votre source d'identité (**Confirmer auprès de ma source d'identité**).
 
-### 2.2 Catalogue
+En haut de chaque page : **Accueil**, **Demandes**, **Historique** et, pour le rôle `policy`, **À valider**. Le rond à vos initiales ouvre votre **compte** : clés de sécurité, affichage, **Autoriser un ordinateur**, **Se déconnecter** et, selon vos rôles, **Administration** et **Audit**.
 
-La page **Catalogue** liste les comptes que vous pouvez ouvrir **maintenant**, avec leur date de fin (**Autorisé jusqu'au**). Le champ **Filtrer** accepte un nom de ressource ou de compte (`root@srv`). La liste est limitée aux 500 premiers comptes : affinez le filtre si le portail vous le signale.
+### 2.2 Accueil : vos destinations
 
-Pour chaque compte, la colonne **Accès** propose un bouton par protocole :
+L'accueil montre vos **destinations**, les dernières utilisées d'abord : une par compte et par ressource. Une destination porte le nom affiché choisi par l'administrateur ou, à défaut, le nom de la ressource. Le nom technique (`root@srv-lab01`) figure toujours dans les détails, et c'est lui qu'il faut donner à un client natif.
 
-| Bouton | Effet |
+**Un clic ouvre la session.** Le champ de recherche (**Tapez un nom**) accepte le nom affiché, la ressource ou le compte ; **Entrée** ouvre la première destination trouvée. Seules les 500 premières destinations sont affichées : tapez un nom pour trouver les autres.
+
+Sous le nom, le portail dit ce qui s'ouvre :
+
+| Mention | Effet d'un clic |
 |---|---|
-| **Terminal SSH** | ouvre un terminal dans la page (section 2.3) |
-| **Bureau RDP** | ouvre un bureau Windows dans la page (section 2.4) |
-| **RDP direct**, **Fichier .rdp** | préparent une connexion avec votre client RDP habituel (sections 3.2 et 3.3) |
-| **Bureau VNC** | ouvre un bureau VNC dans la page (section 2.5) |
-| **Application web** | ouvre la console web dans un nouvel onglet (section 2.6) |
-| *SSH : client natif* | l'accès n'est servi qu'à votre client SSH (section 3.1) |
-| *… : hors fenêtre*, **Demander** | l'accès existe mais sa fenêtre horaire est fermée : faites une demande (section 2.8) |
+| **Terminal** | ouvre un terminal SSH (section 2.4) |
+| **Bureau Windows** | ouvre un bureau RDP (section 2.5) |
+| **Écran distant** | ouvre un bureau VNC (section 2.5) |
+| **Application web** | ouvre l'application dans un nouvel onglet (section 2.6) |
+| **Avec votre logiciel habituel** | l'accès n'est servi qu'à un client natif : le clic ouvre les détails (section 3) |
+| **Fermé à cette heure. Demander** | la fenêtre horaire est fermée : le clic prépare une demande (section 2.8) |
+| **Demande en attente**, **S'ouvre …** | une demande attend une décision, ou est acceptée pour plus tard |
 
-**Mode lecteur d'écran du terminal** rend le terminal lisible par un lecteur d'écran.
+Le bouton **…** d'une destination ouvre ses **détails** : la date de fin de votre autorisation, la durée maximale d'une session, un bouton par type d'accès (**Ouvrir le terminal**, **Ouvrir le bureau Windows**, **Ouvrir l'écran distant**, **Ouvrir l'application, dans un nouvel onglet**), et de quoi vous connecter **Avec Bureau à distance** ou **Avec votre client SSH** (section 3). Quand une destination a plusieurs types d'accès, un clic sur son nom ouvre le premier de cette liste : bureau Windows, écran distant, terminal, application.
 
-### 2.3 Terminal SSH
+### 2.3 Pendant une session
 
-**Terminal SSH** ouvre le terminal dans la page. La session dure au plus la durée maximale de votre droit, bornée par la fin de sa fenêtre horaire. Avant une coupure annoncée, un avertissement s'affiche dans le terminal.
+À l'ouverture, un écran de passage nomme la destination et rappelle ce qui est enregistré. S'il échoue (« … ne s'ouvre pas »), il donne la raison, un code à transmettre à votre support, et **Réessayer** ou **Demander l'accès**.
+
+La session occupe ensuite toute la fenêtre, sur fond sombre. Une pastille, au-dessus de l'écran distant, donne le nom de la destination, le **temps restant** et **Quitter**. Un clic sur le nom ouvre ses options :
+
+- **Plein écran, ou en sortir** ;
+- **Aller ailleurs sans quitter** : retour à l'accueil, la session reste ouverte dans l'onglet. Elle apparaît en haut de la page sous **En ce moment**, avec **Y retourner**. Elle compte toujours dans vos sessions et reste soumise à son échéance.
+
+**Ctrl+Alt+Maj+F12** rend le clavier au portail. Le portail prévient quand il reste moins de cinq minutes. À la fin, il dit pourquoi la session s'est arrêtée et propose **Y retourner** ou **Aller ailleurs**.
+
+Fermer l'onglet, le recharger ou se déconnecter du portail ferme les sessions ouvertes dans cet onglet.
+
+### 2.4 Terminal
+
+La session dure au plus la durée maximale de votre droit, bornée par la fin de sa fenêtre horaire. Avant une coupure annoncée, un avertissement s'affiche dans le terminal. Ce que le terminal affiche est enregistré, pas vos frappes.
 
 Le copier-coller suit les habitudes du navigateur. Les transferts de fichiers, redirections de ports et d'agent ne sont pas proposés dans le portail : passez par votre client SSH (section 3.1) si votre droit les inclut.
 
-### 2.4 Bureau RDP
+**Terminal adapté au lecteur d'écran**, dans votre compte, rend le terminal lisible par un lecteur d'écran.
 
-**Bureau RDP** ouvre le bureau Windows dans un canevas à la taille de la fenêtre. La passerelle s'authentifie auprès du serveur cible pour vous : aucun mot de passe n'est demandé. Le presse-papiers suit les fonctions de votre droit.
+### 2.5 Bureau Windows et écran distant
 
-### 2.5 Bureau VNC
+**Bureau Windows (RDP)** : le bureau s'ouvre à la taille de la fenêtre. La passerelle s'authentifie auprès du serveur cible pour vous : aucun mot de passe n'est demandé. Le presse-papiers suit les fonctions de votre droit.
 
-**Bureau VNC** ouvre l'écran de la cible à sa taille : la cible impose sa résolution. Le bureau est partagé : les autres spectateurs de la cible ne sont pas déconnectés. **Ctrl+Alt+Maj+F12** rend le clavier au portail. Le presse-papiers n'est pas encore proposé pour VNC.
+**Écran distant (VNC)** : la cible impose sa résolution. Le bureau est partagé : les autres spectateurs de la cible ne sont pas déconnectés. Le presse-papiers n'est pas encore proposé pour VNC.
+
+Dans les deux cas, l'écran est enregistré, ni le clavier ni la souris.
 
 ### 2.6 Application web
 
-**Application web** ouvre la console dans un nouvel onglet. Si le navigateur bloque l'onglet, le portail affiche un lien **ouvrir l'application**, valable une minute et une seule fois.
+L'application s'ouvre dans un nouvel onglet. Si le navigateur le bloque, le portail affiche un lien **ouvrir l'application**, valable une minute et une seule fois.
 
-La console est servie par la passerelle, qui garde les cookies de l'application : ils n'atteignent jamais votre navigateur. Conséquences visibles :
+L'application est servie par la passerelle, qui garde ses cookies : ils n'atteignent jamais votre navigateur. Conséquences visibles :
 
 - une redirection vers un site hors de la liste de l'application est bloquée (erreur `502`, code `WPX-E004`) ;
 - une application déclarée **en lecture seule** refuse toute modification (`403`, `WPX-E003`) ;
-- une console qui lit un cookie en JavaScript peut ne pas fonctionner : signalez-le à l'exploitation.
+- une application qui lit un cookie en JavaScript peut ne pas fonctionner : signalez-le à l'exploitation.
 
-Chaque requête est journalisée, sans corps, valeur d'en-tête ni paramètre d'URL. Le journal se lit dans **Mes sessions**, bouton **Journal**.
+Chaque requête est journalisée, sans corps, valeur d'en-tête ni paramètre d'URL. Le journal se lit dans **Historique**, bouton **Voir le journal**.
 
-### 2.7 Postes et clés de sécurité
+### 2.7 Votre compte : ordinateurs et clés de sécurité
 
-**Autoriser un poste** sert à `ostena login --device` (section 3.1) : saisissez le code affiché par votre terminal (`BCDF-GHJK`), puis **Vérifier**. Le portail montre l'adresse du poste et l'**empreinte de la clé**.
+**Autoriser un ordinateur** sert à `ostena login --device` (section 3.1) : saisissez le code affiché par votre terminal (`BCDF-GHJK`), puis **Continuer**. Le portail demande **C'est bien votre ordinateur ?** et montre l'**empreinte de la clé**, l'adresse du poste et l'heure de la demande.
 
-> Approuvez seulement si l'empreinte est celle qu'affiche votre terminal. N'approuvez jamais un code que vous n'avez pas demandé : le poste qui l'affiche ouvrirait une session en votre nom.
+> Répondez **Oui, c'est le mien** seulement si l'empreinte est celle qu'affiche votre terminal ; sinon **Non, refuser**. N'acceptez jamais un code que vous n'avez pas demandé : l'ordinateur qui l'affiche ouvrirait une session en votre nom.
 
-**Clés de sécurité** enregistre une clé FIDO2 (**Enregistrer une clé**, avec un nom de 1 à 64 caractères) ou en retire une. La clé remplace le code à usage unique à la connexion. Le code reste valable : gardez votre application d'authentification en secours.
+**Vos clés de sécurité** enregistre une clé FIDO2 (un nom de 1 à 64 caractères, puis **Ajouter cette clé**) ou en retire une (**Retirer**). La clé remplace le code à six chiffres. Le code marche toujours : gardez votre application d'authentification en secours.
 
-### 2.8 Demandes d'accès et approbation
+**À votre goût** règle le thème, la langue et le terminal adapté au lecteur d'écran.
 
-Un accès **hors de sa fenêtre horaire**, ou que vos droits ne couvrent pas, se demande. Depuis le catalogue (**Demander**) ou la page **Mes demandes**, **Nouvelle demande** :
+### 2.8 Demandes d'accès et validation
 
-- **Durée demandée** : de 15 minutes à 12 heures ;
-- **Début (facultatif)** : vide pour « dès l'approbation », sinon au plus 7 jours à l'avance ;
-- **Motif** : de 10 à 500 caractères, obligatoire. Il est conservé et transmis à l'approbateur.
+Un accès **hors de sa fenêtre horaire**, ou que vos droits ne couvrent pas, se demande : depuis l'accueil (destination fermée) ou depuis **Demandes**, bouton **Nouvelle demande**. La demande s'écrit comme une phrase :
 
-La demande est **En attente**, puis **Approuvée**, **Refusée**, **Expirée** (sans décision au bout d'une heure par défaut) ou **Annulée** (bouton **Annuler** tant qu'elle attend). Un bandeau vous prévient de la décision, sans courriel. Vous ne pouvez avoir qu'une demande en attente par compte et par protocole, et 20 au plus en tout.
+- **Je veux aller sur** une destination fermée, ou **autre destination…** : vous donnez alors la **Machine**, le **Compte** et le **Type d'accès** ;
+- le **début** : **dès l'accord**, **ce soir à 22 h**, **demain à 8 h** ou **une autre date…**, au plus 7 jours à l'avance ;
+- **pendant** : de 15 minutes à 12 heures ;
+- **pour** : la raison, de 10 à 500 caractères, obligatoire. La personne qui décide la lit, et elle est conservée.
+
+**Envoyer** transmet la demande. Elle est **En attente**, puis **Acceptée**, **Refusée**, **Sans réponse** (aucune décision au bout d'une heure par défaut) ou **Annulée** (bouton **Annuler la demande** tant qu'elle attend). Un message du portail vous prévient de la décision, sans courriel. Vous ne pouvez avoir qu'une demande en attente par compte et par protocole, et 20 au plus en tout.
 
 Une demande ne lève jamais une **interdiction** : si une règle vous interdit l'accès, la demande est refusée d'emblée (`APR-E003`).
 
-**Approbations** (rôle `policy` seulement) liste les demandes en attente des autres utilisateurs, avec leur motif et leur nature (hors fenêtre ou hors droit). **Approuver** crée une autorisation temporaire pour la période demandée ; **Refuser** exige un motif. Personne ne décide de sa propre demande. Un badge du menu indique le nombre de demandes en attente.
+**À valider** (rôle `policy` seulement) présente les demandes en attente des autres personnes, avec leur raison et leur nature (**Hors de ses heures habituelles.** ou **Hors de ses droits.**). **Accepter** ouvre un accès temporaire pour la période demandée ; **Refuser** exige un mot d'au moins 10 caractères (**Un mot pour cette personne**). Personne ne décide de sa propre demande. Un badge du menu indique le nombre de demandes en attente.
 
-Une fois approuvé, l'accès apparaît dans le catalogue. La session est coupée à la fin de la période accordée.
+Une fois la demande acceptée, la destination s'ouvre depuis l'accueil. La session est coupée à la fin de la période accordée.
 
-### 2.9 Mes sessions et rejeu
+### 2.9 Historique et relecture
 
-**Mes sessions** liste vos dernières sessions, par le portail (**Portail**) ou par un client natif (**Client natif**) : ouverture, compte, protocole, état (**Ouverte**, ou **Fermée le … :** et la raison) et enregistrement :
+**Historique** (**Vos derniers passages**) liste vos dernières sessions par jour, celles du portail et celles d'un client natif (« avec un client natif ») : heure, durée, type d'accès, raison de la fin quand elle n'est pas ordinaire, nom technique et état de l'enregistrement :
 
 | Enregistrement | Signification |
 |---|---|
-| **En cours** | la session est ouverte |
-| **Scellé** | enregistrement complet, scellé dans la chaîne d'audit |
-| **Incomplet** | la session a été coupée (passerelle arrêtée, lien perdu) : on rejoue ce qui a été écrit |
-| **Aucun** | rien n'a été enregistré |
+| **Enregistrement en cours** | la session est ouverte |
+| **Enregistrement scellé** | enregistrement complet, scellé dans la chaîne d'audit |
+| **Enregistrement incomplet** | la session a été coupée (passerelle arrêtée, lien perdu) : on relit ce qui a été écrit |
+| **Sans enregistrement** | rien n'a été enregistré |
 
-**Rejouer** ouvre le lecteur :
+**Revoir** ouvre le lecteur :
 
-- **SSH** : le terminal enregistré, avec la commande lancée s'il y en a une et la liste des **Marqueurs** posés pendant la session ;
-- **RDP et VNC** : l'écran enregistré ;
-- **Application web** : bouton **Journal**, la liste des requêtes relayées ou refusées.
+- **terminal** : le terminal enregistré, avec la commande lancée s'il y en a une et la liste des **repères** posés pendant la session ;
+- **bureau Windows et écran distant** : l'écran enregistré ;
+- **application web** : le bouton est **Voir le journal**, la liste des requêtes relayées ou refusées.
 
-Commandes : **Lecture**, **Pause**, **Recommencer** et **Vitesse** (1×, 2×, 4×, 8×). Le lecteur lit l'enregistrement par morceaux de 4 Mio, au fil de la lecture : un enregistrement de plusieurs gigaoctets se rejoue sans charger tout le fichier dans le navigateur. L'empreinte de l'enregistrement est comparée à son sceau avant la première image ; un enregistrement modifié est refusé (`WEB-E012`).
+Commandes : **Lecture**, **Pause**, **Recommencer** et **Vitesse** (1×, 2×, 4×, 8×) ; **Revenir à la liste** ferme le lecteur. Le lecteur lit l'enregistrement par morceaux de 4 Mio, au fil de la lecture : un enregistrement de plusieurs gigaoctets se relit sans charger tout le fichier dans le navigateur. L'empreinte de l'enregistrement est comparée à son sceau avant la première image ; un enregistrement modifié est refusé (`WEB-E012`).
 
-**Sessions (audit)** (rôle `audit` seulement) liste les sessions de **tous** les utilisateurs, avec un filtre par utilisateur, compte ou ressource. Rejouer la session d'une autre personne demande un **motif** de 10 à 256 caractères (référence d'incident, de demande ou de contrôle). Le motif est écrit en clair dans le journal d'audit, comme chaque rejeu.
+**Audit** (rôle `audit` seulement, depuis votre compte) ouvre **Toutes les sessions** : les dernières sessions de tout le monde, avec une recherche par personne, compte ou machine. Revoir la session d'une autre personne demande une **raison** de 10 à 256 caractères (référence d'incident, de demande ou de contrôle), puis **Revoir avec cette raison**. La raison est écrite en clair dans le journal d'audit, comme chaque relecture, et elle est visible de la personne concernée.
 
 ## 3. Clients natifs
 
@@ -151,14 +173,14 @@ Les transferts (`scp`, `sftp`), les redirections de ports (`-L`, `-R`), d'agent 
 
 La passerelle Windows peut écouter en RDP (port 3389, ou un autre port donné par l'exploitation). Votre client s'y connecte avec un nom d'utilisateur `compte#ressource` et, comme mot de passe, un grant.
 
-1. Dans le catalogue, cliquez **RDP direct** sur le compte voulu. Le portail affiche le **Nom d'utilisateur** (`CORP\adm#win-lab01`) et le **Mot de passe à usage unique**, avec un bouton **Copier** et son heure de fin.
+1. Sur l'accueil, ouvrez les détails de la destination (bouton **…**) puis, sous **Avec Bureau à distance**, cliquez **Mot de passe unique**. Le portail affiche le **Nom d'utilisateur** (`CORP\adm#win-lab01`) et le **Mot de passe à usage unique**, chacun avec un bouton de copie, et les secondes qui restent.
 2. Dans votre client RDP, connectez-vous à la passerelle (`passerelle.exemple.local`, ou `passerelle.exemple.local:port`), avec ce nom et ce mot de passe, **dans les 60 secondes**.
 
 Le grant ne sert qu'une fois : une reconnexion demande un nouveau grant. L'authentification au niveau du réseau (NLA) est obligatoire. Les modes Restricted Admin, Remote Credential Guard et la reconnexion automatique sont refusés (`RDP-E031`). Le certificat de la passerelle est émis par la racine du bastion, que votre poste doit connaître (déploiement par stratégie de groupe ou Intune).
 
 ### 3.3 Fichier `.rdp` signé
 
-**Fichier .rdp** télécharge un fichier signé par le bastion, à usage unique. Ouvrez-le avec votre client RDP avant l'heure indiquée :
+**Fichier .rdp**, au même endroit, télécharge un fichier signé par le bastion, à usage unique. Ouvrez-le avec votre client RDP dans les secondes indiquées :
 
 - **par la passerelle RD Gateway** (réglage le plus courant) : le fichier contient le jeton, aucun mot de passe n'est à saisir ;
 - **en mode direct** : le fichier vise la porte `compte#ressource` de la section 3.2 ; collez le mot de passe à usage unique affiché par le portail quand le client le demande.
@@ -176,7 +198,7 @@ La passerelle peut écouter en **RFB 3.8 avec VeNCrypt** (TLS 1.3, sous-type *X5
 - **Nom d'utilisateur** : `ressource` ou `compte#ressource` ;
 - **Mot de passe** : un grant VNC du canal natif, valable 60 secondes et une seule fois.
 
-Le portail n'a pas encore de bouton pour ce grant : il s'obtient par l'API du portail (`POST /api/v1/access`, protocole `vnc`, canal `vnc-native`), voir la [référence OpenAPI](../crates/ostena-core/api/openapi.json). Le **Bureau VNC** du portail (section 2.5) reste le chemin le plus simple.
+Le portail n'a pas encore de bouton pour ce grant : il s'obtient par l'API du portail (`POST /api/v1/access`, protocole `vnc`, canal `vnc-native`), voir la [référence OpenAPI](../crates/ostena-core/api/openapi.json). L'**écran distant** du portail (section 2.5) reste le chemin le plus simple.
 
 En cas de refus, le client affiche seulement « acces refuse » : la cause est dans le journal de la passerelle.
 
@@ -193,7 +215,7 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | `WEB-E001` | session du portail expirée ou révoquée | reconnectez-vous |
 | `WEB-E004` | rôle nécessaire absent | demandez le rôle à l'administrateur |
 | `WEB-E007`, `WEB-E011` | action sensible : authentification trop ancienne | confirmez votre identité (section 2.1) |
-| `WEB-E005` | code de poste inconnu, expiré ou déjà utilisé | relancez `ostena login --device` |
+| `WEB-E005` | code d'ordinateur inconnu, expiré ou déjà utilisé | relancez `ostena login --device` |
 | `SSO-E002` | connexion expirée ou ouverte dans un autre navigateur | recommencez depuis la page de connexion |
 | `SSO-E003`, `SSO-E009` | la source d'identité refuse, ou votre compte n'est pas admis sur le bastion | adressez-vous à l'administrateur |
 | `SSO-E004` | source d'identité injoignable | réessayez plus tard |
@@ -215,11 +237,11 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | `INV-E001`, `INV-E003` | ressource ou compte inconnu | vérifiez l'orthographe (`compte@ressource`) |
 | `GTW-E003` | aucune passerelle connectée pour ce groupe de ressources | prévenez l'exploitation |
 | `GTW-E004` | lien trop lent : session coupée | rouvrez la session ; prévenez l'exploitation si cela se répète |
-| `APR-E004` | accès déjà autorisé | ouvrez-le depuis le catalogue |
+| `APR-E004` | accès déjà autorisé | ouvrez-le depuis l'accueil |
 | `APR-E007` | demande déjà décidée, expirée ou annulée | refaites une demande si besoin |
 | `APR-E012` | une demande attend déjà pour ce compte et ce protocole | attendez sa décision, ou annulez-la |
 
-### 4.3 Sessions et rejeu
+### 4.3 Sessions et relecture
 
 | Message ou code | Cause | Que faire |
 |---|---|---|
@@ -228,8 +250,9 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | « La session a été fermée après une période d'inactivité. » | inactivité | rouvrez une session |
 | « La session a été coupée par une erreur (enregistrement compris). » | l'enregistrement ne pouvait plus être écrit : le bastion coupe plutôt que de laisser une session sans trace | rouvrez ; prévenez l'exploitation si cela se répète |
 | « La ressource est injoignable. » | cible éteinte, hors réseau ou hors du périmètre autorisé de la passerelle | vérifiez la cible ; prévenez l'exploitation |
-| `WEB-E012` | enregistrement différent de son sceau, ou journal web trop grand pour le portail | prévenez l'exploitation : l'outil `ostena-verify` contrôle la chaîne |
-| `WEB-E013` | rejeu de la session d'autrui sans motif valable | saisissez un motif de 10 à 256 caractères |
+| `WEB-E012` | enregistrement différent de son sceau | prévenez l'exploitation : l'outil `ostena-verify` contrôle la chaîne |
+| `WEB-E013` | relecture de la session d'autrui sans raison valable | saisissez une raison de 10 à 256 caractères |
+| `WEB-E014` | trop de relectures en cours, sur le bastion ou de votre part | fermez les autres relectures ou réessayez dans quelques instants |
 | `REC-E005` (« L'enregistrement s'arrête ici ») | enregistrement incomplet | normal pour une session coupée ; le reste n'existe pas |
 
 ### 4.4 Clients natifs
@@ -240,17 +263,17 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | SSH : demande de transfert ou de redirection refusée | fonction absente de votre droit | demandez la fonction, ou passez sans |
 | `RDP-E027` | client sans NLA, ou sécurité RDP ancienne | activez NLA (réglage par défaut des clients récents) |
 | `RDP-E028` | nom d'utilisateur sans `#`, ou mal formé | saisissez `compte#ressource` |
-| `RDP-E029`, `RDP-E030` | grant absent, déjà utilisé, expiré ou refusé | demandez un nouveau grant (**RDP direct**) et collez-le dans les 60 secondes |
+| `RDP-E029`, `RDP-E030` | grant absent, déjà utilisé, expiré ou refusé | demandez un nouveau grant (**Mot de passe unique**) et collez-le dans les 60 secondes |
 | `RDP-E031` | mode du client refusé (Restricted Admin, Remote Credential Guard, reconnexion automatique) | désactivez ce mode dans le client |
 | `TSG-E002` | client de passerelle en NTLM ou UDP | ouvrez le fichier `.rdp` du portail tel quel |
 | `TSG-E004` | jeton absent, expiré ou déjà utilisé | téléchargez un nouveau fichier `.rdp` |
 | `TSG-E005` | serveur demandé différent de la ressource du jeton | ne modifiez pas le fichier `.rdp` |
 | VNC : « acces refuse » | grant refusé, ou nom d'une autre ressource | demandez un nouveau grant ; vérifiez le nom d'utilisateur |
-| `ACC-E011` | fichiers `.rdp` non activés sur le bastion | utilisez **RDP direct** ou **Bureau RDP** |
+| `ACC-E011` | fichiers `.rdp` non activés sur le bastion | utilisez **Mot de passe unique**, ou ouvrez le **Bureau Windows** dans le portail |
 
 ## 5. Bonnes pratiques
 
 - Fermez vos sessions et déconnectez-vous du portail (**Se déconnecter**, `ostena logout`) à la fin du travail.
 - Ne transmettez jamais un grant, un fichier `.rdp` ou un code de poste : ils ouvrent une session à votre nom.
-- Rédigez des motifs utiles (référence de ticket ou d'incident) : ils sont lus par l'approbateur et conservés.
+- Donnez des raisons utiles (référence de ticket ou d'incident) : elles sont lues par la personne qui décide et conservées.
 - Signalez tout avertissement de certificat inattendu au lieu de l'accepter.
