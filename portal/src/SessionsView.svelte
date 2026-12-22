@@ -44,6 +44,8 @@
   let returnTo: string | null = null;
 
   const draftLength = $derived([...draft.trim()].length);
+  /** The heading the portal focuses on arrival (`titre-<view>`). */
+  const titleId = $derived(audit ? "titre-audit" : "titre-sessions");
 
   async function load() {
     loading = true;
@@ -125,8 +127,8 @@
 {:else if replaying !== null}
   <ReplayView session={replaying} {reason} onLeave={leaveReplay} {onFailure} />
 {:else}
-  <section class="page" aria-labelledby="titre-sessions">
-    <h1 id="titre-sessions" tabindex="-1">{t(audit ? "audit.title" : "sessions.title")}</h1>
+  <section class="page" aria-labelledby={titleId}>
+    <h1 id={titleId} tabindex="-1">{t(audit ? "audit.title" : "sessions.title")}</h1>
     <p>{t(audit ? "audit.intro" : "sessions.intro")}</p>
     {#if audit}
       <form class="filter" role="search" onsubmit={search}>
