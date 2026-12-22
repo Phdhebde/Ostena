@@ -44,8 +44,14 @@ if command -v ffmpeg > /dev/null; then
 fi
 picture() { import -window root "$1"; }
 t0=$(date +%s%3N)
-xfreerdp3 /args-from:stdin < "$work/args" > "$work/client.log" 2>&1 &
+# The message of the RD Gateway (the notice about recording) waits for the
+# agreement of the user: given here on standard input, as on a terminal.
+mkfifo "$work/answer"
+sleep 600 > "$work/answer" &
+pids+=($!)
+xfreerdp3 /args-from:fd:4 4< "$work/args" < "$work/answer" > "$work/client.log" 2>&1 &
 client=$!
+echo Y > "$work/answer"
 pids+=("$client")
 
 # The desktop is there when the picture has text or several colours: a

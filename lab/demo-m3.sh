@@ -566,7 +566,7 @@ native() { # <door>
 }
 if [ "$windows" = 1 ]; then
   # The client verifies the certificates against the root, as a workstation
-  # of the site (stratégie de groupe or Intune).
+  # of the site (group policy or Intune).
   $SUDO install -m 0644 "$work/root.pem" /usr/local/share/ca-certificates/ostena-demo-m3.crt
   $SUDO update-ca-certificates > /dev/null 2>&1
   native rdp-direct

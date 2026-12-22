@@ -16,7 +16,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { Measures, login, ocr, output, painted, percentile, picture, pixels, screenText, shot, shows, tile, userOf } from "./common";
+import { Measures, login, ocr, output, painted, percentile, picture, pixels, screenText, shot, shows, tile, typeKeys, userOf } from "./common";
 
 const user = userOf("OSTENA_DEMO_USER");
 const rdp = process.env.OSTENA_DEMO_RDP ?? "";
@@ -213,7 +213,7 @@ test("bureau Windows Server 2022 dans le portail", async ({ page }) => {
     await page.keyboard.type("hostname", { delay: 40 });
     await page.keyboard.press("Enter");
     await shows(canvas, new RegExp(resource, "i"));
-    await page.keyboard.type(`cmd /c "echo ${TYPED}>${typedFile}"`, { delay: 30 });
+    await typeKeys(page, `cmd /c "echo ${TYPED}>${typedFile}"`);
     await page.keyboard.press("Enter");
     await page.waitForTimeout(1500);
     writeFileSync(join(output, "typed-expected.txt"), TYPED);

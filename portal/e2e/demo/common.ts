@@ -167,3 +167,19 @@ export async function shows(canvas: Locator, wanted: RegExp, timeout = 30_000): 
 export function percentile(sorted: number[], p: number): number {
   return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)] ?? NaN;
 }
+
+/** Types `text` as hands do on a US keyboard, Shift held for the
+ *  characters that need it: `keyboard.type` gives the character alone, and
+ *  a remote desktop receives the keys, not the characters. */
+export async function typeKeys(page: Page, text: string, delay = 30): Promise<void> {
+  for (const c of text) {
+    const shifted = /[A-Z~!@#$%^&*()_+{}|:"<>?]/.test(c);
+    if (shifted) {
+      await page.keyboard.down("Shift");
+    }
+    await page.keyboard.press(c, { delay });
+    if (shifted) {
+      await page.keyboard.up("Shift");
+    }
+  }
+}
