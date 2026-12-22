@@ -1,0 +1,410 @@
+use ostena_crypto::p256::SigningKey;
+use proptest::prelude::*;
+
+use super::*;
+use crate::event::{ChainTip, Event, EventKind};
+use crate::export::ExportWriter;
+use crate::head::UnsignedHead;
+use crate::record::{ActorKind, Outcome};
+use crate::siem::{frame, head_message, message};
+
+/// A chain of `records` records, with a head after each record in
+/// `heads_after`.
+struct Chain {
+    key: SigningKey,
+    id: ChainId,
+    records: Vec<Vec<u8>>,
+    heads: Vec<Head>,
+    t_end: u64,
+}
+
+impl Chain {
+    fn new(records: u64, heads_after: &[u64]) -> Self {
+        Self::salted(records, heads_after, "user")
+    }
+
+    /// The same chain id, names `<salt>-<seq>`.
+    fn salted(records: u64, heads_after: &[u64], salt: &str) -> Self {
+        let key = SigningKey::generate().unwrap().0;
+        let chain_id = ChainId::from_bytes([0x5a; 16]);
+        let mut tip = ChainTip::empty(chain_id);
+        let mut bodies = Vec::new();
+        let mut heads: Vec<Head> = Vec::new();
+        let mut t = 1_800_000_000_000;
+        for seq in 1..=records {
+            t += 1000;
+            let event = Event::new(
+                EventKind::CoreStarted,
+                Outcome::Success,
+                ActorKind::Admin,
+                "operator",
+            )
+            .text("name", format!("{salt}-{seq}"))
+            .u64("version", seq);
+            bodies.push(tip.append(event, t).unwrap().body);
+            if heads_after.contains(&seq) {
+                t += 1;
+                let head = UnsignedHead::after(heads.last(), chain_id, tip.seq, tip.hash, t, 60)
+                    .sign(&key)
+                    .unwrap();
+                heads.push(head);
+            }
+        }
+        Self {
+            key,
+            id: chain_id,
+            records: bodies,
+            heads,
+            t_end: t + 1000,
+        }
+    }
+
+    fn keys(&self) -> TrustedKeys {
+        let mut keys = TrustedKeys::new();
+        keys.insert(self.key.verifying_key()).unwrap();
+        keys
+    }
+
+    /// The export of records `first..=last`, heads in place.
+    fn export(&self, first: u64, last: u64) -> Vec<u8> {
+        let mut writer = ExportWriter::new(Vec::new(), self.id, self.t_end, first).unwrap();
+        if first > 1 {
+            let anchor = self
+                .heads
+                .iter()
+                .find(|h| h.record_seq() + 1 == first)
+                .unwrap();
+            writer.head(anchor).unwrap();
+        }
+        for seq in first..=last {
+            writer
+                .record(&self.records[usize::try_from(seq - 1).unwrap()])
+                .unwrap();
+            for head in self.heads.iter().filter(|h| h.record_seq() == seq) {
+                writer.head(head).unwrap();
+            }
+        }
+        writer.finish().unwrap()
+    }
+
+    fn record(&self, seq: u64) -> Record {
+        Record::decode(&self.records[usize::try_from(seq - 1).unwrap()]).unwrap()
+    }
+
+    /// The messages the core sends: each record (tagged with its seq), then
+    /// the heads covering it (tagged `HEAD + seq`).
+    fn messages(&self, pseudonym: Option<&dyn Fn(&str) -> String>) -> Vec<(u64, Vec<u8>)> {
+        let mut out = Vec::new();
+        for seq in 1..=self.records.len() as u64 {
+            let record = self.record(seq);
+            let record = match pseudonym {
+                Some(p) => pseudonymized(&record, p),
+                None => record,
+            };
+            out.push((seq, message(&record, "core", "0.3.0")));
+            for head in self.heads.iter().filter(|h| h.record_seq() == seq) {
+                out.push((HEAD + seq, head_message(head, "core", "0.3.0")));
+            }
+        }
+        out
+    }
+
+    fn received(&self, messages: &[(u64, Vec<u8>)]) -> Received {
+        let mut received = Received::new(self.keys());
+        for (_, m) in messages {
+            received.push(m);
+        }
+        received
+    }
+
+    #[allow(clippy::unused_self, reason = "reads as chain.check")]
+    fn check(&self, received: Received, export: &[u8]) -> SiemReport {
+        check(received, export, Options::default(), None).unwrap()
+    }
+}
+
+/// Tag of the message of a head: `HEAD + ` the seq it covers.
+const HEAD: u64 = 1000;
+
+fn codes(report: &SiemReport) -> Vec<&'static str> {
+    report.findings.iter().map(SiemFinding::code).collect()
+}
+
+#[test]
+fn a_complete_copy_is_proved() {
+    let chain = Chain::new(10, &[4, 10]);
+    let messages = chain.messages(None);
+    let report = chain.check(chain.received(&messages), &chain.export(1, 10));
+    assert_eq!(report.exit_code(), 0, "{:?}", report.findings);
+    assert_eq!(report.matched, 10);
+    assert_eq!(report.heads, 2);
+    assert_eq!(report.covered_seq, Some(10));
+    assert_eq!(report.messages, 12);
+}
+
+#[test]
+fn duplicates_and_another_version_change_nothing() {
+    let chain = Chain::new(6, &[3, 6]);
+    let mut messages = chain.messages(None);
+    // Sent again after a lost connection, by an updated core.
+    messages.push((2, message(&chain.record(2), "core", "9.9.9-rc.1")));
+    messages.push((3, message(&chain.record(3), "other-host", "0.3.0")));
+    let report = chain.check(chain.received(&messages), &chain.export(1, 6));
+    assert_eq!(report.exit_code(), 0, "{:?}", report.findings);
+    assert_eq!(report.duplicates, 2);
+    assert_eq!(report.matched, 6);
+}
+
+#[test]
+fn a_gap_is_found() {
+    let chain = Chain::new(8, &[8]);
+    let mut messages = chain.messages(None);
+    messages.retain(|(seq, _)| *seq != 5);
+    let report = chain.check(chain.received(&messages), &chain.export(1, 8));
+    assert_eq!(report.exit_code(), 1);
+    assert_eq!(report.findings, vec![SiemFinding::Missing { seq: 5 }]);
+}
+
+#[test]
+fn an_altered_event_is_found() {
+    let chain = Chain::new(5, &[5]);
+    let mut messages = chain.messages(None);
+    let altered = String::from_utf8(messages[2].1.clone())
+        .unwrap()
+        .replace("user-3", "user-X");
+    messages[2].1 = altered.into_bytes();
+    let report = chain.check(chain.received(&messages), &chain.export(1, 5));
+    assert_eq!(report.exit_code(), 1);
+    assert_eq!(codes(&report), vec!["AUD-E024", "AUD-E025"]);
+    assert!(report.findings.contains(&SiemFinding::Unmatched {
+        uid: format!("{}:3", chain.id)
+    }));
+}
+
+#[test]
+fn records_after_the_last_head_may_be_pending() {
+    let chain = Chain::new(9, &[6, 9]);
+    let mut messages = chain.messages(None);
+    // Not yet received: records 8 and 9, the head of 9.
+    messages.retain(|(seq, _)| *seq <= 7 || *seq == HEAD + 6);
+    let report = chain.check(chain.received(&messages), &chain.export(1, 9));
+    assert_eq!(report.exit_code(), 0, "{:?}", report.findings);
+    assert_eq!(report.pending, 2);
+    assert_eq!(report.covered_seq, Some(6));
+}
+
+#[test]
+fn without_a_head_completeness_is_not_proved() {
+    let chain = Chain::new(4, &[4]);
+    let mut messages = chain.messages(None);
+    messages.retain(|(seq, _)| *seq < HEAD);
+    let report = chain.check(chain.received(&messages), &chain.export(1, 4));
+    assert_eq!(report.exit_code(), 1);
+    assert_eq!(report.findings, vec![SiemFinding::NoHead]);
+}
+
+#[test]
+fn bad_heads_are_refused() {
+    let chain = Chain::new(4, &[2, 4]);
+    let messages = chain.messages(None);
+    let head_message_at = messages.iter().position(|(s, _)| *s >= HEAD).unwrap();
+    let original = String::from_utf8(messages[head_message_at].1.clone()).unwrap();
+
+    // The signature broken: the last hex digit changed.
+    let text = chain.heads[0].to_text();
+    let mut broken = text.clone();
+    let last = broken.pop().unwrap();
+    broken.push(if last == '0' { '1' } else { '0' });
+    // An event that does not match the head it carries.
+    let lying = original.replace("\"head_no\":1", "\"head_no\":7");
+    // Not signed by a trusted key.
+    let stranger = UnsignedHead::after(
+        None,
+        chain.id,
+        2,
+        chain.heads[0].record_hash(),
+        chain.heads[0].time_ms(),
+        60,
+    )
+    .sign(&SigningKey::generate().unwrap().0)
+    .unwrap();
+    for bad in [
+        original.replace(&text, &broken),
+        lying,
+        String::from_utf8(head_message(&stranger, "core", "0.3.0")).unwrap(),
+        original.replace(&text, "nothing"),
+    ] {
+        let mut m = messages.clone();
+        m[head_message_at].1 = bad.into_bytes();
+        let report = chain.check(chain.received(&m), &chain.export(1, 4));
+        assert_eq!(codes(&report), vec!["AUD-E026"], "{:?}", report.findings);
+    }
+}
+
+#[test]
+fn two_heads_under_one_number_are_refused() {
+    let chain = Chain::new(3, &[3]);
+    let other = Chain::new(3, &[2]);
+    // The same chain id and number, another key and content: trusted too.
+    let mut received = Received::new({
+        let mut keys = chain.keys();
+        keys.insert(other.key.verifying_key()).unwrap();
+        keys
+    });
+    for (_, m) in chain.messages(None) {
+        received.push(&m);
+    }
+    received.push(&head_message(&other.heads[0], "core", "0.3.0"));
+    let report = chain.check(received, &chain.export(1, 3));
+    assert!(
+        codes(&report).contains(&"AUD-E026"),
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn a_truncated_or_rewritten_chain_is_found() {
+    let chain = Chain::new(8, &[4, 8]);
+    let messages = chain.messages(None);
+    // The collector saw head 2 (record 8); the export stops at 6.
+    let mut writer = ExportWriter::new(Vec::new(), chain.id, chain.t_end, 1).unwrap();
+    for seq in 1..=6u64 {
+        writer
+            .record(&chain.records[usize::try_from(seq - 1).unwrap()])
+            .unwrap();
+        if seq == 4 {
+            writer.head(&chain.heads[0]).unwrap();
+        }
+    }
+    let truncated = writer.finish().unwrap();
+    let report = chain.check(chain.received(&messages), &truncated);
+    assert_eq!(report.exit_code(), 1);
+    assert!(report.findings.contains(&SiemFinding::External {
+        head_no: 2,
+        record_seq: 8,
+        fork: false
+    }));
+
+    // Rewritten: another chain under the same id, its own heads.
+    let rewritten = Chain::salted(8, &[4, 8], "forged");
+    let report = chain.check(chain.received(&messages), &rewritten.export(1, 8));
+    assert!(report.has("AUD-E013"), "{:?}", report.findings);
+}
+
+#[test]
+fn pseudonyms_are_compared_under_the_key() {
+    let chain = Chain::new(5, &[5]);
+    let pseudonym = |t: &str| format!("ps-{}", t.len());
+    let messages = chain.messages(Some(&pseudonym));
+    assert!(!String::from_utf8_lossy(&messages[0].1).contains("user-1"));
+    let export = chain.export(1, 5);
+    let report = check(
+        chain.received(&messages),
+        export.as_slice(),
+        Options::default(),
+        Some(&pseudonym),
+    )
+    .unwrap();
+    assert_eq!(report.exit_code(), 0, "{:?}", report.findings);
+    // Without the key: nothing matches.
+    let report = chain.check(chain.received(&messages), &export);
+    assert_eq!(report.matched, 0);
+    assert!(report.has("AUD-E025") && report.has("AUD-E024"));
+}
+
+#[test]
+fn a_partial_export_compares_its_range() {
+    let chain = Chain::new(8, &[3, 8]);
+    let messages = chain.messages(None);
+    let report = chain.check(chain.received(&messages), &chain.export(4, 8));
+    assert_eq!(report.exit_code(), 0, "{:?}", report.findings);
+    assert_eq!(report.matched, 5);
+    assert_eq!(report.before_export, 3);
+}
+
+#[test]
+fn foreign_messages_are_reported() {
+    let chain = Chain::new(3, &[3]);
+    let mut messages = chain.messages(None);
+    let mut foreign = chain.record(1);
+    foreign.chain_id = ChainId::from_bytes([0x11; 16]);
+    messages.push((0, message(&foreign, "core", "0.3.0")));
+    messages.push((0, b"<14>1 - h other - audit - {}".to_vec()));
+    messages.push((0, b"<14>1 - h ostena - x - {}".to_vec()));
+    messages.push((0, b"garbage".to_vec()));
+    let report = chain.check(chain.received(&messages), &chain.export(1, 3));
+    assert_eq!(
+        codes(&report),
+        vec!["AUD-E022", "AUD-E022", "AUD-E022", "AUD-W012"],
+        "{:?}",
+        report.findings
+    );
+    assert_eq!(report.exit_code(), 1);
+}
+
+#[test]
+fn a_bad_export_is_reported() {
+    let chain = Chain::new(2, &[2]);
+    let report = chain.check(chain.received(&chain.messages(None)), b"not an export");
+    assert_eq!(report.exit_code(), 1);
+    assert!(report.has("AUD-E004"), "{:?}", report.export.findings);
+}
+
+#[test]
+fn the_version_is_left_out_of_the_digest_only() {
+    let record = Chain::new(1, &[]).record(1);
+    let a = ocsf(&record, "0.1.0");
+    let b = ocsf(&record, "x\"y\\z");
+    assert_eq!(event_digest(a.as_bytes()), event_digest(b.as_bytes()));
+    let c = a.replace("operator", "operatos");
+    assert_ne!(event_digest(a.as_bytes()), event_digest(c.as_bytes()));
+    // No product part, or an unterminated version: the whole text.
+    assert_ne!(event_digest(b"{}"), event_digest(b"{} "));
+    let cut = &a.as_bytes()[..a.find("0.1.0").unwrap() + 2];
+    assert_ne!(event_digest(cut), event_digest(a.as_bytes()));
+}
+
+#[test]
+fn frames_carry_the_same_messages() {
+    let chain = Chain::new(3, &[3]);
+    let stream: Vec<u8> = chain
+        .messages(None)
+        .iter()
+        .flat_map(|(_, m)| frame(m))
+        .collect();
+    let mut decoder = crate::siem::FrameDecoder::new();
+    decoder.push(&stream);
+    let mut received = Received::new(chain.keys());
+    while let Some(m) = decoder.next_message().unwrap() {
+        received.push(&m);
+    }
+    assert_eq!(chain.check(received, &chain.export(1, 3)).exit_code(), 0);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    /// Whatever is dropped, exactly the dropped records up to the last
+    /// head received are reported missing.
+    #[test]
+    fn prop_every_gap_is_found(drop in prop::collection::btree_set(1u64..=12, 0..6)) {
+        let chain = Chain::new(12, &[5, 9, 12]);
+        let mut messages = chain.messages(None);
+        // The head of 12 not received yet.
+        messages.retain(|(seq, _)| !drop.contains(seq) && *seq != HEAD + 12);
+        let report = chain.check(chain.received(&messages), &chain.export(1, 12));
+        let missing: Vec<u64> = report
+            .findings
+            .iter()
+            .filter_map(|f| match f {
+                SiemFinding::Missing { seq } => Some(*seq),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<u64> = drop.iter().copied().filter(|s| *s <= 9).collect();
+        prop_assert_eq!(&missing, &expected);
+        prop_assert_eq!(report.exit_code(), u8::from(!expected.is_empty()));
+        prop_assert_eq!(report.pending, drop.iter().filter(|s| **s > 9).count() as u64);
+    }
+}

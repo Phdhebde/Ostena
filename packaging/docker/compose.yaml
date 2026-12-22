@@ -9,6 +9,11 @@
 #   packaging/docker/lab.sh init     # PKI, keys, configuration
 #   packaging/docker/lab.sh up       # database, schema, core
 #
+# With OSTENA_LAB_SIEM=1 at init, the laboratory SIEM (profile siem, plan M3
+# line 12): a test collector that receives the audit export of the core,
+# and the verification of what it received (lab/siem-check.sh). The
+# collector is not part of the product.
+#
 # Development mode: keys are plain files (CFG-P012), which production
 # tolerates only until 2027-04-30. See the documentation for production.
 name: ostena-lab
@@ -90,6 +95,35 @@ services:
     stop_grace_period: 30s
     restart: unless-stopped
 
+  # Laboratory SIEM: syslog over TLS collector (RFC 5425) at siem:6514 on
+  # the network of the project, not published on the host. Tests only.
+  siem:
+    <<: *hardening
+    image: ostena/siem-lab:${OSTENA_SIEM_TAG:-lab}
+    profiles: [siem]
+    # Every frame is flushed when written: nothing to lose on a kill.
+    stop_signal: SIGKILL
+    volumes:
+      - siem-keys:/etc/siem:ro
+      - siem-data:/var/lib/siem
+    restart: unless-stopped
+
+  # ostena audit verify-siem on what the collector received, against an
+  # export of the chain written by the core in its state volume. No network.
+  siem-check:
+    <<: *hardening
+    image: ostena/core:${OSTENA_TAG:-0.0.0}
+    profiles: [siem]
+    network_mode: none
+    user: "10001:10000"
+    tmpfs: ["/tmp"]
+    entrypoint: ["/usr/local/bin/ostena"]
+    volumes:
+      - state:/var/lib/ostena:ro
+      - keys:/etc/ostena/keys:ro
+      - ceremony:/var/lib/ceremony:ro
+      - siem-data:/var/lib/siem:ro
+
   # The ostena commands of lab.sh (ceremony, keys), without network.
   tools:
     <<: *hardening
@@ -103,6 +137,7 @@ services:
       - config:/etc/ostena
       - keys:/etc/ostena/keys
       - ceremony:/var/lib/ostena
+      - siem-keys:/etc/siem
 
 volumes:
   pg-data:
@@ -113,3 +148,6 @@ volumes:
   # Root of the laboratory PKI: in production, the ceremony happens offline,
   # outside the bastion and outside containers (ceremonie-racine.md).
   ceremony:
+  # Laboratory SIEM: its certificate and key, what it received.
+  siem-keys:
+  siem-data:

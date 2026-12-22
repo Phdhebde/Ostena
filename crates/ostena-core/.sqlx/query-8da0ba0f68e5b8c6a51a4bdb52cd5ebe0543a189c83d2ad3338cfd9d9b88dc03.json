@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(max(head_no), 0) AS \"head_no!\" FROM audit_head WHERE record_seq <= $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "head_no!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8da0ba0f68e5b8c6a51a4bdb52cd5ebe0543a189c83d2ad3338cfd9d9b88dc03"
+}
