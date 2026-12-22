@@ -1,3 +1,5 @@
+import { detectLayout, isLayout } from "./rdp/layouts";
+
 // The theme of the portal (ADR-0020, § 5): the system decides
 // (prefers-color-scheme) unless the user forces light or dark, a local
 // preference applied by theme.js before the first paint.
@@ -58,4 +60,43 @@ export function setScreenReader(on: boolean) {
   } catch {
     // Storage refused: the choice holds for this page only.
   }
+}
+
+// The keyboard layout of the RDP desktops: found by the portal unless the
+// user chose one, kept in this browser only.
+const KEYBOARD = "ostena.keyboard";
+
+function storedKeyboard(): number | null {
+  try {
+    const stored = window.localStorage.getItem(KEYBOARD);
+    const value = stored === null ? Number.NaN : Number(stored);
+    return isLayout(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+const keyboard = $state<{ layout: number | null }>({ layout: storedKeyboard() });
+
+/** The layout chosen by the user, or `null`: found by the portal. */
+export function keyboardChoice(): number | null {
+  return keyboard.layout;
+}
+
+export function setKeyboardChoice(layout: number | null) {
+  keyboard.layout = layout;
+  try {
+    if (layout === null) {
+      window.localStorage.removeItem(KEYBOARD);
+    } else {
+      window.localStorage.setItem(KEYBOARD, String(layout));
+    }
+  } catch {
+    // Storage refused: the choice holds for this page only.
+  }
+}
+
+/** The layout to announce to a target now. */
+export async function keyboardLayout(): Promise<number> {
+  return keyboard.layout ?? (await detectLayout());
 }

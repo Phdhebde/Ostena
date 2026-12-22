@@ -51,6 +51,7 @@ use crate::connect::{ConnectParams, ConnectReport, establish};
 use crate::credssp::{Authentication, Kdcs, Mechanism};
 use crate::egfx::{Egfx, GraphicsObserver};
 use crate::error::RdpError;
+use crate::keyboard::KeyboardLayout;
 use crate::profile::{StoredLicense, TargetProfile, client_identity, from_hex};
 use crate::session::{BrowserLink, Counters, SessionEnd, SessionLoop};
 use crate::target_sessions::{
@@ -248,6 +249,8 @@ pub fn mechanism(policy: &RdpPolicy, params: &RdpSessionParams) -> Result<Mechan
 pub struct TargetParams {
     /// From the core.
     pub session: RdpSessionParams,
+    /// Keyboard layout of the user, from the browser or the native client.
+    pub keyboard: KeyboardLayout,
     /// Names the target in events (`account@resource`, sanitised).
     pub label: String,
     /// The graphics pipeline relayed to a browser; `None` for a session
@@ -259,6 +262,7 @@ impl std::fmt::Debug for TargetParams {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TargetParams")
             .field("session", &self.session)
+            .field("keyboard", &self.keyboard)
             .field("label", &self.label)
             .field("graphics", &self.graphics.is_some())
             .finish()
@@ -491,6 +495,7 @@ impl RdpDriver {
                 width: session.width,
                 height: session.height,
             },
+            keyboard: params.keyboard,
             client_name,
             hardware_id,
             profile: session.profile,

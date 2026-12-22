@@ -13,7 +13,8 @@
   import Segmented from "./Segmented.svelte";
   import { formatWhen, lang, setLang, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
-  import { screenReader, setScreenReader, setTheme, theme } from "./prefs.svelte";
+  import { keyboardChoice, screenReader, setKeyboardChoice, setScreenReader, setTheme, theme } from "./prefs.svelte";
+  import { LAYOUTS, detectLayout } from "./rdp/layouts";
   import { supported } from "./webauthn";
 
   interface Props {
@@ -41,7 +42,16 @@
     }
   }
 
-  onMount(load);
+  // What « automatic » gives in this browser, said in the list.
+  let detected = $state<number | null>(null);
+  const layoutName = (layout: number) => t(`layout.${layout.toString(16)}` as Key);
+
+  onMount(() => {
+    void load();
+    void detectLayout().then((layout) => {
+      detected = layout;
+    });
+  });
 
   async function run(action: () => Promise<void>, message: Key) {
     busy = true;
@@ -183,6 +193,26 @@
         <span>{t("account.screenReader")}</span>
         <input type="checkbox" checked={screenReader()} onchange={(e) => setScreenReader(e.currentTarget.checked)} />
       </label>
+      <div class="field">
+        <label for="keyboard">{t("account.keyboard")}</label>
+        <select
+          id="keyboard"
+          aria-describedby="keyboard-hint"
+          value={keyboardChoice() === null ? "" : String(keyboardChoice())}
+          onchange={(e) => setKeyboardChoice(e.currentTarget.value === "" ? null : Number(e.currentTarget.value))}
+        >
+          <option value="">
+            {detected === null
+              ? t("account.keyboardAuto")
+              : t("account.keyboardFound", { layout: layoutName(detected) })}
+          </option>
+          {#each LAYOUTS as layout (layout)}
+            <option value={String(layout)}>{layoutName(layout)}</option>
+          {/each}
+          <option value="0">{layoutName(0)}</option>
+        </select>
+        <p id="keyboard-hint" class="hint">{t("account.keyboardHint")}</p>
+      </div>
     </section>
     <section class="card" aria-labelledby="titre-own">
       <h2 id="titre-own">{t("account.own")}</h2>

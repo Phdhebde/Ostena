@@ -38,6 +38,7 @@ use ostena_rdp::RdpError;
 use ostena_rdp::connect::{ConnectParams, establish};
 use ostena_rdp::credssp::{Authentication, Mechanism};
 use ostena_rdp::egfx::Egfx;
+use ostena_rdp::keyboard::KeyboardLayout;
 use ostena_rdp::server::accept::{GrantCheck, ListenerSettings, accept, accept_inner};
 use ostena_rdp::server::admission::{Admission, AdmissionBounds};
 use ostena_rdp::server::login::{self, DirectLogin};
@@ -52,6 +53,8 @@ use tokio::sync::{mpsc, watch};
 const NAME: &str = "gw01.corp.example.test";
 const GRANT: &str = "v2.test-grant-of-the-direct-door.signature";
 const LOGIN: &str = "CORP\\admin#srv01";
+/// Keyboard layout of the native client.
+const JAPANESE: u32 = 0x0411;
 
 struct Accept;
 
@@ -68,7 +71,7 @@ impl GrantCheck for Accept {
     }
 }
 
-fn target_params(target: &Target, desktop: (u16, u16)) -> ConnectParams {
+fn target_params(target: &Target, desktop: (u16, u16), keyboard: KeyboardLayout) -> ConnectParams {
     ConnectParams {
         server_name: "target.example.test".into(),
         trust: TargetTrust::Pinned(target.fingerprint()),
@@ -84,6 +87,7 @@ fn target_params(target: &Target, desktop: (u16, u16)) -> ConnectParams {
             width: desktop.0,
             height: desktop.1,
         },
+        keyboard,
         client_name: "OST-0123456789".into(),
         hardware_id: [1, 2, 3, 4],
         profile: None,
@@ -123,6 +127,7 @@ async fn agent(
         accept(tcp, slot, &settings, &pending, &Accept).await
     }
     .unwrap();
+    let keyboard = KeyboardLayout::from_native(accepted.client.keyboard_layout);
     let client = NativeClient::open(accepted.transport, &accepted.result)
         .await
         .unwrap();
@@ -137,9 +142,12 @@ async fn agent(
         .iter()
         .map(|s| s.version().0)
         .collect();
-    let established = establish(target.addr, target_params(&target, client.desktop()))
-        .await
-        .unwrap();
+    let established = establish(
+        target.addr,
+        target_params(&target, client.desktop(), keyboard),
+    )
+    .await
+    .unwrap();
     let mut egfx = Egfx::new(decoder, avc444);
     egfx.restrict(native.versions.clone());
     let (to_client, relayed) = mpsc::channel(16);
@@ -225,6 +233,8 @@ async fn the_graphics_of_the_target_reach_the_native_client_as_they_came() {
                 width: 1600,
                 height: 900,
             },
+            // A layout the portal does not offer: the native client knows its own.
+            keyboard: KeyboardLayout::from_native(JAPANESE),
             client_name: "ADMIN-WS".into(),
             hardware_id: [5, 6, 7, 8],
             profile: None,
@@ -331,6 +341,8 @@ async fn the_graphics_of_the_target_reach_the_native_client_as_they_came() {
     let target = Arc::try_unwrap(target).ok().expect("one owner left");
     let seen = target.join();
     assert_eq!(seen.error, None);
+    // The layout of the native client, announced to the target.
+    assert_eq!(seen.keyboard_layout, JAPANESE);
     assert_eq!(seen.graphics_advertised, [0x8_0105, 0x8_0004]);
     assert_eq!(seen.frame_acks, (1..=GRAPHICS_FRAMES).collect::<Vec<_>>());
     let keys: Vec<FastPathInputEvent> = seen

@@ -15,17 +15,20 @@
   import type { Key } from "./i18n.svelte";
   import { byLastUse, centreOf, mainAccess, matches, nameOf, techOf } from "./targets";
   import type { Point, Target } from "./targets";
+  import type { NoticeGate } from "./native-notice";
 
   interface Props {
     firstName: string;
     /** Counts the returns to this page, which stays under the sessions: at
      *  each one, a right may have ended since (or been granted). */
     visits: number;
+    /** The information notice before a grant for a native client. */
+    nativeNotice: NoticeGate;
     onOpen: (target: Target, from: Point) => void;
     onRequest: (resource: string, account: string, protocol: Protocol) => void;
     onFailure: (e: unknown) => string | null;
   }
-  let { firstName, visits, onOpen, onRequest, onFailure }: Props = $props();
+  let { firstName, visits, nativeNotice, onOpen, onRequest, onFailure }: Props = $props();
 
   /** Beyond these, a compact list: a page of tiles stays readable. */
   const MAX_TILES = 12;
@@ -297,6 +300,7 @@
   {@const item = details}
   <AccessDetails
     {item}
+    {nativeNotice}
     onOpen={(access, e) => go(item, access, e)}
     onRequest={(access) => onRequest(item.resource, item.account, access.protocol)}
     {onFailure}

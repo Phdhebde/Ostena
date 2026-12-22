@@ -7,7 +7,7 @@
   import type { AccessGrant, Desktop } from "./api";
   import { endingMessage, refusalMessage, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
-  import { screenReader } from "./prefs.svelte";
+  import { keyboardLayout, screenReader } from "./prefs.svelte";
   import Ring from "./Ring.svelte";
   import SessionPill from "./SessionPill.svelte";
   import type { Target } from "./targets";
@@ -90,7 +90,7 @@
       });
     }
     const { openDesktop } = await import("./rdp/desktop");
-    return openDesktop(canvas!, grant.grant, events);
+    return openDesktop(canvas!, grant.grant, { ...events, layout: await keyboardLayout() });
   }
 
   onMount(async () => {

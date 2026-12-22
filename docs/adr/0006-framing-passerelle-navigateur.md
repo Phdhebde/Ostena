@@ -4,6 +4,7 @@
 - **Date** : 2026-11-11
 - **Révision** : 2026-11-30, PR 12 (SSH web) et PR 13 (RDP navigateur) : version 2, trois types pour le terminal et deux pour le graphique (« Types v2 »)
 - **Révision** : 2026-11-30, PR 17 (canaux RDP) : type v2 `0x32` pour le presse-papiers texte, et fonctions de la session dans le HelloAck v2 (« Types v2 (presse-papiers texte) »)
+- **Révision** : 2026-12-22 — version 3, un type pour la disposition du clavier d'une session RDP (« Types v3 »)
 
 ## Contexte
 
@@ -105,6 +106,18 @@ La version 2 ajoute le presse-papiers texte d'une session RDP (ADR-0019, § 11),
 - **Pourquoi un type de plus** : `0x30` et `0x31` (v1) décrivent un échange différé à plusieurs formats (offre, puis données d'un format choisi) que rien n'emploie encore. Le presse-papiers de M2 est du texte seul, envoyé dès la copie : un type dédié n'a pas d'identifiant de format à valider ni à détourner, et la passerelle n'a qu'un cas à borner.
 - **Fonctions de la session** : en v2, le champ capacités du HelloAck porte les fonctions que le droit accorde au navigateur (bit 0 : presse-papiers vers la cible, bit 1 : presse-papiers depuis la cible) ; un autre bit est refusé (`FRM-E007`), et le champ reste 0 en v1. Le navigateur n'appelle l'API Clipboard que dans les sens annoncés, et refuse un `0x32` reçu sans le bit 1 (`FRM-E008`, la session est fermée). La passerelle vérifie de nouveau : un texte reçu sans le droit, au-delà de la taille maximale ou qui n'est pas de l'UTF-8 est refusé par une trame Error (code `0x0100`, hors des numéros `FRM-E0xx` qui ferment la session ; détail `0x32`) et la session continue.
 - **Taille** : le navigateur borne un texte à 256 Kio (réassemblage compris) ; l'agent applique sa propre borne, `[rdp] clipboard_max_size`.
+
+### Types v3 (disposition du clavier)
+
+La version 3 ajoute un type, avec les mêmes règles de version d'apparition : un `0x15` dans une trame v1 ou v2 est refusé (`FRM-E003`).
+
+| Code | Type | Sens | Charge maximale | Classe |
+|---|---|---|---|---|
+| `0x15` | Disposition du clavier : identifiant Windows (u32), 0 pour celle de la cible | navigateur → passerelle | 4 o | contrôle |
+
+- **Place** : première trame du navigateur après le HelloAck d'une session RDP. L'agent l'attend avant de joindre la cible, qui reçoit la disposition à la connexion et plus ensuite.
+- **Compatibilité** : un agent resté en v2 ne reçoit rien ; un navigateur resté en v2 n'est pas attendu. Dans les deux cas la cible garde sa disposition, comme avant.
+- **Contrôle** : la trame accepte tout u32 ; la liste admise est appliquée par l'agent (ADR-0019, section 14).
 
 ### Fragmentation
 

@@ -146,11 +146,15 @@ export async function providers(): Promise<Provider[]> {
 /** The information notice of the persons whose sessions are recorded
  *  (`[core.notice]`), in both languages: plain text, LF line endings. */
 export interface Notice {
+  /** False for the text model of the product, shown without
+   *  `[core.notice]`. */
+  configured: boolean;
   fr: string;
   en: string;
 }
 
-/** The information notice shown on the login page. */
+/** The information notice shown on the login page, and before a grant for
+ *  a native client that cannot show it. */
 export async function notice(): Promise<Notice> {
   const response = await call("GET", "/api/v1/notice", undefined, true);
   if (!response.ok) {

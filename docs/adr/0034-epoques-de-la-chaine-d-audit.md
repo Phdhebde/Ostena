@@ -1,6 +1,6 @@
 # ADR-0034 : Époques de la chaîne d'audit
 
-- **Statut** : Proposé (le principe, des époques qui permettent de retirer la chaîne échue, est celui du plan M3, lot RGPD, décision du mainteneur du projet du 2026-12-07 ; les choix détaillés ci-dessous restent à valider)
+- **Statut** : Accepté (le principe, des époques qui permettent de retirer la chaîne échue, est celui du plan M3, lot RGPD, décision du mainteneur du projet du 2026-12-07 ; choix détaillés acceptés le 2026-12-22 avec la fin du jalon M3)
   - PR R4 (jalon M3, lot RGPD, écart E1) : clôture, export, retrait, vérification, migration 25.
 - **Date** : 2026-12-07
 - **Complète** : ADR-0011 (rôles séparés de la base), ADR-0012 (chaîne d'audit), ADR-0033 (conservation et purge)

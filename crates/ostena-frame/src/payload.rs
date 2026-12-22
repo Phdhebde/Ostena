@@ -561,6 +561,13 @@ pub enum Payload<'a> {
     TerminalOutput(Opaque<'a>),
     /// Terminal size asked by the browser (v2).
     TerminalSize(TerminalSize),
+    /// Windows identifier of the keyboard layout of the user (v3, RDP;
+    /// [MS-RDPBCGR] 2.2.1.3.2 `keyboardLayout`), 0 when unknown. Any value
+    /// is well formed here: the gateway keeps only those it knows.
+    KeyboardLayout {
+        /// The identifier.
+        layout: u32,
+    },
 }
 
 /// Bounds-checked big-endian reader over a payload.
@@ -616,7 +623,8 @@ const fn fixed_len(t: FrameType) -> usize {
         | FrameType::Error
         | FrameType::ClipboardOffer
         | FrameType::ObserverPresence
-        | FrameType::TerminalSize => 4,
+        | FrameType::TerminalSize
+        | FrameType::KeyboardLayout => 4,
         FrameType::Pointer | FrameType::Touch | FrameType::DisplayUpdate => 9,
         FrameType::DisplaySize | FrameType::ResizeRequest | FrameType::FileCancel => 6,
         FrameType::ClipboardData | FrameType::GraphicsPdu => 1,
@@ -670,6 +678,7 @@ impl<'a> Payload<'a> {
             Self::TerminalInput(_) => FrameType::TerminalInput,
             Self::TerminalOutput(_) => FrameType::TerminalOutput,
             Self::TerminalSize(_) => FrameType::TerminalSize,
+            Self::KeyboardLayout { .. } => FrameType::KeyboardLayout,
             Self::ClipboardText(_) => FrameType::ClipboardText,
         }
     }
@@ -963,6 +972,7 @@ impl<'a> Payload<'a> {
                 }
                 Self::TerminalSize(size)
             }
+            FrameType::KeyboardLayout => Self::KeyboardLayout { layout: r.u32() },
             FrameType::ClipboardText => {
                 let data = r.rest();
                 if data.len() > MAX_FRAGMENT {
@@ -1128,6 +1138,7 @@ impl<'a> Payload<'a> {
                 out.extend_from_slice(&size.cols.to_be_bytes());
                 out.extend_from_slice(&size.rows.to_be_bytes());
             }
+            Self::KeyboardLayout { layout } => out.extend_from_slice(&layout.to_be_bytes()),
         }
     }
 }
@@ -1237,6 +1248,22 @@ mod tests {
         assert!(ack(1, 0).is_ok());
         assert!(both.contains(SessionFunctions::CLIPBOARD_FROM_TARGET));
         assert!(!SessionFunctions::NONE.contains(SessionFunctions::CLIPBOARD_TO_TARGET));
+    }
+
+    #[test]
+    fn keyboard_layout_payload() {
+        for layout in [0, 0x0000_040c, 0x0002_0409, u32::MAX] {
+            let b = layout.to_be_bytes();
+            let parsed = Payload::parse(FrameType::KeyboardLayout, &b).unwrap();
+            assert_eq!(parsed, Payload::KeyboardLayout { layout });
+            let mut out = Vec::new();
+            parsed.write(&mut out);
+            assert_eq!(out, b);
+        }
+        for bad in [&[0u8, 4, 0x0c][..], &[0, 0, 4, 0x0c, 0]] {
+            let e = Payload::parse(FrameType::KeyboardLayout, bad).unwrap_err();
+            assert_eq!(e.code, Code::Length);
+        }
     }
 
     #[test]

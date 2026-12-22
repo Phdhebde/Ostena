@@ -20,6 +20,7 @@ pub mod error;
 pub mod fuzz;
 pub mod guard;
 pub mod input;
+pub mod keyboard;
 pub mod pipeline;
 pub mod profile;
 pub mod rdpdr;

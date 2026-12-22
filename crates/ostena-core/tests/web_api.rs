@@ -875,10 +875,11 @@ fn notice_is_public_and_configurable() {
         assert_secured(&reply, "notice");
         let body = NoticeBody::parse(&reply.body).unwrap();
         assert_eq!(body, NoticeBody::of(&Notice::template()));
-        assert!(body.fr.contains("[["));
+        assert!(!body.configured && body.fr.contains("[["));
         f.listener.close();
 
         let notice = Notice {
+            configured: true,
             fr: "Vos sessions sont enregistrées.".into(),
             en: "Your sessions are recorded.".into(),
         };

@@ -179,6 +179,8 @@ pub struct Seen {
     pub early_capabilities: Option<ClientEarlyCapabilityFlags>,
     /// The client name in the Connect Initial.
     pub client_name: String,
+    /// The keyboard layout in the Connect Initial.
+    pub keyboard_layout: u32,
     /// CredSSP finished.
     pub credssp_done: bool,
     /// Bytes received after TLS, before the end of CredSSP.
@@ -641,6 +643,7 @@ fn serve(
                     let blocks = initial.conference_create_request.gcc_blocks();
                     seen.early_capabilities = blocks.core.optional_data.early_capability_flags;
                     seen.client_name.clone_from(&blocks.core.client_name);
+                    seen.keyboard_layout = blocks.core.keyboard_layout;
                 }
                 acceptor.step(&pdu, None, &mut buf)
             }

@@ -3,6 +3,7 @@
 - **Statut** : Accepté. L'écart cryptographique propre à RDP et le profil TLS des cibles Windows sont décidés (amendement de l'ADR-0009 du 2026-11-26, PR 7). L'écart d'empreinte est tranché : RDP n'est lié qu'à l'agent Windows (décision du 2026-11-30, section 12), et le stockage des secrets des comptes de ressource sur l'agent est décidé (décision du 2026-11-30) : voir « Points à trancher ». Mise en œuvre : sections 9 (PR 7), 10 (PR 13a et 13b), 11 (PR 17a, presse-papiers) et 12 (PR 13c, raccordement).
 - **Date** : 2026-11-26
 - **Révisé** : 2026-11-30 — décisions sur l'empreinte (RDP dans l'agent Windows seul) et les secrets des comptes ; raccordement à l'agent (section 12) ; enregistrement des sessions du portail dans l'agent (PR 13d, ADR-0023 section 9)
+- **Révisé** : 2026-12-22 — disposition du clavier du poste annoncée à la cible (section 14)
 
 ## Contexte
 
@@ -464,7 +465,7 @@ Le transfert de fichiers depuis le navigateur reste donc pour un jalon suivant, 
 **Portail (partie c).**
 
 - Le catalogue montre « Bureau RDP » pour un accès RDP que le portail peut ouvrir (`browser`). Le bureau demandé a la taille de la page (en pixels CSS, de 200 à 8 192 par côté, largeur paire) ; la vue (`RdpView.svelte`, module `rdp/desktop.ts` chargé à la demande) le dessine dans un `canvas` de cette taille, par `rdp/viewer.ts` (AVC420 par WebCodecs, remplissages, bitmaps en WebAssembly).
-- Entrées : touches par code physique (`KeyboardEvent.code` → scancode PC, `rdp/keymap.ts`, la disposition est celle de la cible), pointeur et molette par `ostena-web-client` (`key`, `pointer`). Le bureau prend toutes les touches ; Ctrl+Alt+Maj+F12 rend le focus au portail, comme le terminal. Les touches enfoncées sont relâchées quand le bureau perd le focus.
+- Entrées : touches par code physique (`KeyboardEvent.code` → scancode PC, `rdp/keymap.ts`, la disposition est annoncée à la cible, section 14), pointeur et molette par `ostena-web-client` (`key`, `pointer`). Le bureau prend toutes les touches ; Ctrl+Alt+Maj+F12 rend le focus au portail, comme le terminal. Les touches enfoncées sont relâchées quand le bureau perd le focus.
 - Presse-papiers : `rdp/clipboard.ts`, dans les seuls sens annoncés ; Ctrl+V ou Maj+Inser envoient d'abord le presse-papiers de l'utilisateur.
 - `PORTAL-E006` quand le module du bureau ne se charge pas. Le formulaire d'administration des ressources reste SSH : les réglages RDP se donnent par `ostena core resource add`.
 
@@ -489,6 +490,16 @@ Décision :
 - `third_party/sspi/OSTENA-PATCH.md` décrit le changement, la référence amont (signalement déposé par le responsable du projet) et la condition de retrait : une version publiée de `sspi` qui corrige le défaut et reste compatible avec `ironrdp-connector`.
 
 Conséquences : aucun écart cryptographique nouveau (aucun algorithme ajouté, ADR-0009 inchangé) ; les avis de sécurité visant `sspi` 0.23.0 sont à suivre à la main, `cargo deny` ne les rapprochant pas d'une crate locale ; la SBOM désigne `sspi` par son chemin local.
+
+### 14. Disposition du clavier (2026-12-22)
+
+Le driver annonçait toujours la disposition 0 : la cible appliquait la sienne aux scancodes reçus, et un clavier AZERTY tapait « q » pour « a » sur un serveur en anglais, depuis le portail comme avec un client natif.
+
+- **Décision.** `keyboardLayout` de `TS_UD_CS_CORE` porte la disposition du poste. *Client natif* : celle qu'il annonce à l'agent, relayée si elle désigne une langue, 0 sinon. *Portail* : l'agent n'admet que douze dispositions (`PORTAL_LAYOUTS`, `crates/ostena-rdp/src/keyboard.rs`) ; toute autre valeur devient 0, jamais relayée. Elle voyage dans une trame `ostena-frame` de version 3 (ADR-0006), donc sans migration ni changement de l'API.
+- **Choix dans le portail.** Lue par `navigator.keyboard.getLayoutMap()` quand le navigateur l'offre (Chromium), déduite de sa langue sinon, 0 dans le doute. L'utilisateur peut la fixer dans son compte ; le choix reste dans le navigateur.
+- **Ce qui n'est pas écrit.** Aucune frappe n'est ajoutée aux journaux ni à l'audit ; la disposition n'y figure pas non plus.
+- **Limites.** Le type de clavier et l'IME du client natif ne sont pas relayés. IronRDP laisse à 0 la disposition du jeu de capacités *Input*, non réglable. VNC (keysyms) et SSH (texte) ne sont pas concernés.
+- **Preuve.** `windows_target.rs::the_session_has_the_keyboard_layout_announced` ouvre une session en français sur l'exécuteur Windows de la CI et y lit la langue d'entrée (job `rdp-windows`).
 
 ## Conséquences
 

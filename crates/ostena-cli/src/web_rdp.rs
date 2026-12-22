@@ -48,6 +48,7 @@ use ostena_rdp::driver::{
     Graphics, RdpDriver, RdpPolicy, RdpSessionParams, SecretSource, TargetParams, Validation,
 };
 use ostena_rdp::egfx::GraphicsObserver;
+use ostena_rdp::keyboard::KeyboardLayout;
 use ostena_rdp::recording::{self as rdp_recording, Recording};
 use ostena_rdp::server::drive::DrivePolicy;
 use ostena_rdp::session::{BrowserLink, ClipboardLink, DriveLink};
@@ -570,6 +571,7 @@ impl WebRdp {
         W: tokio::io::AsyncWrite + Unpin + Send,
     {
         let negotiated = bridge.negotiate().await?;
+        let keyboard = bridge.keyboard_layout(&negotiated).await?;
         let driver = self.driver(self.realms(gateway).await)?;
         let (to_browser, relayed) = mpsc::channel(QUEUE);
         let (acks_tx, acks) = mpsc::channel(QUEUE);
@@ -577,6 +579,7 @@ impl WebRdp {
         let (session_clipboard, bridge_clipboard) = clipboard_links(clipboard);
         let target = TargetParams {
             session: params,
+            keyboard,
             label,
             graphics: Some(Graphics {
                 decoder: negotiated.decoder,
@@ -728,6 +731,7 @@ impl WebRdp {
     ) -> NativeEnded {
         use ostena_rdp::server::relay::NativeClient;
         let session_id = session.session_id;
+        let keyboard = KeyboardLayout::from_native(accepted.client.keyboard_layout);
         let mut client = match NativeClient::open(accepted.transport, &accepted.result).await {
             Ok(client) => client,
             Err(e) => return NativeEnded::refused(session_id, &e),
@@ -790,7 +794,7 @@ impl WebRdp {
             .native_session(
                 gateway,
                 session,
-                (params, label, observer),
+                (params, keyboard, label, observer),
                 (client, channels),
                 &mut managed,
                 &mut recorder.pump,
@@ -811,7 +815,12 @@ impl WebRdp {
         &self,
         gateway: &Gateway,
         session: &Session,
-        (params, label, observer): (RdpSessionParams, String, Box<dyn GraphicsObserver>),
+        (params, keyboard, label, observer): (
+            RdpSessionParams,
+            KeyboardLayout,
+            String,
+            Box<dyn GraphicsObserver>,
+        ),
         (client, (serve_clipboard, serve_drives)): (
             ostena_rdp::server::relay::NativeClient,
             (bool, bool),
@@ -833,6 +842,7 @@ impl WebRdp {
         let (acks_tx, acks) = mpsc::channel(QUEUE);
         let target = TargetParams {
             session: params,
+            keyboard,
             label,
             graphics: Some(Graphics {
                 decoder,
