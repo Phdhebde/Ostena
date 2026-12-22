@@ -61,7 +61,7 @@ cargo bench -p ostena-scope   # banc de la décision de périmètre (affiché, s
 cargo bench -p ostena-frame   # banc du décodage des trames (affiché, sans seuil)
 lab/demo-m1.sh        # démonstration M1 de bout en bout (docs/demo-m1.md)
 tests/portal/e2e.sh --project chromium   # E2E Playwright du portail (connecté : npm ci dans portal/e2e/)
-cargo xtask bench-ssh # latence SSH (relais de l'agent, tunnel) : tableau dans target/bench/
+cargo xtask bench native # latence ajoutée et établissement SSH, RDP, VNC, avec seuils (docs/bancs.md) ; `bench portal` : navigateur
 cargo build -p ostena-frame -p ostena-web-client --target wasm32-unknown-unknown   # cœur protocolaire du client web
 ```
 
@@ -78,7 +78,7 @@ La suite complète tourne **une seule fois par contenu, sur `dev`** (`.github/ci
 | PR de `dev` vers `main` | rien de plus si `dev` est vert sur exactement ce contenu ; sinon tout |
 | Fusion dans `main` | construction et publication des images, dans la même condition ; sinon tout |
 | PR d'une autre branche vers `main` | tout |
-| Chaque nuit, chaque semaine | fuzzing long, laboratoire, suite complète sur `main` |
+| Chaque nuit, chaque semaine | fuzzing long, laboratoire, bancs des accès ([docs/bancs.md](docs/bancs.md)), suite complète sur `main` |
 
 - Une régression peut donc n'apparaître qu'après la fusion dans `dev`. **Si `dev` est rouge, on corrige ou on annule la PR en cause avant toute autre fusion.**
 - Le compte fait tourner 20 jobs à la fois : pas plus de 2 ou 3 PR en CI en même temps, et des poussées regroupées.

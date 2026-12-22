@@ -59,7 +59,7 @@ Les mêmes qu'en M2 :
 | PR | Branche | Lot | Contenu | ADR | Dépend de | État |
 |----|---------|-----|---------|-----|-----------|------|
 | 10 | `m3/all-in-one` | L15 (part) | Nœud tout-en-un (core, PostgreSQL, agent Debian) installé hors ligne depuis les paquets en moins de 30 min, chronométré en CI ; `docs/guide-installation.md`. | 0032 | 6, 7, 8 | vague 3, attend le feu vert du mainteneur |
-| 11 | `m3/benchmarks` | — | Bancs NF-01 et NF-02 en CI pour les quatre accès (SSH, RDP passthrough, VNC, navigateur) avec seuils bloquants ; explication du p99 frappe → image de M2. | — | 6, 8 | vague 3, attend le feu vert du mainteneur |
+| 11 | `m3/benchmarks` | — | Bancs NF-01 et NF-02 en CI pour les quatre accès (SSH, RDP passthrough, VNC, navigateur) avec seuils bloquants ; explication du p99 frappe → image de M2. | — | 6, 8 | en revue : [bancs](bancs.md) |
 | 12 | `m3/siem-lab` | L6 | SIEM du laboratoire (récepteur syslog TLS) : les événements OCSF et les têtes de chaîne y arrivent et sont vérifiés par la démo. | — | 5 | vague 3, attend le feu vert du mainteneur |
 | 13 | `m3/pentest` | L16 | Test d'intrusion interne (portail, API, tunnel, écoutes natives, proxy web) selon une grille écrite d'avance ; corrections ; rapport dans `docs/securite/`. | — | 5 à 9 | vague 3, attend le feu vert du mainteneur |
 | 14 | `m3/user-guide` | — | Guide utilisateur (portail, clients natifs, demandes d'accès) ; rejeu SSH dans le portail ; lecteur au-delà de 256 Mio. | — | 5 à 9 | vague 3, attend le feu vert du mainteneur |

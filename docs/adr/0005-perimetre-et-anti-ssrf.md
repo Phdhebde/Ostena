@@ -136,6 +136,6 @@ La fiche d'exploitation recommande de désactiver LLMNR et NetBIOS sur l'hôte d
 - Le proxy web devra repasser chaque redirection HTTP par `ostena-scope`.
 - Le résolveur de l'OS ne s'annule pas : un `getaddrinfo` bloqué occupe un thread jusqu'à son retour, d'où la borne sur les résolutions simultanées.
 - Les noms Active Directory sans domaine ne fonctionnent pas sans justification explicite : les cibles doivent être déclarées par leur nom complet.
-- Le banc est affiché en CI sans seuil bloquant : **la règle des 10 % de CLAUDE.md reste à brancher** quand une machine de référence stable sera disponible (les runners partagés sont trop bruyants).
+- Le banc est affiché en CI sans seuil bloquant : **la règle des 10 % de CLAUDE.md reste à brancher** quand une machine de référence stable sera disponible (les runners partagés sont trop bruyants). Les objectifs de latence ajoutée et d'établissement, eux, sont bloquants depuis M3 : ils portent sur une différence appariée, peu sensible au bruit ([bancs](../bancs.md)).
 - Pas d'IDNA : les noms internationalisés doivent être saisis en ASCII (`xn--…`).
 - La liste des adresses de la passerelle peut avoir jusqu'à 60 s de retard sur un changement d'interface.
