@@ -1,8 +1,8 @@
 <script lang="ts">
   // The journal of a web application session (ADR-0030): the requests the
   // bastion relayed or refused, without any body, header value, query or
-  // fragment (format `web-jsonl-v1`). The file is fetched once, each fetch
-  // recorded in the audit chain by the core, then read here as text.
+  // fragment (format `web-jsonl-v1`). The file is fetched window after
+  // window (one consultation in the audit chain), then read here as text.
   import { onMount } from "svelte";
   import { ApiError, UNREACHABLE, recording } from "./api";
   import type { AccessSession } from "./api";
