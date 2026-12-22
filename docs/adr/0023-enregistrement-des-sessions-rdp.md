@@ -99,7 +99,7 @@ Le core réutilise la réception des transcripts (ADR-0016) : flux `Recording`, 
   - Chaque consultation écrit `recording.viewed` dans la chaîne d'audit (session d'accès, session de connexion, format, taille, canal, adresse ; `role = audit` et `reason` quand la session n'est pas celle de l'utilisateur). L'événement est **accordant** : s'il ne peut pas être écrit, rien n'est servi (`AUTH-E006`, 503).
   - La route est décrite dans l'OpenAPI (`getRecording`).
 - **Lecteur** : le fichier est lu par le même `GraphicsReader`, compilé en WebAssembly dans `ostena-web-client` (`Replay`). `ostena-recorder` y est pris sans sa fonctionnalité `seal`, donc sans `ostena-crypto`. Les messages sont lus un par un, au fil du rejeu : le navigateur ne garde le fichier qu'une fois. Chaque message est dessiné à son temps par le visualiseur de la session en direct (`portal/src/rdp/viewer.ts`) : WebCodecs pour H.264, décodeur bitmap du client web. Rien n'est acquitté. Commandes : lecture, pause, recommencer, vitesse ×1 à ×8. Un enregistrement incomplet est rejoué jusqu'où il va, avec son code (`REC-E005`).
-- La colonne « Rejeu » de la page « Mes sessions » ouvre le lecteur pour une session RDP dont l'enregistrement est scellé ou incomplet. Le rejeu des transcripts SSH n'est pas dans ce lot.
+- La colonne « Rejeu » de la page « Mes sessions » ouvre le lecteur pour une session RDP dont l'enregistrement est scellé ou incomplet. Le rejeu des transcripts SSH est venu au jalon M3 (PR 14a, ADR-0016, section « Rejeu dans le portail »), par la même route.
 
 ### 8. Tests et mesures
 
