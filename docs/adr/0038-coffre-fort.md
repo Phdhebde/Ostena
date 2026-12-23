@@ -1,0 +1,251 @@
+# ADR-0038 : Coffre-fort séparé
+
+- **Statut** : Proposé
+  - PR 1 du [plan M4](../plan-m4.md) : ce document, sans code. Les PR 7 à 11, 19 et 20 le mettent en œuvre (section 17).
+- **Date** : 2026-12-23
+- **Complète** : ADR-0004 (grants), ADR-0008 (tunnel, enrôlement), ADR-0009 (coffre-fort, cryptographie hybride), ADR-0010 (clés de l'agent sur les cibles), ADR-0019 (secrets des comptes RDP), ADR-0029 et ADR-0030 (secrets VNC et web)
+
+## Contexte
+
+Aujourd'hui, les secrets des cibles vivent sur les agents :
+
+- un fichier par compte pour RDP, VNC et les applications web (`accounts_dir`), chiffré par DPAPI sous Windows ou par un credential systemd lié au TPM sous Debian ; un administrateur de l'agent peut les déchiffrer (ADR-0019, conséquences) ;
+- une clé SSH permanente par agent, déposée dans `authorized_keys` sur les cibles (ADR-0010).
+
+Trois défauts en découlent. Un agent compromis livre **tous** les secrets de son groupe, pas seulement ceux des sessions ouvertes. Un mot de passe ne change que si quelqu'un le change à la main, sur la cible et sur chaque agent. Et rien n'atteste, hors du bastion, quel secret a servi à quelle session.
+
+Contraintes :
+
+- le coffre s'ajoute à une plateforme **en service**, sans réinstallation ni session coupée ; sans coffre, tout marche comme aujourd'hui ;
+- il ne vit jamais sur le bastion, et **n'ouvre aucune connexion vers lui** ;
+- il refuse un grant déjà consommé, un grant d'une autre zone, un compte différent de celui du grant et une passerelle non enrôlée ;
+- le grant porte l'autorisation, jamais le secret (ADR-0004), et son format ne peut presque plus grandir (7 octets) ;
+- la cryptographie est celle de l'ADR-0009 : enveloppe P-256 + ML-KEM-768, signatures ECDSA P-256 + ML-DSA-65, tout dans `ostena-crypto` ;
+- fonctionnement hors ligne.
+
+## Décision
+
+### 1. Modèle de menace
+
+| Attaquant | Ce qu'il obtient | Ce qui le borne |
+|---|---|---|
+| Disque, base ou sauvegarde du coffre volés | des secrets chiffrés, les noms des comptes et des cibles | clé maîtresse absente du disque (section 7) |
+| Agent compromis (root) | les secrets des sessions **actives** qu'il porte, ceux des grants qu'il reçoit tant qu'il est compromis, les tickets Kerberos en cache | un secret par grant, usage unique, groupe de l'agent, rotation après session (section 11), révocation |
+| Core compromis | **il peut signer des grants** pour tout utilisateur et tout compte, et ouvrir des sessions par un agent honnête | il ne reçoit aucun secret : enveloppe pour l'agent (section 6), destination fixée par le coffre (section 5), plafonds et alertes, journal du coffre |
+| Core **et** agent compromis ensemble | tous les secrets libérables au groupe de cet agent, au rythme des plafonds | groupes autorisés par secret, plafonds, journal indépendant ; c'est un incident majeur, que rien ici n'empêche |
+| Administrateur du bastion | rien sur le coffre | autre machine, autres comptes, autre administrateur |
+| Administrateur système (root) du coffre descellé | tout | hors de portée du logiciel : durcissement, deux personnes, journal exporté |
+| Réseau entre bastion et coffre | rien, même plus tard avec un calcul quantique | TLS 1.3 hybride, et enveloppe hybride par-dessus |
+
+Le coffre **ne remplace pas la décision d'accès** : le core décide, le coffre vérifie que ce qu'on lui demande correspond à une décision signée, une seule fois. Il réduit ce que rapporte la compromission du core ; il ne la rend pas inoffensive.
+
+### 2. Séparation : machine, base, administrateur, paquet
+
+- **Machine dédiée**, physique ou virtuelle, dans une zone que l'agent et le core joignent, et qui ne joint pas le bastion. Le cumul avec un core ou un agent sur la même machine est refusé en production (`CFG-P037`, section 15).
+- **Base propre** : PostgreSQL 16 local au coffre, par socket Unix et `peer`, avec la même séparation propriétaire / service que l'ADR-0011 (`ostena_vault_owner`, `ostena_vault_app`) et sa propre suite de migrations.
+- **Administrateur propre** : l'administration se fait sur le coffre, par `ostena vault …`, sous un compte système distinct de celui du service. Aucun rôle du core n'administre le coffre ; le core ne peut ni y déposer un secret, ni changer une destination, ni enrôler un agent.
+- **Crate `ostena-vault`, rôle du binaire unique**, sans dépendance vers `ostena-core` ni l'inverse. Les formats communs restent dans leurs crates (`ostena-grant`, `ostena-audit`, `ostena-crypto`). Le code n'est chargé que si le rôle `vault` est lancé ; son empreinte sur un agent est mesurée par `xtask footprint`.
+- **Paquet propre** `ostena-vault` (Debian 12), avec son compte de service, son unité systemd durcie et son bundle hors ligne.
+
+### 3. Identités et appairage
+
+**Le coffre a sa propre autorité**, créée à l'initialisation : ECDSA P-256, dont l'empreinte est affichée une fois et notée par l'administrateur du coffre. Elle signe le certificat serveur du coffre et les certificats clients du core et des agents **pour le coffre**. Elle est distincte de la racine et de la CA émettrice du core (ADR-0008) : un core compromis émet des certificats d'agent, il ne doit pas en émettre que le coffre accepte.
+
+**Le coffre ne fait qu'écouter.** Le schéma d'appairage envisagé d'abord faisait appeler le core par le coffre ; il contredit la règle de flux et il est abandonné.
+
+*Core.* (1) `ostena vault pair-token --role core` sur le coffre : jeton de 256 bits, usage unique, 15 min. (2) `ostena core vault pair --address … --fingerprint …` sur le core, jeton lu sur l'entrée standard : le core se connecte, n'accepte que l'autorité dont l'empreinte est donnée, prouve la possession de sa nouvelle clé, présente le jeton et les clés publiques de grant. (3) Le coffre affiche l'empreinte des clés de grant ; l'administrateur du coffre la compare à celle affichée par le core, puis valide. Rien n'est libérable avant.
+
+*Agent.* `ostena vault pair-token --role agent --group <uuid> --agent <uuid>` puis `ostena agent vault-enroll`. L'agent crée deux clés : une clé mTLS P-256 et une **clé d'enveloppe hybride** (P-256 + ML-KEM-768). Le coffre enregistre les deux avec l'identifiant de l'agent et son groupe. Pour une zone isolée, l'échange passe par le relais de la section 6, le jeton étant alors remplacé par un HMAC du jeton sur la demande, puisque le core voit passer le message.
+
+Règles communes, reprises de l'enrôlement de l'ADR-0008 : jeton consommé avant l'émission, brûlé au troisième échec, preuve de possession liée au canal, événement de sécurité sur un échec suspect, pas de PKCS#10. L'écouteur ne sert l'appairage que tant qu'un jeton est valide.
+
+- **Durée** : certificats clients de 90 jours, renouvelés avant terme par le canal existant, avec une nouvelle clé.
+- **Rotation des clés de grant** : le core annonce la nouvelle clé par son canal authentifié. Le coffre l'accepte et l'écrit dans son journal comme événement de sécurité. Exiger une validation humaine à chaque rotation n'apporterait rien contre un core compromis, qui détient déjà la clé active.
+- **Révocation** : `ostena vault peer revoke`, effet immédiat, connexions fermées. Révoquer un agent au core ne le révoque pas au coffre automatiquement si le core est injoignable ou compromis : la procédure d'incident demande **les deux** gestes ; le core transmet aussi ses révocations, que le coffre applique (une révocation ne fait que restreindre).
+
+### 4. Protocole
+
+TCP, TLS 1.3 au profil figé du tunnel (`SecP256r1MLKEM768`, AES-256-GCM, certificats P-256, ni reprise ni 0-RTT), certificat client exigé hors appairage. Messages JSON stricts préfixés de leur longueur, 16 Kio au plus, une requête et une réponse à la fois par connexion, comme le protocole d'enrôlement. Pas d'HTTP : aucun navigateur ni outil tiers ne parle au coffre. L'agent garde une connexion ouverte pour ne pas payer la poignée de main à chaque session. Le décodeur a sa cible de fuzz.
+
+### 5. Libération liée au grant
+
+**Fiche d'un secret**, écrite par l'administrateur du coffre : ressources (UUID du core) et compte, type, groupes de passerelles autorisés, et **destinations** : adresse ou nom, port, et preuve d'identité de la cible (clé hôte SSH, empreinte de certificat, ou nom sous PKI).
+
+**Demande de l'agent** : le grant signé (184 octets), l'identifiant de la session de connexion, le compte, un nonce, le tout signé par sa clé. L'agent la présente après avoir vérifié et consommé le grant chez lui et reçu les paramètres de session, comme aujourd'hui.
+
+Le coffre contrôle, dans cet ordre :
+
+1. certificat de l'agent connu et non révoqué (`VLT-E002`) ;
+2. signature et validité du grant, par `ostena-grant` et le jeu de clés appairé (`GRT-E…`) ;
+3. audience du grant égale au groupe **sous lequel le coffre a enrôlé** cet agent (`VLT-E003`) ;
+4. compte : `Binding::of(session de connexion, compte)` égal à la liaison du grant (`VLT-E004`). Le grant ne nomme pas le compte, mais il permet de vérifier celui qu'on présente (ADR-0004) ;
+5. secret existant pour (ressource, compte), et groupe parmi ses groupes autorisés (`VLT-E005`) ;
+6. plafonds (`VLT-E006`) : libérations par minute et par heure, par agent et au total ; un dépassement refuse et alerte ;
+7. **consommation du jti dans la base du coffre** (`VLT-E007`), dans la même transaction que `secret.released`, validée avant l'envoi.
+
+L'usage unique du coffre est indépendant de ceux de l'agent et du core : un core compromis ne peut pas « oublier » un jti pour le coffre. Un jti est gardé une heure après l'expiration du grant, comme sur l'agent. Une réponse perdue après l'étape 7 brûle le grant : l'utilisateur en redemande un.
+
+**La réponse porte le secret et ses destinations.** L'agent compare la destination épinglée de la session (ADR-0005) et l'identité de la cible à celles du coffre, et refuse s'il y a un écart (`VLT-E008`), avant d'employer le secret. Sans ce contrôle, un core compromis enverrait un agent honnête présenter le mot de passe à une machine de l'attaquant : en délégation RDP, elle le recevrait en clair.
+
+**Effacement.** Le secret est tenu dans un `Secret<…>`, jamais écrit sur le disque de l'agent ni mis en cache entre deux sessions. RDP et VNC l'effacent après l'authentification. **Une application web en `Basic` ou en en-tête le garde jusqu'à la fin de la session**, parce qu'il part avec chaque requête (ADR-0030) ; un formulaire l'efface après son envoi. Le cache de TGT de l'agent est indexé par la version du secret et vidé quand elle change.
+
+### 6. Enveloppe et relais des zones isolées
+
+Le secret voyage toujours dans une **enveloppe hybride** pour la clé de l'agent demandeur (`ostena-crypto`, PR 2), même sur le chemin direct ; les données associées lient l'agent, le jti, le secret, sa version et le nonce de la demande. Un seul format, un seul chemin de code à éprouver.
+
+- **Chemin direct**, par défaut : agent → coffre.
+- **Chemin relayé**, `[agent.vault] via = "core"` : un agent de zone isolée n'a de flux sortant que vers le core. Il lui remet la demande signée par le tunnel ; le core la porte au coffre sur sa propre connexion et rend l'enveloppe. Le core lit les métadonnées, qu'il connaît déjà, pas le secret. Il peut refuser de relayer ou retarder, pas lire, rejouer (jti, nonce) ni se substituer à l'agent (signature, clé d'enveloppe enregistrée par l'administrateur du coffre).
+
+La clé d'enveloppe n'est donc **jamais** acceptée depuis le core : c'est ce qui rend le relais aveugle.
+
+### 7. Clé maîtresse et descellement
+
+Trois niveaux : le **secret de descellement** (256 bits) ouvre les **clés maîtresses** versionnées ; une clé maîtresse enveloppe une **clé de données par version de secret**.
+
+- **Shamir 3 sur 5 par défaut.** `ostena vault init` tire le secret, l'emploie, affiche les cinq parts une fois, et l'oublie. Le partage est celui d'`ostena-crypto::sealed` (`vsss-rs`), aujourd'hui figé à 2 sur 3 pour la racine : il est rendu paramétrable sans changer le format de la racine.
+- **Démarrage scellé.** Après un redémarrage, le coffre écoute mais répond « scellé » (`VLT-E001`) à toute demande, jusqu'à ce que trois dépositaires saisissent leur part par `ostena vault unseal`, sur place ou chacun par sa session d'administration. Les parts ne passent jamais par la ligne de commande ni par le réseau du bastion. Les parts en attente sont effacées après 15 min.
+- **TPM 2.0 en option** (`[vault.unseal] tpm = true`) : le secret est aussi scellé par `systemd-creds --with-key=tpm2`, et le coffre redémarre seul. **Compromis** : qui démarre la machine d'origine obtient un coffre ouvert ; les cinq dépositaires ne gardent plus que la récupération. Et l'enveloppe du TPM n'est pas post-quantique. L'option est donc un affaiblissement : refusée en production sans dérogation justifiée et datée d'un an au plus (`CFG-P038`), journalisée à chaque démarrage. Shamir est toujours créé, même avec le TPM : une carte mère morte ne doit pas emporter les secrets.
+- **Module matériel PKCS#11** : reporté (plan M4).
+- **Mémoire** : clés dans `Secret<…>`, vidages mémoire et `ptrace` interdits par l'unité systemd, pas de swap (vérifié au démarrage). `ostena vault seal` referme aussitôt.
+
+**Rotation.** Une nouvelle clé maîtresse sert aux écritures suivantes ; une tâche ré-enveloppe les clés de données en fond, puis l'ancienne est détruite. Changer de dépositaires (`ostena vault rekey`, trois parts) remplace le secret de descellement sans toucher aux données.
+
+### 8. Format au repos
+
+```text
+secret  = version u8 ‖ suite u16 ‖ kid de la clé maîtresse (8) ‖ clé de données enveloppée ‖ AES-256-GCM(secret)
+ad      = "ostena/vault/secret/v1\0" ‖ identifiant du coffre ‖ identifiant du secret ‖ numéro de version ‖ type
+```
+
+La donnée associée interdit de déplacer un chiffré vers une autre fiche ou de restaurer une ancienne version sous un nouveau numéro. L'identifiant de suite est propre au chiffrement au repos : ceux de la PR 2 (`0x0001` pour l'enveloppe, `0x0101` pour la signature) ne sont pas réemployés, la PR 7 en réserve un nouveau dans la même liste. Une suite inconnue est refusée, une suite ancienne reste lisible jusqu'au rechiffrement. Le chiffrement au repos est symétrique (AES-256) : l'hybride ne sert que pour les échanges. **Destinations, groupes et comptes sont authentifiés avec le secret** (une étiquette sous une clé dérivée) : modifier une destination dans la base, sans la clé, rend la fiche inutilisable (`VLT-E009`).
+
+### 9. Journal du coffre
+
+- **Chaîne propre**, au format de l'ADR-0012 (`ostena-audit`), avec sa clé de signature et son identifiant. Têtes en ECDSA v1 pour M4 ; les têtes hybrides viendront pour les deux chaînes ensemble (M5).
+- La mécanique d'écriture en base est aujourd'hui dans `ostena-core` ; la PR 7 extrait ce qui est commun plutôt que de le recopier.
+- `secret.released` est **accordant** : pas d'écriture, pas de libération. Il porte jti, agent, groupe, secret, version, session et chemin (direct ou relayé), jamais le secret ni son empreinte.
+- **Rapprochement** : `ostena audit reconcile <export du core> <export du coffre>`, hors ligne, exige que chaque libération corresponde à un grant et à une session du core, et signale les libérations sans session, les sessions sans libération et les destinations différentes. C'est ce que voit un auditeur quand un des deux côtés ment.
+- L'export vers un SIEM par le coffre est reporté : en M4, export par fichier et têtes relevées par la procédure de l'audit.
+
+### 10. Types de secrets et coexistence
+
+| Type | Usage | Forme libérée |
+|---|---|---|
+| `password` | RDP, VNC, application web | le mot de passe |
+| `ssh-certificate` | SSH vers une cible qui fait confiance à la CA SSH du coffre | un certificat de 5 min |
+| `ssh-key` | SSH vers une cible qui ne connaît pas les certificats | **non retenu en M4** : la clé de l'agent (ADR-0010) reste pour ces cibles |
+
+**Bascule compte par compte.** Les paramètres de session disent d'où vient le secret (`local`, le défaut, ou `vault`). Déplacer un compte : le déposer au coffre, basculer sa source au core, vérifier une session, puis supprimer le fichier sur les agents. **Aucun repli** du coffre vers le fichier local : un repli automatique rendrait le coffre contournable en le rendant injoignable. Le core pouvant mentir sur la source, la protection vient de la **suppression** du fichier local ; `ostena agent status` liste ceux qui restent.
+
+### 11. Certificats SSH de 5 minutes
+
+L'agent crée une clé P-256 par session, en mémoire, et envoie la clé publique avec le grant. Le coffre rend un certificat d'utilisateur signé par **sa** CA SSH : principal = compte cible, validité de 5 min (moins 60 s au début pour les horloges), option critique `source-address` = adresses de l'agent inscrites au coffre, extensions limitées aux fonctions du grant, identifiant de clé = jti. Un certificat ne sert qu'à ouvrir la connexion : la session continue après son expiration.
+
+La cible n'a besoin que de `TrustedUserCAKeys` et, conseillé, d'`AuthorizedPrincipalsFile` : de la configuration, aucun agent. Cette CA est distincte de celle qui certifie les utilisateurs vers le bastion (ADR-0010). Le codec est celui d'`ostena_ssh::cert`, dont les bornes (extension unique admise) seront élargies pour ce seul type. Une clé volée sur un agent vaut 5 min, depuis ses adresses, pour un compte.
+
+### 12. Rotation des mots de passe
+
+**Le coffre joint lui-même les cibles** : contrôleurs de domaine en LDAPS, machines Linux en SSH. Passer par l'agent lui ferait connaître des mots de passe hors de toute session, ce que le critère 2 interdit. Le coffre applique `ostena-scope` (adresses déclarées, IP épinglée, plancher), et refuse les adresses du bastion par la règle d'infrastructure (`SCP-E016`). Conséquence : **une cible que le coffre ne peut pas joindre n'a pas de rotation automatique en M4** (zone isolée) ; sa fiche le dit.
+
+- **Active Directory** : *réinitialisation* de `unicodePwd` en LDAPS par un compte dédié, à qui l'on délègue ce seul droit sur les unités d'organisation concernées. Le changement par le compte lui-même est écarté : l'âge minimal du mot de passe peut l'interdire après chaque session. Profil TLS des annuaires (ADR-0009, option `CFG-P021` comprise). `ostena-ldap` ne sait aujourd'hui que lire : la PR 11 y ajoute la seule opération `modify`, sans l'exposer au core.
+- **Linux** : SSH avec un certificat de la section 11 pour un compte de rotation, et une commande unique et fixe autorisée par `sudo` ; le mot de passe passe par l'entrée standard. Les cibles SSH par certificat n'ont en général pas besoin de rotation.
+- **Génération** : 24 caractères au moins par défaut, alphabet et longueur réglables par politique, aléa d'`ostena-crypto`.
+
+**Quand.** Planifiée, à la demande, et **après la session** : quand la dernière session employant cette version est close. Le coffre n'appelant personne, c'est le core (ou l'agent) qui l'annonce. Cette annonce n'est pas une garantie : à défaut, la rotation a lieu à l'échéance maximale de la session libérée. On ne tourne pas sous une session active, sauf ordre explicite.
+
+**Machine à états**, chaque passage écrit et validé en base **avant** l'action suivante :
+
+```text
+stable(vN) ─ préparer ─> préparé(vN, vN+1 chiffré) ─ appliquer ─> appliqué ? ─ vérifier ─> stable(vN+1), vN archivé
+                               └── arrêt, erreur ou réponse perdue ──> réconcilier
+```
+
+- Le nouveau mot de passe est chiffré et validé en base avant de partir vers la cible : aucune panne ne peut le perdre.
+- **Réconcilier** : une tentative avec vN+1, puis une avec vN, sur le même serveur. L'un des deux marche : on conclut. Aucun : état `incident`, alerte, les deux versions gardées, plus aucune libération ni tentative automatique, pour ne pas verrouiller le compte.
+- Un seul travail par compte (verrou de ligne). Pendant la rotation, une libération attend 5 s au plus, puis échoue (`VLT-E010`).
+- **La dernière version valide n'est jamais supprimée** ; les anciennes sont détruites après une durée réglable (30 jours par défaut), utile après la restauration d'une cible.
+
+Un compte partagé par plusieurs ressources a **une** fiche. Un compte de service, employé par des tâches ou des services Windows, n'est pas tourné : le coffre ne connaît pas ces dépendances.
+
+### 13. Consultation d'un mot de passe (PR 19)
+
+Fonction distincte, désactivée par défaut, permise fiche par fiche **au coffre**. Elle exige une approbation (ADR-0039), un motif et une authentification récente. L'autorisation est un jeton signé d'un type distinct du grant de session, avec son propre domaine de signature : l'un ne peut servir pour l'autre.
+
+- **Par la ligne de commande** (défaut) : `ostena vault-checkout` crée une clé d'enveloppe éphémère sur le poste ; le core relaie sans lire.
+- **Dans le portail**, si la fiche l'admet : le mot de passe passe **en clair dans le core** le temps de l'affichage. Chiffrer jusqu'au navigateur ne protégerait de rien, puisque le core sert le code de la page. L'écran du coffre le dit à qui active l'option.
+
+Rotation obligatoire ensuite, au plus tard 1 h après l'affichage ; un compte sans rotation automatique ne peut pas être consulté sans l'accepter explicitement dans sa fiche.
+
+### 14. Indisponibilité, latence, sauvegarde
+
+- **Échec fermé.** Coffre injoignable, scellé ou en refus : la session qui en dépend ne s'ouvre pas, avec un code lisible. Les **sessions ouvertes continuent** et les comptes restés locaux ne sont pas touchés. Aucun cache de secours.
+- **Un seul coffre actif en M4**, avec une restauration documentée. Un second nœud est reporté : l'usage unique des jti exige une base commune. C'est une dépendance nouvelle pour l'ouverture des sessions, à dire à l'exploitant.
+- **Latence** : rien sur le chemin d'une session établie. Objectif à l'ouverture, à mesurer dans la PR 9 : 20 ms au p99 en réseau local sur une connexion déjà ouverte, 5 ms de plus par le relais, délai de 2 s avant échec. À comparer au budget de 5 s.
+- **Sauvegarde** (ADR-0043) : la base est chiffrée par construction, et inutile sans trois parts. **Restaurer une base ancienne** ramène d'anciens mots de passe et oublie des jti consommés : au premier descellement après une restauration, le coffre pose une barrière (tout grant émis avant est refusé, comme la réparation de l'anti-rejeu, ADR-0004) et réconcilie chaque compte avant de le libérer.
+
+### 15. Configuration et codes réservés
+
+- Coffre : `[vault]` (écoute explicite, base, `state_dir`), `[vault.unseal]`, `[vault.limits]`, `[vault.rotation]`, `[vault.scope]`. Agent : `[agent.vault]` (adresse, empreinte de l'autorité, `via`). Core : `[core.vault]`. Le coffre se déclare aussi dans `[[agent.infrastructure]]`.
+- `CFG-V028` : cohérence de ces sections. `CFG-P037` : coffre et autre rôle sur la même machine. `CFG-P038` : descellement par TPM sans dérogation valide.
+
+| Code | Signification |
+|---|---|
+| `VLT-E001` | coffre scellé |
+| `VLT-E002` | pair inconnu ou révoqué |
+| `VLT-E003` | groupe du grant différent de celui de l'agent |
+| `VLT-E004` | compte ou session différents de ceux du grant |
+| `VLT-E005` | aucun secret libérable pour ce compte et ce groupe |
+| `VLT-E006` | plafond de libérations atteint |
+| `VLT-E007` | grant déjà consommé au coffre |
+| `VLT-E008` | destination de la session différente de celle du secret |
+| `VLT-E009` | fiche ou chiffré altéré |
+| `VLT-E010` | compte en rotation ou en incident |
+| `VLT-E011` | jeton d'appairage refusé |
+| `VLT-E012` | coffre injoignable ou réponse invalide |
+
+L'utilisateur ne voit que « accès au secret impossible » et le code ; le détail va dans les deux journaux.
+
+### 16. Tests des critères de sortie
+
+| Critère du plan M4 | Preuve attendue |
+|---|---|
+| Ajout sans interruption | laboratoire : une session SSH et une session RDP restent ouvertes pendant l'installation, l'appairage et la bascule d'un compte |
+| Quatre refus | un test par refus (`VLT-E002`, `E003`, `E004`, `E007`), direct et relayé, avec vérification qu'aucun secret ne sort |
+| Aucune connexion vers le bastion | pare-feu du laboratoire en journalisation et blocage : zéro paquet initié |
+| Passerelle compromise | root sur l'agent, trois sessions ouvertes parmi dix comptes : recherche des secrets en mémoire et sur disque, demandes forgées ; seuls les trois sont exposables |
+| Core compromis | grant signé vers une machine d'attaque : `VLT-E008`, mot de passe jamais envoyé ; relais espionné : enveloppe illisible |
+| Rotation | arrêt brutal injecté à chaque transition, réponse perdue, cible injoignable : jamais de mot de passe perdu, jamais plus de deux essais |
+
+S'y ajoutent les tests de propriétés de la machine à états, la fuzz du protocole et des formats au repos, et la restauration.
+
+### 17. Découpage
+
+| PR | Reprend |
+|---|---|
+| 2 | enveloppe, signature hybride, identifiants de suite |
+| 7 | sections 2, 7, 8, 9 : crate, base, descellement, fiches, journal, CLI |
+| 8 | sections 3, 4 : appairage, protocole, révocation |
+| 9 | sections 5, 6, 10, 14 : libération, relais, destinations, bascule, mesures |
+| 10 | section 11 |
+| 11 | section 12 |
+| 19 | section 13 |
+| 20 | paquet, bundle, guide, ajout à un nœud en service ; `CFG-P037` |
+
+La PR 7 est grosse : la scinder en 7a (descellement, format, base) et 7b (journal, fiches, CLI). La PR 9 aussi : RDP et VNC d'abord, web ensuite.
+
+## Conséquences
+
+- Un agent volé ou compromis ne livre plus tous les secrets de son groupe, mais ceux dont il se sert. Tant que des fichiers locaux subsistent, ce gain n'existe pas pour ces comptes.
+- La compromission du core reste grave : elle ouvre des sessions. Elle ne donne plus de mot de passe, et laisse une trace dans un second journal qu'elle ne contrôle pas.
+- L'exploitant gagne une machine à tenir, cinq dépositaires, et une dépendance à l'ouverture des sessions. Après une coupure de courant, il faut trois personnes, ou accepter le compromis du TPM.
+- L'administrateur du coffre saisit les destinations une seconde fois. C'est voulu : les reprendre du core sans contrôle annulerait la protection de la section 5. Le core peut fournir une proposition, que l'administrateur valide.
+- Les certificats SSH demandent une ligne de configuration sur chaque cible ; les autres gardent la clé de l'agent.
+- CLAUDE.md et l'ADR-0009 ne changent pas ; `ostena-crypto::sealed` devient paramétrable, `ostena-ldap` gagne une écriture, `ostena_ssh::cert` un type de certificat, et la chaîne d'audit une couche commune.
+
+**Limites connues.**
+
+- Root sur le coffre descellé lit tout.
+- Un mot de passe sans rotation, une fois libéré à un agent compromis, reste connu de l'attaquant jusqu'à ce qu'on le change.
+- Un ticket Kerberos obtenu avec un secret survit à sa rotation jusqu'à son expiration (10 h au plus dans le cache de l'agent, ADR-0019). Active Directory peut aussi accepter l'ancien mot de passe en NTLM pendant un temps réglable après un changement.
+- Pas de rotation en zone isolée, pour les équipements réseau, les bases de données ni les comptes de service ; pas de haute disponibilité du coffre ; pas de module matériel.
+- Certificats mTLS classiques (P-256) : l'authentification n'est pas post-quantique, la confidentialité l'est (ADR-0009, risque accepté).
