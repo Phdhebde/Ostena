@@ -10,7 +10,8 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    TestDb, block_on, give, impatient, init, open, refused, scope, secret, typed, unseal, vault,
+    ROOT, TestDb, block_on, give, impatient, init, open, refused, scope, secret, typed, unseal,
+    vault,
 };
 use ostena_vault::vault::{Outcome, Purpose, Vault};
 
@@ -34,14 +35,20 @@ fn a_vault_starts_sealed_and_opens_with_three_shares() {
         };
         let first = vault(&db).await;
         assert_eq!(state(&first).await, "uninitialised");
-        refused(first.submit(UNSEAL, &secret("x")).await, "VLT-E017");
+        refused(first.submit(ROOT, UNSEAL, &secret("x")).await, "VLT-E017");
         let shares = init(&first).await;
         assert_eq!(shares.len(), 5);
         assert_eq!(state(&first).await, "sealed");
-        refused(first.create(scope("a"), &secret("pw")).await, "VLT-E001");
+        refused(
+            first.create(ROOT, scope("a"), &secret("pw")).await,
+            "VLT-E001",
+        );
         refused(first.list(None).await, "VLT-E001");
-        refused(first.check().await, "VLT-E001");
-        refused(first.submit(ROTATE, &secret(&shares[0])).await, "VLT-E001");
+        refused(first.check(ROOT).await, "VLT-E001");
+        refused(
+            first.submit(ROOT, ROTATE, &secret(&shares[0])).await,
+            "VLT-E001",
+        );
 
         // Two shares are not enough, and the same one twice is one.
         assert!(matches!(
@@ -51,19 +58,28 @@ fn a_vault_starts_sealed_and_opens_with_three_shares() {
                 needed: 3
             })
         ));
-        refused(first.submit(UNSEAL, &secret(&shares[1])).await, "VLT-E019");
-        refused(first.submit(UNSEAL, &secret("mistyped")).await, "VLT-E019");
+        refused(
+            first.submit(ROOT, UNSEAL, &secret(&shares[1])).await,
+            "VLT-E019",
+        );
+        refused(
+            first.submit(ROOT, UNSEAL, &secret("mistyped")).await,
+            "VLT-E019",
+        );
         assert_eq!(state(&first).await, "sealed");
         // The third one, after the mistakes.
         assert!(matches!(
-            first.submit(UNSEAL, &secret(&shares[4])).await,
+            first.submit(ROOT, UNSEAL, &secret(&shares[4])).await,
             Ok(Outcome::Unsealed)
         ));
-        let id = first.create(scope("a"), &secret("pw")).await.unwrap();
-        refused(first.submit(UNSEAL, &secret(&shares[0])).await, "VLT-E021");
+        let id = first.create(ROOT, scope("a"), &secret("pw")).await.unwrap();
+        refused(
+            first.submit(ROOT, UNSEAL, &secret(&shares[0])).await,
+            "VLT-E021",
+        );
 
         // Sealed again: nothing is readable; then by a restart too.
-        assert!(first.seal().await);
+        assert!(first.seal(ROOT).await);
         refused(first.show(id).await, "VLT-E001");
         drop(first);
         let second = vault(&db).await;
@@ -71,7 +87,7 @@ fn a_vault_starts_sealed_and_opens_with_three_shares() {
         refused(second.show(id).await, "VLT-E001");
         unseal(&second, &shares[2..]).await;
         assert_eq!(second.show(id).await.unwrap().sheet.scope, scope("a"));
-        assert_eq!(second.check().await.unwrap().versions, 1);
+        assert_eq!(second.check(ROOT).await.unwrap().versions, 1);
         db.drop_database().await;
     });
 }
@@ -118,12 +134,12 @@ fn incomplete_entries_are_erased() {
         );
         tokio::time::sleep(Duration::from_millis(600)).await;
         // By the maintenance alone: `cancel_entry` finds nothing left.
-        assert!(!vault.cancel_entry().await);
+        assert!(!vault.cancel_entry(ROOT).await);
         assert!(matches!(
-            vault.submit(UNSEAL, &secret(&shares[2])).await,
+            vault.submit(ROOT, UNSEAL, &secret(&shares[2])).await,
             Ok(Outcome::Waiting { given: 1, .. })
         ));
-        assert!(vault.cancel_entry().await);
+        assert!(vault.cancel_entry(ROOT).await);
         assert_eq!(state(&vault).await, "sealed");
         maintenance.abort();
         db.drop_database().await;
@@ -142,7 +158,7 @@ fn an_expired_share_does_not_count() {
         give(&vault, UNSEAL, &shares[..2]).await.unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(matches!(
-            vault.submit(UNSEAL, &secret(&shares[2])).await,
+            vault.submit(ROOT, UNSEAL, &secret(&shares[2])).await,
             Ok(Outcome::Waiting { given: 1, .. })
         ));
         db.drop_database().await;
@@ -156,18 +172,18 @@ fn initialising_twice_never_loses_a_vault_in_use() {
             return;
         };
         let vault = vault(&db).await;
-        refused(vault.init(5, 1, false).await, "VLT-E021");
-        refused(vault.init(2, 3, false).await, "VLT-E021");
+        refused(vault.init(ROOT, 5, 1, false).await, "VLT-E021");
+        refused(vault.init(ROOT, 2, 3, false).await, "VLT-E021");
         let lost = init(&vault).await;
-        refused(vault.init(5, 3, false).await, "VLT-E018");
+        refused(vault.init(ROOT, 5, 3, false).await, "VLT-E018");
         // The shares were lost before anyone used them: start again.
-        let (_, shares) = vault.init(5, 3, true).await.unwrap();
+        let (_, shares) = vault.init(ROOT, 5, 3, true).await.unwrap();
         let shares = typed(&shares);
         refused(give(&vault, UNSEAL, &lost[..3]).await, "VLT-E020");
         unseal(&vault, &shares).await;
-        refused(vault.init(5, 3, true).await, "VLT-E018");
-        vault.seal().await;
-        refused(vault.init(5, 3, true).await, "VLT-E018");
+        refused(vault.init(ROOT, 5, 3, true).await, "VLT-E018");
+        vault.seal(ROOT).await;
+        refused(vault.init(ROOT, 5, 3, true).await, "VLT-E018");
         unseal(&vault, &shares).await;
         db.drop_database().await;
     });
@@ -180,9 +196,12 @@ fn new_custodians_replace_the_former_ones_once_confirmed() {
             return;
         };
         let (first, old) = open(&db).await;
-        let id = first.create(scope("a"), &secret("pw")).await.unwrap();
+        let id = first.create(ROOT, scope("a"), &secret("pw")).await.unwrap();
         let before = first.status().await.unwrap().master_key;
-        refused(first.submit(CONFIRM, &secret(&old[0])).await, "VLT-E021");
+        refused(
+            first.submit(ROOT, CONFIRM, &secret(&old[0])).await,
+            "VLT-E021",
+        );
 
         let Ok(Outcome::NewShares(new)) = give(&first, REKEY, &old[..3]).await else {
             panic!("no new shares");
@@ -199,7 +218,10 @@ fn new_custodians_replace_the_former_ones_once_confirmed() {
         unseal(&second, &old).await;
 
         // No rotation meanwhile: the new sharing would miss the key.
-        refused(second.submit(ROTATE, &secret(&old[0])).await, "VLT-E021");
+        refused(
+            second.submit(ROOT, ROTATE, &secret(&old[0])).await,
+            "VLT-E021",
+        );
         // Former shares do not confirm; the entry fails, nothing changes.
         refused(give(&second, CONFIRM, &old[..2]).await, "VLT-E020");
         assert!(second.status().await.unwrap().rekey_pending);
@@ -219,7 +241,7 @@ fn new_custodians_replace_the_former_ones_once_confirmed() {
             give(&third, UNSEAL, &new[..2]).await,
             Ok(Outcome::Unsealed)
         ));
-        assert_eq!(third.check().await.unwrap().altered, 0);
+        assert_eq!(third.check(ROOT).await.unwrap().altered, 0);
         assert!(third.show(id).await.is_ok());
         db.drop_database().await;
     });
@@ -232,20 +254,20 @@ fn a_change_of_custodians_can_be_given_up() {
             return;
         };
         let (vault, old) = open(&db).await;
-        refused(vault.rekey_cancel().await, "VLT-E021");
+        refused(vault.rekey_cancel(ROOT).await, "VLT-E021");
         let Ok(Outcome::NewShares(new)) = give(&vault, REKEY, &old[..3]).await else {
             panic!("no new shares");
         };
         // One new share given, then the change is cancelled: neither the
         // sharing nor the entry survives.
         give(&vault, CONFIRM, &typed(&new)[..1]).await.unwrap();
-        vault.rekey_cancel().await.unwrap();
+        vault.rekey_cancel(ROOT).await.unwrap();
         assert_eq!(vault.status().await.unwrap().entry, None);
         refused(
-            vault.submit(CONFIRM, &secret(&typed(&new)[1])).await,
+            vault.submit(ROOT, CONFIRM, &secret(&typed(&new)[1])).await,
             "VLT-E021",
         );
-        vault.seal().await;
+        vault.seal(ROOT).await;
         unseal(&vault, &old).await;
         db.drop_database().await;
     });
@@ -259,15 +281,21 @@ fn shares_given_for_one_purpose_do_not_serve_another() {
         };
         let (vault, shares) = open(&db).await;
         give(&vault, ROTATE, &shares[..2]).await.unwrap();
-        refused(vault.submit(REKEY, &secret(&shares[2])).await, "VLT-E021");
+        refused(
+            vault.submit(ROOT, REKEY, &secret(&shares[2])).await,
+            "VLT-E021",
+        );
         // Nor the same purpose with other parameters.
-        assert!(vault.cancel_entry().await);
+        assert!(vault.cancel_entry(ROOT).await);
         give(&vault, REKEY, &shares[..2]).await.unwrap();
         let other = Purpose::Rekey {
             shares: 2,
             threshold: 2,
         };
-        refused(vault.submit(other, &secret(&shares[2])).await, "VLT-E021");
+        refused(
+            vault.submit(ROOT, other, &secret(&shares[2])).await,
+            "VLT-E021",
+        );
         db.drop_database().await;
     });
 }
@@ -284,10 +312,10 @@ fn a_killed_rewrapping_resumes() {
         let (first, shares) = open(&db).await;
         for i in 0..5 {
             let id = first
-                .create(scope(&format!("account-{i}")), &secret("one"))
+                .create(ROOT, scope(&format!("account-{i}")), &secret("one"))
                 .await
                 .unwrap();
-            first.add_version(id, &secret("two")).await.unwrap();
+            first.add_version(ROOT, id, &secret("two")).await.unwrap();
         }
         let old = first.status().await.unwrap().master_key;
         assert!(matches!(
@@ -306,14 +334,17 @@ fn a_killed_rewrapping_resumes() {
         let status = second.status().await.unwrap();
         assert_ne!(status.master_key, old);
         assert_eq!(status.retiring_keys, 1);
-        let checked = second.check().await.unwrap();
+        let checked = second.check(ROOT).await.unwrap();
         assert_eq!((checked.versions, checked.altered), (10, 0));
         // Writes go on meanwhile, under the new key.
-        second.add_version(one, &secret("three")).await.unwrap();
+        second
+            .add_version(ROOT, one, &secret("three"))
+            .await
+            .unwrap();
         second.rewrap_all().await.unwrap();
         let status = second.status().await.unwrap();
         assert_eq!(status.retiring_keys, 0);
-        let checked = second.check().await.unwrap();
+        let checked = second.check(ROOT).await.unwrap();
         assert_eq!((checked.versions, checked.altered), (11, 0));
         for summary in second.list(None).await.unwrap() {
             for v in second.show(summary.id).await.unwrap().versions {
@@ -326,7 +357,7 @@ fn a_killed_rewrapping_resumes() {
         drop(second);
         let third = vault(&db).await;
         unseal(&third, &shares).await;
-        assert_eq!(third.check().await.unwrap().versions, 11);
+        assert_eq!(third.check(ROOT).await.unwrap().versions, 11);
         db.drop_database().await;
     });
 }
@@ -340,7 +371,7 @@ fn a_rotation_finishes_in_the_background() {
         };
         let (vault, shares) = open(&db).await;
         let vault = std::sync::Arc::new(vault);
-        vault.create(scope("a"), &secret("pw")).await.unwrap();
+        vault.create(ROOT, scope("a"), &secret("pw")).await.unwrap();
         let maintenance = tokio::spawn({
             let vault = std::sync::Arc::clone(&vault);
             async move { vault.maintain().await }
@@ -353,7 +384,7 @@ fn a_rotation_finishes_in_the_background() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert_eq!(vault.status().await.unwrap().retiring_keys, 0);
-        assert_eq!(vault.check().await.unwrap().altered, 0);
+        assert_eq!(vault.check(ROOT).await.unwrap().altered, 0);
         maintenance.abort();
         db.drop_database().await;
     });
@@ -368,9 +399,9 @@ fn altered_master_keys_are_refused() {
             return;
         };
         let (vault, shares) = open(&db).await;
-        vault.create(scope("a"), &secret("pw")).await.unwrap();
+        vault.create(ROOT, scope("a"), &secret("pw")).await.unwrap();
         give(&vault, ROTATE, &shares[..3]).await.unwrap();
-        vault.seal().await;
+        vault.seal(ROOT).await;
         // Active and retiring exchanged: the key identifiers no longer
         // match what is sealed.
         db.execute(

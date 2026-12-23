@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{TestDb, block_on, open, refused, scope, secret};
+use common::{ROOT, TestDb, block_on, open, refused, scope, secret};
 use ostena_vault::Id;
 use ostena_vault::vault::{Purpose, Vault};
 
@@ -17,20 +17,29 @@ fn life_of_a_secret() {
             return;
         };
         let (vault, _) = open(&db).await;
-        let id = vault.create(scope("a"), &secret("one")).await.unwrap();
+        let id = vault
+            .create(ROOT, scope("a"), &secret("one"))
+            .await
+            .unwrap();
         // One sheet per account of a resource, even for one in common.
         let mut overlapping = scope("a");
         overlapping.resources = vec![Id::from_bytes([2; 16]), Id::from_bytes([9; 16])];
         refused(
-            vault.create(overlapping.clone(), &secret("x")).await,
+            vault.create(ROOT, overlapping.clone(), &secret("x")).await,
             "VLT-E023",
         );
-        vault.create(scope("b"), &secret("b")).await.unwrap();
+        vault.create(ROOT, scope("b"), &secret("b")).await.unwrap();
         for bad in [String::new(), "x".repeat(4097)] {
-            refused(vault.create(scope("c"), &secret(&bad)).await, "VLT-E021");
-            refused(vault.add_version(id, &secret(&bad)).await, "VLT-E021");
+            refused(
+                vault.create(ROOT, scope("c"), &secret(&bad)).await,
+                "VLT-E021",
+            );
+            refused(vault.add_version(ROOT, id, &secret(&bad)).await, "VLT-E021");
         }
-        assert_eq!(vault.add_version(id, &secret("two")).await.unwrap(), 2);
+        assert_eq!(
+            vault.add_version(ROOT, id, &secret("two")).await.unwrap(),
+            2
+        );
         let shown = vault.show(id).await.unwrap();
         assert_eq!(shown.sheet.current_version, 2);
         let numbers: Vec<i32> = shown.versions.iter().map(|v| v.version).collect();
@@ -39,16 +48,22 @@ fn life_of_a_secret() {
         assert_eq!(list.len(), 2);
         assert_eq!(vault.list(Some(list[0].id)).await.unwrap(), list[1..]);
 
-        vault.disable(id).await.unwrap();
-        refused(vault.disable(id).await, "VLT-E021");
-        refused(vault.add_version(id, &secret("three")).await, "VLT-E021");
+        vault.disable(ROOT, id).await.unwrap();
+        refused(vault.disable(ROOT, id).await, "VLT-E021");
+        refused(
+            vault.add_version(ROOT, id, &secret("three")).await,
+            "VLT-E021",
+        );
         assert!(vault.show(id).await.unwrap().sheet.disabled);
         // The account is free for another sheet.
-        vault.create(overlapping, &secret("x")).await.unwrap();
+        vault.create(ROOT, overlapping, &secret("x")).await.unwrap();
         let unknown = Id::from_bytes([7; 16]);
         refused(vault.show(unknown).await, "VLT-E022");
-        refused(vault.add_version(unknown, &secret("x")).await, "VLT-E022");
-        let checked = vault.check().await.unwrap();
+        refused(
+            vault.add_version(ROOT, unknown, &secret("x")).await,
+            "VLT-E022",
+        );
+        let checked = vault.check(ROOT).await.unwrap();
         assert_eq!(
             (checked.secrets, checked.versions, checked.altered),
             (3, 4, 0)
@@ -66,8 +81,11 @@ fn nothing_readable_reaches_the_database() {
         };
         let (vault, _) = open(&db).await;
         let canary = "canary-Zq81-secret";
-        let id = vault.create(scope("a"), &secret(canary)).await.unwrap();
-        vault.add_version(id, &secret(canary)).await.unwrap();
+        let id = vault
+            .create(ROOT, scope("a"), &secret(canary))
+            .await
+            .unwrap();
+        vault.add_version(ROOT, id, &secret(canary)).await.unwrap();
         db.execute(&format!(
             "DO $$ BEGIN
                IF EXISTS (SELECT FROM secret_version WHERE position('{canary}'::bytea IN sealed) > 0)
@@ -89,7 +107,7 @@ async fn altered_by(db: &TestDb, vault: &Vault, (a, b): (Id, Id), sql: &str) {
             .replace("$B", &format!("'{b}'")),
     )
     .await;
-    let checked = vault.check().await.unwrap();
+    let checked = vault.check(ROOT).await.unwrap();
     assert!(checked.altered >= 1, "not detected: {sql}");
     assert!(checked.first_altered.contains(&a), "{sql}");
     db.execute(
@@ -99,7 +117,11 @@ async fn altered_by(db: &TestDb, vault: &Vault, (a, b): (Id, Id), sql: &str) {
          INSERT INTO secret_account SELECT * FROM saved_a",
     )
     .await;
-    assert_eq!(vault.check().await.unwrap().altered, 0, "restored: {sql}");
+    assert_eq!(
+        vault.check(ROOT).await.unwrap().altered,
+        0,
+        "restored: {sql}"
+    );
 }
 
 #[test]
@@ -109,10 +131,10 @@ fn rows_altered_by_hand_are_refused() {
             return;
         };
         let (vault, _) = open(&db).await;
-        let a = vault.create(scope("a"), &secret("a1")).await.unwrap();
-        vault.add_version(a, &secret("a2")).await.unwrap();
-        let b = vault.create(scope("b"), &secret("b1")).await.unwrap();
-        vault.add_version(b, &secret("b2")).await.unwrap();
+        let a = vault.create(ROOT, scope("a"), &secret("a1")).await.unwrap();
+        vault.add_version(ROOT, a, &secret("a2")).await.unwrap();
+        let b = vault.create(ROOT, scope("b"), &secret("b1")).await.unwrap();
+        vault.add_version(ROOT, b, &secret("b2")).await.unwrap();
         for sql in [
             // A destination, the account, a group, redirected.
             "UPDATE secret SET sheet = replace(convert_from(sheet, 'UTF8'), 'srv1', 'evil')::bytea WHERE id = $A",
@@ -145,8 +167,8 @@ fn rows_altered_by_hand_are_refused() {
         db.execute("UPDATE secret SET sheet = sheet || ' '::bytea")
             .await;
         refused(vault.show(a).await, "VLT-E009");
-        refused(vault.add_version(a, &secret("a3")).await, "VLT-E009");
-        refused(vault.disable(a).await, "VLT-E009");
+        refused(vault.add_version(ROOT, a, &secret("a3")).await, "VLT-E009");
+        refused(vault.disable(ROOT, a).await, "VLT-E009");
         assert!(
             vault
                 .list(None)
@@ -168,8 +190,8 @@ fn an_altered_sheet_keeps_its_key() {
             return;
         };
         let (vault, shares) = open(&db).await;
-        let a = vault.create(scope("a"), &secret("a")).await.unwrap();
-        vault.create(scope("b"), &secret("b")).await.unwrap();
+        let a = vault.create(ROOT, scope("a"), &secret("a")).await.unwrap();
+        vault.create(ROOT, scope("b"), &secret("b")).await.unwrap();
         db.execute(&format!(
             "UPDATE secret SET sheet = sheet || ' '::bytea WHERE id = '{a}'"
         ))
@@ -180,14 +202,14 @@ fn an_altered_sheet_keeps_its_key() {
         vault.rewrap_all().await.unwrap();
         let status = vault.status().await.unwrap();
         assert_eq!(status.retiring_keys, 1);
-        assert_eq!(vault.check().await.unwrap().first_altered, [a]);
+        assert_eq!(vault.check(ROOT).await.unwrap().first_altered, [a]);
         db.execute(&format!(
             "UPDATE secret SET sheet = substring(sheet FOR length(sheet) - 1) WHERE id = '{a}'"
         ))
         .await;
         vault.rewrap_all().await.unwrap();
         assert_eq!(vault.status().await.unwrap().retiring_keys, 0);
-        assert_eq!(vault.check().await.unwrap().altered, 0);
+        assert_eq!(vault.check(ROOT).await.unwrap().altered, 0);
         db.drop_database().await;
     });
 }
@@ -201,11 +223,16 @@ fn concurrent_versions() {
         };
         let (vault, _) = open(&db).await;
         let vault = std::sync::Arc::new(vault);
-        let id = vault.create(scope("a"), &secret("one")).await.unwrap();
+        let id = vault
+            .create(ROOT, scope("a"), &secret("one"))
+            .await
+            .unwrap();
         let tasks: Vec<_> = (0..8)
             .map(|_| {
                 let vault = std::sync::Arc::clone(&vault);
-                tokio::spawn(async move { vault.add_version(id, &secret("x")).await.unwrap() })
+                tokio::spawn(
+                    async move { vault.add_version(ROOT, id, &secret("x")).await.unwrap() },
+                )
             })
             .collect();
         let mut numbers = Vec::new();
@@ -214,7 +241,7 @@ fn concurrent_versions() {
         }
         numbers.sort_unstable();
         assert_eq!(numbers, (2..=9).collect::<Vec<u32>>());
-        assert_eq!(vault.check().await.unwrap().altered, 0);
+        assert_eq!(vault.check(ROOT).await.unwrap().altered, 0);
         db.drop_database().await;
     });
 }

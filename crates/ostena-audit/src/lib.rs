@@ -12,11 +12,13 @@
 //! - [`verify`] — the streaming verifier, its findings and its report;
 //! - [`epoch`] — the epochs of a chain and the link of their exports;
 //! - [`timestamp`] — the RFC 3161 time-stamps of the heads, as records;
+//! - [`store`] — the checks shared by the databases that keep a chain;
 //! - [`siem`] — OCSF events in RFC 5424 messages, framed as RFC 5425 says.
 //!
 //! This crate has no I/O of its own besides [`std::io::Read`] and
-//! [`std::io::Write`], and no database: the core writes records and heads
-//! to PostgreSQL and uses the same verifier on its own segments.
+//! [`std::io::Write`], and no database: the core and the vault (ADR-0038)
+//! each write a chain of their own to PostgreSQL, and use the same verifier
+//! on its segments.
 
 #![forbid(unsafe_code)]
 
@@ -28,6 +30,7 @@ pub mod head;
 mod ids;
 pub mod record;
 pub mod siem;
+pub mod store;
 pub mod timestamp;
 pub mod transcripts;
 pub mod verify;

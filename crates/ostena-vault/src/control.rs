@@ -25,6 +25,7 @@ use zeroize::Zeroizing;
 
 use crate::error::VaultError;
 use crate::id::Id;
+use crate::journal::export::Position;
 use crate::sheet::Scope;
 use crate::vault::Purpose;
 
@@ -90,6 +91,25 @@ pub enum Request {
     },
     /// Check every sheet and every version.
     SecretCheck {},
+    /// Last head and public key of the journal.
+    JournalStatus {},
+    /// Record an export of the journal and say what it holds.
+    JournalExport {
+        /// Only what follows this head.
+        from_head: Option<u64>,
+    },
+    /// One page of that export.
+    JournalPage {
+        /// Last item of the page before.
+        after: Position,
+        /// End of the export.
+        through: Position,
+    },
+    /// Accept a break of the journal.
+    JournalAcknowledge {
+        /// First record in cause.
+        first_seq: u64,
+    },
 }
 
 /// An answer: a JSON value, and shares to show once (one per line).

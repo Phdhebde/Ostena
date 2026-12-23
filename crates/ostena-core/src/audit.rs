@@ -45,10 +45,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ostena_audit::event::Appended as Encoded;
+use ostena_audit::store::{Breaks, Segment, acknowledges, stored_head, stored_tip};
 use ostena_audit::{
     ActorKind, ChainId, ChainTip, Digest, Event, EventKind, ExportWriter, Head, Kid, Options,
-    Outcome, Record, Report, TrustedKeys, UnsignedHead, Value, Verifier, field, record_hash,
-    unix_now_ms,
+    Outcome, Record, Report, TrustedKeys, UnsignedHead, Value, Verifier, field, unix_now_ms,
 };
 use ostena_common::config::CoreAuditConfig;
 use ostena_crypto::p256::{SigningKey, VerifyingKey};
@@ -96,10 +96,6 @@ pub(crate) fn u64_of(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
-fn digest(bytes: &[u8]) -> Option<Digest> {
-    bytes.try_into().ok()
-}
-
 #[expect(
     clippy::needless_pass_by_value,
     reason = "used as map_err(write_error)"
@@ -131,24 +127,9 @@ async fn read_tip(conn: &mut PgConnection) -> Result<Option<ChainTip>, CoreError
     else {
         return Ok(None);
     };
-    let record = Record::decode(&row.body).map_err(|e| {
-        chain_error(format!(
-            "dernier enregistrement (n° {}) illisible : {e}",
-            row.seq
-        ))
-    })?;
-    let hash = record_hash(&row.body);
-    if record.seq != u64_of(row.seq) || digest(&row.hash) != Some(hash) {
-        return Err(chain_error(format!(
-            "dernier enregistrement (n° {}) incohérent avec son contenu",
-            row.seq
-        )));
-    }
-    Ok(Some(ChainTip {
-        chain_id: record.chain_id,
-        seq: record.seq,
-        hash,
-    }))
+    stored_tip(u64_of(row.seq), &row.body, &row.hash)
+        .map(Some)
+        .map_err(chain_error)
 }
 
 async fn insert(
@@ -681,15 +662,9 @@ pub(crate) async fn read_last_head(conn: &mut PgConnection) -> Result<Option<Hea
     let Some(row) = row else {
         return Ok(None);
     };
-    let head = Head::decode(&row.body)
-        .map_err(|e| chain_error(format!("tête n° {} illisible : {e}", row.head_no)))?;
-    if head.head_no() != u64_of(row.head_no) || head.record_seq() != u64_of(row.record_seq) {
-        return Err(chain_error(format!(
-            "tête n° {} incohérente avec ses colonnes",
-            row.head_no
-        )));
-    }
-    Ok(Some(head))
+    stored_head(u64_of(row.head_no), u64_of(row.record_seq), &row.body)
+        .map(Some)
+        .map_err(chain_error)
 }
 
 /// The public key announced for `kid` by an `audit.signing_started`
@@ -723,32 +698,6 @@ async fn announced_key(
         }
     }
     Ok(None)
-}
-
-/// The tip seen by a segment check.
-#[derive(Debug, Clone, Copy)]
-struct Tip {
-    chain_id: ChainId,
-    seq: u64,
-    hash: Digest,
-}
-
-/// Where a segment check found problems.
-#[derive(Debug, Default)]
-struct Breaks {
-    first: Option<u64>,
-    last: Option<u64>,
-    messages: Vec<String>,
-}
-
-impl Breaks {
-    fn add(&mut self, seq: u64, message: impl fmt::Display) {
-        self.first = Some(self.first.map_or(seq, |f| f.min(seq)));
-        self.last = Some(self.last.map_or(seq, |l| l.max(seq)));
-        if self.messages.len() < 5 {
-            self.messages.push(message.to_string());
-        }
-    }
 }
 
 /// Signs the heads of the chain (ADR-0012).
@@ -1016,7 +965,7 @@ impl HeadSigner {
         &self,
         conn: &mut PgConnection,
         anchor: Option<&Head>,
-    ) -> Result<Option<Tip>, CoreError> {
+    ) -> Result<Option<ChainTip>, CoreError> {
         let mut keys = TrustedKeys::new();
         keys.insert(self.key.verifying_key())
             .map_err(|e| chain_error(e.to_string()))?;
@@ -1027,19 +976,20 @@ impl HeadSigner {
             keys.insert(previous)
                 .map_err(|e| chain_error(e.to_string()))?;
         }
-        let mut verifier = Verifier::new(keys, Options::default());
-        let mut breaks = Breaks::default();
-        let mut tip = None;
-        let mut after = 0;
-        if let Some(head) = anchor {
-            after = head.record_seq();
-            tip = Some(Tip {
-                chain_id: head.chain_id(),
-                seq: head.record_seq(),
-                hash: head.record_hash(),
-            });
-            check_anchor(conn, head, &mut verifier, &mut breaks).await?;
-        }
+        let mut after = anchor.map_or(0, Head::record_seq);
+        let mut segment = match anchor {
+            None => Segment::new(keys, None),
+            Some(head) => {
+                let covered = sqlx::query!(
+                    "SELECT body, hash FROM audit_record WHERE seq = $1",
+                    i64_of(head.record_seq()),
+                )
+                .fetch_optional(&mut *conn)
+                .await?;
+                let row = covered.as_ref().map(|r| (&r.body[..], &r.hash[..]));
+                Segment::new(keys, Some((head, row)))
+            }
+        };
         let own = self.recorder.own_after(after);
         let mut own = own.into_iter().peekable();
         loop {
@@ -1055,20 +1005,9 @@ impl HeadSigner {
             }
             for row in page {
                 let seq = u64_of(row.seq);
-                let hash = record_hash(&row.body);
-                if digest(&row.hash) != Some(hash) {
-                    breaks.add(
-                        seq,
-                        format!(
-                            "colonne hash de l'enregistrement n° {seq} différente de son contenu"
-                        ),
-                    );
-                }
-                if let Err(finding) = verifier.push_record(&row.body) {
-                    breaks.add(seq, finding);
-                }
+                let hash = segment.record(seq, &row.body, &row.hash);
                 while let Some(mine) = own.next_if(|a| a.seq < seq) {
-                    breaks.add(
+                    segment.add_break(
                         mine.seq,
                         format!("enregistrement n° {} écrit par le core absent", mine.seq),
                     );
@@ -1076,31 +1015,21 @@ impl HeadSigner {
                 if let Some(mine) = own.next_if(|a| a.seq == seq)
                     && mine.hash != hash
                 {
-                    breaks.add(
+                    segment.add_break(
                         seq,
                         format!("enregistrement n° {seq} différent de celui écrit par le core"),
                     );
                 }
-                let chain_id = match tip {
-                    Some(t) => t.chain_id,
-                    None => Record::decode(&row.body)
-                        .map_or(ChainId::from_bytes([0; 16]), |r| r.chain_id),
-                };
-                tip = Some(Tip {
-                    chain_id,
-                    seq,
-                    hash,
-                });
                 after = seq;
             }
         }
         for mine in own {
-            breaks.add(
+            segment.add_break(
                 mine.seq,
                 format!("enregistrement n° {} écrit par le core absent", mine.seq),
             );
         }
-        drop(verifier.finish(None));
+        let (tip, breaks) = segment.finish();
         settle(conn, &breaks).await?;
         Ok(tip)
     }
@@ -1211,14 +1140,11 @@ pub struct EpochClosed {
 /// Accepts a segment without break, or whose breaks an administrator
 /// acknowledged; refuses it otherwise.
 async fn settle(conn: &mut PgConnection, breaks: &Breaks) -> Result<(), CoreError> {
-    let (Some(first), Some(last)) = (breaks.first, breaks.last) else {
+    let Some((first, last)) = breaks.range() else {
         return Ok(());
     };
     if !acknowledged(conn, first, last).await? {
-        return Err(chain_error(format!(
-            "enregistrements n° {first} à {last} : {}",
-            breaks.messages.join(" ; ")
-        )));
+        return Err(chain_error(breaks.to_string()));
     }
     tracing::warn!(
         event = "audit.break_accepted",
@@ -1226,46 +1152,6 @@ async fn settle(conn: &mut PgConnection, breaks: &Breaks) -> Result<(), CoreErro
         last_seq = last,
         "rupture de la chaîne d'audit reconnue par un administrateur : signature reprise"
     );
-    Ok(())
-}
-
-/// Checks the anchor of a segment: its signature, and the record it covers,
-/// which must still be there with the same hash.
-async fn check_anchor(
-    conn: &mut PgConnection,
-    head: &Head,
-    verifier: &mut Verifier,
-    breaks: &mut Breaks,
-) -> Result<(), CoreError> {
-    if let Err(finding) = verifier.anchor(head) {
-        breaks.add(head.record_seq(), finding);
-    }
-    let covered = sqlx::query!(
-        "SELECT body, hash FROM audit_record WHERE seq = $1",
-        i64_of(head.record_seq()),
-    )
-    .fetch_optional(&mut *conn)
-    .await?;
-    let problem = match covered {
-        None => Some("est absent"),
-        Some(row)
-            if record_hash(&row.body) != head.record_hash()
-                || digest(&row.hash) != Some(head.record_hash()) =>
-        {
-            Some("ne lui correspond plus")
-        }
-        Some(_) => None,
-    };
-    if let Some(problem) = problem {
-        breaks.add(
-            head.record_seq(),
-            format!(
-                "l'enregistrement n° {} couvert par la tête n° {} {problem}",
-                head.record_seq(),
-                head.head_no()
-            ),
-        );
-    }
     Ok(())
 }
 
@@ -1279,16 +1165,7 @@ async fn acknowledged(conn: &mut PgConnection, first: u64, last: u64) -> Result<
     )
     .fetch_optional(&mut *conn)
     .await?;
-    let Some(row) = row else {
-        return Ok(false);
-    };
-    let Ok(record) = Record::decode(&row.body) else {
-        return Ok(false);
-    };
-    Ok(match record.field(field::FIRST_SEQ) {
-        Some(Value::U64(from)) => u64_of(row.seq) > last && *from <= first,
-        _ => false,
-    })
+    Ok(row.is_some_and(|r| acknowledges(u64_of(r.seq), &r.body, (first, last))))
 }
 
 /// Records that an administrator acknowledged a break of the chain from

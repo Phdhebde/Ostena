@@ -13,30 +13,11 @@ use tokio::sync::Semaphore;
 use crate::control::{Answer, Listener, Request};
 use crate::db::{self, Role};
 use crate::error::VaultError;
+use crate::journal::Actor;
 use crate::vault::{Options, Outcome, Vault, hex};
 
 /// Commands served at once.
 const MAX_CALLERS: usize = 8;
-
-/// Refuses the production mode while the vault has no sealed journal:
-/// nothing would prove what its administrators did. Removed with the change
-/// that brings the journal.
-///
-/// # Errors
-///
-/// [`VaultError::NoJournal`].
-pub fn require_journal(mode: Mode) -> Result<(), VaultError> {
-    match mode {
-        Mode::Production => Err(VaultError::NoJournal),
-        Mode::Development => {
-            tracing::warn!(
-                event = "vault.no_journal",
-                "coffre sans journal scellé : développement seulement, aucun secret réel"
-            );
-            Ok(())
-        }
-    }
-}
 
 /// The swap areas of `/proc/swaps`: a page that holds a key could be
 /// written there.
@@ -70,15 +51,14 @@ fn check_swap(mode: Mode) -> Result<(), VaultError> {
 ///
 /// # Errors
 ///
-/// [`VaultError`]: production mode, swap, database, roles, another service
-/// running, socket.
+/// [`VaultError`]: swap, database, roles, another service running, socket,
+/// start that cannot be recorded in the journal.
 pub async fn run(
     config: &VaultConfig,
     mode: Mode,
     ready: impl FnOnce(),
     stop: impl Future<Output = ()>,
 ) -> Result<(), VaultError> {
-    require_journal(mode)?;
     check_swap(mode)?;
     let pool = db::connect(&config.database, mode, Role::App).await?;
     db::require_up_to_date(&pool).await?;
@@ -86,6 +66,7 @@ pub async fn run(
     let held = db::hold(&pool).await?;
     let listener = Listener::bind(&config.control_socket)?;
     let vault = Arc::new(Vault::new(pool.clone(), Options::default()));
+    vault.start().await?;
     let status = vault.status().await?;
     tracing::info!(
         event = "vault.started",
@@ -104,7 +85,7 @@ pub async fn run(
     let _ = server.await;
     maintenance.abort();
     let _ = maintenance.await;
-    vault.seal().await;
+    vault.stop().await;
     drop(held);
     pool.close().await;
     tracing::info!(event = "vault.stopped", "coffre arrêté");
@@ -172,14 +153,15 @@ fn lines(shares: &[ostena_common::secret::SecretString]) -> SecretBytes {
     SecretBytes::from(out)
 }
 
-/// Runs one command of caller `uid`. What changes something is logged; the
-/// sealed journal will record it.
+/// Runs one command of caller `uid`. What changes something is recorded in
+/// the sealed journal by [`Vault`], and logged here.
 async fn handle(
     vault: &Vault,
     uid: u32,
     request: Request,
     secret: &SecretBytes,
 ) -> Result<Answer, VaultError> {
+    let by = Actor::Admin(uid);
     match request {
         Request::Status {} => value(&vault.status().await?),
         Request::Init {
@@ -187,7 +169,7 @@ async fn handle(
             threshold,
             restart,
         } => {
-            let (id, parts) = vault.init(shares, threshold, restart).await?;
+            let (id, parts) = vault.init(by, shares, threshold, restart).await?;
             tracing::info!(event = "vault.initialised", uid, vault = %id, shares, threshold);
             Ok(Answer {
                 value: json!({ "vault": id }),
@@ -196,40 +178,40 @@ async fn handle(
         }
         Request::Share { purpose } => share(vault, uid, purpose, secret).await,
         Request::CancelEntry {} => {
-            let erased = vault.cancel_entry().await;
+            let erased = vault.cancel_entry(by).await;
             tracing::info!(event = "vault.entry_cancelled", uid, erased);
             Ok(Answer::new(json!({ "erased": erased })))
         }
         Request::Seal {} => {
-            let was_open = vault.seal().await;
+            let was_open = vault.seal(by).await;
             tracing::info!(event = "vault.sealed", uid, was_open);
             Ok(Answer::new(json!({ "was_open": was_open })))
         }
         Request::RekeyCancel {} => {
-            vault.rekey_cancel().await?;
+            vault.rekey_cancel(by).await?;
             tracing::info!(event = "vault.rekey_cancelled", uid);
             Ok(Answer::new(json!({})))
         }
         Request::SecretCreate { scope } => {
             let account = scope.account.clone();
-            let id = vault.create(scope, secret).await?;
+            let id = vault.create(by, scope, secret).await?;
             tracing::info!(event = "vault.record_created", uid, record = %id, %account);
             Ok(Answer::new(json!({ "id": id })))
         }
         Request::SecretVersion { id } => {
-            let version = vault.add_version(id, secret).await?;
+            let version = vault.add_version(by, id, secret).await?;
             tracing::info!(event = "vault.version_added", uid, record = %id, version);
             Ok(Answer::new(json!({ "version": version })))
         }
         Request::SecretDisable { id } => {
-            vault.disable(id).await?;
+            vault.disable(by, id).await?;
             tracing::info!(event = "vault.record_disabled", uid, record = %id);
             Ok(Answer::new(json!({})))
         }
         Request::SecretShow { id } => value(&vault.show(id).await?),
         Request::SecretList { after } => value(&vault.list(after).await?),
         Request::SecretCheck {} => {
-            let checked = vault.check().await?;
+            let checked = vault.check(by).await?;
             tracing::info!(
                 event = "vault.checked",
                 uid,
@@ -238,6 +220,28 @@ async fn handle(
                 altered = checked.altered
             );
             value(&checked)
+        }
+        Request::JournalStatus {} => value(&vault.journal_status().await?),
+        Request::JournalExport { from_head } => {
+            let start = vault.export_start(by, from_head).await?;
+            tracing::info!(
+                event = "vault.journal_exported",
+                uid,
+                first_seq = start.first_seq,
+                last_seq = start.through.seq
+            );
+            value(&start)
+        }
+        Request::JournalPage { after, through } => value(&vault.export_page(after, through).await?),
+        Request::JournalAcknowledge { first_seq } => {
+            let signed = vault.acknowledge_break(by, first_seq).await?;
+            tracing::warn!(
+                event = "vault.journal_break_acknowledged",
+                uid,
+                first_seq,
+                signed
+            );
+            Ok(Answer::new(json!({ "signed": signed })))
         }
     }
 }
@@ -250,51 +254,44 @@ async fn share(
 ) -> Result<Answer, VaultError> {
     let name = purpose.name();
     let answer = |result: &str| Answer::new(json!({ "result": result }));
-    Ok(match vault.submit(purpose, secret).await? {
-        Outcome::Waiting { given, needed } => {
-            tracing::info!(
-                event = "vault.share_given",
-                uid,
-                purpose = name,
-                given,
-                needed
-            );
-            Answer::new(json!({ "result": "waiting", "given": given, "needed": needed }))
-        }
-        Outcome::Unsealed => {
-            tracing::info!(event = "vault.unsealed", uid);
-            answer("unsealed")
-        }
-        Outcome::NewShares(parts) => {
-            tracing::info!(event = "vault.rekey_started", uid, shares = parts.len());
-            Answer {
-                value: json!({ "result": "new-shares" }),
-                secret: lines(&parts),
+    Ok(
+        match vault.submit(Actor::Admin(uid), purpose, secret).await? {
+            Outcome::Waiting { given, needed } => {
+                tracing::info!(
+                    event = "vault.share_given",
+                    uid,
+                    purpose = name,
+                    given,
+                    needed
+                );
+                Answer::new(json!({ "result": "waiting", "given": given, "needed": needed }))
             }
-        }
-        Outcome::Rekeyed => {
-            tracing::info!(event = "vault.rekeyed", uid);
-            answer("rekeyed")
-        }
-        Outcome::Rotated(kid) => {
-            tracing::info!(event = "vault.master_rotated", uid, kid = %hex(kid));
-            Answer::new(json!({ "result": "rotated", "master_key": hex(kid) }))
-        }
-    })
+            Outcome::Unsealed => {
+                tracing::info!(event = "vault.unsealed", uid);
+                answer("unsealed")
+            }
+            Outcome::NewShares(parts) => {
+                tracing::info!(event = "vault.rekey_started", uid, shares = parts.len());
+                Answer {
+                    value: json!({ "result": "new-shares" }),
+                    secret: lines(&parts),
+                }
+            }
+            Outcome::Rekeyed => {
+                tracing::info!(event = "vault.rekeyed", uid);
+                answer("rekeyed")
+            }
+            Outcome::Rotated(kid) => {
+                tracing::info!(event = "vault.master_rotated", uid, kid = %hex(kid));
+                Answer::new(json!({ "result": "rotated", "master_key": hex(kid) }))
+            }
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn production_is_refused_without_a_journal() {
-        assert_eq!(
-            require_journal(Mode::Production).unwrap_err().code(),
-            "VLT-E024"
-        );
-        assert!(require_journal(Mode::Development).is_ok());
-    }
 
     #[test]
     fn swap_areas_are_listed() {

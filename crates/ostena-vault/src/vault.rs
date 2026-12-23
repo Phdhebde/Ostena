@@ -17,10 +17,17 @@
 //!
 //! **Locks.** `entry` before `keys`, always. An operation on the secrets
 //! holds `keys` for reading until its transaction ends: a rotation, which
-//! writes it, never lets one finish under a key it is about to retire.
+//! writes it, never lets one finish under a key it is about to retire. The
+//! lock of the journal is the last one, taken once the transaction is
+//! open.
+//!
+//! **Journal.** Every act is recorded ([`crate::journal`]) in the
+//! transaction that does it. A new [`Vault`] does nothing before
+//! [`Vault::start`].
 
 use std::time::Duration;
 
+use ostena_audit::{EventKind, Outcome as Ended, field};
 use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_crypto::sealed::{RootSecret, SealError, Share, Sharing};
 use ostena_crypto::vault::{Kid, MasterKey};
@@ -31,23 +38,31 @@ use tokio::time::Instant;
 use crate::db::Pool;
 use crate::error::VaultError;
 use crate::id::Id;
+use crate::journal::{Actor, HEARTBEAT, Journal, Signer, done, event};
 
 /// Shares made by default.
 pub const DEFAULT_SHARES: u8 = 5;
 /// Shares needed by default.
 pub const DEFAULT_THRESHOLD: u8 = 3;
 
+/// Time given to the database to record that the vault is sealed.
+const LAST_RECORD_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Settings of the engine that are not in the configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
     /// Life of an incomplete entry of shares, from its first share.
     pub share_ttl: Duration,
+    /// Longest interval between two signed heads of the journal, while the
+    /// vault is open.
+    pub heartbeat: Duration,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
             share_ttl: Duration::from_mins(15),
+            heartbeat: HEARTBEAT,
         }
     }
 }
@@ -81,6 +96,16 @@ impl Purpose {
             Self::RotateKey {} => "rotation de la clé maîtresse",
         }
     }
+
+    /// Name of the entry in the journal.
+    fn code(self) -> &'static str {
+        match self {
+            Self::Unseal {} => "unseal",
+            Self::Rekey { .. } => "rekey",
+            Self::RekeyConfirm {} => "rekey-confirm",
+            Self::RotateKey {} => "rotate",
+        }
+    }
 }
 
 /// Result of [`Vault::submit`].
@@ -112,11 +137,28 @@ struct Entry {
     deadline: Instant,
 }
 
+impl Entry {
+    /// The record of its erasure.
+    fn record(&self, by: Actor, reason: &str) -> ostena_audit::Event {
+        done(EventKind::VaultEntryErased, by)
+            .text(field::PURPOSE, self.purpose.code())
+            .u64(field::SHARES_GIVEN, self.shares.len() as u64)
+            .text(field::REASON, reason)
+    }
+}
+
 /// The keys of an unsealed vault.
 pub(crate) struct Keyring {
     pub(crate) vault: [u8; 16],
     pub(crate) active: MasterKey,
     retiring: Vec<MasterKey>,
+    /// Signs the heads of the journal.
+    signer: Option<Signer>,
+}
+
+/// The signer of an open vault; none when it is sealed.
+pub(crate) fn signer(keys: Option<&Keyring>) -> Option<&Signer> {
+    keys?.signer.as_ref()
 }
 
 impl Keyring {
@@ -163,6 +205,7 @@ pub struct Vault {
     pub(crate) keys: RwLock<Option<Keyring>>,
     /// Wakes [`Vault::maintain`]: new deadline, or data keys to rewrap.
     pub(crate) wake: Notify,
+    pub(crate) journal: Journal,
 }
 
 pub(crate) fn hex(kid: Kid) -> String {
@@ -195,6 +238,12 @@ fn sharing(shares: i64, threshold: i64) -> Result<Sharing, VaultError> {
                  parts au plus"
             ))
         })
+}
+
+fn with_sharing(record: ostena_audit::Event, sharing: Sharing) -> ostena_audit::Event {
+    record
+        .u64(field::SHARES, sharing.shares() as u64)
+        .u64(field::THRESHOLD, sharing.threshold() as u64)
 }
 
 fn texts(shares: &[Share]) -> Vec<SecretString> {
@@ -267,6 +316,7 @@ fn open_keys(
             vault,
             active,
             retiring,
+            signer: None,
         }),
         (None, Some(_)) if retiring.is_empty() => Err(VaultError::WrongShares),
         (_, Some(kid)) => Err(VaultError::Altered(format!("clé maîtresse {}", hex(kid)))),
@@ -283,7 +333,23 @@ impl Vault {
             entry: Mutex::new(None),
             keys: RwLock::new(None),
             wake: Notify::new(),
+            journal: Journal::new(options.heartbeat),
         }
+    }
+
+    /// Records the start of the service, before anything else; begins the
+    /// journal of a new installation.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Journal`], [`VaultError::JournalBroken`]: the service
+    /// must not run. [`VaultError::Database`].
+    pub async fn start(&self) -> Result<(), VaultError> {
+        let schema = crate::db::MIGRATOR.iter().map(|m| m.version).max();
+        let started = done(EventKind::VaultStarted, Actor::Service)
+            .text(field::VERSION, ostena_common::VERSION)
+            .u64(field::SCHEMA_VERSION, schema.map_or(0, i64::unsigned_abs));
+        self.journal.start(&self.pool, started).await
     }
 
     async fn vault_id(&self) -> Result<Id, VaultError> {
@@ -305,6 +371,7 @@ impl Vault {
     /// sharing, [`VaultError::Database`].
     pub async fn init(
         &self,
+        by: Actor,
         shares: u8,
         threshold: u8,
         restart: bool,
@@ -353,7 +420,11 @@ impl Vault {
         }
         let set = insert_set(&mut tx, "current", sharing).await?;
         insert_active_key(&mut tx, set, key.kid(), &sealed).await?;
-        tx.commit().await?;
+        let record = with_sharing(done(EventKind::VaultInitialised, by), sharing)
+            .uuid(field::VAULT_ID, id.to_bytes())
+            .bytes(field::KID, key.kid())
+            .bool(field::RESTART, created == 0);
+        self.journal.commit(tx, None, vec![record]).await?;
         *entry = None;
         Ok((id, texts(&parts)))
     }
@@ -371,7 +442,8 @@ impl Vault {
     }
 
     /// Takes one share for `purpose`; with the last one needed, does it.
-    /// Shares that open nothing are all erased.
+    /// Shares that open nothing are all erased. A share refused is recorded
+    /// too, never with its content.
     ///
     /// # Errors
     ///
@@ -380,13 +452,44 @@ impl Vault {
     /// is in progress or the state does not allow `purpose`.
     pub async fn submit(
         &self,
+        by: Actor,
         purpose: Purpose,
         text: &SecretBytes,
     ) -> Result<Outcome, VaultError> {
         let mut entry = self.entry.lock().await;
-        if entry.as_ref().is_some_and(|e| e.deadline <= Instant::now()) {
-            *entry = None;
-        }
+        self.expire_entry(&mut entry).await;
+        let result = self.take_share(&mut entry, by, purpose, text).await;
+        let record = match &result {
+            Ok(Outcome::Waiting { given, .. }) => {
+                done(EventKind::VaultShareGiven, by).u64(field::SHARES_GIVEN, *given as u64)
+            }
+            Err(e @ (VaultError::Share(_) | VaultError::WrongShares)) => {
+                event(EventKind::VaultShareRefused, by, Ended::Refused).text(field::CODE, e.code())
+            }
+            Err(e @ VaultError::Altered(_)) => {
+                event(EventKind::VaultShareRefused, by, Ended::Failure).text(field::CODE, e.code())
+            }
+            _ => return result,
+        };
+        self.note(record.text(field::PURPOSE, purpose.code())).await;
+        result
+    }
+
+    /// Records a protective act that changes nothing in the database.
+    async fn note(&self, record: ostena_audit::Event) {
+        let keys = self.keys.read().await;
+        self.journal
+            .note(&self.pool, signer(keys.as_ref()), record)
+            .await;
+    }
+
+    async fn take_share(
+        &self,
+        entry: &mut Option<Entry>,
+        by: Actor,
+        purpose: Purpose,
+        text: &SecretBytes,
+    ) -> Result<Outcome, VaultError> {
         let vault = self.vault_id().await?;
         self.check_purpose(purpose).await?;
         let state = match purpose {
@@ -433,12 +536,13 @@ impl Vault {
             RootSecret::combine_shared(complete.sharing, &complete.shares).map_err(share_error)?;
         drop(complete);
         match purpose {
-            Purpose::Unseal {} => self.unseal(set, &secret, vault).await,
+            Purpose::Unseal {} => self.unseal(by, set, &secret, vault).await,
             Purpose::Rekey { shares, threshold } => {
-                self.rekey(set, &secret, vault, shares, threshold).await
+                let sharing = self::sharing(shares.into(), threshold.into())?;
+                self.rekey(by, set, &secret, vault, sharing).await
             }
-            Purpose::RekeyConfirm {} => self.confirm(set, &secret, vault).await,
-            Purpose::RotateKey {} => self.rotate(set, &secret, vault).await,
+            Purpose::RekeyConfirm {} => self.confirm(by, set, &secret, vault).await,
+            Purpose::RotateKey {} => self.rotate(by, set, &secret, vault).await,
         }
     }
 
@@ -466,6 +570,7 @@ impl Vault {
 
     async fn unseal(
         &self,
+        by: Actor,
         set: i64,
         secret: &RootSecret,
         vault: Id,
@@ -473,11 +578,23 @@ impl Vault {
         let mut keys = self.keys.write().await;
         let mut tx = self.pool.begin().await?;
         let sealed = sealed_keys(&mut tx, set).await?;
-        let opened = open_keys(&sealed, secret, vault.to_bytes())?;
+        let mut opened = open_keys(&sealed, secret, vault.to_bytes())?;
+        // Drawn once, by the very first unsealing.
+        let signer = match Signer::load(&mut tx, &opened).await? {
+            Some(signer) => signer,
+            None => Signer::create(&mut tx, &opened).await?,
+        };
         sqlx::query!("UPDATE vault SET first_unsealed_at = now() WHERE first_unsealed_at IS NULL")
             .execute(&mut *tx)
             .await?;
-        tx.commit().await?;
+        let records = vec![
+            done(EventKind::VaultUnsealed, by)
+                .uuid(field::VAULT_ID, vault.to_bytes())
+                .bytes(field::KID, opened.active.kid()),
+            signer.announce(self.journal.heartbeat()),
+        ];
+        self.journal.commit(tx, Some(&signer), records).await?;
+        opened.signer = Some(signer);
         *keys = Some(opened);
         // A rewrapping interrupted by the last stop goes on.
         self.wake.notify_one();
@@ -486,13 +603,13 @@ impl Vault {
 
     async fn rekey(
         &self,
+        by: Actor,
         set: i64,
         secret: &RootSecret,
         vault: Id,
-        shares: u8,
-        threshold: u8,
+        sharing: Sharing,
     ) -> Result<Outcome, VaultError> {
-        let sharing = sharing(shares.into(), threshold.into())?;
+        let keys = self.keys.read().await;
         let mut tx = self.pool.begin().await?;
         let sealed = sealed_keys(&mut tx, set).await?;
         // Tells wrong shares from an altered key.
@@ -506,16 +623,21 @@ impl Vault {
             let resealed = MasterKey::reseal(&key.sealed, secret, &new, vault.to_bytes())?;
             insert_sealed(&mut tx, next, key.kid, &resealed).await?;
         }
-        tx.commit().await?;
+        let record = with_sharing(done(EventKind::VaultRekeyStarted, by), sharing);
+        self.journal
+            .commit(tx, signer(keys.as_ref()), vec![record])
+            .await?;
         Ok(Outcome::NewShares(texts(&parts)))
     }
 
     async fn confirm(
         &self,
+        by: Actor,
         set: i64,
         secret: &RootSecret,
         vault: Id,
     ) -> Result<Outcome, VaultError> {
+        let keys = self.keys.read().await;
         let mut tx = self.pool.begin().await?;
         let sealed = sealed_keys(&mut tx, set).await?;
         open_keys(&sealed, secret, vault.to_bytes())?;
@@ -525,12 +647,16 @@ impl Vault {
         sqlx::query!("UPDATE unseal_set SET state = 'current' WHERE id = $1", set)
             .execute(&mut *tx)
             .await?;
-        tx.commit().await?;
+        let record = done(EventKind::VaultRekeyConfirmed, by);
+        self.journal
+            .commit(tx, signer(keys.as_ref()), vec![record])
+            .await?;
         Ok(Outcome::Rekeyed)
     }
 
     async fn rotate(
         &self,
+        by: Actor,
         set: i64,
         secret: &RootSecret,
         vault: Id,
@@ -550,18 +676,29 @@ impl Vault {
             .execute(&mut *tx)
             .await?;
         insert_active_key(&mut tx, set, kid, &sealed).await?;
-        if let Err(e) = tx.commit().await {
-            // Committed or not: unknown. Sealing is the safe answer, the
-            // next unsealing reads what the database says.
-            *keys = None;
-            return Err(e.into());
+        Signer::rewrap(&mut tx, &former, &key).await?;
+        let record = done(EventKind::VaultMasterRotated, by).bytes(field::KID, kid);
+        if let Err(e) = self
+            .journal
+            .commit(tx, signer(keys.as_ref()), vec![record])
+            .await
+        {
+            if matches!(e, VaultError::Database(_)) {
+                // Committed or not: unknown. Sealing is the safe answer,
+                // the next unsealing reads what the database says.
+                self.close(&mut keys, Actor::Service, EventKind::VaultSealed)
+                    .await;
+            }
+            return Err(e);
         }
+        let signer = keys.take().and_then(|k| k.signer);
         let mut retiring = former.retiring;
         retiring.push(former.active);
         *keys = Some(Keyring {
             vault: vault.to_bytes(),
             active: key,
             retiring,
+            signer,
         });
         self.wake.notify_one();
         Ok(Outcome::Rotated(kid))
@@ -573,10 +710,12 @@ impl Vault {
     /// # Errors
     ///
     /// [`VaultError::Invalid`] if there is none.
-    pub async fn rekey_cancel(&self) -> Result<(), VaultError> {
+    pub async fn rekey_cancel(&self, by: Actor) -> Result<(), VaultError> {
         let mut entry = self.entry.lock().await;
+        let keys = self.keys.read().await;
+        let mut tx = self.pool.begin().await?;
         let deleted = sqlx::query!("DELETE FROM unseal_set WHERE state = 'pending'")
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?
             .rows_affected();
         if entry
@@ -590,19 +729,77 @@ impl Vault {
                 "aucun changement de dépositaires en attente".into(),
             ));
         }
-        Ok(())
+        self.journal
+            .commit_protective(
+                tx,
+                signer(keys.as_ref()),
+                done(EventKind::VaultRekeyCancelled, by),
+            )
+            .await
     }
 
     /// Erases the shares given so far. Whether there were any.
-    pub async fn cancel_entry(&self) -> bool {
-        self.entry.lock().await.take().is_some()
+    pub async fn cancel_entry(&self, by: Actor) -> bool {
+        let mut entry = self.entry.lock().await;
+        let Some(erased) = entry.take() else {
+            return false;
+        };
+        self.note(erased.record(by, "annulation")).await;
+        true
     }
 
     /// Erases the keys from memory, and the shares given so far. Waits for
     /// the operations in progress. Whether the vault was open.
-    pub async fn seal(&self) -> bool {
+    pub async fn seal(&self, by: Actor) -> bool {
+        self.erase(by, EventKind::VaultSealed).await
+    }
+
+    /// Seals for good: the service ends. As [`Vault::seal`], recorded as
+    /// the stop of the service.
+    pub async fn stop(&self) {
+        self.erase(Actor::Service, EventKind::VaultStopped).await;
+    }
+
+    async fn erase(&self, by: Actor, kind: EventKind) -> bool {
         self.entry.lock().await.take();
-        self.keys.write().await.take().is_some()
+        let mut keys = self.keys.write().await;
+        self.close(&mut keys, by, kind).await
+    }
+
+    /// Erases `keys`, then records it under a last head: the journal, even
+    /// stuck, never delays the erasure of the master keys.
+    async fn close(&self, keys: &mut Option<Keyring>, by: Actor, kind: EventKind) -> bool {
+        let open = keys.take();
+        let was_open = open.is_some();
+        let signer = open.and_then(|k| k.signer);
+        let record = done(kind, by).bool(field::WAS_OPEN, was_open);
+        let noted = self.journal.note(&self.pool, signer.as_ref(), record);
+        if tokio::time::timeout(LAST_RECORD_TIMEOUT, noted)
+            .await
+            .is_err()
+        {
+            tracing::error!(
+                event = "vault.journal_failed",
+                audited = kind.name(),
+                "coffre refermé sans enregistrement : la base ne répond pas"
+            );
+        }
+        was_open
+    }
+
+    /// Accepts, as an administrator, a break of the journal from `first_seq`
+    /// on. Whether a head could be signed over it; a sealed vault signs at
+    /// its unsealing.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Journal`], [`VaultError::JournalBroken`] if nothing can
+    /// be written after the last record, [`VaultError::Database`].
+    pub async fn acknowledge_break(&self, by: Actor, first_seq: u64) -> Result<bool, VaultError> {
+        let keys = self.keys.read().await;
+        self.journal
+            .acknowledge(&self.pool, signer(keys.as_ref()), by, first_seq)
+            .await
     }
 
     /// The state shown to the operator.
@@ -656,6 +853,10 @@ impl Vault {
     /// Erases an entry of shares past its deadline.
     pub(crate) async fn expire(&self) {
         let mut entry = self.entry.lock().await;
+        self.expire_entry(&mut entry).await;
+    }
+
+    async fn expire_entry(&self, entry: &mut Option<Entry>) {
         if let Some(e) = entry.take_if(|e| e.deadline <= Instant::now()) {
             tracing::warn!(
                 event = "vault.shares_expired",
@@ -663,6 +864,7 @@ impl Vault {
                 given = e.shares.len(),
                 "saisie de parts incomplète effacée"
             );
+            self.note(e.record(Actor::Service, "délai dépassé")).await;
         }
     }
 
@@ -673,24 +875,42 @@ impl Vault {
         }
     }
 
+    /// Signs the head that the heartbeat asks for. Returns when the next one
+    /// is due, `None` for a sealed vault.
+    async fn beat(&self) -> Result<Option<Duration>, VaultError> {
+        let keys = self.keys.read().await;
+        match signer(keys.as_ref()) {
+            None => Ok(None),
+            Some(signer) => self.journal.beat(&self.pool, signer).await.map(Some),
+        }
+    }
+
     /// Runs until dropped: erases the entries of shares past their
-    /// deadline, and rewraps the data keys after a rotation or an
-    /// unsealing. A failure of the database is tried again every minute.
+    /// deadline, rewraps the data keys after a rotation or an unsealing, and
+    /// signs the heads of the heartbeat. A failure of the database is tried
+    /// again every minute.
     pub async fn maintain(&self) {
         const RETRY: Duration = Duration::from_mins(1);
         // One failure that lasts is logged once.
         let mut last = None;
         loop {
             self.expire().await;
-            let failed = self.rewrap_all().await.err();
+            let (next_beat, failed) = match self.rewrap_all().await {
+                Ok(()) => self
+                    .beat()
+                    .await
+                    .map_or_else(|e| (None, Some(e)), |n| (n, None)),
+                Err(e) => (None, Some(e)),
+            };
             let code = failed.as_ref().map(VaultError::code);
             if let Some(e) = failed.as_ref().filter(|_| last != code) {
-                tracing::error!(event = "vault.rewrap_failed", code, "{e}");
+                tracing::error!(event = "vault.maintenance_failed", code, "{e}");
             }
             last = code;
+            let beat = next_beat.map(|d| Instant::now() + d);
             let deadline = self.entry.lock().await.as_ref().map(|e| e.deadline);
             let retry = failed.map(|_| Instant::now() + RETRY);
-            match deadline.into_iter().chain(retry).min() {
+            match deadline.into_iter().chain(retry).chain(beat).min() {
                 Some(at) => {
                     let _ = tokio::time::timeout_at(at, self.wake.notified()).await;
                 }

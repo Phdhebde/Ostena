@@ -8,6 +8,7 @@
 #![allow(
     clippy::print_stderr,
     clippy::unwrap_used,
+    clippy::panic,
     clippy::missing_panics_doc,
     reason = "test helpers"
 )]
@@ -30,6 +31,39 @@ pub struct TestDb {
     /// Production with the socket (peer), development over TCP.
     pub mode: Mode,
     admin: VaultDatabaseConfig,
+}
+
+/// A lock on the journal: an act is done, its record waits.
+#[derive(Debug)]
+pub struct JournalLock {
+    pool: db::Pool,
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+}
+
+impl JournalLock {
+    /// Waits, 20 s at most, for a record to be waiting.
+    pub async fn wait_for_a_record(&self) {
+        for _ in 0..2000 {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks
+                  WHERE relation = 'audit_record'::regclass AND NOT granted",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+            if waiting > 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("no record is waiting");
+    }
+
+    /// Lets the records go on.
+    pub async fn release(self) {
+        self.tx.rollback().await.unwrap();
+        self.pool.close().await;
+    }
 }
 
 fn var(name: &str) -> Option<String> {
@@ -120,6 +154,29 @@ impl TestDb {
             .await
             .unwrap();
         pool.close().await;
+    }
+
+    /// A number read in the database, `sql` run as the owner of the schema.
+    pub async fn number(&self, sql: &str) -> i64 {
+        let pool = self.owner_pool().await;
+        let n = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        n
+    }
+
+    /// Makes every new record of the journal wait, until
+    /// [`JournalLock::release`].
+    pub async fn lock_journal(&self) -> JournalLock {
+        let pool = self.owner_pool().await;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("LOCK TABLE audit_record IN SHARE MODE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        JournalLock { pool, tx }
     }
 
     /// Drops this database, and only this one.

@@ -5,7 +5,7 @@ use ostena_crypto::CryptoError;
 /// Why an operation of the vault is refused or fails. Codes are stable:
 /// never renumber or reuse one. `VLT-E002` to `VLT-E008` and `VLT-E010` to
 /// `VLT-E012` belong to the network protocol and to the rotation, not here
-/// yet.
+/// yet; `VLT-E024` refused the production mode before the journal existed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum VaultError {
     /// The vault is sealed.
@@ -53,13 +53,6 @@ pub enum VaultError {
     /// Another sheet already covers an account of a resource.
     #[error("[VLT-E023] une autre fiche couvre déjà ce compte sur une de ces ressources")]
     Duplicate,
-    /// The production mode needs the sealed journal of the vault.
-    #[error(
-        "[VLT-E024] mode production refusé : le journal scellé du coffre n'existe pas encore \
-         dans cette version, aucun acte n'y laisserait de preuve ; n'utilisez ce coffre qu'en \
-         mode development, sans secret réel"
-    )]
-    NoJournal,
     /// The control socket.
     #[error("[VLT-E025] canal de commande du coffre : {0}")]
     Control(String),
@@ -69,6 +62,14 @@ pub enum VaultError {
     /// A cryptographic operation failed (random generator, library).
     #[error("[VLT-E027] échec cryptographique : {0}")]
     Crypto(CryptoError),
+    /// An act is not done, because its record cannot be written.
+    #[error("[VLT-E028] acte refusé, son enregistrement au journal du coffre a échoué : {0}")]
+    Journal(String),
+    /// The journal in the database is not the one the vault wrote.
+    #[error(
+        "[VLT-E029] journal du coffre rompu : {0} ; voir docs/exploitation/coffre-fort.md, « Journal rompu »"
+    )]
+    JournalBroken(String),
 }
 
 impl VaultError {
@@ -88,10 +89,11 @@ impl VaultError {
             Self::Invalid(_) => "VLT-E021",
             Self::NotFound(_) => "VLT-E022",
             Self::Duplicate => "VLT-E023",
-            Self::NoJournal => "VLT-E024",
             Self::Control(_) => "VLT-E025",
             Self::Startup(_) => "VLT-E026",
             Self::Crypto(_) => "VLT-E027",
+            Self::Journal(_) => "VLT-E028",
+            Self::JournalBroken(_) => "VLT-E029",
         }
     }
 }
@@ -130,10 +132,11 @@ mod tests {
             VaultError::Invalid("x".into()),
             VaultError::NotFound("x".into()),
             VaultError::Duplicate,
-            VaultError::NoJournal,
             VaultError::Control("x".into()),
             VaultError::Startup("x".into()),
             VaultError::Crypto(CryptoError::Random),
+            VaultError::Journal("x".into()),
+            VaultError::JournalBroken("x".into()),
         ];
         let codes: std::collections::BTreeSet<_> = samples.iter().map(VaultError::code).collect();
         assert_eq!(codes.len(), samples.len());
