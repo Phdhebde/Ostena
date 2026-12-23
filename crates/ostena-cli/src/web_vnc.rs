@@ -12,8 +12,8 @@
 //!   quotas, idle delay (the inputs of the browser are the activity), its
 //!   maximum length and the deadlines from the core, the stop of the agent.
 //!   The core cuts the browser stream of a revoked login session itself.
-//! - The clipboard follows the functions of the grant (none yet in the
-//!   rights model: refused, `vnc.clipboard_refused`).
+//! - The clipboard follows the functions of the grant (without one:
+//!   refused, `vnc.clipboard_refused`).
 //! - Every session is recorded (ADR-0029, section 10,
 //!   [`crate::vnc_recording`]): the recording stream is opened before the
 //!   target is joined; a recording refused or lost ends the session

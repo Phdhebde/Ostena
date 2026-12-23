@@ -2284,3 +2284,214 @@ fn the_limit_on_files_is_signed_and_checked_again() {
         f.db.drop_database().await;
     });
 }
+
+/// The functions of a desktop: signed for what each door serves, kept when
+/// the session opens. A file only crosses on a drive of a native client.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one journey")]
+fn the_functions_of_a_desktop_are_those_its_door_serves() {
+    use ostena_common::api::portal::{
+        Protocol as AccessProtocol, RdpMode, ResourceRdp, ResourceVnc, VncCredentials, VncSecurity,
+    };
+    use ostena_common::api::web::{AccessChannel, Desktop};
+    use ostena_core::inventory::{
+        Admin, NewRule, NewTarget, RdpSettings, RuleEffect, RuleSubject, RuleTarget, VncSettings,
+    };
+
+    block_on(async {
+        let Some(f) = fixture("the_functions_of_a_desktop_are_those_its_door_serves").await else {
+            return;
+        };
+        let rdp = RdpSettings::of(&ResourceRdp {
+            port: 3389,
+            target_name: Some("win-lab01.corp.example".into()),
+            certificate_sha256: Some("ab".repeat(32)),
+            mode: RdpMode::RestrictedAdmin,
+        })
+        .unwrap();
+        let vnc = VncSettings::of(&ResourceVnc {
+            port: 5901,
+            security: VncSecurity::Vencrypt,
+            target_name: Some("kvm-lab01.corp.example".into()),
+            certificate_sha256: Some("cd".repeat(32)),
+            legacy: vec![],
+            credentials: VncCredentials::Password,
+        })
+        .unwrap();
+        inventory::add_resource_by(
+            &f.pool,
+            Admin::Database,
+            &NewTarget {
+                name: "desk-lab01",
+                host: "10.20.0.9",
+                port: 22,
+                group: "lab",
+                ssh_host_key: None,
+                rdp: Some(&rdp),
+                web: None,
+                vnc: Some(&vnc),
+            },
+        )
+        .await
+        .unwrap();
+        // Two pinned certificates, two fields.
+        let record = last_record(&f.pool, "resource.created").await;
+        for (name, byte) in [
+            (ostena_audit::field::CERTIFICATE_SHA256, 0xab),
+            (ostena_audit::field::VNC_CERTIFICATE_SHA256, 0xcd),
+        ] {
+            assert_eq!(
+                record.field(name),
+                Some(&ostena_audit::Value::Bytes(vec![byte; 32])),
+                "{name}"
+            );
+        }
+        inventory::add_account(&f.pool, "desk-lab01", "adm")
+            .await
+            .unwrap();
+        let rule = |effect, valid_until| {
+            let pool = &f.pool;
+            async move {
+                inventory::create_rule(
+                    pool,
+                    &NewRule {
+                        subject: RuleSubject::User("alice"),
+                        target: RuleTarget::Account {
+                            resource: "desk-lab01",
+                            account: "adm",
+                        },
+                        protocols: vec![ostena_policy::Protocol::Rdp, ostena_policy::Protocol::Vnc],
+                        effect,
+                        valid_until,
+                        schedule: None,
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let allow = |functions: &[&str], limit| {
+            rule(
+                RuleEffect::Allow {
+                    functions: Functions::parse(functions).unwrap(),
+                    max_session_secs: 1800,
+                    max_file_mib: limit,
+                },
+                Some(now() + 86_400),
+            )
+        };
+        let grant = |protocol, channel| {
+            let f = &f;
+            async move {
+                let desktop = (protocol == AccessProtocol::Rdp && channel == AccessChannel::Web)
+                    .then_some(Desktop {
+                        width: 1280,
+                        height: 720,
+                    });
+                access::web_grant(
+                    &f.pool,
+                    &f.policies,
+                    &f.authority,
+                    &access::WebRequest {
+                        subject: f.user,
+                        login_session: f.login,
+                        account: "adm".into(),
+                        resource: "desk-lab01".into(),
+                        protocol,
+                        desktop,
+                        channel,
+                        client_address: "192.0.2.7:443".into(),
+                    },
+                    |_| Some(AGENT),
+                    now(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let doors = [
+            (AccessProtocol::Rdp, AccessChannel::Web),
+            (AccessProtocol::Rdp, AccessChannel::RdpDirect),
+            (AccessProtocol::Vnc, AccessChannel::Web),
+            (AccessProtocol::Vnc, AccessChannel::VncNative),
+        ];
+        let clipboard = Rights::CLIPBOARD_TO_TARGET.with(Rights::CLIPBOARD_FROM_TARGET);
+        let files = Rights::FILE_UPLOAD.with(Rights::FILE_DOWNLOAD);
+        let drive = Rights::DRIVE_REDIRECTION;
+
+        // By default, none; files without a drive or a drive without files,
+        // none either.
+        for functions in [&[][..], &["transfer"], &["drive-redirection"]] {
+            let id = allow(functions, None).await;
+            for (protocol, channel) in doors {
+                let rights = grant(protocol, channel).await.content.claims.rights;
+                assert_eq!(
+                    rights,
+                    Rights::NONE,
+                    "{functions:?} {protocol:?} {channel:?}"
+                );
+            }
+            inventory::revoke_rule(&f.pool, id).await.unwrap();
+        }
+        // One way of each.
+        let id = allow(
+            &["clipboard-from-target", "drive-redirection", "download"],
+            None,
+        )
+        .await;
+        for ((protocol, channel), more) in doors.into_iter().zip([
+            Rights::NONE,
+            drive.with(Rights::FILE_DOWNLOAD),
+            Rights::NONE,
+            Rights::NONE,
+        ]) {
+            assert_eq!(
+                grant(protocol, channel).await.content.claims.rights,
+                Rights::CLIPBOARD_FROM_TARGET.with(more),
+                "{protocol:?} {channel:?}"
+            );
+        }
+        inventory::revoke_rule(&f.pool, id).await.unwrap();
+
+        // Everything, with a limit: only where files cross.
+        allow(&["clipboard", "drive-redirection", "transfer"], mib(10)).await;
+        for ((protocol, channel), (rights, limit)) in doors.into_iter().zip([
+            (clipboard, None),
+            (clipboard.with(drive).with(files), mib(10)),
+            (clipboard, None),
+            (clipboard, None),
+        ]) {
+            let claims = grant(protocol, channel).await.content.claims;
+            assert_eq!(
+                (claims.rights, claims.max_file_mib),
+                (rights, limit),
+                "{protocol:?} {channel:?}"
+            );
+        }
+        let issued = grant(AccessProtocol::Rdp, AccessChannel::RdpDirect).await;
+        let record = last_record(&f.pool, "access.native_granted").await;
+        assert_eq!(
+            record.field(ostena_audit::field::FUNCTIONS),
+            Some(&ostena_audit::Value::Text(
+                "transfer,clipboard-to-target,clipboard-from-target,drive-redirection".into()
+            ))
+        );
+        assert!(f.open(&issued.grant).await.is_ok());
+
+        // The clipboard refused meanwhile: the grant no longer opens, the
+        // next one goes without.
+        let issued = grant(AccessProtocol::Rdp, AccessChannel::RdpDirect).await;
+        rule(
+            RuleEffect::DenyFunctions(Functions::parse(&["clipboard"]).unwrap()),
+            None,
+        )
+        .await;
+        assert_eq!(
+            f.open(&issued.grant).await.unwrap_err().code,
+            access::FUNCTIONS_REDUCED
+        );
+        let issued = grant(AccessProtocol::Rdp, AccessChannel::RdpDirect).await;
+        assert_eq!(issued.content.claims.rights, drive.with(files));
+        f.db.drop_database().await;
+    });
+}

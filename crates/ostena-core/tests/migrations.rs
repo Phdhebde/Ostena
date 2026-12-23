@@ -452,3 +452,80 @@ fn reverting_the_file_limit_revokes_what_it_limited() {
         db.drop_database().await;
     });
 }
+
+/// Migration 33: schema 32 grants no function to a desktop; they are taken
+/// away, and what a rule refuses besides stays refused.
+#[test]
+fn reverting_the_functions_of_the_desktops_takes_them_away() {
+    block_on(async {
+        let Some(db) =
+            TestDb::create("reverting_the_functions_of_the_desktops_takes_them_away").await
+        else {
+            return;
+        };
+        let owner = db.owner_pool().await;
+        MIGRATOR.run_to(33, &owner).await.unwrap();
+        for sql in [
+            "INSERT INTO app_user (id, name, display_name)
+             VALUES ('11111111-1111-1111-1111-111111111111', 'alice', 'Alice')",
+            "INSERT INTO gateway_group (id, name)
+             VALUES ('22222222-2222-2222-2222-222222222222', 'lab')",
+            "INSERT INTO resource (id, name, host, port, gateway_group, ssh_host_p256_public)
+             VALUES ('33333333-3333-3333-3333-333333333333', 'srv', '10.0.0.1', 22,
+                     '22222222-2222-2222-2222-222222222222', decode(repeat('04', 65), 'hex'))",
+            "INSERT INTO target_account (id, resource_id, name)
+             VALUES ('44444444-4444-4444-4444-444444444444',
+                     '33333333-3333-3333-3333-333333333333', 'root')",
+            "INSERT INTO access_right (id, user_id, account_id, protocol, valid_from, valid_until,
+                                       max_session_secs, created_by, functions)
+             VALUES (gen_random_uuid(), '11111111-1111-1111-1111-111111111111',
+                     '44444444-4444-4444-4444-444444444444', 'ssh', 1000, 2000, 600, 't',
+                     '{transfer,clipboard-to-target}')",
+            "INSERT INTO access_rule (id, user_id, account_id, protocols, effect, functions,
+                                      max_session_secs, valid_from, valid_until, created_by)
+             SELECT gen_random_uuid(), '11111111-1111-1111-1111-111111111111',
+                    '44444444-4444-4444-4444-444444444444', '{ssh}', e, f::text[], s, 1000, 2000,
+                    't'
+             FROM (VALUES ('allow', '{drive-redirection,transfer}', 600),
+                          ('deny_functions', '{clipboard-from-target}', NULL),
+                          ('deny_functions', '{clipboard-from-target,transfer}', NULL))
+                  AS v(e, f, s)",
+        ] {
+            sqlx::query(sql).execute(&owner).await.expect(sql);
+        }
+        assert!(
+            sqlx::query("UPDATE access_right SET functions = '{clipboard}'")
+                .execute(&owner)
+                .await
+                .is_err(),
+            "stored as its two ways only"
+        );
+        schema::revert(&owner, 32).await.unwrap();
+        let kept: Vec<(String, Vec<String>)> = sqlx::query_as(
+            "SELECT 'right', functions FROM access_right
+             UNION ALL SELECT effect, functions FROM access_rule ORDER BY 1",
+        )
+        .fetch_all(&owner)
+        .await
+        .unwrap();
+        let transfer = vec!["transfer".to_owned()];
+        assert_eq!(
+            kept,
+            [
+                ("allow".to_owned(), transfer.clone()),
+                ("deny_functions".to_owned(), transfer.clone()),
+                ("right".to_owned(), transfer),
+            ]
+        );
+        // The rules in force are protected again.
+        assert!(
+            sqlx::query("DELETE FROM access_rule")
+                .execute(&owner)
+                .await
+                .is_err()
+        );
+        MIGRATOR.run_to(33, &owner).await.unwrap();
+        owner.close().await;
+        db.drop_database().await;
+    });
+}

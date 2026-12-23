@@ -700,7 +700,8 @@ struct RightGrant {
     max_session_mins: u32,
     /// A function beyond the terminal and the commands, none by default:
     /// transfer (sftp, scp, rsync), port-forwarding (`-L`, `-R`, `-W`,
-    /// `ProxyJump`), agent-forwarding, x11-forwarding. Repeatable.
+    /// `ProxyJump`), agent-forwarding, x11-forwarding. A right is for SSH:
+    /// see `rule create` for the desktops and the web. Repeatable.
     #[arg(long = "allow", value_name = "FUNCTION")]
     allow: Vec<String>,
     /// Largest file transferred each way, in whole MiB, 1 to 65535; no
@@ -779,8 +780,13 @@ struct RuleCreate {
     /// Longest session in minutes of an allowing rule, 1 to 720.
     #[arg(long, default_value_t = 60)]
     max_session_mins: u32,
-    /// A function granted by an allowing rule beyond the terminal and the
-    /// commands, none by default. Repeatable.
+    /// A function granted by an allowing rule beyond the terminal, the
+    /// commands and the screen, none by default. SSH: transfer,
+    /// port-forwarding, agent-forwarding, x11-forwarding. RDP and VNC:
+    /// clipboard, or one way of it (clipboard-to-target,
+    /// clipboard-from-target). Native RDP: drive-redirection with
+    /// transfer, upload or download, for the files of the drives of the
+    /// workstation. Web: write, upload, download. Repeatable.
     #[arg(long = "allow", value_name = "FUNCTION")]
     allow: Vec<String>,
     /// Largest file transferred each way, in whole MiB, 1 to 65535; no

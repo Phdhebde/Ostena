@@ -1083,18 +1083,41 @@ pub fn web_refused_event(request: &WebRequest, refusal: &Refusal) -> Event {
     }
 }
 
-/// The functions a portal access asks for: every function of a web
-/// application for a web session; the others carry no function beyond
-/// the session yet.
-fn wanted_functions(protocol: AccessProtocol) -> Functions {
-    if protocol == AccessProtocol::Web {
-        Functions::NONE
-            .with(Function::Upload)
-            .with(Function::Download)
-            .with(Function::Write)
-    } else {
-        Functions::NONE
+/// Both ways of the clipboard.
+const CLIPBOARD_RIGHTS: Rights = Rights::CLIPBOARD_TO_TARGET.with(Rights::CLIPBOARD_FROM_TARGET);
+
+/// The rights a session of `protocol` opened by `channel` may carry: only
+/// what its door serves, so that a grant never promises more. The drives of
+/// the workstation are those of a native RDP client (ADR-0028): a browser
+/// has none.
+const fn servable(protocol: AccessProtocol, channel: AccessChannel) -> Rights {
+    match protocol {
+        AccessProtocol::Ssh => Rights::NONE,
+        AccessProtocol::Web => WEB_RIGHTS,
+        AccessProtocol::Rdp if channel.is_native_rdp() => CLIPBOARD_RIGHTS
+            .with(Rights::DRIVE_REDIRECTION)
+            .with(Rights::FILE_UPLOAD)
+            .with(Rights::FILE_DOWNLOAD),
+        AccessProtocol::Rdp | AccessProtocol::Vnc => CLIPBOARD_RIGHTS,
     }
+}
+
+/// The rights of the grant: those of the rule that the session can carry.
+/// Over RDP, files only cross on a drive, and a drive is only there for
+/// files: one without the other gives neither.
+fn granted_rights(allowed: &Allowed, protocol: AccessProtocol, channel: AccessChannel) -> Rights {
+    let rights = masked(allowed.functions.rights(), servable(protocol, channel));
+    if protocol == AccessProtocol::Rdp
+        && !(transfers(rights) && rights.contains(Rights::DRIVE_REDIRECTION))
+    {
+        return masked(rights, CLIPBOARD_RIGHTS);
+    }
+    rights
+}
+
+/// The functions a portal access asks for: all those the session can carry.
+fn wanted_functions(protocol: AccessProtocol, channel: AccessChannel) -> Functions {
+    functions_of(servable(protocol, channel))
 }
 
 /// The desktop of a grant: part of an RDP grant of the browser gateway
@@ -1138,18 +1161,13 @@ fn desktop_of(request: &WebRequest) -> Result<Option<Desktop>, Refusal> {
     }
 }
 
-/// Web: the functions the rule grants, and the label of the public origin
-/// with the number of origins (ADR-0030); nothing for the other protocols
-/// (no clipboard function in a right yet: the native VNC listener refuses
-/// the clipboard, ADR-0029).
-fn web_rights(allowed: &Allowed) -> Result<(Rights, Option<(String, usize)>), Refusal> {
-    Ok(match &allowed.target {
-        Target::Web(w) => (
-            masked(allowed.functions.rights(), WEB_RIGHTS),
-            Some((new_site_label()?, w.origins.len())),
-        ),
-        _ => (Rights::NONE, None),
-    })
+/// Web: the label of the public origin and the number of origins
+/// (ADR-0030); nothing for the other protocols.
+fn site_of(allowed: &Allowed) -> Result<Option<(String, usize)>, Refusal> {
+    match &allowed.target {
+        Target::Web(w) => Ok(Some((new_site_label()?, w.origins.len()))),
+        _ => Ok(None),
+    }
 }
 
 /// Decides `request` at `now` as for native SSH ([`ssh_grant`]): the user,
@@ -1245,12 +1263,13 @@ async fn issue_web(
         &request.account,
         None,
         request.protocol,
-        (wanted_functions(request.protocol), 0),
+        (wanted_functions(request.protocol, request.channel), 0),
         now,
     )
     .await?;
     let native = request.channel != AccessChannel::Web;
-    let (rights, site) = web_rights(&allowed)?;
+    let rights = granted_rights(&allowed, request.protocol, request.channel);
+    let site = site_of(&allowed)?;
     let desktop = desktop_of(request)?;
     let group = allowed.group;
     let agent = pick(group).ok_or_else(|| {
