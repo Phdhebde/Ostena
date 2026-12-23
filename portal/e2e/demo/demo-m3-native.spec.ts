@@ -1,6 +1,6 @@
 // The M3 demonstration (lab/demo-m3.sh), native RDP (ADR-0028): the user
 // takes a one-time password or a signed .rdp file from the details of the
-// destination, then opens the desktop with a client of their own: FreeRDP
+// destination, after the information notice, then opens the desktop with a client of their own: FreeRDP
 // here (lab/tools/native-rdp.sh), never mstsc, absent from Server Core.
 //
 // Environment (set by lab/demo-m3.sh):
@@ -31,11 +31,20 @@ test(`RDP natif : ${door}`, async ({ page }) => {
   const name = `native-${door}`;
   const saved = join(output, `${name}.rdp`);
   const args = ["/size:1024x700", "/log-level:INFO"];
+  // The first grant of a session of the portal comes after the notice.
+  const agree = async () => {
+    await expect(sheet.getByRole("region", { name: "Information sur l'enregistrement des sessions" })).toBeVisible();
+    await expect(sheet.locator(".native-grant")).toHaveCount(0);
+    await shot(page, `${name}-0-mention`);
+    await sheet.getByRole("button", { name: "Continuer" }).click();
+  };
   if (door === "rdp-direct") {
     await sheet.getByRole("button", { name: "Mot de passe unique" }).click();
+    await agree();
   } else {
     const download = page.waitForEvent("download");
     await sheet.getByRole("button", { name: "Fichier .rdp" }).click();
+    await agree();
     await (await download).saveAs(saved);
     args.unshift(saved);
     const file = readFileSync(saved, "utf8");
