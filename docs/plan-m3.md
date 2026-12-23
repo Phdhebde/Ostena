@@ -66,6 +66,22 @@ Les mêmes qu'en M2 :
 | 15 | `m3/demo` | — | `lab/demo-m3.sh`, job CI avec vidéo, `docs/demo-m3.md` et matrice de traçabilité ; puis fusion de `dev` dans `main`. | — | toutes | fait (#192) : [dossier de preuves](demo-m3.md) ; `mstsc` non joué ; la fusion dans `main` reste au mainteneur |
 | R7 | voir le lot | RGPD | Voir le lot RGPD. | | | fait (voir le lot) |
 
+### Finition : manques du dossier de preuves
+
+Demandée par le mainteneur du projet le 2026-12-23, avant le jalon M4.
+
+| PR | Branche | Exigence | Contenu | État |
+|----|---------|----------|---------|------|
+| 16 | `m3/transfer-size-limit` | F-05 | Taille maximale par fichier d'un droit ou d'une règle, signée dans le grant et tenue par l'agent (SFTP, `scp`, web, lecteurs RDP) ; migration 32. | #201 |
+| 17 | `m3/desktop-functions` | F-05 | Presse-papiers et lecteurs accordables en RDP et VNC ; migration 33 ; joués contre Windows Server 2022. | #203 |
+| 18 | — | F-09 | Empreinte SHA-256 des fichiers SFTP et `scp` dans les transcripts. | fait (#200) |
+| 19 | — | F-14 | Export SIEM au format CEF, prouvé par `verify-siem`. | fait (#198) |
+| 20 | — | NF-03 | Connexion automatique aux consoles dont le formulaire porte un champ caché changeant (OPNsense). | fait (#197) |
+| 21 | — | NF-01, NF-02 | Bureaux du portail mesurés de bout en bout et en charge. | fait (#202) : [bancs](bancs.md) |
+| 22 | — | NF-07 | Construction et mise à jour hors ligne, en CI. | fait (#199) |
+
+**Reporté au jalon M4** : approbation par plusieurs personnes et numéro de ticket (lot L11b), API gRPC publique. **Reste au mainteneur du projet** : l'essai de `mstsc` par les trois portes, avant tout pilote.
+
 ## Parallélisme
 
 ```text
