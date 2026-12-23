@@ -15,6 +15,7 @@
 //! A reload that fails leaves the policy invalidated: every access is
 //! refused (`POL-E003`) until the next reload succeeds.
 
+use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -176,11 +177,24 @@ async fn schedules(conn: &mut sqlx::PgConnection) -> Result<Vec<Schedule>, CoreE
     Ok(schedules)
 }
 
+/// The limit on the files transferred, as stored: a value out of range is an
+/// error, never "no limit".
+pub(crate) fn stored_file_limit(mib: Option<i32>) -> Result<Option<NonZeroU16>, CoreError> {
+    mib.map(|m| {
+        u16::try_from(m)
+            .ok()
+            .and_then(NonZeroU16::new)
+            .ok_or_else(|| CoreError::Database("max_file_mib hors bornes".into()))
+    })
+    .transpose()
+}
+
 /// The rights valid at `now` or later, as rules.
 async fn rights(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rule>, CoreError> {
     let rows = sqlx::query!(
         r#"SELECT id::text AS "id!", user_id::text AS "user!", account_id::text AS "account!",
-                  protocol, valid_from, valid_until, max_session_secs, functions
+                  protocol, valid_from, valid_until, max_session_secs, functions,
+                  max_file_mib
            FROM access_right WHERE revoked_at IS NULL AND valid_until > $1"#,
         crate::store::i64_of(now),
     )
@@ -193,10 +207,11 @@ async fn rights(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rule>, Co
         let Some(protocol) = Protocol::parse(&r.protocol) else {
             continue;
         };
-        let (Ok(valid_from), Ok(valid_until), Ok(max_session_secs)) = (
+        let (Ok(valid_from), Ok(valid_until), Ok(max_session_secs), Ok(max_file_mib)) = (
             u64::try_from(r.valid_from),
             u64::try_from(r.valid_until),
             u32::try_from(r.max_session_secs),
+            stored_file_limit(r.max_file_mib),
         ) else {
             continue;
         };
@@ -208,6 +223,7 @@ async fn rights(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rule>, Co
             effect: Effect::Allow {
                 functions: functions(crate::functions::Functions::from_stored(&r.functions)),
                 max_session_secs,
+                max_file_mib,
             },
             valid_from,
             valid_until,
@@ -224,7 +240,7 @@ async fn access_rules(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rul
         r#"SELECT id::text AS "id!", user_id::text AS "user?", user_group_id::text AS "user_group?",
                   account_id::text AS "account?", account_group_id::text AS "account_group?",
                   protocols, effect, functions, max_session_secs, valid_from, valid_until,
-                  schedule_id::text AS "schedule?"
+                  schedule_id::text AS "schedule?", max_file_mib
            FROM access_rule
            WHERE revoked_at IS NULL AND (valid_until IS NULL OR valid_until > $1)"#,
         crate::store::i64_of(now),
@@ -246,12 +262,15 @@ async fn access_rules(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rul
         let named = functions(crate::functions::Functions::from_stored(&r.functions));
         let effect = match (r.effect.as_str(), r.max_session_secs) {
             ("allow", Some(secs)) => {
-                let Ok(max_session_secs) = u32::try_from(secs) else {
+                let (Ok(max_session_secs), Ok(max_file_mib)) =
+                    (u32::try_from(secs), stored_file_limit(r.max_file_mib))
+                else {
                     continue;
                 };
                 Effect::Allow {
                     functions: named,
                     max_session_secs,
+                    max_file_mib,
                 }
             }
             ("deny_functions", None) => Effect::DenyFunctions(named),

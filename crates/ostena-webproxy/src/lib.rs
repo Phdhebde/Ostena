@@ -40,6 +40,7 @@ mod error;
 pub mod form;
 pub mod headers;
 pub mod journal;
+pub mod limit;
 mod proxy;
 pub mod rights;
 pub mod site;

@@ -380,6 +380,7 @@ fn login_trace(method: &Method, path: &str) -> LoginTrace {
             path: path.split('?').next().unwrap_or("/").to_owned(),
             index: Some(0),
             bytes_in: Arc::new(AtomicU64::new(0)),
+            over: Arc::default(),
         },
         status: None,
     }

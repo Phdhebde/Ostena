@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id::text AS \"id!\", g.name AS \"user_group?\", res.name AS \"resource?\",\n                  a.name AS \"account?\", ag.name AS \"account_group?\", r.protocols, r.effect,\n                  r.functions, r.max_session_secs, r.valid_from, r.valid_until, r.created_by,\n                  extract(epoch FROM r.created_at)::bigint AS \"created_at!\",\n                  extract(epoch FROM r.revoked_at)::bigint AS revoked_at, r.revoked_by\n           FROM access_rule r\n           LEFT JOIN user_group g ON g.id = r.user_group_id\n           LEFT JOIN target_account a ON a.id = r.account_id\n           LEFT JOIN resource res ON res.id = a.resource_id\n           LEFT JOIN account_group ag ON ag.id = r.account_group_id\n           WHERE r.user_id = $1::text::uuid\n              OR r.user_group_id IN (SELECT group_id FROM user_group_member\n                                     WHERE user_id = $1::text::uuid)\n           ORDER BY r.created_at, r.id",
+  "query": "SELECT r.id::text AS \"id!\", g.name AS \"user_group?\", res.name AS \"resource?\",\n                  a.name AS \"account?\", ag.name AS \"account_group?\", r.protocols, r.effect,\n                  r.functions, r.max_session_secs, r.max_file_mib, r.valid_from, r.valid_until, r.created_by,\n                  extract(epoch FROM r.created_at)::bigint AS \"created_at!\",\n                  extract(epoch FROM r.revoked_at)::bigint AS revoked_at, r.revoked_by\n           FROM access_rule r\n           LEFT JOIN user_group g ON g.id = r.user_group_id\n           LEFT JOIN target_account a ON a.id = r.account_id\n           LEFT JOIN resource res ON res.id = a.resource_id\n           LEFT JOIN account_group ag ON ag.id = r.account_group_id\n           WHERE r.user_id = $1::text::uuid\n              OR r.user_group_id IN (SELECT group_id FROM user_group_member\n                                     WHERE user_id = $1::text::uuid)\n           ORDER BY r.created_at, r.id",
   "describe": {
     "columns": [
       {
@@ -99,6 +99,17 @@
       },
       {
         "ordinal": 9,
+        "name": "max_file_mib",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "max_file_mib"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
         "name": "valid_from",
         "type_info": "Int8",
         "origin": {
@@ -109,7 +120,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "valid_until",
         "type_info": "Int8",
         "origin": {
@@ -120,7 +131,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "created_by",
         "type_info": "Text",
         "origin": {
@@ -131,19 +142,19 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "created_at!",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "revoked_at",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "revoked_by",
         "type_info": "Text",
         "origin": {
@@ -169,6 +180,7 @@
       false,
       false,
       true,
+      true,
       false,
       true,
       false,
@@ -177,5 +189,5 @@
       true
     ]
   },
-  "hash": "8351b7d43a43c3fa7d683f62237fe1613f2f19aa014c7b91945cd3d5eb4bddaf"
+  "hash": "3d01caf186ffd86aaa9eea31eb5d026d4bd4d67dfb86c9ab502c554ba6377a20"
 }

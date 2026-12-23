@@ -6,6 +6,7 @@
 - **Révision** : 2026-11-30, réglages RDP d'une ressource (migration `0016_rdp_targets`, réversible) et `INV-E006` (jalon M2, PR 13c, ADR-0019)
 - **Révision** : 2026-11-27, le droit retenu est choisi par le point de décision des accès, chargé depuis les droits et confirmé dans la transaction (ADR-0022, jalon M2, PR 10b)
 - **Révision** : 2026-11-26, fonctions d'un droit SSH (`--allow`, migration `0008_ssh_functions`, réversible), portées par le grant, `ACC-E010` (jalon M2, PR 4a)
+- **Révision** : 2026-12-23, taille maximale par fichier d'un droit (`--max-file-mib`, migration `0032_max_file_size`, réversible)
 
 ## Contexte
 
@@ -158,6 +159,14 @@ Un certificat d'hôte n'est **utilisable** que s'il est valide, pour la clé enr
 - les sessions de connexion révoquées et non expirées sont répétées à chaque agent connecté concerné.
 
 Chaque partie est idempotente pour l'agent. Le rejeu recommence toutes les 5 s tant qu'une partie échoue. Il est aussi déclenché quand le core ne peut pas appliquer une notification reçue : agents à prévenir d'une révocation illisibles, politique ou clé d'hôte d'un groupe illisible, révocations illisibles à la connexion d'un agent.
+
+### Taille maximale par fichier (2026-12-23)
+
+Un droit SSH et une règle d'autorisation peuvent porter `max_file_mib` (1 à 65 535 Mio ; absent : aucune limite, comportement antérieur). Le droit doit alors accorder un transfert. Le core la signe dans le grant et l'inscrit dans `right.granted`, `access_rule.created`, `access.ssh_granted`, `access.web_granted` et `access.session_opened` (champ `max_file_mib`).
+
+À l'ouverture de la session, une limite abaissée depuis l'émission du grant le refuse (`ACC-E010`), comme une fonction retirée. Une session ouverte sous une limite plus haute que celle du droit actuel est coupée, comme pour une fonction perdue (`POL-E002`, ADR-0031).
+
+La migration 32 est réversible. Un core antérieur ne connaît pas la limite : le retour **révoque** donc les droits et les règles qui en portent une, au lieu de les laisser devenir illimités.
 
 ### Événements d'audit
 

@@ -8,6 +8,7 @@
 - **Révision** : 2026-12-08, PR 7b3 : test de bout en bout contre une console du laboratoire ; lancement vers le premier chemin autorisé (« Mise en œuvre de la PR 7b3 »)
 - **Révision** : 2026-12-08, PR 7b2 : authentification de l'agent auprès de l'application (Basic, en-tête, formulaire) avec le secret du compte lu sur l'agent (« Mise en œuvre de la PR 7b2 »)
 - **Amendement** : 2026-12-23, connexion par formulaire à champs cachés variables : la page de connexion est lue par l'agent (« Amendement du 2026-12-23 »)
+- **Révision** : 2026-12-23, taille maximale par fichier des envois et des téléchargements (`WPX-E018`)
 - **Amende** : [ADR-0013](0013-applications-web-et-navigateur-isole.md)
 
 ## Contexte
@@ -151,6 +152,7 @@ Le moteur émet un événement par requête relayée ou refusée, **sans aucun c
 | `WPX-E015` | connexion par formulaire à l'application refusée : réponse ni `2xx` ni `3xx` au `POST` (PR 7b2, `502`) ; avec la lecture de la page, aussi une réponse qui redemande le mot de passe |
 | `WPX-E016` | page de connexion inutilisable (formulaire absent, ambigu, envoyé ailleurs, hors bornes) : mot de passe non envoyé (amendement du 2026-12-23, `502`) |
 | `WPX-E017` | connexion automatique suspendue après un refus récent du compte : mot de passe non envoyé (amendement du 2026-12-23, `502`) |
+| `WPX-E018` | fichier au-delà de la taille maximale du droit, ou dont la taille ne peut pas être mesurée sous une limite (`413` ; le corps dit pourquoi) |
 
 ### 9. Découpage
 
@@ -252,6 +254,18 @@ Le navigateur arrive pendant que l'agent joue ces requêtes. La session est donc
 **Traces.** La chaîne d'audit dit `web_auth = "form_hidden_fields"` à l'ajout de la ressource. Le journal scellé de la session a une ligne `login` par requête jouée (page, formulaire, pages suivantes), avec le code en cas de refus, y compris désormais pour le formulaire fixe ; jamais le contenu de la page ni du formulaire.
 
 **Limites.** La page et la destination du formulaire ont le même chemin : un formulaire posté ailleurs est refusé. Les champs visibles autres que le compte et le mot de passe (domaine, langue, « se souvenir de moi ») ne sont pas envoyés. Un formulaire construit ou transformé par un script, un second facteur ou un captcha ne sont pas pris en charge. Une application qui refuserait un compte sans redemander le mot de passe serait vue comme connectée ; l'utilisateur verrait alors sa page.
+
+### Taille maximale par fichier (2026-12-23)
+
+Quand le grant porte une limite (ADR-0004), le moteur la tient sur l'agent.
+
+**Envois.** Tout corps de requête compte, quel que soit son type déclaré, et compte **en entier** : pour un formulaire `multipart`, la somme des fichiers et de leur enveloppe. C'est plus strict que « par fichier » : un fichier d'exactement la limite, envoyé par formulaire, est refusé. Une taille annoncée trop grande est refusée avant tout octet ; sans `Content-Length`, l'envoi est coupé avant l'octet qui dépasserait, et l'application voit une requête inachevée. Un corps compressé (`Content-Encoding`) et un morceau (`Content-Range`) d'un fichier plus grand sont refusés.
+
+**Téléchargements.** Compte une réponse `Content-Disposition: attachment`, ou sans type, ou d'un type que le navigateur enregistre plutôt que d'afficher (`application/octet-stream`, archives, PDF…). Les pièces d'une page (HTML, scripts, styles, JSON, images, polices, son, vidéo) ne comptent pas. L'agent demande à l'application de ne pas compresser (`Accept-Encoding: identity`) et refuse un fichier compressé, plusieurs parties (`multipart/byteranges`) et un morceau qui dépasse la limite. Sans taille annoncée, la réponse est coupée : le navigateur signale un téléchargement échoué, sans message.
+
+**Trace.** `web.request_denied` et une ligne `denied` avec `WPX-E018` dans le journal `web-jsonl-v1` de la session.
+
+**Ce que la limite ne voit pas** : un fichier que l'application découpe elle-même en plusieurs requêtes ordinaires, envoie par WebSocket, ou affiche comme une page. Comme `upload` et `download`, c'est un garde-fou, pas une frontière. Aucune empreinte des fichiers web n'est calculée.
 
 ## Conséquences
 

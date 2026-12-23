@@ -206,11 +206,11 @@ impl Bench {
 
     /// The `function` of each `ssh.request_refused` event, after waiting
     /// for `count` of them.
-    fn refused(&self, count: usize) -> Vec<String> {
+    fn refused(&self, count: usize, code: &str) -> Vec<String> {
         for _ in 0..200 {
             let events = events_on(self.agent.addr, "ssh.request_refused");
             if events.len() >= count {
-                assert!(events.iter().all(|e| e.code == "SSH-E022"));
+                assert!(events.iter().all(|e| e.code == code));
                 return events
                     .iter()
                     .map(|e| format!("{} {}", e.field("function"), e.field("detail")))
@@ -290,7 +290,7 @@ fn transfers_without_the_transfer_function_are_refused() {
         assert!(!out.status.success());
         expected.push("transfer rsync");
     }
-    let mut refused = b.refused(expected.len());
+    let mut refused = b.refused(expected.len(), "SSH-E022");
     refused.sort();
     expected.sort_unstable();
     assert_eq!(refused, expected);
@@ -646,7 +646,7 @@ fn stdio_forwarding_is_relayed_under_the_port_forwarding_function() {
     let ssh = openssh("ssh").unwrap();
     let out = b.run(&ssh, "-p", &["-s", "127.0.0.1", "sftp"]);
     assert!(!out.status.success());
-    assert_eq!(b.refused(1), vec!["transfer sftp"]);
+    assert_eq!(b.refused(1, "SSH-E022"), vec!["transfer sftp"]);
 }
 
 #[test]
@@ -658,7 +658,7 @@ fn stdio_forwarding_without_the_function_is_refused() {
     let out = stdio_forward(&b, port, b"bonjour\n");
     assert_eq!(out.stdout, b"");
     assert_eq!(
-        b.refused(1),
+        b.refused(1, "SSH-E022"),
         vec![format!("port-forwarding 127.0.0.1:{port}")]
     );
     assert!(events_on(b.agent.addr, "ssh.forward_opened").is_empty());
@@ -894,4 +894,169 @@ fn x11_forwarding_is_relayed_under_its_function() {
         ]),
         "{forwards:?}"
     );
+}
+
+/// The largest file of the tests below: over several SFTP messages.
+const LIMIT: usize = 300_000;
+
+fn limited(name: &str) -> Option<(tokio::runtime::Runtime, Bench)> {
+    let (runtime, b) = bench(name, TRANSFER)?;
+    *b.agent.authorizer.max_file_bytes.lock().unwrap() = Some(LIMIT as u64);
+    std::fs::write(b.local.join("fits"), noise(LIMIT)).unwrap();
+    std::fs::write(b.local.join("big"), noise(LIMIT * 4)).unwrap();
+    std::fs::write(b.remote.join("fits"), noise(LIMIT)).unwrap();
+    std::fs::write(b.remote.join("big"), noise(LIMIT * 4)).unwrap();
+    Some((runtime, b))
+}
+
+/// The start of the big file, and no more than the limit of it.
+fn is_cut(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|c| c.len() <= LIMIT && noise(LIMIT * 4).starts_with(&c))
+}
+
+#[test]
+fn sftp_stops_each_file_at_the_limit_and_goes_on() {
+    let Some(sftp) = tool("sftp") else { return };
+    let Some((_runtime, b)) = limited("limit-sftp") else {
+        return;
+    };
+    let run = |lines: &str| {
+        let batch = b.local.join("batch");
+        std::fs::write(&batch, lines).unwrap();
+        b.run(&sftp, "-P", &["-b", batch.to_str().unwrap(), "127.0.0.1"])
+    };
+    // `-` : the batch goes on after an error.
+    let out = run("-put big up-big\nput fits up-fits\n-get big down-big\nget fits down-fits\n");
+    let said = stderr(&out);
+    assert!(out.status.success(), "{said}");
+    assert_eq!(
+        std::fs::read(b.remote.join("up-fits")).unwrap(),
+        noise(LIMIT)
+    );
+    assert_eq!(
+        std::fs::read(b.local.join("down-fits")).unwrap(),
+        noise(LIMIT)
+    );
+    assert!(is_cut(&b.remote.join("up-big")));
+    assert!(is_cut(&b.local.join("down-big")));
+    // The client says it failed, and the agent why.
+    assert!(
+        said.contains("up-big") && said.contains("taille maximale"),
+        "{said}"
+    );
+
+    let session = &b.closed(1)[0];
+    let notes = b.notes(session);
+    let refused: Vec<&str> = notes
+        .iter()
+        .filter(|(k, _)| *k == NoteKind::Refused)
+        .map(|(_, t)| t.as_str())
+        .collect();
+    assert_eq!(refused.len(), 2, "{refused:?}");
+    assert!(refused[0].starts_with("max-file-size upload ") && refused[0].ends_with("up-big"));
+    assert!(refused[1].starts_with("max-file-size download ") && refused[1].ends_with("/big"));
+    assert!(has_digest(
+        &notes,
+        "upload complete",
+        &noise(LIMIT),
+        "up-fits"
+    ));
+    assert!(notes.iter().any(|(k, t)| *k == NoteKind::Digest
+        && t.starts_with("upload partial")
+        && t.contains("reason=size-limit")));
+    let events = common::events_with("ssh.transfer_refused", "code", "SSH-E024");
+    let here = |e: &&common::Event| e.field("path").contains("limit-sftp");
+    assert_eq!(events.iter().filter(here).count(), 2);
+
+    // Resuming the cut file, adding to it: nothing more reaches it.
+    let before = std::fs::read(b.remote.join("up-big")).unwrap();
+    for line in ["reput big up-big\n", "put -a big up-big\n"] {
+        assert!(!run(line).status.success(), "{line}");
+        assert_eq!(std::fs::read(b.remote.join("up-big")).unwrap(), before);
+    }
+    // Nor to the local copy.
+    assert!(!run("reget big down-big\n").status.success());
+    assert!(is_cut(&b.local.join("down-big")));
+    // Through a link and after a rename.
+    let out = run("symlink up-fits link\nrename up-fits moved\n-put big link\n-get big again\n");
+    assert!(out.status.success(), "{}", stderr(&out));
+    for file in std::fs::read_dir(&b.remote).unwrap() {
+        let file = file.unwrap();
+        let name = file.file_name();
+        let size = std::fs::metadata(file.path()).map_or(0, |m| m.len());
+        assert!(name == "big" || size <= LIMIT as u64, "{name:?} : {size}");
+    }
+}
+
+#[test]
+fn scp_stops_each_file_at_the_limit_and_goes_on() {
+    let Some(scp) = tool("scp") else { return };
+    let Some((_runtime, b)) = limited("limit-scp") else {
+        return;
+    };
+    // Legacy protocol: a large file is not even announced, the next goes on.
+    std::fs::create_dir(b.remote.join("d")).unwrap();
+    std::fs::create_dir(b.local.join("d")).unwrap();
+    for options in [&["-O"][..], &["-O", "-p"], &[]] {
+        let up = [options, &["big", "fits", "127.0.0.1:d"]].concat();
+        let out = b.run(&scp, "-P", &up);
+        assert!(!out.status.success());
+        let said = stderr(&out);
+        assert!(
+            said.contains("big") && said.contains("taille maximale"),
+            "{said}"
+        );
+        let down = [options, &["127.0.0.1:big", "127.0.0.1:fits", "d"]].concat();
+        let out = b.run(&scp, "-P", &down);
+        assert!(!out.status.success());
+        let said = stderr(&out);
+        assert!(
+            said.contains("big") && said.contains("taille maximale"),
+            "{said}"
+        );
+        for side in [&b.remote, &b.local] {
+            let big = side.join("d/big");
+            if options.is_empty() {
+                assert!(is_cut(&big));
+            } else {
+                assert!(!big.exists(), "{options:?}");
+            }
+            let _ = std::fs::remove_file(big);
+            // The SFTP mode of scp stops at its first error when it uploads.
+            if !options.is_empty() {
+                assert_eq!(std::fs::read(side.join("d/fits")).unwrap(), noise(LIMIT));
+            }
+            let _ = std::fs::remove_file(side.join("d/fits"));
+        }
+    }
+}
+
+#[test]
+fn what_cannot_be_measured_is_refused_under_a_limit() {
+    let (Some(rsync), Some(ssh)) = (tool("rsync"), openssh("ssh")) else {
+        return;
+    };
+    let Some((_runtime, b)) = limited("limit-rsync") else {
+        return;
+    };
+    let out = Command::new(rsync)
+        .args(["-e", &b.rsync_shell(), "fits", "127.0.0.1:r"])
+        .current_dir(&b.local)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = stderr(&out);
+    assert!(
+        said.contains("rsync refusé : le droit limite la taille"),
+        "{said}"
+    );
+    // A transfer tool the agent cannot follow, inside a shell.
+    let out = b.run(&ssh, "-p", &["127.0.0.1", "sh -c 'scp -f big'"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"");
+    assert_eq!(b.refused(2, "SSH-E024"), ["transfer rsync", "transfer scp"]);
+    assert!(!b.remote.join("r").exists());
+    // Ordinary commands stay.
+    let out = b.run(&ssh, "-p", &["127.0.0.1", "echo bonjour"]);
+    assert_eq!(out.stdout, b"bonjour\n");
 }

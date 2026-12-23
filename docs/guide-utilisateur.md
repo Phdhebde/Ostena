@@ -171,6 +171,8 @@ ssh 'CORP\adm@win-lab01'@bastion.exemple.local   # compte avec un caractère sp�
 
 Les transferts (`scp`, `sftp`), les redirections de ports (`-L`, `-R`), d'agent (`-A`) et X11 (`-X`) ne passent que si votre droit porte la fonction correspondante. Sinon, la demande est refusée et la session continue. Chaque fichier transféré par `sftp` ou `scp` est noté dans l'enregistrement de la session : nom, taille et empreinte SHA-256, jamais son contenu. Avec `rsync`, seule la commande est notée.
 
+Votre droit peut limiter la taille de chaque fichier. Un fichier trop grand est refusé avec un message (« fichier au-delà de la taille maximale du droit »), les autres passent et la session continue ; le début d'un fichier refusé peut rester sur la destination, supprimez-le. Sous une limite, `rsync` et l'ajout à la fin d'un fichier (`put -a`) sont refusés : utilisez `scp` ou `sftp`. Dans une application web, l'envoi est refusé (`WPX-E018`) ou le téléchargement s'interrompt.
+
 `ostena logout` révoque la session sur le bastion, ce qui coupe les sessions SSH qui en dépendent, puis efface la clé et le certificat du poste.
 
 ### 3.2 RDP natif : `compte#cible` et grant

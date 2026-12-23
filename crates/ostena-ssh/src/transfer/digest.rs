@@ -17,8 +17,6 @@ pub const MAX_HELD_FILE: usize = 512 * 1024;
 pub const MAX_HELD_SESSION: usize = 1024 * 1024;
 /// What a separate piece of held data counts for besides its bytes.
 const PIECE: usize = 64;
-/// Longest path in a journal event, in characters (as `rdp.drive_file`).
-const MAX_LOGGED_PATH: usize = 260;
 
 /// Which way a file goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -74,6 +72,8 @@ pub enum Partial {
     Interrupted,
     /// Too many files open at once to follow this one.
     TooManyFiles,
+    /// The rest of the file was refused: larger than the right allows.
+    SizeLimit,
 }
 
 impl Partial {
@@ -96,6 +96,7 @@ impl Partial {
             Self::Error => "error",
             Self::Interrupted => "interrupted",
             Self::TooManyFiles => "too-many-files",
+            Self::SizeLimit => "size-limit",
         }
     }
 }
@@ -168,22 +169,7 @@ impl FileReport {
     /// The path for a journal event: bounded, the control and format
     /// characters replaced.
     pub fn logged_path(&self) -> String {
-        let text = String::from_utf8_lossy(&self.path);
-        let mut out: String = text
-            .chars()
-            .map(|c| {
-                if c.is_control() || crate::text::is_format(c) {
-                    '?'
-                } else {
-                    c
-                }
-            })
-            .take(MAX_LOGGED_PATH)
-            .collect();
-        if text.chars().count() > MAX_LOGGED_PATH {
-            out.push('…');
-        }
-        out
+        super::shown(&self.path)
     }
 }
 

@@ -751,7 +751,7 @@ impl WebRdp {
         let rights = session.grant.claims.rights;
         let channels = client.serve_channels(
             ClipboardPolicy::new(rights, self.0.clipboard_max_size),
-            DrivePolicy::new(rights),
+            DrivePolicy::new(rights, session.grant.claims.max_file_bytes()),
             &label,
         );
         let claim = Claim {

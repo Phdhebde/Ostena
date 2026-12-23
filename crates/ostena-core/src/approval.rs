@@ -16,6 +16,7 @@
 //! hash (the command key of the transcripts, as the SSH commands,
 //! ADR-0016).
 
+use std::num::NonZeroU16;
 use std::sync::Arc;
 
 use hyper::StatusCode;
@@ -176,6 +177,37 @@ const fn protocol_of(p: WireProtocol) -> Protocol {
 
 fn user_event(kind: EventKind, outcome: Outcome, user: Uuid) -> Event {
     Event::new(kind, outcome, ActorKind::User, user.to_string()).text(field::CHANNEL, "web")
+}
+
+/// The limit on the files that an approval keeps, from the decision taken
+/// without it; or why it cannot be approved.
+async fn kept_limit(
+    tx: &mut Tx<'_>,
+    decision: Decision,
+) -> Result<Result<Option<NonZeroU16>, ApprovalCode>, CoreError> {
+    Ok(match decision {
+        Decision::Allow(a) => Ok(a.max_file_mib),
+        Decision::Deny(d) => match (d.code, d.rule) {
+            (Code::DeniedByRule, _) => Err(ApprovalCode::Forbidden),
+            (Code::NoRule, _) | (Code::OutsideWindow, None) => Ok(None),
+            (Code::OutsideWindow, Some(closed)) => {
+                Ok(limit_of(tx, policy::uuid_of(closed.0)).await?)
+            }
+            _ => Err(ApprovalCode::Unavailable),
+        },
+    })
+}
+
+/// The limit on the files transferred of the rule or right `id`.
+async fn limit_of(tx: &mut Tx<'_>, id: Uuid) -> Result<Option<NonZeroU16>, CoreError> {
+    let stored = sqlx::query_scalar!(
+        "SELECT max_file_mib FROM access_rule WHERE id = $1::text::uuid
+         UNION ALL SELECT max_file_mib FROM access_right WHERE id = $1::text::uuid",
+        id.to_string(),
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    policy::stored_file_limit(stored.flatten())
 }
 
 /// The account of `r`, once the user `requester` may ask for it: account
@@ -363,6 +395,7 @@ impl Approvals {
                     account: AccountId(id128(account)),
                     protocol,
                     wanted: policy::functions(functions),
+                    wanted_file_mib: 0,
                     now: at,
                 },
             )
@@ -515,26 +548,30 @@ impl Approvals {
                     account: AccountId(id128(p.account)),
                     protocol: p.protocol,
                     wanted: policy::functions(p.functions),
+                    wanted_file_mib: 0,
                     now: valid_from,
                 },
             )
             .await?;
-        if let Decision::Deny(d) = decision {
-            match d.code {
-                Code::DeniedByRule => return refused(ApprovalCode::Forbidden),
-                Code::NoRule | Code::OutsideWindow => {}
-                _ => return refused(ApprovalCode::Unavailable),
-            }
-        }
+        // Nor does it lift a limit on the files transferred: the rule keeps
+        // that of the one it extends, in its window or not.
+        let max_file_mib = match kept_limit(&mut tx, decision).await? {
+            Ok(limit) => limit.filter(|_| {
+                !policy::functions(p.functions)
+                    .intersection(ostena_policy::Functions::TRANSFER)
+                    .is_empty()
+            }),
+            Err(code) => return refused(code),
+        };
         let rule = Uuid::random().map_err(|e| CoreError::Keys(format!("aléa : {e}")))?;
         let max_session_secs = p.duration_secs.clamp(60, 43_200);
         let actor = format!("user:{approver}");
         sqlx::query!(
             "INSERT INTO access_rule (id, user_id, account_id, protocols, effect, functions,
                                       max_session_secs, valid_from, valid_until, created_by,
-                                      request_id)
+                                      request_id, max_file_mib)
              VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4, 'allow', $5, $6, $7,
-                     $8, $9, $10::text::uuid)",
+                     $8, $9, $10::text::uuid, $11)",
             rule.to_string(),
             p.requester.to_string(),
             p.account.to_string(),
@@ -545,6 +582,7 @@ impl Approvals {
             i64_of(valid_until),
             actor,
             id.to_string(),
+            max_file_mib.map(|m| i32::from(m.get())),
         )
         .execute(&mut *tx)
         .await?;
@@ -569,6 +607,7 @@ impl Approvals {
             .u64(field::MAX_SESSION_SECS, u64::from(max_session_secs))
             .u64(field::VALID_FROM, valid_from)
             .u64(field::VALID_UNTIL, valid_until);
+        event = crate::inventory::with_file_limit(event, max_file_mib);
         if let Some(reason) = reason {
             event = self.with_reason(event, id, reason);
         }

@@ -149,6 +149,7 @@ impl Authorizer for Bench {
             max_session: Duration::from_secs(3600),
             transcript,
             rights: ostena_grant::Rights::NONE,
+            max_file_bytes: None,
         })
     }
 

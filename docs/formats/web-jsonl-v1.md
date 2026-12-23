@@ -50,6 +50,8 @@ Un journal se termine par **exactement une** ligne de fin, et rien après. Sans 
 
 Une redirection refusée (`WPX-E004`) est un `denied` : la requête a atteint l'application mais sa réponse n'a pas atteint le navigateur.
 
+Un fichier arrêté à la taille maximale du droit (`WPX-E018`) est un `denied` : quand sa taille n'était pas annoncée, `bytes_in` ou `bytes_out` dit ce qui est passé avant l'arrêt.
+
 ## Ce que le lecteur du core refuse
 
 Un journal mal formé est refusé (`REC-E001`) et la session coupée : ligne hors UTF-8 ou au-delà de 16 Kio, objet JSON non plat (valeur autre qu'une chaîne ou un entier non signé), clé répétée, champ du format absent ou mal typé, version autre que `web-jsonl-v1`, session autre que celle du flux, type inconnu, statut hors de 100 à 599, refus sans `code`, octets après la ligne de fin. Au-delà de 256 Mio, le journal est refusé (`REC-E003`). Les champs inconnus, chaînes ou entiers, sont admis (section « Évolution »).

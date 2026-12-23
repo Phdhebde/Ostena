@@ -7,6 +7,7 @@
 - **Révision** : 2026-12-07 — le certificat d'écoute de l'agent est partagé avec l'écoute VNC native (ADR-0029, PR 6b2) : une clé, un certificat dont les noms sont l'union des `names` de `[agent.rdp_native]` et `[agent.vnc_native]`, émis par la même autorité (`[core.rdp_native]`)
 - **Révision** : 2026-12-08 — RD Gateway de l'agent Windows (`[agent.rd_gateway]`, `CFG-V027`) et fichiers `.rdp` du mode passerelle (`[core.rdp_files] mode = "gateway"`), PR 9b ; voir « Constats de la mise en œuvre de la PR 9b »
 - **Révision** : 2026-12-22 — la RD Gateway envoie la mention d'information des personnes enregistrées en message de consentement ; voir « Mention d'information »
+- **Révision** : 2026-12-23, taille maximale par fichier sur les lecteurs redirigés
 
 ## Contexte
 
@@ -298,6 +299,19 @@ Mention d'information (2026-12-22, critère de sortie du lot RGPD) :
 1. **Écart NTLM côté client (porte directe)** : MD4, HMAC-MD5 et RC4 de CredSSP avec NTLM, dans `ostena-rdp` sur l'agent Windows seul, pour prouver la connaissance d'un grant à usage unique. Accepté : la porte directe est admise en production, journalisée (`CFG-P031`).
 2. **Profil TLS des écouteurs natifs** (section 7) : groupes classiques P-256 et P-384 admis en repli des groupes hybrides, TLS 1.2 en option (`CFG-P030`) pour les postes qui n'ont pas TLS 1.3.
 3. **Signature des fichiers `.rdp`** : ECDSA P-256 par défaut ; si le laboratoire montre qu'un client pris en charge la refuse, RSA-3072 PKCS#1 v1.5 / SHA-256 sur le core (`CFG-P033`). Accepté.
+
+### Amendement du 2026-12-23 : taille maximale par fichier
+
+Quand le grant porte une limite (ADR-0004), le filtre des lecteurs la tient dans les deux sens, sur la **position** dans le fichier et non par ouverture :
+- une écriture vers le poste qui dépasse la limite, une fin de fichier ou une allocation fixée au-delà, une création qui réserve au-delà ne sont pas relayées ;
+- une réponse de lecture qui dépasse la limite n'est pas donnée à la cible, pas même en partie ;
+- une ouverture en ajout seul (`FILE_APPEND_DATA` sans `FILE_WRITE_DATA`) est refusée : le poste écrirait à la fin, où qu'elle soit ; de même une écriture à l'offset -1 et une classe de modification inconnue.
+
+L'agent répond `STATUS_FILE_TOO_LARGE` et la session continue. Le refus donne `rdp.device_refused` (`RDP-E033`, une fois par fichier ouvert) ; `rdp.drive_file` porte `limit_reached`. Ces événements sont dans le journal de l'agent, pas dans la chaîne d'audit, comme les autres événements des lecteurs.
+
+**Presse-papiers : non concerné.** Il ne porte que du texte, jamais de fichier, et chaque passage est borné par `[rdp] clipboard_max_size` (64 Kio par défaut, 256 Kio au plus), sous la limite la plus basse (1 Mio). VNC (ADR-0029) ne sert aucun transfert de fichiers.
+
+**État réel.** Le core n'accorde aujourd'hui aucune fonction RDP (ni lecteurs ni presse-papiers) : la limite est tenue et testée sur l'agent, avec des grants de test, et servira quand ces fonctions seront ouvertes. Non joué avec `mstsc`. Une ouverture `MAXIMUM_ALLOWED` d'un fichier que les droits du poste ne laissent ouvrir qu'en ajout n'est pas reconnue : c'est l'utilisateur qui règle les droits de son poste.
 
 ### Amendement du 2026-12-22 : client réel devant la porte directe
 

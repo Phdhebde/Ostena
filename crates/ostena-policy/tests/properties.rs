@@ -10,11 +10,12 @@
 )]
 
 use std::cmp::Reverse;
+use std::num::NonZeroU16;
 
 use ostena_policy::{
-    AccountGroupId, AccountId, CatalogEntry, Code, CompiledPolicy, Decision, Effect, Functions,
-    MAX_SESSION_SECS, Protocol, Protocols, Request, Rule, RuleId, Schedule, ScheduleId, Slot,
-    Snapshot, Subject, Target, UserGroupId, UserId, Weekdays,
+    AccountGroupId, AccountId, CatalogEntry, Code, CompiledPolicy, Decision, Effect, Function,
+    Functions, MAX_SESSION_SECS, Protocol, Protocols, Request, Rule, RuleId, Schedule, ScheduleId,
+    Slot, Snapshot, Subject, Target, UserGroupId, UserId, Weekdays,
 };
 use proptest::prelude::*;
 
@@ -22,6 +23,11 @@ const NOW: u64 = 10_000;
 
 fn functions() -> impl Strategy<Value = Functions> {
     (0u32..1024).prop_map(|b| Functions::from_bits(b).unwrap())
+}
+
+/// Few values, so that rules tie on everything else.
+fn limit() -> impl Strategy<Value = Option<NonZeroU16>> {
+    prop::option::of((1u16..4).prop_map(|m| NonZeroU16::new(m).unwrap()))
 }
 
 fn protocol() -> impl Strategy<Value = Protocol> {
@@ -38,9 +44,13 @@ fn rule() -> impl Strategy<Value = Rule> {
         (0u128..4).prop_map(|g| Target::AccountGroup(AccountGroupId(g))),
     ];
     let effect = prop_oneof![
-        6 => (functions(), 60u32..=43_200).prop_map(|(functions, max_session_secs)| {
-            Effect::Allow { functions, max_session_secs }
-        }),
+        6 => (functions(), 60u32..=43_200, limit()).prop_map(
+            |(functions, max_session_secs, max_file_mib)| Effect::Allow {
+                functions,
+                max_session_secs,
+                max_file_mib,
+            },
+        ),
         1 => Just(Effect::Deny),
         1 => functions()
             .prop_filter("some function", |f| !f.is_empty())
@@ -199,13 +209,15 @@ fn request() -> impl Strategy<Value = Request> {
         0u128..9,
         protocol(),
         functions(),
+        prop::sample::select(vec![0u32, 1, 2, 3, 1 << 16]),
         NOW - 3_500..NOW + 6_500,
     )
-        .prop_map(|(u, a, protocol, wanted, now)| Request {
+        .prop_map(|(u, a, protocol, wanted, wanted_file_mib, now)| Request {
             user: UserId(u),
             account: AccountId(a),
             protocol,
             wanted,
+            wanted_file_mib,
             now,
         })
 }
@@ -255,6 +267,7 @@ fn naive(s: &Snapshot, r: &Request) -> Decision {
             Effect::Allow {
                 functions,
                 max_session_secs,
+                max_file_mib,
             } => {
                 let horizon = rule.valid_until.min(r.now + u64::from(MAX_SESSION_SECS));
                 let window = window_of(s, rule, r.account, r.now, horizon);
@@ -266,15 +279,26 @@ fn naive(s: &Snapshot, r: &Request) -> Decision {
                 Some((
                     rule,
                     functions.for_protocol(r.protocol),
-                    max_session_secs,
+                    (max_session_secs, max_file_mib),
                     window.unwrap_or(rule.valid_until),
                     window,
                 ))
             }
             _ => None,
         })
-        .max_by_key(|(rule, f, m, until, _)| (f.contains(wanted), *until, *m, Reverse(rule.id)));
-    let Some((rule, functions, max, until, window_until)) = best else {
+        .max_by_key(|(rule, f, (m, file), until, _)| {
+            // The strictest limit first; no limit is the least strict.
+            let file = file.map_or(u32::from(u16::MAX) + 1, |m| m.get().into());
+            (
+                f.contains(wanted),
+                file >= r.wanted_file_mib,
+                *until,
+                *m,
+                Reverse(file),
+                Reverse(rule.id),
+            )
+        });
+    let Some((rule, functions, (max, max_file), until, window_until)) = best else {
         return Decision::Deny(ostena_policy::Denied {
             version: Some(1),
             code: if closed.is_some() {
@@ -293,6 +317,11 @@ fn naive(s: &Snapshot, r: &Request) -> Decision {
         missing: wanted.difference(granted),
         restricted_by: (granted != functions).then_some(restricted_by).flatten(),
         max_session_secs: max.min(u32::try_from(until - r.now).unwrap()),
+        max_file_mib: if granted.has(Function::Upload) || granted.has(Function::Download) {
+            max_file
+        } else {
+            None
+        },
         valid_until: rule.valid_until,
         window_until,
     })
@@ -320,6 +349,7 @@ proptest! {
                     account: AccountId(account),
                     protocol,
                     wanted: Functions::NONE,
+                    wanted_file_mib: 0,
                     now,
                 };
                 match naive(&s, &r) {
@@ -383,12 +413,19 @@ proptest! {
     fn granted_functions_never_exceed_the_rule_or_the_protocol(s in snapshot(), r in request()) {
         if let Decision::Allow(a) = CompiledPolicy::compile(&s).unwrap().decide(&r) {
             let rule = s.rules.iter().find(|x| x.id == a.rule).unwrap();
-            let Effect::Allow { functions, max_session_secs } = rule.effect else {
+            let Effect::Allow { functions, max_session_secs, max_file_mib } = rule.effect else {
                 return Err(TestCaseError::fail("retained a refusal"));
             };
             prop_assert!(functions.contains(a.functions));
             prop_assert!(r.protocol.functions().contains(a.functions));
             prop_assert!(a.max_session_secs <= max_session_secs);
+            // The limit on the files: that of the rule as soon as a transfer
+            // is granted, never lifted nor taken from another rule.
+            if a.functions.intersection(Functions::TRANSFER).is_empty() {
+                prop_assert_eq!(a.max_file_mib, None);
+            } else {
+                prop_assert_eq!(a.max_file_mib, max_file_mib);
+            }
             prop_assert!(r.now + u64::from(a.max_session_secs) <= rule.valid_until);
             if let Some(until) = a.window_until {
                 // The session never outlives the window open when it starts.

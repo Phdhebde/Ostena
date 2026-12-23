@@ -105,4 +105,59 @@ pub fn transfer(data: &[u8]) {
             "invalid note"
         );
     }
+    limited(protocol, command, first, stream);
 }
+
+/// The same conversation under a limit on the size of the files: never
+/// panics, what reaches the target does not depend on the cut, and each
+/// refusal is a valid note.
+fn limited(protocol: crate::transfer::Protocol, command: Option<&[u8]>, first: u8, stream: &[u8]) {
+    let relay = |chunk: usize| {
+        let mut seen = Vec::new();
+        let mut to_target = Vec::new();
+        let Some(mut transfer) =
+            crate::transfer::Transfer::new(protocol, command, Some(LIMIT_OF_FILES))
+        else {
+            return (to_target, seen);
+        };
+        let mut rest = stream;
+        'stream: while let Some((head, body)) = rest.split_at_checked(2) {
+            let head = u16::from_be_bytes([head[0], head[1]]);
+            let (part, after) = body.split_at(usize::from(head & 0x7fff).min(body.len()));
+            rest = after;
+            for c in part.chunks(chunk.max(1)) {
+                let relayed = if head & 0x8000 == 0 {
+                    transfer.from_user(c, &mut seen)
+                } else {
+                    transfer.from_target(c, &mut seen)
+                };
+                let Ok(Some(relayed)) = relayed else {
+                    break 'stream;
+                };
+                if head & 0x8000 == 0 {
+                    to_target.extend(relayed);
+                }
+                let _ = (transfer.for_user(), transfer.notices());
+                to_target.extend(transfer.for_target());
+            }
+        }
+        (to_target, seen)
+    };
+    let (whole, seen) = relay(usize::MAX);
+    let (cut, _) = relay(usize::from(first & 0x3f));
+    // Cut finer, more may have left before an error; never something else.
+    assert!(
+        cut.starts_with(&whole),
+        "what is relayed depends on the cut"
+    );
+    for seen in seen {
+        let (kind, text) = seen.note();
+        assert!(
+            ostena_recorder::Event::Note { kind, text }.check().is_ok(),
+            "invalid note"
+        );
+    }
+}
+
+/// The limit of [`limited`]: small, to be reached.
+const LIMIT_OF_FILES: u64 = 64;

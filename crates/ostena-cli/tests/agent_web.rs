@@ -319,6 +319,67 @@ fn a_web_session_is_served_on_request_streams() {
     });
 }
 
+/// The limit on the files travels in the grant: the agent refuses a larger
+/// one before it asks the application for anything.
+#[test]
+fn a_file_above_the_limit_of_the_grant_is_refused() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let core = runtime
+        .block_on(async { TestCore::start(Limits::default(), Behaviour::default()) })
+        .unwrap();
+    let agent = Agent::start(&core, "agent-web-limit");
+    agent.wait_event("agent.core_connected");
+    runtime.block_on(configure(&core));
+    agent.wait_event("agent.policy_applied");
+    agent.wait_event("agent.keyset_applied");
+    let group = Uuid::parse(GROUP).unwrap();
+    let rights = Rights::WEB_WRITE.with(Rights::FILE_UPLOAD);
+    core.limit_files(std::num::NonZeroU16::MIN);
+    let grant = core
+        .issue_web_grant(group, APP, 443, &params(false), rights)
+        .unwrap();
+    runtime.block_on(async {
+        let (Answer::Opened { session }, _lifeline) = core.open_browser(&grant).await.unwrap()
+        else {
+            panic!("session refusée");
+        };
+        let send = async |size: usize| {
+            let channel = core.open_transfer(session).await.unwrap();
+            let (io, _copies) = ostena_tunnel::pipe::duplex(channel, 64 * 1024);
+            let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io))
+                .await
+                .unwrap();
+            tokio::spawn(connection);
+            let request = hyper::Request::post("/ui/upload")
+                .header("host", format!("{SITE}.{DOMAIN}"))
+                .header("content-type", "application/octet-stream")
+                .body(http_body_util::Full::new(Bytes::from(vec![0; size])))
+                .unwrap();
+            let response =
+                tokio::time::timeout(Duration::from_secs(30), sender.send_request(request))
+                    .await
+                    .expect("pas de réponse de l'agent")
+                    .unwrap();
+            let status = response.status().as_u16();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            (status, String::from_utf8_lossy(&body).into_owned())
+        };
+        let (status, body) = send((1 << 20) + 1).await;
+        assert_eq!(status, 413, "{body}");
+        assert!(
+            body.starts_with("WPX-E018 ") && body.contains("1 Mio"),
+            "{body}"
+        );
+        // Within the limit: up to the application, which answers nothing.
+        let (status, body) = send(1 << 20).await;
+        assert!(
+            status >= 500 && !body.contains("WPX-E018"),
+            "{status} {body}"
+        );
+    });
+    assert!(agent.wait_event("web.request_denied")[0].contains("WPX-E018"));
+}
+
 /// A core that refuses the journal of a web session: the agent serves
 /// nothing of it (fail closed).
 #[test]

@@ -7,6 +7,8 @@
 //! right revoked) commits anyway (ADR-0012). The actor is the database
 //! user, as for the agent commands.
 
+use std::num::NonZeroU16;
+
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::portal::{
     MAX_DISPLAY_NAME, RdpMode, ResourceRdp, ResourceVnc, ResourceWeb, VncCredentials, VncLegacy,
@@ -1354,19 +1356,46 @@ pub struct RightRow {
     pub max_session_secs: u32,
     /// Functions beyond the terminal and the commands.
     pub functions: Functions,
+    /// Largest file transferred, MiB (`None`: no limit).
+    pub max_file_mib: Option<NonZeroU16>,
     /// Revoked.
     pub revoked: bool,
+}
+
+/// A limit on the files transferred only goes with a function that
+/// transfers files: elsewhere it would promise a control nobody applies.
+fn check_file_limit(functions: Functions, limit: Option<NonZeroU16>) -> Result<(), CoreError> {
+    let transfers = functions.rights().bits()
+        & ostena_grant::Rights::FILE_UPLOAD
+            .with(ostena_grant::Rights::FILE_DOWNLOAD)
+            .bits();
+    if limit.is_some() && transfers == 0 {
+        return Err(invalid(
+            "taille maximale de fichier sans fonction de transfert (transfer, upload ou download)",
+        ));
+    }
+    Ok(())
+}
+
+/// `event` with the limit on the files transferred, if any.
+pub(crate) fn with_file_limit(event: Event, limit: Option<NonZeroU16>) -> Event {
+    match limit {
+        Some(m) => event.u64(field::MAX_FILE_MIB, u64::from(m.get())),
+        None => event,
+    }
 }
 
 /// Grants `user` SSH access to `account@resource` until `valid_until`
 /// (Unix seconds, at most 366 days ahead), sessions of at most
 /// `max_session_secs` (60 to 43 200), with `functions` beyond the terminal
-/// and the commands (none by default: ADR-0010).
+/// and the commands (none by default: ADR-0010), and files of at most
+/// `max_file_mib` when it grants transfers (`None`: no limit).
 ///
 /// # Errors
 ///
 /// [`CoreError::Invalid`] for bounds, [`CoreError::NotFound`] for an
 /// unknown user, resource or account, [`CoreError::AuditWrite`].
+#[expect(clippy::too_many_arguments, reason = "the columns of a right")]
 pub async fn grant_right(
     pool: &PgPool,
     user: &str,
@@ -1375,6 +1404,7 @@ pub async fn grant_right(
     valid_until: u64,
     max_session_secs: u32,
     functions: Functions,
+    max_file_mib: Option<NonZeroU16>,
 ) -> Result<Uuid, CoreError> {
     let now = unix_now();
     if valid_until <= now || valid_until > now + MAX_RIGHT_SECS {
@@ -1385,6 +1415,7 @@ pub async fn grant_right(
     if !SESSION_SECS.contains(&max_session_secs) {
         return Err(invalid("durée de session : 60 à 43 200 secondes"));
     }
+    check_file_limit(functions, max_file_mib)?;
     let id = new_id()?;
     let mut tx = pool.begin().await?;
     let actor = audit::admin_actor(&mut tx).await?;
@@ -1406,8 +1437,9 @@ pub async fn grant_right(
     .ok_or_else(|| CoreError::NotFound(format!("compte {account}@{resource}")))?;
     sqlx::query!(
         "INSERT INTO access_right (id, user_id, account_id, protocol, valid_from, valid_until,
-                                   max_session_secs, created_by, functions)
-         VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, 'ssh', $4, $5, $6, $7, $8)",
+                                   max_session_secs, created_by, functions,
+                                   max_file_mib)
+         VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, 'ssh', $4, $5, $6, $7, $8, $9)",
         id.to_string(),
         user_id,
         account_id,
@@ -1416,6 +1448,7 @@ pub async fn grant_right(
         i32::try_from(max_session_secs).unwrap_or(i32::MAX),
         actor,
         &functions.names(),
+        max_file_mib.map(|m| i32::from(m.get())),
     )
     .execute(&mut *tx)
     .await?;
@@ -1427,6 +1460,7 @@ pub async fn grant_right(
         .u64(field::VALID_UNTIL, valid_until)
         .u64(field::MAX_SESSION_SECS, u64::from(max_session_secs))
         .text(field::FUNCTIONS, functions.label());
+    let event = with_file_limit(event, max_file_mib);
     // The core reloads its access policy (ADR-0022).
     notify_notice(&mut tx, &Notice::Policy).await?;
     commit_granting(tx, event).await?;
@@ -1496,7 +1530,7 @@ pub async fn list_rights(pool: &PgPool) -> Result<Vec<RightRow>, CoreError> {
     let rows = sqlx::query!(
         r#"SELECT ar.id::text AS "id!", u.name AS "user!", r.name AS "resource!",
                   a.name AS "account!", ar.protocol, ar.valid_until, ar.max_session_secs,
-                  ar.functions, ar.revoked_at IS NOT NULL AS "revoked!"
+                  ar.functions, ar.max_file_mib, ar.revoked_at IS NOT NULL AS "revoked!"
            FROM access_right ar JOIN app_user u ON u.id = ar.user_id
            JOIN target_account a ON a.id = ar.account_id JOIN resource r ON r.id = a.resource_id
            ORDER BY ar.created_at DESC, ar.id"#
@@ -1514,6 +1548,7 @@ pub async fn list_rights(pool: &PgPool) -> Result<Vec<RightRow>, CoreError> {
                 valid_until: u64::try_from(r.valid_until).unwrap_or(0),
                 max_session_secs: u32::try_from(r.max_session_secs).unwrap_or(0),
                 functions: Functions::from_stored(&r.functions),
+                max_file_mib: crate::policy::stored_file_limit(r.max_file_mib)?,
                 revoked: r.revoked,
             })
         })

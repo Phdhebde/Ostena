@@ -189,6 +189,7 @@ impl Authorizer for TunnelAuthorizer {
                     transcript,
                     // Signed by the core, verified by the gateway.
                     rights: session.session.grant.claims.rights,
+                    max_file_bytes: session.session.grant.claims.max_file_bytes(),
                 })
             }
             Err(e) => Err(Refusal {

@@ -394,6 +394,7 @@ fn ssh_access_and_login_revocation_end_to_end() {
             now() + 86_400,
             1800,
             Functions::NONE,
+            None,
         )
         .await
         .unwrap();
@@ -836,6 +837,7 @@ fn notices_lost_while_the_listener_is_cut_are_replayed() {
             now() + 86_400,
             1800,
             Functions::NONE,
+            None,
         )
         .await
         .unwrap();
@@ -1099,6 +1101,7 @@ fn a_network_cut_shorter_than_the_grace_keeps_the_ssh_sessions() {
             now() + 86_400,
             1800,
             Functions::NONE,
+            None,
         )
         .await
         .unwrap();
@@ -1319,6 +1322,7 @@ fn an_encrypted_recording_is_sealed_over_its_ciphertext() {
             now() + 86_400,
             1800,
             Functions::NONE,
+            None,
         )
         .await
         .unwrap();
@@ -1638,6 +1642,7 @@ fn an_rdp_recording_is_written_as_received_and_sealed() {
             now() + 86_400,
             1800,
             Functions::NONE,
+            None,
         )
         .await
         .unwrap();
@@ -1877,6 +1882,7 @@ fn a_web_journal_is_written_as_received_and_sealed() {
             now() + 86_400,
             1800,
             Functions::NONE,
+            None,
         )
         .await
         .unwrap();
@@ -2255,6 +2261,7 @@ fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
             now() + 86_400,
             1800,
             Functions::NONE,
+            None,
         )
         .await
         .unwrap();
@@ -2285,6 +2292,7 @@ fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
                 effect: RuleEffect::Allow {
                     functions: Functions::NONE,
                     max_session_secs: 3_600,
+                    max_file_mib: None,
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: Some("short"),

@@ -395,7 +395,7 @@ fn sha256_hex(text: &str) -> Option<[u8; 32]> {
 fn spec_of(
     session_id: Uuid,
     params: &WebTargetParams,
-    rights: Rights,
+    (rights, max_file_bytes): (Rights, Option<u64>),
     anchors: Option<&Arc<Vec<TrustAnchor>>>,
     auth: AppAuth,
 ) -> Result<SessionSpec, String> {
@@ -431,6 +431,7 @@ fn spec_of(
         paths: params.paths.clone(),
         upload: rights.contains(Rights::FILE_UPLOAD),
         download: rights.contains(Rights::FILE_DOWNLOAD),
+        max_file_bytes,
         limits: ostena_webproxy::Limits::default(),
         auth,
     })
@@ -485,12 +486,13 @@ impl WebApps {
         else {
             return Err(ended("paramètres web absents de la réponse du core"));
         };
+        let claims = &session.grant.claims;
         let spec = auth_of(&params, self.secrets.as_deref())
             .and_then(|auth| {
                 spec_of(
                     session_id,
                     &params,
-                    session.grant.claims.rights,
+                    (claims.rights, claims.max_file_bytes()),
                     self.anchors.as_ref(),
                     auth,
                 )
@@ -742,7 +744,7 @@ mod tests {
     #[test]
     fn the_rights_of_the_grant_decide() {
         let id = Uuid::from_bytes([1; 16]);
-        let spec = spec_of(id, &params(), Rights::NONE, None, AppAuth::None).unwrap();
+        let spec = spec_of(id, &params(), (Rights::NONE, None), None, AppAuth::None).unwrap();
         assert!(spec.read_only && !spec.upload && !spec.download);
         assert_eq!(spec.paths, vec!["/ui".to_owned()]);
         assert_eq!(spec.origins.len(), 2);
@@ -751,14 +753,15 @@ mod tests {
         let all = Rights::WEB_WRITE
             .with(Rights::FILE_UPLOAD)
             .with(Rights::FILE_DOWNLOAD);
-        let spec = spec_of(id, &params(), all, None, AppAuth::None).unwrap();
+        let spec = spec_of(id, &params(), (all, Some(1 << 20)), None, AppAuth::None).unwrap();
         assert!(!spec.read_only && spec.upload && spec.download);
+        assert_eq!(spec.max_file_bytes, Some(1 << 20));
         let tls12 = WebTargetParams {
             tls12: true,
             ..params()
         };
         assert_eq!(
-            spec_of(id, &tls12, all, None, AppAuth::None)
+            spec_of(id, &tls12, (all, None), None, AppAuth::None)
                 .unwrap()
                 .origins[0]
                 .tls,
@@ -852,7 +855,9 @@ mod tests {
         assert_eq!(
             format!(
                 "{:?}",
-                spec_of(id, &basic, Rights::NONE, None, auth).unwrap().auth
+                spec_of(id, &basic, (Rights::NONE, None), None, auth)
+                    .unwrap()
+                    .auth
             ),
             "basic"
         );
@@ -866,12 +871,18 @@ mod tests {
             spki_sha256: vec![],
             ..params()
         };
-        assert!(spec_of(id, &pki, Rights::NONE, None, AppAuth::None).is_err());
+        assert!(spec_of(id, &pki, (Rights::NONE, None), None, AppAuth::None).is_err());
         let anchors = Arc::new(Vec::new());
         assert!(matches!(
-            spec_of(id, &pki, Rights::NONE, Some(&anchors), AppAuth::None)
-                .unwrap()
-                .origins[0]
+            spec_of(
+                id,
+                &pki,
+                (Rights::NONE, None),
+                Some(&anchors),
+                AppAuth::None
+            )
+            .unwrap()
+            .origins[0]
                 .trust,
             WebTrust::Pki(_)
         ));
@@ -894,7 +905,7 @@ mod tests {
             },
         ] {
             assert!(
-                spec_of(id, &bad, Rights::NONE, None, AppAuth::None).is_err(),
+                spec_of(id, &bad, (Rights::NONE, None), None, AppAuth::None).is_err(),
                 "{bad:?}"
             );
         }

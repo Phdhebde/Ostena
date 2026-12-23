@@ -14,6 +14,7 @@
 - **Révision** : 2026-11-26, fonctions du droit (transfert, redirection de ports, d'agent, X11) portées par le grant ; transferts et `direct-tcpip` relayés sous leur fonction, noms de fichiers dans le transcript ; refus journalisés (`SSH-E022`, `ssh.request_refused`) ; flux SFTP illisible (`SSH-E023`) ; vérification des algorithmes offerts (jalon M2, PR 4a)
 - **Révision** : 2026-11-26, relais de la redirection distante, de l'agent et de X11 : demande transmise à la cible (`ssh.forward_requested`), canaux ouverts par la cible acceptés seulement pour ce qu'elle a accordé, notés avant d'être relayés (jalon M2, PR 4c)
 - **Révision** : 2026-12-23, taille et SHA-256 de chaque fichier transféré en SFTP et en `scp` historique, dans le transcript et le journal de l'agent (`ssh.transfer_file`) ; noms des fichiers du `scp` historique (jalon M3, F-09, section « Empreinte des fichiers transférés »)
+- **Révision** : 2026-12-23, taille maximale par fichier, portée par le grant et tenue par l'agent en SFTP et en `scp` historique ; `rsync` refusé sous une limite (`SSH-E024`, `ssh.transfer_refused`)
 
 ## Contexte
 
@@ -274,6 +275,24 @@ La redirection d'agent donne à la cible l'usage des clés de l'utilisateur tant
 
 **Algorithmes offerts** : `tests/algorithms.rs` lit sur une socket le KEXINIT du serveur de l'agent (avec certificat d'hôte, comme en production) et celui du driver, l'analyse avec l'analyseur du pré-contrôle et exige que chaque nom figure dans la liste figée : `ecdh-sha2-nistp256` et les seuls marqueurs `kex-strict-*` et `ext-info-*`, clés et certificats ECDSA P-256, AES-256-GCM seul, aucun MAC, pas de compression. Il remplace un outil d'audit externe : même vérification, sans dépendance ni réseau, dans le job `ssh-interop` et avec les autres tests.
 
+#### Taille maximale par fichier (jalon M3, 2026-12-23)
+
+Quand le grant porte une limite (ADR-0004), l'agent la tient, jamais le client. Sans limite, rien ne change.
+
+**SFTP.** Le contrôle ne garde pas de compteur par ouverture : il porte sur la **position** dans le fichier. Aucune écriture dont la fin dépasse la limite n'est relayée à la cible, aucune donnée lue au-delà n'est relayée à l'utilisateur. L'agent répond lui-même `SSH_FX_FAILURE` avec un message lisible ; les autres fichiers et la session continuent. Ouvrir le même fichier plusieurs fois, le renommer ou passer par un lien ne donne donc rien de plus. Sont refusés aussi :
+- une taille fixée au-delà (`SETSTAT`, `FSETSTAT`, attributs de `OPEN`) ;
+- l'ouverture en ajout (`APPEND`) : la cible écrit à la fin, où qu'elle soit ;
+- la copie par la cible (`copy-data`) et toute extension ou demande que l'agent ne connaît pas (`SSH_FX_OP_UNSUPPORTED`) ;
+- la reprise d'un dépôt par `sftp` (`put -a`), qui ouvre en ajout, même sous la limite. La reprise d'une récupération (`get -a`) passe jusqu'à la limite.
+
+**`scp` historique.** La ligne qui annonce un fichier trop grand n'est pas relayée : l'émetteur reçoit une erreur à la place de l'accord, passe au fichier suivant et sort en erreur. La taille annoncée borne ensuite les données. Un receveur qui répond avant qu'on lui demande coupe le flux (`SSH-E023`) : sa réponse serait prise pour celle du fichier refusé.
+
+**`rsync` et commandes qui nomment un outil** : refusés sous une limite, avec un message sur la sortie d'erreur et le code 1. L'agent ne lit pas ce protocole et ne peut pas y mesurer un fichier.
+
+**Trace.** Chaque refus donne `ssh.transfer_refused` (ou `ssh.request_refused` pour une commande entière) dans le journal de l'agent, une note « refus » `max-file-size` dans le transcript et, par elle, `access.ssh_request_refused` dans la chaîne d'audit. Au plus 32 refus de fichiers par session vont dans le transcript et la chaîne ; le journal de l'agent les a tous.
+
+**Ce que la limite n'empêche pas** : découper un contenu en plusieurs fichiers sous la limite ; afficher ou taper un contenu dans le shell (`cat`, `base64`) ; passer par une redirection de port si le droit l'accorde. Un fichier plus grand laisse au plus, côté receveur, son début jusqu'à la limite.
+
 ### Driver vers les cibles (`ostena_ssh::driver`)
 
 - **Seule une `PinnedTarget` se joint** : ses adresses ont passé le contrôle de périmètre, aucune résolution de nom ici (anti-SSRF par le type). Elles sont essayées dans l'ordre.
@@ -327,8 +346,9 @@ Quand `[agent.ssh]` est présent, `ostena agent run` démarre le serveur SSH à 
 | `SSH-E021` | transcript perdu (flux refusé ou arrêté par le core, tunnel coupé) : session coupée |
 | `SSH-E022` | demande refusée : fonction absente du droit (transfert, redirection de ports, d'agent, X11) |
 | `SSH-E023` | flux de transfert illisible : session coupée |
+| `SSH-E024` | fichier au-delà de la taille maximale du droit, ou transfert dont la taille ne peut pas être contrôlée : demande refusée, la session continue |
 
-Événements (journal structuré, messages en français, textes du pair bornés et assainis : caractères de contrôle et de format Unicode, dont les contrôles bidirectionnels, remplacés ; aucun nom de champ masqué par la règle des journaux) : `ssh.connection_limited`, `ssh.connection_refused`, `ssh.auth_refused`, `ssh.access_refused`, `ssh.session_opened`, `ssh.exec`, `ssh.session_expired`, `ssh.session_idle`, `ssh.session_revoked`, `ssh.session_closed` (raison, octets dans chaque sens, durée), `ssh.channel_refused`, `ssh.transcript_lost`, `ssh.request_refused`, `ssh.transfer_started`, `ssh.transfer_file` (sens, chemin, octets, état, raison, SHA-256), `ssh.transfer_unreadable`, `ssh.forward_requested`, `ssh.forward_opened` ; côté driver `ssh.target_host_key_mismatch`, `ssh.target_auth_failed`, `ssh.target_unreachable`, `ssh.target_channel_refused` ; côté tunnel `agent.ssh_trust_applied`, `agent.ssh_trust_refused`, `agent.login_revoked`, `agent.notice_applied` (ADR-0008) ; côté agent `agent.ssh_started`, `agent.ssh_stopped`, `agent.ssh_unavailable`, `agent.ssh_key_created`, `agent.ssh_host_key_sent`, `agent.ssh_host_key_unsent`, `agent.ssh_identity_ready`, `agent.ssh_identity_refused`, `agent.login_revocation_applied`, `agent.session_report_lost`, `agent.transcript_lost`, `ssh.revocations_lost` ; côté file des bilans (ADR-0012, PR 11d) `agent.report_queue_full`, `agent.report_queue_unreadable`, `agent.report_queue_write_failed`, `agent.report_unsent`. Les événements du serveur portent l'adresse du client (`peer`) et celle d'écoute (`listener`).
+Événements (journal structuré, messages en français, textes du pair bornés et assainis : caractères de contrôle et de format Unicode, dont les contrôles bidirectionnels, remplacés ; aucun nom de champ masqué par la règle des journaux) : `ssh.connection_limited`, `ssh.connection_refused`, `ssh.auth_refused`, `ssh.access_refused`, `ssh.session_opened`, `ssh.exec`, `ssh.session_expired`, `ssh.session_idle`, `ssh.session_revoked`, `ssh.session_closed` (raison, octets dans chaque sens, durée), `ssh.channel_refused`, `ssh.transcript_lost`, `ssh.request_refused`, `ssh.transfer_started`, `ssh.transfer_file` (sens, chemin, octets, état, raison, SHA-256), `ssh.transfer_refused` (sens, chemin), `ssh.transfer_unreadable`, `ssh.forward_requested`, `ssh.forward_opened` ; côté driver `ssh.target_host_key_mismatch`, `ssh.target_auth_failed`, `ssh.target_unreachable`, `ssh.target_channel_refused` ; côté tunnel `agent.ssh_trust_applied`, `agent.ssh_trust_refused`, `agent.login_revoked`, `agent.notice_applied` (ADR-0008) ; côté agent `agent.ssh_started`, `agent.ssh_stopped`, `agent.ssh_unavailable`, `agent.ssh_key_created`, `agent.ssh_host_key_sent`, `agent.ssh_host_key_unsent`, `agent.ssh_identity_ready`, `agent.ssh_identity_refused`, `agent.login_revocation_applied`, `agent.session_report_lost`, `agent.transcript_lost`, `ssh.revocations_lost` ; côté file des bilans (ADR-0012, PR 11d) `agent.report_queue_full`, `agent.report_queue_unreadable`, `agent.report_queue_write_failed`, `agent.report_unsent`. Les événements du serveur portent l'adresse du client (`peer`) et celle d'écoute (`listener`).
 
 **Bannière** (jalon M3, R1, lot RGPD) : avant l'authentification, le serveur envoie la mention d'information des personnes enregistrées (`[core.notice]`, reçue du core par le message `notice` du tunnel, ADR-0008) dans `SSH_MSG_USERAUTH_BANNER` (RFC 4252, § 5.4), fins de ligne CRLF, dernière ligne comprise (sans elle, ce que le client affiche ensuite se colle au texte). OpenSSH l'affiche avant de présenter le certificat (sauf `ssh -q`, ou un `LogLevel` sous `INFO` côté client). Sans mention reçue, aucune bannière n'est envoyée ; le core en pousse toujours une (le texte modèle à défaut).
 

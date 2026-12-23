@@ -455,6 +455,8 @@ pub mod field {
     pub const CLIENT_ADDR: &str = "client_addr";
     /// Maximum session length, seconds.
     pub const MAX_SESSION_SECS: &str = "max_session_secs";
+    /// Largest file transferred, MiB; absent without limit.
+    pub const MAX_FILE_MIB: &str = "max_file_mib";
     /// End of validity of a right, Unix seconds.
     pub const VALID_UNTIL: &str = "valid_until";
     /// SSH host names of a gateway group, comma separated.
@@ -731,6 +733,7 @@ pub mod field {
         CERTIFICATE_SHA256,
         CLIENT_ADDR,
         MAX_SESSION_SECS,
+        MAX_FILE_MIB,
         VALID_UNTIL,
         HOST_NAMES,
         POLICY_VERSION,

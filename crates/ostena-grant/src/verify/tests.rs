@@ -1,3 +1,5 @@
+use std::num::NonZeroU16;
+
 use std::future::Future;
 
 use proptest::prelude::*;
@@ -45,6 +47,7 @@ fn claims() -> Claims {
         protocol: Protocol::Rdp,
         rights: Rights::CLIPBOARD_TO_TARGET.with(Rights::FILE_DOWNLOAD),
         max_session_secs: 3600,
+        max_file_mib: NonZeroU16::new(500),
         binding: Binding::of([3; 16], "administrateur"),
     }
 }
@@ -114,7 +117,31 @@ fn e001_malformed() {
     long.push(0);
     assert_eq!(f.verifier.check(&long, NOW).unwrap_err().code(), "GRT-E001");
     assert_eq!(code(&f, &tampered(&f, |b| b[0] = b'X'), NOW), "GRT-E001");
-    assert_eq!(code(&f, &tampered(&f, |b| b[7] = 1), NOW), "GRT-E001");
+}
+
+/// The limit on the files is signed, in the two bytes every version before
+/// it requires to be 0: such a version refuses the grant (`GRT-E001`)
+/// rather than ignore the limit. Without limit, they stay 0.
+#[test]
+fn the_file_limit_is_signed_where_older_versions_want_zero() {
+    let f = fixture();
+    let signed = f.issuer.issue(&claims(), NOW).unwrap();
+    assert_eq!(signed.as_bytes()[6..8], 500u16.to_be_bytes());
+    assert_eq!(claims().max_file_bytes(), Some(500 * 1024 * 1024));
+    // Lifted or raised on the way: the signature no longer holds.
+    for forged in [[0, 0], [0xff, 0xff]] {
+        let mut bytes = *signed.as_bytes();
+        bytes[6..8].copy_from_slice(&forged);
+        let e = f.verifier.check(&bytes, NOW).unwrap_err();
+        assert_eq!(e.code(), "GRT-E006");
+    }
+    let unlimited = Claims {
+        max_file_mib: None,
+        ..claims()
+    };
+    let signed = f.issuer.issue(&unlimited, NOW).unwrap();
+    assert_eq!(signed.as_bytes()[6..8], [0, 0]);
+    assert_eq!(unlimited.max_file_bytes(), None);
 }
 
 #[test]
@@ -349,8 +376,10 @@ fn arb_claims() -> impl Strategy<Value = Claims> {
         proptest::sample::select(Protocol::ALL.to_vec()),
         0u32..(1 << 10),
         1u32..=12 * 3600,
+        any::<u16>(),
     )
-        .prop_map(|(s, r, protocol, rights, max_session_secs)| Claims {
+        .prop_map(|(s, r, protocol, rights, max_session_secs, mib)| Claims {
+            max_file_mib: NonZeroU16::new(mib),
             binding: Binding::from_bytes(r),
             subject: SubjectId::from_bytes(s),
             resource: ResourceId::from_bytes(r),

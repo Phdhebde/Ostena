@@ -42,8 +42,8 @@ pub const MAX_FILES: usize = 256;
 /// Longest file handle (the protocol says 256 bytes).
 const MAX_HANDLE: usize = 256;
 
-const INIT: u8 = 1;
-const VERSION: u8 = 2;
+pub(super) const INIT: u8 = 1;
+pub(super) const VERSION: u8 = 2;
 pub(super) const OPEN: u8 = 3;
 pub(super) const CLOSE: u8 = 4;
 pub(super) const READ: u8 = 5;
@@ -68,7 +68,7 @@ const FLAG_WRITE: u32 = 0x02;
 /// `SSH_FXF_READ`.
 const FLAG_READ: u32 = 0x01;
 /// `SSH_FXF_APPEND`.
-const FLAG_APPEND: u32 = 0x04;
+pub(super) const FLAG_APPEND: u32 = 0x04;
 /// `SSH_FXF_CREAT`.
 const FLAG_CREATE: u32 = 0x08;
 /// `SSH_FXF_TRUNC`.
@@ -78,7 +78,7 @@ const FLAG_EXCLUSIVE: u32 = 0x20;
 /// Open flags that change the file.
 const WRITE_FLAGS: u32 = FLAG_WRITE | FLAG_APPEND | FLAG_CREATE | FLAG_TRUNCATE;
 /// `SSH_FILEXFER_ATTR_SIZE`.
-const ATTR_SIZE: u32 = 0x01;
+pub(super) const ATTR_SIZE: u32 = 0x01;
 
 fn unreadable<T>(what: &'static str) -> Result<T, TransferError> {
     Err(TransferError(what))
@@ -86,7 +86,7 @@ fn unreadable<T>(what: &'static str) -> Result<T, TransferError> {
 
 /// A string of SFTP (u32 length, bytes): what is present of it, cut at
 /// [`MAX_PATH`], and the rest of `data`.
-fn string(data: &[u8]) -> Option<(&[u8], &[u8])> {
+pub(super) fn string(data: &[u8]) -> Option<(&[u8], &[u8])> {
     let len = usize::try_from(u32::from_be_bytes(data.get(..4)?.try_into().ok()?)).ok()?;
     let body = &data[4..];
     let present = &body[..len.min(body.len())];
@@ -95,7 +95,7 @@ fn string(data: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 /// A reader of fields that must all be there.
-struct Fields<'a>(&'a [u8]);
+pub(super) struct Fields<'a>(pub(super) &'a [u8]);
 
 impl<'a> Fields<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], TransferError> {
@@ -106,16 +106,16 @@ impl<'a> Fields<'a> {
         Ok(head)
     }
 
-    fn u32(&mut self) -> Result<u32, TransferError> {
+    pub(super) fn u32(&mut self) -> Result<u32, TransferError> {
         let b = self.take(4)?;
         Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    fn u64(&mut self) -> Result<u64, TransferError> {
+    pub(super) fn u64(&mut self) -> Result<u64, TransferError> {
         Ok(u64::from(self.u32()?) << 32 | u64::from(self.u32()?))
     }
 
-    fn handle(&mut self) -> Result<&'a [u8], TransferError> {
+    pub(super) fn handle(&mut self) -> Result<&'a [u8], TransferError> {
         let len = usize::try_from(self.u32()?).unwrap_or(usize::MAX);
         if len > MAX_HANDLE {
             return unreadable("identifiant de fichier trop long");
@@ -193,7 +193,7 @@ fn open_flags(rest: &[u8]) -> u32 {
 }
 
 /// Bytes kept of the body of a request of `kind`.
-fn wanted_of_user(kind: u8) -> usize {
+pub(super) fn wanted_of_user(kind: u8) -> usize {
     match kind {
         INIT => 0,
         OPEN | SETSTAT | REMOVE | MKDIR | RMDIR | RENAME | SYMLINK | EXTENDED => PREFIX,
@@ -204,7 +204,7 @@ fn wanted_of_user(kind: u8) -> usize {
 }
 
 /// Bytes kept of the body of an answer of `kind`.
-fn wanted_of_target(kind: u8) -> usize {
+pub(super) fn wanted_of_target(kind: u8) -> usize {
     match kind {
         VERSION => 0,
         STATUS | DATA => 4 + 4,
@@ -244,14 +244,14 @@ enum Stage {
 
 /// The messages of one way of the stream.
 #[derive(Debug)]
-struct Messages {
+pub(super) struct Messages {
     stage: Stage,
-    kept: Vec<u8>,
+    pub(super) kept: Vec<u8>,
     sink: Option<Sink>,
 }
 
 /// What [`Messages::next`] found.
-enum Part<'a> {
+pub(super) enum Part<'a> {
     /// The beginning of a message of `kind` is in [`Messages::kept`];
     /// `more` bytes of it follow.
     Message { kind: u8, more: usize },
@@ -265,7 +265,7 @@ const START: Stage = Stage::Header {
 };
 
 impl Messages {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             stage: START,
             kept: Vec::new(),
@@ -273,8 +273,13 @@ impl Messages {
         }
     }
 
+    /// Whether the beginning of a message was given, and not yet its end.
+    pub(super) fn is_passing(&self) -> bool {
+        matches!(self.stage, Stage::Rest { .. })
+    }
+
     /// The next part of the stream in `data`; `None` once it is empty.
-    fn next<'a>(
+    pub(super) fn next<'a>(
         &mut self,
         data: &mut &'a [u8],
         wanted: fn(u8) -> usize,
@@ -652,7 +657,7 @@ impl SftpFollower {
     }
 
     /// The file `path` is changed otherwise than through its handle.
-    fn touched(&mut self, path: &[u8], reason: Partial) {
+    pub(super) fn touched(&mut self, path: &[u8], reason: Partial) {
         for file in self.files.values_mut().filter(|f| f.path == path) {
             if let Some(c) = &mut file.written {
                 c.fault(reason, &mut self.held);

@@ -44,6 +44,9 @@ pub enum Code {
     /// `WPX-E017`: login suspended after a recent refusal of the account;
     /// the secret was not sent.
     LoginSuspended,
+    /// `WPX-E018`: file above the limit of the right, or whose size cannot
+    /// be measured under such a limit.
+    FileTooLarge,
 }
 
 impl Code {
@@ -67,6 +70,7 @@ impl Code {
             Self::Login => "WPX-E015",
             Self::LoginPage => "WPX-E016",
             Self::LoginSuspended => "WPX-E017",
+            Self::FileTooLarge => "WPX-E018",
         }
     }
 
@@ -90,6 +94,7 @@ impl Code {
             | Self::LoginSuspended => StatusCode::BAD_GATEWAY,
             Self::InvalidSpec => StatusCode::INTERNAL_SERVER_ERROR,
             Self::BadRequest => StatusCode::BAD_REQUEST,
+            Self::FileTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         }
     }
 }

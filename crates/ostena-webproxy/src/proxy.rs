@@ -39,6 +39,7 @@ pub struct WebSession<P> {
     paths: Vec<String>,
     upload: bool,
     download: bool,
+    max_file_bytes: Option<u64>,
     scope: Arc<P>,
     limits: crate::site::Limits,
     jar: Jar,
@@ -61,6 +62,8 @@ struct Trace {
     path: String,
     index: Option<usize>,
     bytes_in: Arc<AtomicU64>,
+    /// Set when a body went past the limit on the files.
+    over: Arc<AtomicBool>,
 }
 
 impl<P> std::fmt::Debug for WebSession<P> {
@@ -109,6 +112,7 @@ impl<P: Pinning> WebSession<P> {
             paths: spec.paths,
             upload: spec.upload,
             download: spec.download,
+            max_file_bytes: spec.max_file_bytes,
             scope,
             limits: spec.limits,
             jar: Jar::default(),
@@ -145,6 +149,7 @@ impl<P: Pinning> WebSession<P> {
             path: req.uri().path().to_owned(),
             index: self.route(&req).ok(),
             bytes_in: Arc::new(AtomicU64::new(0)),
+            over: Arc::default(),
         };
         // The sender lives as long as `self`: no error.
         let _ = self.login_over.subscribe().wait_for(|over| *over).await;
@@ -155,18 +160,16 @@ impl<P: Pinning> WebSession<P> {
         match answer {
             Ok(resp) => resp,
             Err(denial) => {
-                tracing::warn!(
-                    event = "web.request_denied",
-                    session = %self.session_id,
-                    code = denial.code.as_str(),
-                    scope_code = denial.scope_code.unwrap_or(""),
-                    method = %trace.method,
-                    path = %trace.path,
-                    origin = %self.origin_name(trace.index),
-                    reason = %denial.reason,
-                );
+                let origin = self.origin_name(trace.index);
+                warn_denied(&self.session_id, &trace, &origin, &denial);
                 let (kind, body) = if self.login_refused.get().is_some() {
                     ("text/html; charset=utf-8", login::explain(denial.code))
+                } else if denial.code == Code::FileTooLarge {
+                    // The user can act on it: they are told why.
+                    (
+                        "text/plain; charset=utf-8",
+                        format!("{} {}\n", denial.code, denial.reason),
+                    )
                 } else {
                     ("text/plain; charset=utf-8", format!("{}\n", denial.code))
                 };
@@ -246,6 +249,15 @@ impl<P: Pinning> WebSession<P> {
         let client_upgrade = websocket.then(|| hyper::upgrade::on(&mut req));
 
         let (mut parts, body) = req.into_parts();
+        if let Some(limit) = self.max_file_bytes {
+            crate::limit::check_request(&parts.headers, &body.size_hint(), limit)?;
+            // The size of a file is that of its bytes, not of their
+            // compressed form.
+            parts.headers.insert(
+                header::ACCEPT_ENCODING,
+                HeaderValue::from_static("identity"),
+            );
+        }
         rewrite_request(&mut parts.headers, &self.mapping, index)?;
         self.auth.apply(&mut parts.headers)?;
         let upstream = &self.upstreams[index];
@@ -276,28 +288,26 @@ impl<P: Pinning> WebSession<P> {
         // What [`Self::exchange`] may send twice.
         let again =
             (is_safe(&parts.method) && !websocket && body.is_end_stream()).then(|| parts.clone());
-        let body: UpstreamBody = Counted::new(
-            body.map_err(Into::into).boxed_unsync(),
-            trace.bytes_in.clone(),
-        )
-        .boxed_unsync();
+        let body = self.limited(body.map_err(Into::into).boxed_unsync(), true, trace);
+        let body: UpstreamBody = Counted::new(body, trace.bytes_in.clone()).boxed_unsync();
         let upstream_req = Request::from_parts(parts, body);
 
-        let (mut resp, sender) = self.exchange(upstream, upstream_req, again).await?;
+        let (mut resp, sender) =
+            self.exchange(upstream, upstream_req, again)
+                .await
+                .map_err(|denial| match self.max_file_bytes {
+                    Some(limit) if trace.over.load(Ordering::Relaxed) => {
+                        crate::limit::too_large(limit)
+                    }
+                    _ => denial,
+                })?;
 
         for value in resp.headers().get_all(header::SET_COOKIE) {
             if let Ok(v) = value.to_str() {
                 self.jar.store(&host, &cookie_path, v, now);
             }
         }
-        if !self.download && crate::rights::is_download(resp.headers()) {
-            // The response and its connection are dropped: nothing of the
-            // file reaches the browser.
-            return Err(Denial::new(
-                Code::DownloadDenied,
-                "téléchargement non autorisé",
-            ));
-        }
+        let counted = self.check_response(&resp)?;
         let upgraded = websocket && resp.status() == hyper::StatusCode::SWITCHING_PROTOCOLS;
         let upstream_upgrade = upgraded.then(|| hyper::upgrade::on(&mut resp));
         let (mut parts, body) = resp.into_parts();
@@ -321,7 +331,39 @@ impl<P: Pinning> WebSession<P> {
             return Ok(Response::from_parts(parts, empty));
         }
 
-        Ok(self.metered(parts, body, sender, index, trace))
+        let upstream = &self.upstreams[index];
+        let ended = body.is_end_stream();
+        let mut pooled = PooledBody::new(body, sender, upstream);
+        if ended {
+            pooled.finish_now();
+        }
+        let body = self.limited(pooled.boxed_unsync(), counted, trace);
+        Ok(self.metered(parts, body, index, trace))
+    }
+
+    /// `body`, stopped at the limit on the files when it is `counted`.
+    fn limited(&self, body: ProxyBody, counted: bool, trace: &Trace) -> ProxyBody {
+        match self.max_file_bytes {
+            Some(limit) if counted => {
+                crate::limit::Limited::new(body, limit, trace.over.clone()).boxed_unsync()
+            }
+            _ => body,
+        }
+    }
+
+    /// The checks of the session on a response: download and size of the
+    /// files; whether its body is to be counted. Refused, the response and
+    /// its connection are dropped: nothing of the file reaches the browser.
+    fn check_response(&self, resp: &Response<Incoming>) -> Result<bool, Denial> {
+        if !self.download && crate::rights::is_download(resp.headers()) {
+            return Err(Denial::new(
+                Code::DownloadDenied,
+                "téléchargement non autorisé",
+            ));
+        }
+        self.max_file_bytes.map_or(Ok(false), |limit| {
+            crate::limit::check_response(resp.headers(), &resp.body().size_hint(), limit)
+        })
     }
 
     /// Sends `req` and waits for the head of its response; the connection is
@@ -383,43 +425,50 @@ impl<P: Pinning> WebSession<P> {
     }
 
     /// The response for the browser, its body streamed and journaled once
-    /// it ends, its connection given back to the pool.
+    /// it ends; a file stopped at the limit, sent or fetched, is journaled
+    /// as refused.
     fn metered(
         &self,
         parts: hyper::http::response::Parts,
-        body: Incoming,
-        sender: SendRequest<UpstreamBody>,
+        body: ProxyBody,
         index: usize,
         trace: &Trace,
     ) -> Response<ProxyBody> {
-        let upstream = &self.upstreams[index];
         let status = parts.status.as_u16();
-        let ended = body.is_end_stream();
-        let mut pooled = PooledBody::new(body, sender, upstream);
-        if ended {
-            pooled.finish_now();
-        }
         let journal = self.journal.clone();
         let session = self.session_id.clone();
-        let origin = upstream.origin().to_string();
+        let origin = self.origin_name(Some(index));
+        let limit = self.max_file_bytes;
         let trace = Trace {
             started: trace.started,
             method: trace.method.clone(),
             path: trace.path.clone(),
             index: Some(index),
             bytes_in: trace.bytes_in.clone(),
+            over: trace.over.clone(),
         };
         let metered = Metered::new(
-            pooled.boxed_unsync(),
+            body,
             Box::new(move |bytes_out| {
+                let denial = limit
+                    .filter(|_| trace.over.load(Ordering::Relaxed))
+                    .map(crate::limit::too_large);
+                if let Some(denial) = &denial {
+                    warn_denied(&session, &trace, &origin, denial);
+                }
+                let kind = if denial.is_some() {
+                    Kind::Denied
+                } else {
+                    Kind::Request
+                };
                 journal.record(&event(
                     &session,
                     origin,
                     &trace,
-                    Kind::Request,
+                    kind,
                     status,
                     bytes_out,
-                    None,
+                    denial.as_ref(),
                 ));
             }),
         );
@@ -443,6 +492,7 @@ impl<P: Pinning> WebSession<P> {
             path: trace.path.clone(),
             index: trace.index,
             bytes_in: Arc::new(AtomicU64::new(0)),
+            over: Arc::default(),
         };
         tokio::spawn(async move {
             let received = Arc::new(AtomicU64::new(0));
@@ -493,6 +543,19 @@ impl<P: Pinning> WebSession<P> {
         self.secure(h, index.unwrap_or(0));
         resp
     }
+}
+
+fn warn_denied(session: &str, trace: &Trace, origin: &str, denial: &Denial) {
+    tracing::warn!(
+        event = "web.request_denied",
+        session,
+        code = denial.code.as_str(),
+        scope_code = denial.scope_code.unwrap_or(""),
+        method = %trace.method,
+        path = %trace.path,
+        origin,
+        reason = %denial.reason,
+    );
 }
 
 fn event(

@@ -63,7 +63,7 @@ fn granted() -> Rights {
     Rights::DRIVE_REDIRECTION.with(Rights::FILE_UPLOAD)
 }
 
-struct Accept;
+struct Accept(Rights);
 
 impl GrantCheck for Accept {
     type Verified = ();
@@ -78,7 +78,7 @@ impl GrantCheck for Accept {
     }
 
     fn rights(&self, _verified: &()) -> Rights {
-        granted()
+        self.0
     }
 }
 
@@ -109,6 +109,7 @@ async fn agent(
     settings: ListenerSettings,
     pending: Arc<PendingGrants>,
     target: Arc<Target>,
+    (rights, limit): (Rights, Option<u64>),
 ) -> (RelayEnd, SessionEnd) {
     let admission = Admission::new(AdmissionBounds {
         max_unauthenticated: 4,
@@ -116,15 +117,15 @@ async fn agent(
     });
     let (tcp, peer) = listener.accept().await.unwrap();
     let slot = admission.admit(peer.ip()).unwrap();
-    let accepted = accept(tcp, slot, &settings, &pending, &Accept)
+    let accepted = accept(tcp, slot, &settings, &pending, &Accept(rights))
         .await
         .unwrap();
     let mut client = NativeClient::open(accepted.transport, &accepted.result)
         .await
         .unwrap();
     let (clip, drives) = client.serve_channels(
-        ClipboardPolicy::new(granted(), 1024),
-        DrivePolicy::new(granted()),
+        ClipboardPolicy::new(rights, 1024),
+        DrivePolicy::new(rights, limit),
         "admin@srv01",
     );
     assert!(!clip && drives);
@@ -238,8 +239,12 @@ fn response(device: u32, completion: u32, io_status: u32, tail: &[u8]) -> Vec<u8
     rdpdr_pdu(packet::DEVICE_IOCOMPLETION, &b)
 }
 
-#[tokio::test]
-async fn the_drive_of_the_client_is_served_under_the_functions_of_the_grant() {
+/// What a session under `rights` and `limit` gave: the requests the client
+/// got, the end of the relay, the answers the target got.
+async fn session(
+    rights: Rights,
+    limit: Option<u64>,
+) -> (Vec<&'static str>, RelayEnd, Vec<(u32, Vec<u8>)>) {
     let target = Arc::new(Target::start(Options {
         script: Script::Drives,
         ..Options::default()
@@ -263,7 +268,13 @@ async fn the_drive_of_the_client_is_served_under_the_functions_of_the_grant() {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let agent = tokio::spawn(agent(listener, settings, pending, target.clone()));
+    let agent = tokio::spawn(agent(
+        listener,
+        settings,
+        pending,
+        target.clone(),
+        (rights, limit),
+    ));
 
     // The native client joins `rdpdr` only, and plays its side by hand.
     let established = establish(
@@ -350,6 +361,11 @@ async fn the_drive_of_the_client_is_served_under_the_functions_of_the_grant() {
                         rdpdr::Request::QueryInformation => {
                             response(1, request.completion, status::ACCESS_DENIED, &[])
                         }
+                        rdpdr::Request::Write { length, .. } => {
+                            let mut tail = length.to_le_bytes().to_vec();
+                            tail.push(0);
+                            response(1, request.completion, 0, &tail)
+                        }
                         rdpdr::Request::Close => response(1, request.completion, 0, &[0; 4]),
                         ref other => panic!("never forwarded: {other:?}"),
                     };
@@ -365,19 +381,12 @@ async fn the_drive_of_the_client_is_served_under_the_functions_of_the_grant() {
     };
     client.await;
     assert!(printer_refused);
-    // The write never reached the client.
-    assert_eq!(served, ["create", "read", "query_information", "close"]);
-
     let (end, session_end) = tokio::time::timeout(Duration::from_secs(20), agent)
         .await
         .expect("agent within 20 s")
         .unwrap();
     assert_eq!(session_end, SessionEnd::Closed);
     assert_eq!(end.error, None);
-    assert_eq!(end.drives.drives, 1);
-    assert_eq!(end.drives.refused, 2, "the printer and the write");
-    assert_eq!(end.drives.completed, 1);
-    assert_eq!(end.drives.bytes_read, CONTENT.len() as u64);
 
     let target = Arc::try_unwrap(target).ok().expect("one owner left");
     let seen = target.join();
@@ -385,8 +394,21 @@ async fn the_drive_of_the_client_is_served_under_the_functions_of_the_grant() {
     assert!(seen.rdpdr_joined);
     // The target saw the drive only.
     assert_eq!(seen.drive_devices, [(device_type::FILESYSTEM, 1)]);
+    (served, end, seen.drive_responses.clone())
+}
+
+#[tokio::test]
+async fn the_drive_of_the_client_is_served_under_the_functions_of_the_grant() {
+    let (served, end, responses) = session(granted(), None).await;
+    // The write never reached the client.
+    assert_eq!(served, ["create", "read", "query_information", "close"]);
+    assert_eq!(end.drives.drives, 1);
+    assert_eq!(end.drives.refused, 2, "the printer and the write");
+    assert_eq!(end.drives.completed, 1);
+    assert_eq!(end.drives.bytes_read, CONTENT.len() as u64);
+
     let by = |completion: u32| {
-        seen.drive_responses
+        responses
             .iter()
             .find(|(c, _)| *c == completion)
             .map(|(_, m)| m.clone())
@@ -409,4 +431,33 @@ async fn the_drive_of_the_client_is_served_under_the_functions_of_the_grant() {
     );
     assert_eq!(query.len(), 20);
     let _ = major::CLOSE;
+}
+
+/// The size of the files limited, with both functions: the read and the
+/// write that go past it are refused in full, and the session goes on.
+#[tokio::test]
+async fn files_past_the_limit_do_not_cross_the_agent() {
+    let rights = granted().with(Rights::FILE_DOWNLOAD);
+    let status_of = |responses: &[(u32, Vec<u8>)], completion: u32| {
+        let (_, message) = responses.iter().find(|(c, _)| *c == completion).unwrap();
+        (
+            rdpdr::io_response(message).unwrap().0.io_status,
+            message.len(),
+        )
+    };
+    let whole = CONTENT.len() as u64;
+    // Room for both.
+    let (served, end, responses) = session(rights, Some(whole)).await;
+    assert_eq!(
+        served,
+        ["create", "read", "write", "query_information", "close"]
+    );
+    assert_eq!(end.drives.bytes_read, whole);
+    assert_eq!(status_of(&responses, 2).0, status::SUCCESS);
+    // For neither.
+    let (served, end, responses) = session(rights, Some(1)).await;
+    assert_eq!(served, ["create", "read", "query_information", "close"]);
+    assert_eq!((end.drives.bytes_read, end.drives.bytes_written), (0, 0));
+    assert_eq!(status_of(&responses, 2), (status::FILE_TOO_LARGE, 20));
+    assert_eq!(status_of(&responses, 3), (status::FILE_TOO_LARGE, 21));
 }

@@ -6,7 +6,7 @@
 //! | 3 | 1 | version = 2 (version 1 is refused) |
 //! | 4 | 1 | algorithm = 2 (ECDSA P-256 / SHA-256) |
 //! | 5 | 1 | protocol |
-//! | 6 | 2 | reserved, 0 |
+//! | 6 | 2 | largest file transferred, MiB; 0 = no limit |
 //! | 8 | 8 | kid |
 //! | 16 | 16 | jti |
 //! | 32 | 16 | subject |
@@ -21,7 +21,13 @@
 //!
 //! Text form: base64url without padding, 246 characters.
 //!
+//! Bytes 6 and 7 were reserved, and a version that does not know the limit
+//! refuses any value but 0 there (`GRT-E001`): an agent too old to enforce
+//! a limit does not open the session.
+//!
 //! Algorithm 1 (Ed25519, the first draft) is refused like any other value.
+
+use std::num::NonZeroU16;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -151,8 +157,17 @@ pub struct Claims {
     pub rights: Rights,
     /// Maximum session length, in seconds (> 0).
     pub max_session_secs: u32,
+    /// Largest file transferred, in MiB, each way; `None`: no limit.
+    pub max_file_mib: Option<NonZeroU16>,
     /// The login session and the target account the grant is bound to.
     pub binding: Binding,
+}
+
+impl Claims {
+    /// Largest file transferred, in bytes; `None`: no limit.
+    pub fn max_file_bytes(&self) -> Option<u64> {
+        self.max_file_mib.map(|m| u64::from(m.get()) << 20)
+    }
 }
 
 /// The content of a grant (only trusted once returned by the verifier).
@@ -250,9 +265,6 @@ pub(crate) fn parse_body(bytes: &[u8; GRANT_LEN]) -> Result<Grant, GrantError> {
     let kid = parse_header(bytes)?;
     let protocol =
         Protocol::from_u8(bytes[5]).ok_or(GrantError::InvalidField("protocole inconnu"))?;
-    if bytes[6..8] != [0, 0] {
-        return Err(GrantError::Malformed("octets réservés non nuls"));
-    }
     let rights = Rights::from_bits(u32::from_be_bytes(array(bytes, 80)))
         .ok_or(GrantError::InvalidField("droit inconnu"))?;
     let max_session_secs = u32::from_be_bytes(array(bytes, 84));
@@ -276,6 +288,7 @@ pub(crate) fn parse_body(bytes: &[u8; GRANT_LEN]) -> Result<Grant, GrantError> {
             protocol,
             rights,
             max_session_secs,
+            max_file_mib: NonZeroU16::new(u16::from_be_bytes(array(bytes, 6))),
             binding: Binding::from_bytes(array(bytes, 104)),
         },
         issued_at,
@@ -290,6 +303,8 @@ pub(crate) fn encode_unsigned(grant: &Grant) -> [u8; SIGNED_LEN] {
     out[3] = VERSION;
     out[4] = ALG_ECDSA_P256_SHA256;
     out[5] = grant.claims.protocol as u8;
+    let max_file_mib = grant.claims.max_file_mib.map_or(0, NonZeroU16::get);
+    out[6..8].copy_from_slice(&max_file_mib.to_be_bytes());
     out[8..16].copy_from_slice(&grant.kid.to_bytes());
     out[16..32].copy_from_slice(&grant.jti.to_bytes());
     out[32..48].copy_from_slice(&grant.claims.subject.to_bytes());

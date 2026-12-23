@@ -4,6 +4,8 @@ use super::sftp::*;
 use super::*;
 use ostena_crypto::sha256;
 
+mod limits;
+
 fn s(text: &[u8]) -> Vec<u8> {
     let mut out = u32::try_from(text.len()).unwrap().to_be_bytes().to_vec();
     out.extend_from_slice(text);
@@ -111,7 +113,7 @@ fn operations(seen: Vec<Seen>) -> Vec<Observed> {
     seen.into_iter()
         .filter_map(|s| match s {
             Seen::Operation(o) => Some(o),
-            Seen::File(_) => None,
+            Seen::File(_) | Seen::Refused(_) => None,
         })
         .collect()
 }
@@ -119,7 +121,7 @@ fn operations(seen: Vec<Seen>) -> Vec<Observed> {
 fn files(seen: Vec<Seen>) -> Vec<FileReport> {
     seen.into_iter()
         .filter_map(|s| match s {
-            Seen::Operation(_) => None,
+            Seen::Operation(_) | Seen::Refused(_) => None,
             Seen::File(f) => Some(f),
         })
         .collect()
