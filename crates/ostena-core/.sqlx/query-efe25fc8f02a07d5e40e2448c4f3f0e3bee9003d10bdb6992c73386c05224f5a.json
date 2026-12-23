@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT floor(extract(epoch FROM known_since))::bigint AS \"known_since!\"\n           FROM access_history_start",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "known_since!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "efe25fc8f02a07d5e40e2448c4f3f0e3bee9003d10bdb6992c73386c05224f5a"
+}

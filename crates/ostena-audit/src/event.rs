@@ -345,6 +345,11 @@ event_kinds! {
     /// number of events of the person in it and the range of the chain
     /// read. Granting: nothing is served unless it is recorded.
     UserDataExported => "user.data_exported",
+    /// A user of the audit role read who had access to what at a past
+    /// instant (`ostena audit access-at`, ADR-0040): the instant (`at`),
+    /// what was asked (person, resource, account), and the digest of the
+    /// answer.
+    AccessHistoryRead => "access_history.read",
     /// The current epoch of the chain was closed (ADR-0034): its number and
     /// its first seq. Granting; the head signed right after it, covering
     /// it, is the closing head of the epoch.
@@ -710,6 +715,16 @@ pub mod field {
     /// Why an account was erased: `command` or `retention` (ADR-0033).
     pub const ORIGIN: &str = "origin";
 
+    /// Past instant an answer is about, Unix seconds (ADR-0040).
+    pub const AT: &str = "at";
+    /// Accesses in an answer about the past (ADR-0040).
+    pub const RESULTS: &str = "results";
+    /// SHA-256 of the pinned SSH host key of a resource (uncompressed SEC1
+    /// point); absent: not served in SSH.
+    pub const SSH_HOST_SHA256: &str = "ssh_host_sha256";
+    /// Rows of the history of the rights deleted by the retention.
+    pub const PURGED_HISTORY: &str = "purged_history";
+
     /// Every name above.
     pub const ALL: &[&str] = &[
         HEAD_HASH,
@@ -861,6 +876,10 @@ pub mod field {
         CRYPTO_ERASED,
         FACTORS,
         ORIGIN,
+        AT,
+        RESULTS,
+        SSH_HOST_SHA256,
+        PURGED_HISTORY,
     ];
 }
 
@@ -1030,7 +1049,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 120);
+        assert_eq!(names.len(), 121);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

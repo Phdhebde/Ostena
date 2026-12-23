@@ -36,7 +36,7 @@ pub use requirements::{
     Requirement, RequirementRow, RequirementScope, list_requirements, remove_requirement,
     set_requirement,
 };
-pub(crate) use requirements::{requirement, requirement_of};
+pub(crate) use requirements::{requirement, requirement_of, strictest};
 pub use rules::{
     NewRule, RuleEffect, RuleRow, RuleSubject, RuleTarget, add_account_group_member,
     add_account_group_member_by, create_account_group, create_account_group_by, create_rule,
@@ -1160,6 +1160,12 @@ pub async fn add_resource_by(
         .text(field::HOST, truncate(host))
         .u64(field::PORT, u64::from(port))
         .uuid(field::GROUP_ID, group_id.to_bytes());
+    if let Some(key) = ssh_host_key {
+        event = event.bytes(
+            field::SSH_HOST_SHA256,
+            ostena_crypto::sha256::digest(&key.to_bytes()),
+        );
+    }
     event = settings_fields(event, rdp, web, vnc);
     commit_granting(tx, event).await?;
     tracing::info!(
@@ -1470,6 +1476,7 @@ pub async fn grant_right(
         .uuid(field::USER_ID, uuid(&user_id)?.to_bytes())
         .uuid(field::ACCOUNT_ID, uuid(&account_id)?.to_bytes())
         .text(field::PROTOCOL, "ssh")
+        .u64(field::VALID_FROM, now)
         .u64(field::VALID_UNTIL, valid_until)
         .u64(field::MAX_SESSION_SECS, u64::from(max_session_secs))
         .text(field::FUNCTIONS, functions.label());

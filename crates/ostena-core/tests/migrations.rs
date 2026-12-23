@@ -82,6 +82,15 @@ async fn rows_of(pool: &PgPool) -> Vec<String> {
     out
 }
 
+/// [`rows_of`], without the start of the history of the rights: migration 35
+/// starts a new one each time it goes up (see
+/// `a_history_of_the_rights_starts_with_its_migration`).
+async fn rows_but_the_start(pool: &PgPool) -> Vec<String> {
+    let mut rows = rows_of(pool).await;
+    rows.retain(|r| !r.starts_with("access_history_start "));
+    rows
+}
+
 /// The rows of the tables and columns of `schema` (from [`schema_of`]),
 /// and its sequences, as text: the tables and columns that migration N
 /// adds go with its down migration, and so do their values.
@@ -177,7 +186,7 @@ fn every_reversible_migration_goes_down_and_up_without_loss() {
             } else {
                 seed(&owner, 2).await;
             }
-            let rows = rows_of(&owner).await;
+            let rows = rows_but_the_start(&owner).await;
             let known = rows_known(&owner, &before).await;
 
             // N -> N-1: the schema of N-1 exactly, every row kept with the
@@ -205,7 +214,7 @@ fn every_reversible_migration_goes_down_and_up_without_loss() {
                 upgraded,
                 "nouvelle montée à {version}"
             );
-            assert_eq!(rows_of(&owner).await, rows);
+            assert_eq!(rows_but_the_start(&owner).await, rows);
             owner.close().await;
             db.drop_database().await;
         }
@@ -629,6 +638,73 @@ fn reverting_the_multiple_approvals_leaves_no_request_with_less() {
         schema::revert(&owner, 33).await.unwrap();
         assert_eq!(states().await[1], state("cancelled"));
         MIGRATOR.run_to(34, &owner).await.unwrap();
+        owner.close().await;
+        db.drop_database().await;
+    });
+}
+
+/// What the core knows of the past starts with migration 35, and starts
+/// again after a return to migration 34: what happened in between is not
+/// known, and the core must not answer as if it were.
+#[test]
+fn a_history_of_the_rights_starts_with_its_migration() {
+    block_on(async {
+        let Some(db) = TestDb::create("a_history_of_the_rights_starts_with_its_migration").await
+        else {
+            return;
+        };
+        let owner = db.owner_pool().await;
+        MIGRATOR.run_to(34, &owner).await.unwrap();
+        for sql in [
+            "INSERT INTO app_user (id, name, display_name)
+             VALUES ('00000000-0000-4000-8000-000000000001', 'alice', 'Alice')",
+            "INSERT INTO user_role (user_id, role, granted_at, granted_by)
+             VALUES ('00000000-0000-4000-8000-000000000001', 'audit', now() - interval '9 days', 't'),
+                    ('00000000-0000-4000-8000-000000000001', 'policy', now(), 't')",
+        ] {
+            sqlx::query(sql).execute(&owner).await.expect(sql);
+        }
+        let start = async || -> (bool, i64) {
+            sqlx::query_as(
+                "SELECT known_since > now() - interval '1 minute',
+                        (extract(epoch FROM known_since) * 1000000)::bigint
+                 FROM access_history_start",
+            )
+            .fetch_one(&owner)
+            .await
+            .unwrap()
+        };
+        let past = async || -> Vec<(String, Option<String>, bool)> {
+            sqlx::query_as(
+                "SELECT kind, value, started_at < now() - interval '8 days' FROM access_history
+                 ORDER BY id",
+            )
+            .fetch_all(&owner)
+            .await
+            .unwrap()
+        };
+        let revoke = async |role: &str| {
+            sqlx::query("DELETE FROM user_role WHERE role = $1")
+                .bind(role)
+                .execute(&owner)
+                .await
+                .unwrap();
+        };
+        MIGRATOR.run_to(35, &owner).await.unwrap();
+        let (recent, first) = start().await;
+        assert!(recent);
+        // The date a role was granted before the migration is kept.
+        revoke("audit").await;
+        assert_eq!(
+            past().await,
+            [("user_role".to_owned(), Some("audit".to_owned()), true)]
+        );
+        schema::revert(&owner, 34).await.unwrap();
+        revoke("policy").await;
+        MIGRATOR.run_to(35, &owner).await.unwrap();
+        let (_, second) = start().await;
+        assert!(second > first);
+        assert_eq!(past().await, []);
         owner.close().await;
         db.drop_database().await;
     });

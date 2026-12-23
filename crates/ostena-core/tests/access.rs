@@ -600,6 +600,8 @@ fn the_session_length_is_computed_again_when_it_opens() {
         // The right ends soon after the grant: the session with it.
         let issued = f.grant(&f.request("srv-lab01", "root")).await.unwrap();
         assert_eq!(issued.content.claims.max_session_secs, 3600);
+        // As the owner: the service only revokes a right (migration 35).
+        let owner = f.db.owner_pool().await;
         sqlx::query(
             "UPDATE access_right SET valid_until = $1
              WHERE account_id = (SELECT a.id FROM target_account a
@@ -607,9 +609,10 @@ fn the_session_length_is_computed_again_when_it_opens() {
                                  WHERE r.name = 'srv-lab01' AND a.name = 'root')",
         )
         .bind(i64::try_from(now() + 120).unwrap())
-        .execute(&f.pool)
+        .execute(&owner)
         .await
         .unwrap();
+        owner.close().await;
         let secs = max(&f.open(&issued.grant).await.unwrap());
         assert!((110..=120).contains(&secs), "{secs}");
         // The login session ends sooner still.

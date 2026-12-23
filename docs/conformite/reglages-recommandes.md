@@ -23,7 +23,7 @@
 ```toml
 [core.retention]
 recordings_days = 180   # transcripts et enregistrements, après leur scellement (1 à 1095)
-sessions_days = 365     # sessions d'accès, grants, connexions, demandes d'accès (1 à 1095)
+sessions_days = 365     # sessions d'accès, grants, connexions, demandes d'accès, historique des droits (1 à 1095)
 audit_days = 365        # chaîne d'audit (30 à 3650, au moins les deux précédentes)
 accounts_days = 365     # comptes, après leur désactivation (1 à 3650)
 ```

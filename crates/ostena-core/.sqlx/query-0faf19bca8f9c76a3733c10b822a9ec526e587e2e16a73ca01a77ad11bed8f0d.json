@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE access_history_start\n            SET known_since = LEAST(to_timestamp($1::bigint), now() - interval '1 day')\n          WHERE known_since < LEAST(to_timestamp($1::bigint), now() - interval '1 day')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0faf19bca8f9c76a3733c10b822a9ec526e587e2e16a73ca01a77ad11bed8f0d"
+}

@@ -136,7 +136,7 @@ pub async fn snapshot(pool: &PgPool, now: u64) -> Result<Snapshot, CoreError> {
 /// The windows and their ranges (ADR-0031). A range out of the CHECK
 /// constraints is kept as read: the compilation refuses it (`POL-E004`),
 /// never widens it.
-async fn schedules(conn: &mut sqlx::PgConnection) -> Result<Vec<Schedule>, CoreError> {
+pub(crate) async fn schedules(conn: &mut sqlx::PgConnection) -> Result<Vec<Schedule>, CoreError> {
     let rows = sqlx::query!(
         r#"SELECT s.id::text AS "id!", s.time_zone, s.target_zone,
                   coalesce(array_agg(l.days ORDER BY l.position)
@@ -189,9 +189,131 @@ pub(crate) fn stored_file_limit(mib: Option<i32>) -> Result<Option<NonZeroU16>, 
     .transpose()
 }
 
+/// A right, as stored.
+pub(crate) struct RightRow {
+    pub(crate) id: String,
+    pub(crate) user: String,
+    pub(crate) account: String,
+    pub(crate) protocol: String,
+    pub(crate) valid_from: i64,
+    pub(crate) valid_until: i64,
+    pub(crate) max_session_secs: i32,
+    pub(crate) functions: Vec<String>,
+    pub(crate) max_file_mib: Option<i32>,
+}
+
+impl RightRow {
+    /// The right as a rule. The CHECK constraints keep the columns in
+    /// range; a row that is not is left out (`None`), never widened.
+    pub(crate) fn rule(&self) -> Result<Option<Rule>, CoreError> {
+        let Some(protocol) = Protocol::parse(&self.protocol) else {
+            return Ok(None);
+        };
+        let (Ok(valid_from), Ok(valid_until), Ok(max_session_secs), Ok(max_file_mib)) = (
+            u64::try_from(self.valid_from),
+            u64::try_from(self.valid_until),
+            u32::try_from(self.max_session_secs),
+            stored_file_limit(self.max_file_mib),
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(Rule {
+            id: RuleId(id128(uuid(&self.id)?)),
+            subject: Subject::User(UserId(id128(uuid(&self.user)?))),
+            target: Target::Account(AccountId(id128(uuid(&self.account)?))),
+            protocols: Protocols::NONE.with(protocol),
+            effect: Effect::Allow {
+                functions: functions(crate::functions::Functions::from_stored(&self.functions)),
+                max_session_secs,
+                max_file_mib,
+            },
+            valid_from,
+            valid_until,
+            schedule: None,
+        }))
+    }
+}
+
+/// An access rule, as stored.
+pub(crate) struct AccessRuleRow {
+    pub(crate) id: String,
+    pub(crate) user: Option<String>,
+    pub(crate) user_group: Option<String>,
+    pub(crate) account: Option<String>,
+    pub(crate) account_group: Option<String>,
+    pub(crate) protocols: Vec<String>,
+    pub(crate) effect: String,
+    pub(crate) functions: Vec<String>,
+    pub(crate) max_session_secs: Option<i32>,
+    pub(crate) valid_from: i64,
+    pub(crate) valid_until: Option<i64>,
+    pub(crate) schedule: Option<String>,
+    pub(crate) max_file_mib: Option<i32>,
+}
+
+impl AccessRuleRow {
+    /// The rule of the decision point. A refusal without an end lasts until
+    /// `u64::MAX`. `None` for an allowing rule out of the CHECK
+    /// constraints: left out, never widened.
+    pub(crate) fn rule(&self) -> Result<Option<Rule>, CoreError> {
+        let subject = match (&self.user, &self.user_group) {
+            (Some(u), None) => Subject::User(UserId(id128(uuid(u)?))),
+            (None, Some(g)) => Subject::Group(UserGroupId(id128(uuid(g)?))),
+            _ => return Ok(None),
+        };
+        let target = match (&self.account, &self.account_group) {
+            (Some(a), None) => Target::Account(AccountId(id128(uuid(a)?))),
+            (None, Some(g)) => Target::AccountGroup(AccountGroupId(id128(uuid(g)?))),
+            _ => return Ok(None),
+        };
+        let named = functions(crate::functions::Functions::from_stored(&self.functions));
+        let effect = match (self.effect.as_str(), self.max_session_secs) {
+            ("allow", Some(secs)) => {
+                let (Ok(max_session_secs), Ok(max_file_mib)) =
+                    (u32::try_from(secs), stored_file_limit(self.max_file_mib))
+                else {
+                    return Ok(None);
+                };
+                Effect::Allow {
+                    functions: named,
+                    max_session_secs,
+                    max_file_mib,
+                }
+            }
+            ("deny_functions", None) => Effect::DenyFunctions(named),
+            // Out of the CHECK constraints: an allowing rule is left out.
+            ("allow", None) | ("deny" | "deny_functions", Some(_)) => return Ok(None),
+            // `deny`, and a refusal of an unknown kind: refuses everything.
+            _ => Effect::Deny,
+        };
+        let Ok(valid_from) = u64::try_from(self.valid_from) else {
+            return Ok(None);
+        };
+        let valid_until = match self.valid_until {
+            None => u64::MAX,
+            Some(until) => u64::try_from(until).unwrap_or(0),
+        };
+        let schedule = match &self.schedule {
+            Some(s) => Some(ScheduleId(id128(uuid(s)?))),
+            None => None,
+        };
+        Ok(Some(Rule {
+            id: RuleId(id128(uuid(&self.id)?)),
+            subject,
+            target,
+            protocols: protocols(&self.protocols),
+            effect,
+            valid_from,
+            valid_until,
+            schedule,
+        }))
+    }
+}
+
 /// The rights valid at `now` or later, as rules.
 async fn rights(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rule>, CoreError> {
-    let rows = sqlx::query!(
+    let rows = sqlx::query_as!(
+        RightRow,
         r#"SELECT id::text AS "id!", user_id::text AS "user!", account_id::text AS "account!",
                   protocol, valid_from, valid_until, max_session_secs, functions,
                   max_file_mib
@@ -200,43 +322,13 @@ async fn rights(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rule>, Co
     )
     .fetch_all(&mut *conn)
     .await?;
-    let mut rules = Vec::with_capacity(rows.len());
-    for r in rows {
-        // The CHECK constraints keep these in range; a row that is not is
-        // left out, never widened.
-        let Some(protocol) = Protocol::parse(&r.protocol) else {
-            continue;
-        };
-        let (Ok(valid_from), Ok(valid_until), Ok(max_session_secs), Ok(max_file_mib)) = (
-            u64::try_from(r.valid_from),
-            u64::try_from(r.valid_until),
-            u32::try_from(r.max_session_secs),
-            stored_file_limit(r.max_file_mib),
-        ) else {
-            continue;
-        };
-        rules.push(Rule {
-            id: RuleId(id128(uuid(&r.id)?)),
-            subject: Subject::User(UserId(id128(uuid(&r.user)?))),
-            target: Target::Account(AccountId(id128(uuid(&r.account)?))),
-            protocols: Protocols::NONE.with(protocol),
-            effect: Effect::Allow {
-                functions: functions(crate::functions::Functions::from_stored(&r.functions)),
-                max_session_secs,
-                max_file_mib,
-            },
-            valid_from,
-            valid_until,
-            schedule: None,
-        });
-    }
-    Ok(rules)
+    rows.iter().filter_map(|r| r.rule().transpose()).collect()
 }
 
-/// The access rules valid at `now` or later. A refusal without an end
-/// lasts until `u64::MAX`.
+/// The access rules valid at `now` or later.
 async fn access_rules(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rule>, CoreError> {
-    let rows = sqlx::query!(
+    let rows = sqlx::query_as!(
+        AccessRuleRow,
         r#"SELECT id::text AS "id!", user_id::text AS "user?", user_group_id::text AS "user_group?",
                   account_id::text AS "account?", account_group_id::text AS "account_group?",
                   protocols, effect, functions, max_session_secs, valid_from, valid_until,
@@ -247,61 +339,7 @@ async fn access_rules(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rul
     )
     .fetch_all(&mut *conn)
     .await?;
-    let mut rules = Vec::with_capacity(rows.len());
-    for r in rows {
-        let subject = match (&r.user, &r.user_group) {
-            (Some(u), None) => Subject::User(UserId(id128(uuid(u)?))),
-            (None, Some(g)) => Subject::Group(UserGroupId(id128(uuid(g)?))),
-            _ => continue,
-        };
-        let target = match (&r.account, &r.account_group) {
-            (Some(a), None) => Target::Account(AccountId(id128(uuid(a)?))),
-            (None, Some(g)) => Target::AccountGroup(AccountGroupId(id128(uuid(g)?))),
-            _ => continue,
-        };
-        let named = functions(crate::functions::Functions::from_stored(&r.functions));
-        let effect = match (r.effect.as_str(), r.max_session_secs) {
-            ("allow", Some(secs)) => {
-                let (Ok(max_session_secs), Ok(max_file_mib)) =
-                    (u32::try_from(secs), stored_file_limit(r.max_file_mib))
-                else {
-                    continue;
-                };
-                Effect::Allow {
-                    functions: named,
-                    max_session_secs,
-                    max_file_mib,
-                }
-            }
-            ("deny_functions", None) => Effect::DenyFunctions(named),
-            // Out of the CHECK constraints: an allowing rule is left out.
-            ("allow", None) | ("deny" | "deny_functions", Some(_)) => continue,
-            // `deny`, and a refusal of an unknown kind: refuses everything.
-            _ => Effect::Deny,
-        };
-        let Ok(valid_from) = u64::try_from(r.valid_from) else {
-            continue;
-        };
-        let valid_until = match r.valid_until {
-            None => u64::MAX,
-            Some(until) => u64::try_from(until).unwrap_or(0),
-        };
-        let schedule = match &r.schedule {
-            Some(s) => Some(ScheduleId(id128(uuid(s)?))),
-            None => None,
-        };
-        rules.push(Rule {
-            id: RuleId(id128(uuid(&r.id)?)),
-            subject,
-            target,
-            protocols: protocols(&r.protocols),
-            effect,
-            valid_from,
-            valid_until,
-            schedule,
-        });
-    }
-    Ok(rules)
+    rows.iter().filter_map(|r| r.rule().transpose()).collect()
 }
 
 /// What a reload installed.
