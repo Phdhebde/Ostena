@@ -1043,7 +1043,7 @@ fn echo(
     };
     if first_picture && avc420 {
         id += 1;
-        let h264 = encoder.idr(&|_: u32, _: u32| (48, 128, 128));
+        let h264 = encoder.grey_idr();
         gfx_send(stream, to, &[start(id), avc420_picture(&h264), end(id)])?;
     }
     loop {
