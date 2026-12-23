@@ -1340,10 +1340,15 @@ jobs:
           packaging/docker/lab.sh init localhost 127.0.0.1
           packaging/docker/lab.sh up
           lab/siem-check.sh --activity --tamper --timeout 240
+          cp packaging/docker/run/siem-report.json "$RUNNER_TEMP/siem-ocsf.json"
+          # The same collector moved to CEF: the export resumes, and the
+          # whole copy, OCSF then CEF, is proved.
+          packaging/docker/lab.sh siem-format cef
+          lab/siem-check.sh --activity --tamper --cef --timeout 240
           {
             echo "## SIEM du laboratoire"
             echo '```'
-            cat packaging/docker/run/siem-report.json
+            cat "$RUNNER_TEMP/siem-ocsf.json" packaging/docker/run/siem-report.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - if: failure()
