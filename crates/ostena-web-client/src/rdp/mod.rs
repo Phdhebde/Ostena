@@ -54,6 +54,8 @@ pub struct Screen {
     width: u16,
     height: u16,
     rgba: Vec<u8>,
+    /// What changed since [`Screen::take_changed`].
+    changed: Option<Dirty>,
 }
 
 struct Cursor<'a> {
@@ -107,6 +109,22 @@ fn rgba(v: u32, bpp: u16) -> [u8; 4] {
     }
 }
 
+impl Dirty {
+    /// The smallest rectangle that holds both.
+    fn union(self, other: Self) -> Self {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        let right = (self.x + self.width).max(other.x + other.width);
+        let bottom = (self.y + self.height).max(other.y + other.height);
+        Self {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        }
+    }
+}
+
 impl Screen {
     /// A black screen of `width` × `height`.
     pub fn new(width: u16, height: u16) -> Self {
@@ -114,7 +132,34 @@ impl Screen {
             width,
             height,
             rgba: vec![0; usize::from(width) * usize::from(height) * 4],
+            changed: None,
         }
+    }
+
+    /// The smallest rectangle that holds everything painted since the last
+    /// call: the portal draws it, not the whole screen (docs/bancs.md).
+    pub fn take_changed(&mut self) -> Option<Dirty> {
+        self.changed.take()
+    }
+
+    /// The RGBA pixels of a rectangle, top-down.
+    ///
+    /// # Errors
+    ///
+    /// [`BitmapError::OutOfScreen`].
+    pub fn region(&self, rect: Dirty) -> Result<Vec<u8>, BitmapError> {
+        let (x, y) = (usize::from(rect.x), usize::from(rect.y));
+        let (width, height) = (usize::from(rect.width), usize::from(rect.height));
+        let stride = usize::from(self.width);
+        if x + width > stride || y + height > usize::from(self.height) {
+            return Err(BitmapError::OutOfScreen);
+        }
+        let mut out = Vec::with_capacity(width * height * 4);
+        for row in y..y + height {
+            let start = (row * stride + x) * 4;
+            out.extend_from_slice(&self.rgba[start..start + width * 4]);
+        }
+        Ok(out)
     }
 
     /// Width in pixels.
@@ -125,11 +170,6 @@ impl Screen {
     /// Height in pixels.
     pub fn height(&self) -> u16 {
         self.height
-    }
-
-    /// The RGBA pixels, top-down.
-    pub fn rgba(&self) -> &[u8] {
-        &self.rgba
     }
 
     /// The RGBA pixel at `(x, y)`.
@@ -199,12 +239,14 @@ impl Screen {
                     self.rgba[i..i + 4].copy_from_slice(&rgba(v, bpp));
                 }
             }
-            dirty.push(Dirty {
+            let rect = Dirty {
                 x: left,
                 y: top,
                 width: rect_w,
                 height: rect_h,
-            });
+            };
+            self.changed = Some(self.changed.map_or(rect, |c| c.union(rect)));
+            dirty.push(rect);
         }
         if cur.pos != update.len() {
             return Err(BitmapError::Malformed);

@@ -27,7 +27,19 @@ export interface GraphicsLink {
 /** What the viewer needs from the WebAssembly bitmap screen. */
 export interface BitmapScreen {
   apply(update: Uint8Array): number;
-  rgba(): Uint8Array;
+  takeChanged(): Uint16Array;
+  region(x: number, y: number, width: number, height: number): Uint8Array;
+}
+
+/** Draws what changed on `screen` since the last call: a key on a still
+ *  screen costs a few characters, not the whole picture (docs/bancs.md). */
+export function drawChanged(ctx: CanvasRenderingContext2D, screen: BitmapScreen): void {
+  const [x, y, width, height] = screen.takeChanged();
+  if (x === undefined || y === undefined || !width || !height) {
+    return;
+  }
+  const pixels = new Uint8ClampedArray(screen.region(x, y, width, height));
+  ctx.putImageData(new ImageData(pixels, width, height), x, y);
 }
 
 /** What the viewer needs from the WebAssembly EGFX surfaces. */
@@ -197,9 +209,7 @@ export class RdpViewer {
   /** A bitmap update (GraphicsKind 2). */
   bitmap(update: Uint8Array): void {
     this.bitmaps.apply(update);
-    const { width, height } = this.canvas;
-    const image = new ImageData(new Uint8ClampedArray(this.bitmaps.rgba()), width, height);
-    this.ctx.putImageData(image, 0, 0);
+    drawChanged(this.ctx, this.bitmaps);
   }
 
   /** EGFX PDUs, decompressed and validated by the agent (GraphicsKind 1). */

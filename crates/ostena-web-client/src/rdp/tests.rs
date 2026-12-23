@@ -462,3 +462,31 @@ proptest! {
         let _ = Screen::new(32, 8).apply_update(&data);
     }
 }
+
+#[test]
+fn the_portal_draws_only_what_changed() {
+    // Two pixels wide, one high.
+    let two = |x, y| update(x, y, 2, 1, 16, &rle(&[0x1234, 0x5678], 2, 16));
+    let mut screen = Screen::new(16, 8);
+    assert_eq!(screen.take_changed(), None);
+    screen.apply_update(&two(3, 2)).unwrap();
+    let rect = screen.take_changed().unwrap();
+    assert_eq!((rect.x, rect.y, rect.width, rect.height), (3, 2, 2, 1));
+    assert_eq!(
+        screen.region(rect).unwrap(),
+        [screen.pixel(3, 2), screen.pixel(4, 2)].concat()
+    );
+    assert_eq!(screen.take_changed(), None);
+    // Several updates before a drawing: one rectangle holds them all.
+    screen.apply_update(&two(3, 2)).unwrap();
+    screen.apply_update(&two(10, 6)).unwrap();
+    let rect = screen.take_changed().unwrap();
+    assert_eq!((rect.x, rect.y, rect.width, rect.height), (3, 2, 9, 5));
+    let pixels = screen.region(rect).unwrap();
+    assert_eq!(pixels.len(), 9 * 5 * 4);
+    assert_eq!(pixels[..4], screen.pixel(3, 2));
+    assert_eq!(pixels[(9 * 5 - 1) * 4..], screen.pixel(11, 6));
+    // Never out of the screen.
+    let out = Dirty { x: 15, ..rect };
+    assert_eq!(screen.region(out), Err(BitmapError::OutOfScreen));
+}

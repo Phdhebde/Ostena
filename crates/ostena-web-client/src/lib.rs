@@ -810,9 +810,30 @@ impl RdpScreen {
             .map_err(|e| format!("{e:?}"))
     }
 
-    /// The RGBA pixels, top-down, for an `ImageData`.
-    pub fn rgba(&self) -> Vec<u8> {
-        self.screen.rgba().to_vec()
+    /// The rectangle to draw since the last call, `[x, y, width, height]`;
+    /// empty if nothing changed.
+    #[wasm_bindgen(js_name = takeChanged)]
+    pub fn take_changed(&mut self) -> Vec<u16> {
+        self.screen
+            .take_changed()
+            .map(|c| vec![c.x, c.y, c.width, c.height])
+            .unwrap_or_default()
+    }
+
+    /// The RGBA pixels of a rectangle, top-down, for an `ImageData`.
+    ///
+    /// # Errors
+    ///
+    /// Rectangle out of the screen.
+    pub fn region(&self, x: u16, y: u16, width: u16, height: u16) -> Result<Vec<u8>, String> {
+        self.screen
+            .region(rdp::Dirty {
+                x,
+                y,
+                width,
+                height,
+            })
+            .map_err(|e| format!("{e:?}"))
     }
 }
 

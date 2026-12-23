@@ -20,7 +20,9 @@ import {
 } from "../wasm/ostena_web_client.js";
 import { RdpClipboard } from "../rdp/clipboard";
 import { pointerButtons, wheelUnits } from "../rdp/keymap";
+import { drawChanged } from "../rdp/viewer";
 import { HeldKeys } from "./keysym";
+import { Painter } from "./painter";
 
 /** The sub-protocol of the frames (the core selects only this one). */
 const FRAME_PROTOCOL = "ostena-frame.v1";
@@ -84,7 +86,6 @@ export async function openVnc(
   }
   const client = new Client();
   let screen: RdpScreen | null = null;
-  let drawing = 0;
   const clipboard = new RdpClipboard(client);
   const socket = new WebSocket(gatewayUrl(), [FRAME_PROTOCOL, GRANT_PREFIX + grant]);
   socket.binaryType = "arraybuffer";
@@ -123,15 +124,11 @@ export async function openVnc(
     flush();
   }
 
-  /** The screen, drawn once per animation frame at most. */
-  function draw() {
-    drawing = 0;
-    if (screen === null || ended) {
-      return;
+  const painter = new Painter(() => {
+    if (screen !== null && !ended) {
+      drawChanged(ctx, screen);
     }
-    const image = new ImageData(new Uint8ClampedArray(screen.rgba()), canvas.width, canvas.height);
-    ctx?.putImageData(image, 0, 0);
-  }
+  });
 
   function resize(width: number, height: number) {
     screen?.free();
@@ -225,9 +222,7 @@ export async function openVnc(
     canvas.removeEventListener("pointermove", pointer);
     canvas.removeEventListener("wheel", wheel);
     canvas.removeEventListener("contextmenu", menu);
-    if (drawing !== 0) {
-      cancelAnimationFrame(drawing);
-    }
+    painter.stop();
     client.free();
     screen?.free();
     screen = null;
@@ -254,9 +249,7 @@ export async function openVnc(
         const data = client.takeGraphics();
         if (data !== undefined && kind === BITMAP && screen !== null) {
           screen.apply(data);
-          if (drawing === 0) {
-            drawing = requestAnimationFrame(draw);
-          }
+          painter.changed();
         }
       } else if (type === displaySizeType()) {
         const size = client.lastSize();
