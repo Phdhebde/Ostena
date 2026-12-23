@@ -590,7 +590,30 @@ fn full_path(
     agent.wait_event("ssh.session_closed");
     assert!(!agent.has_event("agent.session_report_lost"));
 
+    // The limit on the files travels in the grant: what the agent cannot
+    // measure is refused, a session of commands stays.
+    core.limit_files(std::num::NonZeroU16::MIN);
+    let out = ssh(
+        client,
+        user,
+        certificate,
+        port,
+        &login,
+        "rsync --server . /tmp",
+    );
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("rsync refusé"), "{said}");
+    let refused = agent.wait_event("ssh.request_refused");
+    assert!(
+        refused.iter().any(|l| l.contains("SSH-E024")),
+        "{refused:?}"
+    );
+    let out = ssh(client, user, certificate, port, &login, "echo ok");
+    assert_eq!(out.stdout, b"ok\n", "{out:?}");
+
     // A revocation of the login session cuts the session in progress.
+    let opened = agent.wait_event("ssh.session_opened").len();
     let child = std::thread::spawn({
         let (client, user_key, dir, certificate) = (
             client.to_path_buf(),
@@ -612,7 +635,7 @@ fn full_path(
             .iter()
             .filter(|l| l.contains("\"event\":\"ssh.session_opened\""))
             .count()
-            >= 2
+            > opened
     }));
     let started = std::time::Instant::now();
     runtime.block_on(core.revoke_login(Uuid::parse(LOGIN).unwrap()));
