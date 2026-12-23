@@ -77,12 +77,17 @@ pr "portal" true "portal release-linux portal-e2e" portal/src/App.svelte
 pr "RDP" true "linux core-db windows-tests rdp-windows vnc-interop" crates/ostena-rdp/src/lib.rs
 pr "two parts" true "linux core-db vnc-interop ssh-interop windows-tests" \
     crates/ostena-rfb/src/lib.rs crates/ostena-ssh/src/lib.rs
-pr "installation guide" true "release-linux all-in-one" docs/guide-installation.md
-pr "offline bundle" true "linux windows-tests release-linux all-in-one" xtask/src/bundle.rs packaging/bundle/debian12-amd64.lock
+pr "installation guide" true "portal release-linux all-in-one all-in-one-update" docs/guide-installation.md
+pr "offline bundle" true "linux windows-tests portal release-linux all-in-one all-in-one-update" xtask/src/bundle.rs packaging/bundle/debian12-amd64.lock
 pr "a bench" true "linux bench" crates/ostena-ssh/benches/relay.rs tests/bench/paired.rs
 pr "the gate of the benches" true "linux windows-tests bench" xtask/src/bench.rs
 pr "the bench of the portal" true "bench" portal/e2e/bench/latency.spec.ts portal/e2e/bench.config.ts
 pr "lockfile" true all Cargo.lock
+pr "build tasks" true "linux windows-tests offline-build" xtask/src/main.rs
+pr "offline build" true "offline-build" tests/offline/build.sh
+pr "npm packages" true "portal release-linux portal-e2e offline-build" portal/package-lock.json
+pr "a migration" true "linux core-db portal release-linux all-in-one all-in-one-update" \
+    crates/ostena-core/migrations/0040_x.up.sql
 pr "the CI itself" true all .github/ci-plan.sh
 pr "unknown file" true all something/new.bin
 pr "laboratory only" true "" lab/x.sh
@@ -143,6 +148,29 @@ for job in $all; do
     sed -n "/^  $job:/,/runs-on:/p" "$ci" \
         | grep -qF "if: contains(needs.changes.outputs.jobs, ' $job ')" \
         || fail "ci.yml: $job does not follow the plan"
+done
+
+
+# A job whose `needs` are not planned with it is skipped by GitHub, and
+# ci-ok then fails: every list of the plan holds the needs of its jobs.
+needs_of() {
+    sed -n "/^  $1:/,/^    [a-z-]*:/{/^    needs:/p}" "$ci" | tr -d '[],' | sed 's/^ *needs: *//'
+}
+closed() { # name, jobs
+    local job need
+    for job in $2; do
+        for need in $(needs_of "$job"); do
+            [[ " changes checks $2 " == *" $need "* ]] || fail "$1: $job is planned without $need"
+        done
+    done
+}
+[ "$(needs_of all-in-one)" = "changes release-linux" ] || fail "needs of ci.yml not read"
+for file in docs/guide-installation.md packaging/debian/build-deb.sh packaging/docker/Dockerfile \
+    portal/src/App.svelte xtask/src/bundle.rs crates/ostena-core/migrations/1.sql tests/offline/build.sh; do
+    git checkout -q --detach "$base"
+    head="$(commit "$file")"
+    closed "$file" "$(EVENT=pull_request BASE_REF=dev HEAD_REF=x BASE="$base" HEAD="$head" REF=x \
+        "$plan" 2> /dev/null | sed -n 's/^jobs=//p' | xargs)"
 done
 
 [ "$failures" -eq 0 ] || exit 1
