@@ -1,0 +1,452 @@
+//! Two relays on the loopback, with a stand-in for each PostgreSQL: what
+//! goes through, what is refused, what is bounded. The replication of real
+//! instances is tested with the binary (`ostena-cli`, `tests/pair.rs`).
+
+#![cfg(target_os = "linux")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions"
+)]
+
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use ostena_common::config::Config;
+use ostena_crypto::p256::SigningKey;
+use ostena_crypto::pki::testing::{TestPki, valid};
+use ostena_crypto::pki::{pem_certificate, pem_private_key};
+use ostena_crypto::tls::pair::{PeerPins, connector_config, server_name};
+use ostena_crypto::tls::{Identity, fingerprint};
+use ostena_pair::relay::{self, Limits, Settings};
+use ostena_pair::status::{self, LinkState};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
+use tokio::task::JoinHandle;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn account() -> String {
+    let uid = std::fs::metadata("/proc/self").unwrap().uid().to_string();
+    std::fs::read_to_string("/etc/passwd")
+        .unwrap()
+        .lines()
+        .find(|l| l.split(':').nth(2) == Some(&uid))
+        .and_then(|l| l.split(':').next())
+        .expect("the account of the test must be in /etc/passwd")
+        .to_owned()
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// A node: its directory, its identity, the port of its relay.
+struct Node {
+    name: &'static str,
+    dir: PathBuf,
+    port: u16,
+    identity: Identity,
+}
+
+struct Site {
+    dir: PathBuf,
+    pki: TestPki,
+    nodes: [Node; 2],
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn node(pki: &TestPki, site: &Path, name: &'static str) -> Node {
+    let dir = site.join(name);
+    std::fs::create_dir_all(dir.join("pg")).unwrap();
+    let (key, pkcs8) = SigningKey::generate().unwrap();
+    let certificate = pki
+        .root
+        .sign_pair(&key.verifying_key(), name, valid())
+        .unwrap();
+    std::fs::write(dir.join("pair.pem"), pem_certificate(&certificate)).unwrap();
+    std::fs::write(
+        dir.join("root.pem"),
+        pem_certificate(pki.root_anchor().certificate()),
+    )
+    .unwrap();
+    // SECRET-EXPOSURE: test only, the key file `ostena ca key new` writes.
+    #[expect(clippy::disallowed_methods)]
+    std::fs::write(
+        dir.join("pair.key"),
+        pem_private_key(&pkcs8).expose_secret(),
+    )
+    .unwrap();
+    Node {
+        name,
+        dir,
+        port: free_port(),
+        identity: Identity::new(vec![certificate], pkcs8).unwrap(),
+    }
+}
+
+impl Site {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "op-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pki = TestPki::new("pair").unwrap();
+        let nodes = ["a", "b"].map(|name| node(&pki, &dir, name));
+        Self { dir, pki, nodes }
+    }
+
+    /// The configuration of node `own`, which pins `pin`.
+    fn config(&self, own: usize, pin: &[u8; 32], extra: &str) -> Config {
+        let (node, peer) = (&self.nodes[own], &self.nodes[1 - own]);
+        let path = |name: &str| node.dir.join(name).display().to_string();
+        let config = Config::from_toml_str(&format!(
+            r#"mode = "development"
+[core]
+tunnel_listen = "127.0.0.1:1"
+tls_root_ca = "{root}"
+tls_certificate = "/none"
+tls_private_key = {{ credential = "server.key" }}
+issuing_certificate = "/none"
+issuing_private_key = {{ credential = "issuing.key" }}
+grant_signing_key = {{ credential = "grant.key" }}
+audit = {{ signing_key = {{ credential = "audit.key" }} }}
+[core.database]
+socket_dir = "{pg}"
+[pair]
+node = "{own}"
+peer_node = "{other}"
+listen = "127.0.0.1:{port}"
+peer_address = "127.0.0.1:{peer_port}"
+certificate = "{certificate}"
+private_key = {{ file = "{key}" }}
+peer_fingerprints = ["{pin}"]
+socket_dir = "{run}"
+postgresql_account = "{account}"
+{extra}"#,
+            root = path("root.pem"),
+            pg = path("pg"),
+            own = node.name,
+            other = peer.name,
+            port = node.port,
+            peer_port = peer.port,
+            certificate = path("pair.pem"),
+            key = path("pair.key"),
+            pin = hex(pin),
+            run = path("run"),
+            account = account(),
+        ))
+        .unwrap();
+        config.validate().unwrap();
+        config
+    }
+
+    fn pin(&self, node: usize) -> [u8; 32] {
+        fingerprint(self.nodes[node].identity.certificate())
+    }
+
+    /// Starts the relay of `own`, which expects the certificate of the
+    /// other node.
+    async fn start(&self, own: usize) -> Running {
+        self.start_with(own, &self.pin(1 - own), "", Limits::default())
+            .await
+    }
+
+    async fn start_with(&self, own: usize, pin: &[u8; 32], extra: &str, limits: Limits) -> Running {
+        let config = self.config(own, pin, extra);
+        let settings = Settings::load(
+            config.pair.as_ref().unwrap(),
+            config.core.as_ref().unwrap(),
+            None,
+            limits,
+        )
+        .unwrap();
+        let (ready, listening) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            relay::run(
+                settings,
+                || ready.send(()).unwrap(),
+                std::future::pending::<()>(),
+            )
+            .await
+            .unwrap();
+        });
+        listening.await.unwrap();
+        Running(task)
+    }
+
+    fn postgresql(&self, node: usize) -> UnixListener {
+        UnixListener::bind(self.nodes[node].dir.join("pg/.s.PGSQL.5432")).unwrap()
+    }
+
+    /// Connects as the PostgreSQL of `node`, towards the other one.
+    async fn dial(&self, node: usize) -> UnixStream {
+        UnixStream::connect(self.nodes[node].dir.join("run/.s.PGSQL.5432"))
+            .await
+            .unwrap()
+    }
+
+    async fn status(&self, node: usize) -> status::RelayStatus {
+        let dir = self.nodes[node].dir.join("run");
+        tokio::task::spawn_blocking(move || status::query(&dir))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// A TLS connection to the relay of node 0, with the identity of node 1.
+    async fn raw(&self) -> tokio_rustls::client::TlsStream<TcpStream> {
+        let own = &self.nodes[1].identity;
+        let pins = PeerPins::new(vec![self.pin(0)], own).unwrap();
+        let tls = connector_config(&self.pki.root_anchor(), own, &pins).unwrap();
+        let tcp = TcpStream::connect(("127.0.0.1", self.nodes[0].port))
+            .await
+            .unwrap();
+        tokio_rustls::TlsConnector::from(tls)
+            .connect(server_name("a").unwrap(), tcp)
+            .await
+            .unwrap()
+    }
+}
+
+struct Running(JoinHandle<()>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn within<T>(future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(WAIT, future).await.expect("too slow")
+}
+
+/// Whether the other end closed, in order or not.
+async fn is_closed(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> bool {
+    !matches!(within(stream.read(&mut [0u8; 16])).await, Ok(n) if n > 0)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn from_socket_to_socket_in_both_directions() {
+    let site = Site::new();
+    let (_a, _b) = (site.start(0).await, site.start(1).await);
+    let primary = site.postgresql(0);
+    let mut standby = site.dial(1).await;
+    let (mut server, _) = within(primary.accept()).await.unwrap();
+
+    // More than every buffer on the way.
+    let sent: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+    let expected = sent.clone();
+    let writer = tokio::spawn(async move {
+        server.write_all(&sent).await.unwrap();
+        server
+    });
+    let mut got = vec![0u8; expected.len()];
+    within(standby.read_exact(&mut got)).await.unwrap();
+    let differs = got.iter().zip(&expected).position(|(a, b)| a != b);
+    assert_eq!(differs, None);
+    let mut server = writer.await.unwrap();
+    standby.write_all(b"flushed").await.unwrap();
+    let mut got = [0u8; 7];
+    within(server.read_exact(&mut got)).await.unwrap();
+    assert_eq!(&got, b"flushed");
+
+    // This order: the probe behind a status stays, on the other node, until
+    // its PostgreSQL has closed it, and this one never accepts it.
+    assert_eq!(site.status(0).await.connections_in, 1);
+    assert_eq!(site.status(1).await.connections_out, 1);
+    // PostgreSQL goes away: the other side is told.
+    drop(server);
+    assert!(is_closed(&mut standby).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_status_tells_why_the_other_node_does_not_answer() {
+    let site = Site::new();
+    let _b = site.start(1).await;
+    assert_eq!(site.status(1).await.link, LinkState::RelayStopped);
+    let _a = site.start(0).await;
+    let answer = site.status(1).await;
+    assert_eq!(answer.link, LinkState::PostgresqlStopped);
+    assert_eq!(
+        (answer.node.as_str(), answer.peer_node.as_str()),
+        ("b", "a")
+    );
+    assert!(answer.certificate_not_after > 1_700_000_000);
+    let _primary = site.postgresql(0);
+    assert_eq!(site.status(1).await.link, LinkState::Ready);
+    // A probe holds no connection.
+    within(async { while site.status(1).await.connections_out > 0 {} }).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_named_certificates_pass() {
+    let site = Site::new();
+    let primary = site.postgresql(0);
+    // Node a expects a certificate of b that the root signed, but which is
+    // not the one b presents.
+    let other = site.pki.pair("b", valid()).unwrap();
+    let _a = site
+        .start_with(0, &fingerprint(other.certificate()), "", Limits::default())
+        .await;
+    let b = site.start(1).await;
+    let answer = site.status(1).await;
+    assert_eq!(answer.link, LinkState::Rejected, "{answer:?}");
+    let mut standby = site.dial(1).await;
+    assert!(is_closed(&mut standby).await);
+    drop(b);
+
+    // The other way round: b does not recognise a.
+    let site_b = site
+        .start_with(1, &fingerprint(other.certificate()), "", Limits::default())
+        .await;
+    // Its sockets were taken over from the relay stopped above.
+    let answer = site.status(1).await;
+    assert_eq!(answer.link, LinkState::Rejected);
+    assert!(
+        answer.detail.unwrap().contains("pair.peer_fingerprints"),
+        "the reason names the field"
+    );
+    drop(site_b);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), primary.accept())
+            .await
+            .is_err(),
+        "PostgreSQL must never see a refused connection"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_header_outside_the_list_is_answered_and_closed() {
+    let site = Site::new();
+    let primary = site.postgresql(0);
+    let _a = site.start(0).await;
+    for byte in [0x00, 0x02, 0x03, 0x04, b'\n', 0xff] {
+        let mut stream = site.raw().await;
+        stream.write_all(&[byte]).await.unwrap();
+        stream.flush().await.unwrap();
+        assert_eq!(within(stream.read_u8()).await.unwrap(), 0x01, "{byte:#x}");
+        assert!(is_closed(&mut stream).await);
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), primary.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connections_are_bounded_in_number_and_in_time() {
+    let site = Site::new();
+    let limits = Limits {
+        handshake: Duration::from_millis(500),
+        idle: Duration::from_millis(1500),
+        drain: Duration::from_millis(200),
+    };
+    let _primary = site.postgresql(0);
+    let _a = site
+        .start_with(0, &site.pin(1), "max_connections = 2", limits)
+        .await;
+    // Neither TLS nor a header: closed after the delay of the handshake.
+    let mut silent = TcpStream::connect(("127.0.0.1", site.nodes[0].port))
+        .await
+        .unwrap();
+    let mut no_header = site.raw().await;
+    assert!(is_closed(&mut silent).await);
+    assert!(is_closed(&mut no_header).await);
+
+    let mut held = Vec::new();
+    for expected in [0x00, 0x00, 0x03] {
+        let mut stream = site.raw().await;
+        stream.write_all(&[0x01]).await.unwrap();
+        stream.flush().await.unwrap();
+        assert_eq!(within(stream.read_u8()).await.unwrap(), expected);
+        held.push(stream);
+    }
+    // Nothing moves on the first ones: their places are given back.
+    assert!(is_closed(&mut held[0]).await);
+    assert!(is_closed(&mut held[1]).await);
+    let mut stream = site.raw().await;
+    stream.write_all(&[0x01]).await.unwrap();
+    stream.flush().await.unwrap();
+    assert_eq!(within(stream.read_u8()).await.unwrap(), 0x00);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_relay_checks_its_directory_and_its_start() {
+    let site = Site::new();
+    let load = |config: &Config| {
+        Settings::load(
+            config.pair.as_ref().unwrap(),
+            config.core.as_ref().unwrap(),
+            None,
+            Limits::default(),
+        )
+    };
+    // The certificate of this node, pinned as the other one.
+    let own = site.config(0, &site.pin(0), "");
+    assert_eq!(load(&own).err().unwrap().code(), "PAIR-E001");
+    let mut config = site.config(0, &site.pin(1), "");
+    config.pair.as_mut().unwrap().postgresql_account = "no-such-account".into();
+    assert_eq!(load(&config).err().unwrap().code(), "PAIR-E001");
+
+    // A directory where others could replace the sockets.
+    let dir = site.nodes[0].dir.join("run");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let settings = load(&site.config(0, &site.pin(1), "")).ok().unwrap();
+    let error = relay::run(settings, || (), std::future::pending())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "PAIR-E002");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o711)).unwrap();
+
+    // A second relay on the same sockets.
+    let _first = site.start(0).await;
+    let mut config = site.config(0, &site.pin(1), "");
+    config.pair.as_mut().unwrap().listen = format!("127.0.0.1:{}", free_port()).parse().unwrap();
+    let settings = load(&config).ok().unwrap();
+    let error = relay::run(settings, || (), std::future::pending())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "PAIR-E002");
+    assert_eq!(site.status(0).await.link, LinkState::RelayStopped);
+}
+
+/// A machine that takes the connection and says nothing is not a machine
+/// that is off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mute_machine_is_not_unreachable() {
+    let site = Site::new();
+    let _mute = TcpListener::bind(("127.0.0.1", site.nodes[1].port))
+        .await
+        .unwrap();
+    let limits = Limits {
+        handshake: Duration::from_millis(300),
+        ..Limits::default()
+    };
+    let _a = site.start_with(0, &site.pin(1), "", limits).await;
+    assert_eq!(site.status(0).await.link, LinkState::Rejected);
+}

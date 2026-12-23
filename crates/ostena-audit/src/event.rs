@@ -374,6 +374,19 @@ event_kinds! {
     /// closing head, heads deleted, SHA-256 of the export, retention.
     /// Granting, in the transaction of the deletion.
     AuditEpochRetired => "audit.epoch_retired",
+    /// The keys both nodes of a pair share were sealed for the other node
+    /// (`ostena core pair keys export`, ADR-0041): its name (`name`), the
+    /// SHA-256 of its request (`fingerprint`) and of the envelope
+    /// (`sha256`). Granting: the envelope is not written without it.
+    CorePairKeysExported => "core.pair_keys_exported",
+    /// The primary goes on without its standby (`ostena core pair solo`,
+    /// ADR-0041): the other node (`name`) and what the relay said of it
+    /// (`reason`). What is acknowledged from here on is on one disk only.
+    /// Written right after the change, which alone lets it be written.
+    CorePairSolo => "core.pair_solo",
+    /// The synchronous standby (`name`) is required again: this record is
+    /// acknowledged by both nodes.
+    CorePairRestored => "core.pair_restored",
     /// The vault started, sealed (ADR-0038, section 9). Every `vault.…`
     /// event is written to the chain of the vault, never to the core's; the
     /// actor `core` of its records is the vault itself (`vault`). Granting.
@@ -1154,7 +1167,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 141);
+        assert_eq!(names.len(), 144);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

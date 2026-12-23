@@ -28,6 +28,8 @@ mod login;
 mod native_rdp;
 #[cfg(feature = "vnc")]
 mod native_vnc;
+#[cfg(target_os = "linux")]
+mod pair;
 #[cfg(any(all(windows, feature = "rdp"), test))]
 mod rd_gateway;
 mod rdp_secret;
@@ -98,6 +100,13 @@ enum Command {
     Vault {
         #[command(subcommand)]
         command: vault::VaultCommand,
+    },
+    /// The relay between the two nodes of a pair (Linux): run it. The pair
+    /// itself is administered by `ostena core pair`.
+    #[cfg(target_os = "linux")]
+    Pair {
+        #[command(subcommand)]
+        command: pair::PairCommand,
     },
     /// Open a session on the bastion: password, TOTP code, then an SSH
     /// certificate for the session in ~/.ostena (administrator workstation).
@@ -261,6 +270,13 @@ enum CoreCommand {
     Db {
         #[command(subcommand)]
         command: CoreDbCommand,
+    },
+    /// The other node of a pair (ADR-0041): prepare PostgreSQL, state,
+    /// go on without a lost standby, carry the shared keys. No automatic
+    /// failover, and no command that promotes a standby yet.
+    Pair {
+        #[command(subcommand)]
+        command: pair::CorePairCommand,
     },
     /// Administer the agents (the running core applies changes at once).
     Agent {
@@ -1431,6 +1447,11 @@ enum CaCommand {
         #[command(subcommand)]
         command: ServerCommand,
     },
+    /// The certificates of the two nodes of a pair (ADR-0041).
+    Pair {
+        #[command(subcommand)]
+        command: PairCaCommand,
+    },
     /// The online listener authority (server certificates of the native
     /// RDP listeners of the agents, ADR-0028).
     Listener {
@@ -1441,6 +1462,29 @@ enum CaCommand {
     RdpPublisher {
         #[command(subcommand)]
         command: RdpPublisherCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PairCaCommand {
+    /// Certify the pair key of one node with the root (shares on standard
+    /// input): for the relay between the nodes only, never for the core.
+    Sign {
+        /// Directory holding the root copy.
+        #[arg(long)]
+        root: PathBuf,
+        /// Public key file from `ostena ca key new`, run on that node.
+        #[arg(long)]
+        public_key: PathBuf,
+        /// Name of that node (`pair.node` in its configuration).
+        #[arg(long)]
+        node: String,
+        /// Validity in days.
+        #[arg(long, default_value_t = 365)]
+        days: u32,
+        /// Certificate to create (PEM).
+        #[arg(long)]
+        out: PathBuf,
     },
 }
 
@@ -1896,6 +1940,8 @@ fn main() -> ExitCode {
         Some(Command::Core { command }) => run_core(command),
         #[cfg(target_os = "linux")]
         Some(Command::Vault { command }) => vault::main(command),
+        #[cfg(target_os = "linux")]
+        Some(Command::Pair { command }) => pair::main(command),
         Some(Command::Ca { command }) => run_ca(command),
     }
 }
@@ -1964,6 +2010,16 @@ fn run_ca(command: CaCommand) -> ExitCode {
                     out,
                 },
         } => ca::server_sign(&root, &public_key, &names, days, &out),
+        CaCommand::Pair {
+            command:
+                PairCaCommand::Sign {
+                    root,
+                    public_key,
+                    node,
+                    days,
+                    out,
+                },
+        } => ca::pair_sign(&root, &public_key, &node, days, &out),
         CaCommand::Listener {
             command:
                 ListenerCommand::Sign {
@@ -2123,6 +2179,7 @@ fn run_core(command: CoreCommand) -> ExitCode {
                 core::audit_acknowledge_break(&config, seq)
             }
         },
+        CoreCommand::Pair { command } => pair::core(command),
         CoreCommand::PortalManifest => core::portal_manifest(),
         command => run_core_inventory(command),
     }
@@ -2417,6 +2474,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         CoreCommand::Run { .. }
         | CoreCommand::Migrate { .. }
         | CoreCommand::Db { .. }
+        | CoreCommand::Pair { .. }
         | CoreCommand::Agent { .. }
         | CoreCommand::Audit { .. }
         | CoreCommand::PortalManifest => ExitCode::FAILURE,

@@ -7,8 +7,8 @@
 //!   three shares of that secret (two rebuild it), and
 //!   writes `root.pem`, `root.name` and `root.key.sealed` to every `--out`
 //!   directory (one per removable medium);
-//! - `issuing sign`, `server sign`, `listener sign` and `rdp-publisher sign`
-//!   certify a public key generated on the core (`key new`) with the root,
+//! - `issuing sign`, `server sign`, `pair sign`, `listener sign` and
+//!   `rdp-publisher sign` certify a public key generated on the core (`key new`) with the root,
 //!   after reading two shares on standard input.
 //!
 //! Nothing is overwritten. Private key files are created with mode 0600.
@@ -327,6 +327,25 @@ pub(crate) fn server_sign(
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let cert = root
             .sign_server(&key, &names, validity(days))
+            .map_err(|e| e.to_string())?;
+        write_certificate(out, &cert)
+    })();
+    result.map_or_else(|e| fail(&e), |()| ExitCode::SUCCESS)
+}
+
+/// `ostena ca pair sign`: the certificate of one node of a pair (ADR-0041).
+pub(crate) fn pair_sign(
+    root: &Path,
+    public_key: &Path,
+    node: &str,
+    days: u32,
+    out: &Path,
+) -> ExitCode {
+    let result = (|| {
+        let key = read_public_key(public_key)?;
+        let root = open_root(root)?;
+        let cert = root
+            .sign_pair(&key, node, validity(days))
             .map_err(|e| e.to_string())?;
         write_certificate(out, &cert)
     })();
