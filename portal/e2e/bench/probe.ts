@@ -173,8 +173,16 @@ export async function instrument(context: BrowserContext) {
 }
 
 async function keystroke(page: Page, path: Path): Promise<Sample> {
-  await page.evaluate((p) => {
+  // A desktop starts both paths from a page at rest: Chromium holds the
+  // messages that follow a key until the picture it still has to draw, so
+  // the direct key that follows a key of the session would pay for the
+  // picture of the latter, and hide as much of what the bastion adds. A
+  // terminal always waits so, on both paths.
+  await page.evaluate(async (p) => {
     const w = window as unknown as BenchWindow;
+    if (w.__bench.kind === "desktop") {
+      await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+    }
     w.__bench.path = p;
     w.__sample = w.__bench.next();
   }, path);

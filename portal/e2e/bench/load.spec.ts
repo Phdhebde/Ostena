@@ -34,7 +34,13 @@ const { account, direct_config, users, ssh } = JSON.parse(readFileSync(config, "
 async function echoClient(args: string[]) {
   const child = spawn("ssh", ["-tt", ...args, "stty raw -echo; echo ostena-$((40+2)); exec cat"], {
     stdio: ["pipe", "pipe", "inherit"],
+    // OpenSSH names no terminal without it, which the gateway refuses.
+    env: { ...process.env, TERM: "xterm" },
   });
+  let ended: ((e: Error) => void) | undefined;
+  const lost = new Promise<never>((_, reject) => (ended = reject));
+  lost.catch(() => undefined);
+  child.once("exit", (code) => ended?.(new Error(`ssh ended, code ${code}`)));
   let resolve: (() => void) | undefined;
   let banner: string | undefined = "";
   const ready = new Promise<void>((r) => (resolve = r));
@@ -48,14 +54,14 @@ async function echoClient(args: string[]) {
     }
     resolve?.();
   });
-  await ready;
+  await Promise.race([ready, lost]);
   await new Promise((r) => setTimeout(r, 300));
   return {
     key: () => {
       const answered = new Promise<void>((r) => (resolve = r));
       const sent = performance.now();
       child.stdin.write("x");
-      return answered.then(() => performance.now() - sent);
+      return Promise.race([answered.then(() => performance.now() - sent), lost]);
     },
     close: () => child.kill(),
   };

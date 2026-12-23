@@ -266,7 +266,9 @@ function graphicsAck(frame, decoded) {
 class NativeSsh extends Session {
   async open(user, resource, account) {
     this.child = spawn("ssh", ["-F", user.ssh_config, "-tt", `${account}@${resource}@bastion.e2e`,
-      "stty raw -echo; echo ostena-$((40+2)); exec cat"], { stdio: ["pipe", "pipe", "inherit"] });
+      "stty raw -echo; echo ostena-$((40+2)); exec cat"],
+    // OpenSSH names no terminal without TERM, which the gateway refuses.
+    { stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, TERM: "xterm" } });
     let text = "";
     await new Promise((resolve, reject) => {
       this.child.on("exit", (code) => {
