@@ -1029,22 +1029,25 @@ fn echo(
     let mut encoder = ostena_rdp::testing::h264::Encoder::new(u32::from(width), u32::from(height));
     let row: Vec<(u32, u32)> = (0..u32::from(width) / 16).map(|x| (x, 10)).collect();
     let mut id = 0u32;
-    let avc420_picture = |h264: &[u8]| {
+    // The rectangle that changed goes with the picture, as from Windows.
+    let avc420_picture = |h264: &[u8], changed: Avc420Region| {
         GfxPdu::WireToSurface1(WireToSurface1Pdu {
             surface_id: 1,
             codec_id: Codec1Type::Avc420,
             pixel_format: PixelFormat::XRgb,
             destination_rectangle: rect(0, 0, width, height),
-            bitmap_data: encode_avc420_bitmap_stream(
-                &[Avc420Region::full_frame(width, height, 22)],
-                h264,
-            ),
+            bitmap_data: encode_avc420_bitmap_stream(&[changed], h264),
         })
     };
     if first_picture && avc420 {
         id += 1;
         let h264 = encoder.grey_idr();
-        gfx_send(stream, to, &[start(id), avc420_picture(&h264), end(id)])?;
+        let whole = Avc420Region::full_frame(width, height, 22);
+        gfx_send(
+            stream,
+            to,
+            &[start(id), avc420_picture(&h264, whole), end(id)],
+        )?;
     }
     loop {
         // The client leaves: the end of the script.
@@ -1081,7 +1084,17 @@ fn echo(
                 &|x: u32, y: u32| ((x ^ y).to_le_bytes()[0] | 1, 128, 128),
                 blocks,
             );
-            gfx_send(stream, to, &[start(id), avc420_picture(&h264), end(id)])?;
+            let changed = if *code == ROW_KEY {
+                Avc420Region::new(0, 160, width, 176, 22, 100)
+            } else {
+                let left = u16::try_from(id % 80).unwrap() * 16;
+                Avc420Region::new(left, 160, left + 16, 192, 22, 100)
+            };
+            gfx_send(
+                stream,
+                to,
+                &[start(id), avc420_picture(&h264, changed), end(id)],
+            )?;
         }
     }
 }
