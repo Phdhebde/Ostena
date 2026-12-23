@@ -907,6 +907,31 @@ fn background(
     tasks
 }
 
+/// The access requests of the portal (ADR-0031, ADR-0039).
+fn approvals(
+    config: &CoreConfig,
+    shared: &Shared,
+    recorder: &Arc<Recorder>,
+) -> Result<crate::approval::Approvals, CoreError> {
+    // Checked with the configuration (CFG-V012).
+    let tickets = ostena_common::ticket::parse_all(&config.approval.ticket_formats).map_err(
+        |(format, e)| {
+            CoreError::Invalid(format!(
+                "core.approval.ticket_formats : « {} » : {e}",
+                format.escape_debug()
+            ))
+        },
+    )?;
+    Ok(crate::approval::Approvals::new(
+        shared.store.pool().clone(),
+        recorder.clone(),
+        shared.policies.clone(),
+        shared.transcripts.clone(),
+        config.approval.request_ttl_secs,
+    )
+    .with_ticket_formats(tickets))
+}
+
 /// The listeners of `[core.login]` (ADR-0010, ADR-0015) and of
 /// `[core.web]` (ADR-0020): one authenticator and one attempt limiter for
 /// both.
@@ -992,13 +1017,7 @@ async fn start_login(
         WebSettings::from_config(web).with_notice(notice),
         Arc::new(
             PgWebBackend::new(authenticator)
-                .with_approvals(crate::approval::Approvals::new(
-                    store.pool().clone(),
-                    recorder.clone(),
-                    shared.policies.clone(),
-                    shared.transcripts.clone(),
-                    config.approval.request_ttl_secs,
-                ))
+                .with_approvals(approvals(config, shared, recorder)?)
                 .with_access(web_access(shared))
                 .with_transcripts(shared.transcripts.clone())
                 .with_oidc(oidc)

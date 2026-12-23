@@ -11,6 +11,7 @@ pub mod api;
 pub mod config;
 pub mod logging;
 pub mod secret;
+pub mod ticket;
 
 /// Product version, taken from the workspace manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

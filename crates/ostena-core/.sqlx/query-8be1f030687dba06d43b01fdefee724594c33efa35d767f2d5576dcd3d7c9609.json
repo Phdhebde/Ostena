@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE access_request SET state = 'approved', decided_by = $2::text::uuid,\n                    decided_at = $3, decision_reason = $4,\n                    approvals_required = GREATEST(approvals_required, $5)\n             WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Text",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8be1f030687dba06d43b01fdefee724594c33efa35d767f2d5576dcd3d7c9609"
+}

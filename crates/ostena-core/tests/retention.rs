@@ -486,6 +486,15 @@ fn the_purge_deletes_the_ended_access_requests() {
                 request(n)
             ))
             .await;
+            if decided {
+                f.db.execute(&format!(
+                    "INSERT INTO access_request_approval (request_id, requester_id, approver_id,
+                                                          approved_at)
+                     VALUES ('{}', '{USER}', '{APPROVER}', {created});",
+                    request(n)
+                ))
+                .await;
+            }
             if state == "approved" {
                 f.db.execute(&format!(
                     "INSERT INTO access_rule (id, user_id, account_id, protocols, effect,
@@ -540,6 +549,9 @@ fn the_purge_deletes_the_ended_access_requests() {
         let requests = "SELECT id::text FROM access_request ORDER BY id";
         let rules = "SELECT id::text FROM access_rule ORDER BY id";
         assert_eq!(f.ids(requests).await, [6, 7, 8].map(request));
+        // Their approvals go with them.
+        let approvals = "SELECT request_id::text FROM access_request_approval ORDER BY 1";
+        assert_eq!(f.ids(approvals).await, [6, 7, 8].map(request));
         assert_eq!(f.ids(rules).await, [6, 8, 9].map(rule));
         assert_eq!(f.count("retention.purged").await, 1);
         assert_eq!(f.retention(f.now).purge().await.unwrap(), Purged::default());
@@ -806,6 +818,7 @@ impl Fixture {
                 ))
                 .await;
         }
+        self.tickets_and_approvals().await;
         let rule = "b0000001-0000-4000-8000-000000000000";
         self.db
             .execute(&format!(
@@ -828,6 +841,23 @@ impl Fixture {
             .execute(&format!(
                 "UPDATE access_grant SET right_id = NULL, rule_id = '{rule}'
                  WHERE login_session_id = '{login_id}'"
+            ))
+            .await;
+    }
+
+    /// Gives each request a ticket and an approval of the one who decided
+    /// (a request approved once may be denied), with their words.
+    async fn tickets_and_approvals(&self) {
+        self.db
+            .execute(&format!(
+                "INSERT INTO access_request_approval (request_id, requester_id, approver_id,
+                                                      approved_at, reason)
+                 SELECT id, requester_id, decided_by, decided_at, 'vu avec Martine Durand'
+                 FROM access_request;
+                 ALTER TABLE access_request DISABLE TRIGGER access_request_ticket;
+                 UPDATE access_request SET ticket = CASE requester_id WHEN '{PERSON}'
+                     THEN 'mdurand-42' ELSE 'INC-42' END;
+                 ALTER TABLE access_request ENABLE TRIGGER access_request_ticket;"
             ))
             .await;
     }
@@ -863,6 +893,7 @@ fn an_erased_account_leaves_its_name_nowhere() {
             f.tables_naming().await,
             [
                 "access_request",
+                "access_request_approval",
                 "app_user",
                 "login_session",
                 "web_session",
@@ -948,6 +979,23 @@ fn an_erased_account_leaves_its_name_nowhere() {
             [
                 "a0000001motif effacé avec le compte",
                 "a0000003incident sur le serveur"
+            ]
+        );
+        assert_eq!(
+            f.ids(
+                "SELECT left(id::text, 8) || COALESCE(ticket, '-') FROM access_request ORDER BY id"
+            )
+            .await,
+            ["a0000001-", "a0000003INC-42"]
+        );
+        assert_eq!(
+            f.ids(
+                "SELECT left(request_id::text, 8) || reason FROM access_request_approval ORDER BY 1"
+            )
+            .await,
+            [
+                "a0000001motif effacé avec le compte",
+                "a0000003motif effacé avec le compte"
             ]
         );
         // The active accounts are untouched.

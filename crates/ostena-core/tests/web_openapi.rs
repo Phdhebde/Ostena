@@ -155,8 +155,8 @@ fn portal_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
 /// The messages of the access requests and of the windows (ADR-0031).
 fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     use ostena_common::api::approval::{
-        AccessRequestItem, AccessRequestList, NewAccessRequest, RequestBasis, RequestDecision,
-        RequestState, ScheduleItem, ScheduleList,
+        AccessRequestItem, AccessRequestList, NewAccessRequest, RequestApproval, RequestBasis,
+        RequestDecision, RequestState, ScheduleItem, ScheduleList,
     };
     Some(match name {
         "NewAccessRequest" => {
@@ -170,11 +170,20 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
             AccessRequestList::parse(
                 &serde_json::to_vec(&AccessRequestList {
                     requests: vec![item.clone()],
+                    ticket_formats: vec![],
                 })
                 .unwrap(),
             )
             .unwrap();
             serde_json::to_value(item).unwrap()
+        }
+        "RequestApproval" => {
+            serde_json::to_value(serde_json::from_slice::<RequestApproval>(bytes).unwrap()).unwrap()
+        }
+        "Ticket" => {
+            let ticket: String = serde_json::from_slice(bytes).unwrap();
+            assert!(ostena_common::ticket::is_ticket(&ticket));
+            Value::String(ticket)
         }
         "RequestBasis" => {
             serde_json::to_value(serde_json::from_slice::<RequestBasis>(bytes).unwrap()).unwrap()

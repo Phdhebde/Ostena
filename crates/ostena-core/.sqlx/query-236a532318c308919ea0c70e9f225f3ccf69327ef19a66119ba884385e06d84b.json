@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE access_request_approval SET reason = $2\n         WHERE (requester_id = ANY($1::text[]::uuid[]) OR approver_id = ANY($1::text[]::uuid[]))\n           AND reason <> $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "236a532318c308919ea0c70e9f225f3ccf69327ef19a66119ba884385e06d84b"
+}

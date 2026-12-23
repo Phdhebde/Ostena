@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::login::{is_account, is_resource, is_username, is_uuid};
 use super::portal::{Protocol, is_group};
 use super::web::{MAX_BODY, WireError};
+use crate::ticket::{MAX_FORMAT_TEXT, MAX_FORMATS, is_ticket};
 
 /// Shortest reason of a request or of a decision, in characters, white
 /// space at either end not counted.
@@ -30,13 +31,34 @@ pub const MAX_LISTED_REQUESTS: usize = 100;
 /// Largest response of a list of requests: [`MAX_LISTED_REQUESTS`]
 /// requests with their names and reasons at their longest.
 pub const MAX_REQUESTS_BODY: usize = 1024 * 1024;
-/// The functions a request may ask for, as the rules name them.
-pub const FUNCTIONS: [&str; 4] = [
-    "transfer",
-    "port-forwarding",
-    "agent-forwarding",
-    "x11-forwarding",
-];
+/// The most approvals a request may need (ADR-0039).
+pub const MAX_APPROVALS: u8 = 2;
+/// Most approvals listed with a request: beyond [`MAX_APPROVALS`], those of
+/// approvers who lost their role meanwhile.
+pub const MAX_LISTED_APPROVALS: usize = 8;
+
+/// The functions a request may ask for with `protocol`, as the rules name
+/// them: those its accesses can carry (ADR-0022).
+pub const fn functions_of(protocol: Protocol) -> &'static [&'static str] {
+    match protocol {
+        Protocol::Ssh => &[
+            "transfer",
+            "port-forwarding",
+            "agent-forwarding",
+            "x11-forwarding",
+        ],
+        Protocol::Rdp => &[
+            "clipboard-to-target",
+            "clipboard-from-target",
+            "drive-redirection",
+            "transfer",
+            "upload",
+            "download",
+        ],
+        Protocol::Vnc => &["clipboard-to-target", "clipboard-from-target"],
+        Protocol::Web => &["upload", "download", "write"],
+    }
+}
 
 fn parse_bounded<'a, T: Deserialize<'a>>(body: &'a [u8], max: usize) -> Result<T, WireError> {
     if body.len() > max {
@@ -54,17 +76,51 @@ pub fn is_reason(s: &str) -> bool {
         && !s.chars().any(|c| c.is_control() && c != '\n')
 }
 
-/// Known functions, each once.
-fn are_functions(functions: &[String]) -> bool {
-    functions.len() <= FUNCTIONS.len()
-        && functions.iter().all(|f| FUNCTIONS.contains(&f.as_str()))
-        && functions
-            .iter()
-            .enumerate()
-            .all(|(i, f)| !functions[..i].contains(f))
+/// Each function once.
+fn are_distinct(functions: &[String]) -> bool {
+    functions
+        .iter()
+        .enumerate()
+        .all(|(i, f)| !functions[..i].contains(f))
+}
+
+/// Whether the functions asked mean something with `protocol`. With RDP, a
+/// file goes through a drive of the workstation and a drive only serves
+/// files (ADR-0022): one without the other would be approved for nothing.
+fn check_functions(protocol: Protocol, functions: &[String]) -> Result<(), WireError> {
+    let known = functions_of(protocol);
+    if !are_distinct(functions) || !functions.iter().all(|f| known.contains(&f.as_str())) {
+        return Err(WireError::Field("functions", function_rule(protocol)));
+    }
+    let has = |names: &[&str]| functions.iter().any(|f| names.contains(&f.as_str()));
+    if protocol == Protocol::Rdp
+        && has(&["drive-redirection"]) != has(&["transfer", "upload", "download"])
+    {
+        return Err(WireError::Field(
+            "functions",
+            "en RDP, drive-redirection va avec transfer, upload ou download",
+        ));
+    }
+    Ok(())
+}
+
+const fn function_rule(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::Ssh => {
+            "transfer, port-forwarding, agent-forwarding, x11-forwarding, une fois chacune"
+        }
+        Protocol::Rdp => {
+            "clipboard-to-target, clipboard-from-target, drive-redirection, transfer, upload, \
+             download, une fois chacune"
+        }
+        Protocol::Vnc => "clipboard-to-target, clipboard-from-target, une fois chacune",
+        Protocol::Web => "upload, download, write, une fois chacune",
+    }
 }
 
 const REASON_RULE: &str = "10 à 500 caractères, sans caractère de contrôle";
+
+const TICKET_RULE: &str = "1 à 64 lettres, chiffres et « - _ . : / »";
 
 /// Browser → core: `POST /api/v1/access-requests`, an access asked for an
 /// account, a protocol and a range, with its reason.
@@ -77,8 +133,9 @@ pub struct NewAccessRequest {
     pub account: String,
     /// The protocol.
     pub protocol: Protocol,
-    /// Functions beyond the terminal and the commands, among
-    /// [`FUNCTIONS`]; none by default.
+    /// Functions beyond the terminal, the commands, the desktop and the
+    /// reading of a web application, among [`functions_of`] the protocol;
+    /// none by default.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub functions: Vec<String>,
     /// Start of the range, Unix seconds, at most [`MAX_AHEAD_SECS`] ahead;
@@ -90,6 +147,10 @@ pub struct NewAccessRequest {
     pub duration_secs: u32,
     /// Why.
     pub reason: String,
+    /// The number of the ticket, under a format of the core (ADR-0039);
+    /// required by some accesses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
 }
 
 impl NewAccessRequest {
@@ -113,12 +174,7 @@ impl NewAccessRequest {
                 "1 à 256 octets, sans caractère de contrôle ni espace aux extrémités",
             ));
         }
-        if !are_functions(&r.functions) {
-            return Err(WireError::Field(
-                "functions",
-                "transfer, port-forwarding, agent-forwarding, x11-forwarding, une fois chacune",
-            ));
-        }
+        check_functions(r.protocol, &r.functions)?;
         if r.starts_at == Some(0) {
             return Err(WireError::Field("starts_at", "instant Unix non nul"));
         }
@@ -127,6 +183,9 @@ impl NewAccessRequest {
         }
         if !is_reason(&r.reason) {
             return Err(WireError::Field("reason", REASON_RULE));
+        }
+        if r.ticket.as_deref().is_some_and(|t| !is_ticket(t)) {
+            return Err(WireError::Field("ticket", TICKET_RULE));
         }
         Ok(r)
     }
@@ -203,6 +262,18 @@ impl RequestState {
     }
 }
 
+/// One approval of a request (ADR-0039).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestApproval {
+    /// Who (user name).
+    pub approver: String,
+    /// When, Unix seconds.
+    pub approved_at: u64,
+    /// Their word, if they left one.
+    pub reason: Option<String>,
+}
+
 /// One access request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -246,6 +317,16 @@ pub struct AccessRequestItem {
     pub valid_from: Option<u64>,
     /// Its end.
     pub valid_until: Option<u64>,
+    /// How many approvals by different people it needs, 1 to
+    /// [`MAX_APPROVALS`].
+    pub approvals_required: u8,
+    /// The approvals given, oldest first. While it is pending, only those
+    /// that still count: the approver is active and holds the role
+    /// `policy`.
+    pub approvals: Vec<RequestApproval>,
+    /// The number of its ticket, if one was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
 }
 
 impl AccessRequestItem {
@@ -261,8 +342,30 @@ impl AccessRequestItem {
         if !is_resource(&self.resource) || !is_account(&self.account) {
             return Err(WireError::Field("resource", "ressource ou compte invalide"));
         }
-        if !are_functions(&self.functions) {
+        // Not against the protocol: a request kept from an earlier version
+        // may name one that means nothing with it.
+        if !are_distinct(&self.functions)
+            || !self.functions.iter().all(|f| {
+                Protocol::ALL
+                    .iter()
+                    .any(|p| functions_of(*p).contains(&f.as_str()))
+            })
+        {
             return Err(WireError::Field("functions", "fonctions connues, une fois"));
+        }
+        if !(1..=MAX_APPROVALS).contains(&self.approvals_required)
+            || self.approvals.len() > MAX_LISTED_APPROVALS
+            || self.approvals.iter().any(|a| {
+                !is_username(&a.approver) || a.reason.as_deref().is_some_and(|r| !is_reason(r))
+            })
+        {
+            return Err(WireError::Field(
+                "approvals",
+                "1 ou 2 approbations demandées, 8 citées au plus",
+            ));
+        }
+        if self.ticket.as_deref().is_some_and(|t| !is_ticket(t)) {
+            return Err(WireError::Field("ticket", TICKET_RULE));
         }
         if !(MIN_DURATION_SECS..=MAX_DURATION_SECS).contains(&self.duration_secs) {
             return Err(WireError::Field("duration_secs", "900 à 43 200 secondes"));
@@ -304,6 +407,10 @@ impl AccessRequestItem {
 pub struct AccessRequestList {
     /// At most [`MAX_LISTED_REQUESTS`].
     pub requests: Vec<AccessRequestItem>,
+    /// The formats of the ticket numbers (ADR-0039), with the requests of
+    /// the user: absent when no request takes a ticket.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ticket_formats: Vec<String>,
 }
 
 impl AccessRequestList {
@@ -319,6 +426,14 @@ impl AccessRequestList {
         }
         for r in &list.requests {
             r.check()?;
+        }
+        if list.ticket_formats.len() > MAX_FORMATS
+            || list
+                .ticket_formats
+                .iter()
+                .any(|f| f.is_empty() || f.len() > MAX_FORMAT_TEXT)
+        {
+            return Err(WireError::Field("ticket_formats", "8 formats au plus"));
         }
         Ok(list)
     }
@@ -501,6 +616,13 @@ mod tests {
                 .then(|| "pas d'incident ouvert".into()),
             valid_from: (state == RequestState::Approved).then_some(1_800_000_100),
             valid_until: (state == RequestState::Approved).then_some(1_800_003_700),
+            approvals_required: 2,
+            approvals: vec![RequestApproval {
+                approver: "carol".into(),
+                approved_at: 1_800_000_050,
+                reason: Some("vu avec l'astreinte".into()),
+            }],
+            ticket: Some("INC0012345".into()),
         }
     }
 
@@ -512,7 +634,7 @@ mod tests {
         assert_eq!(parsed.functions, Vec::<String>::new());
         let reason = "x".repeat(500);
         let long = format!(
-            r#"{{"resource":"srv","account":"root","protocol":"rdp","functions":["transfer","x11-forwarding"],"starts_at":1800000000,"duration_secs":43200,"reason":"{reason}"}}"#
+            r#"{{"resource":"srv","account":"root","protocol":"ssh","functions":["transfer","x11-forwarding"],"starts_at":1800000000,"duration_secs":43200,"reason":"{reason}"}}"#
         );
         assert!(NewAccessRequest::parse(long.as_bytes()).is_ok());
         for bad in [
@@ -536,11 +658,88 @@ mod tests {
     }
 
     #[test]
+    fn functions_follow_the_protocol() {
+        let parse = |protocol: &str, functions: &str| {
+            NewAccessRequest::parse(
+                format!(
+                    r#"{{"resource":"srv","account":"root","protocol":"{protocol}","functions":[{functions}],"duration_secs":900,"reason":"incident 4242"}}"#
+                )
+                .as_bytes(),
+            )
+        };
+        for (protocol, functions) in [
+            (
+                "ssh",
+                r#""transfer","port-forwarding","agent-forwarding","x11-forwarding""#,
+            ),
+            ("rdp", r#""clipboard-to-target""#),
+            (
+                "rdp",
+                r#""clipboard-from-target","drive-redirection","transfer""#,
+            ),
+            ("rdp", r#""drive-redirection","upload""#),
+            ("vnc", r#""clipboard-to-target","clipboard-from-target""#),
+            ("web", r#""upload","download","write""#),
+        ] {
+            assert!(parse(protocol, functions).is_ok(), "{protocol} {functions}");
+        }
+        for (protocol, functions) in [
+            ("ssh", r#""clipboard-to-target""#),
+            ("ssh", r#""upload""#),
+            ("ssh", r#""drive-redirection","transfer""#),
+            ("rdp", r#""x11-forwarding""#),
+            ("rdp", r#""write""#),
+            // A drive serves files, and files go through a drive.
+            ("rdp", r#""drive-redirection""#),
+            ("rdp", r#""transfer""#),
+            ("vnc", r#""drive-redirection","transfer""#),
+            ("web", r#""clipboard-to-target""#),
+            ("web", r#""write","write""#),
+            // Both ways are named, and what no agent serves is refused.
+            ("rdp", r#""clipboard""#),
+            ("rdp", r#""printer-redirection""#),
+        ] {
+            assert!(
+                parse(protocol, functions).is_err(),
+                "{protocol} {functions}"
+            );
+        }
+    }
+
+    #[test]
+    fn tickets_are_bounded() {
+        let parse = |ticket: &str| {
+            NewAccessRequest::parse(
+                format!(
+                    r#"{{"resource":"srv","account":"root","protocol":"ssh","duration_secs":900,"reason":"incident 4242","ticket":{ticket}}}"#
+                )
+                .as_bytes(),
+            )
+        };
+        assert_eq!(
+            parse(r#""CHG-42""#).unwrap().ticket.as_deref(),
+            Some("CHG-42")
+        );
+        assert_eq!(parse("null").unwrap().ticket, None);
+        for bad in [
+            r#""""#.to_owned(),
+            r#""CHG 42""#.to_owned(),
+            r#""CHG<42>""#.to_owned(),
+            r#""CHG\n42""#.to_owned(),
+            format!(r#""{}""#, "1".repeat(65)),
+            "42".to_owned(),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn lists_are_coherent_with_their_states() {
         for state in RequestState::ALL {
             assert_eq!(RequestState::parse(state.as_str()), Some(state));
             let list = AccessRequestList {
                 requests: vec![item(state)],
+                ticket_formats: vec!["INC#{7}".into()],
             };
             let body = serde_json::to_vec(&list).unwrap();
             assert_eq!(AccessRequestList::parse(&body).unwrap(), list, "{state:?}");
@@ -578,10 +777,23 @@ mod tests {
                 id: "x".into(),
                 ..item(RequestState::Pending)
             },
+            AccessRequestItem {
+                approvals_required: 0,
+                ..item(RequestState::Pending)
+            },
+            AccessRequestItem {
+                approvals_required: 3,
+                ..item(RequestState::Pending)
+            },
+            AccessRequestItem {
+                ticket: Some("INC 1".into()),
+                ..item(RequestState::Pending)
+            },
         ];
         for bad in incoherent {
             let body = serde_json::to_vec(&AccessRequestList {
                 requests: vec![bad.clone()],
+                ticket_formats: vec![],
             })
             .unwrap();
             assert!(AccessRequestList::parse(&body).is_err(), "{bad:?}");
@@ -636,6 +848,7 @@ mod tests {
                 starts_at: start,
                 duration_secs: duration,
                 reason,
+                ticket: None,
             };
             let body = serde_json::to_vec(&r).unwrap();
             prop_assert_eq!(NewAccessRequest::parse(&body).unwrap(), r);

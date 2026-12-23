@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT q.id::text AS \"id!\", res.name AS resource, a.name AS account, q.protocol,\n                  q.functions, q.starts_at, q.duration_secs, q.reason, q.basis, q.state,\n                  q.created_at, q.expires_at, q.decided_at, q.decision_reason, q.ended_at\n           FROM access_request q\n           JOIN target_account a ON a.id = q.account_id\n           JOIN resource res ON res.id = a.resource_id\n           WHERE q.requester_id = $1::text::uuid ORDER BY q.created_at, q.id",
+  "query": "SELECT q.id::text AS \"id!\", res.name AS resource, a.name AS account, q.protocol,\n                  q.functions, q.starts_at, q.duration_secs, q.reason, q.basis, q.state,\n                  q.created_at, q.expires_at, q.decided_at, q.decision_reason, q.ended_at,\n                  q.approvals_required, q.ticket,\n                  ARRAY(SELECT p.approved_at FROM access_request_approval p\n                         WHERE p.request_id = q.id ORDER BY p.approved_at, p.approver_id)\n                      AS \"approved_at!\",\n                  ARRAY(SELECT p.reason FROM access_request_approval p\n                         WHERE p.request_id = q.id ORDER BY p.approved_at, p.approver_id)\n                      AS \"approval_reasons!: Vec<Option<String>>\"\n           FROM access_request q\n           JOIN target_account a ON a.id = q.account_id\n           JOIN resource res ON res.id = a.resource_id\n           WHERE q.requester_id = $1::text::uuid ORDER BY q.created_at, q.id",
   "describe": {
     "columns": [
       {
@@ -162,6 +162,40 @@
             "name": "ended_at"
           }
         }
+      },
+      {
+        "ordinal": 15,
+        "name": "approvals_required",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "approvals_required"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "ticket",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "ticket"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "approved_at!",
+        "type_info": "Int8Array",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 18,
+        "name": "approval_reasons!: Vec<Option<String>>",
+        "type_info": "TextArray",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -184,8 +218,12 @@
       false,
       true,
       true,
-      true
+      true,
+      false,
+      true,
+      null,
+      null
     ]
   },
-  "hash": "4c55fb55509a6c4c9ec3bb2ac66637574aa492ff41a30a5713ea97314f436c42"
+  "hash": "86bfe055cfe2072ad903ba58fa3078daa4dfaab1a0496e323fa464ec12a8fcf8"
 }

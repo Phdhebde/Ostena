@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE approval_requirement\n         SET approvals = $3, ticket_required = $4, set_by = $5, set_at = now()\n         WHERE resource_id IS NOT DISTINCT FROM $1::text::uuid\n           AND account_group_id IS NOT DISTINCT FROM $2::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int2",
+        "Bool",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "980c24fa903ed7b7fe9e1886e570ed144dcd7fa7b15b7ce56cac8f0a997f897e"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO access_request (id, requester_id, account_id, protocol, functions,\n                                         starts_at, duration_secs, reason, basis, created_at,\n                                         expires_at, approvals_required, ticket)\n             VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4, $5, $6, $7, $8, $9,\n                     $10, $11, $12, $13)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "TextArray",
+        "Int8",
+        "Int4",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int2",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2ce560e64b71171d2d071c435bb421d55007e6866e600705e752e2281ab51f5a"
+}
