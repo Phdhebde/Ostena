@@ -38,8 +38,13 @@ pub(crate) enum Goal {
 pub(crate) enum Suite {
     /// The benches of the crates, on the loopback.
     Native,
-    /// The portal end to end (tests/portal/e2e.sh).
+    /// The portal end to end, one session at a time (tests/portal/e2e.sh).
     Portal,
+    /// The same with up to 64 sessions at once.
+    Load,
+    /// The RDP desktop of the portal through the Windows agent, in the
+    /// laboratory (lab/bench-rdp.sh).
+    Rdp,
 }
 
 /// One objective, tied to the samples of a bench.
@@ -68,7 +73,7 @@ const fn criterion(
 }
 
 /// Every objective. A case absent from the results fails the task.
-pub(crate) const CRITERIA: [Criterion; 13] = [
+pub(crate) const CRITERIA: [Criterion; 33] = [
     criterion(
         Suite::Native,
         ("ssh", "round_trip"),
@@ -147,6 +152,128 @@ pub(crate) const CRITERIA: [Criterion; 13] = [
         "Navigateur (terminal SSH) : clic → première sortie",
         Goal::Setup(5_000),
     ),
+    criterion(
+        Suite::Portal,
+        ("portal-vnc", "key"),
+        "Navigateur (bureau VNC), dans la page : frappe → image dessinée",
+        Goal::Added(8),
+    ),
+    criterion(
+        Suite::Portal,
+        ("portal-vnc", "key-received"),
+        "Navigateur (bureau VNC), dans la page : frappe → image reçue",
+        Goal::Indicative(8),
+    ),
+    criterion(
+        Suite::Portal,
+        ("portal-vnc", "setup"),
+        "Navigateur (bureau VNC) : clic → première image dessinée",
+        Goal::Setup(5_000),
+    ),
+    // One session, then half of what an agent accepts by default, then all
+    // of it: the last only shown, one machine being too small for it.
+    criterion(
+        Suite::Load,
+        ("load-1", "terminal"),
+        "1 session : terminal SSH du portail",
+        Goal::Added(10),
+    ),
+    criterion(
+        Suite::Load,
+        ("load-1", "vnc"),
+        "1 session : bureau VNC du portail, dessiné",
+        Goal::Added(8),
+    ),
+    criterion(
+        Suite::Load,
+        ("load-1", "vnc-received"),
+        "1 session : bureau VNC du portail, reçu",
+        Goal::Indicative(8),
+    ),
+    criterion(
+        Suite::Load,
+        ("load-1", "native"),
+        "1 session : SSH natif (OpenSSH)",
+        Goal::Added(3),
+    ),
+    criterion(
+        Suite::Load,
+        ("load-32", "terminal"),
+        "32 sessions : terminal SSH du portail",
+        Goal::Added(10),
+    ),
+    criterion(
+        Suite::Load,
+        ("load-32", "vnc"),
+        "32 sessions : bureau VNC du portail, dessiné",
+        Goal::Added(8),
+    ),
+    criterion(
+        Suite::Load,
+        ("load-32", "vnc-received"),
+        "32 sessions : bureau VNC du portail, reçu",
+        Goal::Indicative(8),
+    ),
+    criterion(
+        Suite::Load,
+        ("load-32", "native"),
+        "32 sessions : SSH natif (OpenSSH)",
+        Goal::Added(3),
+    ),
+    criterion(
+        Suite::Load,
+        ("load-64", "terminal"),
+        "64 sessions : terminal SSH du portail",
+        Goal::Indicative(10),
+    ),
+    criterion(
+        Suite::Load,
+        ("load-64", "vnc"),
+        "64 sessions : bureau VNC du portail, dessiné",
+        Goal::Indicative(8),
+    ),
+    criterion(
+        Suite::Load,
+        ("load-64", "vnc-received"),
+        "64 sessions : bureau VNC du portail, reçu",
+        Goal::Indicative(8),
+    ),
+    criterion(
+        Suite::Load,
+        ("load-64", "native"),
+        "64 sessions : SSH natif (OpenSSH)",
+        Goal::Indicative(3),
+    ),
+    criterion(
+        Suite::Rdp,
+        ("portal-rdp", "key"),
+        "Navigateur (bureau RDP), agent Windows : frappe → image dessinée",
+        Goal::Added(10),
+    ),
+    criterion(
+        Suite::Rdp,
+        ("portal-rdp", "key-received"),
+        "Navigateur (bureau RDP), agent Windows : frappe → image reçue",
+        Goal::Indicative(10),
+    ),
+    criterion(
+        Suite::Rdp,
+        ("portal-rdp", "setup"),
+        "Navigateur (bureau RDP), agent Windows : clic → première image dessinée",
+        Goal::Setup(5_000),
+    ),
+    criterion(
+        Suite::Rdp,
+        ("load-rdp-16", "key"),
+        "16 bureaux RDP à la fois : frappe → image dessinée",
+        Goal::Added(10),
+    ),
+    criterion(
+        Suite::Rdp,
+        ("load-rdp-32", "key"),
+        "32 bureaux RDP à la fois : frappe → image dessinée",
+        Goal::Indicative(10),
+    ),
 ];
 
 /// The samples of one repetition, in nanoseconds, by order of measure.
@@ -158,16 +285,84 @@ pub(crate) struct Repetition {
     pub(crate) through: Vec<u64>,
 }
 
-/// Reads one line written by a bench.
-pub(crate) fn parse_line(line: &str) -> Result<Repetition, String> {
-    let value = json::parse(line)?;
-    let text = |key: &str| {
-        value
-            .get(key)
-            .and_then(json::Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| format!("bench line without `{key}`"))
-    };
+/// CPU and memory of a process during a bench, or of the whole machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Usage {
+    pub(crate) bench: String,
+    pub(crate) process: String,
+    pub(crate) sessions: u64,
+    /// Thousandths of one processor.
+    pub(crate) cpu_milli: u64,
+    pub(crate) rss_kib: u64,
+}
+
+/// What the load of a bench saw, for one kind of session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Load {
+    pub(crate) bench: String,
+    pub(crate) kind: String,
+    pub(crate) sessions: u64,
+    pub(crate) keys: u64,
+    pub(crate) p50_us: u64,
+    pub(crate) p99_us: u64,
+    /// p99 of the delay of the event loop of the load itself.
+    pub(crate) lag_p99_us: u64,
+}
+
+/// What the benches wrote.
+#[derive(Debug, Default)]
+pub(crate) struct Results {
+    pub(crate) repetitions: Vec<Repetition>,
+    pub(crate) usages: Vec<Usage>,
+    pub(crate) loads: Vec<Load>,
+}
+
+/// Reads every line the benches of a run wrote.
+pub(crate) fn read(lines: &str) -> Result<Results, String> {
+    let mut results = Results::default();
+    for line in lines.lines() {
+        let value = json::parse(line)?;
+        let number = |key: &str| {
+            value
+                .get(key)
+                .and_then(json::Value::as_u64)
+                .ok_or_else(|| format!("bench line without number `{key}`"))
+        };
+        if value.get("usage").is_some() {
+            results.usages.push(Usage {
+                bench: text(&value, "usage")?,
+                process: text(&value, "process")?,
+                sessions: number("sessions")?,
+                cpu_milli: number("cpu_milli")?,
+                rss_kib: number("rss_kib")?,
+            });
+        } else if value.get("load").is_some() {
+            results.loads.push(Load {
+                bench: text(&value, "load")?,
+                kind: text(&value, "kind")?,
+                sessions: number("sessions")?,
+                keys: number("keys")?,
+                p50_us: number("p50_us")?,
+                p99_us: number("p99_us")?,
+                lag_p99_us: number("lag_p99_us")?,
+            });
+        } else {
+            results.repetitions.push(samples_of(&value)?);
+        }
+    }
+    Ok(results)
+}
+
+fn text(value: &json::Value, key: &str) -> Result<String, String> {
+    value
+        .get(key)
+        .and_then(json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("bench line without `{key}`"))
+}
+
+/// The samples of one line.
+fn samples_of(value: &json::Value) -> Result<Repetition, String> {
     let samples = |key: &str| {
         value
             .get(key)
@@ -181,8 +376,8 @@ pub(crate) fn parse_line(line: &str) -> Result<Repetition, String> {
             .ok_or_else(|| format!("bench line without samples `{key}`"))
     };
     Ok(Repetition {
-        bench: text("bench")?,
-        case: text("case")?,
+        bench: text(value, "bench")?,
+        case: text(value, "case")?,
         direct: samples("direct_ns")?,
         through: samples("through_ns")?,
     })
@@ -333,17 +528,67 @@ pub(crate) fn evaluate(criterion: &'static Criterion, all: &[Repetition]) -> Out
     outcome
 }
 
-/// The outcomes of a suite over the lines the benches wrote.
-pub(crate) fn outcomes(suite: Suite, lines: &str) -> Result<Vec<Outcome>, String> {
-    let all = lines
-        .lines()
-        .map(parse_line)
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(CRITERIA
+/// The outcomes of a suite over what the benches wrote.
+pub(crate) fn outcomes(suite: Suite, results: &Results) -> Vec<Outcome> {
+    CRITERIA
         .iter()
         .filter(|c| c.suite == suite)
-        .map(|c| evaluate(c, &all))
-        .collect())
+        .map(|c| evaluate(c, &results.repetitions))
+        .collect()
+}
+
+/// `milli` thousandths, as « 1,23 ».
+fn hundredths(milli: u64) -> String {
+    let rounded = (milli + 5) / 10;
+    format!("{},{:02}", rounded / 100, rounded % 100)
+}
+
+/// The Markdown tables of the resources used, and of what the load saw.
+pub(crate) fn resources(results: &Results) -> String {
+    let mut out = String::new();
+    if !results.usages.is_empty() {
+        out.push_str(
+            "\n### Ressources pendant la mesure\n\n\
+             | Banc | Sessions | Processus | Processeur (cœurs) | Mémoire résidente (Mio) |\n\
+             |---|---|---|---|---|\n",
+        );
+        for u in &results.usages {
+            let memory = if u.rss_kib == 0 {
+                "—".to_owned()
+            } else {
+                (u.rss_kib / 1024).to_string()
+            };
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {memory} |",
+                u.bench,
+                u.sessions,
+                u.process,
+                hundredths(u.cpu_milli),
+            );
+        }
+    }
+    if !results.loads.is_empty() {
+        out.push_str(
+            "\n### Vu par la charge (aller-retour complet, cible et générateur compris)\n\n\
+             | Banc | Sessions | Frappes | p50 / p99 (ms) | Retard propre du générateur, p99 (ms) |\n\
+             |---|---|---|---|---|\n",
+        );
+        for l in &results.loads {
+            let _ = writeln!(
+                out,
+                "| {} | {} {} | {} | {} / {} | {} |",
+                l.bench,
+                l.sessions,
+                l.kind,
+                l.keys,
+                unsigned_ms(l.p50_us * 1_000),
+                unsigned_ms(l.p99_us * 1_000),
+                unsigned_ms(l.lag_p99_us * 1_000),
+            );
+        }
+    }
+    out
 }
 
 /// The objectives missed or not measured, one message each.
@@ -367,7 +612,7 @@ pub(crate) fn failures(outcomes: &[Outcome]) -> Vec<String> {
 
 /// The outcomes as an annotation of the run: read from the API of GitHub,
 /// without opening the job.
-pub(crate) fn annotation(outcomes: &[Outcome], machine: &str) -> String {
+pub(crate) fn annotation(outcomes: &[Outcome], results: &Results, machine: &str) -> String {
     let mut out = format!("::notice title=Bancs d'accès::{machine}");
     for o in outcomes {
         let _ = write!(
@@ -375,6 +620,9 @@ pub(crate) fn annotation(outcomes: &[Outcome], machine: &str) -> String {
             "%0A{} : {} ms ({} ; direct {} ; via Ostena {})",
             o.criterion.label, o.value, o.samples, o.direct, o.through
         );
+    }
+    for line in resources(results).lines().filter(|l| l.starts_with("| ")) {
+        let _ = write!(out, "%0A{line}");
     }
     out
 }
@@ -458,17 +706,63 @@ mod tests {
 
     #[test]
     fn a_line_is_read_and_a_broken_one_refused() {
-        let r = parse_line(
+        let mut all = read(
             r#"{"bench":"ssh","case":"round_trip","repetition":0,"direct_ns":[1,2],"through_ns":[3,4]}"#,
         )
         .unwrap();
+        let r = all.repetitions.remove(0);
         assert_eq!((r.bench.as_str(), r.case.as_str()), ("ssh", "round_trip"));
         assert_eq!((r.direct, r.through), (vec![1, 2], vec![3, 4]));
-        assert!(parse_line(r#"{"bench":"ssh","case":"x","direct_ns":[1]}"#).is_err());
+        assert!(read(r#"{"bench":"ssh","case":"x","direct_ns":[1]}"#).is_err());
+        assert!(read(r#"{"bench":"ssh","case":"x","direct_ns":[-1],"through_ns":[]}"#).is_err());
+        assert!(read("not json").is_err());
+        assert!(read(r#"{"usage":"load-32","process":"core","sessions":32}"#).is_err());
+    }
+
+    #[test]
+    fn the_resources_and_the_load_are_shown_and_never_judged() {
+        let results = read(concat!(
+            r#"{"usage":"load-32","process":"core","sessions":32,"cpu_milli":1234,"rss_kib":51200}"#,
+            "\n",
+            r#"{"usage":"load-32","process":"machine","sessions":32,"cpu_milli":3999,"rss_kib":0}"#,
+            "\n",
+            r#"{"load":"load-32","kind":"vnc","sessions":8,"keys":900,"p50_us":1500,"p99_us":9000,"lag_p99_us":1100}"#,
+        ))
+        .unwrap();
+        let text = resources(&results);
         assert!(
-            parse_line(r#"{"bench":"ssh","case":"x","direct_ns":[-1],"through_ns":[]}"#).is_err()
+            text.contains("| load-32 | 32 | core | 1,23 | 50 |"),
+            "{text}"
         );
-        assert!(parse_line("").is_err());
+        assert!(
+            text.contains("| load-32 | 32 | machine | 4,00 | — |"),
+            "{text}"
+        );
+        assert!(
+            text.contains("| load-32 | 8 vnc | 900 | 1,500 / 9,000 | 1,100 |"),
+            "{text}"
+        );
+        assert_eq!(resources(&Results::default()), "");
+        // Nothing measured for the load: its objectives are missed.
+        let missed = failures(&outcomes(Suite::Load, &results));
+        assert_eq!(missed.len(), 6, "{missed:?}");
+    }
+
+    #[test]
+    fn the_largest_load_is_shown_without_being_judged() {
+        let all: Vec<_> = (0..7)
+            .map(|_| repetition("load-64", "native", 500, 1, 9))
+            .collect();
+        let outcome = evaluate(of("load-64", "native"), &all);
+        assert_eq!(outcome.state, State::Exceeded);
+        assert!(failures(&[outcome]).is_empty());
+        let all: Vec<_> = (0..7)
+            .map(|_| repetition("load-32", "native", 500, 1, 9))
+            .collect();
+        assert_eq!(
+            failures(&[evaluate(of("load-32", "native"), &all)]).len(),
+            1
+        );
     }
 
     #[test]
@@ -585,7 +879,7 @@ mod tests {
                 );
             }
         }
-        let outcomes = outcomes(Suite::Native, &lines).unwrap();
+        let outcomes = outcomes(Suite::Native, &read(&lines).unwrap());
         let failures = failures(&outcomes);
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert!(failures[0].contains("VNC natif : frappe → rectangle : non mesuré"));
