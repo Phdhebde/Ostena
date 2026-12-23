@@ -4,6 +4,7 @@
 - **Date** : 2026-11-26
 - **Révisé** : 2026-11-30 — décisions sur l'empreinte (RDP dans l'agent Windows seul) et les secrets des comptes ; raccordement à l'agent (section 12) ; enregistrement des sessions du portail dans l'agent (PR 13d, ADR-0023 section 9)
 - **Révisé** : 2026-12-22 — disposition du clavier du poste annoncée à la cible (section 14)
+- **Révisé** : 2026-12-23 — redirection suivie vers un membre déclaré d'une ferme RDS (section 15, ADR-0042)
 
 ## Contexte
 
@@ -301,7 +302,7 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 | `RDP-E010` | licence RDS refusée | `rdp.license_failed` |
 | `RDP-E011` | NTLM là où il n'est pas admis | `rdp.target_auth_failed` |
 | `RDP-E012` | séquence invalide | `rdp.target_refused` |
-| `RDP-E013` | redirection demandée | `rdp.target_refused` |
+| `RDP-E013` | redirection demandée sans ferme déclarée, ou session déjà ouverte (ADR-0042) | `rdp.target_refused` |
 | `RDP-E014` | fin de session avec un code d'erreur de la cible | `rdp.session_error` |
 | `RDP-E015` | délai d'établissement dépassé | `rdp.target_unreachable` |
 | `RDP-E016` | secret du compte illisible sur l'agent | `rdp.target_auth_failed` |
@@ -312,6 +313,9 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 | `RDP-E022` | Kerberos impossible sur le canal de gestion, NTLM refusé (ADR-0026) | `rdp.session_channel_ntlm_refused` |
 | `RDP-E023` | la cible n'exige pas la signature SMB, en production (ADR-0026) | `rdp.smb_signing_refused` |
 | `RDP-E026` | enregistrement de la session impossible à démarrer (session refusée avant tout contact avec la cible) ou perdu en cours de session (session coupée) (ADR-0023, section 9) | `rdp.recording_unavailable` |
+| `RDP-E036` | redirection vers un hôte non membre de la ferme (ADR-0042) | `rdp.redirection_refused` |
+| `RDP-E037` | adresse de l'hôte désigné refusée : hors périmètre, ou autre que celle désignée (ADR-0042) | `rdp.redirection_refused` |
+| `RDP-E038` | redirections en boucle ou trop nombreuses (ADR-0042) | `rdp.redirection_refused` |
 | `RDP-E099` | panique d'une dépendance, session coupée | `rdp.internal_error` |
 
 Événements de succès : `rdp.connect_phases` (durée et allers-retours par phase : `tcp`, `x224`, `tls`, `credssp`, `mcs`, `licensing`, `activation`), `rdp.ntlm_used`, `rdp.profile_changed`, et depuis l'ADR-0026 `rdp.session_logged_off`, `rdp.session_cleanup_skipped`, `rdp.session_channel_ntlm` et `rdp.smb_signing_not_required` (avertissements du développement), `rdp.session_closed` (debug, raison d'une fermeture vue par le transport).
@@ -500,6 +504,10 @@ Le driver annonçait toujours la disposition 0 : la cible appliquait la sienne a
 - **Ce qui n'est pas écrit.** Aucune frappe n'est ajoutée aux journaux ni à l'audit ; la disposition n'y figure pas non plus.
 - **Limites.** Le type de clavier et l'IME du client natif ne sont pas relayés. IronRDP laisse à 0 la disposition du jeu de capacités *Input*, non réglable. VNC (keysyms) et SSH (texte) ne sont pas concernés.
 - **Preuve.** `windows_target.rs::the_session_has_the_keyboard_layout_announced` ouvre une session en français sur l'exécuteur Windows de la CI et y lit la langue d'entrée (job `rdp-windows`).
+
+### 15. Fermes RDS (2026-12-23)
+
+Une cible peut porter une ferme déclarée. La redirection demandée par le Connection Broker est alors suivie vers un membre de cette ferme, sous contrôle de périmètre, et la séquence de la section 4 est rejouée en entier vers cet hôte, avec la validation de la section 3 et les règles de la section 2. Sans ferme déclarée, rien ne change (`RDP-E013`). Voir l'**ADR-0042**.
 
 ## Conséquences
 

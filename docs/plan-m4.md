@@ -32,7 +32,7 @@ Relevé sur `dev` le 2026-12-23, avant d'écrire le découpage.
 | Une session SSH native survit 60 s à la perte du core, mais sa reprise n'est acceptée que par le **même** core, qui a le fichier ouvert ([ADR-0016](adr/0016-transcripts-des-sessions.md)) | La reprise par l'autre core demande un enregistrement en segments, chacun scellé (PR 13) |
 | Une session du **portail** passe par le core et meurt avec sa liaison ([ADR-0023](adr/0023-enregistrement-des-sessions-rdp.md)) | Le critère 4 n'est pas tenu pour le navigateur sans travail propre (PR 14) : c'est le premier risque du jalon |
 | Une demande d'accès ne porte que sur les fonctions SSH : on ne peut demander ni le presse-papiers ni les lecteurs d'un bureau RDP ou VNC | Repris par la PR 3, avec les écrans du portail |
-| Une redirection demandée par une cible RDP est refusée (`RDP-E013`) | La PR 6 la suit, sous contrôle de périmètre |
+| Une redirection demandée par une cible RDP est refusée (`RDP-E013`) | La PR 6 la suit vers un membre déclaré, sous contrôle de périmètre ; la PR 6b déclare les membres |
 | La réévaluation et la coupure en cours de session sont faites depuis M3 ([ADR-0031](adr/0031-fenetres-horaires-et-approbation.md)) | L11b se réduit aux approbations multiples, aux tickets, à l'historique, à SCIM et à la recertification |
 
 **Patroni écarté.** C'est la solution habituelle de bascule de PostgreSQL, mais elle est écrite en Python, exclu en production par les règles du projet, et demande un magasin distribué en plus. L'ADR-0041 compare `pg_auto_failover` (C, extension de PostgreSQL, un témoin sur une troisième machine) à une bascule par une commande de l'exploitant, après un essai de l'un et de l'autre. Pas de consensus maison.
@@ -59,7 +59,8 @@ Celles de M3, avec ce que M3 a appris :
 | 3 | `multi-approval` | L11 | Règle demandant une ou deux approbations par des personnes différentes, jamais le demandeur ; numéro de ticket exigible, au format vérifié ; demandes portant aussi sur les fonctions des bureaux RDP et VNC ; écrans du portail. | 0039 | — | en revue |
 | 4 | `policy-history` | L11 | Historique des droits et commande « qui avait le droit à cet instant ? », comparée en test à une reconstitution depuis l'audit. | 0040 | — | à faire |
 | 5 | `ha-adr` | L15 | Essai des deux bascules de PostgreSQL, isolement de l'ancien primaire, adresse des nœuds, clés partagées par les deux cores ; ADR. | 0041 | — | à faire |
-| 6 | `rds-redirection` | L13 | Décodage de la PDU de redirection et de l'information de répartition ; nouvelle connexion vers l'hôte désigné, refusé s'il sort du périmètre ou n'est pas un membre déclaré de la ferme. | 0042 | — | à faire |
+| 6 | `rds-redirection` | L13 | Décodage de la PDU de redirection et de l'information de répartition ; nouvelle connexion vers l'hôte désigné, refusé s'il sort du périmètre ou n'est pas un membre déclaré de la ferme. | 0042 | — | en revue (driver seul) |
+| 6b | `rds-farm-inventory` | L13 | Ferme et membres dans l'inventaire du core, message du tunnel, commandes ; hôte final dans l'audit (ADR-0042, section 7). | 0042 | 3, 6 | à faire |
 
 ### Vague 2 : coffre, accès dans le temps, deux nœuds
 
@@ -76,7 +77,7 @@ Celles de M3, avec ce que M3 a appris :
 | 15 | `break-glass` | L11 | Accès d'urgence auto-approuvé avec motif, alerte immédiate au SIEM et revue obligatoire ensuite ; vérification du ticket par un webhook sortant, sous contrôle de périmètre. | 0039 | 3 | à faire |
 | 16 | `scim` | L11 | SCIM 2.0 entrant : arrivée, changement et départ ; un départ coupe les sessions en moins d'une minute. | 0040 | — | à faire |
 | 17 | `recertification` | L11 | Campagnes périodiques, droit non confirmé expiré, droits dormants signalés puis suspendus ; écrans du portail. | 0040 | 4 | à faire |
-| 18 | `rds-licences` | L13 | Licence d'accès conservée et présentée à la connexion suivante, par ferme ; ferme du laboratoire (Broker, deux hôtes, serveur de licences). | 0042 | 6 | à faire |
+| 18 | `rds-licences` | L13 | Licence d'accès conservée et présentée à la connexion suivante, par ferme ; ferme du laboratoire (Broker, deux hôtes, serveur de licences). | 0042 | 6b | à faire |
 
 ### Vague 3 : exploitation, sécurité, démonstration
 
