@@ -211,6 +211,24 @@ impl Encoder {
 
     /// SPS, PPS and an IDR picture of `picture`.
     pub fn idr(&mut self, picture: &dyn Picture) -> Vec<u8> {
+        self.key_picture(&|w, mx, my| {
+            w.ue(25); // mb_type: I_PCM
+            Self::pcm(w, picture, mx, my);
+        })
+    }
+
+    /// SPS, PPS and an IDR picture all grey: one byte per macroblock, where
+    /// [`Encoder::idr`] writes its 384 samples.
+    pub fn grey_idr(&mut self) -> Vec<u8> {
+        self.key_picture(&|w, _, _| {
+            w.ue(3); // mb_type: I_16x16, DC prediction, no coefficient
+            w.ue(0); // intra_chroma_pred_mode: DC
+            w.se(0); // mb_qp_delta
+            w.bit(true); // coeff_token of Intra16x16DCLevel: none
+        })
+    }
+
+    fn key_picture(&mut self, macroblock: &dyn Fn(&mut BitWriter, u32, u32)) -> Vec<u8> {
         let mut out = Vec::new();
         nal(&mut out, 3, 7, &self.sps());
         nal(&mut out, 3, 8, &Self::pps());
@@ -227,8 +245,7 @@ impl Encoder {
         let (mw, mh) = self.mbs();
         for my in 0..mh {
             for mx in 0..mw {
-                w.ue(25); // mb_type: I_PCM
-                Self::pcm(&mut w, picture, mx, my);
+                macroblock(&mut w, mx, my);
             }
         }
         nal(&mut out, 3, 5, &w.finish());
@@ -318,6 +335,8 @@ mod tests {
                     .any(|w| w[0] == 0 && w[1] == 0 && w[2] <= 2)
             );
         }
+        // The grey one: a few bits per macroblock.
+        assert!(e.grey_idr().len() < 40);
         let p = e.p_frame(&flat, &[(1, 0)]);
         assert_eq!(p[4] & 0x1f, 1);
         assert!(p.len() > 384 && p.len() < 450);

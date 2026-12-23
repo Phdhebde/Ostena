@@ -61,7 +61,7 @@ cargo bench -p ostena-scope   # banc de la décision de périmètre (affiché, s
 cargo bench -p ostena-frame   # banc du décodage des trames (affiché, sans seuil)
 lab/demo-m1.sh        # démonstration M1 de bout en bout (docs/demo-m1.md)
 tests/portal/e2e.sh --project chromium   # E2E Playwright du portail (connecté : npm ci dans portal/e2e/)
-cargo xtask bench native # latence ajoutée et établissement SSH, RDP, VNC, avec seuils (docs/bancs.md) ; `bench portal` : navigateur
+cargo xtask bench native # latence ajoutée et établissement SSH, RDP, VNC, avec seuils (docs/bancs.md) ; `bench portal` : navigateur ; `bench load` : jusqu'à 64 sessions ; `bench rdp` : agent Windows, dans le laboratoire
 cargo build -p ostena-frame -p ostena-web-client --target wasm32-unknown-unknown   # cœur protocolaire du client web
 ```
 

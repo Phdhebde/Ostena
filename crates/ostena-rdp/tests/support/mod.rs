@@ -151,6 +151,9 @@ pub struct Options {
     /// The clipboard script waits for a text of the client to paste before
     /// it logs off.
     pub clipboard_paste: bool,
+    /// The echo script draws the whole desktop before the first key, as a
+    /// real target does: a decoder shows nothing before a key picture.
+    pub first_picture: bool,
 }
 
 impl Default for Options {
@@ -160,6 +163,7 @@ impl Default for Options {
             script: Script::Logoff,
             restricted_admin: false,
             clipboard_paste: false,
+            first_picture: false,
         }
     }
 }
@@ -251,22 +255,7 @@ impl Target {
                 return seen;
             };
             tcp.set_read_timeout(Some(Duration::from_secs(20))).ok();
-            tcp.set_nodelay(true).ok();
-            let mut stream = Stream {
-                tcp,
-                tls: None,
-                pending: Vec::new(),
-                received: 0,
-                sent: Vec::new(),
-                received_pdus: Vec::new(),
-                keep: true,
-            };
-            if let Err(e) = serve(&mut stream, options, &id, &mut seen) {
-                seen.error = Some(e);
-            }
-            seen.sent = stream.sent;
-            seen.received_pdus = stream.received_pdus;
-            seen
+            serve_connection(tcp, options, &id, seen)
         });
         Self {
             addr,
@@ -284,6 +273,31 @@ impl Target {
     pub fn join(self) -> Seen {
         self.handle.join().unwrap()
     }
+}
+
+/// Plays the whole script on one connection.
+pub fn serve_connection(
+    tcp: TcpStream,
+    options: Options,
+    identity: &TargetIdentity,
+    mut seen: Seen,
+) -> Seen {
+    tcp.set_nodelay(true).ok();
+    let mut stream = Stream {
+        tcp,
+        tls: None,
+        pending: Vec::new(),
+        received: 0,
+        sent: Vec::new(),
+        received_pdus: Vec::new(),
+        keep: true,
+    };
+    if let Err(e) = serve(&mut stream, options, identity, &mut seen) {
+        seen.error = Some(e);
+    }
+    seen.sent = stream.sent;
+    seen.received_pdus = stream.received_pdus;
+    seen
 }
 
 /// Blocking byte stream, TCP then TLS.
@@ -723,7 +737,7 @@ fn serve(
             let drdynvc = ostena_rdp::channels::StaticChannels::from_set(&result.static_channels)
                 .id_of(DRDYNVC)
                 .ok_or("drdynvc non joint")?;
-            return echo(stream, seen, user, drdynvc);
+            return echo(stream, seen, user, drdynvc, options.first_picture);
         }
         Script::Clipboard => {
             let cliprdr = ostena_rdp::channels::StaticChannels::from_set(&result.static_channels)
@@ -994,7 +1008,13 @@ fn graphics(stream: &mut Stream, seen: &mut Seen, user: u16, drdynvc: u16) -> Re
 }
 
 /// The echo script ([`Script::Echo`]).
-fn echo(stream: &mut Stream, seen: &mut Seen, user: u16, drdynvc: u16) -> Result<(), String> {
+fn echo(
+    stream: &mut Stream,
+    seen: &mut Seen,
+    user: u16,
+    drdynvc: u16,
+    first_picture: bool,
+) -> Result<(), String> {
     use ironrdp_egfx::pdu::{
         Avc420Region, Codec1Type, GfxPdu, PixelFormat, WireToSurface1Pdu,
         encode_avc420_bitmap_stream,
@@ -1009,6 +1029,26 @@ fn echo(stream: &mut Stream, seen: &mut Seen, user: u16, drdynvc: u16) -> Result
     let mut encoder = ostena_rdp::testing::h264::Encoder::new(u32::from(width), u32::from(height));
     let row: Vec<(u32, u32)> = (0..u32::from(width) / 16).map(|x| (x, 10)).collect();
     let mut id = 0u32;
+    // The rectangle that changed goes with the picture, as from Windows.
+    let avc420_picture = |h264: &[u8], changed: Avc420Region| {
+        GfxPdu::WireToSurface1(WireToSurface1Pdu {
+            surface_id: 1,
+            codec_id: Codec1Type::Avc420,
+            pixel_format: PixelFormat::XRgb,
+            destination_rectangle: rect(0, 0, width, height),
+            bitmap_data: encode_avc420_bitmap_stream(&[changed], h264),
+        })
+    };
+    if first_picture && avc420 {
+        id += 1;
+        let h264 = encoder.grey_idr();
+        let whole = Avc420Region::full_frame(width, height, 22);
+        gfx_send(
+            stream,
+            to,
+            &[start(id), avc420_picture(&h264, whole), end(id)],
+        )?;
+    }
     loop {
         // The client leaves: the end of the script.
         let Ok(frame) = stream.read_frame() else {
@@ -1044,17 +1084,17 @@ fn echo(stream: &mut Stream, seen: &mut Seen, user: u16, drdynvc: u16) -> Result
                 &|x: u32, y: u32| ((x ^ y).to_le_bytes()[0] | 1, 128, 128),
                 blocks,
             );
-            let picture = GfxPdu::WireToSurface1(WireToSurface1Pdu {
-                surface_id: 1,
-                codec_id: Codec1Type::Avc420,
-                pixel_format: PixelFormat::XRgb,
-                destination_rectangle: rect(0, 0, width, height),
-                bitmap_data: encode_avc420_bitmap_stream(
-                    &[Avc420Region::full_frame(width, height, 22)],
-                    &h264,
-                ),
-            });
-            gfx_send(stream, to, &[start(id), picture, end(id)])?;
+            let changed = if *code == ROW_KEY {
+                Avc420Region::new(0, 160, width, 176, 22, 100)
+            } else {
+                let left = u16::try_from(id % 80).unwrap() * 16;
+                Avc420Region::new(left, 160, left + 16, 192, 22, 100)
+            };
+            gfx_send(
+                stream,
+                to,
+                &[start(id), avc420_picture(&h264, changed), end(id)],
+            )?;
         }
     }
 }
