@@ -1,0 +1,3 @@
+# The version all-in-one-update.sh updates from: a commit of main, older
+# than the last migrations. Once versions are published, the last one.
+0aeb4e65ca003465ee2b3d854d70ec5a8deb8d97

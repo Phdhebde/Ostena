@@ -219,7 +219,7 @@ chmod 0644 /etc/ostena/core.toml
 grep -E '^(mode|ssh_hosts|origin)' /etc/ostena/core.toml
 ```
 
-`/etc/ostena/core.toml` ne contient aucun secret. Les commandes `ostena core …` le prennent par défaut. Personnalisez la mention d'information (`[core.notice]`) avant l'ouverture aux utilisateurs ; tant qu'elle manque, le core avertit à chaque démarrage (`CFG-W001`). Vérifiez aussi les quatre durées de `[core.retention]` (enregistrements, sessions, chaîne d'audit, comptes désactivés) : l'exemple reprend les valeurs suggérées, le choix revient à votre organisation ([conservation et purge](exploitation/core-installation.md#conservation-et-purge)). À une mise à jour depuis une version sans `accounts_days`, ajoutez ce champ avant `ostena core migrate`.
+`/etc/ostena/core.toml` ne contient aucun secret. Les commandes `ostena core …` le prennent par défaut. Personnalisez la mention d'information (`[core.notice]`) avant l'ouverture aux utilisateurs ; tant qu'elle manque, le core avertit à chaque démarrage (`CFG-W001`). Vérifiez aussi les quatre durées de `[core.retention]` (enregistrements, sessions, chaîne d'audit, comptes désactivés) : l'exemple reprend les valeurs suggérées, le choix revient à votre organisation ([conservation et purge](exploitation/core-installation.md#conservation-et-purge)). Une mise à jour peut en demander de nouvelles : voir « Mise à jour », étape 3.
 
 ## 11. Base de données
 
@@ -394,7 +394,147 @@ La session passe par l'agent du nœud, qui l'ouvre vers la cible avec sa propre 
 
 ## Mise à jour
 
-Copiez le nouveau bundle, refaites les étapes 2 et 3. Le paquet `ostena-core` arrête le service, migre le schéma sous `ostena_admin`, puis le redémarre ; l'agent redémarre sur le nouveau binaire.
+Une mise à jour se fait elle aussi **sans réseau**, depuis le bundle de la nouvelle version. La CI la joue à chaque modification, blocs ci-dessous tels qu'ils sont écrits : une version antérieure installée par son propre guide, des données réelles, la mise à jour, puis le retour arrière (voir « Ce que vérifie la CI »).
+
+**Prévoyez une coupure.** Le core s'arrête pendant que les paquets se remplacent et que le schéma est migré, puis l'agent redémarre : les sessions **en cours sont coupées** (leur enregistrement s'arrête à la coupure et peut être scellé « incomplet », avertissement `AUD-W006` de `ostena-verify`), les nouvelles sont refusées. En CI, sur un nœud presque vide (4 cœurs, trois migrations à passer), un poste qui ouvre des sessions SSH à la suite reste **1,4 à 1,6 s** sans pouvoir en ouvrir une, et 1,8 s au retour arrière. Une base plus grosse allonge la migration : annoncez quelques minutes.
+
+### 1. Sauvegarde
+
+Service en marche. Le bloc garde dans `/root/ostena-maj` ce que demande le retour arrière : la version installée, celle du schéma, les configurations, un export de la base, et la dernière tête signée de la chaîne d'audit.
+
+<!-- maj: node sauvegarde -->
+```bash
+rm -rf /root/ostena-maj
+install -d -m 0700 /root/ostena-maj
+cd /
+dpkg-query -W -f '${Version}\n' ostena > /root/ostena-maj/version
+runuser -u postgres -- psql -d ostena -tAc 'SELECT max(version) FROM _sqlx_migrations WHERE success' > /root/ostena-maj/schema
+cp -p /etc/ostena/core.toml /etc/ostena/ostena.toml /root/ostena-maj/
+runuser -u ostena_core -- ostena core audit head > /root/ostena-maj/tete-audit
+(umask 077; runuser -u postgres -- pg_dump --format=custom ostena > /root/ostena-maj/ostena.dump)
+echo "version $(cat /root/ostena-maj/version), schéma $(cat /root/ostena-maj/schema)"
+```
+
+Copiez `tete-audit` **hors du nœud** : elle prouvera après la mise à jour qu'aucun événement antérieur n'a disparu. L'export contient les comptes et leurs facteurs chiffrés : il se protège comme la base, et s'efface une fois la mise à jour acceptée. Les transcripts et enregistrements (`/var/lib/ostena-core`) et les credentials ne sont touchés ni par la mise à jour ni par le retour arrière ; leur sauvegarde suit [les règles habituelles](exploitation/core-installation.md#chiffrement-au-repos-et-sauvegardes).
+
+### 2. Nouveau bundle
+
+Copiez le nouveau bundle et son empreinte, vérifiée comme à l'étape 2 de l'installation, dans `/root/ostena-maj`. Il s'ouvre à côté du précédent, que l'on garde pour le retour arrière. Le nouveau binaire est aussi extrait à part, pour contrôler la configuration sans rien installer.
+
+<!-- maj: node bundle -->
+```bash
+cd /root/ostena-maj
+sha256sum -c ostena-bundle-*-debian12-amd64.tar.sha256
+rm -rf /opt/ostena-bundle.nouveau /opt/ostena-controle
+install -d -m 0755 /opt/ostena-bundle.nouveau /opt/ostena-controle
+tar -xf ostena-bundle-*-debian12-amd64.tar -C /opt/ostena-bundle.nouveau --strip-components=1 --no-same-owner
+(cd /opt/ostena-bundle.nouveau && sha256sum --quiet -c SHA256SUMS)
+dpkg-deb -x /opt/ostena-bundle.nouveau/debs/ostena_*_amd64.deb /opt/ostena-controle
+```
+
+### 3. Configuration de la nouvelle version
+
+Les champs devenus obligatoires s'ajoutent **avant** d'installer, dans une copie : l'ancien binaire refuse un champ qu'il ne connaît pas, le nouveau refuse la configuration à laquelle il en manque un.
+
+| Mise à jour depuis une version | À ajouter |
+|---|---|
+| sans `[core.retention]` | la section entière, avec ses quatre durées ([conservation et purge](exploitation/core-installation.md#conservation-et-purge)) |
+| sans `accounts_days` (avant le 2026-12-22) | `accounts_days`, durée de conservation d'un compte après sa désactivation : 365 jours suggérés, de 1 à 3650 ; votre organisation la choisit |
+
+<!-- maj: node configuration -->
+```bash
+ACCOUNTS_DAYS=365
+cp -p /etc/ostena/core.toml /etc/ostena/core.toml.nouveau
+grep -q '^accounts_days' /etc/ostena/core.toml.nouveau \
+  || sed -i "/^\[core\.retention\]/a accounts_days = $ACCOUNTS_DAYS" /etc/ostena/core.toml.nouveau
+diff /etc/ostena/core.toml /etc/ostena/core.toml.nouveau || true
+```
+
+Contrôlez ensuite la copie avec le nouveau binaire, sans rien changer :
+
+<!-- maj: node controle -->
+```bash
+cd /
+CONTROLE=$(runuser -u ostena_admin -- /opt/ostena-controle/usr/bin/ostena core migrate --check \
+  --config /etc/ostena/core.toml.nouveau 2>&1) && CONTROLE="aucune migration en attente"
+echo "$CONTROLE"
+grep -q 'migrations\? en attente' <<< "$CONTROLE" \
+  || { echo "ERREUR : configuration refusée par la nouvelle version, ne pas continuer" >&2; exit 1; }
+```
+
+Seule réponse attendue : `migrations en attente : […]` (ou aucune). Toute autre, `CFG-…` par exemple, se corrige dans `core.toml.nouveau` avant de continuer ; le service en place n'a rien vu.
+
+### 4. Installation
+
+Ici commence la coupure. Le paquet `ostena-core` arrête le service, le nouveau binaire migre le schéma sous `ostena_admin`, puis le service redémarre ; l'agent redémarre sur le nouveau binaire. PostgreSQL et les bibliothèques de Debian que le bundle apporte dans une version plus récente sont mis à jour en même temps : c'est ainsi qu'arrivent leurs correctifs de sécurité.
+
+<!-- maj: node installation -->
+```bash
+rm -rf /opt/ostena-bundle.precedent
+mv /opt/ostena-bundle /opt/ostena-bundle.precedent
+mv /opt/ostena-bundle.nouveau /opt/ostena-bundle
+mv /etc/ostena/core.toml.nouveau /etc/ostena/core.toml
+apt_bundle() {
+  apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ostena-bundle.list \
+    -o Dir::Etc::sourceparts=- "$@"
+}
+apt_bundle update
+DEBIAN_FRONTEND=noninteractive apt_bundle upgrade -y --with-new-pkgs --no-install-recommends
+dpkg-query -W ostena ostena-core ostena-agent
+```
+
+Si l'installation s'arrête sur `CFG-P034` ou une autre erreur de configuration (étape 3 oubliée), le core reste arrêté et la base n'a pas changé : corrigez `/etc/ostena/core.toml`, puis terminez par `dpkg --configure -a`.
+
+### 5. Vérifications
+
+<!-- maj: node verifications -->
+```bash
+cd /
+for i in $(seq 1 60); do
+  ostena agent status 2>/dev/null | grep -q '^Core : connecté' && break
+  sleep 1
+done
+systemctl is-active ostena-core ostena-agent postgresql@16-main
+ostena agent status | grep '^Core : connecté'
+runuser -u ostena_admin -- ostena core migrate --check
+install -m 0644 /root/transfert/audit.pub /opt/ostena-controle/audit.pub
+runuser -u ostena_core -- ostena core audit verify --key /opt/ostena-controle/audit.pub || [ $? -eq 2 ]
+rm -rf /opt/ostena-controle
+```
+
+La vérification de l'audit doit annoncer « 0 erreur(s) » et une chaîne intacte. L'avertissement `AUD-W001` (code 2) est normal : les derniers enregistrements attendent la tête signée suivante.
+
+Ouvrez une session SSH depuis un poste d'administrateur, puis [vérifiez l'audit](exploitation/audit-verification.md) hors du nœud, avec la tête gardée à l'étape 1. Les certificats des connexions en cours (`ostena login`) restent valables.
+
+### Retour arrière
+
+Il ramène l'ancienne version **sans perdre les données**, y compris ce qui a été écrit depuis la mise à jour, hors ce que l'ancienne version ne connaît pas (par exemple un nom d'affichage de ressource). Le nouveau binaire, seul à connaître les migrations inverses, ramène d'abord le schéma ; l'ancien bundle est ensuite réinstallé. PostgreSQL et les bibliothèques de Debian restent dans leur version corrigée. La coupure est du même ordre (1,8 s en CI).
+
+<!-- maj-retour: node retour -->
+```bash
+VERSION=$(cat /root/ostena-maj/version)
+cd /
+systemctl stop ostena-core
+runuser -u ostena_admin -- ostena core migrate --revert-to "$(cat /root/ostena-maj/schema)"
+cp -p /root/ostena-maj/core.toml /root/ostena-maj/ostena.toml /etc/ostena/
+mv /opt/ostena-bundle /opt/ostena-bundle.nouveau
+mv /opt/ostena-bundle.precedent /opt/ostena-bundle
+apt_bundle() {
+  apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ostena-bundle.list \
+    -o Dir::Etc::sourceparts=- "$@"
+}
+apt_bundle update
+DEBIAN_FRONTEND=noninteractive apt_bundle install -y --no-install-recommends --allow-downgrades \
+  "ostena=$VERSION" "ostena-core=$VERSION" "ostena-agent=$VERSION"
+for i in $(seq 1 60); do
+  ostena agent status 2>/dev/null | grep -q '^Core : connecté' && break
+  sleep 1
+done
+systemctl is-active ostena-core ostena-agent
+ostena agent status | grep '^Core : connecté'
+```
+
+Le retour est écrit dans la chaîne d'audit (`core.migration_reverted`). L'export de la base ne sert que si la base elle-même est perdue : le restaurer efface tout ce qui a suivi, et la chaîne d'audit ne contiendrait plus les têtes signées depuis.
 
 ## Désinstallation
 
@@ -422,3 +562,13 @@ Le job `all-in-one` (script `tests/packaging/all-in-one.sh`) :
 3. exécute, dans l'ordre, chaque bloc de ce guide marqué `aio:` sur la machine qu'il désigne, et chaque copie marquée `aio-copy:` ; les saisies (parts, empreinte, mot de passe, codes TOTP) sont fournies sur l'entrée standard ;
 4. chronomètre chaque étape, publie le tableau dans le résumé du job, et **échoue si le total dépasse 30 minutes** ;
 5. vérifie la session SSH (sortie de la commande, compte de la cible) et `transcript.sealed` au journal du core.
+
+Le job `all-in-one-update` (script `tests/packaging/all-in-one-update.sh`) :
+
+1. installe, par son propre guide et sur les mêmes machines sans réseau, une **version antérieure** : le commit de `main` nommé par `tests/packaging/previous-commit`, reconstruit depuis ses sources, dont le schéma a moins de migrations ; y ajoute un second compte, un rôle, une plage horaire, une règle et une session SSH enregistrée ;
+2. exécute les blocs marqués `maj:` tels qu'ils sont écrits, pendant qu'un poste ouvre des sessions SSH à la suite : la coupure publiée est ce que ce poste voit ; vérifie au passage que la nouvelle version refuse la configuration sans `accounts_days` ;
+3. compare chaque ligne de chaque table avant et après, vérifie le schéma atteint, vérifie hors du nœud l'export de l'audit avec la tête gardée avant la mise à jour et tous les transcripts, relit par le portail l'enregistrement antérieur, ouvre une nouvelle session SSH ;
+4. exécute le bloc marqué `maj-retour:` et refait les mêmes preuves, avec ce qui a été écrit entre-temps ;
+5. refait la mise à jour en oubliant l'étape 3 : elle s'arrête sans changer la base, et se termine par `dpkg --configure -a` une fois la configuration corrigée.
+
+Ce job ne couvre ni un nœud chargé (une grosse base allonge la migration), ni un correctif de PostgreSQL (les deux versions ont le même), ni un agent Windows ou distant.
