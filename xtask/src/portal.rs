@@ -140,12 +140,33 @@ fn cargo_offline(root: &Path, offline: bool) -> Vec<String> {
     args
 }
 
+/// Where cargo unpacks the crates of crates.io, in `CARGO_HOME`.
+const REGISTRY_SOURCES: &str = "registry/src/index.crates.io-1949cf8c6b5b557f";
+
+/// The flags that hide the paths of the build machine (rustc takes the last
+/// prefix that matches). A vendored crate gets the path it has in the
+/// registry: an offline build gives the same module, thus the same digest
+/// of the portal (`ostena core portal-manifest`), as a connected one.
+fn remapped_paths(root: &Path, cargo_home: &Path) -> String {
+    [
+        (root.to_path_buf(), "/ostena".to_owned()),
+        (cargo_home.to_path_buf(), "/cargo".to_owned()),
+        (
+            root.join(crate::VENDOR_DIR),
+            format!("/cargo/{REGISTRY_SOURCES}"),
+        ),
+    ]
+    .map(|(from, to)| format!("--remap-path-prefix={}={to}", from.display()))
+    .join("\x1f")
+}
+
 /// Builds `ostena-web-client` for `wasm32-unknown-unknown` and writes its
 /// JavaScript glue into `portal/src/wasm/`, by the tool of
 /// `tools/wasm-bindgen` built from its own lockfile.
 ///
 /// The paths of the build machine are remapped (`/ostena`, `/cargo`), so
-/// that the module is the same whatever the directory of the sources; the
+/// that the module is the same whatever the directory of the sources, and
+/// whether the crates come from the registry or from `vendor/`; the
 /// module keeps its custom sections for the glue tool (`strip` off), which
 /// removes the names and producers sections itself.
 fn web_client(root: &Path, offline: bool) -> Result<()> {
@@ -159,11 +180,7 @@ fn web_client(root: &Path, offline: bool) -> Result<()> {
         },
         std::path::PathBuf::from,
     );
-    let flags = format!(
-        "--remap-path-prefix={}=/ostena\x1f--remap-path-prefix={}=/cargo",
-        root.display(),
-        cargo_home.display()
-    );
+    let flags = remapped_paths(root, &cargo_home);
     let mut build = cargo();
     build
         .args([
@@ -527,7 +544,8 @@ pub(crate) fn vendor_npm(root: &Path) -> Result<()> {
         .arg(&cache);
     run_in(install, &dir)?;
     eprintln!(
-        "npm packages cached into {NPM_VENDOR_DIR}/. Offline build:\n  cargo xtask portal --offline"
+        "npm packages cached into {NPM_VENDOR_DIR}/. Offline build:\n  \
+         cargo --offline --config {VENDOR_CONFIG} xtask portal --offline"
     );
     Ok(())
 }
@@ -636,6 +654,27 @@ mod tests {
     }
 
     const OK: &str = r#""node_modules/a": {"version": "1.2.3", "resolved": "https://registry.npmjs.org/a/-/a-1.2.3.tgz", "integrity": "sha512-AAAA", "license": "MIT"}"#;
+
+    #[test]
+    fn a_vendored_crate_gets_its_path_in_the_registry() {
+        let flags = remapped_paths(Path::new("/src/ostena"), Path::new("/home/a/.cargo"));
+        // The path rustc writes for `path`: the last prefix that matches.
+        let written = |path: &str| {
+            flags
+                .split('\x1f')
+                .filter_map(|f| f.strip_prefix("--remap-path-prefix=")?.split_once('='))
+                .filter_map(|(from, to)| Some(format!("{to}{}", path.strip_prefix(from)?)))
+                .next_back()
+                .unwrap()
+        };
+        assert_eq!(written("/src/ostena/crates/a.rs"), "/ostena/crates/a.rs");
+        assert_eq!(
+            written("/src/ostena/vendor/b-1.0.0/src/lib.rs"),
+            written(&format!(
+                "/home/a/.cargo/{REGISTRY_SOURCES}/b-1.0.0/src/lib.rs"
+            )),
+        );
+    }
 
     #[test]
     fn the_portal_lockfile_passes() {
