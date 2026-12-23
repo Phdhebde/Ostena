@@ -251,22 +251,7 @@ impl Target {
                 return seen;
             };
             tcp.set_read_timeout(Some(Duration::from_secs(20))).ok();
-            tcp.set_nodelay(true).ok();
-            let mut stream = Stream {
-                tcp,
-                tls: None,
-                pending: Vec::new(),
-                received: 0,
-                sent: Vec::new(),
-                received_pdus: Vec::new(),
-                keep: true,
-            };
-            if let Err(e) = serve(&mut stream, options, &id, &mut seen) {
-                seen.error = Some(e);
-            }
-            seen.sent = stream.sent;
-            seen.received_pdus = stream.received_pdus;
-            seen
+            serve_connection(tcp, options, &id, seen)
         });
         Self {
             addr,
@@ -284,6 +269,31 @@ impl Target {
     pub fn join(self) -> Seen {
         self.handle.join().unwrap()
     }
+}
+
+/// Plays the whole script on one connection.
+pub fn serve_connection(
+    tcp: TcpStream,
+    options: Options,
+    identity: &TargetIdentity,
+    mut seen: Seen,
+) -> Seen {
+    tcp.set_nodelay(true).ok();
+    let mut stream = Stream {
+        tcp,
+        tls: None,
+        pending: Vec::new(),
+        received: 0,
+        sent: Vec::new(),
+        received_pdus: Vec::new(),
+        keep: true,
+    };
+    if let Err(e) = serve(&mut stream, options, identity, &mut seen) {
+        seen.error = Some(e);
+    }
+    seen.sent = stream.sent;
+    seen.received_pdus = stream.received_pdus;
+    seen
 }
 
 /// Blocking byte stream, TCP then TLS.

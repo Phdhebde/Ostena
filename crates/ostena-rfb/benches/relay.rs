@@ -28,6 +28,8 @@
 
 #[path = "../../../tests/bench/paired.rs"]
 mod paired;
+#[path = "support/target.rs"]
+mod target;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -46,18 +48,15 @@ use ostena_rfb::handshake::{Credentials, HandshakeConfig, Legacy, handshake};
 use ostena_rfb::messages::Event;
 use ostena_rfb::recording::{BUDGET, Options, ScreenRecording};
 use ostena_rfb::relay::{RelayPolicy, relay};
-use ostena_rfb::server::{ClientMessage, ClientProgress, accept, parse_client_message};
-use ostena_rfb::{Limits, Rect, Session, TargetParams, VncConnection, VncDriver, VncPolicy};
+use ostena_rfb::server::accept;
+use ostena_rfb::{Limits, Session, TargetParams, VncConnection, VncDriver, VncPolicy};
 use ostena_session::Driver;
 use paired::{Plan, paired};
+use target::{BACKGROUND, HEIGHT, WIDTH, cell};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::rustls::pki_types::ServerName;
 
-const WIDTH: u16 = 1280;
-const HEIGHT: u16 = 720;
-/// What a key paints: a character cell.
-const CELL: (u16, u16) = (8, 16);
 const GRANT: &str = "grant-of-the-bench";
 /// The stream between the agent and the browser, as on the agent.
 const PIPE: usize = 256 * 1024;
@@ -85,128 +84,6 @@ async fn loopback(port: u16) -> ostena_scope::PinnedTarget {
     .pin("127.0.0.1", port)
     .await
     .unwrap()
-}
-
-const BACKGROUND: u32 = 0x0012_3456;
-
-/// The screen of the target.
-struct Screen(Vec<u32>);
-
-impl Screen {
-    fn new() -> Self {
-        Self(vec![BACKGROUND; usize::from(WIDTH) * usize::from(HEIGHT)])
-    }
-
-    fn row(&mut self, rect: Rect, y: u16) -> &mut [u32] {
-        let start = usize::from(y) * usize::from(WIDTH) + usize::from(rect.x);
-        &mut self.0[start..start + usize::from(rect.width)]
-    }
-
-    fn fill(&mut self, rect: Rect, colour: u32) {
-        for y in rect.y..rect.y + rect.height {
-            self.row(rect, y).fill(colour);
-        }
-    }
-
-    /// The raw update of one rectangle.
-    fn update(&mut self, rect: Rect) -> Vec<u8> {
-        let pixels = usize::from(rect.width) * usize::from(rect.height);
-        let mut update = Vec::with_capacity(16 + pixels * 4);
-        update.extend_from_slice(&[0, 0, 0, 1]);
-        for v in [rect.x, rect.y, rect.width, rect.height] {
-            update.extend_from_slice(&v.to_be_bytes());
-        }
-        update.extend_from_slice(&0i32.to_be_bytes());
-        for y in rect.y..rect.y + rect.height {
-            for pixel in self.row(rect, y) {
-                update.extend_from_slice(&pixel.to_le_bytes());
-            }
-        }
-        update
-    }
-}
-
-/// The cell a key paints.
-fn cell(keysym: u32) -> (u16, u16) {
-    let columns = u32::from(WIDTH / CELL.0);
-    let rows = u32::from(HEIGHT / CELL.1);
-    let n = keysym % (columns * rows);
-    (
-        u16::try_from(n % columns).unwrap() * CELL.0,
-        u16::try_from(n / columns).unwrap() * CELL.1,
-    )
-}
-
-/// A target in RFB 3.8 with None, for every connection: a full request of
-/// the screen gets it whole; a key pressed paints its cell in the colour of
-/// its keysym, at once.
-async fn target() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        while let Ok((tcp, _)) = listener.accept().await {
-            tcp.set_nodelay(true).unwrap();
-            // An error is the client that left: the end of this one.
-            tokio::spawn(screen(tcp));
-        }
-    });
-    port
-}
-
-async fn screen(mut s: TcpStream) -> std::io::Result<()> {
-    s.write_all(b"RFB 003.008\n").await?;
-    let mut version = [0u8; 12];
-    s.read_exact(&mut version).await?;
-    s.write_all(&[1, 1]).await?;
-    let mut one = [0u8; 1];
-    s.read_exact(&mut one).await?;
-    s.write_all(&[0, 0, 0, 0]).await?;
-    s.read_exact(&mut one).await?;
-    let mut init = Vec::new();
-    init.extend_from_slice(&WIDTH.to_be_bytes());
-    init.extend_from_slice(&HEIGHT.to_be_bytes());
-    init.extend_from_slice(&[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]);
-    init.extend_from_slice(&[0, 0, 0, 3]);
-    init.extend_from_slice(b"tgt");
-    s.write_all(&init).await?;
-    let mut painted = Screen::new();
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        let message = match parse_client_message(&buf).unwrap() {
-            ClientProgress::Message(n, m) => {
-                buf.drain(..n);
-                m
-            }
-            ClientProgress::More(_) => {
-                let n = s.read(&mut chunk).await?;
-                if n == 0 {
-                    return Ok(());
-                }
-                buf.extend_from_slice(&chunk[..n]);
-                continue;
-            }
-        };
-        match message {
-            // The whole screen first, then what the agent asks again.
-            ClientMessage::UpdateRequest {
-                incremental: false,
-                rect,
-            } => s.write_all(&painted.update(rect)).await?,
-            ClientMessage::Key { down: true, keysym } => {
-                let (x, y) = cell(keysym);
-                let rect = Rect {
-                    x,
-                    y,
-                    width: CELL.0,
-                    height: CELL.1,
-                };
-                painted.fill(rect, keysym);
-                s.write_all(&painted.update(rect)).await?;
-            }
-            _ => {}
-        }
-    }
 }
 
 /// The recording of a session, as the agent always runs it, its stream
@@ -447,7 +324,7 @@ impl Browser {
 }
 
 async fn bench() {
-    let port = target().await;
+    let port = target::start().await;
     let agent = Agent::start(port).await;
     let mut direct = Viewer::direct(port).await;
     let mut through = agent.client().await;
