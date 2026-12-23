@@ -116,7 +116,7 @@ S'y ajoutent une machine pour le coffre, un second nœud core, un témoin si l'A
 | Têtes d'audit et grants en double signature | M5 | prévu en v1.0 ; un grant hybride n'entre pas dans le champ mot de passe RDP (ADR-0009) |
 | Module matériel PKCS#11, rotation des équipements réseau et des bases de données, lecture de coffres existants | M5 | rien pour les éprouver sur un vrai matériel ou produit aujourd'hui |
 | Connecteurs ITSM dédiés | M5 | le webhook générique couvre M4 |
-| API gRPC publique | à confirmer | proposition : ne pas la faire tant que personne ne la demande. L'API REST couvre les mêmes opérations, et gRPC ajouterait une surface d'attaque et des dépendances. F-14 serait amendée |
+| API gRPC publique | sans date | M4 reste en REST seulement, qui couvre les mêmes opérations ; gRPC ajouterait une surface d'attaque et des dépendances. Report réversible, pas un abandon : F-14 reste partielle sur ce point, et le sujet se rouvre dès qu'un utilisateur ou le mainteneur du projet le demande |
 
 ## Risques
 
