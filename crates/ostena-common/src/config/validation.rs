@@ -205,11 +205,17 @@ pub enum Code {
     /// Vault: `[vault]` with `[core]` or `[agent]`, so on the machine of
     /// another role (ADR-0038).
     VaultWithAnotherRole,
+    /// Core: invalid `[pair]` (node name, address, fingerprint, bound,
+    /// socket directory, no `[core]`; ADR-0041).
+    Pair,
+    /// Core: private key of the relay between two nodes read in clear from
+    /// a file instead of an encrypted systemd credential (ADR-0041).
+    PairKeyInFile,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 67] = [
+    pub const ALL: [Self; 69] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -277,6 +283,8 @@ impl Code {
         Self::AgentRdGateway,
         Self::Vault,
         Self::VaultWithAnotherRole,
+        Self::Pair,
+        Self::PairKeyInFile,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -349,6 +357,10 @@ impl Code {
             Self::AgentRdGateway => "CFG-V027",
             Self::Vault => "CFG-V028",
             Self::VaultWithAnotherRole => "CFG-P037",
+            Self::Pair => "CFG-V029",
+            // `CFG-P038` is set aside for the vault (ADR-0038, unsealing
+            // by the TPM).
+            Self::PairKeyInFile => "CFG-P039",
         }
     }
 
@@ -391,6 +403,7 @@ impl Code {
                 | Self::RdpFilesUnsigned
                 | Self::RdpFilesRsa
                 | Self::VaultWithAnotherRole
+                | Self::PairKeyInFile
         )
     }
 }
@@ -475,6 +488,9 @@ pub(crate) fn consistency(config: &Config) -> Vec<Violation> {
     }
     if let Some(vault) = &config.vault {
         super::vault::consistency(vault, &mut out);
+    }
+    if let Some(pair) = &config.pair {
+        super::pair::consistency(pair, config.core.as_ref(), &mut out);
     }
     let rdp = &config.rdp;
 
@@ -561,6 +577,9 @@ pub(crate) fn weakenings(config: &Config, now: u64) -> Vec<Violation> {
     if let Some(vault) = &config.vault {
         let other_role = config.agent.is_some() || config.core.is_some();
         super::vault::weakenings(vault, other_role, &mut out);
+    }
+    if let Some(pair) = &config.pair {
+        super::pair::weakenings(pair, &mut out);
     }
 
     if config.ssh.host_key_verification != HostKeyVerification::Strict {

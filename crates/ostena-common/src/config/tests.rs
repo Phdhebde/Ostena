@@ -149,7 +149,7 @@ fn codes_are_stable_and_unique() {
         "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
         "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-W002", "CFG-V024",
         "CFG-P029", "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P032",
-        "CFG-P033", "CFG-V027", "CFG-V028", "CFG-P037",
+        "CFG-P033", "CFG-V027", "CFG-V028", "CFG-P037", "CFG-V029", "CFG-P039",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -606,6 +606,7 @@ fn config() -> impl Strategy<Value = Config> {
                 agent: None,
                 core: None,
                 vault: None,
+                pair: None,
             },
         )
 }
@@ -3512,4 +3513,112 @@ fn p037_the_vault_shares_its_machine_with_no_other_role() {
     assert_eq!(codes(&config), []);
     config.core = core_with("").core;
     assert!(codes(&config).contains(&Code::VaultWithAnotherRole));
+}
+
+// ---------------------------------------------------------------- pair
+
+const PAIR: &str = r#"
+[pair]
+node = "bastion-a"
+peer_node = "bastion-b"
+listen = "10.0.0.1:8447"
+peer_address = "bastion-b.example:8447"
+certificate = "/etc/ostena/ca/pair.pem"
+private_key = { credential = "pair.key" }
+peer_fingerprints = ["00112233445566778899aabbccddeeff00112233445566778899AABBCCDDEEFF"]
+"#;
+
+#[test]
+fn the_pair_section_is_safe_by_default() {
+    let config = core_with(PAIR);
+    assert!(config.validate_for_production().is_ok());
+    let pair = config.pair.unwrap();
+    assert_eq!(pair.socket_dir, PathBuf::from("/run/ostena-pair"));
+    assert_eq!(pair.postgresql_account, "postgres");
+    assert_eq!((pair.max_connections, pair.connect_timeout_secs), (8, 5));
+    let pin = pair::parse_fingerprint(&pair.peer_fingerprints[0]).unwrap();
+    assert_eq!((pin[1], pin[31]), (0x11, 0xff));
+    // The witness and the copy of the recordings are not silently accepted.
+    for later in ["witness = \"10.0.0.3:8447\"", "recordings = true"] {
+        let error = Config::from_toml_str(&format!("{CORE}{PAIR}{later}")).unwrap_err();
+        assert_eq!(error.codes(), vec![Code::Parse], "{later}");
+    }
+}
+
+#[test]
+fn v029_pair_rules() {
+    let long = format!("socket_dir = \"/{}\"\n", "x".repeat(100));
+    let with = |line: &str| {
+        let field = line.split(" =").next().unwrap();
+        let kept = PAIR
+            .lines()
+            .filter(|l| !l.starts_with(&format!("{field} =")))
+            .collect::<Vec<_>>();
+        core_with(&format!("{}\n{line}\n", kept.join("\n")))
+    };
+    for line in [
+        "node = \"Bastion\"",
+        "node = \"-a\"",
+        "node = \"bastion.a\"",
+        "node = \"bastion-b\"",
+        "peer_node = \"\"",
+        "listen = \"10.0.0.1:0\"",
+        // The enrolment listener, by default next to the tunnel.
+        "listen = \"10.0.0.1:8444\"",
+        "peer_address = \"bastion-b\"",
+        "peer_fingerprints = []",
+        "peer_fingerprints = [\"00\"]",
+        "private_key = { credential = \"../pair.key\" }",
+        "private_key = { credential = \"grant.key\" }",
+        "socket_dir = \"/\"",
+        "socket_dir = \"/var/run/postgresql\"",
+        long.as_str(),
+        "postgresql_account = \"\"",
+        "max_connections = 1",
+        "max_connections = 17",
+        "connect_timeout_secs = 31",
+    ] {
+        let codes = with(line).validate().unwrap_err().codes();
+        assert_eq!(codes, vec![Code::Pair], "{line}");
+    }
+    let pin = "ab".repeat(32);
+    let twice = with(&format!("peer_fingerprints = [\"{pin}\", \"{pin}\"]"));
+    assert_eq!(core_codes(&twice), vec![Code::Pair]);
+    let relative = with("certificate = \"pair.pem\"");
+    assert_eq!(core_codes(&relative), vec![Code::RelativePath]);
+    // Only beside a core, and only through its Unix socket.
+    assert_eq!(core_codes(&parse(PAIR)), vec![Code::Pair]);
+    let tcp = core_with(&format!(
+        "{PAIR}\n[core.database.tcp]\nhost = \"127.0.0.1\""
+    ));
+    assert_eq!(core_codes(&tcp), vec![Code::Pair]);
+}
+
+#[test]
+fn p039_the_pair_key_is_a_credential() {
+    let text = PAIR.replace("credential = \"pair.key\"", "file = \"/etc/pair.key\"");
+    assert_eq!(
+        production_codes(&core_with(&text)),
+        vec![Code::PairKeyInFile]
+    );
+}
+
+#[test]
+fn the_shared_keys_leave_out_those_of_the_machine() {
+    let config = core_with(
+        r#"
+[core.ssh]
+user_ca_key = { credential = "user.key" }
+host_ca_key = { credential = "host.key" }
+command_mac_key = { credential = "mac.key" }
+recording_key = { credential = "rec.key" }
+recording_previous_keys = [{ credential = "rec1.key" }, { credential = "rec2.key" }]
+transcripts_dir = "/var/lib/ostena/transcripts"
+"#,
+    );
+    let core = config.core.unwrap();
+    let names: Vec<_> = shared_keys(&core).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names.len(), core.keys().len() - 1);
+    assert!(!names.iter().any(|n| n == "core.tls_private_key"));
+    assert!(names.contains(&"core.ssh.recording_previous_keys[1]".to_owned()));
 }
