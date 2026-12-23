@@ -2,7 +2,8 @@
 //! OpenSSH tools (ADR-0010): `scp` (legacy protocol and SFTP mode), `sftp`
 //! and `rsync` reach a target running the real `sftp-server`, `scp` and
 //! `rsync`, only under the transfer function of the right; the file names
-//! are noted in the transcript, never the contents. `ssh -W` (as `-L` and
+//! are noted in the transcript with their size and SHA-256, never the
+//! contents. `ssh -W` (as `-L` and
 //! `ProxyJump` do) is relayed only under the port forwarding function.
 //! Unix only: the test target runs processes.
 
@@ -225,6 +226,36 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
+/// The SHA-256 of `content` in hexadecimal.
+fn hex(content: &[u8]) -> String {
+    ostena_crypto::sha256::digest(content)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Whether `notes` has the digest of `content`, for a path ending with
+/// `path`, after `label`.
+fn has_digest(notes: &[(NoteKind, String)], label: &str, content: &[u8], path: &str) -> bool {
+    let start = format!("{label} bytes={} sha256={}\0", content.len(), hex(content));
+    notes
+        .iter()
+        .any(|(k, t)| *k == NoteKind::Digest && t.starts_with(&start) && t.ends_with(path))
+}
+
+/// Bytes that no compression nor repetition hides, `n` of them.
+fn noise(n: usize) -> Vec<u8> {
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()[0]
+        })
+        .collect()
+}
+
 /// A content that no note may carry.
 const CONTENT: &[u8] = b"contenu-secret-du-fichier\n";
 
@@ -313,9 +344,22 @@ fn scp_both_protocols_and_directions_are_relayed_and_noted() {
         assert!(!output.windows(CONTENT.len()).any(|w| w == CONTENT));
         all.extend(notes);
     }
+    for (label, path) in [
+        ("upload complete", "a.txt"),
+        ("download complete", "r.txt"),
+        ("upload complete", "up-sftp.txt"),
+    ] {
+        assert!(has_digest(&all, label, CONTENT, path), "{path} in {all:?}");
+    }
+    assert_eq!(
+        all.iter().filter(|(k, _)| *k == NoteKind::Digest).count(),
+        4
+    );
     for (kind, path) in [
         (NoteKind::Transfer, "scp"),
         (NoteKind::Transfer, "sftp"),
+        // The legacy protocol names the local file.
+        (NoteKind::Write, "a.txt"),
         (NoteKind::Write, "up-sftp.txt"),
         (NoteKind::Read, "r.txt"),
     ] {
@@ -386,6 +430,112 @@ fn sftp_operations_are_noted_with_their_file_names() {
     );
 }
 
+/// Large files and trees, whose requests are in flight together: the
+/// digests noted are those of the files on the disk; a transfer taken up
+/// again says it is partial.
+#[test]
+fn digests_are_those_of_the_files_on_both_sides() {
+    let (Some(scp), Some(sftp)) = (tool("scp"), tool("sftp")) else {
+        return;
+    };
+    let Some((_runtime, b)) = bench("transfer-digests", TRANSFER) else {
+        return;
+    };
+    let big = noise(5 * 1024 * 1024 + 123);
+    let tree = b.local.join("tree").join("sub dir");
+    std::fs::create_dir_all(&tree).unwrap();
+    std::fs::write(tree.join("big.bin"), &big).unwrap();
+    std::fs::write(b.local.join("tree").join("empty"), b"").unwrap();
+    // An existing longer file, as scp finds it: cut to the new size.
+    std::fs::write(b.remote.join("big.bin"), noise(6 * 1024 * 1024)).unwrap();
+    let up = "tree/sub dir/big.bin";
+    for args in [
+        &["-r", "tree", "127.0.0.1:tree-sftp"][..],
+        &["-O", "-r", "tree", "127.0.0.1:tree-scp"],
+        &[up, "127.0.0.1:big.bin"],
+        &["-r", "127.0.0.1:tree-sftp", "back-sftp"],
+        &["-O", "-r", "127.0.0.1:tree-scp", "back-scp"],
+    ] {
+        let out = b.run(&scp, "-P", args);
+        assert!(out.status.success(), "{args:?} {}", stderr(&out));
+    }
+    assert_eq!(std::fs::read(b.remote.join("big.bin")).unwrap(), big);
+    let back = b.local.join("back-scp").join("sub dir").join("big.bin");
+    assert_eq!(std::fs::read(back).unwrap(), big);
+    let closed = b.closed(5);
+    let notes: Vec<_> = closed.iter().map(|s| b.notes(s)).collect();
+    let count = |label, content: &[u8], path| {
+        notes
+            .iter()
+            .filter(|n| has_digest(n, label, content, path))
+            .count()
+    };
+    assert_eq!(count("upload complete", &big, "big.bin"), 3, "{notes:?}");
+    assert_eq!(count("download complete", &big, "big.bin"), 2, "{notes:?}");
+    assert_eq!(count("upload complete", b"", "/empty"), 2, "{notes:?}");
+    assert_eq!(count("download complete", b"", "/empty"), 2, "{notes:?}");
+    // In the journal too, as for the redirected drives.
+    let journal = common::events_with("ssh.transfer_file", "sha256", &hex(&big));
+    assert_eq!(journal.len(), 5);
+    assert!(journal.iter().all(|e| {
+        e.field("state") == "complete"
+            && e.field("bytes") == big.len().to_string()
+            && e.field("path").ends_with("big.bin")
+    }));
+
+    // Taken up again: only the end passes.
+    std::fs::write(b.remote.join("again.bin"), &big[..1_000_000]).unwrap();
+    let batch = b.local.join("batch");
+    std::fs::write(&batch, format!("reput \"{up}\" again.bin\n")).unwrap();
+    let out = b.run(&sftp, "-P", &["-b", batch.to_str().unwrap(), "127.0.0.1"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(std::fs::read(b.remote.join("again.bin")).unwrap(), big);
+    let last = b.closed(6);
+    let new = last
+        .iter()
+        .find(|s| !closed.iter().any(|c| c.session_id == s.session_id))
+        .unwrap();
+    let notes = b.notes(new);
+    let expected = format!(
+        // `sftp` opens it to append.
+        "upload partial bytes={} reason=append\0",
+        big.len() - 1_000_000
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|(k, t)| *k == NoteKind::Digest && t.starts_with(&expected)),
+        "{notes:?}"
+    );
+}
+
+/// The throughput of `sftp` through the agent, both ways: a measure, to run
+/// in release (`cargo test --release -p ostena-ssh --test transfers --
+/// --ignored --nocapture throughput`).
+#[test]
+#[ignore = "measure"]
+fn sftp_throughput() {
+    const MIB: usize = 512;
+    let Some(sftp) = tool("sftp") else {
+        return;
+    };
+    let Some((_runtime, b)) = bench("transfer-throughput", TRANSFER) else {
+        return;
+    };
+    std::fs::write(b.local.join("a.bin"), noise(MIB * 1024 * 1024)).unwrap();
+    let batch = b.local.join("batch");
+    for _ in 0..3 {
+        for line in ["put a.bin b.bin\n", "get b.bin c.bin\n"] {
+            std::fs::write(&batch, line).unwrap();
+            let start = std::time::Instant::now();
+            let out = b.run(&sftp, "-P", &["-b", batch.to_str().unwrap(), "127.0.0.1"]);
+            assert!(out.status.success(), "{}", stderr(&out));
+            let rate = f64::from(u32::try_from(MIB).unwrap()) / start.elapsed().as_secs_f64();
+            eprintln!("{} {rate:.0} Mio/s", &line[..3]);
+        }
+    }
+}
+
 #[test]
 fn rsync_is_relayed_with_its_command_recorded() {
     let Some(rsync) = tool("rsync") else {
@@ -417,7 +567,13 @@ fn rsync_is_relayed_with_its_command_recorded() {
         );
         assert_eq!(
             b.notes(&session),
-            vec![(NoteKind::Transfer, "rsync".to_owned())]
+            vec![
+                (NoteKind::Transfer, "rsync".to_owned()),
+                (
+                    NoteKind::Digest,
+                    "unavailable reason=protocol-not-read".to_owned()
+                ),
+            ]
         );
         assert!(
             !b.output(&session)

@@ -33,8 +33,9 @@
 //! Without the transfer function, the `sftp` subsystem and the transfer
 //! commands ([`transfer::classify`]) are refused; with it, the transfer is
 //! noted in the transcript (`ssh.transfer_started`), the file operations of
-//! an SFTP stream too, before they reach the target, but not the file
-//! contents. Without the port forwarding function, `direct-tcpip` (`-L`,
+//! an SFTP or `scp` stream too, before they reach the target, then the size
+//! and the SHA-256 of each file closed (`ssh.transfer_file`), but not the
+//! file contents. Without the port forwarding function, `direct-tcpip` (`-L`,
 //! `-W`, `ProxyJump`) is refused; with it, the channel is relayed to the
 //! target, which opens the connection, and noted. Remote forwarding (`-R`,
 //! under the port forwarding function), agent and X11 forwarding (under
@@ -59,6 +60,7 @@
 //! `ssh.exec`, `ssh.session_expired`, `ssh.session_idle`,
 //! `ssh.session_revoked`, `ssh.session_closed`, `ssh.channel_refused`,
 //! `ssh.transcript_lost`, `ssh.request_refused`, `ssh.transfer_started`,
+//! `ssh.transfer_file`,
 //! `ssh.forward_requested`, `ssh.forward_opened`, `ssh.transfer_unreadable`.
 
 use std::collections::HashMap;
@@ -90,7 +92,7 @@ use crate::login::parse_login;
 use crate::precheck::Role;
 use crate::precheck::stream::Prechecked;
 use crate::transcript::{Terminal, Transcript};
-use crate::transfer::{self, Protocol as TransferProtocol, SftpObserver};
+use crate::transfer::{self, Follower, Protocol as TransferProtocol, Seen};
 use ostena_grant::Rights;
 use ostena_recorder::{EndReason, Exit, NoteKind};
 
@@ -367,7 +369,7 @@ impl<A> Clone for SshServer<A> {
 /// A Unicode format character (category Cf): bidirectional controls
 /// (U+202A–202E, U+2066–2069), zero-width characters, tags… They can
 /// disguise a logged text.
-fn is_format(c: char) -> bool {
+pub(crate) fn is_format(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
@@ -558,6 +560,8 @@ struct Conn {
     /// The session channel, once relayed: the warnings before the end are
     /// written on its standard error (ADR-0031).
     session_channel: Mutex<Option<ChannelId>>,
+    /// What follows the transfer of the session channel, if it is one.
+    follower: Arc<Mutex<Option<Follower>>>,
 }
 
 struct Relay {
@@ -568,8 +572,6 @@ struct Relay {
     /// Outputs of the target recorded (not in a transfer: they are file
     /// contents or protocol).
     record_data: Arc<AtomicBool>,
-    /// The SFTP observer of a transfer, fed by the relay to the target.
-    observer: Arc<Mutex<Option<SftpObserver>>>,
 }
 
 /// What the target agreed to open towards the user, under the functions of
@@ -915,10 +917,16 @@ impl<A: Authorizer> Handler<A> {
         let Some(transcript) = self.transcript() else {
             return false;
         };
-        if let Err(e) = transcript
+        let mut noted = transcript
             .note(NoteKind::Transfer, protocol.name().as_bytes())
-            .await
-        {
+            .await;
+        if noted.is_ok() && protocol == TransferProtocol::Rsync {
+            // Said, so that no digest is taken for an oversight.
+            noted = transcript
+                .note(NoteKind::Digest, transfer::NOT_FOLLOWED)
+                .await;
+        }
+        if let Err(e) = noted {
             tracing::warn!(
                 event = "ssh.transcript_lost",
                 code = e.code(),
@@ -930,12 +938,10 @@ impl<A: Authorizer> Handler<A> {
             return false;
         }
         if let Some(relay) = &self.relay {
-            relay.record_data.store(false, Ordering::SeqCst);
-            if protocol == TransferProtocol::Sftp
-                && let Ok(mut observer) = relay.observer.lock()
-            {
-                *observer = Some(SftpObserver::new());
+            if let Ok(mut follower) = self.conn.follower.lock() {
+                *follower = Follower::new(protocol, command);
             }
+            relay.record_data.store(false, Ordering::SeqCst);
         }
         tracing::info!(
             event = "ssh.transfer_started",
@@ -1235,17 +1241,17 @@ impl<A: Authorizer> Handler<A> {
             return Ok(());
         };
         let record_data = Arc::new(AtomicBool::new(true));
-        let observer = Arc::new(Mutex::new(None));
+        let following = Following {
+            follower: self.conn.follower.clone(),
+            transcript: transcript.clone(),
+            session: self.session_id,
+        };
         tokio::spawn(user_to_target(
             user_read,
             target_write.clone(),
             self.conn.to_target.clone(),
             activity,
-            Observed {
-                observer: observer.clone(),
-                transcript: transcript.clone(),
-                session: self.session_id,
-            },
+            following.clone(),
         ));
         tokio::spawn(target_to_user(
             target_read,
@@ -1254,7 +1260,7 @@ impl<A: Authorizer> Handler<A> {
             id,
             replies_tx,
             self.conn.from_target.clone(),
-            transcript,
+            following,
             record_data.clone(),
         ));
         if let Ok(mut channel) = self.conn.session_channel.lock() {
@@ -1266,7 +1272,6 @@ impl<A: Authorizer> Handler<A> {
             replies,
             allow_pty,
             record_data,
-            observer,
         });
         if let Some((request, authorized)) = self.access.as_ref() {
             tracing::info!(
@@ -1286,27 +1291,74 @@ impl<A: Authorizer> Handler<A> {
     }
 }
 
-/// What the relay to the target observes in a transfer.
-struct Observed {
-    observer: Arc<Mutex<Option<SftpObserver>>>,
+/// What the relays follow in a transfer, both ways.
+#[derive(Clone)]
+struct Following {
+    follower: Arc<Mutex<Option<Follower>>>,
     transcript: Transcript,
     session: [u8; 16],
 }
 
-impl Observed {
-    /// Notes the file operations `data` completes, before it is relayed;
+impl Following {
+    /// Notes what `data` from the user shows, before it is relayed;
     /// `false` if the stream cannot be followed or the transcript is lost:
     /// the relay stops (and the session ends).
-    async fn note(&self, data: &[u8]) -> bool {
+    async fn user(&self, data: &[u8]) -> bool {
+        self.follow(|f, seen| f.from_user(data, seen)).await
+    }
+
+    /// The same for `data` from the target.
+    async fn target(&self, data: &[u8]) -> bool {
+        self.follow(|f, seen| f.from_target(data, seen)).await
+    }
+
+    /// The end of the session: the files still open are noted, partial.
+    async fn finish(&self) -> bool {
+        self.follow(|f, seen| {
+            f.finish(seen);
+            Ok(())
+        })
+        .await
+    }
+
+    async fn follow(
+        &self,
+        step: impl FnOnce(&mut Follower, &mut Vec<Seen>) -> Result<(), transfer::TransferError>,
+    ) -> bool {
         let mut seen = Vec::new();
-        let fed = match self.observer.lock() {
-            Ok(mut observer) => match observer.as_mut() {
-                Some(observer) => observer.feed(data, &mut seen),
+        let followed = match self.follower.lock() {
+            Ok(mut follower) => match follower.as_mut() {
+                Some(follower) => step(follower, &mut seen),
                 None => return true,
             },
             Err(_) => return false,
         };
-        if let Err(e) = fed {
+        for one in seen {
+            let (kind, text) = one.note();
+            if let Err(e) = self.transcript.note(kind, &text).await {
+                tracing::warn!(
+                    event = "ssh.transcript_lost",
+                    code = e.code(),
+                    session = %format_uuid(&self.session),
+                    "{e}"
+                );
+                return false;
+            }
+            if let Seen::File(file) = one {
+                tracing::info!(
+                    event = "ssh.transfer_file",
+                    session = %format_uuid(&self.session),
+                    direction = file.direction.name(),
+                    path = file.logged_path(),
+                    bytes = file.bytes,
+                    state = file.state(),
+                    reason = file.partial.map(transfer::Partial::name),
+                    sha256 = file.sha256(),
+                    "fichier transféré"
+                );
+            }
+        }
+        if let Err(e) = followed {
             let error = SshError::TransferUnreadable(e.to_string());
             tracing::warn!(
                 event = "ssh.transfer_unreadable",
@@ -1316,37 +1368,25 @@ impl Observed {
             );
             return false;
         }
-        for operation in seen {
-            if let Err(e) = self.transcript.note(operation.kind, &operation.text).await {
-                tracing::warn!(
-                    event = "ssh.transcript_lost",
-                    code = e.code(),
-                    session = %format_uuid(&self.session),
-                    "{e}"
-                );
-                return false;
-            }
-        }
         true
     }
 }
 
 /// From the user to the target: data, end of data, close. Keystrokes are
 /// not recorded (ADR-0016); they are the traffic of the idle delay. The file
-/// operations of an SFTP transfer are
-/// noted before they are relayed.
+/// operations of a transfer are noted before they are relayed.
 async fn user_to_target(
     mut user: russh::ChannelReadHalf,
     target: Arc<ChannelWriteHalf<client::Msg>>,
     count: Arc<AtomicU64>,
     activity: Activity,
-    observed: Observed,
+    following: Following,
 ) {
     while let Some(message) = user.wait().await {
         let sent = match message {
             ChannelMsg::Data { data } => {
                 activity.touch();
-                if !observed.note(&data).await {
+                if !following.user(&data).await {
                     let _ = target.close().await;
                     break;
                 }
@@ -1421,15 +1461,21 @@ async fn target_to_user(
     id: ChannelId,
     replies: mpsc::Sender<bool>,
     count: Arc<AtomicU64>,
-    transcript: Transcript,
+    following: Following,
     record_data: Arc<AtomicBool>,
 ) {
+    let transcript = following.transcript.clone();
     while let Some(message) = target.wait().await {
         let sent = match message {
             ChannelMsg::Data { data } => {
                 // In a transfer, the standard output is file contents or
-                // protocol: noted, not recorded.
-                if record_data.load(Ordering::SeqCst) && transcript.output(&data).await.is_err() {
+                // protocol: followed, not recorded.
+                let kept = if record_data.load(Ordering::SeqCst) {
+                    transcript.output(&data).await.is_ok()
+                } else {
+                    following.target(&data).await
+                };
+                if !kept {
                     break;
                 }
                 count.fetch_add(data.len() as u64, Ordering::Relaxed);
@@ -2256,14 +2302,24 @@ async fn connection<A: Authorizer>(
         TRANSCRIPT_LOST | "coupée" => (EndReason::Error, SessionEnd::Error),
         _ => (EndReason::Closed, SessionEnd::Closed),
     };
+    let following = Following {
+        follower: conn.follower.clone(),
+        transcript: transcript.clone(),
+        session: authorized.session_id,
+    };
     // Bounded: the permit and the report below are always given back.
-    let ended = tokio::time::timeout(END_TIMEOUT, transcript.end(end))
-        .await
-        .unwrap_or_else(|_| {
-            Err(SshError::TranscriptLost(
-                "fin du transcript non transmise dans le délai".into(),
-            ))
-        });
+    let ended = tokio::time::timeout(END_TIMEOUT, async {
+        if reason != TRANSCRIPT_LOST {
+            following.finish().await;
+        }
+        transcript.end(end).await
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(SshError::TranscriptLost(
+            "fin du transcript non transmise dans le délai".into(),
+        ))
+    });
     if let Err(e) = ended
         && reason != TRANSCRIPT_LOST
     {

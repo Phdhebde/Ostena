@@ -124,7 +124,13 @@ fn notes_are_markers() {
         note(1, NoteKind::Transfer, b"sftp"),
         note(2, NoteKind::Write, b"/tmp/a\x1b[31m\xff"),
         note(3, NoteKind::Rename, b"/tmp/a\0/tmp/b"),
-        end(3),
+        note(
+            4,
+            NoteKind::Digest,
+            b"upload complete bytes=3 sha256=ab\0/a b\n",
+        ),
+        note(5, NoteKind::Digest, b"unavailable reason=protocol-not-read"),
+        end(5),
     ]);
     let lines: Vec<&str> = text.lines().skip(1).collect();
     assert_eq!(
@@ -133,9 +139,11 @@ fn notes_are_markers() {
             "[0.000001,\"m\",\"transfer sftp\"]",
             "[0.000002,\"m\",\"file-write /tmp/a\\u001b[31m\u{fffd}\"]",
             "[0.000003,\"m\",\"file-rename /tmp/a -> /tmp/b\"]",
+            "[0.000004,\"m\",\"file-digest upload complete bytes=3 sha256=ab /a b\\n\"]",
+            "[0.000005,\"m\",\"file-digest unavailable reason=protocol-not-read\"]",
         ]
     );
-    assert_eq!((sealed.events, sealed.invalid_utf8), (3, 1));
+    assert_eq!((sealed.events, sealed.invalid_utf8), (5, 1));
 }
 
 /// The exit status or signal of the target is a marker.
