@@ -7,7 +7,7 @@
 - **Révision** : 2026-12-08, PR 7b1 : journal par le flux d'enregistrement, chiffré et scellé, lu dans le portail ; bouton du catalogue (« Mise en œuvre de la PR 7b1 »)
 - **Révision** : 2026-12-08, PR 7b3 : test de bout en bout contre une console du laboratoire ; lancement vers le premier chemin autorisé (« Mise en œuvre de la PR 7b3 »)
 - **Révision** : 2026-12-08, PR 7b2 : authentification de l'agent auprès de l'application (Basic, en-tête, formulaire) avec le secret du compte lu sur l'agent (« Mise en œuvre de la PR 7b2 »)
-- **Révision** : 2026-12-23, taille maximale par fichier des envois et des téléchargements (`WPX-E016`)
+- **Révision** : 2026-12-23, taille maximale par fichier des envois et des téléchargements (`WPX-E018`)
 - **Amende** : [ADR-0013](0013-applications-web-et-navigateur-isole.md)
 
 ## Contexte
@@ -149,7 +149,7 @@ Le moteur émet un événement par requête relayée ou refusée, **sans aucun c
 | `WPX-E013` | envoi de fichier refusé : pas de fonction `upload` (PR 7a) |
 | `WPX-E014` | téléchargement refusé : pas de fonction `download` (PR 7a) |
 | `WPX-E015` | connexion par formulaire à l'application refusée : réponse ni `2xx` ni `3xx` au `POST` (PR 7b2, `502`) |
-| `WPX-E016` | fichier au-delà de la taille maximale du droit, ou dont la taille ne peut pas être mesurée sous une limite (`413` ; le corps dit pourquoi) |
+| `WPX-E018` | fichier au-delà de la taille maximale du droit, ou dont la taille ne peut pas être mesurée sous une limite (`413` ; le corps dit pourquoi) |
 
 ### 9. Découpage
 
@@ -231,7 +231,7 @@ Quand le grant porte une limite (ADR-0004), le moteur la tient sur l'agent.
 
 **Téléchargements.** Compte une réponse `Content-Disposition: attachment`, ou sans type, ou d'un type que le navigateur enregistre plutôt que d'afficher (`application/octet-stream`, archives, PDF…). Les pièces d'une page (HTML, scripts, styles, JSON, images, polices, son, vidéo) ne comptent pas. L'agent demande à l'application de ne pas compresser (`Accept-Encoding: identity`) et refuse un fichier compressé, plusieurs parties (`multipart/byteranges`) et un morceau qui dépasse la limite. Sans taille annoncée, la réponse est coupée : le navigateur signale un téléchargement échoué, sans message.
 
-**Trace.** `web.request_denied` et une ligne `denied` avec `WPX-E016` dans le journal `web-jsonl-v1` de la session.
+**Trace.** `web.request_denied` et une ligne `denied` avec `WPX-E018` dans le journal `web-jsonl-v1` de la session.
 
 **Ce que la limite ne voit pas** : un fichier que l'application découpe elle-même en plusieurs requêtes ordinaires, envoie par WebSocket, ou affiche comme une page. Comme `upload` et `download`, c'est un garde-fou, pas une frontière. Aucune empreinte des fichiers web n'est calculée.
 

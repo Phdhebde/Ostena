@@ -50,7 +50,7 @@ Un journal se termine par **exactement une** ligne de fin, et rien après. Sans 
 
 Une redirection refusée (`WPX-E004`) est un `denied` : la requête a atteint l'application mais sa réponse n'a pas atteint le navigateur.
 
-Un fichier arrêté à la taille maximale du droit (`WPX-E016`) est un `denied` : quand sa taille n'était pas annoncée, `bytes_in` ou `bytes_out` dit ce qui est passé avant l'arrêt.
+Un fichier arrêté à la taille maximale du droit (`WPX-E018`) est un `denied` : quand sa taille n'était pas annoncée, `bytes_in` ou `bytes_out` dit ce qui est passé avant l'arrêt.
 
 ## Ce que le lecteur du core refuse
 

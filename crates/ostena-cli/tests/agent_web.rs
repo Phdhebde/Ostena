@@ -367,17 +367,17 @@ fn a_file_above_the_limit_of_the_grant_is_refused() {
         let (status, body) = send((1 << 20) + 1).await;
         assert_eq!(status, 413, "{body}");
         assert!(
-            body.starts_with("WPX-E016 ") && body.contains("1 Mio"),
+            body.starts_with("WPX-E018 ") && body.contains("1 Mio"),
             "{body}"
         );
         // Within the limit: up to the application, which answers nothing.
         let (status, body) = send(1 << 20).await;
         assert!(
-            status >= 500 && !body.contains("WPX-E016"),
+            status >= 500 && !body.contains("WPX-E018"),
             "{status} {body}"
         );
     });
-    assert!(agent.wait_event("web.request_denied")[0].contains("WPX-E016"));
+    assert!(agent.wait_event("web.request_denied")[0].contains("WPX-E018"));
 }
 
 /// A core that refuses the journal of a web session: the agent serves

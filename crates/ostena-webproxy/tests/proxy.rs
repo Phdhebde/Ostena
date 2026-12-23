@@ -727,7 +727,7 @@ fn a_file_sent_stops_at_the_limit() {
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
         let text = body(resp).await;
         assert!(
-            text.starts_with("WPX-E016 ") && text.contains("1 Mio"),
+            text.starts_with("WPX-E018 ") && text.contains("1 Mio"),
             "{text}"
         );
         assert_eq!(f.seen.requests.load(Ordering::SeqCst), before);
@@ -742,7 +742,7 @@ fn a_file_sent_stops_at_the_limit() {
             .journal
             .lines()
             .iter()
-            .filter(|l| l.contains("WPX-E016"))
+            .filter(|l| l.contains("WPX-E018"))
             .count();
         assert_eq!(refused, 2);
         // The session goes on.
@@ -809,7 +809,7 @@ fn a_file_fetched_stops_at_the_limit() {
         for path in ["/sized/65", "/part", "/gzip"] {
             let resp = ask(path).await;
             assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE, "{path}");
-            assert!(body(resp).await.starts_with("WPX-E016 "), "{path}");
+            assert!(body(resp).await.starts_with("WPX-E018 "), "{path}");
         }
         // Of unknown size: cut, and the browser sees it cut.
         let (n, whole) = read(ask("/zip/200").await).await;
@@ -817,7 +817,7 @@ fn a_file_fetched_stops_at_the_limit() {
         let lines = f.journal.lines();
         let last = lines.last().unwrap();
         assert!(
-            last.contains("WPX-E016") && last.contains("denied"),
+            last.contains("WPX-E018") && last.contains("denied"),
             "{last}"
         );
         // A page is not a file; the session goes on.
