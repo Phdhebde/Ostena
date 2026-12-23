@@ -468,6 +468,7 @@ fn browser_gateway_end_to_end() {
             now() + 86_400,
             1800,
             Functions::NONE,
+            None,
         )
         .await
         .unwrap();

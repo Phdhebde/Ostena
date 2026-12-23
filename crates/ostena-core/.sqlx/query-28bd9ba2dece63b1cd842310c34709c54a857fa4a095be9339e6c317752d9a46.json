@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT max_file_mib FROM access_rule WHERE id = $1::text::uuid\n         UNION ALL SELECT max_file_mib FROM access_right WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "max_file_mib",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "28bd9ba2dece63b1cd842310c34709c54a857fa4a095be9339e6c317752d9a46"
+}

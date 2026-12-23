@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id::text AS \"id!\", user_id::text AS \"user!\", account_id::text AS \"account!\",\n                  protocol, valid_from, valid_until, max_session_secs, functions\n           FROM access_right WHERE revoked_at IS NULL AND valid_until > $1",
+  "query": "SELECT id::text AS \"id!\", user_id::text AS \"user!\", account_id::text AS \"account!\",\n                  protocol, valid_from, valid_until, max_session_secs, functions,\n                  max_file_mib\n           FROM access_right WHERE revoked_at IS NULL AND valid_until > $1",
   "describe": {
     "columns": [
       {
@@ -75,6 +75,17 @@
             "name": "functions"
           }
         }
+      },
+      {
+        "ordinal": 8,
+        "name": "max_file_mib",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "access_right",
+            "name": "max_file_mib"
+          }
+        }
       }
     ],
     "parameters": {
@@ -90,8 +101,9 @@
       false,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "e364d08736a203f8f3730b6c4292906ca3b615924934bc4cd1e98a1152e7a1f2"
+  "hash": "29e34721d36d219a60d26ae0bdc53ebc5f6fa869d60841d52f7744f992f473ab"
 }

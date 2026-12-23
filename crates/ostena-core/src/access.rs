@@ -19,6 +19,8 @@
 //! transaction that locks two of them takes them in this order, or two
 //! transactions could wait for each other.
 
+use std::num::NonZeroU16;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
@@ -38,10 +40,13 @@ use crate::audit::{self, Appended, Tx};
 use crate::error::CoreError;
 use crate::functions::{Function, Functions};
 use crate::grant_keys::GrantAuthority;
+use crate::inventory::with_file_limit;
 use crate::policy::{self, Policies};
 use crate::rdp_file::RdpFiles;
 use crate::store::{i64_of, truncate, uuid};
-use ostena_policy::{AccountId, Code, Decision, Protocol as PolicyProtocol, Request, UserId};
+use ostena_policy::{
+    AccountId, Code, Decision, Protocol as PolicyProtocol, Request, UserId, file_reach,
+};
 
 /// Why an access is refused: a stable code for the agent, the reason for
 /// the audit chain.
@@ -267,6 +272,8 @@ pub struct Allowed {
     pub max_session_secs: u32,
     /// Functions of the right beyond the terminal and the commands.
     pub functions: Functions,
+    /// Largest file transferred, MiB (`None`: no limit, or no transfer).
+    pub max_file_mib: Option<NonZeroU16>,
     /// Version of the access policy that decided (ADR-0022).
     pub pdp_version: u64,
     /// When the rule has a window (ADR-0031): the end of the window open
@@ -384,7 +391,7 @@ async fn allowed(
     account: &str,
     group: Option<Uuid>,
     protocol: AccessProtocol,
-    wanted: Functions,
+    wanted: (Functions, u32),
     now: u64,
 ) -> Result<Allowed, Refusal> {
     let Some(r) = sqlx::query!(
@@ -491,6 +498,7 @@ async fn allowed(
         target,
         max_session_secs: u32::try_from(max).unwrap_or(u32::MAX),
         functions: right.functions,
+        max_file_mib: right.max_file_mib,
         pdp_version: right.pdp_version,
         window_until: right.window_until,
     })
@@ -587,6 +595,7 @@ struct DecidedRight {
     valid_until: u64,
     max_session_secs: u32,
     functions: Functions,
+    max_file_mib: Option<NonZeroU16>,
     pdp_version: u64,
     restricted_by: Option<Uuid>,
     window_until: Option<u64>,
@@ -614,7 +623,7 @@ async fn decided(
     user: Uuid,
     account: Uuid,
     protocol: AccessProtocol,
-    wanted: Functions,
+    wanted: (Functions, u32),
     now: u64,
     target: &str,
 ) -> Result<DecidedRight, Refusal> {
@@ -622,7 +631,8 @@ async fn decided(
         user: UserId(policy::id128(user)),
         account: AccountId(policy::id128(account)),
         protocol: policy_protocol(protocol),
-        wanted: policy::functions(wanted),
+        wanted: policy::functions(wanted.0),
+        wanted_file_mib: wanted.1,
         now,
     };
     let stored = sqlx::query_scalar!("SELECT version FROM policy_version FOR SHARE")
@@ -685,6 +695,7 @@ async fn confirm(
                 functions: functions_of(
                     Rights::from_bits(a.functions.bits()).unwrap_or(Rights::NONE),
                 ),
+                max_file_mib: a.max_file_mib,
                 pdp_version: a.version,
                 restricted_by: a.restricted_by.map(|r| policy::uuid_of(r.0)),
                 window_until: a.window_until,
@@ -817,7 +828,7 @@ pub async fn check(
                 account,
                 None,
                 AccessProtocol::Ssh,
-                Functions::NONE,
+                (Functions::NONE, 0),
                 now,
             )
             .await
@@ -911,7 +922,7 @@ pub async fn ssh_grant(
         &request.account,
         Some(group),
         AccessProtocol::Ssh,
-        Functions::NONE,
+        (Functions::NONE, 0),
         now,
     )
     .await?;
@@ -927,6 +938,7 @@ pub async fn ssh_grant(
         protocol: Protocol::Ssh,
         rights: allowed.functions.rights(),
         max_session_secs,
+        max_file_mib: allowed.max_file_mib,
         binding: Binding::of(request.login_session.to_bytes(), &request.account),
     };
     let (content, signed) = authority
@@ -936,9 +948,9 @@ pub async fn ssh_grant(
     sqlx::query!(
         "INSERT INTO access_grant (jti, login_session_id, right_id, agent_id, gateway_group,
                                    resource_id, account, protocol, max_session_secs,
-                                   issued_at, expires_at, rights, rule_id)
+                                   issued_at, expires_at, rights, rule_id, max_file_mib)
          VALUES ($1, $2::text::uuid, $3::text::uuid, $4::text::uuid, $5::text::uuid,
-                 $6::text::uuid, $7, 'ssh', $8, $9, $10, $11, $12::text::uuid)",
+                 $6::text::uuid, $7, 'ssh', $8, $9, $10, $11, $12::text::uuid, $13)",
         &content.jti.to_bytes()[..],
         request.login_session.to_string(),
         allowed.right.map(|r| r.to_string()),
@@ -951,6 +963,7 @@ pub async fn ssh_grant(
         i64_of(content.expires_at),
         i32::try_from(claims.rights.bits()).unwrap_or(0),
         allowed.right.is_none().then(|| allowed.rule.to_string()),
+        claims.max_file_mib.map(|m| i32::from(m.get())),
     )
     .execute(&mut *tx)
     .await?;
@@ -967,6 +980,7 @@ pub async fn ssh_grant(
     .u64(field::EXPIRES_AT, content.expires_at)
     .text(field::FUNCTIONS, allowed.functions.label())
     .u64(field::RIGHTS, u64::from(claims.rights.bits()));
+    let event = with_file_limit(event, claims.max_file_mib);
     let event = allowed.record(event);
     // Granting, last statement before the commit.
     let appended = audit::append(&mut tx, event).await?;
@@ -1231,7 +1245,7 @@ async fn issue_web(
         &request.account,
         None,
         request.protocol,
-        wanted_functions(request.protocol),
+        (wanted_functions(request.protocol), 0),
         now,
     )
     .await?;
@@ -1256,6 +1270,9 @@ async fn issue_web(
         protocol: grant_protocol(request.protocol),
         rights,
         max_session_secs,
+        // Only with a transfer: an agent too old for the limit still opens
+        // the sessions it says nothing about.
+        max_file_mib: allowed.max_file_mib.filter(|_| transfers(rights)),
         binding: Binding::of(request.login_session.to_bytes(), &request.account),
     };
     let host = match file_of {
@@ -1290,10 +1307,11 @@ async fn issue_web(
         "INSERT INTO access_grant (jti, login_session_id, right_id, agent_id, gateway_group,
                                    resource_id, account, protocol, max_session_secs,
                                    issued_at, expires_at, channel, rule_id,
-                                   desktop_width, desktop_height, rights, web_token)
+                                   desktop_width, desktop_height, rights, web_token,
+                                   max_file_mib)
          VALUES ($1, $2::text::uuid, $3::text::uuid, $4::text::uuid, $5::text::uuid,
                  $6::text::uuid, $7, $8, $9, $10, $11, $17, $12::text::uuid, $13, $14,
-                 $15, $16)",
+                 $15, $16, $18)",
         &content.jti.to_bytes()[..],
         request.login_session.to_string(),
         allowed.right.map(|r| r.to_string()),
@@ -1311,6 +1329,7 @@ async fn issue_web(
         i32::try_from(rights.bits()).unwrap_or(0),
         site.as_ref().map(|s| s.0.as_str()),
         request.channel.as_str(),
+        claims.max_file_mib.map(|m| i32::from(m.get())),
     )
     .execute(&mut *tx)
     .await?;
@@ -1327,7 +1346,7 @@ async fn issue_web(
         .uuid(field::AGENT_ID, agent.to_bytes())
         .u64(field::MAX_SESSION_SECS, u64::from(max_session_secs))
         .u64(field::EXPIRES_AT, content.expires_at);
-    let event = allowed.record(event);
+    let event = with_file_limit(allowed.record(event), claims.max_file_mib);
     // Granting, last statements before the commit.
     let mut appended = audit::append(&mut tx, event).await?;
     if let Some((_, files, mode)) = &rdp_file {
@@ -1589,11 +1608,34 @@ fn unused_grant(
     }
 }
 
-/// The right retained at the opening must keep every function of the grant,
-/// which the agent enforces (`ACC-E010`).
+/// Whether `rights` transfers files, one way at least.
+fn transfers(rights: Rights) -> bool {
+    rights.contains(Rights::FILE_UPLOAD) || rights.contains(Rights::FILE_DOWNLOAD)
+}
+
+/// The right retained at the opening must keep every function of the grant
+/// and files as large as it lets through, which the agent enforces
+/// (`ACC-E010`).
 fn keeps_functions(allowed: Allowed, checked: &Grant) -> Result<Allowed, Refusal> {
     if allowed.functions.rights().contains(checked.claims.rights) {
-        return Ok(allowed);
+        let signed = checked.claims.max_file_mib;
+        if !transfers(checked.claims.rights)
+            || file_reach(signed) <= file_reach(allowed.max_file_mib)
+        {
+            return Ok(allowed);
+        }
+        let label = |limit: Option<NonZeroU16>| {
+            limit.map_or_else(|| "sans limite".to_owned(), |m| format!("{m} Mio"))
+        };
+        return Err(Refusal::new(
+            FUNCTIONS_REDUCED,
+            format!(
+                "aucun droit valide ne garde la taille de fichier du grant {} ({}) ; droit retenu : {}",
+                checked.jti,
+                label(signed),
+                label(allowed.max_file_mib),
+            ),
+        ));
     }
     Err(Refusal::new(
         FUNCTIONS_REDUCED,
@@ -1767,7 +1809,14 @@ pub async fn open_session(
         &row.account,
         Some(group),
         protocol,
-        functions_of(checked.claims.rights),
+        (
+            functions_of(checked.claims.rights),
+            if transfers(checked.claims.rights) {
+                file_reach(checked.claims.max_file_mib)
+            } else {
+                0
+            },
+        ),
         now,
     )
     .await
@@ -1808,7 +1857,7 @@ pub async fn open_session(
         field::FUNCTIONS,
         functions_of(checked.claims.rights).label(),
     );
-    let event = allowed.record(event);
+    let event = with_file_limit(allowed.record(event), checked.claims.max_file_mib);
     // Granting, last statement before the commit.
     let appended = audit::append(&mut tx, event).await?;
     tx.commit()
@@ -2132,6 +2181,7 @@ mod tests {
             protocol: Protocol::Ssh,
             rights: Rights::NONE,
             max_session_secs: 60,
+            max_file_mib: None,
             binding: Binding::of([4; 16], "root"),
         };
         let (content, signed) = issuer.issue_grant(&claims, 1_800_000_000).unwrap();

@@ -185,6 +185,7 @@ async fn fixture(test: &str) -> Option<Fixture> {
         now() + 86_400,
         3600,
         Functions::NONE,
+        None,
     )
     .await
     .unwrap();

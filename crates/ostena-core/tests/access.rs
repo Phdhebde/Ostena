@@ -135,6 +135,7 @@ async fn fixture(test: &str) -> Option<Fixture> {
         now() + 86_400,
         3600,
         Functions::NONE,
+        None,
     )
     .await
     .unwrap();
@@ -146,6 +147,7 @@ async fn fixture(test: &str) -> Option<Fixture> {
         now() + 86_400,
         3600,
         Functions::NONE,
+        None,
     )
     .await
     .unwrap();
@@ -421,6 +423,7 @@ fn a_grant_opens_one_session_once() {
             protocol: Protocol::Ssh,
             rights: Rights::NONE,
             max_session_secs: 60,
+            max_file_mib: None,
             binding: Binding::of(f.login.to_bytes(), "root"),
         };
         let forged = f
@@ -493,6 +496,7 @@ fn the_functions_of_the_right_are_signed_and_kept() {
             now() + 2 * 86_400,
             3600,
             Functions::parse(&["transfer", "port-forwarding"]).unwrap(),
+            None,
         )
         .await
         .unwrap();
@@ -555,6 +559,7 @@ fn a_session_uses_any_valid_right_on_the_account() {
             now() + 2 * 86_400,
             3600,
             Functions::NONE,
+            None,
         )
         .await
         .unwrap();
@@ -1077,7 +1082,8 @@ fn administration_rules_and_dry_run() {
                         "backup",
                         until,
                         max,
-                        Functions::NONE
+                        Functions::NONE,
+                        None
                     )
                     .await
                 ),
@@ -1094,7 +1100,8 @@ fn administration_rules_and_dry_run() {
                     "root",
                     now() + 60,
                     60,
-                    Functions::NONE
+                    Functions::NONE,
+                    None
                 )
                 .await
             ),
@@ -1209,6 +1216,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 effect: RuleEffect::Allow {
                     functions: Functions::parse(&["transfer"]).unwrap(),
                     max_session_secs: 1800,
+                    max_file_mib: None,
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
@@ -1332,6 +1340,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
             effect: RuleEffect::Allow {
                 functions: Functions::NONE,
                 max_session_secs: 600,
+                max_file_mib: None,
             },
             valid_until: None,
             schedule: None,
@@ -1407,6 +1416,7 @@ fn access_windows_bound_and_refuse() {
             effect: RuleEffect::Allow {
                 functions: Functions::NONE,
                 max_session_secs: 3_600,
+                max_file_mib: None,
             },
             valid_until: Some(now() + 86_400),
             schedule: Some(schedule),
@@ -1626,6 +1636,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                 effect: RuleEffect::Allow {
                     functions: Functions::NONE,
                     max_session_secs: 1800,
+                    max_file_mib: None,
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
@@ -2007,6 +2018,7 @@ fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
                     effect: RuleEffect::Allow {
                         functions: Functions::NONE,
                         max_session_secs: 1800,
+                        max_file_mib: None,
                     },
                     valid_until: Some(now() + 86_400),
                     schedule: None,
@@ -2161,6 +2173,114 @@ fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
         assert_eq!(login_session, &None);
         let vnc: VncTargetParams = serde_json::from_value(vnc.clone().unwrap()).unwrap();
         assert_eq!(vnc.resource, "kvm-lab01");
+        f.db.drop_database().await;
+    });
+}
+
+/// `alice` may transfer files of at most `mib` on `backup`, `days` ahead.
+async fn limited_right(f: &Fixture, mib: Option<u16>, days: u64) -> Uuid {
+    inventory::grant_right(
+        &f.pool,
+        "alice",
+        "srv-lab01",
+        "backup",
+        now() + days * 86_400,
+        3600,
+        Functions::parse(&["transfer"]).unwrap(),
+        mib.and_then(std::num::NonZeroU16::new),
+    )
+    .await
+    .unwrap()
+}
+
+fn mib(m: u16) -> Option<std::num::NonZeroU16> {
+    std::num::NonZeroU16::new(m)
+}
+
+#[test]
+fn the_limit_on_files_is_signed_and_checked_again() {
+    block_on(async {
+        let Some(f) = fixture("the_limit_on_files_is_signed_and_checked_again").await else {
+            return;
+        };
+        let backup = f.request("srv-lab01", "backup");
+        // A limit without a transfer promises a control nobody applies.
+        let refused = inventory::grant_right(
+            &f.pool,
+            "alice",
+            "srv-lab01",
+            "backup",
+            now() + 86_400,
+            3600,
+            Functions::parse(&["port-forwarding"]).unwrap(),
+            mib(10),
+        )
+        .await;
+        assert!(matches!(refused, Err(ostena_core::CoreError::Invalid(_))));
+
+        let ten = limited_right(&f, Some(10), 2).await;
+        let issued = f.grant(&backup).await.unwrap();
+        assert_eq!(issued.content.claims.max_file_mib, mib(10));
+        let value = |record: &Record| {
+            record
+                .fields
+                .iter()
+                .find(|x| x.name == ostena_audit::field::MAX_FILE_MIB)
+                .map(|x| match &x.value {
+                    ostena_audit::Value::U64(v) => *v,
+                    other => panic!("{other:?}"),
+                })
+        };
+        for event in ["right.granted", "access.ssh_granted"] {
+            assert_eq!(
+                value(&last_record(&f.pool, event).await),
+                Some(10),
+                "{event}"
+            );
+        }
+        // The limit is in the signed bytes: the verifier reads it back.
+        let opened = f.open(&issued.grant).await.unwrap();
+        let record = last_record(&f.pool, "access.session_opened").await;
+        assert_eq!(value(&record), Some(10));
+        drop(opened);
+        let listed = inventory::list_rights(&f.pool).await.unwrap();
+        assert_eq!(
+            listed.iter().find(|r| r.id == ten).unwrap().max_file_mib,
+            mib(10)
+        );
+
+        // Lowered between the grant and the opening: refused.
+        let issued = f.grant(&backup).await.unwrap();
+        inventory::revoke_right(&f.pool, ten).await.unwrap();
+        let five = limited_right(&f, Some(5), 2).await;
+        assert_eq!(
+            f.open(&issued.grant).await.unwrap_err().code,
+            access::FUNCTIONS_REDUCED
+        );
+
+        // A right with a lower limit does not take the wider one away, even
+        // when it lasts longer: the grant keeps what it was signed with.
+        inventory::revoke_right(&f.pool, five).await.unwrap();
+        let free = limited_right(&f, None, 2).await;
+        let issued = f.grant(&backup).await.unwrap();
+        assert_eq!(issued.content.claims.max_file_mib, None);
+        let one = limited_right(&f, Some(1), 5).await;
+        assert!(f.open(&issued.grant).await.is_ok());
+        // Without any other right: an unlimited grant no longer opens.
+        let issued = f.grant(&backup).await.unwrap();
+        assert_eq!(issued.content.claims.max_file_mib, mib(1));
+        inventory::revoke_right(&f.pool, one).await.unwrap();
+        let issued_free = f.grant(&backup).await.unwrap();
+        assert!(
+            f.open(&issued.grant).await.is_ok(),
+            "1 Mio sous un droit sans limite"
+        );
+        inventory::revoke_right(&f.pool, free).await.unwrap();
+        limited_right(&f, Some(65_535), 1).await;
+        assert_eq!(
+            f.open(&issued_free.grant).await.unwrap_err().code,
+            access::FUNCTIONS_REDUCED
+        );
         f.db.drop_database().await;
     });
 }

@@ -130,6 +130,7 @@ struct RightItem {
     valid_from: i64,
     valid_until: i64,
     max_session_secs: i32,
+    max_file_mib: Option<i32>,
     created_by: String,
     created_at: i64,
     revoked_at: Option<i64>,
@@ -148,6 +149,7 @@ struct RuleItem {
     effect: String,
     functions: Vec<String>,
     max_session_secs: Option<i32>,
+    max_file_mib: Option<i32>,
     valid_from: i64,
     valid_until: Option<i64>,
     created_by: String,
@@ -599,7 +601,8 @@ async fn access(
 ) -> Result<(Vec<RightItem>, Vec<RuleItem>, Vec<RequestItem>), CoreError> {
     let rights: Vec<RightItem> = sqlx::query!(
         r#"SELECT r.id::text AS "id!", res.name AS resource, a.name AS account, r.protocol,
-                  r.functions, r.valid_from, r.valid_until, r.max_session_secs, r.created_by,
+                  r.functions, r.valid_from, r.valid_until, r.max_session_secs, r.max_file_mib,
+                  r.created_by,
                   extract(epoch FROM r.created_at)::bigint AS "created_at!",
                   extract(epoch FROM r.revoked_at)::bigint AS revoked_at, r.revoked_by
            FROM access_right r
@@ -620,6 +623,7 @@ async fn access(
         valid_from: r.valid_from,
         valid_until: r.valid_until,
         max_session_secs: r.max_session_secs,
+        max_file_mib: r.max_file_mib,
         created_by: r.created_by,
         created_at: r.created_at,
         revoked_at: r.revoked_at,
@@ -630,7 +634,7 @@ async fn access(
     let applying: Vec<RuleItem> = sqlx::query!(
         r#"SELECT r.id::text AS "id!", g.name AS "user_group?", res.name AS "resource?",
                   a.name AS "account?", ag.name AS "account_group?", r.protocols, r.effect,
-                  r.functions, r.max_session_secs, r.valid_from, r.valid_until, r.created_by,
+                  r.functions, r.max_session_secs, r.max_file_mib, r.valid_from, r.valid_until, r.created_by,
                   extract(epoch FROM r.created_at)::bigint AS "created_at!",
                   extract(epoch FROM r.revoked_at)::bigint AS revoked_at, r.revoked_by
            FROM access_rule r
@@ -657,6 +661,7 @@ async fn access(
         effect: r.effect,
         functions: r.functions,
         max_session_secs: r.max_session_secs,
+        max_file_mib: r.max_file_mib,
         valid_from: r.valid_from,
         valid_until: r.valid_until,
         created_by: r.created_by,

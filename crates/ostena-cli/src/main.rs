@@ -47,6 +47,7 @@ mod web_ssh;
 #[cfg(feature = "vnc")]
 mod web_vnc;
 
+use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -698,6 +699,11 @@ struct RightGrant {
     /// `ProxyJump`), agent-forwarding, x11-forwarding. Repeatable.
     #[arg(long = "allow", value_name = "FUNCTION")]
     allow: Vec<String>,
+    /// Largest file transferred each way, in whole MiB, 1 to 65535; no
+    /// limit by default. Goes with a function that transfers files; `rsync`
+    /// is refused under a limit.
+    #[arg(long, value_name = "MIB")]
+    max_file_mib: Option<NonZeroU16>,
 }
 
 #[cfg(target_os = "linux")]
@@ -773,6 +779,11 @@ struct RuleCreate {
     /// commands, none by default. Repeatable.
     #[arg(long = "allow", value_name = "FUNCTION")]
     allow: Vec<String>,
+    /// Largest file transferred each way, in whole MiB, 1 to 65535; no
+    /// limit by default. Goes with a function that transfers files; `rsync`
+    /// is refused under a limit.
+    #[arg(long, value_name = "MIB", conflicts_with_all = ["deny", "deny_function"])]
+    max_file_mib: Option<NonZeroU16>,
     /// Window of an allowing rule (`ostena core schedule`): outside it,
     /// the rule does not apply, and a session ends with it (ADR-0031).
     #[arg(long, conflicts_with_all = ["deny", "deny_function"])]
@@ -1950,6 +1961,7 @@ fn run_rule(command: CoreRuleCommand) -> ExitCode {
             days: rule.days,
             max_session_mins: rule.max_session_mins,
             allow: &rule.allow,
+            max_file_mib: rule.max_file_mib,
             schedule: rule.schedule.as_deref(),
         }),
         CoreRuleCommand::List { config } => inv::rule_list(&config),
@@ -2109,6 +2121,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
                 grant.days,
                 grant.max_session_mins,
                 &grant.allow,
+                grant.max_file_mib,
             ),
             CoreRightCommand::List { config } => inv::right_list(&config),
             CoreRightCommand::Revoke { config, right } => inv::right_revoke(&config, &right),

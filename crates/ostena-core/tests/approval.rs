@@ -107,6 +107,7 @@ async fn fixture(test: &str, ttl_secs: u64) -> Option<Fixture> {
     let allow = RuleEffect::Allow {
         functions: Functions::NONE,
         max_session_secs: 3_600,
+        max_file_mib: None,
     };
     for r in [
         rule("backup", allow, Some("later")),
@@ -173,6 +174,7 @@ impl Fixture {
             account: AccountId(policy::id128(account)),
             protocol: Protocol::Ssh,
             wanted: ostena_policy::Functions::NONE,
+            wanted_file_mib: 0,
             now: at,
         })
     }
@@ -432,5 +434,49 @@ fn a_user_has_twenty_pending_requests_at_most() {
             code(f.approvals.create(f.carol, &ask("root"), t).await),
             ApprovalCode::TooMany
         );
+    });
+}
+
+#[test]
+fn an_approval_keeps_the_limit_on_files_of_the_closed_rule() {
+    block_on(async {
+        let Some(f) = fixture("an_approval_keeps_the_limit_on_files", 3_600).await else {
+            return;
+        };
+        let t = now();
+        let limit = std::num::NonZeroU16::new(20);
+        inventory::create_rule(
+            &f.pool,
+            &NewRule {
+                subject: RuleSubject::User("alice"),
+                target: RuleTarget::Account {
+                    resource: "srv-lab01",
+                    account: "root",
+                },
+                protocols: vec![Protocol::Ssh],
+                effect: RuleEffect::Allow {
+                    functions: Functions::parse(&["transfer"]).unwrap(),
+                    max_session_secs: 3_600,
+                    max_file_mib: limit,
+                },
+                valid_until: Some(t + 86_400),
+                schedule: Some("later"),
+            },
+        )
+        .await
+        .unwrap();
+        f.policies.reload(&f.pool, t).await.unwrap();
+        let mut request = ask("root");
+        request.functions = vec!["transfer".into()];
+        let id = f.approvals.create(f.alice, &request, t).await.unwrap();
+        f.approvals.approve(f.bob, id, None, t).await.unwrap();
+        f.policies.reload(&f.pool, t).await.unwrap();
+        let root = f.account("root").await;
+        match f.decide(f.alice, root, t) {
+            Decision::Allow(a) => assert_eq!(a.max_file_mib, limit),
+            other @ Decision::Deny(_) => panic!("{other:?}"),
+        }
+        let rules = inventory::list_rules(&f.pool).await.unwrap();
+        assert_eq!(rules.iter().filter(|r| r.max_file_mib == limit).count(), 2);
     });
 }
