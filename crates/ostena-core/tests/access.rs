@@ -459,6 +459,29 @@ fn a_grant_opens_one_session_once() {
             access::LOGIN_REVOKED
         );
 
+        // An end whose audit record cannot be written changes nothing: the
+        // agent keeps its report, and the next one closes the session.
+        f.db.execute(
+            "CREATE FUNCTION test_refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'audit indisponible (test)'; END; $$;
+             CREATE TRIGGER z_test_refuse BEFORE INSERT ON audit_record
+                 FOR EACH ROW EXECUTE FUNCTION test_refuse();",
+        )
+        .await;
+        let e = access::close_session(&f.pool, AGENT, opened.session, "fin", 10, 20, now())
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), "CORE-E010");
+        let open: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM access_session WHERE closed_at IS NULL")
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!(open, 1);
+        f.db.execute("DROP TRIGGER z_test_refuse ON audit_record")
+            .await;
+        assert_eq!(audit_count(&f.pool, "access.session_closed").await, 0);
+
         // The end of a session, once.
         let closed = access::close_session(&f.pool, AGENT, opened.session, "fin", 10, 20, now())
             .await
@@ -472,6 +495,8 @@ fn a_grant_opens_one_session_once() {
             .await
             .unwrap();
         assert!(other.is_none());
+        // Recorded by the call itself, before any acknowledgement.
+        assert_eq!(audit_count(&f.pool, "access.session_closed").await, 1);
         f.db.drop_database().await;
     });
 }

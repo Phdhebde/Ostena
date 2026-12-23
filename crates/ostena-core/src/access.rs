@@ -2090,13 +2090,16 @@ fn desktop_side(side: Option<i32>) -> u16 {
 }
 
 /// Records the end of `session` of `agent` at `closed_at` (never before its
-/// opening: the report of the agent may come late, from its queue); returns
-/// its `access.session_closed` record, or `None` for a session unknown to
-/// this agent or already closed.
+/// opening: the report of the agent may come late, from its queue) and
+/// appends its `access.session_closed` record in the same transaction, so that
+/// the caller acknowledges the report only once the record is durable. Returns
+/// the record, or `None` for a session unknown to this agent or already
+/// closed.
 ///
 /// # Errors
 ///
-/// [`CoreError::Database`].
+/// [`CoreError::Database`], or those of [`audit::append`]: the session is then
+/// still open, and the agent sends its report again.
 pub async fn close_session(
     pool: &PgPool,
     agent: Uuid,
@@ -2105,8 +2108,9 @@ pub async fn close_session(
     bytes_to_target: u64,
     bytes_from_target: u64,
     closed_at: u64,
-) -> Result<Option<Event>, CoreError> {
+) -> Result<Option<Appended>, CoreError> {
     let reason: String = truncate(reason).chars().take(128).collect();
+    let mut tx = pool.begin().await?;
     let found = sqlx::query!(
         "UPDATE access_session SET closed_at = GREATEST(opened_at, $3), close_reason = $4,
                 bytes_to_target = $5, bytes_from_target = $6
@@ -2118,25 +2122,26 @@ pub async fn close_session(
         i64_of(bytes_to_target),
         i64_of(bytes_from_target),
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
     if found == 0 {
         return Ok(None);
     }
-    Ok(Some(
-        Event::new(
-            EventKind::AccessSessionClosed,
-            Outcome::Success,
-            ActorKind::Agent,
-            agent.to_string(),
-        )
-        .uuid(field::AGENT_ID, agent.to_bytes())
-        .uuid(field::ACCESS_SESSION, session.to_bytes())
-        .text(field::REASON, reason)
-        .u64(field::BYTES_TO_TARGET, bytes_to_target)
-        .u64(field::BYTES_FROM_TARGET, bytes_from_target),
-    ))
+    let event = Event::new(
+        EventKind::AccessSessionClosed,
+        Outcome::Success,
+        ActorKind::Agent,
+        agent.to_string(),
+    )
+    .uuid(field::AGENT_ID, agent.to_bytes())
+    .uuid(field::ACCESS_SESSION, session.to_bytes())
+    .text(field::REASON, reason)
+    .u64(field::BYTES_TO_TARGET, bytes_to_target)
+    .u64(field::BYTES_FROM_TARGET, bytes_from_target);
+    let appended = audit::append(&mut tx, event).await?;
+    tx.commit().await?;
+    Ok(Some(appended))
 }
 
 #[cfg(test)]
