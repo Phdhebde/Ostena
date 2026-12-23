@@ -73,8 +73,12 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("retention_hold", &["DELETE", "INSERT", "SELECT"]),
     ("policy_version", &["SELECT", "UPDATE"]),
     ("push_version", &["USAGE"]),
+    // The hosts of a farm (ADR-0042); their name never changes.
+    ("rdp_farm_member", &["DELETE", "INSERT", "SELECT"]),
+    ("rdp_farm_member.certificate_sha256", &["UPDATE"]),
     ("resource", &["INSERT", "SELECT"]),
     ("resource.disabled_at", &["UPDATE"]),
+    ("resource.rdp_load_balance_info", &["UPDATE"]),
     ("resource.time_zone", &["UPDATE"]),
     ("resource.display_name", &["UPDATE"]),
     (

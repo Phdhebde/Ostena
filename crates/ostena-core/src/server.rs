@@ -1836,6 +1836,7 @@ async fn close_session(tunnel: &CoreTunnel, agent: Uuid, message: AgentMessage, 
         bytes_to_target,
         bytes_from_target,
         closed_at,
+        redirected_to,
     } = message
     else {
         return;
@@ -1847,10 +1848,13 @@ async fn close_session(tunnel: &CoreTunnel, agent: Uuid, message: AgentMessage, 
         shared.store.pool(),
         agent,
         session,
-        &reason,
-        bytes_to_target,
-        bytes_from_target,
-        closed_at.min(unix_now()),
+        access::Closing {
+            reason: &reason,
+            bytes_to_target,
+            bytes_from_target,
+            closed_at: closed_at.min(unix_now()),
+            redirected_to: redirected_to.as_deref(),
+        },
     )
     .await
     {

@@ -271,6 +271,7 @@ impl BrowserDriver for Pinger {
             reason: reason.into(),
             bytes_to_target: received,
             bytes_from_target: 0,
+            redirected_to: None,
         }
     }
 }

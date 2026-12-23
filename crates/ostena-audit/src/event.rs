@@ -247,6 +247,17 @@ event_kinds! {
     /// The display name of a resource was set or cleared: granting, users
     /// choose their target by it.
     ResourceDisplayNameSet => "resource.display_name_set",
+    /// A host was declared in the farm of an RDP resource, or its pinned
+    /// certificate replaced (ADR-0042): granting, a redirection may lead
+    /// there.
+    RdpFarmMemberSet => "rdp_farm.member_set",
+    /// A host was removed from the farm of an RDP resource (ADR-0042):
+    /// protective.
+    RdpFarmMemberRemoved => "rdp_farm.member_removed",
+    /// The load balancing information of a farm was set, or cleared
+    /// (without `load_balance_info`; ADR-0042): granting, protective when
+    /// it goes with the last member.
+    RdpFarmLoadBalanceInfoSet => "rdp_farm.load_balance_info_set",
     /// An account that holds incompatible administration roles, allowed by
     /// `core.admin.allow_role_cumulation`, used one of them (best effort).
     AdminRoleCumulationUsed => "admin.role_cumulation_used",
@@ -660,6 +671,16 @@ pub mod field {
     pub const RDP_MODE: &str = "rdp_mode";
     /// The DNS name of an RDP target (ADR-0019).
     pub const RDP_TARGET_NAME: &str = "rdp_target_name";
+    /// The DNS name of a host of an RDS farm (ADR-0042).
+    pub const FARM_MEMBER: &str = "farm_member";
+    /// The load balancing information a farm is asked with (ADR-0042).
+    pub const LOAD_BALANCE_INFO: &str = "load_balance_info";
+    /// The host of the farm an RDP session was redirected to and lived on,
+    /// as the agent reports it (ADR-0042); absent without redirection.
+    pub const REDIRECTED_TO: &str = "redirected_to";
+    /// Whether [`REDIRECTED_TO`] was a declared member of the farm when the
+    /// session ended.
+    pub const REDIRECTED_TO_DECLARED: &str = "redirected_to_declared";
     /// The door of a native access (ADR-0028, ADR-0029): `rdp-direct`,
     /// `vnc-native`.
     pub const DOOR: &str = "door";
@@ -903,6 +924,10 @@ pub mod field {
         RDP_PORT,
         RDP_MODE,
         RDP_TARGET_NAME,
+        FARM_MEMBER,
+        LOAD_BALANCE_INFO,
+        REDIRECTED_TO,
+        REDIRECTED_TO_DECLARED,
         DOOR,
         TTL_SECS,
         RDP_FILE_MODE,
@@ -1129,7 +1154,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 138);
+        assert_eq!(names.len(), 141);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

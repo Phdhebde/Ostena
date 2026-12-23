@@ -116,6 +116,7 @@ fn every_valid_agent_message_round_trips() {
             bytes_to_target: 10,
             bytes_from_target: 20,
             closed_at: 1_800_000_000,
+            redirected_to: Some("rdsh1.corp.example".into()),
         },
         AgentMessage::ReportsLost {
             report_id: 8,
@@ -827,6 +828,7 @@ fn rdp_target_params_round_trip() {
         mode: RdpMode::RestrictedAdmin,
         width: 1280,
         height: 720,
+        farm: None,
     };
     let value = params.to_value();
     assert_eq!(
@@ -849,6 +851,111 @@ fn rdp_target_params_round_trip() {
         }))
         .is_err()
     );
+}
+
+/// The farm of the target (ADR-0042): the JSON object the driver of the
+/// agent reads (`ostena-rdp`, `the_farm_of_the_core_is_read`, reads this
+/// same text), strict, and the largest one within the bound of the tunnel.
+#[test]
+fn the_farm_travels_with_the_rdp_parameters() {
+    let json = r#"{"account":"CORP\\adm","mode":"restricted_admin","width":1280,"height":720,"farm":{"members":[{"name":"rdsh1.corp.example","certificate_sha256":"abababababababababababababababababababababababababababababababab"},{"name":"rdsh2.corp.example"}],"load_balance_info":"tsv://MS Terminal Services Plugin.1.Admins"}}"#;
+    let member = |name: &str, certificate_sha256| RdpFarmMemberParams {
+        name: name.into(),
+        certificate_sha256,
+    };
+    let params = RdpTargetParams {
+        account: r"CORP\adm".into(),
+        target_name: None,
+        certificate_sha256: None,
+        mode: ostena_common::api::portal::RdpMode::RestrictedAdmin,
+        width: 1280,
+        height: 720,
+        farm: Some(RdpFarmParams {
+            members: vec![
+                member("rdsh1.corp.example", Some("ab".repeat(32))),
+                member("rdsh2.corp.example", None),
+            ],
+            load_balance_info: Some("tsv://MS Terminal Services Plugin.1.Admins".into()),
+        }),
+    };
+    assert_eq!(serde_json::to_string(&params).unwrap(), json);
+    assert_eq!(
+        serde_json::from_str::<RdpTargetParams>(json).unwrap(),
+        params
+    );
+    let unknown = json.replace(r#""farm":{"#, r#""farm":{"any":true,"#);
+    assert!(serde_json::from_str::<RdpTargetParams>(&unknown).is_err());
+
+    // 64 names of 253 bytes, pinned, and every other field at its longest.
+    let name = |n: usize| {
+        let label = "a".repeat(63);
+        format!(
+            "{n:02}{}.{label}.{label}.{}",
+            "a".repeat(61),
+            "a".repeat(61)
+        )
+    };
+    assert_eq!(name(1).len(), 253);
+    let largest = RdpTargetParams {
+        account: "a".repeat(256),
+        target_name: Some(name(0)),
+        certificate_sha256: Some("ab".repeat(32)),
+        farm: Some(RdpFarmParams {
+            members: (0..MAX_FARM_MEMBERS)
+                .map(|n| member(&name(n), Some("ab".repeat(32))))
+                .collect(),
+            load_balance_info: Some("\"".repeat(MAX_LOAD_BALANCE_INFO)),
+        }),
+        ..params
+    };
+    rdp_session_fields(SessionProtocol::Rdp, Some(&largest.to_value())).unwrap();
+
+    for (info, valid) in [
+        ("tsv://x", true),
+        (" ", true),
+        ("", false),
+        ("a\r\n", false),
+        ("é", false),
+    ] {
+        assert_eq!(is_load_balance_info(info), valid, "{info:?}");
+    }
+    assert!(!is_load_balance_info(
+        &"x".repeat(MAX_LOAD_BALANCE_INFO + 1)
+    ));
+}
+
+/// The report of a session with and without the final host (ADR-0042): an
+/// older agent does not send it, an older core never sees the field of a
+/// session that was not redirected, and the name is bounded.
+#[test]
+fn the_final_host_of_a_report_is_optional_and_checked() {
+    let older = format!(
+        r#"{{"type":"session_closed","report_id":7,"session_id":"{GROUP}","reason":"fin","bytes_to_target":1,"bytes_from_target":2,"closed_at":1800000000}}"#
+    );
+    let message = decode::<AgentMessage>(older.as_bytes()).unwrap();
+    assert_eq!(serde_json::to_string(&message).unwrap(), older);
+    let with = |host: &str| {
+        let host = serde_json::to_string(host).unwrap();
+        decode::<AgentMessage>(
+            older
+                .replace('}', &format!(r#","redirected_to":{host}}}"#))
+                .as_bytes(),
+        )
+    };
+    assert!(matches!(
+        with("rdsh1.corp.example"),
+        Ok(AgentMessage::SessionClosed { redirected_to: Some(h), .. }) if h == "rdsh1.corp.example"
+    ));
+    for bad in [
+        "",
+        "a b",
+        "a\n",
+        "rdsh_1.example",
+        "é.example",
+        &"a.".repeat(127),
+    ] {
+        assert_eq!(with(bad).unwrap_err().code(), "TUN-E010", "{bad:?}");
+    }
 }
 
 /// REG-SEC-03: an SSH session whose parameters would loosen the host key

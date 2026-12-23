@@ -32,7 +32,8 @@ use ostena_grant::{
 };
 use ostena_tunnel::Uuid;
 use ostena_tunnel::control::{
-    CoreMessage, RdpTargetParams, SessionProtocol, VncTargetParams, WebTargetParams,
+    CoreMessage, RdpFarmMemberParams, RdpFarmParams, RdpTargetParams, SessionProtocol,
+    VncTargetParams, WebTargetParams,
 };
 use sqlx::PgPool;
 
@@ -323,6 +324,8 @@ pub enum Target {
         certificate_sha256: Option<[u8; 32]>,
         /// Authentication mode.
         mode: RdpMode,
+        /// The farm behind it (ADR-0042).
+        farm: Option<RdpFarmParams>,
     },
 }
 
@@ -397,7 +400,7 @@ async fn allowed(
     let Some(r) = sqlx::query!(
         r#"SELECT id::text AS "id!", gateway_group::text AS "group!", host, port,
                   ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,
-                  rdp_mode, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
+                  rdp_mode, rdp_load_balance_info, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
                   web_auth, web_auth_params, vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,
                   vnc_legacy, vnc_credentials
            FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE"#,
@@ -425,6 +428,12 @@ async fn allowed(
             ),
         ));
     }
+    // Under the lock of the resource, which a change of the farm takes too.
+    let farm = if protocol == AccessProtocol::Rdp && r.rdp_port.is_some() {
+        farm_of(tx, &r.id, r.rdp_load_balance_info).await?
+    } else {
+        None
+    };
     let (port, target) = target_of(
         protocol,
         resource,
@@ -435,6 +444,7 @@ async fn allowed(
             target_name: r.rdp_target_name,
             certificate_sha256: r.rdp_certificate_sha256,
             mode: r.rdp_mode,
+            farm,
         },
         crate::inventory::WebSettings::stored(
             r.web_origins,
@@ -504,12 +514,33 @@ async fn allowed(
     })
 }
 
-/// The RDP columns of a resource, as read.
+/// The farm of the RDP resource `id` (ADR-0042): `None` without declared
+/// member, and the agent then refuses any redirection.
+async fn farm_of(
+    tx: &mut Tx<'_>,
+    id: &str,
+    load_balance_info: Option<String>,
+) -> Result<Option<RdpFarmParams>, Refusal> {
+    let members = crate::inventory::members_of(tx, id).await?;
+    Ok((!members.is_empty()).then(|| RdpFarmParams {
+        members: members
+            .into_iter()
+            .map(|m| RdpFarmMemberParams {
+                name: m.name,
+                certificate_sha256: m.certificate_sha256,
+            })
+            .collect(),
+        load_balance_info,
+    }))
+}
+
+/// The RDP columns of a resource, as read, and its farm.
 struct TargetRdp {
     port: Option<i32>,
     target_name: Option<String>,
     certificate_sha256: Option<Vec<u8>>,
     mode: Option<String>,
+    farm: Option<RdpFarmParams>,
 }
 
 /// The port and what the agent needs of `resource` for `protocol`: the
@@ -554,6 +585,7 @@ fn target_of(
                         .certificate_sha256
                         .and_then(|c| <[u8; 32]>::try_from(c.as_slice()).ok()),
                     mode,
+                    farm: rdp.farm,
                 },
             ))
         }
@@ -2020,6 +2052,7 @@ fn session_params(
             target_name,
             certificate_sha256,
             mode,
+            farm,
         } => CoreMessage::SessionParams {
             request_id,
             session_id: session.to_string(),
@@ -2037,6 +2070,7 @@ fn session_params(
                     mode,
                     width: desktop_side(opening.desktop.0),
                     height: desktop_side(opening.desktop.1),
+                    farm,
                 }
                 .to_value(),
             ),
@@ -2089,12 +2123,32 @@ fn desktop_side(side: Option<i32>) -> u16 {
     side.and_then(|s| u16::try_from(s).ok()).unwrap_or(0)
 }
 
-/// Records the end of `session` of `agent` at `closed_at` (never before its
-/// opening: the report of the agent may come late, from its queue) and
+/// The report of the agent on a session that ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Closing<'a> {
+    /// Why.
+    pub reason: &'a str,
+    /// Bytes sent to the target.
+    pub bytes_to_target: u64,
+    /// Bytes received from the target.
+    pub bytes_from_target: u64,
+    /// When, Unix seconds.
+    pub closed_at: u64,
+    /// The host of the farm it was redirected to and lived on (ADR-0042).
+    pub redirected_to: Option<&'a str>,
+}
+
+/// Records the end of `session` of `agent` as `closing` tells it (never before
+/// its opening: the report of the agent may come late, from its queue) and
 /// appends its `access.session_closed` record in the same transaction, so that
 /// the caller acknowledges the report only once the record is durable. Returns
 /// the record, or `None` for a session unknown to this agent or already
 /// closed.
+///
+/// A host the session was redirected to is recorded with whether it is a
+/// declared member of the farm of the resource. The agent follows no other:
+/// `false` tells a member removed while the session was open, or an agent
+/// that cannot be trusted.
 ///
 /// # Errors
 ///
@@ -2104,11 +2158,15 @@ pub async fn close_session(
     pool: &PgPool,
     agent: Uuid,
     session: Uuid,
-    reason: &str,
-    bytes_to_target: u64,
-    bytes_from_target: u64,
-    closed_at: u64,
+    closing: Closing<'_>,
 ) -> Result<Option<Appended>, CoreError> {
+    let Closing {
+        reason,
+        bytes_to_target,
+        bytes_from_target,
+        closed_at,
+        redirected_to,
+    } = closing;
     let reason: String = truncate(reason).chars().take(128).collect();
     let mut tx = pool.begin().await?;
     let found = sqlx::query!(
@@ -2139,6 +2197,24 @@ pub async fn close_session(
     .text(field::REASON, reason)
     .u64(field::BYTES_TO_TARGET, bytes_to_target)
     .u64(field::BYTES_FROM_TARGET, bytes_from_target);
+    let event = match redirected_to {
+        None => event,
+        Some(host) => {
+            let declared = crate::inventory::is_member_of_session(&mut tx, session, host).await?;
+            if !declared {
+                tracing::warn!(
+                    event = "access.session_redirected_undeclared",
+                    agent = %agent,
+                    session = %session,
+                    host = %truncate(host),
+                    "session redirigée vers un hôte qui n'est pas membre déclaré de la ferme"
+                );
+            }
+            event
+                .text(field::REDIRECTED_TO, truncate(host))
+                .bool(field::REDIRECTED_TO_DECLARED, declared)
+        }
+    };
     let appended = audit::append(&mut tx, event).await?;
     tx.commit().await?;
     Ok(Some(appended))
