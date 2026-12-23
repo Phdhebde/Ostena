@@ -28,6 +28,7 @@
 - **Révision** : 2026-12-22, SIEM du laboratoire (jalon M3, ligne 12) : les têtes signées partent aussi vers les collecteurs (`MSGID` `head`, événement OCSF `audit.head`), `ostena audit verify-siem` prouve qu'une copie reçue est complète et intègre contre un export ; `AUD-E024` à `AUD-E027`, `AUD-W012`
 - **Révision** : 2026-12-23, format CEF de l'export SIEM (jalon M3, F-14) : `format = "cef"` par collecteur, OCSF restant le défaut ; `verify-siem` lit les deux formats
 - **Révision** : 2026-12-23, ressource RDP et VNC : champ `vnc_certificate_sha256` de `resource.created` quand `certificate_sha256` désigne déjà le certificat RDP ; avant, une ressource avec les deux certificats épinglés était refusée (`AUD-E001`, champ en double)
+- **Révision** : 2026-12-23, journal du coffre (jalon M4, PR 7b, [ADR-0038](0038-coffre-fort.md), section 9) : une seconde chaîne au même format, avec son identifiant et sa clé ; événements `vault.*`, dont les classes sont dans l'ADR-0038 ; `ostena-audit::store` partagé par les deux écrivains ; pas d'`AUD-W003` quand la tête précédente couvre `vault.sealed` ou `vault.stopped`
 - **Révision** : 2026-12-23, historique des droits (jalon M4, PR 4, ADR-0040) : `access_history.read` (accordant), écrit avant de servir la réponse d'`ostena audit access-at` au rôle `audit`, avec l'instant demandé (`at`), la personne (`user_id`), la ressource et le compte demandés, le nombre d'accès (`results`), l'empreinte et la taille du document ; champs ajoutés : `valid_from` à `right.granted` et `access_rule.created` (début de validité ; absent avant : l'heure de l'enregistrement), `ssh_host_sha256` à `resource.created` (SHA-256 du point SEC1 de la clé d'hôte épinglée ; sans lui, on ne savait pas si la ressource était servie en SSH), `purged_history` à `retention.purged`
 - **Révision** : 2026-12-23, approbations multiples et tickets (jalon M4, PR 3, [ADR-0039](0039-approbations-multiples-et-tickets.md)) : `access_request.approval_added`, `approval_requirement.set`, `approval_requirement.removed` (accordants) ; champs `approvals`, `approvals_required`, `earlier_approvers`, `ticket_required`, `ticket_length` et `ticket_hmac` ; le numéro de ticket n'entre jamais en clair dans la chaîne
 - **Révision** : 2026-12-23, fin de session (jalon M4) : `access.session_closed` passe de « au mieux » à accordant
@@ -164,7 +165,7 @@ Codes stables, jamais renumérotés ni réutilisés. Chaque message commence par
 | `AUD-E016` | erreur | plus de 16 clés de confiance |
 | `AUD-W001` | avertissement | fin de chaîne non couverte par une tête (avec le nombre d'enregistrements) |
 | `AUD-W002` | avertissement | horloge qui recule au-delà de la tolérance |
-| `AUD-W003` | avertissement | écart entre deux têtes supérieur au battement plus la tolérance |
+| `AUD-W003` | avertissement | écart entre deux têtes supérieur au battement plus la tolérance, sauf après une tête qui couvre la fermeture d'un coffre (`vault.sealed`, `vault.stopped`, ADR-0038) |
 | `AUD-W004` | avertissement | dernière tête plus ancienne que deux battements au moment de l'export |
 | `AUD-E017` | erreur | transcript scellé absent du répertoire sans `recording.purged` postérieur qui reprend son empreinte (`--transcripts`, ADR-0016, ADR-0033) |
 | `AUD-E018` | erreur | transcript modifié depuis son scellement (taille ou SHA-256) |
