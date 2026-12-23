@@ -338,6 +338,9 @@ fn an_approval_never_lifts_a_refusal() {
         )
         .await
         .unwrap();
+        // The refusal applies from the second it was written, not from the one
+        // of the request.
+        let t = now();
         assert_eq!(
             code(f.approvals.approve(f.bob, id, None, t).await),
             ApprovalCode::Forbidden

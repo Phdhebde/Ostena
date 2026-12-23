@@ -526,6 +526,11 @@ fn serve(
             acceptor
                 .attach_dynamic_static_channel(Declared::new(ostena_rdp::rdpdr::CHANNEL).unwrap())
         );
+        assert!(
+            acceptor.attach_dynamic_static_channel(
+                Declared::new(ostena_rdp::channels::RDPSND).unwrap()
+            )
+        );
     }
     let mut buf = WriteBuf::new();
 
@@ -755,9 +760,12 @@ fn serve(
             stream.write_all(&ultimatum()).map_err(|e| err("fin", e))?;
         }
         Script::Drives => {
-            let rdpdr = ostena_rdp::channels::StaticChannels::from_set(&result.static_channels)
-                .id_of(ostena_rdp::rdpdr::CHANNEL);
+            let joined = ostena_rdp::channels::StaticChannels::from_set(&result.static_channels);
+            let rdpdr = joined.id_of(ostena_rdp::rdpdr::CHANNEL);
             seen.rdpdr_joined = rdpdr.is_some();
+            // Like Windows: silent on `rdpdr` without `rdpsnd` ([MS-RDPEFS]
+            // product behaviour note 1).
+            let rdpdr = rdpdr.filter(|_| joined.id_of(ostena_rdp::channels::RDPSND).is_some());
             match rdpdr {
                 Some(id) => drives(stream, seen, user, id)?,
                 None => wait_input(stream, seen)?,
@@ -1146,6 +1154,19 @@ fn cliprdr_next(
     id: u16,
     pending: &mut Vec<u8>,
 ) -> Result<Option<Vec<u8>>, String> {
+    channel_next(stream, seen, id, true, pending)
+}
+
+/// The next complete message of the client on channel `id`. Like Windows,
+/// the target reads nothing from a channel whose chunks do not carry
+/// `CHANNEL_FLAG_SHOW_PROTOCOL` as its endpoint expects (`shown`).
+fn channel_next(
+    stream: &mut Stream,
+    seen: &mut Seen,
+    id: u16,
+    shown: bool,
+    pending: &mut Vec<u8>,
+) -> Result<Option<Vec<u8>>, String> {
     loop {
         let frame = stream.read_frame().map_err(|e| err("cliprdr", e))?;
         if is_fast_path(&frame) {
@@ -1160,6 +1181,13 @@ fn cliprdr_next(
             continue;
         }
         let header: ChannelPduHeader = decode(&data.user_data[..8]).unwrap();
+        if header
+            .flags
+            .contains(ChannelControlFlags::FLAG_SHOW_PROTOCOL)
+            != shown
+        {
+            continue;
+        }
         pending.extend_from_slice(&data.user_data[8..]);
         if header.flags.contains(ChannelControlFlags::FLAG_LAST) {
             return Ok(Some(std::mem::take(pending)));
@@ -1335,7 +1363,7 @@ fn rdpdr_next(
     pending: &mut Vec<u8>,
 ) -> Result<(u16, Vec<u8>), String> {
     loop {
-        let Some(message) = cliprdr_next(stream, seen, id, pending)? else {
+        let Some(message) = channel_next(stream, seen, id, false, pending)? else {
             continue;
         };
         let (header, _) = ostena_rdp::rdpdr::header(&message).map_err(|e| e.to_string())?;

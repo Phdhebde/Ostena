@@ -844,6 +844,45 @@ fn post<B>(path: &str, body: B) -> Request<B> {
         .unwrap()
 }
 
+/// The sender of a refused file reads why, even while it still writes: a
+/// stream closed at once would only show it a broken connection.
+#[test]
+fn a_refused_file_still_being_sent_gets_its_answer() {
+    rt().block_on(async {
+        let session = Arc::new(limited().await.session);
+        for size in [(1 << 20) + 1, 8 << 20] {
+            // Far smaller than the file: the sender is still writing.
+            let (near, far) = tokio::io::duplex(4096);
+            let session = session.clone();
+            tokio::spawn(hyper::server::conn::http1::Builder::new().serve_connection(
+                TokioIo::new(far),
+                service_fn(move |request| {
+                    let session = session.clone();
+                    async move { Ok::<_, Infallible>(session.handle(request).await) }
+                }),
+            ));
+            // The answer travels slower than the end of the stream.
+            let (mut answers, writes) = tokio::io::split(near);
+            let (late, mut relay) = tokio::io::duplex(4096);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                while let Ok(n @ 1..) = answers.read(&mut buf).await {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    relay.write_all(&buf[..n]).await.unwrap();
+                }
+            });
+            let io = TokioIo::new(tokio::io::join(late, writes));
+            let (mut sender, connection) = hyper::client::conn::http1::handshake(io).await.unwrap();
+            tokio::spawn(connection);
+            let file = Full::new(Bytes::from(vec![0; size]));
+            let resp = sender.send_request(post("/count", file)).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+            let text = resp.into_body().collect().await.unwrap().to_bytes();
+            assert!(text.starts_with(b"WPX-E018 "), "{text:?}");
+        }
+    });
+}
+
 #[test]
 fn a_file_sent_stops_at_the_limit() {
     rt().block_on(async {

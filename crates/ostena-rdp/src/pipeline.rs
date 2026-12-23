@@ -15,7 +15,7 @@ use ostena_frame::{GraphicsAck, GraphicsKind};
 
 use ostena_common::secret::SecretString;
 
-use crate::channels::{DRDYNVC, StaticChannels, encode_static};
+use crate::channels::{DRDYNVC, StaticChannels, encode_clipboard, encode_static};
 use crate::cliprdr::{self, ClipOutput, Clipboard, ClipboardCounters};
 use crate::drdynvc::{Drdynvc, DvcEvent};
 use crate::egfx::{self, Egfx, EgfxCounters};
@@ -192,7 +192,7 @@ impl GraphicsPipeline {
         }
         out.to_target
             .iter()
-            .map(|pdu| encode_static(self.user, *id, pdu))
+            .map(|pdu| encode_clipboard(self.user, *id, pdu))
             .collect()
     }
 
@@ -240,7 +240,7 @@ impl GraphicsPipeline {
             let mut clip = ClipOutput::default();
             clipboard.process(&message, &mut clip)?;
             for pdu in clip.to_target {
-                out.to_target.push(encode_static(self.user, *id, &pdu)?);
+                out.to_target.push(encode_clipboard(self.user, *id, &pdu)?);
             }
             out.clipboard = clip.to_browser;
             return Ok(());

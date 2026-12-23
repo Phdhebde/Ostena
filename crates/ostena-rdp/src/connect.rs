@@ -29,7 +29,7 @@ use ostena_crypto::tls::target::{TargetTrust, target_client_config};
 use serde::Serialize;
 use tokio::net::TcpStream;
 
-use crate::channels::{DRDYNVC, Declared};
+use crate::channels::{DRDYNVC, Declared, RDPSND};
 use crate::credssp::{self, Authentication};
 use crate::error::RdpError;
 use crate::guard::{self, Confirmed};
@@ -363,7 +363,7 @@ struct Observed {
 
 /// Declares the static channels of a session: DRDYNVC, `cliprdr` only with
 /// a clipboard function, `rdpdr` only with the drive redirection of a
-/// native client (refused by default).
+/// native client (refused by default), with `rdpsnd` beside it.
 fn declare_channels(
     connector: &mut ClientConnector,
     params: &ConnectParams,
@@ -379,6 +379,8 @@ fn declare_channels(
     }
     if params.drives {
         names.push(crate::rdpdr::CHANNEL);
+        // Never served: what the target needs to open `rdpdr`.
+        names.push(RDPSND);
     }
     for name in names {
         if !connector.attach_dynamic_static_channel(Declared::new(name)?) {

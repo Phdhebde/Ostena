@@ -263,6 +263,8 @@ Quand le grant porte une limite (ADR-0004), le moteur la tient sur l'agent.
 
 **Téléchargements.** Compte une réponse `Content-Disposition: attachment`, ou sans type, ou d'un type que le navigateur enregistre plutôt que d'afficher (`application/octet-stream`, archives, PDF…). Les pièces d'une page (HTML, scripts, styles, JSON, images, polices, son, vidéo) ne comptent pas. L'agent demande à l'application de ne pas compresser (`Accept-Encoding: identity`) et refuse un fichier compressé, plusieurs parties (`multipart/byteranges`) et un morceau qui dépasse la limite. Sans taille annoncée, la réponse est coupée : le navigateur signale un téléchargement échoué, sans message.
 
+**Réponse lisible.** Le corps d'un envoi refusé d'emblée est encore lu, et jeté, pendant 10 s et 64 Mio au plus : fermé tout de suite, le flux donnerait à l'émetteur une connexion rompue au lieu de la raison du refus. Rien n'en part vers l'application.
+
 **Trace.** `web.request_denied` et une ligne `denied` avec `WPX-E018` dans le journal `web-jsonl-v1` de la session.
 
 **Ce que la limite ne voit pas** : un fichier que l'application découpe elle-même en plusieurs requêtes ordinaires, envoie par WebSocket, ou affiche comme une page. Comme `upload` et `download`, c'est un garde-fou, pas une frontière. Aucune empreinte des fichiers web n'est calculée.
