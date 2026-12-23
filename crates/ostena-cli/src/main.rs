@@ -47,7 +47,6 @@ mod web_ssh;
 #[cfg(feature = "vnc")]
 mod web_vnc;
 
-use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -703,7 +702,7 @@ struct RightGrant {
     /// limit by default. Goes with a function that transfers files; `rsync`
     /// is refused under a limit.
     #[arg(long, value_name = "MIB")]
-    max_file_mib: Option<NonZeroU16>,
+    max_file_mib: Option<std::num::NonZeroU16>,
 }
 
 #[cfg(target_os = "linux")]
@@ -783,7 +782,7 @@ struct RuleCreate {
     /// limit by default. Goes with a function that transfers files; `rsync`
     /// is refused under a limit.
     #[arg(long, value_name = "MIB", conflicts_with_all = ["deny", "deny_function"])]
-    max_file_mib: Option<NonZeroU16>,
+    max_file_mib: Option<std::num::NonZeroU16>,
     /// Window of an allowing rule (`ostena core schedule`): outside it,
     /// the rule does not apply, and a session ends with it (ADR-0031).
     #[arg(long, conflicts_with_all = ["deny", "deny_function"])]
