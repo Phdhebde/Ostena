@@ -72,8 +72,8 @@ Demandée par le mainteneur du projet le 2026-12-23, avant le jalon M4.
 
 | PR | Branche | Exigence | Contenu | État |
 |----|---------|----------|---------|------|
-| 16 | `m3/transfer-size-limit` | F-05 | Taille maximale par fichier d'un droit ou d'une règle, signée dans le grant et tenue par l'agent (SFTP, `scp`, web, lecteurs RDP) ; migration 32. | #201 |
-| 17 | `m3/desktop-functions` | F-05 | Presse-papiers et lecteurs accordables en RDP et VNC ; migration 33 ; joués contre Windows Server 2022. | #203 |
+| 16 | `m3/transfer-size-limit` | F-05 | Taille maximale par fichier d'un droit ou d'une règle, signée dans le grant et tenue par l'agent (SFTP, `scp`, web, lecteurs RDP) ; migration 32. | fait (#201) |
+| 17 | `m3/desktop-functions` | F-05 | Presse-papiers et lecteurs accordables en RDP et VNC ; migration 33 ; droits et grant faits (#203) ; rien ne passe contre un vrai Windows, à corriger. | en cours |
 | 18 | — | F-09 | Empreinte SHA-256 des fichiers SFTP et `scp` dans les transcripts. | fait (#200) |
 | 19 | — | F-14 | Export SIEM au format CEF, prouvé par `verify-siem`. | fait (#198) |
 | 20 | — | NF-03 | Connexion automatique aux consoles dont le formulaire porte un champ caché changeant (OPNsense). | fait (#197) |
