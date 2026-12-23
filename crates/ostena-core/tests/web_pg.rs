@@ -1647,7 +1647,9 @@ fn two_people_approve_through_the_portal() {
 
         // The second approval needs a recent authentication too.
         let authenticated = async |ago: u64| {
-            sqlx::query("UPDATE web_session SET authenticated_at = $1 WHERE cookie_sha256 = $2")
+            // The activity never precedes the authentication: the clock may
+            // have passed to the next second since the last request.
+            sqlx::query("UPDATE web_session SET authenticated_at = $1, last_activity_at = GREATEST(last_activity_at, $1) WHERE cookie_sha256 = $2")
                 .bind(i64::try_from(now() - ago).unwrap())
                 .bind(digest_of(&paul))
                 .execute(&f.pool)
