@@ -87,6 +87,7 @@ fn snapshot(rng: &mut Rng) -> Snapshot {
     let allow = |functions: Functions| Effect::Allow {
         functions,
         max_session_secs: 3_600,
+        max_file_mib: None,
     };
     let mut rules = Vec::new();
     for i in 0..RULES {
@@ -239,6 +240,7 @@ fn main() {
                 Protocol::Rdp
             },
             wanted: Functions::NONE,
+            wanted_file_mib: 0,
             now: NOW + rng.below(7 * 86_400),
         })
         .collect();

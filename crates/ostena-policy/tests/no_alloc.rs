@@ -36,6 +36,7 @@ fn decision_does_not_allocate() {
                 _ => Effect::Allow {
                     functions: Functions::TRANSFER.with(Function::PortForwarding),
                     max_session_secs: 3_600,
+                    max_file_mib: None,
                 },
             },
             valid_from: 0,
@@ -86,6 +87,7 @@ fn decision_does_not_allocate() {
             account: AccountId(i % 12),
             protocol: Protocol::ALL[(i % 4) as usize],
             wanted: Functions::TRANSFER,
+            wanted_file_mib: 0,
             now: 400_000 + u64::try_from(i).unwrap() * 7_919,
         })
         .collect();

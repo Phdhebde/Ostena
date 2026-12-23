@@ -39,6 +39,7 @@ fn allow(id: u128, subject: Subject, target: Target, functions: Functions) -> Ru
         effect: Effect::Allow {
             functions,
             max_session_secs: 3_600,
+            max_file_mib: None,
         },
         valid_from: NOW - DAY,
         valid_until: NOW + 30 * DAY,
@@ -75,6 +76,7 @@ fn request(user: UserId, account: AccountId) -> Request {
         account,
         protocol: Protocol::Ssh,
         wanted: Functions::NONE,
+        wanted_file_mib: 0,
         now: NOW,
     }
 }
@@ -362,6 +364,7 @@ fn invalid_policies_are_refused_whole() {
         r.effect = Effect::Allow {
             functions: Functions::NONE,
             max_session_secs: secs,
+            max_file_mib: None,
         };
         assert_eq!(compile(r), PolicyError::SessionLength(RuleId(2)));
     }

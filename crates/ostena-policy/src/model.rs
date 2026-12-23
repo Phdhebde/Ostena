@@ -2,6 +2,7 @@
 //! authorization rules of one policy version (ADR-0022).
 
 use std::fmt;
+use std::num::NonZeroU16;
 
 macro_rules! id {
     ($($(#[$doc:meta])* $name:ident,)+) => {$(
@@ -344,6 +345,8 @@ pub enum Effect {
         functions: Functions,
         /// Longest session, seconds.
         max_session_secs: u32,
+        /// Largest file transferred, MiB, each way; `None`: no limit.
+        max_file_mib: Option<NonZeroU16>,
     },
     /// Refuses the access, whatever the allowing rules.
     Deny,

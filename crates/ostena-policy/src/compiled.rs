@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::num::NonZeroU16;
 
 use jiff::tz::TimeZone;
 
@@ -467,7 +468,7 @@ impl CompiledPolicy {
     fn candidate<'a>(
         &self,
         rule: &'a CompiledRule,
-        (functions, max_session_secs): (Functions, u32),
+        (functions, max_session_secs, max_file_mib): (Functions, u32, Option<NonZeroU16>),
         account: u32,
         request: &Request,
     ) -> Option<Candidate<'a>> {
@@ -479,6 +480,7 @@ impl CompiledPolicy {
             rule,
             functions: functions.for_protocol(request.protocol),
             max_session_secs,
+            max_file_mib,
             until: window_until.unwrap_or(rule.valid_until),
             window_until,
         })
@@ -533,8 +535,9 @@ impl CompiledPolicy {
 
     /// Decides `request`. Refused by default; a valid refusing rule wins
     /// over any allowing rule. Among the allowing rules, the one that has
-    /// every function wanted (for the protocol) comes first, then the one
-    /// that ends last, then the longest session, then the smallest
+    /// every function wanted (for the protocol) comes first, then files as
+    /// large as wanted, then the one that ends last, then the longest
+    /// session, then the smallest limit on the files, then the smallest
     /// identifier: the functions of several rules never add up. The
     /// refused functions are then taken away. Does not allocate.
     pub fn decide(&self, request: &Request) -> Decision {
@@ -569,39 +572,32 @@ impl CompiledPolicy {
             {
                 continue;
             }
-            let applies = match rule.subject {
-                CompiledSubject::User(u) => u == user,
-                CompiledSubject::Group(g) => groups.binary_search(&g).is_ok(),
-            };
-            if !applies {
+            if !names(rule.subject, user, groups) {
                 continue;
             }
             match rule.effect {
-                Effect::Deny => {
-                    if deny.is_none_or(|d| rule.id < d) {
-                        deny = Some(rule.id);
-                    }
-                }
+                Effect::Deny => lowest(&mut deny, rule.id),
                 Effect::DenyFunctions(functions) => {
                     taken = taken.union(functions);
-                    if restricted_by.is_none_or(|r| rule.id < r) {
-                        restricted_by = Some(rule.id);
-                    }
+                    lowest(&mut restricted_by, rule.id);
                 }
                 Effect::Allow {
                     functions,
                     max_session_secs,
-                } => match self.candidate(rule, (functions, max_session_secs), account, request) {
+                    max_file_mib,
+                } => match self.candidate(
+                    rule,
+                    (functions, max_session_secs, max_file_mib),
+                    account,
+                    request,
+                ) {
                     Some(candidate) => {
-                        if best.is_none_or(|b| better(&candidate, &b, wanted)) {
+                        let mib = request.wanted_file_mib;
+                        if best.is_none_or(|b| better(&candidate, &b, wanted, mib)) {
                             best = Some(candidate);
                         }
                     }
-                    None => {
-                        if closed.is_none_or(|c| rule.id < c) {
-                            closed = Some(rule.id);
-                        }
-                    }
+                    None => lowest(&mut closed, rule.id),
                 },
             }
         }
@@ -613,6 +609,7 @@ impl CompiledPolicy {
             rule,
             functions,
             max_session_secs,
+            max_file_mib,
             until,
             window_until,
         }) = best
@@ -637,6 +634,8 @@ impl CompiledPolicy {
             },
             max_session_secs: u32::try_from(remaining)
                 .map_or(max_session_secs, |r| r.min(max_session_secs)),
+            max_file_mib: max_file_mib
+                .filter(|_| !granted.intersection(Functions::TRANSFER).is_empty()),
             valid_until: rule.valid_until,
             window_until,
         })
@@ -703,6 +702,7 @@ impl CompiledPolicy {
                     account: id,
                     protocol,
                     wanted: Functions::NONE,
+                    wanted_file_mib: 0,
                     now,
                 };
                 match self.decide(&request) {
@@ -809,6 +809,7 @@ struct Candidate<'a> {
     /// Its functions, for the protocol.
     functions: Functions,
     max_session_secs: u32,
+    max_file_mib: Option<NonZeroU16>,
     /// When it stops allowing: the end of its window open now, else the
     /// end of its validity.
     until: u64,
@@ -816,15 +817,45 @@ struct Candidate<'a> {
     window_until: Option<u64>,
 }
 
+/// Keeps in `kept` the smallest identifier seen.
+fn lowest(kept: &mut Option<RuleId>, id: RuleId) {
+    if kept.is_none_or(|k| id < k) {
+        *kept = Some(id);
+    }
+}
+
+/// Whether `subject` is `user` or one of their `groups`, sorted.
+fn names(subject: CompiledSubject, user: u32, groups: &[u32]) -> bool {
+    match subject {
+        CompiledSubject::User(u) => u == user,
+        CompiledSubject::Group(g) => groups.binary_search(&g).is_ok(),
+    }
+}
+
+/// The largest file `limit` lets through, in MiB, as a number that orders
+/// the limits: no limit is above every limit.
+pub fn file_reach(limit: Option<NonZeroU16>) -> u32 {
+    limit.map_or(1 << 16, |m| m.get().into())
+}
+
 /// Whether `candidate` beats the current best allowing rule: every
-/// function wanted, then the latest end (of the window open now, or of the
-/// validity), then the longest session, then the smallest identifier.
-fn better(candidate: &Candidate<'_>, best: &Candidate<'_>, wanted: Functions) -> bool {
+/// function wanted, then files as large as wanted, then the latest end (of
+/// the window open now, or of the validity), then the longest session, then
+/// the smallest limit on the files transferred, then the smallest
+/// identifier.
+fn better(
+    candidate: &Candidate<'_>,
+    best: &Candidate<'_>,
+    wanted: Functions,
+    wanted_file_mib: u32,
+) -> bool {
     let key = |c: &Candidate<'_>| {
         (
             c.functions.contains(wanted),
+            file_reach(c.max_file_mib) >= wanted_file_mib,
             c.until,
             c.max_session_secs,
+            std::cmp::Reverse(file_reach(c.max_file_mib)),
             std::cmp::Reverse(c.rule.id),
         )
     };
