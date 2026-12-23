@@ -241,7 +241,8 @@ impl BrowserDriver for Lifeline {
 }
 
 /// The echo application of the agent on a request stream: the method,
-/// the path, the host and whether a `Cookie` header arrived.
+/// the path, the host and whether a `Cookie` header arrived. `/ui/cut` is
+/// a file the agent stops at the limit of the right (ADR-0030).
 fn serve_requests(channel: Channel) {
     tokio::spawn(async move {
         let (io, _copies) = ostena_tunnel::pipe::duplex(channel, 64 * 1024);
@@ -257,7 +258,13 @@ fn serve_requests(channel: Channel) {
                         .unwrap_or("-"),
                     req.headers().contains_key("cookie"),
                 );
-                Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(text))))
+                let cut = req.uri().path() == "/ui/cut";
+                let body = Full::new(Bytes::from(text)).map_err(std::io::Error::other);
+                Ok::<_, Infallible>(Response::new(if cut {
+                    Cut(None).boxed_unsync()
+                } else {
+                    body.boxed_unsync()
+                }))
             });
         let _ = hyper::server::conn::http1::Builder::new()
             .serve_connection(TokioIo::new(io), service)
@@ -265,8 +272,30 @@ fn serve_requests(channel: Channel) {
     });
 }
 
+/// A body of unknown size that fails after its first bytes, once they are
+/// gone.
+struct Cut(Option<std::pin::Pin<Box<tokio::time::Sleep>>>);
+
+impl hyper::body::Body for Cut {
+    type Data = Bytes;
+    type Error = std::io::Error;
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, std::io::Error>>> {
+        if let Some(sleep) = self.0.as_mut() {
+            std::task::ready!(sleep.as_mut().poll(cx));
+            return std::task::Poll::Ready(Some(Err(std::io::Error::other("limit"))));
+        }
+        self.0 = Some(Box::pin(tokio::time::sleep(Duration::from_millis(100))));
+        std::task::Poll::Ready(Some(Ok(hyper::body::Frame::data(Bytes::from_static(
+            b"start",
+        )))))
+    }
+}
+
 /// One request to the web listener with `sni` as server name: status,
-/// headers and body.
+/// headers and body, `(cut)` for a body that does not end.
 async fn fetch(
     addr: SocketAddr,
     root: &tls::TrustAnchor,
@@ -301,8 +330,11 @@ async fn fetch(
         .unwrap();
     let status = response.status();
     let headers = response.headers().clone();
-    let body = response.into_body().collect().await.unwrap().to_bytes();
-    (status, headers, String::from_utf8_lossy(&body).into_owned())
+    let body = match response.into_body().collect().await {
+        Ok(body) => String::from_utf8_lossy(&body.to_bytes()).into_owned(),
+        Err(_) => "(cut)".to_owned(),
+    };
+    (status, headers, body)
 }
 
 async fn audit_count(pool: &sqlx::PgPool, kind: &str) -> i64 {
@@ -377,6 +409,7 @@ fn web_application_end_to_end() {
                 path: "/ui/login".into(),
                 username_field: "user".into(),
                 password_field: "password".into(),
+                hidden_fields: true,
             },
         })
         .unwrap();
@@ -411,6 +444,7 @@ fn web_application_end_to_end() {
                 effect: RuleEffect::Allow {
                     functions: Functions::parse(&["write", "download"]).unwrap(),
                     max_session_secs: 1800,
+                    max_file_mib: None,
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
@@ -548,6 +582,9 @@ fn web_application_end_to_end() {
         let (status, _, body) = fetch(addr, &root, host, host, "/ui/index", Some(&both)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body, format!("GET /ui/index host={host} cookie=false"));
+        // A file cut by the agent reaches the browser cut, never whole.
+        let (_, _, body) = fetch(addr, &root, host, host, "/ui/cut", Some(&both)).await;
+        assert_eq!(body, "(cut)");
         // Another cookie value opens nothing.
         let (status, _, _) = fetch(
             addr,

@@ -2,7 +2,8 @@
 //! OpenSSH tools (ADR-0010): `scp` (legacy protocol and SFTP mode), `sftp`
 //! and `rsync` reach a target running the real `sftp-server`, `scp` and
 //! `rsync`, only under the transfer function of the right; the file names
-//! are noted in the transcript, never the contents. `ssh -W` (as `-L` and
+//! are noted in the transcript with their size and SHA-256, never the
+//! contents. `ssh -W` (as `-L` and
 //! `ProxyJump` do) is relayed only under the port forwarding function.
 //! Unix only: the test target runs processes.
 
@@ -205,11 +206,12 @@ impl Bench {
 
     /// The `function` of each `ssh.request_refused` event, after waiting
     /// for `count` of them.
-    fn refused(&self, count: usize) -> Vec<String> {
+    fn refused(&self, count: usize, code: &str) -> Vec<String> {
         for _ in 0..200 {
             let events = events_on(self.agent.addr, "ssh.request_refused");
             if events.len() >= count {
-                assert!(events.iter().all(|e| e.code == "SSH-E022"));
+                let codes: Vec<_> = events.iter().map(|e| e.code.as_str()).collect();
+                assert!(codes.iter().all(|c| *c == code), "{codes:?}");
                 return events
                     .iter()
                     .map(|e| format!("{} {}", e.field("function"), e.field("detail")))
@@ -223,6 +225,39 @@ impl Bench {
 
 fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// The SHA-256 of `content` in hexadecimal.
+fn hex(content: &[u8]) -> String {
+    use std::fmt::Write as _;
+    ostena_crypto::sha256::digest(content)
+        .iter()
+        .fold(String::new(), |mut s, b| {
+            write!(s, "{b:02x}").unwrap();
+            s
+        })
+}
+
+/// Whether `notes` has the digest of `content`, for a path ending with
+/// `path`, after `label`.
+fn has_digest(notes: &[(NoteKind, String)], label: &str, content: &[u8], path: &str) -> bool {
+    let start = format!("{label} bytes={} sha256={}\0", content.len(), hex(content));
+    notes
+        .iter()
+        .any(|(k, t)| *k == NoteKind::Digest && t.starts_with(&start) && t.ends_with(path))
+}
+
+/// Bytes that no compression nor repetition hides, `n` of them.
+fn noise(n: usize) -> Vec<u8> {
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()[0]
+        })
+        .collect()
 }
 
 /// A content that no note may carry.
@@ -256,7 +291,7 @@ fn transfers_without_the_transfer_function_are_refused() {
         assert!(!out.status.success());
         expected.push("transfer rsync");
     }
-    let mut refused = b.refused(expected.len());
+    let mut refused = b.refused(expected.len(), "SSH-E022");
     refused.sort();
     expected.sort_unstable();
     assert_eq!(refused, expected);
@@ -313,9 +348,22 @@ fn scp_both_protocols_and_directions_are_relayed_and_noted() {
         assert!(!output.windows(CONTENT.len()).any(|w| w == CONTENT));
         all.extend(notes);
     }
+    for (label, path) in [
+        ("upload complete", "a.txt"),
+        ("download complete", "r.txt"),
+        ("upload complete", "up-sftp.txt"),
+    ] {
+        assert!(has_digest(&all, label, CONTENT, path), "{path} in {all:?}");
+    }
+    assert_eq!(
+        all.iter().filter(|(k, _)| *k == NoteKind::Digest).count(),
+        4
+    );
     for (kind, path) in [
         (NoteKind::Transfer, "scp"),
         (NoteKind::Transfer, "sftp"),
+        // The legacy protocol names the local file.
+        (NoteKind::Write, "a.txt"),
         (NoteKind::Write, "up-sftp.txt"),
         (NoteKind::Read, "r.txt"),
     ] {
@@ -386,6 +434,112 @@ fn sftp_operations_are_noted_with_their_file_names() {
     );
 }
 
+/// Large files and trees, whose requests are in flight together: the
+/// digests noted are those of the files on the disk; a transfer taken up
+/// again says it is partial.
+#[test]
+fn digests_are_those_of_the_files_on_both_sides() {
+    let (Some(scp), Some(sftp)) = (tool("scp"), tool("sftp")) else {
+        return;
+    };
+    let Some((_runtime, b)) = bench("transfer-digests", TRANSFER) else {
+        return;
+    };
+    let big = noise(5 * 1024 * 1024 + 123);
+    let tree = b.local.join("tree").join("sub dir");
+    std::fs::create_dir_all(&tree).unwrap();
+    std::fs::write(tree.join("big.bin"), &big).unwrap();
+    std::fs::write(b.local.join("tree").join("empty"), b"").unwrap();
+    // An existing longer file, as scp finds it: cut to the new size.
+    std::fs::write(b.remote.join("big.bin"), noise(6 * 1024 * 1024)).unwrap();
+    let up = "tree/sub dir/big.bin";
+    for args in [
+        &["-r", "tree", "127.0.0.1:tree-sftp"][..],
+        &["-O", "-r", "tree", "127.0.0.1:tree-scp"],
+        &[up, "127.0.0.1:big.bin"],
+        &["-r", "127.0.0.1:tree-sftp", "back-sftp"],
+        &["-O", "-r", "127.0.0.1:tree-scp", "back-scp"],
+    ] {
+        let out = b.run(&scp, "-P", args);
+        assert!(out.status.success(), "{args:?} {}", stderr(&out));
+    }
+    assert_eq!(std::fs::read(b.remote.join("big.bin")).unwrap(), big);
+    let back = b.local.join("back-scp").join("sub dir").join("big.bin");
+    assert_eq!(std::fs::read(back).unwrap(), big);
+    let closed = b.closed(5);
+    let notes: Vec<_> = closed.iter().map(|s| b.notes(s)).collect();
+    let count = |label, content: &[u8], path| {
+        notes
+            .iter()
+            .filter(|n| has_digest(n, label, content, path))
+            .count()
+    };
+    assert_eq!(count("upload complete", &big, "big.bin"), 3, "{notes:?}");
+    assert_eq!(count("download complete", &big, "big.bin"), 2, "{notes:?}");
+    assert_eq!(count("upload complete", b"", "/empty"), 2, "{notes:?}");
+    assert_eq!(count("download complete", b"", "/empty"), 2, "{notes:?}");
+    // In the journal too, as for the redirected drives.
+    let journal = common::events_with("ssh.transfer_file", "sha256", &hex(&big));
+    assert_eq!(journal.len(), 5);
+    assert!(journal.iter().all(|e| {
+        e.field("state") == "complete"
+            && e.field("bytes") == big.len().to_string()
+            && e.field("path").ends_with("big.bin")
+    }));
+
+    // Taken up again: only the end passes.
+    std::fs::write(b.remote.join("again.bin"), &big[..1_000_000]).unwrap();
+    let batch = b.local.join("batch");
+    std::fs::write(&batch, format!("reput \"{up}\" again.bin\n")).unwrap();
+    let out = b.run(&sftp, "-P", &["-b", batch.to_str().unwrap(), "127.0.0.1"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(std::fs::read(b.remote.join("again.bin")).unwrap(), big);
+    let last = b.closed(6);
+    let new = last
+        .iter()
+        .find(|s| !closed.iter().any(|c| c.session_id == s.session_id))
+        .unwrap();
+    let notes = b.notes(new);
+    let expected = format!(
+        // `sftp` opens it to append.
+        "upload partial bytes={} reason=append\0",
+        big.len() - 1_000_000
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|(k, t)| *k == NoteKind::Digest && t.starts_with(&expected)),
+        "{notes:?}"
+    );
+}
+
+/// The throughput of `sftp` through the agent, both ways: a measure, to run
+/// in release (`cargo test --release -p ostena-ssh --test transfers --
+/// --ignored --nocapture throughput`).
+#[test]
+#[ignore = "measure"]
+fn sftp_throughput() {
+    const MIB: usize = 512;
+    let Some(sftp) = tool("sftp") else {
+        return;
+    };
+    let Some((_runtime, b)) = bench("transfer-throughput", TRANSFER) else {
+        return;
+    };
+    std::fs::write(b.local.join("a.bin"), noise(MIB * 1024 * 1024)).unwrap();
+    let batch = b.local.join("batch");
+    for _ in 0..3 {
+        for line in ["put a.bin b.bin\n", "get b.bin c.bin\n"] {
+            std::fs::write(&batch, line).unwrap();
+            let start = std::time::Instant::now();
+            let out = b.run(&sftp, "-P", &["-b", batch.to_str().unwrap(), "127.0.0.1"]);
+            assert!(out.status.success(), "{}", stderr(&out));
+            let rate = f64::from(u32::try_from(MIB).unwrap()) / start.elapsed().as_secs_f64();
+            eprintln!("{} {rate:.0} Mio/s", &line[..3]);
+        }
+    }
+}
+
 #[test]
 fn rsync_is_relayed_with_its_command_recorded() {
     let Some(rsync) = tool("rsync") else {
@@ -417,7 +571,13 @@ fn rsync_is_relayed_with_its_command_recorded() {
         );
         assert_eq!(
             b.notes(&session),
-            vec![(NoteKind::Transfer, "rsync".to_owned())]
+            vec![
+                (NoteKind::Transfer, "rsync".to_owned()),
+                (
+                    NoteKind::Digest,
+                    "unavailable reason=protocol-not-read".to_owned()
+                ),
+            ]
         );
         assert!(
             !b.output(&session)
@@ -487,7 +647,7 @@ fn stdio_forwarding_is_relayed_under_the_port_forwarding_function() {
     let ssh = openssh("ssh").unwrap();
     let out = b.run(&ssh, "-p", &["-s", "127.0.0.1", "sftp"]);
     assert!(!out.status.success());
-    assert_eq!(b.refused(1), vec!["transfer sftp"]);
+    assert_eq!(b.refused(1, "SSH-E022"), vec!["transfer sftp"]);
 }
 
 #[test]
@@ -499,7 +659,7 @@ fn stdio_forwarding_without_the_function_is_refused() {
     let out = stdio_forward(&b, port, b"bonjour\n");
     assert_eq!(out.stdout, b"");
     assert_eq!(
-        b.refused(1),
+        b.refused(1, "SSH-E022"),
         vec![format!("port-forwarding 127.0.0.1:{port}")]
     );
     assert!(events_on(b.agent.addr, "ssh.forward_opened").is_empty());
@@ -735,4 +895,169 @@ fn x11_forwarding_is_relayed_under_its_function() {
         ]),
         "{forwards:?}"
     );
+}
+
+/// The largest file of the tests below: over several SFTP messages.
+const LIMIT: usize = 300_000;
+
+fn limited(name: &str) -> Option<(tokio::runtime::Runtime, Bench)> {
+    let (runtime, b) = bench(name, TRANSFER)?;
+    *b.agent.authorizer.max_file_bytes.lock().unwrap() = Some(LIMIT as u64);
+    std::fs::write(b.local.join("fits"), noise(LIMIT)).unwrap();
+    std::fs::write(b.local.join("big"), noise(LIMIT * 4)).unwrap();
+    std::fs::write(b.remote.join("fits"), noise(LIMIT)).unwrap();
+    std::fs::write(b.remote.join("big"), noise(LIMIT * 4)).unwrap();
+    Some((runtime, b))
+}
+
+/// The start of the big file, and no more than the limit of it.
+fn is_cut(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|c| c.len() <= LIMIT && noise(LIMIT * 4).starts_with(&c))
+}
+
+#[test]
+fn sftp_stops_each_file_at_the_limit_and_goes_on() {
+    let Some(sftp) = tool("sftp") else { return };
+    let Some((_runtime, b)) = limited("limit-sftp") else {
+        return;
+    };
+    let run = |lines: &str| {
+        let batch = b.local.join("batch");
+        std::fs::write(&batch, lines).unwrap();
+        b.run(&sftp, "-P", &["-b", batch.to_str().unwrap(), "127.0.0.1"])
+    };
+    // `-` : the batch goes on after an error.
+    let out = run("-put big up-big\nput fits up-fits\n-get big down-big\nget fits down-fits\n");
+    let said = stderr(&out);
+    assert!(out.status.success(), "{said}");
+    assert_eq!(
+        std::fs::read(b.remote.join("up-fits")).unwrap(),
+        noise(LIMIT)
+    );
+    assert_eq!(
+        std::fs::read(b.local.join("down-fits")).unwrap(),
+        noise(LIMIT)
+    );
+    assert!(is_cut(&b.remote.join("up-big")));
+    assert!(is_cut(&b.local.join("down-big")));
+    // The client says it failed, and the agent why.
+    assert!(
+        said.contains("up-big") && said.contains("taille maximale"),
+        "{said}"
+    );
+
+    let session = &b.closed(1)[0];
+    let notes = b.notes(session);
+    let refused: Vec<&str> = notes
+        .iter()
+        .filter(|(k, _)| *k == NoteKind::Refused)
+        .map(|(_, t)| t.as_str())
+        .collect();
+    assert_eq!(refused.len(), 2, "{refused:?}");
+    assert!(refused[0].starts_with("max-file-size upload ") && refused[0].ends_with("up-big"));
+    assert!(refused[1].starts_with("max-file-size download ") && refused[1].ends_with("/big"));
+    assert!(has_digest(
+        &notes,
+        "upload complete",
+        &noise(LIMIT),
+        "up-fits"
+    ));
+    assert!(notes.iter().any(|(k, t)| *k == NoteKind::Digest
+        && t.starts_with("upload partial")
+        && t.contains("reason=size-limit")));
+    let events = common::events_with("ssh.transfer_refused", "code", "SSH-E024");
+    let here = |e: &&common::Event| e.field("path").contains("limit-sftp");
+    assert_eq!(events.iter().filter(here).count(), 2);
+
+    // Resuming the cut file, adding to it: nothing more reaches it.
+    let before = std::fs::read(b.remote.join("up-big")).unwrap();
+    for line in ["reput big up-big\n", "put -a big up-big\n"] {
+        assert!(!run(line).status.success(), "{line}");
+        assert_eq!(std::fs::read(b.remote.join("up-big")).unwrap(), before);
+    }
+    // Nor to the local copy.
+    assert!(!run("reget big down-big\n").status.success());
+    assert!(is_cut(&b.local.join("down-big")));
+    // Through a link and after a rename.
+    let out = run("symlink up-fits link\nrename up-fits moved\n-put big link\n-get big again\n");
+    assert!(out.status.success(), "{}", stderr(&out));
+    for file in std::fs::read_dir(&b.remote).unwrap() {
+        let file = file.unwrap();
+        let name = file.file_name();
+        let size = std::fs::metadata(file.path()).map_or(0, |m| m.len());
+        assert!(name == "big" || size <= LIMIT as u64, "{name:?} : {size}");
+    }
+}
+
+#[test]
+fn scp_stops_each_file_at_the_limit_and_goes_on() {
+    let Some(scp) = tool("scp") else { return };
+    let Some((_runtime, b)) = limited("limit-scp") else {
+        return;
+    };
+    // Legacy protocol: a large file is not even announced, the next goes on.
+    std::fs::create_dir(b.remote.join("d")).unwrap();
+    std::fs::create_dir(b.local.join("d")).unwrap();
+    for options in [&["-O"][..], &["-O", "-p"], &[]] {
+        let up = [options, &["big", "fits", "127.0.0.1:d"]].concat();
+        let out = b.run(&scp, "-P", &up);
+        assert!(!out.status.success());
+        let said = stderr(&out);
+        assert!(
+            said.contains("big") && said.contains("taille maximale"),
+            "{said}"
+        );
+        let down = [options, &["127.0.0.1:big", "127.0.0.1:fits", "d"]].concat();
+        let out = b.run(&scp, "-P", &down);
+        assert!(!out.status.success());
+        let said = stderr(&out);
+        assert!(
+            said.contains("big") && said.contains("taille maximale"),
+            "{said}"
+        );
+        for side in [&b.remote, &b.local] {
+            let big = side.join("d/big");
+            if options.is_empty() {
+                assert!(is_cut(&big));
+            } else {
+                assert!(!big.exists(), "{options:?}");
+            }
+            let _ = std::fs::remove_file(big);
+            // The SFTP mode of scp stops at its first error when it uploads.
+            if !options.is_empty() {
+                assert_eq!(std::fs::read(side.join("d/fits")).unwrap(), noise(LIMIT));
+            }
+            let _ = std::fs::remove_file(side.join("d/fits"));
+        }
+    }
+}
+
+#[test]
+fn what_cannot_be_measured_is_refused_under_a_limit() {
+    let (Some(rsync), Some(ssh)) = (tool("rsync"), openssh("ssh")) else {
+        return;
+    };
+    let Some((_runtime, b)) = limited("limit-rsync") else {
+        return;
+    };
+    let out = Command::new(rsync)
+        .args(["-e", &b.rsync_shell(), "fits", "127.0.0.1:r"])
+        .current_dir(&b.local)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = stderr(&out);
+    assert!(
+        said.contains("rsync refusé : le droit limite la taille"),
+        "{said}"
+    );
+    // A transfer tool the agent cannot follow, inside a shell.
+    let out = b.run(&ssh, "-p", &["127.0.0.1", "sh -c 'scp -f big'"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"");
+    assert_eq!(b.refused(2, "SSH-E024"), ["transfer rsync", "transfer scp"]);
+    assert!(!b.remote.join("r").exists());
+    // Ordinary commands stay.
+    let out = b.run(&ssh, "-p", &["127.0.0.1", "echo bonjour"]);
+    assert_eq!(out.stdout, b"bonjour\n");
 }

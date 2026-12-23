@@ -65,6 +65,7 @@ fn write_seed_corpus() {
         protocol: Protocol::Ssh,
         rights: Rights::CLIPBOARD_TO_TARGET,
         max_session_secs: 3600,
+        max_file_mib: None,
         binding: Binding::of([3; 16], "root"),
     };
     let signed = issuer.issue(&claims, 1_800_000_000 - 10).expect("issued");

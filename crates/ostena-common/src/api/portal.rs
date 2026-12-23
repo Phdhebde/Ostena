@@ -871,8 +871,18 @@ pub enum WebAuth {
         username_field: String,
         /// The field of the secret.
         password_field: String,
+        /// The login page is read first, and its hidden fields (name and
+        /// value drawn at every display: anti-forgery token) and its submit
+        /// button are sent with the form (ADR-0030, amendment of
+        /// 2026-12-23). The page and the destination are both `path`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hidden_fields: bool,
     },
 }
+
+/// Written before the path in the stored parameters of a form whose page is
+/// read ([`WebAuth::params`]). A path starts with `/`: no confusion.
+const HIDDEN_FIELDS: &str = "hidden-fields:";
 
 impl Default for WebAuth {
     fn default() -> Self {
@@ -894,6 +904,18 @@ impl WebAuth {
         }
     }
 
+    /// The name in the audit chain: [`Self::kind`], or `form_hidden_fields`
+    /// for a form whose page is read.
+    pub const fn audit_name(&self) -> &'static str {
+        match self {
+            Self::Form {
+                hidden_fields: true,
+                ..
+            } => "form_hidden_fields",
+            other => other.kind(),
+        }
+    }
+
     /// The parameters stored with the kind, in order.
     pub fn params(&self) -> Vec<String> {
         match self {
@@ -903,7 +925,12 @@ impl WebAuth {
                 path,
                 username_field,
                 password_field,
-            } => vec![path.clone(), username_field.clone(), password_field.clone()],
+                hidden_fields,
+            } => vec![
+                format!("{}{path}", if *hidden_fields { HIDDEN_FIELDS } else { "" }),
+                username_field.clone(),
+                password_field.clone(),
+            ],
         }
     }
 
@@ -916,11 +943,15 @@ impl WebAuth {
                 name: name.clone(),
                 prefix: prefix.clone(),
             }),
-            ("form", [path, user, password]) => Some(Self::Form {
-                path: path.clone(),
-                username_field: user.clone(),
-                password_field: password.clone(),
-            }),
+            ("form", [path, user, password]) => {
+                let read = path.strip_prefix(HIDDEN_FIELDS);
+                Some(Self::Form {
+                    path: read.unwrap_or(path).to_owned(),
+                    username_field: user.clone(),
+                    password_field: password.clone(),
+                    hidden_fields: read.is_some(),
+                })
+            }
             _ => None,
         }
     }
@@ -961,6 +992,7 @@ impl WebAuth {
                 path,
                 username_field,
                 password_field,
+                hidden_fields: _,
             } => {
                 if !path.starts_with('/')
                     || path.len() > 256
@@ -1500,6 +1532,7 @@ mod tests {
                     path: "login".into(),
                     username_field: "u".into(),
                     password_field: "p".into(),
+                    hidden_fields: false,
                 },
                 ..ok.clone()
             },
@@ -1508,6 +1541,7 @@ mod tests {
                     path: "/login".into(),
                     username_field: "u".into(),
                     password_field: "u".into(),
+                    hidden_fields: false,
                 },
                 ..ok.clone()
             },
@@ -1530,6 +1564,13 @@ mod tests {
                 path: "/login".into(),
                 username_field: "user".into(),
                 password_field: "pass".into(),
+                hidden_fields: false,
+            },
+            WebAuth::Form {
+                path: "/login".into(),
+                username_field: "user".into(),
+                password_field: "pass".into(),
+                hidden_fields: true,
             },
         ] {
             assert_eq!(WebAuth::stored(auth.kind(), &auth.params()), Some(auth));
@@ -1539,6 +1580,19 @@ mod tests {
             "unknown field"
         );
         assert!(serde_json::from_str::<WebAuth>(r#"{"kind":"ntlm"}"#).is_err());
+        // Off unless asked for, and then said on the wire: an agent that
+        // does not know the field refuses the session.
+        let form = r#"{"kind":"form","path":"/l","username_field":"u","password_field":"p""#;
+        for (more, read) in [("", false), (r#","hidden_fields":true"#, true)] {
+            let json = format!("{form}{more}}}");
+            let auth: WebAuth = serde_json::from_str(&json).unwrap();
+            assert!(matches!(auth, WebAuth::Form { hidden_fields, .. } if hidden_fields == read));
+            assert_eq!(serde_json::to_string(&auth).unwrap(), json);
+            assert_eq!(
+                auth.audit_name(),
+                if read { "form_hidden_fields" } else { "form" }
+            );
+        }
     }
 
     #[test]

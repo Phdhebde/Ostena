@@ -115,6 +115,8 @@ Décisions du mainteneur du projet (2026-12-07) : l'approbateur tient le rôle `
 - **Ligne de commande** : `ostena core access-request list [--pending]`. Pas d'approbation par la ligne de commande : elle agit sous le compte de la base et n'identifie pas un second compte du bastion.
 - **Notification** dans le portail, sans courriel (le modèle de données n'en a pas) : le portail sonde en arrière-plan (`x-ostena-background: 1`, sans prolonger la session) les demandes de l'utilisateur, et pour un approbateur les demandes en attente, toutes les 30 s ; un badge et un message annoncent une décision ou une demande nouvelle.
 
+**Amendement du 2026-12-23, taille maximale par fichier.** Une approbation ne lève pas la limite de la règle qu'elle prolonge : si le point de décision retenait, au début demandé, une règle hors de sa fenêtre qui limite la taille des fichiers, la règle créée porte la même limite. Une demande faite sans aucune règle donne une règle sans limite. Quand plusieurs règles sont hors fenêtre, seule compte celle que la décision nomme. Le portail ne montre pas la limite au demandeur ni à l'approbateur.
+
 ### Codes
 
 | Code | Signification |

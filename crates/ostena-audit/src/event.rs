@@ -455,6 +455,8 @@ pub mod field {
     pub const CLIENT_ADDR: &str = "client_addr";
     /// Maximum session length, seconds.
     pub const MAX_SESSION_SECS: &str = "max_session_secs";
+    /// Largest file transferred, MiB; absent without limit.
+    pub const MAX_FILE_MIB: &str = "max_file_mib";
     /// End of validity of a right, Unix seconds.
     pub const VALID_UNTIL: &str = "valid_until";
     /// SSH host names of a gateway group, comma separated.
@@ -501,7 +503,7 @@ pub mod field {
     /// The source a browser session is bound to (IPv4 address or IPv6 /64).
     pub const SOURCE: &str = "source";
     /// Functions of a right beyond the session, comma separated
-    /// (`transfer`, `port-forwarding`, `agent-forwarding`, `x11-forwarding`).
+    /// (`transfer`, `port-forwarding`, `clipboard-to-target`…, ADR-0022).
     pub const FUNCTIONS: &str = "functions";
     /// Rights bits of a grant (ADR-0004).
     pub const RIGHTS: &str = "rights";
@@ -621,6 +623,9 @@ pub mod field {
     /// What the agent plays towards a VNC target: `none`, `password` or
     /// `account` (ADR-0029); never the secret.
     pub const VNC_AUTH: &str = "vnc_auth";
+    /// The certificate pinned for a VNC target, when the resource also has
+    /// one for RDP ([`CERTIFICATE_SHA256`]; ADR-0029).
+    pub const VNC_CERTIFICATE_SHA256: &str = "vnc_certificate_sha256";
     /// The allowed origins of a web application, space separated
     /// (ADR-0030).
     pub const WEB_ORIGINS: &str = "web_origins";
@@ -634,8 +639,8 @@ pub mod field {
     /// 1 when TLS 1.2 is admitted towards a web application.
     pub const WEB_TLS12: &str = "web_tls12";
     /// The authentication the agent plays towards a web application:
-    /// `none`, `basic`, `header` or `form` (ADR-0030, PR 7b2); never the
-    /// secret.
+    /// `none`, `basic`, `header`, `form` or `form_hidden_fields` (a form
+    /// whose page is read first; ADR-0030, PR 7b2); never the secret.
     pub const WEB_AUTH: &str = "web_auth";
     /// The public host of a web application session
     /// (`<id>.<apps domain>`).
@@ -731,6 +736,7 @@ pub mod field {
         CERTIFICATE_SHA256,
         CLIENT_ADDR,
         MAX_SESSION_SECS,
+        MAX_FILE_MIB,
         VALID_UNTIL,
         HOST_NAMES,
         POLICY_VERSION,
@@ -797,6 +803,7 @@ pub mod field {
         VNC_TARGET_NAME,
         VNC_LEGACY,
         VNC_AUTH,
+        VNC_CERTIFICATE_SHA256,
         WEB_ORIGINS,
         WEB_MODE,
         WEB_TRUST,

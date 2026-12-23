@@ -30,11 +30,12 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hyper_util::rt::TokioIo;
 use std::path::PathBuf;
 
+use ostena_common::api::portal::WebAuth;
 use ostena_common::config::{AgentConfig, AgentWebConfig, SecretStorage};
 use ostena_crypto::tls::TrustAnchor;
 use ostena_grant::Rights;
@@ -286,6 +287,41 @@ pub(crate) struct WebApps {
     /// Where the secrets of the accounts are read (`[agent.web]`).
     secrets: Option<Arc<Secrets>>,
     open: Arc<Mutex<HashMap<Uuid, Open>>>,
+    holds: Arc<Mutex<LoginHolds>>,
+}
+
+/// How long the login of an account is not played again after the
+/// application refused it (ADR-0030, amendment of 2026-12-23): sessions
+/// opened one after the other would lock the account.
+const LOGIN_HOLD: Duration = Duration::from_secs(300);
+/// Most accounts held at once; the oldest gives way.
+const MAX_HOLDS: usize = 256;
+
+/// The accounts whose login just failed once their secret was sent, by
+/// entry origin and account.
+#[derive(Debug, Default)]
+struct LoginHolds(HashMap<(String, String), Instant>);
+
+impl LoginHolds {
+    /// Whether the login of `key` is held at `now`.
+    fn held(&mut self, key: &(String, String), now: Instant) -> bool {
+        self.0
+            .retain(|_, since| now.saturating_duration_since(*since) < LOGIN_HOLD);
+        self.0.contains_key(key)
+    }
+
+    fn hold(&mut self, key: (String, String), now: Instant) {
+        if self.0.len() >= MAX_HOLDS
+            && let Some(oldest) = self
+                .0
+                .iter()
+                .min_by_key(|(_, t)| **t)
+                .map(|(k, _)| k.clone())
+        {
+            self.0.remove(&oldest);
+        }
+        self.0.insert(key, now);
+    }
 }
 
 /// Where the secrets of the accounts are read.
@@ -359,7 +395,7 @@ fn sha256_hex(text: &str) -> Option<[u8; 32]> {
 fn spec_of(
     session_id: Uuid,
     params: &WebTargetParams,
-    rights: Rights,
+    (rights, max_file_bytes): (Rights, Option<u64>),
     anchors: Option<&Arc<Vec<TrustAnchor>>>,
     auth: AppAuth,
 ) -> Result<SessionSpec, String> {
@@ -395,6 +431,7 @@ fn spec_of(
         paths: params.paths.clone(),
         upload: rights.contains(Rights::FILE_UPLOAD),
         download: rights.contains(Rights::FILE_DOWNLOAD),
+        max_file_bytes,
         limits: ostena_webproxy::Limits::default(),
         auth,
     })
@@ -430,6 +467,7 @@ impl WebApps {
             anchors,
             secrets: Secrets::of(web).map(Arc::new),
             open: Arc::default(),
+            holds: Arc::default(),
         }))
     }
 
@@ -448,12 +486,13 @@ impl WebApps {
         else {
             return Err(ended("paramètres web absents de la réponse du core"));
         };
+        let claims = &session.grant.claims;
         let spec = auth_of(&params, self.secrets.as_deref())
             .and_then(|auth| {
                 spec_of(
                     session_id,
                     &params,
-                    session.grant.claims.rights,
+                    (claims.rights, claims.max_file_bytes()),
                     self.anchors.as_ref(),
                     auth,
                 )
@@ -472,6 +511,53 @@ impl WebApps {
             );
         }
         Ok((params, spec))
+    }
+
+    /// Plays the login form, if any, before the first request of the
+    /// browser. A failure leaves the user on the login page of the
+    /// application or, when the bastion read that page (`hidden_fields`), on
+    /// a page that explains it; the account is then held for a while.
+    async fn login(
+        &self,
+        engine: &WebSession<GatewayPinning>,
+        params: &WebTargetParams,
+        session_id: Uuid,
+    ) {
+        let lock = || self.holds.lock().unwrap_or_else(PoisonError::into_inner);
+        let holds = matches!(
+            params.auth,
+            WebAuth::Form {
+                hidden_fields: true,
+                ..
+            }
+        );
+        let key = (
+            params.origins.first().cloned().unwrap_or_default(),
+            params.account.clone(),
+        );
+        if holds && lock().held(&key, Instant::now()) {
+            engine.suspend_login();
+            tracing::warn!(
+                event = "web.login_suspended",
+                session = %session_id,
+                cause = Code::LoginSuspended.as_str(),
+                "connexion automatique non jouée : compte refusé il y a moins de {} s",
+                LOGIN_HOLD.as_secs()
+            );
+            return;
+        }
+        if let Err(e) = engine.login().await {
+            if holds && engine.secret_sent() {
+                lock().hold(key, Instant::now());
+            }
+            tracing::warn!(
+                event = "web.login_failed",
+                session = %session_id,
+                cause = e.code.as_str(),
+                "connexion à l'application web refusée : {}",
+                e.reason
+            );
+        }
     }
 
     /// Runs the web session `session` as long as its lifeline `channel`.
@@ -520,28 +606,21 @@ impl WebApps {
                 return ended(format!("limite atteinte ({})", e.code()));
             }
         };
-        // The login form, if any, before the first request of the browser;
-        // a failure leaves the user on the login page of the application.
-        if let Err(e) = engine.login().await {
-            tracing::warn!(
-                event = "web.login_failed",
-                session = %session_id,
-                cause = e.code.as_str(),
-                "connexion à l'application web refusée : {}",
-                e.reason
-            );
-        }
         let (end, ended_rx) = watch::channel(false);
         let (live, mut drained) = mpsc::channel(1);
         self.lock().insert(
             session_id,
             Open {
-                engine,
+                engine: engine.clone(),
                 activity: managed.activity(),
                 ended: ended_rx,
                 live,
             },
         );
+        // Registered first: the browser arrives while the form is played, and
+        // its requests wait for the end of it in the engine.
+        self.login(&engine, &params, session_id).await;
+        drop(engine);
         tracing::info!(
             event = "web.session_opened",
             session = %session_id,
@@ -626,7 +705,6 @@ impl WebApps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ostena_common::api::portal::WebAuth;
 
     fn params() -> WebTargetParams {
         WebTargetParams {
@@ -646,9 +724,27 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_account_is_held_then_released() {
+        let key = |n: &str| ("https://fw.example".to_owned(), n.to_owned());
+        let mut holds = LoginHolds::default();
+        let t0 = Instant::now();
+        assert!(!holds.held(&key("root"), t0));
+        holds.hold(key("root"), t0);
+        assert!(holds.held(&key("root"), t0 + LOGIN_HOLD / 2));
+        assert!(!holds.held(&key("other"), t0));
+        assert!(!holds.held(&key("root"), t0 + LOGIN_HOLD));
+        for i in 0..=MAX_HOLDS {
+            let at = t0 + Duration::from_millis(i as u64);
+            holds.hold(key(&i.to_string()), at);
+        }
+        assert_eq!(holds.0.len(), MAX_HOLDS);
+        assert!(!holds.held(&key("0"), t0 + Duration::from_secs(1)));
+    }
+
+    #[test]
     fn the_rights_of_the_grant_decide() {
         let id = Uuid::from_bytes([1; 16]);
-        let spec = spec_of(id, &params(), Rights::NONE, None, AppAuth::None).unwrap();
+        let spec = spec_of(id, &params(), (Rights::NONE, None), None, AppAuth::None).unwrap();
         assert!(spec.read_only && !spec.upload && !spec.download);
         assert_eq!(spec.paths, vec!["/ui".to_owned()]);
         assert_eq!(spec.origins.len(), 2);
@@ -657,14 +753,15 @@ mod tests {
         let all = Rights::WEB_WRITE
             .with(Rights::FILE_UPLOAD)
             .with(Rights::FILE_DOWNLOAD);
-        let spec = spec_of(id, &params(), all, None, AppAuth::None).unwrap();
+        let spec = spec_of(id, &params(), (all, Some(1 << 20)), None, AppAuth::None).unwrap();
         assert!(!spec.read_only && spec.upload && spec.download);
+        assert_eq!(spec.max_file_bytes, Some(1 << 20));
         let tls12 = WebTargetParams {
             tls12: true,
             ..params()
         };
         assert_eq!(
-            spec_of(id, &tls12, all, None, AppAuth::None)
+            spec_of(id, &tls12, (all, None), None, AppAuth::None)
                 .unwrap()
                 .origins[0]
                 .tls,
@@ -758,7 +855,9 @@ mod tests {
         assert_eq!(
             format!(
                 "{:?}",
-                spec_of(id, &basic, Rights::NONE, None, auth).unwrap().auth
+                spec_of(id, &basic, (Rights::NONE, None), None, auth)
+                    .unwrap()
+                    .auth
             ),
             "basic"
         );
@@ -772,12 +871,18 @@ mod tests {
             spki_sha256: vec![],
             ..params()
         };
-        assert!(spec_of(id, &pki, Rights::NONE, None, AppAuth::None).is_err());
+        assert!(spec_of(id, &pki, (Rights::NONE, None), None, AppAuth::None).is_err());
         let anchors = Arc::new(Vec::new());
         assert!(matches!(
-            spec_of(id, &pki, Rights::NONE, Some(&anchors), AppAuth::None)
-                .unwrap()
-                .origins[0]
+            spec_of(
+                id,
+                &pki,
+                (Rights::NONE, None),
+                Some(&anchors),
+                AppAuth::None
+            )
+            .unwrap()
+            .origins[0]
                 .trust,
             WebTrust::Pki(_)
         ));
@@ -800,7 +905,7 @@ mod tests {
             },
         ] {
             assert!(
-                spec_of(id, &bad, Rights::NONE, None, AppAuth::None).is_err(),
+                spec_of(id, &bad, (Rights::NONE, None), None, AppAuth::None).is_err(),
                 "{bad:?}"
             );
         }

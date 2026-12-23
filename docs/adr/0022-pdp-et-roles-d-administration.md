@@ -5,6 +5,7 @@
   - PR 10b : le core décide des accès SSH par le PDP, chargé depuis les droits, avec le rechargement, l'invalidation et les événements d'audit. S'y ajoutent l'option de cumul des rôles (`CFG-P023`) et les contrôles de séparation, au démarrage et à l'attribution d'un rôle.
   - PR 10c : migration 11 (groupes de comptes, règles sur des groupes, interdictions, rôles `policy` et `audit`, ligne de version de la politique), commandes d'administration, `admin.role_cumulation_used` et le champ `restricted_by`.
   - PR 16a (ADR-0020) : catalogue de l'utilisateur pour le portail.
+  - 2026-12-23 : fonctions des bureaux (migration `0033_desktop_functions`), voir « Fonctions des bureaux ».
 - **Date** : 2026-11-26
 
 ## Contexte
@@ -64,6 +65,20 @@ Chaque protocole n'accorde que les fonctions qui ont un sens pour lui, quoi que 
 
 En SSH, un transfert dans **un seul sens** n'est jamais accordé : l'agent ne sait pas séparer les sens de `sftp`, `scp` et `rsync` (ADR-0004, bits 2 et 3 ensemble) ; accorder les deux élargirait la règle, on retire donc les deux.
 
+### Fonctions des bureaux
+
+*Ajout du 2026-12-23.* Jusque-là, une règle ne pouvait nommer que les fonctions SSH et web : aucun grant RDP ni VNC ne portait de fonction, et le presse-papiers comme les lecteurs restaient fermés, quoi que veuille l'exploitant. La migration `0033_desktop_functions` (réversible) ajoute `clipboard-to-target`, `clipboard-from-target` et `drive-redirection` aux droits et aux règles ; `clipboard` est admis à la saisie et enregistre les deux sens. Aucune règle existante ne gagne une fonction.
+
+Le grant ne porte que ce que sa porte sait servir :
+
+| Porte | Fonctions du grant |
+|---|---|
+| RDP dans le portail | presse-papiers |
+| RDP natif (mot de passe unique, fichier `.rdp`, RD Gateway) | presse-papiers ; lecteurs du poste avec `transfer`, `upload` ou `download` |
+| VNC, portail et natif | presse-papiers |
+
+En RDP, un fichier ne passe que par un lecteur, et un lecteur ne sert qu'aux fichiers : l'un sans l'autre ne donne ni l'un ni l'autre. L'imprimante et l'audio ne sont pas servis et ne peuvent pas être accordés. Une **demande d'accès** (ADR-0031) ne peut toujours demander que les fonctions SSH : le presse-papiers et les lecteurs s'accordent par une règle.
+
 ### Décision
 
 Pour une demande (utilisateur, compte, protocole, fonctions voulues, instant) :
@@ -72,9 +87,10 @@ Pour une demande (utilisateur, compte, protocole, fonctions voulues, instant) :
 2. on lit **seulement** les règles du compte et celles de ses groupes de comptes, et on garde celles qui portent le protocole, sont valides à l'instant et dont le sujet est l'utilisateur ou l'un de ses groupes ;
 3. une **interdiction** s'applique : **refus `POL-E002`**, qui nomme la plus petite règle interdisante ;
 4. aucune autorisation : **refus par défaut `POL-E001`** ;
-5. sinon, **une seule autorisation est retenue**, dans cet ordre : celle qui porte toutes les fonctions voulues (pour le protocole), puis celle qui finit le plus tard, puis la plus longue session, puis le plus petit identifiant. Les fonctions de plusieurs autorisations **ne s'additionnent pas**, comme pour les droits (ADR-0014, révision de la PR 4a) : l'autorisation retenue est celle que l'audit nomme et que l'ouverture de session vérifie de nouveau ;
+5. sinon, **une seule autorisation est retenue**, dans cet ordre : celle qui porte toutes les fonctions voulues (pour le protocole), puis des fichiers aussi grands que voulu (s'il s'agit de décider de nouveau d'une session), puis celle qui finit le plus tard, puis la plus longue session, puis la **plus petite** taille maximale par fichier, puis le plus petit identifiant (amendement du 2026-12-23). Les fonctions de plusieurs autorisations **ne s'additionnent pas**, comme pour les droits (ADR-0014, révision de la PR 4a) : l'autorisation retenue est celle que l'audit nomme et que l'ouverture de session vérifie de nouveau ;
 6. les fonctions des interdictions de fonctions qui s'appliquent sont retirées ; la décision indique les fonctions voulues mais non accordées (`missing`) et, si des fonctions ont été retirées, la plus petite interdiction de fonctions en cause (`restricted_by`) ;
-7. la durée maximale de session est celle de l'autorisation, bornée par le temps restant jusqu'à sa fin.
+7. la durée maximale de session est celle de l'autorisation, bornée par le temps restant jusqu'à sa fin ;
+8. la taille maximale par fichier est celle de l'autorisation retenue, jamais celle d'une autre (testé par propriété) ; elle n'est rendue que si un transfert est accordé.
 
 Le résultat ne dépend pas de l'ordre des listes du `Snapshot` (testé), et la décision **n'alloue pas** (testé avec `dhat`).
 

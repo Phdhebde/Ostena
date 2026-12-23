@@ -18,6 +18,9 @@
 //! verify-siem`). After a reconnection, the last head covering the
 //! position is sent again, then every head after it.
 //!
+//! Each collector receives OCSF (default) or CEF events (`format`,
+//! [`ostena_audit::siem::Format`]); everything else is the same.
+//!
 //! The chain stays the proof: a SIEM holds a copy, never the reference.
 //!
 //! With `core.audit.siem_pseudonym_key` (plan M3, R8), the collectors
@@ -32,9 +35,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ostena_audit::siem::{frame, head_message, message, pseudonym, pseudonymized};
+use ostena_audit::siem::{Format, frame, head_message_as, message_as, pseudonym, pseudonymized};
 use ostena_audit::{ActorKind, Event, EventKind, Head, Outcome, Record, Value, field};
-use ostena_common::config::{KeySource, Output, SyslogTls, Transport};
+use ostena_common::config::{KeySource, Output, SyslogFormat, SyslogTls, Transport};
 use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::tls::syslog::syslog_client_config;
 use ostena_crypto::tls::target::anchors_from_pem;
@@ -144,6 +147,7 @@ pub struct Forwarder {
     hostname: String,
     position_interval: Duration,
     pseudonyms: Option<Arc<Pseudonyms>>,
+    format: Format,
 }
 
 impl std::fmt::Debug for Forwarder {
@@ -203,12 +207,13 @@ impl Forwarder {
 
     fn load(field: &str, output: &Output, credentials: Option<&Path>) -> Result<Self, CoreError> {
         let startup = |why: String| CoreError::Startup(format!("{field} : {why}"));
-        let (address, tls) = match output {
+        let (address, tls, format) = match output {
             Output::Syslog {
                 address,
                 transport: Transport::Tls,
                 tls: Some(tls),
-            } => (address, tls),
+                format,
+            } => (address, tls, *format),
             Output::Syslog {
                 transport: Transport::Tls,
                 tls: None,
@@ -239,7 +244,11 @@ impl Forwarder {
             server_name,
             tls_config,
             local_hostname(),
-        ))
+        )
+        .with_format(match format {
+            SyslogFormat::Ocsf => Format::Ocsf,
+            SyslogFormat::Cef => Format::Cef,
+        }))
     }
 
     /// A collector at `host:port`, known in the chain as `destination`,
@@ -261,6 +270,7 @@ impl Forwarder {
             hostname,
             position_interval: POSITION_INTERVAL,
             pseudonyms: None,
+            format: Format::Ocsf,
         }
     }
 
@@ -271,23 +281,31 @@ impl Forwarder {
         self
     }
 
+    /// The same, sending its events in `format` (OCSF by default).
+    #[must_use]
+    pub fn with_format(mut self, format: Format) -> Self {
+        self.format = format;
+        self
+    }
+
     /// The framed RFC 5424 message of `record`, pseudonymized if the
     /// collector is.
     pub fn framed(&self, record: &Record, version: &str) -> Vec<u8> {
         match &self.pseudonyms {
-            Some(p) => frame(&message(
+            Some(p) => frame(&message_as(
+                self.format,
                 &pseudonymized(record, &|t: &str| p.of(t)),
                 &self.hostname,
                 version,
             )),
-            None => frame(&message(record, &self.hostname, version)),
+            None => frame(&message_as(self.format, record, &self.hostname, version)),
         }
     }
 
     /// The framed RFC 5424 message of a signed head (never pseudonymized:
     /// it holds no personal data).
     pub fn framed_head(&self, head: &Head, version: &str) -> Vec<u8> {
-        frame(&head_message(head, &self.hostname, version))
+        frame(&head_message_as(self.format, head, &self.hostname, version))
     }
 
     /// The same, recording its position every `interval` (tests).
@@ -655,6 +673,11 @@ mod tests {
         assert!(!sent.contains("\"root\""));
         assert!(sent.contains(&pseudonyms.of("corp/jdupont")));
         assert!(sent.contains("02020202-0202-0202-0202-020202020202"));
+        let cef = hidden.with_format(Format::Cef).framed(&record, "0.0.0");
+        let cef = String::from_utf8(cef).unwrap();
+        assert!(cef.contains(" - audit - CEF:0|Ostena|Ostena|0.0.0|user.created|"));
+        assert!(!cef.contains("Dupont") && !cef.contains("jdupont") && !cef.contains("=root"));
+        assert!(cef.contains(&format!("OstenaName={}", pseudonyms.of("corp/jdupont"))));
     }
 
     #[test]
@@ -681,6 +704,7 @@ mod tests {
                     address: "siem:514".into(),
                     transport: Transport::Tcp,
                     tls: None,
+                    format: SyslogFormat::Ocsf,
                 },
                 "syslog TLS",
             ),
@@ -689,6 +713,7 @@ mod tests {
                     address: "siem:6514".into(),
                     transport: Transport::Tls,
                     tls: None,
+                    format: SyslogFormat::Ocsf,
                 },
                 "sans réglages tls",
             ),

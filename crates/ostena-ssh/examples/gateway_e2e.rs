@@ -130,6 +130,7 @@ impl Authorizer for ViaGateway {
                     max_session: Duration::from_secs(session.session.max_session_secs.into()),
                     transcript,
                     rights: session.session.grant.claims.rights,
+                    max_file_bytes: session.session.grant.claims.max_file_bytes(),
                 })
             }
             Err(e) => Err(Refusal {

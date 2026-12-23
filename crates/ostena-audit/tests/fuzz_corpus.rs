@@ -11,6 +11,7 @@
 
 use std::path::PathBuf;
 
+use ostena_audit::siem::Format;
 use ostena_audit::{
     ActorKind, ChainId, ChainTip, Event, EventKind, ExportWriter, Head, Options, Outcome, Record,
     UnsignedHead, field, verify_export,
@@ -63,7 +64,7 @@ fn write_siem_check_seeds() {
     let dir = corpus_dir("siem_check");
     std::fs::create_dir_all(&dir).unwrap();
     let s = seeds();
-    let messages = siem_messages(&s);
+    let messages = siem_messages(&s, Format::Ocsf);
     let framed = |ms: &[Vec<u8>]| -> Vec<u8> {
         ms.iter()
             .flat_map(|m| ostena_audit::siem::frame(m))
@@ -84,18 +85,20 @@ fn write_siem_check_seeds() {
         .flat_map(|m| m.iter().copied().chain(std::iter::once(b'\n')))
         .collect();
     std::fs::write(dir.join("seed-lines.bin"), seed(&lines)).unwrap();
+    let cef = siem_messages(&s, Format::Cef);
+    std::fs::write(dir.join("seed-cef.bin"), seed(&framed(&cef))).unwrap();
 }
 
 /// The messages a collector receives for the seed chain: each record,
 /// then the heads covering it.
-fn siem_messages(s: &Seeds) -> Vec<Vec<u8>> {
-    use ostena_audit::siem::{head_message, message};
+fn siem_messages(s: &Seeds, format: Format) -> Vec<Vec<u8>> {
+    use ostena_audit::siem::{head_message_as, message_as};
     let mut out = Vec::new();
     for body in &s.records {
         let record = Record::decode(body).unwrap();
-        out.push(message(&record, "core.example", "0.1.0"));
+        out.push(message_as(format, &record, "core.example", "0.1.0"));
         for head in s.heads.iter().filter(|h| h.record_seq() == record.seq) {
-            out.push(head_message(head, "core.example", "0.1.0"));
+            out.push(head_message_as(format, head, "core.example", "0.1.0"));
         }
     }
     out
@@ -106,13 +109,15 @@ fn siem_messages(s: &Seeds) -> Vec<Vec<u8>> {
 fn the_complete_siem_seed_is_proved() {
     use ostena_audit::siem::check::{Received, check};
     let s = seeds();
-    let mut received = Received::new(ostena_audit::fuzz::keys());
-    for m in siem_messages(&s) {
-        received.push(&m);
+    for format in [Format::Ocsf, Format::Cef] {
+        let mut received = Received::new(ostena_audit::fuzz::keys());
+        for m in siem_messages(&s, format) {
+            received.push(&m);
+        }
+        let report = check(received, s.full.as_slice(), Options::default(), None).unwrap();
+        assert_eq!(report.exit_code(), 0, "{:?}", report.findings);
+        assert_eq!(report.matched, 5);
     }
-    let report = check(received, s.full.as_slice(), Options::default(), None).unwrap();
-    assert_eq!(report.exit_code(), 0, "{:?}", report.findings);
-    assert_eq!(report.matched, 5);
 }
 
 /// Regenerates the seeds of `syslog_frame`:

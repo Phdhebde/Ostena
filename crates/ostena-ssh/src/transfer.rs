@@ -1,5 +1,6 @@
 //! File transfers through the agent SSH server (ADR-0010): which requests
-//! are transfers, and the file names an SFTP stream shows.
+//! are transfers, and what their streams show: the files, their size and
+//! their SHA-256.
 //!
 //! **Transfers** are the `sftp` subsystem and three commands: `scp -t` or
 //! `scp -f` (the remote end of `scp -O`), `rsync --server` and
@@ -10,39 +11,35 @@
 //! move through its own output (`cat`, `base64`): that remains in the
 //! transcript of the shell.
 //!
-//! **Observation.** The requests of an SFTP client are parsed as they pass,
-//! never changed: the file opened (for reading or writing), removed,
-//! renamed, linked, the directory created or removed, the attributes
-//! changed. Each becomes a note of the transcript before the request
-//! reaches the target. The parser follows the framing of the stream as
-//! the server does (length, type), buffers at most the beginning of a
-//! request ([`PREFIX`]) and skips the rest (file data). A message longer
-//! than the server accepts (256 KiB) or shorter than its type ends the
-//! observation with an error: the server would end the session too, and
-//! the agent cuts it rather than let requests pass unseen.
+//! **Following.** Both ways of an SFTP ([`sftp`]) or legacy `scp`
+//! ([`scp`]) stream are read as they pass, never changed: each file
+//! operation is seen before the request reaches the target, and each file
+//! gives a [`FileReport`] once it is closed, with its size and its digest,
+//! complete or partial ([`digest`]). A stream that cannot be followed ends
+//! with an error: the agent cuts the session rather than let a transfer
+//! pass unseen. The protocol of `rsync` is not read: no file of it is
+//! named, none has a digest, and the transcript says so
+//! ([`NOT_FOLLOWED`]).
+//!
+//! **Limit.** When the right limits the size of the files, [`Transfer`] also
+//! decides what of the stream goes through ([`limit`] for SFTP, [`scp`]),
+//! and `rsync`, whose files it cannot see, is refused.
 
 use ostena_recorder::NoteKind;
-use ostena_recorder::event::MAX_PATH;
+use ostena_recorder::event::{MAX_NOTE_LABEL, MAX_PATH};
 
-/// Longest SFTP message, as OpenSSH's `sftp-server` accepts it (its
-/// `SFTP_MAX_MSG_LENGTH`).
-pub const MAX_MESSAGE: u32 = 256 * 1024;
-/// Bytes of a request kept to read its names: the request identifier, two
-/// paths of [`MAX_PATH`] with their lengths, an extension name.
-pub const PREFIX: usize = 4 + 2 * (4 + MAX_PATH) + 4 + 64;
+pub mod digest;
+mod limit;
+pub mod scp;
+pub mod sftp;
 
-const OPEN: u8 = 3;
-const SETSTAT: u8 = 9;
-const REMOVE: u8 = 13;
-const MKDIR: u8 = 14;
-const RMDIR: u8 = 15;
-const RENAME: u8 = 18;
-const SYMLINK: u8 = 20;
-const EXTENDED: u8 = 200;
+pub use digest::{Direction, FileReport, Partial};
+use limit::SftpGate;
+use scp::ScpFollower;
+use sftp::SftpFollower;
 
-/// Open flags that change the file (`SSH_FXF_WRITE`, `APPEND`, `CREAT`,
-/// `TRUNC`).
-const WRITE_FLAGS: u32 = 0x02 | 0x04 | 0x08 | 0x10;
+/// The note of a transfer whose files the agent does not see.
+pub const NOT_FOLLOWED: &[u8] = b"unavailable reason=protocol-not-read";
 
 /// A transfer protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -162,7 +159,7 @@ pub fn classify(command: &[u8]) -> Command {
         .map_or(Command::Ordinary, Command::Mentions)
 }
 
-/// A file operation seen in an SFTP stream.
+/// A file operation seen in a transfer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observed {
     /// What.
@@ -172,211 +169,317 @@ pub struct Observed {
     pub text: Vec<u8>,
 }
 
-/// The SFTP stream cannot be followed: the session must be cut.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("flux SFTP illisible : {0}")]
-pub struct SftpError(pub &'static str);
-
-#[derive(Debug)]
-enum State {
-    /// Reading the length and the type of a message.
-    Header {
-        bytes: [u8; 5],
-        have: usize,
-    },
-    /// In the body of a message of type `kind`: `remaining` bytes to pass,
-    /// the first ones kept for parsing up to `want`.
-    Body {
-        kind: u8,
-        remaining: u32,
-        want: usize,
-        kept: Vec<u8>,
-    },
-    Failed,
+/// What a transfer shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Seen {
+    /// An operation asked, not yet relayed.
+    Operation(Observed),
+    /// A file closed.
+    File(FileReport),
+    /// A file refused for its size.
+    Refused(Refused),
 }
 
-/// Follows the requests of an SFTP client and reports the file operations
-/// (see the module documentation).
-#[derive(Debug)]
-pub struct SftpObserver {
-    state: State,
+/// A file the limit of the right stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    /// Which way it went.
+    pub direction: Direction,
+    /// Its path, as sent, cut at [`MAX_PATH`] bytes.
+    pub path: Vec<u8>,
+    /// Why.
+    pub why: &'static str,
 }
 
-impl Default for SftpObserver {
-    fn default() -> Self {
-        Self::new()
+impl Refused {
+    /// The path for a journal event.
+    pub fn logged_path(&self) -> String {
+        shown(&self.path)
+    }
+
+    /// Its transcript note: printable ASCII, the function first.
+    pub fn note(&self) -> Vec<u8> {
+        format!(
+            "max-file-size {} {}",
+            self.direction.name(),
+            shown(&self.path)
+        )
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_graphic() || b == b' ' {
+                b
+            } else {
+                b'?'
+            }
+        })
+        .take(MAX_NOTE_LABEL)
+        .collect()
     }
 }
 
-/// A string of SFTP (u32 length, bytes): what is present of it, cut at
-/// [`MAX_PATH`], and the rest of `data`.
-fn string(data: &[u8]) -> Option<(&[u8], &[u8])> {
-    let len = usize::try_from(u32::from_be_bytes(data.get(..4)?.try_into().ok()?)).ok()?;
-    let body = &data[4..];
-    let present = &body[..len.min(body.len())];
-    let rest = body.get(len..).unwrap_or_default();
-    Some((&present[..present.len().min(MAX_PATH)], rest))
+impl Seen {
+    /// Its transcript note.
+    pub fn note(&self) -> (NoteKind, Vec<u8>) {
+        match self {
+            Self::Operation(o) => (o.kind, o.text.clone()),
+            Self::File(f) => (NoteKind::Digest, f.note()),
+            Self::Refused(r) => (NoteKind::Refused, r.note()),
+        }
+    }
 }
 
-fn interesting(kind: u8) -> bool {
-    matches!(
-        kind,
-        OPEN | SETSTAT | REMOVE | MKDIR | RMDIR | RENAME | SYMLINK | EXTENDED
-    )
+/// The stream of a transfer cannot be followed: the session must be cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("flux de transfert illisible : {0}")]
+pub struct TransferError(pub &'static str);
+
+/// Follows a transfer, both ways.
+#[derive(Debug)]
+pub enum Follower {
+    /// An SFTP stream.
+    Sftp(Box<SftpFollower>),
+    /// A legacy `scp` stream.
+    Scp(Box<ScpFollower>),
 }
 
-/// A path for a note: never empty (a NUL is replaced, so that it cannot
-/// pass for a separator).
+impl Follower {
+    /// The follower of a transfer of `protocol`, started by `command` for
+    /// an `exec`; `None` when its protocol is not read.
+    pub fn new(protocol: Protocol, command: Option<&[u8]>) -> Option<Self> {
+        match protocol {
+            Protocol::Sftp => Some(Self::Sftp(Box::default())),
+            Protocol::Scp => Some(Self::Scp(Box::new(ScpFollower::new(scp_direction(
+                command.unwrap_or_default(),
+            ))))),
+            Protocol::Rsync => None,
+        }
+    }
+
+    /// Follows `data`, the next bytes from the user, before they are
+    /// relayed, and appends what they show to `out`.
+    ///
+    /// # Errors
+    ///
+    /// [`TransferError`]; every later call fails.
+    pub fn from_user(&mut self, data: &[u8], out: &mut Vec<Seen>) -> Result<(), TransferError> {
+        match self {
+            Self::Sftp(f) => f.from_user(data, out),
+            Self::Scp(f) => f.from_user(data, out),
+        }
+    }
+
+    /// The same for the next bytes from the target.
+    ///
+    /// # Errors
+    ///
+    /// [`TransferError`]; every later call fails.
+    pub fn from_target(&mut self, data: &[u8], out: &mut Vec<Seen>) -> Result<(), TransferError> {
+        match self {
+            Self::Sftp(f) => f.from_target(data, out),
+            Self::Scp(f) => f.from_target(data, out),
+        }
+    }
+
+    /// The end of the session: the files still open are reported.
+    pub fn finish(&mut self, out: &mut Vec<Seen>) {
+        match self {
+            Self::Sftp(f) => f.finish(out),
+            Self::Scp(f) => f.finish(out),
+        }
+    }
+}
+
+/// A transfer relayed by the agent: followed, and kept within the limit of
+/// the right when it has one.
+#[derive(Debug)]
+pub struct Transfer {
+    follower: Follower,
+    limit: Option<u64>,
+    /// SFTP under a limit.
+    gate: Option<Box<SftpGate>>,
+    /// Texts for the standard error of the user.
+    notices: String,
+}
+
+impl Transfer {
+    /// As [`Follower::new`], for files of at most `limit` bytes. With a
+    /// limit, a protocol that is not read must be refused (`None`).
+    pub fn new(protocol: Protocol, command: Option<&[u8]>, limit: Option<u64>) -> Option<Self> {
+        let follower = match (protocol, limit) {
+            (Protocol::Scp, Some(limit)) => {
+                let direction = scp_direction(command.unwrap_or_default());
+                Follower::Scp(Box::new(ScpFollower::with_limit(direction, limit)))
+            }
+            _ => Follower::new(protocol, command)?,
+        };
+        let gate = limit
+            .filter(|_| protocol == Protocol::Sftp)
+            .map(|limit| Box::new(SftpGate::new(limit)));
+        Some(Self {
+            follower,
+            limit,
+            gate,
+            notices: String::new(),
+        })
+    }
+
+    /// `data`, the next bytes from the user: what of them goes to the
+    /// target, `None` for all of them unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`TransferError`]; nothing more may be relayed, either way.
+    pub fn from_user(
+        &mut self,
+        data: &[u8],
+        out: &mut Vec<Seen>,
+    ) -> Result<Option<Vec<u8>>, TransferError> {
+        self.relay(data, out, SftpGate::user_data, Follower::from_user)
+    }
+
+    /// The same for the next bytes from the target, to the user.
+    ///
+    /// # Errors
+    ///
+    /// As [`Transfer::from_user`].
+    pub fn from_target(
+        &mut self,
+        data: &[u8],
+        out: &mut Vec<Seen>,
+    ) -> Result<Option<Vec<u8>>, TransferError> {
+        self.relay(data, out, SftpGate::target_data, Follower::from_target)
+    }
+
+    #[allow(clippy::type_complexity, reason = "one method of each, by way")]
+    fn relay(
+        &mut self,
+        data: &[u8],
+        out: &mut Vec<Seen>,
+        gate: fn(&mut SftpGate, &[u8], &mut Vec<u8>, &mut Vec<Seen>) -> Result<(), TransferError>,
+        follow: fn(&mut Follower, &[u8], &mut Vec<Seen>) -> Result<(), TransferError>,
+    ) -> Result<Option<Vec<u8>>, TransferError> {
+        let Some(limit) = self.limit else {
+            follow(&mut self.follower, data, out)?;
+            return Ok(None);
+        };
+        let first = out.len();
+        let mut pass = Vec::with_capacity(data.len());
+        let relayed = if let Some(g) = &mut self.gate {
+            gate(g, data, &mut pass, out).and_then(|()| follow(&mut self.follower, &pass, out))
+        } else {
+            follow(&mut self.follower, data, out)
+        };
+        if let Follower::Scp(scp) = &mut self.follower {
+            pass = scp.passed();
+        }
+        for one in out.iter().skip(first) {
+            let (Seen::Refused(refused), Follower::Sftp(sftp)) = (one, &mut self.follower) else {
+                continue;
+            };
+            // What the target holds is not the whole file of the user.
+            if refused.direction == Direction::Upload {
+                sftp.touched(&refused.path, Partial::SizeLimit);
+            }
+            if self.notices.len() < MAX_NOTICES {
+                self.notices.push_str(&limit::notice(refused, limit));
+            }
+        }
+        relayed.map(|()| Some(pass))
+    }
+
+    /// Whether something waits for the user or for the target; never without
+    /// a limit.
+    pub fn waits(&self) -> bool {
+        !self.notices.is_empty()
+            || self.gate.as_ref().is_some_and(|g| g.waits())
+            || matches!(&self.follower, Follower::Scp(scp) if scp.waits())
+    }
+
+    /// The answers of the agent waiting for the user, if they can be sent
+    /// now; to call after [`Transfer::from_user`].
+    pub fn for_user(&mut self) -> Vec<u8> {
+        match (&mut self.gate, &mut self.follower) {
+            (Some(gate), _) => gate.for_user(),
+            (None, Follower::Scp(scp)) if scp.is_upload() => scp.for_sender(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The same for the target, after [`Transfer::from_target`].
+    pub fn for_target(&mut self) -> Vec<u8> {
+        match &mut self.follower {
+            Follower::Scp(scp) if !scp.is_upload() => scp.for_sender(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What the user should read, on its standard error.
+    pub fn notices(&mut self) -> String {
+        std::mem::take(&mut self.notices)
+    }
+
+    /// The end of the session: the files still open are reported.
+    pub fn finish(&mut self, out: &mut Vec<Seen>) {
+        self.follower.finish(out);
+    }
+}
+
+/// Text kept for the user at once.
+const MAX_NOTICES: usize = 16 * 1024;
+
+/// Which way a legacy `scp` command classified as a transfer goes: with
+/// `-f` the target sends, with `-t` it receives. With both, OpenSSH sends
+/// (it looks at `-f` first).
+fn scp_direction(command: &[u8]) -> Direction {
+    let sends = words(command).is_some_and(|words| {
+        words
+            .iter()
+            .skip(1)
+            .take_while(|w| w.as_slice() != b"--")
+            .any(|w| w.len() > 1 && w[0] == b'-' && w[1] != b'-' && w.contains(&b'f'))
+    });
+    if sends {
+        Direction::Download
+    } else {
+        Direction::Upload
+    }
+}
+
+/// A path for a note: cut, never empty (a NUL is replaced, so that it
+/// cannot pass for a separator).
 fn path(p: &[u8]) -> Vec<u8> {
     if p.is_empty() {
         return b"?".to_vec();
     }
-    p.iter().map(|&b| if b == 0 { b'?' } else { b }).collect()
+    p.iter()
+        .take(MAX_PATH)
+        .map(|&b| if b == 0 { b'?' } else { b })
+        .collect()
 }
 
-fn two(a: &[u8], b: &[u8]) -> Vec<u8> {
-    [path(a), vec![0], path(b)].concat()
-}
+/// Longest path shown in the journal (as `rdp.drive_file`) or to the user,
+/// in characters.
+const MAX_SHOWN: usize = 260;
 
-/// The operation of a request of `kind` whose body (after the type) begins
-/// with `body`, if it is one that is noted.
-fn parse(kind: u8, body: &[u8]) -> Option<Observed> {
-    // The request identifier.
-    let body = body.get(4..)?;
-    let (first, rest) = string(body)?;
-    let observed = |kind, text| Some(Observed { kind, text });
-    match kind {
-        OPEN => {
-            let flags = rest
-                .get(..4)
-                .and_then(|f| f.try_into().ok())
-                .map_or(0, u32::from_be_bytes);
-            let note = if flags & WRITE_FLAGS != 0 {
-                NoteKind::Write
+/// A path for the journal or the user: bounded, the control and format
+/// characters replaced.
+fn shown(path: &[u8]) -> String {
+    let text = String::from_utf8_lossy(path);
+    let mut out: String = text
+        .chars()
+        .map(|c| {
+            if c.is_control() || crate::text::is_format(c) {
+                '?'
             } else {
-                NoteKind::Read
-            };
-            observed(note, path(first))
-        }
-        SETSTAT => observed(NoteKind::Setstat, path(first)),
-        REMOVE => observed(NoteKind::Remove, path(first)),
-        MKDIR => observed(NoteKind::Mkdir, path(first)),
-        RMDIR => observed(NoteKind::Rmdir, path(first)),
-        RENAME | SYMLINK => {
-            let second = string(rest).map_or(&b""[..], |(s, _)| s);
-            let note = if kind == RENAME {
-                NoteKind::Rename
-            } else {
-                NoteKind::Link
-            };
-            observed(note, two(first, second))
-        }
-        EXTENDED => {
-            let (a, rest) = string(rest)?;
-            match first {
-                b"posix-rename@openssh.com" | b"hardlink@openssh.com" => {
-                    let b = string(rest).map_or(&b""[..], |(s, _)| s);
-                    let note = if first == b"hardlink@openssh.com" {
-                        NoteKind::Link
-                    } else {
-                        NoteKind::Rename
-                    };
-                    observed(note, two(a, b))
-                }
-                b"lsetstat@openssh.com" => observed(NoteKind::Setstat, path(a)),
-                _ => None,
+                c
             }
-        }
-        _ => None,
+        })
+        .take(MAX_SHOWN)
+        .collect();
+    if text.chars().count() > MAX_SHOWN {
+        out.push('…');
     }
-}
-
-impl SftpObserver {
-    /// An observer at the start of a stream.
-    pub fn new() -> Self {
-        Self {
-            state: State::Header {
-                bytes: [0; 5],
-                have: 0,
-            },
-        }
-    }
-
-    /// Follows `data`, the next bytes from the client, and appends the
-    /// operations of the requests it completes to `out`.
-    ///
-    /// # Errors
-    ///
-    /// [`SftpError`] for a message out of bounds; every later call fails.
-    pub fn feed(&mut self, mut data: &[u8], out: &mut Vec<Observed>) -> Result<(), SftpError> {
-        while !data.is_empty() {
-            match &mut self.state {
-                State::Failed => return Err(SftpError("flux déjà refusé")),
-                State::Header { bytes, have } => {
-                    let n = (5 - *have).min(data.len());
-                    bytes[*have..*have + n].copy_from_slice(&data[..n]);
-                    *have += n;
-                    data = &data[n..];
-                    if *have < 5 {
-                        continue;
-                    }
-                    let len = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                    let kind = bytes[4];
-                    if len == 0 || len > MAX_MESSAGE {
-                        self.state = State::Failed;
-                        return Err(SftpError("longueur de message hors bornes"));
-                    }
-                    let remaining = len - 1;
-                    let want = if interesting(kind) {
-                        usize::try_from(remaining).unwrap_or(PREFIX).min(PREFIX)
-                    } else {
-                        0
-                    };
-                    self.state = State::Body {
-                        kind,
-                        remaining,
-                        want,
-                        kept: Vec::with_capacity(want),
-                    };
-                    self.complete(out);
-                }
-                State::Body {
-                    remaining,
-                    want,
-                    kept,
-                    ..
-                } => {
-                    let n = usize::try_from(*remaining)
-                        .unwrap_or(usize::MAX)
-                        .min(data.len());
-                    let keep = want.saturating_sub(kept.len()).min(n);
-                    kept.extend_from_slice(&data[..keep]);
-                    // n <= remaining, which is a u32.
-                    *remaining -= u32::try_from(n).unwrap_or(*remaining);
-                    data = &data[n..];
-                    self.complete(out);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Ends the message in progress if its body is passed.
-    fn complete(&mut self, out: &mut Vec<Observed>) {
-        if let State::Body {
-            kind,
-            remaining: 0,
-            kept,
-            ..
-        } = &self.state
-        {
-            out.extend(parse(*kind, kept));
-            self.state = State::Header {
-                bytes: [0; 5],
-                have: 0,
-            };
-        }
-    }
+    out
 }
 
 #[cfg(test)]

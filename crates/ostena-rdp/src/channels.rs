@@ -24,6 +24,12 @@ use crate::error::RdpError;
 /// Name of the dynamic virtual channel transport ([MS-RDPEDYC]).
 pub const DRDYNVC: &str = "drdynvc";
 
+/// Name of the audio output static channel ([MS-RDPEA]). It is declared to
+/// the target with `rdpdr` and never served: Windows sends nothing on
+/// `rdpdr` to a client that does not advertise it ([MS-RDPEFS] 2.1 and
+/// product behaviour note 1).
+pub const RDPSND: &str = "rdpsnd";
+
 /// Largest chunk the agent sends ([MS-RDPBCGR] 2.2.7.1.10, the default
 /// `VCChunkSize`).
 pub const CHUNK: usize = 1600;
@@ -219,8 +225,35 @@ impl Encode for Raw<'_> {
 ///
 /// [`RdpError::Channel`] if the message is longer than `u32`.
 pub fn encode_static(user: u16, channel: u16, message: &[u8]) -> Result<Vec<u8>, RdpError> {
+    requests(user, channel, message, ChannelControlFlags::empty())
+}
+
+/// [`encode_static`] for `cliprdr`: every chunk also carries
+/// `CHANNEL_FLAG_SHOW_PROTOCOL` ([MS-RDPBCGR] 2.2.6.1.1). The clipboard
+/// endpoint of Windows reads the channel headers itself, and drops a
+/// message that comes without them. The flag is for this channel only:
+/// with it, Windows drops the `rdpdr` messages cut in several chunks.
+///
+/// # Errors
+///
+/// [`RdpError::Channel`] if the message is longer than `u32`.
+pub fn encode_clipboard(user: u16, channel: u16, message: &[u8]) -> Result<Vec<u8>, RdpError> {
+    requests(
+        user,
+        channel,
+        message,
+        ChannelControlFlags::FLAG_SHOW_PROTOCOL,
+    )
+}
+
+fn requests(
+    user: u16,
+    channel: u16,
+    message: &[u8],
+    flags: ChannelControlFlags,
+) -> Result<Vec<u8>, RdpError> {
     let mut out = WriteBuf::new();
-    chunked(message, |chunk| {
+    chunked(message, flags, |chunk| {
         ironrdp_pdu::mcs::encode_send_data_request(user, channel, &Raw(chunk), &mut out)
             .map(|_| ())
             .map_err(|e| RdpError::Channel(format!("envoi sur le canal : {e}")))
@@ -240,8 +273,36 @@ pub fn encode_static_indication(
     channel: u16,
     message: &[u8],
 ) -> Result<Vec<u8>, RdpError> {
+    indications(initiator, channel, message, ChannelControlFlags::empty())
+}
+
+/// [`encode_static_indication`] for `cliprdr`, with
+/// `CHANNEL_FLAG_SHOW_PROTOCOL` like [`encode_clipboard`].
+///
+/// # Errors
+///
+/// [`RdpError::Channel`] if the message is longer than `u32`.
+pub fn encode_clipboard_indication(
+    initiator: u16,
+    channel: u16,
+    message: &[u8],
+) -> Result<Vec<u8>, RdpError> {
+    indications(
+        initiator,
+        channel,
+        message,
+        ChannelControlFlags::FLAG_SHOW_PROTOCOL,
+    )
+}
+
+fn indications(
+    initiator: u16,
+    channel: u16,
+    message: &[u8],
+    flags: ChannelControlFlags,
+) -> Result<Vec<u8>, RdpError> {
     let mut out = Vec::with_capacity(message.len() + 32);
-    chunked(message, |chunk| {
+    chunked(message, flags, |chunk| {
         let frame = encode_vec(&ironrdp_pdu::x224::X224(
             ironrdp_pdu::mcs::McsMessage::SendDataIndication(
                 ironrdp_pdu::mcs::SendDataIndication {
@@ -259,9 +320,10 @@ pub fn encode_static_indication(
 }
 
 /// Cuts `message` in chunks of at most [`CHUNK`] bytes, each with its
-/// `CHANNEL_PDU_HEADER`, handed to `emit`.
+/// `CHANNEL_PDU_HEADER` (`common` flags on every chunk), handed to `emit`.
 fn chunked(
     message: &[u8],
+    common: ChannelControlFlags,
     mut emit: impl FnMut(&[u8]) -> Result<(), RdpError>,
 ) -> Result<(), RdpError> {
     let total =
@@ -270,7 +332,7 @@ fn chunked(
     let mut offset = 0usize;
     loop {
         let end = message.len().min(offset + CHUNK);
-        let mut flags = ChannelControlFlags::empty();
+        let mut flags = common;
         if offset == 0 {
             flags |= ChannelControlFlags::FLAG_FIRST;
         }
@@ -355,6 +417,26 @@ mod tests {
             }
             assert_eq!(got, Some((DRDYNVC.to_owned(), message)));
         }
+    }
+
+    #[test]
+    fn only_the_clipboard_shows_the_channel_headers() {
+        let message = vec![7u8; 2 * CHUNK + 1];
+        let shown = |frames: &[u8]| -> Vec<bool> {
+            chunks_of(frames)
+                .iter()
+                .map(|c| {
+                    let header: ChannelPduHeader = ironrdp_core::decode(c).unwrap();
+                    header
+                        .flags
+                        .contains(ChannelControlFlags::FLAG_SHOW_PROTOCOL)
+                })
+                .collect()
+        };
+        let clipboard = encode_clipboard(USER, ID, &message).unwrap();
+        assert_eq!(shown(&clipboard), [true; 3]);
+        let other = encode_static(USER, ID, &message).unwrap();
+        assert_eq!(shown(&other), [false; 3]);
     }
 
     fn chunk(total: u32, flags: ChannelControlFlags, data: &[u8]) -> Vec<u8> {

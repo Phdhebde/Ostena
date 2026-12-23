@@ -18,6 +18,11 @@
 //!   product version aside (the core may have been updated meanwhile) and
 //!   with the same pseudonyms when the collector receives pseudonyms.
 //!
+//! A copy may hold OCSF events, CEF events, or both (the format of the
+//! collector was changed): each is compared with the event of its own
+//! format. CEF cuts long texts: what is proved is that the message is the
+//! one the core writes for the record, not that it says all of it.
+//!
 //! Memory: one digest and the `metadata.uid` per distinct event received,
 //! and the heads of the chain; the export itself is streamed.
 
@@ -26,8 +31,8 @@ use std::fmt;
 use std::io::Read;
 
 use super::{
-    MSGID_HEAD, MSGID_RECORD, PRODUCT_PREFIX, SiemError, head_ocsf, ocsf, parse_message,
-    pseudonymized,
+    MSGID_HEAD, MSGID_RECORD, PRODUCT_PREFIX, SiemError, cef, head_cef, head_ocsf, ocsf,
+    parse_message, pseudonymized,
 };
 use crate::AuditError;
 use crate::export::{ExportReader, Frame};
@@ -176,6 +181,8 @@ pub struct Received {
     messages: u64,
     events: HashMap<Digest, Event>,
     duplicates: u64,
+    /// Whether an event in CEF was received.
+    cef: bool,
     heads: HashMap<(ChainId, u64), Head>,
     findings: Vec<SiemFinding>,
     errors: u64,
@@ -190,6 +197,7 @@ impl Received {
             messages: 0,
             events: HashMap::new(),
             duplicates: 0,
+            cef: false,
             heads: HashMap::new(),
             findings: Vec::new(),
             errors: 0,
@@ -237,6 +245,7 @@ impl Received {
         match parsed.msg_id {
             MSGID_RECORD => {
                 let digest = event_digest(parsed.msg);
+                self.cef |= is_cef(parsed.msg);
                 let event = self.events.entry(digest).or_insert_with(|| Event {
                     count: 0,
                     uid: uid_of(parsed.msg).into(),
@@ -266,7 +275,12 @@ impl Received {
             Ok(head) => head,
             Err(e) => return self.report(bad(e.to_string())),
         };
-        if event_digest(head_ocsf(&head, "").as_bytes()) != event_digest(msg) {
+        let expected = if is_cef(msg) {
+            head_cef(&head, "")
+        } else {
+            head_ocsf(&head, "")
+        };
+        if event_digest(expected.as_bytes()) != event_digest(msg) {
             return self.report(bad(format!(
                 "l'événement n'est pas celui de la tête n° {} qu'il porte",
                 head.head_no()
@@ -370,6 +384,7 @@ pub fn check<R: Read>(
         messages,
         mut events,
         duplicates,
+        cef,
         heads,
         findings,
         errors,
@@ -449,6 +464,7 @@ pub fn check<R: Read>(
                         &body,
                         covered,
                         pseudonym,
+                        cef,
                     );
                 }
             }
@@ -521,7 +537,9 @@ fn conclude(
     }
 }
 
-/// One record of the export against what was received.
+/// One record of the export against what was received, in either format
+/// (`with_cef`: some of it is in CEF).
+#[allow(clippy::too_many_arguments, reason = "the state of one pass")]
 fn compare(
     report: &mut SiemReport,
     events: &mut HashMap<Digest, Event>,
@@ -530,13 +548,17 @@ fn compare(
     body: &[u8],
     covered: u64,
     pseudonym: Option<&dyn Fn(&str) -> String>,
+    with_cef: bool,
 ) {
     compare_copies(report, copies, record.seq, &record_hash(body));
-    let json = match pseudonym {
-        Some(p) => ocsf(&pseudonymized(record, p), ""),
-        None => ocsf(record, ""),
-    };
-    if events.remove(&event_digest(json.as_bytes())).is_some() {
+    let hidden = pseudonym.map(|p| pseudonymized(record, p));
+    let sent = hidden.as_ref().unwrap_or(record);
+    let mut take = |event: String| events.remove(&event_digest(event.as_bytes())).is_some();
+    // Both, without stopping at the first: the same record may have been
+    // sent again after a change of format.
+    let in_ocsf = take(ocsf(sent, ""));
+    let in_cef = with_cef && take(cef(sent, ""));
+    if in_ocsf || in_cef {
         report.matched += 1;
     } else if record.seq <= covered {
         report.report(SiemFinding::Missing { seq: record.seq });
@@ -571,9 +593,33 @@ fn compare_copies(
     }
 }
 
-/// The digest of an OCSF event of the core, its product version left out:
-/// the same for an event and its copy written by another version.
-pub fn event_digest(json: &[u8]) -> Digest {
+fn is_cef(event: &[u8]) -> bool {
+    event.starts_with(b"CEF:")
+}
+
+/// The digest of an event of the core, OCSF or CEF, its product version
+/// left out: the same for an event and its copy written by another version.
+pub fn event_digest(event: &[u8]) -> Digest {
+    if is_cef(event) {
+        let version = event.strip_prefix(cef::PREFIX.as_bytes());
+        // The version field, up to its unescaped `|`.
+        let end = version.and_then(|v| {
+            let mut escaped = false;
+            v.iter().position(|&b| {
+                let end = b == b'|' && !escaped;
+                escaped = b == b'\\' && !escaped;
+                end
+            })
+        });
+        return match (version, end) {
+            (Some(v), Some(end)) => ostena_crypto::sha256::digest_concat(&[b"c\0", &v[end..]]),
+            _ => ostena_crypto::sha256::digest_concat(&[b"x\0", event]),
+        };
+    }
+    ocsf_digest(event)
+}
+
+fn ocsf_digest(json: &[u8]) -> Digest {
     let Some(start) = find(json, PRODUCT_PREFIX.as_bytes()).map(|p| p + PRODUCT_PREFIX.len())
     else {
         return ostena_crypto::sha256::digest_concat(&[b"x\0", json]);
@@ -601,15 +647,26 @@ pub fn event_digest(json: &[u8]) -> Digest {
     }
 }
 
-/// The `metadata.uid` of an event, for the report.
-fn uid_of(json: &[u8]) -> String {
-    const KEY: &[u8] = b",\"uid\":\"";
-    let Some(start) = find(json, KEY).map(|p| p + KEY.len()) else {
-        return "?".into();
-    };
-    let uid: String = json[start..]
+/// The `metadata.uid` of an event, for the report; in CEF, the same from
+/// `cs1` (chain) and `externalId` (record).
+fn uid_of(event: &[u8]) -> String {
+    if is_cef(event) {
+        let chain = value_after(event, b" cs1=", b' ');
+        let seq = value_after(event, b" externalId=", b' ');
+        return match (chain, seq) {
+            (Some(chain), Some(seq)) => format!("{chain}:{seq}"),
+            _ => "?".into(),
+        };
+    }
+    value_after(event, b",\"uid\":\"", b'"').unwrap_or_else(|| "?".into())
+}
+
+/// What follows `key`, up to `end`, printable; `None` if absent or empty.
+fn value_after(event: &[u8], key: &[u8], end: u8) -> Option<String> {
+    let start = find(event, key)? + key.len();
+    let value: String = event[start..]
         .iter()
-        .take_while(|&&b| b != b'"')
+        .take_while(|&&b| b != end)
         .take(MAX_UID)
         .map(|&b| {
             if b.is_ascii_graphic() {
@@ -619,7 +676,7 @@ fn uid_of(json: &[u8]) -> String {
             }
         })
         .collect();
-    if uid.is_empty() { "?".into() } else { uid }
+    (!value.is_empty()).then_some(value)
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id::text AS \"id!\", res.name AS resource, a.name AS account, r.protocol,\n                  r.functions, r.valid_from, r.valid_until, r.max_session_secs, r.created_by,\n                  extract(epoch FROM r.created_at)::bigint AS \"created_at!\",\n                  extract(epoch FROM r.revoked_at)::bigint AS revoked_at, r.revoked_by\n           FROM access_right r\n           JOIN target_account a ON a.id = r.account_id\n           JOIN resource res ON res.id = a.resource_id\n           WHERE r.user_id = $1::text::uuid ORDER BY r.created_at, r.id",
+  "query": "SELECT r.id::text AS \"id!\", res.name AS resource, a.name AS account, r.protocol,\n                  r.functions, r.valid_from, r.valid_until, r.max_session_secs, r.max_file_mib,\n                  r.created_by,\n                  extract(epoch FROM r.created_at)::bigint AS \"created_at!\",\n                  extract(epoch FROM r.revoked_at)::bigint AS revoked_at, r.revoked_by\n           FROM access_right r\n           JOIN target_account a ON a.id = r.account_id\n           JOIN resource res ON res.id = a.resource_id\n           WHERE r.user_id = $1::text::uuid ORDER BY r.created_at, r.id",
   "describe": {
     "columns": [
       {
@@ -88,6 +88,17 @@
       },
       {
         "ordinal": 8,
+        "name": "max_file_mib",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "access_right",
+            "name": "max_file_mib"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
         "name": "created_by",
         "type_info": "Text",
         "origin": {
@@ -98,19 +109,19 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "created_at!",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "revoked_at",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "revoked_by",
         "type_info": "Text",
         "origin": {
@@ -135,11 +146,12 @@
       false,
       false,
       false,
+      true,
       false,
       null,
       null,
       true
     ]
   },
-  "hash": "50cd6b952755320630575350a602df29d4c02d1d7d992058a2921d333680f896"
+  "hash": "fc3b2910e758fbae6a1360b394f96a3ec90d3a21ae8366a6deb95f1da6fee956"
 }

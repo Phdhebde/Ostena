@@ -102,6 +102,8 @@ pub mod status {
     pub const INSUFFICIENT_RESOURCES: u32 = 0xC000_009A;
     /// `STATUS_NOT_SUPPORTED`.
     pub const NOT_SUPPORTED: u32 = 0xC000_00BB;
+    /// `STATUS_FILE_TOO_LARGE`.
+    pub const FILE_TOO_LARGE: u32 = 0xC000_0904;
 }
 
 fn malformed(what: &str) -> RdpError {
@@ -337,6 +339,8 @@ pub enum Request {
     Create {
         /// `DesiredAccess`.
         access: u32,
+        /// `AllocationSize`.
+        allocation: u64,
         /// `CreateDisposition`.
         disposition: u32,
         /// `CreateOptions`.
@@ -363,7 +367,13 @@ pub enum Request {
     /// `IRP_MJ_QUERY_INFORMATION`.
     QueryInformation,
     /// `IRP_MJ_SET_INFORMATION`.
-    SetInformation,
+    SetInformation {
+        /// `FsInformationClass`, 0 if absent.
+        class: u32,
+        /// The first 8 bytes of the buffer: the size, for the classes of
+        /// the end and of the allocation of a file.
+        size: Option<u64>,
+    },
     /// `IRP_MJ_QUERY_VOLUME_INFORMATION`.
     QueryVolume,
     /// `IRP_MJ_SET_VOLUME_INFORMATION`.
@@ -419,6 +429,35 @@ fn utf16_path(bytes: &[u8]) -> Result<String, RdpError> {
         .collect())
 }
 
+/// The classes of set information that the client side of a drive serves
+/// ([MS-RDPEFS] 2.2.3.3.9).
+pub mod information {
+    /// `FileBasicInformation`.
+    pub const BASIC: u32 = 4;
+    /// `FileRenameInformation`.
+    pub const RENAME: u32 = 10;
+    /// `FileDispositionInformation`.
+    pub const DISPOSITION: u32 = 13;
+    /// `FileAllocationInformation`.
+    pub const ALLOCATION: u32 = 19;
+    /// `FileEndOfFileInformation`.
+    pub const END_OF_FILE: u32 = 20;
+}
+
+/// `FsInformationClass`, `Length`, 24 bytes of padding, buffer. A shorter
+/// message is for the client to refuse.
+fn set_information(mut r: Reader<'_>) -> Request {
+    let class = r.u32().unwrap_or(0);
+    let mut size = || {
+        r.take(28).ok()?;
+        r.u64().ok()
+    };
+    Request::SetInformation {
+        class,
+        size: size(),
+    }
+}
+
 /// Reads a Device I/O Request (after the header).
 ///
 /// # Errors
@@ -435,7 +474,7 @@ pub fn io_request(message: &[u8]) -> Result<IoRequest, RdpError> {
     let request = match major_fn {
         major::CREATE => {
             let access = r.u32()?;
-            r.u64()?; // AllocationSize
+            let allocation = r.u64()?;
             r.u32()?; // FileAttributes
             r.u32()?; // SharedAccess
             let disposition = r.u32()?;
@@ -444,6 +483,7 @@ pub fn io_request(message: &[u8]) -> Result<IoRequest, RdpError> {
             let path = utf16_path(r.take_u32(len)?)?;
             Request::Create {
                 access,
+                allocation,
                 disposition,
                 options,
                 path,
@@ -463,7 +503,7 @@ pub fn io_request(message: &[u8]) -> Result<IoRequest, RdpError> {
             }
         }
         major::QUERY_INFORMATION => Request::QueryInformation,
-        major::SET_INFORMATION => Request::SetInformation,
+        major::SET_INFORMATION => set_information(r),
         major::QUERY_VOLUME_INFORMATION => Request::QueryVolume,
         major::SET_VOLUME_INFORMATION => Request::SetVolume,
         major::DIRECTORY_CONTROL => match minor_fn {
@@ -530,7 +570,7 @@ impl Request {
             Self::QueryInformation | Self::QueryVolume | Self::NotifyChange => Shape::LengthBuffer,
             Self::QueryDirectory => Shape::LengthBufferPadded,
             Self::SetVolume => Shape::Length,
-            Self::SetInformation => Shape::LengthPadded,
+            Self::SetInformation { .. } => Shape::LengthPadded,
             Self::Lock => Shape::Lock,
             Self::Other { .. } => Shape::Bare,
         }
@@ -544,7 +584,7 @@ impl Request {
             Self::Read { .. } => "read",
             Self::Write { .. } => "write",
             Self::QueryInformation => "query_information",
-            Self::SetInformation => "set_information",
+            Self::SetInformation { .. } => "set_information",
             Self::QueryVolume => "query_volume",
             Self::SetVolume => "set_volume",
             Self::QueryDirectory => "query_directory",
@@ -709,6 +749,7 @@ mod tests {
             r.request,
             Request::Create {
                 access: 0x8000_0000,
+                allocation: 0,
                 disposition: 1,
                 options: 0x40,
                 path: "\\docs\\a.txt".into()

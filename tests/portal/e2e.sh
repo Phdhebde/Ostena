@@ -28,10 +28,12 @@
 #   OSTENA_E2E_KEEP=1      conserve le dossier de travail
 #   OSTENA_E2E_SSH=0       sans agent ni cible : les tests du terminal sont
 #                          sautés
-#   OSTENA_E2E_BENCH       banc de latence (`cargo xtask bench portal`,
-#                          portal/e2e/bench) : fichier où écrire ses
-#                          échantillons ; sans bureau VNC, et sans les
-#                          contrôles propres aux tests
+#   OSTENA_E2E_BENCH       bancs du portail (`cargo xtask bench portal` et
+#                          `bench load`, portal/e2e/bench) : fichier où écrire
+#                          leurs échantillons ; avec la cible VNC des bancs
+#                          (OSTENA_BENCH_VNC_TARGET) au lieu de QEMU, et sans
+#                          les contrôles propres aux tests
+#   OSTENA_E2E_BENCH_LOAD=1  prépare aussi la charge (tests/bench/load.mjs)
 #   OSTENA_E2E_VNC=0|1     bureau VNC (QEMU dans l'espace de noms de la
 #                          cible) ; par défaut, s'il y a l'agent et QEMU
 #
@@ -47,6 +49,9 @@ bin="${OSTENA_BIN:-$repo/target/debug/ostena}"
 db_socket="${OSTENA_TEST_DB_SOCKET:-/var/run/postgresql}"
 db_user="${OSTENA_TEST_DB_USER:?OSTENA_TEST_DB_USER (rôle de test de PostgreSQL)}"
 port="${OSTENA_E2E_PORT:-18446}"
+# Where the agents join the core: lab/bench-rdp.sh has one on another machine.
+core_host="${OSTENA_E2E_CORE_HOST:-127.0.0.1}"
+tunnel_port="${OSTENA_E2E_TUNNEL_PORT:-$((port + 1))}"
 origin="https://localhost:$port"
 
 die() { printf 'ÉCHEC %s\n' "$*" >&2; exit 1; }
@@ -86,13 +91,15 @@ veth="oe2e$$"
 core_pid=""
 agent_pid=""
 console_pid=""
-echo_pid=""
+bench_pids=()
 netns_made=""
 db_made=""
 cleanup() {
   status=$?
   [ -z "$agent_pid" ] || kill "$agent_pid" 2>/dev/null || true
-  [ -z "$echo_pid" ] || kill "$echo_pid" 2>/dev/null || true
+  for pid in "${bench_pids[@]}"; do
+    kill "$pid" 2>/dev/null || $SUDO kill "$pid" 2>/dev/null || true
+  done
   [ -z "$console_pid" ] || $SUDO kill "$console_pid" 2>/dev/null || true
   [ -z "$core_pid" ] || kill "$core_pid" 2>/dev/null || true
   for pid in sshd qemu; do
@@ -116,6 +123,8 @@ cleanup() {
         tail -n 30 "$work/$log.log" >&2
       fi
     done
+    # Set by a bench whose agent or target runs elsewhere.
+    if declare -F bench_logs > /dev/null; then bench_logs >&2 || true; fi
   fi
   if [ "${OSTENA_E2E_KEEP:-}" = "1" ]; then
     printf 'Dossier conservé : %s\n' "$work"
@@ -146,8 +155,10 @@ chmod 700 "$work/credentials"
   echo >> shares.txt
   "$bin" ca key new --key-out "$work/credentials/server.key" --public-out server.pub > /dev/null
   # localhost for the browsers, 127.0.0.1 for the agent.
+  extra_name=()
+  [ "$core_host" = 127.0.0.1 ] || extra_name=(--name "$core_host")
   "$bin" ca server sign --root media1 --public-key server.pub --name localhost --name 127.0.0.1 \
-    --name '*.apps-e2e.test' \
+    --name '*.apps-e2e.test' "${extra_name[@]}" \
     --out "$work/server.pem" < shares.txt > /dev/null 2>&1
   "$bin" ca key new --key-out "$work/credentials/issuing.key" --public-out issuing.pub > /dev/null
   "$bin" ca issuing sign --root media1 --public-key issuing.pub --name "Ostena e2e issuing" \
@@ -167,8 +178,8 @@ cat > "$work/core.toml" <<EOF
 mode = "development"
 
 [core]
-tunnel_listen = "127.0.0.1:$((port + 1))"
-enrollment_listen = "127.0.0.1:$((port + 2))"
+tunnel_listen = "$core_host:$tunnel_port"
+enrollment_listen = "$core_host:$((tunnel_port + 1))"
 tls_root_ca = "$work/root.pem"
 tls_certificate = "$work/server.pem"
 tls_private_key = { credential = "server.key" }
@@ -198,7 +209,7 @@ origin = "$origin"
 # keep-alive connections (six per context in Firefox), the WebSockets and
 # the second context of an administrator go beyond the default limit of
 # one source (16), which the core then closes (NS_ERROR_NET_RESET). The
-# limit itself is covered by the tests of the core (`Sources`, login API).
+# limit itself is covered by the tests of the core (login API).
 connections_per_source = 256
 # The disposable origins of the web applications (ADR-0030): the browsers
 # map *.apps-e2e.test to 127.0.0.1 (playwright.config.ts).
@@ -295,6 +306,9 @@ if [ "$ssh_target" = "1" ]; then
   agent_addr=10.79.0.1
   target_port=2022
   vnc_port=5900
+  # The scripted target of the benches (tests/bench/portal-setup.sh).
+  vnc_ports="$vnc_port"
+  [ -z "$bench" ] || vnc_ports=5900-5901
   console_port=8443
   target_user="$(id -un)"
   mkdir -p "$work/agent" "$work/target"
@@ -309,8 +323,8 @@ mode = "development"
 
 [agent]
 gateway_group = "$group_id"
-core_address = "127.0.0.1:$((port + 1))"
-enrollment_address = "127.0.0.1:$((port + 2))"
+core_address = "$core_host:$tunnel_port"
+enrollment_address = "$core_host:$((tunnel_port + 1))"
 tls_certificate = "$work/agent/agent.crt"
 tls_private_key = "$work/agent/agent.key"
 tls_core_ca = "$work/agent/root.pem"
@@ -320,7 +334,7 @@ control_endpoint = "$work/agent/run/agent.sock"
 
 [[agent.scope.allow]]
 networks = ["10.79.0.0/24"]
-ports = ["$target_port", "$vnc_port", "$console_port"]
+ports = ["$target_port", "$vnc_ports", "$console_port"]
 
 [agent.ssh]
 listen = ["127.0.0.1:$((port + 4))"]
@@ -375,7 +389,7 @@ EOF
     > "$work/target/authorized_keys"
 
   printf '[[allow]]\nnetworks = ["10.79.0.0/24"]\nports = ["%s", "%s", "%s"]\n' \
-    "$target_port" "$vnc_port" "$console_port" \
+    "$target_port" "$vnc_ports" "$console_port" \
     > "$work/policy.toml"
   core group policy e2e "$work/policy.toml" > /dev/null
   wait_log agent.policy_applied agent
@@ -471,11 +485,9 @@ fi
 
 bench_env=()
 if [ -n "$bench" ]; then
-  node "$repo/tests/bench/ws-echo.mjs" > "$work/echo.port" &
-  echo_pid=$!
-  for _ in $(seq 1 50); do [ -s "$work/echo.port" ] && break; sleep 0.1; done
-  [ -s "$work/echo.port" ] || die "l'écho WebSocket du banc n'a pas démarré"
-  bench_env=(OSTENA_E2E_BENCH="$bench" OSTENA_E2E_BENCH_ECHO="$(cat "$work/echo.port")")
+  [ "$ssh_target" = "1" ] || die "les bancs demandent l'agent (OSTENA_E2E_SSH=1)"
+  # shellcheck source=tests/bench/portal-setup.sh
+  . "$repo/tests/bench/portal-setup.sh"
 fi
 
 echo "core : $origin (journal : $work/core.log)"

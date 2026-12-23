@@ -1,8 +1,8 @@
 //! One web session: what the agent calls for each browser request
 //! (ADR-0030, section 5).
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use http_body_util::{BodyExt, Full};
@@ -12,6 +12,7 @@ use hyper::header::{self, HeaderName, HeaderValue};
 use hyper::{Method, Request, Response, Uri, Version};
 use hyper_util::rt::TokioIo;
 use ostena_scope::Host;
+use tokio::sync::watch;
 
 use crate::upstream::Pinning;
 
@@ -22,6 +23,8 @@ use crate::headers::{self, check_provenance, is_safe, rewrite_request, rewrite_r
 use crate::journal::{Journal, Kind, WebEvent, now_ms};
 use crate::site::{Mapping, SessionSpec};
 use crate::upstream::{BoxError, PooledBody, Upstream, UpstreamBody};
+
+mod login;
 
 /// The body of the responses given to the browser.
 pub type ProxyBody = http_body_util::combinators::UnsyncBoxBody<Bytes, BoxError>;
@@ -36,11 +39,20 @@ pub struct WebSession<P> {
     paths: Vec<String>,
     upload: bool,
     download: bool,
+    max_file_bytes: Option<u64>,
     scope: Arc<P>,
     limits: crate::site::Limits,
     jar: Jar,
     journal: Arc<dyn Journal>,
     auth: crate::auth::AppAuth,
+    /// Why the login played by the bastion failed, when the session is then
+    /// closed to the browser ([`login`]).
+    login_refused: OnceLock<Denial>,
+    /// Whether the requests of the browser may be served: the login form, if
+    /// any, was played or given up.
+    login_over: watch::Sender<bool>,
+    /// Whether the secret left in a login form.
+    secret_sent: AtomicBool,
 }
 
 /// What the journal needs to know about a request, gathered on the way.
@@ -50,6 +62,8 @@ struct Trace {
     path: String,
     index: Option<usize>,
     bytes_in: Arc<AtomicU64>,
+    /// Set when a body went past the limit on the files.
+    over: Arc<AtomicBool>,
 }
 
 impl<P> std::fmt::Debug for WebSession<P> {
@@ -88,6 +102,7 @@ impl<P: Pinning> WebSession<P> {
         let security = (0..mapping.len())
             .map(|i| headers::security_headers(&mapping, i))
             .collect();
+        let login_over = watch::Sender::new(spec.auth.form().is_none());
         Ok(Self {
             session_id: spec.session_id,
             mapping,
@@ -97,122 +112,16 @@ impl<P: Pinning> WebSession<P> {
             paths: spec.paths,
             upload: spec.upload,
             download: spec.download,
+            max_file_bytes: spec.max_file_bytes,
             scope,
             limits: spec.limits,
             jar: Jar::default(),
             journal,
             auth: spec.auth,
+            login_refused: OnceLock::new(),
+            login_over,
+            secret_sent: AtomicBool::new(false),
         })
-    }
-
-    /// Plays the login form of the session, if it has one (PR 7b2): a `GET`
-    /// of the login page, then the `POST` of the form to the entry origin,
-    /// each journaled (`login`); the cookies they set go to the jar. To be
-    /// called once, before the first browser request.
-    ///
-    /// # Errors
-    ///
-    /// The [`Denial`] of a request that could not be sent, or
-    /// [`Code::Login`] when the application answers the form with neither
-    /// a success nor a redirect.
-    pub async fn login(&self) -> Result<(), Denial> {
-        let Some((path, body)) = self.auth.form() else {
-            return Ok(());
-        };
-        self.login_request(Method::GET, path, None).await?;
-        let status = self.login_request(Method::POST, path, Some(body)).await?;
-        if status.is_success() || status.is_redirection() {
-            Ok(())
-        } else {
-            Err(Denial::new(
-                Code::Login,
-                format!("formulaire de connexion refusé ({})", status.as_u16()),
-            ))
-        }
-    }
-
-    /// One request of the login form to the entry origin, journaled: its
-    /// status.
-    async fn login_request(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<zeroize::Zeroizing<Vec<u8>>>,
-    ) -> Result<hyper::StatusCode, Denial> {
-        let trace = Trace {
-            started: Instant::now(),
-            method: method.to_string(),
-            path: path.split('?').next().unwrap_or("/").to_owned(),
-            index: Some(0),
-            bytes_in: Arc::new(AtomicU64::new(0)),
-        };
-        let result = self.send_login(method, path, body, &trace).await;
-        let (status, denial) = match &result {
-            Ok(status) => (status.as_u16(), None),
-            Err(d) => (d.code.status().as_u16(), Some(d)),
-        };
-        self.journal
-            .record(&self.event(&trace, Kind::Login, status, 0, denial));
-        result
-    }
-
-    async fn send_login(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<zeroize::Zeroizing<Vec<u8>>>,
-        trace: &Trace,
-    ) -> Result<hyper::StatusCode, Denial> {
-        let upstream = &self.upstreams[0];
-        let origin = upstream.origin();
-        let uri = Uri::try_from(path)
-            .map_err(|_| Denial::new(Code::InvalidSpec, "chemin du formulaire invalide"))?;
-        let value = |s: &str| {
-            HeaderValue::from_str(s).map_err(|_| Denial::new(Code::InvalidSpec, "en-tête invalide"))
-        };
-        let mut headers = hyper::HeaderMap::new();
-        headers.insert(header::HOST, value(&origin.authority())?);
-        headers.insert(header::ACCEPT, HeaderValue::from_static("text/html"));
-        let host = jar_host(origin.host());
-        let now = unix_secs();
-        if let Some(cookies) = self.jar.header(&host, uri.path(), now) {
-            headers.insert(header::COOKIE, value(&cookies)?);
-        }
-        let body: UpstreamBody = match body {
-            Some(form) => {
-                headers.insert(
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static("application/x-www-form-urlencoded"),
-                );
-                // Same origin as the login page, as a browser posting it.
-                headers.insert(header::ORIGIN, value(&origin.to_string())?);
-                headers.insert(header::REFERER, value(&format!("{origin}{}", uri.path()))?);
-                trace.bytes_in.store(form.len() as u64, Ordering::Relaxed);
-                Full::new(Bytes::from_owner(SecretBody(form)))
-                    .map_err(|never| match never {})
-                    .boxed_unsync()
-            }
-            None => Full::new(Bytes::new())
-                .map_err(|never| match never {})
-                .boxed_unsync(),
-        };
-        let mut request = Request::new(body);
-        *request.method_mut() = method;
-        *request.uri_mut() = uri.clone();
-        *request.version_mut() = Version::HTTP_11;
-        *request.headers_mut() = headers;
-        let (mut sender, _) = upstream.sender(&*self.scope).await?;
-        let resp = tokio::time::timeout(self.limits.response_timeout, sender.send_request(request))
-            .await
-            .map_err(|_| Denial::new(Code::Upstream, "réponse hors délai"))?
-            .map_err(|e| Denial::new(Code::Upstream, format!("{origin}: {e}")))?;
-        for value in resp.headers().get_all(header::SET_COOKIE) {
-            if let Ok(v) = value.to_str() {
-                self.jar.store(&host, uri.path(), v, now);
-            }
-        }
-        // The page itself is not read: its connection is not reused.
-        Ok(resp.status())
     }
 
     /// The cookie jar of the session (kept on the bastion).
@@ -227,7 +136,8 @@ impl<P: Pinning> WebSession<P> {
 
     /// Serves one browser request. Never follows a redirect; every
     /// request, relayed or refused, is journaled (`web-jsonl-v1`), and
-    /// every refusal is also logged (`web.request_denied`).
+    /// every refusal is also logged (`web.request_denied`). With a login
+    /// form, waits for the end of [`WebSession::login`] first.
     pub async fn handle<B>(&self, req: Request<B>) -> Response<ProxyBody>
     where
         B: Body<Data = Bytes> + Send + 'static,
@@ -239,21 +149,30 @@ impl<P: Pinning> WebSession<P> {
             path: req.uri().path().to_owned(),
             index: self.route(&req).ok(),
             bytes_in: Arc::new(AtomicU64::new(0)),
+            over: Arc::default(),
         };
-        match self.forward(req, &trace).await {
+        // The sender lives as long as `self`: no error.
+        let _ = self.login_over.subscribe().wait_for(|over| *over).await;
+        let answer = match self.login_refused.get() {
+            Some(denial) => Err(denial.clone()),
+            None => self.forward(req, &trace).await,
+        };
+        match answer {
             Ok(resp) => resp,
             Err(denial) => {
-                tracing::warn!(
-                    event = "web.request_denied",
-                    session = %self.session_id,
-                    code = denial.code.as_str(),
-                    scope_code = denial.scope_code.unwrap_or(""),
-                    method = %trace.method,
-                    path = %trace.path,
-                    origin = %self.origin_name(trace.index),
-                    reason = %denial.reason,
-                );
-                let body = format!("{}\n", denial.code);
+                let origin = self.origin_name(trace.index);
+                warn_denied(&self.session_id, &trace, &origin, &denial);
+                let (kind, body) = if self.login_refused.get().is_some() {
+                    ("text/html; charset=utf-8", login::explain(denial.code))
+                } else if denial.code == Code::FileTooLarge {
+                    // The user can act on it: they are told why.
+                    (
+                        "text/plain; charset=utf-8",
+                        format!("{} {}\n", denial.code, denial.reason),
+                    )
+                } else {
+                    ("text/plain; charset=utf-8", format!("{}\n", denial.code))
+                };
                 self.journal.record(&self.event(
                     &trace,
                     Kind::Denied,
@@ -261,7 +180,7 @@ impl<P: Pinning> WebSession<P> {
                     body.len() as u64,
                     Some(&denial),
                 ));
-                self.refusal(&denial, trace.index, body)
+                self.refusal(&denial, trace.index, kind, body)
             }
         }
     }
@@ -330,6 +249,7 @@ impl<P: Pinning> WebSession<P> {
         let client_upgrade = websocket.then(|| hyper::upgrade::on(&mut req));
 
         let (mut parts, body) = req.into_parts();
+        let body = self.checked_size(&mut parts.headers, body)?;
         rewrite_request(&mut parts.headers, &self.mapping, index)?;
         self.auth.apply(&mut parts.headers)?;
         let upstream = &self.upstreams[index];
@@ -360,28 +280,26 @@ impl<P: Pinning> WebSession<P> {
         // What [`Self::exchange`] may send twice.
         let again =
             (is_safe(&parts.method) && !websocket && body.is_end_stream()).then(|| parts.clone());
-        let body: UpstreamBody = Counted::new(
-            body.map_err(Into::into).boxed_unsync(),
-            trace.bytes_in.clone(),
-        )
-        .boxed_unsync();
+        let body = self.limited(body.map_err(Into::into).boxed_unsync(), true, trace);
+        let body: UpstreamBody = Counted::new(body, trace.bytes_in.clone()).boxed_unsync();
         let upstream_req = Request::from_parts(parts, body);
 
-        let (mut resp, sender) = self.exchange(upstream, upstream_req, again).await?;
+        let (mut resp, sender) =
+            self.exchange(upstream, upstream_req, again)
+                .await
+                .map_err(|denial| match self.max_file_bytes {
+                    Some(limit) if trace.over.load(Ordering::Relaxed) => {
+                        crate::limit::too_large(limit)
+                    }
+                    _ => denial,
+                })?;
 
         for value in resp.headers().get_all(header::SET_COOKIE) {
             if let Ok(v) = value.to_str() {
                 self.jar.store(&host, &cookie_path, v, now);
             }
         }
-        if !self.download && crate::rights::is_download(resp.headers()) {
-            // The response and its connection are dropped: nothing of the
-            // file reaches the browser.
-            return Err(Denial::new(
-                Code::DownloadDenied,
-                "téléchargement non autorisé",
-            ));
-        }
+        let counted = self.check_response(&resp)?;
         let upgraded = websocket && resp.status() == hyper::StatusCode::SWITCHING_PROTOCOLS;
         let upstream_upgrade = upgraded.then(|| hyper::upgrade::on(&mut resp));
         let (mut parts, body) = resp.into_parts();
@@ -405,7 +323,62 @@ impl<P: Pinning> WebSession<P> {
             return Ok(Response::from_parts(parts, empty));
         }
 
-        Ok(self.metered(parts, body, sender, index, trace))
+        let upstream = &self.upstreams[index];
+        let ended = body.is_end_stream();
+        let mut pooled = PooledBody::new(body, sender, upstream);
+        if ended {
+            pooled.finish_now();
+        }
+        let body = self.limited(pooled.boxed_unsync(), counted, trace);
+        Ok(self.metered(parts, body, index, trace))
+    }
+
+    /// The checks before the first byte of a request body, under a limit on
+    /// the files. Refused, the body is still read for a while: its sender
+    /// gets the answer, and nothing of it goes further.
+    fn checked_size<B>(&self, headers: &mut header::HeaderMap, body: B) -> Result<B, Denial>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+    {
+        let Some(limit) = self.max_file_bytes else {
+            return Ok(body);
+        };
+        if let Err(denial) = crate::limit::check_request(headers, &body.size_hint(), limit) {
+            tokio::spawn(crate::limit::discard(body));
+            return Err(denial);
+        }
+        // The size of a file is that of its bytes, not of their compressed
+        // form.
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
+        Ok(body)
+    }
+
+    /// `body`, stopped at the limit on the files when it is `counted`.
+    fn limited(&self, body: ProxyBody, counted: bool, trace: &Trace) -> ProxyBody {
+        match self.max_file_bytes {
+            Some(limit) if counted => {
+                crate::limit::Limited::new(body, limit, trace.over.clone()).boxed_unsync()
+            }
+            _ => body,
+        }
+    }
+
+    /// The checks of the session on a response: download and size of the
+    /// files; whether its body is to be counted. Refused, the response and
+    /// its connection are dropped: nothing of the file reaches the browser.
+    fn check_response(&self, resp: &Response<Incoming>) -> Result<bool, Denial> {
+        if !self.download && crate::rights::is_download(resp.headers()) {
+            return Err(Denial::new(
+                Code::DownloadDenied,
+                "téléchargement non autorisé",
+            ));
+        }
+        self.max_file_bytes.map_or(Ok(false), |limit| {
+            crate::limit::check_response(resp.headers(), &resp.body().size_hint(), limit)
+        })
     }
 
     /// Sends `req` and waits for the head of its response; the connection is
@@ -467,43 +440,50 @@ impl<P: Pinning> WebSession<P> {
     }
 
     /// The response for the browser, its body streamed and journaled once
-    /// it ends, its connection given back to the pool.
+    /// it ends; a file stopped at the limit, sent or fetched, is journaled
+    /// as refused.
     fn metered(
         &self,
         parts: hyper::http::response::Parts,
-        body: Incoming,
-        sender: SendRequest<UpstreamBody>,
+        body: ProxyBody,
         index: usize,
         trace: &Trace,
     ) -> Response<ProxyBody> {
-        let upstream = &self.upstreams[index];
         let status = parts.status.as_u16();
-        let ended = body.is_end_stream();
-        let mut pooled = PooledBody::new(body, sender, upstream);
-        if ended {
-            pooled.finish_now();
-        }
         let journal = self.journal.clone();
         let session = self.session_id.clone();
-        let origin = upstream.origin().to_string();
+        let origin = self.origin_name(Some(index));
+        let limit = self.max_file_bytes;
         let trace = Trace {
             started: trace.started,
             method: trace.method.clone(),
             path: trace.path.clone(),
             index: Some(index),
             bytes_in: trace.bytes_in.clone(),
+            over: trace.over.clone(),
         };
         let metered = Metered::new(
-            pooled.boxed_unsync(),
+            body,
             Box::new(move |bytes_out| {
+                let denial = limit
+                    .filter(|_| trace.over.load(Ordering::Relaxed))
+                    .map(crate::limit::too_large);
+                if let Some(denial) = &denial {
+                    warn_denied(&session, &trace, &origin, denial);
+                }
+                let kind = if denial.is_some() {
+                    Kind::Denied
+                } else {
+                    Kind::Request
+                };
                 journal.record(&event(
                     &session,
                     origin,
                     &trace,
-                    Kind::Request,
+                    kind,
                     status,
                     bytes_out,
-                    None,
+                    denial.as_ref(),
                 ));
             }),
         );
@@ -527,6 +507,7 @@ impl<P: Pinning> WebSession<P> {
             path: trace.path.clone(),
             index: trace.index,
             bytes_in: Arc::new(AtomicU64::new(0)),
+            over: Arc::default(),
         };
         tokio::spawn(async move {
             let received = Arc::new(AtomicU64::new(0));
@@ -560,20 +541,36 @@ impl<P: Pinning> WebSession<P> {
         }
     }
 
-    fn refusal(&self, denial: &Denial, index: Option<usize>, body: String) -> Response<ProxyBody> {
+    fn refusal(
+        &self,
+        denial: &Denial,
+        index: Option<usize>,
+        kind: &'static str,
+        body: String,
+    ) -> Response<ProxyBody> {
         let body = Full::new(Bytes::from(body))
             .map_err(|never| match never {})
             .boxed_unsync();
         let mut resp = Response::new(body);
         *resp.status_mut() = denial.code.status();
         let h = resp.headers_mut();
-        h.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/plain; charset=utf-8"),
-        );
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
         self.secure(h, index.unwrap_or(0));
         resp
     }
+}
+
+fn warn_denied(session: &str, trace: &Trace, origin: &str, denial: &Denial) {
+    tracing::warn!(
+        event = "web.request_denied",
+        session,
+        code = denial.code.as_str(),
+        scope_code = denial.scope_code.unwrap_or(""),
+        method = %trace.method,
+        path = %trace.path,
+        origin,
+        reason = %denial.reason,
+    );
 }
 
 fn event(
@@ -628,15 +625,6 @@ fn is_websocket<B>(req: &Request<B>) -> Result<bool, Denial> {
 }
 
 /// The host as the cookie jar knows it.
-/// The body of the login form, zeroed when hyper drops it.
-struct SecretBody(zeroize::Zeroizing<Vec<u8>>);
-
-impl AsRef<[u8]> for SecretBody {
-    fn as_ref(&self) -> &[u8] {
-        &self.0
-    }
-}
-
 fn jar_host(host: &Host) -> String {
     match host {
         Host::Name(n) => n.as_str().to_owned(),

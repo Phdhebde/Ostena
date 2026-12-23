@@ -41,7 +41,7 @@
 #
 # Prérequis : Docker, root ou sudo, qemu-system-x86, openssl, jq, python3,
 # node et `npm ci` dans portal/e2e, tesseract-ocr, imagemagick ; avec
-# Windows : freerdp3-x11, xvfb, xdotool.
+# Windows : freerdp3-x11, xvfb, xdotool, xclip.
 #
 # Codes de sortie : 0 démonstration réussie, 1 une étape a échoué.
 set -euo pipefail
@@ -268,18 +268,25 @@ qemu=(qemu-system-x86_64 -name pare-feu -machine "pc,accel=$accel" -vga std -dis
   -object "tls-creds-x509,id=tls0,dir=$work/hv-tls,endpoint=server,verify-peer=no"
   -vnc "$hv:$((vnc_port - 5900)),tls-creds=tls0" -daemonize -pidfile "$work/hv.pid")
 fw_product=""
+fw_auth=(--web-auth basic)
 if [ "$firewall" = console ]; then
   fw_product="console web de test (tests/portal/console.py)"
   $SUDO "${qemu[@]}" -m 64 -nodefaults
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=console" \
     -keyout "$work/console.key" -out "$work/console.pem" 2> /dev/null
-  echo -n "console-demo" > "$work/console.secret"
+  fw_secret="console-demo"
+  printf '%s' "$fw_secret" > "$work/console.secret"
   chmod 644 "$work/console.key" "$work/console.secret"
   docker run -d --name "$fw_ctr" --network "$adm_net" --ip "$fw" -v "$repo/tests/portal:/t:ro" \
     -v "$work/console.pem:/c/cert.pem:ro" -v "$work/console.key:/c/key.pem:ro" -v "$work/console.secret:/c/secret:ro" \
     "${OSTENA_DEMO_PYTHON_IMAGE:-python:3-slim}" python3 /t/console.py 0.0.0.0 443 /c/cert.pem /c/key.pem root /c/secret > /dev/null
 else
   fw_product="OPNsense ($(basename "$firewall"))"
+  # The factory password of root, on a network closed. Its login form holds
+  # a hidden field whose name and value change at every display.
+  fw_secret="opnsense"
+  fw_auth=(--web-auth form --web-auth-param / --web-auth-param usernamefld --web-auth-param passwordfld
+    --web-form-hidden-fields)
   $SUDO ip tuntap add dev ost-m3-fw mode tap
   $SUDO ip link set ost-m3-fw master "$adm_if" up
   qemu-img create -q -f qcow2 -b "$(realpath "$firewall")" -F raw "$work/firewall.qcow2" 8G
@@ -309,7 +316,14 @@ ports = ["443", "'$vnc_port'"]
 connect_timeout_secs = 10
 
 [agent.web]
+accounts_dir = "/etc/ostena/credentials/web-accounts"
 EOF
+# The secret of root@pare-feu, given to the agent only (docs/exploitation/agent-installation.md).
+install -d -m 0700 /etc/ostena/credentials/web-accounts
+install -d /etc/systemd/system/ostena-agent.service.d
+printf "%s" "'"$fw_secret"'" | systemd-creds encrypt --name=rdp_root.cred - /etc/ostena/credentials/web-accounts/root.cred
+printf "[Service]\nLoadCredentialEncrypted=rdp:/etc/ostena/credentials/web-accounts\n" > /etc/systemd/system/ostena-agent.service.d/demo-m3.conf
+systemctl daemon-reload
 printf "[[allow]]\nnetworks = [\"'$SITE'.0/24\"]\nports = [\"22\"]\n\n[[allow]]\nnetworks = [\"192.168.1.0/24\"]\nports = [\"443\", \"'$vnc_port'\"]\n" > /etc/ostena/politiques/noeud.toml
 systemctl restart ostena-agent'
 core group policy noeud /etc/ostena/politiques/noeud.toml > /dev/null
@@ -454,7 +468,7 @@ core resource add hyperviseur --host "$hv" --group noeud --vnc-port "$vnc_port" 
   --vnc-certificate-sha256 "$vnc_sha" --vnc-credentials none > /dev/null
 core account add --resource hyperviseur console > /dev/null
 core resource add pare-feu --host "$fw" --port 443 --group noeud --web-origin "https://$fw" \
-  --web-spki-sha256 "$fw_pin" > /dev/null
+  --web-spki-sha256 "$fw_pin" "${fw_auth[@]}" > /dev/null
 core account add --resource pare-feu root > /dev/null
 core resource display-name pare-feu "Pare-feu du site" > /dev/null
 if [ "$windows" = 1 ]; then
@@ -482,7 +496,8 @@ core user role-grant carole policy > /dev/null
 rule() { core rule create --user alice --days 1 --max-session-mins 60 "$@" > /dev/null; }
 rule --account console@hyperviseur --protocol vnc
 rule --account root@pare-feu --protocol web --allow write
-[ "$windows" = 0 ] || rule --account "$rdp_account@$rdp_target" --protocol rdp
+[ "$windows" = 0 ] || rule --account "$rdp_account@$rdp_target" --protocol rdp \
+  --allow clipboard --allow drive-redirection --allow transfer
 # Closed now: one hour, six hours from now. The access is listed, refused,
 # and asked for.
 from=$(date -u -d '+6 hours' +%H)
@@ -528,12 +543,19 @@ target_file() { # <file>: its content on the target
   on_vm "$rdp_target" "$work/read.ps1" 120 | tr -d '\r'
 }
 if [ "$windows" = 1 ]; then
-  if journey demo-m3-desktop OSTENA_DEMO_RDP="$rdp_target=$rdp_account" OSTENA_DEMO_TYPED='C:\ostena-m3-portail.txt'; then
+  if journey demo-m3-desktop OSTENA_DEMO_RDP="$rdp_target=$rdp_account" OSTENA_DEMO_TYPED='C:\ostena-m3-portail.txt' \
+    OSTENA_DEMO_PASTED='C:\ostena-m3-colle.txt'; then
     typed=$(target_file 'C:\ostena-m3-portail.txt')
     if [ "$typed" = "$(cat "$out/typed-expected.txt")" ]; then
       ok "session ouverte, texte tapé retrouvé tel quel dans un fichier de la cible, session fermée puis rejouée"
     else
       failed "texte tapé différent sur la cible : « $typed »"
+    fi
+    typed=$(target_file 'C:\ostena-m3-colle.txt')
+    if [ "$typed" = "$(cat "$out/pasted-expected.txt")" ]; then
+      ok "presse-papiers du navigateur : texte du poste collé sur la cible, texte de la cible reçu sur le poste"
+    else
+      failed "texte collé différent sur la cible : « $typed »"
     fi
   else
     failed "parcours du bureau (vidéo demo-m3-desktop.webm)"
@@ -561,6 +583,12 @@ native() { # <door>
     ok "porte $door : bureau affiché par FreeRDP, texte tapé retrouvé dans un fichier de la cible"
   else
     failed "porte $door : texte absent de la cible (« $typed »)"
+  fi
+  typed="$(target_file "C:\\ostena-m3-$door-depot.txt")/$(target_file "C:\\ostena-m3-$door-colle.txt")"
+  if [ "$typed" = "depot-ostena-m3-$door/colle-ostena-m3-$door" ]; then
+    ok "porte $door : fichier et texte copiés du poste vers la cible et de la cible vers le poste"
+  else
+    failed "porte $door : fichier ou texte du poste absent de la cible (« $typed »)"
   fi
   from_json "native-$door" first_image_ms "RDP natif, porte $door : client lancé → première image" ms "< 5 000 ms"
 }
@@ -595,7 +623,7 @@ from_json portal-vnc first_image_ms "console VNC dans le portail : clic → prem
 
 step "Console web de l'équipement réseau par le proxy : $fw_product"
 if journey demo-m3-web OSTENA_DEMO_WEB="pare-feu root" OSTENA_DEMO_FIREWALL="$([ "$firewall" = console ] && echo console || echo opnsense)"; then
-  ok "console ouverte sous une origine jetable, journal des requêtes scellé"
+  ok "console ouverte déjà connectée, sans mot de passe saisi, sous une origine jetable ; journal des requêtes scellé"
 else
   failed "parcours web (vidéo demo-m3-web.webm)"
 fi

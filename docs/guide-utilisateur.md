@@ -75,7 +75,7 @@ Le copier-coller suit les habitudes du navigateur. Les transferts de fichiers, r
 
 **Bureau Windows (RDP)** : le bureau s'ouvre à la taille de la fenêtre. La passerelle s'authentifie auprès du serveur cible pour vous : aucun mot de passe n'est demandé. Le presse-papiers suit les fonctions de votre droit.
 
-**Écran distant (VNC)** : la cible impose sa résolution. Le bureau est partagé : les autres spectateurs de la cible ne sont pas déconnectés. Le presse-papiers n'est pas encore proposé pour VNC.
+**Écran distant (VNC)** : la cible impose sa résolution. Le bureau est partagé : les autres spectateurs de la cible ne sont pas déconnectés. Le presse-papiers suit les fonctions de votre droit.
 
 Dans les deux cas, l'écran est enregistré, ni le clavier ni la souris.
 
@@ -90,6 +90,8 @@ L'application est servie par la passerelle, qui garde ses cookies : ils n'atteig
 - une redirection vers un site hors de la liste de l'application est bloquée (erreur `502`, code `WPX-E004`) ;
 - une application déclarée **en lecture seule** refuse toute modification (`403`, `WPX-E003`) ;
 - une application qui lit un cookie en JavaScript peut ne pas fonctionner : signalez-le à l'exploitation.
+
+Quand l'exploitation l'a réglé, l'application s'ouvre **déjà connectée** : vous n'avez pas à connaître son mot de passe. Si une page « Connexion automatique impossible » s'affiche, ne saisissez rien et transmettez son code (`WPX-E015` à `WPX-E017`) à l'exploitation. Si la session de l'application expire, fermez l'onglet et rouvrez l'application depuis le portail.
 
 Chaque requête est journalisée, sans corps, valeur d'en-tête ni paramètre d'URL. Le journal se lit dans **Historique**, bouton **Voir le journal**.
 
@@ -167,7 +169,9 @@ ssh 'CORP\adm@win-lab01'@bastion.exemple.local   # compte avec un caractère sp�
 
 `ostena config ssh` écrit des alias pour les accès que vous détenez : `ssh srv-lab01`, ou `ssh postgres.db01` quand la ressource a plusieurs comptes. Relancez-la quand vos droits changent.
 
-Les transferts (`scp`, `sftp`), les redirections de ports (`-L`, `-R`), d'agent (`-A`) et X11 (`-X`) ne passent que si votre droit porte la fonction correspondante. Sinon, la demande est refusée et la session continue.
+Les transferts (`scp`, `sftp`), les redirections de ports (`-L`, `-R`), d'agent (`-A`) et X11 (`-X`) ne passent que si votre droit porte la fonction correspondante. Sinon, la demande est refusée et la session continue. Chaque fichier transféré par `sftp` ou `scp` est noté dans l'enregistrement de la session : nom, taille et empreinte SHA-256, jamais son contenu. Avec `rsync`, seule la commande est notée.
+
+Votre droit peut limiter la taille de chaque fichier. Un fichier trop grand est refusé avec un message (« fichier au-delà de la taille maximale du droit »), les autres passent et la session continue ; le début d'un fichier refusé peut rester sur la destination, supprimez-le. Sous une limite, `rsync` et l'ajout à la fin d'un fichier (`put -a`) sont refusés : utilisez `scp` ou `sftp`. Dans une application web, l'envoi est refusé (`WPX-E018`) ou le téléchargement s'interrompt.
 
 `ostena logout` révoque la session sur le bastion, ce qui coupe les sessions SSH qui en dépendent, puis efface la clé et le certificat du poste.
 

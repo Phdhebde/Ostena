@@ -59,6 +59,10 @@ pub enum SshError {
     /// A transfer stream the agent cannot follow: the session is cut.
     #[error("[SSH-E023] flux de transfert illisible, session coupée : {0}")]
     TransferUnreadable(String),
+    /// A file larger than the right allows, or a transfer whose files the
+    /// agent cannot measure under such a limit: refused, the session goes on.
+    #[error("[SSH-E024] taille maximale de fichier du droit : {0}")]
+    FileTooLarge(&'static str),
 }
 
 impl SshError {
@@ -78,6 +82,7 @@ impl SshError {
             Self::TranscriptLost(_) => "SSH-E021",
             Self::FunctionMissing(_) => "SSH-E022",
             Self::TransferUnreadable(_) => "SSH-E023",
+            Self::FileTooLarge(_) => "SSH-E024",
         }
     }
 }

@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -197,6 +198,8 @@ struct Grants {
     ssh_host_keys: Mutex<Vec<p256::VerifyingKey>>,
     ssh_requests: Mutex<Vec<AgentMessage>>,
     ssh_issued: Mutex<Vec<String>>,
+    /// The limit of the grants issued from now on.
+    max_file_mib: Mutex<Option<NonZeroU16>>,
 }
 
 impl Grants {
@@ -212,9 +215,13 @@ impl Grants {
     ) -> Result<String, TunnelError> {
         let config = |e: ostena_crypto::CryptoError| TunnelError::Config(e.to_string());
         let resource = Uuid::random().map_err(config)?;
+        let max_file_mib = self.max_file_mib.lock().ok().and_then(|m| *m);
         let rights = match (&target.web, &target.vnc) {
             (Some(w), _) => w.1,
             (None, Some(v)) => v.1,
+            (None, None) if max_file_mib.is_some() && protocol == Protocol::Ssh => {
+                Rights::FILE_UPLOAD.with(Rights::FILE_DOWNLOAD)
+            }
             (None, None) => Rights::NONE,
         };
         if let Ok(mut resources) = self.resources.lock() {
@@ -227,6 +234,7 @@ impl Grants {
             protocol,
             rights,
             max_session_secs,
+            max_file_mib,
             binding,
         };
         Ok(self
@@ -361,6 +369,7 @@ impl State {
                 ssh_host_keys: Mutex::default(),
                 ssh_requests: Mutex::default(),
                 ssh_issued: Mutex::default(),
+                max_file_mib: Mutex::default(),
             },
         })
     }
@@ -985,6 +994,14 @@ impl TestCore {
             .lock()
             .map(|k| k.clone())
             .unwrap_or_default()
+    }
+
+    /// The grants issued from now on limit the files transferred to `mib`;
+    /// those of SSH then have the transfer function.
+    pub fn limit_files(&self, mib: NonZeroU16) {
+        if let Ok(mut m) = self.state.grants.max_file_mib.lock() {
+            *m = Some(mib);
+        }
     }
 
     /// The SSH grant requests received, oldest first.

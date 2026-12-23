@@ -17,15 +17,16 @@
 set -euo pipefail
 
 # Every job that ci-ok waits for, except changes and checks, which always run.
-ALL="linux portal ssh-interop vnc-interop core-db release-linux references-linux
+ALL="linux portal offline-build ssh-interop vnc-interop core-db release-linux references-linux
 agent-linux portal-e2e fuzz-smoke windows-tests release-windows
 references-windows agent-windows rdp-windows bench package msi-sign
-install-windows install-debian all-in-one release-sign demo-m1 docker"
+install-windows install-debian all-in-one all-in-one-update release-sign demo-m1
+docker"
 
 PORTAL="portal release-linux portal-e2e"
 # The all-in-one node, installed by docs/guide-installation.md as written
-# (ADR-0032): that guide is code.
-AIO="release-linux all-in-one"
+# (ADR-0032), then updated: that guide is code.
+AIO="portal release-linux all-in-one all-in-one-update"
 PACKAGES="portal release-linux references-linux agent-linux release-windows
 references-windows agent-windows package msi-sign install-windows
 install-debian docker $AIO"
@@ -71,6 +72,7 @@ dev_result() {
 jobs_of() {
     case "$1" in
         docs/guide-installation.md | packaging/bundle/*) echo "$AIO" ;;
+        tests/packaging/all-in-one* | tests/packaging/previous-* | tests/packaging/replay.mjs) echo "$AIO" ;;
         xtask/src/bundle.rs) echo "linux windows-tests $AIO" ;;
         docs/* | *.md | LICENSE) ;;
         # Used by everything, or the CI itself.
@@ -79,9 +81,14 @@ jobs_of() {
         # The access benches and their gate (docs/bancs.md).
         .github/workflows/bench.yml | tests/bench/* | portal/e2e/bench*) echo "bench" ;;
         xtask/src/bench.rs) echo "linux windows-tests bench" ;;
-        crates/*/benches/*) echo "linux bench" ;;
+        crates/*/benches/* | crates/*/examples/bench_target.rs) echo "linux bench" ;;
         .github/* | deny.toml) ;;
-        portal/* | tests/portal/* | tools/wasm-bindgen/*) echo "$PORTAL" ;;
+        # The build without network, from the vendored dependencies.
+        tests/offline/*) echo "offline-build" ;;
+        portal/package-lock.json | portal/.node-version | tools/wasm-bindgen/*) echo "$PORTAL offline-build" ;;
+        portal/* | tests/portal/*) echo "$PORTAL" ;;
+        # A migration must also pass on a node in use, and back.
+        crates/ostena-core/migrations/*) echo "linux core-db $AIO" ;;
         crates/ostena-web-client/* | crates/ostena-core/src/web/*) echo "linux core-db $PORTAL" ;;
         crates/ostena-rdp/* | third_party/*) echo "linux core-db windows-tests rdp-windows vnc-interop" ;;
         crates/ostena-rfb/* | crates/ostena-recorder/*) echo "linux core-db vnc-interop" ;;
@@ -94,7 +101,7 @@ jobs_of() {
         packaging/* | tests/packaging/* | tests/agent/*) echo "$PACKAGES" ;;
         tests/rdp/*) echo "rdp-windows" ;;
         tests/ssh/*) echo "ssh-interop" ;;
-        xtask/*) echo "linux windows-tests" ;;
+        xtask/*) echo "linux windows-tests offline-build" ;;
         # Run by hand or by the workflows of the lab.
         lab/demo-m1.sh) echo "$ALL" ;;
         # The laboratory SIEM, played by the job docker.

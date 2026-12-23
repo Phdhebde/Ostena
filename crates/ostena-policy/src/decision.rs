@@ -1,5 +1,7 @@
 //! A request to the PDP and its decision (ADR-0022).
 
+use std::num::NonZeroU16;
+
 use crate::error::Code;
 use crate::model::{AccountId, Functions, Protocol, RuleId, UserId};
 
@@ -16,6 +18,12 @@ pub struct Request {
     /// checked again when the session opens). Only orders the allowing
     /// rules: [`Allowed::missing`] tells what was not granted.
     pub wanted: Functions,
+    /// Largest file the caller needs to transfer, MiB
+    /// ([`crate::file_reach`] of the limit signed in a grant, checked again
+    /// when the session opens and while it runs); 0: whatever the rule
+    /// gives. Only orders the allowing rules, as `wanted`: the caller
+    /// compares [`Allowed::max_file_mib`].
+    pub wanted_file_mib: u32,
     /// Now, Unix seconds.
     pub now: u64,
 }
@@ -62,6 +70,9 @@ pub struct Allowed {
     pub restricted_by: Option<RuleId>,
     /// Longest session now: the rule's, and no later than its end.
     pub max_session_secs: u32,
+    /// Largest file transferred, MiB: that of the retained rule, never one
+    /// of another rule. `None`: no limit, or no transfer granted.
+    pub max_file_mib: Option<NonZeroU16>,
     /// End of validity of the retained rule, Unix seconds.
     pub valid_until: u64,
     /// When the retained rule has a window (ADR-0031): the end of the

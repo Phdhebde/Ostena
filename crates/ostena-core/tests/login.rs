@@ -978,6 +978,7 @@ fn ssh_hosts_lists_the_valid_rights_of_the_session_user() {
                 now() + 86_400 * days,
                 3600,
                 ostena_core::functions::Functions::NONE,
+                None,
             )
             .await
             .unwrap();
@@ -990,6 +991,7 @@ fn ssh_hosts_lists_the_valid_rights_of_the_session_user() {
             until,
             3600,
             ostena_core::functions::Functions::NONE,
+            None,
         )
         .await
         .unwrap();

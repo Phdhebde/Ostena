@@ -61,7 +61,9 @@ use super::clip::{NativeClipOut, NativeClipboard};
 use super::drive::{DriveCounters, DriveFilter, DriveOut, DrivePolicy};
 use super::dvc::{ClientEvent, ServerDvc};
 use super::output::POINTER_CACHE;
-use crate::channels::{DRDYNVC, StaticChannels, encode_static_indication};
+use crate::channels::{
+    DRDYNVC, StaticChannels, encode_clipboard_indication, encode_static_indication,
+};
 use crate::cliprdr::{self, ClipboardPolicy};
 use crate::driver::NativeGraphics;
 use crate::egfx::Egfx;
@@ -602,6 +604,12 @@ impl NativeClient {
         self.transport.write_all(&frame).await
     }
 
+    /// Writes the `cliprdr` message `pdu` to the client.
+    async fn send_clipboard(&mut self, channel: u16, pdu: &[u8]) -> Result<(), RdpError> {
+        let frame = encode_clipboard_indication(self.user, channel, pdu)?;
+        self.transport.write_all(&frame).await
+    }
+
     /// The capabilities and Monitor Ready of the clipboard server.
     async fn start_clipboard(&mut self) -> Result<(), RdpError> {
         let Some((id, clipboard)) = self.clipboard.as_ref() else {
@@ -609,7 +617,7 @@ impl NativeClient {
         };
         let (id, start) = (*id, clipboard.start()?);
         for pdu in start {
-            self.send_static(id, &pdu).await?;
+            self.send_clipboard(id, &pdu).await?;
         }
         Ok(())
     }
@@ -623,7 +631,7 @@ impl NativeClient {
         let mut out = NativeClipOut::default();
         clipboard.from_target(text, &mut out)?;
         for pdu in out.to_client {
-            self.send_static(id, &pdu).await?;
+            self.send_clipboard(id, &pdu).await?;
         }
         Ok(())
     }
@@ -641,7 +649,7 @@ impl NativeClient {
         let mut out = NativeClipOut::default();
         clipboard.process(message, &mut out)?;
         for pdu in out.to_client {
-            self.send_static(id, &pdu).await?;
+            self.send_clipboard(id, &pdu).await?;
         }
         if let (Some(text), Some(clip)) = (out.to_target, link.clipboard.as_ref())
             && clip.to_target.send(text).await.is_err()

@@ -64,7 +64,7 @@ fn replay_ssh_login_corpus() {
 
 #[test]
 fn replay_ssh_sftp_corpus() {
-    assert!(replay("ssh_sftp", ostena_ssh::fuzz::sftp) > 0);
+    assert!(replay("ssh_sftp", ostena_ssh::fuzz::transfer) > 0);
 }
 
 #[test]

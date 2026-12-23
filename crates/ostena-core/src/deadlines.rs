@@ -20,10 +20,11 @@
 //!   sent with the time left; its code is `POL-E007` when the window bounds
 //!   it, `POL-E001` otherwise (no rule allows it longer).
 
+use std::num::NonZeroU16;
 use std::time::Duration;
 
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
-use ostena_policy::{AccountId, Code, Decision, Functions, Protocol, Request, UserId};
+use ostena_policy::{AccountId, Code, Decision, Functions, Protocol, Request, UserId, file_reach};
 use ostena_tunnel::Uuid;
 use ostena_tunnel::control::{CoreMessage, MAX_DEADLINE_SECS};
 use sqlx::PgPool;
@@ -57,6 +58,8 @@ pub struct OpenSession {
     pub protocol: Option<Protocol>,
     /// The functions its grant carries (the agent enforces them).
     pub functions: Functions,
+    /// The largest file its grant lets through, MiB (enforced by the agent).
+    pub max_file_mib: Option<NonZeroU16>,
     /// The right or rule its grant was issued under.
     pub rule: Option<Uuid>,
     /// Its deadline as last set, Unix seconds (`None`: opened before the
@@ -129,6 +132,20 @@ pub fn change(session: &OpenSession, decision: Decision, now: u64) -> Option<Cha
             rule: a.restricted_by.map(|r| policy::uuid_of(r.0)),
             pdp_version: Some(a.version),
         }),
+        // The limit on the files is now under the one the agent enforces.
+        Decision::Allow(a)
+            if !session
+                .functions
+                .intersection(Functions::TRANSFER)
+                .is_empty()
+                && file_reach(a.max_file_mib) < file_reach(session.max_file_mib) =>
+        {
+            Some(Change::Refused {
+                code: "POL-E002",
+                rule: Some(policy::uuid_of(a.rule.0)),
+                pdp_version: Some(a.version),
+            })
+        }
         Decision::Allow(a) => {
             let left = u64::from(a.max_session_secs);
             let at = now.saturating_add(left);
@@ -162,6 +179,7 @@ pub fn decide(policies: &Policies, session: &OpenSession, now: u64) -> Decision 
         account: AccountId(policy::id128(account)),
         protocol,
         wanted: session.functions,
+        wanted_file_mib: file_reach(session.max_file_mib),
         now,
     })
 }
@@ -175,7 +193,7 @@ pub async fn open_sessions(pool: &PgPool, now: u64) -> Result<Vec<OpenSession>, 
     let rows = sqlx::query!(
         r#"SELECT s.id::text AS "session!", s.agent_id::text AS "agent!",
                   l.user_id::text AS "user!", a.id::text AS "account?",
-                  g.protocol, g.rights,
+                  g.protocol, g.rights, g.max_file_mib,
                   coalesce(g.right_id, g.rule_id)::text AS "rule?",
                   s.deadline_at, s.deadline_refused
            FROM access_session s
@@ -201,6 +219,7 @@ pub async fn open_sessions(pool: &PgPool, now: u64) -> Result<Vec<OpenSession>, 
                 .ok()
                 .and_then(Functions::from_bits)
                 .unwrap_or(Functions::NONE),
+            max_file_mib: policy::stored_file_limit(r.max_file_mib)?,
             rule: r.rule.as_deref().map(uuid).transpose()?,
             deadline_at: r.deadline_at.and_then(|d| u64::try_from(d).ok()),
             refused: r.deadline_refused,
@@ -408,6 +427,7 @@ mod tests {
             account: Some(Uuid::from_bytes([4; 16])),
             protocol: Some(Protocol::Ssh),
             functions: Functions::NONE,
+            max_file_mib: None,
             rule: Some(Uuid::from_bytes([5; 16])),
             deadline_at,
             refused,
@@ -422,6 +442,7 @@ mod tests {
             missing: Functions::NONE,
             restricted_by: None,
             max_session_secs: max,
+            max_file_mib: None,
             valid_until: u64::MAX,
             window_until,
         }
@@ -452,6 +473,35 @@ mod tests {
             );
             // Already refused: nothing more.
             assert_eq!(change(&session(Some(NOW), true), deny, NOW), None);
+        }
+    }
+
+    #[test]
+    fn a_lower_limit_on_the_files_refuses_the_session() {
+        let mib = |m| NonZeroU16::new(m);
+        let mut a = allowed(3600, None);
+        a.functions = Functions::TRANSFER;
+        let refused = Some(Change::Refused {
+            code: "POL-E002",
+            rule: Some(policy::uuid_of(9)),
+            pdp_version: Some(7),
+        });
+        for (signed, now, expected) in [
+            (None, None, None),
+            (mib(10), None, None),
+            (mib(10), mib(10), None),
+            (mib(10), mib(11), None),
+            (mib(10), mib(9), refused),
+            (None, mib(65_535), refused),
+        ] {
+            let mut s = session(Some(NOW + 600), false);
+            s.functions = Functions::TRANSFER;
+            s.max_file_mib = signed;
+            a.max_file_mib = now;
+            assert_eq!(change(&s, Decision::Allow(a), NOW), expected);
+            // Without a transfer in the grant, the limit says nothing.
+            s.functions = Functions::NONE;
+            assert_eq!(change(&s, Decision::Allow(a), NOW), None);
         }
     }
 

@@ -3,7 +3,7 @@
 # the audit events and the signed heads of the core reached the collector
 # of the container laboratory, complete and intact.
 #
-#   lab/siem-check.sh [--activity] [--tamper] [--timeout <s>]
+#   lab/siem-check.sh [--activity] [--tamper] [--cef] [--timeout <s>]
 #
 # The laboratory runs (packaging/docker/lab.sh, initialised with
 # OSTENA_LAB_SIEM=1). The script:
@@ -20,7 +20,9 @@
 #      gets it at once; read after the export, the file of the collector is
 #      ahead of it;
 #   4. with --tamper, also proves the verification is not blind: one event
-#      of the copy altered must be refused (AUD-E025, AUD-E024).
+#      of the copy altered must be refused (AUD-E025, AUD-E024);
+#   5. with --cef (lab.sh siem-format cef), requires events in CEF in the
+#      copy, and alters one of them rather than an OCSF one.
 #
 # Report (JSON) in packaging/docker/run/siem-report.json. Reused by the M3
 # demonstration (lab/demo-m3.sh), which names its own installation in the
@@ -39,11 +41,13 @@ usage() { sed -n '6,6p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 activity=0
 tamper=0
+cef=0
 timeout=150
 while [ $# -gt 0 ]; do
   case "$1" in
     --activity) activity=1; shift ;;
     --tamper) tamper=1; shift ;;
+    --cef) cef=1; shift ;;
     --timeout) [ $# -ge 2 ] || usage; timeout="$2"; shift 2 ;;
     *) usage ;;
   esac
@@ -134,11 +138,25 @@ printf '%s\n' "$report" > "$report_file"
 echo "== Copie du collecteur"
 verify "$export" "$received"
 
+if [ "$cef" = 1 ]; then
+  # Messages that follow a syslog header: "ostena - audit - CEF:0|".
+  events="$({ grep -a -o ' ostena - audit - CEF:0|' "$tmp/received.syslog" || true; } | wc -l)"
+  heads="$({ grep -a -o ' ostena - head - CEF:0|' "$tmp/received.syslog" || true; } | wc -l)"
+  echo "en CEF : $events événements, $heads têtes"
+  [ "$events" -gt 0 ] && [ "$heads" -gt 0 ] || die "aucun événement ou aucune tête en CEF"
+  grep -a -o ' ostena - audit - CEF:0|[^<]*' "$tmp/received.syslog" | tail -n 1
+fi
+
 if [ "$tamper" = 1 ]; then
   echo "== Copie altérée : un événement modifié doit être refusé"
   cp "$tmp/received.syslog" "$tmp/altered.syslog"
   # Same length (the frame stays valid): the first success becomes a failure.
-  sed -i '0,/"status":"Success"/s//"status":"Failure"/' "$tmp/altered.syslog"
+  if [ "$cef" = 1 ]; then
+    sed -i '0,/ outcome=success /s// outcome=failure /' "$tmp/altered.syslog"
+  else
+    sed -i '0,/"status":"Success"/s//"status":"Failure"/' "$tmp/altered.syslog"
+  fi
+  ! cmp -s "$tmp/received.syslog" "$tmp/altered.syslog" || die "aucun événement à altérer"
   chmod 644 "$tmp/altered.syslog"
   set +e
   out="$(verify "$export" altered.syslog)"

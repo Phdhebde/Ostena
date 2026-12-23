@@ -135,6 +135,7 @@ async fn fixture(test: &str) -> Option<Fixture> {
         now() + 86_400,
         3600,
         Functions::NONE,
+        None,
     )
     .await
     .unwrap();
@@ -146,6 +147,7 @@ async fn fixture(test: &str) -> Option<Fixture> {
         now() + 86_400,
         3600,
         Functions::NONE,
+        None,
     )
     .await
     .unwrap();
@@ -421,6 +423,7 @@ fn a_grant_opens_one_session_once() {
             protocol: Protocol::Ssh,
             rights: Rights::NONE,
             max_session_secs: 60,
+            max_file_mib: None,
             binding: Binding::of(f.login.to_bytes(), "root"),
         };
         let forged = f
@@ -493,6 +496,7 @@ fn the_functions_of_the_right_are_signed_and_kept() {
             now() + 2 * 86_400,
             3600,
             Functions::parse(&["transfer", "port-forwarding"]).unwrap(),
+            None,
         )
         .await
         .unwrap();
@@ -555,6 +559,7 @@ fn a_session_uses_any_valid_right_on_the_account() {
             now() + 2 * 86_400,
             3600,
             Functions::NONE,
+            None,
         )
         .await
         .unwrap();
@@ -1077,7 +1082,8 @@ fn administration_rules_and_dry_run() {
                         "backup",
                         until,
                         max,
-                        Functions::NONE
+                        Functions::NONE,
+                        None
                     )
                     .await
                 ),
@@ -1094,7 +1100,8 @@ fn administration_rules_and_dry_run() {
                     "root",
                     now() + 60,
                     60,
-                    Functions::NONE
+                    Functions::NONE,
+                    None
                 )
                 .await
             ),
@@ -1209,6 +1216,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 effect: RuleEffect::Allow {
                     functions: Functions::parse(&["transfer"]).unwrap(),
                     max_session_secs: 1800,
+                    max_file_mib: None,
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
@@ -1332,6 +1340,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
             effect: RuleEffect::Allow {
                 functions: Functions::NONE,
                 max_session_secs: 600,
+                max_file_mib: None,
             },
             valid_until: None,
             schedule: None,
@@ -1407,6 +1416,7 @@ fn access_windows_bound_and_refuse() {
             effect: RuleEffect::Allow {
                 functions: Functions::NONE,
                 max_session_secs: 3_600,
+                max_file_mib: None,
             },
             valid_until: Some(now() + 86_400),
             schedule: Some(schedule),
@@ -1626,6 +1636,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                 effect: RuleEffect::Allow {
                     functions: Functions::NONE,
                     max_session_secs: 1800,
+                    max_file_mib: None,
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
@@ -2007,6 +2018,7 @@ fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
                     effect: RuleEffect::Allow {
                         functions: Functions::NONE,
                         max_session_secs: 1800,
+                        max_file_mib: None,
                     },
                     valid_until: Some(now() + 86_400),
                     schedule: None,
@@ -2161,6 +2173,325 @@ fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
         assert_eq!(login_session, &None);
         let vnc: VncTargetParams = serde_json::from_value(vnc.clone().unwrap()).unwrap();
         assert_eq!(vnc.resource, "kvm-lab01");
+        f.db.drop_database().await;
+    });
+}
+
+/// `alice` may transfer files of at most `mib` on `backup`, `days` ahead.
+async fn limited_right(f: &Fixture, mib: Option<u16>, days: u64) -> Uuid {
+    inventory::grant_right(
+        &f.pool,
+        "alice",
+        "srv-lab01",
+        "backup",
+        now() + days * 86_400,
+        3600,
+        Functions::parse(&["transfer"]).unwrap(),
+        mib.and_then(std::num::NonZeroU16::new),
+    )
+    .await
+    .unwrap()
+}
+
+fn mib(m: u16) -> Option<std::num::NonZeroU16> {
+    std::num::NonZeroU16::new(m)
+}
+
+#[test]
+fn the_limit_on_files_is_signed_and_checked_again() {
+    block_on(async {
+        let Some(f) = fixture("the_limit_on_files_is_signed_and_checked_again").await else {
+            return;
+        };
+        let backup = f.request("srv-lab01", "backup");
+        // A limit without a transfer promises a control nobody applies.
+        let refused = inventory::grant_right(
+            &f.pool,
+            "alice",
+            "srv-lab01",
+            "backup",
+            now() + 86_400,
+            3600,
+            Functions::parse(&["port-forwarding"]).unwrap(),
+            mib(10),
+        )
+        .await;
+        assert!(matches!(refused, Err(ostena_core::CoreError::Invalid(_))));
+
+        let ten = limited_right(&f, Some(10), 2).await;
+        let issued = f.grant(&backup).await.unwrap();
+        assert_eq!(issued.content.claims.max_file_mib, mib(10));
+        let value = |record: &Record| {
+            record
+                .fields
+                .iter()
+                .find(|x| x.name == ostena_audit::field::MAX_FILE_MIB)
+                .map(|x| match &x.value {
+                    ostena_audit::Value::U64(v) => *v,
+                    other => panic!("{other:?}"),
+                })
+        };
+        for event in ["right.granted", "access.ssh_granted"] {
+            assert_eq!(
+                value(&last_record(&f.pool, event).await),
+                Some(10),
+                "{event}"
+            );
+        }
+        // The limit is in the signed bytes: the verifier reads it back.
+        let opened = f.open(&issued.grant).await.unwrap();
+        let record = last_record(&f.pool, "access.session_opened").await;
+        assert_eq!(value(&record), Some(10));
+        drop(opened);
+        let listed = inventory::list_rights(&f.pool).await.unwrap();
+        assert_eq!(
+            listed.iter().find(|r| r.id == ten).unwrap().max_file_mib,
+            mib(10)
+        );
+
+        // Lowered between the grant and the opening: refused.
+        let issued = f.grant(&backup).await.unwrap();
+        inventory::revoke_right(&f.pool, ten).await.unwrap();
+        let five = limited_right(&f, Some(5), 2).await;
+        assert_eq!(
+            f.open(&issued.grant).await.unwrap_err().code,
+            access::FUNCTIONS_REDUCED
+        );
+
+        // A right with a lower limit does not take the wider one away, even
+        // when it lasts longer: the grant keeps what it was signed with.
+        inventory::revoke_right(&f.pool, five).await.unwrap();
+        let free = limited_right(&f, None, 2).await;
+        let issued = f.grant(&backup).await.unwrap();
+        assert_eq!(issued.content.claims.max_file_mib, None);
+        let one = limited_right(&f, Some(1), 5).await;
+        assert!(f.open(&issued.grant).await.is_ok());
+        // Without any other right: an unlimited grant no longer opens.
+        let issued = f.grant(&backup).await.unwrap();
+        assert_eq!(issued.content.claims.max_file_mib, mib(1));
+        inventory::revoke_right(&f.pool, one).await.unwrap();
+        let issued_free = f.grant(&backup).await.unwrap();
+        assert!(
+            f.open(&issued.grant).await.is_ok(),
+            "1 Mio sous un droit sans limite"
+        );
+        inventory::revoke_right(&f.pool, free).await.unwrap();
+        limited_right(&f, Some(65_535), 1).await;
+        assert_eq!(
+            f.open(&issued_free.grant).await.unwrap_err().code,
+            access::FUNCTIONS_REDUCED
+        );
+        f.db.drop_database().await;
+    });
+}
+
+/// The functions of a desktop: signed for what each door serves, kept when
+/// the session opens. A file only crosses on a drive of a native client.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one journey")]
+fn the_functions_of_a_desktop_are_those_its_door_serves() {
+    use ostena_common::api::portal::{
+        Protocol as AccessProtocol, RdpMode, ResourceRdp, ResourceVnc, VncCredentials, VncSecurity,
+    };
+    use ostena_common::api::web::{AccessChannel, Desktop};
+    use ostena_core::inventory::{
+        Admin, NewRule, NewTarget, RdpSettings, RuleEffect, RuleSubject, RuleTarget, VncSettings,
+    };
+
+    block_on(async {
+        let Some(f) = fixture("the_functions_of_a_desktop_are_those_its_door_serves").await else {
+            return;
+        };
+        let rdp = RdpSettings::of(&ResourceRdp {
+            port: 3389,
+            target_name: Some("win-lab01.corp.example".into()),
+            certificate_sha256: Some("ab".repeat(32)),
+            mode: RdpMode::RestrictedAdmin,
+        })
+        .unwrap();
+        let vnc = VncSettings::of(&ResourceVnc {
+            port: 5901,
+            security: VncSecurity::Vencrypt,
+            target_name: Some("kvm-lab01.corp.example".into()),
+            certificate_sha256: Some("cd".repeat(32)),
+            legacy: vec![],
+            credentials: VncCredentials::Password,
+        })
+        .unwrap();
+        inventory::add_resource_by(
+            &f.pool,
+            Admin::Database,
+            &NewTarget {
+                name: "desk-lab01",
+                host: "10.20.0.9",
+                port: 22,
+                group: "lab",
+                ssh_host_key: None,
+                rdp: Some(&rdp),
+                web: None,
+                vnc: Some(&vnc),
+            },
+        )
+        .await
+        .unwrap();
+        // Two pinned certificates, two fields.
+        let record = last_record(&f.pool, "resource.created").await;
+        for (name, byte) in [
+            (ostena_audit::field::CERTIFICATE_SHA256, 0xab),
+            (ostena_audit::field::VNC_CERTIFICATE_SHA256, 0xcd),
+        ] {
+            assert_eq!(
+                record.field(name),
+                Some(&ostena_audit::Value::Bytes(vec![byte; 32])),
+                "{name}"
+            );
+        }
+        inventory::add_account(&f.pool, "desk-lab01", "adm")
+            .await
+            .unwrap();
+        let rule = |effect, valid_until| {
+            let pool = &f.pool;
+            async move {
+                inventory::create_rule(
+                    pool,
+                    &NewRule {
+                        subject: RuleSubject::User("alice"),
+                        target: RuleTarget::Account {
+                            resource: "desk-lab01",
+                            account: "adm",
+                        },
+                        protocols: vec![ostena_policy::Protocol::Rdp, ostena_policy::Protocol::Vnc],
+                        effect,
+                        valid_until,
+                        schedule: None,
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let allow = |functions: &[&str], limit| {
+            rule(
+                RuleEffect::Allow {
+                    functions: Functions::parse(functions).unwrap(),
+                    max_session_secs: 1800,
+                    max_file_mib: limit,
+                },
+                Some(now() + 86_400),
+            )
+        };
+        let grant = |protocol, channel| {
+            let f = &f;
+            async move {
+                let desktop = (protocol == AccessProtocol::Rdp && channel == AccessChannel::Web)
+                    .then_some(Desktop {
+                        width: 1280,
+                        height: 720,
+                    });
+                access::web_grant(
+                    &f.pool,
+                    &f.policies,
+                    &f.authority,
+                    &access::WebRequest {
+                        subject: f.user,
+                        login_session: f.login,
+                        account: "adm".into(),
+                        resource: "desk-lab01".into(),
+                        protocol,
+                        desktop,
+                        channel,
+                        client_address: "192.0.2.7:443".into(),
+                    },
+                    |_| Some(AGENT),
+                    now(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let doors = [
+            (AccessProtocol::Rdp, AccessChannel::Web),
+            (AccessProtocol::Rdp, AccessChannel::RdpDirect),
+            (AccessProtocol::Vnc, AccessChannel::Web),
+            (AccessProtocol::Vnc, AccessChannel::VncNative),
+        ];
+        let clipboard = Rights::CLIPBOARD_TO_TARGET.with(Rights::CLIPBOARD_FROM_TARGET);
+        let files = Rights::FILE_UPLOAD.with(Rights::FILE_DOWNLOAD);
+        let drive = Rights::DRIVE_REDIRECTION;
+
+        // By default, none; files without a drive or a drive without files,
+        // none either.
+        for functions in [&[][..], &["transfer"], &["drive-redirection"]] {
+            let id = allow(functions, None).await;
+            for (protocol, channel) in doors {
+                let rights = grant(protocol, channel).await.content.claims.rights;
+                assert_eq!(
+                    rights,
+                    Rights::NONE,
+                    "{functions:?} {protocol:?} {channel:?}"
+                );
+            }
+            inventory::revoke_rule(&f.pool, id).await.unwrap();
+        }
+        // One way of each.
+        let id = allow(
+            &["clipboard-from-target", "drive-redirection", "download"],
+            None,
+        )
+        .await;
+        for ((protocol, channel), more) in doors.into_iter().zip([
+            Rights::NONE,
+            drive.with(Rights::FILE_DOWNLOAD),
+            Rights::NONE,
+            Rights::NONE,
+        ]) {
+            assert_eq!(
+                grant(protocol, channel).await.content.claims.rights,
+                Rights::CLIPBOARD_FROM_TARGET.with(more),
+                "{protocol:?} {channel:?}"
+            );
+        }
+        inventory::revoke_rule(&f.pool, id).await.unwrap();
+
+        // Everything, with a limit: only where files cross.
+        allow(&["clipboard", "drive-redirection", "transfer"], mib(10)).await;
+        for ((protocol, channel), (rights, limit)) in doors.into_iter().zip([
+            (clipboard, None),
+            (clipboard.with(drive).with(files), mib(10)),
+            (clipboard, None),
+            (clipboard, None),
+        ]) {
+            let claims = grant(protocol, channel).await.content.claims;
+            assert_eq!(
+                (claims.rights, claims.max_file_mib),
+                (rights, limit),
+                "{protocol:?} {channel:?}"
+            );
+        }
+        let issued = grant(AccessProtocol::Rdp, AccessChannel::RdpDirect).await;
+        let record = last_record(&f.pool, "access.native_granted").await;
+        assert_eq!(
+            record.field(ostena_audit::field::FUNCTIONS),
+            Some(&ostena_audit::Value::Text(
+                "transfer,clipboard-to-target,clipboard-from-target,drive-redirection".into()
+            ))
+        );
+        assert!(f.open(&issued.grant).await.is_ok());
+
+        // The clipboard refused meanwhile: the grant no longer opens, the
+        // next one goes without.
+        let issued = grant(AccessProtocol::Rdp, AccessChannel::RdpDirect).await;
+        rule(
+            RuleEffect::DenyFunctions(Functions::parse(&["clipboard"]).unwrap()),
+            None,
+        )
+        .await;
+        assert_eq!(
+            f.open(&issued.grant).await.unwrap_err().code,
+            access::FUNCTIONS_REDUCED
+        );
+        let issued = grant(AccessProtocol::Rdp, AccessChannel::RdpDirect).await;
+        assert_eq!(issued.content.claims.rights, drive.with(files));
         f.db.drop_database().await;
     });
 }

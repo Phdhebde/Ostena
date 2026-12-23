@@ -35,7 +35,7 @@ fi
 
 sudo apt-get update -qq
 sudo apt-get install -y -qq --no-install-recommends \
-  freerdp3-x11 xvfb xauth xdotool ffmpeg tesseract-ocr imagemagick qemu-system-x86 qemu-utils > /dev/null
+  freerdp3-x11 xvfb xauth xdotool xclip ffmpeg tesseract-ocr imagemagick qemu-system-x86 qemu-utils > /dev/null
 (
   cd "$repo/portal/e2e"
   npm ci --ignore-scripts --no-audit --no-fund

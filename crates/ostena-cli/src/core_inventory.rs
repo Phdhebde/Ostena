@@ -6,6 +6,7 @@
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -444,6 +445,7 @@ pub(crate) fn account_add(path: &Path, resource: &str, account: &str) -> ExitCod
 /// `ostena core right grant`: SSH, for `days` (1 to 366), sessions of at
 /// most `max_session_mins`, with the functions of `allow` (none by
 /// default); prints the right identifier.
+#[expect(clippy::too_many_arguments, reason = "the options of the command")]
 pub(crate) fn right_grant(
     path: &Path,
     user: &str,
@@ -452,6 +454,7 @@ pub(crate) fn right_grant(
     days: u64,
     max_session_mins: u32,
     allow: &[String],
+    max_file_mib: Option<NonZeroU16>,
 ) -> ExitCode {
     init_admin_logging(path);
     if !(1..=366).contains(&days) {
@@ -464,9 +467,18 @@ pub(crate) fn right_grant(
     let until = now() + days * DAY;
     let max = max_session_mins.saturating_mul(60);
     done(admin(path, async move |pool| {
-        inventory::grant_right(&pool, user, resource, account, until, max, functions)
-            .await
-            .map(|id| id.to_string())
+        inventory::grant_right(
+            &pool,
+            user,
+            resource,
+            account,
+            until,
+            max,
+            functions,
+            max_file_mib,
+        )
+        .await
+        .map(|id| id.to_string())
     }))
 }
 
@@ -476,12 +488,12 @@ pub(crate) fn right_list(path: &Path) -> ExitCode {
     done(
         admin(path, async |pool| inventory::list_rights(&pool).await).map(|rights| {
             let mut out = String::from(
-                "droit\tutilisateur\tcompte\tprotocole\tfin\tsession max (s)\tfonctions\trévoqué",
+                "droit\tutilisateur\tcompte\tprotocole\tfin\tsession max (s)\tfonctions\trévoqué\tfichier max (Mio)",
             );
             for r in rights {
                 let _ = write!(
                     out,
-                    "\n{}\t{}\t{}@{}\t{}\t{}\t{}\t{}\t{}",
+                    "\n{}\t{}\t{}@{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     r.id,
                     r.user,
                     r.account,
@@ -490,7 +502,8 @@ pub(crate) fn right_list(path: &Path) -> ExitCode {
                     r.valid_until,
                     r.max_session_secs,
                     r.functions.label(),
-                    if r.revoked { "oui" } else { "non" }
+                    if r.revoked { "oui" } else { "non" },
+                    file_limit(r.max_file_mib)
                 );
             }
             out
@@ -509,6 +522,11 @@ pub(crate) fn right_revoke(path: &Path, right: &str) -> ExitCode {
             .await
             .map(|()| String::new())
     }))
+}
+
+/// A limit on the files transferred, in MiB, as listed.
+fn file_limit(limit: Option<NonZeroU16>) -> String {
+    limit.map_or_else(|| "-".to_owned(), |m| m.to_string())
 }
 
 /// `account@resource`, split at its last `@`.
@@ -533,6 +551,7 @@ pub(crate) struct RuleArgs<'a> {
     pub(crate) days: Option<u64>,
     pub(crate) max_session_mins: u32,
     pub(crate) allow: &'a [String],
+    pub(crate) max_file_mib: Option<NonZeroU16>,
     pub(crate) schedule: Option<&'a str>,
 }
 
@@ -572,6 +591,7 @@ fn new_rule<'a>(args: &RuleArgs<'a>, now: u64) -> Result<inventory::NewRule<'a>,
         inventory::RuleEffect::Allow {
             functions: Functions::parse(args.allow).map_err(|e| format!("--allow : {e}"))?,
             max_session_secs: args.max_session_mins.saturating_mul(60),
+            max_file_mib: args.max_file_mib,
         }
     };
     let valid_until = match args.days {
@@ -609,12 +629,12 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
     done(
         admin(path, async |pool| inventory::list_rules(&pool).await).map(|rules| {
             let mut out = String::from(
-                "règle	sujet	cible	protocoles	effet	fonctions	session max (s)	fin	fenêtre	révoquée",
+                "règle	sujet	cible	protocoles	effet	fonctions	session max (s)	fin	fenêtre	révoquée	fichier max (Mio)",
             );
             for r in rules {
                 let _ = write!(
                     out,
-                    "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     r.id,
                     r.subject,
                     r.target,
@@ -625,7 +645,8 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
                         .map_or_else(|| "-".into(), |s| s.to_string()),
                     r.valid_until.map_or_else(|| "-".into(), |u| u.to_string()),
                     r.schedule.as_deref().unwrap_or("-"),
-                    if r.revoked { "oui" } else { "non" }
+                    if r.revoked { "oui" } else { "non" },
+                    file_limit(r.max_file_mib)
                 );
             }
             out
@@ -901,13 +922,14 @@ pub(crate) fn access_check(path: &Path, user: &str, resource: &str, account: &st
         Ok(Ok(allowed)) => {
             let _ = writeln!(
                 io::stdout(),
-                "autorisé\trègle {}\tgroupe {}\tcible {}:{}\tsession max {} s\tfonctions {}",
+                "autorisé\trègle {}\tgroupe {}\tcible {}:{}\tsession max {} s\tfonctions {}\tfichier max (Mio) {}",
                 allowed.rule,
                 allowed.group,
                 allowed.host,
                 allowed.port,
                 allowed.max_session_secs,
-                allowed.functions.label()
+                allowed.functions.label(),
+                file_limit(allowed.max_file_mib)
             );
             ExitCode::SUCCESS
         }

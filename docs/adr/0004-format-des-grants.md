@@ -6,6 +6,7 @@
 - **Révision** : 2026-11-25, format v2 (184 octets) : liaison signée à la session de connexion et au compte cible (jalon M1, PR 5a) ; la v1 est refusée
 - **Révision** : 2026-11-26, bit 9 des droits : redirection X11 SSH (jalon M2, PR 4a), sans nouvelle version
 - **Révision** : 2026-12-07, bit 10 des droits : écriture dans une application web (jalon M3, PR 7a, ADR-0030), sans nouvelle version
+- **Révision** : 2026-12-23, octets 6 et 7, réservés jusque-là : taille maximale d'un fichier transféré (jalon M3), sans nouvelle version
 
 ## Contexte
 
@@ -39,7 +40,7 @@ Retenu : une **structure binaire de taille fixe**. Le décodeur lit à des posit
 | 3 | 1 | version = 2 | sinon `GRT-E002` ; la v1 (168 octets, sans liaison) est refusée par sa longueur (`GRT-E001`) |
 | 4 | 1 | algorithme = 2 (ECDSA P-256 / SHA-256) | sinon `GRT-E003`, même si la signature est valide ; la valeur 1 (Ed25519, premier projet) est refusée |
 | 5 | 1 | protocole : 1 SSH, 2 RDP, 3 VNC, 4 Web | sinon `GRT-E004` |
-| 6 | 2 | réservé | doit valoir 0 (`GRT-E001`) |
+| 6 | 2 | taille maximale d'un fichier transféré, en Mio (u16 grand-boutiste) ; 0 : aucune limite | toute valeur est admise ; une version antérieure exige 0 (`GRT-E001`) |
 | 8 | 8 | kid : 8 premiers octets du SHA-256 de la clé publique au format SEC1 non compressé (65 octets, `0x04 ‖ x ‖ y`) | |
 | 16 | 16 | jti : identifiant aléatoire de 128 bits | |
 | 32 | 16 | sujet : UUID de l'utilisateur dans le core | |
@@ -53,6 +54,14 @@ Retenu : une **structure binaire de taille fixe**. Le décodeur lit à des posit
 | 120 | 64 | signature ECDSA P-256 / SHA-256 brute `r ‖ s` (32 + 32 octets, big-endian), forme low-S | |
 
 Droits (inchangés depuis la v1) : presse-papiers vers la cible (bit 0), presse-papiers depuis la cible (1), dépôt de fichiers (2), récupération de fichiers (3), redirection de lecteurs (4), d'imprimante (5), de l'audio (6), redirection de ports SSH (7), agent forwarding SSH (8), redirection X11 SSH (9, ajouté à la PR 4a du jalon M2), écriture dans une application web (10, méthodes qui changent l'état et WebSocket, ajouté à la PR 7a du jalon M3). Toute évolution du format passe par une nouvelle version. **Exception** : un bit de droit s'ajoute sans nouvelle version, parce qu'un vérificateur ancien refuse un bit inconnu (`GRT-E004`) : il échoue fermé, jamais en accordant plus. Pour SSH, les bits 2 et 3 (ensemble), 7, 8 et 9 portent les fonctions du droit (ADR-0010, ADR-0014) ; pour le web, les bits 2, 3 (séparément) et 10 (ADR-0030).
+
+### Taille maximale d'un fichier (2026-12-23)
+
+Les octets 6 et 7, réservés et exigés nuls jusque-là, portent la taille maximale d'un fichier transféré, en Mio (1 à 65 535, soit 64 Gio), dans chaque sens ; 0 veut dire « aucune limite ». Ils sont signés comme le reste.
+
+**Pas de nouvelle version, échec fermé.** Un agent antérieur refuse tout grant dont ces octets ne sont pas nuls (`GRT-E001`, « octets réservés non nuls ») : il n'ouvre pas la session plutôt que d'ignorer la limite. Un grant sans limite reste identique, octet pour octet, à celui d'avant. Conséquence pour l'exploitation : mettre à jour les agents d'un groupe **avant** d'y poser une limite, sinon les accès limités y sont refusés.
+
+**Pourquoi le Mio et pas l'octet** : 16 bits étaient libres, et le grant ne peut plus grandir que de 7 octets (« Forme texte »). La limite la plus basse est donc de 1 Mio.
 
 ### Liaison (v2)
 
@@ -100,7 +109,7 @@ Vérifié dans [MS-RDPBCGR] 2.2.1.11.1.1 (TS_INFO_PACKET) : le champ *Password* 
 1. Longueur exacte de 184 octets, magic, version, algorithme (`E001`, `E002`, `E003`).
 2. Recherche du kid : inconnu (`E005`), clé révoquée (`E012`), clé retirée (`E013`).
 3. **Signature** (`E006`). Aucun autre champ n'est utilisé avant.
-4. Champs : réservé, protocole, droits, durées (`E001`, `E004`).
+4. Champs : protocole, droits, durées (`E001`, `E004`).
 5. Audience (`E011`), durée de vie et de session maximales (`E009`).
 6. Fenêtre de validité : pas encore valide si `iat > now + tolérance` (`E007`), expiré si `now ≥ exp` (`E008`).
 7. Consommation du jti : déjà utilisé, ou émis avant la dernière réparation (`E010`). Si l'anti-rejeu est indisponible, le grant est refusé (`E014`).

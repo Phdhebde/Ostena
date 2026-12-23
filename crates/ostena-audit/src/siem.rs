@@ -4,6 +4,8 @@
 //!
 //! - [`ocsf`] — the OCSF event of a record (Base Event class, every field
 //!   of the record kept under `unmapped`);
+//! - [`cef`] — the same record in the Common Event Format (CEF 0), for the
+//!   collectors that do not read OCSF ([`Format`]), UTF-8;
 //! - [`message`] — the RFC 5424 message: facility 13 (log audit), severity
 //!   from the outcome, the time of the record, `MSGID` `audit`, the JSON
 //!   as `MSG`. The JSON is plain ASCII (every other character escaped), so
@@ -318,16 +320,34 @@ pub fn hostname(name: &str) -> String {
     if clean.is_empty() { "-".into() } else { clean }
 }
 
-/// The RFC 5424 message of `record`, from `host` (see [`hostname`]):
-/// `<PRI>1 TIMESTAMP HOSTNAME ostena - audit - JSON`.
+/// The format of the events sent to a collector.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Format {
+    /// OCSF, in JSON ([`ocsf`]).
+    #[default]
+    Ocsf,
+    /// CEF version 0 ([`cef`]).
+    Cef,
+}
+
+/// [`message_as`] in OCSF.
 pub fn message(record: &Record, host: &str, version: &str) -> Vec<u8> {
+    message_as(Format::Ocsf, record, host, version)
+}
+
+/// The RFC 5424 message of `record`, from `host` (see [`hostname`]):
+/// `<PRI>1 TIMESTAMP HOSTNAME ostena - audit - EVENT`.
+pub fn message_as(format: Format, record: &Record, host: &str, version: &str) -> Vec<u8> {
     let (_, severity, _) = levels(record.outcome);
     let pri = u16::from(FACILITY) * 8 + u16::from(severity);
     format!(
         "<{pri}>1 {} {} ostena - {MSGID_RECORD} - {}",
         rfc3339_ms(record.time_ms),
         hostname(host),
-        ocsf(record, version)
+        match format {
+            Format::Ocsf => ocsf(record, version),
+            Format::Cef => cef(record, version),
+        }
     )
     .into_bytes()
 }
@@ -375,17 +395,25 @@ pub fn head_ocsf(head: &Head, version: &str) -> String {
     out
 }
 
-/// The RFC 5424 message of a signed head, from `host`:
-/// `<110>1 TIMESTAMP HOSTNAME ostena - head - JSON` (log audit,
-/// informational).
+/// [`head_message_as`] in OCSF.
 pub fn head_message(head: &Head, host: &str, version: &str) -> Vec<u8> {
+    head_message_as(Format::Ocsf, head, host, version)
+}
+
+/// The RFC 5424 message of a signed head, from `host`:
+/// `<110>1 TIMESTAMP HOSTNAME ostena - head - EVENT` (log audit,
+/// informational).
+pub fn head_message_as(format: Format, head: &Head, host: &str, version: &str) -> Vec<u8> {
     let (_, severity, _) = levels(Outcome::Success);
     let pri = u16::from(FACILITY) * 8 + u16::from(severity);
     format!(
         "<{pri}>1 {} {} ostena - {MSGID_HEAD} - {}",
         rfc3339_ms(head.time_ms()),
         hostname(host),
-        head_ocsf(head, version)
+        match format {
+            Format::Ocsf => head_ocsf(head, version),
+            Format::Cef => head_cef(head, version),
+        }
     )
     .into_bytes()
 }
@@ -602,7 +630,10 @@ pub fn parse_message(message: &[u8]) -> Result<Message<'_>, SiemError> {
     })
 }
 
+mod cef;
 pub mod check;
+
+pub use cef::{cef, head_cef};
 
 #[cfg(test)]
 mod tests;

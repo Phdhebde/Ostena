@@ -65,8 +65,11 @@ on:
 permissions:
   contents: read
 
+# One lab at a time for each use: of those that wait in a group, GitHub keeps
+# the most recent only and cancels the others, so the labs of one run
+# (agent, demonstrations, bench), each on its own runner, do not share one.
 concurrency:
-  group: lab-${{ github.workflow }}-${{ github.ref }}
+  group: lab-${{ github.workflow }}-${{ github.ref }}-${{ inputs.outputs-name || 'tests' }}
   cancel-in-progress: false
 
 jobs:

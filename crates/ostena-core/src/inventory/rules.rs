@@ -5,6 +5,8 @@
 //! and a membership added are granting, a refusal, a revocation and a
 //! membership removed are protective.
 
+use std::num::NonZeroU16;
+
 use ostena_audit::{EventKind, field};
 use ostena_policy::Protocol;
 use ostena_tunnel::Uuid;
@@ -51,6 +53,8 @@ pub enum RuleEffect {
         functions: Functions,
         /// Longest session, 60 to 43 200 seconds.
         max_session_secs: u32,
+        /// Largest file transferred, MiB (`None`: no limit).
+        max_file_mib: Option<NonZeroU16>,
     },
     /// Refuses, whatever the allowing rules.
     Deny,
@@ -112,6 +116,8 @@ pub struct RuleRow {
     pub functions: Functions,
     /// Longest session of an allowing rule.
     pub max_session_secs: Option<u32>,
+    /// Largest file transferred, MiB, of an allowing rule that has a limit.
+    pub max_file_mib: Option<NonZeroU16>,
     /// End, if any.
     pub valid_until: Option<u64>,
     /// Its window, by name (ADR-0031).
@@ -157,6 +163,11 @@ fn check_rule(rule: &NewRule<'_>, now: u64) -> Result<(), CoreError> {
         } if !SESSION_SECS.contains(&max_session_secs) => {
             Err(invalid("durée de session : 60 à 43 200 secondes"))
         }
+        RuleEffect::Allow {
+            functions,
+            max_file_mib,
+            ..
+        } => super::check_file_limit(functions, max_file_mib),
         RuleEffect::DenyFunctions(f) if f == Functions::NONE => Err(invalid(
             "une interdiction de fonctions en nomme au moins une",
         )),
@@ -400,6 +411,21 @@ pub async fn list_account_groups(pool: &PgPool) -> Result<Vec<(String, Vec<Strin
     Ok(rows.into_iter().map(|r| (r.name, r.members)).collect())
 }
 
+/// The longest session and the largest file of an allowing rule.
+fn bounds(effect: RuleEffect) -> (Option<i32>, Option<NonZeroU16>) {
+    match effect {
+        RuleEffect::Allow {
+            max_session_secs,
+            max_file_mib,
+            ..
+        } => (
+            Some(i32::try_from(max_session_secs).unwrap_or(i32::MAX)),
+            max_file_mib,
+        ),
+        RuleEffect::Deny | RuleEffect::DenyFunctions(_) => (None, None),
+    }
+}
+
 /// Creates `rule`; returns its identifier.
 ///
 /// # Errors
@@ -456,18 +482,13 @@ pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, Core
         None => None,
     };
     let protocols: Vec<String> = rule.protocols.iter().map(|p| p.name().to_owned()).collect();
-    let max_session_secs = match rule.effect {
-        RuleEffect::Allow {
-            max_session_secs, ..
-        } => Some(i32::try_from(max_session_secs).unwrap_or(i32::MAX)),
-        RuleEffect::Deny | RuleEffect::DenyFunctions(_) => None,
-    };
+    let (max_session_secs, max_file_mib) = bounds(rule.effect);
     sqlx::query!(
         "INSERT INTO access_rule (id, user_id, user_group_id, account_id, account_group_id,
                                   protocols, effect, functions, max_session_secs, valid_from,
-                                  valid_until, created_by, schedule_id)
+                                  valid_until, created_by, schedule_id, max_file_mib)
          VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4::text::uuid,
-                 $5::text::uuid, $6, $7, $8, $9, $10, $11, $12, $13::text::uuid)",
+                 $5::text::uuid, $6, $7, $8, $9, $10, $11, $12, $13::text::uuid, $14)",
         id.to_string(),
         user,
         user_group_id,
@@ -481,6 +502,7 @@ pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, Core
         rule.valid_until.map(i64_of),
         actor,
         schedule,
+        max_file_mib.map(|m| i32::from(m.get())),
     )
     .execute(&mut *tx)
     .await?;
@@ -491,6 +513,7 @@ pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, Core
     if let Some(secs) = max_session_secs {
         event = event.u64(field::MAX_SESSION_SECS, u64::try_from(secs).unwrap_or(0));
     }
+    event = super::with_file_limit(event, max_file_mib);
     if let Some(until) = rule.valid_until {
         event = event.u64(field::VALID_UNTIL, until);
     }
@@ -560,7 +583,7 @@ pub async fn list_rules(pool: &PgPool) -> Result<Vec<RuleRow>, CoreError> {
                   coalesce('user:' || u.name, 'group:' || ug.name) AS "subject!",
                   coalesce(a.name || '@' || r.name, 'group:' || ag.name) AS "target!",
                   ar.protocols, ar.effect, ar.functions, ar.max_session_secs, ar.valid_until,
-                  s.name AS "schedule?", ar.revoked_at IS NOT NULL AS "revoked!"
+                  s.name AS "schedule?", ar.max_file_mib, ar.revoked_at IS NOT NULL AS "revoked!"
            FROM access_rule ar
            LEFT JOIN access_schedule s ON s.id = ar.schedule_id
            LEFT JOIN app_user u ON u.id = ar.user_id
@@ -582,6 +605,7 @@ pub async fn list_rules(pool: &PgPool) -> Result<Vec<RuleRow>, CoreError> {
                 effect: r.effect,
                 functions: Functions::from_stored(&r.functions),
                 max_session_secs: r.max_session_secs.and_then(|s| u32::try_from(s).ok()),
+                max_file_mib: crate::policy::stored_file_limit(r.max_file_mib)?,
                 valid_until: r.valid_until.and_then(|u| u64::try_from(u).ok()),
                 schedule: r.schedule,
                 revoked: r.revoked,
@@ -612,6 +636,7 @@ mod tests {
         let allow = RuleEffect::Allow {
             functions: Functions::NONE,
             max_session_secs: 3600,
+            max_file_mib: None,
         };
         assert!(check_rule(&rule(allow, Some(now + 86_400)), now).is_ok());
         // An allowing rule ends, within 366 days.
@@ -621,6 +646,7 @@ mod tests {
         let long = RuleEffect::Allow {
             functions: Functions::NONE,
             max_session_secs: 43_201,
+            max_file_mib: None,
         };
         assert!(check_rule(&rule(long, Some(now + 60)), now).is_err());
         // A refusal may last forever, but not end in the past.

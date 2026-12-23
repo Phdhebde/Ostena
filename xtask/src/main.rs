@@ -43,12 +43,15 @@ Tasks:
                  --build-references only builds the reference agents and the test
                  core into DIR; --binaries measures those of DIR, with the release
                  agent copied next to them, and builds nothing
-  bench [native|portal]
+  bench [native|portal|load|rdp]
                  Run the access benches and fail if an objective of latency or of
                  session setup is missed or not measured (docs/bancs.md): native
                  (default), the SSH, RDP, VNC and tunnel benches of the crates;
-                 portal, the SSH terminal of the portal in Chromium, end to end
-                 (tests/portal/e2e.sh and its environment). Raw samples and
+                 portal, the SSH terminal and the VNC desktop of the portal in
+                 Chromium, end to end (tests/portal/e2e.sh and its environment);
+                 load, the same and the native SSH client while up to 64 sessions
+                 are open; rdp, the RDP desktop through the Windows agent, on the
+                 host of the laboratory (lab/bench-rdp.sh). Raw samples and
                  summary in target/bench/, summary appended to
                  $GITHUB_STEP_SUMMARY if set
   fuzz [SECS] [--shard I/N | TARGET...]
@@ -72,7 +75,7 @@ Tasks:
 ";
 
 /// Directory receiving vendored crates.
-const VENDOR_DIR: &str = "vendor";
+pub(crate) const VENDOR_DIR: &str = "vendor";
 /// Cargo configuration snippet that redirects crates.io to `VENDOR_DIR`.
 pub(crate) const VENDOR_CONFIG: &str = ".cargo/vendor.toml";
 
@@ -273,6 +276,8 @@ fn access_bench(suite: Option<&str>) -> Result<()> {
     let (suite, name) = match suite {
         None | Some("native") => (bench::Suite::Native, "native"),
         Some("portal") => (bench::Suite::Portal, "portal"),
+        Some("load") => (bench::Suite::Load, "load"),
+        Some("rdp") => (bench::Suite::Rdp, "rdp"),
         Some(other) => return Err(format!("unknown bench suite: {other}").into()),
     };
     let root = workspace_root()?;
@@ -297,16 +302,34 @@ fn access_bench(suite: Option<&str>) -> Result<()> {
                 }
             }
         }
-        bench::Suite::Portal => {
+        bench::Suite::Portal | bench::Suite::Load => {
+            let target = bench_target(&root, "ostena-rfb")?;
             let mut cmd = Command::new("bash");
             cmd.arg(root.join("tests/portal/e2e.sh"))
                 .args(["--config", "bench.config.ts"])
-                .env("OSTENA_E2E_BENCH", &lines);
+                .env("OSTENA_E2E_BENCH", &lines)
+                .env("OSTENA_BENCH_VNC_TARGET", target);
+            if suite == bench::Suite::Load {
+                cmd.arg("load.spec.ts").env("OSTENA_E2E_BENCH_LOAD", "1");
+            } else {
+                cmd.arg("latency.spec.ts");
+            }
+            run(cmd)?;
+        }
+        bench::Suite::Rdp => {
+            let target = bench_target(&root, "ostena-rdp")?;
+            let mut cmd = Command::new("bash");
+            cmd.arg(root.join("lab/bench-rdp.sh"))
+                .env("OSTENA_E2E_BENCH", &lines)
+                .env("OSTENA_E2E_BENCH_LOAD", "1")
+                .env("OSTENA_BENCH_RDP_TARGET", target);
             run(cmd)?;
         }
     }
-    let outcomes = bench::outcomes(suite, &fs::read_to_string(&lines)?)?;
-    let summary = bench::markdown(&outcomes, &machine());
+    let results = bench::read(&fs::read_to_string(&lines)?)?;
+    let outcomes = bench::outcomes(suite, &results);
+    let mut summary = bench::markdown(&outcomes, &machine());
+    summary.push_str(&bench::resources(&results));
     fs::write(out_dir.join(format!("{name}.md")), &summary)?;
     if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") {
         use std::io::Write as _;
@@ -315,7 +338,7 @@ fn access_bench(suite: Option<&str>) -> Result<()> {
             .create(true)
             .open(path)?
             .write_all(summary.as_bytes())?;
-        println!("{}", bench::annotation(&outcomes, &machine()));
+        println!("{}", bench::annotation(&outcomes, &results, &machine()));
     }
     print!("{summary}");
     let failures = bench::failures(&outcomes);
@@ -323,6 +346,22 @@ fn access_bench(suite: Option<&str>) -> Result<()> {
         return Ok(());
     }
     Err(format!("objectives missed:\n  {}", failures.join("\n  ")).into())
+}
+
+/// Builds the scripted target of the benches of a crate, its example
+/// `bench_target`, and gives its path.
+fn bench_target(root: &Path, package: &str) -> Result<PathBuf> {
+    let dir = root.join("target").join("bench").join(package);
+    let mut cmd = cargo();
+    cmd.args(["build", "--locked", "--release", "-p", package])
+        .args(["--example", "bench_target", "--target-dir"])
+        .arg(root.join("target"));
+    run(cmd)?;
+    // Both crates name their example the same: each keeps its own copy.
+    fs::create_dir_all(&dir)?;
+    let copy = dir.join("bench_target");
+    fs::copy(root.join("target/release/examples/bench_target"), &copy)?;
+    Ok(copy)
 }
 
 /// The machine of a measure, for its table.
@@ -1318,7 +1357,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Fuzz target run by `cargo xtask fuzz`.
-const FUZZ_TARGETS: [&str; 62] = [
+const FUZZ_TARGETS: [&str; 63] = [
     "grant_decode",
     "scope_target",
     "scope_policy",
@@ -1373,6 +1412,7 @@ const FUZZ_TARGETS: [&str; 62] = [
     "webproxy_url",
     "webproxy_headers",
     "webproxy_cookie",
+    "webproxy_form",
     "rfb_handshake",
     "rfb_server_messages",
     "rfb_zrle",

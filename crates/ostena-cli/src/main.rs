@@ -530,6 +530,11 @@ struct WebArgs {
     /// (may be empty); `form`: login path, user field, password field.
     #[arg(long = "web-auth-param", requires = "web_origin")]
     auth_param: Vec<String>,
+    /// With `--web-auth form`: the agent reads the login page first and
+    /// sends its hidden fields too (anti-CSRF token that changes at every
+    /// display).
+    #[arg(long = "web-form-hidden-fields", requires = "web_origin")]
+    form_hidden_fields: bool,
 }
 
 /// The VNC flags of `ostena core resource add` (ADR-0029).
@@ -695,9 +700,15 @@ struct RightGrant {
     max_session_mins: u32,
     /// A function beyond the terminal and the commands, none by default:
     /// transfer (sftp, scp, rsync), port-forwarding (`-L`, `-R`, `-W`,
-    /// `ProxyJump`), agent-forwarding, x11-forwarding. Repeatable.
+    /// `ProxyJump`), agent-forwarding, x11-forwarding. A right is for SSH:
+    /// see `rule create` for the desktops and the web. Repeatable.
     #[arg(long = "allow", value_name = "FUNCTION")]
     allow: Vec<String>,
+    /// Largest file transferred each way, in whole MiB, 1 to 65535; no
+    /// limit by default. Goes with a function that transfers files; `rsync`
+    /// is refused under a limit.
+    #[arg(long, value_name = "MIB")]
+    max_file_mib: Option<std::num::NonZeroU16>,
 }
 
 #[cfg(target_os = "linux")]
@@ -769,10 +780,20 @@ struct RuleCreate {
     /// Longest session in minutes of an allowing rule, 1 to 720.
     #[arg(long, default_value_t = 60)]
     max_session_mins: u32,
-    /// A function granted by an allowing rule beyond the terminal and the
-    /// commands, none by default. Repeatable.
+    /// A function granted by an allowing rule beyond the terminal, the
+    /// commands and the screen, none by default. SSH: transfer,
+    /// port-forwarding, agent-forwarding, x11-forwarding. RDP and VNC:
+    /// clipboard, or one way of it (clipboard-to-target,
+    /// clipboard-from-target). Native RDP: drive-redirection with
+    /// transfer, upload or download, for the files of the drives of the
+    /// workstation. Web: write, upload, download. Repeatable.
     #[arg(long = "allow", value_name = "FUNCTION")]
     allow: Vec<String>,
+    /// Largest file transferred each way, in whole MiB, 1 to 65535; no
+    /// limit by default. Goes with a function that transfers files; `rsync`
+    /// is refused under a limit.
+    #[arg(long, value_name = "MIB", conflicts_with_all = ["deny", "deny_function"])]
+    max_file_mib: Option<std::num::NonZeroU16>,
     /// Window of an allowing rule (`ostena core schedule`): outside it,
     /// the rule does not apply, and a session ends with it (ADR-0031).
     #[arg(long, conflicts_with_all = ["deny", "deny_function"])]
@@ -1950,6 +1971,7 @@ fn run_rule(command: CoreRuleCommand) -> ExitCode {
             days: rule.days,
             max_session_mins: rule.max_session_mins,
             allow: &rule.allow,
+            max_file_mib: rule.max_file_mib,
             schedule: rule.schedule.as_deref(),
         }),
         CoreRuleCommand::List { config } => inv::rule_list(&config),
@@ -1977,13 +1999,19 @@ fn run_resource(command: CoreResourceCommand) -> ExitCode {
             web,
             vnc,
         } => {
-            let Some(auth) = WebAuth::stored(&web.auth, &web.auth_param) else {
+            let Some(mut auth) = WebAuth::stored(&web.auth, &web.auth_param) else {
                 return core::fail(
                     "--web-auth : none, basic, header (nom, préfixe) ou form \
                      (chemin, champ utilisateur, champ mot de passe), \
                      paramètres par --web-auth-param",
                 );
             };
+            if web.form_hidden_fields {
+                let WebAuth::Form { hidden_fields, .. } = &mut auth else {
+                    return core::fail("--web-form-hidden-fields demande --web-auth form");
+                };
+                *hidden_fields = true;
+            }
             inv::resource_add(
                 &config,
                 &inv::NewResourceArgs {
@@ -2109,6 +2137,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
                 grant.days,
                 grant.max_session_mins,
                 &grant.allow,
+                grant.max_file_mib,
             ),
             CoreRightCommand::List { config } => inv::right_list(&config),
             CoreRightCommand::Revoke { config, right } => inv::right_revoke(&config, &right),
