@@ -4,7 +4,7 @@ Le jalon M3 est le **MVP pilote** décrit dans le [plan](plan-m3.md). Ce documen
 
 Quatre états, et pas d'autre : **prouvé** (tout ce que demande l'exigence au jalon M3 a été joué), **partiel** (une part a été jouée, l'autre est nommée), **non tenu**, **non mesuré**. Ce qui n'a pas été joué n'est jamais présenté comme acquis.
 
-**Exécution de référence.** Exécution [51154287941](https://github.com/Phdhebde/Ostena/actions/runs/51154287941) du 2026-12-22, dans le laboratoire Windows, sur les binaires et le MSI construits et signés par la CI de la PR #192 ([51152398459](https://github.com/Phdhebde/Ostena/actions/runs/51152398459), commit `f94df4a`, tous les jobs verts). Les douze étapes ont réussi. L'artefact `demo-m3` (30 jours) contient les vidéos, les captures, `results.md`, `siem-report.json` et `audit-verify.txt`.
+**Exécution de référence.** Exécution [51205262811](https://github.com/Phdhebde/Ostena/actions/runs/51205262811) du 2026-12-23, dans le laboratoire Windows, sur les binaires et le MSI construits et signés par la CI de `dev` ([51180351304](https://github.com/Phdhebde/Ostena/actions/runs/51180351304), commit `23e06da`, tous les jobs verts sauf la démonstration elle-même, dont le script était en retard sur le portail : section 7). Les douze étapes ont réussi. L'artefact `demo-m3` (30 jours) contient les vidéos, les captures, `results.md`, `siem-report.json` et `audit-verify.txt`.
 
 **Vérification des références.** `tests/docs/demo-m3-refs.sh`, lancé par le job `checks`, vérifie que chaque test, fichier et job cité existe et que chaque exigence a son état.
 
@@ -16,7 +16,7 @@ Quatre états, et pas d'autre : **prouvé** (tout ce que demande l'exigence au j
 | 2. Bancs : SSH ≤ 3 ms, RDP passthrough ≤ 5 ms, navigateur ≤ 10 ms au p99 ; connexion < 5 s au p95 | **partiel** | tenu pour SSH, RDP passthrough, VNC et le terminal du navigateur ([bancs](bancs.md)) ; bureaux RDP et VNC du navigateur non mesurés de bout en bout |
 | 3. Test d'intrusion interne sans vulnérabilité critique ouverte | **prouvé** | aucune critique ni haute ouverte ; les trois failles moyennes ou basses trouvées (PT-M3-01 à 03) sont corrigées ([rapport](securite/rapport-test-intrusion-m3.md)) |
 | 4. Guides d'installation et d'utilisation publiés | **prouvé** | [guide d'installation](guide-installation.md) publié et joué par la CI, [guide utilisateur](guide-utilisateur.md) publié |
-| 5. Lot RGPD terminé | **prouvé** | lignes R1 à R8 et R10 à R12 du plan faites, [dossier de conformité](conformite/README.md) livré ; R9 est après M3 par décision. L'effacement des comptes (R11) et la mention avant un accès RDP natif (R12) sont arrivés après l'exécution de référence : prouvés par leurs tests, pas par la démonstration |
+| 5. Lot RGPD terminé | **prouvé** | lignes R1 à R8 et R10 à R12 du plan faites, [dossier de conformité](conformite/README.md) livré ; R9 est après M3 par décision. La mention avant un accès RDP natif (R12) est jouée à l'étape 7 ; l'effacement des comptes (R11) est prouvé par ses tests, pas par la démonstration |
 | 6. Lots L8, L9, L10 et L11a terminés | **partiel** | code fusionné et joué ici ; le lot L10 demandait `mstsc` en CI, qui n'y est pas |
 
 ## 2. Matrice de traçabilité
@@ -47,13 +47,13 @@ Le texte des exigences vient du plan de conception ; il est résumé ici.
 
 | Étape | Résultat | Où le voir dans l'artefact |
 |---|---|---|
-| 1. Nœud tout-en-un, installé hors ligne par les blocs du [guide](guide-installation.md) | réussi en 24 s de temps machine ; première session SSH native ouverte | `results.md` |
+| 1. Nœud tout-en-un, installé hors ligne par les blocs du [guide](guide-installation.md) | réussi en 19 s de temps machine ; première session SSH native ouverte | `results.md` |
 | 2. Applications web, écoute RDP, fichiers `.rdp` signés, SIEM | réussi, core redémarré en production | — |
 | 3. Hyperviseur (QEMU) et pare-feu OPNsense 26.7 | réussi | — |
 | 4. Agent Windows par le MSI, dans la zone isolée | réussi, porte directe et RD Gateway à l'écoute | — |
 | 5. Inventaire, droits, comptes `alice` et `carole` | réussi | — |
 | 6. **Bureau Windows Server 2022 dans le nouveau portail** : texte avec majuscules et symboles, retrouvé à l'identique dans un fichier de la cible ; image relue ; fenêtre plus basse, plus étroite, plus grande ; plein écran ; départ et retour ; fermeture ; rejeu | réussi | `demo-m3-desktop.webm`, captures `12-` à `23-` |
-| 7. RDP natif par FreeRDP, trois portes ; texte tapé retrouvé sur la cible à chaque fois | réussi | `native-*.webm`, captures `native-*` |
+| 7. RDP natif par FreeRDP, trois portes, après la mention d'information du portail ; texte tapé retrouvé sur la cible à chaque fois | réussi | `native-*.webm`, captures `native-*` |
 | 8. Console VNC de l'hyperviseur, puis rejeu | réussi | `demo-m3-vnc.webm`, captures `30-` à `32-` |
 | 9. Console web du pare-feu par le proxy | réussi | `demo-m3-web.webm`, captures `40-` à `42-` |
 | 10. Demande hors fenêtre, approbation par `carole`, session SSH, coupure à la fin des 15 minutes, destination refermée | réussi | `demo-m3-approval*.webm`, captures `50-` à `56-` |
@@ -64,13 +64,13 @@ Le texte des exigences vient du plan de conception ; il est résumé ici.
 
 | Mesure | Valeur |
 |---|---|
-| Installation du nœud, blocs du guide joués par un script | 24 s |
-| Bureau dans le portail : clic → première image | 2 065 ms |
-| Bureau dans le portail : frappe → image, 50 frappes, aller-retour jusqu'à la cible | p50 7 ms, maximum 27,3 ms |
-| RDP natif : client lancé → première image (directe, fichier, RD Gateway) | 3 313, 2 810 et 2 534 ms |
-| Console VNC : clic → première image | 757 ms |
-| Page de la console web | 785 ms |
-| Approbation → décision affichée chez le demandeur, sans action | 25 s (relevé toutes les 30 s) |
+| Installation du nœud, blocs du guide joués par un script | 19 s |
+| Bureau dans le portail : clic → première image | 1 674 ms |
+| Bureau dans le portail : frappe → image, 50 frappes, aller-retour jusqu'à la cible | p50 4,7 ms, p99 9,6 ms |
+| RDP natif : client lancé → première image (directe, fichier, RD Gateway) | 1 739, 1 013 et 482 ms |
+| Console VNC : clic → première image | 735 ms |
+| Page de la console web | 698 ms |
+| Approbation → décision affichée chez le demandeur, sans action | 26 s (relevé toutes les 30 s) |
 | Coupure, comparée à la fin des 15 minutes comptées depuis le clic d'approbation | à moins de 0,2 s |
 
 Ces valeurs sont des relevés uniques sur des machines virtuelles partagées, cible comprise. Elles ne remplacent pas les bancs.
@@ -143,4 +143,6 @@ Les échecs sont gardés : ce sont eux qui ont montré les défauts de la sectio
 | [51125340520](https://github.com/Phdhebde/Ostena/actions/runs/51125340520), [51129474882](https://github.com/Phdhebde/Ostena/actions/runs/51129474882) | complète, puis sans l'approbation, anciens binaires | échec : mêmes défauts, puis porte RDP directe fermée à FreeRDP |
 | [51136561124](https://github.com/Phdhebde/Ostena/actions/runs/51136561124) | complète, bureau corrigé | bureau, rejeu, VNC, web et SIEM réussis ; RDP natif, page d'accueil et vérification de l'audit en échec |
 | [51146194188](https://github.com/Phdhebde/Ostena/actions/runs/51146194188) | sans l'approbation, porte directe corrigée | échec du seul fichier `.rdp` : le script donnait deux fois le nom |
-| **[51154287941](https://github.com/Phdhebde/Ostena/actions/runs/51154287941)** | **complète, référence** | **réussie** |
+| [51154287941](https://github.com/Phdhebde/Ostena/actions/runs/51154287941) | complète, première réussite, avant #193 et #194 | réussie |
+| [51180351304](https://github.com/Phdhebde/Ostena/actions/runs/51180351304) | complète sur `dev`, avec #193 et #194 | échec du script : mention d'information non validée avant l'accès natif, deux connexions du même compte au même instant |
+| **[51205262811](https://github.com/Phdhebde/Ostena/actions/runs/51205262811)** | **complète, script corrigé, mêmes binaires, référence** | **réussie** |
