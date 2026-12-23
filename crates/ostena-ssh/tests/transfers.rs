@@ -228,10 +228,13 @@ fn stderr(out: &Output) -> String {
 
 /// The SHA-256 of `content` in hexadecimal.
 fn hex(content: &[u8]) -> String {
+    use std::fmt::Write as _;
     ostena_crypto::sha256::digest(content)
         .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+        .fold(String::new(), |mut s, b| {
+            write!(s, "{b:02x}").unwrap();
+            s
+        })
 }
 
 /// Whether `notes` has the digest of `content`, for a path ending with

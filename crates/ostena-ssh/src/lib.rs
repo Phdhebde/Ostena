@@ -23,6 +23,7 @@ pub mod login;
 pub mod precheck;
 #[cfg(feature = "russh")]
 pub mod server;
+mod text;
 pub mod transcript;
 pub mod transfer;
 #[cfg(feature = "russh")]

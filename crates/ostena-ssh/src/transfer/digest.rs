@@ -172,7 +172,7 @@ impl FileReport {
         let mut out: String = text
             .chars()
             .map(|c| {
-                if c.is_control() || crate::server::is_format(c) {
+                if c.is_control() || crate::text::is_format(c) {
                     '?'
                 } else {
                     c
