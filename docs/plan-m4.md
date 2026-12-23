@@ -1,6 +1,6 @@
 # Plan du jalon M4 : bêta v0.8
 
-Ce document découpe le jalon M4 en PR, avec leurs dépendances et ce qui peut avancer en parallèle. Il est tenu à jour à chaque PR fusionnée : la colonne « État » fait foi. Le code démarre quand M3 est dans `main` ([plan M3](plan-m3.md), [dossier de preuves](demo-m3.md)).
+Ce document découpe le jalon M4 en PR, avec leurs dépendances et ce qui peut avancer en parallèle. Il est tenu à jour à chaque PR fusionnée : la colonne « État » fait foi. M3 est dans `main` depuis le 2026-12-23 (#208), démonstration rejouée en entier sur Windows Server 2022 ([plan M3](plan-m3.md), [dossier de preuves](demo-m3.md)).
 
 ## Objectif
 
@@ -31,6 +31,7 @@ Relevé sur `dev` le 2026-12-23, avant d'écrire le découpage.
 | En production, le core ne parle à PostgreSQL que par le socket local ([ADR-0011](adr/0011-socle-du-core-et-postgresql.md)) | Deux nœuds actifs sur une seule base demanderaient une liaison réseau à la base. À trancher dans l'ADR-0041 |
 | Une session SSH native survit 60 s à la perte du core, mais sa reprise n'est acceptée que par le **même** core, qui a le fichier ouvert ([ADR-0016](adr/0016-transcripts-des-sessions.md)) | La reprise par l'autre core demande un enregistrement en segments, chacun scellé (PR 13) |
 | Une session du **portail** passe par le core et meurt avec sa liaison ([ADR-0023](adr/0023-enregistrement-des-sessions-rdp.md)) | Le critère 4 n'est pas tenu pour le navigateur sans travail propre (PR 14) : c'est le premier risque du jalon |
+| Une demande d'accès ne porte que sur les fonctions SSH : on ne peut demander ni le presse-papiers ni les lecteurs d'un bureau RDP ou VNC | Repris par la PR 3, avec les écrans du portail |
 | Une redirection demandée par une cible RDP est refusée (`RDP-E013`) | La PR 6 la suit, sous contrôle de périmètre |
 | La réévaluation et la coupure en cours de session sont faites depuis M3 ([ADR-0031](adr/0031-fenetres-horaires-et-approbation.md)) | L11b se réduit aux approbations multiples, aux tickets, à l'historique, à SCIM et à la recertification |
 
@@ -55,7 +56,7 @@ Celles de M3, avec ce que M3 a appris :
 |----|-----|-----|---------|-----|-----------|------|
 | 1 | `vault-adr` | L12 | Modèle de menace du coffre ; appairage ; libération d'un secret liée au grant ; enveloppe pour les agents d'une zone isolée, relayée par le core sans qu'il puisse la lire ; descellement (Shamir 3 sur 5, TPM 2.0 en option) ; qui joint les cibles pour la rotation. L'appairage respecte la règle « le coffre n'appelle jamais le bastion » : c'est le core qui se connecte. | 0038 | — | à faire |
 | 2 | `hybrid-crypto` | L12 | Dans `ostena-crypto` : enveloppe hybride P-256 + ML-KEM-768 vers AES-256-GCM, double signature ECDSA P-256 + ML-DSA-65, identifiant de suite sur chaque objet ; vecteurs de test, cibles de fuzz, mesure d'empreinte. | 0009 (amendement) | — | à faire |
-| 3 | `multi-approval` | L11 | Règle demandant une ou deux approbations par des personnes différentes, jamais le demandeur ; numéro de ticket exigible, au format vérifié ; écrans du portail. | 0039 | — | à faire |
+| 3 | `multi-approval` | L11 | Règle demandant une ou deux approbations par des personnes différentes, jamais le demandeur ; numéro de ticket exigible, au format vérifié ; demandes portant aussi sur les fonctions des bureaux RDP et VNC ; écrans du portail. | 0039 | — | à faire |
 | 4 | `policy-history` | L11 | Historique des droits et commande « qui avait le droit à cet instant ? », comparée en test à une reconstitution depuis l'audit. | 0040 | — | à faire |
 | 5 | `ha-adr` | L15 | Essai des deux bascules de PostgreSQL, isolement de l'ancien primaire, adresse des nœuds, clés partagées par les deux cores ; ADR. | 0041 | — | à faire |
 | 6 | `rds-redirection` | L13 | Décodage de la PDU de redirection et de l'information de répartition ; nouvelle connexion vers l'hôte désigné, refusé s'il sort du périmètre ou n'est pas un membre déclaré de la ferme. | 0042 | — | à faire |
@@ -106,6 +107,10 @@ Une file par sujet, trois files actives au plus. La file RDS est la plus courte 
 ## Laboratoire
 
 S'y ajoutent une machine pour le coffre, un second nœud core, un témoin si l'ADR-0041 le retient, et une ferme RDS (Broker, deux hôtes, serveur de licences) sur Windows Server 2022 en évaluation. La ferme ne tient pas forcément avec le reste sur un exécuteur de la CI : elle aura alors son propre job, à la demande. Les règles du pare-feu du laboratoire prouvent que le coffre n'appelle jamais le bastion.
+
+## Repris de M3 hors découpage
+
+`ssh -tt` sans variable `TERM` est refusé (`SSH-E017`) : à corriger dans la première PR qui touche `ostena-ssh`. Les exigences encore partielles de M3 sont listées dans son [dossier](demo-m3.md) ; la PR 25 repart de cette liste.
 
 ## Reporté après M4
 
