@@ -8,7 +8,7 @@
   import Icon from "./Icon.svelte";
   import { formatWhen, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
-  import { periodOf } from "./requests";
+  import { askedOf, periodOf, progressOf } from "./requests";
   import { nameOf, techOf } from "./targets";
 
   interface Props {
@@ -77,6 +77,15 @@
   </span>
 {/snippet}
 
+{#snippet more(r: AccessRequestItem)}
+  {#if askedOf(r).length > 0}
+    <p class="muted">{t("requests.with", { list: askedOf(r).join(", ") })}</p>
+  {/if}
+  {#if r.ticket !== undefined}
+    <p class="muted">{t("requests.ticketOf")} <span class="mono">{r.ticket}</span></p>
+  {/if}
+{/snippet}
+
 <div class="heading">
   <h1 id="titre-requests" tabindex="-1">{t("requests.title")}</h1>
   <a class="button" href="#request"><Icon name="plus" />{t("requests.new")}</a>
@@ -96,6 +105,10 @@
         {@render state(r)}
       </div>
       <p class="reason">« {r.reason} »</p>
+      {@render more(r)}
+      {#if progressOf(r) !== null}
+        <p>{progressOf(r)}</p>
+      {/if}
       <div class="actions">
         <button
           type="button"
@@ -120,6 +133,10 @@
             <p class="muted">
               {periodOf(r)}. {t(`protocol.${r.protocol}` as Key)}, <span class="mono">{techOf(r)}</span>
             </p>
+            {@render more(r)}
+            {#if r.state === "approved" && progressOf(r) !== null}
+              <p class="muted">{progressOf(r)}</p>
+            {/if}
             {#if r.decision_reason !== null}
               <p class="reason">
                 {r.decided_by === null ? "" : t("requests.by", { name: r.decided_by })} « {r.decision_reason} »

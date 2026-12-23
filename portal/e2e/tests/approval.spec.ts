@@ -1,4 +1,5 @@
-// Simple approval end to end (ADR-0031, § 8): an access outside its window
+// Approval end to end (ADR-0031, § 8; two approvals and a ticket,
+// ADR-0039): an access outside its window
 // is asked for from the home page, approved by a second account of the
 // role policy, then opened; the session ends with the temporary rule.
 // Zero request elsewhere, zero CSP violation, axe in both themes.
@@ -24,6 +25,7 @@ const resource = process.env.OSTENA_E2E_SSH_RESOURCE ?? "";
 const account = process.env.OSTENA_E2E_SSH_ACCOUNT ?? "";
 const ssh = resource !== "" && account !== "";
 const target = `${account}@${resource}`;
+const desktop = process.env.OSTENA_E2E_RDP_RESOURCE ?? "";
 
 test.beforeEach(async ({ context, page }) => {
   await watch(context, page);
@@ -118,4 +120,115 @@ test("approbation : demande hors fenêtre, approuvée par un second compte, sess
   // The right ended with the session: the page no longer offers it.
   await expect(tile(page, resource)).toContainText("Fermé à cette heure. Demander");
   await clean(page);
+});
+
+test("approbation : deux personnes différentes, un numéro de ticket et le presse-papiers", async ({
+  browser,
+  page,
+}, info) => {
+  test.skip(desktop === "" || !database, "pas de ressource RDP ou pas d'accès à la base");
+  test.setTimeout(120_000);
+  const requester = userFor(info, 23);
+  const people = [userFor(info, 24), userFor(info, 25)];
+
+  // Without any rule: the destination is typed.
+  await page.goto("/");
+  await login(page, requester);
+  await expect(home(page)).toBeVisible();
+  await page.goto("/#request");
+  await page.getByLabel("Destination").selectOption("other");
+  await page.getByLabel("Machine", { exact: true }).fill(desktop);
+  await page.getByLabel("Compte", { exact: true }).fill("E2E\\adm");
+  // The functions offered follow the type of access.
+  await page.getByLabel("Type d'accès").selectOption("ssh");
+  await expect(page.getByLabel("rediriger des ports")).toBeVisible();
+  await page.getByLabel("rediriger des ports").check();
+  await page.getByLabel("Type d'accès").selectOption("rdp");
+  await expect(page.getByLabel("rediriger des ports")).toHaveCount(0);
+  await page.getByLabel("coller vers la machine").check();
+  await page.getByLabel("échanger des fichiers par les lecteurs de mon poste").check();
+  await page.getByLabel("Raison").fill("Mise à jour planifiée du serveur e2e");
+  await axe(page);
+  await setTheme(page, "Sombre");
+  await page.goBack();
+  await expect(page.getByLabel("Raison")).toBeVisible();
+  await axe(page);
+  await setTheme(page, "Clair");
+  await page.goBack();
+
+  // The page was made again: filled for good, without the ticket first.
+  await page.getByLabel("Destination").selectOption("other");
+  await page.getByLabel("Machine", { exact: true }).fill(desktop);
+  await page.getByLabel("Compte", { exact: true }).fill("E2E\\adm");
+  await page.getByLabel("coller vers la machine").check();
+  await page.getByLabel("échanger des fichiers par les lecteurs de mon poste").check();
+  await page.getByLabel("Raison").fill("Mise à jour planifiée du serveur e2e");
+  const send = page.getByRole("button", { name: "Envoyer" });
+  await send.click();
+  await expect(page.getByRole("alert")).toContainText("Cet accès exige un numéro de ticket. (APR-E013)");
+  const ticket = page.getByLabel("Numéro de ticket");
+  await expect(ticket).toBeFocused();
+  await ticket.fill("INC42");
+  await send.click();
+  await expect(page.getByRole("alert")).toContainText("(APR-E014)");
+  await ticket.fill("INC0004242");
+  await send.click();
+  await expect(page.getByText("Demande envoyée.")).toBeVisible();
+  const mine = page.locator("main").locator("section, li").filter({ hasText: "INC0004242" });
+  await expect(mine).toContainText("En attente");
+  await expect(mine).toContainText("Accords : 0 sur 2");
+  await axe(page);
+
+  for (const [i, person] of people.entries()) {
+    const context = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: "fr-FR" });
+    const approver = await context.newPage();
+    await watch(context, approver);
+    await approver.goto("/");
+    await login(approver, person);
+    await approver.getByRole("link", { name: /À valider/ }).click();
+    // The other browser of the tests may have a request there too.
+    const accept = approver.getByRole("button", {
+      name: `Accepter la demande de ${requester.name} pour ${desktop}`,
+    });
+    const one = approver.getByRole("button", { name: new RegExp(`^${requester.name},`) });
+    await expect(accept.or(one).first()).toBeVisible();
+    if (await one.isVisible()) {
+      await one.click();
+    }
+    const main = approver.locator("main");
+    await expect(main).toContainText("INC0004242");
+    await expect(main).toContainText("Avec : transférer des fichiers, coller vers la machine, voir les lecteurs du poste.");
+    await expect(approver.locator("#approvals-progress")).toHaveText(
+      i === 0
+        ? "Accords : 0 sur 2. Deux personnes différentes doivent accepter."
+        : `Accords : 1 sur 2, de ${people[0]?.name}.`,
+    );
+    if (i === 0) {
+      await approver.getByLabel("Un mot pour cette personne").fill("Vu avec l'astreinte");
+    } else {
+      await expect(main).toContainText("« Vu avec l'astreinte »");
+    }
+    await axe(approver);
+    await accept.click();
+    await expect(approver.locator("#approvals-result")).toHaveText(
+      i === 0 ? "Accord enregistré. Une autre personne doit encore accepter." : "Demande acceptée.",
+    );
+    // Neither again by the same person.
+    await expect(accept).toHaveCount(0);
+    await clean(approver);
+    await context.close();
+
+    await page.goto("/#home");
+    await page.getByRole("link", { name: "Demandes", exact: true }).click();
+    if (i === 0) {
+      await expect(mine).toContainText(`Accords : 1 sur 2, de ${people[0]?.name}.`);
+      await expect(mine).toContainText("En attente");
+    } else {
+      await expect(mine).toContainText("Acceptée");
+      await expect(mine).toContainText(`Accords : 2 sur 2, de ${people[0]?.name}, ${people[1]?.name}.`);
+      await axe(page);
+    }
+  }
+  // The two refusals of the ticket.
+  await clean(page, [/400/]);
 });

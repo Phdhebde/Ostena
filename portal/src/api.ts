@@ -643,6 +643,17 @@ export interface NewAccessRequest {
   starts_at?: number;
   duration_secs: number;
   reason: string;
+  /** Functions beyond the bare access, those of the protocol. */
+  functions?: string[];
+  /** The number of its ticket, under a format of the core. */
+  ticket?: string;
+}
+
+/** One approval of a request (ADR-0039). */
+export interface RequestApproval {
+  approver: string;
+  approved_at: number;
+  reason: string | null;
 }
 
 /** An access request and its decision. */
@@ -666,25 +677,41 @@ export interface AccessRequestItem {
   decision_reason: string | null;
   valid_from: number | null;
   valid_until: number | null;
+  /** Approvals by different people it needs: 1 or 2. */
+  approvals_required: number;
+  /** Those given; while it is pending, those that still count. */
+  approvals: RequestApproval[];
+  ticket?: string;
 }
 
-async function requestList(path: string, background: boolean): Promise<AccessRequestItem[]> {
+interface RequestList {
+  requests: AccessRequestItem[];
+  ticket_formats?: string[];
+}
+
+async function requestList(path: string, background: boolean): Promise<RequestList> {
   const response = await call("GET", path, undefined, background);
   if (!response.ok) {
     throw await refusal(response);
   }
-  return ((await response.json()) as { requests: AccessRequestItem[] }).requests;
+  return (await response.json()) as RequestList;
 }
 
 /** The requests of the user, most recent first. `background` for the
  *  polling of the notifications, which is not an activity. */
-export function accessRequests(background = false): Promise<AccessRequestItem[]> {
-  return requestList("/api/v1/access-requests", background);
+export async function accessRequests(background = false): Promise<AccessRequestItem[]> {
+  return (await requestList("/api/v1/access-requests", background)).requests;
 }
 
-/** The pending requests the user may decide (role policy), not its own. */
-export function approvals(background = false): Promise<AccessRequestItem[]> {
-  return requestList("/api/v1/approvals", background);
+/** The formats of the ticket numbers; none, no request takes a ticket. */
+export async function ticketFormats(): Promise<string[]> {
+  return (await requestList("/api/v1/access-requests", true)).ticket_formats ?? [];
+}
+
+/** The pending requests that wait for the user (role policy): neither its
+ *  own nor those it approved. */
+export async function approvals(background = false): Promise<AccessRequestItem[]> {
+  return (await requestList("/api/v1/approvals", background)).requests;
 }
 
 /** Asks for an access; its identifier. */
@@ -701,8 +728,8 @@ export function cancelAccessRequest(id: string): Promise<void> {
   return change("POST", `/api/v1/access-requests/${encodeURIComponent(id)}/cancel`, undefined);
 }
 
-/** Approves a request (a recent authentication, WEB-E007): the core adds a
- *  temporary rule. */
+/** Approves a request (a recent authentication, WEB-E007): with the last
+ *  approval it needs, the core adds a temporary rule. */
 export function approveRequest(id: string, reason: string | null): Promise<void> {
   return change(
     "POST",
