@@ -16,6 +16,11 @@
 //!   with `file-download` (bit 3). Device controls and volume changes are
 //!   always refused. A refused request is answered by the agent with a
 //!   complete error response, never forwarded.
+//! - **Size of the files**: when the grant limits it, no byte past the
+//!   limit is written to the workstation nor given to the target, whatever
+//!   the handle, and no size past it is set. A write at the end of the
+//!   file, wherever it is, cannot be measured: a file opened only to
+//!   append is refused. Refusals carry `STATUS_FILE_TOO_LARGE`.
 //! - **Responses** of the client: forwarded when they answer a request
 //!   the agent forwarded; an error response is rebuilt with every field of
 //!   its shape (`REG-RDP-05`); a success response must be well formed.
@@ -34,8 +39,8 @@ use ostena_grant::Rights;
 
 use crate::error::RdpError;
 use crate::rdpdr::{
-    self, Body, COMPONENT_CORE, COMPONENT_PRINTER, Device, Request, Shape, device_type, packet,
-    status,
+    self, Body, COMPONENT_CORE, COMPONENT_PRINTER, Device, Request, Shape, device_type,
+    information, packet, status,
 };
 
 /// Requests forwarded and not answered yet, at most.
@@ -69,6 +74,13 @@ const WRITE_ACCESS: u32 = 0x0000_0002
     | 0x1000_0000
     | 0x4000_0000;
 
+/// `FILE_APPEND_DATA`.
+const APPEND: u32 = 0x0000_0004;
+/// `FILE_WRITE_DATA`, `GENERIC_ALL`, `GENERIC_WRITE`: with one of them, a
+/// write goes to its offset.
+const WRITE_AT: u32 = 0x0000_0002 | 0x1000_0000 | 0x4000_0000;
+const TOO_LARGE: &str = "fichier au-delà de la taille maximale du droit";
+
 /// What the functions of the grant allow on the drives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DrivePolicy {
@@ -76,16 +88,53 @@ pub struct DrivePolicy {
     pub read: bool,
     /// Write and change the workstation (`file-download`, bit 3).
     pub write: bool,
+    /// The largest file read or written, in bytes.
+    pub max_file_bytes: Option<u64>,
 }
 
 impl DrivePolicy {
-    /// The policy of a grant; `None` without the drive redirection
+    /// The policy of a grant whose files are at most `max_file_bytes`;
+    /// `None` without the drive redirection
     /// function: the channel is not joined.
-    pub fn new(rights: Rights) -> Option<Self> {
+    pub fn new(rights: Rights, max_file_bytes: Option<u64>) -> Option<Self> {
         rights.contains(Rights::DRIVE_REDIRECTION).then(|| Self {
             read: rights.contains(Rights::FILE_UPLOAD),
             write: rights.contains(Rights::FILE_DOWNLOAD),
+            max_file_bytes,
         })
+    }
+
+    /// Whether `length` bytes at `offset` go past the limit.
+    fn past(&self, offset: u64, length: u64) -> bool {
+        self.max_file_bytes
+            .is_some_and(|max| offset.checked_add(length).is_none_or(|end| end > max))
+    }
+
+    /// Why `request` would leave a file past the limit, if so.
+    fn too_large(&self, request: &Request) -> Option<&'static str> {
+        self.max_file_bytes?;
+        let over = match request {
+            // The answer tells how much there is: checked again then.
+            Request::Read { offset, .. } => self.past(*offset, 0),
+            Request::Write { offset, length } => self.past(*offset, u64::from(*length)),
+            Request::Create {
+                access, allocation, ..
+            } => {
+                if access & APPEND != 0 && access & WRITE_AT == 0 {
+                    return Some("ouverture en ajout seul sous une taille maximale");
+                }
+                self.past(*allocation, 0)
+            }
+            Request::SetInformation { class, size } => match *class {
+                information::BASIC | information::RENAME | information::DISPOSITION => false,
+                information::ALLOCATION | information::END_OF_FILE => {
+                    size.is_none_or(|size| self.past(size, 0))
+                }
+                _ => return Some("modification inconnue sous une taille maximale"),
+            },
+            _ => false,
+        };
+        over.then_some(TOO_LARGE)
     }
 }
 
@@ -173,6 +222,8 @@ struct OpenFile {
     path: String,
     read: Stream,
     written: Stream,
+    /// Stopped at the limit on the size of the files.
+    limited: bool,
 }
 
 /// The drive redirection of one native session.
@@ -258,6 +309,22 @@ impl DriveFilter {
             reason,
             "redirection refusée"
         );
+    }
+
+    /// A request refused for the size of `file`: logged once per file open.
+    fn stopped(&mut self, file: (u32, u32), what: &str, reason: &str) {
+        let path = match self.files.get_mut(&file) {
+            Some(file) if file.limited => {
+                self.counters.refused += 1;
+                return;
+            }
+            Some(file) => {
+                file.limited = true;
+                file.path.clone()
+            }
+            None => String::new(),
+        };
+        self.refused(&format!("{what} {path}"), reason);
     }
 
     /// Handles one complete message of the client.
@@ -377,6 +444,7 @@ impl DriveFilter {
                         path: logged_path(path),
                         read: Stream::default(),
                         written: Stream::default(),
+                        limited: false,
                     },
                 );
             }
@@ -385,6 +453,18 @@ impl DriveFilter {
                     return Err(RdpError::Channel(
                         "rdpdr : lecture plus longue que demandée".into(),
                     ));
+                }
+                if self.policy.past(*offset, data.len() as u64) {
+                    // None of it is given to the target.
+                    let file = (pending.device, pending.file);
+                    self.stopped(file, "read", TOO_LARGE);
+                    out.to_target.push(rdpdr::encode_error(
+                        response.device,
+                        response.completion,
+                        status::FILE_TOO_LARGE,
+                        pending.shape,
+                    ));
+                    return Ok(());
                 }
                 self.counters.bytes_read =
                     self.counters.bytes_read.saturating_add(data.len() as u64);
@@ -447,7 +527,7 @@ impl DriveFilter {
             Request::Write { .. } if !self.policy.write => {
                 "écriture sur le poste sans la fonction file-download"
             }
-            Request::SetInformation if !self.policy.write => {
+            Request::SetInformation { .. } if !self.policy.write => {
                 "modification sur le poste sans la fonction file-download"
             }
             Request::Create {
@@ -510,6 +590,16 @@ impl DriveFilter {
             out.to_target.push(answer(status));
             return Ok(());
         }
+        if let Some(reason) = self.policy.too_large(&request.request) {
+            if let Request::Create { path, .. } = &request.request {
+                self.refused(&format!("create {}", logged_path(path)), reason);
+            } else {
+                let file = (request.device, request.file);
+                self.stopped(file, request.request.name(), reason);
+            }
+            out.to_target.push(answer(status::FILE_TOO_LARGE));
+            return Ok(());
+        }
         match &request.request {
             Request::Write { offset, .. } => {
                 let data = message.get(request.data_at..).unwrap_or_default();
@@ -539,7 +629,7 @@ impl DriveFilter {
     }
 
     fn closed(&self, file: &OpenFile) {
-        if file.read.bytes == 0 && file.written.bytes == 0 {
+        if file.read.bytes == 0 && file.written.bytes == 0 && !file.limited {
             return;
         }
         tracing::info!(
@@ -550,6 +640,7 @@ impl DriveFilter {
             bytes_written = file.written.bytes,
             sha256_read = file.read.digest(),
             sha256_written = file.written.digest(),
+            limit_reached = file.limited,
             "fichier du poste lu ou écrit"
         );
     }
@@ -572,6 +663,10 @@ pub fn fuzz_drive(data: &[u8]) {
         DrivePolicy {
             read: true,
             write: data.first().is_some_and(|b| b & 0x80 != 0),
+            max_file_bytes: data
+                .first()
+                .is_some_and(|b| b & 0x40 != 0)
+                .then_some(1 << 12),
         },
         "fuzz",
     );
@@ -708,7 +803,10 @@ mod tests {
 
     /// A filter with drive 1 announced.
     fn filter(read: bool, write: bool) -> DriveFilter {
-        let mut f = DriveFilter::new(DrivePolicy::new(rights(read, write)).unwrap(), "admin@srv");
+        let mut f = DriveFilter::new(
+            DrivePolicy::new(rights(read, write), None).unwrap(),
+            "admin@srv",
+        );
         let mut out = DriveOut::default();
         f.from_client(
             &announce(&[device(device_type::FILESYSTEM, 1, *b"C\0\0\0\0\0\0\0")]),
@@ -735,19 +833,20 @@ mod tests {
 
     #[test]
     fn no_drive_function_no_policy() {
-        assert!(DrivePolicy::new(Rights::FILE_UPLOAD.with(Rights::FILE_DOWNLOAD)).is_none());
+        assert!(DrivePolicy::new(Rights::FILE_UPLOAD.with(Rights::FILE_DOWNLOAD), None).is_none());
         assert_eq!(
-            DrivePolicy::new(rights(true, false)),
+            DrivePolicy::new(rights(true, false), None),
             Some(DrivePolicy {
                 read: true,
-                write: false
+                write: false,
+                max_file_bytes: None,
             })
         );
     }
 
     #[test]
     fn only_file_systems_reach_the_target() {
-        let mut f = DriveFilter::new(DrivePolicy::new(rights(true, true)).unwrap(), "t");
+        let mut f = DriveFilter::new(DrivePolicy::new(rights(true, true), None).unwrap(), "t");
         let mut out = DriveOut::default();
         f.from_client(
             &announce(&[
@@ -818,7 +917,7 @@ mod tests {
 
     #[test]
     fn requests_on_an_unknown_drive_are_refused() {
-        let mut f = DriveFilter::new(DrivePolicy::new(rights(true, true)).unwrap(), "t");
+        let mut f = DriveFilter::new(DrivePolicy::new(rights(true, true), None).unwrap(), "t");
         let mut out = DriveOut::default();
         f.from_target(&read(1, 5, 10, 0), &mut out).unwrap();
         assert_eq!(out.to_client.len(), 0);
@@ -944,6 +1043,104 @@ mod tests {
         assert_eq!(file.read.digest().unwrap(), hex(&expected.digest()));
     }
 
+    /// A filter with drive 1 announced and files of `max` bytes at most.
+    fn limited(max: u64) -> DriveFilter {
+        let mut f = filter(true, true);
+        f.policy.max_file_bytes = Some(max);
+        f
+    }
+
+    /// The status the agent answers to `message`; `None` if forwarded.
+    fn refusal(f: &mut DriveFilter, message: &[u8]) -> Option<u32> {
+        let mut out = DriveOut::default();
+        f.from_target(message, &mut out).unwrap();
+        assert_eq!(out.to_client.len() + out.to_target.len(), 1);
+        out.to_target.first().map(|m| status_of(m))
+    }
+
+    fn set(completion: u32, class: u32, value: u64) -> Vec<u8> {
+        let mut body = class.to_le_bytes().to_vec();
+        body.extend_from_slice(&8u32.to_le_bytes());
+        body.extend_from_slice(&[0; 24]);
+        body.extend_from_slice(&value.to_le_bytes());
+        request(completion, 5, major::SET_INFORMATION, 0, &body)
+    }
+
+    #[test]
+    fn a_file_written_stops_at_the_limit() {
+        const TOO: Option<u32> = Some(status::FILE_TOO_LARGE);
+        let mut f = limited(100);
+        open(&mut f, 1, 5, "\\out.bin");
+        assert_eq!(refusal(&mut f, &write(2, 5, 0, &[1; 60])), None);
+        assert_eq!(refusal(&mut f, &write(3, 5, 60, &[1; 40])), None);
+        // The next byte, a write across the limit, a hole then a byte, the
+        // end of the file wherever it is (offset -1).
+        assert_eq!(refusal(&mut f, &write(4, 5, 100, &[1])), TOO);
+        assert_eq!(refusal(&mut f, &write(5, 5, 99, &[1; 2])), TOO);
+        assert_eq!(refusal(&mut f, &write(6, 5, 1 << 40, &[1])), TOO);
+        assert_eq!(refusal(&mut f, &write(7, 5, u64::MAX, &[1])), TOO);
+        // Opened again: the limit is that of the file, not of the handle.
+        open(&mut f, 8, 6, "\\out.bin");
+        assert_eq!(refusal(&mut f, &write(9, 6, 100, &[1])), TOO);
+        // Sizes set without a write.
+        assert_eq!(
+            refusal(&mut f, &set(10, information::END_OF_FILE, 100)),
+            None
+        );
+        assert_eq!(
+            refusal(&mut f, &set(11, information::END_OF_FILE, 101)),
+            TOO
+        );
+        assert_eq!(refusal(&mut f, &set(12, information::ALLOCATION, 101)), TOO);
+        assert_eq!(refusal(&mut f, &set(13, 39, 1)), TOO);
+        let cut = request(14, 5, major::SET_INFORMATION, 0, &20u32.to_le_bytes());
+        assert_eq!(refusal(&mut f, &cut), TOO);
+        assert_eq!(
+            refusal(&mut f, &set(15, information::RENAME, 1 << 40)),
+            None
+        );
+        // Open to append only: each write goes to the end, unmeasured.
+        assert_eq!(refusal(&mut f, &create(16, APPEND, FILE_OPEN, "\\a")), TOO);
+        assert_eq!(
+            refusal(&mut f, &create(17, APPEND | 2, FILE_OPEN, "\\a")),
+            None
+        );
+        // Refused, the file is journaled as stopped, with what passed.
+        let file = &f.files[&(1, 5)];
+        assert!(file.limited);
+        assert_eq!(file.written.bytes, 100);
+        // The session goes on.
+        assert_eq!(refusal(&mut f, &write(18, 5, 0, &[1; 100])), None);
+    }
+
+    #[test]
+    fn a_file_read_stops_at_the_limit() {
+        let mut f = limited(100);
+        open(&mut f, 1, 5, "\\in.bin");
+        let mut answered = |completion: u32, offset: u64, n: usize| {
+            assert_eq!(refusal(&mut f, &read(completion, 5, 4096, offset)), None);
+            let mut tail = u32::try_from(n).unwrap().to_le_bytes().to_vec();
+            tail.extend(vec![7; n]);
+            let mut out = DriveOut::default();
+            f.from_client(&response(completion, 0, &tail), &mut out)
+                .unwrap();
+            assert_eq!(out.to_target.len(), 1);
+            (status_of(&out.to_target[0]), out.to_target[0].len())
+        };
+        // Blocks longer than what is left of a file that fits.
+        assert_eq!(answered(2, 0, 100).0, status::SUCCESS);
+        assert_eq!(answered(3, 100, 0).0, status::SUCCESS);
+        // A larger one: not a byte of the answer that crosses the limit.
+        assert_eq!(answered(4, 0, 101), (status::FILE_TOO_LARGE, 20));
+        assert_eq!(answered(5, 100, 1), (status::FILE_TOO_LARGE, 20));
+        assert_eq!(
+            refusal(&mut f, &read(6, 5, 1, 101)),
+            Some(status::FILE_TOO_LARGE)
+        );
+        assert_eq!(f.files[&(1, 5)].read.bytes, 100);
+        assert_eq!(f.counters().bytes_read, 100);
+    }
+
     #[test]
     fn paths_are_bounded_and_sanitised() {
         assert_eq!(logged_path("a\nb"), "a?b");
@@ -978,7 +1175,7 @@ mod tests {
                     let r = rdpdr::io_request(sent).unwrap();
                     match r.request {
                         Request::Read { .. } => prop_assert!(read_right),
-                        Request::Write { .. } | Request::SetInformation => prop_assert!(write_right),
+                        Request::Write { .. } | Request::SetInformation { .. } => prop_assert!(write_right),
                         Request::Create { access, disposition, options, .. } => prop_assert!(
                             write_right
                                 || (disposition == FILE_OPEN
@@ -993,6 +1190,50 @@ mod tests {
                 }
                 // Every request is answered or forwarded, once.
                 prop_assert_eq!(out.to_client.len() + out.to_target.len(), 1);
+            }
+        }
+
+        /// Under a limit, whatever is asked: no byte and no size past it is
+        /// forwarded.
+        #[test]
+        fn nothing_past_the_limit_is_forwarded(
+            asks in proptest::collection::vec(
+                (0u32..4, 0u64..300, 0usize..300, any::<bool>()), 1..60),
+        ) {
+            const MAX: u64 = 200;
+            let mut f = limited(MAX);
+            open(&mut f, 1, 5, "\\p");
+            for (i, (kind, offset, n, far)) in asks.into_iter().enumerate() {
+                let completion = u32::try_from(i).unwrap() + 100;
+                let offset = if far { u64::MAX - offset } else { offset };
+                let message = match kind {
+                    0 => write(completion, 5, offset, &vec![0; n]),
+                    1 => set(completion, information::END_OF_FILE, offset),
+                    2 => set(completion, information::ALLOCATION, offset),
+                    _ => read(completion, 5, 4096, offset),
+                };
+                let mut out = DriveOut::default();
+                f.from_target(&message, &mut out).unwrap();
+                for sent in &out.to_client {
+                    match rdpdr::io_request(sent).unwrap().request {
+                        Request::Write { offset, length } => {
+                            prop_assert!(offset + u64::from(length) <= MAX);
+                        }
+                        Request::SetInformation { size, .. } => prop_assert!(size.unwrap() <= MAX),
+                        Request::Read { offset, .. } => {
+                            let mut tail = u32::try_from(n).unwrap().to_le_bytes().to_vec();
+                            tail.extend(vec![0; n]);
+                            let mut given = DriveOut::default();
+                            f.from_client(&response(completion, 0, &tail), &mut given).unwrap();
+                            let ok = status_of(&given.to_target[0]) == status::SUCCESS;
+                            prop_assert_eq!(ok, offset + n as u64 <= MAX);
+                            if !ok {
+                                prop_assert_eq!(given.to_target[0].len(), 20);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
 

@@ -775,7 +775,7 @@ fn drive_seed_reaches_the_policy() {
     use ostena_rdp::server::drive::{DriveFilter, DriveOut, DrivePolicy};
     let seed = drive_seed(false);
     let mut filter = DriveFilter::new(
-        DrivePolicy::new(Rights::DRIVE_REDIRECTION.with(Rights::FILE_UPLOAD)).unwrap(),
+        DrivePolicy::new(Rights::DRIVE_REDIRECTION.with(Rights::FILE_UPLOAD), None).unwrap(),
         "seed",
     );
     // The drive announced, as the fuzz target does.
