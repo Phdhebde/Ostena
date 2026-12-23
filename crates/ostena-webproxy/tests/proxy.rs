@@ -102,6 +102,9 @@ struct Seen {
     connections: AtomicUsize,
     last_headers: Mutex<Vec<(String, String)>>,
     last_body: Mutex<String>,
+    /// Bytes of the bodies sent to `/count`, and how many came whole.
+    received: AtomicUsize,
+    whole: AtomicUsize,
 }
 
 type AppBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
@@ -165,6 +168,41 @@ async fn app(
                 .map_or(0, |b| b.to_bytes().len());
             Response::builder().body(full(n.to_string()))
         }
+        "/count" => {
+            let mut body = req.into_body();
+            let mut whole = true;
+            while let Some(frame) = body.frame().await {
+                match frame {
+                    Ok(f) => {
+                        let n = f.data_ref().map_or(0, Bytes::len);
+                        seen.received.fetch_add(n, Ordering::SeqCst);
+                    }
+                    Err(_) => whole = false,
+                }
+            }
+            seen.whole.fetch_add(usize::from(whole), Ordering::SeqCst);
+            Response::builder().body(full("done".into()))
+        }
+        // `/zip/<n>`: a file of n chunks, of unknown size;
+        // `/sized/<n>`: the same, its size known.
+        p if p.starts_with("/zip/") => Response::builder()
+            .header("content-type", "application/zip")
+            .body(Chunks(p[5..].parse().unwrap()).boxed()),
+        p if p.starts_with("/sized/") => {
+            let n: usize = p[7..].parse().unwrap();
+            Response::builder()
+                .header("content-disposition", "attachment")
+                .body(full("x".repeat(n * 16 * 1024)))
+        }
+        "/part" => Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header("content-type", "application/zip")
+            .header("content-range", "bytes 1048576-1048579/*")
+            .body(full("more".into())),
+        "/gzip" => Response::builder()
+            .header("content-type", "application/zip")
+            .header("content-encoding", "gzip")
+            .body(full("small".into())),
         "/attachment" => Response::builder()
             .header(
                 "content-disposition",
@@ -322,6 +360,7 @@ async fn fixture_with(
         paths: vec![],
         upload: true,
         download: true,
+        max_file_bytes: None,
         limits: Limits {
             connect_timeout: Duration::from_secs(2),
             response_timeout: Duration::from_secs(5),
@@ -652,6 +691,138 @@ fn upload_and_download_follow_their_functions() {
             .await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(body(resp).await, "backup");
+    });
+}
+
+/// A session whose files are of 1 MiB at most: 64 chunks.
+async fn limited() -> Fixture {
+    fixture_with(false, None, &[], 4, |s| s.max_file_bytes = Some(1 << 20)).await
+}
+
+fn post<B>(path: &str, body: B) -> Request<B> {
+    Request::post(path)
+        .header("host", format!("{TOKEN}.{DOMAIN}"))
+        .header("content-type", "application/octet-stream")
+        .body(body)
+        .unwrap()
+}
+
+#[test]
+fn a_file_sent_stops_at_the_limit() {
+    rt().block_on(async {
+        let f = limited().await;
+        // Exactly the limit, with and without a known size.
+        let whole = Full::new(Bytes::from(vec![0; 1 << 20]));
+        let resp = f.session.handle(post("/count", whole)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let resp = f.session.handle(post("/count", Chunks(64))).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(f.seen.received.swap(0, Ordering::SeqCst), 2 << 20);
+        assert_eq!(f.seen.whole.swap(0, Ordering::SeqCst), 2);
+
+        // One byte more, announced: nothing leaves.
+        let before = f.seen.requests.load(Ordering::SeqCst);
+        let over = Full::new(Bytes::from(vec![0; (1 << 20) + 1]));
+        let resp = f.session.handle(post("/count", over)).await;
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let text = body(resp).await;
+        assert!(
+            text.starts_with("WPX-E016 ") && text.contains("1 Mio"),
+            "{text}"
+        );
+        assert_eq!(f.seen.requests.load(Ordering::SeqCst), before);
+
+        // Not announced: cut at the limit, never taken for a whole file.
+        let resp = f.session.handle(post("/count", Chunks(200))).await;
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(f.seen.received.load(Ordering::SeqCst) <= 1 << 20);
+        assert_eq!(f.seen.whole.load(Ordering::SeqCst), 0);
+        let refused = f
+            .journal
+            .lines()
+            .iter()
+            .filter(|l| l.contains("WPX-E016"))
+            .count();
+        assert_eq!(refused, 2);
+        // The session goes on.
+        let resp = f.session.handle(get("/", 0).body(empty()).unwrap()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+    });
+}
+
+#[test]
+fn a_file_sent_in_parts_compressed_or_under_another_type_is_refused() {
+    rt().block_on(async {
+        let f = limited().await;
+        let mut part = post("/count", Full::new(Bytes::from_static(b"end")));
+        part.headers_mut().insert(
+            "content-range",
+            "bytes 1048576-1048578/1048579".parse().unwrap(),
+        );
+        let mut packed = post("/count", Full::new(Bytes::from_static(b"x")));
+        packed
+            .headers_mut()
+            .insert("content-encoding", "gzip".parse().unwrap());
+        for req in [part, packed] {
+            let resp = f.session.handle(req).await;
+            assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        let mut other = post("/count", Chunks(65));
+        other
+            .headers_mut()
+            .insert("content-type", "application/json".parse().unwrap());
+        let resp = f.session.handle(other).await;
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(f.seen.whole.load(Ordering::SeqCst), 0);
+    });
+}
+
+/// The bytes read of a response, and whether it ended well.
+async fn read(resp: Response<ProxyBody>) -> (usize, bool) {
+    let mut body = resp.into_body();
+    let mut n = 0;
+    while let Some(frame) = body.frame().await {
+        match frame {
+            Ok(f) => n += f.data_ref().map_or(0, Bytes::len),
+            Err(_) => return (n, false),
+        }
+    }
+    (n, true)
+}
+
+#[test]
+fn a_file_fetched_stops_at_the_limit() {
+    rt().block_on(async {
+        let f = limited().await;
+        let ask = async |path: &str| f.session.handle(get(path, 0).body(empty()).unwrap()).await;
+        assert_eq!(read(ask("/zip/64").await).await, (1 << 20, true));
+        assert_eq!(read(ask("/sized/64").await).await, (1 << 20, true));
+        // The application is asked for the bytes of the file.
+        assert!(
+            f.seen
+                .last_headers
+                .lock()
+                .unwrap()
+                .contains(&("accept-encoding".into(), "identity".into()))
+        );
+        for path in ["/sized/65", "/part", "/gzip"] {
+            let resp = ask(path).await;
+            assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+            assert!(body(resp).await.starts_with("WPX-E016 "), "{path}");
+        }
+        // Of unknown size: cut, and the browser sees it cut.
+        let (n, whole) = read(ask("/zip/200").await).await;
+        assert!(n <= 1 << 20 && !whole);
+        let lines = f.journal.lines();
+        let last = lines.last().unwrap();
+        assert!(
+            last.contains("WPX-E016") && last.contains("denied"),
+            "{last}"
+        );
+        // A page is not a file; the session goes on.
+        assert_eq!(ask("/").await.status(), StatusCode::OK);
+        assert!(read(ask("/login").await).await.1);
     });
 }
 

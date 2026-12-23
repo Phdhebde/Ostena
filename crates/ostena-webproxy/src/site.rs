@@ -164,6 +164,8 @@ pub struct SessionSpec {
     pub upload: bool,
     /// Responses `Content-Disposition: attachment` are relayed.
     pub download: bool,
+    /// The largest file sent or fetched, in bytes ([`crate::limit`]).
+    pub max_file_bytes: Option<u64>,
     /// Bounds.
     pub limits: Limits,
     /// How the agent authenticates to the application (PR 7b2).

@@ -38,6 +38,9 @@ pub enum Code {
     /// `WPX-E015`: the login form of the application refused the account
     /// (PR 7b2).
     Login,
+    /// `WPX-E016`: file above the limit of the right, or whose size cannot
+    /// be measured under such a limit.
+    FileTooLarge,
 }
 
 impl Code {
@@ -59,6 +62,7 @@ impl Code {
             Self::UploadDenied => "WPX-E013",
             Self::DownloadDenied => "WPX-E014",
             Self::Login => "WPX-E015",
+            Self::FileTooLarge => "WPX-E016",
         }
     }
 
@@ -80,6 +84,7 @@ impl Code {
             | Self::Login => StatusCode::BAD_GATEWAY,
             Self::InvalidSpec => StatusCode::INTERNAL_SERVER_ERROR,
             Self::BadRequest => StatusCode::BAD_REQUEST,
+            Self::FileTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         }
     }
 }

@@ -86,7 +86,7 @@ pub fn path_allowed(path: &str, prefixes: &[String]) -> bool {
 }
 
 /// The media type of `Content-Type`, lower case, without parameters.
-fn media_type(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn media_type(headers: &HeaderMap) -> Option<String> {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
