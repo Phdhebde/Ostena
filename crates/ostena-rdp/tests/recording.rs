@@ -190,6 +190,7 @@ async fn recorded_session() -> (Vec<u8>, Vec<u8>) {
             height: 720,
             profile: None,
             license: None,
+            farm: None,
         },
         keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
         label: "admin@target".into(),

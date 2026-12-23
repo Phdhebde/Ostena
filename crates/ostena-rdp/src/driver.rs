@@ -27,7 +27,13 @@
 //! resolve to the pinned address; Kerberos is required on it unless the
 //! development mode and `ntlm_fallback` admit NTLM, and the target must
 //! require SMB signing (refused in production otherwise).
+//!
+//! The target of a declared farm may redirect the session to one of its
+//! members (ADR-0042, [`crate::farm`]): the member is then a target like
+//! any other, planned, checked and cleaned up by the same rules, within the
+//! delay of the session.
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -47,10 +53,11 @@ use tokio::task::JoinHandle;
 
 use crate::cliprdr::{Clipboard, ClipboardPolicy};
 use crate::connect::PhaseMeasure;
-use crate::connect::{ConnectParams, ConnectReport, establish};
+use crate::connect::{Attempt, ConnectParams, ConnectReport, Established, Route, connect};
 use crate::credssp::{Authentication, Kdcs, Mechanism};
 use crate::egfx::{Egfx, GraphicsObserver};
 use crate::error::RdpError;
+use crate::farm::{Farm, Trail};
 use crate::keyboard::KeyboardLayout;
 use crate::profile::{StoredLicense, TargetProfile, client_identity, from_hex};
 use crate::session::{BrowserLink, Counters, SessionEnd, SessionLoop};
@@ -104,6 +111,10 @@ pub struct RdpSessionParams {
     /// Licence kept by the core for this agent and target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<StoredLicense>,
+    /// The farm the target belongs to, or is the broker of (ADR-0042);
+    /// absent, a redirection is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub farm: Option<Farm>,
 }
 
 impl RdpSessionParams {
@@ -135,7 +146,7 @@ impl RdpSessionParams {
                 return bad("width/height");
             }
         }
-        Ok(())
+        self.farm.as_ref().map_or(Ok(()), Farm::validate)
     }
 }
 
@@ -394,8 +405,9 @@ impl RdpDriver {
     /// the target has no address.
     fn cleanup(
         &self,
-        target: &PinnedTarget,
-        session: &RdpSessionParams,
+        address: Option<IpAddr>,
+        name: Option<String>,
+        account: &str,
         label: &str,
     ) -> Result<Option<Cleanup>, RdpError> {
         match self.policy.disconnected_sessions {
@@ -413,24 +425,18 @@ impl RdpDriver {
                 Ok(None)
             }
             DisconnectedSessions::Logoff => {
-                let address = target
-                    .addrs()
-                    .first()
-                    .ok_or_else(|| RdpError::Unreachable("aucune adresse".into()))?
-                    .ip();
+                let address =
+                    address.ok_or_else(|| RdpError::Unreachable("aucune adresse".into()))?;
                 Ok(Some(Cleanup {
                     control: self.control.clone(),
                     secrets: self.secrets.clone(),
                     names: self.names.clone(),
                     address,
-                    name: session
-                        .target_name
-                        .clone()
-                        .or_else(|| target.name().map(ToString::to_string)),
+                    name,
                     server: None,
                     production: self.policy.production,
                     kerberos_required: self.policy.production || !self.policy.ntlm_fallback,
-                    account: session.account.clone(),
+                    account: account.to_owned(),
                     label: label.to_owned(),
                 }))
             }
@@ -449,6 +455,16 @@ impl RdpDriver {
     ) -> Result<ConnectParams, RdpError> {
         let session = params.session;
         session.validate()?;
+        // Said before the first connection, not once redirected.
+        if matches!(self.policy.validation, Validation::Pinned)
+            && let Some(farm) = &session.farm
+            && let Some(member) = farm.members.iter().find(|m| m.certificate_sha256.is_none())
+        {
+            return Err(RdpError::Params(format!(
+                "empreinte du certificat de {} (ferme) absente",
+                member.name
+            )));
+        }
         let trust = match &self.policy.validation {
             Validation::Pinned => {
                 let fp = session
@@ -520,7 +536,7 @@ struct Cleanup {
     control: Arc<dyn SessionControl>,
     secrets: Arc<dyn SecretSource>,
     names: Arc<dyn TargetNames>,
-    address: std::net::IpAddr,
+    address: IpAddr,
     /// DNS name of the target, from the inventory or the pinning.
     name: Option<String>,
     /// The name, once checked by [`Cleanup::prepare`].
@@ -665,18 +681,168 @@ fn log_failure(label: &str, error: &RdpError) {
     );
 }
 
-/// Tries the addresses of `target` in order within `timeout`.
-async fn connect_any(
-    target: &PinnedTarget,
+/// The channels of a session, the same on every host of a farm.
+#[derive(Clone, Copy)]
+struct Channels {
+    graphics: bool,
+    clipboard: bool,
+    drives: bool,
+}
+
+impl Channels {
+    fn of(graphics: Option<&Graphics>) -> Self {
+        Self {
+            graphics: graphics.is_some(),
+            clipboard: graphics.is_some_and(Graphics::serves_clipboard),
+            drives: graphics.is_some_and(Graphics::serves_drives),
+        }
+    }
+}
+
+/// Everything decided for one host before it is contacted.
+struct Planned {
     params: ConnectParams,
-) -> Result<crate::connect::Established, RdpError> {
-    // One address only: the parameters (and the secret) are consumed by
-    // the attempt, and a second attempt would play CredSSP again.
-    let addr = *target
-        .addrs()
-        .first()
-        .ok_or_else(|| RdpError::Unreachable("aucune adresse".into()))?;
-    establish(addr, params).await
+    cleanup: Option<Cleanup>,
+}
+
+/// One session being opened, from the target to the host of its farm it
+/// ends on.
+struct Opening {
+    driver: RdpDriver,
+    target: PinnedTarget,
+    session: RdpSessionParams,
+    keyboard: KeyboardLayout,
+    label: String,
+    channels: Channels,
+}
+
+impl Opening {
+    /// Plans the connection to the host `session` describes, at `address`.
+    fn plan(
+        &self,
+        session: RdpSessionParams,
+        address: Option<IpAddr>,
+    ) -> Result<Planned, RdpError> {
+        let name = session
+            .target_name
+            .clone()
+            .or_else(|| self.target.name().map(ToString::to_string));
+        let mut params = self.driver.plan(
+            &self.target,
+            TargetParams {
+                session,
+                keyboard: self.keyboard,
+                label: self.label.clone(),
+                graphics: None,
+            },
+        )?;
+        params.graphics = self.channels.graphics;
+        params.clipboard = self.channels.clipboard;
+        params.drives = self.channels.drives;
+        let cleanup = self
+            .driver
+            .cleanup(address, name, &self.session.account, &self.label)?;
+        Ok(Planned { params, cleanup })
+    }
+
+    /// Connects to the target, then to each member of its farm it
+    /// redirects to; gives the connection, and what logs off the Windows
+    /// session on the host it is on.
+    async fn run(self, first: Planned) -> Result<(Established, Option<Cleanup>), RdpError> {
+        // One address only: the parameters (and the secret) are consumed by
+        // the attempt, and a second attempt would play CredSSP again.
+        let mut addr = *self
+            .target
+            .addrs()
+            .first()
+            .ok_or_else(|| RdpError::Unreachable("aucune adresse".into()))?;
+        let farm = self.session.farm.as_ref();
+        let mut route = Route {
+            farm: farm.is_some(),
+            token: farm.and_then(Farm::first_token),
+            session_id: 0,
+        };
+        // The same device everywhere: one licence for the farm.
+        let identity = (first.params.client_name.clone(), first.params.hardware_id);
+        let mut planned = first;
+        let mut trail = Trail::default();
+        let mut issued = None;
+        let mut logged_off = Vec::new();
+        let mut cleaning = Duration::ZERO;
+        let mut redirecting = Duration::ZERO;
+        loop {
+            let started = Instant::now();
+            if let Some(cleanup) = &mut planned.cleanup {
+                let closed = cleanup.before().await?;
+                // The broker leads to a session left disconnected, which is
+                // never joined again (ADR-0026): a new one instead.
+                if closed.iter().any(|s| s.id == route.session_id) {
+                    route.session_id = 0;
+                }
+                logged_off.extend(closed.iter().map(|s| s.id));
+            }
+            cleaning += started.elapsed();
+            let started = Instant::now();
+            let (redirection, license) = match connect(addr, planned.params, &route).await? {
+                Attempt::Established(established) => {
+                    let mut established = *established;
+                    let report = &mut established.report;
+                    report.license = report.license.take().or(issued);
+                    report.redirected_to = trail.members();
+                    if !report.redirected_to.is_empty() {
+                        report.phases.insert(0, measure("redirection", redirecting));
+                    }
+                    if planned.cleanup.is_some() {
+                        report.phases.insert(0, measure("sessions", cleaning));
+                        report.sessions_logged_off = logged_off;
+                    }
+                    return Ok((established, planned.cleanup));
+                }
+                Attempt::Redirected {
+                    redirection,
+                    license,
+                } => (redirection, license),
+            };
+            issued = license.or(issued);
+            let farm = farm.ok_or(RdpError::Redirected)?;
+            let to = farm
+                .designate(self.driver.names.as_ref(), &redirection, addr)
+                .await?;
+            trail.follow(&to, &redirection)?;
+            tracing::info!(
+                event = "rdp.redirected",
+                target = self.label,
+                from = %addr,
+                member = to.member.name,
+                address = %to.address,
+                connect = %to.connect,
+                session = redirection.session_id,
+                password_ignored = redirection.password_ignored,
+                "la cible redirige la session vers un membre de sa ferme"
+            );
+            let member = RdpSessionParams {
+                target_name: Some(to.member.name.clone()),
+                certificate_sha256: to.member.certificate_sha256.clone(),
+                profile: None,
+                license: issued.clone().or_else(|| self.session.license.clone()),
+                ..self.session.clone()
+            };
+            planned = self.plan(member, Some(to.address))?;
+            (planned.params.client_name, planned.params.hardware_id) = identity.clone();
+            addr = to.connect;
+            route.token = redirection.token;
+            route.session_id = redirection.session_id;
+            redirecting += started.elapsed();
+        }
+    }
+}
+
+fn measure(phase: &'static str, elapsed: Duration) -> PhaseMeasure {
+    PhaseMeasure {
+        phase,
+        millis: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        round_trips: 0,
+    }
 }
 
 impl Driver for RdpDriver {
@@ -693,22 +859,21 @@ impl Driver for RdpDriver {
         timeout: Duration,
     ) -> impl Future<Output = Result<RdpConnection, RdpError>> + Send {
         let label = params.label.clone();
-        let session = params.session.clone();
-        let mut params = params;
-        let graphics = params.graphics.take();
-        let wants_graphics = graphics.is_some();
-        let wants_clipboard = graphics.as_ref().is_some_and(Graphics::serves_clipboard);
-        let wants_drives = graphics.as_ref().is_some_and(Graphics::serves_drives);
-        let planned = self.plan(target, params).and_then(|mut planned| {
-            planned.graphics = wants_graphics;
-            planned.clipboard = wants_clipboard;
-            planned.drives = wants_drives;
-            let cleanup = self.cleanup(target, &session, &label)?;
-            Ok((planned, cleanup))
-        });
-        let target = target.clone();
+        let graphics = params.graphics;
+        let opening = Opening {
+            driver: self.clone(),
+            target: target.clone(),
+            session: params.session,
+            keyboard: params.keyboard,
+            label: params.label,
+            channels: Channels::of(graphics.as_ref()),
+        };
+        let planned = opening.plan(
+            opening.session.clone(),
+            target.addrs().first().map(SocketAddr::ip),
+        );
         async move {
-            let (planned, cleanup) = match planned {
+            let planned = match planned {
                 Ok(p) => p,
                 Err(e) => {
                     log_failure(&label, &e);
@@ -716,29 +881,7 @@ impl Driver for RdpDriver {
                 }
             };
             // A panic in a dependency stays in this task (RDP-E099).
-            let task = tokio::spawn(async move {
-                tokio::time::timeout(timeout, async move {
-                    let started = Instant::now();
-                    let mut cleanup = cleanup;
-                    let logged_off = match &mut cleanup {
-                        Some(c) => c.before().await?,
-                        None => Vec::new(),
-                    };
-                    let sessions = PhaseMeasure {
-                        phase: "sessions",
-                        millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                        round_trips: 0,
-                    };
-                    let mut established = connect_any(&target, planned).await?;
-                    if cleanup.is_some() {
-                        established.report.phases.insert(0, sessions);
-                        established.report.sessions_logged_off =
-                            logged_off.iter().map(|s| s.id).collect();
-                    }
-                    Ok((established, cleanup))
-                })
-                .await
-            });
+            let task = tokio::spawn(tokio::time::timeout(timeout, opening.run(planned)));
             let outcome = match task.await {
                 Ok(Ok(result)) => result,
                 Ok(Err(_)) => Err(RdpError::Timeout),
@@ -792,12 +935,12 @@ impl std::fmt::Debug for RdpConnection {
 
 impl RdpConnection {
     fn start(
-        established: crate::connect::Established,
+        established: Established,
         label: String,
         cleanup: Option<Cleanup>,
         graphics: Option<Graphics>,
     ) -> Result<Self, RdpError> {
-        let crate::connect::Established {
+        let Established {
             transport,
             result,
             report,
@@ -939,6 +1082,7 @@ mod tests {
             height: 720,
             profile: None,
             license: None,
+            farm: None,
         }
     }
 

@@ -10,3 +10,4 @@
 
 pub mod egfx;
 pub mod h264;
+pub mod redirect;
