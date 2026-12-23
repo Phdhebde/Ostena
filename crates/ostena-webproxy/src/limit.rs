@@ -21,7 +21,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
+use http_body_util::BodyExt;
 use hyper::body::{Body, Bytes, Frame, SizeHint};
 use hyper::header::{self, HeaderMap, HeaderValue};
 
@@ -46,6 +48,28 @@ fn unmeasured(what: &str) -> Denial {
         Code::FileTooLarge,
         format!("{what} : taille du fichier non mesurable, sous une taille maximale"),
     )
+}
+
+/// How long, and how much of, a refused body is still read.
+const DISCARD_TIME: Duration = Duration::from_secs(10);
+const DISCARD_BYTES: u64 = 64 << 20;
+
+/// Reads `body` and keeps nothing of it, within [`DISCARD_TIME`] and
+/// [`DISCARD_BYTES`]. A body dropped at once closes the stream under a
+/// sender still writing, which then sees a broken connection and not the
+/// refusal; past these bounds, that is what it gets.
+pub(crate) async fn discard<B: Body<Data = Bytes>>(body: B) {
+    let mut body = std::pin::pin!(body);
+    let mut read = 0u64;
+    let _ = tokio::time::timeout(DISCARD_TIME, async {
+        while let Some(Ok(frame)) = body.frame().await {
+            read += frame.data_ref().map_or(0, |d| d.len() as u64);
+            if read > DISCARD_BYTES {
+                break;
+            }
+        }
+    })
+    .await;
 }
 
 /// Whether the body is compressed: its size is not that of the file.
