@@ -66,8 +66,9 @@ Celles de M3, avec ce que M3 a appris :
 
 | PR | Nom | Lot | Contenu | ADR | Dépend de | État |
 |----|-----|-----|---------|-----|-----------|------|
-| 7 | `vault-core` | L12 | Crate `ostena-vault` et rôle du binaire : base PostgreSQL propre, initialisation et descellement, secrets chiffrés avant écriture, journal scellé propre au coffre. | 0038 | 1, 2 | à faire |
-| 8 | `vault-pairing` | L12 | Appairage par jeton à usage unique et empreinte, certificats du coffre et des agents, révocation. | 0038 | 7 | à faire |
+| 7a | `vault-core` | L12 | Crate `ostena-vault` et rôle du binaire : base PostgreSQL propre, initialisation et descellement, clés maîtresses et leur rotation, fiches de secrets chiffrées avant écriture, commandes `ostena vault`. Production refusée (`VLT-E024`) jusqu'à la PR 7b. Descellement par TPM pas encore là. | 0038 | 1, 2 | en revue |
+| 7b | `vault-journal` | L12 | Journal scellé propre au coffre, vérifiable hors ligne ; levée du refus du mode production. | 0038 | 7a | à faire |
+| 8 | `vault-pairing` | L12 | Appairage par jeton à usage unique et empreinte, certificats du coffre et des agents, révocation. | 0038 | 7b | à faire |
 | 9 | `vault-release` | L12 | Libération pour une session (RDP, VNC, applications web) sur présentation du grant ; effacement après l'authentification ; les quatre refus du critère 1 ; rapprochement des deux journaux. | 0038 | 8 | à faire |
 | 10 | `vault-ssh-certificates` | L12 | Certificats SSH de 5 minutes émis par le coffre pour la session, à la place de la clé permanente de l'agent. | 0038 | 8 | à faire |
 | 11 | `vault-rotation` | L12 | Rotation planifiée et après session : comptes Active Directory (LDAPS), comptes Linux (SSH) ; reprise après une rotation interrompue, sans jamais perdre le dernier mot de passe valide. | 0038 | 9 | à faire |
@@ -85,7 +86,7 @@ Celles de M3, avec ce que M3 a appris :
 |----|-----|-----|---------|-----|-----------|------|
 | 19 | `vault-checkout` | L12 | Affichage d'un mot de passe sous approbation, suivi d'une rotation ; écrans du coffre dans le portail. | 0038 | 3, 11 | à faire |
 | 20 | `vault-package` | L12 | Paquet du coffre, ajout hors ligne à un nœud en service, joué et chronométré en CI ; guide d'installation et d'exploitation. | 0038 | 9 | à faire |
-| 21 | `backup` | L15 | Sauvegarde chiffrée du core et du coffre, restauration rejouée en CI, contrôle de la chaîne d'audit après restauration. | 0043 | 7, 12 | à faire |
+| 21 | `backup` | L15 | Sauvegarde chiffrée du core et du coffre, restauration rejouée en CI, contrôle de la chaîne d'audit après restauration. | 0043 | 7b, 12 | à faire |
 | 22 | `signed-updates` | L15 | Dépôt du bundle signé, contrôle du manifeste avant toute mise à jour, refus d'un manifeste altéré ; mise à jour d'une paire de nœuds. La clé réelle attend sa cérémonie. | 0017 (amendement) | 12 | à faire |
 | 23 | `audit-pseudonyms` | RGPD | Ligne R9 du [plan M3](plan-m3.md) : identifiant stable seul dans la chaîne, noms résolus à l'affichage. | 0036 | 4 | à faire |
 | 24 | `m4-pentest` | L16 | Grille écrite d'avance : coffre, passerelle compromise, bascule, SCIM, webhook ; corrections ; rapport. | — | 9 à 17 | à faire |

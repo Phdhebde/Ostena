@@ -2,6 +2,7 @@
 
 - **Statut** : Proposé
   - PR 1 du [plan M4](../plan-m4.md) : ce document, sans code. Les PR 7 à 11, 19 et 20 le mettent en œuvre (section 17).
+  - PR 7a : descellement, clés maîtresses, format au repos, base, fiches et `ostena vault …`. Précisions apportées par la mise en œuvre : sections 7, 8, 15 et 17. **Le coffre refuse le mode production** (`VLT-E024`) jusqu'à la PR 7b, qui apporte son journal scellé.
 - **Date** : 2026-12-23
 - **Complète** : ADR-0004 (grants), ADR-0008 (tunnel, enrôlement), ADR-0009 (coffre-fort, cryptographie hybride), ADR-0010 (clés de l'agent sur les cibles), ADR-0019 (secrets des comptes RDP), ADR-0029 et ADR-0030 (secrets VNC et web)
 
@@ -105,17 +106,41 @@ Trois niveaux : le **secret de descellement** (256 bits) ouvre les **clés maît
 - **Shamir 3 sur 5 par défaut.** `ostena vault init` tire le secret, l'emploie, affiche les cinq parts une fois, et l'oublie. Le partage est celui d'`ostena-crypto::sealed` (`vsss-rs`), aujourd'hui figé à 2 sur 3 pour la racine : il est rendu paramétrable sans changer le format de la racine.
 - **Démarrage scellé.** Après un redémarrage, le coffre écoute mais répond « scellé » (`VLT-E001`) à toute demande, jusqu'à ce que trois dépositaires saisissent leur part par `ostena vault unseal`, sur place ou chacun par sa session d'administration. Les parts ne passent jamais par la ligne de commande ni par le réseau du bastion. Les parts en attente sont effacées après 15 min.
 - **TPM 2.0 en option** (`[vault.unseal] tpm = true`) : le secret est aussi scellé par `systemd-creds --with-key=tpm2`, et le coffre redémarre seul. **Compromis** : qui démarre la machine d'origine obtient un coffre ouvert ; les cinq dépositaires ne gardent plus que la récupération. Et l'enveloppe du TPM n'est pas post-quantique. L'option est donc un affaiblissement : refusée en production sans dérogation justifiée et datée d'un an au plus (`CFG-P038`), journalisée à chaque démarrage. Shamir est toujours créé, même avec le TPM : une carte mère morte ne doit pas emporter les secrets.
+  **Pas encore là (PR 7a)** : `[vault.unseal]` est refusée comme champ inconnu. L'option demande `CFG-P038`, un secret rescellé à chaque changement de dépositaires, et une machine à TPM pour l'éprouver.
 - **Module matériel PKCS#11** : reporté (plan M4).
 - **Mémoire** : clés dans `Secret<…>`, vidages mémoire et `ptrace` interdits par l'unité systemd, pas de swap (vérifié au démarrage). `ostena vault seal` referme aussitôt.
 
-**Rotation.** Une nouvelle clé maîtresse sert aux écritures suivantes ; une tâche ré-enveloppe les clés de données en fond, puis l'ancienne est détruite. Changer de dépositaires (`ostena vault rekey`, trois parts) remplace le secret de descellement sans toucher aux données.
+**Initialisation.** `ostena vault init` laisse le coffre **scellé** : le premier descellement prouve que les parts ont été bien recopiées. Tant qu'il n'a pas eu lieu, `init --restart` recommence avec de nouvelles parts ; après, jamais.
+
+**Saisie des parts.** Une part par commande, à l'invite masquée ou par l'entrée standard. Une seule saisie à la fois, liée à un usage : une part donnée pour desceller ne sert pas à changer les dépositaires. Une part mal recopiée est refusée seule (somme de contrôle) ; des parts bien formées qui n'ouvrent rien sont toutes effacées. Le délai de 15 min court depuis la première part. Une part du coffre et une part de la racine (ADR-0008) n'ont pas le même domaine de somme de contrôle : l'une n'est jamais prise pour l'autre.
+
+**Rotation de la clé maîtresse** (`ostena vault rotate-key`, trois parts). Le coffre ouvert ne garde pas le secret de descellement ; or la nouvelle clé doit être scellée sous lui : il faut donc le quorum. La nouvelle clé sert aux écritures suivantes ; une tâche de fond ré-enveloppe les clés de données et refait les étiquettes, une fiche par transaction. Un arrêt brutal ne perd rien : elle reprend au descellement suivant. L'ancienne clé est détruite quand plus rien n'en dépend, ce que vérifient aussi les clés étrangères de la base. Une fiche altérée garde son ancienne clé, est signalée, et n'arrête pas les autres.
+
+**Changement de dépositaires, en deux temps.** Remplacer les parts d'un coup laisserait un coffre que personne n'ouvre si la machine s'arrête entre l'écriture et l'affichage, ou si une part est mal recopiée.
+
+1. `ostena vault rekey start`, avec trois parts actuelles : un nouveau secret de descellement est tiré, chaque clé maîtresse est **aussi** scellée sous lui, les nouvelles parts sont affichées. Les anciennes restent valables.
+2. `ostena vault rekey confirm`, avec un quorum des **nouvelles** parts : en une transaction, elles remplacent les anciennes, qui n'ouvrent plus rien.
+
+`ostena vault rekey cancel` abandonne entre les deux. Les données ne sont jamais touchées. La rotation de la clé maîtresse est refusée tant qu'un changement attend.
 
 ### 8. Format au repos
 
 ```text
-secret  = version u8 ‖ suite u16 ‖ kid de la clé maîtresse (8) ‖ clé de données enveloppée ‖ AES-256-GCM(secret)
+secret  = version u8 ‖ suite u16 ‖ kid de la clé maîtresse (8) ‖ clé de données enveloppée ‖ AES-256-GCM(clair)
+clair   = longueur u16 ‖ secret ‖ zéros jusqu'à un multiple de 64 octets
 ad      = "ostena/vault/secret/v1\0" ‖ identifiant du coffre ‖ identifiant du secret ‖ numéro de version ‖ type
 ```
+
+Précisions de la mise en œuvre (`ostena-crypto::vault`, suite `0x0201`) :
+
+- le `kid` est authentifié avec la **clé de données enveloppée**, pas avec le secret : une rotation refait l'enveloppe de 32 octets sans déchiffrer le mot de passe ;
+- le `kid` (8 octets) est dérivé de la clé maîtresse par HKDF : une clé n'est pas acceptée sous un autre nom ;
+- le bourrage cache la longueur du mot de passe à qui vole la base ; un secret fait 4096 octets au plus ;
+- une clé maîtresse scellée (72 octets) est liée au coffre ; elle est chiffrée sous une clé dérivée du secret de descellement ;
+- la fiche est gardée comme les **octets JSON exacts** qui ont été étiquetés, et n'est décodée qu'une fois l'étiquette vérifiée. Elle porte le numéro de la version en service : supprimer la dernière version, ou remettre une ancienne, se voit ;
+- la table qui dit quelle fiche couvre un compte n'est qu'un index, déduit de la fiche ; `ostena vault secret check` compare les deux et ouvre chaque version.
+
+**Limite** : remettre **toute** la base dans un état antérieur donne un état authentique. Aucun chiffrement ne le voit ; c'est le rôle du journal (section 9) et de la barrière de restauration (section 14).
 
 La donnée associée interdit de déplacer un chiffré vers une autre fiche ou de restaurer une ancienne version sous un nouveau numéro. L'identifiant de suite est propre au chiffrement au repos : ceux de la PR 2 (`0x0001` pour l'enveloppe, `0x0101` pour la signature) ne sont pas réemployés, la PR 7 en réserve un nouveau dans la même liste. Une suite inconnue est refusée, une suite ancienne reste lisible jusqu'au rechiffrement. Le chiffrement au repos est symétrique (AES-256) : l'hybride ne sert que pour les échanges. **Destinations, groupes et comptes sont authentifiés avec le secret** (une étiquette sous une clé dérivée) : modifier une destination dans la base, sans la clé, rend la fiche inutilisable (`VLT-E009`).
 
@@ -186,7 +211,8 @@ Rotation obligatoire ensuite, au plus tard 1 h après l'affichage ; un compte sa
 ### 15. Configuration et codes réservés
 
 - Coffre : `[vault]` (écoute explicite, base, `state_dir`), `[vault.unseal]`, `[vault.limits]`, `[vault.rotation]`, `[vault.scope]`. Agent : `[agent.vault]` (adresse, empreinte de l'autorité, `via`). Core : `[core.vault]`. Le coffre se déclare aussi dans `[[agent.infrastructure]]`.
-- `CFG-V028` : cohérence de ces sections. `CFG-P037` : coffre et autre rôle sur la même machine. `CFG-P038` : descellement par TPM sans dérogation valide.
+- Une section n'est admise que dans la version qui la lit : après la PR 7a, `[vault]` ne connaît que `control_socket` et `[vault.database]` ; le reste est refusé comme champ inconnu.
+- `CFG-V028` : cohérence de ces sections. `CFG-P037` : coffre et autre rôle sur la même machine (PR 7a : dans le même fichier de configuration ; la détection sur la machine vient avec les paquets, PR 20). `CFG-P038` : descellement par TPM sans dérogation valide.
 
 | Code | Signification |
 |---|---|
@@ -202,6 +228,21 @@ Rotation obligatoire ensuite, au plus tard 1 h après l'affichage ; un compte sa
 | `VLT-E010` | compte en rotation ou en incident |
 | `VLT-E011` | jeton d'appairage refusé |
 | `VLT-E012` | coffre injoignable ou réponse invalide |
+| `VLT-E013` | base PostgreSQL du coffre injoignable ou requête en échec |
+| `VLT-E014` | serveur PostgreSQL refusé (version, authentification autre que `peer`) |
+| `VLT-E015` | schéma de la base absent, en retard ou modifié |
+| `VLT-E016` | rôles de la base absents ou trop puissants |
+| `VLT-E017` | coffre non initialisé |
+| `VLT-E018` | coffre déjà initialisé |
+| `VLT-E019` | part mal recopiée, d'un autre usage ou déjà donnée |
+| `VLT-E020` | parts bien formées qui n'ouvrent pas ce coffre |
+| `VLT-E021` | demande hors bornes ou impossible dans cet état |
+| `VLT-E022` | fiche inconnue |
+| `VLT-E023` | compte déjà couvert par une autre fiche |
+| `VLT-E024` | mode production refusé sans journal scellé (jusqu'à la PR 7b) |
+| `VLT-E025` | canal de commande local |
+| `VLT-E026` | machine ou environnement inadapté (espace d'échange actif, second service sur la même base) |
+| `VLT-E027` | échec cryptographique |
 
 L'utilisateur ne voit que « accès au secret impossible » et le code ; le détail va dans les deux journaux.
 
@@ -231,7 +272,7 @@ S'y ajoutent les tests de propriétés de la machine à états, la fuzz du proto
 | 19 | section 13 |
 | 20 | paquet, bundle, guide, ajout à un nœud en service ; `CFG-P037` |
 
-La PR 7 est grosse : la scinder en 7a (descellement, format, base) et 7b (journal, fiches, CLI). La PR 9 aussi : RDP et VNC d'abord, web ensuite.
+La PR 7 est scindée : 7a (sections 2, 7 et 8 : descellement, format, base, fiches du type `password` et CLI) et 7b (section 9 : journal, et levée du refus du mode production). Jusqu'à 7b, chaque acte d'administration n'est écrit que dans le journal du service (`vault.…`, avec l'uid de l'appelant), ce qui ne prouve rien face à l'administrateur de la machine. La PR 9 aussi : RDP et VNC d'abord, web ensuite.
 
 ## Conséquences
 

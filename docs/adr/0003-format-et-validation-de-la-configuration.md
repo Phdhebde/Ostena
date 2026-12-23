@@ -24,6 +24,7 @@
 - **Révisé** : 2026-12-22 — `CFG-W002`, et `accounts_days` de `[core.retention]` sous `CFG-V012` (ADR-0033, § 7)
 - **Révisé** : 2026-12-07 — `CFG-P035`, enregistrements en clair faute de `core.ssh.recording_key` (ADR-0035)
 - **Révisé** : 2026-12-08 — `CFG-P036` retiré : l'écran des sessions VNC est enregistré (ADR-0029, section 10, PR 6d2) ; le code n'est pas réattribué
+- **Révisé** : 2026-12-23 — `CFG-V028` et `CFG-P037`, section `[vault]` du coffre-fort ; `CFG-V013` et `CFG-P014` s'y appliquent aussi (ADR-0038, PR 7a)
 
 ## Contexte
 
@@ -117,6 +118,8 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-P034` | production | `[core.retention]` absente : aucune durée de conservation choisie pour les enregistrements, les sessions et la chaîne d'audit (ADR-0033, décision du mainteneur du projet du 2026-12-07). En développement, durées courtes (7 jours, 30 pour la chaîne), journalisées. Les bornes des quatre durées (`recordings_days` et `sessions_days` de 1 à 1095, `audit_days` de 30 à 3650 et au moins ces deux-là, `accounts_days` de 1 à 3650) relèvent de `CFG-V012` |
 | `CFG-P035` | production | `[core.ssh]` sans `recording_key` : les enregistrements (transcripts SSH, enregistrements graphiques) seraient écrits en clair (ADR-0035, décision du mainteneur du projet du 2026-12-07). En développement, accepté, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage. `recording_previous_keys` (anciennes clés maîtresses, lecture seule) ne remplace pas `recording_key` |
 | `CFG-P036` | — | **Retiré** (PR 6d2) : refusait `[agent.vnc_native]` en production tant que l'écran n'était pas enregistré (ADR-0029, section 10) ; l'écran est enregistré, le code n'est pas réattribué |
+| `CFG-V028` | cohérence | section `[vault]` (ADR-0038) : `control_socket` directement à la racine, `database.max_connections` hors de 2 à 32, `connect_timeout_secs` hors de 1 à 60, port nul. Les noms de la base et de ses comptes relèvent de `CFG-V013`, un chemin vide ou relatif de `CFG-V003` et `CFG-V008` |
+| `CFG-P037` | production | `[vault]` avec `[core]` ou `[agent]` dans le même fichier : le coffre vit sur une machine à part (ADR-0038). Un coffre et un autre rôle installés sur la même machine avec deux fichiers ne sont pas encore détectés (PR 20) |
 
 | `CFG-V023` | cohérence | section `[core.notice]` : texte et fichier donnés pour une même langue, aucun texte français (`fr` ou `fr_file`), texte vide après retrait des blancs, de plus de 4 096 octets, ou avec un caractère de contrôle autre que la fin de ligne ou une marque bidirectionnelle ou invisible ; au démarrage du core, fichier illisible ou contenu refusé par les mêmes règles (un chemin relatif ou vide donne `CFG-V008` ou `CFG-V003`) |
 | `CFG-W001` | avertissement | mention d'information des personnes enregistrées non personnalisée : le texte modèle, ou un texte qui garde un blanc `[[…]]`, est en vigueur. Jamais refusé : journalisé à chaque démarrage en production (`config.warning`, champ `code`), pas écrit dans l'audit |
