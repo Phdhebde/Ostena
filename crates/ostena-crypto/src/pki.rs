@@ -2,7 +2,8 @@
 //! with separate roles:
 //!
 //! - the **root**, kept offline, signs the issuing CA and the core server
-//!   certificate during a ceremony; the agents pin it;
+//!   certificate during a ceremony, and those of the relays of a pair of
+//!   core nodes (ADR-0041); the agents pin it;
 //! - the **issuing CA**, online on the core, signs agent certificates only:
 //!   client authentication only, no sub-CA (`pathLen 0`), and name
 //!   constraints that exclude every DNS name and IP address, so that it cannot
@@ -379,6 +380,61 @@ impl RootAuthority {
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         sign(params, validity, public_key, &self.issuer())
+    }
+
+    /// Signs the certificate of the relay of a core node (`ostena pair
+    /// run`, ADR-0041) for `public_key`, generated on that node: client and
+    /// server authentication, since each relay plays both, under a name that
+    /// only a relay asks for ([`pair_name`]).
+    ///
+    /// # Errors
+    ///
+    /// [`PkiError::Name`], [`PkiError::Validity`] or [`PkiError::Issuance`].
+    pub fn sign_pair(
+        &self,
+        public_key: &p256::VerifyingKey,
+        node: &str,
+        validity: Validity,
+    ) -> Result<CertificateDer<'static>, PkiError> {
+        let name = pair_name(node)?;
+        let mut params = named(&format!("ostena-pair {node}"));
+        params.subject_alt_names = vec![san(&name)?];
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![
+            ExtendedKeyUsagePurpose::ServerAuth,
+            ExtendedKeyUsagePurpose::ClientAuth,
+        ];
+        sign(params, validity, public_key, &self.issuer())
+    }
+}
+
+/// Suffix of the name carried by the certificate of a core node of a pair:
+/// a reserved domain (RFC 2606), that no agent, browser or workstation can
+/// be configured to reach. The certificate is signed by the root, which the
+/// agents pin: with a name of the core, it could pass for the core.
+const PAIR_SUFFIX: &str = ".pair.ostena.invalid";
+
+/// Whether `node` can name a node of a pair (ADR-0041): one DNS label in
+/// lower case, 1 to 40 letters, digits and dashes, no dash at either end.
+pub fn is_pair_node(node: &str) -> bool {
+    (1..=40).contains(&node.len())
+        && !node.starts_with('-')
+        && !node.ends_with('-')
+        && node
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// The name in the certificate of the pair node `node`.
+///
+/// # Errors
+///
+/// [`PkiError::Name`] unless [`is_pair_node`].
+pub fn pair_name(node: &str) -> Result<String, PkiError> {
+    if is_pair_node(node) {
+        Ok(format!("{node}{PAIR_SUFFIX}"))
+    } else {
+        Err(PkiError::Name(node.escape_debug().to_string()))
     }
 }
 

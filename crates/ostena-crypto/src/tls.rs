@@ -28,6 +28,8 @@
 //! listeners, TLS 1.3 only ([`vnc_listener`], ADR-0029 section 8).
 //! The web applications of the isolated proxy reuse the directory profile
 //! without TLS 1.2 ([`webapp`], ADR-0030, proposed).
+//! The relays of a pair of core nodes have the profile of the tunnel, with
+//! pinned certificates on both sides ([`pair`], ADR-0041).
 
 use std::fmt;
 use std::sync::Arc;
@@ -495,6 +497,15 @@ struct RootIssuedServerVerifier {
     inner: Arc<WebPkiServerVerifier>,
 }
 
+impl RootIssuedServerVerifier {
+    fn new(root: &TrustAnchor) -> Result<Self, TlsError> {
+        let inner = WebPkiServerVerifier::builder_with_provider(root.roots()?, provider())
+            .build()
+            .map_err(|e| TlsError::Config(e.to_string()))?;
+        Ok(Self { inner })
+    }
+}
+
 impl ServerCertVerifier for RootIssuedServerVerifier {
     fn verify_server_cert(
         &self,
@@ -549,12 +560,17 @@ pub fn client_config(
     identity: Option<&Identity>,
     alpn: &[&[u8]],
 ) -> Result<Arc<ClientConfig>, TlsError> {
-    let provider = provider();
-    let inner = WebPkiServerVerifier::builder_with_provider(root.roots()?, provider.clone())
-        .build()
-        .map_err(|e| TlsError::Config(e.to_string()))?;
-    let verifier: Arc<dyn ServerCertVerifier> = Arc::new(RootIssuedServerVerifier { inner });
-    let builder = ClientConfig::builder_with_provider(provider)
+    let verifier = Arc::new(RootIssuedServerVerifier::new(root)?);
+    client_config_with(verifier, identity, alpn)
+}
+
+/// The client side of the fixed profile, trusting what `verifier` accepts.
+fn client_config_with(
+    verifier: Arc<dyn ServerCertVerifier>,
+    identity: Option<&Identity>,
+    alpn: &[&[u8]],
+) -> Result<Arc<ClientConfig>, TlsError> {
+    let builder = ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| TlsError::Config(e.to_string()))?
         .dangerous()
@@ -677,6 +693,7 @@ pub fn web_server_config(
 
 pub mod directory;
 pub mod native;
+pub mod pair;
 pub mod radius;
 pub mod syslog;
 pub mod target;
