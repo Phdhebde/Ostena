@@ -22,6 +22,7 @@
 - **Révision** : 2026-12-07, RDP natif (ADR-0028, PR 8) : NTLM côté client pour la porte directe `compte#cible`, profil TLS des écouteurs natifs de l'agent Windows (groupes classiques en repli, TLS 1.2 en option), signature RSA des fichiers `.rdp` en repli (amendement accepté, décision du mainteneur du projet, 2026-12-07)
 - **Révision** : 2026-12-07, accès VNC (ADR-0029) : authentification VNC (DES) et Apple Remote Desktop (Diffie-Hellman, MD5, AES-128-ECB) vers les cibles, déclarées cible par cible, confinées à `ostena_crypto::legacy_vnc` ; VeNCrypt en TLS 1.3 au profil des cibles (accepté le 2026-12-07)
 - **Révision** : 2026-12-07, enregistrements chiffrés au repos (ADR-0035, PR R5a) : AES-256-GCM par morceaux à nonce dérivé du numéro de morceau, clé par enregistrement enveloppée en AES-256-GCM sous une clé dérivée (HKDF-SHA-256) d'une clé maîtresse du core, dans `ostena-crypto::recording`, sans écart
+- **Révision** : 2026-12-23, coffre-fort (plan M4, PR 2) : ML-DSA est stable dans `aws-lc-rs` depuis la 1.18, le bloquant est levé ; construction de l'enveloppe et de la signature hybrides fixée dans `ostena-crypto::hybrid` ; les certificats hybrides restent indisponibles
 
 ## Contexte
 
@@ -100,7 +101,7 @@ Les certificats du tunnel et les grants restent signés en ECDSA P-256, sans com
 - **Portée limitée** : une authentification ne s'attaque pas rétroactivement (« store now, decrypt later »), contrairement à la confidentialité. Celle du tunnel est déjà protégée par l'échange de clés hybride ML-KEM-768. Un grant vit 60 s.
 - **Piste de migration** : hybridation par concaténation, explicitement conforme au § 2.2.3 : signer avec ML-DSA (FIPS 204), puis avec ECDSA le couple (message, signature ML-DSA). La signature hybride n'est valide que si les deux le sont.
 - **Bloquants actuels** :
-  - `aws-lc-rs` n'expose ML-DSA que derrière une fonctionnalité instable ;
+  - ~~`aws-lc-rs` n'expose ML-DSA que derrière une fonctionnalité instable~~ : levé le 2026-12-23, ML-DSA est stable depuis la 1.18 (le dépôt utilise la 1.19.0) ;
   - rustls ne gère pas de certificats hybrides ;
   - les guides ne citent pas encore de profil de certificat hybride.
 - **À réexaminer** à chaque version de `aws-lc-rs` et de rustls, et au plus tard avant toute exploitation au-delà de 2030.
@@ -123,7 +124,55 @@ CLAUDE.md prévoyait pour le coffre-fort « X25519 + ML-KEM-768, Ed25519 + ML-DS
 - **Échange de clés et enveloppe des secrets** : P-256 + ML-KEM-768, combinés par une fonction de dérivation de clés (§ 2.2, « Modes d'hybridation conformes » ; § 2.2.2).
 - **Signatures** (têtes de chaîne d'audit, mises à jour, futurs grants hybrides) : ECDSA P-256 + ML-DSA-65, hybridées par concaténation : ML-DSA signe le message, puis ECDSA signe le couple (message, signature ML-DSA). La signature n'est valide que si les deux le sont (§ 2.2.3).
 
-Les bloquants d'outillage notés pour l'authentification hybride (ML-DSA derrière une fonctionnalité instable d'`aws-lc-rs`) s'appliqueront au lot du coffre-fort.
+Le bloquant d'outillage noté pour l'authentification hybride (ML-DSA derrière une fonctionnalité instable d'`aws-lc-rs`) est levé : `aws_lc_rs::signature` expose ML-DSA-65 sans la fonctionnalité `unstable`, qui reste désactivée. Les **certificats** hybrides restent hors de portée (rustls ne les gère pas, aucun profil n'est cité par les guides) : le TLS du coffre garde des certificats ECDSA P-256, et la signature hybride ne vaut que pour les objets signés par `ostena-crypto`.
+
+#### Construction (2026-12-23, `ostena-crypto::hybrid`)
+
+**Enveloppe** (suite `0x0001`). Le KEM suit le cadre UG du brouillon IRTF CFRG `draft-irtf-cfrg-hybrid-kems-12` (§ 5.3, combineur universel du § 5.1.3) : KEM post-quantique et groupe classique, avec tous les éléments publics dans la dérivation.
+
+```text
+ss_PQ, ct_PQ = ML-KEM-768.Encaps(ek_PQ)
+ss_T         = abscisse de ECDH P-256(clé éphémère, ek_T) ; ct_T = point éphémère
+clé ‖ nonce  = HKDF-SHA-256(sel vide,
+                 ss_PQ ‖ ss_T ‖ ct_PQ ‖ ct_T ‖ ek_PQ ‖ ek_T ‖ étiquette,
+                 info constante, 32 + 12 octets)
+chiffré      = AES-256-GCM(clé, nonce, donnée associée de l'appelant, secret)
+```
+
+- L'étiquette contient le domaine `ostena/hybrid-envelope/v1`, la version et l'identifiant de suite. Tous les champs ont une longueur fixe : la concaténation est sans ambiguïté.
+- La clé et le nonce ne servent qu'une fois : ils dérivent d'une clé éphémère et d'une encapsulation neuves.
+- Le secret est limité à 64 Kio. Sa longueur n'est pas masquée. L'enveloppe **n'authentifie pas l'expéditeur** : qui connaît la clé publique peut en fabriquer une ; l'origine se prouve par une signature ou par le canal.
+- Les clés à longue durée du destinataire ne donnent pas de confidentialité persistante : qui vole la clé privée ouvre les enveloppes passées qu'il a gardées.
+
+**Signature** (suite `0x0101`), par concaténation comme décidé ci-dessus :
+
+```text
+M'     = "ostena/hybrid-signature/v1" ‖ en-tête ‖ SHA-256(clé publique hybride)
+         ‖ longueur du contexte ‖ contexte ‖ message
+sig_PQ = ML-DSA-65(M')
+sig_T  = ECDSA P-256 / SHA-256(M' ‖ sig_PQ), forme low-S
+```
+
+- Les deux moitiés sont toujours vérifiées, et l'erreur ne dit pas laquelle a échoué.
+- Le contexte (255 octets au plus) sépare les usages. L'empreinte de la clé hybride empêche de recomposer une clé à partir des moitiés de deux autres. Une moitié seule ne passe pas pour une signature de son algorithme sur le message nu.
+- `aws-lc-rs` n'expose pas la chaîne de contexte de FIPS 204 : la séparation de domaine est dans le message signé.
+
+**Encodages.** Chaque clé, enveloppe et signature commence par `OSTH`, une version, un type et l'identifiant de suite (16 bits), suivis de champs de longueur fixe. Une version, un type, une suite ou une longueur inconnus sont refusés, comme une clé ML-KEM non réduite modulo q ou un point hors de la courbe. Rien n'est négocié. Une clé privée de signature garde la graine ML-DSA (32 octets) ; une clé privée d'enveloppe garde la forme développée d'ML-KEM (2400 octets), car `aws-lc-rs` n'en expose pas la graine.
+
+| Objet | Octets |
+|---|---|
+| Clé publique, clé privée d'enveloppe | 1257, 2440 |
+| Enveloppe | 1177 + le secret |
+| Clé publique, clé privée de signature | 2025, 72 |
+| Signature | 3381 |
+
+**Vérifications.** Des vecteurs figés sont relus à chaque test, dont une enveloppe et une signature produites par une implémentation indépendante (bibliothèque standard de Go 1.27), qui a aussi vérifié une signature d'`ostena-crypto`.
+
+**Limites, à reprendre à l'audit externe avant la v1.0 :**
+- le cadre suivi est un **brouillon**, pas une RFC ; la version finale peut changer ;
+- le brouillon demande une fonction de dérivation indifférentiable d'un oracle aléatoire et laisse son choix à l'instanciation. HKDF-SHA-256 est celle de cet ADR ; l'argument repris (domaines disjoints, entrées de longueur fixe) n'a pas été prouvé pour cette instanciation ;
+- l'étiquette est propre au projet, hors du registre du brouillon : la suite n'est pas interopérable ;
+- l'empreinte SHA-256 et HKDF-SHA-256 restent sous les 384 bits de `RecoPQHachage` (256 bits « présumé suffisant »).
 
 ### Identités locales : mots de passe et TOTP (amendement du 2026-11-25)
 

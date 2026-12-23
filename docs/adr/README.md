@@ -40,3 +40,4 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0034](0034-epoques-de-la-chaine-d-audit.md) | Époques de la chaîne d'audit | Accepté |
 | [0035](0035-chiffrement-des-enregistrements.md) | Chiffrement des enregistrements au repos | Accepté |
 | [0037](0037-parcours-du-portail-et-noms-affiches.md) | Parcours du portail et noms affichés | Accepté |
+| [0038](0038-coffre-fort.md) | Coffre-fort séparé | Proposé |

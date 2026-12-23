@@ -12,6 +12,8 @@
 //! - [`aead`] — AES-256-GCM encryption of small secrets at rest;
 //! - [`recording`] — AES-256-GCM encryption of session recordings at
 //!   rest, in chunks, under wrapped keys of one recording each;
+//! - [`hybrid`] — hybrid post-quantum envelope (P-256, ML-KEM-768) and
+//!   signature (ECDSA P-256, ML-DSA-65) of the vault;
 //! - [`tls`] and [`pki`] — the tunnel TLS configurations and certificates;
 //! - [`sealed`] — sealing of the offline root key;
 //! - [`rand`] — operating system randomness;
@@ -36,6 +38,7 @@ pub mod aead;
 pub mod assertion;
 pub mod hkdf;
 pub mod hmac;
+pub mod hybrid;
 pub mod kerberos;
 pub mod legacy_vnc;
 pub mod p256;
@@ -71,6 +74,9 @@ pub enum CryptoError {
     /// The library failed to produce a signature.
     #[error("échec de la signature")]
     Signing,
+    /// A secret cannot be encrypted (too long, or the library failed).
+    #[error("chiffrement impossible")]
+    Encrypt,
     /// A ciphertext does not open (wrong key, associated data or content).
     #[error("déchiffrement impossible")]
     Decrypt,
