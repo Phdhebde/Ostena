@@ -59,7 +59,7 @@ fn sub(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
 }
 
 /// Non-zero and below n.
-fn is_scalar(x: &[u8; 32]) -> bool {
+pub(crate) fn is_scalar(x: &[u8; 32]) -> bool {
     *x != [0; 32] && less_than(x, &N)
 }
 

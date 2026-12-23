@@ -44,5 +44,9 @@ proptest.workspace = true
 name = "recording"
 harness = false
 
+[[bench]]
+name = "hybrid"
+harness = false
+
 [lints]
 workspace = true

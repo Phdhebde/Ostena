@@ -479,3 +479,10 @@ path = "fuzz_targets/recording_open.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "hybrid_decode"
+path = "fuzz_targets/hybrid_decode.rs"
+test = false
+doc = false
+bench = false
