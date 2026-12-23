@@ -4,7 +4,7 @@ Le jalon M3 est le **MVP pilote** décrit dans le [plan](plan-m3.md). Ce documen
 
 Quatre états, et pas d'autre : **prouvé** (tout ce que demande l'exigence au jalon M3 a été joué), **partiel** (une part a été jouée, l'autre est nommée), **non tenu**, **non mesuré**. Ce qui n'a pas été joué n'est jamais présenté comme acquis.
 
-**Exécution de référence.** Exécution [51361499325](https://github.com/Phdhebde/Ostena/actions/runs/51361499325) du 2026-12-23, dans le laboratoire Windows, sur les binaires et le MSI construits et signés par la même exécution (commit `da71901`, contenu de `dev` après #197 à #202 et #201). Les douze étapes ont réussi, dessin des bureaux de #199 compris. **Ajouté après elle** : le presse-papiers et les lecteurs accordés par une règle (#203) ; rejoués contre un vrai Windows, **ils ne fonctionnent pas** (section 5, « Laissés ouverts ») ; seuls les tests, contre des cibles de test, les prouvent. L'artefact `demo-m3` (30 jours) contient les vidéos, les captures, `results.md`, `siem-report.json` et `audit-verify.txt`.
+**Exécution de référence.** Exécution [51403848907](https://github.com/Phdhebde/Ostena/actions/runs/51403848907) du 2026-12-23, dans le laboratoire Windows, sur les binaires et le MSI construits et signés par la même exécution (commit `9abd098`, contenu de `dev` après #197 à #203, avec #206). Les douze étapes ont réussi, dessin des bureaux de #199, presse-papiers et lecteurs compris. L'artefact `demo-m3` (30 jours) contient les vidéos, les captures, `results.md`, `siem-report.json` et `audit-verify.txt`.
 
 **Vérification des références.** `tests/docs/demo-m3-refs.sh`, lancé par le job `checks`, vérifie que chaque test, fichier et job cité existe et que chaque exigence a son état.
 
@@ -12,7 +12,7 @@ Quatre états, et pas d'autre : **prouvé** (tout ce que demande l'exigence au j
 
 | Critère de sortie du plan | État | Ce qui manque |
 |---|---|---|
-| 1. Exigences F-01 à F-07, F-09, F-14, NF-01, NF-02, NF-03, NF-06, NF-07, NF-08 vérifiées | **partiel** | 6 prouvées, 9 partielles, aucune non tenue en entier (section 2). Le manque le plus lourd : `mstsc` n'a jamais ouvert de session |
+| 1. Exigences F-01 à F-07, F-09, F-14, NF-01, NF-02, NF-03, NF-06, NF-07, NF-08 vérifiées | **partiel** | 7 prouvées, 8 partielles, aucune non tenue en entier (section 2). Le manque le plus lourd : `mstsc` n'a jamais ouvert de session |
 | 2. Bancs : SSH ≤ 3 ms, RDP passthrough ≤ 5 ms, navigateur ≤ 10 ms au p99 ; connexion < 5 s au p95 | **partiel** | tous les seuils sont tenus, bureaux du navigateur de bout en bout et charge compris, mais contre des cibles de test ([bancs](bancs.md)) ; vrai Windows et réseau réel non mesurés |
 | 3. Test d'intrusion interne sans vulnérabilité critique ouverte | **prouvé** | aucune critique ni haute ouverte ; les trois failles moyennes ou basses trouvées (PT-M3-01 à 03) sont corrigées ([rapport](securite/rapport-test-intrusion-m3.md)) |
 | 4. Guides d'installation et d'utilisation publiés | **prouvé** | [guide d'installation](guide-installation.md) publié et joué par la CI, [guide utilisateur](guide-utilisateur.md) publié |
@@ -29,7 +29,7 @@ Le texte des exigences vient du plan de conception ; il est résumé ici.
 | **F-02** | RDP natif (`mstsc`, Windows App, Remmina) et par navigateur | **partiel** | navigateur : étape 6 contre Windows Server 2022 ; natif : étape 7 avec FreeRDP, `crates/ostena-rdp/tests/native_relay.rs::freerdp_opens_the_desktop_with_the_grant`, `crates/ostena-rdp/tests/native_relay.rs::freerdp_opens_the_desktop_of_a_gateway_tunnel` (job `vnc-interop`) | **`mstsc`, Windows App et Remmina n'ont jamais été joués** (section 4) |
 | **F-03** | VNC natif (RFB 3.8, VeNCrypt) et par navigateur | **prouvé** | navigateur : étape 8, console d'une machine QEMU en VeNCrypt ; natif : TigerVNC, `crates/ostena-rfb/tests/native.rs::tigervnc_viewer_joins_the_listener` (job `vnc-interop`), `crates/ostena-cli/tests/agent_vnc.rs::the_native_listener_checks_the_grant_then_joins_the_target` ; fuzzing : `fuzz-smoke` | aucun hyperviseur du commerce |
 | **F-04** | Applications web, par proxy isolé au jalon M3 | **prouvé** | étape 9, console OPNsense ; `crates/ostena-core/tests/web_apps.rs::web_application_end_to_end`, `crates/ostena-webproxy/tests/proxy.rs::cookies_of_the_application_never_reach_the_browser`, `crates/ostena-webproxy/tests/proxy.rs::dns_rebinding_has_no_effect`, `crates/ostena-webproxy/tests/proxy.rs::read_only_refuses_unsafe_methods` | navigateur isolé et SSO fédéré : après M3, par décision (ADR-0030) ; une seule vraie console jouée |
-| **F-05** | Droits par personne ou groupe, compte, ressource, protocole et fonctions (presse-papiers, fichiers, sens, taille) | **partiel** | droits : `crates/ostena-core/tests/access.rs::access_rules_on_groups_allow_refuse_and_narrow`, `crates/ostena-core/tests/access.rs::the_functions_of_the_right_are_signed_and_kept`, `crates/ostena-policy/tests/properties.rs::granted_functions_never_exceed_the_rule_or_the_protocol` ; presse-papiers et lecteurs : `crates/ostena-core/tests/access.rs::the_functions_of_a_desktop_are_those_its_door_serves`, `crates/ostena-rdp/tests/browser.rs::clipboard_to_the_target_needs_its_function`, `crates/ostena-rdp/tests/native_drives.rs::the_drive_of_the_client_is_served_under_the_functions_of_the_grant` ; taille : `crates/ostena-core/tests/access.rs::the_limit_on_files_is_signed_and_checked_again`, `crates/ostena-ssh/tests/transfers.rs::sftp_stops_each_file_at_the_limit_and_goes_on`, `crates/ostena-ssh/tests/transfers.rs::scp_stops_each_file_at_the_limit_and_goes_on`, `crates/ostena-ssh/tests/transfers.rs::what_cannot_be_measured_is_refused_under_a_limit`, `crates/ostena-webproxy/tests/proxy.rs::a_file_sent_stops_at_the_limit`, `crates/ostena-webproxy/tests/proxy.rs::a_file_fetched_stops_at_the_limit`, `crates/ostena-rdp/tests/native_drives.rs::files_past_the_limit_do_not_cross_the_agent` | la limite porte sur chaque fichier : un contenu découpé en plusieurs fichiers passe, comme un fichier envoyé par WebSocket ou en morceaux par une application web ; **en RDP contre un vrai Windows, ni le presse-papiers ni les lecteurs ne passent** ; la limite n'y est donc pas jouée |
+| **F-05** | Droits par personne ou groupe, compte, ressource, protocole et fonctions (presse-papiers, fichiers, sens, taille) | **prouvé** | droits : `crates/ostena-core/tests/access.rs::access_rules_on_groups_allow_refuse_and_narrow`, `crates/ostena-core/tests/access.rs::the_functions_of_the_right_are_signed_and_kept`, `crates/ostena-policy/tests/properties.rs::granted_functions_never_exceed_the_rule_or_the_protocol` ; presse-papiers et lecteurs : `crates/ostena-core/tests/access.rs::the_functions_of_a_desktop_are_those_its_door_serves`, `crates/ostena-rdp/tests/browser.rs::clipboard_to_the_target_needs_its_function`, `crates/ostena-rdp/tests/native_drives.rs::the_drive_of_the_client_is_served_under_the_functions_of_the_grant` ; taille : `crates/ostena-core/tests/access.rs::the_limit_on_files_is_signed_and_checked_again`, `crates/ostena-ssh/tests/transfers.rs::sftp_stops_each_file_at_the_limit_and_goes_on`, `crates/ostena-ssh/tests/transfers.rs::scp_stops_each_file_at_the_limit_and_goes_on`, `crates/ostena-ssh/tests/transfers.rs::what_cannot_be_measured_is_refused_under_a_limit`, `crates/ostena-webproxy/tests/proxy.rs::a_file_sent_stops_at_the_limit`, `crates/ostena-webproxy/tests/proxy.rs::a_file_fetched_stops_at_the_limit`, `crates/ostena-rdp/tests/native_drives.rs::files_past_the_limit_do_not_cross_the_agent` | la limite porte sur chaque fichier : un contenu découpé en plusieurs fichiers passe, comme un fichier envoyé par WebSocket ou en morceaux par une application web  ; presse-papiers et lecteurs joués dans les deux sens contre un vrai Windows Server 2022, mais pas la limite de taille |
 | **F-06** | Fenêtres horaires, dates de validité, durée maximale, accès juste-à-temps | **prouvé** | étape 10 (accès fermé à cette heure, ouvert sur demande, coupé à la fin) ; `crates/ostena-core/tests/access.rs::access_windows_bound_and_refuse`, `crates/ostena-core/tests/ssh_e2e.rs::sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation`, `crates/ostena-policy/tests/decisions.rs::window_is_half_open_and_bounds_the_session`, `crates/ostena-policy/tests/windows.rs::end_of_february` | coupure jouée en réel pour SSH seulement |
 | **F-07** | Demande motivée, un ou plusieurs approbateurs, ticket optionnel, expiration | **partiel** | étape 10 ; `crates/ostena-core/tests/approval.rs::a_request_out_of_its_window_is_approved_by_a_second_account`, `crates/ostena-core/tests/approval.rs::an_approval_never_lifts_a_refusal`, `crates/ostena-core/tests/approval.rs::requests_are_withdrawn_and_expire` | **plusieurs approbateurs et numéro de ticket : reportés à M4** (lot L11b), le lot L11a ne prévoit que l'approbation simple (ADR-0031) |
 | **F-09** | Enregistrement de toutes les sessions : vidéo, transcript, journal HTTP, fichiers avec empreinte | **partiel** | étapes 6, 8, 9 et 10, vérifiées à l'étape 12 ; `crates/ostena-rdp/tests/recording.rs::reg_rdp_07_the_recording_is_what_the_browser_saw_and_never_black`, `crates/ostena-rfb/tests/browser.rs::the_screen_is_recorded_after_the_browser`, `crates/ostena-webproxy/tests/proxy.rs::journal_has_one_line_per_request_without_values` ; empreintes en SFTP et `scp` : `crates/ostena-ssh/tests/transfers.rs::digests_are_those_of_the_files_on_both_sides` | **pas d'empreinte** pour les fichiers de `rsync` (le transcript le dit) ni pour ceux des applications web (le journal note la requête) |
@@ -47,13 +47,13 @@ Le texte des exigences vient du plan de conception ; il est résumé ici.
 
 | Étape | Résultat | Où le voir dans l'artefact |
 |---|---|---|
-| 1. Nœud tout-en-un, installé hors ligne par les blocs du [guide](guide-installation.md) | réussi en 26 s de temps machine ; première session SSH native ouverte | `results.md` |
+| 1. Nœud tout-en-un, installé hors ligne par les blocs du [guide](guide-installation.md) | réussi en 17 s de temps machine ; première session SSH native ouverte | `results.md` |
 | 2. Applications web, écoute RDP, fichiers `.rdp` signés, SIEM | réussi, core redémarré en production | — |
 | 3. Hyperviseur (QEMU) et pare-feu OPNsense 26.7 | réussi | — |
 | 4. Agent Windows par le MSI, dans la zone isolée | réussi, porte directe et RD Gateway à l'écoute | — |
 | 5. Inventaire, droits, comptes `alice` et `carole` | réussi | — |
-| 6. **Bureau Windows Server 2022 dans le nouveau portail** : texte avec majuscules et symboles, retrouvé à l'identique dans un fichier de la cible ; image relue ; fenêtre plus basse, plus étroite, plus grande ; plein écran ; départ et retour ; fermeture ; rejeu | réussi | `demo-m3-desktop.webm`, captures `12-` à `23-` |
-| 7. RDP natif par FreeRDP, trois portes, après la mention d'information du portail ; texte tapé retrouvé sur la cible à chaque fois | réussi | `native-*.webm`, captures `native-*` |
+| 6. **Bureau Windows Server 2022 dans le nouveau portail** : texte avec majuscules et symboles, retrouvé à l'identique dans un fichier de la cible ; image relue ; fenêtre plus basse, plus étroite, plus grande ; plein écran ; départ et retour ; presse-papiers dans les deux sens ; fermeture ; rejeu | réussi | `demo-m3-desktop.webm`, captures `12-` à `23-` |
+| 7. RDP natif par FreeRDP, trois portes, après la mention d'information du portail ; texte tapé retrouvé sur la cible, fichier et texte copiés dans les deux sens, à chaque fois | réussi | `native-*.webm`, captures `native-*` |
 | 8. Console VNC de l'hyperviseur, puis rejeu | réussi | `demo-m3-vnc.webm`, captures `30-` à `32-` |
 | 9. Console web du pare-feu par le proxy, ouverte déjà connectée | réussi | `demo-m3-web.webm`, captures `40-` à `42-` |
 | 10. Demande hors fenêtre, approbation par `carole`, session SSH, coupure à la fin des 15 minutes, destination refermée | réussi | `demo-m3-approval*.webm`, captures `50-` à `56-` |
@@ -64,14 +64,14 @@ Le texte des exigences vient du plan de conception ; il est résumé ici.
 
 | Mesure | Valeur |
 |---|---|
-| Installation du nœud, blocs du guide joués par un script | 26 s |
-| Bureau dans le portail : clic → première image | 2 356 ms |
-| Bureau dans le portail : frappe → image, 50 frappes, aller-retour jusqu'à la cible | p50 6,3 ms, p99 13,3 ms |
-| RDP natif : client lancé → première image (directe, fichier, RD Gateway) | 3 097, 2 705 et 1 468 ms |
-| Console VNC : clic → première image | 1 228 ms |
-| Page de la console web | 1 574 ms |
-| Approbation → décision affichée chez le demandeur, sans action | 25 s (relevé toutes les 30 s) |
-| Coupure, comparée à la fin des 15 minutes comptées depuis le clic d'approbation | à moins de 0,4 s |
+| Installation du nœud, blocs du guide joués par un script | 17 s |
+| Bureau dans le portail : clic → première image | 1 725 ms |
+| Bureau dans le portail : frappe → image, 50 frappes, aller-retour jusqu'à la cible | p50 5,8 ms, p99 20,9 ms |
+| RDP natif : client lancé → première image (directe, fichier, RD Gateway) | 1 279, 2 010 et 1 430 ms |
+| Console VNC : clic → première image | 966 ms |
+| Page de la console web | 1 032 ms |
+| Approbation → décision affichée chez le demandeur, sans action | 26 s (relevé toutes les 30 s) |
+| Coupure, comparée à la fin des 15 minutes comptées depuis le clic d'approbation | à moins de 0,1 s |
 
 Ces valeurs sont des relevés uniques sur des machines virtuelles partagées, cible comprise. Elles ne remplacent pas les bancs.
 
@@ -118,6 +118,8 @@ La matrice demandée par l'[ADR-0028](adr/0028-rdp-natif-et-rd-gateway.md), sect
 |---|---|---|
 | Aucune règle ne pouvait accorder le presse-papiers ni les lecteurs en RDP et VNC, malgré la documentation (#203) | ces fonctions restaient fermées à tous | `crates/ostena-core/tests/access.rs::the_functions_of_a_desktop_are_those_its_door_serves` |
 | Ressource RDP et VNC avec un certificat épinglé pour chacun : création refusée (`AUD-E001`) (#203) | ressource à déclarer en deux fois | le même |
+| Presse-papiers et lecteurs en RDP sans effet contre un vrai Windows : drapeau `SHOW_PROTOCOL` absent sur `cliprdr`, canal `rdpsnd` non annoncé à côté de `rdpdr` (#206) | accordés, ouverts, mais rien ne passait ; la cible de test acceptait plus que Windows | `crates/ostena-rdp/tests/browser.rs::clipboard_text_goes_both_ways_with_both_functions`, `crates/ostena-rdp/tests/native_drives.rs::the_drive_of_the_client_is_served_under_the_functions_of_the_grant` |
+| Fichier trop grand envoyé à une application web : réponse parfois perdue | erreur générale au lieu de la raison du refus (le fichier était bien refusé) | `crates/ostena-webproxy/tests/proxy.rs::a_refused_file_still_being_sent_gets_its_answer` |
 
 ### Laissés ouverts
 
@@ -125,13 +127,12 @@ La matrice demandée par l'[ADR-0028](adr/0028-rdp-natif-et-rd-gateway.md), sect
 |---|---|
 | Client parti avant le bureau par la RD Gateway (mention d'information refusée, par exemple) | la session compte comme ouverte sans enregistrement : `ostena audit verify --transcripts` avertit (`AUD-W007`), puis donne une erreur (`AUD-E019`) une fois la durée de la session passée ; limite déjà écrite dans l'[ADR-0016](adr/0016-transcripts-des-sessions.md), atteinte ici par un geste ordinaire |
 | Taille du bureau fixée à l'ouverture | agrandir la fenêtre agrandit l'image, pas le bureau |
-| Presse-papiers et lecteurs en RDP vers un vrai Windows Server 2022 (#203) | accordés par la règle, ouverts par l'agent, mais aucun texte ni fichier ne passe, dans le portail comme avec FreeRDP ; cause en cours de recherche |
 | `ssh -tt` lancé sans variable `TERM` | terminal refusé (`SSH-E017`) ; les clients ordinaires en envoient une |
 
 ## 6. Ce qui n'est pas prouvé
 
 1. `mstsc`, Windows App et Remmina, par aucune porte ; la signature des fichiers `.rdp` chez un client qui la vérifie.
-2. Presse-papiers et lecteurs vers un vrai Windows : joués, en échec. Windows Server 2016, 2019 et 2025 comme cibles de la démonstration (2022 et 2025 sont joués par le job `rdp-windows`, sans le portail), RDS, postes Entra ID ou Intune.
+2. Windows Server 2016, 2019 et 2025 comme cibles de la démonstration (2022 et 2025 sont joués par le job `rdp-windows`, sans le portail), RDS, postes Entra ID ou Intune.
 3. Latence avec un vrai bureau Windows, sur un réseau réel, avec Firefox ou plusieurs agents.
 4. Temps d'installation par une personne.
 5. Plein écran sur un vrai écran : le navigateur de la CI n'en a pas ; seul le passage dans ce mode, clavier compris, est joué.
@@ -154,6 +155,7 @@ Les échecs sont gardés : ce sont eux qui ont montré les défauts de la sectio
 | [51154287941](https://github.com/Phdhebde/Ostena/actions/runs/51154287941) | complète, première réussite, avant #193 et #194 | réussie |
 | [51180351304](https://github.com/Phdhebde/Ostena/actions/runs/51180351304) | complète sur `dev`, avec #193 et #194 | échec du script : mention d'information non validée avant l'accès natif, deux connexions du même compte au même instant |
 | [51205262811](https://github.com/Phdhebde/Ostena/actions/runs/51205262811) | complète, script corrigé, mêmes binaires | réussie |
-| **[51361499325](https://github.com/Phdhebde/Ostena/actions/runs/51361499325)** | **complète, avec #197 à #202, référence** | **réussie** |
+| [51361499325](https://github.com/Phdhebde/Ostena/actions/runs/51361499325) | complète, avec #197 à #202 | réussie |
 | [51369811823](https://github.com/Phdhebde/Ostena/actions/runs/51369811823) | complète, avec le presse-papiers et les lecteurs (#203) | échec du laboratoire à l'étape 4 : la cible Windows n'a pas répondu en 10 minutes, bureau jamais ouvert |
 | [51387099631](https://github.com/Phdhebde/Ostena/actions/runs/51387099631) | complète sur `dev` (`7115eba`) | échec du presse-papiers et des lecteurs (étapes 6 et 7) ; dix autres étapes réussies |
+| **[51403848907](https://github.com/Phdhebde/Ostena/actions/runs/51403848907)** | **complète, avec #206, référence** | **réussie** |

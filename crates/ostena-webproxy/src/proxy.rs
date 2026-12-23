@@ -249,15 +249,7 @@ impl<P: Pinning> WebSession<P> {
         let client_upgrade = websocket.then(|| hyper::upgrade::on(&mut req));
 
         let (mut parts, body) = req.into_parts();
-        if let Some(limit) = self.max_file_bytes {
-            crate::limit::check_request(&parts.headers, &body.size_hint(), limit)?;
-            // The size of a file is that of its bytes, not of their
-            // compressed form.
-            parts.headers.insert(
-                header::ACCEPT_ENCODING,
-                HeaderValue::from_static("identity"),
-            );
-        }
+        let body = self.checked_size(&mut parts.headers, body)?;
         rewrite_request(&mut parts.headers, &self.mapping, index)?;
         self.auth.apply(&mut parts.headers)?;
         let upstream = &self.upstreams[index];
@@ -339,6 +331,29 @@ impl<P: Pinning> WebSession<P> {
         }
         let body = self.limited(pooled.boxed_unsync(), counted, trace);
         Ok(self.metered(parts, body, index, trace))
+    }
+
+    /// The checks before the first byte of a request body, under a limit on
+    /// the files. Refused, the body is still read for a while: its sender
+    /// gets the answer, and nothing of it goes further.
+    fn checked_size<B>(&self, headers: &mut header::HeaderMap, body: B) -> Result<B, Denial>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+    {
+        let Some(limit) = self.max_file_bytes else {
+            return Ok(body);
+        };
+        if let Err(denial) = crate::limit::check_request(headers, &body.size_hint(), limit) {
+            tokio::spawn(crate::limit::discard(body));
+            return Err(denial);
+        }
+        // The size of a file is that of its bytes, not of their compressed
+        // form.
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
+        Ok(body)
     }
 
     /// `body`, stopped at the limit on the files when it is `counted`.
