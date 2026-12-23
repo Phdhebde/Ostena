@@ -271,10 +271,8 @@ pub(crate) async fn requirement_of(
     tx: &mut Tx<'_>,
     account: Uuid,
 ) -> Result<Requirement, CoreError> {
-    let row = sqlx::query!(
-        r#"SELECT COALESCE(max(q.approvals), 1::smallint) AS "approvals!",
-                  COALESCE(bool_or(q.ticket_required), false) AS "ticket!"
-           FROM approval_requirement q
+    let rows = sqlx::query!(
+        r#"SELECT q.approvals, q.ticket_required FROM approval_requirement q
            WHERE (q.resource_id IS NULL AND q.account_group_id IS NULL)
               OR q.resource_id = (SELECT resource_id FROM target_account
                                   WHERE id = $1::text::uuid)
@@ -282,7 +280,19 @@ pub(crate) async fn requirement_of(
                                         WHERE account_id = $1::text::uuid)"#,
         account.to_string(),
     )
-    .fetch_one(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
-    Ok(requirement(row.approvals, row.ticket))
+    Ok(strictest(
+        rows.iter()
+            .map(|r| requirement(r.approvals, r.ticket_required)),
+    ))
+}
+
+/// What the requirements that apply to an account ask for together: the
+/// most approvals, and a ticket as soon as one asks for it.
+pub(crate) fn strictest(applying: impl Iterator<Item = Requirement>) -> Requirement {
+    applying.fold(Requirement::DEFAULT, |all, one| Requirement {
+        approvals: all.approvals.max(one.approvals),
+        ticket: all.ticket || one.ticket,
+    })
 }

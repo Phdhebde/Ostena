@@ -18,6 +18,11 @@
 //!   ended (denied, withdrawn, expired, or approved and their range over),
 //!   with their reasons and the rule their approval created. One
 //!   `retention.purged` record gives the counts.
+//! - **History of the rights** (`sessions_days` too, [`crate::history`],
+//!   ADR-0040): its start is raised to the limit, first statement of the
+//!   batch, and what ended before goes with it. The core then answers that
+//!   it does not know, never that nobody had access; the rules of the
+//!   approvals, which the answers name, never go before that.
 //! - **Accounts** ([`crate::erasure`]): the factors of the disabled accounts,
 //!   then the accounts disabled for longer than `accounts_days`, erased
 //!   (`user.erased`), then the emptied rows nothing refers to any more.
@@ -85,6 +90,9 @@ pub struct Purged {
     pub login_sessions: u64,
     /// Access requests deleted, with the rules of their approvals.
     pub access_requests: u64,
+    /// Ended memberships, roles, disablings, zones and requirements deleted
+    /// from the history of the rights.
+    pub history: u64,
     /// Disabled accounts whose factors were deleted.
     pub factors: u64,
     /// Accounts erased, their row emptied.
@@ -200,6 +208,7 @@ impl Retention {
                 grants = purged.grants,
                 login_sessions = purged.login_sessions,
                 access_requests = purged.access_requests,
+                history = purged.history,
                 factors = purged.factors,
                 accounts = purged.accounts,
                 emptied_rows = purged.emptied_rows,
@@ -386,6 +395,7 @@ impl Retention {
         let batch = i64_of(BATCH as u64);
         let mut tx = self.pool.begin().await?;
         lock(&mut tx).await?;
+        let (history, known_since) = purge_history(&mut tx, limit).await?;
         // Ended sessions (an unclosed one ends at its maximum length at the
         // latest), not held, whose recording is gone or that have none.
         let sessions = sqlx::query_scalar!(
@@ -459,15 +469,16 @@ impl Retention {
         )
         .execute(&mut *tx)
         .await?;
-        let requests = delete_requests(&mut tx, limit).await?;
+        let requests = delete_requests(&mut tx, limit.min(known_since)).await?;
         let counts = (sessions.len() as u64, grants, logins.len() as u64, requests);
         let mut appended = Vec::new();
-        if counts != (0, 0, 0, 0) {
+        if counts != (0, 0, 0, 0) || history > 0 {
             let event = core_event(EventKind::RetentionPurged)
                 .u64(field::PURGED_SESSIONS, counts.0)
                 .u64(field::PURGED_GRANTS, counts.1)
                 .u64(field::PURGED_LOGIN_SESSIONS, counts.2)
                 .u64(field::PURGED_ACCESS_REQUESTS, counts.3)
+                .u64(field::PURGED_HISTORY, history)
                 .u64(field::PURGED_BEFORE, limit)
                 .u64(field::RETENTION_DAYS, u64::from(self.periods.sessions_days));
             appended.push(audit::append(&mut tx, event).await?);
@@ -480,6 +491,7 @@ impl Retention {
         purged.grants += counts.1;
         purged.login_sessions += counts.2;
         purged.access_requests += counts.3;
+        purged.history += history;
         let largest = counts.0.max(counts.1).max(counts.2).max(counts.3);
         Ok(usize::try_from(largest).unwrap_or(usize::MAX))
     }
@@ -559,6 +571,39 @@ impl Retention {
         self.recorder.critical(&appended);
         Ok(())
     }
+}
+
+/// Raises the start of the history of the rights to `limit`, at most one
+/// day ago ([`crate::history`]); the database deletes with it what ended
+/// before. Returns how many periods went, and the start, Unix seconds.
+async fn purge_history(tx: &mut Tx<'_>, limit: u64) -> Result<(u64, u64), CoreError> {
+    let limit = i64_of(limit);
+    let gone = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "gone!" FROM access_history h, access_history_start s
+           WHERE h.ended_at <= LEAST(to_timestamp($1::bigint), now() - interval '1 day')
+             AND s.known_since < LEAST(to_timestamp($1::bigint), now() - interval '1 day')"#,
+        limit,
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "UPDATE access_history_start
+            SET known_since = LEAST(to_timestamp($1::bigint), now() - interval '1 day')
+          WHERE known_since < LEAST(to_timestamp($1::bigint), now() - interval '1 day')",
+        limit,
+    )
+    .execute(&mut **tx)
+    .await?;
+    let known_since = sqlx::query_scalar!(
+        r#"SELECT floor(extract(epoch FROM known_since))::bigint AS "known_since!"
+           FROM access_history_start"#
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok((
+        u64::try_from(gone).unwrap_or(0),
+        u64::try_from(known_since).unwrap_or(0),
+    ))
 }
 
 /// Deletes one batch of the access requests ended before `limit`, with the

@@ -564,6 +564,24 @@ fn the_purge_deletes_the_ended_access_requests() {
         assert_eq!((purged.sessions, purged.access_requests), (1, 1));
         assert_eq!(f.ids(requests).await, [7, 8].map(request));
 
+        // Nor the rule of an approval that the history of the rights still
+        // covers (ADR-0040): an answer about its range would lose it.
+        f.db.execute(
+            "ALTER TABLE access_history_start DISABLE TRIGGER USER;
+             UPDATE access_history_start SET known_since = now() - interval '20 days';
+             ALTER TABLE access_history_start ENABLE TRIGGER USER;",
+        )
+        .await;
+        let covered = sqlx::query("DELETE FROM access_rule WHERE id = $1::uuid")
+            .bind(rule(8))
+            .execute(&f.pool)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            covered.as_database_error().unwrap().code().as_deref(),
+            Some("42501")
+        );
+
         // The service cannot delete the rule of an administrator, nor the
         // rule of an approval whose range is not over, nor a request whose
         // rule stays; and it cannot make one rule pass for another.

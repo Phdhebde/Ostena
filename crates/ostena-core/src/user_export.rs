@@ -6,7 +6,8 @@
 //! - the account: names, source, state, dates; the presence of a password,
 //!   of a TOTP secret and of `WebAuthn` keys, never a secret nor a hash;
 //! - roles, groups, rights and the rules that name the person or one of
-//!   their groups, access requests;
+//!   their groups, access requests; the roles, memberships and disablings
+//!   that ended, as long as the history of the rights keeps them (ADR-0040);
 //! - login sessions, access sessions, and the recordings of these sessions
 //!   with their seal (SHA-256 and size of the stored file: of the
 //!   encrypted file when it is encrypted, ADR-0035, so that `sha256sum`
@@ -118,6 +119,17 @@ struct GroupItem {
     name: String,
     source: String,
     added_at: i64,
+}
+
+/// A role, a membership or a disabling that ended (ADR-0040).
+#[derive(Serialize)]
+struct PastItem {
+    /// `user_role`, `user_group_member` or `user_disabled`.
+    kind: String,
+    /// The role, or the name of the group.
+    name: Option<String>,
+    started_at: i64,
+    ended_at: i64,
 }
 
 #[derive(Serialize)]
@@ -253,6 +265,7 @@ struct Header<'a> {
     webauthn_keys: &'a [WebAuthnKey],
     roles: &'a [RoleItem],
     user_groups: &'a [GroupItem],
+    past: &'a [PastItem],
     rights: &'a [RightItem],
     rules: &'a [RuleItem],
     access_requests: &'a [RequestItem],
@@ -346,6 +359,7 @@ pub async fn build(
     let id = person.id.as_str();
 
     let (credentials, webauthn_keys, held_roles, user_groups) = account(&mut tx, id).await?;
+    let past = past(&mut tx, id).await?;
     let (rights, rules, access_requests) = access(&mut tx, id).await?;
     let request_decisions = decisions(&mut tx, id).await?;
     let (login_sessions, access_sessions, recordings) = sessions(&mut tx, id).await?;
@@ -373,6 +387,7 @@ pub async fn build(
         webauthn_keys: &webauthn_keys,
         roles: &held_roles,
         user_groups: &user_groups,
+        past: &past,
         rights: &rights,
         rules: &rules,
         access_requests: &access_requests,
@@ -616,8 +631,25 @@ async fn account(
     Ok((credentials, webauthn_keys, held_roles, user_groups))
 }
 
-/// Rights, rules that name the person or one of their groups, access
-/// requests.
+/// The roles, memberships and disablings of the person that ended.
+async fn past(conn: &mut PgConnection, id: &str) -> Result<Vec<PastItem>, CoreError> {
+    Ok(sqlx::query_as!(
+        PastItem,
+        r#"SELECT h.kind, CASE h.kind WHEN 'user_role' THEN h.value ELSE g.name END AS name,
+                  extract(epoch FROM h.started_at)::bigint AS "started_at!",
+                  extract(epoch FROM h.ended_at)::bigint AS "ended_at!"
+           FROM access_history h LEFT JOIN user_group g ON g.id = h.object
+           WHERE h.kind IN ('user_role', 'user_group_member', 'user_disabled')
+             AND h.subject = $1::text::uuid
+           ORDER BY h.started_at, h.id"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?)
+}
+
+/// Rights, rules that name the person or one of their groups, past ones
+/// included, access requests.
 async fn access(
     conn: &mut PgConnection,
     id: &str,
@@ -667,7 +699,11 @@ async fn access(
            LEFT JOIN account_group ag ON ag.id = r.account_group_id
            WHERE r.user_id = $1::text::uuid
               OR r.user_group_id IN (SELECT group_id FROM user_group_member
-                                     WHERE user_id = $1::text::uuid)
+                                     WHERE user_id = $1::text::uuid
+                                     UNION
+                                     SELECT object FROM access_history
+                                     WHERE kind = 'user_group_member'
+                                       AND subject = $1::text::uuid)
            ORDER BY r.created_at, r.id"#,
         id,
     )

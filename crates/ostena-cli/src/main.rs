@@ -1276,6 +1276,36 @@ enum AuditCommand {
         #[arg(long)]
         dir: Option<PathBuf>,
     },
+    /// Who had access to a resource, or what a person had access to, at a
+    /// past instant: the rules, windows, memberships and approvals of then,
+    /// decided by the same code as an access of today. For a user of the
+    /// audit role (session of `ostena login`); the reading is recorded
+    /// (`access_history.read`). Exit code 0, 1 if refused, 2 if the instant
+    /// is before the history the core keeps (`core.retention.sessions_days`).
+    AccessAt {
+        /// The instant: `2027-03-03T14:00+01:00`, `2027-03-03T13:00:00Z`, or
+        /// Unix seconds. The offset is required.
+        #[arg(long)]
+        at: String,
+        /// Login name of the person.
+        #[arg(long, required_unless_present = "resource")]
+        user: Option<String>,
+        /// Name of the resource.
+        #[arg(long)]
+        resource: Option<String>,
+        /// Only this account of the resource.
+        #[arg(long, requires = "resource")]
+        account: Option<String>,
+        /// Also the accesses a rule named but that were refused.
+        #[arg(long)]
+        refused: bool,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+        /// The directory of the session files, ~/.ostena by default.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1954,6 +1984,21 @@ fn run_audit(command: AuditCommand) -> ExitCode {
             since,
             dir,
         } => login::user_export(dir.as_deref(), &name, &out, since.as_deref()),
+        AuditCommand::AccessAt {
+            at,
+            user,
+            resource,
+            account,
+            refused,
+            json,
+            dir,
+        } => login::access_at(
+            dir.as_deref(),
+            &at,
+            (user.as_deref(), resource.as_deref(), account.as_deref()),
+            refused,
+            json,
+        ),
     }
 }
 

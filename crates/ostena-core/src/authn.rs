@@ -54,6 +54,7 @@ use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::device::{
     DeviceAuthorizeRequest, DeviceAuthorizeResponse, DeviceTokenRequest,
 };
+use ostena_common::api::history::AccessAtRequest;
 use ostena_common::api::login::{
     self, LoginRequest, LoginResponse, LogoutRequest, NameHmacRequest, NameHmacResponse, SshAccess,
     SshHostsRequest, SshHostsResponse, UserExportRequest,
@@ -210,6 +211,7 @@ struct Attempt<'a> {
     channel: Channel,
 }
 
+mod access_at;
 mod federated;
 mod name_hmac;
 mod user_export;
@@ -1743,6 +1745,28 @@ impl Authenticator for PgAuthenticator {
             reason = cause.as_str(),
             client_addr = %peer,
             "export des données d'une personne refusé"
+        );
+        Err(self.invalid_credentials(start).await)
+    }
+
+    async fn access_at(
+        &self,
+        request: AccessAtRequest,
+        peer: SocketAddr,
+    ) -> Result<Vec<u8>, ApiError> {
+        let start = tokio::time::Instant::now();
+        let (cause, user) = match self.read_access_at(&request, peer).await {
+            Ok(answer) => return answer,
+            Err(Failure::Broken(e)) => return Err(broken(&e)),
+            Err(Failure::Refused(cause, user)) => (cause, user),
+            Err(Failure::Recorded(cause, user)) => (cause, Some(user)),
+        };
+        tracing::info!(
+            event = "audit.access_at_refused",
+            user = ?user.map(|u| u.to_string()),
+            reason = cause.as_str(),
+            client_addr = %peer,
+            "consultation des accès passés refusée"
         );
         Err(self.invalid_credentials(start).await)
     }

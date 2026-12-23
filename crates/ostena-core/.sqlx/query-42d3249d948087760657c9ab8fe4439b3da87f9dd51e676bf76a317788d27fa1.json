@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ar.id::text AS \"id!\", 'rule' AS \"kind!\",\n                  coalesce('user:' || u.name, 'group:' || ug.name) AS \"subject!\",\n                  coalesce(a.name || '@' || r.name, 'group:' || ag.name) AS \"target!\",\n                  ar.effect AS \"effect!\", ar.valid_from AS \"valid_from!\", ar.valid_until,\n                  s.name AS \"schedule?\", ar.created_by AS \"created_by!\",\n                  extract(epoch FROM ar.revoked_at)::bigint AS revoked_at,\n                  ar.request_id::text AS request,\n                  ARRAY(SELECT p.name FROM access_request_approval q\n                         JOIN app_user p ON p.id = q.approver_id\n                         WHERE q.request_id = ar.request_id\n                         ORDER BY q.approved_at, p.name) AS \"approvers!\"\n           FROM access_rule ar\n           LEFT JOIN access_schedule s ON s.id = ar.schedule_id\n           LEFT JOIN app_user u ON u.id = ar.user_id\n           LEFT JOIN user_group ug ON ug.id = ar.user_group_id\n           LEFT JOIN target_account a ON a.id = ar.account_id\n           LEFT JOIN resource r ON r.id = a.resource_id\n           LEFT JOIN account_group ag ON ag.id = ar.account_group_id\n           WHERE ar.id = ANY($1::text[]::uuid[])\n           UNION ALL\n           SELECT ar.id::text, 'right', 'user:' || u.name, a.name || '@' || r.name, 'allow',\n                  ar.valid_from, ar.valid_until, NULL, ar.created_by,\n                  extract(epoch FROM ar.revoked_at)::bigint, NULL, '{}'\n           FROM access_right ar\n           JOIN app_user u ON u.id = ar.user_id\n           JOIN target_account a ON a.id = ar.account_id\n           JOIN resource r ON r.id = a.resource_id\n           WHERE ar.id = ANY($1::text[]::uuid[])",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "subject!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "target!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "effect!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "valid_from!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "valid_until",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "schedule?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "created_by!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "revoked_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "request",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "approvers!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "42d3249d948087760657c9ab8fe4439b3da87f9dd51e676bf76a317788d27fa1"
+}

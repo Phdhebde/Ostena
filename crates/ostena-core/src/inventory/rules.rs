@@ -509,7 +509,8 @@ pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, Core
     event = event
         .text(field::PROTOCOLS, protocols_text(&rule.protocols))
         .text(field::EFFECT, rule.effect.name())
-        .text(field::FUNCTIONS, rule.effect.functions().label());
+        .text(field::FUNCTIONS, rule.effect.functions().label())
+        .u64(field::VALID_FROM, now);
     if let Some(secs) = max_session_secs {
         event = event.u64(field::MAX_SESSION_SECS, u64::try_from(secs).unwrap_or(0));
     }
