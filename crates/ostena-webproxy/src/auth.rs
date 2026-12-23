@@ -14,9 +14,10 @@
 //!   (its cookies, often a pre-session one, go to the jar), then a `POST`
 //!   of the form (`application/x-www-form-urlencoded`: the account and the
 //!   secret in the fields named by the inventory) to the entry origin. The
-//!   cookies set by the application stay in the jar of the agent. A form
-//!   that needs a token read from the page (anti-CSRF hidden field) is not
-//!   supported.
+//!   cookies set by the application stay in the jar of the agent. With
+//!   `hidden_fields`, the page is read too ([`crate::form`]): its hidden
+//!   fields (anti-CSRF token) and its submit button go with the form, and
+//!   a login that fails closes the session to the browser.
 //!
 //! The secret is held in a [`SecretString`] (zeroed when the session
 //! ends); the header values built from it are marked sensitive and built
@@ -29,6 +30,7 @@ use ostena_common::secret::SecretString;
 use zeroize::Zeroizing;
 
 use crate::error::{Code, Denial, SpecError};
+use crate::form::PageFields;
 
 /// Headers an authentication header may never be: those the proxy owns,
 /// removes or rewrites (ADR-0030, section 5).
@@ -144,6 +146,8 @@ pub enum AppAuth {
         username_field: String,
         /// The field of the secret.
         password_field: String,
+        /// The hidden fields of the login page are read and sent.
+        hidden_fields: bool,
         /// The account name.
         user: String,
         /// Its secret.
@@ -183,12 +187,14 @@ impl Clone for AppAuth {
                 path,
                 username_field,
                 password_field,
+                hidden_fields,
                 user,
                 password,
             } => Self::Form {
                 path: path.clone(),
                 username_field: username_field.clone(),
                 password_field: password_field.clone(),
+                hidden_fields: *hidden_fields,
                 user: user.clone(),
                 password: copy(password),
             },
@@ -231,10 +237,12 @@ impl AppAuth {
                 path,
                 username_field,
                 password_field,
+                hidden_fields,
             } => Self::Form {
                 path: path.clone(),
                 username_field: username_field.clone(),
                 password_field: password_field.clone(),
+                hidden_fields: *hidden_fields,
                 user: account.to_owned(),
                 password: secret()?,
             },
@@ -353,30 +361,87 @@ impl AppAuth {
         }
     }
 
-    /// The login form to post, if any: its path and its body.
-    pub(crate) fn form(&self) -> Option<(&str, Zeroizing<Vec<u8>>)> {
+    /// The login form of the session, if it has one.
+    pub(crate) fn form(&self) -> Option<LoginForm<'_>> {
         let Self::Form {
             path,
             username_field,
             password_field,
-            user,
-            password,
+            hidden_fields,
+            ..
         } = self
         else {
             return None;
         };
-        let mut body = Zeroizing::new(Vec::with_capacity(128));
-        form_encode(username_field.as_bytes(), &mut body);
-        body.push(b'=');
-        form_encode(user.as_bytes(), &mut body);
-        body.push(b'&');
-        form_encode(password_field.as_bytes(), &mut body);
-        body.push(b'=');
+        Some(LoginForm {
+            path,
+            username_field,
+            password_field,
+            hidden_fields: *hidden_fields,
+        })
+    }
+
+    /// The body of the login form, with what its page adds (`page`: the
+    /// hidden fields first, the submit button last, as in most pages).
+    /// Empty for another kind.
+    pub(crate) fn form_body(&self, page: &PageFields) -> Zeroizing<Vec<u8>> {
+        let Self::Form {
+            username_field,
+            password_field,
+            user,
+            password,
+            ..
+        } = self
+        else {
+            return Zeroizing::default();
+        };
         // SECRET-EXPOSURE: encoded into the zeroed body of the login form.
         #[expect(clippy::disallowed_methods)]
-        form_encode(password.expose_secret().as_bytes(), &mut body);
-        Some((path, body))
+        let secret = password.expose_secret().as_bytes();
+        let own = [
+            (username_field.as_bytes(), user.as_bytes()),
+            (password_field.as_bytes(), secret),
+        ];
+        let text = |(n, v): &'_ (String, String)| (n.len() + v.len()) * 3 + 2;
+        // Never grown: a buffer left behind would hold the secret.
+        let capacity = page
+            .hidden
+            .iter()
+            .chain(&page.button)
+            .map(text)
+            .sum::<usize>()
+            + own
+                .iter()
+                .map(|(n, v)| (n.len() + v.len()) * 3 + 2)
+                .sum::<usize>();
+        let mut body = Zeroizing::new(Vec::with_capacity(capacity));
+        let hidden = page
+            .hidden
+            .iter()
+            .map(|(n, v)| (n.as_bytes(), v.as_bytes()));
+        let button = page
+            .button
+            .iter()
+            .map(|(n, v)| (n.as_bytes(), v.as_bytes()));
+        for (name, value) in hidden.chain(own).chain(button) {
+            if !body.is_empty() {
+                body.push(b'&');
+            }
+            form_encode(name, &mut body);
+            body.push(b'=');
+            form_encode(value, &mut body);
+        }
+        body
     }
+}
+
+/// The settings of a login form.
+#[derive(Clone, Copy)]
+pub(crate) struct LoginForm<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) username_field: &'a str,
+    pub(crate) password_field: &'a str,
+    pub(crate) hidden_fields: bool,
 }
 
 /// `application/x-www-form-urlencoded` (WHATWG URL, § 5.2): unreserved
@@ -442,12 +507,23 @@ mod tests {
             path: "/login".into(),
             username_field: "user".into(),
             password_field: "pass".into(),
+            hidden_fields: false,
         };
         let auth = AppAuth::of(&form, "adm", || Ok::<_, ()>(secret("p"))).unwrap();
         auth.validate().unwrap();
-        let (path, body) = auth.form().unwrap();
-        assert_eq!(path, "/login");
-        assert_eq!(&body[..], b"user=adm&pass=p");
+        let form = auth.form().unwrap();
+        assert_eq!(form.path, "/login");
+        assert_eq!(
+            &auth.form_body(&PageFields::default())[..],
+            b"user=adm&pass=p"
+        );
+        let page = PageFields {
+            hidden: vec![("t[k]".into(), "a&b".into()), ("e".into(), String::new())],
+            button: Some(("login".into(), "1".into())),
+        };
+        let body = auth.form_body(&page);
+        assert_eq!(&body[..], b"t%5Bk%5D=a%26b&e=&user=adm&pass=p&login=1");
+        assert!(body.len() <= body.capacity());
         let header = WebAuth::Header {
             name: "X-Key".into(),
             prefix: String::new(),
@@ -514,6 +590,7 @@ mod tests {
                 path: "//evil.example/login".into(),
                 username_field: "u".into(),
                 password_field: "p".into(),
+                hidden_fields: false,
                 user: "a".into(),
                 password: secret("x"),
             },
@@ -521,6 +598,7 @@ mod tests {
                 path: "/login#x".into(),
                 username_field: "u".into(),
                 password_field: "p".into(),
+                hidden_fields: false,
                 user: "a".into(),
                 password: secret("x"),
             },
@@ -528,6 +606,7 @@ mod tests {
                 path: "/login".into(),
                 username_field: "u".into(),
                 password_field: "u".into(),
+                hidden_fields: false,
                 user: "a".into(),
                 password: secret("x"),
             },
@@ -542,12 +621,13 @@ mod tests {
             path: "/login?next=/ui".into(),
             username_field: "user".into(),
             password_field: "pass[word]".into(),
+            hidden_fields: false,
             user: "admin@corp".into(),
             password: secret("a b&c=d%é"),
         };
         auth.validate().unwrap();
-        let (path, body) = auth.form().unwrap();
-        assert_eq!(path, "/login?next=/ui");
+        let body = auth.form_body(&PageFields::default());
+        assert_eq!(auth.form().unwrap().path, "/login?next=/ui");
         assert_eq!(
             std::str::from_utf8(&body).unwrap(),
             "user=admin%40corp&pass%5Bword%5D=a+b%26c%3Dd%25%C3%A9"

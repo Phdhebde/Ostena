@@ -369,6 +369,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "webproxy_form"
+path = "fuzz_targets/webproxy_form.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "rfb_handshake"
 path = "fuzz_targets/rfb_handshake.rs"
 test = false

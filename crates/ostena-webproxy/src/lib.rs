@@ -21,7 +21,8 @@
 //!   download ([`rights`]);
 //! - authenticates to the application with the account of the access and
 //!   its secret, which never reach the browser: Basic, a header, or a login
-//!   form whose cookies stay in the jar ([`auth`]);
+//!   form whose cookies stay in the jar ([`auth`]), with the hidden fields
+//!   of the login page when the application needs them ([`form`]);
 //! - relays `WebSocket` connections byte for byte once the application accepted them;
 //! - journals every request without body nor header value
 //!   ([`journal`], `web-jsonl-v1`);
@@ -36,6 +37,7 @@ pub mod auth;
 mod body;
 pub mod cookie;
 mod error;
+pub mod form;
 pub mod headers;
 pub mod journal;
 pub mod limit;

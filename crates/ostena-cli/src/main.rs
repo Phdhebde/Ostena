@@ -530,6 +530,11 @@ struct WebArgs {
     /// (may be empty); `form`: login path, user field, password field.
     #[arg(long = "web-auth-param", requires = "web_origin")]
     auth_param: Vec<String>,
+    /// With `--web-auth form`: the agent reads the login page first and
+    /// sends its hidden fields too (anti-CSRF token that changes at every
+    /// display).
+    #[arg(long = "web-form-hidden-fields", requires = "web_origin")]
+    form_hidden_fields: bool,
 }
 
 /// The VNC flags of `ostena core resource add` (ADR-0029).
@@ -1988,13 +1993,19 @@ fn run_resource(command: CoreResourceCommand) -> ExitCode {
             web,
             vnc,
         } => {
-            let Some(auth) = WebAuth::stored(&web.auth, &web.auth_param) else {
+            let Some(mut auth) = WebAuth::stored(&web.auth, &web.auth_param) else {
                 return core::fail(
                     "--web-auth : none, basic, header (nom, préfixe) ou form \
                      (chemin, champ utilisateur, champ mot de passe), \
                      paramètres par --web-auth-param",
                 );
             };
+            if web.form_hidden_fields {
+                let WebAuth::Form { hidden_fields, .. } = &mut auth else {
+                    return core::fail("--web-form-hidden-fields demande --web-auth form");
+                };
+                *hidden_fields = true;
+            }
             inv::resource_add(
                 &config,
                 &inv::NewResourceArgs {

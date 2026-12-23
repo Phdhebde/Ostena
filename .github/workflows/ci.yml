@@ -970,6 +970,74 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - run: bash tests/packaging/all-in-one.sh out/bundle/ostena-bundle-*-debian12-amd64.tar
 
+  # The offline build of CONTRIBUTING.md with the network really cut: the
+  # release binary and its portal, from the vendored dependencies only. No
+  # cache: it starts from nothing, as an isolated machine.
+  offline-build:
+    needs: changes
+    if: contains(needs.changes.outputs.jobs, ' offline-build ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: portal/.node-version
+      - run: rustup toolchain install
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - run: bash tests/offline/build.sh
+
+  # Update of an all-in-one node without network, by the blocks of
+  # docs/guide-installation.md (« Mise à jour »), from a former version of
+  # main with its data, then the rollback (ADR-0032).
+  all-in-one-update:
+    needs: [changes, release-linux]
+    if: contains(needs.changes.outputs.jobs, ' all-in-one-update ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The commit of the previous version.
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      - run: |
+          chmod +x bin/ostena
+          packaging/debian/build-deb.sh bin/ostena deb
+      - run: rustup toolchain install
+      # Built once from its sources, about ten minutes, then kept.
+      - id: previous
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: deb-previous
+          key: previous-debs-${{ hashFiles('tests/packaging/previous-commit', 'tests/packaging/previous-debs.sh') }}
+      # The portal of the previous version, and tests/packaging/replay.mjs.
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: portal/.node-version
+      - name: Packages of the previous version
+        if: steps.previous.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+          bash tests/packaging/previous-debs.sh deb-previous
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/bundle-cache
+          key: bundle-${{ hashFiles('packaging/bundle/debian12-amd64.lock') }}
+      - run: |
+          cargo xtask offline-bundle --debs deb --out out/bundle
+          cargo xtask offline-bundle --debs deb-previous --out out/previous
+          git show "$(grep -v '^#' tests/packaging/previous-commit):docs/guide-installation.md" > out/guide-previous.md
+      - run: >-
+          bash tests/packaging/all-in-one-update.sh out/previous/ostena-bundle-*-debian12-amd64.tar
+          out/guide-previous.md out/bundle/ostena-bundle-*-debian12-amd64.tar
+
   # Added latency and session setup of the accesses, held to their objectives
   # (docs/bancs.md): bench.yml, also played every night. Here for the pull
   # requests that change a bench, with the browser; and on dev, without it.
@@ -1340,10 +1408,15 @@ jobs:
           packaging/docker/lab.sh init localhost 127.0.0.1
           packaging/docker/lab.sh up
           lab/siem-check.sh --activity --tamper --timeout 240
+          cp packaging/docker/run/siem-report.json "$RUNNER_TEMP/siem-ocsf.json"
+          # The same collector moved to CEF: the export resumes, and the
+          # whole copy, OCSF then CEF, is proved.
+          packaging/docker/lab.sh siem-format cef
+          lab/siem-check.sh --activity --tamper --cef --timeout 240
           {
             echo "## SIEM du laboratoire"
             echo '```'
-            cat packaging/docker/run/siem-report.json
+            cat "$RUNNER_TEMP/siem-ocsf.json" packaging/docker/run/siem-report.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - if: failure()
@@ -1468,6 +1541,8 @@ jobs:
       - install-windows
       - install-debian
       - all-in-one
+      - all-in-one-update
+      - offline-build
       - release-sign
       - demo-m1
       - docker

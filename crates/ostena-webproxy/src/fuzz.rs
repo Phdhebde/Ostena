@@ -104,3 +104,31 @@ pub fn cookie(data: &[u8]) {
     assert_eq!(jar.header("other.example", "/", NOW), None);
     assert_eq!(jar.header("example", "/", NOW), None);
 }
+
+/// The login page of an application (ADR-0030, amendment of 2026-12-23),
+/// on arbitrary bytes.
+///
+/// Properties: the fields taken stay within the bounds and never repeat a
+/// configured field; a page accepted asks for the password.
+pub fn form(data: &[u8]) {
+    use crate::form::{
+        MAX_FIELD_NAME, MAX_FIELD_VALUE, MAX_FIELDS, MAX_FIELDS_BYTES, asks_for_password,
+        login_form,
+    };
+    let Some(origin) = mapping().and_then(|m| m.origin(0)) else {
+        return;
+    };
+    let asked = asks_for_password(data, "p");
+    let Ok(fields) = login_form(data, origin, "/login", "u", "p") else {
+        return;
+    };
+    assert!(asked);
+    assert!(fields.hidden.len() <= MAX_FIELDS);
+    let mut bytes = 0;
+    for (name, value) in fields.hidden.iter().chain(&fields.button) {
+        assert!(!name.is_empty() && name != "u" && name != "p");
+        assert!(name.len() <= MAX_FIELD_NAME && value.len() <= MAX_FIELD_VALUE);
+        bytes += name.len() + value.len();
+    }
+    assert!(bytes <= MAX_FIELDS_BYTES);
+}

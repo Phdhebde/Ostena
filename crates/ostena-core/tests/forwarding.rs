@@ -1,5 +1,5 @@
 //! Export of the audit chain to a syslog collector over TLS (RFC 5425, OCSF
-//! events), on a real PostgreSQL server (ADR-0012; see `common/mod.rs` for
+//! or CEF events), on a real PostgreSQL server (ADR-0012; see `common/mod.rs` for
 //! the environment). The collector is a local TLS listener of the test
 //! PKI: everything runs offline.
 
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use common::{TestDb, block_on};
 use ostena_audit::siem::check::{Received, check};
-use ostena_audit::siem::{FrameDecoder, parse_message};
+use ostena_audit::siem::{Format, FrameDecoder, parse_message};
 use ostena_audit::{
     ActorKind, Event, EventKind, Head, Options, Outcome, Record, TrustedKeys, Value, field,
     unix_now_ms,
@@ -105,12 +105,21 @@ async fn append(pool: &PgPool, n: u64) {
     tx.commit().await.unwrap();
 }
 
+/// Whether a received message is in CEF.
+fn is_cef(message: &str) -> bool {
+    parse_message(message.as_bytes())
+        .unwrap()
+        .msg
+        .starts_with(b"CEF:0|")
+}
+
 /// Whether a received message carries a head.
 fn is_head(message: &str) -> bool {
     parse_message(message.as_bytes()).unwrap().msg_id == "head"
 }
 
-/// The seq of a received message, read from its OCSF `metadata.sequence`.
+/// The seq of a received message, read from its OCSF `metadata.sequence` or
+/// its CEF `externalId`.
 fn sequence(message: &str) -> u64 {
     let parsed = parse_message(message.as_bytes()).unwrap();
     assert_eq!(
@@ -118,8 +127,13 @@ fn sequence(message: &str) -> u64 {
         (13, "ostena", "audit")
     );
     assert_eq!(parsed.hostname, "core-test");
-    let json = std::str::from_utf8(parsed.msg).unwrap();
-    let after = json.split("\"sequence\":").nth(1).unwrap();
+    let event = std::str::from_utf8(parsed.msg).unwrap();
+    let key = if is_cef(message) {
+        " externalId="
+    } else {
+        "\"sequence\":"
+    };
+    let after = event.split(key).nth(1).unwrap();
     after
         .split(|c: char| !c.is_ascii_digit())
         .next()
@@ -321,13 +335,38 @@ async fn until_head(rx: &mut mpsc::UnboundedReceiver<String>, head_no: u64) -> V
 }
 
 #[test]
-#[allow(clippy::too_many_lines, reason = "one scenario, step by step")]
 fn heads_follow_their_records_and_the_copy_is_proved_against_an_export() {
+    prove_the_copy(
+        "heads_follow_their_records_and_the_copy_is_proved_against_an_export",
+        Format::Ocsf,
+        Format::Ocsf,
+    );
+}
+
+#[test]
+fn a_cef_collector_receives_the_chain_in_order_resumed_and_proved() {
+    prove_the_copy(
+        "a_cef_collector_receives_the_chain_in_order_resumed_and_proved",
+        Format::Cef,
+        Format::Cef,
+    );
+}
+
+#[test]
+fn a_collector_moved_to_cef_resumes_after_its_position() {
+    prove_the_copy(
+        "a_collector_moved_to_cef_resumes_after_its_position",
+        Format::Ocsf,
+        Format::Cef,
+    );
+}
+
+/// The records and the heads reach the collector in `before`, then, after a
+/// lost connection, in `after`; the whole copy is proved against an export.
+#[allow(clippy::too_many_lines, reason = "one scenario, step by step")]
+fn prove_the_copy(name: &str, before: Format, after: Format) {
     block_on(async {
-        let Some(db) =
-            TestDb::create("heads_follow_their_records_and_the_copy_is_proved_against_an_export")
-                .await
-        else {
+        let Some(db) = TestDb::create(name).await else {
             return;
         };
         db.migrate().await;
@@ -357,7 +396,9 @@ fn heads_follow_their_records_and_the_copy_is_proved_against_an_export() {
 
         let ca = TargetCa::new("siem ca").unwrap();
         let (port, mut rx, server) = collector(&ca).await;
-        let task = forwarder(port, &ca).spawn(pool.clone(), store.recorder());
+        let task = forwarder(port, &ca)
+            .with_format(before)
+            .spawn(pool.clone(), store.recorder());
         let mut received = until_head(&mut rx, first.head_no()).await;
         // The head comes after the records it covers.
         let seqs: Vec<u64> = received
@@ -377,6 +418,13 @@ fn heads_follow_their_records_and_the_copy_is_proved_against_an_export() {
         // After a reconnection, the last head covering the position goes
         // again, then the following ones.
         task.abort();
+        let _ = task.await;
+        // What was already on its way.
+        while let Ok(Some(message)) =
+            tokio::time::timeout(Duration::from_millis(300), rx.recv()).await
+        {
+            received.push(message);
+        }
         server.abort();
         drop(rx);
         let (port2, mut rx2, server2) = collector(&ca).await;
@@ -387,21 +435,42 @@ fn heads_follow_their_records_and_the_copy_is_proved_against_an_export() {
             ServerName::try_from("siem.test").unwrap(),
             syslog_client_config(&[ca.anchor()], None).unwrap(),
             "core-test".into(),
-        );
+        )
+        .with_format(after);
         let position = again.position(&pool).await.unwrap();
         let task2 = again.spawn(pool.clone(), store.recorder());
         append(&pool, 6).await;
         clock.advance(Duration::from_secs(2));
         let third = signer.sign_now().await.unwrap().unwrap();
         let resumed = until_head(&mut rx2, third.head_no()).await;
+        assert!(
+            received
+                .iter()
+                .all(|m| is_cef(m) == (before == Format::Cef))
+        );
+        assert!(resumed.iter().all(|m| is_cef(m) == (after == Format::Cef)));
+        // Nothing before the position goes again, and nothing is skipped. The
+        // stopped export may have written a later position since it was read:
+        // what counts is where the new one started.
+        let seqs = |messages: &[String]| -> Vec<u64> {
+            messages
+                .iter()
+                .filter(|m| !is_head(m))
+                .map(|m| sequence(m))
+                .collect()
+        };
+        let (known, sent) = (*seqs(&received).last().unwrap(), seqs(&resumed));
+        let start = sent[0] - 1;
+        assert!(position <= start && start <= known, "{sent:?}");
+        assert_eq!(sent, (sent[0]..=third.record_seq()).collect::<Vec<_>>());
         let heads: Vec<u64> = resumed
             .iter()
             .filter(|m| is_head(m))
             .map(|m| head_of(m).head_no())
             .collect();
-        let expected_first = if position >= second.record_seq() {
+        let expected_first = if start >= second.record_seq() {
             second.head_no()
-        } else if position >= first.record_seq() {
+        } else if start >= first.record_seq() {
             first.head_no()
         } else {
             1

@@ -636,8 +636,8 @@ pub mod field {
     /// 1 when TLS 1.2 is admitted towards a web application.
     pub const WEB_TLS12: &str = "web_tls12";
     /// The authentication the agent plays towards a web application:
-    /// `none`, `basic`, `header` or `form` (ADR-0030, PR 7b2); never the
-    /// secret.
+    /// `none`, `basic`, `header`, `form` or `form_hidden_fields` (a form
+    /// whose page is read first; ADR-0030, PR 7b2); never the secret.
     pub const WEB_AUTH: &str = "web_auth";
     /// The public host of a web application session
     /// (`<id>.<apps domain>`).

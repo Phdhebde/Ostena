@@ -26,6 +26,7 @@
 - **Révision** : 2026-12-08, export des données d'une personne (jalon M3, lot RGPD, R6) : `user.data_exported` (accordant), écrit avant de servir le document d'`ostena audit user-export` au rôle `audit`, avec la personne (`user_id`), l'empreinte et la taille du document (`sha256`, `size`), le nombre d'événements (`events`), les positions de la chaîne lues (`first_seq`, `last_seq`) et le début de la plage demandée (`valid_from`)
 - **Révision** : 2026-12-22, effacement des comptes (jalon M3, lot RGPD, R11, ADR-0033, § 7) : `user.erased` (accordant, champs `user_id`, `origin`, et `length`, `reason_hmac`, `kid` ou `retention_days`), `user.factors_erased` (protecteur à la désactivation, accordant dans la passe horaire, champ `factors`) ; ni l'un ni l'autre ne porte de nom
 - **Révision** : 2026-12-22, SIEM du laboratoire (jalon M3, ligne 12) : les têtes signées partent aussi vers les collecteurs (`MSGID` `head`, événement OCSF `audit.head`), `ostena audit verify-siem` prouve qu'une copie reçue est complète et intègre contre un export ; `AUD-E024` à `AUD-E027`, `AUD-W012`
+- **Révision** : 2026-12-23, format CEF de l'export SIEM (jalon M3, F-14) : `format = "cef"` par collecteur, OCSF restant le défaut ; `verify-siem` lit les deux formats
 
 ## Contexte
 
@@ -323,6 +324,19 @@ Une tête n'est utile contre la troncature et la réécriture que si une copie e
 - **Mémoire** : un hash et le `metadata.uid` par événement distinct reçu, et les têtes de la chaîne ; l'export est lu en flux. Pour une très grosse copie, on vérifie par tranches (export partiel `--from-head` et la copie de la même période).
 - **Ce que la copie ne permet pas seule** : un événement OCSF ne porte ni le corps de l'enregistrement ni son hash, la preuve demande donc l'export. Envoyer le hash de chaque enregistrement permettrait de vérifier la copie sans le bastion, mais rouvrirait, sur un export pseudonymisé, la confirmation d'un nom deviné par recalcul du hash (le pseudonyme est à clé précisément pour l'empêcher) : écarté.
 - **Laboratoire** : un collecteur de test (exemple `siem_collector` d'`ostena-audit`, image `ostena/siem-lab`, hors produit) et `lab/siem-check.sh` jouent la preuve de bout en bout, en CI (job `docker`) ; voir `docs/exploitation/siem.md`.
+
+#### Format CEF (jalon M3, F-14, 2026-12-23)
+
+Certains SIEM ne lisent pas OCSF. Chaque `[[audit.outputs]]` choisit son format, `format = "ocsf"` (défaut) ou `"cef"` : *ArcSight Common Event Format*, version 0, d'après sa spécification publique. Tout ce qui précède vaut pour les deux : transport, en-tête RFC 5424, `MSGID`, ordre, positions, reprise, têtes, pseudonymes.
+
+- **Correspondance** (`ostena_audit::siem::cef`, tableau complet dans `docs/exploitation/siem.md`) : une clé du dictionnaire CEF quand elle a le même sens (`rt`, `suser`, `src`, `duser`, `dhost`, `dpt`, `outcome`, `reason`, `externalId`…), un champ personnalisé étiqueté pour ce qu'un SIEM corrèle (chaîne, code, sessions, ressource, octets), et `Ostena<Champ>` pour tout le reste : aucun champ de l'enregistrement n'est omis. Sévérité 1, 5 ou 8, soit *Low*, *Medium*, *High* comme en OCSF.
+- **`suid` et non `suser` pour un utilisateur** : l'enregistrement ne porte que son UUID, pas son nom. Le mettre dans `suser` tromperait les règles qui attendent un nom.
+- **Échappement** : `\` et `|` dans l'en-tête ; `\`, `=`, `\n` et `\r` dans les valeurs. La spécification ne dit rien des autres caractères de contrôle : ils deviennent U+FFFD, comme U+2028 et U+2029, pour qu'un message tienne toujours sur une ligne. Un test de propriétés relit les événements avec un analyseur CEF strict et retrouve exactement les champs attendus, quels que soient les textes.
+- **Longueurs** : celles du dictionnaire, un texte trop long est coupé et finit par `…`. Un SIEM qui couperait lui-même rendrait l'événement différent de celui que le core a écrit, et la copie improuvable.
+- **Preuve** : `verify-siem` recalcule l'événement dans le format reçu, et compare à l'octet près, la version du produit mise à part. Une copie peut mêler les deux formats. Pour un texte coupé, il est prouvé que l'événement est bien celui du core, non qu'il dit tout.
+- **Limites** : les types sont perdus (tout est texte) ; les clés `Ostena<Champ>` demandent une correspondance dans certains SIEM ; l'événement ne porte pas le hash de l'enregistrement, pour la raison donnée plus haut. Pas de CEF version 1 (adresses IPv6 dans `src`, compteurs de 64 bits), que tous les collecteurs ne lisent pas. Aucun SIEM du commerce n'a été essayé.
+
+Écarté : un en-tête syslog RFC 3164, souvent associé à CEF. Il n'a ni année, ni fuseau, et `verify-siem` demande un en-tête strict.
 
 #### File chiffrée des bilans de session de l'agent (PR 11d)
 

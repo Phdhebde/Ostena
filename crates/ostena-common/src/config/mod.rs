@@ -250,6 +250,9 @@ pub enum Output {
         /// export of the core over TLS.
         #[serde(default)]
         tls: Option<SyslogTls>,
+        /// Format of the audit events, OCSF by default (ADR-0012).
+        #[serde(default)]
+        format: SyslogFormat,
     },
     /// The local syslog Unix socket.
     SyslogUnix {
@@ -276,6 +279,17 @@ pub struct SyslogTls {
     /// Its ECDSA P-256 private key: a systemd credential only.
     #[serde(default)]
     pub private_key: Option<KeySource>,
+}
+
+/// Format of the audit events sent to a syslog collector.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SyslogFormat {
+    /// OCSF, in JSON.
+    #[default]
+    Ocsf,
+    /// `ArcSight` Common Event Format, version 0.
+    Cef,
 }
 
 /// Network transport of a syslog destination.
