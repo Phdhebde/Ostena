@@ -42,6 +42,7 @@ fn main() {
     );
     let options = Options {
         script: Script::Echo,
+        first_picture: true,
         ..Options::default()
     };
     for tcp in listener.incoming() {

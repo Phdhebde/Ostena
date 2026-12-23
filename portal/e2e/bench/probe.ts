@@ -172,6 +172,19 @@ export async function instrument(context: BrowserContext) {
   );
 }
 
+/** `promise`, or an error after 20 seconds instead of a bench that waits. */
+async function answer<T>(promise: Promise<T>, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer: ${what}`)), 20_000);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function keystroke(page: Page, path: Path): Promise<Sample> {
   // A desktop starts both paths from a page at rest: Chromium holds the
   // messages that follow a key until the picture it still has to draw, so
@@ -187,7 +200,10 @@ async function keystroke(page: Page, path: Path): Promise<Sample> {
     w.__sample = w.__bench.next();
   }, path);
   await page.keyboard.press("x");
-  return page.evaluate(() => (window as unknown as BenchWindow).__sample ?? Promise.reject(new Error("not armed")));
+  return answer(
+    page.evaluate(() => (window as unknown as BenchWindow).__sample ?? Promise.reject(new Error("not armed"))),
+    `key, ${path}`,
+  );
 }
 
 /** One repetition, as the other benches write it (tests/bench/paired.rs):
@@ -211,7 +227,10 @@ export async function open(page: Page, resource: string, kind: Kind): Promise<nu
   }, kind);
   await enter(page, resource);
   await sessionOpen(page);
-  return page.evaluate(() => (window as unknown as BenchWindow).__opening ?? Promise.reject(new Error("not armed")));
+  return answer(
+    page.evaluate(() => (window as unknown as BenchWindow).__opening ?? Promise.reject(new Error("not armed"))),
+    `first output of ${resource}`,
+  );
 }
 
 /** The terminal echoes each byte: one in, one out, no line editing. */

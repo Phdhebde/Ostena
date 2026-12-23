@@ -151,6 +151,9 @@ pub struct Options {
     /// The clipboard script waits for a text of the client to paste before
     /// it logs off.
     pub clipboard_paste: bool,
+    /// The echo script draws the whole desktop before the first key, as a
+    /// real target does: a decoder shows nothing before a key picture.
+    pub first_picture: bool,
 }
 
 impl Default for Options {
@@ -160,6 +163,7 @@ impl Default for Options {
             script: Script::Logoff,
             restricted_admin: false,
             clipboard_paste: false,
+            first_picture: false,
         }
     }
 }
@@ -733,7 +737,7 @@ fn serve(
             let drdynvc = ostena_rdp::channels::StaticChannels::from_set(&result.static_channels)
                 .id_of(DRDYNVC)
                 .ok_or("drdynvc non joint")?;
-            return echo(stream, seen, user, drdynvc);
+            return echo(stream, seen, user, drdynvc, options.first_picture);
         }
         Script::Clipboard => {
             let cliprdr = ostena_rdp::channels::StaticChannels::from_set(&result.static_channels)
@@ -1004,7 +1008,13 @@ fn graphics(stream: &mut Stream, seen: &mut Seen, user: u16, drdynvc: u16) -> Re
 }
 
 /// The echo script ([`Script::Echo`]).
-fn echo(stream: &mut Stream, seen: &mut Seen, user: u16, drdynvc: u16) -> Result<(), String> {
+fn echo(
+    stream: &mut Stream,
+    seen: &mut Seen,
+    user: u16,
+    drdynvc: u16,
+    first_picture: bool,
+) -> Result<(), String> {
     use ironrdp_egfx::pdu::{
         Avc420Region, Codec1Type, GfxPdu, PixelFormat, WireToSurface1Pdu,
         encode_avc420_bitmap_stream,
@@ -1019,6 +1029,23 @@ fn echo(stream: &mut Stream, seen: &mut Seen, user: u16, drdynvc: u16) -> Result
     let mut encoder = ostena_rdp::testing::h264::Encoder::new(u32::from(width), u32::from(height));
     let row: Vec<(u32, u32)> = (0..u32::from(width) / 16).map(|x| (x, 10)).collect();
     let mut id = 0u32;
+    let avc420_picture = |h264: &[u8]| {
+        GfxPdu::WireToSurface1(WireToSurface1Pdu {
+            surface_id: 1,
+            codec_id: Codec1Type::Avc420,
+            pixel_format: PixelFormat::XRgb,
+            destination_rectangle: rect(0, 0, width, height),
+            bitmap_data: encode_avc420_bitmap_stream(
+                &[Avc420Region::full_frame(width, height, 22)],
+                h264,
+            ),
+        })
+    };
+    if first_picture && avc420 {
+        id += 1;
+        let h264 = encoder.idr(&|_: u32, _: u32| (48, 128, 128));
+        gfx_send(stream, to, &[start(id), avc420_picture(&h264), end(id)])?;
+    }
     loop {
         // The client leaves: the end of the script.
         let Ok(frame) = stream.read_frame() else {
@@ -1054,17 +1081,7 @@ fn echo(stream: &mut Stream, seen: &mut Seen, user: u16, drdynvc: u16) -> Result
                 &|x: u32, y: u32| ((x ^ y).to_le_bytes()[0] | 1, 128, 128),
                 blocks,
             );
-            let picture = GfxPdu::WireToSurface1(WireToSurface1Pdu {
-                surface_id: 1,
-                codec_id: Codec1Type::Avc420,
-                pixel_format: PixelFormat::XRgb,
-                destination_rectangle: rect(0, 0, width, height),
-                bitmap_data: encode_avc420_bitmap_stream(
-                    &[Avc420Region::full_frame(width, height, 22)],
-                    &h264,
-                ),
-            });
-            gfx_send(stream, to, &[start(id), picture, end(id)])?;
+            gfx_send(stream, to, &[start(id), avc420_picture(&h264), end(id)])?;
         }
     }
 }
