@@ -878,6 +878,7 @@ impl WebSettings {
                 path,
                 username_field,
                 password_field,
+                hidden_fields: _,
             } => {
                 ostena_webproxy::auth::check_form(path, username_field, password_field)
                     .map_err(|e| invalid(format!("authentification web : {e}")))?;
@@ -1050,7 +1051,7 @@ fn settings_fields(
             )
             .text(field::WEB_PATHS, truncate(&web.paths.join(" ")))
             .u64(field::WEB_TLS12, u64::from(web.tls12))
-            .text(field::WEB_AUTH, web.auth.kind());
+            .text(field::WEB_AUTH, web.auth.audit_name());
     }
     if let Some(vnc) = vnc {
         event = vnc.fields(event);
@@ -1555,6 +1556,7 @@ mod tests {
             path: "/login".into(),
             username_field: "user".into(),
             password_field: "pass".into(),
+            hidden_fields: true,
         };
         let settings = WebSettings::of(&web(form.clone())).unwrap();
         let (kind, params) = (settings.auth.kind(), settings.auth.params());
@@ -1572,11 +1574,13 @@ mod tests {
                 path: "//evil/login".into(),
                 username_field: "user".into(),
                 password_field: "pass".into(),
+                hidden_fields: true,
             },
             WebAuth::Form {
                 path: "/login".into(),
                 username_field: "same".into(),
                 password_field: "same".into(),
+                hidden_fields: false,
             },
         ] {
             assert!(WebSettings::of(&web(bad.clone())).is_err(), "{bad:?}");

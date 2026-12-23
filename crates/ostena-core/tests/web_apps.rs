@@ -377,6 +377,7 @@ fn web_application_end_to_end() {
                 path: "/ui/login".into(),
                 username_field: "user".into(),
                 password_field: "password".into(),
+                hidden_fields: true,
             },
         })
         .unwrap();
