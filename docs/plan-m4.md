@@ -117,7 +117,7 @@ S'y ajoutent une machine pour le coffre, un second nœud core, un témoin (ADR-0
 
 ## Repris de M3 hors découpage
 
-`ssh -tt` sans variable `TERM` est refusé (`SSH-E017`) : à corriger dans la première PR qui touche `ostena-ssh`. Les exigences encore partielles de M3 sont listées dans son [dossier](demo-m3.md) ; la PR 25 repart de cette liste.
+`ssh -tt` sans variable `TERM`, refusé en M3 (`SSH-E017`), est accepté : le type de terminal vide est relayé tel quel et enregistré comme `dumb`. Les exigences encore partielles de M3 sont listées dans son [dossier](demo-m3.md) ; la PR 25 repart de cette liste.
 
 ## Reporté après M4
 

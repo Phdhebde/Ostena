@@ -328,6 +328,17 @@ impl Native {
         extra: &[&str],
         command: &[&str],
     ) -> Output {
+        self.run_with(user, certificate, extra, command, |_| {})
+    }
+
+    fn run_with(
+        &self,
+        user: &str,
+        certificate: Option<&std::path::Path>,
+        extra: &[&str],
+        command: &[&str],
+        prepare: impl FnOnce(&mut Command),
+    ) -> Output {
         let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
         let mut cmd = Command::new(&self.ssh);
         cmd.args([
@@ -362,9 +373,9 @@ impl Native {
         cmd.args(extra)
             .args(["-p", &self.agent.addr.port().to_string()])
             .arg(format!("{user}@127.0.0.1"))
-            .args(command)
-            .output()
-            .unwrap()
+            .args(command);
+        prepare(&mut cmd);
+        cmd.output().unwrap()
     }
 
     fn codes(&self, name: &str) -> Vec<String> {
@@ -1103,6 +1114,37 @@ fn a_transcript_lost_before_the_start_is_logged_as_lost() {
     let lost = wait_event(n.agent.addr, "ssh.transcript_lost");
     assert_eq!(lost[0].code, "SSH-E021");
     assert_eq!(wait_closed(&n, 1)[0].reason, "transcript perdu");
+    assert!(events_on(n.agent.addr, "ssh.channel_refused").is_empty());
+}
+
+/// `ssh -tt` without `TERM` in its environment: the terminal is requested
+/// with an empty type, relayed as it is and recorded as `dumb`.
+#[test]
+fn a_terminal_without_a_type_is_relayed() {
+    let runtime = runtime();
+    let Some(n) = native(&runtime, "native-no-term", ServerSettings::default()) else {
+        return;
+    };
+    let certificate = n.certify(|_| {});
+    let out = n.run_with(
+        "root@srv-lab01",
+        Some(&certificate),
+        &["-tt"],
+        &["hello"],
+        |cmd| {
+            cmd.env_remove("TERM");
+        },
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let closed = wait_closed(&n, 1);
+    let frames = n.agent.authorizer.transcript(&closed[0].session_id);
+    assert!(
+        frames.iter().any(|f| matches!(
+            &f.event,
+            ostena_recorder::Event::Start { term, cols, .. } if term == "dumb" && *cols > 0
+        )),
+        "{frames:?}"
+    );
     assert!(events_on(n.agent.addr, "ssh.channel_refused").is_empty());
 }
 
