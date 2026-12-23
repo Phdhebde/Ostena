@@ -11,13 +11,14 @@
 //
 // Order is kept: while an H.264 picture is being decoded, the PDUs after
 // it wait, so that a copy or a cache entry reads the picture, which is
-// written back into its surface once drawn.
+// written back into its surface once drawn. Only the part of the picture
+// that the target says changed is converted and drawn (docs/bancs.md).
 //
 // The protocol core (ostena-web-client) stays the only parser of the
 // frames; this module reads the EGFX PDUs it hands over, bounded by their
 // own lengths.
 
-import { FrameAcks } from "./frames";
+import { FrameAcks } from "./frames.ts";
 
 /** What the viewer needs from the protocol core. */
 export interface GraphicsLink {
@@ -79,12 +80,59 @@ export async function decoderCapabilities(width: number, height: number): Promis
   return support.supported === true ? AVC420 | TILES : TILES;
 }
 
-interface Pending {
-  surface: number;
+export interface Area {
   x: number;
   y: number;
   width: number;
   height: number;
+}
+
+/** The part of an AVC420 picture to draw, from the rectangles of its
+ *  metablock (RFX_AVC420_METABLOCK): their bounds, on even pixels (4:2:0),
+ *  within the picture of `width` × `height`. */
+export function changedArea(metablock: DataView, regions: number, width: number, height: number): Area {
+  let [left, top, right, bottom] = [width, height, 0, 0];
+  for (let i = 0; i < regions; i += 1) {
+    const at = 4 + i * 8;
+    left = Math.min(left, metablock.getUint16(at, true));
+    top = Math.min(top, metablock.getUint16(at + 2, true));
+    right = Math.max(right, metablock.getUint16(at + 4, true));
+    bottom = Math.max(bottom, metablock.getUint16(at + 6, true));
+  }
+  left &= ~1;
+  top &= ~1;
+  right = Math.min(width, right + (right & 1));
+  bottom = Math.min(height, bottom + (bottom & 1));
+  return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+}
+
+/** The RGBA pixels of a part of a decoded picture, `undefined` where the
+ *  browser does not convert them. Several times faster than drawing the
+ *  picture and reading it back. */
+async function pixelsOf(frame: VideoFrame, rect: Area): Promise<Uint8ClampedArray<ArrayBuffer> | undefined> {
+  const options: VideoFrameCopyToOptions = { rect, format: "RGBA" };
+  const size = rect.width * rect.height * 4;
+  try {
+    // A browser that ignores `format` answers with the size of its own.
+    if (frame.allocationSize(options) !== size) {
+      return undefined;
+    }
+    const pixels = new Uint8ClampedArray(size);
+    await frame.copyTo(pixels, options);
+    return pixels;
+  } catch {
+    return undefined;
+  }
+}
+
+/** An H.264 picture given to the decoder. */
+interface Pending {
+  surface: number;
+  /** Where the picture goes in its surface. */
+  x: number;
+  y: number;
+  /** What to draw of it. */
+  area: Area;
 }
 
 /** A step that waits for the H.264 pictures before it. */
@@ -92,8 +140,14 @@ type Step = { pdu: Uint8Array } | { end: number; pdu: Uint8Array };
 
 export class RdpViewer {
   private readonly ctx: CanvasRenderingContext2D;
+  private readonly link: GraphicsLink;
+  private readonly bitmaps: BitmapScreen;
+  private readonly surfaces: EgfxSurfaces;
   private decoder: VideoDecoder | undefined;
   private readonly pending: Pending[] = [];
+  /** The pictures are drawn one after the other, in their order. */
+  private drawing: Promise<void> = Promise.resolve();
+  private closed = false;
   private waiting: Step[] = [];
   private frameId = 0;
   private readonly acks = new FrameAcks();
@@ -101,12 +155,10 @@ export class RdpViewer {
   readonly latencies: number[] = [];
   private endedAt = new Map<number, number>();
 
-  constructor(
-    private readonly canvas: HTMLCanvasElement,
-    private readonly link: GraphicsLink,
-    private readonly bitmaps: BitmapScreen,
-    private readonly surfaces: EgfxSurfaces,
-  ) {
+  constructor(canvas: HTMLCanvasElement, link: GraphicsLink, bitmaps: BitmapScreen, surfaces: EgfxSurfaces) {
+    this.link = link;
+    this.bitmaps = bitmaps;
+    this.surfaces = surfaces;
     const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
     if (ctx === null) {
       throw new Error("canvas 2D indisponible");
@@ -117,7 +169,9 @@ export class RdpViewer {
   private videoDecoder(): VideoDecoder {
     if (this.decoder === undefined) {
       this.decoder = new VideoDecoder({
-        output: (frame) => this.draw(frame),
+        output: (frame) => {
+          this.drawing = this.drawing.then(() => this.draw(frame)).catch(reportError);
+        },
         error: () => {
           this.decoder = undefined;
         },
@@ -129,19 +183,42 @@ export class RdpViewer {
 
   /** Draws a decoded picture in its rectangle and writes it back into its
    *  surface, then runs what waited for it. */
-  private draw(frame: VideoFrame): void {
-    const at = this.pending.shift();
-    if (at !== undefined) {
-      const [ox, oy] = this.originOf(at.surface);
-      const [x, y] = [ox + at.x, oy + at.y];
-      this.ctx.drawImage(frame, 0, 0, at.width, at.height, x, y, at.width, at.height);
-      if (at.width > 0 && at.height > 0) {
-        const back = this.ctx.getImageData(x, y, at.width, at.height);
-        this.surfaces.blit(at.surface, at.x, at.y, at.width, at.height, new Uint8Array(back.data.buffer));
+  private async draw(frame: VideoFrame): Promise<void> {
+    // Still pending while its pixels are converted: what follows waits.
+    const at = this.pending[0];
+    try {
+      if (at !== undefined && !this.closed) {
+        await this.drawPart(frame, at);
       }
+    } finally {
+      frame.close();
+      this.pending.shift();
     }
-    frame.close();
-    this.resume();
+    if (!this.closed) {
+      this.resume();
+    }
+  }
+
+  /** The changed part, on the canvas and back into its surface. */
+  private async drawPart(frame: VideoFrame, at: Pending): Promise<void> {
+    const { x, y, width, height } = at.area;
+    if (width === 0 || height === 0) {
+      return;
+    }
+    let pixels = await pixelsOf(frame, at.area);
+    // The surfaces are freed once the viewer is closed.
+    if (this.closed) {
+      return;
+    }
+    const [ox, oy] = this.originOf(at.surface);
+    const [left, top] = [ox + at.x + x, oy + at.y + y];
+    if (pixels !== undefined) {
+      this.ctx.putImageData(new ImageData(pixels, width, height), left, top);
+    } else {
+      this.ctx.drawImage(frame, x, y, width, height, left, top, width, height);
+      pixels = this.ctx.getImageData(left, top, width, height).data;
+    }
+    this.surfaces.blit(at.surface, at.x + x, at.y + y, width, height, new Uint8Array(pixels.buffer));
   }
 
   private originOf(surface: number): [number, number] {
@@ -272,12 +349,17 @@ export class RdpViewer {
       stream.byteOffset + 4 + regions * 10,
       length - 4 - regions * 10,
     );
+    const [width, height] = [Math.max(0, right - left), Math.max(0, bottom - top)];
     this.pending.push({
       surface,
       x: left,
       y: top,
-      width: Math.max(0, right - left),
-      height: Math.max(0, bottom - top),
+      // The rectangles are those of the surface: the same as those of the
+      // picture when it starts with it. Elsewhere, the whole picture.
+      area:
+        left === 0 && top === 0
+          ? changedArea(stream, regions, width, height)
+          : { x: 0, y: 0, width, height },
     });
     this.videoDecoder().decode(
       new EncodedVideoChunk({
@@ -294,6 +376,7 @@ export class RdpViewer {
   }
 
   close(): void {
+    this.closed = true;
     this.decoder?.close();
     this.decoder = undefined;
   }
