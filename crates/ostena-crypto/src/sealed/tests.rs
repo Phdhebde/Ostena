@@ -127,3 +127,51 @@ fn secret_is_256_bits_and_shares_56_characters() {
     assert_eq!(SECRET_LEN * 8, 256);
     assert_eq!(SHARE_CHARS, 56);
 }
+
+/// The unseal secret of the vault: three shares of five, whichever, and
+/// never two; a share of the root is not one of the vault, nor the reverse.
+#[test]
+fn the_vault_sharing_has_its_own_threshold_and_domain() {
+    let sharing = Sharing::vault(5, 3).unwrap();
+    let (root, shares) = RootSecret::generate_shared(sharing).unwrap();
+    assert_eq!(shares.len(), 5);
+    let again = |i: usize| sharing.parse(&secret(&shares[i].to_text())).unwrap();
+    for a in 0..5 {
+        for b in 0..5 {
+            for c in 0..5 {
+                let set = [again(a), again(b), again(c)];
+                let combined = RootSecret::combine_shared(sharing, &set);
+                if a == b || b == c || a == c {
+                    assert_eq!(combined.err(), Some(SealError::NotEnoughShares));
+                } else {
+                    assert_eq!(plain(combined.unwrap().bytes()), plain(root.bytes()));
+                }
+            }
+        }
+    }
+    let two = [again(0), again(1)];
+    assert_eq!(
+        RootSecret::combine_shared(sharing, &two).err(),
+        Some(SealError::NotEnoughShares)
+    );
+    // Two shares taken for a 2-of-5 sharing give another secret.
+    let wrong = RootSecret::combine_shared(Sharing::vault(5, 2).unwrap(), &two).unwrap();
+    assert_ne!(plain(wrong.bytes()), plain(root.bytes()));
+
+    let (_, of_root) = RootSecret::generate().unwrap();
+    assert!(sharing.parse(&secret(&of_root[0].to_text())).is_err());
+    assert!(Share::parse(&secret(&shares[0].to_text())).is_err());
+    for (shares, threshold) in [(5, 1), (2, 3), (17, 3), (0, 0)] {
+        assert!(Sharing::vault(shares, threshold).is_none());
+    }
+}
+
+/// The root keeps its format: the checksum domain of its shares is the
+/// one of the ceremonies already held.
+#[test]
+fn shares_of_the_root_keep_their_format() {
+    let body: Vec<u8> = std::iter::once(1).chain(0..32).collect();
+    let sum = crc16(b"ostena-root-share-v1".iter().chain(&body)).to_be_bytes();
+    let share = Share(SecretBytes::from([&body[..], &sum].concat()));
+    assert_eq!(Share::parse(&secret(&share.to_text())).unwrap().id(), 1);
+}

@@ -11,6 +11,11 @@
 //! can open it. A share is written as 56 base32 characters (id, value, and
 //! a CRC-16 that catches every mistyped character).
 //!
+//! The same sharing, with another threshold and its own checksum domain
+//! ([`Sharing`]), splits the unseal secret of the vault (ADR-0038): a share
+//! of the root is not taken for a share of the vault. What that secret
+//! opens is in [`crate::vault`]; the sealed format below is the root's only.
+//!
 //! Sealed format: `OSTSEAL2` ‖ iterations (u32, big-endian) ‖ salt (16) ‖
 //! nonce (12) ‖ AES-256-GCM(key, nonce, aad = the 40 header bytes, PKCS#8),
 //! where key = PBKDF2-HMAC-SHA256(root secret, salt, iterations). The
@@ -47,8 +52,55 @@ const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const SHARE_BYTES: usize = 1 + SECRET_LEN + 2;
 /// Characters of a share in base32 (280 bits, no padding).
 pub const SHARE_CHARS: usize = (SHARE_BYTES * 8).div_ceil(5);
-/// Domain separation of the share checksum.
-const SHARE_DOMAIN: &[u8] = b"ostena-root-share-v1";
+/// Most shares of a [`Sharing`].
+pub const MAX_SHARES: usize = 16;
+
+/// How a secret is split: `threshold` of `shares` rebuild it. The checksum
+/// domain tells the shares of one use from those of another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sharing {
+    shares: usize,
+    threshold: usize,
+    domain: &'static [u8],
+}
+
+impl Sharing {
+    /// The offline root (ADR-0008): fixed.
+    const ROOT: Self = Self {
+        shares: SHARES,
+        threshold: THRESHOLD,
+        domain: b"ostena-root-share-v1",
+    };
+
+    /// The unseal secret of the vault (ADR-0038): `threshold` of `shares`,
+    /// from 2 of 2 to [`MAX_SHARES`]. `None` out of these bounds.
+    pub fn vault(shares: usize, threshold: usize) -> Option<Self> {
+        (threshold >= 2 && threshold <= shares && shares <= MAX_SHARES).then_some(Self {
+            shares,
+            threshold,
+            domain: b"ostena-vault-share-v1",
+        })
+    }
+
+    /// Shares made.
+    pub fn shares(self) -> usize {
+        self.shares
+    }
+
+    /// Shares needed.
+    pub fn threshold(self) -> usize {
+        self.threshold
+    }
+
+    /// Parses a share of this use typed back (see [`Share::parse`]).
+    ///
+    /// # Errors
+    ///
+    /// [`SealError::Share`], also for a share of another use.
+    pub fn parse(self, text: &SecretBytes) -> Result<Share, SealError> {
+        Share::parse_in(self.domain, text)
+    }
+}
 
 /// Sealing errors, coarse on purpose: a wrong secret and a damaged file are
 /// not told apart.
@@ -118,8 +170,8 @@ impl Drop for DrawnRandomness {
 /// detects every error burst of at most 16 bits, so every mistyped
 /// character (5 bits). An integrity check against typos, not a MAC: a
 /// forged share only yields a secret that does not open the seal.
-fn checksum(id_and_value: &[u8]) -> [u8; 2] {
-    crc16(SHARE_DOMAIN.iter().chain(id_and_value)).to_be_bytes()
+fn checksum(domain: &[u8], id_and_value: &[u8]) -> [u8; 2] {
+    crc16(domain.iter().chain(id_and_value)).to_be_bytes()
 }
 
 fn crc16<'a>(bytes: impl Iterator<Item = &'a u8>) -> u16 {
@@ -168,7 +220,7 @@ impl Share {
             .join("-")
     }
 
-    /// Parses a share typed back: spaces and dashes are ignored, case too,
+    /// Parses a share of the root typed back: spaces and dashes are ignored, case too,
     /// and the Crockford substitutions (O→0, I/L→1) are applied. The
     /// checksum must match.
     ///
@@ -176,6 +228,10 @@ impl Share {
     ///
     /// [`SealError::Share`].
     pub fn parse(text: &SecretBytes) -> Result<Self, SealError> {
+        Self::parse_in(Sharing::ROOT.domain, text)
+    }
+
+    fn parse_in(domain: &[u8], text: &SecretBytes) -> Result<Self, SealError> {
         // SECRET-EXPOSURE: the typed share is decoded into a new secret.
         #[expect(clippy::disallowed_methods)]
         let typed = text.expose_secret();
@@ -209,14 +265,14 @@ impl Share {
             return Err(SealError::Share);
         }
         let (body, sum) = bytes.split_at(SHARE_BYTES - 2);
-        if checksum(body) != sum || body[0] == 0 {
+        if checksum(domain, body) != sum || body[0] == 0 {
             zeroize::Zeroize::zeroize(&mut bytes);
             return Err(SealError::Share);
         }
         Ok(Self(SecretBytes::from(bytes)))
     }
 
-    /// The identifier (1 to 3).
+    /// The identifier (from 1).
     pub fn id(&self) -> u8 {
         // SECRET-EXPOSURE: the identifier is not secret.
         #[expect(clippy::disallowed_methods)]
@@ -237,26 +293,36 @@ impl RootSecret {
     ///
     /// [`SealError::Random`].
     pub fn generate() -> Result<(Self, [Share; SHARES]), SealError> {
+        let (secret, shares) = Self::generate_shared(Sharing::ROOT)?;
+        let shares: [Share; SHARES] = shares.try_into().map_err(|_| SealError::Random)?;
+        Ok((secret, shares))
+    }
+
+    /// Draws a secret and splits it as `sharing` says.
+    ///
+    /// # Errors
+    ///
+    /// [`SealError::Random`].
+    pub fn generate_shared(sharing: Sharing) -> Result<(Self, Vec<Share>), SealError> {
         let secret = crate::rand::array::<SECRET_LEN>().map_err(|_| SealError::Random)?;
         let mut rng = DrawnRandomness {
             bytes: vec![0u8; 4096],
             exhausted: false,
         };
         crate::rand::fill(&mut rng.bytes).map_err(|_| SealError::Random)?;
-        let split = Gf256::split_bytes(THRESHOLD, SHARES, secret, &mut rng);
+        let split = Gf256::split_bytes(sharing.threshold, sharing.shares, secret, &mut rng);
         let secret = SecretBytes::from(secret.to_vec());
         let mut raw = match split {
-            Ok(raw) if !rng.exhausted && raw.len() == SHARES => raw,
+            Ok(raw) if !rng.exhausted && raw.len() == sharing.shares => raw,
             _ => return Err(SealError::Random),
         };
-        let mut shares = Vec::with_capacity(SHARES);
+        let mut shares = Vec::with_capacity(sharing.shares);
         for share in &mut raw {
             let mut bytes = share.clone();
-            bytes.extend_from_slice(&checksum(share));
+            bytes.extend_from_slice(&checksum(sharing.domain, share));
             shares.push(Share(SecretBytes::from(bytes)));
             zeroize::Zeroize::zeroize(share);
         }
-        let shares: [Share; SHARES] = shares.try_into().map_err(|_| SealError::Random)?;
         Ok((Self(secret), shares))
     }
 
@@ -267,10 +333,20 @@ impl RootSecret {
     ///
     /// [`SealError::NotEnoughShares`].
     pub fn combine(shares: &[Share]) -> Result<Self, SealError> {
+        Self::combine_shared(Sharing::ROOT, shares)
+    }
+
+    /// Rebuilds a secret split by [`RootSecret::generate_shared`]. Shares of
+    /// different secrets give another secret, which opens nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`SealError::NotEnoughShares`].
+    pub fn combine_shared(sharing: Sharing, shares: &[Share]) -> Result<Self, SealError> {
         let mut ids: Vec<u8> = shares.iter().map(Share::id).collect();
         ids.sort_unstable();
         ids.dedup();
-        if ids.len() < THRESHOLD || ids.len() != shares.len() {
+        if ids.len() < sharing.threshold || ids.len() != shares.len() {
             return Err(SealError::NotEnoughShares);
         }
         let mut raw: Vec<Vec<u8>> = shares
@@ -290,6 +366,16 @@ impl RootSecret {
             Ok(secret) if secret.len() == SECRET_LEN => Ok(Self(SecretBytes::from(secret))),
             _ => Err(SealError::NotEnoughShares),
         }
+    }
+
+    /// A fixed secret, for the fuzz target and the vectors of the vault.
+    pub(crate) fn from_test_bytes(bytes: Vec<u8>) -> Self {
+        Self(SecretBytes::from(bytes))
+    }
+
+    /// The secret, for the derivations of [`crate::vault`].
+    pub(crate) fn bytes(&self) -> &SecretBytes {
+        &self.0
     }
 
     fn key(&self, salt: &[u8], iterations: u32) -> Result<LessSafeKey, SealError> {
