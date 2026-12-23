@@ -41,3 +41,4 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0035](0035-chiffrement-des-enregistrements.md) | Chiffrement des enregistrements au repos | Accepté |
 | [0037](0037-parcours-du-portail-et-noms-affiches.md) | Parcours du portail et noms affichés | Accepté |
 | [0038](0038-coffre-fort.md) | Coffre-fort séparé | Proposé |
+| [0039](0039-approbations-multiples-et-tickets.md) | Approbations multiples et tickets | Proposé |

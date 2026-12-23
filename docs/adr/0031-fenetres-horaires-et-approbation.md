@@ -4,6 +4,7 @@
   - PR 4a (jalon M3, lot L11) : modèle et évaluation des fenêtres dans `ostena-policy`, base IANA embarquée, migration 17, refus `POL-E007`, échéance de session bornée par la fenêtre, commandes d'administration.
   - PR 4b : coupure par l'agent d'une session en cours à la révocation du droit, avertissement avant la fin, test de bout en bout à horloge injectable (section 6).
   - PR 5 (jalon M3, lot L11) : approbation simple (section 8). PR 5a : migration 19, codes `APR-E001` à `APR-E012`, `[core.approval]`, API REST des demandes et des fenêtres. PR 5b : écrans du portail (« Mes demandes », « Approbations », notification) et test de bout en bout.
+  - Amendement du 2026-12-23 (jalon M4, PR 3) : une ou deux approbations, numéro de ticket, fonctions des bureaux et des applications web dans une demande (section 8, [ADR-0039](0039-approbations-multiples-et-tickets.md)), migration 34.
 - **Date** : 2026-12-07
 - **Complète** : ADR-0022 (PDP compilé, section « Hors du périmètre v0 »), ADR-0004 (grants), ADR-0018 (gestionnaire de sessions)
 
@@ -116,6 +117,12 @@ Décisions du mainteneur du projet (2026-12-07) : l'approbateur tient le rôle `
 - **Notification** dans le portail, sans courriel (le modèle de données n'en a pas) : le portail sonde en arrière-plan (`x-ostena-background: 1`, sans prolonger la session) les demandes de l'utilisateur, et pour un approbateur les demandes en attente, toutes les 30 s ; un badge et un message annoncent une décision ou une demande nouvelle.
 
 **Amendement du 2026-12-23, taille maximale par fichier.** Une approbation ne lève pas la limite de la règle qu'elle prolonge : si le point de décision retenait, au début demandé, une règle hors de sa fenêtre qui limite la taille des fichiers, la règle créée porte la même limite. Une demande faite sans aucune règle donne une règle sans limite. Quand plusieurs règles sont hors fenêtre, seule compte celle que la décision nomme. Le portail ne montre pas la limite au demandeur ni à l'approbateur.
+
+**Amendement du 2026-12-23, approbations multiples et tickets** ([ADR-0039](0039-approbations-multiples-et-tickets.md)). La section ci-dessus décrit toujours le comportement par défaut : une approbation, sans ticket. S'y ajoutent :
+
+- une **exigence** de deux approbations par des personnes différentes, d'un numéro de ticket, ou des deux, posée par un administrateur pour tout, une ressource ou un groupe de comptes ; la règle naît à la dernière approbation, un seul refus termine la demande ;
+- les **fonctions** du bureau (presse-papiers dans chaque sens, lecteurs du poste) et des applications web, vérifiées selon le protocole : la liste des quatre fonctions SSH ne vaut plus que pour SSH ;
+- les codes `APR-E013` à `APR-E016`, décrits dans l'ADR-0039.
 
 ### Codes
 
