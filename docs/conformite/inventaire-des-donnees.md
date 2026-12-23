@@ -58,7 +58,7 @@ Répertoire `core.ssh.transcripts_dir` (par exemple `/var/lib/ostena/transcripts
 
 | Protocole | Fichier, format | Contenu | Ce qui n'est **pas** enregistré |
 |---|---|---|---|
-| SSH | asciicast v2 ([ADR-0016](../adr/0016-transcripts-des-sessions.md)) | ce que le terminal affiche, avec l'instant ; en-tête : taille, instant, `command` d'un `exec` (en clair dans le fichier), titre `ostena <session>`, `TERM` ; pour un transfert (`sftp`, `scp`, `rsync`), le texte de la commande et les noms de fichiers ([ADR-0010](../adr/0010-acces-ssh-natif.md)) | les frappes ; le contenu des fichiers transférés |
+| SSH | asciicast v2 ([ADR-0016](../adr/0016-transcripts-des-sessions.md)) | ce que le terminal affiche, avec l'instant ; en-tête : taille, instant, `command` d'un `exec` (en clair dans le fichier), titre `ostena <session>`, `TERM` ; pour un transfert (`sftp`, `scp`, `rsync`), le texte de la commande, les noms de fichiers, leur taille et leur empreinte SHA-256 (sauf `rsync`) ([ADR-0010](../adr/0010-acces-ssh-natif.md)) | les frappes ; le contenu des fichiers transférés |
 | RDP | Matroska H.264 ([ADR-0023](../adr/0023-enregistrement-des-sessions-rdp.md)) | l'image de l'écran | clavier, souris, tactile, ni même leurs instants ; presse-papiers et lecteurs redirigés |
 | VNC | Matroska H.264, profil VNC ([ADR-0029](../adr/0029-acces-vnc.md), § 10) | l'image de l'écran, 5 images par seconde au plus | clavier, souris |
 | Applications web | journal `web-jsonl-v1` ([format](../formats/web-jsonl-v1.md)) | par requête : instant, origine, méthode, **chemin** (sans requête ni fragment), statut, volumes, durée, code de refus | corps, valeurs d'en-tête, cookies, contenu du formulaire de connexion |

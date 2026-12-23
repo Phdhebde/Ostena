@@ -167,7 +167,7 @@ ssh 'CORP\adm@win-lab01'@bastion.exemple.local   # compte avec un caractère sp�
 
 `ostena config ssh` écrit des alias pour les accès que vous détenez : `ssh srv-lab01`, ou `ssh postgres.db01` quand la ressource a plusieurs comptes. Relancez-la quand vos droits changent.
 
-Les transferts (`scp`, `sftp`), les redirections de ports (`-L`, `-R`), d'agent (`-A`) et X11 (`-X`) ne passent que si votre droit porte la fonction correspondante. Sinon, la demande est refusée et la session continue.
+Les transferts (`scp`, `sftp`), les redirections de ports (`-L`, `-R`), d'agent (`-A`) et X11 (`-X`) ne passent que si votre droit porte la fonction correspondante. Sinon, la demande est refusée et la session continue. Chaque fichier transféré par `sftp` ou `scp` est noté dans l'enregistrement de la session : nom, taille et empreinte SHA-256, jamais son contenu. Avec `rsync`, seule la commande est notée.
 
 `ostena logout` révoque la session sur le bastion, ce qui coupe les sessions SSH qui en dépendent, puis efface la clé et le certificat du poste.
 
