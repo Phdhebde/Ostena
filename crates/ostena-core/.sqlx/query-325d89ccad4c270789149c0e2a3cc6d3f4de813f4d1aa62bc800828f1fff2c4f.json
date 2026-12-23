@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT q.requester_id::text AS \"requester!\", q.account_id::text AS \"account!\",\n                      q.protocol, q.functions, q.starts_at, q.duration_secs, q.state,\n                      q.expires_at, u.state = 'active' AS \"active!\"\n               FROM access_request q JOIN app_user u ON u.id = q.requester_id\n               WHERE q.id = $1::text::uuid FOR UPDATE OF q",
+  "query": "SELECT q.requester_id::text AS \"requester!\", q.account_id::text AS \"account!\",\n                      q.protocol, q.functions, q.starts_at, q.duration_secs, q.state,\n                      q.expires_at, q.approvals_required, q.ticket,\n                      u.state = 'active' AS \"active!\"\n               FROM access_request q JOIN app_user u ON u.id = q.requester_id\n               WHERE q.id = $1::text::uuid FOR UPDATE OF q",
   "describe": {
     "columns": [
       {
@@ -83,6 +83,28 @@
       },
       {
         "ordinal": 8,
+        "name": "approvals_required",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "approvals_required"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "ticket",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "ticket"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
         "name": "active!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -102,8 +124,10 @@
       false,
       false,
       false,
+      false,
+      true,
       null
     ]
   },
-  "hash": "28a8199e87c49327e56cee6f9860831ccb9ba15f96fade305d587c8bd8fa3963"
+  "hash": "325d89ccad4c270789149c0e2a3cc6d3f4de813f4d1aa62bc800828f1fff2c4f"
 }

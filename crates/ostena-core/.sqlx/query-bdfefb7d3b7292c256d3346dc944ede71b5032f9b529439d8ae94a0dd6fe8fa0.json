@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO access_request_approval (request_id, requester_id, approver_id,\n                                                  approved_at, reason)\n             VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4, $5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bdfefb7d3b7292c256d3346dc944ede71b5032f9b529439d8ae94a0dd6fe8fa0"
+}

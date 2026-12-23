@@ -2,7 +2,9 @@
   // The pending access requests, for the role policy (ADR-0031, § 8): never
   // the user's own, one at a time. An approval grants (a temporary rule):
   // it asks for an authentication of less than five minutes (Reauth), then
-  // is retried once. A denial carries a reason. An approval never lifts a
+  // is retried once. Some requests need two approvals by different people
+  // (ADR-0039): the first one leaves the request to the others, and this
+  // page no longer lists it. A denial carries a reason. An approval never lifts a
   // denial of the policy (POL-E002): the core checks it again.
   import { onMount, tick } from "svelte";
   import { REASON_MAX, REASON_MIN, approvals, approveRequest, denyRequest, needsFreshAuthentication } from "./api";
@@ -13,6 +15,7 @@
   import { keepTitle } from "./focus";
   import { around, formatDuration, formatWhen, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
+  import { askedOf, progressOf } from "./requests";
   import { nameOf, techOf } from "./targets";
 
   interface Props {
@@ -30,7 +33,7 @@
   let done = $state("");
   let comment = $state("");
   // The approval waiting for a recent authentication.
-  let pending = $state<(() => Promise<void>) | null>(null);
+  let pending = $state<{ action: () => Promise<void>; message: Key } | null>(null);
   let r = $derived(requests?.find((x) => x.id === current) ?? requests?.[0] ?? null);
   let sentence = $derived(
     r === null
@@ -86,7 +89,7 @@
       document.getElementById("titre-approvals")?.focus();
     } catch (e) {
       if (needsFreshAuthentication(e)) {
-        pending = action;
+        pending = { action, message };
         return;
       }
       error = onFailure(e);
@@ -95,9 +98,13 @@
     }
   }
 
-  function approve(id: string) {
+  function approve(r: AccessRequestItem) {
     const reason = comment.trim();
-    void run(() => approveRequest(id, reason === "" ? null : reason), "approvals.approved");
+    const last = r.approvals.length + 1 >= r.approvals_required;
+    void run(
+      () => approveRequest(r.id, reason === "" ? null : reason),
+      last ? "approvals.approved" : "approvals.added",
+    );
   }
 
   function deny(id: string) {
@@ -111,10 +118,10 @@
   }
 
   async function confirmed() {
-    const action = pending;
+    const waiting = pending;
     pending = null;
-    if (action !== null) {
-      await run(action, "approvals.approved");
+    if (waiting !== null) {
+      await run(waiting.action, waiting.message);
     }
   }
 
@@ -154,6 +161,18 @@
   {/if}
   <h1 id="titre-approvals" tabindex="-1">{sentence[0]}<span class="accent">{nameOf(r)}</span>{sentence[1]}</h1>
   <p class="lead reason">« {r.reason} »</p>
+  {#if askedOf(r).length > 0}
+    <p>{t("requests.with", { list: askedOf(r).join(", ") })}</p>
+  {/if}
+  {#if r.ticket !== undefined}
+    <p>{t("requests.ticketOf")} <span class="mono">{r.ticket}</span></p>
+  {/if}
+  {#if progressOf(r) !== null}
+    <p id="approvals-progress">{progressOf(r)}</p>
+  {/if}
+  {#each r.approvals.filter((a) => a.reason !== null) as a (a.approver)}
+    <p class="reason">{t("requests.by", { name: a.approver })} « {a.reason} »</p>
+  {/each}
   <p class="muted">
     {t("requests.through")} <span class="mono">{techOf(r)}</span>, {t(`protocol.${r.protocol}` as Key)}.
     {t(`basis.${r.basis}` as Key)}
@@ -182,7 +201,7 @@
       class="tall"
       disabled={busy}
       aria-label={t("approvals.approveLabel", { target: nameOf(r), name: r.requester })}
-      onclick={() => approve(r.id)}>{t("approvals.approve")}</button
+      onclick={() => approve(r)}>{t("approvals.approve")}</button
     >
     <button
       type="button"

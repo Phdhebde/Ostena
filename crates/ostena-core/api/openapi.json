@@ -1696,7 +1696,7 @@
       "get": {
         "operationId": "listAccessRequests",
         "summary": "Les demandes d'accès de l'utilisateur, les plus récentes d'abord (ADR-0031).",
-        "description": "100 au plus. Le portail la sonde en arrière-plan (en-tête x-ostena-background: 1) pour annoncer les décisions.",
+        "description": "100 au plus. Le portail la sonde en arrière-plan (en-tête x-ostena-background: 1) pour annoncer les décisions. Porte aussi les formats de numéro de ticket admis (ADR-0039), pour le formulaire.",
         "responses": {
           "200": {
             "description": "Les demandes.",
@@ -1716,7 +1716,7 @@
       "post": {
         "operationId": "createAccessRequest",
         "summary": "Demande un accès hors fenêtre ou hors droit.",
-        "description": "Admise si le point de décision refuserait au début demandé hors fenêtre (POL-E007) ou faute de règle (POL-E001) ; jamais contre une interdiction (POL-E002 : APR-E003). La demande expire après core.approval.request_ttl_secs (1 h par défaut) si personne ne décide. Événement `access_request.created` (motif : longueur et HMAC).",
+        "description": "Admise si le point de décision refuserait au début demandé hors fenêtre (POL-E007) ou faute de règle (POL-E001) ; jamais contre une interdiction (POL-E002 : APR-E003). Les fonctions sont vérifiées contre le protocole. Le nombre d'approbations exigé (une ou deux) est fixé ici, à la valeur la plus stricte qui s'applique au compte ; un numéro de ticket peut être exigé (APR-E013) et suit un des formats configurés (APR-E014) ; ADR-0039. La demande expire après core.approval.request_ttl_secs (1 h par défaut) si personne ne décide. Événement `access_request.created` (motif et ticket : longueur et HMAC).",
         "requestBody": {
           "required": true,
           "content": {
@@ -1804,7 +1804,7 @@
       "get": {
         "operationId": "listApprovals",
         "summary": "Les demandes en attente des autres utilisateurs, à décider.",
-        "description": "Jamais celles de l'appelant. 100 au plus, les plus récentes d'abord. Le portail la sonde en arrière-plan pour la notification des approbateurs.",
+        "description": "Jamais celles de l'appelant, ni celles qu'il a déjà approuvées. 100 au plus, les plus récentes d'abord. Le portail la sonde en arrière-plan pour la notification des approbateurs.",
         "x-ostena-role": "policy",
         "responses": {
           "200": {
@@ -1829,8 +1829,8 @@
     "/api/v1/approvals/{id}/approve": {
       "post": {
         "operationId": "approveAccessRequest",
-        "summary": "Approuve une demande : une règle d'autorisation pour sa plage.",
-        "description": "Par un second compte qui tient le rôle policy, jamais le demandeur (APR-E006, contrainte en base). Crée dans la même transaction une règle d'autorisation utilisateur × compte sur le protocole demandé, valide sur la plage (début demandé ou approbation, durée demandée), liée à la demande ; une interdiction l'emporte toujours (APR-E003 à l'approbation, puis le PDP). Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `access_request.approved` : pas d'enregistrement, pas d'approbation.",
+        "summary": "Approuve une demande ; la dernière approbation exigée crée sa règle.",
+        "description": "Par une personne qui tient le rôle policy, jamais le demandeur (APR-E006, contrainte en base), et une seule fois par personne (APR-E015). Quand deux approbations sont exigées (ADR-0039), la première laisse la demande en attente : événement accordant `access_request.approval_added`. La dernière compte les approbations des personnes encore actives et encore dotées du rôle, relit l'exigence (elle ne peut que monter), puis crée dans la même transaction une règle d'autorisation utilisateur × compte sur le protocole demandé, valide sur la plage (début demandé ou dernière approbation, durée demandée), liée à la demande : événement accordant `access_request.approved`. Une interdiction l'emporte toujours (APR-E003 à l'approbation, puis le PDP). Exige une authentification de moins de 5 minutes (WEB-E007), à chaque approbation. Pas d'enregistrement, pas d'approbation.",
         "x-ostena-role": "policy",
         "x-ostena-fresh-authentication": true,
         "parameters": [
@@ -1856,7 +1856,7 @@
         },
         "responses": {
           "204": {
-            "description": "Approuvée."
+            "description": "Approbation enregistrée ; l'état de la demande dit si elle était la dernière."
           },
           "400": {
             "$ref": "#/components/responses/ApprovalBad"
@@ -1883,7 +1883,7 @@
       "post": {
         "operationId": "denyAccessRequest",
         "summary": "Refuse une demande, avec un motif.",
-        "description": "Par un second compte qui tient le rôle policy, jamais le demandeur. Motif obligatoire (APR-E010). Événement `access_request.denied`.",
+        "description": "Par une personne qui tient le rôle policy, jamais le demandeur. Un seul refus termine la demande, même déjà approuvée une fois, y compris par la même personne. Motif obligatoire (APR-E010). Événement `access_request.denied`.",
         "x-ostena-role": "policy",
         "parameters": [
           {
@@ -2282,7 +2282,7 @@
         }
       },
       "ApprovalConflict": {
-        "description": "APR-E004 : accès déjà autorisé ; APR-E007 : demande déjà décidée, expirée, annulée ou plage passée ; APR-E012 : une demande est déjà en attente pour ce compte et ce protocole.",
+        "description": "APR-E004 : accès déjà autorisé ; APR-E007 : demande déjà décidée, expirée, annulée ou plage passée ; APR-E012 : une demande est déjà en attente pour ce compte et ce protocole ; APR-E015 : déjà approuvée par l'appelant, une autre personne doit approuver.",
         "content": {
           "application/json": {
             "schema": {
@@ -2302,7 +2302,7 @@
         }
       },
       "ApprovalBad": {
-        "description": "WEB-E006 : corps invalide ; APR-E005 : début dans le passé ou à plus de 7 jours ; APR-E010 : refus sans motif.",
+        "description": "WEB-E006 : corps invalide ; APR-E005 : début dans le passé ou à plus de 7 jours ; APR-E010 : refus sans motif ; APR-E013 : numéro de ticket exigé ; APR-E014 : numéro de ticket hors des formats admis.",
         "content": {
           "application/json": {
             "schema": {
@@ -2322,7 +2322,7 @@
         }
       },
       "ApprovalUnavailable": {
-        "description": "APR-E009 : décision d'accès indisponible (POL-E003) ; AUTH-E006 : base indisponible ; CORE-E010 : chaîne d'audit indisponible (pas d'enregistrement, pas d'approbation).",
+        "description": "APR-E009 : décision d'accès indisponible (POL-E003) ; AUTH-E006 : base indisponible ; CORE-E010 : chaîne d'audit indisponible (pas d'enregistrement, pas d'approbation) ; APR-E016 : ticket exigé, mais aucun format configuré.",
         "content": {
           "application/json": {
             "schema": {
@@ -4808,17 +4808,23 @@
           },
           "functions": {
             "type": "array",
-            "maxItems": 4,
+            "maxItems": 6,
             "uniqueItems": true,
             "items": {
               "enum": [
                 "transfer",
                 "port-forwarding",
                 "agent-forwarding",
-                "x11-forwarding"
+                "x11-forwarding",
+                "clipboard-to-target",
+                "clipboard-from-target",
+                "drive-redirection",
+                "upload",
+                "download",
+                "write"
               ]
             },
-            "description": "Fonctions au-delà du terminal et des commandes ; aucune par défaut."
+            "description": "Fonctions au-delà du terminal, des commandes, du bureau et de la lecture d'une application web ; aucune par défaut. Selon le protocole : ssh, transfer, port-forwarding, agent-forwarding, x11-forwarding ; rdp, clipboard-to-target, clipboard-from-target, et drive-redirection avec transfer, upload ou download (l'un ne va pas sans l'autre) ; vnc, clipboard-to-target, clipboard-from-target ; web, upload, download, write."
           },
           "starts_at": {
             "type": "integer",
@@ -4836,6 +4842,9 @@
             "minLength": 10,
             "maxLength": 500,
             "description": "Motif : 10 à 500 caractères sans les blancs aux extrémités, sans caractère de contrôle sauf le saut de ligne."
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/Ticket"
           }
         },
         "examples": [
@@ -4851,16 +4860,30 @@
             "account": "adm",
             "protocol": "rdp",
             "functions": [
+              "clipboard-to-target",
+              "drive-redirection",
               "transfer"
             ],
             "starts_at": 1800000000,
             "duration_secs": 7200,
-            "reason": "Mise à jour planifiée, changement CHG-1234"
+            "reason": "Mise à jour planifiée du serveur de paie",
+            "ticket": "CHG-1234"
           }
         ],
         "x-ostena-optional": [
           "functions",
-          "starts_at"
+          "starts_at",
+          "ticket"
+        ]
+      },
+      "Ticket": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[A-Za-z0-9._:/-]{1,64}$",
+        "description": "Numéro de ticket (ADR-0039).",
+        "examples": [
+          "INC0012345"
         ]
       },
       "RequestBasis": {
@@ -4885,6 +4908,39 @@
           "pending"
         ]
       },
+      "RequestApproval": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "approver",
+          "approved_at",
+          "reason"
+        ],
+        "properties": {
+          "approver": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "approved_at": {
+            "type": "integer",
+            "description": "Secondes Unix."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Mot laissé par l'approbateur."
+          }
+        },
+        "examples": [
+          {
+            "approver": "bob",
+            "approved_at": 1800000060,
+            "reason": null
+          }
+        ],
+        "description": "Une approbation d'une demande (ADR-0039)."
+      },
       "AccessRequestItem": {
         "type": "object",
         "additionalProperties": false,
@@ -4906,10 +4962,13 @@
           "decided_at",
           "decision_reason",
           "valid_from",
-          "valid_until"
+          "valid_until",
+          "approvals_required",
+          "approvals"
         ],
         "x-ostena-optional": [
-          "display_name"
+          "display_name",
+          "ticket"
         ],
         "properties": {
           "id": {
@@ -4970,7 +5029,7 @@
                 "type": "null"
               }
             ],
-            "description": "Approbateur ou auteur du refus."
+            "description": "Dernier approbateur, ou auteur du refus."
           },
           "decided_at": {
             "type": [
@@ -5002,6 +5061,23 @@
           },
           "display_name": {
             "$ref": "#/components/schemas/DisplayName"
+          },
+          "approvals_required": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2,
+            "description": "Approbations exigées, par des personnes différentes : fixées à la création, elles ne peuvent que monter."
+          },
+          "approvals": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/RequestApproval"
+            },
+            "description": "Approbations données, les plus anciennes d'abord. Tant que la demande est en attente, seulement celles qui comptent encore (approbateur actif, rôle policy)."
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/Ticket"
           }
         },
         "examples": [
@@ -5023,7 +5099,15 @@
             "decided_at": 1800000120,
             "decision_reason": null,
             "valid_from": 1800000120,
-            "valid_until": 1800003720
+            "valid_until": 1800003720,
+            "approvals_required": 1,
+            "approvals": [
+              {
+                "approver": "bob",
+                "approved_at": 1800000120,
+                "reason": null
+              }
+            ]
           },
           {
             "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
@@ -5043,7 +5127,9 @@
             "decided_at": null,
             "decision_reason": null,
             "valid_from": null,
-            "valid_until": null
+            "valid_until": null,
+            "approvals_required": 1,
+            "approvals": []
           },
           {
             "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
@@ -5063,7 +5149,38 @@
             "decided_at": 1800000300,
             "decision_reason": "Aucun incident ouvert sur ce serveur",
             "valid_from": null,
-            "valid_until": null
+            "valid_until": null,
+            "approvals_required": 1,
+            "approvals": []
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "requester": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "functions": [],
+            "starts_at": null,
+            "duration_secs": 3600,
+            "reason": "Incident 4242 : redémarrage du service de paie",
+            "basis": "no_rule",
+            "state": "pending",
+            "created_at": 1800000000,
+            "expires_at": 1800003600,
+            "decided_by": null,
+            "decided_at": null,
+            "decision_reason": null,
+            "valid_from": null,
+            "valid_until": null,
+            "approvals_required": 2,
+            "approvals": [
+              {
+                "approver": "bob",
+                "approved_at": 1800000060,
+                "reason": "Vu avec l'astreinte"
+              }
+            ],
+            "ticket": "INC0012345"
           }
         ]
       },
@@ -5080,6 +5197,16 @@
             "items": {
               "$ref": "#/components/schemas/AccessRequestItem"
             }
+          },
+          "ticket_formats": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": "Formats de numéro de ticket admis (core.approval.ticket_formats), sur les demandes de l'utilisateur ; absent : aucune demande ne porte de ticket. # : un chiffre ; @ : une lettre ; * : une lettre ou un chiffre ; {n} et {m,n} répètent ; le reste est littéral."
           }
         },
         "examples": [
@@ -5103,13 +5230,28 @@
                 "decided_at": 1800000120,
                 "decision_reason": null,
                 "valid_from": 1800000120,
-                "valid_until": 1800003720
+                "valid_until": 1800003720,
+                "approvals_required": 1,
+                "approvals": [
+                  {
+                    "approver": "bob",
+                    "approved_at": 1800000120,
+                    "reason": null
+                  }
+                ]
               }
             ]
           },
           {
-            "requests": []
+            "requests": [],
+            "ticket_formats": [
+              "INC#{7}",
+              "CHG-#{1,8}"
+            ]
           }
+        ],
+        "x-ostena-optional": [
+          "ticket_formats"
         ]
       },
       "RequestDecision": {

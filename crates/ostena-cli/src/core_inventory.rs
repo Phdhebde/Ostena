@@ -733,12 +733,20 @@ pub(crate) fn access_request_list(path: &Path, pending: bool) -> ExitCode {
             ostena_core::approval::list_all(&pool).await?
         };
         let mut out = String::from(
-            "demande\tétat\tdemandeur\tcompte\tprotocole\tdurée (s)\tcréée\tdécidée par\tmotif",
+            "demande\tétat\tdemandeur\tcompte\tprotocole\tdurée (s)\tcréée\tdécidée par\tmotif\t\
+             fonctions\tapprobations\tapprouvée par\tticket",
         );
         for r in requests {
+            let or_dash = |list: Vec<&str>| {
+                if list.is_empty() {
+                    "-".to_owned()
+                } else {
+                    list.join(",")
+                }
+            };
             let _ = write!(
                 out,
-                "\n{}\t{}\t{}\t{}@{}\t{}\t{}\t{}\t{}\t{}",
+                "\n{}\t{}\t{}\t{}@{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}/{}\t{}\t{}",
                 r.id,
                 r.state.as_str(),
                 r.requester,
@@ -749,10 +757,97 @@ pub(crate) fn access_request_list(path: &Path, pending: bool) -> ExitCode {
                 r.created_at,
                 r.decided_by.as_deref().unwrap_or("-"),
                 r.reason.replace(['\n', '\t'], " "),
+                or_dash(r.functions.iter().map(String::as_str).collect()),
+                r.approvals.len(),
+                r.approvals_required,
+                or_dash(r.approvals.iter().map(|a| a.approver.as_str()).collect()),
+                r.ticket.as_deref().unwrap_or("-"),
             );
         }
         Ok(out)
     }))
+}
+
+/// What a requirement applies to; the options are exclusive (clap).
+fn requirement_scope<'a>(
+    resource: Option<&'a str>,
+    group: Option<&'a str>,
+) -> inventory::RequirementScope<'a> {
+    match (resource, group) {
+        (Some(resource), _) => inventory::RequirementScope::Resource(resource),
+        (None, Some(group)) => inventory::RequirementScope::AccountGroup(group),
+        (None, None) => inventory::RequirementScope::Everything,
+    }
+}
+
+/// `ostena core approval require`.
+pub(crate) fn approval_require(
+    path: &Path,
+    resource: Option<&str>,
+    group: Option<&str>,
+    approvals: u8,
+    ticket: bool,
+) -> ExitCode {
+    init_admin_logging(path);
+    done(admin_core(path, async move |pool, core| {
+        if ticket && core.approval.ticket_formats.is_empty() {
+            return Err(ostena_core::CoreError::Invalid(
+                "--ticket : aucun format dans core.approval.ticket_formats ; toute demande \
+                 serait refusée (APR-E016)"
+                    .into(),
+            ));
+        }
+        inventory::set_requirement(
+            &pool,
+            requirement_scope(resource, group),
+            inventory::Requirement { approvals, ticket },
+        )
+        .await
+        .map(|()| String::new())
+    }))
+}
+
+/// `ostena core approval remove`.
+pub(crate) fn approval_remove(
+    path: &Path,
+    resource: Option<&str>,
+    group: Option<&str>,
+) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let removed =
+            inventory::remove_requirement(&pool, requirement_scope(resource, group)).await?;
+        Ok(if removed {
+            String::new()
+        } else {
+            "rien à retirer".into()
+        })
+    }))
+}
+
+/// `ostena core approval list`.
+pub(crate) fn approval_list(path: &Path) -> ExitCode {
+    init_admin_logging(path);
+    done(
+        admin(path, async |pool| inventory::list_requirements(&pool).await).map(|rows| {
+            let mut out = String::from("portée\tapprobations\tticket\tposée par");
+            for r in rows {
+                let scope = match (&r.resource, &r.account_group) {
+                    (Some(resource), _) => format!("ressource {resource}"),
+                    (None, Some(group)) => format!("groupe de comptes {group}"),
+                    (None, None) => "tout".to_owned(),
+                };
+                let _ = write!(
+                    out,
+                    "\n{scope}\t{}\t{}\t{}",
+                    r.requirement.approvals,
+                    if r.requirement.ticket { "oui" } else { "non" },
+                    r.set_by
+                );
+            }
+            out
+        }),
+    )
 }
 
 /// `ostena core resource time-zone`.

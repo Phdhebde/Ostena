@@ -125,12 +125,18 @@ pub struct CoreApprovalConfig {
     /// seconds.
     #[serde(default = "default_request_ttl_secs")]
     pub request_ttl_secs: u64,
+    /// The formats of the ticket numbers (ADR-0039, [`crate::ticket`]): a
+    /// number must follow one of them. Empty, no request takes a ticket, and
+    /// none can be required.
+    #[serde(default)]
+    pub ticket_formats: Vec<String>,
 }
 
 impl Default for CoreApprovalConfig {
     fn default() -> Self {
         Self {
             request_ttl_secs: DEFAULT_REQUEST_TTL_SECS,
+            ticket_formats: Vec::new(),
         }
     }
 }
@@ -937,7 +943,7 @@ fn bounds(out: &mut Vec<Violation>, field: &str, value: u64, min: u64, max: u64)
     }
 }
 
-/// Bounds of `[core.approval]` (`CFG-V012`, ADR-0031).
+/// Bounds of `[core.approval]` (`CFG-V012`, ADR-0031, ADR-0039).
 fn approval_bounds(approval: &CoreApprovalConfig, out: &mut Vec<Violation>) {
     bounds(
         out,
@@ -946,6 +952,25 @@ fn approval_bounds(approval: &CoreApprovalConfig, out: &mut Vec<Violation>) {
         300,
         86_400,
     );
+    if approval.ticket_formats.len() > crate::ticket::MAX_FORMATS {
+        out.push(Violation::new(
+            Code::CoreBounds,
+            format!(
+                "core.approval.ticket_formats : {} formats, {} au plus.",
+                approval.ticket_formats.len(),
+                crate::ticket::MAX_FORMATS
+            ),
+        ));
+    }
+    if let Err((format, e)) = crate::ticket::parse_all(&approval.ticket_formats) {
+        out.push(Violation::new(
+            Code::CoreBounds,
+            format!(
+                "core.approval.ticket_formats : « {} » : {e}.",
+                format.escape_debug()
+            ),
+        ));
+    }
 }
 
 /// Bounds of `[core.audit]` (`CFG-V012`).

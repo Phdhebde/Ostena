@@ -175,6 +175,26 @@ struct RequestItem {
     decided_at: Option<i64>,
     decision_reason: Option<String>,
     ended_at: Option<i64>,
+    ticket: Option<String>,
+    approvals_required: i16,
+    approvals: Vec<ApprovalItem>,
+}
+
+/// One approval of a request of the person (ADR-0039).
+#[derive(Serialize)]
+struct ApprovalItem {
+    approved_at: i64,
+    reason: Option<String>,
+}
+
+/// An approval or a denial by the person, of a request of someone else:
+/// their words, and the identifier of the request only.
+#[derive(Serialize)]
+struct DecisionItem {
+    access_request: String,
+    decision: String,
+    decided_at: i64,
+    reason: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -236,6 +256,7 @@ struct Header<'a> {
     rights: &'a [RightItem],
     rules: &'a [RuleItem],
     access_requests: &'a [RequestItem],
+    request_decisions: &'a [DecisionItem],
     login_sessions: &'a [LoginItem],
     access_sessions: &'a [SessionItem],
     recordings: &'a [RecordingItem],
@@ -326,6 +347,7 @@ pub async fn build(
 
     let (credentials, webauthn_keys, held_roles, user_groups) = account(&mut tx, id).await?;
     let (rights, rules, access_requests) = access(&mut tx, id).await?;
+    let request_decisions = decisions(&mut tx, id).await?;
     let (login_sessions, access_sessions, recordings) = sessions(&mut tx, id).await?;
     // The UUIDs that point at the person in the chain.
     let mut ids: HashSet<[u8; 16]> = HashSet::new();
@@ -354,6 +376,7 @@ pub async fn build(
         rights: &rights,
         rules: &rules,
         access_requests: &access_requests,
+        request_decisions: &request_decisions,
         login_sessions: &login_sessions,
         access_sessions: &access_sessions,
         recordings: &recordings,
@@ -675,13 +698,20 @@ async fn access(
     Ok((rights, applying, access_requests))
 }
 
-/// The access requests of the person. The decider is another person:
-/// their identity stays out.
+/// The access requests of the person. The decider and the approvers are
+/// other people: their identity stays out.
 async fn requests(conn: &mut PgConnection, id: &str) -> Result<Vec<RequestItem>, CoreError> {
     Ok(sqlx::query!(
         r#"SELECT q.id::text AS "id!", res.name AS resource, a.name AS account, q.protocol,
                   q.functions, q.starts_at, q.duration_secs, q.reason, q.basis, q.state,
-                  q.created_at, q.expires_at, q.decided_at, q.decision_reason, q.ended_at
+                  q.created_at, q.expires_at, q.decided_at, q.decision_reason, q.ended_at,
+                  q.approvals_required, q.ticket,
+                  ARRAY(SELECT p.approved_at FROM access_request_approval p
+                         WHERE p.request_id = q.id ORDER BY p.approved_at, p.approver_id)
+                      AS "approved_at!",
+                  ARRAY(SELECT p.reason FROM access_request_approval p
+                         WHERE p.request_id = q.id ORDER BY p.approved_at, p.approver_id)
+                      AS "approval_reasons!: Vec<Option<String>>"
            FROM access_request q
            JOIN target_account a ON a.id = q.account_id
            JOIN resource res ON res.id = a.resource_id
@@ -707,6 +737,41 @@ async fn requests(conn: &mut PgConnection, id: &str) -> Result<Vec<RequestItem>,
         decided_at: r.decided_at,
         decision_reason: r.decision_reason,
         ended_at: r.ended_at,
+        ticket: r.ticket,
+        approvals_required: r.approvals_required,
+        approvals: r
+            .approved_at
+            .into_iter()
+            .zip(r.approval_reasons)
+            .map(|(approved_at, reason)| ApprovalItem {
+                approved_at,
+                reason,
+            })
+            .collect(),
+    })
+    .collect())
+}
+
+/// What the person decided about the requests of others.
+async fn decisions(conn: &mut PgConnection, id: &str) -> Result<Vec<DecisionItem>, CoreError> {
+    Ok(sqlx::query!(
+        r#"SELECT request_id::text AS "access_request!", 'approved' AS "decision!",
+                  approved_at AS "decided_at!", reason
+           FROM access_request_approval WHERE approver_id = $1::text::uuid
+           UNION ALL
+           SELECT id::text, 'denied', decided_at, decision_reason
+           FROM access_request WHERE decided_by = $1::text::uuid AND state = 'denied'
+           ORDER BY 3, 1"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| DecisionItem {
+        access_request: r.access_request,
+        decision: r.decision,
+        decided_at: r.decided_at,
+        reason: r.reason,
     })
     .collect())
 }

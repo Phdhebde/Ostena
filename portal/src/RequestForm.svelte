@@ -3,13 +3,13 @@
   // when, how long and why. The core decides everything: an approval adds
   // a temporary rule, which the home page then shows.
   import { onMount, tick, untrack } from "svelte";
-  import { REASON_MAX, REASON_MIN, catalog, createAccessRequest } from "./api";
+  import { REASON_MAX, REASON_MIN, catalog, createAccessRequest, ticketFormats } from "./api";
   import type { NewAccessRequest, Protocol } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
   import { formatDuration, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
-  import { DURATIONS } from "./requests";
+  import { CHOICES, DURATIONS, functionsOf } from "./requests";
   import { nameOf, techOf } from "./targets";
 
   interface Wanted {
@@ -38,6 +38,10 @@
   let date = $state("");
   let duration = $state(3600);
   let reason = $state("");
+  // The words chosen for any protocol: only those of the one asked are sent.
+  let more = $state<string[]>([]);
+  let formats = $state<string[]>([]);
+  let ticket = $state("");
   let busy = $state(false);
   let error = $state<string | null>(null);
   let length = $derived(reason.trim().length);
@@ -45,6 +49,11 @@
   const tonight = new Date().getHours() < 22;
 
   onMount(async () => {
+    // Without the formats, the core still says that a ticket is required.
+    void ticketFormats().then(
+      (list) => (formats = list),
+      () => undefined,
+    );
     try {
       // The destinations closed now: the ones there is a reason to ask for.
       const { items } = await catalog("");
@@ -97,6 +106,13 @@
       duration_secs: duration,
       reason: reason.trim(),
     };
+    const functions = functionsOf(wanted.protocol, more);
+    if (functions.length > 0) {
+      request.functions = functions;
+    }
+    if (ticket.trim() !== "") {
+      request.ticket = ticket.trim();
+    }
     const at = startsAt();
     if (at !== null) {
       request.starts_at = at;
@@ -106,6 +122,9 @@
       onSent();
     } catch (e) {
       error = onFailure(e);
+      if (error === "APR-E013" || error === "APR-E014") {
+        document.getElementById("request-ticket")?.focus();
+      }
     } finally {
       busy = false;
     }
@@ -201,6 +220,35 @@
       {t("requests.reasonHint", { min: REASON_MIN, max: REASON_MAX, count: length })}
     </p>
   </div>
+  {#if formats.length > 0}
+    <div class="field">
+      <label for="request-ticket">{t("requests.ticket")}</label>
+      <input
+        id="request-ticket"
+        class="mono"
+        maxlength="64"
+        autocomplete="off"
+        autocapitalize="none"
+        spellcheck="false"
+        bind:value={ticket}
+        aria-describedby="request-ticket-aide"
+      />
+      <p id="request-ticket-aide" class="hint">
+        {t("requests.ticketHint")}
+        {#each formats as f, i (i)}{i > 0 ? ", " : ""}<span class="mono">{f}</span>{/each}.
+        {t("requests.ticketSigns")}
+      </p>
+    </div>
+  {/if}
+  <fieldset class="more">
+    <legend>{t("requests.more")}</legend>
+    {#each CHOICES[wanted.protocol] as c (c.word)}
+      <label class="switch">
+        <span>{t(c.word === "drive-redirection" ? "function.files" : (`function.${c.word}` as Key))}</span>
+        <input type="checkbox" value={c.word} bind:group={more} />
+      </label>
+    {/each}
+  </fieldset>
   {#if error}<ErrorNote code={error} />{/if}
   <div class="actions">
     <button type="submit" disabled={busy}>{t("requests.submit")}</button>

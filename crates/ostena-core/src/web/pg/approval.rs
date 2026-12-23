@@ -47,13 +47,19 @@ impl PgWebBackend {
         session: &SessionRecord,
     ) -> Result<AccessRequestList, WebError> {
         let Some(approvals) = &self.approvals else {
-            return Ok(AccessRequestList { requests: vec![] });
+            return Ok(AccessRequestList {
+                requests: vec![],
+                ticket_formats: vec![],
+            });
         };
         let requests = approvals
             .of_requester(session.user)
             .await
             .map_err(|e| WebError::from(broken(&e)))?;
-        Ok(AccessRequestList { requests })
+        Ok(AccessRequestList {
+            requests,
+            ticket_formats: approvals.ticket_formats(),
+        })
     }
 
     /// `POST /api/v1/access-requests`.
@@ -88,13 +94,19 @@ impl PgWebBackend {
         session: &SessionRecord,
     ) -> Result<AccessRequestList, WebError> {
         let Some(approvals) = &self.approvals else {
-            return Ok(AccessRequestList { requests: vec![] });
+            return Ok(AccessRequestList {
+                requests: vec![],
+                ticket_formats: vec![],
+            });
         };
         let requests = approvals
             .pending_for(session.user, unix_now())
             .await
             .map_err(|e| WebError::from(broken(&e)))?;
-        Ok(AccessRequestList { requests })
+        Ok(AccessRequestList {
+            requests,
+            ticket_formats: vec![],
+        })
     }
 
     /// `POST /api/v1/approvals/{id}/approve` and `…/deny`.

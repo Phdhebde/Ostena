@@ -1414,6 +1414,22 @@ th {
   max-width: none;
 }
 
+.more {
+  display: grid;
+  gap: 0.25rem;
+  width: 100%;
+  max-width: 40rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.more legend {
+  margin-bottom: 0.5rem;
+  padding: 0;
+  color: var(--muted);
+}
+
 .fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));

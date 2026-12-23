@@ -457,7 +457,10 @@ pub trait WebBackend: Send + Sync + 'static {
         session: &SessionRecord,
     ) -> impl Future<Output = Result<AccessRequestList, WebError>> + Send {
         let _ = session;
-        std::future::ready(Ok(AccessRequestList { requests: vec![] }))
+        std::future::ready(Ok(AccessRequestList {
+            requests: vec![],
+            ticket_formats: vec![],
+        }))
     }
 
     /// Records the access request of the user of `session`
@@ -489,7 +492,10 @@ pub trait WebBackend: Send + Sync + 'static {
         session: &SessionRecord,
     ) -> impl Future<Output = Result<AccessRequestList, WebError>> + Send {
         let _ = session;
-        std::future::ready(Ok(AccessRequestList { requests: vec![] }))
+        std::future::ready(Ok(AccessRequestList {
+            requests: vec![],
+            ticket_formats: vec![],
+        }))
     }
 
     /// Approves (`approve`) or denies the request `id` as the user of

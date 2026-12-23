@@ -1,0 +1,74 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.name AS \"resource?\", g.name AS \"account_group?\", q.approvals,\n                  q.ticket_required, q.set_by\n           FROM approval_requirement q\n           LEFT JOIN resource r ON r.id = q.resource_id\n           LEFT JOIN account_group g ON g.id = q.account_group_id\n           ORDER BY g.name NULLS FIRST, r.name NULLS FIRST",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "resource?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "account_group?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_group",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "approvals",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "approval_requirement",
+            "name": "approvals"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "ticket_required",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "approval_requirement",
+            "name": "ticket_required"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "set_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_requirement",
+            "name": "set_by"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d1bea7c4905420296f3828eb6c3ed507a11071cce51c19a37e08090ce80f0944"
+}

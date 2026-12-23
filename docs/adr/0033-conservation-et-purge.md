@@ -6,6 +6,7 @@
   - PR R5b (ADR-0035) : la purge détruit aussi la clé enveloppée d'un enregistrement chiffré, dans la transaction de `recording.purged` (`crypto_erased = true`) : effacement cryptographique de toutes les copies du fichier.
   - Amendement du 2026-12-22 : purge des demandes d'accès (§ 4), migration 30.
   - Amendement du 2026-12-22 (R11, décision du mainteneur du projet) : effacement des comptes (§ 7), `accounts_days`, `ostena core user erase`, facteurs supprimés à la désactivation, `user.erased`, `user.factors_erased`, `CFG-W002`, migration 31.
+  - Amendement du 2026-12-23 (jalon M4, PR 3, ADR-0039) : approbations et ticket d'une demande (§ 4, 5 et 7), migration 34.
 - **Date** : 2026-12-07
 - **Complète** : ADR-0011 (rôles séparés de la base), ADR-0012 (chaîne d'audit, stockage en ajout seul), ADR-0016 (transcripts), ADR-0023 (enregistrements RDP)
 
@@ -69,7 +70,7 @@ Dans la même passe, par lots, avec le même verrou, et `retention.purged` (acco
 1. les **sessions d'accès** finies avant `maintenant - sessions_days`, non gelées, dont l'enregistrement est retiré (`removed_at`) ou qui n'en ont pas, avec leur ligne `session_transcript` ;
 2. les **grants** échus avant la limite qui n'ont pas (ou plus) de session ;
 3. les **sessions de connexion** échues avant la limite qui n'ont plus de grant, avec leur session du portail (`web_session`) et leurs flux de fournisseur d'identité ;
-4. les **demandes d'accès** (`access_request`, ADR-0031) terminées avant la limite, avec leurs motifs et la règle née de leur approbation. La fin est le refus, l'annulation, l'expiration ou, pour une demande approuvée, la fin de sa plage. Une demande reste tant qu'un grant émis sous sa règle existe : une session non purgée, ou gelée, garde ainsi le motif qui l'a permise.
+4. les **demandes d'accès** (`access_request`, ADR-0031) terminées avant la limite, avec leurs motifs, leur numéro de ticket, toutes leurs approbations (`access_request_approval`, ADR-0039) et la règle née de la dernière. La fin est le refus, l'annulation, l'expiration ou, pour une demande approuvée, la fin de sa plage. Une demande reste tant qu'un grant émis sous sa règle existe : une session non purgée, ou gelée, garde ainsi le motif qui l'a permise.
 
 Une session d'accès dont l'enregistrement n'est pas encore purgé (`sessions_days` plus court que `recordings_days`, ou core sans `[core.ssh]` qui ne peut pas retirer le fichier) est gardée : la ligne est l'index du fichier.
 
@@ -77,7 +78,7 @@ Droits (ADR-0011) : la migration 20 accorde `DELETE` au rôle `ostena_app` sur `
 
 ### 5. Gel pour contentieux
 
-`ostena core retention hold add <session> --reason <motif>`, `hold remove <session> --reason <motif>`, `hold list`. Le motif est obligatoire (10 à 256 caractères, sans caractère de contrôle). Une session d'accès gelée garde son enregistrement, sa ligne, son grant, sa session de connexion la demande approuvée sous laquelle elle a été ouverte, le compte de son utilisateur et celui de l'approbateur, tant que le gel existe. L'ajout et le retrait écrivent `retention.hold_added` et `retention.hold_removed` (accordants, acteur le compte de la base, avec le motif) ; la table `retention_hold` garde le motif, l'heure et l'auteur. Geler une session dont l'enregistrement est déjà purgé est permis (les lignes restent) et la commande le dit.
+`ostena core retention hold add <session> --reason <motif>`, `hold remove <session> --reason <motif>`, `hold list`. Le motif est obligatoire (10 à 256 caractères, sans caractère de contrôle). Une session d'accès gelée garde son enregistrement, sa ligne, son grant, sa session de connexion la demande approuvée sous laquelle elle a été ouverte, le compte de son utilisateur et celui de chaque approbateur, tant que le gel existe. L'ajout et le retrait écrivent `retention.hold_added` et `retention.hold_removed` (accordants, acteur le compte de la base, avec le motif) ; la table `retention_hold` garde le motif, l'heure et l'auteur. Geler une session dont l'enregistrement est déjà purgé est permis (les lignes restent) et la commande le dit.
 
 Le verrou consultatif partagé entre la purge et les gels garantit qu'un gel validé avant un lot est vu par ce lot, et qu'un lot en cours finit avant qu'un gel soit posé.
 
@@ -105,7 +106,7 @@ Les 72 heures couvrent une fin de semaine. Pendant ce délai, le compte est inac
 
 1. la fiche est réduite à son UUID : nom remplacé par l'UUID, nom d'affichage « compte effacé », source, identifiant externe, DN et dates effacés (`erased_at`) ;
 2. facteurs, rôles, groupes, autorisations de poste, sessions du portail et flux de fournisseur d'identité sont supprimés, le motif de révocation des sessions de connexion aussi ;
-3. droits, règles et demandes sont supprimés. Ceux sous lesquels un grant encore gardé a été émis restent, révoqués ; leurs motifs, et ceux des décisions prises par la personne, deviennent « motif effacé avec le compte » ;
+3. droits, règles et demandes sont supprimés. Ceux sous lesquels un grant encore gardé a été émis restent, révoqués ; leurs motifs, et ceux des décisions prises par la personne, deviennent « motif effacé avec le compte », y compris ceux de ses approbations et des approbations de ses demandes ; le numéro de ticket de ses demandes est retiré (migration 34) ;
 4. **`user.erased`** (accordant) est écrit : UUID, origine (`retention` ou `command`), jamais le nom.
 
 La fiche vide n'existe que parce que des sessions, des grants ou des décisions encore gardés la désignent ; elle est supprimée dès que plus rien ne le fait (au plus tard avec `sessions_days`). Le nom est libre aussitôt : une personne de même nom reçoit un nouvel UUID, sans aucun lien avec l'ancien compte.
@@ -113,7 +114,7 @@ La fiche vide n'existe que parce que des sessions, des grants ou des décisions 
 **Refus.** Un compte n'est pas effacé :
 
 - tant qu'il est actif ;
-- tant qu'une session gelée pour contentieux est la sienne, ou a été ouverte sous une demande qu'il a décidée ;
+- tant qu'une session gelée pour contentieux est la sienne, ou a été ouverte sous une demande qu'il a décidée ou approuvée ;
 - tant que sa source peut encore le présenter comme actif : elle le recréerait, actif, alors qu'un administrateur l'avait bloqué. La synchronisation note depuis quand la source le refuse (`source_gone_at`, 72 heures plus tard en cas de doute). Une source qui n'est pas un annuaire synchronisé (fournisseur OIDC ou SAML, source retirée de la configuration) ne dit rien entre deux connexions : son silence pendant `accounts_days` en tient lieu.
 
 **Motif de la commande.** Obligatoire (10 à 256 caractères), il n'est gardé nulle part : la chaîne a sa longueur et son empreinte à clé (`reason_hmac`, `kid`), HMAC-SHA-256 sous `core.ssh.command_mac_key`, domaine `ostena/erasure-reason/v1`, liée à l'UUID du compte. L'administrateur le note dans son registre, et l'empreinte permet de vérifier ce qu'il a noté. Sans `[core.ssh]`, seule la longueur est écrite.
@@ -125,7 +126,7 @@ La fiche vide n'existe que parce que des sessions, des grants ou des décisions 
 - la chaîne d'audit, qui garde le nom en clair jusqu'au retrait de l'époque (ADR-0034 ; pseudonymes prévus par R9) ;
 - les enregistrements des sessions, soumis à `recordings_days` ;
 - les noms de comptes cibles (`target_account.name`, `access_grant.account`), qui peuvent être nominatifs : ce sont des comptes des systèmes administrés ;
-- le texte libre écrit par d'autres (motif d'un gel, motif de la demande d'un collègue) ;
+- le texte libre écrit par d'autres (motif d'un gel, motif et numéro de ticket de la demande d'un collègue) ;
 - le nom du compte du système d'exploitation d'un administrateur qui a lancé une commande (`created_by`, `granted_by`, `revoked_by`) ;
 - les copies hors du bastion (§ 6).
 

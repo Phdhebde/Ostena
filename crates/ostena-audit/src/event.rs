@@ -314,8 +314,12 @@ event_kinds! {
     /// the reason; at best.
     AccessRequestCreated => "access_request.created",
     /// A second account with the role `policy` approved a request: the
-    /// allowing rule created for its range (granting).
+    /// allowing rule created for its range (granting). With two approvals
+    /// required (ADR-0039), the last one.
     AccessRequestApproved => "access_request.approved",
+    /// An approval that leaves others to come (ADR-0039): how many count,
+    /// how many are required (granting).
+    AccessRequestApprovalAdded => "access_request.approval_added",
     /// A second account with the role `policy` denied a request, with a
     /// reason; at best.
     AccessRequestDenied => "access_request.denied",
@@ -324,6 +328,12 @@ event_kinds! {
     AccessRequestExpired => "access_request.expired",
     /// The requester withdrew a pending request; at best.
     AccessRequestCancelled => "access_request.cancelled",
+    /// What the requests for an access require (ADR-0039), for everything,
+    /// a resource or a group of accounts, was set: approvals and ticket.
+    /// Granting: it may ask for less than before.
+    ApprovalRequirementSet => "approval_requirement.set",
+    /// Such a requirement was removed (granting).
+    ApprovalRequirementRemoved => "approval_requirement.removed",
     /// A user of the audit role had the keyed hash of a login name computed
     /// by the core, to compare it with a `login.refused` for an unknown
     /// name (ADR-0016, amendment of 2026-12-07): the hash, its key
@@ -668,6 +678,21 @@ pub mod field {
     /// the command key of the transcripts (ADR-0016); the reason itself
     /// stays in the database.
     pub const REASON_HMAC: &str = "reason_hmac";
+    /// Approvals of a request that count, the one recorded included
+    /// (ADR-0039).
+    pub const APPROVALS: &str = "approvals";
+    /// Approvals that a request, or a requirement, asks for.
+    pub const APPROVALS_REQUIRED: &str = "approvals_required";
+    /// The earlier approvers counted with the actor of the last approval:
+    /// UUIDs, comma separated.
+    pub const EARLIER_APPROVERS: &str = "earlier_approvers";
+    /// Whether a requirement asks for a ticket number.
+    pub const TICKET_REQUIRED: &str = "ticket_required";
+    /// Length of the ticket number of a request.
+    pub const TICKET_LENGTH: &str = "ticket_length";
+    /// HMAC-SHA-256 of the ticket number of a request, keyed as
+    /// [`REASON_HMAC`]; the number itself stays in the database.
+    pub const TICKET_HMAC: &str = "ticket_hmac";
     /// Keyed hash (HMAC-SHA-256) of a login name that matches no account
     /// (ADR-0016, amendment of 2026-12-07): written instead of the name.
     pub const NAME_HMAC: &str = "name_hmac";
@@ -822,6 +847,12 @@ pub mod field {
         VALID_FROM,
         DURATION_SECS,
         REASON_HMAC,
+        APPROVALS,
+        APPROVALS_REQUIRED,
+        EARLIER_APPROVERS,
+        TICKET_REQUIRED,
+        TICKET_LENGTH,
+        TICKET_HMAC,
         DEADLINE_AT,
         REFUSED,
         NAME_HMAC,
@@ -999,7 +1030,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 117);
+        assert_eq!(names.len(), 120);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

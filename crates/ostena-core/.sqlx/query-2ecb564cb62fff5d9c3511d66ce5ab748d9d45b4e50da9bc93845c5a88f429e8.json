@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT request_id::text AS \"access_request!\", 'approved' AS \"decision!\",\n                  approved_at AS \"decided_at!\", reason\n           FROM access_request_approval WHERE approver_id = $1::text::uuid\n           UNION ALL\n           SELECT id::text, 'denied', decided_at, decision_reason\n           FROM access_request WHERE decided_by = $1::text::uuid AND state = 'denied'\n           ORDER BY 3, 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "access_request!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "decision!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "decided_at!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "2ecb564cb62fff5d9c3511d66ce5ab748d9d45b4e50da9bc93845c5a88f429e8"
+}

@@ -249,12 +249,29 @@ async fn strip(tx: &mut Tx<'_>, ids: &[String]) -> Result<(), CoreError> {
     )
     .execute(&mut **tx)
     .await?;
+    sqlx::query!(
+        "UPDATE access_request_approval SET reason = $2
+         WHERE (requester_id = ANY($1::text[]::uuid[]) OR approver_id = ANY($1::text[]::uuid[]))
+           AND reason <> $2",
+        ids,
+        ERASED_REASON,
+    )
+    .execute(&mut **tx)
+    .await?;
+    // Another system may tie the number to the person.
+    sqlx::query!(
+        "UPDATE access_request SET ticket = NULL
+         WHERE requester_id = ANY($1::text[]::uuid[]) AND ticket IS NOT NULL",
+        ids,
+    )
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
 /// One batch of emptied rows that nothing kept refers to any more (no
-/// login session, so no grant nor access session; no request decided for
-/// someone else): deleted, with what the kept grants held back. Returns
+/// login session, so no grant nor access session; no request decided nor
+/// approved for someone else): deleted, with what the kept grants held back. Returns
 /// how many.
 pub(crate) async fn remove_emptied(tx: &mut Tx<'_>) -> Result<usize, CoreError> {
     let free = sqlx::query_scalar!(
@@ -262,6 +279,7 @@ pub(crate) async fn remove_emptied(tx: &mut Tx<'_>) -> Result<usize, CoreError> 
            WHERE u.erased_at IS NOT NULL
              AND NOT EXISTS (SELECT 1 FROM login_session l WHERE l.user_id = u.id)
              AND NOT EXISTS (SELECT 1 FROM access_request q WHERE q.decided_by = u.id)
+             AND NOT EXISTS (SELECT 1 FROM access_request_approval a WHERE a.approver_id = u.id)
            ORDER BY u.erased_at, u.id
            LIMIT $1
            FOR UPDATE OF u"#,

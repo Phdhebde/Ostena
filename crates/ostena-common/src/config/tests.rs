@@ -3036,6 +3036,27 @@ fn core_approval_ttl_is_bounded() {
     );
 }
 
+#[test]
+fn core_approval_ticket_formats_are_checked() {
+    let audit = "audit = { signing_key = { credential = \"audit.key\" } }";
+    assert_eq!(parse(CORE).core.unwrap().approval.ticket_formats.len(), 0);
+    let nine = ["\"INC#\""; 9].join(", ");
+    for (formats, ok) in [
+        ("", true),
+        ("\"INC#{7}\", \"CHG-#{1,8}\"", true),
+        ("\"INC[0-9]+\"", false),
+        ("\"INC#{7}\", \"\"", false),
+        ("\"TOUJOURS\"", false),
+        (nine.as_str(), false),
+    ] {
+        let c = parse(&core_audit(&format!(
+            "{audit}\napproval = {{ ticket_formats = [{formats}] }}"
+        )));
+        let expected = if ok { vec![] } else { vec![Code::CoreBounds] };
+        assert_eq!(core_codes(&c), expected, "{formats}");
+    }
+}
+
 // ---------------------------------------------------------------- [core.notice]
 
 #[test]

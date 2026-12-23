@@ -229,6 +229,10 @@ signing_key = { credential = "audit.key" }
 # tolerated in development, refused in production (CFG-P024).
 worm = "disabled"
 
+# The ticket numbers of the access requests (ADR-0039).
+[core.approval]
+ticket_formats = ["INC#{7}"]
+
 [core.retention]   # durées de conservation (ADR-0033), obligatoires en production
 recordings_days = 180
 audit_days = 365
@@ -264,10 +268,11 @@ for project in chromium firefox; do
   # request and its approver; 17: VNC desktop; 18: web application; 19:
   # auditor who replays the session of another user; 20: administrator who
   # names a destination; 21: grant for the native RDP client; 22: keyboard
-  # of the RDP desktops
+  # of the RDP desktops; 23 to 25: access request that needs two approvals,
+  # and its approvers
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
   # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts).
-  for slot in $(seq 1 22); do
+  for slot in $(seq 1 25); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -290,6 +295,8 @@ for project in chromium firefox; do
   core user role-grant "e2e-$project-20" admin > /dev/null
   # The approver of the access requests (ADR-0031, § 8).
   core user role-grant "e2e-$project-16" policy > /dev/null
+  core user role-grant "e2e-$project-24" policy > /dev/null
+  core user role-grant "e2e-$project-25" policy > /dev/null
   # The auditor who replays the session of another user (plan M3, R8).
   core user role-grant "e2e-$project-19" audit > /dev/null
 done
@@ -423,6 +430,8 @@ EOF
         --days 1 --max-session-mins 30 > /dev/null
     done
   done
+  # Asked for, it needs two approvals and a ticket (ADR-0039).
+  core approval require --resource win-e2e --approvals 2 --ticket > /dev/null
   # A window closed now (an hour, six hours from now, UTC): the access is
   # listed, refused, and asked for (approval.spec.ts).
   closed_from="$(date -u -d '+6 hours' +%H)"

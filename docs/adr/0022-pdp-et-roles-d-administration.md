@@ -77,7 +77,7 @@ Le grant ne porte que ce que sa porte sait servir :
 | RDP natif (mot de passe unique, fichier `.rdp`, RD Gateway) | presse-papiers ; lecteurs du poste avec `transfer`, `upload` ou `download` |
 | VNC, portail et natif | presse-papiers |
 
-En RDP, un fichier ne passe que par un lecteur, et un lecteur ne sert qu'aux fichiers : l'un sans l'autre ne donne ni l'un ni l'autre. L'imprimante et l'audio ne sont pas servis et ne peuvent pas être accordés. Une **demande d'accès** (ADR-0031) ne peut toujours demander que les fonctions SSH : le presse-papiers et les lecteurs s'accordent par une règle.
+En RDP, un fichier ne passe que par un lecteur, et un lecteur ne sert qu'aux fichiers : l'un sans l'autre ne donne ni l'un ni l'autre. L'imprimante et l'audio ne sont pas servis et ne peuvent pas être accordés. Une **demande d'accès** peut nommer les fonctions de son protocole ([ADR-0039](0039-approbations-multiples-et-tickets.md), section 8).
 
 ### Décision
 

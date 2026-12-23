@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.id::text AS \"id!\" FROM app_user u\n           JOIN user_role r ON r.user_id = u.id AND r.role = 'policy'\n           WHERE u.id = ANY($1::text[]::uuid[]) AND u.state = 'active'\n           ORDER BY u.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "309efb1b0b354b6e4f15bf3cd438deab1cc8fddd3a070fe8d9c0bb17ba353f6b"
+}

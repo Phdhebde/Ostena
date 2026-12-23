@@ -314,6 +314,13 @@ enum CoreCommand {
         #[command(subcommand)]
         command: CoreAccessRequestCommand,
     },
+    /// What the access requests require (ADR-0039): one or two approvals
+    /// by different people, a ticket number. The strictest setting that
+    /// applies to the account wins.
+    Approval {
+        #[command(subcommand)]
+        command: CoreApprovalCommand,
+    },
     /// Login sessions (`ostena login`).
     Login {
         #[command(subcommand)]
@@ -825,6 +832,58 @@ enum CoreScheduleCommand {
         slots: Vec<String>,
     },
     /// List the windows.
+    List {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+    },
+}
+
+/// What a requirement applies to: exactly one.
+#[cfg(target_os = "linux")]
+#[derive(Debug, clap::Args)]
+#[group(required = true, multiple = false)]
+struct RequirementScopeArgs {
+    /// Every request.
+    #[arg(long)]
+    everything: bool,
+    /// The accounts of this resource.
+    #[arg(long)]
+    resource: Option<String>,
+    /// The accounts of this group.
+    #[arg(long)]
+    account_group: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreApprovalCommand {
+    /// Set what the requests require, in place of what was set for the same
+    /// scope. The pending requests are raised to it, never lowered.
+    Require {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        #[command(flatten)]
+        scope: RequirementScopeArgs,
+        /// Approvals by different people, 1 or 2.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2))]
+        approvals: u8,
+        /// Also a ticket number, under one of the formats of
+        /// `core.approval.ticket_formats`.
+        #[arg(long)]
+        ticket: bool,
+    },
+    /// Remove what was set for a scope: back to one approval, without
+    /// ticket, unless another setting applies.
+    Remove {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        #[command(flatten)]
+        scope: RequirementScopeArgs,
+    },
+    /// List what is required.
     List {
         /// Configuration file.
         #[arg(long, default_value_os_t = core_config())]
@@ -2075,6 +2134,32 @@ fn run_schedule(command: CoreScheduleCommand) -> ExitCode {
     }
 }
 
+/// `ostena core approval`.
+#[cfg(target_os = "linux")]
+fn run_approval(command: CoreApprovalCommand) -> ExitCode {
+    use core_inventory as inv;
+    match command {
+        CoreApprovalCommand::Require {
+            config,
+            scope,
+            approvals,
+            ticket,
+        } => inv::approval_require(
+            &config,
+            scope.resource.as_deref(),
+            scope.account_group.as_deref(),
+            approvals,
+            ticket,
+        ),
+        CoreApprovalCommand::Remove { config, scope } => inv::approval_remove(
+            &config,
+            scope.resource.as_deref(),
+            scope.account_group.as_deref(),
+        ),
+        CoreApprovalCommand::List { config } => inv::approval_list(&config),
+    }
+}
+
 /// `ostena core account-group`.
 #[cfg(target_os = "linux")]
 fn run_account_group(command: CoreAccountGroupCommand) -> ExitCode {
@@ -2145,6 +2230,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         CoreCommand::Rule { command } => run_rule(command),
         CoreCommand::AccountGroup { command } => run_account_group(command),
         CoreCommand::Schedule { command } => run_schedule(command),
+        CoreCommand::Approval { command } => run_approval(command),
         CoreCommand::AccessRequest {
             command: CoreAccessRequestCommand::List { config, pending },
         } => core_inventory::access_request_list(&config, pending),

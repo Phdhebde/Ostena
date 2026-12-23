@@ -28,9 +28,15 @@ use crate::error::CoreError;
 use crate::functions::Functions;
 use crate::store::{Notice, i64_of, notify_audit, notify_notice, truncate, unix_now, uuid};
 
+mod requirements;
 mod rules;
 mod schedules;
 
+pub use requirements::{
+    Requirement, RequirementRow, RequirementScope, list_requirements, remove_requirement,
+    set_requirement,
+};
+pub(crate) use requirements::{requirement, requirement_of};
 pub use rules::{
     NewRule, RuleEffect, RuleRow, RuleSubject, RuleTarget, add_account_group_member,
     add_account_group_member_by, create_account_group, create_account_group_by, create_rule,

@@ -109,6 +109,9 @@ const EXEC_DOMAIN: &[u8] = b"ostena/ssh-exec/v1\0";
 /// Domain of the keyed hash of the reason of an access request or of its
 /// decision (ADR-0031, § 8), apart from the commands.
 const REASON_DOMAIN: &[u8] = b"ostena/access-request-reason/v1\0";
+/// Domain of the keyed hash of the ticket number of an access request
+/// (ADR-0039).
+const TICKET_DOMAIN: &[u8] = b"ostena/access-request-ticket/v1\0";
 /// Bytes read from the stream at once.
 const READ_CHUNK: usize = 16 * 1024;
 /// Buffer of the file writer.
@@ -623,6 +626,13 @@ impl Transcripts {
     pub fn reason_tag(&self, request: Uuid, reason: &str) -> [u8; 32] {
         self.mac
             .tag(&[REASON_DOMAIN, &request.to_bytes(), reason.as_bytes()])
+    }
+
+    /// The keyed hash of the ticket number of the access request `request`,
+    /// for the audit chain (ADR-0039).
+    pub fn ticket_tag(&self, request: Uuid, ticket: &str) -> [u8; 32] {
+        self.mac
+            .tag(&[TICKET_DOMAIN, &request.to_bytes(), ticket.as_bytes()])
     }
 
     /// The identifier of the command key (16 hexadecimal digits), kept with

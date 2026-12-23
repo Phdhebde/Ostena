@@ -25,12 +25,15 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::{TestDb, block_on};
 use hyper::StatusCode;
 use ostena_audit::{Record, Value};
+use ostena_common::api::approval::{AccessRequestList, RequestState};
 use ostena_common::api::portal::{AccessSessionList, Created, InventoryView};
 use ostena_common::api::web::{AccessGrant, LoginSessionList, Role, SessionInfo};
 use ostena_common::config::CoreLoginConfig;
 use ostena_common::config::WormSetting;
 use ostena_common::secret::{SecretBytes, SecretString};
+use ostena_common::ticket::TicketFormat;
 use ostena_core::api::Attempts;
+use ostena_core::approval::Approvals;
 use ostena_core::audit::{self, Recorder};
 use ostena_core::authn::PgAuthenticator;
 use ostena_core::cache::AgentCache;
@@ -136,7 +139,7 @@ async fn fixture(test: &str) -> Option<Fixture> {
     let bytes: [u8; 32] = ostena_crypto::rand::array().unwrap();
     let key = Arc::new(TotpKey::from_bytes(&SecretBytes::from(bytes.to_vec()), &[]).unwrap());
     let mut totp = Vec::new();
-    for name in ["alice", "root"] {
+    for name in ["alice", "root", "paul"] {
         totp.push((name.to_owned(), enroll(&pool, &key, name).await));
     }
     assert!(
@@ -216,6 +219,16 @@ async fn fixture(test: &str) -> Option<Fixture> {
     );
     let backend = Arc::new(
         PgWebBackend::new(Arc::new(auth))
+            .with_approvals(
+                Approvals::new(
+                    pool.clone(),
+                    recorder.clone(),
+                    policies.clone(),
+                    Some(transcripts.clone()),
+                    3600,
+                )
+                .with_ticket_formats(vec![TicketFormat::parse("INC#{4}").unwrap()]),
+            )
             .with_access(access)
             .with_transcripts(Some(transcripts.clone())),
     );
@@ -1553,6 +1566,117 @@ fn recordings_are_served_to_their_user_and_the_audit_role() {
         assert_eq!(reply.code(), "WEB-E001");
         f.flushed().await;
         assert_eq!(audit_count(&f.pool, "recording.viewed").await, 2);
+        f.end().await;
+    });
+}
+
+/// Two approvals and a ticket through the API (ADR-0039): each approval
+/// needs the role and a recent authentication.
+#[test]
+fn two_people_approve_through_the_portal() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_two_approvals").await else {
+            return;
+        };
+        for name in ["root", "paul"] {
+            inventory::grant_role(&f.pool, name, Role::Policy, Separation::Strict)
+                .await
+                .unwrap();
+        }
+        inventory::set_requirement(
+            &f.pool,
+            inventory::RequirementScope::Resource("srv-lab01"),
+            inventory::Requirement {
+                approvals: 2,
+                ticket: true,
+            },
+        )
+        .await
+        .unwrap();
+        let (alice, _) = f.login("alice", "127.0.0.1").await;
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let (paul, _) = f.login("paul", "127.0.0.1").await;
+        let post = async |cookie: &str, path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, Some(cookie), body))
+                .await
+        };
+        let list = async |cookie: &str, path: &str| {
+            let reply = f
+                .connect("127.0.0.1")
+                .await
+                .send(bare("GET", path, Some(cookie)))
+                .await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            AccessRequestList::parse(&reply.body).unwrap()
+        };
+        let ask = |extra: &str| {
+            format!(
+                r#"{{"resource":"srv-lab01","account":"backup","protocol":"ssh",
+                    "duration_secs":3600,"reason":"restauration de nuit"{extra}}}"#
+            )
+        };
+        let path = "/api/v1/access-requests";
+        assert_eq!(list(&alice, path).await.ticket_formats, ["INC#{4}"]);
+        for (extra, code) in [
+            ("", "APR-E013"),
+            (r#","ticket":"INC42""#, "APR-E014"),
+            (
+                r#","ticket":"INC0042","functions":["clipboard-to-target"]"#,
+                "WEB-E006",
+            ),
+        ] {
+            let reply = post(&alice, path, &ask(extra)).await;
+            assert_eq!(
+                (reply.status, reply.code().as_str()),
+                (StatusCode::BAD_REQUEST, code)
+            );
+        }
+        let reply = post(&alice, path, &ask(r#","ticket":"INC0042""#)).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        let id = Created::parse(&reply.body).unwrap().id;
+        let approve = format!("/api/v1/approvals/{id}/approve");
+
+        // Without the role, nothing.
+        assert_eq!(post(&alice, &approve, "{}").await.code(), "WEB-E004");
+        let reply = post(&root, &approve, r#"{"reason":"vu avec l'astreinte"}"#).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        assert_eq!(post(&root, &approve, "{}").await.code(), "APR-E015");
+        assert_eq!(list(&root, "/api/v1/approvals").await.requests, []);
+
+        // The second approval needs a recent authentication too.
+        let authenticated = async |ago: u64| {
+            sqlx::query("UPDATE web_session SET authenticated_at = $1 WHERE cookie_sha256 = $2")
+                .bind(i64::try_from(now() - ago).unwrap())
+                .bind(digest_of(&paul))
+                .execute(&f.pool)
+                .await
+                .unwrap();
+        };
+        authenticated(600).await;
+        assert_eq!(post(&paul, &approve, "{}").await.code(), "WEB-E007");
+        let seen = &list(&paul, "/api/v1/approvals").await.requests[0];
+        assert_eq!((seen.approvals_required, seen.approvals.len()), (2, 1));
+        assert_eq!(seen.ticket.as_deref(), Some("INC0042"));
+        let mine = &list(&alice, path).await.requests[0];
+        assert_eq!(
+            (mine.state, mine.approvals.len()),
+            (RequestState::Pending, 1)
+        );
+        authenticated(0).await;
+        let reply = post(&paul, &approve, "{}").await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        let mine = &list(&alice, path).await.requests[0];
+        assert_eq!(
+            (mine.state, mine.approvals.len()),
+            (RequestState::Approved, 2)
+        );
+        assert_eq!(
+            audit_count(&f.pool, "access_request.approval_added").await,
+            1
+        );
+        assert_eq!(audit_count(&f.pool, "access_request.approved").await, 1);
         f.end().await;
     });
 }

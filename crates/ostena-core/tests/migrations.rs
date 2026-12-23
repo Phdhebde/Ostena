@@ -529,3 +529,107 @@ fn reverting_the_functions_of_the_desktops_takes_them_away() {
         db.drop_database().await;
     });
 }
+
+/// Migration 34: back in schema 33, one approval is enough for any request;
+/// no pending request that needed more is left to approve, and the functions
+/// of the desktops leave the requests.
+#[test]
+fn reverting_the_multiple_approvals_leaves_no_request_with_less() {
+    block_on(async {
+        let Some(db) = TestDb::create("reverting_the_multiple_approvals_leaves_no_request").await
+        else {
+            return;
+        };
+        let owner = db.owner_pool().await;
+        MIGRATOR.run_to(33, &owner).await.unwrap();
+        let request = |n: u8, more: &str, values: &str| {
+            format!(
+                "INSERT INTO access_request (id, requester_id, account_id, protocol,
+                         duration_secs, reason, basis, created_at, expires_at{more})
+                 VALUES ('a000000{n}-0000-4000-8000-000000000000',
+                         '11111111-1111-1111-1111-111111111111',
+                         '44444444-4444-4444-4444-444444444444', 'rdp', 900,
+                         'incident sur le serveur', 'no_rule', 1000, 4000000000{values})"
+            )
+        };
+        let approved = request(
+            1,
+            ", state, decided_by, decided_at, decision_reason",
+            ", 'approved', '11111111-1111-1111-1111-111111111112', 1100, 'vu avec l''astreinte'",
+        );
+        for sql in [
+            "INSERT INTO app_user (id, name, display_name)
+             VALUES ('11111111-1111-1111-1111-111111111111', 'alice', 'Alice'),
+                    ('11111111-1111-1111-1111-111111111112', 'bob', 'Bob')",
+            "INSERT INTO gateway_group (id, name)
+             VALUES ('22222222-2222-2222-2222-222222222222', 'lab')",
+            "INSERT INTO resource (id, name, host, port, gateway_group)
+             VALUES ('33333333-3333-3333-3333-333333333333', 'win', '10.0.0.1', 22,
+                     '22222222-2222-2222-2222-222222222222')",
+            "INSERT INTO target_account (id, resource_id, name)
+             VALUES ('44444444-4444-4444-4444-444444444444',
+                     '33333333-3333-3333-3333-333333333333', 'adm')",
+            &approved,
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&owner)
+                .await
+                .expect(sql);
+        }
+        MIGRATOR.run_to(34, &owner).await.unwrap();
+        // The approval of before is one of the approvals now.
+        let kept: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT u.name, a.approved_at FROM access_request_approval a
+             JOIN app_user u ON u.id = a.approver_id WHERE a.reason = 'vu avec l''astreinte'",
+        )
+        .fetch_all(&owner)
+        .await
+        .unwrap();
+        assert_eq!(kept, [("bob".to_owned(), 1100)]);
+
+        for sql in [
+            request(2, "", ""),
+            request(3, ", approvals_required", ", 2"),
+            request(4, ", ticket", ", 'INC-42'"),
+            request(5, ", functions", ", '{clipboard-to-target}'"),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .execute(&owner)
+                .await
+                .expect(&sql);
+        }
+        let states = async || -> Vec<(String, Vec<String>)> {
+            sqlx::query_as("SELECT state, functions FROM access_request ORDER BY id")
+                .fetch_all(&owner)
+                .await
+                .unwrap()
+        };
+        schema::revert(&owner, 33).await.unwrap();
+        let state = |s: &str| (s.to_owned(), Vec::<String>::new());
+        assert_eq!(
+            states().await,
+            [
+                state("approved"),
+                // As in schema 33: one approval, as when it was made.
+                state("pending"),
+                state("cancelled"),
+                state("cancelled"),
+                state("cancelled"),
+            ]
+        );
+        // A requirement set after that request: withdrawn too.
+        MIGRATOR.run_to(34, &owner).await.unwrap();
+        sqlx::query(
+            "INSERT INTO approval_requirement (id, approvals, ticket_required, set_by)
+             VALUES (gen_random_uuid(), 2, false, 't')",
+        )
+        .execute(&owner)
+        .await
+        .unwrap();
+        schema::revert(&owner, 33).await.unwrap();
+        assert_eq!(states().await[1], state("cancelled"));
+        MIGRATOR.run_to(34, &owner).await.unwrap();
+        owner.close().await;
+        db.drop_database().await;
+    });
+}
