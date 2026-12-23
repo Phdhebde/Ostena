@@ -79,7 +79,7 @@ Réglées dans `[core.retention]` ([ADR-0033](../adr/0033-conservation-et-purge.
 | Enregistrements des sessions | `recordings_days` (1 à 1095) | `[[…]]` | 180 jours |
 | Sessions, grants, sessions de connexion et du portail | `sessions_days` (1 à 1095) | `[[…]]` | 365 jours |
 | Chaîne d'audit | `audit_days` (30 à 3650, au moins les deux autres), appliqué par époques de `core.audit.epoch_days` jours | `[[…]]` | 365 jours (plus une époque, 30 jours par défaut, et le délai de retrait) |
-| Demandes d'accès et motifs | purge automatique après `sessions_days` | `[[durée]]` | — |
+| Demandes d'accès et motifs, historique des droits | purge automatique après `sessions_days` | `[[durée]]` | — |
 | Comptes, droits | `accounts_days` (1 à 3650) après la désactivation ; effacement anticipé par `ostena core user erase` | `[[…]]` | 365 jours |
 | Facteurs d'authentification (mot de passe, TOTP, clés WebAuthn) | supprimés à la désactivation du compte, 72 heures après si l'annuaire ne fait que ne plus le montrer | — | — |
 | Exports de la chaîne et époques retirées | hors produit | `[[…]]` | à fixer, par exemple la durée de prescription utile à la preuve |
