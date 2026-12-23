@@ -208,15 +208,19 @@ audit() { # <label>: export, verified on the workstation, as docs/exploitation/a
         --head tete-audit --transcripts transcripts audit.export >"$work/verify.txt" 2>&1 || status=$?
     cat "$work/verify.txt"
     # Exit code 2: warnings only. Accepted: what waits for the next signed
-    # head (W001, W008), and the transcripts sealed incomplete (W006) of the
-    # sessions that a cut ended, two at most each time: the one kept open
-    # and the one of the moment.
+    # head (W001, W008), and the sessions that a cut ended, two at most each
+    # time: the one kept open and the one of the moment. Their transcripts
+    # are sealed incomplete (W006); the one that the core had opened and the
+    # agent could not start has none (W007, ADR-0016).
     [ "$status" -eq 0 ] || [ "$status" -eq 2 ] || fail "$label: the audit chain is not verified (exit $status)"
-    ! grep -o '\[AUD-[A-Z0-9]*\]' "$work/verify.txt" | grep -qv 'W00[168]' || fail "$label: other warnings"
-    local incomplete
+    ! grep -o '\[AUD-[A-Z0-9]*\]' "$work/verify.txt" | grep -qv 'W00[1678]' || fail "$label: other warnings"
+    local incomplete unstarted
     incomplete=$(grep -c 'AUD-W006' "$work/verify.txt" || true)
-    [ "$incomplete" -le $((2 * cuts)) ] || fail "$label: $incomplete transcripts incomplete after $cuts cuts"
-    ok "$label : chaîne d'audit vérifiée hors du nœud, avec la tête gardée avant la mise à jour et tous les transcripts ($incomplete scellés incomplets : sessions coupées)"
+    unstarted=$(grep -c 'AUD-W007' "$work/verify.txt" || true)
+    [ "$unstarted" -le "$cuts" ] || fail "$label: $unstarted sessions without a transcript after $cuts cuts"
+    [ $((incomplete + unstarted)) -le $((2 * cuts)) ] \
+        || fail "$label: $incomplete transcripts incomplete and $unstarted missing after $cuts cuts"
+    ok "$label : chaîne d'audit vérifiée hors du nœud, avec la tête gardée avant la mise à jour et tous les transcripts ($incomplete scellés incomplets : sessions coupées ; $unstarted sessions ouvertes à l'instant de la coupure, jamais commencées)"
 }
 replay() { # <label>: the portal replays the session recorded before the update
     node_js "$here/replay.mjs" "$work/aio/admin.json" "$work/root.pem" 10.20.0.10 "$marker" \

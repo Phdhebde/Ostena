@@ -396,7 +396,7 @@ La session passe par l'agent du nœud, qui l'ouvre vers la cible avec sa propre 
 
 Une mise à jour se fait elle aussi **sans réseau**, depuis le bundle de la nouvelle version. La CI la joue à chaque modification, blocs ci-dessous tels qu'ils sont écrits : une version antérieure installée par son propre guide, des données réelles, la mise à jour, puis le retour arrière (voir « Ce que vérifie la CI »).
 
-**Prévoyez une coupure.** Le core s'arrête pendant que les paquets se remplacent et que le schéma est migré, puis l'agent redémarre : les sessions **en cours sont coupées** (leur enregistrement s'arrête à la coupure et peut être scellé « incomplet », avertissement `AUD-W006` de `ostena-verify`), les nouvelles sont refusées. En CI, sur un nœud presque vide (4 cœurs, trois migrations à passer), un poste qui ouvre des sessions SSH à la suite reste **1,4 à 1,8 s** sans pouvoir en ouvrir une, et 1,3 à 1,8 s au retour arrière. Une base plus grosse allonge la migration : annoncez quelques minutes.
+**Prévoyez une coupure.** Le core s'arrête pendant que les paquets se remplacent et que le schéma est migré, puis l'agent redémarre : les sessions **en cours sont coupées** (leur enregistrement s'arrête à la coupure et peut être scellé « incomplet », avertissement `AUD-W006` de `ostena-verify` ; une session ouverte à l'instant même de la coupure, que l'agent n'a pas pu commencer, n'en a pas : `AUD-W007`, puis `AUD-E019`), les nouvelles sont refusées. En CI, sur un nœud presque vide (4 cœurs, trois migrations à passer), un poste qui ouvre des sessions SSH à la suite reste **1,4 à 1,8 s** sans pouvoir en ouvrir une, et 1,3 à 1,8 s au retour arrière. Une base plus grosse allonge la migration : annoncez quelques minutes.
 
 ### 1. Sauvegarde
 
