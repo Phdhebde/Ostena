@@ -81,7 +81,7 @@ jobs_of() {
         # The access benches and their gate (docs/bancs.md).
         .github/workflows/bench.yml | tests/bench/* | portal/e2e/bench*) echo "bench" ;;
         xtask/src/bench.rs) echo "linux windows-tests bench" ;;
-        crates/*/benches/*) echo "linux bench" ;;
+        crates/*/benches/* | crates/*/examples/bench_target.rs) echo "linux bench" ;;
         .github/* | deny.toml) ;;
         # The build without network, from the vendored dependencies.
         tests/offline/*) echo "offline-build" ;;

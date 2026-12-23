@@ -1044,8 +1044,11 @@ jobs:
   bench:
     needs: changes
     if: contains(needs.changes.outputs.jobs, ' bench ')
+    # actions: read, asked by the laboratory job of bench.yml, which only
+    # runs at night.
     permissions:
       contents: read
+      actions: read
     uses: ./.github/workflows/bench.yml
     with:
       browser: ${{ github.event_name == 'pull_request' }}

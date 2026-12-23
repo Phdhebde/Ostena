@@ -28,6 +28,10 @@ export default defineConfig({
       use: {
         ...devices["Desktop Chrome"],
         channel: process.env.OSTENA_E2E_CHANNEL || undefined,
+        // Chromium holds the messages that follow a key until its next frame,
+        // up to 16 ms, in some of the samples of either path: noise of the
+        // browser, larger than what is measured, and that hides it.
+        launchOptions: { args: ["--disable-features=DeferRendererTasksAfterInput"] },
       },
     },
   ],
