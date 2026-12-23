@@ -1,0 +1,589 @@
+//! The secrets (ADR-0038, sections 5 and 8): one sheet each, and versions.
+//!
+//! A sheet is read only through [`authentic`]: its tag is checked under the
+//! master key that made it before anything in it is believed. A version is
+//! bound to its sheet, its number and its type. What a database
+//! administrator changes by hand is refused (`VLT-E009`), never repaired.
+//! A **whole** former state put back (a restored backup) is authentic: it
+//! is not detected here (ADR-0038, section 14).
+//!
+//! No function here returns the value of a secret. [`Vault::check`] opens
+//! each version and drops it at once.
+
+use ostena_common::secret::SecretBytes;
+use ostena_crypto::vault::{Binding, Kid, MAX_SECRET, kid};
+use serde::{Deserialize, Serialize};
+
+use crate::db::is_duplicate;
+use crate::error::VaultError;
+use crate::id::Id;
+use crate::sheet::{Scope, Sheet};
+use crate::vault::{Keyring, Vault, hex};
+
+/// Most sheets of one page of [`Vault::list`].
+pub const PAGE: i64 = 100;
+/// Most versions shown by [`Vault::show`], and altered sheets named by
+/// [`Vault::check`].
+const SHOWN: i64 = 100;
+
+/// One line of a listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Summary {
+    /// Identifier of the sheet.
+    pub id: Id,
+    /// Its content; none when it does not authenticate.
+    pub sheet: Option<SummarySheet>,
+}
+
+/// The part of a sheet shown in a listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SummarySheet {
+    /// The account.
+    pub account: String,
+    /// Shown to the administrator.
+    pub label: String,
+    /// Version in use.
+    pub current_version: u32,
+    /// No longer usable.
+    pub disabled: bool,
+}
+
+/// One version, without its value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VersionInfo {
+    /// Number.
+    pub version: i32,
+    /// Date of writing (not authenticated).
+    pub created_at: String,
+    /// Master key that protects it.
+    pub master_key: String,
+}
+
+/// A sheet and its versions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Details {
+    /// Identifier of the sheet.
+    pub id: Id,
+    /// The sheet.
+    pub sheet: Sheet,
+    /// Its last versions, newest first.
+    pub versions: Vec<VersionInfo>,
+}
+
+/// Result of [`Vault::check`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checked {
+    /// Sheets read.
+    pub secrets: u64,
+    /// Versions opened.
+    pub versions: u64,
+    /// Sheets altered, or with an altered or missing version.
+    pub altered: u64,
+    /// The first of them.
+    pub first_altered: Vec<Id>,
+}
+
+/// A row of `secret`.
+struct Row {
+    id: String,
+    sheet: Vec<u8>,
+    kid: Vec<u8>,
+    tag: Vec<u8>,
+}
+
+fn altered(id: Id) -> VaultError {
+    VaultError::Altered(format!("fiche {id}"))
+}
+
+fn row_id(id: &str) -> Result<Id, VaultError> {
+    Id::parse(id).ok_or_else(|| VaultError::Database(format!("identifiant de fiche « {id} »")))
+}
+
+/// The sheet of `row`, once authenticated.
+fn authentic(keys: &Keyring, id: Id, row: &Row) -> Result<Sheet, VaultError> {
+    let kid: Kid = row.kid.as_slice().try_into().map_err(|_| altered(id))?;
+    keys.get(kid)
+        .filter(|k| k.verify_tag(keys.vault, id.to_bytes(), &row.sheet, &row.tag))
+        .and_then(|_| Sheet::decode(&row.sheet))
+        .ok_or_else(|| altered(id))
+}
+
+fn binding(keys: &Keyring, id: Id, sheet: &Sheet, version: u32) -> Binding {
+    Binding {
+        vault: keys.vault,
+        secret: id.to_bytes(),
+        version,
+        kind: sheet.scope.kind as u8,
+    }
+}
+
+fn number(version: u32) -> Result<i32, VaultError> {
+    i32::try_from(version).map_err(|_| VaultError::Invalid("trop de versions".into()))
+}
+
+/// Encrypts and writes version `version` of `sheet`.
+async fn insert_version(
+    conn: &mut sqlx::PgConnection,
+    keys: &Keyring,
+    id: Id,
+    sheet: &Sheet,
+    value: &SecretBytes,
+) -> Result<(), VaultError> {
+    let version = sheet.current_version;
+    let sealed = keys
+        .active
+        .seal(value, &binding(keys, id, sheet, version))
+        .map_err(|e| match e {
+            ostena_crypto::CryptoError::Encrypt => {
+                VaultError::Invalid(format!("secret vide ou de plus de {MAX_SECRET} octets"))
+            }
+            e => e.into(),
+        })?;
+    sqlx::query!(
+        "INSERT INTO secret_version (secret, version, kid, sealed)
+         VALUES ($1::text::uuid, $2, $3, $4)",
+        id.to_string(),
+        number(version)?,
+        &keys.active.kid()[..],
+        sealed
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Writes `sheet` over the stored one, with its tag under the active key.
+async fn update_sheet(
+    conn: &mut sqlx::PgConnection,
+    keys: &Keyring,
+    id: Id,
+    bytes: &[u8],
+) -> Result<(), VaultError> {
+    sqlx::query!(
+        "UPDATE secret SET sheet = $2, kid = $3, tag = $4 WHERE id = $1::text::uuid",
+        id.to_string(),
+        bytes,
+        &keys.active.kid()[..],
+        &keys.active.tag(keys.vault, id.to_bytes(), bytes)[..]
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The row of `id`, locked until the end of the transaction.
+async fn lock_row(conn: &mut sqlx::PgConnection, id: Id) -> Result<Row, VaultError> {
+    sqlx::query_as!(
+        Row,
+        r#"SELECT id::text AS "id!", sheet, kid, tag FROM secret
+            WHERE id = $1::text::uuid FOR UPDATE"#,
+        id.to_string()
+    )
+    .fetch_optional(conn)
+    .await?
+    .ok_or_else(|| VaultError::NotFound(id.to_string()))
+}
+
+impl Vault {
+    /// Creates a sheet and its first version. One sheet in use per account
+    /// of a resource.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Sealed`], [`VaultError::Invalid`],
+    /// [`VaultError::Duplicate`], [`VaultError::Database`].
+    pub async fn create(&self, scope: Scope, value: &SecretBytes) -> Result<Id, VaultError> {
+        let guard = self.keys.read().await;
+        let keys = guard.as_ref().ok_or(VaultError::Sealed)?;
+        let sheet = Sheet::new(scope)?;
+        let bytes = sheet.encode()?;
+        let id = Id::random()?;
+        let mut tx = self.pool.begin().await?;
+        sqlx::query!(
+            "INSERT INTO secret (id, sheet, kid, tag) VALUES ($1::text::uuid, $2, $3, $4)",
+            id.to_string(),
+            bytes,
+            &keys.active.kid()[..],
+            &keys.active.tag(keys.vault, id.to_bytes(), &bytes)[..]
+        )
+        .execute(&mut *tx)
+        .await?;
+        let resources: Vec<String> = sheet.scope.resources.iter().map(Id::to_string).collect();
+        sqlx::query!(
+            "INSERT INTO secret_account (resource, account, secret)
+             SELECT r::uuid, $2, $3::text::uuid FROM unnest($1::text[]) r",
+            &resources,
+            sheet.scope.account,
+            id.to_string()
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            if is_duplicate(&e) {
+                VaultError::Duplicate
+            } else {
+                e.into()
+            }
+        })?;
+        insert_version(&mut tx, keys, id, &sheet, value).await?;
+        tx.commit().await?;
+        Ok(id)
+    }
+
+    /// Adds a version and puts it into use; the former ones stay. Returns
+    /// its number.
+    ///
+    /// # Errors
+    ///
+    /// As [`Vault::create`], [`VaultError::NotFound`],
+    /// [`VaultError::Altered`].
+    pub async fn add_version(&self, id: Id, value: &SecretBytes) -> Result<u32, VaultError> {
+        let guard = self.keys.read().await;
+        let keys = guard.as_ref().ok_or(VaultError::Sealed)?;
+        let mut tx = self.pool.begin().await?;
+        let mut sheet = authentic(keys, id, &lock_row(&mut tx, id).await?)?;
+        if sheet.disabled {
+            return Err(VaultError::Invalid(format!("fiche {id} désactivée")));
+        }
+        sheet.current_version = sheet.current_version.saturating_add(1);
+        insert_version(&mut tx, keys, id, &sheet, value).await?;
+        update_sheet(&mut tx, keys, id, &sheet.encode()?).await?;
+        tx.commit().await?;
+        Ok(sheet.current_version)
+    }
+
+    /// Disables a sheet for good. Its versions are kept; its accounts may
+    /// be covered by a new sheet.
+    ///
+    /// # Errors
+    ///
+    /// As [`Vault::add_version`].
+    pub async fn disable(&self, id: Id) -> Result<(), VaultError> {
+        let guard = self.keys.read().await;
+        let keys = guard.as_ref().ok_or(VaultError::Sealed)?;
+        let mut tx = self.pool.begin().await?;
+        let mut sheet = authentic(keys, id, &lock_row(&mut tx, id).await?)?;
+        if sheet.disabled {
+            return Err(VaultError::Invalid(format!("fiche {id} déjà désactivée")));
+        }
+        sheet.disabled = true;
+        update_sheet(&mut tx, keys, id, &sheet.encode()?).await?;
+        sqlx::query!(
+            "DELETE FROM secret_account WHERE secret = $1::text::uuid",
+            id.to_string()
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// A sheet and its versions, without any value.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Sealed`], [`VaultError::NotFound`],
+    /// [`VaultError::Altered`], [`VaultError::Database`].
+    pub async fn show(&self, id: Id) -> Result<Details, VaultError> {
+        let guard = self.keys.read().await;
+        let keys = guard.as_ref().ok_or(VaultError::Sealed)?;
+        let row = sqlx::query_as!(
+            Row,
+            r#"SELECT id::text AS "id!", sheet, kid, tag FROM secret WHERE id = $1::text::uuid"#,
+            id.to_string()
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| VaultError::NotFound(id.to_string()))?;
+        let sheet = authentic(keys, id, &row)?;
+        let versions = sqlx::query!(
+            r#"SELECT version, kid,
+                      to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+                          AS "created_at!"
+                 FROM secret_version WHERE secret = $1::text::uuid
+                ORDER BY version DESC LIMIT $2"#,
+            id.to_string(),
+            SHOWN
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let last = versions.first().map(|v| v.version);
+        if last != Some(number(sheet.current_version)?) {
+            return Err(altered(id));
+        }
+        let versions = versions
+            .into_iter()
+            .map(|v| {
+                Ok(VersionInfo {
+                    version: v.version,
+                    created_at: v.created_at,
+                    master_key: hex(v.kid.try_into().map_err(|_| altered(id))?),
+                })
+            })
+            .collect::<Result<_, VaultError>>()?;
+        Ok(Details {
+            id,
+            sheet,
+            versions,
+        })
+    }
+
+    /// At most [`PAGE`] sheets after `after`, in the order of their
+    /// identifiers. An altered sheet is listed without content.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Sealed`], [`VaultError::Database`].
+    pub async fn list(&self, after: Option<Id>) -> Result<Vec<Summary>, VaultError> {
+        let guard = self.keys.read().await;
+        let keys = guard.as_ref().ok_or(VaultError::Sealed)?;
+        let rows = sqlx::query_as!(
+            Row,
+            r#"SELECT id::text AS "id!", sheet, kid, tag FROM secret
+                WHERE $1::text IS NULL OR id > $1::text::uuid ORDER BY id LIMIT $2"#,
+            after.map(|id| id.to_string()),
+            PAGE
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let id = row_id(&row.id)?;
+                let sheet = authentic(keys, id, row).ok().map(|s| SummarySheet {
+                    account: s.scope.account,
+                    label: s.scope.settings.label,
+                    current_version: s.current_version,
+                    disabled: s.disabled,
+                });
+                Ok(Summary { id, sheet })
+            })
+            .collect()
+    }
+
+    /// Opens every version of every sheet and checks the index of the
+    /// accounts: what an administrator runs after a restoration or a doubt.
+    /// The vault stays usable meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Sealed`], [`VaultError::Database`].
+    pub async fn check(&self) -> Result<Checked, VaultError> {
+        let mut out = Checked::default();
+        let mut after = None;
+        loop {
+            let page = self.list(after).await?;
+            let Some(last) = page.last() else {
+                return Ok(out);
+            };
+            after = Some(last.id);
+            for summary in &page {
+                out.secrets += 1;
+                match self.check_one(summary.id).await {
+                    Ok(versions) => out.versions += versions,
+                    Err(VaultError::Altered(_)) => {
+                        out.altered += 1;
+                        if out.altered <= SHOWN.unsigned_abs() {
+                            out.first_altered.push(summary.id);
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+
+    async fn check_one(&self, id: Id) -> Result<u64, VaultError> {
+        let guard = self.keys.read().await;
+        let keys = guard.as_ref().ok_or(VaultError::Sealed)?;
+        // Locked: a new version does not slip in between the two readings.
+        let mut tx = self.pool.begin().await?;
+        let sheet = authentic(keys, id, &lock_row(&mut tx, id).await?)?;
+        let versions = sqlx::query!(
+            "SELECT version, sealed FROM secret_version WHERE secret = $1::text::uuid
+              ORDER BY version",
+            id.to_string()
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        if versions.last().map(|v| v.version) != Some(number(sheet.current_version)?) {
+            return Err(altered(id));
+        }
+        for v in &versions {
+            let version = u32::try_from(v.version).map_err(|_| altered(id))?;
+            kid(&v.sealed)
+                .and_then(|kid| keys.get(kid))
+                .and_then(|k| {
+                    k.open_secret(&v.sealed, &binding(keys, id, &sheet, version))
+                        .ok()
+                })
+                .ok_or_else(|| altered(id))?;
+        }
+        let mut indexed: Vec<(String, String)> = sqlx::query!(
+            r#"SELECT resource::text AS "resource!", account FROM secret_account
+                WHERE secret = $1::text::uuid"#,
+            id.to_string()
+        )
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(|r| (r.resource, r.account))
+        .collect();
+        let mut expected: Vec<(String, String)> = if sheet.disabled {
+            Vec::new()
+        } else {
+            let account = &sheet.scope.account;
+            let resources = sheet.scope.resources.iter();
+            resources
+                .map(|r| (r.to_string(), account.clone()))
+                .collect()
+        };
+        indexed.sort_unstable();
+        expected.sort_unstable();
+        if indexed != expected {
+            return Err(altered(id));
+        }
+        Ok(versions.len() as u64)
+    }
+
+    // ------------------------------------------------------------ rewrapping
+
+    /// Moves everything to the active master key, one sheet per
+    /// transaction, then destroys the former keys nothing depends on any
+    /// more. Stopped anywhere, it goes on where it was. An altered sheet is
+    /// left as it is, and keeps its key from being destroyed.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Database`].
+    pub async fn rewrap_all(&self) -> Result<(), VaultError> {
+        let (mut after, mut moved, mut left) = (None, 0u64, 0u64);
+        while let Some((id, result)) = self.rewrap_next(after).await? {
+            after = Some(id);
+            match result {
+                Ok(()) => moved += 1,
+                Err(e) => {
+                    left += 1;
+                    tracing::error!(event = "vault.rewrap_refused", code = e.code(), "{e}");
+                }
+            }
+        }
+        let destroyed = self.destroy_retired_keys().await?;
+        if moved + left > 0 || !destroyed.is_empty() {
+            tracing::info!(
+                event = "vault.rewrapped",
+                moved,
+                left,
+                destroyed = %destroyed.iter().map(|k| hex(*k)).collect::<Vec<_>>().join(","),
+                "clés de données ré-enveloppées"
+            );
+        }
+        Ok(())
+    }
+
+    /// Rewraps the next sheet after `after` that still depends on a former
+    /// key. `None` when there is none, or when the vault is sealed.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Database`]; an altered sheet is in the result.
+    pub async fn rewrap_next(
+        &self,
+        after: Option<Id>,
+    ) -> Result<Option<(Id, Result<(), VaultError>)>, VaultError> {
+        let guard = self.keys.read().await;
+        let Some(keys) = guard.as_ref().filter(|k| k.has_retiring()) else {
+            return Ok(None);
+        };
+        let next = sqlx::query_scalar!(
+            r#"SELECT s.id::text AS "id!" FROM secret s
+                WHERE ($1::text IS NULL OR s.id > $1::text::uuid)
+                  AND (s.kid <> $2 OR EXISTS (
+                      SELECT FROM secret_version v WHERE v.secret = s.id AND v.kid <> $2))
+                ORDER BY s.id LIMIT 1"#,
+            after.map(|id| id.to_string()),
+            &keys.active.kid()[..]
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(next) = next else {
+            return Ok(None);
+        };
+        let id = row_id(&next)?;
+        match self.rewrap_one(keys, id).await {
+            Ok(()) => Ok(Some((id, Ok(())))),
+            Err(e @ VaultError::Altered(_)) => Ok(Some((id, Err(e)))),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn rewrap_one(&self, keys: &Keyring, id: Id) -> Result<(), VaultError> {
+        let mut tx = self.pool.begin().await?;
+        let row = lock_row(&mut tx, id).await?;
+        let sheet = authentic(keys, id, &row)?;
+        update_sheet(&mut tx, keys, id, &row.sheet).await?;
+        let versions = sqlx::query!(
+            "SELECT version, sealed FROM secret_version
+              WHERE secret = $1::text::uuid AND kid <> $2",
+            id.to_string(),
+            &keys.active.kid()[..]
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for v in versions {
+            let version = u32::try_from(v.version).map_err(|_| altered(id))?;
+            let sealed = kid(&v.sealed)
+                .and_then(|kid| keys.get(kid))
+                .ok_or_else(|| altered(id))?
+                .rewrap(&keys.active, &v.sealed, &binding(keys, id, &sheet, version))
+                .map_err(|e| match e {
+                    ostena_crypto::CryptoError::Decrypt => altered(id),
+                    e => e.into(),
+                })?;
+            sqlx::query!(
+                "UPDATE secret_version SET kid = $3, sealed = $4
+                  WHERE secret = $1::text::uuid AND version = $2",
+                id.to_string(),
+                v.version,
+                &keys.active.kid()[..],
+                sealed
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Deletes the former keys nothing depends on, from the database then
+    /// from memory. The foreign keys refuse any other.
+    async fn destroy_retired_keys(&self) -> Result<Vec<Kid>, VaultError> {
+        if !self
+            .keys
+            .read()
+            .await
+            .as_ref()
+            .is_some_and(Keyring::has_retiring)
+        {
+            return Ok(Vec::new());
+        }
+        let destroyed: Vec<Kid> = sqlx::query_scalar!(
+            "DELETE FROM master_key m
+              WHERE state = 'retiring'
+                AND NOT EXISTS (SELECT FROM secret s WHERE s.kid = m.kid)
+                AND NOT EXISTS (SELECT FROM secret_version v WHERE v.kid = m.kid)
+              RETURNING kid"
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .filter_map(|kid| kid.try_into().ok())
+        .collect();
+        self.forget_keys(&destroyed).await;
+        Ok(destroyed)
+    }
+}

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id::text AS \"id!\" FROM secret s\n                WHERE ($1::text IS NULL OR s.id > $1::text::uuid)\n                  AND (s.kid <> $2 OR EXISTS (\n                      SELECT FROM secret_version v WHERE v.secret = s.id AND v.kid <> $2))\n                ORDER BY s.id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d73439b40dceadaeccc584cee02239b2d466b8a6a958364e6635f9730d8c82df"
+}

@@ -36,6 +36,8 @@ mod sessions;
 mod setup;
 #[cfg(feature = "ssh")]
 mod ssh;
+#[cfg(target_os = "linux")]
+mod vault;
 #[cfg(feature = "vnc")]
 mod vnc_recording;
 #[cfg(feature = "web")]
@@ -89,6 +91,13 @@ enum Command {
     Core {
         #[command(subcommand)]
         command: CoreCommand,
+    },
+    /// The vault (Linux, on a machine of its own): run it, open it, keep the
+    /// secrets of the targets.
+    #[cfg(target_os = "linux")]
+    Vault {
+        #[command(subcommand)]
+        command: vault::VaultCommand,
     },
     /// Open a session on the bastion: password, TOTP code, then an SSH
     /// certificate for the session in ~/.ostena (administrator workstation).
@@ -1826,6 +1835,8 @@ fn main() -> ExitCode {
         Some(Command::Release { command }) => run_release(command),
         #[cfg(target_os = "linux")]
         Some(Command::Core { command }) => run_core(command),
+        #[cfg(target_os = "linux")]
+        Some(Command::Vault { command }) => vault::main(command),
         Some(Command::Ca { command }) => run_ca(command),
     }
 }

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE secret_version SET kid = $3, sealed = $4\n                  WHERE secret = $1::text::uuid AND version = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4",
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b63e1e12087edffb11eaadddd413eb72572bbdb174f6f18ecead67dc3b5cc0ae"
+}

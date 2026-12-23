@@ -74,6 +74,9 @@ zeroize.workspace = true
 ostena-core.workspace = true
 # The protocols of an access rule (ADR-0022), with the core.
 ostena-policy.workspace = true
+# The vault (ADR-0038), a Linux role too: a workspace crate that adds
+# nothing outside the graph of the core.
+ostena-vault.workspace = true
 
 # The RDP driver of the agent (ADR-0019), in the Windows agent only: +3.23
 # MiB of binary (decision of the project lead, 2026-11-30 19:29 UTC) and up
@@ -89,6 +92,8 @@ ostena-tsgu = { workspace = true, optional = true }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The demonstration test creates its own database.
 ostena-core = { workspace = true, features = ["testing"] }
+# So does the test of the vault.
+ostena-vault = { workspace = true, features = ["testing"] }
 # The login tests run the core listener with a test PKI.
 ostena-crypto = { workspace = true, features = ["testing"] }
 # The VNC desktop of the portal through the real agent (`agent_vnc`): the
