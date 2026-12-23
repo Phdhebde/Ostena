@@ -3,7 +3,7 @@
 // and what a remote screen shows, read from the canvas of the portal
 // (pixels, and its text by tesseract, a tool of the lab only).
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { totp } from "../tests/totp.mjs";
@@ -67,14 +67,41 @@ export async function shot(page: Page, name: string) {
   await page.screenshot({ path: join(shots, `${name}.png`) });
 }
 
+/** Runs `turn` alone among the journeys of `user`: two of them run at the
+ *  same time, and the core refuses a code older than the last one used,
+ *  even fresh. The lock is a directory next to the file of the user. */
+async function alone(user: User, turn: () => Promise<void>) {
+  const lock = `${files.get(user) ?? ""}.login`;
+  await expect
+    .poll(
+      () => {
+        try {
+          mkdirSync(lock);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      { message: `connexion de ${user.name} : tour attendu`, timeout: 90_000, intervals: [200] },
+    )
+    .toBe(true);
+  try {
+    await turn();
+  } finally {
+    rmdirSync(lock);
+  }
+}
+
 /** Logs in with the password and a fresh TOTP code. */
 export async function login(page: Page, user: User) {
   await page.goto("/");
   await page.getByLabel("Identifiant").fill(user.name);
   await page.getByLabel("Mot de passe").fill(user.password);
-  await page.getByLabel("Code à six chiffres").fill(await freshCode(user));
-  await page.getByRole("button", { name: "Entrer", exact: true }).click();
-  await expect(page.locator("#titre-home")).toBeVisible();
+  await alone(user, async () => {
+    await page.getByLabel("Code à six chiffres").fill(await freshCode(user));
+    await page.getByRole("button", { name: "Entrer", exact: true }).click();
+    await expect(page.locator("#titre-home")).toBeVisible();
+  });
 }
 
 /** The button that opens the destination `name` from its tile. */
