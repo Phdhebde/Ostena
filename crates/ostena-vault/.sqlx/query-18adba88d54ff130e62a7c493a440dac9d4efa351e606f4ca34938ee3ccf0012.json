@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE vault SET first_unsealed_at = now() WHERE first_unsealed_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "18adba88d54ff130e62a7c493a440dac9d4efa351e606f4ca34938ee3ccf0012"
+}

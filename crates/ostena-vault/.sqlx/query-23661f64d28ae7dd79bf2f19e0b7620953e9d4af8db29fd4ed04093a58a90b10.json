@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM master_key m\n              WHERE state = 'retiring'\n                AND NOT EXISTS (SELECT FROM secret s WHERE s.kid = m.kid)\n                AND NOT EXISTS (SELECT FROM secret_version v WHERE v.kid = m.kid)\n              RETURNING kid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kid",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "master_key",
+            "name": "kid"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "23661f64d28ae7dd79bf2f19e0b7620953e9d4af8db29fd4ed04093a58a90b10"
+}

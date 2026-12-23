@@ -1,0 +1,287 @@
+//! The running service through its socket, across a restart; the roles of
+//! its database.
+
+#![cfg(target_os = "linux")]
+#![allow(clippy::unwrap_used, reason = "test helpers")]
+
+mod common;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::{TestDb, block_on, refused, scope, secret};
+use ostena_common::config::{Mode, VaultConfig};
+use ostena_common::secret::SecretBytes;
+use ostena_vault::control::{Answer, CallError, Request, call};
+use ostena_vault::db::{self, Role};
+use ostena_vault::vault::Purpose;
+use ostena_vault::{VaultError, service};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+
+struct Running {
+    config: VaultConfig,
+    stop: Arc<Notify>,
+    task: JoinHandle<Result<(), VaultError>>,
+}
+
+impl Running {
+    async fn start(db: &TestDb, socket: PathBuf) -> Self {
+        let config = VaultConfig {
+            control_socket: socket,
+            database: db.config.clone(),
+        };
+        let (stop, ready) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let task = tokio::spawn({
+            let (config, stop, ready) = (config.clone(), Arc::clone(&stop), Arc::clone(&ready));
+            async move {
+                service::run(
+                    &config,
+                    Mode::Development,
+                    || ready.notify_one(),
+                    async move { stop.notified().await },
+                )
+                .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(20), ready.notified())
+            .await
+            .unwrap();
+        Self { config, stop, task }
+    }
+
+    async fn call(&self, request: Request, text: &str) -> Result<Answer, CallError> {
+        call(
+            &self.config.control_socket,
+            &self.config.database.user,
+            &request,
+            &secret(text),
+        )
+        .await
+    }
+
+    async fn stop(self) {
+        self.stop.notify_one();
+        self.task.await.unwrap().unwrap();
+        assert!(!self.config.control_socket.exists());
+    }
+}
+
+fn socket(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ostena-vault-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir.join("control.sock")
+}
+
+fn shares(answer: &Answer) -> Vec<String> {
+    let lines: &SecretBytes = &answer.secret;
+    // SECRET-EXPOSURE: throwaway shares of a test vault.
+    #[expect(clippy::disallowed_methods)]
+    let text = String::from_utf8(lines.expose_secret().to_vec()).unwrap();
+    text.lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn the_service_starts_sealed_after_each_restart() {
+    block_on(async {
+        let Some(db) = TestDb::create("the_service_starts_sealed").await else {
+            return;
+        };
+        let path = socket("restart");
+        let first = Running::start(&db, path.clone()).await;
+        let init = Request::Init {
+            shares: 5,
+            threshold: 3,
+            restart: false,
+        };
+        let parts = shares(&first.call(init, "").await.unwrap());
+        assert_eq!(parts.len(), 5);
+        let share = Request::Share {
+            purpose: Purpose::Unseal {},
+        };
+        for (i, part) in parts[1..4].iter().enumerate() {
+            let answer = first.call(share.clone(), part).await.unwrap();
+            let expected = if i < 2 { "waiting" } else { "unsealed" };
+            assert_eq!(answer.value["result"], expected);
+        }
+        let create = Request::SecretCreate { scope: scope("a") };
+        let answer = first.call(create, "canary-Zq81").await.unwrap();
+        let id = serde_json::from_value(answer.value["id"].clone()).unwrap();
+        let shown = first.call(Request::SecretShow { id }, "").await.unwrap();
+        assert!(!shown.value.to_string().contains("canary"));
+        assert!(shares(&shown).is_empty(), "no secret part");
+
+        // A second service on the same database is refused.
+        let other = VaultConfig {
+            control_socket: socket("second"),
+            database: db.config.clone(),
+        };
+        refused(
+            service::run(&other, Mode::Development, || {}, async {}).await,
+            "VLT-E026",
+        );
+        first.stop().await;
+
+        let second = Running::start(&db, path).await;
+        let status = second.call(Request::Status {}, "").await.unwrap();
+        assert_eq!(status.value["state"], "sealed");
+        let e = second.call(Request::SecretShow { id }, "").await.err();
+        assert!(e.unwrap().to_string().starts_with("[VLT-E001]"));
+        for part in &parts[..3] {
+            second.call(share.clone(), part).await.unwrap();
+        }
+        let list = Request::SecretList { after: None };
+        let list = second.call(list, "").await.unwrap();
+        assert_eq!(list.value[0]["sheet"]["account"], "a");
+        let checked = second.call(Request::SecretCheck {}, "").await.unwrap();
+        assert_eq!(checked.value["versions"], 1);
+        let sealed = second.call(Request::Seal {}, "").await.unwrap();
+        assert_eq!(sealed.value["was_open"], true);
+        second.stop().await;
+        db.drop_database().await;
+    });
+}
+
+/// The production mode is refused before anything else is read.
+#[test]
+fn production_is_refused_until_the_journal_exists() {
+    block_on(async {
+        let config = VaultConfig::default();
+        refused(
+            service::run(&config, Mode::Production, || {}, async {}).await,
+            "VLT-E024",
+        );
+    });
+}
+
+/// Every privilege of the service, table by table: one more, or a table
+/// forgotten by a migration, fails.
+const EXPECTED: &[(&str, &[&str])] = &[
+    ("_sqlx_migrations", &["SELECT"]),
+    ("master_key", &["DELETE", "INSERT", "SELECT"]),
+    ("master_key.state", &["UPDATE"]),
+    ("sealed_master_key", &["INSERT", "SELECT"]),
+    ("secret", &["INSERT", "SELECT"]),
+    ("secret.kid", &["UPDATE"]),
+    ("secret.sheet", &["UPDATE"]),
+    ("secret.tag", &["UPDATE"]),
+    ("secret_account", &["DELETE", "INSERT", "SELECT"]),
+    ("secret_version", &["INSERT", "SELECT"]),
+    ("secret_version.kid", &["UPDATE"]),
+    ("secret_version.sealed", &["UPDATE"]),
+    ("unseal_set", &["DELETE", "INSERT", "SELECT"]),
+    ("unseal_set.state", &["UPDATE"]),
+    ("vault", &["INSERT", "SELECT"]),
+    ("vault.created_at", &["UPDATE"]),
+    ("vault.first_unsealed_at", &["UPDATE"]),
+    ("vault.id", &["UPDATE"]),
+];
+
+#[test]
+fn the_service_role_holds_these_privileges_only() {
+    block_on(async {
+        let Some(db) = TestDb::create("these_privileges_only").await else {
+            return;
+        };
+        let pool = db.pool().await;
+        let actual: Vec<String> = sqlx::query_scalar(
+            "SELECT c.relname || ' ' || a.privilege_type
+               FROM pg_class c, aclexplode(c.relacl) a
+              WHERE c.relnamespace = 'public'::regnamespace AND a.grantee = $1::regrole
+             UNION ALL
+             SELECT c.relname || '.' || t.attname || ' ' || a.privilege_type
+               FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid, aclexplode(t.attacl) a
+              WHERE c.relnamespace = 'public'::regnamespace AND a.grantee = $1::regrole",
+        )
+        .bind(db::APP_ROLE)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let expected = EXPECTED
+            .iter()
+            .flat_map(|(object, all)| all.iter().map(move |p| format!("{object} {p}")));
+        let sorted = |list: Vec<String>| {
+            let mut list = list;
+            list.sort_unstable();
+            list
+        };
+        assert_eq!(sorted(actual), sorted(expected.collect()));
+
+        // Nothing for everybody, and every object is the owner's.
+        let others: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_class c LEFT JOIN aclexplode(c.relacl) a ON true
+              WHERE c.relnamespace = 'public'::regnamespace
+                AND (a.grantee = 0 OR c.relowner <> $1::regrole)",
+        )
+        .bind(db::OWNER_ROLE)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(others, 0);
+        for forbidden in [
+            "DELETE FROM secret",
+            "DELETE FROM secret_version",
+            "UPDATE secret_version SET version = 9",
+            "DROP TABLE secret",
+            "CREATE TABLE x ()",
+        ] {
+            assert!(
+                sqlx::query(forbidden).execute(&pool).await.is_err(),
+                "{forbidden}"
+            );
+        }
+        pool.close().await;
+        db.drop_database().await;
+    });
+}
+
+/// The test account plays both roles: production refuses it.
+#[test]
+fn weak_roles_are_refused_in_production() {
+    block_on(async {
+        let Some(db) = TestDb::create("weak_roles").await else {
+            return;
+        };
+        let pool = db.pool().await;
+        refused(
+            db::enforce(&pool, &db.config, Mode::Production).await,
+            "VLT-E016",
+        );
+        db::enforce(&pool, &db.config, Mode::Development)
+            .await
+            .unwrap();
+        pool.close().await;
+        // The setup is idempotent, and never takes over another database.
+        let mut admin = db.config.clone();
+        admin.name = "postgres".into();
+        let admin = db::connect(&admin, db.mode, Role::Login).await.unwrap();
+        assert_eq!(
+            db::init(&admin, &db.config).await.unwrap(),
+            Vec::<String>::new()
+        );
+        let mut other = db.config.clone();
+        other.name = "postgres".into();
+        refused(db::init(&admin, &other).await, "VLT-E016");
+        admin.close().await;
+        db.drop_database().await;
+    });
+}
+
+#[test]
+fn a_schema_not_up_to_date_is_refused() {
+    block_on(async {
+        let Some(db) = TestDb::create("not_up_to_date").await else {
+            return;
+        };
+        let pool = db.pool().await;
+        db::require_up_to_date(&pool).await.unwrap();
+        db.execute("UPDATE _sqlx_migrations SET checksum = 'x'")
+            .await;
+        refused(db::require_up_to_date(&pool).await, "VLT-E015");
+        db.execute("DELETE FROM _sqlx_migrations").await;
+        refused(db::require_up_to_date(&pool).await, "VLT-E015");
+        pool.close().await;
+        db.drop_database().await;
+    });
+}

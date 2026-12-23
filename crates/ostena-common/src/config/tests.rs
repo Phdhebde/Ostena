@@ -149,7 +149,7 @@ fn codes_are_stable_and_unique() {
         "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
         "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-W002", "CFG-V024",
         "CFG-P029", "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P032",
-        "CFG-P033", "CFG-V027",
+        "CFG-P033", "CFG-V027", "CFG-V028", "CFG-P037",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -605,6 +605,7 @@ fn config() -> impl Strategy<Value = Config> {
                 audit: AuditConfig { outputs: audit },
                 agent: None,
                 core: None,
+                vault: None,
             },
         )
 }
@@ -3451,4 +3452,64 @@ fn p033_rsa_rdp_files_are_tolerated_and_logged() {
 
 fn toml_refuses(text: &str) -> bool {
     Config::from_toml_str(text).is_err()
+}
+
+// ---------------------------------------------------------------- vault
+
+#[test]
+fn the_vault_section_is_safe_by_default() {
+    let config = parse("[vault]");
+    assert!(config.validate_for_production().is_ok());
+    let vault = config.vault.unwrap();
+    assert_eq!(vault.database.name, "ostena_vault");
+    assert_eq!(vault.database.user, "ostena_vault");
+    assert!(vault.database.tcp.is_none());
+    // The functions to come are not silently accepted.
+    for later in [
+        "[vault.unseal]\ntpm = true",
+        "[vault]\nlisten = \"0.0.0.0:7443\"",
+        "[vault.rotation]",
+    ] {
+        assert_eq!(
+            Config::from_toml_str(later).unwrap_err().codes(),
+            vec![Code::Parse],
+            "{later}"
+        );
+    }
+}
+
+#[test]
+fn v028_vault_bounds_and_paths() {
+    for (text, code) in [
+        ("[vault]\ncontrol_socket = \"/control.sock\"", Code::Vault),
+        (
+            "[vault]\ncontrol_socket = \"vault/control.sock\"",
+            Code::RelativePath,
+        ),
+        ("[vault.database]\nmax_connections = 1", Code::Vault),
+        ("[vault.database]\nport = 0", Code::Vault),
+        ("[vault.database]\nconnect_timeout_secs = 61", Code::Vault),
+        (
+            "[vault.database]\nname = \"Ostena\"",
+            Code::DatabaseIdentifier,
+        ),
+        (
+            "[vault.database]\nuser = \"ostena_vault_app\"",
+            Code::DatabaseIdentifier,
+        ),
+    ] {
+        let codes = parse(text).validate().unwrap_err().codes();
+        assert_eq!(codes, vec![code], "{text}");
+    }
+}
+
+#[test]
+fn p037_the_vault_shares_its_machine_with_no_other_role() {
+    let mut config = parse("[vault]\n[vault.database.tcp]\nhost = \"127.0.0.1\"");
+    let codes = |c: &Config| c.weakenings().iter().map(|w| w.code).collect::<Vec<_>>();
+    assert_eq!(codes(&config), vec![Code::DatabaseOverTcp]);
+    config.vault.as_mut().unwrap().database.tcp = None;
+    assert_eq!(codes(&config), []);
+    config.core = core_with("").core;
+    assert!(codes(&config).contains(&Code::VaultWithAnotherRole));
 }

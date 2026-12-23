@@ -493,3 +493,10 @@ path = "fuzz_targets/hybrid_decode.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "vault_at_rest"
+path = "fuzz_targets/vault_at_rest.rs"
+test = false
+doc = false
+bench = false

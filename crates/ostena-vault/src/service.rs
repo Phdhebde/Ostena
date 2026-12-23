@@ -1,0 +1,306 @@
+//! The running vault: checks at start, control socket, maintenance.
+//!
+//! It starts sealed and listens on the local socket only: the network
+//! listener comes with the pairing (ADR-0038, sections 3 and 4).
+
+use std::sync::Arc;
+
+use ostena_common::config::{Mode, VaultConfig};
+use ostena_common::secret::SecretBytes;
+use serde_json::json;
+use tokio::sync::Semaphore;
+
+use crate::control::{Answer, Listener, Request};
+use crate::db::{self, Role};
+use crate::error::VaultError;
+use crate::vault::{Options, Outcome, Vault, hex};
+
+/// Commands served at once.
+const MAX_CALLERS: usize = 8;
+
+/// Refuses the production mode while the vault has no sealed journal:
+/// nothing would prove what its administrators did. Removed with the change
+/// that brings the journal.
+///
+/// # Errors
+///
+/// [`VaultError::NoJournal`].
+pub fn require_journal(mode: Mode) -> Result<(), VaultError> {
+    match mode {
+        Mode::Production => Err(VaultError::NoJournal),
+        Mode::Development => {
+            tracing::warn!(
+                event = "vault.no_journal",
+                "coffre sans journal scellé : développement seulement, aucun secret réel"
+            );
+            Ok(())
+        }
+    }
+}
+
+/// The swap areas of `/proc/swaps`: a page that holds a key could be
+/// written there.
+fn swap_areas(proc_swaps: &str) -> Vec<&str> {
+    proc_swaps
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_whitespace().next())
+        .collect()
+}
+
+fn check_swap(mode: Mode) -> Result<(), VaultError> {
+    let text = std::fs::read_to_string("/proc/swaps")
+        .map_err(|e| VaultError::Startup(format!("/proc/swaps : {e}")))?;
+    let areas = swap_areas(&text);
+    if areas.is_empty() {
+        return Ok(());
+    }
+    let areas = areas.join(", ");
+    if mode == Mode::Production {
+        return Err(VaultError::Startup(format!(
+            "espace d'échange actif ({areas}) : une clé pourrait être écrite sur le disque ; \
+             désactivez-le (swapoff -a)"
+        )));
+    }
+    tracing::warn!(event = "vault.swap_active", %areas, "espace d'échange actif, toléré en développement");
+    Ok(())
+}
+
+/// Runs the vault until `stop`. `ready` is called once it listens.
+///
+/// # Errors
+///
+/// [`VaultError`]: production mode, swap, database, roles, another service
+/// running, socket.
+pub async fn run(
+    config: &VaultConfig,
+    mode: Mode,
+    ready: impl FnOnce(),
+    stop: impl Future<Output = ()>,
+) -> Result<(), VaultError> {
+    require_journal(mode)?;
+    check_swap(mode)?;
+    let pool = db::connect(&config.database, mode, Role::App).await?;
+    db::require_up_to_date(&pool).await?;
+    db::enforce(&pool, &config.database, mode).await?;
+    let held = db::hold(&pool).await?;
+    let listener = Listener::bind(&config.control_socket)?;
+    let vault = Arc::new(Vault::new(pool.clone(), Options::default()));
+    let status = vault.status().await?;
+    tracing::info!(
+        event = "vault.started",
+        version = ostena_common::VERSION,
+        state = %status.state,
+        "coffre démarré"
+    );
+    let maintenance = tokio::spawn({
+        let vault = Arc::clone(&vault);
+        async move { vault.maintain().await }
+    });
+    let server = tokio::spawn(serve(listener, Arc::clone(&vault)));
+    ready();
+    stop.await;
+    server.abort();
+    let _ = server.await;
+    maintenance.abort();
+    let _ = maintenance.await;
+    vault.seal().await;
+    drop(held);
+    pool.close().await;
+    tracing::info!(event = "vault.stopped", "coffre arrêté");
+    Ok(())
+}
+
+/// Answers the callers until aborted.
+pub async fn serve(listener: Listener, vault: Arc<Vault>) {
+    let slots = Arc::new(Semaphore::new(MAX_CALLERS));
+    loop {
+        let Ok(slot) = Arc::clone(&slots).acquire_owned().await else {
+            return;
+        };
+        let mut caller = match listener.accept().await {
+            Ok(caller) => caller,
+            Err(e) => {
+                tracing::warn!(event = "vault.control_error", code = e.code(), "{e}");
+                // Not a busy loop when the descriptors run out.
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let vault = Arc::clone(&vault);
+        tokio::spawn(async move {
+            let uid = caller.uid;
+            let result = match caller.request().await {
+                Ok((request, secret)) => {
+                    let result = handle(&vault, uid, request, &secret).await;
+                    if let Err(e) = &result {
+                        tracing::warn!(
+                            event = "vault.command_refused",
+                            uid,
+                            code = e.code(),
+                            "{e}"
+                        );
+                    }
+                    result
+                }
+                Err(e) => Err(e),
+            };
+            if let Err(e) = caller.answer(result).await {
+                tracing::warn!(event = "vault.control_error", uid, code = e.code(), "{e}");
+            }
+            drop(slot);
+        });
+    }
+}
+
+fn value(v: &impl serde::Serialize) -> Result<Answer, VaultError> {
+    serde_json::to_value(v)
+        .map(Answer::new)
+        .map_err(|e| VaultError::Control(e.to_string()))
+}
+
+/// One share per line, for the secret part of an answer.
+fn lines(shares: &[ostena_common::secret::SecretString]) -> SecretBytes {
+    // Sized at once: never moved, so no copy is left behind.
+    let mut out = Vec::with_capacity(shares.len() * 128);
+    for share in shares {
+        // SECRET-EXPOSURE: shown once to the custodians, through the socket.
+        #[expect(clippy::disallowed_methods)]
+        out.extend_from_slice(share.expose_secret().as_bytes());
+        out.push(b'\n');
+    }
+    SecretBytes::from(out)
+}
+
+/// Runs one command of caller `uid`. What changes something is logged; the
+/// sealed journal will record it.
+async fn handle(
+    vault: &Vault,
+    uid: u32,
+    request: Request,
+    secret: &SecretBytes,
+) -> Result<Answer, VaultError> {
+    match request {
+        Request::Status {} => value(&vault.status().await?),
+        Request::Init {
+            shares,
+            threshold,
+            restart,
+        } => {
+            let (id, parts) = vault.init(shares, threshold, restart).await?;
+            tracing::info!(event = "vault.initialised", uid, vault = %id, shares, threshold);
+            Ok(Answer {
+                value: json!({ "vault": id }),
+                secret: lines(&parts),
+            })
+        }
+        Request::Share { purpose } => share(vault, uid, purpose, secret).await,
+        Request::CancelEntry {} => {
+            let erased = vault.cancel_entry().await;
+            tracing::info!(event = "vault.entry_cancelled", uid, erased);
+            Ok(Answer::new(json!({ "erased": erased })))
+        }
+        Request::Seal {} => {
+            let was_open = vault.seal().await;
+            tracing::info!(event = "vault.sealed", uid, was_open);
+            Ok(Answer::new(json!({ "was_open": was_open })))
+        }
+        Request::RekeyCancel {} => {
+            vault.rekey_cancel().await?;
+            tracing::info!(event = "vault.rekey_cancelled", uid);
+            Ok(Answer::new(json!({})))
+        }
+        Request::SecretCreate { scope } => {
+            let account = scope.account.clone();
+            let id = vault.create(scope, secret).await?;
+            tracing::info!(event = "vault.record_created", uid, record = %id, %account);
+            Ok(Answer::new(json!({ "id": id })))
+        }
+        Request::SecretVersion { id } => {
+            let version = vault.add_version(id, secret).await?;
+            tracing::info!(event = "vault.version_added", uid, record = %id, version);
+            Ok(Answer::new(json!({ "version": version })))
+        }
+        Request::SecretDisable { id } => {
+            vault.disable(id).await?;
+            tracing::info!(event = "vault.record_disabled", uid, record = %id);
+            Ok(Answer::new(json!({})))
+        }
+        Request::SecretShow { id } => value(&vault.show(id).await?),
+        Request::SecretList { after } => value(&vault.list(after).await?),
+        Request::SecretCheck {} => {
+            let checked = vault.check().await?;
+            tracing::info!(
+                event = "vault.checked",
+                uid,
+                records = checked.secrets,
+                versions = checked.versions,
+                altered = checked.altered
+            );
+            value(&checked)
+        }
+    }
+}
+
+async fn share(
+    vault: &Vault,
+    uid: u32,
+    purpose: crate::vault::Purpose,
+    secret: &SecretBytes,
+) -> Result<Answer, VaultError> {
+    let name = purpose.name();
+    let answer = |result: &str| Answer::new(json!({ "result": result }));
+    Ok(match vault.submit(purpose, secret).await? {
+        Outcome::Waiting { given, needed } => {
+            tracing::info!(
+                event = "vault.share_given",
+                uid,
+                purpose = name,
+                given,
+                needed
+            );
+            Answer::new(json!({ "result": "waiting", "given": given, "needed": needed }))
+        }
+        Outcome::Unsealed => {
+            tracing::info!(event = "vault.unsealed", uid);
+            answer("unsealed")
+        }
+        Outcome::NewShares(parts) => {
+            tracing::info!(event = "vault.rekey_started", uid, shares = parts.len());
+            Answer {
+                value: json!({ "result": "new-shares" }),
+                secret: lines(&parts),
+            }
+        }
+        Outcome::Rekeyed => {
+            tracing::info!(event = "vault.rekeyed", uid);
+            answer("rekeyed")
+        }
+        Outcome::Rotated(kid) => {
+            tracing::info!(event = "vault.master_rotated", uid, kid = %hex(kid));
+            Answer::new(json!({ "result": "rotated", "master_key": hex(kid) }))
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn production_is_refused_without_a_journal() {
+        assert_eq!(
+            require_journal(Mode::Production).unwrap_err().code(),
+            "VLT-E024"
+        );
+        assert!(require_journal(Mode::Development).is_ok());
+    }
+
+    #[test]
+    fn swap_areas_are_listed() {
+        let header = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n";
+        assert_eq!(swap_areas(header), [""; 0]);
+        let one = format!("{header}/dev/dm-1                               partition\t1\t0\t-2\n");
+        assert_eq!(swap_areas(&one), ["/dev/dm-1"]);
+    }
+}
