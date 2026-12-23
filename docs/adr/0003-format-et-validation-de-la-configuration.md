@@ -25,6 +25,7 @@
 - **Révisé** : 2026-12-07 — `CFG-P035`, enregistrements en clair faute de `core.ssh.recording_key` (ADR-0035)
 - **Révisé** : 2026-12-08 — `CFG-P036` retiré : l'écran des sessions VNC est enregistré (ADR-0029, section 10, PR 6d2) ; le code n'est pas réattribué
 - **Révisé** : 2026-12-23 — `CFG-V028` et `CFG-P037`, section `[vault]` du coffre-fort ; `CFG-V013` et `CFG-P014` s'y appliquent aussi (ADR-0038, PR 7a)
+- **Révisé** : 2026-12-23 — `CFG-V029` et `CFG-P039`, section `[pair]` du relais entre deux nœuds core (ADR-0041, PR 12a) ; `CFG-P038` reste réservé par l'ADR-0038
 
 ## Contexte
 
@@ -120,6 +121,8 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-P036` | — | **Retiré** (PR 6d2) : refusait `[agent.vnc_native]` en production tant que l'écran n'était pas enregistré (ADR-0029, section 10) ; l'écran est enregistré, le code n'est pas réattribué |
 | `CFG-V028` | cohérence | section `[vault]` (ADR-0038) : `control_socket` directement à la racine, `database.max_connections` hors de 2 à 32, `connect_timeout_secs` hors de 1 à 60, port nul. Les noms de la base et de ses comptes relèvent de `CFG-V013`, un chemin vide ou relatif de `CFG-V003` et `CFG-V008` |
 | `CFG-P037` | production | `[vault]` avec `[core]` ou `[agent]` dans le même fichier : le coffre vit sur une machine à part (ADR-0038). Un coffre et un autre rôle installés sur la même machine avec deux fichiers ne sont pas encore détectés (PR 20) |
+| `CFG-V029` | cohérence | section `[pair]` (ADR-0041) : sans `[core]`, `node` ou `peer_node` hors de 1 à 40 minuscules, chiffres et tirets, ou identiques, `listen` de port nul ou déjà pris par un écouteur du core, `peer_address` hors de la forme `hôte:port`, `peer_fingerprints` hors d'une ou deux empreintes SHA-256 distinctes, `max_connections` hors de 2 à 16, `connect_timeout_secs` hors de 1 à 30, `socket_dir` à la racine, égal à celui de PostgreSQL ou trop long pour un socket, `postgresql_account` invalide, `private_key` égale à une clé du core, ou `core.database.tcp` présent |
+| `CFG-P039` | production | `pair.private_key` lue dans un fichier : un credential systemd chiffré est exigé (ADR-0041) |
 
 | `CFG-V023` | cohérence | section `[core.notice]` : texte et fichier donnés pour une même langue, aucun texte français (`fr` ou `fr_file`), texte vide après retrait des blancs, de plus de 4 096 octets, ou avec un caractère de contrôle autre que la fin de ligne ou une marque bidirectionnelle ou invisible ; au démarrage du core, fichier illisible ou contenu refusé par les mêmes règles (un chemin relatif ou vide donne `CFG-V008` ou `CFG-V003`) |
 | `CFG-W001` | avertissement | mention d'information des personnes enregistrées non personnalisée : le texte modèle, ou un texte qui garde un blanc `[[…]]`, est en vigueur. Jamais refusé : journalisé à chaque démarrage en production (`config.warning`, champ `code`), pas écrit dans l'audit |

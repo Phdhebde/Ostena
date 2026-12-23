@@ -37,6 +37,7 @@ crates/
   ostena-scope/       CIDR autorisés/interdits, épinglage de l'IP résolue, anti-SSRF
   ostena-session/     gestionnaire de sessions, quotas, trait Driver
   ostena-tunnel/      tunnel dial-back mTLS multiplexé, priorité aux entrées clavier/souris
+  ostena-pair/        relais entre deux nœuds core, enveloppe des clés communes
   ostena-ssh/         russh, serveur natif + driver client, transcripts
   ostena-rdp/         IronRDP + sspi-rs, serveur natif + driver client, passthrough EGFX
   ostena-tsgu/        RD Gateway (MS-TSGU)
