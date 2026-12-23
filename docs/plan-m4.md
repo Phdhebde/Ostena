@@ -60,7 +60,7 @@ Celles de M3, avec ce que M3 a appris :
 | 4 | `policy-history` | L11 | Historique des droits et commande « qui avait le droit à cet instant ? », comparée en test à une reconstitution depuis l'audit. | 0040 | — | en revue |
 | 5 | `ha-adr` | L15 | Essai des deux bascules de PostgreSQL, isolement de l'ancien primaire, adresse des nœuds, clés partagées par les deux cores ; ADR. | 0041 | — | en revue |
 | 6 | `rds-redirection` | L13 | Décodage de la PDU de redirection et de l'information de répartition ; nouvelle connexion vers l'hôte désigné, refusé s'il sort du périmètre ou n'est pas un membre déclaré de la ferme. | 0042 | — | en revue (driver seul) |
-| 6b | `rds-farm-inventory` | L13 | Ferme et membres dans l'inventaire du core, message du tunnel, commandes ; hôte final dans l'audit (ADR-0042, section 7). | 0042 | 3, 6 | à faire |
+| 6b | `rds-farm-inventory` | L13 | Ferme et membres dans l'inventaire du core, message du tunnel, commandes ; hôte final dans l'audit (ADR-0042, section 7). | 0042 | 3, 6 | en revue |
 
 ### Vague 2 : coffre, accès dans le temps, deux nœuds
 

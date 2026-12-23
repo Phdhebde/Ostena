@@ -97,7 +97,7 @@ L'agent n'a pas de base de données et n'écrit aucun enregistrement sur son dis
 | Donnée | Où | Durée | Protection |
 |---|---|---|---|
 | Flux d'enregistrement en transit | mémoire : tampon de 1 Mio (SSH) pendant la grâce de reconnexion (`[agent.ssh] reconnect_grace_secs`, 60 s par défaut, 300 au plus) ; files bornées en RDP (8 Mio) et VNC (16 Mio) | jusqu'à l'accusé du core | mémoire du processus ; tunnel mTLS |
-| Bilans de fin de session (raison, octets) | `reports.queue`, file sur disque de 1 024 bilans au plus ([ADR-0012](../adr/0012-chaine-d-audit-du-core.md), PR 11d) | jusqu'à l'accusé du core | AEAD (AES-256-GCM sous `reports.key`) |
+| Bilans de fin de session (raison, octets, hôte final d'une ferme RDS) | `reports.queue`, file sur disque de 1 024 bilans au plus ([ADR-0012](../adr/0012-chaine-d-audit-du-core.md), PR 11d) | jusqu'à l'accusé du core | AEAD (AES-256-GCM sous `reports.key`) |
 | Mention d'information | mémoire, poussée par le core | — | non personnelle |
 
 ## 6. Copies hors de la base, sous la responsabilité de l'exploitant
