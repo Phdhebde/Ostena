@@ -79,7 +79,7 @@ jobs_of() {
         # The access benches and their gate (docs/bancs.md).
         .github/workflows/bench.yml | tests/bench/* | portal/e2e/bench*) echo "bench" ;;
         xtask/src/bench.rs) echo "linux windows-tests bench" ;;
-        crates/*/benches/*) echo "linux bench" ;;
+        crates/*/benches/* | crates/*/examples/bench_target.rs) echo "linux bench" ;;
         .github/* | deny.toml) ;;
         portal/* | tests/portal/* | tools/wasm-bindgen/*) echo "$PORTAL" ;;
         crates/ostena-web-client/* | crates/ostena-core/src/web/*) echo "linux core-db $PORTAL" ;;

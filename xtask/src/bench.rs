@@ -755,7 +755,7 @@ mod tests {
             .collect();
         let outcome = evaluate(of("load-64", "native"), &all);
         assert_eq!(outcome.state, State::Exceeded);
-        assert!(failures(&[outcome]).is_empty());
+        assert_eq!(failures(&[outcome]), Vec::<String>::new());
         let all: Vec<_> = (0..7)
             .map(|_| repetition("load-32", "native", 500, 1, 9))
             .collect();
