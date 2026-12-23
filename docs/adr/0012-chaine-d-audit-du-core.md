@@ -27,6 +27,7 @@
 - **Révision** : 2026-12-22, effacement des comptes (jalon M3, lot RGPD, R11, ADR-0033, § 7) : `user.erased` (accordant, champs `user_id`, `origin`, et `length`, `reason_hmac`, `kid` ou `retention_days`), `user.factors_erased` (protecteur à la désactivation, accordant dans la passe horaire, champ `factors`) ; ni l'un ni l'autre ne porte de nom
 - **Révision** : 2026-12-22, SIEM du laboratoire (jalon M3, ligne 12) : les têtes signées partent aussi vers les collecteurs (`MSGID` `head`, événement OCSF `audit.head`), `ostena audit verify-siem` prouve qu'une copie reçue est complète et intègre contre un export ; `AUD-E024` à `AUD-E027`, `AUD-W012`
 - **Révision** : 2026-12-23, format CEF de l'export SIEM (jalon M3, F-14) : `format = "cef"` par collecteur, OCSF restant le défaut ; `verify-siem` lit les deux formats
+- **Révision** : 2026-12-23, ressource RDP et VNC : champ `vnc_certificate_sha256` de `resource.created` quand `certificate_sha256` désigne déjà le certificat RDP ; avant, une ressource avec les deux certificats épinglés était refusée (`AUD-E001`, champ en double)
 
 ## Contexte
 

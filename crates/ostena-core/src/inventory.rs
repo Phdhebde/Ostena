@@ -772,8 +772,9 @@ impl VncSettings {
         self.legacy.iter().map(|l| l.as_str().to_owned()).collect()
     }
 
-    /// Adds the settings to `event` (`resource.created`).
-    fn fields(&self, mut event: Event) -> Event {
+    /// Adds the settings to `event` (`resource.created`); `beside_rdp`: the
+    /// certificate of its RDP settings is already there.
+    fn fields(&self, mut event: Event, beside_rdp: bool) -> Event {
         event = event
             .u64(field::VNC_PORT, u64::from(self.port))
             .text(field::VNC_SECURITY, self.security.as_str())
@@ -783,7 +784,13 @@ impl VncSettings {
             event = event.text(field::VNC_TARGET_NAME, truncate(name));
         }
         if let Some(fp) = self.certificate_sha256 {
-            event = event.bytes(field::CERTIFICATE_SHA256, fp);
+            // A record has each field once.
+            let name = if beside_rdp {
+                field::VNC_CERTIFICATE_SHA256
+            } else {
+                field::CERTIFICATE_SHA256
+            };
+            event = event.bytes(name, fp);
         }
         event
     }
@@ -1056,7 +1063,7 @@ fn settings_fields(
             .text(field::WEB_AUTH, web.auth.audit_name());
     }
     if let Some(vnc) = vnc {
-        event = vnc.fields(event);
+        event = vnc.fields(event, rdp.is_some_and(|r| r.certificate_sha256.is_some()));
     }
     event
 }
