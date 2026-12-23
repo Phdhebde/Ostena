@@ -4,10 +4,12 @@ Cette page décrit comment sont mesurées la latence ajoutée par Ostena (NF-01)
 
 ```bash
 cargo xtask bench native   # SSH, RDP, VNC et tunnel, sur la boucle locale (environ 3 min)
-cargo xtask bench portal   # terminal SSH du portail dans Chromium (environ 6 min)
+cargo xtask bench portal   # terminal SSH et bureau VNC du portail dans Chromium (environ 12 min)
+cargo xtask bench load     # les mêmes, et le client SSH natif, avec 1, 32 et 64 sessions (environ 20 min)
+cargo xtask bench rdp      # bureau RDP du portail par l'agent Windows : dans le laboratoire seulement (lab/bench-rdp.sh)
 ```
 
-Le second demande l'environnement de `tests/portal/e2e.sh` (PostgreSQL 16, sshd, Node, `npm ci` et Chromium dans `portal/e2e/`) et un binaire optimisé qui embarque le portail (`cargo xtask portal`, puis `cargo build --release -p ostena-cli`, puis `OSTENA_BIN=target/release/ostena` en chemin absolu). Le tableau et les échantillons bruts vont dans `target/bench/`.
+`bench portal` et `bench load` demandent l'environnement de `tests/portal/e2e.sh` (PostgreSQL 16, sshd, Node, `npm ci` et Chromium dans `portal/e2e/`) et un binaire optimisé qui embarque le portail (`cargo xtask portal`, puis `cargo build --release -p ostena-cli`, puis `OSTENA_BIN=target/release/ostena` en chemin absolu). Le tableau et les échantillons bruts vont dans `target/bench/`.
 
 ## 1. Seuils
 
@@ -26,6 +28,10 @@ Un seuil dépassé **ou non mesuré** (banc absent, trop peu d'échantillons) fa
 - **Échantillon.** 7 répétitions de 2 000 paires par mesure (500 paires dans le navigateur), après un échauffement écarté : le p99 d'une répétition a 20 valeurs au-dessus de lui (5 dans le navigateur).
 - **Valeur retenue.** Pour chaque répétition, p99 par Ostena moins p99 direct ; puis la médiane des 7. C'est elle que l'on compare au seuil. Il faut que la machine soit perturbée pendant 4 répétitions sur 7 pour la fausser : c'est ainsi que le bruit d'un exécuteur partagé est traité, sans relever de seuil.
 - **Incertitude.** Les extrêmes des 7 répétitions, entre crochets dans les tableaux, encadrent la médiane vraie avec une probabilité de 98 % (1 − 2⁻⁶), si les répétitions sont indépendantes. Une perturbation longue, qui les touche toutes, n'y est pas visible. La différence de deux p99 n'est pas le p99 des différences : elle dit de combien le p99 vu par l'utilisateur se déplace.
+- **Bureau dans le navigateur.** La référence directe est la même que pour le terminal : une frappe dans la même page, et un écho WebSocket local de même taille. Le chemin par Ostena s'arrête quand l'image de la réponse est **dessinée** dans la page (`canvas`). L'écart contient donc tout ce que la référence n'a pas : core, tunnel, agent (enregistrement compris), réponse de la cible de test, puis réception, **décodage et dessin** par la page. Il n'y a pas de client direct équivalent : aucun navigateur ne parle VNC ni RDP. Une seconde valeur, « message reçu », s'arrête avant le décodage ; elle situe un écart et n'est pas jugée. L'affichage par l'écran (jusqu'à une période de rafraîchissement) n'est dans aucun des deux.
+- **Charge.** Un générateur sans navigateur (`tests/bench/load.mjs`) tient les autres sessions ouvertes et y frappe toutes les 200 ms, une fois la réponse précédente reçue ; une frappe sur 25 en demande beaucoup plus (2 000 octets collés, un quart d'écran VNC, une rangée entière en RDP). Les sessions sont à parts égales des bureaux VNC, des terminaux du portail et des clients OpenSSH natifs, réparties sur plusieurs utilisateurs et ressources ; toutes passent par **un seul agent**. Une session de plus est mesurée comme ci-dessus. Le générateur donne son propre retard (boucle d'événements) et les ressources sont relevées par processus : c'est ce qui distingue sa saturation, ou celle de la machine, de celle d'Ostena.
+- **Paliers.** Un agent accepte par défaut 64 sessions (`max_sessions`), 8 par utilisateur et 8 par ressource. Les seuils jugent **1 et 32 sessions**, la moitié de cette limite : une seule machine de 4 cœurs porte ici le bastion, PostgreSQL, les cibles, le générateur et le navigateur, et chaque frappe y est bien plus fréquente que celle d'un administrateur. **64 sessions**, la limite, sont mesurées et affichées sans être jugées. Pour le RDP, par l'agent Windows à 2 processeurs virtuels : 1 et 16 jugées, 32 affichées.
+- **OpenSSH.** Depuis sa version 9.5, le client OpenSSH retient les frappes jusqu'à un multiple de 20 ms (`ObscureKeystrokeTiming`). L'option est coupée dans les deux clients du banc, direct et par Ostena : elle masquerait ce que l'on mesure. Elle reste active chez l'utilisateur, avec ou sans bastion.
 - **Établissement.** Durée absolue par Ostena, p95 de 200 connexions (5 × 40), de la connexion TCP au premier résultat utile ; 40 ouvertures dans le navigateur, du clic à la première sortie du terminal.
 - **Navigateur.** Chromium remet un message WebSocket reçu après une frappe avec un retard qui lui est propre, de l'ordre de 10 ms. La référence directe est donc une vraie frappe dans la même page, dont le gestionnaire envoie autant d'octets à un écho WebSocket local : le retard du navigateur est dans les deux chemins, et l'écart est celui du bastion et de la cible.
 
@@ -35,7 +41,9 @@ Un seuil dépassé **ou non mesuré** (banc absent, trop peu d'échantillons) fa
 | `ostena-rdp`, `native` | client → agent (TLS, enregistrement compris) → cible ; frappe → trame H.264 | serveur RDP de test |
 | `ostena-rfb`, `relay` | client → agent (TLS, enregistrement compris) → cible ; frappe → rectangle, écran 1280 × 720 | serveur VNC de test |
 | `ostena-tunnel`, `latency` | agent ↔ core, QUIC et repli TCP | écho |
-| `portal/e2e/bench` | Chromium → core (TLS, WebSocket) → tunnel → agent → sshd → processus de la cible, et retour | OpenSSH |
+| `portal/e2e/bench`, terminal | Chromium → core (TLS, WebSocket) → tunnel → agent → sshd → processus de la cible, et retour | OpenSSH |
+| `portal/e2e/bench`, bureau VNC | Chromium → core → tunnel → agent Debian (enregistrement compris) → cible, et retour jusqu'au dessin, écran 1280 × 720 | serveur VNC de test |
+| `portal/e2e/bench`, bureau RDP | Chrome → core → tunnel → **agent Windows Server 2022** → cible, et retour jusqu'au dessin (H.264), écran 1280 × 720 | serveur RDP de test |
 
 ## 3. Résultats
 
@@ -93,17 +101,17 @@ Une autre exécution, sur d'autres modèles de processeurs ([51096714872](https:
 ## 4. Ce qui n'est pas couvert
 
 - **Vraie cible Windows et client RDP de Windows.** Le passthrough est mesuré avec un client et une cible de test. L'établissement contre Windows est relevé à part (job `rdp-windows`, démonstration M2) : 1,3 s jusqu'à la première image, mais jusqu'à 10,5 s sur Windows Server 2022 quand une session laissée déconnectée doit d'abord être fermée ([demo-m2](demo-m2.md), section 5).
-- **RDP et VNC dans le navigateur, de bout en bout.** L'agent RDP n'existe que sous Windows, et le banc du portail tourne sous Linux. Sont mesurées séparément la part de l'agent et, avec le terminal SSH, celle de la page, du core et du tunnel. Leur addition est une estimation, pas une mesure ; le décodage et le dessin de l'image par le navigateur n'y sont pas.
+- **Bureau Windows réel dans le navigateur.** Le bureau RDP est mesuré de bout en bout avec le vrai agent Windows, mais contre une cible de test : un bureau Windows met de quelques millisecondes à plusieurs secondes à dessiner une frappe (section 6), et c'est lui que l'on mesurerait.
 - **Décision du core dans l'établissement natif.** Elle n'est comprise que dans la mesure du portail.
-- **Réseau réel.** Tout passe par la boucle locale : ni perte, ni gigue, ni débit limité.
-- **Charge.** Une session à la fois : ces bancs ne disent rien de la latence sous forte charge.
+- **Réseau réel.** Tout passe par la boucle locale, ou par le réseau virtuel d'une seule machine pour le bureau RDP : ni perte, ni gigue, ni débit limité.
+- **Charge au-delà d'un agent.** Un agent, 64 sessions au plus : ni plusieurs agents sur un core, ni plusieurs centaines de sessions, ni flux vidéo continu, ni transferts de fichiers pendant la mesure, ni client RDP natif sous charge.
 - **Firefox.** Le banc du navigateur tourne dans Chromium seul.
 - **Mémoire de l'agent pour un écran VNC de 1920 × 1080** (ADR-0029) : pas encore mesurée.
 
 ## 5. Exécution
 
-- **Chaque nuit** : `.github/workflows/bench.yml`, à 05:43 UTC, après la fin de `fuzz-nightly` (01:17, quatre heures au plus), sur 3 machines : Linux et Windows Server 2022 pour `native`, Linux pour `portal`. Les tableaux sont dans le résumé et dans une annotation de l'exécution, les échantillons bruts dans les artefacts (90 jours).
-- **Avant la fusion dans `main`** : GitHub ne lance un workflow planifié que depuis `main`. Le job `bench` de `ci.yml` appelle donc le même fichier sur les PR qui modifient un banc (avec le navigateur) et à chaque passage de `dev` (sans le navigateur).
+- **Chaque nuit** : `.github/workflows/bench.yml`, à 05:43 UTC, après la fin de `fuzz-nightly` (01:17, quatre heures au plus), sur 4 machines au plus : Linux et Windows Server 2022 pour `native`, Linux pour `portal` et `load`, à la suite, et le laboratoire (`lab.yml`) pour `rdp`. Les tableaux sont dans le résumé et dans une annotation de l'exécution, les échantillons bruts dans les artefacts (90 jours).
+- **Avant la fusion dans `main`** : GitHub ne lance un workflow planifié que depuis `main`. Le job `bench` de `ci.yml` appelle donc le même fichier sur les PR qui modifient un banc (avec le navigateur) et à chaque passage de `dev` (sans le navigateur). Le banc `rdp` ne tourne que la nuit ou à la demande.
 - La règle de régression de 10 % (CLAUDE.md) reste à brancher : elle compare des valeurs absolues d'un jour à l'autre et demande une machine de référence stable ([ADR-0005](adr/0005-perimetre-et-anti-ssrf.md)).
 
 ## 6. Le « p99 » frappe → image de 3,9 s de la démonstration M2
