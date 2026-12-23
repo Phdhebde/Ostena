@@ -13,7 +13,8 @@
 //!   the end of the shell or the command, a marker `[t, "m", "NAME TEXT"]`
 //!   for a note (`transfer sftp`, `refused port-forwarding …`,
 //!   `file-write /tmp/x`, `file-rename /a -> /b`, each path decoded as
-//!   UTF-8 on its own); `t` in seconds with six decimals.
+//!   UTF-8 on its own; `file-digest upload complete bytes=3 sha256=… PATH`,
+//!   the path last); `t` in seconds with six decimals.
 //! - Output is decoded as UTF-8 across events: an incomplete sequence at
 //!   the end of an event waits for the next one; each invalid sequence
 //!   becomes U+FFFD and is counted. Nothing is written for an event that
@@ -298,6 +299,14 @@ impl<W: Write> CastWriter<W> {
             self.invalid_utf8 += decode_lossy(first, &mut marker, false).0;
             marker.push_str(" -> ");
             self.invalid_utf8 += decode_lossy(second, &mut marker, false).0;
+        } else if kind == NoteKind::Digest {
+            // What is known, then the path: the last part of the marker.
+            for (i, part) in text.splitn(2, |b| *b == 0).enumerate() {
+                if i > 0 {
+                    marker.push(' ');
+                }
+                self.invalid_utf8 += decode_lossy(part, &mut marker, false).0;
+            }
         } else {
             self.invalid_utf8 += decode_lossy(text, &mut marker, false).0;
         }

@@ -56,11 +56,15 @@ pub enum NoteKind {
     Setstat = 22,
     /// A link created: `link ‖ NUL ‖ target`.
     Link = 23,
+    /// A file closed in a transfer: its size and its SHA-256, complete or
+    /// partial (`upload complete bytes=3 sha256=…`), then, after a NUL, its
+    /// path; the first part alone when the agent does not see the files.
+    Digest = 24,
 }
 
 impl NoteKind {
     /// Every kind.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Transfer,
         Self::Refused,
         Self::Forward,
@@ -72,6 +76,7 @@ impl NoteKind {
         Self::Rmdir,
         Self::Setstat,
         Self::Link,
+        Self::Digest,
     ];
 
     /// The kind of a byte, if known.
@@ -93,6 +98,7 @@ impl NoteKind {
             Self::Rmdir => "file-rmdir",
             Self::Setstat => "file-setstat",
             Self::Link => "file-link",
+            Self::Digest => "file-digest",
         }
     }
 
@@ -276,10 +282,19 @@ impl Event {
                 Ok(())
             }
             Self::Note { kind, text } => {
-                let valid = if kind.is_label() {
+                let label = |text: &[u8]| {
                     !text.is_empty()
                         && text.len() <= MAX_NOTE_LABEL
                         && text.iter().all(|b| b.is_ascii_graphic() || *b == b' ')
+                };
+                let valid = if kind.is_label() {
+                    label(text)
+                } else if *kind == NoteKind::Digest {
+                    let mut parts = text.splitn(2, |b| *b == 0);
+                    parts.next().is_some_and(label)
+                        && parts.next().is_none_or(|path| {
+                            !path.is_empty() && path.len() <= MAX_PATH && !path.contains(&0)
+                        })
                 } else {
                     let count = if kind.has_two_paths() { 2 } else { 1 };
                     text.split(|b| *b == 0).count() == count
@@ -371,6 +386,12 @@ mod tests {
         assert!(note(NoteKind::Read, b"/etc/hosts").check().is_ok());
         assert!(note(NoteKind::Write, "/tmp/é".as_bytes()).check().is_ok());
         assert!(note(NoteKind::Rename, b"/a\0/b").check().is_ok());
+        assert!(
+            note(NoteKind::Digest, "upload complete bytes=0\0/é".as_bytes())
+                .check()
+                .is_ok()
+        );
+        assert!(note(NoteKind::Digest, b"unavailable").check().is_ok());
         assert!(note(NoteKind::Read, &[b'a'; MAX_PATH]).check().is_ok());
         for bad in [
             note(NoteKind::Transfer, b""),
@@ -380,6 +401,12 @@ mod tests {
             note(NoteKind::Read, b"/a\0/b"),
             note(NoteKind::Read, &[b'a'; MAX_PATH + 1]),
             note(NoteKind::Rename, b"/a"),
+            note(NoteKind::Digest, b""),
+            note(NoteKind::Digest, b"\0/a"),
+            note(NoteKind::Digest, b"upload\0"),
+            note(NoteKind::Digest, b"upload\0/a\0/b"),
+            note(NoteKind::Digest, b"upload\n\0/a"),
+            note(NoteKind::Digest, &[b'a'; MAX_NOTE_LABEL + 1]),
             note(NoteKind::Rename, b"/a\0"),
             note(NoteKind::Link, b"/a\0/b\0/c"),
         ] {
