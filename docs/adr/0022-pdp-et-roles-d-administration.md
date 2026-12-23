@@ -72,9 +72,10 @@ Pour une demande (utilisateur, compte, protocole, fonctions voulues, instant) :
 2. on lit **seulement** les règles du compte et celles de ses groupes de comptes, et on garde celles qui portent le protocole, sont valides à l'instant et dont le sujet est l'utilisateur ou l'un de ses groupes ;
 3. une **interdiction** s'applique : **refus `POL-E002`**, qui nomme la plus petite règle interdisante ;
 4. aucune autorisation : **refus par défaut `POL-E001`** ;
-5. sinon, **une seule autorisation est retenue**, dans cet ordre : celle qui porte toutes les fonctions voulues (pour le protocole), puis celle qui finit le plus tard, puis la plus longue session, puis le plus petit identifiant. Les fonctions de plusieurs autorisations **ne s'additionnent pas**, comme pour les droits (ADR-0014, révision de la PR 4a) : l'autorisation retenue est celle que l'audit nomme et que l'ouverture de session vérifie de nouveau ;
+5. sinon, **une seule autorisation est retenue**, dans cet ordre : celle qui porte toutes les fonctions voulues (pour le protocole), puis des fichiers aussi grands que voulu (s'il s'agit de décider de nouveau d'une session), puis celle qui finit le plus tard, puis la plus longue session, puis la **plus petite** taille maximale par fichier, puis le plus petit identifiant (amendement du 2026-12-23). Les fonctions de plusieurs autorisations **ne s'additionnent pas**, comme pour les droits (ADR-0014, révision de la PR 4a) : l'autorisation retenue est celle que l'audit nomme et que l'ouverture de session vérifie de nouveau ;
 6. les fonctions des interdictions de fonctions qui s'appliquent sont retirées ; la décision indique les fonctions voulues mais non accordées (`missing`) et, si des fonctions ont été retirées, la plus petite interdiction de fonctions en cause (`restricted_by`) ;
-7. la durée maximale de session est celle de l'autorisation, bornée par le temps restant jusqu'à sa fin.
+7. la durée maximale de session est celle de l'autorisation, bornée par le temps restant jusqu'à sa fin ;
+8. la taille maximale par fichier est celle de l'autorisation retenue, jamais celle d'une autre (testé par propriété) ; elle n'est rendue que si un transfert est accordé.
 
 Le résultat ne dépend pas de l'ordre des listes du `Snapshot` (testé), et la décision **n'alloue pas** (testé avec `dhat`).
 
