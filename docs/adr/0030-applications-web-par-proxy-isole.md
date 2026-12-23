@@ -7,6 +7,7 @@
 - **Révision** : 2026-12-08, PR 7b1 : journal par le flux d'enregistrement, chiffré et scellé, lu dans le portail ; bouton du catalogue (« Mise en œuvre de la PR 7b1 »)
 - **Révision** : 2026-12-08, PR 7b3 : test de bout en bout contre une console du laboratoire ; lancement vers le premier chemin autorisé (« Mise en œuvre de la PR 7b3 »)
 - **Révision** : 2026-12-08, PR 7b2 : authentification de l'agent auprès de l'application (Basic, en-tête, formulaire) avec le secret du compte lu sur l'agent (« Mise en œuvre de la PR 7b2 »)
+- **Amendement** : 2026-12-23, connexion par formulaire à champs cachés variables : la page de connexion est lue par l'agent (« Amendement du 2026-12-23 »)
 - **Amende** : [ADR-0013](0013-applications-web-et-navigateur-isole.md)
 
 ## Contexte
@@ -147,7 +148,9 @@ Le moteur émet un événement par requête relayée ou refusée, **sans aucun c
 | `WPX-E012` | chemin hors des chemins autorisés de l'application (PR 7a) |
 | `WPX-E013` | envoi de fichier refusé : pas de fonction `upload` (PR 7a) |
 | `WPX-E014` | téléchargement refusé : pas de fonction `download` (PR 7a) |
-| `WPX-E015` | connexion par formulaire à l'application refusée : réponse ni `2xx` ni `3xx` au `POST` (PR 7b2, `502`) |
+| `WPX-E015` | connexion par formulaire à l'application refusée : réponse ni `2xx` ni `3xx` au `POST` (PR 7b2, `502`) ; avec la lecture de la page, aussi une réponse qui redemande le mot de passe |
+| `WPX-E016` | page de connexion inutilisable (formulaire absent, ambigu, envoyé ailleurs, hors bornes) : mot de passe non envoyé (amendement du 2026-12-23, `502`) |
+| `WPX-E017` | connexion automatique suspendue après un refus récent du compte : mot de passe non envoyé (amendement du 2026-12-23, `502`) |
 
 ### 9. Découpage
 
@@ -209,7 +212,7 @@ La PR 7 est scindée : **7a** (configuration, inventaire, PDP, lancement et rela
 
 **Ce que joue le moteur.** `Basic` (RFC 7617) et `header` sont posés sur chaque requête relayée, après la réécriture ; l'en-tête de même nom envoyé par le navigateur est retiré, la valeur construite par requête et marquée sensible (jamais journalisée par hyper). Pour `Basic`, `WWW-Authenticate` est retiré des réponses : le navigateur ne doit pas demander à l'utilisateur un secret qu'il n'a pas à connaître. Le formulaire est joué une fois, à l'ouverture de la session et avant la première requête du navigateur : `GET` de la page (ses cookies, souvent un cookie de pré-session, vont au magasin de l'agent), puis `POST` en `application/x-www-form-urlencoded` sur l'origine d'entrée ; les cookies de la réponse restent dans le magasin, le navigateur n'en voit aucun. Les deux requêtes sont des lignes `login` du journal (sans corps). Une réponse ni `2xx` ni `3xx` au `POST` est `WPX-E015` : la session reste ouverte sur la page de connexion de l'application (`web.login_failed`). Le corps du formulaire est dans un tampon effacé à sa libération ; le secret dans un `SecretString`, effacé à la fin de la session.
 
-**Limites.** Un formulaire qui exige un jeton lu dans la page (champ caché anti-CSRF) n'est pas pris en charge ; le secret part en clair dans le TLS épinglé ou validé de la section 6, comme un mot de passe saisi par l'utilisateur, sans primitive cryptographique nouvelle. NTLM et Kerberos vers les applications ne sont pas faits : ils demandent les primitives de `ostena-rdp` (NTLM) ou un client Kerberos sur l'agent Debian ; à décider.
+**Limites.** Un formulaire qui exige un jeton lu dans la page (champ caché anti-CSRF) n'était pas pris en charge par cette PR (il l'est depuis l'amendement du 2026-12-23) ; le secret part en clair dans le TLS épinglé ou validé de la section 6, comme un mot de passe saisi par l'utilisateur, sans primitive cryptographique nouvelle. NTLM et Kerberos vers les applications ne sont pas faits : ils demandent les primitives de `ostena-rdp` (NTLM) ou un client Kerberos sur l'agent Debian ; à décider.
 
 **Reste** : tests Playwright contre une console du laboratoire ; NTLM et Kerberos vers les applications.
 
@@ -220,6 +223,35 @@ La PR 7 est scindée : **7a** (configuration, inventaire, PDP, lancement et rela
 **Lancement vers le premier chemin autorisé.** Le test a montré qu'une application bornée à des chemins (`--web-path /ui`) ne s'ouvrait pas : le lancement menait à `/`, refusé (`WPX-E012`). Il mène désormais au premier chemin autorisé de l'application, pris tel quel s'il ne contient que des caractères de chemin simples (`[A-Za-z0-9/._~-]`), sinon à `/`.
 
 **Reste** : NTLM et Kerberos vers les applications.
+
+### Amendement du 2026-12-23 : formulaire dont les champs cachés changent
+
+**Contexte.** Beaucoup de consoles ajoutent à leur formulaire de connexion un champ caché anti-CSRF. Celui d'OPNsense a un nom **et** une valeur tirés au hasard pour chaque session, écrits dans la page par le serveur (sources publiques : `csrf.inc`, `authgui.inc`) ; aucun script n'y participe, mais un formulaire posté sans ce champ, ou sans le bouton `login=1`, est refusé. Le formulaire fixe de la PR 7b2 ne peut pas le remplir : l'utilisateur devait connaître le mot de passe de l'équipement, ce que l'exigence NF-03 interdit.
+
+**Décision.** Une option du type `form`, `hidden_fields` (`--web-form-hidden-fields`, **désactivée par défaut**), fait lire la page de connexion par l'agent. À l'ouverture de la session, avant toute requête du navigateur :
+
+1. `GET` du chemin configuré : statut `200`, `text/html`, 256 Kio au plus, sans compression ;
+2. recherche du seul formulaire qui porte les deux champs configurés, et relevé de ses champs cachés et de son bouton d'envoi par défaut (le premier) ;
+3. `POST` de ces champs, du compte et du mot de passe, au **même chemin** de l'origine d'entrée épinglée ;
+4. lecture de la réponse, puis de quatre redirections internes au plus, en `GET` et sans secret : si une page redemande le mot de passe, la connexion est refusée. Beaucoup d'applications, OPNsense comprise, répondent `200` à un mauvais mot de passe.
+
+Les cookies restent dans le magasin de l'agent ; ni la page, ni le jeton, ni le mot de passe n'atteignent le navigateur.
+
+Le navigateur arrive pendant que l'agent joue ces requêtes. La session est donc enregistrée avant, et ses requêtes attendent la fin de la connexion, réussie ou non. Avant cet amendement, pour le formulaire fixe aussi, une application lente à répondre laissait le navigateur devant une erreur (`web.stream_refused`), défaut trouvé par le laboratoire avec OPNsense.
+
+**La page est une donnée hostile**, puisque l'équipement peut être compromis. Ce qui protège le mot de passe est d'abord la destination, que la page ne choisit jamais : origine épinglée et chemin de l'inventaire. Le lecteur refuse ensuite plutôt que de deviner (`WPX-E016`, mot de passe non envoyé) : `action` vers une autre origine, un autre chemin ou une autre requête, `base` qui la déplacerait, `formaction`, `formmethod` ou `formenctype`, méthode autre que `POST`, encodage autre que `application/x-www-form-urlencoded`, deux formulaires candidats, formulaires imbriqués ou non terminés, champ rattaché par l'attribut `form`, champ configuré en double, désactivé ou d'un autre type, référence de caractère inconnue. Une redirection vers une autre origine après l'envoi est `WPX-E004` ; `307` et `308`, qui renverraient le mot de passe, sont refusés.
+
+**Lecteur** (`ostena_webproxy::form`) : écrit à la main, sans nouvelle dépendance. Un analyseur HTML complet (arbre, corrections d'erreurs, tables d'entités) n'apporterait rien à la sûreté, qui ne repose pas sur une lecture identique à celle d'un navigateur, et pèserait plus que le reste de la crate. Il lit les balises en une passe, sans construire d'arbre ni exécuter de script, saute commentaires, `script`, `style`, `textarea`, `noscript` et `template`, et a des bornes : 64 attributs par balise, 16 niveaux de `template`, 32 champs cachés, noms de 256 octets, valeurs de 16 Kio, 64 Kio en tout. Propriétés `proptest`, cible de fuzz `webproxy_form`.
+
+**Échec : une seule tentative.** Le mot de passe part au plus une fois par session, et n'est jamais rejoué. Avec cette option, un échec ferme la session au navigateur : toute requête reçoit une page du bastion, en français, qui dit la cause et le code, et rien n'est relayé. Laisser voir la page de connexion de l'équipement inviterait l'utilisateur à y saisir un mot de passe qu'il n'a pas à connaître. Si le mot de passe était parti, l'agent ne rejoue pas ce compte sur cette origine pendant **cinq minutes** (`WPX-E017`, `web.login_suspended`) : des ouvertures répétées ne doivent pas verrouiller un compte partagé. Cette retenue est en mémoire (256 comptes) ; un redémarrage de l'agent la lève.
+
+**Session expirée côté application.** Règle : jamais de reconnexion automatique en cours de session. L'application montre alors sa page de connexion ; l'utilisateur ferme l'onglet et rouvre l'application depuis le portail, ce qui crée une session d'accès, avec son droit revérifié, son journal et sa connexion. Rejouer le mot de passe à chaque page de connexion vue donnerait à un équipement hostile le moyen de le redemander à volonté.
+
+**Stockage et compatibilité.** Aucune migration : le chemin stocké dans `web_auth_params` est précédé de `hidden-fields:` (un chemin commence par `/`, sans confusion possible). Un agent plus ancien ne connaît pas le champ `hidden_fields` et refuse la session. L'option n'affaiblit rien : pas de refus supplémentaire en production ; le secret reste soumis à `CFG-P028`.
+
+**Traces.** La chaîne d'audit dit `web_auth = "form_hidden_fields"` à l'ajout de la ressource. Le journal scellé de la session a une ligne `login` par requête jouée (page, formulaire, pages suivantes), avec le code en cas de refus, y compris désormais pour le formulaire fixe ; jamais le contenu de la page ni du formulaire.
+
+**Limites.** La page et la destination du formulaire ont le même chemin : un formulaire posté ailleurs est refusé. Les champs visibles autres que le compte et le mot de passe (domaine, langue, « se souvenir de moi ») ne sont pas envoyés. Un formulaire construit ou transformé par un script, un second facteur ou un captcha ne sont pas pris en charge. Une application qui refuserait un compte sans redemander le mot de passe serait vue comme connectée ; l'utilisateur verrait alors sa page.
 
 ## Conséquences
 

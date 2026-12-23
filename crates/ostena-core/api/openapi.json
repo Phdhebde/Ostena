@@ -4599,6 +4599,10 @@
                 "type": "string",
                 "maxLength": 64,
                 "description": "form : champ du secret."
+              },
+              "hidden_fields": {
+                "type": "boolean",
+                "description": "form : l'agent lit d'abord la page de connexion et envoie ses champs cachés (jeton anti-CSRF qui change à chaque affichage) avec le formulaire. Défaut : false."
               }
             },
             "description": "Authentification que l'agent joue auprès de l'application avec le compte de l'accès et son secret, lu sur l'agent ([agent.web] accounts_dir) ; jamais le secret lui-même (PR 7b2). Défaut : none. Les champs autres que kind dépendent de kind."

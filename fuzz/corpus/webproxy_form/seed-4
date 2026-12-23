@@ -1,0 +1,1 @@
+<template><form method=post><input name=u><input type=password name=p></form></template><form method=post action=login><input name=u><input type=password name=p></form><input form=f>

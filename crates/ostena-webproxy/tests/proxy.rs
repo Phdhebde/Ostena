@@ -102,10 +102,130 @@ struct Seen {
     connections: AtomicUsize,
     last_headers: Mutex<Vec<(String, String)>>,
     last_body: Mutex<String>,
+    /// `/fw`: the sessions, their token (key, value) and their account.
+    firewall: Mutex<HashMap<String, FirewallSession>>,
+    /// `/page`: the login page served, and the forms it received.
+    page: Mutex<String>,
+    posts: AtomicUsize,
+}
+
+#[derive(Clone, Default)]
+struct FirewallSession {
+    key: String,
+    token: String,
+    user: Option<String>,
+}
+
+/// 128 random bits, enough for a test (the hasher keys of the standard
+/// library are random).
+fn random() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let half = || {
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
+    };
+    format!("{:016x}{:016x}", half(), half())
+}
+
+/// The login of `OPNsense`, from its public sources (`csrf.inc`,
+/// `authgui.inc`): a session cookie from the first page, a hidden field
+/// whose name and value are drawn for the session, `403` for a form without
+/// it, `200` and the page again for a refused account, a new session
+/// identifier and a redirect for an accepted one. The submit button counts.
+async fn firewall(req: Request<Incoming>, seen: &Seen) -> Response<AppBody> {
+    let full = |s: String| Full::new(Bytes::from(s)).boxed();
+    let sid = req
+        .headers()
+        .get("cookie")
+        .and_then(|c| c.to_str().ok())
+        .and_then(|c| c.split("; ").find_map(|c| c.strip_prefix("PHPSESSID=")))
+        .filter(|sid| seen.firewall.lock().unwrap().contains_key(*sid))
+        .map_or_else(random, ToOwned::to_owned);
+    let mut session = seen
+        .firewall
+        .lock()
+        .unwrap()
+        .get(&sid)
+        .cloned()
+        .unwrap_or_else(|| FirewallSession {
+            key: random(),
+            token: random(),
+            user: None,
+        });
+    let html = |status: u16, sid: &str, body: String| {
+        Response::builder()
+            .status(status)
+            .header("content-type", "text/html; charset=UTF-8")
+            .header(
+                "set-cookie",
+                format!("PHPSESSID={sid}; path=/; secure; HttpOnly"),
+            )
+            .body(full(body))
+            .unwrap()
+    };
+    let path = req.uri().path().to_owned();
+    let mut error = "&nbsp;";
+    if req.method() == hyper::Method::POST {
+        let form = String::from_utf8(req.into_body().collect().await.unwrap().to_bytes().to_vec())
+            .unwrap();
+        form.clone_into(&mut seen.last_body.lock().unwrap());
+        let field = |n: &str| {
+            form.split('&')
+                .find_map(|f| f.split_once('=').filter(|(k, _)| *k == n))
+                .map(|(_, v)| v.to_owned())
+        };
+        if field(&session.key).as_ref() != Some(&session.token) {
+            return html(403, &sid, "<html><p>CSRF check failed</p></html>".into());
+        }
+        if field("login").is_some() {
+            seen.posts.fetch_add(1, Ordering::SeqCst);
+            if field("usernamefld").as_deref() == Some("root")
+                && field("passwordfld").as_deref() == Some("s3cr%26t")
+            {
+                let new = random();
+                session.user = Some("root".into());
+                let mut sessions = seen.firewall.lock().unwrap();
+                sessions.remove(&sid);
+                sessions.insert(new.clone(), session);
+                let mut resp = html(302, &new, String::new());
+                resp.headers_mut()
+                    .insert("location", "/fw/ui/core/dashboard".parse().unwrap());
+                return resp;
+            }
+            error = "Wrong username or password.";
+        }
+    }
+    seen.firewall
+        .lock()
+        .unwrap()
+        .insert(sid.clone(), session.clone());
+    if let Some(user) = session.user {
+        return html(
+            200,
+            &sid,
+            format!("<html><h1>{path}</h1><p>{user}</p></html>"),
+        );
+    }
+    html(
+        200,
+        &sid,
+        format!(
+            "<!doctype html><html><head><script>\"<form method='post'>\"</script></head><body>\
+             <div id=\"inputerrors\">{error}</div>\
+             <form class=\"clearfix\" id=\"iform\" name=\"iform\" method=\"post\" autocomplete=\"off\">\
+             <input type=\"hidden\" name=\"{}\" value=\"{}\" autocomplete=\"new-password\" />\
+             <input id=\"usernamefld\" type=\"text\" name=\"usernamefld\" />\
+             <input id=\"passwordfld\" type=\"password\" name=\"passwordfld\" />\
+             <button type=\"submit\" name=\"login\" value=\"1\">Login</button></form></body></html>",
+            session.key, session.token
+        ),
+    )
 }
 
 type AppBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
 
+#[allow(clippy::too_many_lines, reason = "one route per arm")]
 async fn app(
     mut req: Request<Incoming>,
     seen: Arc<Seen>,
@@ -118,7 +238,24 @@ async fn app(
         .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap_or("?").to_owned()))
         .collect();
     let full = |s: String| Full::new(Bytes::from(s)).boxed();
+    if req.uri().path().starts_with("/fw") {
+        return Ok(firewall(req, &seen).await);
+    }
     let resp = match req.uri().path() {
+        "/page" if req.method() == hyper::Method::GET => Response::builder()
+            .header("content-type", "text/html")
+            .body(full(seen.page.lock().unwrap().clone())),
+        "/page" => {
+            seen.posts.fetch_add(1, Ordering::SeqCst);
+            Response::builder()
+                .status(StatusCode::TEMPORARY_REDIRECT)
+                .header("location", "/page")
+                .body(full(String::new()))
+        }
+        "/moved" => Response::builder()
+            .status(StatusCode::FOUND)
+            .header("location", "/fw")
+            .body(full(String::new())),
         "/login" => Response::builder()
             .header("set-cookie", "SID=secret-session; Path=/; HttpOnly; Secure")
             .header("set-cookie", "theme=dark")
@@ -978,6 +1115,7 @@ fn the_login_form_is_played_and_its_cookie_kept() {
                     path: "/form-login".into(),
                     username_field: "user".into(),
                     password_field: "pass".into(),
+                    hidden_fields: false,
                     user: "admin".into(),
                     password: SecretString::from(password),
                 };
@@ -1007,5 +1145,184 @@ fn the_login_form_is_played_and_its_cookie_kept() {
         let refused = fixture_with(false, None, &[], 4, form("wrong")).await;
         let e = refused.session.login().await.unwrap_err();
         assert_eq!(e.code.as_str(), "WPX-E015");
+    });
+}
+
+fn page_form(path: &str, password: &str) -> impl FnOnce(&mut SessionSpec) {
+    let (path, password) = (path.to_owned(), password.to_owned());
+    move |s| {
+        s.auth = AppAuth::Form {
+            path,
+            username_field: "usernamefld".into(),
+            password_field: "passwordfld".into(),
+            hidden_fields: true,
+            user: "root".into(),
+            password: SecretString::from(password),
+        };
+    }
+}
+
+/// A form whose hidden field changes at every display (`OPNsense`): the
+/// agent reads the page, sends the token, keeps the cookies; the browser
+/// is logged in without having seen the password, the token or a cookie.
+#[test]
+fn a_form_with_a_random_hidden_field_is_filled() {
+    rt().block_on(async {
+        let f = fixture_with(false, None, &[], 4, page_form("/fw", "s3cr&t")).await;
+        f.session.login().await.unwrap();
+        assert!(f.session.secret_sent());
+        assert_eq!(f.seen.posts.load(Ordering::SeqCst), 1);
+        let form = f.seen.last_body.lock().unwrap().clone();
+        assert!(
+            form.ends_with("&usernamefld=root&passwordfld=s3cr%26t&login=1"),
+            "{form}"
+        );
+        let token = form.split(['=', '&']).nth(1).unwrap().to_owned();
+        assert_eq!(token.len(), 32);
+        let resp = f
+            .session
+            .handle(get("/fw/ui", 0).body(empty()).unwrap())
+            .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(!resp.headers().contains_key("set-cookie"));
+        let page = body(resp).await;
+        assert_eq!(page, "<html><h1>/fw/ui</h1><p>root</p></html>");
+        let lines = f.journal.lines();
+        assert!(
+            lines
+                .iter()
+                .all(|l| !l.contains("s3cr") && !l.contains(&token))
+        );
+        let logins: Vec<_> = lines
+            .iter()
+            .filter(|l| l.contains("\"kind\":\"login\""))
+            .collect();
+        assert_eq!(logins.len(), 3, "page, form, landing page: {lines:?}");
+        assert!(logins.iter().all(|l| !l.contains("\"code\"")));
+
+        // The fixed form, unchanged, is what this application refuses.
+        let fixed = fixture_with(false, None, &[], 4, |s| {
+            page_form("/fw", "s3cr&t")(s);
+            if let AppAuth::Form { hidden_fields, .. } = &mut s.auth {
+                *hidden_fields = false;
+            }
+        })
+        .await;
+        let e = fixed.session.login().await.unwrap_err();
+        assert_eq!(e.code.as_str(), "WPX-E015");
+        assert!(fixed.journal.lines()[1].contains("\"status\":403,"));
+        assert!(fixed.journal.lines()[1].contains("\"code\":\"WPX-E015\""));
+    });
+}
+
+/// The browser arrives while the form is still being played: its request
+/// waits, and finds the application logged in.
+#[test]
+fn a_request_waits_for_the_end_of_the_login() {
+    rt().block_on(async {
+        for hidden in [true, false] {
+            let f = fixture_with(false, None, &[], 4, |s| {
+                page_form(if hidden { "/fw" } else { "/form-login" }, "s3cr&t")(s);
+                if !hidden && let AppAuth::Form { hidden_fields, .. } = &mut s.auth {
+                    *hidden_fields = false;
+                }
+            })
+            .await;
+            let early = f.session.handle(get("/fw/ui", 0).body(empty()).unwrap());
+            tokio::pin!(early);
+            let waited = tokio::time::timeout(Duration::from_millis(200), &mut early).await;
+            assert!(waited.is_err(), "served before the login");
+            assert_eq!(f.seen.requests.load(Ordering::SeqCst), 0);
+            let _ = f.session.login().await;
+            let resp = tokio::time::timeout(Duration::from_secs(10), early)
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(body(resp).await.contains("<p>root</p>"), hidden);
+        }
+    });
+}
+
+/// A refused account (status 200, the login page again) is seen, sent once,
+/// and the session closed to the browser with a page that says so.
+#[test]
+fn a_refused_account_is_sent_once_and_explained() {
+    rt().block_on(async {
+        let f = fixture_with(false, None, &[], 4, page_form("/fw", "wrong-pw")).await;
+        let e = f.session.login().await.unwrap_err();
+        assert_eq!(e.code.as_str(), "WPX-E015");
+        assert!(f.session.secret_sent());
+        let before = f.seen.requests.load(Ordering::SeqCst);
+        for path in ["/fw", "/fw/ui", "/"] {
+            let resp = f.session.handle(get(path, 0).body(empty()).unwrap()).await;
+            assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+            assert_eq!(resp.headers()["content-type"], "text/html; charset=utf-8");
+            assert!(resp.headers().contains_key("content-security-policy"));
+            let page = body(resp).await;
+            assert!(page.contains("WPX-E015") && page.contains("Connexion automatique impossible"));
+            assert!(!page.contains("wrong-pw"));
+        }
+        assert_eq!(
+            f.seen.requests.load(Ordering::SeqCst),
+            before,
+            "nothing relayed"
+        );
+        assert_eq!(f.seen.posts.load(Ordering::SeqCst), 1, "never sent again");
+        assert!(f.journal.lines()[1].contains("\"code\":\"WPX-E015\""));
+
+        let held = fixture_with(false, None, &[], 4, page_form("/fw", "s3cr&t")).await;
+        held.session.suspend_login();
+        let resp = held
+            .session
+            .handle(get("/fw", 0).body(empty()).unwrap())
+            .await;
+        assert!(body(resp).await.contains("WPX-E017"));
+        assert_eq!(held.seen.requests.load(Ordering::SeqCst), 0);
+    });
+}
+
+/// The pages of a compromised equipment: the secret never leaves, whatever
+/// the page says; and an answer that would send it again is not followed.
+#[test]
+fn the_secret_does_not_leave_for_a_hostile_page() {
+    let inputs = "<input name=usernamefld><input type=password name=passwordfld>";
+    rt().block_on(async {
+        for page in [
+            format!("<form method=post action=https://evil.example/page>{inputs}</form>"),
+            format!("<form method=post action=//evil.example/page>{inputs}</form>"),
+            format!("<form method=post action=/collect>{inputs}</form>"),
+            format!("<form method=post>{inputs}<button formaction=/collect>x</button></form>"),
+            format!("<form method=get>{inputs}</form>"),
+            format!("<form method=post>{inputs}</form><form method=post>{inputs}</form>"),
+            "<p>Maintenance</p>".to_owned(),
+            format!("{}<form method=post>{inputs}</form>", " ".repeat(300_000)),
+        ] {
+            let f = fixture_with(false, None, &[], 4, page_form("/page", "s3cr&t")).await;
+            page.clone_into(&mut f.seen.page.lock().unwrap());
+            let e = f.session.login().await.unwrap_err();
+            assert_eq!(
+                e.code.as_str(),
+                "WPX-E016",
+                "{}",
+                &page[..page.len().min(90)]
+            );
+            assert!(!f.session.secret_sent());
+            assert_eq!(f.seen.requests.load(Ordering::SeqCst), 1, "the page only");
+        }
+        // The login page elsewhere: the path is the operator's to give.
+        let f = fixture_with(false, None, &[], 4, page_form("/moved", "s3cr&t")).await;
+        assert_eq!(
+            f.session.login().await.unwrap_err().code.as_str(),
+            "WPX-E016"
+        );
+        assert_eq!(f.seen.requests.load(Ordering::SeqCst), 1);
+        // 307: the browser would send the form again.
+        let f = fixture_with(false, None, &[], 4, page_form("/page", "s3cr&t")).await;
+        *f.seen.page.lock().unwrap() = format!("<form method=post>{inputs}</form>");
+        assert_eq!(
+            f.session.login().await.unwrap_err().code.as_str(),
+            "WPX-E015"
+        );
+        assert_eq!(f.seen.posts.load(Ordering::SeqCst), 1);
     });
 }
