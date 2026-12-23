@@ -4,8 +4,9 @@
 //!
 //! - **X.224 Connection Request** (sent): only `PROTOCOL_HYBRID` and
 //!   `PROTOCOL_HYBRID_EX` (no standard RDP security, no TLS alone), no
-//!   `mstshash` cookie (the account never travels in clear), and the
-//!   `RESTRICTED_ADMIN_MODE_REQUIRED` flag in Restricted Admin.
+//!   `mstshash` cookie (the account never travels in clear), the
+//!   `RESTRICTED_ADMIN_MODE_REQUIRED` flag in Restricted Admin, and the
+//!   routing token of a farm, if any (ADR-0042).
 //! - **X.224 Connection Confirm** (received): the target selected NLA, and
 //!   announces `RESTRICTED_ADMIN_MODE_SUPPORTED` when it is required;
 //!   otherwise the connection stops before CredSSP, with no fallback to a
@@ -18,12 +19,13 @@ use ironrdp_core::{decode, encode_vec};
 use ironrdp_pdu::gcc::{ClientEarlyCapabilityFlags, ConferenceCreateRequest};
 use ironrdp_pdu::mcs::ConnectInitial;
 use ironrdp_pdu::nego::{
-    ConnectionConfirm, ConnectionRequest, FailureCode, RequestFlags, ResponseFlags,
-    SecurityProtocol,
+    ConnectionConfirm, ConnectionRequest, ConnectionRequestWithOpaqueRoutingToken, FailureCode,
+    OpaqueRoutingToken, RequestFlags, ResponseFlags, SecurityProtocol,
 };
 use ironrdp_pdu::x224::{X224, X224Data};
 
 use crate::error::RdpError;
+use crate::redirect::RoutingToken;
 
 /// The `earlyCapabilityFlags` the agent may announce, each with the module
 /// that honours it (REG-RDP-03: a flag announced without its module makes
@@ -99,6 +101,7 @@ fn protocol(context: &str, e: impl std::fmt::Display) -> RdpError {
 pub fn rewrite_connection_request(
     sent: &[u8],
     restricted_admin: bool,
+    token: Option<&RoutingToken>,
 ) -> Result<Vec<u8>, RdpError> {
     let X224(mut request) = decode::<X224<ConnectionRequest>>(sent)
         .map_err(|e| protocol("requête X.224 du connecteur", e))?;
@@ -110,7 +113,14 @@ pub fn rewrite_connection_request(
     } else {
         RequestFlags::empty()
     };
-    encode_vec(&X224(request)).map_err(|e| protocol("requête X.224", e))
+    match token {
+        None => encode_vec(&X224(request)),
+        Some(token) => encode_vec(&X224(ConnectionRequestWithOpaqueRoutingToken {
+            request,
+            routing_token: OpaqueRoutingToken(token.as_str().to_owned()),
+        })),
+    }
+    .map_err(|e| protocol("requête X.224", e))
 }
 
 /// What the target confirmed.
@@ -231,7 +241,7 @@ mod tests {
             true,
         );
         for restricted in [false, true] {
-            let out = rewrite_connection_request(&sent, restricted).unwrap();
+            let out = rewrite_connection_request(&sent, restricted, None).unwrap();
             let X224(r) = decode::<X224<ConnectionRequest>>(&out).unwrap();
             assert_eq!(r.protocol, nla_protocols());
             assert_eq!(r.nego_data, None);
@@ -242,6 +252,28 @@ mod tests {
             );
             // The account never travels in clear.
             assert!(!out.windows(5).any(|w| w == b"admin"));
+        }
+    }
+
+    /// The routing token replaces the cookie, and nothing else changes;
+    /// the longest one still fits the X.224 length.
+    #[test]
+    fn a_routing_token_is_presented_as_received() {
+        let sent = request(RequestFlags::empty(), SecurityProtocol::HYBRID, true);
+        let longest = "x".repeat(ironrdp_pdu::nego::MAX_ROUTING_TOKEN_LENGTH);
+        for text in [
+            "Cookie: msts=3640205228.15629.0000",
+            "tsv://MS Terminal Services Plugin.1.Admins",
+            &longest,
+        ] {
+            let token = RoutingToken::parse(text.as_bytes()).unwrap();
+            let out = rewrite_connection_request(&sent, true, Some(&token)).unwrap();
+            assert_eq!(usize::from(u16::from_be_bytes([out[2], out[3]])), out.len());
+            assert_eq!(usize::from(out[4]), out.len() - 5);
+            let line = format!("{text}\r\n");
+            assert_eq!(&out[11..11 + line.len()], line.as_bytes());
+            // RDP_NEG_REQ: Restricted Admin, NLA only.
+            assert_eq!(&out[11 + line.len()..], &[1, 1, 8, 0, 0x0a, 0, 0, 0]);
         }
     }
 

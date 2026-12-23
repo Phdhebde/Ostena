@@ -5,6 +5,7 @@
 use std::io::{self, Read as _, Write as _};
 use std::sync::Arc;
 
+use ostena_common::secret::SecretBytes;
 use ostena_crypto::tls::target::{TargetCheck, is_pin_mismatch};
 use ostena_crypto::tls::{
     ClientConfig, ClientConnection, Connection, ServerConfig, ServerConnection, ServerName,
@@ -399,8 +400,10 @@ impl Transport {
         self.tcp.peer_addr()
     }
 
-    /// Sends the TLS close notification and shuts the socket down.
+    /// Sends the TLS close notification and shuts the socket down. The plain
+    /// bytes not consumed are wiped.
     pub async fn close(&mut self) {
+        drop(SecretBytes::from(std::mem::take(&mut self.pending)));
         if let Some(tls) = &mut self.tls {
             tls.send_close_notify();
         }

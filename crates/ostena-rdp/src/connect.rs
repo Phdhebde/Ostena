@@ -11,6 +11,10 @@
 //! Each phase is timed and its round trips counted (`rdp.connect_phases`);
 //! what the target showed becomes its [`TargetProfile`], compared with the
 //! profile the core sent (`rdp.profile_changed`).
+//!
+//! A target of a declared farm may redirect the connection instead
+//! (ADR-0042): [`connect`] then gives the [`Redirection`], and the driver
+//! decides whether to follow it. Without a farm, it is refused.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -21,9 +25,10 @@ use ironrdp_connector::{
     ConnectorError, ConnectorErrorKind, Credentials, DesktopSize, MonotonicInstant, Sequence as _,
 };
 use ironrdp_core::WriteBuf;
-use ironrdp_pdu::gcc::{self, ServerEarlyCapabilityFlags};
+use ironrdp_pdu::gcc::{self, RedirectionFlags, ServerEarlyCapabilityFlags};
 use ironrdp_pdu::nego::SecurityProtocol;
 use ironrdp_pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
+use ostena_common::secret::SecretBytes;
 use ostena_crypto::tls::ServerName;
 use ostena_crypto::tls::target::{TargetTrust, target_client_config};
 use serde::Serialize;
@@ -37,6 +42,7 @@ use crate::keyboard::KeyboardLayout;
 use crate::profile::{
     Licenses, ServerSettings, StoredLicense, TargetProfile, server_settings, to_hex,
 };
+use crate::redirect::{self, Redirection, RoutingToken};
 use crate::transport::{MAX_PDU, Transport};
 
 /// What the connection needs besides the address.
@@ -91,6 +97,53 @@ impl std::fmt::Debug for ConnectParams {
     }
 }
 
+/// The place of one connection in a farm (ADR-0042). By default, the
+/// target has none: nothing is announced and a redirection is refused.
+#[derive(Debug, Clone, Default)]
+pub struct Route {
+    /// The target has a declared farm: the support of redirections is
+    /// announced, and one is given to the caller.
+    pub farm: bool,
+    /// Routing token presented in the X.224 request.
+    pub token: Option<RoutingToken>,
+    /// Session to join; 0 for a new one.
+    pub session_id: u32,
+}
+
+impl Route {
+    /// The Client Cluster Data ([MS-RDPBCGR] 2.2.1.3.5). Session 0 is
+    /// never asked for: a valid 0 designates the console, not a new
+    /// session.
+    fn cluster_data(&self) -> Option<gcc::ClientClusterData> {
+        self.farm.then(|| {
+            let mut flags = RedirectionFlags::REDIRECTION_SUPPORTED;
+            if self.session_id != 0 {
+                flags |= RedirectionFlags::REDIRECTED_SESSION_FIELD_VALID;
+            }
+            gcc::ClientClusterData {
+                flags,
+                redirection_version: gcc::RedirectionVersion::V6,
+                redirected_session_id: self.session_id,
+            }
+        })
+    }
+}
+
+/// How one connection ended up.
+#[derive(Debug)]
+pub enum Attempt {
+    /// Ready for the session loop.
+    Established(Box<Established>),
+    /// The target of a farm sends the client elsewhere; the connection is
+    /// closed.
+    Redirected {
+        /// What the target asks.
+        redirection: Box<Redirection>,
+        /// Licence issued before the redirection, to keep.
+        license: Option<StoredLicense>,
+    },
+}
+
 /// One phase of the sequence, as logged in `rdp.connect_phases`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct PhaseMeasure {
@@ -124,6 +177,10 @@ pub struct ConnectReport {
     /// Windows sessions of the account the driver logged off on the target
     /// before this connection (ADR-0026).
     pub sessions_logged_off: Vec<u32>,
+    /// The members of the farm the target redirected to, in order: the
+    /// session is on the last one (ADR-0042). The profile is then its own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub redirected_to: Vec<String>,
 }
 
 /// An established connection, ready for the session loop.
@@ -359,6 +416,22 @@ struct Observed {
     confirmed: Option<Confirmed>,
     server: Option<ServerSettings>,
     removed: u32,
+    /// The I/O channel, known once the channels are joined.
+    io_channel: Option<u16>,
+}
+
+/// What the sequence after CredSSP gives.
+enum Outcome {
+    Connected(Box<ConnectionResult>),
+    Redirected(Box<Redirection>),
+}
+
+/// The redirection `pdu` carries on the I/O channel, if any.
+fn redirection_in(pdu: &[u8], io: Option<u16>) -> Result<Option<Redirection>, RdpError> {
+    match ironrdp_pdu::mcs::decode_send_data_indication(pdu) {
+        Ok(data) if Some(data.channel_id) == io => redirect::decode(data.user_data),
+        _ => Ok(None),
+    }
 }
 
 /// Declares the static channels of a session: DRDYNVC, `cliprdr` only with
@@ -390,13 +463,30 @@ fn declare_channels(
     Ok(())
 }
 
-/// Runs the whole sequence towards `addr`.
+/// Runs the whole sequence towards `addr`, a target without farm.
+///
+/// # Errors
+///
+/// The [`RdpError`] of the step that failed; nothing is sent after a
+/// refusal. [`RdpError::Redirected`] if the target redirects.
+pub async fn establish(addr: SocketAddr, params: ConnectParams) -> Result<Established, RdpError> {
+    match connect(addr, params, &Route::default()).await? {
+        Attempt::Established(established) => Ok(*established),
+        Attempt::Redirected { .. } => Err(RdpError::Redirected),
+    }
+}
+
+/// Runs the whole sequence towards `addr`, by `route`.
 ///
 /// # Errors
 ///
 /// The [`RdpError`] of the step that failed; nothing is sent after a
 /// refusal.
-pub async fn establish(addr: SocketAddr, params: ConnectParams) -> Result<Established, RdpError> {
+pub async fn connect(
+    addr: SocketAddr,
+    params: ConnectParams,
+    route: &Route,
+) -> Result<Attempt, RdpError> {
     let mut clock = Clock::new();
     let tcp = TcpStream::connect(addr)
         .await
@@ -413,31 +503,22 @@ pub async fn establish(addr: SocketAddr, params: ConnectParams) -> Result<Establ
     let licenses = Licenses::new(params.license.clone());
     let mut connector =
         ClientConnector::new(connector_config(&params, licenses.clone()), client_addr);
+    if let Some(cluster) = route.cluster_data() {
+        connector = connector.with_cluster_data(cluster);
+    }
     declare_channels(&mut connector, &params)?;
     let restricted_admin = params.auth.restricted_admin;
     let mut observed = Observed::default();
-    let mut buf = WriteBuf::new();
 
-    // X.224 request, rewritten by the guard.
-    clock.enter(Phase::X224);
-    connector
-        .step_no_input(&mut buf)
-        .map_err(|e| connector_error(Phase::X224, &e))?;
-    let request = guard::rewrite_connection_request(buf.filled(), restricted_admin)?;
-    transport.write_all(&request).await?;
-    let hint = connector
-        .next_pdu_hint()
-        .ok_or_else(|| RdpError::Protocol("pas de confirmation X.224 attendue".into()))?;
-    let confirm = read_hinted(&mut transport, hint, &mut clock).await?;
-    let confirmed = guard::check_connection_confirm(&confirm, restricted_admin)?;
+    let confirmed = negotiate(
+        &mut connector,
+        &mut transport,
+        &mut clock,
+        restricted_admin,
+        route.token.as_ref(),
+    )
+    .await?;
     observed.confirmed = Some(confirmed);
-    buf.clear();
-    connector
-        .step(&confirm, Some(clock.now()), &mut buf)
-        .map_err(|e| connector_error(Phase::X224, &e))?;
-    if !connector.should_perform_security_upgrade() {
-        return Err(RdpError::Protocol("TLS non demandée après X.224".into()));
-    }
 
     // TLS: the certificate is checked before any credential.
     clock.enter(Phase::Tls);
@@ -462,14 +543,28 @@ pub async fn establish(addr: SocketAddr, params: ConnectParams) -> Result<Establ
     clock.round_trips = clock.round_trips.saturating_add(outcome.rounds);
     connector.mark_credssp_as_done();
 
-    let result = run_to_connected(
+    let result = match run_to_connected(
         &mut connector,
         &mut transport,
         &mut clock,
         &mut observed,
         params.graphics,
     )
-    .await?;
+    .await?
+    {
+        Outcome::Connected(result) => *result,
+        Outcome::Redirected(redirection) => {
+            // This connection ends first ([MS-RDPBCGR] 3.2.5.13.1).
+            transport.close().await;
+            if !route.farm {
+                return Err(RdpError::Redirected);
+            }
+            return Ok(Attempt::Redirected {
+                redirection,
+                license: licenses.issued(),
+            });
+        }
+    };
 
     let profile = observe(&observed, &check, &result);
     let profile_changed = params
@@ -486,13 +581,44 @@ pub async fn establish(addr: SocketAddr, params: ConnectParams) -> Result<Establ
         kdc_exchanges: outcome.kdc_exchanges,
         early_capabilities_removed: observed.removed,
         sessions_logged_off: Vec::new(),
+        redirected_to: Vec::new(),
     };
     log_report(&params.label, &report);
-    Ok(Established {
+    Ok(Attempt::Established(Box::new(Established {
         transport,
         result,
         report,
-    })
+    })))
+}
+
+/// X.224: the request rewritten by the guard, and the confirmation checked.
+async fn negotiate(
+    connector: &mut ClientConnector,
+    transport: &mut Transport,
+    clock: &mut Clock,
+    restricted_admin: bool,
+    token: Option<&RoutingToken>,
+) -> Result<Confirmed, RdpError> {
+    let mut buf = WriteBuf::new();
+    clock.enter(Phase::X224);
+    connector
+        .step_no_input(&mut buf)
+        .map_err(|e| connector_error(Phase::X224, &e))?;
+    let request = guard::rewrite_connection_request(buf.filled(), restricted_admin, token)?;
+    transport.write_all(&request).await?;
+    let hint = connector
+        .next_pdu_hint()
+        .ok_or_else(|| RdpError::Protocol("pas de confirmation X.224 attendue".into()))?;
+    let confirm = read_hinted(transport, hint, clock).await?;
+    let confirmed = guard::check_connection_confirm(&confirm, restricted_admin)?;
+    buf.clear();
+    connector
+        .step(&confirm, Some(clock.now()), &mut buf)
+        .map_err(|e| connector_error(Phase::X224, &e))?;
+    if !connector.should_perform_security_upgrade() {
+        return Err(RdpError::Protocol("TLS non demandée après X.224".into()));
+    }
+    Ok(confirmed)
 }
 
 /// After CredSSP: MCS, channels, licences, capabilities, finalization.
@@ -502,17 +628,25 @@ async fn run_to_connected(
     clock: &mut Clock,
     observed: &mut Observed,
     graphics: bool,
-) -> Result<ConnectionResult, RdpError> {
+) -> Result<Outcome, RdpError> {
     let mut buf = WriteBuf::new();
     loop {
         if let Some(outcome) = connector.state.take_outcome() {
             match outcome {
-                ConnectionOutcome::Connected(result) => return Ok(result),
+                ConnectionOutcome::Connected(result) => {
+                    return Ok(Outcome::Connected(Box::new(result)));
+                }
+                // The PDU is taken below, before the connector: never reached,
+                // and refused if it were.
                 ConnectionOutcome::Redirected(_) => return Err(RdpError::Redirected),
             }
         }
         let phase = Phase::of(&connector.state);
         clock.enter(phase);
+        if let ClientConnectorState::SecureSettingsExchange { io_channel_id, .. } = &connector.state
+        {
+            observed.io_channel = Some(*io_channel_id);
+        }
         buf.clear();
         if connector.should_perform_multitransport() {
             connector
@@ -524,6 +658,17 @@ async fn run_to_connected(
                 ClientConnectorState::BasicSettingsExchangeWaitResponse { .. }
             );
             let pdu = read_hinted(transport, hint, clock).await?;
+            if phase == Phase::Activation {
+                let redirection = redirection_in(&pdu, observed.io_channel);
+                if !matches!(redirection, Ok(None)) {
+                    // The PDU may hold a password.
+                    drop(SecretBytes::from(pdu));
+                    match redirection? {
+                        Some(r) if !r.informational => return Ok(Outcome::Redirected(Box::new(r))),
+                        _ => continue,
+                    }
+                }
+            }
             if waiting_response {
                 observed.server = server_settings(&pdu);
             }

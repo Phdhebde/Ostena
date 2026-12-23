@@ -51,6 +51,70 @@ fn replay_rdp_license_corpus() {
 }
 
 #[test]
+fn replay_rdp_redirection_corpus() {
+    replay("rdp_redirection", ostena_rdp::fuzz::redirection);
+}
+
+/// The redirection seeds: the fields of the annotated PDU of
+/// [MS-RDPBCGR] 4.6 (with another password), and a routing token in the
+/// standard form.
+fn redirection_seeds() -> [(&'static str, Vec<u8>); 2] {
+    use ironrdp_core::encode_vec;
+    use ironrdp_pdu::rdp::server_redirection::{
+        ServerRedirectionPdu, StandardSecurityServerRedirection,
+    };
+    let host = ServerRedirectionPdu {
+        session_id: 2,
+        target_net_address: Some("2001:db8::9de7:4569".into()),
+        username: Some("administrator".into()),
+        domain: Some("CORP".into()),
+        password: Some(vec![0x5a; 40]),
+        target_fqdn: Some("host2.farm.example.test".into()),
+        target_netbios_name: Some("HOST2".into()),
+        redirection_guid: Some(vec![0x41; 16]),
+        target_net_addresses: Some(vec!["2001:db8::9de7:4569".into(), "192.0.2.144".into()]),
+        ..ServerRedirectionPdu::default()
+    };
+    let token = ServerRedirectionPdu {
+        session_id: 3,
+        load_balance_info: Some(b"Cookie: msts=3640205228.15629.0000\r\n".to_vec()),
+        ..ServerRedirectionPdu::default()
+    };
+    [
+        (
+            "seed-enhanced-host",
+            ostena_rdp::testing::redirect::enhanced(&host),
+        ),
+        (
+            "seed-standard-token",
+            encode_vec(&StandardSecurityServerRedirection { redirection: token }).unwrap(),
+        ),
+    ]
+}
+
+/// The redirection seeds are valid PDUs, and the stored ones.
+#[test]
+fn redirection_seeds_are_decoded() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/rdp_redirection");
+    for (name, seed) in redirection_seeds() {
+        assert!(ostena_rdp::redirect::decode(&seed).unwrap().is_some());
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), seed, "{name}");
+    }
+}
+
+/// Regenerates them:
+/// `cargo test -p ostena-rdp --test fuzz_corpus -- --ignored write_redirection_seeds`.
+#[test]
+#[ignore = "writes files; run on demand"]
+fn write_redirection_seeds() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/rdp_redirection");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, seed) in redirection_seeds() {
+        std::fs::write(dir.join(name), seed).unwrap();
+    }
+}
+
+#[test]
 fn replay_rdp_session_corpus() {
     replay("rdp_session", ostena_rdp::fuzz::session);
 }

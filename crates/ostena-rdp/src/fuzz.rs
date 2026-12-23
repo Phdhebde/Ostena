@@ -64,6 +64,15 @@ pub fn license(data: &[u8]) {
     }
 }
 
+/// The Server Redirection PDU (ADR-0042), as the user data of the I/O
+/// channel and inside an MCS indication.
+pub fn redirection(data: &[u8]) {
+    let _ = crate::redirect::decode(data);
+    if let Ok(indication) = ironrdp_pdu::mcs::decode_send_data_indication(data) {
+        let _ = crate::redirect::decode(indication.user_data);
+    }
+}
+
 /// The session demultiplexer: fast-path and slow-path frames, I/O channel
 /// (error information, deactivation, redirection), message channel
 /// (Auto-Detect), bitmap updates of the tile fallback. The first two bytes

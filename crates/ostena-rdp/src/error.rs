@@ -1,7 +1,8 @@
 //! Errors of the RDP driver, each with a stable code (ADR-0019).
 
 /// Why a connection to an RDP target failed or a session ended in error.
-/// Codes are stable: never renumber or reuse one.
+/// Codes are stable: never renumber or reuse one (`RDP-E035` belongs to the
+/// core, the certificate of the native listeners).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RdpError {
     /// The target certificate is not the pinned one, or not valid for the
@@ -44,7 +45,8 @@ pub enum RdpError {
     /// The target broke the sequence (unexpected or malformed PDU).
     #[error("[RDP-E012] séquence RDP invalide : {0}")]
     Protocol(String),
-    /// The target asked to redirect the connection elsewhere.
+    /// The target asked to redirect the connection elsewhere, and it has
+    /// no declared farm, or the session was already open (ADR-0042).
     #[error("[RDP-E013] redirection demandée par la cible : refusée")]
     Redirected,
     /// The target ended the session with an error code.
@@ -140,6 +142,17 @@ pub enum RdpError {
     /// delay to authenticate is over.
     #[error("[RDP-E034] connexion native limitée : {0}")]
     NativeLimited(String),
+    /// The target of a farm redirects to a host that is not one of its
+    /// declared members, or designates none (ADR-0042).
+    #[error("[RDP-E036] redirection vers un hôte non membre de la ferme : refusée ({0})")]
+    NotFarmMember(String),
+    /// The member designated is refused by the scope control, or does not
+    /// resolve to an address designated by the target (ADR-0042).
+    #[error("[RDP-E037] adresse de l'hôte désigné par la ferme refusée : {0}")]
+    RedirectionScope(String),
+    /// Too many redirections, or the same one twice (ADR-0042).
+    #[error("[RDP-E038] redirections en boucle dans la ferme : {0}")]
+    RedirectionLoop(String),
     /// A dependency panicked; the session is cut, the agent goes on.
     #[error("[RDP-E099] erreur interne du driver RDP : session coupée")]
     Internal,
@@ -183,6 +196,9 @@ impl RdpError {
             Self::NativeCapabilities(_) => "RDP-E032",
             Self::DeviceRefused(_) => "RDP-E033",
             Self::NativeLimited(_) => "RDP-E034",
+            Self::NotFarmMember(_) => "RDP-E036",
+            Self::RedirectionScope(_) => "RDP-E037",
+            Self::RedirectionLoop(_) => "RDP-E038",
             Self::Internal => "RDP-E099",
         }
     }
@@ -222,6 +238,9 @@ impl RdpError {
             Self::NativeGrant { .. } => "rdp.native_access_refused",
             Self::DeviceRefused(_) => "rdp.device_refused",
             Self::NativeLimited(_) => "rdp.native_connection_limited",
+            Self::NotFarmMember(_) | Self::RedirectionScope(_) | Self::RedirectionLoop(_) => {
+                "rdp.redirection_refused"
+            }
             Self::Internal => "rdp.internal_error",
         }
     }
@@ -271,6 +290,9 @@ mod tests {
             RdpError::NativeCapabilities("x".into()),
             RdpError::DeviceRefused("x".into()),
             RdpError::NativeLimited("x".into()),
+            RdpError::NotFarmMember("x".into()),
+            RdpError::RedirectionScope("x".into()),
+            RdpError::RedirectionLoop("x".into()),
             RdpError::Internal,
         ];
         let mut codes = std::collections::HashSet::new();
