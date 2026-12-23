@@ -3,6 +3,7 @@
 
 pub mod approval;
 pub mod device;
+pub mod history;
 pub mod login;
 pub mod portal;
 pub mod web;

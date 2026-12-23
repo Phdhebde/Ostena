@@ -14,8 +14,8 @@ use std::num::NonZeroU16;
 
 use ostena_policy::{
     AccountGroupId, AccountId, CatalogEntry, Code, CompiledPolicy, Decision, Effect, Function,
-    Functions, MAX_SESSION_SECS, Protocol, Protocols, Request, Rule, RuleId, Schedule, ScheduleId,
-    Slot, Snapshot, Subject, Target, UserGroupId, UserId, Weekdays,
+    Functions, MAX_SESSION_SECS, NamedDecision, Protocol, Protocols, Request, Rule, RuleId,
+    Schedule, ScheduleId, Slot, Snapshot, Subject, Target, UserGroupId, UserId, Weekdays,
 };
 use proptest::prelude::*;
 
@@ -376,6 +376,44 @@ proptest! {
             }
         }
         prop_assert_eq!(policy.catalog(UserId(user), now), expected);
+    }
+
+    /// The history (ADR-0040): both views give every decision that names a
+    /// rule, and nothing else.
+    #[test]
+    fn the_views_of_a_user_and_of_an_account_give_every_named_decision(
+        s in snapshot(),
+        now in NOW - 3_500..NOW + 6_500,
+    ) {
+        let policy = CompiledPolicy::compile(&s).unwrap();
+        let (mut by_user, mut by_account) = (Vec::new(), Vec::new());
+        for user in (0u128..8).map(UserId) {
+            by_user.extend(policy.decisions_of_user(user, now));
+        }
+        for account in (0u128..10).map(AccountId) {
+            by_account.extend(policy.decisions_on_account(account, now));
+        }
+        by_account.sort_by_key(|d| (d.user, d.account, d.protocol));
+        let mut expected = Vec::new();
+        for user in (0u128..8).map(UserId) {
+            for account in (0u128..10).map(AccountId) {
+                for protocol in Protocol::ALL {
+                    let decision = naive(&s, &Request {
+                        user,
+                        account,
+                        protocol,
+                        wanted: Functions::NONE,
+                        wanted_file_mib: 0,
+                        now,
+                    });
+                    if !matches!(decision, Decision::Deny(d) if d.rule.is_none()) {
+                        expected.push(NamedDecision { user, account, protocol, decision });
+                    }
+                }
+            }
+        }
+        prop_assert_eq!(&by_user, &expected);
+        prop_assert_eq!(by_account, expected);
     }
 
     #[test]

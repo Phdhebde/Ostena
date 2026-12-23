@@ -781,6 +781,7 @@ impl ErrorResponse {
 /// When an accepted message does not round-trip: a finding.
 pub fn fuzz(data: &[u8]) {
     super::device::fuzz(data);
+    super::history::fuzz(data);
     if let Ok(r) = LoginResponse::parse(data) {
         let again = serde_json::to_vec(&r).ok();
         assert_eq!(

@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT group_id::text AS \"group!\", user_id::text AS \"user!\" FROM user_group_member\n            WHERE added_at <= to_timestamp($1::bigint)\n           UNION ALL\n           SELECT object::text, subject::text FROM access_history\n            WHERE kind = 'user_group_member' AND started_at <= to_timestamp($1::bigint)\n              AND ended_at > to_timestamp($1::bigint)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "group!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "82add218797bbd6a44792b6cdaa8f83dc4418493711d0b4ae4fb31ca38c4bcec"
+}

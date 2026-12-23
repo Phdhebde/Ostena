@@ -648,8 +648,108 @@ impl CompiledPolicy {
     /// allowing rules of the user and of their groups, valid at `now`;
     /// their number bounds the work.
     pub fn catalog(&self, user: UserId, now: u64) -> Vec<CatalogEntry> {
-        let Some(&u) = self.users.get(&user) else {
+        let mut entries = Vec::new();
+        self.each_decision(user, now, false, |account, protocol, decision| {
+            match decision {
+                Decision::Allow(allowed) => entries.push(CatalogEntry {
+                    account,
+                    protocol,
+                    max_session_secs: allowed.max_session_secs,
+                    valid_until: allowed.valid_until,
+                    window_closed: false,
+                }),
+                // Listed, so that the user can ask for an approval
+                // (ADR-0031, § 8); nothing opens under it.
+                Decision::Deny(Denied {
+                    code: Code::OutsideWindow,
+                    rule: Some(rule),
+                    ..
+                }) => entries.push(CatalogEntry {
+                    account,
+                    protocol,
+                    max_session_secs: 0,
+                    valid_until: self.valid_until_of(rule),
+                    window_closed: true,
+                }),
+                Decision::Deny(_) => {}
+            }
+        });
+        entries
+    }
+
+    /// Every decision about `user` at `now` that names a rule: allowed,
+    /// refused by a rule, or out of the window of a rule. The others are
+    /// refused by default. Sorted by account, then protocol (ADR-0040).
+    pub fn decisions_of_user(&self, user: UserId, now: u64) -> Vec<NamedDecision> {
+        let mut decisions = Vec::new();
+        self.each_decision(user, now, true, |account, protocol, decision| {
+            if names_a_rule(&decision) {
+                decisions.push(NamedDecision {
+                    user,
+                    account,
+                    protocol,
+                    decision,
+                });
+            }
+        });
+        decisions
+    }
+
+    /// Every decision about `account` at `now` that names a rule, for every
+    /// user the policy knows: who has access to it, and who is refused by a
+    /// rule or out of its window. Sorted by user, then protocol (ADR-0040).
+    pub fn decisions_on_account(&self, account: AccountId, now: u64) -> Vec<NamedDecision> {
+        let Some(index) = self.account_index(account) else {
             return Vec::new();
+        };
+        let direct = self.rules_of_account.get(index).iter();
+        let via_groups = self
+            .groups_of_account
+            .get(index)
+            .iter()
+            .flat_map(|&g| self.rules_of_account_group.get(g));
+        let protocols = direct
+            .chain(via_groups)
+            .filter_map(|&i| self.rules.get(i as usize))
+            .filter(|r| r.decides(now))
+            .fold(Protocols::NONE, |all, r| all.union(r.protocols));
+        if protocols.is_empty() {
+            return Vec::new();
+        }
+        let mut decisions = Vec::new();
+        for &user in self.users.keys() {
+            for protocol in Protocol::ALL {
+                if !protocols.contains(protocol) {
+                    continue;
+                }
+                let decision = self.decide(&plain_request(user, account, protocol, now));
+                if names_a_rule(&decision) {
+                    decisions.push(NamedDecision {
+                        user,
+                        account,
+                        protocol,
+                        decision,
+                    });
+                }
+            }
+        }
+        decisions.sort_unstable_by_key(|d| (d.user, d.protocol));
+        decisions
+    }
+
+    /// Calls `each` with the decision on every account and protocol named
+    /// by the allowing rules of `user` and of their groups valid at `now`
+    /// (`refusals`: by the refusing ones too), in the order of the accounts
+    /// then of the protocols.
+    fn each_decision(
+        &self,
+        user: UserId,
+        now: u64,
+        refusals: bool,
+        mut each: impl FnMut(AccountId, Protocol, Decision),
+    ) {
+        let Some(&u) = self.users.get(&user) else {
+            return;
         };
         let direct = self.rules_of_user.get(u).iter();
         let via_groups = self
@@ -662,10 +762,7 @@ impl CompiledPolicy {
             let Some(rule) = self.rules.get(index as usize) else {
                 continue;
             };
-            if !matches!(rule.effect, Effect::Allow { .. })
-                || now < rule.valid_from
-                || now >= rule.valid_until
-            {
+            if !rule.decides(now) || !(refusals || matches!(rule.effect, Effect::Allow { .. })) {
                 continue;
             }
             match rule.target {
@@ -678,61 +775,70 @@ impl CompiledPolicy {
                 ),
             }
         }
+        // The accounts are sorted by identifier: so are their indexes.
         candidates.sort_unstable_by_key(|&(a, _)| a);
-        let mut entries = Vec::new();
-        let mut i = 0;
-        while let Some(&(account, _)) = candidates.get(i) {
-            let mut protocols = Protocols::NONE;
-            while let Some(&(a, p)) = candidates.get(i) {
-                if a != account {
-                    break;
-                }
-                protocols = protocols.union(p);
-                i += 1;
-            }
-            let Some(&id) = self.account_ids.get(account as usize) else {
+        for same in candidates.chunk_by(|a, b| a.0 == b.0) {
+            let protocols = same
+                .iter()
+                .fold(Protocols::NONE, |all, &(_, p)| all.union(p));
+            let Some(&id) = same
+                .first()
+                .and_then(|&(account, _)| self.account_ids.get(account as usize))
+            else {
                 continue;
             };
             for protocol in Protocol::ALL {
-                if !protocols.contains(protocol) {
-                    continue;
-                }
-                let request = Request {
-                    user,
-                    account: id,
-                    protocol,
-                    wanted: Functions::NONE,
-                    wanted_file_mib: 0,
-                    now,
-                };
-                match self.decide(&request) {
-                    Decision::Allow(allowed) => entries.push(CatalogEntry {
-                        account: id,
-                        protocol,
-                        max_session_secs: allowed.max_session_secs,
-                        valid_until: allowed.valid_until,
-                        window_closed: false,
-                    }),
-                    // Listed, so that the user can ask for an approval
-                    // (ADR-0031, § 8); nothing opens under it.
-                    Decision::Deny(Denied {
-                        code: Code::OutsideWindow,
-                        rule: Some(rule),
-                        ..
-                    }) => entries.push(CatalogEntry {
-                        account: id,
-                        protocol,
-                        max_session_secs: 0,
-                        valid_until: self.valid_until_of(rule),
-                        window_closed: true,
-                    }),
-                    Decision::Deny(_) => {}
+                if protocols.contains(protocol) {
+                    let decision = self.decide(&plain_request(user, id, protocol, now));
+                    each(id, protocol, decision);
                 }
             }
         }
-        entries.sort_unstable_by_key(|e| (e.account, e.protocol));
-        entries
     }
+}
+
+/// The request for the access itself, without function wanted.
+const fn plain_request(user: UserId, account: AccountId, protocol: Protocol, now: u64) -> Request {
+    Request {
+        user,
+        account,
+        protocol,
+        wanted: Functions::NONE,
+        wanted_file_mib: 0,
+        now,
+    }
+}
+
+/// Whether a rule made `decision`, rather than the default refusal.
+const fn names_a_rule(decision: &Decision) -> bool {
+    match decision {
+        Decision::Allow(_) => true,
+        Decision::Deny(d) => d.rule.is_some(),
+    }
+}
+
+impl CompiledRule {
+    /// Whether the rule, at `now`, may allow or refuse an access (not only
+    /// take functions away).
+    const fn decides(&self, now: u64) -> bool {
+        now >= self.valid_from
+            && now < self.valid_until
+            && !matches!(self.effect, Effect::DenyFunctions(_))
+    }
+}
+
+/// One entry of [`CompiledPolicy::decisions_of_user`] and
+/// [`CompiledPolicy::decisions_on_account`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamedDecision {
+    /// The user.
+    pub user: UserId,
+    /// The account.
+    pub account: AccountId,
+    /// The protocol.
+    pub protocol: Protocol,
+    /// The decision: allowed, or refused by a named rule.
+    pub decision: Decision,
 }
 
 impl CompiledPolicy {

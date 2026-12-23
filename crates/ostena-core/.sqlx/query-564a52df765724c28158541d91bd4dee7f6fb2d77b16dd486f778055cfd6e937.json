@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH replaced AS (SELECT DISTINCT ON (subject) subject, value FROM access_history\n                              WHERE kind = 'resource_time_zone'\n                                AND ended_at > to_timestamp($1::bigint)\n                              ORDER BY subject, ended_at, id),\n                zoned AS (SELECT r.id, CASE WHEN p.subject IS NULL THEN r.time_zone\n                                            ELSE p.value END AS zone\n                          FROM resource r LEFT JOIN replaced p ON p.subject = r.id)\n           SELECT a.id::text AS \"account!\", z.zone AS \"zone!\"\n           FROM target_account a JOIN zoned z ON z.id = a.resource_id\n           WHERE z.zone IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "zone!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "564a52df765724c28158541d91bd4dee7f6fb2d77b16dd486f778055cfd6e937"
+}

@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT resource_id::text AS resource, account_group_id::text AS account_group,\n                  approvals AS \"approvals!\", ticket_required AS \"ticket!\"\n           FROM approval_requirement WHERE set_at <= to_timestamp($1::bigint)\n           UNION ALL\n           SELECT subject::text, object::text, split_part(value, ':', 1)::smallint,\n                  split_part(value, ':', 2)::boolean\n           FROM access_history\n           WHERE kind = 'approval_requirement' AND started_at <= to_timestamp($1::bigint)\n             AND ended_at > to_timestamp($1::bigint)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "resource",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "account_group",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "approvals!",
+        "type_info": "Int2",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "ticket!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "8074ab276db3be053a4a305a87888dee00d3cec190579f98ea18eb40f581ce5f"
+}

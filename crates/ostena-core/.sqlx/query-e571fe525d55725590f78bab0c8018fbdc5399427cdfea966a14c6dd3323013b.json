@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT role AS \"role!\" FROM user_role\n            WHERE user_id = $1::text::uuid AND granted_at <= to_timestamp($2::bigint)\n           UNION\n           SELECT value FROM access_history\n            WHERE kind = 'user_role' AND subject = $1::text::uuid\n              AND started_at <= to_timestamp($2::bigint)\n              AND ended_at > to_timestamp($2::bigint)\n           ORDER BY 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "role!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e571fe525d55725590f78bab0c8018fbdc5399427cdfea966a14c6dd3323013b"
+}

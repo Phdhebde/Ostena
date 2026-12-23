@@ -68,9 +68,11 @@ const KNOWN_HOSTS: &str = "known_hosts";
 const SSH_CONFIG: &str = "ssh_config";
 const SSH_HOSTS: &str = "ssh_hosts";
 
+mod access_at;
 mod hosts;
 mod name_hmac;
 mod user_export;
+pub(crate) use access_at::access_at;
 pub(crate) use hosts::config_ssh;
 pub(crate) use name_hmac::name_hmac;
 pub(crate) use user_export::user_export;

@@ -22,6 +22,10 @@ const AUDIT_TABLES: [&str; 2] = ["audit_record", "audit_head"];
 const EXPECTED: &[(&str, &[&str])] = &[
     ("_sqlx_migrations", &["SELECT"]),
     ("access_grant", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
+    // The history of the rights is written by its triggers only (ADR-0040).
+    ("access_history", &["SELECT"]),
+    ("access_history_start", &["SELECT"]),
+    ("access_history_start.known_since", &["UPDATE"]),
     ("access_request", &["DELETE", "INSERT", "SELECT"]),
     ("access_request.approvals_required", &["UPDATE"]),
     ("access_request.decided_at", &["UPDATE"]),
@@ -40,7 +44,9 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("access_schedule_slot", &["INSERT", "SELECT"]),
     ("account_group", &["INSERT", "SELECT"]),
     ("account_group_member", &["DELETE", "INSERT", "SELECT"]),
-    ("access_right", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
+    ("access_right", &["DELETE", "INSERT", "SELECT"]),
+    ("access_right.revoked_at", &["UPDATE"]),
+    ("access_right.revoked_by", &["UPDATE"]),
     ("access_session", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("agent", &["INSERT", "SELECT", "UPDATE"]),
     ("agent_certificate", &["INSERT", "SELECT", "UPDATE"]),

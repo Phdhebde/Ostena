@@ -1,3 +1,7 @@
+use ostena_common::api::history::{
+    ACCESS_AT_FORMAT, AccessAt, AccessQuestion, EntryAt, RequestAt, RuleAt,
+};
+
 use super::*;
 
 /// A fresh directory, removed on drop.
@@ -257,6 +261,7 @@ mod against_the_listener {
     use ostena_common::api::device::{
         DeviceAuthorizeRequest, DeviceAuthorizeResponse, DeviceTokenRequest,
     };
+    use ostena_common::api::history::{AccessAtRequest, access_at_message};
     use ostena_common::api::login::{
         NameHmacRequest, NameHmacResponse, SshAccess, SshHostsRequest, SshHostsResponse,
         UserExportRequest,
@@ -480,6 +485,39 @@ mod against_the_listener {
                 kid: "cd".repeat(8),
                 length: request.name.len() as u64,
             })
+        }
+
+        async fn access_at(
+            &self,
+            request: AccessAtRequest,
+            _peer: SocketAddr,
+        ) -> Result<Vec<u8>, ApiError> {
+            let public = self.public.lock().unwrap().unwrap();
+            let signature: [u8; 64] = URL_SAFE_NO_PAD
+                .decode(&request.signature)
+                .unwrap()
+                .try_into()
+                .unwrap();
+            // Every field of the question is signed, under its own domain.
+            public
+                .verify(
+                    &access_at_message(
+                        &request.login_session,
+                        request.issued_at,
+                        &request.question,
+                    ),
+                    &Signature::from_bytes(&signature),
+                )
+                .map_err(|_| ApiError::invalid_credentials())?;
+            let mut question = request.question;
+            if question.user.as_deref() == Some("nobody") {
+                return Err(ApiError::new(ApiCode::UnknownPerson, "personne"));
+            }
+            // The answer of another question.
+            if question.user.as_deref() == Some("other") {
+                question.at += 1;
+            }
+            Ok(serde_json::to_vec(&answer_at(question)).unwrap())
         }
 
         async fn user_export(
@@ -960,6 +998,48 @@ mod against_the_listener {
     }
 
     #[test]
+    fn audit_access_at_signs_its_question_and_reads_its_answer() {
+        runtime().block_on(async {
+            let f = Fixture::start("access-at").await;
+            let question = |user: &str| AccessQuestion {
+                at: 1_700_000_000,
+                user: Some(user.into()),
+                resource: Some("srv-1".into()),
+                account: Some("root".into()),
+                refused: true,
+            };
+            assert!(matches!(
+                access_at::access_at_in(&f.dir(), question("jdupont")).await,
+                Err(LoginError::Usage(_))
+            ));
+            login_with(&f.options(), secret("good"), secret("123456"))
+                .await
+                .unwrap();
+            let (document, answer) = access_at::access_at_in(&f.dir(), question("jdupont"))
+                .await
+                .unwrap();
+            assert_eq!(answer.question, question("jdupont"));
+            assert_eq!(
+                serde_json::from_slice::<AccessAt>(&document).unwrap(),
+                answer
+            );
+            assert!(matches!(
+                access_at::access_at_in(&f.dir(), question("nobody")).await,
+                Err(LoginError::Refused { code, .. }) if code == "AUTH-E012"
+            ));
+            assert!(matches!(
+                access_at::access_at_in(&f.dir(), question("other")).await,
+                Err(LoginError::Response(_))
+            ));
+            // Refused before any request.
+            assert!(matches!(
+                access_at::access_at_in(&f.dir(), question("a b")).await,
+                Err(LoginError::Usage(_))
+            ));
+        });
+    }
+
+    #[test]
     fn audit_user_export_signs_and_writes_a_private_file() {
         runtime().block_on(async {
             let f = Fixture::start("user-export").await;
@@ -1002,6 +1082,128 @@ mod against_the_listener {
             // Never overwritten.
             assert!(user_export::write_document(&out, b"{}").is_err());
         });
+    }
+}
+
+/// An answer to `question`: one access given by an approval, one refused.
+fn answer_at(question: AccessQuestion) -> AccessAt {
+    let entry = |allowed: bool| EntryAt {
+        user_id: "u".into(),
+        user: "jdupont".into(),
+        resource: "srv-1".into(),
+        account: "root".into(),
+        protocol: if allowed { "ssh" } else { "rdp" }.into(),
+        allowed,
+        code: (!allowed).then(|| "POL-E002".into()),
+        rule: Some("r-1".into()),
+        functions: if allowed {
+            vec!["shell".into()]
+        } else {
+            Vec::new()
+        },
+        max_session_secs: allowed.then_some(3600),
+        max_file_mib: None,
+        window_until: allowed.then_some(1_700_003_600),
+        restricted_by: None,
+        approvals_required: 1,
+        ticket_required: false,
+    };
+    AccessAt {
+        format: ACCESS_AT_FORMAT.into(),
+        generated_at: 1_700_100_000,
+        question,
+        known_since: 1_600_000_000,
+        known: true,
+        erased_since: None,
+        user: None,
+        resource: None,
+        entries: vec![entry(true), entry(false)],
+        total: 2,
+        truncated: false,
+        rules: [(
+            "r-1".to_owned(),
+            RuleAt {
+                kind: "rule".into(),
+                subject: "user:jdupont".into(),
+                target: "root@srv-1".into(),
+                effect: "allow".into(),
+                valid_from: 1_699_999_000,
+                valid_until: Some(1_700_003_600),
+                schedule: None,
+                created_by: "adurand".into(),
+                revoked_at: None,
+                request: Some(RequestAt {
+                    id: "q-1".into(),
+                    approvers: vec!["adurand".into()],
+                }),
+            },
+        )]
+        .into(),
+    }
+}
+
+#[test]
+fn the_text_of_an_answer_never_passes_unknown_for_nobody() {
+    let question = AccessQuestion {
+        at: 1_700_000_000,
+        user: Some("jdupont".into()),
+        resource: None,
+        account: None,
+        refused: true,
+    };
+    let mut answer = answer_at(question);
+    let text = access_at::text(&answer);
+    assert!(
+        text.contains(
+            "jdupont\troot@srv-1\tssh\tautorisé\tfonctions shell\tsession 3600 s\tfenêtre \
+             jusqu'au 2023-11-14 23:13:20 UTC\trègle r-1\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("\trdp\trefusé POL-E002\trègle r-1\n"),
+        "{text}"
+    );
+    assert!(text.contains("demande q-1 approuvée par adurand"), "{text}");
+    assert!(text.contains("total\t2 accès\n"), "{text}");
+    answer.erased_since = Some(1_700_050_000);
+    answer.truncated = true;
+    let text = access_at::text(&answer);
+    assert!(text.contains("des personnes peuvent manquer"), "{text}");
+    assert!(text.contains("les 2 premiers seulement"), "{text}");
+    answer.known = false;
+    let text = access_at::text(&answer);
+    assert!(text.contains("historique inconnu avant le"), "{text}");
+    assert!(!text.contains("total"), "{text}");
+}
+
+#[test]
+fn instants_need_their_offset() {
+    for (text, expected) in [
+        ("1970-01-01T00:00Z", 0),
+        ("2023-11-14T22:13:20Z", 1_700_000_000),
+        ("2023-11-14T23:13:20+01:00", 1_700_000_000),
+        ("2023-11-14 17:43:20-04:30", 1_700_000_000),
+        ("1700000000", 1_700_000_000),
+    ] {
+        assert_eq!(access_at::instant_of(text).unwrap(), expected, "{text}");
+    }
+    for bad in [
+        "",
+        "2023-11-14",
+        "2023-11-14T22:13",
+        "2023-11-14T22Z",
+        "2023-11-14T24:00Z",
+        "2023-11-14T22:60Z",
+        "2023-11-14T22:13:20:00Z",
+        "2023-11-14T22:13+1:00",
+        "2023-11-14T22:13+0100",
+        "2023-02-29T22:13Z",
+        "1970-01-01T00:00+01:00",
+        "1700000000T00:00Z",
+        "2023-11-14T22:13é+01:00",
+    ] {
+        assert!(access_at::instant_of(bad).is_err(), "{bad}");
     }
 }
 

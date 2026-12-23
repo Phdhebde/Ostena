@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT g.name FROM user_group g\n           WHERE g.id IN (SELECT m.group_id FROM user_group_member m\n                           WHERE m.user_id = $1::text::uuid\n                             AND m.added_at <= to_timestamp($2::bigint)\n                          UNION ALL\n                          SELECT h.object FROM access_history h\n                           WHERE h.kind = 'user_group_member' AND h.subject = $1::text::uuid\n                             AND h.started_at <= to_timestamp($2::bigint)\n                             AND h.ended_at > to_timestamp($2::bigint))\n           ORDER BY g.name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_group",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c505bad7943b283717276177cd3f02691ad6040beef32e05b855aacadb411ba6"
+}
