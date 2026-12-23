@@ -77,7 +77,7 @@ Le chronomètre mesure les commandes ; le temps humain (lecture, saisie, cérém
 
 - Un site sans réseau installe un nœud de production en suivant une page, et ce que dit la page est ce que la CI exécute : un bloc qui ne marche plus fait échouer `ci-ok`.
 - Le job dépend des archives Debian et PGDG pour remplir son cache, la première fois pour un verrou donné ; ensuite, le cache de la CI suffit.
-- Les paquets PostgreSQL du bundle ne reçoivent de correctifs qu'avec un nouveau bundle : l'exploitant suit les avis de sécurité de PostgreSQL et de Debian et installe le bundle suivant (étapes 2 et 3 du guide). Le bundle est donc publié avec chaque version et à chaque correctif de sécurité de ces paquets.
+- Les paquets PostgreSQL du bundle ne reçoivent de correctifs qu'avec un nouveau bundle : l'exploitant suit les avis de sécurité de PostgreSQL et de Debian et installe le bundle suivant (« Mise à jour » du guide, jouée en CI par le job `all-in-one-update` avec le retour arrière). Le bundle est donc publié avec chaque version et à chaque correctif de sécurité de ces paquets.
 - `trusted=yes` sur le dépôt local tant que le dépôt n'est pas signé : la vérification de l'empreinte de l'archive est une étape obligatoire du guide, pas une option.
 - L'installation manuelle du core (`/etc/ostena/ostena.toml`, compte `ostena`) reste décrite et fonctionne ; le compte `ostena` y est incompatible avec un agent sur la même machine, ce que précise la documentation.
 - Une seule architecture (amd64) et une seule distribution (Debian 12) pour le bundle ; Debian 13 fournit PostgreSQL 17 et n'a besoin que des trois paquets Ostena.

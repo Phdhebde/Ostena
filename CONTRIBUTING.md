@@ -83,7 +83,7 @@ La suite complète tourne **une seule fois par contenu, sur `dev`** (`.github/ci
 - Une régression peut donc n'apparaître qu'après la fusion dans `dev`. **Si `dev` est rouge, on corrige ou on annule la PR en cause avant toute autre fusion.**
 - Le compte fait tourner 20 jobs à la fois : pas plus de 2 ou 3 PR en CI en même temps, et des poussées regroupées.
 - Pour lancer la suite complète sur une branche avant sa fusion : lancement manuel du workflow `CI` (il lance aussi les jobs du laboratoire).
-- Exception à la documentation : `docs/guide-installation.md` est exécuté tel quel par le job `all-in-one` (ADR-0032) ; une PR qui le modifie lance ce job.
+- Exception à la documentation : `docs/guide-installation.md` est exécuté tel quel par les jobs `all-in-one` (installation) et `all-in-one-update` (mise à jour et retour arrière, depuis le commit nommé par `tests/packaging/previous-commit`) (ADR-0032) ; une PR qui le modifie les lance, comme une PR qui ajoute une migration.
 - Un nouveau job s'ajoute à la liste `ALL` de `.github/ci-plan.sh`, à la règle des fichiers qui le concernent et aux `needs` de `ci-ok` ; le test refuse un oubli.
 
 Le contrôle à exiger pour fusionner dans `dev` et `main` est `ci-ok` : il réussit quand tous les jobs prévus ont réussi.
@@ -103,9 +103,11 @@ cargo xtask vendor    # remplit vendor/ et vendor/npm/, et écrit .cargo/vendor.
 Transférez le dépôt avec `vendor/` et `.cargo/vendor.toml`, puis sur la machine isolée :
 
 ```bash
-cargo xtask portal --offline   # le portail, depuis vendor/npm/ seulement
-cargo build --offline --locked --config .cargo/vendor.toml
+cargo --offline --config .cargo/vendor.toml xtask portal --offline   # le portail, depuis vendor/ seulement
+cargo build --release --offline --locked --config .cargo/vendor.toml --package ostena-cli --target x86_64-unknown-linux-musl
 ```
+
+La première commande passe aussi `--offline` et la configuration à cargo : sans elles, il interroge le registre avant même de compiler `xtask`, et attend. La seconde donne le binaire Linux de livraison, statique, portail compris (il lui faut la cible musl de la toolchain et `musl-gcc`) ; sans `--release`, `--package` ni `--target`, elle construit tout le workspace pour le développement. Le job `offline-build` (`tests/offline/build.sh`) joue ces deux commandes dans un espace de noms réseau vide, sans aucun cache, compare l'empreinte du portail à celle d'une construction connectée, et vérifie qu'elles échouent s'il manque une crate ou un paquet npm. Il tourne à chaque passage de `dev` et sur les PR qui touchent `Cargo.lock`, `xtask/` ou les dépendances du portail. Le binaire Windows se construit avec la même commande et sa propre cible, mais aucun job ne le construit sans réseau.
 
 Le portail se construit avec la version de Node épinglée dans `portal/.node-version`, à transférer comme la toolchain Rust (Linux x86-64). Node ne sert qu'à la construction : le binaire n'embarque que des fichiers statiques. Sans `portal/dist/`, le binaire se construit quand même, sans portail ([ADR-0020](docs/adr/0020-portail-web-et-passerelle-navigateur.md)).
 

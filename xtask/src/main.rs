@@ -72,7 +72,7 @@ Tasks:
 ";
 
 /// Directory receiving vendored crates.
-const VENDOR_DIR: &str = "vendor";
+pub(crate) const VENDOR_DIR: &str = "vendor";
 /// Cargo configuration snippet that redirects crates.io to `VENDOR_DIR`.
 pub(crate) const VENDOR_CONFIG: &str = ".cargo/vendor.toml";
 
