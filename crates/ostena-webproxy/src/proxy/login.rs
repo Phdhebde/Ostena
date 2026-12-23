@@ -84,8 +84,8 @@ impl<P: Pinning> WebSession<P> {
     /// of the login page, then the `POST` of the form to the entry origin,
     /// each journaled (`login`); the cookies they set go to the jar. With
     /// `hidden_fields`, the page is read and the answer followed to a page
-    /// that no longer asks for the password. To be called once, before the
-    /// first browser request.
+    /// that no longer asks for the password. To be called once: the
+    /// requests of the browser wait for its end.
     ///
     /// # Errors
     ///
@@ -97,6 +97,12 @@ impl<P: Pinning> WebSession<P> {
         let Some(form) = self.auth.form() else {
             return Ok(());
         };
+        let result = self.play(form).await;
+        self.login_over.send_replace(true);
+        result
+    }
+
+    async fn play(&self, form: LoginForm<'_>) -> Result<(), Denial> {
         if form.hidden_fields {
             let result = self.login_from_page(form).await;
             if let Err(denial) = &result {
@@ -130,6 +136,7 @@ impl<P: Pinning> WebSession<P> {
             Code::LoginSuspended,
             "connexion automatique suspendue après un refus récent",
         ));
+        self.login_over.send_replace(true);
     }
 
     /// Whether the login form left with the secret.

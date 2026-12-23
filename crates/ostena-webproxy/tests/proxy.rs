@@ -1215,6 +1215,34 @@ fn a_form_with_a_random_hidden_field_is_filled() {
     });
 }
 
+/// The browser arrives while the form is still being played: its request
+/// waits, and finds the application logged in.
+#[test]
+fn a_request_waits_for_the_end_of_the_login() {
+    rt().block_on(async {
+        for hidden in [true, false] {
+            let f = fixture_with(false, None, &[], 4, |s| {
+                page_form(if hidden { "/fw" } else { "/form-login" }, "s3cr&t")(s);
+                if !hidden && let AppAuth::Form { hidden_fields, .. } = &mut s.auth {
+                    *hidden_fields = false;
+                }
+            })
+            .await;
+            let early = f.session.handle(get("/fw/ui", 0).body(empty()).unwrap());
+            tokio::pin!(early);
+            let waited = tokio::time::timeout(Duration::from_millis(200), &mut early).await;
+            assert!(waited.is_err(), "served before the login");
+            assert_eq!(f.seen.requests.load(Ordering::SeqCst), 0);
+            let _ = f.session.login().await;
+            let resp = tokio::time::timeout(Duration::from_secs(10), early)
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(body(resp).await.contains("<p>root</p>"), hidden);
+        }
+    });
+}
+
 /// A refused account (status 200, the login page again) is seen, sent once,
 /// and the session closed to the browser with a page that says so.
 #[test]

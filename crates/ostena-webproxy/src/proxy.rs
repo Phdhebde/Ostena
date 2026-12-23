@@ -12,6 +12,7 @@ use hyper::header::{self, HeaderName, HeaderValue};
 use hyper::{Method, Request, Response, Uri, Version};
 use hyper_util::rt::TokioIo;
 use ostena_scope::Host;
+use tokio::sync::watch;
 
 use crate::upstream::Pinning;
 
@@ -46,6 +47,9 @@ pub struct WebSession<P> {
     /// Why the login played by the bastion failed, when the session is then
     /// closed to the browser ([`login`]).
     login_refused: OnceLock<Denial>,
+    /// Whether the requests of the browser may be served: the login form, if
+    /// any, was played or given up.
+    login_over: watch::Sender<bool>,
     /// Whether the secret left in a login form.
     secret_sent: AtomicBool,
 }
@@ -95,6 +99,7 @@ impl<P: Pinning> WebSession<P> {
         let security = (0..mapping.len())
             .map(|i| headers::security_headers(&mapping, i))
             .collect();
+        let login_over = watch::Sender::new(spec.auth.form().is_none());
         Ok(Self {
             session_id: spec.session_id,
             mapping,
@@ -110,6 +115,7 @@ impl<P: Pinning> WebSession<P> {
             journal,
             auth: spec.auth,
             login_refused: OnceLock::new(),
+            login_over,
             secret_sent: AtomicBool::new(false),
         })
     }
@@ -126,7 +132,8 @@ impl<P: Pinning> WebSession<P> {
 
     /// Serves one browser request. Never follows a redirect; every
     /// request, relayed or refused, is journaled (`web-jsonl-v1`), and
-    /// every refusal is also logged (`web.request_denied`).
+    /// every refusal is also logged (`web.request_denied`). With a login
+    /// form, waits for the end of [`WebSession::login`] first.
     pub async fn handle<B>(&self, req: Request<B>) -> Response<ProxyBody>
     where
         B: Body<Data = Bytes> + Send + 'static,
@@ -139,6 +146,8 @@ impl<P: Pinning> WebSession<P> {
             index: self.route(&req).ok(),
             bytes_in: Arc::new(AtomicU64::new(0)),
         };
+        // The sender lives as long as `self`: no error.
+        let _ = self.login_over.subscribe().wait_for(|over| *over).await;
         let answer = match self.login_refused.get() {
             Some(denial) => Err(denial.clone()),
             None => self.forward(req, &trace).await,

@@ -604,18 +604,21 @@ impl WebApps {
                 return ended(format!("limite atteinte ({})", e.code()));
             }
         };
-        self.login(&engine, &params, session_id).await;
         let (end, ended_rx) = watch::channel(false);
         let (live, mut drained) = mpsc::channel(1);
         self.lock().insert(
             session_id,
             Open {
-                engine,
+                engine: engine.clone(),
                 activity: managed.activity(),
                 ended: ended_rx,
                 live,
             },
         );
+        // Registered first: the browser arrives while the form is played, and
+        // its requests wait for the end of it in the engine.
+        self.login(&engine, &params, session_id).await;
+        drop(engine);
         tracing::info!(
             event = "web.session_opened",
             session = %session_id,
