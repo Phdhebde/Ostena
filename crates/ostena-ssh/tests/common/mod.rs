@@ -378,13 +378,31 @@ pub fn raw_offer(kex: &str) -> Vec<u8> {
 
 // ------------------------------------------------- native session helpers
 
+/// How many events there were when an agent last took each address: the
+/// system may give the port of a finished test to the next one, whose
+/// events are not those of the first.
+static STARTED: Mutex<Vec<(std::net::SocketAddr, usize)>> = Mutex::new(Vec::new());
+
+/// To call once `listener` is bound, before anything is accepted on it.
+fn starts_on(listener: std::net::SocketAddr) {
+    let before = events().lock().unwrap().len();
+    STARTED.lock().unwrap().push((listener, before));
+}
+
 /// The events named `name` on the server listening on `listener`.
 pub fn events_on(listener: std::net::SocketAddr, name: &str) -> Vec<Event> {
+    let since = STARTED
+        .lock()
+        .unwrap()
+        .iter()
+        .rfind(|(addr, _)| *addr == listener)
+        .map_or(0, |(_, before)| *before);
     let listener = listener.to_string();
     events()
         .lock()
         .unwrap()
         .iter()
+        .skip(since)
         .filter(|e| e.name == name && e.field("listener") == listener)
         .cloned()
         .collect()
@@ -1205,6 +1223,7 @@ pub async fn agent_with_banner(
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    starts_on(addr);
     let (stop, stop_rx) = tokio::sync::watch::channel(false);
     let serving = server.clone();
     tokio::spawn(async move {

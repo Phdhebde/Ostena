@@ -1,5 +1,5 @@
-//! Functions of a right beyond the terminal, the commands and the reading
-//! of a web application (ADR-0010, ADR-0030): none by default, each
+//! Functions of a right beyond the terminal, the commands, the desktop and
+//! the reading of a web application (ADR-0010, ADR-0019, ADR-0030): none by default, each
 //! granted explicitly, carried by the grant as its rights bits (ADR-0004)
 //! and enforced by the agent.
 
@@ -25,11 +25,18 @@ pub enum Function {
     /// Web application: methods that change state and WebSocket; without
     /// it, the session is read-only (ADR-0030).
     Write,
+    /// RDP and VNC: text copied on the workstation, pasted on the target.
+    ClipboardToTarget,
+    /// RDP and VNC: text copied on the target, pasted on the workstation.
+    ClipboardFromTarget,
+    /// Native RDP: the drives of the workstation, whose files `transfer`,
+    /// `upload` or `download` then opens (ADR-0028).
+    DriveRedirection,
 }
 
 impl Function {
     /// Every function, in the order they are listed.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::Transfer,
         Self::PortForwarding,
         Self::AgentForwarding,
@@ -37,6 +44,9 @@ impl Function {
         Self::Upload,
         Self::Download,
         Self::Write,
+        Self::ClipboardToTarget,
+        Self::ClipboardFromTarget,
+        Self::DriveRedirection,
     ];
 
     /// Its name, as stored and typed (`right grant --allow`).
@@ -49,6 +59,9 @@ impl Function {
             Self::Upload => "upload",
             Self::Download => "download",
             Self::Write => "write",
+            Self::ClipboardToTarget => "clipboard-to-target",
+            Self::ClipboardFromTarget => "clipboard-from-target",
+            Self::DriveRedirection => "drive-redirection",
         }
     }
 
@@ -67,19 +80,30 @@ impl Function {
             Self::Upload => Rights::FILE_UPLOAD,
             Self::Download => Rights::FILE_DOWNLOAD,
             Self::Write => Rights::WEB_WRITE,
+            Self::ClipboardToTarget => Rights::CLIPBOARD_TO_TARGET,
+            Self::ClipboardFromTarget => Rights::CLIPBOARD_FROM_TARGET,
+            Self::DriveRedirection => Rights::DRIVE_REDIRECTION,
         }
     }
 }
 
+/// The name of both ways of the clipboard, when typed; never stored.
+const CLIPBOARD: &str = "clipboard";
+
 /// A set of functions, as stored (`access_right.functions`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct Functions(u8);
+pub struct Functions(u16);
 
 impl Functions {
     /// No function: terminal and commands only.
     pub const NONE: Self = Self(0);
 
-    const fn bit(function: Function) -> u8 {
+    /// The clipboard both ways, as the name [`CLIPBOARD`].
+    const CLIPBOARD: Self = Self::NONE
+        .with(Function::ClipboardToTarget)
+        .with(Function::ClipboardFromTarget);
+
+    const fn bit(function: Function) -> u16 {
         1 << function as u8
     }
 
@@ -117,18 +141,22 @@ impl Functions {
         }
     }
 
-    /// The set of `names`; a name repeated counts once.
+    /// The set of `names`, where `clipboard` stands for both ways of it; a
+    /// name repeated counts once.
     ///
     /// # Errors
     ///
     /// [`CoreError::Invalid`] for an unknown name.
     pub fn parse<S: AsRef<str>>(names: &[S]) -> Result<Self, CoreError> {
         names.iter().try_fold(Self::NONE, |set, name| {
+            if name.as_ref() == CLIPBOARD {
+                return Ok(Self(set.0 | Self::CLIPBOARD.0));
+            }
             Function::parse(name.as_ref())
                 .map(|f| set.with(f))
                 .ok_or_else(|| {
                     CoreError::Invalid(format!(
-                        "fonction inconnue : {} (attendu : {})",
+                        "fonction inconnue : {} (attendu : {}, {CLIPBOARD})",
                         crate::store::truncate(name.as_ref()),
                         Function::ALL.map(Function::name).join(", ")
                     ))
@@ -176,6 +204,21 @@ mod tests {
         assert!(Functions::parse(&["shell"]).is_err());
         let web = Functions::parse(&["write", "download"]).unwrap();
         assert_eq!(web.rights(), Rights::WEB_WRITE.with(Rights::FILE_DOWNLOAD));
+        let desktop = Functions::parse(&["clipboard", "drive-redirection"]).unwrap();
+        assert_eq!(
+            desktop.names(),
+            [
+                "clipboard-to-target",
+                "clipboard-from-target",
+                "drive-redirection"
+            ]
+        );
+        assert_eq!(
+            desktop.rights(),
+            Rights::CLIPBOARD_TO_TARGET
+                .with(Rights::CLIPBOARD_FROM_TARGET)
+                .with(Rights::DRIVE_REDIRECTION)
+        );
         assert_eq!(
             Functions::from_stored(&["agent-forwarding".into(), "bogus".into()]),
             Functions::NONE.with(Function::AgentForwarding)

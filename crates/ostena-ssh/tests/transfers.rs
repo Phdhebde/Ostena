@@ -210,7 +210,8 @@ impl Bench {
         for _ in 0..200 {
             let events = events_on(self.agent.addr, "ssh.request_refused");
             if events.len() >= count {
-                assert!(events.iter().all(|e| e.code == code));
+                let codes: Vec<_> = events.iter().map(|e| e.code.as_str()).collect();
+                assert!(codes.iter().all(|c| *c == code), "{codes:?}");
                 return events
                     .iter()
                     .map(|e| format!("{} {}", e.field("function"), e.field("detail")))

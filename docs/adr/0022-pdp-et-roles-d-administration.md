@@ -5,6 +5,7 @@
   - PR 10b : le core décide des accès SSH par le PDP, chargé depuis les droits, avec le rechargement, l'invalidation et les événements d'audit. S'y ajoutent l'option de cumul des rôles (`CFG-P023`) et les contrôles de séparation, au démarrage et à l'attribution d'un rôle.
   - PR 10c : migration 11 (groupes de comptes, règles sur des groupes, interdictions, rôles `policy` et `audit`, ligne de version de la politique), commandes d'administration, `admin.role_cumulation_used` et le champ `restricted_by`.
   - PR 16a (ADR-0020) : catalogue de l'utilisateur pour le portail.
+  - 2026-12-23 : fonctions des bureaux (migration `0033_desktop_functions`), voir « Fonctions des bureaux ».
 - **Date** : 2026-11-26
 
 ## Contexte
@@ -63,6 +64,20 @@ Chaque protocole n'accorde que les fonctions qui ont un sens pour lui, quoi que 
 | web | presse-papiers, transferts |
 
 En SSH, un transfert dans **un seul sens** n'est jamais accordé : l'agent ne sait pas séparer les sens de `sftp`, `scp` et `rsync` (ADR-0004, bits 2 et 3 ensemble) ; accorder les deux élargirait la règle, on retire donc les deux.
+
+### Fonctions des bureaux
+
+*Ajout du 2026-12-23.* Jusque-là, une règle ne pouvait nommer que les fonctions SSH et web : aucun grant RDP ni VNC ne portait de fonction, et le presse-papiers comme les lecteurs restaient fermés, quoi que veuille l'exploitant. La migration `0033_desktop_functions` (réversible) ajoute `clipboard-to-target`, `clipboard-from-target` et `drive-redirection` aux droits et aux règles ; `clipboard` est admis à la saisie et enregistre les deux sens. Aucune règle existante ne gagne une fonction.
+
+Le grant ne porte que ce que sa porte sait servir :
+
+| Porte | Fonctions du grant |
+|---|---|
+| RDP dans le portail | presse-papiers |
+| RDP natif (mot de passe unique, fichier `.rdp`, RD Gateway) | presse-papiers ; lecteurs du poste avec `transfer`, `upload` ou `download` |
+| VNC, portail et natif | presse-papiers |
+
+En RDP, un fichier ne passe que par un lecteur, et un lecteur ne sert qu'aux fichiers : l'un sans l'autre ne donne ni l'un ni l'autre. L'imprimante et l'audio ne sont pas servis et ne peuvent pas être accordés. Une **demande d'accès** (ADR-0031) ne peut toujours demander que les fonctions SSH : le presse-papiers et les lecteurs s'accordent par une règle.
 
 ### Décision
 

@@ -75,7 +75,7 @@ Le copier-coller suit les habitudes du navigateur. Les transferts de fichiers, r
 
 **Bureau Windows (RDP)** : le bureau s'ouvre à la taille de la fenêtre. La passerelle s'authentifie auprès du serveur cible pour vous : aucun mot de passe n'est demandé. Le presse-papiers suit les fonctions de votre droit.
 
-**Écran distant (VNC)** : la cible impose sa résolution. Le bureau est partagé : les autres spectateurs de la cible ne sont pas déconnectés. Le presse-papiers n'est pas encore proposé pour VNC.
+**Écran distant (VNC)** : la cible impose sa résolution. Le bureau est partagé : les autres spectateurs de la cible ne sont pas déconnectés. Le presse-papiers suit les fonctions de votre droit.
 
 Dans les deux cas, l'écran est enregistré, ni le clavier ni la souris.
 

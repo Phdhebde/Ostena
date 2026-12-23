@@ -503,7 +503,7 @@ pub mod field {
     /// The source a browser session is bound to (IPv4 address or IPv6 /64).
     pub const SOURCE: &str = "source";
     /// Functions of a right beyond the session, comma separated
-    /// (`transfer`, `port-forwarding`, `agent-forwarding`, `x11-forwarding`).
+    /// (`transfer`, `port-forwarding`, `clipboard-to-target`…, ADR-0022).
     pub const FUNCTIONS: &str = "functions";
     /// Rights bits of a grant (ADR-0004).
     pub const RIGHTS: &str = "rights";
@@ -623,6 +623,9 @@ pub mod field {
     /// What the agent plays towards a VNC target: `none`, `password` or
     /// `account` (ADR-0029); never the secret.
     pub const VNC_AUTH: &str = "vnc_auth";
+    /// The certificate pinned for a VNC target, when the resource also has
+    /// one for RDP ([`CERTIFICATE_SHA256`]; ADR-0029).
+    pub const VNC_CERTIFICATE_SHA256: &str = "vnc_certificate_sha256";
     /// The allowed origins of a web application, space separated
     /// (ADR-0030).
     pub const WEB_ORIGINS: &str = "web_origins";
@@ -800,6 +803,7 @@ pub mod field {
         VNC_TARGET_NAME,
         VNC_LEGACY,
         VNC_AUTH,
+        VNC_CERTIFICATE_SHA256,
         WEB_ORIGINS,
         WEB_MODE,
         WEB_TRUST,

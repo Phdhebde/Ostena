@@ -8,6 +8,8 @@
 //                            password), gateway (file alone, RD Gateway)
 //   OSTENA_DEMO_NATIVE       lab/tools/native-rdp.sh
 //   OSTENA_DEMO_NATIVE_HOST  host:port of the direct door
+//                            (the clipboard and a folder of the
+//                            workstation are shared, as the rule allows)
 //   OSTENA_DEMO_TYPED        file the session writes on the target
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
@@ -80,6 +82,9 @@ test(`RDP natif : ${door}`, async ({ page }) => {
       stdio: ["pipe", "pipe", "inherit"],
       timeout: 180_000,
     }).toString();
+    const content = (process.env.OSTENA_DEMO_TYPED ?? "").replace(/^.*\\|\.txt$/g, "");
+    expect.soft(printed, "fichier de la cible copié sur le poste").toContain(`from_drive ${content}\n`);
+    expect.soft(printed, "texte de la cible copié sur le poste").toContain(`from_clipboard copie-${content}\n`);
     m.set("first_image_ms", Number(/first_image_ms (\d+)/.exec(printed)?.[1]));
   } finally {
     // The file may carry a grant: used or expired, still never published.
