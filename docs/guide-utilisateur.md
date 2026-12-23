@@ -91,6 +91,8 @@ L'application est servie par la passerelle, qui garde ses cookies : ils n'atteig
 - une application déclarée **en lecture seule** refuse toute modification (`403`, `WPX-E003`) ;
 - une application qui lit un cookie en JavaScript peut ne pas fonctionner : signalez-le à l'exploitation.
 
+Quand l'exploitation l'a réglé, l'application s'ouvre **déjà connectée** : vous n'avez pas à connaître son mot de passe. Si une page « Connexion automatique impossible » s'affiche, ne saisissez rien et transmettez son code (`WPX-E015` à `WPX-E017`) à l'exploitation. Si la session de l'application expire, fermez l'onglet et rouvrez l'application depuis le portail.
+
 Chaque requête est journalisée, sans corps, valeur d'en-tête ni paramètre d'URL. Le journal se lit dans **Historique**, bouton **Voir le journal**.
 
 ### 2.7 Votre compte : ordinateurs et clés de sécurité

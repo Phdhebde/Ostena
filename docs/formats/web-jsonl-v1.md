@@ -28,7 +28,7 @@ Les champs paraissent toujours dans cet ordre ; `code` et `scope_code` seulement
 | `bytes_in` | entier | octets de corps reçus du navigateur (pour `ws_close` : octets du navigateur vers l'application) |
 | `bytes_out` | entier | octets de corps rendus au navigateur (pour `ws_close` : octets de l'application vers le navigateur) |
 | `duration_ms` | entier | de la réception de la requête au dernier octet rendu, ou à la fin de la WebSocket |
-| `code` | chaîne | pour `denied` : code `WPX-E…` du refus (ADR-0030, section 8) |
+| `code` | chaîne | pour `denied`, et pour `login` en échec : code `WPX-E…` du refus (ADR-0030, section 8) |
 | `scope_code` | chaîne | quand le contrôle de périmètre a refusé (`WPX-E005`) : code `SCP-E…` de l'ADR-0005 |
 
 ## Types d'événements
@@ -37,7 +37,7 @@ Les champs paraissent toujours dans cet ordre ; `code` et `scope_code` seulement
 |---|---|
 | `request` | une requête relayée à l'application, écrit quand le corps de la réponse a été entièrement rendu, ou abandonné par le navigateur (`bytes_out` dit alors ce qui a été rendu) |
 | `denied` | une requête refusée par le bastion et jamais relayée : hôte inconnu, origine étrangère, lecture seule, redirection hors liste, périmètre, connexion, certificat, réponse invalide, WebSocket refusée, requête mal formée |
-| `login` | une requête jouée par l'agent pour la connexion par formulaire de l'application (PR 7b2), à l'ouverture de la session et avant toute requête du navigateur : le `GET` de la page puis le `POST` du formulaire, sur l'origine d'entrée ; `bytes_in` est la taille du formulaire envoyé (jamais son contenu), `status` celui de l'application ; une réponse ni `2xx` ni `3xx` au `POST` porte `code` = `WPX-E015` |
+| `login` | une requête jouée par l'agent pour la connexion par formulaire de l'application (PR 7b2), à l'ouverture de la session et avant toute requête du navigateur : le `GET` de la page puis le `POST` du formulaire, sur l'origine d'entrée ; `bytes_in` est la taille du formulaire envoyé (jamais son contenu), `status` celui de l'application ; une réponse ni `2xx` ni `3xx` au `POST` porte `code` = `WPX-E015`. Quand la page est lue (`hidden_fields`, amendement du 2026-12-23), s'ajoutent les `GET` des redirections suivies, et `code` dit aussi une page inutilisable (`WPX-E016`) ou une réponse qui redemande le mot de passe (`WPX-E015`, avec le statut `200` de l'application) |
 | `ws_open` | l'application a accepté une WebSocket (`101`) |
 | `ws_close` | la WebSocket est terminée, avec ses volumes dans les deux sens |
 | `end` | la session est terminée : dernière ligne du journal |
