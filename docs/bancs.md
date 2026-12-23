@@ -5,7 +5,7 @@ Cette page décrit comment sont mesurées la latence ajoutée par Ostena (NF-01)
 ```bash
 cargo xtask bench native   # SSH, RDP, VNC et tunnel, sur la boucle locale (environ 3 min)
 cargo xtask bench portal   # terminal SSH et bureau VNC du portail dans Chromium (environ 12 min)
-cargo xtask bench load     # les mêmes, et le client SSH natif, avec 1, 32 et 64 sessions (environ 20 min)
+cargo xtask bench load     # les mêmes, et le client SSH natif, avec 1, 32 et 64 sessions (12 à 35 min)
 cargo xtask bench rdp      # bureau RDP du portail par l'agent Windows : dans le laboratoire seulement (lab/bench-rdp.sh)
 ```
 
@@ -33,7 +33,7 @@ Un seuil dépassé **ou non mesuré** (banc absent, trop peu d'échantillons) fa
 - **Paliers.** Un agent accepte par défaut 64 sessions (`max_sessions`), 8 par utilisateur et 8 par ressource. Les seuils jugent **1 et 32 sessions**, la moitié de cette limite : une seule machine de 4 cœurs porte ici le bastion, PostgreSQL, les cibles, le générateur et le navigateur, et chaque frappe y est bien plus fréquente que celle d'un administrateur. **64 sessions**, la limite, sont mesurées et affichées sans être jugées. Pour le RDP, par l'agent Windows à 2 processeurs virtuels : 1 et 16 jugées, 32 affichées.
 - **OpenSSH.** Depuis sa version 9.5, le client OpenSSH retient les frappes jusqu'à un multiple de 20 ms (`ObscureKeystrokeTiming`). L'option est coupée dans les deux clients du banc, direct et par Ostena : elle masquerait ce que l'on mesure. Elle reste active chez l'utilisateur, avec ou sans bastion.
 - **Établissement.** Durée absolue par Ostena, p95 de 200 connexions (5 × 40), de la connexion TCP au premier résultat utile ; 40 ouvertures dans le navigateur, du clic à la première sortie du terminal.
-- **Navigateur.** Chromium remet un message WebSocket reçu après une frappe avec un retard qui lui est propre, de l'ordre de 10 ms. La référence directe est donc une vraie frappe dans la même page, dont le gestionnaire envoie autant d'octets à un écho WebSocket local : le retard du navigateur est dans les deux chemins, et l'écart est celui du bastion et de la cible.
+- **Navigateur.** La référence directe est une vraie frappe dans la même page, dont le gestionnaire envoie autant d'octets à un écho WebSocket local : ce que prend le navigateur est dans les deux chemins. Chromium retient en plus certains messages reçus après une frappe jusqu'à sa prochaine image, jusqu'à 16 ms, dans les deux chemins. Depuis le 2026-12-23, le banc le lance sans cette attente (`--disable-features=DeferRendererTasksAfterInput`) : plus grande que ce que l'on mesure, elle cachait les défauts de la page elle-même (section 7) et rendait le p99 du bureau instable. L'utilisateur la garde, avec ou sans bastion. Les chiffres du terminal relevés avant cette date la contiennent.
 
 | Banc | Chemin mesuré | Cible |
 |---|---|---|
@@ -47,9 +47,50 @@ Un seuil dépassé **ou non mesuré** (banc absent, trop peu d'échantillons) fa
 
 ## 3. Résultats
 
+### Navigateur et charge, exécuteurs GitHub, 2026-12-23
+
+Durées en millisecondes ; machines virtuelles partagées de 4 cœurs. Terminal, VNC et SSH natif : [exécution 51337258128](https://github.com/Phdhebde/Ostena/actions/runs/51337258128), Xeon 6973P-C, agent sous Linux. RDP : [exécution 51339201336](https://github.com/Phdhebde/Ostena/actions/runs/51339201336), EPYC 7763, laboratoire, agent sur Windows Server 2022 (2 processeurs virtuels) ; chaque frappe y traverse deux fois le réseau virtuel dans chaque sens, compté dans l'ajout.
+
+| Une session, de bout en bout | Direct p50 / p99 | Par Ostena p50 / p99 | **Ajout au p99** [extrêmes] | Seuil | État |
+|---|---|---|---|---|---|
+| Terminal SSH, frappe → écho | 0,225 / 0,970 | 0,550 / 1,610 | **0,530** [0,230 ; 0,945] | 10 | tenu |
+| Bureau VNC, frappe → image dessinée | 0,215 / 0,410 | 0,535 / 0,960 | **0,475** [0,305 ; 1,100] | 8 | tenu |
+| Bureau VNC, frappe → message reçu | 0,215 / 0,410 | 0,490 / 0,730 | 0,430 [0,270 ; 0,525] | 8 | indicatif |
+| Bureau RDP, agent Windows, frappe → image dessinée | 0,790 / 3,965 | 5,705 / 10,210 | **6,220** [5,090 ; 6,675] | 10 | tenu |
+| Bureau RDP, agent Windows, frappe → message reçu | 0,790 / 3,965 | 4,070 / 8,200 | 4,210 [3,240 ; 4,895] | 10 | indicatif |
+
+| Établissement, décision du core comprise (40 ouvertures) | p50 / **p95** / max | Seuil | État |
+|---|---|---|---|
+| Terminal SSH, clic → première sortie | 113 / **121** / 215 | 5 000 | tenu |
+| Bureau VNC, clic → première image dessinée | 61 / **66** / 78 | 5 000 | tenu |
+| Bureau RDP, agent Windows, clic → première image dessinée | 91 / **136** / 286 | 5 000 | tenu |
+
+| Ajout au p99 sous charge [extrêmes] | 1 session | 32 sessions | 64 sessions (indicatif) | Seuil | État |
+|---|---|---|---|---|---|
+| SSH natif (client OpenSSH) | **0,089** [0,081 ; 0,099] | **0,112** [0,083 ; 1,173] | 0,113 [0,088 ; 0,651] | 3 | tenu |
+| Terminal SSH du portail | **0,650** [0,390 ; 1,150] | **1,575** [0,970 ; 2,455] | 1,930 [1,745 ; 2,720] | 10 | tenu |
+| Bureau VNC du portail, dessiné | **0,940** [0,565 ; 1,150] | **1,130** [0,530 ; 2,305] | 1,805 [0,955 ; 2,435] | 8 | tenu |
+
+| Ajout au p99 sous charge [extrêmes] | 1 session | 16 sessions | 32 sessions (indicatif) | Seuil | État |
+|---|---|---|---|---|---|
+| Bureau RDP du portail, agent Windows, dessiné | **6,220** [5,090 ; 6,675] | **6,720** [6,540 ; 8,480] | 6,070 [5,175 ; 8,330] | 10 | tenu |
+
+| Ressources pendant la mesure | Core : cœurs / mémoire | Agent : cœurs / mémoire | Générateur : cœurs | Machine : cœurs sur 4 |
+|---|---|---|---|---|
+| 1 session | 0,01 / 23 Mio | 0,01 / 32 Mio | — | 0,87 |
+| 32 sessions (VNC, terminal, SSH natif) | 0,05 / 34 Mio | 0,06 / 209 Mio | 0,04 | 1,32 |
+| 64 sessions (VNC, terminal, SSH natif) | 0,08 / 47 Mio | 0,10 / 375 Mio | 0,05 | 1,37 |
+| 1 bureau RDP, agent Windows | 0,02 / 19 Mio | 0,08 / 14 Mio | — | 3,24 |
+| 16 bureaux RDP, agent Windows | 0,06 / 23 Mio | 0,16 / 57 Mio | 0,04 | 2,62 |
+| 32 bureaux RDP, agent Windows | 0,10 / 27 Mio | 0,24 / 102 Mio | 0,06 | 1,81 |
+
+- **Rien n'est saturé** : ni Ostena, ni le générateur (son retard propre est de 1,7 à 2,1 ms au p99, toutes les frappes ont eu leur réponse), ni la machine. Le point où Ostena sature n'est donc pas connu. Le navigateur et, dans le laboratoire, les quatre machines virtuelles prennent l'essentiel du processeur.
+- **Le bureau RDP est le plus près de son seuil.** Environ les deux tiers de l'ajout sont là avant que la page reçoive le message : l'agent dans une machine virtuelle elle-même virtualisée. La part de l'agent seule reste sous 0,1 ms (tableaux suivants). Le reste est le décodage H.264 sans processeur graphique et le dessin.
+- **Bancs `native` de la même exécution**, ajout au p99 sous Linux et Windows : SSH 0,061 et 0,045 ; RDP 0,588 et 0,286 pour 31 Ko ; VNC 0,058 et 0,035.
+
 ### Machine de développement, 2026-12-22
 
-Machine virtuelle partagée, Intel Xeon à 2,10 GHz, 4 cœurs, Linux ; binaires optimisés ; durées en millisecondes.
+Relevé avant les corrections de la section 7 et avec l'attente de Chromium (section 2), pour les lignes du navigateur. Machine virtuelle partagée, Intel Xeon à 2,10 GHz, 4 cœurs, Linux ; binaires optimisés ; durées en millisecondes.
 
 | Latence ajoutée | Direct p50 / p99 | Par Ostena p50 / p99 | **Ajout au p99** [extrêmes] | Seuil | État |
 |---|---|---|---|---|---|
@@ -131,3 +172,15 @@ La démonstration M2 a relevé, sur 50 frappes dans un bureau RDP du portail, un
 - **Non vérifiable** : les exécutions de M2 n'avaient ni la mesure de l'agent ni l'ordre des frappes. Le même symptôme y a très probablement la même cause.
 
 Avec 50 échantillons, un « p99 » est leur maximum. Cette mesure de la démonstration reste un aller-retour complet, cible comprise, et ne juge pas l'objectif de 10 ms **ajoutés**.
+
+## 7. Défauts trouvés par ces bancs dans les bureaux du navigateur
+
+Trois retards étaient dans la page du portail, pas dans l'agent ni le core. Ils n'apparaissaient pas dans la part de l'agent seule.
+
+| Défaut | Effet mesuré | Correction |
+|---|---|---|
+| VNC : chaque image attendait la prochaine image du navigateur, et l'écran entier était recopié | ajout au p99 de 14,9 ms (p50 par Ostena 10,8 ms), machine de développement | la première est dessinée tout de suite, et seulement ce qui change (`portal/src/vnc/painter.ts`) |
+| VNC : une petite mise à jour (l'agent redemande un pixel à la cible après chaque image enregistrée) prenait la place du dessin immédiat, et la frappe suivante attendait | 2,5 % des frappes retardées de 9 à 15 ms ; ajout au p99 de 11,6 ms, puis 1,9 ms une fois corrigé, machine de développement | dessin immédiat tant que peu de pixels ont été dessinés depuis l'image précédente |
+| RDP : chaque image H.264 était dessinée puis relue en entier | ajout au p99 de 10,6 ms, seuil dépassé, puis 6,2 ms ([exécution 51330420484](https://github.com/Phdhebde/Ostena/actions/runs/51330420484)) ; décodage et dessin seuls : 4,3 ms au p50, puis 1,4 ms | seule la partie que la cible déclare changée est convertie et dessinée (`portal/src/rdp/viewer.ts`), pixels identiques |
+
+Tests : `portal/tests/painter.test.mjs`, `portal/tests/viewer.test.mjs`, et `the_portal_draws_only_what_changed` (`ostena-web-client`).
