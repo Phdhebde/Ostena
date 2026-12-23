@@ -515,6 +515,7 @@ pub(crate) fn consistency(config: &Config) -> Vec<Violation> {
                 address,
                 transport,
                 tls,
+                format: _,
             } => {
                 if let Some(tls) = tls {
                     check_syslog_tls(&mut out, &field, *transport, tls);

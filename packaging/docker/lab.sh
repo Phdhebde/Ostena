@@ -8,6 +8,9 @@
 #   lab.sh up            PostgreSQL, roles, schema, then the core
 #   lab.sh admin <user>  a first user with the admin role: password and
 #                        TOTP typed interactively
+#   lab.sh siem-format <ocsf|cef>
+#                        format of the events sent to the laboratory SIEM;
+#                        the core is recreated and goes on where it was
 #   lab.sh logs          logs of the core
 #   lab.sh down          stops the containers (data kept)
 #   lab.sh destroy       stops and deletes the containers and every volume
@@ -33,7 +36,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 run="$here/run"
 compose=(docker compose --project-directory "$here" -f "$here/compose.yaml")
 die() { echo "lab: $*" >&2; exit 1; }
-usage() { sed -n '4,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '4,18p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 # A stopped container of the service tools, for docker cp in both ways.
 tools_container() {
@@ -178,11 +181,12 @@ TOML
   if [ "$siem" = 1 ]; then
     cat >> "$run/ostena.toml" <<'TOML'
 
-# Laboratory SIEM (lab/siem-check.sh): syslog over TLS, OCSF, pseudonymized.
+# Laboratory SIEM (lab/siem-check.sh): syslog over TLS, pseudonymized.
 [[audit.outputs]]
 kind = "syslog"
 address = "siem:6514"
 transport = "tls"
+format = "ocsf"
 
 [audit.outputs.tls]
 ca = "/etc/ostena/keys/root.pem"
@@ -224,6 +228,19 @@ cmd_up() {
   die "le core n'a pas démarré"
 }
 
+# Changes the format of the export: the collector is the same, so the core
+# resumes after the position it had reached.
+cmd_siem_format() {
+  local format="${1:-}"
+  case "$format" in ocsf|cef) ;; *) usage ;; esac
+  [ -e "$run/siem.enabled" ] || die "laboratoire sans SIEM : OSTENA_LAB_SIEM=1 $0 init"
+  sed -i "s/^format = \"[a-z]*\"\$/format = \"$format\"/" "$run/ostena.toml"
+  grep -q "^format = \"$format\"\$" "$run/ostena.toml" || die "ostena.toml sans format de SIEM"
+  cp_in "$(tools_container)" "$run/ostena.toml" /etc/ostena/
+  "${compose[@]}" rm -s -f core > /dev/null
+  cmd_up
+}
+
 cmd_admin() {
   local user="${1:-}"
   [ -n "$user" ] || usage
@@ -243,6 +260,7 @@ case "$command" in
   init) cmd_init "$@" ;;
   up) cmd_up ;;
   admin) cmd_admin "$@" ;;
+  siem-format) cmd_siem_format "$@" ;;
   logs) "${compose[@]}" logs -f core ;;
   down) "${compose[@]}" --profile tools --profile siem down ;;
   destroy)

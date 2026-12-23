@@ -6,7 +6,7 @@ Le bastion purge ce qu'il garde ([ADR-0033](../adr/0033-conservation-et-purge.md
 
 | Copie | Produite par | Contenu | Durée proposée | Protection |
 |---|---|---|---|---|
-| SIEM | `[[audit.outputs]]`, au fil de l'eau | chaque enregistrement de la chaîne, en OCSF | au plus `audit_days` ; pseudonymisé | `core.audit.siem_pseudonym_key` ; contrôle d'accès du SIEM |
+| SIEM | `[[audit.outputs]]`, au fil de l'eau | chaque enregistrement de la chaîne, en OCSF ou en CEF | au plus `audit_days` ; pseudonymisé | `core.audit.siem_pseudonym_key` ; contrôle d'accès du SIEM |
 | Exports de la chaîne | `ostena core audit export --out` | la chaîne entière ou une époque, noms en clair | époques retirées : durée de la preuve `[[à fixer]]` ; exports de travail : supprimés après vérification | fichier 0600 ; stockage chiffré |
 | Exports par personne | `ostena audit user-export --out` | toutes les données d'une personne | le temps de la réponse, puis suppression de la copie de travail | fichier 0600 ; canal sûr |
 | Enregistrements emportés | rejeu du portail par le rôle `audit` | clair d'origine (asciicast, Matroska) | le temps de l'enquête | à la charge de qui l'emporte |
@@ -18,7 +18,7 @@ Le bastion purge ce qu'il garde ([ADR-0033](../adr/0033-conservation-et-purge.md
 
 ### Ce qui part
 
-Avec `[[audit.outputs]]`, **chaque** enregistrement de la chaîne part vers le collecteur, en syslog TLS (RFC 5425), un événement OCSF par enregistrement, tous les champs de l'enregistrement sous `unmapped` ([ADR-0012](../adr/0012-chaine-d-audit-du-core.md), « Export syslog TLS en OCSF »). Le SIEM reçoit donc les noms, adresses, comptes cibles, motifs de consultation et de gel, sauf pseudonymisation.
+Avec `[[audit.outputs]]`, **chaque** enregistrement de la chaîne part vers le collecteur, en syslog TLS (RFC 5425), un événement OCSF ou CEF par enregistrement, tous les champs de l'enregistrement sous `unmapped` ([ADR-0012](../adr/0012-chaine-d-audit-du-core.md), « Export syslog TLS en OCSF »). Le SIEM reçoit donc les noms, adresses, comptes cibles, motifs de consultation et de gel, sauf pseudonymisation.
 
 ### Pseudonymisation (R8b)
 

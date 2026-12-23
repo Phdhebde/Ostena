@@ -67,6 +67,10 @@ fn full_example_parses() {
         kind = "syslog"
         address = "siem.example:6514"
         [[audit.outputs]]
+        kind = "syslog"
+        address = "siem2.example:6514"
+        format = "cef"
+        [[audit.outputs]]
         kind = "syslog-unix"
         path = "/dev/log"
         "#,
@@ -79,9 +83,23 @@ fn full_example_parses() {
             address: "siem.example:6514".to_owned(),
             transport: Transport::Tls,
             tls: None,
+            format: SyslogFormat::Ocsf,
         }
     );
+    assert!(matches!(
+        &config.audit.outputs[1],
+        Output::Syslog {
+            format: SyslogFormat::Cef,
+            ..
+        }
+    ));
     assert!(config.validate().is_ok());
+    assert!(
+        Config::from_toml_str(
+            "[[audit.outputs]]\nkind = \"syslog\"\naddress = \"a:1\"\nformat = \"leef\""
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -202,6 +220,7 @@ fn v005_invalid_syslog_address() {
                     address: address.to_owned(),
                     transport: Transport::Tls,
                     tls: None,
+                    format: SyslogFormat::Ocsf,
                 }],
             },
             ..Config::default()
@@ -539,6 +558,7 @@ fn output() -> impl Strategy<Value = Output> {
             address,
             transport,
             tls: None,
+            format: SyslogFormat::Ocsf,
         }),
         path().prop_map(|path| Output::SyslogUnix { path }),
     ]
