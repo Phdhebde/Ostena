@@ -32,14 +32,16 @@ export interface BitmapScreen {
 }
 
 /** Draws what changed on `screen` since the last call: a key on a still
- *  screen costs a few characters, not the whole picture (docs/bancs.md). */
-export function drawChanged(ctx: CanvasRenderingContext2D, screen: BitmapScreen): void {
+ *  screen costs a few characters, not the whole picture (docs/bancs.md).
+ *  Returns the pixels drawn. */
+export function drawChanged(ctx: CanvasRenderingContext2D, screen: BitmapScreen): number {
   const [x, y, width, height] = screen.takeChanged();
   if (x === undefined || y === undefined || !width || !height) {
-    return;
+    return 0;
   }
   const pixels = new Uint8ClampedArray(screen.region(x, y, width, height));
   ctx.putImageData(new ImageData(pixels, width, height), x, y);
+  return width * height;
 }
 
 /** What the viewer needs from the WebAssembly EGFX surfaces. */

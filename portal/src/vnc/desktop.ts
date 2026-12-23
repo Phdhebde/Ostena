@@ -125,9 +125,7 @@ export async function openVnc(
   }
 
   const painter = new Painter(() => {
-    if (screen !== null && !ended) {
-      drawChanged(ctx, screen);
-    }
+    return screen === null || ended ? 0 : drawChanged(ctx, screen);
   });
 
   function resize(width: number, height: number) {
