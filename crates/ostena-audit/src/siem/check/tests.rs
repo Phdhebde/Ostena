@@ -6,7 +6,7 @@ use crate::event::{ChainTip, Event, EventKind};
 use crate::export::ExportWriter;
 use crate::head::UnsignedHead;
 use crate::record::{ActorKind, Outcome};
-use crate::siem::{frame, head_message, message};
+use crate::siem::{Format, frame, head_message, head_message_as, message, message_as};
 
 /// A chain of `records` records, with a head after each record in
 /// `heads_after`.
@@ -94,6 +94,14 @@ impl Chain {
     /// The messages the core sends: each record (tagged with its seq), then
     /// the heads covering it (tagged `HEAD + seq`).
     fn messages(&self, pseudonym: Option<&dyn Fn(&str) -> String>) -> Vec<(u64, Vec<u8>)> {
+        self.messages_as(Format::Ocsf, pseudonym)
+    }
+
+    fn messages_as(
+        &self,
+        format: Format,
+        pseudonym: Option<&dyn Fn(&str) -> String>,
+    ) -> Vec<(u64, Vec<u8>)> {
         let mut out = Vec::new();
         for seq in 1..=self.records.len() as u64 {
             let record = self.record(seq);
@@ -101,9 +109,9 @@ impl Chain {
                 Some(p) => pseudonymized(&record, p),
                 None => record,
             };
-            out.push((seq, message(&record, "core", "0.3.0")));
+            out.push((seq, message_as(format, &record, "core", "0.3.0")));
             for head in self.heads.iter().filter(|h| h.record_seq() == seq) {
-                out.push((HEAD + seq, head_message(head, "core", "0.3.0")));
+                out.push((HEAD + seq, head_message_as(format, head, "core", "0.3.0")));
             }
         }
         out
@@ -311,6 +319,75 @@ fn pseudonyms_are_compared_under_the_key() {
     let report = chain.check(chain.received(&messages), &export);
     assert_eq!(report.matched, 0);
     assert!(report.has("AUD-E025") && report.has("AUD-E024"));
+}
+
+#[test]
+fn a_cef_copy_is_proved_like_an_ocsf_one() {
+    let chain = Chain::new(8, &[4, 8]);
+    let export = chain.export(1, 8);
+    let messages = chain.messages_as(Format::Cef, None);
+    assert!(messages.iter().all(|(_, m)| {
+        let parsed = parse_message(m).unwrap();
+        parsed.msg.starts_with(b"CEF:0|Ostena|Ostena|0.3.0|")
+    }));
+    let report = chain.check(chain.received(&messages), &export);
+    assert_eq!(report.exit_code(), 0, "{:?}", report.findings);
+    assert_eq!((report.matched, report.covered_seq), (8, Some(8)));
+
+    // Another version, whatever it holds, changes nothing.
+    let mut again = messages.clone();
+    again.push((2, message_as(Format::Cef, &chain.record(2), "core", "9|\\")));
+    let report = chain.check(chain.received(&again), &export);
+    assert_eq!((report.exit_code(), report.duplicates), (0, 1));
+
+    // A gap, an altered event.
+    let mut gap = messages.clone();
+    gap.retain(|(seq, _)| *seq != 5);
+    let report = chain.check(chain.received(&gap), &export);
+    assert_eq!(report.findings, vec![SiemFinding::Missing { seq: 5 }]);
+    for (from, to) in [("user-3", "user-X"), ("outcome=success", "outcome=failure")] {
+        let mut altered = messages.clone();
+        let text = String::from_utf8(altered[2].1.clone()).unwrap();
+        assert!(text.contains(from));
+        altered[2].1 = text.replace(from, to).into_bytes();
+        let report = chain.check(chain.received(&altered), &export);
+        assert_eq!(codes(&report), vec!["AUD-E024", "AUD-E025"]);
+        assert!(report.findings.contains(&SiemFinding::Unmatched {
+            uid: format!("{}:3", chain.id)
+        }));
+    }
+
+    // A head whose event says something else than the head it carries.
+    let at = messages.iter().position(|(s, _)| *s >= HEAD).unwrap();
+    let mut lying = messages.clone();
+    let text = String::from_utf8(lying[at].1.clone()).unwrap();
+    assert!(text.contains("cn3=1 ") || text.ends_with("cn3=1"), "{text}");
+    lying[at].1 = text.replace("cn3=1", "cn3=7").into_bytes();
+    let report = chain.check(chain.received(&lying), &export);
+    assert_eq!(codes(&report), vec!["AUD-E026"], "{:?}", report.findings);
+}
+
+#[test]
+fn a_copy_may_mix_both_formats_and_pseudonyms() {
+    let chain = Chain::new(6, &[3, 6]);
+    let pseudonym = |t: &str| format!("ps-{}", t.len());
+    // The format changed after record 3; record 3 and its head went again.
+    let mut messages = chain.messages_as(Format::Ocsf, Some(&pseudonym));
+    messages.retain(|(seq, _)| *seq % HEAD <= 3);
+    let mut cef = chain.messages_as(Format::Cef, Some(&pseudonym));
+    cef.retain(|(seq, _)| *seq % HEAD >= 3);
+    assert!(!String::from_utf8_lossy(&cef[0].1).contains("user-"));
+    messages.extend(cef);
+    let export = chain.export(1, 6);
+    let report = check(
+        chain.received(&messages),
+        export.as_slice(),
+        Options::default(),
+        Some(&pseudonym),
+    )
+    .unwrap();
+    assert_eq!(report.exit_code(), 0, "{:?}", report.findings);
+    assert_eq!(report.matched, 6);
 }
 
 #[test]
