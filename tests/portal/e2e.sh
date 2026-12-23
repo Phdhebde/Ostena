@@ -123,6 +123,8 @@ cleanup() {
         tail -n 30 "$work/$log.log" >&2
       fi
     done
+    # Set by a bench whose agent or target runs elsewhere.
+    if declare -F bench_logs > /dev/null; then bench_logs >&2 || true; fi
   fi
   if [ "${OSTENA_E2E_KEEP:-}" = "1" ]; then
     printf 'Dossier conservé : %s\n' "$work"

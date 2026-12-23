@@ -4,8 +4,8 @@
 # tests/portal/e2e.sh, fills bench_env and load_rdp.
 #
 # Development mode, for what production refuses and the scripted target
-# needs: NTLM (no domain account on the target), the password of the
-# account in clear in its file, and no logoff through SMB.
+# needs: NTLM (no domain account on the target) even with a delegated
+# password, that password in clear in its file, and no logoff through SMB.
 # shellcheck disable=SC2154
 
 lab="$repo/lab/providers/qemu-ci/lab.sh"
@@ -59,6 +59,7 @@ secret_storage = "plain"
 
 [rdp]
 ntlm_fallback = true
+password_delegation = true
 disconnected_sessions = "keep"
 '@)
 \$ErrorActionPreference = 'Continue'
@@ -97,6 +98,13 @@ EOF
 cat > "$work/agent-log.ps1" <<'EOF'
 Get-Content 'C:\ostena-bench\agent.log' -Tail 40 -Encoding UTF8
 EOF
+bench_logs() {
+  printf '\n--- fin du journal agent Windows ---\n'
+  on_gateway "$work/agent-log.ps1" 60
+  printf '\n--- cible RDP ---\n'
+  # Not its first line, which holds the password of the scripted account.
+  tail -n +2 "$work/rdp-target.log" | tail -n 30
+}
 
 printf '[[allow]]\nnetworks = ["%s/32"]\nports = ["%s"]\n' "$core_host" "$rdp_port" > "$work/policy-win.toml"
 core group policy e2e-win "$work/policy-win.toml" > /dev/null
