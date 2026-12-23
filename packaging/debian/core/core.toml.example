@@ -50,3 +50,14 @@ origin = "https://bastion.exemple.lan:8446"
 # name = "ostena"
 user = "ostena_core"                    # the service (peer), role ostena_app
 migration_user = "ostena_admin"         # ostena core migrate (peer), role ostena_owner
+
+# A pair of nodes (ADR-0041, docs/exploitation/paire-de-noeuds.md): without
+# this section, nothing of it runs. No automatic failover yet.
+# [pair]
+# node = "a"                            # name in the pair certificate of this node
+# peer_node = "b"
+# listen = "10.0.0.1:8447"              # the address of this node seen by the other one only
+# peer_address = "10.0.0.2:8447"
+# certificate = "/etc/ostena/ca/pair.pem"
+# private_key = { credential = "pair.key" }
+# peer_fingerprints = ["<SHA-256 of the pair certificate of the other node>"]
