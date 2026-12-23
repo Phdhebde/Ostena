@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE session_transcript SET removed_at = $2\n                         WHERE session_id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "59ba15b2405936047ef8ae8b8a2ab5ce22ea2c0fd498dfb1e442790c1dd2c4e0"
+}

@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use http_body_util::{BodyExt, Full};
-use hyper::body::Bytes;
-use hyper::{HeaderMap, Request, StatusCode};
+use hyper::body::{Bytes, Incoming};
+use hyper::{HeaderMap, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use ostena_common::api::web::{
     Channel, LoginSessionItem, LoginSessionList, NegotiateRequest, ReauthenticateRequest, Role,
@@ -46,7 +46,7 @@ pub const TICKET: &[u8] = b"stub-ticket";
 /// The answer token the stub sends back.
 pub const ANSWER: &[u8] = b"stub-answer";
 
-/// Users: `alice` (no role) and `root` (admin).
+/// Users: `alice` (no role) and `root` (admin and policy).
 #[derive(Default)]
 pub struct Stub {
     pub sessions: Mutex<HashMap<[u8; 32], SessionRecord>>,
@@ -61,7 +61,11 @@ pub struct Stub {
 pub fn user_of(name: &str) -> Option<(Uuid, Vec<Role>)> {
     match name {
         "alice" => Some((Uuid::from_bytes([0xa1; 16]), vec![])),
-        "root" => Some((Uuid::from_bytes([0xb2; 16]), vec![Role::Admin])),
+        // Admin and policy: both widen accesses, they may go together.
+        "root" => Some((
+            Uuid::from_bytes([0xb2; 16]),
+            vec![Role::Admin, Role::Policy],
+        )),
         _ => None,
     }
 }
@@ -343,6 +347,13 @@ impl Connection {
             .map_err(std::io::Error::other)?;
         tokio::spawn(connection);
         Ok(Self { sender })
+    }
+
+    /// Sends a request and gives its response back unread: the body stays
+    /// on the server while the response is held.
+    pub async fn start(&mut self, request: Request<Full<Bytes>>) -> Response<Incoming> {
+        self.sender.ready().await.unwrap();
+        self.sender.send_request(request).await.unwrap()
     }
 
     pub async fn send(&mut self, request: Request<Full<Bytes>>) -> Reply {

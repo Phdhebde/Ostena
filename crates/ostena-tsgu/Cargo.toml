@@ -1,0 +1,37 @@
+[package]
+name = "ostena-tsgu"
+description = "RD Gateway of the Windows agent ([MS-TSGU], HTTP and WebSocket transports): strict HTTP/1.1 request parser, packet codec, tunnel state machine, relay to the native RDP server (ADR-0028)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[features]
+# The client side of [MS-TSGU], written from the specification, for the
+# integration tests and the fuzz targets only. Never in the binary.
+client = ["ostena-ws/client"]
+
+# No database, no API: a protocol crate, tested and fuzzed alone.
+[dependencies]
+# Decoding of HTTP Basic credentials; already in the tree.
+base64.workspace = true
+ostena-common.workspace = true
+# Sec-WebSocket-Accept only (ostena_crypto::websocket, ADR-0009).
+ostena-crypto.workspace = true
+ostena-ws.workspace = true
+thiserror.workspace = true
+# macros: select! in the relay (already enabled in the agent through
+# ostena-rdp and russh).
+tokio = { workspace = true, features = ["macros"] }
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+ostena-ws = { workspace = true, features = ["client"] }
+proptest.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

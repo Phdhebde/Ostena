@@ -263,6 +263,49 @@ pub struct ProviderItem {
     pub kind: ProviderKind,
 }
 
+/// Core → browser: `GET /api/v1/notice`, the information notice of the
+/// persons whose sessions are recorded, shown on the login page and before
+/// a grant for a native client that cannot show it (`[core.notice]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeBody {
+    /// `[core.notice]` is written; false for the template of the product.
+    pub configured: bool,
+    /// In French.
+    pub fr: String,
+    /// In English.
+    pub en: String,
+}
+
+impl NoticeBody {
+    /// The body of `notice`.
+    pub fn of(notice: &crate::config::Notice) -> Self {
+        Self {
+            configured: notice.configured,
+            fr: notice.fr.clone(),
+            en: notice.en.clone(),
+        }
+    }
+
+    /// Parses and checks a response body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let notice: Self = parse_json(body)?;
+        for (field, text) in [("fr", &notice.fr), ("en", &notice.en)] {
+            if crate::config::notice::normalize(text).as_deref() != Ok(text.as_str()) {
+                return Err(WireError::Field(
+                    field,
+                    "texte de mention normalisé attendu",
+                ));
+            }
+        }
+        Ok(notice)
+    }
+}
+
 /// Core → browser: `GET /api/v1/sso/providers`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -602,6 +645,11 @@ pub enum AccessProtocol {
     Ssh,
     /// An RDP desktop (ADR-0019), served by a Windows agent.
     Rdp,
+    /// A VNC desktop (ADR-0029): in the portal (`web`) or on the native
+    /// listener of the agents (`vnc-native`).
+    Vnc,
+    /// A web application of the isolated proxy (ADR-0030).
+    Web,
 }
 
 impl AccessProtocol {
@@ -610,7 +658,55 @@ impl AccessProtocol {
         match self {
             Self::Ssh => "ssh",
             Self::Rdp => "rdp",
+            Self::Vnc => "vnc",
+            Self::Web => "web",
         }
+    }
+}
+
+/// Where the grant of an access is presented (ADR-0028).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccessChannel {
+    /// The browser gateway (`/api/v1/gateway`), the default.
+    #[default]
+    Web,
+    /// The direct door of the native RDP server of the agents: the grant
+    /// is the password of `account#resource`, pushed to the agents of the
+    /// group.
+    RdpDirect,
+    /// A signed single-use `.rdp` file (ADR-0028, section 3): without RD
+    /// Gateway, it targets the direct door, and the grant is pushed to the
+    /// agents of the group as for [`Self::RdpDirect`].
+    RdpFile,
+    /// The native VNC listener of the agents (ADR-0029): the grant is the
+    /// password of VeNCrypt X509Plain, copied by the user.
+    VncNative,
+}
+
+impl AccessChannel {
+    /// The name stored and sent, e.g. `rdp-direct`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::RdpDirect => "rdp-direct",
+            Self::RdpFile => "rdp-file",
+            Self::VncNative => "vnc-native",
+        }
+    }
+
+    /// A channel of the native RDP server: the direct door, or a `.rdp`
+    /// file (ADR-0028).
+    pub const fn is_native_rdp(self) -> bool {
+        matches!(self, Self::RdpDirect | Self::RdpFile)
+    }
+
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the signature of serde's skip_serializing_if"
+    )]
+    const fn is_web(&self) -> bool {
+        matches!(self, Self::Web)
     }
 }
 
@@ -641,9 +737,13 @@ pub struct AccessRequest {
     pub account: String,
     /// The protocol.
     pub protocol: AccessProtocol,
-    /// RDP only, and then required: the size of the desktop.
+    /// RDP only, and then required on the browser gateway: the size of the
+    /// desktop. The native client chooses its own on the direct door.
     #[serde(default)]
     pub desktop: Option<Desktop>,
+    /// Where the grant is presented: the browser gateway by default.
+    #[serde(default, skip_serializing_if = "AccessChannel::is_web")]
+    pub channel: AccessChannel,
 }
 
 impl AccessRequest {
@@ -666,6 +766,23 @@ impl AccessRequest {
                 "1 à 256 octets, sans caractère de contrôle ni espace aux extrémités",
             ));
         }
+        if request.channel.is_native_rdp() {
+            return match (request.protocol, request.desktop) {
+                (AccessProtocol::Rdp, None) => Ok(request),
+                (AccessProtocol::Rdp, Some(_)) => Err(WireError::Field(
+                    "desktop",
+                    "absent pour le client natif : il choisit son bureau",
+                )),
+                (AccessProtocol::Ssh | AccessProtocol::Vnc | AccessProtocol::Web, _) => Err(
+                    WireError::Field("channel", "rdp-direct, rdp-file : RDP seul"),
+                ),
+            };
+        }
+        // The native VNC listener serves VNC only; VNC is served there and
+        // in the portal (ADR-0029, sections 8 and 9).
+        if request.channel == AccessChannel::VncNative && request.protocol != AccessProtocol::Vnc {
+            return Err(WireError::Field("channel", "vnc-native : VNC seul"));
+        }
         match (request.protocol, request.desktop) {
             (AccessProtocol::Rdp, Some(d))
                 if (DESKTOP_MIN..=DESKTOP_MAX).contains(&d.width)
@@ -676,10 +793,10 @@ impl AccessRequest {
                     "largeur et hauteur de 200 à 8192 pixels, requises pour RDP",
                 ));
             }
-            (AccessProtocol::Ssh, Some(_)) => {
+            (AccessProtocol::Ssh | AccessProtocol::Vnc | AccessProtocol::Web, Some(_)) => {
                 return Err(WireError::Field("desktop", "réservé à RDP"));
             }
-            (AccessProtocol::Ssh, None) => {}
+            (AccessProtocol::Ssh | AccessProtocol::Vnc | AccessProtocol::Web, None) => {}
         }
         Ok(request)
     }
@@ -703,6 +820,16 @@ pub struct AccessGrant {
     pub expires_at: u64,
     /// Longest session it allows, seconds.
     pub max_session_secs: u32,
+    /// Web (ADR-0030): the core presented the grant itself and opened the
+    /// session; the portal opens this URL, `https://<site>.<apps
+    /// domain>/.ostena/launch?code=…`, once, within 60 s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<String>,
+    /// Channel `rdp-file` (ADR-0028): the signed `.rdp` file, CRLF lines,
+    /// for the portal to save as `<resource>.rdp`. It carries the grant
+    /// only in RD Gateway mode; on the direct door, the grant is pasted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rdp_file: Option<String>,
 }
 
 impl AccessGrant {
@@ -731,6 +858,18 @@ impl AccessGrant {
             return Err(WireError::Field(
                 "expires_at",
                 "échéance et durée non nulles",
+            ));
+        }
+        if (grant.protocol == AccessProtocol::Web) != grant.launch.is_some()
+            || grant.launch.as_deref().is_some_and(|l| {
+                !l.starts_with("https://")
+                    || l.len() > 512
+                    || l.bytes().any(|b| !b.is_ascii_graphic())
+            })
+        {
+            return Err(WireError::Field(
+                "launch",
+                "URL de lancement https pour le web seulement",
             ));
         }
         Ok(grant)
@@ -825,6 +964,7 @@ pub fn fuzz(data: &[u8]) {
         assert!(again.is_some_and(|b| NegotiateRequest::parse(&b).is_ok()));
     }
     super::portal::fuzz(data);
+    super::approval::fuzz(data);
 }
 
 #[cfg(test)]
@@ -946,6 +1086,26 @@ mod tests {
     }
 
     #[test]
+    fn a_rdp_file_request_is_rdp_without_desktop() {
+        let file = AccessRequest::parse(
+            br#"{"resource":"win-01","account":"adm","protocol":"rdp","channel":"rdp-file"}"#,
+        )
+        .unwrap();
+        assert_eq!((file.channel, file.desktop), (AccessChannel::RdpFile, None));
+        assert!(file.channel.is_native_rdp() && !AccessChannel::VncNative.is_native_rdp());
+        for bad in [
+            &br#"{"resource":"srv-01","account":"root","protocol":"ssh","channel":"rdp-file"}"#[..],
+            br#"{"resource":"srv-01","account":"root","protocol":"rdp","channel":"rdp-file","desktop":{"width":1280,"height":720}}"#,
+        ] {
+            assert!(AccessRequest::parse(bad).is_err());
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one table of valid and refused messages"
+    )]
     fn access_messages_are_strict() {
         let ok = br#"{"resource":"srv-01","account":"root","protocol":"ssh"}"#;
         let r = AccessRequest::parse(ok).unwrap();
@@ -965,8 +1125,49 @@ mod tests {
                 height: 720
             })
         );
+        assert_eq!(rdp.channel, AccessChannel::Web);
+        let direct = AccessRequest::parse(
+            br#"{"resource":"win-01","account":"adm","protocol":"rdp","channel":"rdp-direct"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (direct.channel, direct.desktop),
+            (AccessChannel::RdpDirect, None)
+        );
+        let again = serde_json::to_vec(&direct).unwrap();
+        assert_eq!(AccessRequest::parse(&again).unwrap(), direct);
+        let vnc = AccessRequest::parse(
+            br#"{"resource":"kvm-01","account":"vnc","protocol":"vnc","channel":"vnc-native"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (vnc.protocol, vnc.channel),
+            (AccessProtocol::Vnc, AccessChannel::VncNative)
+        );
+        // The VNC desktop of the portal (ADR-0029, section 9): no desktop
+        // size, the target imposes its own.
+        let web_vnc =
+            AccessRequest::parse(br#"{"resource":"kvm-01","account":"vnc","protocol":"vnc"}"#)
+                .unwrap();
+        assert_eq!(
+            (web_vnc.channel, web_vnc.desktop),
+            (AccessChannel::Web, None)
+        );
+        assert!(
+            !String::from_utf8(serde_json::to_vec(&rdp).unwrap())
+                .unwrap()
+                .contains("channel")
+        );
         for bad in [
             &br#"{"resource":"srv-01","account":"root"}"#[..],
+            // The direct door: RDP, without a desktop.
+            br#"{"resource":"srv-01","account":"root","protocol":"ssh","channel":"rdp-direct"}"#,
+            br#"{"resource":"srv-01","account":"root","protocol":"rdp","channel":"rdp-direct","desktop":{"width":1280,"height":720}}"#,
+            // The native VNC listener: VNC only; no desktop for VNC.
+            br#"{"resource":"srv-01","account":"root","protocol":"vnc","desktop":{"width":1280,"height":720}}"#,
+            br#"{"resource":"srv-01","account":"root","protocol":"ssh","channel":"vnc-native"}"#,
+            br#"{"resource":"srv-01","account":"root","protocol":"vnc","channel":"rdp-direct"}"#,
+            br#"{"resource":"srv-01","account":"root","protocol":"vnc","channel":"vnc-native","desktop":{"width":1280,"height":720}}"#,
             // RDP needs the size of the desktop, within bounds; SSH has none.
             br#"{"resource":"srv-01","account":"root","protocol":"rdp"}"#,
             br#"{"resource":"srv-01","account":"root","protocol":"rdp","desktop":{"width":199,"height":720}}"#,
@@ -990,13 +1191,28 @@ mod tests {
             protocol: AccessProtocol::Ssh,
             expires_at: 1_800_000_060,
             max_session_secs: 3600,
+            launch: None,
+            rdp_file: None,
         };
         let body = serde_json::to_vec(&grant).unwrap();
         assert_eq!(AccessGrant::parse(&body).unwrap(), grant);
-        let edits: [fn(&mut AccessGrant); 3] = [
+        let mut web = grant.clone();
+        web.protocol = AccessProtocol::Web;
+        web.launch = Some("https://abc.apps.example/.ostena/launch?code=x".into());
+        assert_eq!(
+            AccessGrant::parse(&serde_json::to_vec(&web).unwrap()).unwrap(),
+            web
+        );
+        let edits: [fn(&mut AccessGrant); 6] = [
             |g| g.grant.push('A'),
             |g| g.grant.replace_range(..1, "+"),
             |g| g.max_session_secs = 0,
+            |g| g.protocol = AccessProtocol::Web,
+            |g| g.launch = Some("https://x/".into()),
+            |g| {
+                g.protocol = AccessProtocol::Web;
+                g.launch = Some("http://x/".into());
+            },
         ];
         for edit in edits {
             let mut bad = grant.clone();

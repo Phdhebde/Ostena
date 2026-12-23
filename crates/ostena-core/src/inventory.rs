@@ -8,7 +8,10 @@
 //! user, as for the agent commands.
 
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
-use ostena_common::api::portal::{RdpMode, ResourceRdp, is_sha256_hex};
+use ostena_common::api::portal::{
+    MAX_DISPLAY_NAME, RdpMode, ResourceRdp, ResourceVnc, ResourceWeb, VncCredentials, VncLegacy,
+    VncSecurity, WebAuth, WebMode, is_display_name, is_sha256_hex,
+};
 use ostena_common::api::web::Role;
 use ostena_common::config::Mode;
 use ostena_common::config::scope::PolicySpec;
@@ -18,17 +21,23 @@ use ostena_tunnel::Uuid;
 use sqlx::PgPool;
 
 use crate::audit::{self, Tx};
+use crate::erasure;
 use crate::error::CoreError;
 use crate::functions::Functions;
 use crate::store::{Notice, i64_of, notify_audit, notify_notice, truncate, unix_now, uuid};
 
 mod rules;
+mod schedules;
 
 pub use rules::{
     NewRule, RuleEffect, RuleRow, RuleSubject, RuleTarget, add_account_group_member,
     add_account_group_member_by, create_account_group, create_account_group_by, create_rule,
     list_account_groups, list_rules, remove_account_group_member, remove_account_group_member_by,
     revoke_rule,
+};
+pub use schedules::{
+    NewSchedule, ScheduleRow, create_schedule, create_schedule_by, list_schedules,
+    set_resource_time_zone,
 };
 
 /// Longest validity of a right, seconds (366 days).
@@ -391,14 +400,15 @@ pub async fn add_user(pool: &PgPool, name: &str, display_name: &str) -> Result<U
     Ok(id)
 }
 
-/// Every user, by name.
+/// Every user, by name; the erased accounts have none and are left out.
 ///
 /// # Errors
 ///
 /// [`CoreError::Database`].
 pub async fn list_users(pool: &PgPool) -> Result<Vec<UserRow>, CoreError> {
     let rows = sqlx::query!(
-        r#"SELECT id::text AS "id!", name, display_name, state FROM app_user ORDER BY name"#
+        r#"SELECT id::text AS "id!", name, display_name, state FROM app_user
+           WHERE erased_at IS NULL ORDER BY name"#
     )
     .fetch_all(pool)
     .await?;
@@ -414,8 +424,9 @@ pub async fn list_users(pool: &PgPool) -> Result<Vec<UserRow>, CoreError> {
         .collect()
 }
 
-/// Disables the user `name` and revokes their login sessions still valid;
-/// the running core tells the agents concerned. Returns how many sessions
+/// Disables the user `name`, revokes their login sessions still valid and
+/// deletes their factors (password digest, TOTP secret, `WebAuthn` keys;
+/// `user.factors_erased`); the running core tells the agents concerned. Returns how many sessions
 /// were revoked. Disabling a disabled user revokes what is left, if
 /// anything, and audits only that: `user.disabled` is written once.
 ///
@@ -425,10 +436,11 @@ pub async fn list_users(pool: &PgPool) -> Result<Vec<UserRow>, CoreError> {
 pub async fn disable_user(pool: &PgPool, name: &str) -> Result<usize, CoreError> {
     let mut tx = pool.begin().await?;
     let actor = audit::admin_actor(&mut tx).await?;
+    let factors_actor = actor.clone();
     // Lock order (ADR-0014): the user, then their login sessions.
     let user = sqlx::query!(
         r#"SELECT id::text AS "id!", state = 'active' AS "active!"
-           FROM app_user WHERE name = $1 FOR UPDATE"#,
+           FROM app_user WHERE name = $1 AND erased_at IS NULL FOR UPDATE"#,
         name,
     )
     .fetch_optional(&mut *tx)
@@ -444,6 +456,9 @@ pub async fn disable_user(pool: &PgPool, name: &str) -> Result<usize, CoreError>
         .execute(&mut *tx)
         .await?;
     }
+    // The factors go with the account (ADR-0033, section 7), also those of
+    // an account its source had disabled.
+    let factors = erasure::erase_factors(&mut tx, id).await?;
     let sessions = sqlx::query_scalar!(
         r#"UPDATE login_session
            SET revoked_at = now(), revoked_by = $2, revocation_reason = 'utilisateur désactivé'
@@ -459,7 +474,7 @@ pub async fn disable_user(pool: &PgPool, name: &str) -> Result<usize, CoreError>
         .iter()
         .map(|s| uuid(s))
         .collect::<Result<Vec<_>, _>>()?;
-    if !user.active && sessions.is_empty() {
+    if !user.active && sessions.is_empty() && factors.is_none() {
         // Already disabled, nothing left: nothing changes.
         tx.rollback().await?;
         return Ok(0);
@@ -486,6 +501,17 @@ pub async fn disable_user(pool: &PgPool, name: &str) -> Result<usize, CoreError>
                 .uuid(field::USER_ID, id.to_bytes())
                 .text(field::NAME, name)
                 .u64(field::REVOKED_SESSIONS, sessions.len() as u64),
+        )
+        .await;
+    }
+    if let Some(factors) = factors {
+        audit::append_protective(
+            &mut tx,
+            erasure::factors_event(
+                admin_event(EventKind::UserFactorsErased, factors_actor),
+                id,
+                &factors,
+            ),
         )
         .await;
     }
@@ -594,7 +620,8 @@ pub async fn user_roles(pool: &PgPool, name: &str) -> Result<Vec<Role>, CoreErro
 
 async fn user_id(tx: &mut Tx<'_>, name: &str) -> Result<Uuid, CoreError> {
     let id = sqlx::query_scalar!(
-        r#"SELECT id::text AS "id!" FROM app_user WHERE name = $1"#,
+        r#"SELECT id::text AS "id!" FROM app_user
+           WHERE name = $1 AND erased_at IS NULL FOR SHARE"#,
         name
     )
     .fetch_optional(&mut **tx)
@@ -634,8 +661,14 @@ pub struct ResourceRow {
     pub host_key_pinned: bool,
     /// Its RDP settings, when it is served by RDP (ADR-0019).
     pub rdp: Option<ResourceRdp>,
+    /// Its settings of web application (ADR-0030).
+    pub web: Option<ResourceWeb>,
+    /// Its VNC settings, when it is served by VNC (ADR-0029).
+    pub vnc: Option<ResourceVnc>,
     /// Its accounts, by name.
     pub accounts: Vec<String>,
+    /// Its display name, when it has one.
+    pub display_name: Option<String>,
 }
 
 /// The RDP settings of a resource (ADR-0019), checked.
@@ -671,6 +704,240 @@ impl RdpSettings {
             target_name: rdp.target_name.clone(),
             certificate_sha256,
             mode: rdp.mode,
+        })
+    }
+}
+
+/// The VNC settings of a resource (ADR-0029), checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VncSettings {
+    /// VNC port.
+    pub port: u16,
+    /// VeNCrypt X.509 or the declared legacy types.
+    pub security: VncSecurity,
+    /// DNS name of the target (VeNCrypt).
+    pub target_name: Option<String>,
+    /// Pinned SHA-256 of the DER certificate of the target (VeNCrypt).
+    pub certificate_sha256: Option<[u8; 32]>,
+    /// The legacy types declared, in the order of preference of the
+    /// driver.
+    pub legacy: Vec<VncLegacy>,
+    /// What the agent plays.
+    pub credentials: VncCredentials,
+}
+
+impl VncSettings {
+    /// The settings of `vnc`, checked.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Invalid`].
+    pub fn of(vnc: &ResourceVnc) -> Result<Self, CoreError> {
+        vnc.check()
+            .map_err(|e| invalid(format!("réglages VNC : {e}")))?;
+        let certificate_sha256 = match &vnc.certificate_sha256 {
+            None => None,
+            Some(hex) => Some(sha256_of_hex(hex).ok_or_else(|| {
+                invalid("empreinte du certificat : SHA-256 en hexadécimal minuscule attendu")
+            })?),
+        };
+        let mut legacy = vnc.legacy.clone();
+        legacy.sort_unstable();
+        Ok(Self {
+            port: vnc.port,
+            security: vnc.security,
+            target_name: vnc.target_name.clone(),
+            certificate_sha256,
+            legacy,
+            credentials: vnc.credentials,
+        })
+    }
+
+    /// The settings as the API shows them.
+    pub fn view(&self) -> ResourceVnc {
+        ResourceVnc {
+            port: self.port,
+            security: self.security,
+            target_name: self.target_name.clone(),
+            certificate_sha256: self.certificate_sha256.map(|c| hex_of(&c)),
+            legacy: self.legacy.clone(),
+            credentials: self.credentials,
+        }
+    }
+
+    /// The names of the legacy types, as stored.
+    fn legacy_names(&self) -> Vec<String> {
+        self.legacy.iter().map(|l| l.as_str().to_owned()).collect()
+    }
+
+    /// Adds the settings to `event` (`resource.created`).
+    fn fields(&self, mut event: Event) -> Event {
+        event = event
+            .u64(field::VNC_PORT, u64::from(self.port))
+            .text(field::VNC_SECURITY, self.security.as_str())
+            .text(field::VNC_LEGACY, self.legacy_names().join(" "))
+            .text(field::VNC_AUTH, self.credentials.as_str());
+        if let Some(name) = &self.target_name {
+            event = event.text(field::VNC_TARGET_NAME, truncate(name));
+        }
+        if let Some(fp) = self.certificate_sha256 {
+            event = event.bytes(field::CERTIFICATE_SHA256, fp);
+        }
+        event
+    }
+
+    /// The settings as stored; `None` for a resource not served by VNC, or
+    /// columns the constraints would refuse.
+    pub(crate) fn stored(
+        port: Option<i32>,
+        security: Option<&str>,
+        target_name: Option<String>,
+        certificate_sha256: Option<Vec<u8>>,
+        legacy: &[String],
+        credentials: Option<&str>,
+    ) -> Option<Self> {
+        let mut legacy = legacy
+            .iter()
+            .map(|l| VncLegacy::parse(l))
+            .collect::<Option<Vec<_>>>()?;
+        legacy.sort_unstable();
+        Some(Self {
+            port: u16::try_from(port?).ok()?,
+            security: VncSecurity::parse(security?)?,
+            target_name,
+            certificate_sha256: match certificate_sha256 {
+                None => None,
+                Some(c) => Some(<[u8; 32]>::try_from(c.as_slice()).ok()?),
+            },
+            legacy,
+            credentials: VncCredentials::parse(credentials?)?,
+        })
+    }
+}
+
+/// The settings of a web application (ADR-0030), checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebSettings {
+    /// The allowed origins, normalised, the first being the entry point.
+    pub origins: Vec<String>,
+    /// One SPKI pin per origin, or none (PKI).
+    pub spki_sha256: Option<Vec<[u8; 32]>>,
+    /// Proxy or isolated browser.
+    pub mode: WebMode,
+    /// TLS 1.2 admitted towards the application.
+    pub tls12: bool,
+    /// Allowed path prefixes; none: every path.
+    pub paths: Vec<String>,
+    /// The authentication the agent plays (PR 7b2).
+    pub auth: WebAuth,
+}
+
+impl WebSettings {
+    /// The settings of `web`, checked: each origin parsed strictly
+    /// (`https`, host, port, nothing else) and never twice, the pins one per
+    /// origin, the paths valid prefixes.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Invalid`].
+    pub fn of(web: &ResourceWeb) -> Result<Self, CoreError> {
+        web.check()
+            .map_err(|e| invalid(format!("réglages web : {e}")))?;
+        let mut origins: Vec<String> = Vec::with_capacity(web.origins.len());
+        for text in &web.origins {
+            let origin = ostena_webproxy::AppOrigin::parse(text)
+                .map_err(|e| invalid(format!("origine « {} » : {}", truncate(text), e.0)))?;
+            let origin = origin.to_string();
+            if origins.contains(&origin) {
+                return Err(invalid(format!("origine en double : {origin}")));
+            }
+            origins.push(origin);
+        }
+        let spki_sha256 = if web.spki_sha256.is_empty() {
+            None
+        } else {
+            Some(
+                web.spki_sha256
+                    .iter()
+                    .map(|p| {
+                        sha256_of_hex(p).ok_or_else(|| {
+                            invalid("empreinte SPKI : SHA-256 en hexadécimal minuscule attendu")
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            )
+        };
+        ostena_webproxy::rights::check_prefixes(&web.paths).map_err(|e| invalid(e.0))?;
+        match &web.auth {
+            WebAuth::None {} | WebAuth::Basic {} => {}
+            WebAuth::Header { name, .. } => {
+                ostena_webproxy::auth::check_header_name(name)
+                    .map_err(|e| invalid(format!("authentification web : {e}")))?;
+            }
+            WebAuth::Form {
+                path,
+                username_field,
+                password_field,
+            } => {
+                ostena_webproxy::auth::check_form(path, username_field, password_field)
+                    .map_err(|e| invalid(format!("authentification web : {e}")))?;
+            }
+        }
+        Ok(Self {
+            origins,
+            spki_sha256,
+            mode: web.mode,
+            tls12: web.tls12,
+            paths: web.paths.clone(),
+            auth: web.auth.clone(),
+        })
+    }
+
+    /// The settings as the API shows them.
+    pub fn view(&self) -> ResourceWeb {
+        ResourceWeb {
+            origins: self.origins.clone(),
+            spki_sha256: self
+                .spki_sha256
+                .iter()
+                .flatten()
+                .map(|p| hex_of(p))
+                .collect(),
+            mode: self.mode,
+            tls12: self.tls12,
+            paths: self.paths.clone(),
+            auth: self.auth.clone(),
+        }
+    }
+
+    /// The settings as stored; `None` for a resource that is not a web
+    /// application, or columns the constraints would refuse.
+    pub(crate) fn stored(
+        origins: Option<Vec<String>>,
+        spki_sha256: Option<Vec<Vec<u8>>>,
+        mode: Option<&str>,
+        tls12: bool,
+        paths: Vec<String>,
+        (auth, auth_params): (&str, &[String]),
+    ) -> Option<Self> {
+        let origins = origins?;
+        let auth = WebAuth::stored(auth, auth_params)?;
+        let mode = WebMode::parse(mode?)?;
+        let spki_sha256 = match spki_sha256 {
+            None => None,
+            Some(pins) => Some(
+                pins.iter()
+                    .map(|p| <[u8; 32]>::try_from(p.as_slice()).ok())
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+        };
+        Some(Self {
+            origins,
+            spki_sha256,
+            mode,
+            tls12,
+            paths,
+            auth,
         })
     }
 }
@@ -711,6 +978,10 @@ pub struct NewTarget<'a> {
     pub ssh_host_key: Option<&'a VerifyingKey>,
     /// The RDP settings of the target.
     pub rdp: Option<&'a RdpSettings>,
+    /// The settings of a web application (ADR-0030).
+    pub web: Option<&'a WebSettings>,
+    /// The VNC settings of the target (ADR-0029).
+    pub vnc: Option<&'a VncSettings>,
 }
 
 /// Adds a resource reached through the agents of the group `group`, with
@@ -739,9 +1010,52 @@ pub async fn add_resource(
             group,
             ssh_host_key: Some(ssh_host_key),
             rdp: None,
+            web: None,
+            vnc: None,
         },
     )
     .await
+}
+
+/// Adds the RDP, web and VNC settings of a resource to `event`
+/// (`resource.created`).
+fn settings_fields(
+    mut event: Event,
+    rdp: Option<&RdpSettings>,
+    web: Option<&WebSettings>,
+    vnc: Option<&VncSettings>,
+) -> Event {
+    if let Some(rdp) = rdp {
+        event = event
+            .u64(field::RDP_PORT, u64::from(rdp.port))
+            .text(field::RDP_MODE, rdp.mode.as_str());
+        if let Some(name) = &rdp.target_name {
+            event = event.text(field::RDP_TARGET_NAME, truncate(name));
+        }
+        if let Some(fp) = rdp.certificate_sha256 {
+            event = event.bytes(field::CERTIFICATE_SHA256, fp);
+        }
+    }
+    if let Some(web) = web {
+        event = event
+            .text(field::WEB_ORIGINS, truncate(&web.origins.join(" ")))
+            .text(field::WEB_MODE, web.mode.as_str())
+            .text(
+                field::WEB_TRUST,
+                if web.spki_sha256.is_some() {
+                    "spki_pin"
+                } else {
+                    "pki"
+                },
+            )
+            .text(field::WEB_PATHS, truncate(&web.paths.join(" ")))
+            .u64(field::WEB_TLS12, u64::from(web.tls12))
+            .text(field::WEB_AUTH, web.auth.kind());
+    }
+    if let Some(vnc) = vnc {
+        event = vnc.fields(event);
+    }
+    event
 }
 
 /// Adds `target`, made by `by`: with its SSH host key, its RDP settings
@@ -763,6 +1077,8 @@ pub async fn add_resource_by(
         group,
         ssh_host_key,
         rdp,
+        web,
+        vnc,
     } = *target;
     if !is_resource_name(name) {
         return Err(invalid(
@@ -770,22 +1086,30 @@ pub async fn add_resource_by(
         ));
     }
     ostena_scope::parse_host(host).map_err(|e| invalid(format!("hôte : {e}")))?;
-    if port == 0 || rdp.is_some_and(|r| r.port == 0) {
+    if port == 0 || rdp.is_some_and(|r| r.port == 0) || vnc.is_some_and(|v| v.port == 0) {
         return Err(invalid("port nul"));
     }
-    if ssh_host_key.is_none() && rdp.is_none() {
+    if ssh_host_key.is_none() && rdp.is_none() && web.is_none() && vnc.is_none() {
         return Err(invalid(
-            "une ressource a une clé d'hôte SSH, des réglages RDP, ou les deux",
+            "une ressource a une clé d'hôte SSH, des réglages RDP, VNC ou d'application web",
         ));
     }
     let id = new_id()?;
     let mut tx = pool.begin().await?;
     let actor = by.actor(&mut tx).await?;
     let group_id = group_id(&mut tx, group).await?;
+    let pins: Option<Vec<Vec<u8>>> = web
+        .and_then(|w| w.spki_sha256.as_ref())
+        .map(|pins| pins.iter().map(|p| p.to_vec()).collect());
     sqlx::query!(
         "INSERT INTO resource (id, name, host, port, ssh_host_p256_public, gateway_group,
-                               rdp_port, rdp_target_name, rdp_certificate_sha256, rdp_mode)
-         VALUES ($1::text::uuid, $2, $3, $4, $5, $6::text::uuid, $7, $8, $9, $10)",
+                               rdp_port, rdp_target_name, rdp_certificate_sha256, rdp_mode,
+                               web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
+                               vnc_port, vnc_security, vnc_target_name,
+                               vnc_certificate_sha256, vnc_legacy, vnc_credentials,
+                               web_auth, web_auth_params)
+         VALUES ($1::text::uuid, $2, $3, $4, $5, $6::text::uuid, $7, $8, $9, $10,
+                 $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)",
         id.to_string(),
         name,
         host,
@@ -796,6 +1120,19 @@ pub async fn add_resource_by(
         rdp.and_then(|r| r.target_name.as_deref()),
         rdp.and_then(|r| r.certificate_sha256).map(|c| c.to_vec()),
         rdp.map(|r| r.mode.as_str()),
+        web.map(|w| w.origins.as_slice()),
+        pins.as_deref(),
+        web.map(|w| w.mode.as_str()),
+        web.is_some_and(|w| w.tls12),
+        &web.map(|w| w.paths.clone()).unwrap_or_default(),
+        vnc.map(|v| i32::from(v.port)),
+        vnc.map(|v| v.security.as_str()),
+        vnc.and_then(|v| v.target_name.as_deref()),
+        vnc.and_then(|v| v.certificate_sha256).map(|c| c.to_vec()),
+        &vnc.map(VncSettings::legacy_names).unwrap_or_default(),
+        vnc.map(|v| v.credentials.as_str()),
+        web.map_or("none", |w| w.auth.kind()),
+        &web.map(|w| w.auth.params()).unwrap_or_default(),
     )
     .execute(&mut *tx)
     .await
@@ -807,20 +1144,70 @@ pub async fn add_resource_by(
         .text(field::HOST, truncate(host))
         .u64(field::PORT, u64::from(port))
         .uuid(field::GROUP_ID, group_id.to_bytes());
-    if let Some(rdp) = rdp {
-        event = event
-            .u64(field::RDP_PORT, u64::from(rdp.port))
-            .text(field::RDP_MODE, rdp.mode.as_str());
-        if let Some(name) = &rdp.target_name {
-            event = event.text(field::RDP_TARGET_NAME, truncate(name));
-        }
-        if let Some(fp) = rdp.certificate_sha256 {
-            event = event.bytes(field::CERTIFICATE_SHA256, fp);
-        }
-    }
+    event = settings_fields(event, rdp, web, vnc);
     commit_granting(tx, event).await?;
-    tracing::info!(event = "resource.created", resource = %id, name, rdp = rdp.is_some());
+    tracing::info!(
+        event = "resource.created",
+        resource = %id,
+        name,
+        rdp = rdp.is_some(),
+        vnc = vnc.is_some(),
+        web = web.is_some(),
+        web_tls12 = web.is_some_and(|w| w.tls12)
+    );
     Ok(id)
+}
+
+/// Sets the display name of the resource `resource` (`None` clears it):
+/// what the portal shows in place of its name, never what the core decides
+/// on. Returns whether it changed.
+///
+/// # Errors
+///
+/// [`CoreError::Invalid`] for an invalid name, [`CoreError::NotFound`] for
+/// an unknown resource, [`CoreError::AuditWrite`].
+pub async fn set_resource_display_name_by(
+    pool: &PgPool,
+    by: Admin,
+    resource: &str,
+    display_name: Option<&str>,
+) -> Result<bool, CoreError> {
+    if display_name.is_some_and(|n| !is_display_name(n)) {
+        return Err(invalid(format!(
+            "nom affiché : 1 à {MAX_DISPLAY_NAME} caractères visibles, sans espace au bord"
+        )));
+    }
+    let mut tx = pool.begin().await?;
+    let actor = by.actor(&mut tx).await?;
+    let Some(row) = sqlx::query!(
+        r#"SELECT id::text AS "id!", display_name FROM resource
+           WHERE name = $1 AND disabled_at IS NULL FOR UPDATE"#,
+        resource
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Err(CoreError::NotFound(format!("ressource {resource}")));
+    };
+    if row.display_name.as_deref() == display_name {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    sqlx::query!(
+        "UPDATE resource SET display_name = $2 WHERE id = $1::text::uuid",
+        row.id,
+        display_name,
+    )
+    .execute(&mut *tx)
+    .await?;
+    let event = by
+        .event(EventKind::ResourceDisplayNameSet, actor)
+        .uuid(field::RESOURCE_ID, uuid(&row.id)?.to_bytes())
+        .text(field::RESOURCE, resource)
+        .text(field::DISPLAY_NAME, truncate(display_name.unwrap_or("-")));
+    commit_granting(tx, event).await?;
+    tracing::info!(event = "resource.display_name_set", resource);
+    Ok(true)
 }
 
 /// Adds the account `account` to the resource `resource`.
@@ -888,6 +1275,10 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
         r#"SELECT r.id::text AS "id!", r.name, r.host, r.port, g.name AS "group!",
                   r.ssh_host_p256_public IS NOT NULL AS "pinned!",
                   r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,
+                  r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,
+                  r.web_auth, r.web_auth_params,
+                  r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,
+                  r.vnc_legacy, r.vnc_credentials, r.display_name,
                   coalesce(array_agg(a.name ORDER BY a.name)
                            FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),
                            '{}') AS "accounts!"
@@ -916,7 +1307,26 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                     }),
                     _ => None,
                 },
+                web: WebSettings::stored(
+                    r.web_origins,
+                    r.web_spki_sha256,
+                    r.web_mode.as_deref(),
+                    r.web_tls12,
+                    r.web_paths,
+                    (&r.web_auth, &r.web_auth_params),
+                )
+                .map(|w| w.view()),
+                vnc: VncSettings::stored(
+                    r.vnc_port,
+                    r.vnc_security.as_deref(),
+                    r.vnc_target_name,
+                    r.vnc_certificate_sha256,
+                    &r.vnc_legacy,
+                    r.vnc_credentials.as_deref(),
+                )
+                .map(|v| v.view()),
                 accounts: r.accounts,
+                display_name: r.display_name,
             })
         })
         .collect()
@@ -1128,6 +1538,48 @@ mod tests {
         assert!(is_account("DOMAIN\\admin user"));
         for bad in ["", " root", "root ", "ro\not", &"a".repeat(257)] {
             assert!(!is_account(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn web_authentication_is_checked_and_stored() {
+        let web = |auth: WebAuth| ResourceWeb {
+            origins: vec!["https://10.20.0.7".into()],
+            spki_sha256: vec![],
+            mode: WebMode::Proxy,
+            tls12: false,
+            paths: vec![],
+            auth,
+        };
+        let form = WebAuth::Form {
+            path: "/login".into(),
+            username_field: "user".into(),
+            password_field: "pass".into(),
+        };
+        let settings = WebSettings::of(&web(form.clone())).unwrap();
+        let (kind, params) = (settings.auth.kind(), settings.auth.params());
+        assert_eq!(WebAuth::stored(kind, &params), Some(form));
+        for bad in [
+            WebAuth::Header {
+                name: "Cookie".into(),
+                prefix: String::new(),
+            },
+            WebAuth::Header {
+                name: "X-Forwarded-User".into(),
+                prefix: String::new(),
+            },
+            WebAuth::Form {
+                path: "//evil/login".into(),
+                username_field: "user".into(),
+                password_field: "pass".into(),
+            },
+            WebAuth::Form {
+                path: "/login".into(),
+                username_field: "same".into(),
+                password_field: "same".into(),
+            },
+        ] {
+            assert!(WebSettings::of(&web(bad.clone())).is_err(), "{bad:?}");
         }
     }
 

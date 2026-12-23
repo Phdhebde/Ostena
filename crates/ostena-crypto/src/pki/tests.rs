@@ -115,12 +115,31 @@ fn inverted_or_out_of_range_validity_is_refused() {
 #[test]
 fn invalid_server_names_are_refused() {
     let pki = TestPki::new("t").unwrap();
-    for names in [&["not a name"][..], &[][..]] {
+    for names in [
+        &["not a name"][..],
+        &[][..],
+        &["*.test"][..],
+        &["*"][..],
+        &["a.*.test"][..],
+        &["*.*.test"][..],
+        &["**.apps.test"][..],
+    ] {
         assert!(matches!(
             pki.root.sign_server(&key(), names, validity()),
             Err(PkiError::Name(_))
         ));
     }
+}
+
+#[test]
+fn a_wildcard_names_one_label_of_the_web_applications() {
+    let pki = TestPki::new("t").unwrap();
+    let cert = pki
+        .root
+        .sign_server(&key(), &["core.test", "*.apps.test"], validity())
+        .unwrap();
+    let needle = b"*.apps.test";
+    assert!(cert.windows(needle.len()).any(|w| w == needle));
 }
 
 #[test]
@@ -272,4 +291,52 @@ fn self_signed_signing_certificate_carries_the_key() {
     assert!(!contains(&cert, &[0x55, 0x1d, 0x13]));
     let rsa_like = SecretBytes::from(vec![0u8; 16]);
     assert!(self_signed_signing(&rsa_like, "x", validity()).is_err());
+}
+
+#[test]
+fn the_listener_authority_issues_dns_server_certificates_only() {
+    let pki = TestPki::new("t").unwrap();
+    let (signing, pkcs8) = p256::SigningKey::generate().unwrap();
+    let ca = pki
+        .root
+        .sign_listener(
+            &signing.verifying_key(),
+            "t listeners",
+            &["corp.example".to_owned()],
+            validity(),
+        )
+        .unwrap();
+    // The permitted subtree is in the authority certificate.
+    assert!(contains(&ca, b"corp.example"));
+    let authority = ListenerAuthority::from_certificate(&pkcs8, ca.clone()).unwrap();
+    assert!(
+        authority
+            .certificate_pem()
+            .starts_with("-----BEGIN CERTIFICATE-----")
+    );
+    let listener = key();
+    let cert = authority
+        .issue_listener(&listener, &["gw01.corp.example"], validity())
+        .unwrap();
+    assert!(contains(&cert, b"gw01.corp.example"));
+    assert!(contains(&cert, &listener.to_bytes()));
+    // No IP address, no empty list, no invalid domain at the ceremony.
+    assert!(
+        authority
+            .issue_listener(&listener, &["10.0.0.1"], validity())
+            .is_err()
+    );
+    assert!(
+        authority
+            .issue_listener(&listener, &[], validity())
+            .is_err()
+    );
+    assert!(
+        pki.root
+            .sign_listener(&key(), "x", &["bad domain".to_owned()], validity())
+            .is_err()
+    );
+    // Another key than the certified one is refused.
+    let (_, other) = p256::SigningKey::generate().unwrap();
+    assert!(ListenerAuthority::from_certificate(&other, ca).is_err());
 }

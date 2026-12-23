@@ -7,6 +7,9 @@
 //!   graphics frames exist from it on. The capabilities of the `HelloAck`
 //!   stay reserved (0): the browser knows what it decodes, the agent
 //!   advertises nothing else to the target.
+//! - **Keyboard layout** (frame version 3): the browser gives it right
+//!   after the `HelloAck`, before the agent joins the target
+//!   ([`Bridge::keyboard_layout`]). A browser of version 2 gives none.
 //! - **Towards the browser**: each validated EGFX message in
 //!   `GraphicsPdu` frames (kind `Egfx`, fragments of 16 KiB), in the
 //!   display class; `Pong` to each `Ping`.
@@ -42,6 +45,7 @@ use tokio::sync::mpsc;
 use crate::cliprdr::{ClipboardPolicy, Direction as ClipDirection};
 use crate::error::RdpError;
 use crate::input::InputEncoder;
+use crate::keyboard::KeyboardLayout;
 use crate::pipeline::Relayed;
 
 /// The frame version the graphics need.
@@ -331,6 +335,46 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
         .await?;
         self.sender.set_version(version);
         Ok(Negotiated { version, decoder })
+    }
+
+    /// The keyboard layout of the user, once `negotiated`: the first frame
+    /// of a browser of version 3, a value out of the list being replaced by
+    /// none; [`KeyboardLayout::UNSPECIFIED`] at once for version 2.
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::Protocol`] for another frame, [`RdpError::Unreachable`]
+    /// when the browser left, [`RdpError::Timeout`] past
+    /// [`HELLO_TIMEOUT`].
+    pub async fn keyboard_layout(
+        &mut self,
+        negotiated: &Negotiated,
+    ) -> Result<KeyboardLayout, RdpError> {
+        if negotiated.version < FrameType::KeyboardLayout.since() {
+            return Ok(KeyboardLayout::UNSPECIFIED);
+        }
+        let left = || RdpError::Unreachable("flux navigateur fermé".into());
+        let len = tokio::time::timeout(HELLO_TIMEOUT, self.next_frame_len())
+            .await
+            .map_err(|_| RdpError::Timeout)??
+            .ok_or_else(left)?;
+        let layout = match decode_stream(&self.buf[..len], Direction::ToGateway) {
+            Ok(Decoded::Frame(frame, _)) => {
+                self.receiver.accept(&frame).map_err(|e| frame_error(&e))?;
+                match frame.payload {
+                    Payload::KeyboardLayout { layout } => KeyboardLayout::from_portal(layout),
+                    Payload::Close { .. } => return Err(left()),
+                    _ => {
+                        return Err(RdpError::Protocol(
+                            "flux navigateur : disposition du clavier attendue".into(),
+                        ));
+                    }
+                }
+            }
+            _ => return Err(RdpError::Protocol("flux navigateur : trame".into())),
+        };
+        self.buf.drain(..len);
+        Ok(layout)
     }
 
     /// Writes one EGFX message as graphics frames.

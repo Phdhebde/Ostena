@@ -4,10 +4,13 @@
 //! administration of the inventory (role `admin`).
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use hyper::StatusCode;
+use hyper::body::Bytes;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::portal::{
     AccessSessionItem, AccessSessionList, AccountGroupItem, AccountRef, Catalog, CatalogAccess,
@@ -17,6 +20,7 @@ use ostena_common::api::portal::{
 use ostena_common::api::web::{Channel, Role, WireError};
 use ostena_policy::{CatalogEntry, Protocol as PolicyProtocol};
 use ostena_tunnel::Uuid;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::{PgWebBackend, broken, u64_of};
 use crate::access;
@@ -26,7 +30,7 @@ use crate::error::CoreError;
 use crate::inventory::{self, Admin};
 use crate::policy;
 use crate::store::{i64_of, unix_now, uuid};
-use crate::transcripts::{Format, Served, Transcripts};
+use crate::transcripts::{Cursor, Format, Transcripts, WindowRead};
 use crate::web::session::{InventoryChange, RecordingFile, SessionRecord};
 use crate::web::{WebCode, WebError, recording_unknown};
 
@@ -40,6 +44,10 @@ const fn protocol_of(p: PolicyProtocol) -> Protocol {
 }
 
 /// One account of the catalogue, as the inventory names it.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one independent flag per protocol the browser serves"
+)]
 struct Named {
     resource: String,
     account: String,
@@ -47,6 +55,11 @@ struct Named {
     pinned: bool,
     /// The resource has RDP settings: the desktop can open (ADR-0019).
     rdp: bool,
+    /// The resource is a web application of the isolated proxy (ADR-0030).
+    web: bool,
+    /// The resource has VNC settings: the desktop can open (ADR-0029).
+    vnc: bool,
+    display_name: Option<String>,
 }
 
 impl PgWebBackend {
@@ -95,15 +108,18 @@ impl PgWebBackend {
                         CatalogAccess {
                             protocol,
                             // The browser serves the SSH terminal of a
-                            // pinned target and the RDP desktop of a target
-                            // with RDP settings (ADR-0019).
+                            // pinned target, the RDP desktop of a target
+                            // with RDP settings (ADR-0019) and the VNC one
+                            // of a target with VNC settings (ADR-0029).
                             browser: match protocol {
                                 Protocol::Ssh => n.pinned,
                                 Protocol::Rdp => n.rdp,
-                                Protocol::Vnc | Protocol::Web => false,
+                                Protocol::Web => n.web,
+                                Protocol::Vnc => n.vnc,
                             },
                             max_session_secs: e.max_session_secs,
                             valid_until: e.valid_until,
+                            window_closed: e.window_closed,
                         }
                     })
                     .collect();
@@ -111,6 +127,7 @@ impl PgWebBackend {
                     resource: n.resource,
                     account: n.account,
                     accesses,
+                    display_name: n.display_name,
                 })
             })
             .collect();
@@ -135,12 +152,15 @@ impl PgWebBackend {
         let rows = sqlx::query!(
             r#"SELECT a.id::text AS "id!", a.name AS account, r.name AS resource,
                       r.ssh_host_p256_public IS NOT NULL AS "pinned!",
-                      r.rdp_port IS NOT NULL AS "rdp!"
+                      r.rdp_port IS NOT NULL AS "rdp!",
+                      coalesce(r.web_mode = 'proxy', false) AS "web!",
+                      r.vnc_port IS NOT NULL AS "vnc!", r.display_name
                FROM target_account a JOIN resource r ON r.id = a.resource_id
                WHERE a.id = ANY($1::text[]::uuid[])
                  AND a.disabled_at IS NULL AND r.disabled_at IS NULL
                  AND ($2::text IS NULL
-                      OR strpos(lower(a.name || '@' || r.name), lower($2)) > 0)
+                      OR strpos(lower(a.name || '@' || r.name), lower($2)) > 0
+                      OR strpos(lower(r.display_name), lower($2)) > 0)
                ORDER BY r.name, a.name
                LIMIT $3"#,
             ids,
@@ -158,6 +178,9 @@ impl PgWebBackend {
                         account: r.account,
                         pinned: r.pinned,
                         rdp: r.rdp,
+                        web: r.web,
+                        vnc: r.vnc,
+                        display_name: r.display_name,
                     },
                 ))
             })
@@ -170,9 +193,10 @@ impl PgWebBackend {
         session: &SessionRecord,
     ) -> Result<AccessSessionList, ApiError> {
         let rows = sqlx::query!(
-            r#"SELECT s.id::text AS "id!", r.name AS resource, g.account, g.protocol,
+            r#"SELECT s.id::text AS "id!", r.name AS resource, r.display_name,
+                      g.account, g.protocol,
                       g.channel, s.opened_at, s.closed_at, s.close_reason,
-                      t.state AS "recording?"
+                      CASE WHEN t.purged_at IS NULL THEN t.state END AS "recording?"
                FROM access_session s
                JOIN access_grant g ON g.jti = s.jti
                JOIN login_session l ON l.id = g.login_session_id
@@ -190,50 +214,118 @@ impl PgWebBackend {
         let sessions = rows
             .into_iter()
             .map(|r| {
-                let opened_at = u64_of(r.opened_at);
-                let closed_at = r.closed_at.map(|c| u64_of(c).max(opened_at));
-                Ok(AccessSessionItem {
-                    id: uuid(&r.id)?.to_string(),
+                SessionRow {
+                    id: r.id,
                     resource: r.resource,
+                    display_name: r.display_name,
                     account: r.account,
-                    protocol: Protocol::parse(&r.protocol).unwrap_or(Protocol::Ssh),
-                    channel: if r.channel == "web" {
-                        SessionChannel::Web
-                    } else {
-                        SessionChannel::Cli
-                    },
-                    opened_at,
-                    closed_at,
-                    end: closed_at.map(|_| {
-                        r.close_reason
-                            .as_deref()
-                            .map_or(SessionEnd::Other, SessionEnd::of_reason)
-                    }),
-                    recording: r.recording.as_deref().and_then(Recording::parse),
-                })
+                    protocol: r.protocol,
+                    channel: r.channel,
+                    opened_at: r.opened_at,
+                    closed_at: r.closed_at,
+                    close_reason: r.close_reason,
+                    recording: r.recording,
+                    user: None,
+                }
+                .item()
             })
             .collect::<Result<Vec<_>, CoreError>>()
             .map_err(|e| broken(&e))?;
         Ok(AccessSessionList { sessions })
     }
 
-    /// `GET /api/v1/access-sessions/{id}/recording` (ADR-0023, § 7).
+    /// `GET /api/v1/audit/access-sessions` (role `audit`, plan M3, R8):
+    /// the sessions of every user, most recent first, filtered by user
+    /// name or `account@resource` (case ignored), each with its user.
+    pub(super) async fn audit_sessions_of(
+        &self,
+        session: &SessionRecord,
+        filter: Option<String>,
+    ) -> Result<AccessSessionList, WebError> {
+        let rows = sqlx::query!(
+            r#"SELECT s.id::text AS "id!", r.name AS resource, r.display_name,
+                      g.account, g.protocol,
+                      g.channel, s.opened_at, s.closed_at, s.close_reason,
+                      CASE WHEN t.purged_at IS NULL THEN t.state END AS "recording?",
+                      u.name AS "user!"
+               FROM access_session s
+               JOIN access_grant g ON g.jti = s.jti
+               JOIN login_session l ON l.id = g.login_session_id
+               JOIN app_user u ON u.id = l.user_id
+               JOIN resource r ON r.id = g.resource_id
+               LEFT JOIN session_transcript t ON t.session_id = s.id
+               WHERE $1::text IS NULL
+                  OR strpos(lower(u.name), lower($1)) > 0
+                  OR strpos(lower(g.account || '@' || r.name), lower($1)) > 0
+                  OR strpos(lower(r.display_name), lower($1)) > 0
+               ORDER BY s.opened_at DESC, s.id
+               LIMIT $2"#,
+            filter,
+            i64_of(MAX_ACCESS_SESSIONS as u64),
+        )
+        .fetch_all(self.auth.pool())
+        .await
+        .map_err(|e| broken(&e.into()))?;
+        let sessions = rows
+            .into_iter()
+            .map(|r| {
+                SessionRow {
+                    id: r.id,
+                    resource: r.resource,
+                    display_name: r.display_name,
+                    account: r.account,
+                    protocol: r.protocol,
+                    channel: r.channel,
+                    opened_at: r.opened_at,
+                    closed_at: r.closed_at,
+                    close_reason: r.close_reason,
+                    recording: r.recording,
+                    user: Some(r.user),
+                }
+                .item()
+            })
+            .collect::<Result<Vec<_>, CoreError>>()
+            .map_err(|e| broken(&e))?;
+        tracing::info!(
+            event = "audit.sessions_listed",
+            login_session = %session.login_session,
+            count = sessions.len(),
+        );
+        Ok(AccessSessionList { sessions })
+    }
+
+    /// `GET /api/v1/access-sessions/{id}/recording` (ADR-0023, § 7). The
+    /// session of another user, for the audit role, needs a reason, written
+    /// in `recording.viewed` (plan M3, R8); the user's own needs none.
+    ///
+    /// With `from`, one window of [`WINDOW`] bytes (to the end of its last
+    /// chunk) and the position of the next (plan M3, PR 14b): the replay of
+    /// a recording of any size in bounded memory. Without `from`, the whole
+    /// file if it holds in one window. The windows read or being sent at
+    /// the same time are bounded ([`ReadSlots`], PT-M3-03). A replay by windows opens at `from = 0.0`, or when its
+    /// opening is no longer known: the seal is then checked and
+    /// `recording.viewed` written; the next windows of the same login
+    /// session need neither.
     pub(super) async fn recording_of(
         &self,
         session: &SessionRecord,
         id: Uuid,
+        reason: Option<String>,
+        from: Option<Cursor>,
         peer: SocketAddr,
     ) -> Result<RecordingFile, WebError> {
         let Some(transcripts) = self.transcripts.clone() else {
             return Err(recording_unknown());
         };
         let row = sqlx::query!(
-            r#"SELECT l.user_id::text AS "owner!", t.format, t.sha256, t.size
+            r#"SELECT l.user_id::text AS "owner!", t.format, t.sha256, t.size, t.state,
+                      t.wrapped_key, t.key_kid
                FROM session_transcript t
                JOIN access_session s ON s.id = t.session_id
                JOIN access_grant g ON g.jti = s.jti
                JOIN login_session l ON l.id = g.login_session_id
-               WHERE t.session_id = $1::text::uuid AND t.state IN ('sealed', 'incomplete')"#,
+               WHERE t.session_id = $1::text::uuid AND t.state IN ('sealed', 'incomplete')
+                 AND t.purged_at IS NULL"#,
             id.to_string(),
         )
         .fetch_optional(self.auth.pool())
@@ -248,6 +340,13 @@ impl PgWebBackend {
         if !owner && !session.roles.contains(&Role::Audit) {
             return Err(recording_unknown());
         }
+        // Checked once the role is: to anyone else, the session stays
+        // hidden.
+        let reason = if owner {
+            None
+        } else {
+            Some(reason.ok_or_else(|| WebError::from(WebCode::ReplayReason))?)
+        };
         let (Some(format), Some(sha256), Some(size)) = (
             Format::parse(&row.format),
             row.sha256.and_then(|d| <[u8; 32]>::try_from(d).ok()),
@@ -256,8 +355,69 @@ impl PgWebBackend {
             // An incomplete recording without its file.
             return Err(recording_unknown());
         };
-        let bytes = read_recording(transcripts, id, format, (sha256, size)).await?;
-        // Granting: nothing is served if the consultation is not recorded.
+        let key = match (row.wrapped_key, row.key_kid) {
+            (Some(wrapped), Some(kid)) => Some((wrapped, kid)),
+            _ => None,
+        };
+        let complete = row.state == "sealed";
+        let content_type = match format {
+            Format::Mkv => "video/x-matroska",
+            Format::Asciicast => "application/x-asciicast",
+            Format::WebJsonl => "application/jsonl",
+        };
+        if from.is_none() && size > WINDOW as u64 {
+            tracing::warn!(
+                event = "web.recording_too_large",
+                access_session = %id,
+                size,
+                max = WINDOW,
+                "enregistrement trop grand pour être servi entier : à lire par fenêtres"
+            );
+            return Err(WebCode::Recording.into());
+        }
+        let opening = (session.login_session, id);
+        // Held until the window is sent: what the core holds for the
+        // replays is bounded, whatever the pace of the clients.
+        let mut slot = self.reads.acquire(session.user).await?;
+        let known = from.is_some_and(|c| c != Cursor::START)
+            && self.openings.touch(opening, Instant::now());
+        if !known {
+            slot = check_seal(transcripts.clone(), id, format, (sha256, size), slot).await?;
+            self.viewed(session, id, format, size, reason.as_deref(), peer)
+                .await?;
+            if from.is_some() {
+                self.openings.open(opening, Instant::now());
+            }
+        }
+        let (bytes, next) = read_window(
+            transcripts,
+            id,
+            format,
+            (size, complete),
+            key,
+            from.unwrap_or(Cursor::START),
+            slot,
+        )
+        .await?;
+        Ok(RecordingFile {
+            content_type,
+            bytes,
+            next: next.map(|c| (c.offset, c.index)),
+            by_audit: !owner,
+        })
+    }
+
+    /// Writes `recording.viewed`, granting: nothing is served if the
+    /// consultation is not recorded.
+    async fn viewed(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        format: Format,
+        size: u64,
+        reason: Option<&str>,
+        peer: SocketAddr,
+    ) -> Result<(), WebError> {
         let mut event = Event::new(
             EventKind::RecordingViewed,
             Outcome::Success,
@@ -270,8 +430,10 @@ impl PgWebBackend {
         .u64(field::SIZE, size)
         .text(field::CHANNEL, Channel::Web.as_str())
         .text(field::CLIENT_ADDR, peer.to_string());
-        if !owner {
-            event = event.text(field::ROLE, Role::Audit.as_str());
+        if let Some(reason) = reason {
+            event = event
+                .text(field::ROLE, Role::Audit.as_str())
+                .text(field::REASON, reason);
         }
         let appended = async {
             let mut tx = self.auth.pool().begin().await?;
@@ -286,60 +448,174 @@ impl PgWebBackend {
             event = "recording.viewed",
             access_session = %id,
             login_session = %session.login_session,
-            by_audit = !owner,
+            by_audit = reason.is_some(),
         );
-        Ok(RecordingFile {
-            content_type: match format {
-                Format::Mkv => "video/x-matroska",
-                Format::Asciicast => "application/x-asciicast",
-            },
-            bytes,
-            by_audit: !owner,
-        })
+        Ok(())
     }
 }
 
-/// The sealed file of `id`, read off the runtime and checked against its
-/// seal (`WEB-E012` otherwise).
-async fn read_recording(
+/// Largest window of a replay by windows (plan M3, PR 14b): what the core
+/// holds for one request, and the browser for one step of its player.
+pub(super) const WINDOW: usize = 4 << 20;
+
+/// Replays by windows opened, by login session and access session: the
+/// next windows need neither the check of the seal nor a new
+/// `recording.viewed`. Bounded: past [`MAX_OPENINGS`], the oldest is
+/// forgotten, and its next window opens the replay again.
+#[derive(Debug, Default)]
+pub(crate) struct Openings(Mutex<HashMap<(Uuid, Uuid), Instant>>);
+
+/// Most replays by windows remembered.
+const MAX_OPENINGS: usize = 1024;
+/// A replay paused longer than this opens again (seal checked, consultation
+/// recorded).
+const OPENING_IDLE: Duration = Duration::from_mins(30);
+
+impl Openings {
+    /// Records the opening of `key` at `now`.
+    pub(crate) fn open(&self, key: (Uuid, Uuid), now: Instant) {
+        let Ok(mut map) = self.0.lock() else {
+            return;
+        };
+        if map.len() >= MAX_OPENINGS {
+            map.retain(|_, at| now.saturating_duration_since(*at) < OPENING_IDLE);
+        }
+        if map.len() >= MAX_OPENINGS
+            && let Some(oldest) = map.iter().min_by_key(|(_, at)| **at).map(|(k, _)| *k)
+        {
+            map.remove(&oldest);
+        }
+        map.insert(key, now);
+    }
+
+    /// Whether `key` is open and recent; if so, it is renewed.
+    pub(crate) fn touch(&self, key: (Uuid, Uuid), now: Instant) -> bool {
+        let Ok(mut map) = self.0.lock() else {
+            return false;
+        };
+        match map.get_mut(&key) {
+            Some(at) if now.saturating_duration_since(*at) < OPENING_IDLE => {
+                *at = now;
+                true
+            }
+            Some(_) => {
+                map.remove(&key);
+                false
+            }
+            None => false,
+        }
+    }
+}
+
+/// Windows of recordings held at the same time by the core, from the check
+/// of the seal to the last byte sent: 64 MiB with [`WINDOW`].
+const MAX_READS: usize = 16;
+/// Of which one user holds at most these: a client that reads slowly does
+/// not keep the others from their replays.
+const MAX_READS_PER_USER: usize = 4;
+/// Longest wait for a slot, then `503` `WEB-E014`.
+const READ_WAIT: Duration = Duration::from_secs(5);
+
+/// The bound of the reads of recordings (PT-M3-03): each slot goes with
+/// the read, off the runtime, then with the body of the response
+/// ([`HeldWindow`]).
+#[derive(Debug)]
+pub(crate) struct ReadSlots {
+    all: Arc<Semaphore>,
+    users: Mutex<HashMap<Uuid, Arc<Semaphore>>>,
+}
+
+/// One read of a recording, released when dropped.
+#[derive(Debug)]
+struct ReadSlot {
+    _user: OwnedSemaphorePermit,
+    _all: OwnedSemaphorePermit,
+}
+
+impl Default for ReadSlots {
+    fn default() -> Self {
+        Self {
+            all: Arc::new(Semaphore::new(MAX_READS)),
+            users: Mutex::default(),
+        }
+    }
+}
+
+impl ReadSlots {
+    /// The semaphore of `user`; those nobody holds nor waits for are
+    /// forgotten.
+    fn of(&self, user: Uuid) -> Option<Arc<Semaphore>> {
+        let mut users = self.users.lock().ok()?;
+        users.retain(|_, s| Arc::strong_count(s) > 1);
+        Some(
+            users
+                .entry(user)
+                .or_insert_with(|| Arc::new(Semaphore::new(MAX_READS_PER_USER)))
+                .clone(),
+        )
+    }
+
+    /// A slot for `user`, waited for at most [`READ_WAIT`] (`WEB-E014`).
+    async fn acquire(&self, user: Uuid) -> Result<ReadSlot, WebError> {
+        let busy = || WebError::from(WebCode::ReplayBusy);
+        let of_user = self.of(user).ok_or_else(busy)?;
+        let taken = tokio::time::timeout(READ_WAIT, async {
+            // The user's first: waiting for it holds nothing of the others.
+            let user = of_user.acquire_owned().await.ok()?;
+            let all = self.all.clone().acquire_owned().await.ok()?;
+            Some(ReadSlot {
+                _user: user,
+                _all: all,
+            })
+        })
+        .await;
+        if let Ok(Some(slot)) = taken {
+            return Ok(slot);
+        }
+        tracing::warn!(
+            event = "web.recording_busy",
+            code = WebCode::ReplayBusy.as_str(),
+            user = %user,
+            max = MAX_READS,
+            max_per_user = MAX_READS_PER_USER,
+            "trop de lectures d'enregistrements en cours"
+        );
+        Err(busy())
+    }
+}
+
+/// The bytes of a window with the slot of their read: the slot is released
+/// when the server drops the body, once sent or once the connection ends.
+struct HeldWindow {
+    plain: Vec<u8>,
+    _slot: ReadSlot,
+}
+
+impl AsRef<[u8]> for HeldWindow {
+    fn as_ref(&self) -> &[u8] {
+        &self.plain
+    }
+}
+
+/// Checks the stored file of `id` against its seal, off the runtime
+/// (`WEB-E012` otherwise). The slot goes with the read, which goes on when
+/// the client leaves, and comes back.
+async fn check_seal(
     transcripts: Arc<Transcripts>,
     id: Uuid,
     format: Format,
     seal: ([u8; 32], u64),
-) -> Result<Vec<u8>, WebError> {
-    let read = tokio::task::spawn_blocking(move || {
-        transcripts.read_sealed(id, format, seal, MAX_SERVED_RECORDING)
+    slot: ReadSlot,
+) -> Result<ReadSlot, WebError> {
+    let checked = tokio::task::spawn_blocking(move || {
+        let matches = transcripts.matches_seal(id, format, seal);
+        (matches, slot)
     })
     .await;
-    match read {
-        Ok(Ok(Served::Bytes(bytes))) => Ok(bytes),
-        Ok(Ok(Served::TooLarge(size))) => {
-            tracing::warn!(
-                event = "web.recording_too_large",
-                access_session = %id,
-                size,
-                max = MAX_SERVED_RECORDING,
-                "enregistrement trop grand pour le lecteur du portail"
-            );
-            Err(WebCode::Recording.into())
-        }
-        Ok(Ok(Served::Altered)) => {
-            tracing::error!(
-                event = "web.recording_altered",
-                code = WebCode::Recording.as_str(),
-                access_session = %id,
-                "enregistrement différent de son sceau : non servi (ostena audit verify)"
-            );
-            Err(WebCode::Recording.into())
-        }
-        Ok(Err(e)) => {
-            tracing::error!(
-                event = "web.recording_unreadable",
-                access_session = %id,
-                "enregistrement illisible : {e}"
-            );
-            Err(recording_unknown())
-        }
+    match checked {
+        Ok((Ok(true), slot)) => Ok(slot),
+        Ok((Ok(false), _)) => Err(altered(id)),
+        Ok((Err(e), _)) => Err(unreadable(id, &e)),
         Err(e) => {
             tracing::error!(event = "web.unavailable", "lecture interrompue : {e}");
             Err(recording_unknown())
@@ -347,13 +623,105 @@ async fn read_recording(
     }
 }
 
-/// Largest recording the player of the portal is served: read whole in
-/// the memory of the core (ADR-0023, § 7).
-pub(super) const MAX_SERVED_RECORDING: u64 = 256 << 20;
+/// One window of the sealed file of `id`, off the runtime, holding `slot`
+/// until it is sent.
+async fn read_window(
+    transcripts: Arc<Transcripts>,
+    id: Uuid,
+    format: Format,
+    sealed: (u64, bool),
+    key: Option<(Vec<u8>, String)>,
+    from: Cursor,
+    slot: ReadSlot,
+) -> Result<(Bytes, Option<Cursor>), WebError> {
+    let read = tokio::task::spawn_blocking(move || {
+        let key = key.as_ref().map(|(w, k)| (w.as_slice(), k.as_str()));
+        let read = transcripts.read_window(id, format, sealed, key, from, WINDOW);
+        (read, slot)
+    })
+    .await;
+    match read {
+        Ok((Ok(WindowRead::Bytes { plain, next }), slot)) => {
+            Ok((Bytes::from_owner(HeldWindow { plain, _slot: slot }), next))
+        }
+        Ok((Ok(WindowRead::Altered), _)) => Err(altered(id)),
+        Ok((Ok(WindowRead::BadCursor), _)) => Err(WebError::body(&WireError::Field(
+            "from",
+            "position non donnée par le core",
+        ))),
+        Ok((Err(e), _)) => Err(unreadable(id, &e)),
+        Err(e) => {
+            tracing::error!(event = "web.unavailable", "lecture interrompue : {e}");
+            Err(recording_unknown())
+        }
+    }
+}
+
+fn altered(id: Uuid) -> WebError {
+    tracing::error!(
+        event = "web.recording_altered",
+        code = WebCode::Recording.as_str(),
+        access_session = %id,
+        "enregistrement différent de son sceau : non servi (ostena audit verify)"
+    );
+    WebCode::Recording.into()
+}
+
+fn unreadable(id: Uuid, e: &crate::transcripts::Unreadable) -> WebError {
+    tracing::error!(
+        event = "web.recording_unreadable",
+        access_session = %id,
+        "enregistrement illisible : {e}"
+    );
+    recording_unknown()
+}
+
+/// A row of the sessions of the portal, from either list.
+struct SessionRow {
+    id: String,
+    resource: String,
+    display_name: Option<String>,
+    account: String,
+    protocol: String,
+    channel: String,
+    opened_at: i64,
+    closed_at: Option<i64>,
+    close_reason: Option<String>,
+    recording: Option<String>,
+    user: Option<String>,
+}
+
+impl SessionRow {
+    fn item(self) -> Result<AccessSessionItem, CoreError> {
+        let opened_at = u64_of(self.opened_at);
+        let closed_at = self.closed_at.map(|c| u64_of(c).max(opened_at));
+        Ok(AccessSessionItem {
+            id: uuid(&self.id)?.to_string(),
+            resource: self.resource,
+            account: self.account,
+            protocol: Protocol::parse(&self.protocol).unwrap_or(Protocol::Ssh),
+            channel: if self.channel == "web" {
+                SessionChannel::Web
+            } else {
+                SessionChannel::Cli
+            },
+            opened_at,
+            closed_at,
+            end: closed_at.map(|_| {
+                self.close_reason
+                    .as_deref()
+                    .map_or(SessionEnd::Other, SessionEnd::of_reason)
+            }),
+            recording: self.recording.as_deref().and_then(Recording::parse),
+            user: self.user,
+            display_name: self.display_name,
+        })
+    }
+}
 
 /// A refusal of a change of the inventory: the code of the core, never its
 /// message (the portal translates the code).
-fn inventory_refused(e: &CoreError) -> WebError {
+pub(super) fn inventory_refused(e: &CoreError) -> WebError {
     let status = match e {
         CoreError::Invalid(_) => StatusCode::CONFLICT,
         CoreError::NotFound(_) => StatusCode::NOT_FOUND,
@@ -396,7 +764,10 @@ impl PgWebBackend {
                     group: r.group,
                     host_key_pinned: r.host_key_pinned,
                     rdp: r.rdp,
+                    web: r.web,
+                    vnc: r.vnc,
                     accounts: r.accounts,
+                    display_name: r.display_name,
                 })
                 .collect(),
             account_groups: account_groups
@@ -449,6 +820,18 @@ impl PgWebBackend {
                     .map(inventory::RdpSettings::of)
                     .transpose()
                     .map_err(|_| bad("rdp"))?;
+                let web = r
+                    .web
+                    .as_ref()
+                    .map(inventory::WebSettings::of)
+                    .transpose()
+                    .map_err(|_| bad("web"))?;
+                let vnc = r
+                    .vnc
+                    .as_ref()
+                    .map(inventory::VncSettings::of)
+                    .transpose()
+                    .map_err(|_| bad("vnc"))?;
                 inventory::add_resource_by(
                     pool,
                     by,
@@ -459,11 +842,21 @@ impl PgWebBackend {
                         group: &r.group,
                         ssh_host_key: key.as_ref(),
                         rdp: rdp.as_ref(),
+                        web: web.as_ref(),
+                        vnc: vnc.as_ref(),
                     },
                 )
                 .await
                 .map(created)
             }
+            InventoryChange::DisplayName(d) => inventory::set_resource_display_name_by(
+                pool,
+                by,
+                &d.resource,
+                d.display_name.as_deref(),
+            )
+            .await
+            .map(|_| None),
             InventoryChange::Account(a) => {
                 inventory::add_account_by(pool, by, &a.resource, &a.account)
                     .await

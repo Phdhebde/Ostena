@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT external_id AS \"external_id!\" FROM app_user\n               WHERE source = $1 AND external_id IS NOT NULL\n                 AND (state = 'active' OR source_gone_at IS NULL)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "external_id!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "external_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "3901d84325d9ffd1afa6c8c4e09e536ed094b71132c8080340e2cb2cb4ef47e0"
+}

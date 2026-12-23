@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::login::{is_account, is_resource, is_uuid};
+use super::login::{is_account, is_resource, is_username, is_uuid};
 use super::web::WireError;
 
 /// Most entries of a catalogue: beyond, the core sets `truncated` and the
@@ -17,6 +17,12 @@ use super::web::WireError;
 pub const MAX_CATALOG_ITEMS: usize = 500;
 /// Longest filter of a catalogue, in characters.
 pub const MAX_CATALOG_FILTER: usize = 64;
+/// Shortest reason to replay the recording of another user's session,
+/// in characters, spaces at both ends not counted.
+pub const MIN_REPLAY_REASON: usize = 10;
+/// Longest reason to replay the recording of another user's session, in
+/// characters.
+pub const MAX_REPLAY_REASON: usize = 256;
 /// Largest response of a catalogue: [`MAX_CATALOG_ITEMS`] entries of names
 /// at their longest.
 pub const MAX_CATALOG_BODY: usize = 512 * 1024;
@@ -79,6 +85,11 @@ pub struct CatalogAccess {
     pub max_session_secs: u32,
     /// End of the authorisation, Unix seconds.
     pub valid_until: u64,
+    /// A rule allows it, out of its window now (`POL-E007`, ADR-0031):
+    /// `max_session_secs` is 0, nothing opens, and the user may ask for an
+    /// approval (`POST /api/v1/access-requests`). Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub window_closed: bool,
 }
 
 /// One account of a resource in the catalogue.
@@ -91,6 +102,9 @@ pub struct CatalogItem {
     pub account: String,
     /// Its protocols, in the order of [`Protocol::ALL`], never empty.
     pub accesses: Vec<CatalogAccess>,
+    /// The display name of the resource, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 /// Core → browser: `GET /api/v1/catalog`, the accounts the user may open
@@ -122,6 +136,7 @@ impl Catalog {
             if !is_resource(&item.resource) || !is_account(&item.account) {
                 return Err(WireError::Field("items", "ressource ou compte invalide"));
             }
+            check_display_name(item.display_name.as_deref())?;
             if item.accesses.is_empty()
                 || item
                     .accesses
@@ -136,9 +151,12 @@ impl Catalog {
             if item
                 .accesses
                 .iter()
-                .any(|a| a.max_session_secs == 0 || a.valid_until == 0)
+                .any(|a| (a.max_session_secs == 0) != a.window_closed || a.valid_until == 0)
             {
-                return Err(WireError::Field("accesses", "durée et échéance non nulles"));
+                return Err(WireError::Field(
+                    "accesses",
+                    "échéance non nulle ; durée nulle si et seulement si hors fenêtre",
+                ));
             }
         }
         Ok(catalog)
@@ -176,6 +194,113 @@ pub fn catalog_filter(query: Option<&str>) -> Result<Option<String>, WireError> 
         ));
     }
     Ok(Some(filter))
+}
+
+/// The reason of `GET /api/v1/access-sessions/{id}/recording?reason=…`,
+/// mandatory to replay the session of another user (plan M3, R8):
+/// trimmed, [`MIN_REPLAY_REASON`] to [`MAX_REPLAY_REASON`] characters, no
+/// control character. `None` for an absent or empty `reason`.
+///
+/// # Errors
+///
+/// [`WireError::Field`] for another parameter, a repeated `reason`, a bad
+/// percent-encoding or a reason out of bounds.
+pub fn replay_reason(query: Option<&str>) -> Result<Option<String>, WireError> {
+    let parsed = recording_query(query)?;
+    if parsed.from.is_some() {
+        return Err(WireError::Field(
+            "reason",
+            "seul le paramètre reason, une fois",
+        ));
+    }
+    Ok(parsed.reason)
+}
+
+/// The query of `GET /api/v1/access-sessions/{id}/recording`: the reason of
+/// the replay of another user's session ([`replay_reason`]), and the
+/// position of a window (`from=<offset>.<chunk>`, plan M3, PR 14b), each at
+/// most once.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RecordingQuery {
+    /// The reason, trimmed; `None` if absent or empty.
+    pub reason: Option<String>,
+    /// The position of the window asked for: offset in the stored file and
+    /// number of its chunk; `None` for the whole file.
+    pub from: Option<(u64, u64)>,
+}
+
+/// Parses the query of the recording route.
+///
+/// # Errors
+///
+/// [`WireError::Field`]: another parameter, a repeated one, a reason out
+/// of bounds, a malformed position.
+pub fn recording_query(query: Option<&str>) -> Result<RecordingQuery, WireError> {
+    let mut parsed = RecordingQuery::default();
+    let Some(query) = query.filter(|q| !q.is_empty()) else {
+        return Ok(parsed);
+    };
+    let mut reason_seen = false;
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        match name {
+            "reason" if !reason_seen => {
+                reason_seen = true;
+                let raw =
+                    percent_decode(value).ok_or(WireError::Field("reason", "encodage invalide"))?;
+                parsed.reason = checked_reason(&raw)?;
+            }
+            "from" if parsed.from.is_none() => {
+                parsed.from = Some(window_position(value).ok_or(WireError::Field(
+                    "from",
+                    "position <octet>.<morceau> attendue",
+                ))?);
+            }
+            "reason" | "from" => {
+                return Err(WireError::Field("reason", "chaque paramètre une fois"));
+            }
+            _ => {
+                return Err(WireError::Field(
+                    "reason",
+                    "seuls les paramètres reason et from",
+                ));
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+/// `<offset>.<chunk>`, decimal, without sign nor leading zero.
+fn window_position(value: &str) -> Option<(u64, u64)> {
+    let (offset, index) = value.split_once('.')?;
+    let number = |s: &str| -> Option<u64> {
+        if s.is_empty()
+            || s.len() > 20
+            || !s.bytes().all(|b| b.is_ascii_digit())
+            || (s.len() > 1 && s.starts_with('0'))
+        {
+            return None;
+        }
+        s.parse().ok()
+    };
+    Some((number(offset)?, number(index)?))
+}
+
+fn checked_reason(raw: &str) -> Result<Option<String>, WireError> {
+    let reason = raw.trim();
+    if reason.is_empty() {
+        return Ok(None);
+    }
+    let length = reason.chars().count();
+    if !(MIN_REPLAY_REASON..=MAX_REPLAY_REASON).contains(&length)
+        || reason.chars().any(char::is_control)
+    {
+        return Err(WireError::Field(
+            "reason",
+            "motif de 10 à 256 caractères, sans caractère de contrôle",
+        ));
+    }
+    Ok(Some(reason.to_owned()))
 }
 
 /// `application/x-www-form-urlencoded` value: `+` is a space, `%XX` a
@@ -292,6 +417,13 @@ pub struct AccessSessionItem {
     pub end: Option<SessionEnd>,
     /// Its recording, if there is one.
     pub recording: Option<Recording>,
+    /// The user of the session: only in the list of the audit role
+    /// (`GET /api/v1/audit/access-sessions`), absent from the user's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// The display name of the resource, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 /// Core → browser: `GET /api/v1/access-sessions`, the sessions of the
@@ -321,6 +453,10 @@ impl AccessSessionList {
             if !is_resource(&s.resource) || !is_account(&s.account) {
                 return Err(WireError::Field("resource", "ressource ou compte invalide"));
             }
+            if s.user.as_deref().is_some_and(|u| !is_username(u)) {
+                return Err(WireError::Field("user", "identifiant invalide"));
+            }
+            check_display_name(s.display_name.as_deref())?;
             if s.closed_at.is_some() != s.end.is_some()
                 || s.closed_at.is_some_and(|c| c < s.opened_at)
             {
@@ -351,6 +487,34 @@ pub fn is_group(s: &str) -> bool {
         && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
         && b.iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(c))
+}
+
+/// Longest display name of a resource, in characters.
+pub const MAX_DISPLAY_NAME: usize = 64;
+
+/// A display name of a resource: 1 to [`MAX_DISPLAY_NAME`] characters, no
+/// control character, no space at its ends, and none of the invisible
+/// characters that change the order or the look of a text (a name shown to
+/// choose a target must read as it is written).
+pub fn is_display_name(s: &str) -> bool {
+    let invisible = |c: char| {
+        matches!(c,
+            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    (1..=MAX_DISPLAY_NAME).contains(&s.chars().count())
+        && s.trim() == s
+        && !s.chars().any(|c| c.is_control() || invisible(c))
+}
+
+fn check_display_name(name: Option<&str>) -> Result<(), WireError> {
+    if name.is_some_and(|n| !is_display_name(n)) {
+        return Err(WireError::Field(
+            "display_name",
+            "1 à 64 caractères visibles, sans espace au bord",
+        ));
+    }
+    Ok(())
 }
 
 /// A host of a target, as the inventory stores it: 1 to 253 bytes, no
@@ -450,6 +614,455 @@ impl ResourceRdp {
     }
 }
 
+/// How a VNC target is secured (ADR-0029, section 3): decided by the
+/// inventory, never by the target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VncSecurity {
+    /// VeNCrypt with an X.509 subtype only, TLS 1.3, the certificate of the
+    /// target pinned or validated by the PKI of the agent; no fallback.
+    Vencrypt,
+    /// The legacy types declared in [`ResourceVnc::legacy`] only (an
+    /// accepted deviation, logged at every session).
+    Legacy,
+}
+
+impl VncSecurity {
+    /// The name stored, `vencrypt` or `legacy`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Vencrypt => "vencrypt",
+            Self::Legacy => "legacy",
+        }
+    }
+
+    /// The security of `name`.
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Vencrypt, Self::Legacy]
+            .into_iter()
+            .find(|m| m.as_str() == name)
+    }
+}
+
+/// A legacy security type declared for a VNC target (ADR-0029, sections 3
+/// and 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VncLegacy {
+    /// Apple Remote Desktop (an account).
+    Ard,
+    /// VNC Authentication, DES (a password).
+    VncAuth,
+    /// No authentication.
+    None,
+    /// VeNCrypt Plain without TLS, an account in clear (refused in
+    /// production by the driver of the agent).
+    Plain,
+}
+
+impl VncLegacy {
+    /// Every legacy type, in the order of preference of the driver.
+    pub const ALL: [Self; 4] = [Self::Ard, Self::VncAuth, Self::None, Self::Plain];
+
+    /// The name stored, e.g. `vnc_auth`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ard => "ard",
+            Self::VncAuth => "vnc_auth",
+            Self::None => "none",
+            Self::Plain => "plain",
+        }
+    }
+
+    /// The type of `name`.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.as_str() == name)
+    }
+}
+
+/// What the agent plays towards a VNC target: nothing, the password of
+/// the account (VNC Authentication, X509Vnc) or the account and its
+/// password (ARD, X509Plain, Plain). The secret stays on the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VncCredentials {
+    /// None, X509None.
+    None,
+    /// The password of the account only.
+    Password,
+    /// The account name and its password.
+    Account,
+}
+
+impl VncCredentials {
+    /// The name stored, e.g. `password`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Password => "password",
+            Self::Account => "account",
+        }
+    }
+
+    /// The credentials of `name`.
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::None, Self::Password, Self::Account]
+            .into_iter()
+            .find(|m| m.as_str() == name)
+    }
+}
+
+/// The VNC settings of a resource (ADR-0029): its port, how it is secured,
+/// its DNS name (checked in its certificate, sent as SNI), the pinned
+/// SHA-256 of its certificate (VeNCrypt; absent: PKI of the agent), the
+/// legacy types declared (legacy security only) and what the agent plays.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceVnc {
+    /// The VNC port, 1 to 65 535 (5900 usually).
+    pub port: u16,
+    /// VeNCrypt X.509 or the declared legacy types.
+    pub security: VncSecurity,
+    /// The DNS name of the target (VeNCrypt).
+    #[serde(default)]
+    pub target_name: Option<String>,
+    /// SHA-256 of the DER certificate of the target, lower-case hex
+    /// (VeNCrypt).
+    #[serde(default)]
+    pub certificate_sha256: Option<String>,
+    /// The legacy types declared, at least one with the legacy security,
+    /// none with VeNCrypt.
+    #[serde(default)]
+    pub legacy: Vec<VncLegacy>,
+    /// What the agent plays.
+    pub credentials: VncCredentials,
+}
+
+impl ResourceVnc {
+    /// Checks the fields: a legacy security declares at least one legacy
+    /// type and neither name nor pin; VeNCrypt declares none; every type
+    /// declared can be played with the credentials.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::Field`].
+    pub fn check(&self) -> Result<(), WireError> {
+        if self.port == 0 {
+            return Err(WireError::Field("vnc.port", "1 à 65535"));
+        }
+        if self.target_name.as_deref().is_some_and(|n| !is_dns_name(n)) {
+            return Err(WireError::Field("vnc.target_name", "nom DNS attendu"));
+        }
+        if self
+            .certificate_sha256
+            .as_deref()
+            .is_some_and(|f| !is_sha256_hex(f))
+        {
+            return Err(WireError::Field(
+                "vnc.certificate_sha256",
+                "SHA-256 en hexadécimal minuscule (64 caractères)",
+            ));
+        }
+        let mut sorted = self.legacy.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.len() != self.legacy.len() {
+            return Err(WireError::Field(
+                "vnc.legacy",
+                "type hérité déclaré deux fois",
+            ));
+        }
+        match self.security {
+            VncSecurity::Vencrypt if !self.legacy.is_empty() => Err(WireError::Field(
+                "vnc.legacy",
+                "aucun type hérité avec VeNCrypt (pas de repli)",
+            )),
+            VncSecurity::Vencrypt => Ok(()),
+            VncSecurity::Legacy if self.legacy.is_empty() => Err(WireError::Field(
+                "vnc.legacy",
+                "au moins un type hérité déclaré (ard, vnc_auth, none, plain)",
+            )),
+            VncSecurity::Legacy
+                if self.target_name.is_some() || self.certificate_sha256.is_some() =>
+            {
+                Err(WireError::Field(
+                    "vnc.certificate_sha256",
+                    "nom et empreinte réservés à VeNCrypt",
+                ))
+            }
+            VncSecurity::Legacy => {
+                let playable = |l: &VncLegacy| match l {
+                    VncLegacy::None => self.credentials == VncCredentials::None,
+                    VncLegacy::VncAuth => self.credentials == VncCredentials::Password,
+                    VncLegacy::Ard | VncLegacy::Plain => {
+                        self.credentials == VncCredentials::Account
+                    }
+                };
+                if self.legacy.iter().all(playable) {
+                    Ok(())
+                } else {
+                    Err(WireError::Field(
+                        "vnc.credentials",
+                        "none pour none, password pour vnc_auth, account pour ard et plain",
+                    ))
+                }
+            }
+        }
+    }
+}
+
+/// How a web application is served (ADR-0030, section 1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebMode {
+    /// Mode 1: the isolated proxy; the console runs in the browser of the
+    /// administrator, under an origin of its own.
+    #[default]
+    Proxy,
+    /// Mode 3: the isolated browser (v1); until it exists, an application
+    /// in this mode cannot be opened.
+    Isolated,
+}
+
+impl WebMode {
+    /// The name stored, `proxy` or `isolated`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Proxy => "proxy",
+            Self::Isolated => "isolated",
+        }
+    }
+
+    /// The mode of `name`.
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Proxy, Self::Isolated]
+            .into_iter()
+            .find(|m| m.as_str() == name)
+    }
+}
+
+/// How the agent authenticates to a web application on behalf of the user
+/// (ADR-0030, PR 7b2), with the account of the access and its secret, kept
+/// on the agent. The browser never sees the secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WebAuth {
+    /// No authentication played: the user logs in by hand, if at all.
+    None {},
+    /// `Authorization: Basic` (RFC 7617) on every request: the account and
+    /// its secret.
+    Basic {},
+    /// A header on every request: its name and `prefix` followed by the
+    /// secret (e.g. `Authorization` and `Bearer `).
+    Header {
+        /// The header name.
+        name: String,
+        /// Written before the secret, possibly empty.
+        #[serde(default)]
+        prefix: String,
+    },
+    /// A login form posted once at the start of the session
+    /// (`application/x-www-form-urlencoded`) to `path` of the entry
+    /// origin; the cookies it sets stay in the jar of the agent.
+    Form {
+        /// The path the form is posted to, starting with `/`.
+        path: String,
+        /// The field of the account name.
+        username_field: String,
+        /// The field of the secret.
+        password_field: String,
+    },
+}
+
+impl Default for WebAuth {
+    fn default() -> Self {
+        Self::None {}
+    }
+}
+
+/// Longest name of a header or of a form field of [`WebAuth`].
+pub const MAX_WEB_AUTH_NAME: usize = 64;
+
+impl WebAuth {
+    /// The name stored: `none`, `basic`, `header` or `form`.
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::None {} => "none",
+            Self::Basic {} => "basic",
+            Self::Header { .. } => "header",
+            Self::Form { .. } => "form",
+        }
+    }
+
+    /// The parameters stored with the kind, in order.
+    pub fn params(&self) -> Vec<String> {
+        match self {
+            Self::None {} | Self::Basic {} => Vec::new(),
+            Self::Header { name, prefix } => vec![name.clone(), prefix.clone()],
+            Self::Form {
+                path,
+                username_field,
+                password_field,
+            } => vec![path.clone(), username_field.clone(), password_field.clone()],
+        }
+    }
+
+    /// The authentication stored as `kind` and `params`.
+    pub fn stored(kind: &str, params: &[String]) -> Option<Self> {
+        match (kind, params) {
+            ("none", []) => Some(Self::None {}),
+            ("basic", []) => Some(Self::Basic {}),
+            ("header", [name, prefix]) => Some(Self::Header {
+                name: name.clone(),
+                prefix: prefix.clone(),
+            }),
+            ("form", [path, user, password]) => Some(Self::Form {
+                path: path.clone(),
+                username_field: user.clone(),
+                password_field: password.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Checks the shape of the fields; the core and the agent check the
+    /// header names and the paths again, strictly (`ostena-webproxy`).
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::Field`].
+    pub fn check(&self) -> Result<(), WireError> {
+        let name_ok = |n: &str, extra: &[u8]| {
+            !n.is_empty()
+                && n.len() <= MAX_WEB_AUTH_NAME
+                && n.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || extra.contains(&b))
+        };
+        match self {
+            Self::None {} | Self::Basic {} => Ok(()),
+            Self::Header { name, prefix } => {
+                if !name_ok(name, b"") {
+                    return Err(WireError::Field(
+                        "web.auth.name",
+                        "nom d'en-tête [A-Za-z0-9-], 1 à 64 octets",
+                    ));
+                }
+                if prefix.len() > MAX_WEB_AUTH_NAME
+                    || prefix.bytes().any(|b| !(b == b' ' || b.is_ascii_graphic()))
+                {
+                    return Err(WireError::Field(
+                        "web.auth.prefix",
+                        "64 caractères ASCII imprimables au plus",
+                    ));
+                }
+                Ok(())
+            }
+            Self::Form {
+                path,
+                username_field,
+                password_field,
+            } => {
+                if !path.starts_with('/')
+                    || path.len() > 256
+                    || path.bytes().any(|b| !b.is_ascii_graphic())
+                {
+                    return Err(WireError::Field(
+                        "web.auth.path",
+                        "chemin commençant par /, 256 octets au plus",
+                    ));
+                }
+                if !name_ok(username_field, b"_.[]")
+                    || !name_ok(password_field, b"_.[]")
+                    || username_field == password_field
+                {
+                    return Err(WireError::Field(
+                        "web.auth.fields",
+                        "deux champs distincts [A-Za-z0-9_.[]-], 1 à 64 octets",
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Most origins of a web application (ADR-0030, section 5).
+pub const MAX_WEB_ORIGINS: usize = 16;
+/// Most allowed paths of a web application.
+pub const MAX_WEB_PATHS: usize = 32;
+
+/// The settings of a web application (ADR-0030): its allowed origins
+/// (`https://host[:port]`, the first being the entry point), the pinned
+/// SHA-256 of the `SubjectPublicKeyInfo` of each (none: the agents
+/// validate by PKI), the mode, TLS 1.2 admitted for this application (an
+/// accepted deviation, logged at every session) and the allowed paths
+/// (none: every path).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceWeb {
+    /// 1 to 16 origins `https://host[:port]`, lower case.
+    pub origins: Vec<String>,
+    /// One SPKI pin per origin, lower-case hex, or none (PKI).
+    #[serde(default)]
+    pub spki_sha256: Vec<String>,
+    /// Proxy (default) or isolated browser.
+    #[serde(default)]
+    pub mode: WebMode,
+    /// TLS 1.2 admitted towards this application.
+    #[serde(default)]
+    pub tls12: bool,
+    /// Allowed path prefixes, each starting with `/`; none: every path.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// How the agent authenticates to the application (none by default).
+    #[serde(default)]
+    pub auth: WebAuth,
+}
+
+impl ResourceWeb {
+    /// Checks the fields; the core parses the origins and the paths again,
+    /// strictly.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::Field`].
+    pub fn check(&self) -> Result<(), WireError> {
+        if self.origins.is_empty()
+            || self.origins.len() > MAX_WEB_ORIGINS
+            || self.origins.iter().any(|o| {
+                !o.starts_with("https://")
+                    || o.len() > 270
+                    || o.bytes().any(|b| !b.is_ascii_graphic())
+            })
+        {
+            return Err(WireError::Field(
+                "web.origins",
+                "1 à 16 origines https://hôte[:port]",
+            ));
+        }
+        if !self.spki_sha256.is_empty()
+            && (self.spki_sha256.len() != self.origins.len()
+                || !self.spki_sha256.iter().all(|p| is_sha256_hex(p)))
+        {
+            return Err(WireError::Field(
+                "web.spki_sha256",
+                "aucune empreinte, ou une SHA-256 en hexadécimal minuscule par origine",
+            ));
+        }
+        if self.paths.len() > MAX_WEB_PATHS
+            || self.paths.iter().any(|p| {
+                !p.starts_with('/') || p.len() > 256 || p.bytes().any(|b| !b.is_ascii_graphic())
+            })
+        {
+            return Err(WireError::Field(
+                "web.paths",
+                "32 chemins au plus, chacun commençant par /",
+            ));
+        }
+        self.auth.check()
+    }
+}
+
 /// One account, by its resource and its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -495,8 +1108,17 @@ pub struct ResourceItem {
     /// Its RDP settings, when it is served by RDP.
     #[serde(default)]
     pub rdp: Option<ResourceRdp>,
+    /// Its settings of web application (ADR-0030).
+    #[serde(default)]
+    pub web: Option<ResourceWeb>,
+    /// Its VNC settings, when it is served by VNC (ADR-0029).
+    #[serde(default)]
+    pub vnc: Option<ResourceVnc>,
     /// Its accounts, by name.
     pub accounts: Vec<String>,
+    /// Its display name, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 /// One group of accounts and its members.
@@ -550,6 +1172,8 @@ impl InventoryView {
                 || !is_group(&r.group)
                 || !r.accounts.iter().all(|a| is_account(a))
                 || r.rdp.as_ref().is_some_and(|rdp| rdp.check().is_err())
+                || r.web.as_ref().is_some_and(|web| web.check().is_err())
+                || r.vnc.as_ref().is_some_and(|vnc| vnc.check().is_err())
             {
                 return Err(WireError::Field("resources", "ressource invalide"));
             }
@@ -588,6 +1212,12 @@ pub struct NewResource {
     /// Its RDP settings (ADR-0019), for a target served by RDP.
     #[serde(default)]
     pub rdp: Option<ResourceRdp>,
+    /// Its settings of web application (ADR-0030).
+    #[serde(default)]
+    pub web: Option<ResourceWeb>,
+    /// Its VNC settings (ADR-0029), for a target served by VNC.
+    #[serde(default)]
+    pub vnc: Option<ResourceVnc>,
 }
 
 impl NewResource {
@@ -624,12 +1254,48 @@ impl NewResource {
         if let Some(rdp) = &r.rdp {
             rdp.check()?;
         }
-        if r.ssh_host_key.is_none() && r.rdp.is_none() {
+        if let Some(web) = &r.web {
+            web.check()?;
+        }
+        if let Some(vnc) = &r.vnc {
+            vnc.check()?;
+        }
+        if r.ssh_host_key.is_none() && r.rdp.is_none() && r.web.is_none() && r.vnc.is_none() {
             return Err(WireError::Field(
                 "ssh_host_key",
-                "clé d'hôte SSH, réglages RDP, ou les deux",
+                "clé d'hôte SSH, réglages RDP, VNC ou d'application web",
             ));
         }
+        Ok(r)
+    }
+}
+
+/// Browser → core: `POST /api/v1/admin/resource-display-names`, the display
+/// name of a resource, set or cleared.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceDisplayName {
+    /// The resource.
+    pub resource: String,
+    /// Its display name; `null` clears it.
+    pub display_name: Option<String>,
+}
+
+impl ResourceDisplayName {
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let r: Self = parse_bounded(body, super::web::MAX_BODY)?;
+        if !is_resource(&r.resource) {
+            return Err(WireError::Field(
+                "resource",
+                "[a-z0-9][a-z0-9.-], 1 à 63 octets",
+            ));
+        }
+        check_display_name(r.display_name.as_deref())?;
         Ok(r)
     }
 }
@@ -769,6 +1435,22 @@ pub fn fuzz(data: &[u8]) {
     {
         assert!(filter.chars().count() <= MAX_CATALOG_FILTER);
     }
+    if let Ok(text) = std::str::from_utf8(data)
+        && let Ok(query) = recording_query(Some(text))
+        && let Some((offset, index)) = query.from
+    {
+        assert_eq!(
+            recording_query(Some(&format!("from={offset}.{index}"))).map(|q| q.from),
+            Ok(Some((offset, index)))
+        );
+    }
+    if let Ok(text) = std::str::from_utf8(data)
+        && let Ok(Some(reason)) = replay_reason(Some(text))
+    {
+        let length = reason.chars().count();
+        assert!((MIN_REPLAY_REASON..=MAX_REPLAY_REASON).contains(&length));
+        assert_eq!(reason.trim(), reason);
+    }
 }
 
 #[cfg(test)]
@@ -783,7 +1465,146 @@ mod tests {
             browser: protocol == Protocol::Ssh,
             max_session_secs: 3_600,
             valid_until: 1_800_000_000,
+            window_closed: false,
         }
+    }
+
+    #[test]
+    fn web_auth_is_checked() {
+        let ok = ResourceWeb {
+            origins: vec!["https://bmc.example".into()],
+            spki_sha256: vec![],
+            mode: WebMode::Proxy,
+            tls12: false,
+            paths: vec![],
+            auth: WebAuth::Basic {},
+        };
+        assert!(ok.check().is_ok());
+        for bad in [
+            ResourceWeb {
+                auth: WebAuth::Header {
+                    name: "X Key".into(),
+                    prefix: String::new(),
+                },
+                ..ok.clone()
+            },
+            ResourceWeb {
+                auth: WebAuth::Header {
+                    name: "X-Key".into(),
+                    prefix: "a\u{7}".into(),
+                },
+                ..ok.clone()
+            },
+            ResourceWeb {
+                auth: WebAuth::Form {
+                    path: "login".into(),
+                    username_field: "u".into(),
+                    password_field: "p".into(),
+                },
+                ..ok.clone()
+            },
+            ResourceWeb {
+                auth: WebAuth::Form {
+                    path: "/login".into(),
+                    username_field: "u".into(),
+                    password_field: "u".into(),
+                },
+                ..ok.clone()
+            },
+        ] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
+        let parsed: ResourceWeb = serde_json::from_str(
+            r#"{"origins":["https://sw.example"],"auth":{"kind":"header","name":"Authorization","prefix":"Bearer "}}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.auth.kind(), "header");
+        assert_eq!(
+            WebAuth::stored(parsed.auth.kind(), &parsed.auth.params()),
+            Some(parsed.auth.clone())
+        );
+        for auth in [
+            WebAuth::None {},
+            WebAuth::Basic {},
+            WebAuth::Form {
+                path: "/login".into(),
+                username_field: "user".into(),
+                password_field: "pass".into(),
+            },
+        ] {
+            assert_eq!(WebAuth::stored(auth.kind(), &auth.params()), Some(auth));
+        }
+        assert!(
+            serde_json::from_str::<WebAuth>(r#"{"kind":"basic","other":1}"#).is_err(),
+            "unknown field"
+        );
+        assert!(serde_json::from_str::<WebAuth>(r#"{"kind":"ntlm"}"#).is_err());
+    }
+
+    #[test]
+    fn web_settings_are_checked() {
+        let ok = ResourceWeb {
+            origins: vec![
+                "https://bmc.example".into(),
+                "https://bmc.example:8443".into(),
+            ],
+            spki_sha256: vec!["a".repeat(64), "b".repeat(64)],
+            mode: WebMode::Proxy,
+            tls12: true,
+            paths: vec!["/ui".into()],
+            auth: WebAuth::Basic {},
+        };
+        assert!(ok.check().is_ok());
+        let parsed: ResourceWeb =
+            serde_json::from_str(r#"{"origins":["https://sw.example"]}"#).unwrap();
+        assert_eq!(parsed.mode, WebMode::Proxy);
+        assert!(!parsed.tls12 && parsed.paths.is_empty() && parsed.spki_sha256.is_empty());
+        for bad in [
+            ResourceWeb {
+                origins: vec![],
+                ..ok.clone()
+            },
+            ResourceWeb {
+                origins: vec!["http://x".into(), "https://y".into()],
+                ..ok.clone()
+            },
+            ResourceWeb {
+                origins: vec!["https://a b".into(), "https://y".into()],
+                ..ok.clone()
+            },
+            ResourceWeb {
+                origins: vec!["https://x".into(); 17],
+                spki_sha256: vec![],
+                ..ok.clone()
+            },
+            ResourceWeb {
+                spki_sha256: vec!["a".repeat(64)],
+                ..ok.clone()
+            },
+            ResourceWeb {
+                spki_sha256: vec!["A".repeat(64), "b".repeat(64)],
+                ..ok.clone()
+            },
+            ResourceWeb {
+                paths: vec!["ui".into()],
+                ..ok.clone()
+            },
+            ResourceWeb {
+                paths: vec!["/a".into(); 33],
+                ..ok.clone()
+            },
+        ] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
+        assert_eq!(WebMode::parse("isolated"), Some(WebMode::Isolated));
+
+        assert_eq!(WebMode::parse("Proxy"), None);
+        let r = NewResource::parse(
+            br#"{"name":"bmc","host":"bmc.example","port":443,"group":"lab",
+                "web":{"origins":["https://bmc.example"]}}"#,
+        )
+        .unwrap();
+        assert!(r.web.is_some() && r.ssh_host_key.is_none());
     }
 
     #[test]
@@ -793,6 +1614,7 @@ mod tests {
                 resource: "srv-lab01".into(),
                 account: "root".into(),
                 accesses: vec![access(Protocol::Ssh), access(Protocol::Rdp)],
+                display_name: Some("Serveur du laboratoire".into()),
             }],
             truncated: false,
             policy_version: 7,
@@ -803,12 +1625,29 @@ mod tests {
         let mut unsorted = catalog.clone();
         unsorted.items[0].accesses.reverse();
         assert!(Catalog::parse(&serde_json::to_vec(&unsorted).unwrap()).is_err());
+        for bad in ["", " a", "a\u{202e}b", "a\nb", &"é".repeat(65)] {
+            let mut named = catalog.clone();
+            named.items[0].display_name = Some(bad.to_owned());
+            assert!(
+                Catalog::parse(&serde_json::to_vec(&named).unwrap()).is_err(),
+                "{bad:?}"
+            );
+        }
         let mut twice = catalog.clone();
         twice.items[0].accesses = vec![access(Protocol::Ssh), access(Protocol::Ssh)];
         assert!(Catalog::parse(&serde_json::to_vec(&twice).unwrap()).is_err());
         let mut empty = catalog.clone();
         empty.items[0].accesses.clear();
         assert!(Catalog::parse(&serde_json::to_vec(&empty).unwrap()).is_err());
+        // Out of its window: no length, and said so.
+        let mut closed = catalog.clone();
+        closed.items[0].accesses[1].max_session_secs = 0;
+        assert!(Catalog::parse(&serde_json::to_vec(&closed).unwrap()).is_err());
+        closed.items[0].accesses[1].window_closed = true;
+        let body = serde_json::to_vec(&closed).unwrap();
+        assert_eq!(Catalog::parse(&body).unwrap(), closed);
+        closed.items[0].accesses[1].max_session_secs = 60;
+        assert!(Catalog::parse(&serde_json::to_vec(&closed).unwrap()).is_err());
         let mut bad = catalog;
         bad.items[0].resource = "Srv".into();
         assert!(Catalog::parse(&serde_json::to_vec(&bad).unwrap()).is_err());
@@ -843,9 +1682,88 @@ mod tests {
     }
 
     #[test]
+    fn the_replay_reason_is_one_bounded_parameter() {
+        assert_eq!(replay_reason(None), Ok(None));
+        assert_eq!(replay_reason(Some("")), Ok(None));
+        assert_eq!(replay_reason(Some("reason=")), Ok(None));
+        assert_eq!(replay_reason(Some("reason=+++")), Ok(None));
+        assert_eq!(
+            replay_reason(Some("reason=+incident+INC-4211+%C3%A9t%C3%A9+")),
+            Ok(Some("incident INC-4211 été".into()))
+        );
+        for bad in [
+            "x=1",
+            "reason=incident+42&reason=incident+43",
+            "reason=incident+42&x=1",
+            "reason=%zz",
+            "reason=incident%0a42",
+            "reason=court",
+            &format!("reason={}", "a".repeat(257)),
+        ] {
+            assert!(replay_reason(Some(bad)).is_err(), "{bad}");
+        }
+        assert!(replay_reason(Some(&format!("reason={}", "é".repeat(256)))).is_ok());
+    }
+
+    #[test]
+    fn the_recording_query_has_a_reason_and_a_window() {
+        assert_eq!(recording_query(None), Ok(RecordingQuery::default()));
+        assert_eq!(
+            recording_query(Some("from=0.0")),
+            Ok(RecordingQuery {
+                reason: None,
+                from: Some((0, 0))
+            })
+        );
+        assert_eq!(
+            recording_query(Some("reason=incident+INC-4211&from=4194332.64")),
+            Ok(RecordingQuery {
+                reason: Some("incident INC-4211".into()),
+                from: Some((4_194_332, 64))
+            })
+        );
+        assert_eq!(
+            recording_query(Some("from=18446744073709551615.1")).map(|q| q.from),
+            Ok(Some((u64::MAX, 1)))
+        );
+        for bad in [
+            "from=1",
+            "from=.1",
+            "from=1.",
+            "from=01.1",
+            "from=-1.0",
+            "from=1.2.3",
+            "from=18446744073709551616.0",
+            "from=1.0&from=2.0",
+            "from=+1.0",
+            "x=1",
+            "reason=court&from=0.0",
+        ] {
+            assert!(recording_query(Some(bad)).is_err(), "{bad}");
+        }
+        // The reason alone, as before.
+        assert!(replay_reason(Some("from=0.0")).is_err());
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn replay_reasons_round_trip(reason in "[a-zA-Z0-9éà][a-zA-Z0-9éà ,.-]{8,250}[a-zA-Z0-9éà]") {
+            let encoded: String = reason
+                .bytes()
+                .map(|b| match b {
+                    b' ' => "+".to_owned(),
+                    b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' => char::from(b).to_string(),
+                    _ => format!("%{b:02X}"),
+                })
+                .collect();
+            let parsed = replay_reason(Some(&format!("reason={encoded}")));
+            proptest::prop_assert_eq!(parsed, Ok(Some(reason)));
+        }
+    }
+
+    #[test]
     fn administration_messages_are_checked() {
-        let ok = br#"{"name":"srv-lab02","host":"10.20.0.6","port":22,"group":"lab","ssh_host_key":"ecdsa-sha2-nistp256 AAAA"}"#;
-        assert!(NewResource::parse(ok).is_ok());
+        assert!(NewResource::parse(br#"{"name":"srv-lab02","host":"10.20.0.6","port":22,"group":"lab","ssh_host_key":"ecdsa-sha2-nistp256 AAAA"}"#).is_ok());
         // A Windows target without SSH, pinned or validated by PKI.
         let fp = "ab".repeat(32);
         let rdp = format!(
@@ -853,12 +1771,8 @@ mod tests {
         );
         let parsed = NewResource::parse(rdp.as_bytes()).unwrap();
         assert_eq!(parsed.rdp.unwrap().mode, RdpMode::RestrictedAdmin);
-        assert!(
-            NewResource::parse(
-                br#"{"name":"w","host":"h","port":22,"group":"lab","rdp":{"port":3389,"mode":"delegation"}}"#
-            )
-            .is_ok()
-        );
+        let rdp = br#"{"name":"w","host":"h","port":22,"group":"lab","rdp":{"port":3389,"mode":"delegation"}}"#;
+        assert!(NewResource::parse(rdp).is_ok());
         for bad in [
             // Neither SSH nor RDP.
             r#"{"name":"w","host":"h","port":22,"group":"lab"}"#.to_owned(),
@@ -915,7 +1829,24 @@ mod tests {
                     certificate_sha256: None,
                     mode: RdpMode::Delegation,
                 }),
+                web: Some(ResourceWeb {
+                    origins: vec!["https://10.20.0.5".into(), "https://10.20.0.5:8443".into()],
+                    spki_sha256: vec![],
+                    mode: WebMode::Proxy,
+                    tls12: false,
+                    paths: vec!["/ui".into()],
+                    auth: WebAuth::None {},
+                }),
+                vnc: Some(ResourceVnc {
+                    port: 5900,
+                    security: VncSecurity::Vencrypt,
+                    target_name: Some("srv-lab01.corp.example".into()),
+                    certificate_sha256: None,
+                    legacy: vec![],
+                    credentials: VncCredentials::Password,
+                }),
                 accounts: vec!["root".into()],
+                display_name: None,
             }],
             account_groups: vec![AccountGroupItem {
                 name: "linux".into(),
@@ -934,6 +1865,77 @@ mod tests {
     }
 
     #[test]
+    fn vnc_settings_are_checked() {
+        use VncCredentials as C;
+        use VncLegacy as L;
+        use VncSecurity as S;
+        let vnc = |security, legacy: Vec<VncLegacy>, credentials| ResourceVnc {
+            port: 5900,
+            security,
+            target_name: None,
+            certificate_sha256: None,
+            legacy,
+            credentials,
+        };
+        for ok in [
+            vnc(S::Vencrypt, vec![], C::None),
+            vnc(S::Vencrypt, vec![], C::Password),
+            vnc(S::Vencrypt, vec![], C::Account),
+            vnc(S::Legacy, vec![L::VncAuth], C::Password),
+            vnc(S::Legacy, vec![L::Ard, L::Plain], C::Account),
+            vnc(S::Legacy, vec![L::None], C::None),
+            ResourceVnc {
+                target_name: Some("kvm01.corp.example".into()),
+                certificate_sha256: Some("ab".repeat(32)),
+                ..vnc(S::Vencrypt, vec![], C::Password)
+            },
+        ] {
+            assert_eq!(ok.check(), Ok(()), "{ok:?}");
+        }
+        for bad in [
+            ResourceVnc {
+                port: 0,
+                ..vnc(S::Vencrypt, vec![], C::None)
+            },
+            // VeNCrypt never falls back to a legacy type.
+            vnc(S::Vencrypt, vec![L::VncAuth], C::Password),
+            vnc(S::Legacy, vec![], C::Password),
+            vnc(S::Legacy, vec![L::VncAuth, L::VncAuth], C::Password),
+            // Each type declared can be played with the credentials.
+            vnc(S::Legacy, vec![L::VncAuth], C::Account),
+            vnc(S::Legacy, vec![L::Ard, L::None], C::Account),
+            vnc(S::Legacy, vec![L::None], C::Password),
+            ResourceVnc {
+                certificate_sha256: Some("ab".repeat(32)),
+                ..vnc(S::Legacy, vec![L::VncAuth], C::Password)
+            },
+            ResourceVnc {
+                certificate_sha256: Some("AB".repeat(32)),
+                ..vnc(S::Vencrypt, vec![], C::None)
+            },
+            ResourceVnc {
+                target_name: Some("-kvm".into()),
+                ..vnc(S::Vencrypt, vec![], C::None)
+            },
+        ] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
+        let body = br#"{"name":"kvm01","host":"10.20.0.9","port":22,"group":"lab","vnc":{"port":5900,"security":"legacy","legacy":["vnc_auth"],"credentials":"password"}}"#;
+        let parsed = NewResource::parse(body).unwrap();
+        assert_eq!(parsed.vnc.unwrap().legacy, vec![L::VncAuth]);
+        assert!(NewResource::parse(br#"{"name":"kvm01","host":"10.20.0.9","port":22,"group":"lab","vnc":{"port":5900,"security":"legacy","legacy":["des"],"credentials":"password"}}"#).is_err());
+        for l in VncLegacy::ALL {
+            assert_eq!(VncLegacy::parse(l.as_str()), Some(l));
+        }
+        for s in [S::Vencrypt, S::Legacy] {
+            assert_eq!(VncSecurity::parse(s.as_str()), Some(s));
+        }
+        for c in [C::None, C::Password, C::Account] {
+            assert_eq!(VncCredentials::parse(c.as_str()), Some(c));
+        }
+    }
+
+    #[test]
     fn sessions_are_checked() {
         let open = AccessSessionItem {
             id: ID.into(),
@@ -945,6 +1947,8 @@ mod tests {
             closed_at: None,
             end: None,
             recording: Some(Recording::Recording),
+            user: None,
+            display_name: None,
         };
         let closed = AccessSessionItem {
             closed_at: Some(160),
@@ -956,8 +1960,22 @@ mod tests {
             sessions: vec![closed.clone(), open.clone()],
         };
         let body = serde_json::to_vec(&list).unwrap();
+        assert!(!String::from_utf8_lossy(&body).contains("\"user\""));
         assert_eq!(AccessSessionList::parse(&body).unwrap(), list);
+        // The list of the audit role names the user of each session.
+        let audited = AccessSessionList {
+            sessions: vec![AccessSessionItem {
+                user: Some("alice".into()),
+                ..closed.clone()
+            }],
+        };
+        let body = serde_json::to_vec(&audited).unwrap();
+        assert_eq!(AccessSessionList::parse(&body).unwrap(), audited);
         for bad in [
+            AccessSessionItem {
+                user: Some("bad name\n".into()),
+                ..closed.clone()
+            },
             AccessSessionItem {
                 end: None,
                 ..closed.clone()

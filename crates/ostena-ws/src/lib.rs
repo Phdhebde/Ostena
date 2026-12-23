@@ -1,6 +1,6 @@
 //! WebSocket (RFC 6455), server side only (ADR-0020, § 2).
 //!
-//! The browser gateway of the core, and later the RD Gateway, accept
+//! The browser gateway of the core and the RD Gateway of the agent accept
 //! WebSocket connections from hostile clients. This crate holds what reads
 //! their bytes, without any I/O, runtime or dependency, so that it is tested
 //! and fuzzed alone:
@@ -20,8 +20,9 @@
 //!   negotiated (no `permessage-deflate`);
 //! - text messages are refused (`1003`): the gateway carries binary frames
 //!   only;
-//! - a message is at most [`MAX_MESSAGE`] bytes (`1009`), checked from the
-//!   length field, before the payload is read;
+//! - a message is at most [`MAX_MESSAGE`] bytes by default, or the bound
+//!   the caller gives up to [`MAX_LIMIT`] (`1009`), checked from the length
+//!   field, before the payload is read;
 //! - lengths use their shortest encoding; control frames are final and at
 //!   most 125 bytes; continuations follow a started message, and a data
 //!   frame never interrupts one;
@@ -45,3 +46,7 @@ pub use handshake::{HandshakeError, Upgrade};
 /// Largest message the parser accepts, in bytes (ADR-0020): one frame of
 /// `ostena-frame` with its largest fragment fits in it.
 pub const MAX_MESSAGE: usize = 32 * 1024;
+
+/// Largest bound a caller may give [`Parser::new`]: the RD Gateway carries
+/// packets of [MS-TSGU] of up to 64 Kio in a message (ADR-0028).
+pub const MAX_LIMIT: usize = 256 * 1024;

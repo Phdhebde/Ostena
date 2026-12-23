@@ -1,0 +1,106 @@
+//! Entry points shared by the cargo-fuzz targets (`fuzz/`) and the stable
+//! tests that replay their corpus. Not part of the API.
+
+use std::sync::OnceLock;
+
+use hyper::Method;
+use hyper::header::{HeaderMap, HeaderName, HeaderValue};
+
+use crate::headers::{check_provenance, rewrite_request, rewrite_response};
+use crate::site::{Mapping, PublicSite};
+use crate::url::{AppOrigin, UrlRef, classify, parse_authority};
+
+fn mapping() -> Option<&'static Mapping> {
+    static MAPPING: OnceLock<Option<Mapping>> = OnceLock::new();
+    MAPPING
+        .get_or_init(|| {
+            let site = PublicSite::new("abcdefghijklmnopqrstuvwxyz", "apps.example", 443).ok()?;
+            let origins = vec![
+                AppOrigin::parse("https://app.lan.example").ok()?,
+                AppOrigin::parse("https://app.lan.example:8443").ok()?,
+                AppOrigin::parse("https://[2001:db8::1]").ok()?,
+            ];
+            Some(Mapping::new(site, origins))
+        })
+        .as_ref()
+}
+
+/// URL classification and translation, both ways, on arbitrary text.
+///
+/// Properties: a translated URL to the browser is relative or names a
+/// public origin of the session; translating it back gives the original
+/// origin.
+pub fn url(data: &[u8]) {
+    let Ok(text) = std::str::from_utf8(data) else {
+        return;
+    };
+    let _ = AppOrigin::parse(text);
+    let _ = parse_authority(text);
+    let Some(m) = mapping() else { return };
+    if let Ok(public) = m.to_public(text) {
+        match classify(text) {
+            Ok(UrlRef::Relative) => assert_eq!(public, text),
+            Ok(UrlRef::Https { .. }) => {
+                let back = m.to_upstream(&public);
+                assert!(back.is_some(), "public URL not recognised: {public}");
+            }
+            Err(e) => unreachable!("translated an unreadable URL: {e}"),
+        }
+    }
+    let _ = m.to_upstream(text);
+}
+
+/// Header rewriting on arbitrary headers: lines `name: value`.
+pub fn headers(data: &[u8]) {
+    let Some(m) = mapping() else { return };
+    let mut map = HeaderMap::new();
+    for line in data.split(|b| *b == b'\n').take(64) {
+        let Some(colon) = line.iter().position(|b| *b == b':') else {
+            continue;
+        };
+        let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(&line[..colon]),
+            HeaderValue::from_bytes(line[colon + 1..].trim_ascii()),
+        ) else {
+            continue;
+        };
+        map.append(name, value);
+    }
+    let _ = check_provenance(&Method::POST, &map, m);
+    let mut req = map.clone();
+    if rewrite_request(&mut req, m, 1).is_ok() {
+        assert!(!req.contains_key("cookie"));
+        assert_eq!(req.get_all("host").iter().count(), 1);
+    }
+    let mut resp = map;
+    if rewrite_response(&mut resp, m).is_ok() {
+        assert!(!resp.contains_key("set-cookie"));
+        if let Some(l) = resp.get("location").and_then(|v| v.to_str().ok()) {
+            assert!(matches!(classify(l), Ok(UrlRef::Relative)) || m.to_upstream(l).is_some());
+        }
+    }
+}
+
+/// `Set-Cookie` parsing, cookie dates and the jar on arbitrary input:
+/// lines stored for one host, then the header computed for two hosts.
+///
+/// Properties: the jar stays within its bounds, and never sends a cookie
+/// to a host outside the domain it was stored for.
+pub fn cookie(data: &[u8]) {
+    use crate::cookie::{Jar, MAX_COOKIES, MAX_JAR_BYTES, cookie_date, parse_set_cookie};
+    const NOW: i64 = 1_796_000_000;
+    let Ok(text) = std::str::from_utf8(data) else {
+        return;
+    };
+    let jar = Jar::default();
+    for line in text.lines().take(512) {
+        let _ = cookie_date(line);
+        let _ = parse_set_cookie(line, NOW);
+        jar.store("app.lan.example", "/ui/page", line, NOW);
+    }
+    assert!(jar.len() <= MAX_COOKIES);
+    assert!(jar.bytes() <= MAX_JAR_BYTES);
+    let _ = jar.header("app.lan.example", "/ui/page", NOW);
+    assert_eq!(jar.header("other.example", "/", NOW), None);
+    assert_eq!(jar.header("example", "/", NOW), None);
+}

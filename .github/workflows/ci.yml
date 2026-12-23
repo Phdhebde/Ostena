@@ -1,19 +1,27 @@
 name: CI
 
-# Public repository: GitHub-hosted runners cost nothing, so every pull request
-# runs everything, Windows included. Hence:
-# - pushes to dev and main run the same jobs and save the caches that pull
-#   requests restore (pull requests only read them, so the cache stays small);
-# - the merge queue (merge_group) runs them again on the merged result;
-# - a weekly run on main also catches new RustSec advisories and runs the
-#   benches;
-# - documentation-only changes run the light checks only (job `changes`),
-#   so that the required check `ci-ok` still reports on them;
+# The account runs 20 jobs at once, for free: machine time costs nothing, but
+# waiting does. Hence the whole suite runs once per content, on dev
+# (.github/ci-plan.sh decides, tests/ci/plan.sh tests it):
+# - a pull request to dev runs the checks and the tests of what it changes;
+# - a push to dev runs everything, one run at a time: the pushes that arrive
+#   meanwhile are tested together by the next run. It saves the caches that
+#   pull requests restore (they only read them, so the cache stays small);
+# - from dev to main, nothing runs again if dev passed on exactly the same
+#   content; the push to main then builds and publishes the images;
+# - the merge queue, manual runs and the weekly run on main (which also
+#   catches new RustSec advisories and runs the benches) run everything;
 # - GitHub-hosted runners only: a self-hosted runner would execute the code of
 #   pull requests from forks.
 #
-# Branch protection of dev and main requires the single check `ci-ok`, which
-# succeeds only when every job succeeded or was skipped as documentation-only.
+# Duration: each release binary is built once, by a job that does only that,
+# and tested by the jobs that download it; the jobs with different builds have
+# different names, because rust-cache names the caches after the job (two
+# systems of one matrix would share one cache).
+#
+# A new job: add it to ci-plan.sh, to the needs of ci-ok, and give it the
+# `if` of the others. The check to require on dev and main is `ci-ok` alone: it
+# succeeds when every planned job succeeded and no other failed.
 on:
   pull_request:
   push:
@@ -28,8 +36,8 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its previous run; runs on dev and main
-# go to the end, so that each one saves its caches.
+# A new push to a pull request cancels its previous run. Runs on dev and main
+# go to the end; of those that wait, GitHub keeps the most recent only.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -38,51 +46,45 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
+  # Line numbers in the backtraces, without the rest of the debug information:
+  # shorter builds and links, smaller caches.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 # Third-party actions are pinned by commit SHA; the tag is in the comment.
 jobs:
-  # Whether the change touches more than documentation: docs/**, *.md and
-  # LICENSE only skip the build jobs. Scheduled and manual runs, and pushes
-  # without a known previous commit, run everything.
+  # The jobs to run (.github/ci-plan.sh): the parts changed by a pull request
+  # to dev, everything on dev, nothing again from dev to main when dev passed
+  # on the same content.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # The results of the runs of dev.
+      actions: read
     outputs:
-      code: ${{ steps.diff.outputs.code }}
+      code: ${{ steps.plan.outputs.code }}
+      jobs: ${{ steps.plan.outputs.jobs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - id: diff
+      - id: plan
         env:
           EVENT: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          MQ_BASE: ${{ github.event.merge_group.base_sha }}
-          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          PUSH_AFTER: ${{ github.event.after }}
+          REF: ${{ github.ref }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        # Not a pipe, which would hide a failure of the plan.
         run: |
-          case "$EVENT" in
-            pull_request) base="$PR_BASE"; head="$PR_HEAD" ;;
-            merge_group) base="$MQ_BASE"; head="$MQ_HEAD" ;;
-            push) base="$PUSH_BEFORE"; head="$PUSH_AFTER" ;;
-            *) base=""; head="" ;;
-          esac
-          code=true
-          if [ -n "$base" ] && [ -n "$head" ] && ! [[ "$base" =~ ^0+$ ]] \
-             && files="$(git diff --name-only "$base" "$head")"; then
-            code=false
-            while IFS= read -r f; do
-              case "$f" in
-                docs/*|*.md|LICENSE) ;;
-                *) code=true ;;
-              esac
-            done <<< "$files"
-          fi
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "Code changed: $code"
+          .github/ci-plan.sh > "$RUNNER_TEMP/plan"
+          cat "$RUNNER_TEMP/plan"
+          cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
 
   # Light checks gathered in one job: one checkout and one toolchain for all.
   checks:
@@ -103,8 +105,11 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo fmt --manifest-path tools/wasm-bindgen/Cargo.toml --check
       - run: cargo xtask check-secrets
+      - run: tests/ci/plan.sh
       # The tests cited by the evidence of the M2 exit criteria exist.
       - run: bash tests/docs/demo-m2-refs.sh
+      # Same for M3, and each requirement has its state.
+      - run: bash tests/docs/demo-m3-refs.sh
       - run: cargo deny --locked check
       - run: cargo deny --manifest-path fuzz/Cargo.toml --locked check
       # The glue tool of ostena-web-client: its own lockfile (ADR-0020).
@@ -133,7 +138,7 @@ jobs:
 
   linux:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' linux ')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -154,7 +159,7 @@ jobs:
       - run: cargo build --locked --release -p ostena-frame -p ostena-web-client --target wasm32-unknown-unknown
       - run: cargo clippy --locked -p ostena-web-client --target wasm32-unknown-unknown -- -D warnings
       # Displayed only: no regression gate yet (ADR-0005). On dev and main.
-      # The SSH latency benches run in their own job (bench-ssh).
+      # The latency benches of the accesses, with their gate: job bench.
       - if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           cargo bench --locked -p ostena-scope
@@ -169,7 +174,7 @@ jobs:
   # The build goes to the release job as an artifact.
   portal:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' portal ')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -186,14 +191,25 @@ jobs:
           cargo fetch --locked --manifest-path tools/wasm-bindgen/Cargo.toml
       - name: Two offline builds in clean copies, compared
         run: |
-          for copy in a b; do
-            dir="$RUNNER_TEMP/portal-$copy"
+          build() {
+            dir="$RUNNER_TEMP/portal-$1"
             mkdir -p "$dir"
             git ls-files -z | xargs -0 cp --parents -t "$dir"
             cp -r vendor "$dir/vendor"
             # No registry reachable: npm must take everything from vendor/npm.
-            (cd "$dir" && npm_config_registry=http://127.0.0.1:9/ cargo xtask portal --offline)
-          done
+            cd "$dir"
+            npm_config_registry=http://127.0.0.1:9/ cargo xtask portal --offline
+          }
+          # Side by side: each copy has its own sources and target directory.
+          (build b) > "$RUNNER_TEMP/portal-b.log" 2>&1 &
+          b=$!
+          (build a)
+          status=0
+          wait "$b" || status=$?
+          echo "::group::Second copy"
+          cat "$RUNNER_TEMP/portal-b.log"
+          echo "::endgroup::"
+          [ "$status" -eq 0 ]
           cmp "$RUNNER_TEMP/portal-a/portal/dist/manifest.json" "$RUNNER_TEMP/portal-b/portal/dist/manifest.json"
           diff -r "$RUNNER_TEMP/portal-a/portal/dist" "$RUNNER_TEMP/portal-b/portal/dist"
           (cd "$RUNNER_TEMP/portal-a/portal/dist" && sha256sum --check --quiet SHA256SUMS)
@@ -214,7 +230,7 @@ jobs:
   # Needs Docker.
   ssh-interop:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' ssh-interop ')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -235,6 +251,44 @@ jobs:
       - run: bash tests/ssh/debian12-target.sh
       - run: bash tests/ssh/native-e2e.sh
 
+  # VNC interoperability (ADR-0029): the driver against the VNC server of
+  # QEMU (paused machine): None, VNC Authentication, VeNCrypt X509Vnc with a
+  # pinned certificate and with the PKI, the same screen through raw,
+  # CopyRect, ZRLE and Tight. OSTENA_REQUIRE_QEMU makes the test mandatory.
+  # And the native listeners with free clients: TigerVNC, FreeRDP.
+  vnc-interop:
+    needs: changes
+    if: contains(needs.changes.outputs.jobs, ' vnc-interop ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 tigervnc-viewer freerdp3-x11 xdotool xvfb xauth ffmpeg
+      - run: cargo test --locked -p ostena-rfb --test qemu
+        env:
+          OSTENA_REQUIRE_QEMU: "1"
+      # The encoder of the recorded VNC screen (ADR-0029, section 10):
+      # ffmpeg decodes, bit for bit, the pictures the encoder reconstructs.
+      - run: cargo test --locked -p ostena-recorder --lib h264
+        env:
+          OSTENA_REQUIRE_FFMPEG: "1"
+      # The native listener (ADR-0029, section 8): TigerVNC viewer in
+      # VeNCrypt X509Plain. Its latency: job bench.
+      - run: cargo test --locked -p ostena-rfb --test native
+        env:
+          OSTENA_REQUIRE_TIGERVNC: "1"
+      # The direct door of native RDP (ADR-0028): FreeRDP, which sends NTLM
+      # without SPNEGO, up to the desktop of a test target.
+      - run: cargo test --locked -p ostena-rdp --test native_relay
+        env:
+          OSTENA_REQUIRE_FREERDP: "1"
+
   # The core against PostgreSQL 16 as in production (ADR-0011): Unix socket,
   # `peer` authentication, a role named after the runner account, allowed to
   # create the roles of the core (ostena_owner, ostena_app). Tests that
@@ -243,7 +297,7 @@ jobs:
   # Uses the PostgreSQL preinstalled on the runner (sudo).
   core-db:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' core-db ')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -298,6 +352,12 @@ jobs:
           [core.audit]
           signing_key = { credential = "audit.key" }
 
+          [core.retention]
+          recordings_days = 180
+          audit_days = 365
+          sessions_days = 365
+          accounts_days = 365
+
           [core.database]
           name = "ostena_ci_roles"
           user = "ostena_ci"
@@ -331,13 +391,10 @@ jobs:
           cargo sqlx migrate run
           cargo sqlx prepare --check -- --all-targets
 
-  # Static release binary, with the portal, then the agent service lifecycle under systemd
-  # (install, status, permissions, hardening score, clean stop, bounded
-  # restarts, uninstall), the unit on systemd 252 (Debian 12), and the idle
-  # footprint. Needs a full VM with systemd.
+  # Static release binary, with the portal: the Linux release artifact.
   release-linux:
     needs: [changes, portal]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' release-linux ')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -382,19 +439,76 @@ jobs:
           name: ostena-x86_64-unknown-linux-musl
           path: target/x86_64-unknown-linux-musl/release/ostena
           retention-days: 7
-      - run: cargo build --release --locked --package ostena-cli
-      - run: bash tests/agent/linux-service.sh target/release/ostena
-      # The static musl binary is the Linux release artifact: measure it.
-      - run: cargo xtask footprint --target x86_64-unknown-linux-musl
-      # The test core built by footprint, for the package installation tests.
+      # The test collector of the laboratory SIEM (plan M3, line 12): an
+      # example of ostena-audit, never in the binary; built here beside the
+      # binary (same dependencies), run by the job docker.
+      - name: Laboratory SIEM collector (static, tests only)
+        run: |
+          cargo build --release --locked -p ostena-audit --example siem_collector \
+            --target x86_64-unknown-linux-musl
+          file target/x86_64-unknown-linux-musl/release/examples/siem_collector \
+            | grep -Eq 'static(-pie)? linked|statically linked'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: siem-collector-x86_64-unknown-linux-musl
+          path: target/x86_64-unknown-linux-musl/release/examples/siem_collector
+          retention-days: 7
+
+  # The agents without SSH and the test core that `cargo xtask footprint`
+  # compares with the release binary (ADR-0009), built beside it.
+  references-linux:
+    needs: changes
+    if: contains(needs.changes.outputs.jobs, ' references-linux ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: cargo xtask footprint --target x86_64-unknown-linux-musl --build-references out
+      - run: cp target/debug/xtask out/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: footprint-linux
+          path: out/
+          retention-days: 1
+      # For the package installation tests.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-core-linux
-          path: target/release/examples/test_core
+          path: out/test_core
           retention-days: 7
 
-  # All targets in one job, 30 s each: the fuzz build is shared. Longer runs:
-  # fuzz-nightly.yml.
+  # The static release binary as an agent: the service lifecycle under
+  # systemd (install, status, permissions, hardening score, clean stop,
+  # bounded restarts, uninstall), the unit on systemd 252 (Debian 12), and
+  # the idle footprint. Needs a full VM with systemd. Nothing is built here.
+  agent-linux:
+    needs: [changes, release-linux, references-linux]
+    if: contains(needs.changes.outputs.jobs, ' agent-linux ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: footprint-linux
+          path: bin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      - run: chmod +x bin/*
+      - run: bash tests/agent/linux-service.sh bin/ostena
+      - run: bin/xtask footprint --target x86_64-unknown-linux-musl --binaries bin
+
   # The portal end to end (ADR-0020, § 6): the release binary, which embeds
   # the portal of the job portal, as a core with PostgreSQL; Playwright on
   # Chromium and Firefox: login (password and TOTP), WebAssembly client,
@@ -404,7 +518,7 @@ jobs:
   # the offline build.
   portal-e2e:
     needs: [changes, release-linux]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' portal-e2e ')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -420,14 +534,14 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: portal/.node-version
-      - name: PostgreSQL 16, local connections by peer only; OpenSSH server (terminal target)
+      - name: PostgreSQL 16, local connections by peer only; OpenSSH server (terminal target), QEMU (VNC target)
         run: |
           sudo systemctl start postgresql.service
           psql --version | grep -q ' 16\.'
           sudo -u postgres createuser --createdb --createrole "$USER"
           echo "OSTENA_TEST_DB_USER=$USER" >> "$GITHUB_ENV"
-          command -v sshd || test -x /usr/sbin/sshd \
-            || (sudo apt-get update && sudo apt-get install -y --no-install-recommends openssh-server)
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server qemu-system-x86
       - working-directory: portal/e2e
         run: npm ci --ignore-scripts --no-audit --no-fund
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -446,9 +560,15 @@ jobs:
           path: portal/e2e/test-results/
           retention-days: 7
 
+  # Every target of FUZZ_TARGETS, 30 s each, in two halves (checked by the
+  # tests of xtask). Longer runs: fuzz-nightly.yml.
   fuzz-smoke:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' fuzz-smoke ')
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -469,28 +589,18 @@ jobs:
           workspaces: |
             . -> target
             fuzz -> target
-      # No target given: every target of FUZZ_TARGETS.
-      - run: cargo xtask fuzz 30
+      - run: cargo xtask fuzz 30 --shard ${{ matrix.shard }}/2
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-artifacts
+          name: fuzz-artifacts-${{ matrix.shard }}
           path: fuzz/artifacts/
           retention-days: 30
 
-  # Clippy, tests, the release binary and the agent service lifecycle under
-  # the SCM (account, restricted SID, required privileges, bounded failure
-  # actions, ACLs, status, non-administrator refused on the control pipe,
-  # clean stop, uninstall) in one job, so the release build is shared.
-  # Windows 2022 runs the service part only.
-  windows:
+  windows-tests:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2025, windows-2022]
-    runs-on: ${{ matrix.os }}
+    if: contains(needs.changes.outputs.jobs, ' windows-tests ')
+    runs-on: windows-2025
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -500,38 +610,110 @@ jobs:
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         with:
           save-if: ${{ github.event_name != 'pull_request' }}
-      - if: matrix.os == 'windows-2025'
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - if: matrix.os == 'windows-2025'
-        run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  # The Windows release binary, built once: the one the MSI embeds is the one
+  # tested on each Windows Server.
+  release-windows:
+    needs: changes
+    if: contains(needs.changes.outputs.jobs, ' release-windows ')
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
       # The host target is x86_64-pc-windows-msvc: same binary as with an
-      # explicit --target, in target/release, shared with xtask footprint.
+      # explicit --target.
       - run: cargo build --release --locked --package ostena-cli
       - run: target/release/ostena.exe --version
       - run: cargo xtask check-release target/release/ostena.exe
+      # Before the signature: the references of the footprint have none.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: footprint-windows-release
+          path: target/release/ostena.exe
+          retention-days: 1
       # Authenticode with a test certificate drawn for this job (ADR-0024),
       # before the MSI embeds the executable.
-      - if: matrix.os == 'windows-2025'
-        run: packaging/windows/sign-test.ps1 -Name exe -Files target/release/ostena.exe -Certificate target/release/ostena-exe-test.cer
+      - run: packaging/windows/sign-test.ps1 -Name exe -Files target/release/ostena.exe -Certificate target/release/ostena-exe-test.cer
         shell: pwsh
-      - if: matrix.os == 'windows-2025'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ostena-x86_64-pc-windows-msvc
           path: |
             target/release/ostena.exe
             target/release/ostena-exe-test.cer
           retention-days: 7
-      - run: tests/agent/windows-service.ps1 -Binary target/release/ostena.exe
-        shell: pwsh
-      - run: cargo xtask footprint
-      # The test core built by footprint, for the MSI installation tests.
-      - if: matrix.os == 'windows-2025'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+
+  # The agents without SSH or without RDP, and the test core, that
+  # `cargo xtask footprint` compares with the release binary (ADR-0009,
+  # ADR-0019), built beside it.
+  references-windows:
+    needs: changes
+    if: contains(needs.changes.outputs.jobs, ' references-windows ')
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: cargo xtask footprint --build-references out
+      - run: cp target/debug/xtask.exe out/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: footprint-windows
+          path: out/
+          retention-days: 1
+      # For the MSI installation tests.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-core-windows
-          path: target/release/examples/test_core.exe
+          path: out/test_core.exe
           retention-days: 7
+
+  # The release binary as an agent on each Windows Server: the service
+  # lifecycle under the SCM (account, restricted SID, required privileges,
+  # bounded failure actions, ACLs, status, non-administrator refused on the
+  # control pipe, clean stop, uninstall), and the idle footprint. Nothing is
+  # built here.
+  agent-windows:
+    needs: [changes, release-windows, references-windows]
+    if: contains(needs.changes.outputs.jobs, ' agent-windows ')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-pc-windows-msvc
+          path: signed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: footprint-windows
+          path: bin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: footprint-windows-release
+          path: bin
+      - run: tests/agent/windows-service.ps1 -Binary signed/ostena.exe
+        shell: pwsh
+      - run: bin/xtask.exe footprint --binaries bin
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -550,7 +732,7 @@ jobs:
   # the summary of the job.
   rdp-windows:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' rdp-windows ')
     strategy:
       fail-fast: false
       matrix:
@@ -579,13 +761,14 @@ jobs:
         run: tests/rdp/windows-target-events.ps1
         shell: pwsh
 
-  # Agent packages (ADR-0024), built offline on Linux: the .deb with dpkg-deb
+  # Packages (ADR-0024, ADR-0032), built offline on Linux: the .deb (ostena,
+  # ostena-agent, ostena-core) with dpkg-deb
   # from the static musl binary (built twice: it must be reproducible), the
   # MSI with wixl (msitools) around the signed ostena.exe. The MSI is signed
   # by msi-sign.
   package:
-    needs: [changes, release-linux, windows]
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, release-linux, release-windows]
+    if: contains(needs.changes.outputs.jobs, ' package ')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -604,11 +787,14 @@ jobs:
       - name: .deb, built twice and compared
         run: |
           chmod +x bin/linux/ostena
-          deb=$(packaging/debian/build-deb.sh bin/linux/ostena out/deb)
-          again=$(packaging/debian/build-deb.sh bin/linux/ostena out/deb-again)
-          cmp "$deb" "$again"
-          dpkg-deb --info "$deb"
-          dpkg-deb --contents "$deb"
+          packaging/debian/build-deb.sh bin/linux/ostena out/deb
+          packaging/debian/build-deb.sh bin/linux/ostena out/deb-again
+          for deb in out/deb/*.deb; do
+            cmp "$deb" "out/deb-again/$(basename "$deb")"
+            dpkg-deb --info "$deb"
+            dpkg-deb --contents "$deb"
+          done
+          test "$(ls out/deb/*.deb | wc -l)" = 3
       - run: packaging/windows/build-msi.sh bin/windows/ostena.exe out/msi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -625,7 +811,7 @@ jobs:
   # job (ADR-0024); signtool is part of the Windows SDK of the runner.
   msi-sign:
     needs: [changes, package]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' msi-sign ')
     runs-on: windows-2025
     timeout-minutes: 10
     steps:
@@ -649,8 +835,8 @@ jobs:
   # service, status, no listening port (dial-back), control pipe refused to
   # a non-administrator, repair, removal (tests/packaging/windows-msi.ps1).
   install-windows:
-    needs: [changes, msi-sign, windows]
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, msi-sign, release-windows, references-windows]
+    if: contains(needs.changes.outputs.jobs, ' install-windows ')
     strategy:
       fail-fast: false
       matrix:
@@ -715,8 +901,8 @@ jobs:
   # listening port (dial-back), control socket refused to a non-root user,
   # reinstallation, removal, purge (tests/packaging/debian-install.sh).
   install-debian:
-    needs: [changes, package, release-linux]
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, package, references-linux]
+    if: contains(needs.changes.outputs.jobs, ' install-debian ')
     strategy:
       fail-fast: false
       matrix:
@@ -739,31 +925,62 @@ jobs:
           IMAGE: ${{ matrix.image }}
         run: |
           chmod +x core/test_core
-          bash tests/packaging/debian-install.sh "$IMAGE" deb/*.deb core/test_core
+          bash tests/packaging/debian-install.sh "$IMAGE" deb core/test_core
 
-  # SSH latency (CLAUDE.md: at most 3 ms added at p99 by SSH, session set up
-  # in less than 5 s): the agent relay and the tunnel, on every run. The
-  # summary of the job shows the table; the raw results are an artifact.
-  # Displayed only, never a gate (ADR-0005).
-  bench-ssh:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+  # All-in-one node (ADR-0032): the offline bundle built twice and compared
+  # (the .deb of the release binary, Debian and PGDG packages pinned by the
+  # lock, cached by its digest), then docs/guide-installation.md run step
+  # by step, as written, on a Debian 12 node without any network out,
+  # timed: more than 30 minutes fails. Ends with an SSH session through the
+  # node to an OpenSSH target.
+  all-in-one:
+    needs: [changes, release-linux]
+    if: contains(needs.changes.outputs.jobs, ' all-in-one ')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      # The packages as the job package builds them (reproducible), without
+      # waiting for the Windows build that the MSI needs.
+      - run: |
+          chmod +x bin/ostena
+          packaging/debian/build-deb.sh bin/ostena deb
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          save-if: ${{ github.event_name != 'pull_request' }}
-      - run: cargo xtask bench-ssh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bench-ssh-latency
-          path: target/bench/
-          retention-days: 90
+          path: target/bundle-cache
+          key: bundle-${{ hashFiles('packaging/bundle/debian12-amd64.lock') }}
+      - name: Offline bundle, built twice and compared
+        run: |
+          cargo xtask offline-bundle --debs deb --out out/bundle
+          cargo xtask offline-bundle --debs deb --out out/bundle-again --offline
+          cmp out/bundle/*.tar out/bundle-again/*.tar
+          ls -l out/bundle
+          {
+            echo "## Bundle hors ligne"
+            echo
+            echo "\`$(cat out/bundle/*.tar.sha256)\` ($(stat -c %s out/bundle/*.tar) octets, $(grep -c '^pgdg\|^debian' packaging/bundle/debian12-amd64.lock) paquets épinglés)"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+      - run: bash tests/packaging/all-in-one.sh out/bundle/ostena-bundle-*-debian12-amd64.tar
+
+  # Added latency and session setup of the accesses, held to their objectives
+  # (docs/bancs.md): bench.yml, also played every night. Here for the pull
+  # requests that change a bench, with the browser; and on dev, without it.
+  bench:
+    needs: changes
+    if: contains(needs.changes.outputs.jobs, ' bench ')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/bench.yml
+    with:
+      browser: ${{ github.event_name == 'pull_request' }}
 
   # Signed deliverables (ADR-0017), with a TEST key drawn for this run only
   # and never kept: the Linux and Windows release binaries, the agent
@@ -772,8 +989,8 @@ jobs:
   # copy must be refused. The artifact holds the files, the manifest, its
   # signature and the public test key.
   release-sign:
-    needs: [changes, checks, release-linux, windows, package, msi-sign]
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, checks, release-linux, release-windows, package, msi-sign]
+    if: contains(needs.changes.outputs.jobs, ' release-sign ')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -844,7 +1061,7 @@ jobs:
   # migrations, which the script creates).
   demo-m1:
     needs: [changes, release-sign]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' demo-m1 ')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -971,18 +1188,40 @@ jobs:
       outputs-name: demo-m2
       command: bash lab/demo-m2-ci.sh
 
+  # The M3 demonstration in the lab (lab/demo-m3.sh, docs/demo-m3.md): the
+  # all-in-one node installed offline by the guide, a Windows Server 2022
+  # desktop in the portal and with a native client (direct door, .rdp file,
+  # RD Gateway), the VNC console of a hypervisor, the web console of a
+  # firewall, an approved access cut at the end of its range (15 minutes in
+  # real time), the events proved in the SIEM. Artifact demo-m3: videos,
+  # screenshots, results.md, reports. About 50 minutes: weekly run and
+  # manual runs only, outside ci-ok, after demo-m2 (one lab at a time).
+  demo-m3:
+    needs: [changes, release-linux, release-sign, demo-m2]
+    if: >-
+      !cancelled() && needs.release-linux.result == 'success' && needs.release-sign.result == 'success'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/lab.yml
+    with:
+      artifacts: ostena-test-signed siem-collector-x86_64-unknown-linux-musl
+      outputs-name: demo-m3
+      command: bash lab/demo-m3-ci.sh
+
   # Container images of the core and of PostgreSQL (ADR-0027): built twice
   # from the release binary and compared (reproducible OCI archives), signed
   # with an ephemeral test key (ADR-0017), then the laboratory of
   # packaging/docker started in production mode: PostgreSQL without network
   # (peer on the shared socket), roles, schema, core with write-once files,
-  # and the portal loaded by a browser (hybrid post-quantum TLS). No image
-  # is pushed to a registry.
+  # and the portal loaded by a browser (hybrid post-quantum TLS); then the
+  # laboratory SIEM. No image is pushed to a registry.
   docker:
     needs: [changes, release-linux]
-    if: needs.changes.outputs.code == 'true'
+    if: contains(needs.changes.outputs.jobs, ' docker ')
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1054,8 +1293,20 @@ jobs:
           dc exec -T core ostena core user role-grant alice admin
           dc exec -T core ostena core user list
           # The portal, over hybrid post-quantum TLS, in a browser.
-          timeout 60 google-chrome --headless=new --no-sandbox --ignore-certificate-errors \
-            --virtual-time-budget=5000 --dump-dom https://localhost:8446/ > "$RUNNER_TEMP/portal.html"
+          # Chrome drops a page being loaded when an interface appears or gets
+          # its address (ERR_NETWORK_CHANGED), as those of the containers just
+          # started do: that error alone is worth another load.
+          for try in 1 2 3 4 5; do
+            code=0
+            timeout 60 google-chrome --headless=new --no-sandbox --ignore-certificate-errors \
+              --virtual-time-budget=5000 --dump-dom https://localhost:8446/ \
+              > "$RUNNER_TEMP/portal.html" 2> "$RUNNER_TEMP/chrome.log" || code=$?
+            grep -q 'net::ERR_NETWORK_CHANGED' "$RUNNER_TEMP/chrome.log" || break
+            echo "page interrupted by a change of the network (load $try)"
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/chrome.log"
+          [ "$code" -eq 0 ]
           grep -q 'id="totp"' "$RUNNER_TEMP/portal.html"
           # Without CAP_LINUX_IMMUTABLE, the core refuses to start (REC-E006).
           code=0
@@ -1065,8 +1316,38 @@ jobs:
           # Stop and start again: db init and migrate are idempotent.
           packaging/docker/lab.sh down
           packaging/docker/lab.sh up
+      # Laboratory SIEM (plan M3, line 12; docs/exploitation/siem.md): a
+      # new laboratory with the test collector (syslog over TLS, RFC 5425),
+      # the core exporting its audit to it, pseudonymized; lab/siem-check.sh
+      # proves the copy received complete and intact against an export
+      # (signed heads, no gap, events identical), and an altered copy
+      # refused. The collector image is never pushed.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: siem-collector-x86_64-unknown-linux-musl
+          path: siem-bin
+      - name: Laboratory SIEM, production mode
+        env:
+          OSTENA_LAB_MODE: production
+          OSTENA_LAB_SIEM: "1"
+        run: |
+          chmod +x siem-bin/siem_collector
+          # As the other images of this job: an OCI archive, then loaded
+          # (the containerd store refuses rewrite-timestamp with unpack).
+          packaging/docker/build-image.sh siem siem-bin/siem_collector --oci "$RUNNER_TEMP/siem.oci.tar"
+          docker load -i "$RUNNER_TEMP/siem.oci.tar"
+          packaging/docker/lab.sh destroy
+          packaging/docker/lab.sh init localhost 127.0.0.1
+          packaging/docker/lab.sh up
+          lab/siem-check.sh --activity --tamper --timeout 240
+          {
+            echo "## SIEM du laboratoire"
+            echo '```'
+            cat packaging/docker/run/siem-report.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - if: failure()
-        run: docker compose -f packaging/docker/compose.yaml logs --tail 80 || true
+        run: docker compose -f packaging/docker/compose.yaml --profile siem logs --tail 80 || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ostena-images-test-signed
@@ -1083,7 +1364,9 @@ jobs:
   docker-publish:
     needs: [ci-ok, docker, release-linux]
     if: >-
-      github.event_name == 'push'
+      !cancelled()
+      && needs.ci-ok.result == 'success'
+      && github.event_name == 'push'
       && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
       && needs.docker.result == 'success'
     runs-on: ubuntu-24.04
@@ -1157,8 +1440,8 @@ jobs:
           push images/ostena-postgres.oci.tar ostena-postgres $PG_TAGS
           skopeo logout ghcr.io
 
-  # The single required check of the branch protection: every job must have
-  # succeeded, or been skipped by `changes` for a documentation-only change.
+  # The single check to require: every job of the plan succeeded, and no job
+  # outside it failed.
   ci-ok:
     if: always()
     needs:
@@ -1167,17 +1450,24 @@ jobs:
       - portal
       - linux
       - ssh-interop
+      - vnc-interop
       - core-db
       - release-linux
+      - references-linux
+      - agent-linux
       - portal-e2e
       - fuzz-smoke
-      - windows
+      - windows-tests
+      - release-windows
+      - references-windows
+      - agent-windows
       - rdp-windows
-      - bench-ssh
+      - bench
       - package
       - msi-sign
       - install-windows
       - install-debian
+      - all-in-one
       - release-sign
       - demo-m1
       - docker
@@ -1185,14 +1475,16 @@ jobs:
     timeout-minutes: 5
     steps:
       - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-          CODE: ${{ needs.changes.outputs.code }}
+          NEEDS: ${{ toJSON(needs) }}
+          JOBS: ${{ needs.changes.outputs.jobs }}
         run: |
-          echo "results: $RESULTS (code changed: $CODE)"
-          for r in $RESULTS; do
-            case "$r" in
-              success) ;;
-              skipped) [ "$CODE" = "false" ] || { echo "::error::a job was skipped"; exit 1; } ;;
-              *) echo "::error::a job ended with $r"; exit 1 ;;
+          status=0
+          while read -r job result; do
+            planned=false
+            [[ " changes checks $JOBS " == *" $job "* ]] && planned=true
+            case "$planned:$result" in
+              *:success | false:skipped) echo "$job: $result" ;;
+              *) echo "::error::$job: $result (planned: $planned)"; status=1 ;;
             esac
-          done
+          done < <(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "$NEEDS")
+          exit "$status"

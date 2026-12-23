@@ -111,6 +111,7 @@ pub(crate) fn samples() -> Vec<Payload<'static>> {
         Payload::TerminalOutput(Opaque::new(&DATA)),
         Payload::TerminalSize(TerminalSize { cols: 80, rows: 24 }),
         Payload::ClipboardText(Opaque::new("copié".as_bytes())),
+        Payload::KeyboardLayout { layout: 0x040c },
     ]
 }
 
@@ -216,7 +217,7 @@ fn e003_versions() {
 #[test]
 fn e004_unknown_type() {
     let mut b = bytes(&samples()[4], Direction::ToBrowser);
-    for t in [0x00, 0x09, 0x15, 0x26, 0x60, 0xff] {
+    for t in [0x00, 0x09, 0x16, 0x26, 0x60, 0xff] {
         b[1] = t;
         assert_eq!(code(&b, Direction::ToBrowser), Code::UnknownType, "{t:#x}");
     }
@@ -415,12 +416,26 @@ fn receiver_negotiation_and_sequence() {
     gateway.set_version(negotiate(SUPPORTED_VERSIONS, versions).unwrap());
     // E010: duplicate (0) and gap (2).
     for seq in [0, 2] {
-        let k = frame_bytes(&all[8], Direction::ToGateway, 2, 0, Flags::NONE, seq);
+        let k = frame_bytes(
+            &all[8],
+            Direction::ToGateway,
+            CURRENT_VERSION,
+            0,
+            Flags::NONE,
+            seq,
+        );
         let f = decode_message(&k, Direction::ToGateway).unwrap();
         assert_eq!(gateway.accept(&f).unwrap_err().code, Code::Sequence);
     }
-    // The negotiated version only: v2 here, a v1 frame is refused.
-    let old = frame_bytes(&all[8], Direction::ToGateway, 1, 0, Flags::NONE, 1);
+    // The negotiated version only: a frame of an older one is refused.
+    let old = frame_bytes(
+        &all[8],
+        Direction::ToGateway,
+        CURRENT_VERSION - 1,
+        0,
+        Flags::NONE,
+        1,
+    );
     assert_eq!(
         gateway
             .accept(&decode_message(&old, Direction::ToGateway).unwrap())
@@ -428,7 +443,14 @@ fn receiver_negotiation_and_sequence() {
             .code,
         Code::Version
     );
-    let k = frame_bytes(&all[8], Direction::ToGateway, 2, 0, Flags::NONE, 1);
+    let k = frame_bytes(
+        &all[8],
+        Direction::ToGateway,
+        CURRENT_VERSION,
+        0,
+        Flags::NONE,
+        1,
+    );
     gateway
         .accept(&decode_message(&k, Direction::ToGateway).unwrap())
         .unwrap();
@@ -474,7 +496,9 @@ fn receiver_negotiation_and_sequence() {
 #[test]
 fn e009_no_common_version() {
     assert_eq!(
-        negotiate(SUPPORTED_VERSIONS, 0b100).unwrap_err().code,
+        negotiate(SUPPORTED_VERSIONS, 1 << CURRENT_VERSION)
+            .unwrap_err()
+            .code,
         Code::NoCommonVersion
     );
 }

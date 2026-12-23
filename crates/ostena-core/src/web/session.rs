@@ -11,10 +11,11 @@ use std::net::{IpAddr, SocketAddr};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hyper::body::Bytes;
 use hyper::header::{COOKIE, HeaderMap};
 use ostena_common::api::portal::{
     AccessSessionList, AccountGroupMember, AccountRef, Catalog, Created, InventoryView,
-    NewAccountGroup, NewResource,
+    NewAccountGroup, NewResource, ResourceDisplayName,
 };
 use ostena_common::api::web::{
     AccessGrant, AccessRequest, LoginSessionList, NegotiateRequest, ProviderList,
@@ -28,6 +29,9 @@ use ostena_common::secret::SecretBytes;
 use ostena_tunnel::Uuid;
 use zeroize::Zeroizing;
 
+use ostena_common::api::approval::{
+    AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
+};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo};
 
 use super::WebError;
@@ -38,11 +42,17 @@ use crate::api::ApiError;
 /// A sealed recording served to the portal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingFile {
-    /// Its media type: `video/x-matroska` (RDP) or
-    /// `application/x-asciicast` (SSH).
+    /// Its media type: `video/x-matroska` (RDP),
+    /// `application/x-asciicast` (SSH) or `application/jsonl` (journal of
+    /// a web application).
     pub content_type: &'static str,
-    /// The file, as sealed.
-    pub bytes: Vec<u8>,
+    /// The file, as sealed, or one window of it. The PostgreSQL store ties
+    /// the slot of the read to these bytes: it is released once they are
+    /// sent (PT-M3-03).
+    pub bytes: Bytes,
+    /// Where the next window starts (offset in the stored file, number of
+    /// its chunk); `None` for the whole file or the last window.
+    pub next: Option<(u64, u64)>,
     /// The audit role was used: the session is not of the user.
     pub by_audit: bool,
 }
@@ -246,7 +256,9 @@ fn webauthn_off() -> WebError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InventoryChange {
     /// A resource.
-    Resource(NewResource),
+    Resource(Box<NewResource>),
+    /// The display name of a resource.
+    DisplayName(ResourceDisplayName),
     /// An account of a resource.
     Account(AccountRef),
     /// A group of accounts.
@@ -381,19 +393,36 @@ pub trait WebBackend: Send + Sync + 'static {
         std::future::ready(Ok(AccessSessionList { sessions: vec![] }))
     }
 
+    /// The sessions of every user, most recent first, filtered by user
+    /// name, account or resource (`GET /api/v1/audit/access-sessions`,
+    /// role `audit`, plan M3, R8). Each names its user.
+    fn audit_sessions(
+        &self,
+        session: &SessionRecord,
+        filter: Option<String>,
+    ) -> impl Future<Output = Result<AccessSessionList, WebError>> + Send {
+        let _ = (session, filter);
+        std::future::ready(Ok(AccessSessionList { sessions: vec![] }))
+    }
+
     /// The sealed recording of session `id` (`GET
     /// /api/v1/access-sessions/{id}/recording`, ADR-0023): of a session of
     /// the user of `session`, or of any session for the audit role. It is
     /// served once `recording.viewed` is written. A session unknown,
-    /// hidden, or without a sealed file is `WEB-E005` alike. A store
-    /// without recordings has none.
+    /// hidden, or without a sealed file is `WEB-E005` alike. The session
+    /// of another user needs a `reason`, written in `recording.viewed`
+    /// (`WEB-E013` without it, plan M3, R8). With `from`, one window of
+    /// the file from that position (plan M3, PR 14b). A store without
+    /// recordings has none.
     fn recording(
         &self,
         session: &SessionRecord,
         id: Uuid,
+        reason: Option<String>,
+        from: Option<(u64, u64)>,
         peer: SocketAddr,
     ) -> impl Future<Output = Result<RecordingFile, WebError>> + Send {
-        let _ = (session, id, peer);
+        let _ = (session, id, reason, from, peer);
         std::future::ready(Err(super::recording_unknown()))
     }
 
@@ -420,18 +449,95 @@ pub trait WebBackend: Send + Sync + 'static {
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 
+    /// The access requests of the user of `session`, most recent first
+    /// (`GET /api/v1/access-requests`, ADR-0031). A store without
+    /// approvals has none.
+    fn access_requests(
+        &self,
+        session: &SessionRecord,
+    ) -> impl Future<Output = Result<AccessRequestList, WebError>> + Send {
+        let _ = session;
+        std::future::ready(Ok(AccessRequestList { requests: vec![] }))
+    }
+
+    /// Records the access request of the user of `session`
+    /// (`POST /api/v1/access-requests`). A store without approvals refuses
+    /// (`503`).
+    fn create_access_request(
+        &self,
+        session: &SessionRecord,
+        request: NewAccessRequest,
+    ) -> impl Future<Output = Result<Created, WebError>> + Send {
+        let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Withdraws the pending request `id` of the user of `session`.
+    fn cancel_access_request(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// The pending requests that the user of `session` (role `policy`)
+    /// may decide (`GET /api/v1/approvals`).
+    fn approvals(
+        &self,
+        session: &SessionRecord,
+    ) -> impl Future<Output = Result<AccessRequestList, WebError>> + Send {
+        let _ = session;
+        std::future::ready(Ok(AccessRequestList { requests: vec![] }))
+    }
+
+    /// Approves (`approve`) or denies the request `id` as the user of
+    /// `session`, for `decision`.
+    fn decide_access_request(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        approve: bool,
+        decision: RequestDecision,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id, approve, decision);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// The access windows (`GET /api/v1/admin/schedules`, role `policy`).
+    fn schedules(&self) -> impl Future<Output = Result<ScheduleList, WebError>> + Send {
+        std::future::ready(Ok(ScheduleList { schedules: vec![] }))
+    }
+
+    /// Creates the window `schedule` for the user of `session`
+    /// (`POST /api/v1/admin/schedules`). A store without inventory refuses
+    /// (`503`).
+    fn add_schedule(
+        &self,
+        session: &SessionRecord,
+        schedule: ScheduleItem,
+    ) -> impl Future<Output = Result<Created, WebError>> + Send {
+        let _ = (session, schedule);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
     /// Opens the gateway session of `grant`, presented by `session` from
     /// `peer` on the WebSocket `/api/v1/gateway`: the grant is checked and
     /// marked presented, then the agent opens the session on a browser
     /// stream of the tunnel. A store without access decision refuses
     /// (`GTW-E003`).
+    /// `web_app`: the grant of a web application, presented by the core
+    /// itself (ADR-0030); a grant of another protocol is refused there, and
+    /// a web grant is refused on the WebSocket.
     fn open_gateway(
         &self,
         session: &SessionRecord,
         grant: &str,
         peer: SocketAddr,
+        web_app: bool,
     ) -> impl Future<Output = Result<GatewayStream, WebError>> + Send {
-        let _ = (session, grant, peer);
+        let _ = (session, grant, peer, web_app);
         std::future::ready(Err(WebError::refused(
             hyper::StatusCode::SERVICE_UNAVAILABLE,
             crate::access::NO_AGENT,
@@ -450,6 +556,12 @@ pub trait WebBackend: Send + Sync + 'static {
     ) -> impl Future<Output = ()> + Send {
         let _ = (session, peer, opened, ended);
         std::future::ready(())
+    }
+
+    /// A public host of the web application session `app` was launched by
+    /// its user from `peer` (`web_app.launched`, recorded at best).
+    fn web_app_launched(&self, app: &super::apps::AppSession, host: &str, peer: SocketAddr) {
+        let _ = (app, host, peer);
     }
 
     /// The pending device authorization of `user_code` (as typed), for

@@ -7,7 +7,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { axe, clean, login, origin, userFor, watch } from "./common";
+import { axe, clean, enter, home, login, origin, quit, sessionOpen, sessionStatus, userFor, watch } from "./common";
 
 const resource = process.env.OSTENA_E2E_SSH_RESOURCE ?? "";
 const account = process.env.OSTENA_E2E_SSH_ACCOUNT ?? "";
@@ -73,10 +73,10 @@ async function screen(page: Page): Promise<string> {
   return (await page.locator(".xterm-rows").textContent()) ?? "";
 }
 
-/** The launch from the catalogue: the button of the row. */
+/** The launch from the home page: the tile. */
 async function openTerminal(page: Page) {
-  await page.getByRole("button", { name: `Ouvrir un terminal SSH sur ${account}@${resource}` }).click();
-  await expect(page.getByRole("status")).toContainText("Session ouverte", { timeout: 10_000 });
+  await enter(page, resource);
+  await sessionOpen(page);
 }
 
 /** The size reported by `stty size` in the terminal: "rows cols". */
@@ -98,7 +98,6 @@ test("terminal SSH : commande, redimensionnement, mesure et fin par la cible", a
   const user = userFor(info, 4);
   await page.goto("/");
   await login(page, user);
-  await expect(page.getByText("Client de session prêt (protocole ostena-frame v2).")).toBeVisible();
   await openTerminal(page);
   await axe(page, [".terminal-screen"]);
 
@@ -155,32 +154,47 @@ test("terminal SSH : commande, redimensionnement, mesure et fin par la cible", a
   // The target ends the session: an orderly end, announced.
   await page.keyboard.type("exit");
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("status")).toContainText("La session est terminée.");
-  await expect(page.getByRole("button", { name: "Retour" })).toBeFocused();
+  await expect(sessionStatus(page)).toContainText("La session est terminée.");
+  await expect(page.getByRole("heading", { name: "C'est terminé" })).toBeFocused();
   await axe(page, [".terminal-screen"]);
   await clean(page, [], await externalSockets(page));
-  await page.getByRole("button", { name: "Retour" }).click();
-  await expect(page.getByRole("heading", { name: "Catalogue" })).toBeFocused();
+  await page.getByRole("button", { name: "Aller ailleurs" }).click();
+  await expect(home(page)).toBeFocused();
 });
 
 test("terminal SSH : accès refusé, puis fermeture par l'utilisateur", async ({ page }, info) => {
   const user = userFor(info, 5);
   await page.goto("/");
   await login(page, user);
-  await expect(page.getByText("Client de session prêt (protocole ostena-frame v2).")).toBeVisible();
 
   // A resource whose group has no agent connected: listed, its access
-  // refused by the core, the code announced next to the row.
-  await page.getByRole("button", { name: `Ouvrir un terminal SSH sur ${account}@srv-off` }).click();
+  // refused by the core, the passage says why, with the code.
+  await enter(page, "srv-off");
   await expect(page.getByRole("alert")).toContainText("GTW-E003");
   await axe(page);
+  await page.getByRole("button", { name: "Revenir à l'accueil" }).click();
+  await expect(home(page)).toBeFocused();
 
   await openTerminal(page);
   // The focus goes back to the portal with the documented shortcut.
   await page.keyboard.press("Control+Alt+Shift+F12");
-  await expect(page.getByRole("button", { name: "Fermer la session" })).toBeFocused();
-  await page.getByRole("button", { name: "Fermer la session" }).click();
-  await expect(page.getByRole("status")).toContainText("La session est terminée.");
+  await expect(page.getByRole("button", { name: `${resource}, enregistré. Options de la session` })).toBeFocused();
+
+  // Elsewhere without leaving: the session goes on behind the portal, and
+  // the same terminal comes back.
+  await page.keyboard.press("Enter");
+  await axe(page, [".terminal-screen"]);
+  await page.getByRole("button", { name: "Aller ailleurs sans quitter" }).click();
+  await expect(home(page)).toBeFocused();
+  const now = page.getByRole("button", { name: new RegExp(`En ce moment ${resource}`) });
+  await expect(now).toBeVisible();
+  await axe(page, [".session"]);
+  await now.click();
+  await page.keyboard.type("echo retour-$((40+2))");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => screen(page)).toContain("retour-42");
+  expect((await recorded(page)).sockets).toHaveLength(1);
+  await quit(page, resource);
   // The browser reports the refused access request (503) in the console.
   await clean(page, [/503/], await externalSockets(page));
 });

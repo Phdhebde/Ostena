@@ -1,5 +1,6 @@
 //! Replays the cargo-fuzz corpora (`fuzz/corpus/audit_decode`,
-//! `fuzz/corpus/audit_verify` and `fuzz/corpus/syslog_frame`) on the stable toolchain, so that every input
+//! `fuzz/corpus/audit_verify`, `fuzz/corpus/syslog_frame` and
+//! `fuzz/corpus/siem_check`) on the stable toolchain, so that every input
 //! the fuzzer kept is a regression test.
 
 #![allow(
@@ -45,6 +46,73 @@ fn replay_verify_corpus() {
 #[test]
 fn replay_syslog_corpus() {
     replay("syslog_frame", ostena_audit::fuzz::syslog);
+}
+
+#[test]
+fn replay_siem_check_corpus() {
+    replay("siem_check", ostena_audit::fuzz::siem_check);
+}
+
+/// Regenerates the seeds of `siem_check`: an export, the separator, then
+/// what a collector received (records and heads, framed), whole, with a
+/// gap, and as lines.
+/// `cargo test -p ostena-audit --test fuzz_corpus write_siem_check_seeds -- --ignored`.
+#[test]
+#[ignore = "writes files; run on demand"]
+fn write_siem_check_seeds() {
+    let dir = corpus_dir("siem_check");
+    std::fs::create_dir_all(&dir).unwrap();
+    let s = seeds();
+    let messages = siem_messages(&s);
+    let framed = |ms: &[Vec<u8>]| -> Vec<u8> {
+        ms.iter()
+            .flat_map(|m| ostena_audit::siem::frame(m))
+            .collect()
+    };
+    let seed = |received: &[u8]| {
+        let mut out = s.full.clone();
+        out.extend_from_slice(ostena_audit::fuzz::SIEM_SEPARATOR);
+        out.extend_from_slice(received);
+        out
+    };
+    std::fs::write(dir.join("seed-complete.bin"), seed(&framed(&messages))).unwrap();
+    let mut gap = messages.clone();
+    gap.remove(2);
+    std::fs::write(dir.join("seed-gap.bin"), seed(&framed(&gap))).unwrap();
+    let lines: Vec<u8> = messages
+        .iter()
+        .flat_map(|m| m.iter().copied().chain(std::iter::once(b'\n')))
+        .collect();
+    std::fs::write(dir.join("seed-lines.bin"), seed(&lines)).unwrap();
+}
+
+/// The messages a collector receives for the seed chain: each record,
+/// then the heads covering it.
+fn siem_messages(s: &Seeds) -> Vec<Vec<u8>> {
+    use ostena_audit::siem::{head_message, message};
+    let mut out = Vec::new();
+    for body in &s.records {
+        let record = Record::decode(body).unwrap();
+        out.push(message(&record, "core.example", "0.1.0"));
+        for head in s.heads.iter().filter(|h| h.record_seq() == record.seq) {
+            out.push(head_message(head, "core.example", "0.1.0"));
+        }
+    }
+    out
+}
+
+/// The complete seed passes the harness check.
+#[test]
+fn the_complete_siem_seed_is_proved() {
+    use ostena_audit::siem::check::{Received, check};
+    let s = seeds();
+    let mut received = Received::new(ostena_audit::fuzz::keys());
+    for m in siem_messages(&s) {
+        received.push(&m);
+    }
+    let report = check(received, s.full.as_slice(), Options::default(), None).unwrap();
+    assert_eq!(report.exit_code(), 0, "{:?}", report.findings);
+    assert_eq!(report.matched, 5);
 }
 
 /// Regenerates the seeds of `syslog_frame`:

@@ -57,7 +57,7 @@ use ostena_frame::{
 };
 use ostena_recorder::{EndReason, Exit};
 use ostena_scope::PinnedTarget;
-use ostena_session::{Driver, EndReason as SessionEnd, Session as ManagedSession};
+use ostena_session::{Driver, EndReason as SessionEnd, Session as ManagedSession, SessionEvent};
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, client};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -656,7 +656,12 @@ pub async fn run<R: BrowserRecv, W: BrowserSend>(
     let reason = loop {
         tokio::select! {
             biased;
-            end = managed.ended() => break managed_reason(end, &session),
+            event = managed.next() => match event {
+                SessionEvent::Ended(end) => break managed_reason(end, &session),
+                SessionEvent::Warning(warning) => {
+                    warn_browser(&running, warning, &session).await;
+                }
+            },
             () = transcript.closed() => break transcript_lost(
                 &session,
                 &SshError::TranscriptLost("flux vers le core perdu".into()),
@@ -676,6 +681,35 @@ pub async fn run<R: BrowserRecv, W: BrowserSend>(
     pump.abort();
     let _ = target_write.close().await;
     end(params, managed, running, Some(target), reason).await
+}
+
+/// Tells the browser that the session ends soon (ADR-0031): the text of
+/// the native access, written in the terminal (not recorded: it does not
+/// come from the target).
+async fn warn_browser(running: &Running, warning: ostena_session::Warning, session: &str) {
+    tracing::info!(
+        event = "ssh.web_warned",
+        session = %session,
+        remaining_secs = warning.remaining.as_secs(),
+        reason = warning.reason.as_str(),
+    );
+    let Some(outputs) = &running.outputs else {
+        return;
+    };
+    let text = crate::server::warning_text(warning);
+    let Ok(parts) = Outgoing::fragments(
+        &Payload::TerminalOutput(Opaque::new(text.as_bytes())),
+        Direction::ToBrowser,
+        0,
+        MAX_FRAGMENT,
+    ) else {
+        return;
+    };
+    for part in parts {
+        if outputs.send(part).await.is_err() {
+            return;
+        }
+    }
 }
 
 /// Refuses the negotiation: `Error` then `Close` 7, and the end of the

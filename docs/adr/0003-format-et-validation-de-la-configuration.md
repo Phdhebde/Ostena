@@ -15,6 +15,15 @@
 - **Révisé** : 2026-11-30 — `CFG-P025` accepté (ADR-0009) et étendu à `core.web.webauthn_rs256`
 - **Révisé** : 2026-11-30 — `CFG-P027`, types AES-SHA1 des royaumes Kerberos (ADR-0009, ADR-0021)
 - **Révisé** : 2026-11-30 — `CFG-V022` et `CFG-P028`, section `[agent.rdp]` et secrets des comptes de ressource (ADR-0019, raccordement)
+- **Révisé** : 2026-12-07 — `CFG-V024`, `CFG-P029`, `CFG-P030` et `CFG-P031`, section `[agent.rdp_native]` du serveur RDP natif (ADR-0028, écarts acceptés le 2026-12-07)
+- **Révisé** : 2026-12-07 — `CFG-P034`, durées de conservation absentes, et bornes de `[core.retention]` sous `CFG-V012` (ADR-0033)
+- **Révisé** : 2026-12-07 — `CFG-V025`, `CFG-V026` et `CFG-P036`, sections `[agent.vnc]` et `[agent.vnc_native]` de l'écoute VNC native ; `CFG-P028` et `CFG-P029` s'y appliquent aussi (ADR-0029, PR 6b)
+- **Révisé** : 2026-12-08 — `CFG-P032` et `CFG-P033`, section `[core.rdp_files]` des fichiers `.rdp` signés (ADR-0028, PR 8c2)
+- **Révisé** : 2026-12-08 — `CFG-V027`, section `[agent.rd_gateway]` de la RD Gateway ; `CFG-P029` et `CFG-P030` s'y appliquent aussi (ADR-0028, PR 9b)
+- **Révisé** : 2026-12-07 — `CFG-V023`, section `[core.notice]`, et premier code d'avertissement `CFG-W001` (lot RGPD du jalon M3, R1)
+- **Révisé** : 2026-12-22 — `CFG-W002`, et `accounts_days` de `[core.retention]` sous `CFG-V012` (ADR-0033, § 7)
+- **Révisé** : 2026-12-07 — `CFG-P035`, enregistrements en clair faute de `core.ssh.recording_key` (ADR-0035)
+- **Révisé** : 2026-12-08 — `CFG-P036` retiré : l'écran des sessions VNC est enregistré (ADR-0029, section 10, PR 6d2) ; le code n'est pas réattribué
 
 ## Contexte
 
@@ -79,7 +88,7 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-P015` | production, **écart accepté** | TOTP HMAC-SHA-1 (`core.login.totp_algorithm = "sha1"`, la valeur par défaut) : jamais refusé, journalisé (`config.waiver`) et écrit dans l'audit (`config.waiver`) à chaque démarrage, sans échéance (ADR-0009) ; `"sha256"` le supprime |
 | `CFG-P016` | production | `core.ssh.transcripts_dir` accessible au-delà du compte du service : il doit appartenir à root ou au compte du service, sans aucun droit pour le groupe ni les autres (0700) ; tant qu'il n'existe pas, son parent ne doit être modifiable que par eux (ADR-0016) |
 
-| `CFG-V018` | cohérence | section `[agent.sessions]` (ADR-0018) : valeur hors bornes (`max_sessions` 1 à 1 024, `max_sessions_per_user` et `max_sessions_per_target` 1 à 256, `idle_timeout_secs` 0 ou 60 à 86 400) |
+| `CFG-V018` | cohérence | section `[agent.sessions]` (ADR-0018) : valeur hors bornes (`max_sessions` 1 à 1 024, `max_sessions_per_user` et `max_sessions_per_target` 1 à 256, `idle_timeout_secs` 0 ou 60 à 86 400, `end_warning_secs` 0 à 300, ADR-0031) |
 | `CFG-P017` | production | `agent.sessions.idle_timeout_secs = 0` : sessions jamais coupées pour inactivité (ADR-0018) |
 | `CFG-V019` | cohérence | section `[core.web]` (ADR-0020) : section `[core.login]` absente, adresse égale à celle de `ostena login`, du tunnel ou de l'enrôlement, `origin` qui n'est pas une origine exacte `https://<hôte>[:<port>]` en minuscules, valeur hors bornes (`session_max_hours` 1 à 8, `idle_minutes` 5 à 60, `max_connections` 1 à 4096, `connections_per_source` 1 à 256) |
 | `CFG-P018` | production | `core.web.bind_source = false` : la session du portail n'est plus liée à sa source (ADR-0020) |
@@ -96,6 +105,24 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-P027` | production, **écart accepté** | un royaume Kerberos admet les types `aes256-cts-hmac-sha1-96` et `aes128-cts-hmac-sha1-96` d'Active Directory (`[[core.identity.kerberos]]` sans `require_sha2 = true`, la valeur par défaut) : jamais refusé, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage (ADR-0009, ADR-0021) |
 | `CFG-V022` | cohérence | section `[agent.rdp]` (ADR-0019) : `connect_timeout_secs` hors de 5 à 60, `workstation` vide, de plus de 15 caractères ou hors de `[A-Za-z0-9-]`, royaume Kerberos invalide ou en double (sans tenir compte de la casse), aucun KDC ou plus de 8, KDC qui n'est pas de la forme `hôte:port` ; un `accounts_dir` relatif donne `CFG-V008` |
 | `CFG-P028` | production | `agent.rdp.secret_storage = "plain"` : les secrets des comptes de ressource sont écrits en clair sur le disque de l'agent, protégés par les seuls droits du fichier (ADR-0019, décision du 2026-11-30). Le répertoire `accounts_dir` et chaque fichier `*.cred` modifiables ou lisibles par d'autres que le service donnent `CFG-P008` |
+| `CFG-V024` | cohérence | section `[agent.rdp_native]` (ADR-0028) : `listen` vide ou adresse qui n'est pas `ip:port` (un nom est refusé : l'écoute vise une interface explicite), `names` vide ou nom qui n'est pas un nom DNS, `max_unauthenticated` ou `max_unauthenticated_per_source` hors de 1 à 256, `login_grace_secs` hors de 5 à 120, ou section sans `[agent.rdp]` |
+| `CFG-P029` | production | `agent.rdp_native.listen`, `agent.vnc_native.listen` ou `agent.rd_gateway.listen` sur une adresse non spécifiée (`0.0.0.0`, `::`) : l'écoute serait exposée aussi du côté des cibles (ADR-0028, section 1) |
+| `CFG-P030` | toléré, journalisé | `agent.rdp_native.tls12_clients` ou `agent.rd_gateway.tls12_clients = true` : TLS 1.2 admis sur l'écoute native (écart accepté, ADR-0009, 2026-12-07) ; jamais refusé, signalé à chaque démarrage (`config.waiver`) |
+| `CFG-P031` | toléré, journalisé | `[agent.rdp_native]` présent : porte directe `compte#cible`, NTLM côté client contre un grant à usage unique (écart accepté, ADR-0009, 2026-12-07) ; jamais refusé, signalé à chaque démarrage |
+| `CFG-V025` | cohérence | section `[agent.vnc]` (ADR-0029) : `accounts_dir` ou `pki_ca_bundle` relatif ou vide (`CFG-V008`/`CFG-V003` selon la règle des chemins), `connect_timeout_secs` hors de 2 à 60. `secret_storage = "plain"` donne `CFG-P028`, comme pour `[agent.rdp]` |
+| `CFG-V026` | cohérence | section `[agent.vnc_native]` (ADR-0029) : règles de `CFG-V024` (`listen` en `ip:port`, `names` en noms DNS, bornes des connexions non authentifiées, `login_grace_secs` de 5 à 120), section sans `[agent.vnc]`, ou même adresse que `agent.rdp_native.listen`. Une adresse non spécifiée donne `CFG-P029` |
+| `CFG-P032` | production | `[core.rdp_files] sign = false` : fichiers `.rdp` du portail non signés (ADR-0028) |
+| `CFG-P033` | toléré, journalisé | `[core.rdp_files] signature = "rsa"` : fichiers `.rdp` signés en RSA PKCS#1 v1.5 / SHA-256, 3072 à 4096 bits, repli accepté (ADR-0009, ADR-0028, 2026-12-07) ; jamais refusé, signalé à chaque démarrage |
+| `CFG-V027` | cohérence | section `[agent.rd_gateway]` (ADR-0028) : règles de `CFG-V024` (`listen` en `ip:port`, `names` en noms DNS, bornes des connexions non authentifiées, `login_grace_secs` de 5 à 120), `max_parked` hors de 1 à 256, section sans `[agent.rdp]`, ou adresse déjà prise par `agent.rdp_native.listen` ou `agent.vnc_native.listen`. Une adresse non spécifiée donne `CFG-P029`, `tls12_clients = true` donne `CFG-P030` |
+| `CFG-P034` | production | `[core.retention]` absente : aucune durée de conservation choisie pour les enregistrements, les sessions et la chaîne d'audit (ADR-0033, décision du mainteneur du projet du 2026-12-07). En développement, durées courtes (7 jours, 30 pour la chaîne), journalisées. Les bornes des quatre durées (`recordings_days` et `sessions_days` de 1 à 1095, `audit_days` de 30 à 3650 et au moins ces deux-là, `accounts_days` de 1 à 3650) relèvent de `CFG-V012` |
+| `CFG-P035` | production | `[core.ssh]` sans `recording_key` : les enregistrements (transcripts SSH, enregistrements graphiques) seraient écrits en clair (ADR-0035, décision du mainteneur du projet du 2026-12-07). En développement, accepté, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage. `recording_previous_keys` (anciennes clés maîtresses, lecture seule) ne remplace pas `recording_key` |
+| `CFG-P036` | — | **Retiré** (PR 6d2) : refusait `[agent.vnc_native]` en production tant que l'écran n'était pas enregistré (ADR-0029, section 10) ; l'écran est enregistré, le code n'est pas réattribué |
+
+| `CFG-V023` | cohérence | section `[core.notice]` : texte et fichier donnés pour une même langue, aucun texte français (`fr` ou `fr_file`), texte vide après retrait des blancs, de plus de 4 096 octets, ou avec un caractère de contrôle autre que la fin de ligne ou une marque bidirectionnelle ou invisible ; au démarrage du core, fichier illisible ou contenu refusé par les mêmes règles (un chemin relatif ou vide donne `CFG-V008` ou `CFG-V003`) |
+| `CFG-W001` | avertissement | mention d'information des personnes enregistrées non personnalisée : le texte modèle, ou un texte qui garde un blanc `[[…]]`, est en vigueur. Jamais refusé : journalisé à chaque démarrage en production (`config.warning`, champ `code`), pas écrit dans l'audit |
+| `CFG-W002` | avertissement | `core.retention.accounts_days` plus court qu'`audit_days` : un compte est effacé avant les enregistrements d'audit qui le désignent par son UUID, que la base ne relie alors plus à un nom (ADR-0033, § 7). Jamais refusé : journalisé à chaque démarrage (`config.warning`), pas écrit dans l'audit |
+
+**Niveau avertissement** (`CFG-W…`, depuis le 2026-12-07) : une configuration valide et sûre, mais incomplète pour l'exploitant (obligation légale plutôt que sécurité). Le core la signale en production à chaque démarrage par l'événement `config.warning`, sans la refuser ; un code `CFG-W…` n'est ni une cohérence ni un affaiblissement (`Code::is_weakening` est faux).
 
 `CFG-P013` (credential non lié au TPM 2.0, ADR-0008) est réservé : il n'est pas encore contrôlé, ce qui sera fait avec la lecture des credentials chiffrés après M1.
 

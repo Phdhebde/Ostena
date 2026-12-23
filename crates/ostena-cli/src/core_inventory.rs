@@ -9,11 +9,13 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use ostena_common::api::portal::{RdpMode, ResourceRdp};
+use ostena_common::api::portal::{
+    RdpMode, ResourceRdp, ResourceVnc, ResourceWeb, VncCredentials, VncLegacy, VncSecurity, WebMode,
+};
 use ostena_common::api::web::Role;
 use ostena_common::config::scope::PolicySpec;
 use ostena_core::functions::Functions;
-use ostena_core::{access, credential, inventory, login};
+use ostena_core::{access, credential, erasure, inventory, login, retention, server};
 use ostena_tunnel::Uuid;
 
 use crate::core::{admin, admin_core, fail, init_admin_logging};
@@ -166,9 +168,33 @@ pub(crate) fn user_list(path: &Path) -> ExitCode {
 pub(crate) fn user_disable(path: &Path, name: &str) -> ExitCode {
     init_admin_logging(path);
     done(admin(path, async move |pool| {
-        inventory::disable_user(&pool, name)
-            .await
-            .map(|n| format!("{name} désactivé, {n} session(s) de connexion révoquée(s)"))
+        inventory::disable_user(&pool, name).await.map(|n| {
+            format!("{name} désactivé, facteurs supprimés, {n} session(s) de connexion révoquée(s)")
+        })
+    }))
+}
+
+/// `ostena core user erase` (ADR-0033, section 7).
+pub(crate) fn user_erase(path: &Path, name: &str, reason: &str) -> ExitCode {
+    init_admin_logging(path);
+    done(admin_core(path, async move |pool, core| {
+        let mac = server::load_reason_mac(&core, server::credentials_directory().as_deref())?;
+        erasure::erase_user(
+            &pool,
+            name,
+            reason,
+            mac.as_ref(),
+            core.retention().accounts_days,
+            &erasure::directories(&core),
+            now(),
+        )
+        .await
+        .map(|id| {
+            format!(
+                "{name} effacé (compte {id}) ; notez le motif dans votre registre, le bastion \
+                 n'en garde que l'empreinte"
+            )
+        })
     }))
 }
 
@@ -213,6 +239,47 @@ pub(crate) struct NewResourceArgs {
     pub rdp: Option<ResourceRdp>,
     /// `--rdp-mode` as typed, checked here.
     pub rdp_mode: String,
+    /// The settings of a web application (ADR-0030).
+    pub web: Option<ResourceWeb>,
+    /// `--web-mode` as typed, checked here.
+    pub web_mode: String,
+    /// The VNC settings as typed (ADR-0029), checked here.
+    pub vnc: Option<VncArgs>,
+}
+
+/// The VNC flags of `ostena core resource add`, as typed.
+pub(crate) struct VncArgs {
+    pub port: u16,
+    pub security: String,
+    pub target_name: Option<String>,
+    pub certificate_sha256: Option<String>,
+    pub legacy: Vec<String>,
+    pub credentials: String,
+}
+
+/// The VNC settings of `args`, each name checked.
+fn vnc_settings(args: &VncArgs) -> Result<inventory::VncSettings, String> {
+    let security =
+        VncSecurity::parse(&args.security).ok_or("--vnc-security : vencrypt ou legacy")?;
+    let credentials = VncCredentials::parse(&args.credentials)
+        .ok_or("--vnc-credentials : none, password ou account")?;
+    let legacy = args
+        .legacy
+        .iter()
+        .map(|l| {
+            VncLegacy::parse(l)
+                .ok_or_else(|| format!("--vnc-legacy « {l} » : ard, vnc_auth, none ou plain"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    inventory::VncSettings::of(&ResourceVnc {
+        port: args.port,
+        security,
+        target_name: args.target_name.clone(),
+        certificate_sha256: args.certificate_sha256.clone(),
+        legacy,
+        credentials,
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// `ostena core resource add`: the pinned host key comes from the
@@ -242,6 +309,22 @@ pub(crate) fn resource_add(path: &Path, args: &NewResourceArgs) -> ExitCode {
         Ok(rdp) => rdp,
         Err(e) => return fail(&e.to_string()),
     };
+    if WebMode::parse(&args.web_mode).is_none() {
+        return fail("--web-mode : proxy ou isolated");
+    }
+    let web = match args
+        .web
+        .as_ref()
+        .map(inventory::WebSettings::of)
+        .transpose()
+    {
+        Ok(web) => web,
+        Err(e) => return fail(&e.to_string()),
+    };
+    let vnc = match args.vnc.as_ref().map(vnc_settings).transpose() {
+        Ok(vnc) => vnc,
+        Err(e) => return fail(&e),
+    };
     done(admin(path, async move |pool| {
         inventory::add_resource_by(
             &pool,
@@ -253,6 +336,8 @@ pub(crate) fn resource_add(path: &Path, args: &NewResourceArgs) -> ExitCode {
                 group: &args.group,
                 ssh_host_key: key.as_ref(),
                 rdp: rdp.as_ref(),
+                web: web.as_ref(),
+                vnc: vnc.as_ref(),
             },
         )
         .await
@@ -260,12 +345,36 @@ pub(crate) fn resource_add(path: &Path, args: &NewResourceArgs) -> ExitCode {
     }))
 }
 
+/// The VNC column of `ostena core resource list`: port, security, legacy
+/// types or trust, credentials.
+fn vnc_label(vnc: &ResourceVnc) -> String {
+    let trust = match vnc.security {
+        VncSecurity::Vencrypt if vnc.certificate_sha256.is_some() => "épinglé".to_owned(),
+        VncSecurity::Vencrypt => "pki".to_owned(),
+        VncSecurity::Legacy => vnc
+            .legacy
+            .iter()
+            .map(|l| l.as_str())
+            .collect::<Vec<_>>()
+            .join(","),
+    };
+    format!(
+        "{}:{} {} {trust} {}",
+        vnc.target_name.as_deref().unwrap_or("-"),
+        vnc.port,
+        vnc.security.as_str(),
+        vnc.credentials.as_str()
+    )
+}
+
 /// `ostena core resource list`.
 pub(crate) fn resource_list(path: &Path) -> ExitCode {
     init_admin_logging(path);
     done(
         admin(path, async |pool| inventory::list_resources(&pool).await).map(|resources| {
-            let mut out = String::from("ressource\tnom\tcible\tgroupe\tclé épinglée\trdp\tcomptes");
+            let mut out = String::from(
+                "ressource\tnom\tcible\tgroupe\tclé épinglée\trdp\tvnc\tweb\tcomptes\tnom affiché",
+            );
             for r in resources {
                 let rdp = r.rdp.as_ref().map_or_else(
                     || "-".to_owned(),
@@ -283,9 +392,26 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
                         )
                     },
                 );
+                let web = r.web.as_ref().map_or_else(
+                    || "-".to_owned(),
+                    |web| {
+                        format!(
+                            "{} {}{}{}",
+                            web.origins.join(","),
+                            web.mode.as_str(),
+                            if web.spki_sha256.is_empty() {
+                                " pki"
+                            } else {
+                                " épinglé"
+                            },
+                            if web.tls12 { " tls1.2" } else { "" }
+                        )
+                    },
+                );
+                let vnc = r.vnc.as_ref().map_or_else(|| "-".to_owned(), vnc_label);
                 let _ = write!(
                     out,
-                    "\n{}\t{}\t{}:{}\t{}\t{}\t{rdp}\t{}",
+                    "\n{}\t{}\t{}:{}\t{}\t{}\t{rdp}\t{vnc}\t{web}\t{}\t{}",
                     r.id,
                     r.name,
                     r.host,
@@ -296,7 +422,8 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
                         "-".to_owned()
                     } else {
                         r.accounts.join(",")
-                    }
+                    },
+                    r.display_name.as_deref().unwrap_or("-")
                 );
             }
             out
@@ -406,6 +533,7 @@ pub(crate) struct RuleArgs<'a> {
     pub(crate) days: Option<u64>,
     pub(crate) max_session_mins: u32,
     pub(crate) allow: &'a [String],
+    pub(crate) schedule: Option<&'a str>,
 }
 
 /// The rule asked by `args`, checked as far as the command line can.
@@ -457,6 +585,7 @@ fn new_rule<'a>(args: &RuleArgs<'a>, now: u64) -> Result<inventory::NewRule<'a>,
         protocols,
         effect,
         valid_until,
+        schedule: args.schedule,
     })
 }
 
@@ -480,12 +609,12 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
     done(
         admin(path, async |pool| inventory::list_rules(&pool).await).map(|rules| {
             let mut out = String::from(
-                "règle	sujet	cible	protocoles	effet	fonctions	session max (s)	fin	révoquée",
+                "règle	sujet	cible	protocoles	effet	fonctions	session max (s)	fin	fenêtre	révoquée",
             );
             for r in rules {
                 let _ = write!(
                     out,
-                    "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     r.id,
                     r.subject,
                     r.target,
@@ -495,6 +624,7 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
                     r.max_session_secs
                         .map_or_else(|| "-".into(), |s| s.to_string()),
                     r.valid_until.map_or_else(|| "-".into(), |u| u.to_string()),
+                    r.schedule.as_deref().unwrap_or("-"),
                     if r.revoked { "oui" } else { "non" }
                 );
             }
@@ -513,6 +643,130 @@ pub(crate) fn rule_revoke(path: &Path, rule: &str) -> ExitCode {
         inventory::revoke_rule(&pool, rule)
             .await
             .map(|()| String::new())
+    }))
+}
+
+/// `ostena core schedule create`: prints the window identifier.
+pub(crate) fn schedule_create(
+    path: &Path,
+    name: &str,
+    zone: &str,
+    target_zone: bool,
+    slots: &[String],
+) -> ExitCode {
+    init_admin_logging(path);
+    let slots = match slots
+        .iter()
+        .map(|s| ostena_policy::schedule::parse_slot(s))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(slots) => slots,
+        Err(e) => return fail(&format!("--slot : {e}")),
+    };
+    done(admin(path, async move |pool| {
+        inventory::create_schedule(
+            &pool,
+            &inventory::NewSchedule {
+                name,
+                time_zone: zone,
+                target_zone,
+                slots,
+            },
+        )
+        .await
+        .map(|id| id.to_string())
+    }))
+}
+
+/// `ostena core schedule list`.
+pub(crate) fn schedule_list(path: &Path) -> ExitCode {
+    init_admin_logging(path);
+    done(
+        admin(path, async |pool| inventory::list_schedules(&pool).await).map(|schedules| {
+            let mut out = String::from("fenêtre	fuseau	fuseau de la cible	plages");
+            for s in schedules {
+                let _ = write!(
+                    out,
+                    "\n{}\t{}\t{}\t{}",
+                    s.name,
+                    s.time_zone,
+                    if s.target_zone { "oui" } else { "non" },
+                    s.slots.join(" ")
+                );
+            }
+            out
+        }),
+    )
+}
+
+/// `ostena core access-request list`.
+pub(crate) fn access_request_list(path: &Path, pending: bool) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let requests = if pending {
+            ostena_core::approval::list(&pool, None, None, now).await?
+        } else {
+            ostena_core::approval::list_all(&pool).await?
+        };
+        let mut out = String::from(
+            "demande\tétat\tdemandeur\tcompte\tprotocole\tdurée (s)\tcréée\tdécidée par\tmotif",
+        );
+        for r in requests {
+            let _ = write!(
+                out,
+                "\n{}\t{}\t{}\t{}@{}\t{}\t{}\t{}\t{}\t{}",
+                r.id,
+                r.state.as_str(),
+                r.requester,
+                r.account,
+                r.resource,
+                r.protocol.as_str(),
+                r.duration_secs,
+                r.created_at,
+                r.decided_by.as_deref().unwrap_or("-"),
+                r.reason.replace(['\n', '\t'], " "),
+            );
+        }
+        Ok(out)
+    }))
+}
+
+/// `ostena core resource time-zone`.
+pub(crate) fn resource_time_zone(path: &Path, name: &str, zone: Option<&str>) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let changed = inventory::set_resource_time_zone(&pool, name, zone).await?;
+        Ok(if changed {
+            String::new()
+        } else {
+            "inchangé".into()
+        })
+    }))
+}
+
+/// `ostena core resource display-name`.
+pub(crate) fn resource_display_name(
+    path: &Path,
+    name: &str,
+    display_name: Option<&str>,
+) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let changed = inventory::set_resource_display_name_by(
+            &pool,
+            inventory::Admin::Database,
+            name,
+            display_name,
+        )
+        .await?;
+        Ok(if changed {
+            String::new()
+        } else {
+            "inchangé".into()
+        })
     }))
 }
 
@@ -577,6 +831,62 @@ pub(crate) fn login_revoke(path: &Path, session: &str, reason: &str) -> ExitCode
             .await
             .map(|()| String::new())
     }))
+}
+
+/// `ostena core retention hold add`: the recording already purged is said.
+pub(crate) fn hold_add(path: &Path, session: &str, reason: &str) -> ExitCode {
+    init_admin_logging(path);
+    let Some(session) = Uuid::parse(session) else {
+        return fail("session d'accès : UUID attendu (minuscules, forme canonique)");
+    };
+    done(admin(path, async move |pool| {
+        retention::add_hold(&pool, session, reason, now())
+            .await
+            .map(|purged| {
+                if purged {
+                    format!(
+                        "session {session} gelée ; son enregistrement était déjà purgé (seules \
+                         ses lignes sont conservées)"
+                    )
+                } else {
+                    format!("session {session} gelée")
+                }
+            })
+    }))
+}
+
+/// `ostena core retention hold remove`.
+pub(crate) fn hold_remove(path: &Path, session: &str, reason: &str) -> ExitCode {
+    init_admin_logging(path);
+    let Some(session) = Uuid::parse(session) else {
+        return fail("session d'accès : UUID attendu (minuscules, forme canonique)");
+    };
+    done(admin(path, async move |pool| {
+        retention::remove_hold(&pool, session, reason)
+            .await
+            .map(|()| format!("gel de la session {session} retiré"))
+    }))
+}
+
+/// `ostena core retention hold list`.
+pub(crate) fn hold_list(path: &Path) -> ExitCode {
+    init_admin_logging(path);
+    done(
+        admin(path, async |pool| retention::holds(&pool).await).map(|holds| {
+            let mut out = String::from("session\tdepuis\tpar\tmotif");
+            for h in holds {
+                let _ = write!(
+                    out,
+                    "\n{}\t{}\t{}\t{}",
+                    h.session,
+                    crate::audit::utc(h.held_at.saturating_mul(1000)),
+                    h.held_by,
+                    h.reason
+                );
+            }
+            out
+        }),
+    )
 }
 
 /// `ostena core access check`: a dry run of the decision, without login

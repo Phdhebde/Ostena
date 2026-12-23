@@ -241,3 +241,128 @@ proptest! {
         crate::fuzz::syslog(&bytes);
     }
 }
+
+fn tagged(text: &str) -> String {
+    format!("ps-{}", text.len())
+}
+
+#[test]
+fn personal_texts_are_pseudonymized() {
+    let mut r = record();
+    r.actor_kind = ActorKind::Admin;
+    r.actor = "jdupont".into();
+    r.fields.extend([
+        Field {
+            name: "client_addr".into(),
+            value: Value::Text("192.0.2.7:50123".into()),
+        },
+        Field {
+            name: "display_name".into(),
+            value: Value::Text("Jean Dupont".into()),
+        },
+        Field {
+            name: "name".into(),
+            value: Value::Text("corp/jdupont".into()),
+        },
+        Field {
+            name: "user_id".into(),
+            value: Value::Uuid([9; 16]),
+        },
+    ]);
+    r.fields.sort_by(|a, b| a.name.cmp(&b.name));
+    let p = pseudonymized(&r, &tagged);
+    assert_eq!(p.actor, "ps-7");
+    let text = |name: &str| p.field(name).cloned();
+    assert_eq!(text("reason"), Some(Value::Text(tagged("a\\b 🔑"))));
+    // The address alone: the port is dropped.
+    assert_eq!(text("client_addr"), Some(Value::Text(tagged("192.0.2.7"))));
+    assert_eq!(
+        text("display_name"),
+        Some(Value::Text(tagged("Jean Dupont")))
+    );
+    assert_eq!(text("name"), Some(Value::Text(tagged("corp/jdupont"))));
+    // Identifiers and other values are kept.
+    assert_eq!(text("user_id"), Some(Value::Uuid([9; 16])));
+    assert_eq!(text("port"), Some(Value::U64(22)));
+    assert_eq!(p.fields.len(), r.fields.len());
+    let json = ocsf(&p, "0.2.0");
+    assert!(!json.contains("Dupont") && !json.contains("jdupont"));
+    // A peer is an address; a user actor is their identifier, kept.
+    r.actor_kind = ActorKind::Peer;
+    r.actor = "2001:db8::1".into();
+    assert_eq!(pseudonymized(&r, &tagged).actor, tagged("2001:db8::1"));
+    r.actor_kind = ActorKind::User;
+    r.actor = "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70".into();
+    assert_eq!(pseudonymized(&r, &tagged).actor, r.actor);
+}
+
+proptest! {
+    #[test]
+    fn pseudonymization_changes_only_listed_text_fields(name in "[a-z_]{1,16}", value in ".{0,40}") {
+        let mut r = record();
+        r.fields = vec![Field { name: name.clone(), value: Value::Text(value.clone()) }];
+        let p = pseudonymized(&r, &|t: &str| format!("ps:{t}"));
+        let listed = PSEUDONYMIZED_TEXT.contains(&name.as_str())
+            || PSEUDONYMIZED_ADDRESS.contains(&name.as_str());
+        prop_assert_eq!(p.fields[0].value != r.fields[0].value, listed);
+        prop_assert_eq!(&p.fields[0].name, &name);
+    }
+}
+
+#[test]
+fn the_ocsf_event_and_message_of_a_head() {
+    use ostena_crypto::p256::SigningKey;
+
+    use crate::head::UnsignedHead;
+
+    let key = SigningKey::generate().unwrap().0;
+    let head = UnsignedHead::after(
+        None,
+        ChainId::from_bytes([0xab; 16]),
+        42,
+        [7; 32],
+        1_795_782_896_500,
+        60,
+    )
+    .sign(&key)
+    .unwrap();
+    let json = head_ocsf(&head, "0.2.0");
+    assert!(json.is_ascii());
+    let chain = "abababab-abab-abab-abab-abababababab";
+    for part in [
+        "\"message\":\"audit.head\"",
+        &format!("\"uid\":\"{chain}:head:1\""),
+        "\"sequence\":42",
+        "\"severity_id\":1",
+        "\"time\":1795782896500",
+        "\"actor\":{\"user\":{\"name\":\"core\",\"type\":\"System\",\"type_id\":3}}",
+        &format!(
+            "\"unmapped\":{{\"head\":\"{}\",\"head_no\":1,\"record_seq\":42}}}}",
+            head.to_text()
+        ),
+    ] {
+        assert!(json.contains(part), "{part} in {json}");
+    }
+    assert!(json.ends_with("}}"));
+    let m = head_message(&head, "core", "0.2.0");
+    let parsed = parse_message(&m).unwrap();
+    assert_eq!((parsed.facility, parsed.severity), (13, 6));
+    assert_eq!(parsed.msg_id, "head");
+    assert_eq!(parsed.timestamp, "2026-11-27T12:34:56.500Z");
+    assert_eq!(parsed.msg, json.as_bytes());
+}
+
+#[test]
+fn pseudonyms_are_keyed() {
+    use ostena_common::secret::SecretBytes;
+    use ostena_crypto::hmac::HmacKey;
+
+    let a = HmacKey::new(&SecretBytes::from((1..=32).collect::<Vec<u8>>())).unwrap();
+    let b = HmacKey::new(&SecretBytes::from((2..=33).collect::<Vec<u8>>())).unwrap();
+    let p = pseudonym(&a, "alice");
+    assert_eq!(p.len(), 3 + 32);
+    assert!(p.starts_with("ps-"));
+    assert_eq!(p, pseudonym(&a, "alice"));
+    assert_ne!(p, pseudonym(&b, "alice"));
+    assert_ne!(p, pseudonym(&a, "alice "));
+}

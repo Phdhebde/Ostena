@@ -88,11 +88,11 @@ pub struct Appended {
     pub hash: Digest,
 }
 
-fn i64_of(value: u64) -> i64 {
+pub(crate) fn i64_of(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-fn u64_of(value: i64) -> u64 {
+pub(crate) fn u64_of(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
@@ -104,15 +104,15 @@ fn digest(bytes: &[u8]) -> Option<Digest> {
     clippy::needless_pass_by_value,
     reason = "used as map_err(write_error)"
 )]
-fn write_error(e: sqlx::Error) -> CoreError {
+pub(crate) fn write_error(e: sqlx::Error) -> CoreError {
     CoreError::AuditWrite(e.to_string())
 }
 
-fn chain_error(message: impl Into<String>) -> CoreError {
+pub(crate) fn chain_error(message: impl Into<String>) -> CoreError {
     CoreError::AuditChain(message.into())
 }
 
-async fn lock(conn: &mut PgConnection) -> Result<(), CoreError> {
+pub(crate) async fn lock(conn: &mut PgConnection) -> Result<(), CoreError> {
     sqlx::query!("SELECT pg_advisory_xact_lock($1)", AUDIT_LOCK_KEY)
         .execute(&mut *conn)
         .await
@@ -672,7 +672,7 @@ pub async fn last_head(pool: &PgPool) -> Result<Option<Head>, CoreError> {
     read_last_head(&mut conn).await
 }
 
-async fn read_last_head(conn: &mut PgConnection) -> Result<Option<Head>, CoreError> {
+pub(crate) async fn read_last_head(conn: &mut PgConnection) -> Result<Option<Head>, CoreError> {
     let row = sqlx::query!(
         "SELECT head_no, record_seq, body FROM audit_head ORDER BY head_no DESC LIMIT 1"
     )
@@ -698,9 +698,15 @@ async fn announced_key(
     conn: &mut PgConnection,
     kid: Kid,
 ) -> Result<Option<VerifyingKey>, CoreError> {
+    // `audit.epoch_started` announces the key again in every epoch, so
+    // that it survives the retirement of the epoch that first announced it
+    // (ADR-0034).
     let rows = sqlx::query!(
-        "SELECT body FROM audit_record WHERE event = $1 ORDER BY seq DESC LIMIT 1000",
-        EventKind::AuditSigningStarted.name(),
+        "SELECT body FROM audit_record WHERE event = ANY($1) ORDER BY seq DESC LIMIT 1000",
+        &[
+            EventKind::AuditSigningStarted.name().to_owned(),
+            EventKind::AuditEpochStarted.name().to_owned(),
+        ][..],
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -878,16 +884,7 @@ impl HeadSigner {
         )
         .sign(&self.key)
         .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
-        sqlx::query!(
-            "INSERT INTO audit_head (head_no, record_seq, body, hash) VALUES ($1, $2, $3, $4)",
-            i64_of(head.head_no()),
-            i64_of(head.record_seq()),
-            &head.encode()[..],
-            &head.hash()[..],
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(write_error)?;
+        insert_head(&mut tx, &head).await?;
         tx.commit().await.map_err(write_error)?;
         *last = Some(head);
         self.recorder.covered(tip.seq);
@@ -899,6 +896,117 @@ impl HeadSigner {
             "tête de la chaîne d'audit signée"
         );
         Ok(Some(head))
+    }
+
+    /// Closes the current epoch of the chain (ADR-0034), in one
+    /// transaction under the lock: the segment since the last head is
+    /// checked as for a head, then `audit.epoch_closed`, the closing head
+    /// that covers it, and `audit.epoch_started` for the next epoch, which
+    /// names that head and announces the signing key.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::sign_now`]; [`CoreError::AuditWrite`] for an empty chain.
+    pub async fn close_epoch(&self) -> Result<EpochClosed, CoreError> {
+        if self.is_broken() {
+            return Err(chain_error(
+                "signature des têtes arrêtée depuis une rupture constatée",
+            ));
+        }
+        let mut last = self.last.lock().await;
+        let result = self.close_locked(&mut last).await;
+        if let Err(CoreError::AuditChain(message)) = &result {
+            self.broken.store(true, Ordering::Release);
+            tracing::error!(
+                event = "audit.chain_broken",
+                code = "CORE-E011",
+                "chaîne d'audit incohérente, signature des têtes arrêtée : {message}"
+            );
+        }
+        result
+    }
+
+    async fn close_locked(&self, last: &mut Option<Head>) -> Result<EpochClosed, CoreError> {
+        let mut tx = self.pool.begin().await.map_err(write_error)?;
+        lock(&mut tx).await?;
+        let anchor = read_last_head(&mut tx).await?;
+        *last = anchor;
+        let tip = self
+            .check_segment(&mut tx, anchor.as_ref())
+            .await?
+            .ok_or_else(|| CoreError::AuditWrite(NOT_INITIALISED.into()))?;
+        let current = crate::epochs::current(&mut tx).await?;
+        let closed = append_locked(
+            &mut tx,
+            vec![
+                Event::new(
+                    EventKind::AuditEpochClosed,
+                    Outcome::Success,
+                    ActorKind::Core,
+                    CORE_ACTOR,
+                )
+                .u64(field::EPOCH, current.epoch)
+                .u64(field::FIRST_SEQ, current.first_seq),
+            ],
+        )
+        .await?;
+        let closed = closed
+            .first()
+            .copied()
+            .ok_or_else(|| CoreError::AuditWrite("aucun enregistrement écrit".into()))?;
+        let head = UnsignedHead::after(
+            anchor.as_ref(),
+            tip.chain_id,
+            closed.seq,
+            closed.hash,
+            self.clock.now_ms(),
+            self.cadence.heartbeat_secs,
+        )
+        .sign(&self.key)
+        .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
+        insert_head(&mut tx, &head).await?;
+        let next = current.epoch.saturating_add(1);
+        let started = append_locked(
+            &mut tx,
+            vec![
+                Event::new(
+                    EventKind::AuditEpochStarted,
+                    Outcome::Success,
+                    ActorKind::Core,
+                    CORE_ACTOR,
+                )
+                .u64(field::EPOCH, next)
+                .u64(field::HEAD_NO, head.head_no())
+                .bytes(field::HEAD_HASH, head.hash())
+                .bytes(field::KID, self.kid.to_bytes())
+                .bytes(field::P256_PUBLIC, self.public_key()),
+            ],
+        )
+        .await?;
+        tx.commit().await.map_err(write_error)?;
+        *last = Some(head);
+        self.recorder.covered(closed.seq);
+        // The start of the next epoch gets its head soon.
+        self.recorder.critical(&started);
+        let next_seq = started
+            .first()
+            .map_or(closed.seq.saturating_add(1), |a| a.seq);
+        tracing::info!(
+            event = "audit.epoch_closed",
+            epoch = current.epoch,
+            first_seq = current.first_seq,
+            last_seq = closed.seq,
+            head_no = head.head_no(),
+            head = %head.to_text(),
+            "époque de la chaîne d'audit close"
+        );
+        Ok(EpochClosed {
+            epoch: current.epoch,
+            first_seq: current.first_seq,
+            last_seq: closed.seq,
+            head,
+            next_seq,
+        })
     }
 
     /// Streams the records after `anchor` through the verifier and checks
@@ -1071,6 +1179,35 @@ impl HeadSigner {
     }
 }
 
+async fn insert_head(conn: &mut PgConnection, head: &Head) -> Result<(), CoreError> {
+    sqlx::query!(
+        "INSERT INTO audit_head (head_no, record_seq, body, hash) VALUES ($1, $2, $3, $4)",
+        i64_of(head.head_no()),
+        i64_of(head.record_seq()),
+        &head.encode()[..],
+        &head.hash()[..],
+    )
+    .execute(&mut *conn)
+    .await
+    .map(|_| ())
+    .map_err(write_error)
+}
+
+/// An epoch closed by [`HeadSigner::close_epoch`] (ADR-0034).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EpochClosed {
+    /// Number of the epoch closed.
+    pub epoch: u64,
+    /// Its first seq.
+    pub first_seq: u64,
+    /// Its last seq: the `audit.epoch_closed` record.
+    pub last_seq: u64,
+    /// The closing head, which covers that record.
+    pub head: Head,
+    /// Seq of the `audit.epoch_started` record of the next epoch.
+    pub next_seq: u64,
+}
+
 /// Accepts a segment without break, or whose breaks an administrator
 /// acknowledged; refuses it otherwise.
 async fn settle(conn: &mut PgConnection, breaks: &Breaks) -> Result<(), CoreError> {
@@ -1235,14 +1372,14 @@ pub async fn record_migration(
 
 /// A head as stored.
 #[derive(Debug, Clone)]
-struct StoredHead {
-    head_no: u64,
-    record_seq: u64,
-    body: Vec<u8>,
+pub(crate) struct StoredHead {
+    pub(crate) head_no: u64,
+    pub(crate) record_seq: u64,
+    pub(crate) body: Vec<u8>,
 }
 
 /// What reads the chain in order.
-trait Sink {
+pub(crate) trait Sink {
     fn begin(&mut self, chain_id: ChainId, first_seq: u64) -> Result<(), CoreError>;
     fn anchor(&mut self, head: &StoredHead) -> Result<(), CoreError>;
     fn record(&mut self, seq: u64, body: &[u8]) -> Result<(), CoreError>;
@@ -1369,13 +1506,36 @@ async fn walk_start(
         .ok_or_else(|| CoreError::NotFound("chaîne d'audit (vide)".into()))?;
     let record = Record::decode(&row.body)
         .map_err(|e| chain_error(format!("enregistrement n° {} illisible : {e}", row.seq)))?;
-    Ok((record.chain_id, 1, None))
+    if row.seq == 1 {
+        return Ok((record.chain_id, 1, None));
+    }
+    // Epochs were retired (ADR-0034): the chain starts after the closing
+    // head of the last one, its anchor.
+    let anchor = sqlx::query!(
+        "SELECT head_no FROM audit_head WHERE record_seq = $1 ORDER BY head_no DESC LIMIT 1",
+        row.seq - 1,
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| {
+        chain_error(format!(
+            "la chaîne commence à l'enregistrement n° {} sans tête qui couvre le précédent",
+            row.seq
+        ))
+    })?;
+    Box::pin(walk_start(conn, Some(u64_of(anchor.head_no)))).await
 }
 
 /// Streams the chain to `sink` in a read-only snapshot, in constant memory:
-/// the anchor head `from_head` if given, then records and heads merged by
-/// record seq.
-async fn walk(pool: &PgPool, from_head: Option<u64>, sink: &mut dyn Sink) -> Result<(), CoreError> {
+/// the anchor head `from_head` if given (otherwise the closing head of the
+/// last epoch retired, if any), then records and heads merged by record
+/// seq, up to the record `through` and its heads if given.
+pub(crate) async fn walk(
+    pool: &PgPool,
+    from_head: Option<u64>,
+    through: Option<u64>,
+    sink: &mut dyn Sink,
+) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
@@ -1397,10 +1557,13 @@ async fn walk(pool: &PgPool, from_head: Option<u64>, sink: &mut dyn Sink) -> Res
         heads.after = (i64_of(anchor.record_seq), i64_of(anchor.head_no));
     }
     let mut after = i64_of(first_seq.saturating_sub(1));
+    let last = through.map_or(i64::MAX, i64_of);
     loop {
         let records = sqlx::query!(
-            "SELECT seq, body FROM audit_record WHERE seq > $1 ORDER BY seq LIMIT $2",
+            "SELECT seq, body FROM audit_record WHERE seq > $1 AND seq <= $2
+             ORDER BY seq LIMIT $3",
             after,
+            last,
             PAGE,
         )
         .fetch_all(&mut *tx)
@@ -1418,9 +1581,8 @@ async fn walk(pool: &PgPool, from_head: Option<u64>, sink: &mut dyn Sink) -> Res
     }
     // Heads after the last record: those of the tip, and any that cover a
     // record no longer there (the verifier reports them).
-    heads
-        .drain_below(&mut tx, u64::MAX, &mut order, sink)
-        .await?;
+    let limit = through.map_or(u64::MAX, |t| t.saturating_add(1));
+    heads.drain_below(&mut tx, limit, &mut order, sink).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1438,6 +1600,8 @@ pub struct ExportSummary {
     pub records: u64,
     /// Heads exported, the anchor included.
     pub heads: u64,
+    /// The epoch exported alone, if any (ADR-0034).
+    pub epoch: Option<u64>,
 }
 
 struct ExportSink<W: Write> {
@@ -1508,6 +1672,16 @@ pub async fn export<W: Write>(
     writer: W,
     from_head: Option<u64>,
 ) -> Result<(W, ExportSummary), CoreError> {
+    export_range(pool, writer, from_head, None).await
+}
+
+/// As [`export`], up to the record `through` and its heads.
+pub(crate) async fn export_range<W: Write>(
+    pool: &PgPool,
+    writer: W,
+    from_head: Option<u64>,
+    through: Option<u64>,
+) -> Result<(W, ExportSummary), CoreError> {
     let mut sink = ExportSink {
         writer: None,
         inner: Some(writer),
@@ -1517,9 +1691,10 @@ pub async fn export<W: Write>(
             last_seq: None,
             records: 0,
             heads: 0,
+            epoch: None,
         },
     };
-    walk(pool, from_head, &mut sink).await?;
+    walk(pool, from_head, through, &mut sink).await?;
     let writer = sink
         .writer
         .take()
@@ -1550,6 +1725,9 @@ pub async fn record_export(pool: &PgPool, summary: &ExportSummary) -> Result<App
     .u64(field::HEAD_COUNT, summary.heads);
     if let Some(last) = summary.last_seq {
         event = event.u64(field::LAST_SEQ, last);
+    }
+    if let Some(epoch) = summary.epoch {
+        event = event.u64(field::EPOCH, epoch);
     }
     let appended = append(&mut tx, event).await?;
     tx.commit().await.map_err(write_error)?;
@@ -1613,7 +1791,7 @@ pub async fn verify_online(
             },
         ),
     };
-    walk(pool, None, &mut sink).await?;
+    walk(pool, None, None, &mut sink).await?;
     Ok(sink.verifier.finish(Some(unix_now_ms())))
 }
 

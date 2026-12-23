@@ -3,6 +3,7 @@ use proptest::prelude::*;
 use super::*;
 
 const HEADER: Header = Header {
+    profile: Profile::Rdp,
     session: [0x11; 16],
     started_ms: 1_764_000_000_123,
     width: 1280,
@@ -181,6 +182,68 @@ fn a_bad_splice_writes_the_pdu_whole() {
             .windows(4)
             .any(|w| w == [0xA3, 0x8F, 0x82, 0])
     );
+}
+
+const VNC: Header = Header {
+    profile: Profile::Vnc,
+    ..HEADER
+};
+
+#[test]
+fn a_vnc_recording_reads_back_as_written() {
+    let mut out = Vec::new();
+    let mut w = GraphicsWriter::new(&VNC, &mut out);
+    w.screen(0, (1280, 720), IDR, &mut out);
+    w.screen(200, (1280, 720), P_SLICE, &mut out);
+    w.screen(6_400, (800, 600), IDR, &mut out);
+    w.end(6_401, EndReason::Revoked, &mut out);
+    for chunk in [1, 7, out.len()] {
+        let (units, end) = read_all(&out, chunk);
+        end.unwrap();
+        let contents: Vec<Content> = units.into_iter().map(|u| u.content).collect();
+        assert_eq!(contents[0], Content::Header(VNC));
+        assert_eq!(
+            contents[2],
+            Content::Message {
+                time_ms: 200,
+                message: Message::Screen {
+                    width: 1280,
+                    height: 720,
+                    h264: P_SLICE.to_vec()
+                },
+                video_bytes: P_SLICE.len() as u64,
+            }
+        );
+        assert_eq!(contents.len(), 5);
+    }
+}
+
+#[test]
+fn a_vnc_recording_is_read_strictly() {
+    let read = |calls: &dyn Fn(&mut GraphicsWriter, &mut Vec<u8>), header: &Header| {
+        let mut out = Vec::new();
+        let mut w = GraphicsWriter::new(header, &mut out);
+        calls(&mut w, &mut out);
+        w.end(10_000, EndReason::Closed, &mut out);
+        read_all(&out, out.len()).1
+    };
+    // The first picture, and the first of a new size, are key pictures.
+    assert!(read(&|w, o| w.screen(0, (64, 64), P_SLICE, o), &VNC).is_err());
+    assert!(
+        read(
+            &|w, o| {
+                w.screen(0, (64, 64), IDR, o);
+                w.screen(1, (32, 64), P_SLICE, o);
+            },
+            &VNC
+        )
+        .is_err()
+    );
+    assert!(read(&|w, o| w.screen(0, (0, 64), IDR, o), &VNC).is_err());
+    // Each profile its own kinds.
+    assert!(read(&|w, o| w.bitmap(0, b"x", o), &VNC).is_err());
+    assert!(read(&|w, o| w.screen(0, (64, 64), IDR, o), &HEADER).is_err());
+    assert!(read(&|w, o| w.screen(0, (64, 64), IDR, o), &VNC).is_ok());
 }
 
 proptest! {

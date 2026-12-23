@@ -11,7 +11,9 @@
 - **Révision** : 2026-11-27, PR 8c (3/4) : `ostena-web-client` et son outil de liaison `tools/wasm-bindgen` (écart : la bibliothèque de `wasm-bindgen-cli` plutôt que l'outil publié) ; le WebAssembly de la section 4 accepté
 - **Révision** : 2026-11-27, PR 8c (4/4) : premier E2E Playwright (connexion, client WebAssembly, déconnexion, refus, thèmes ; zéro requête externe, zéro violation de CSP, axe), job `portal-e2e` ; la section 6 acceptée pour ce parcours
 - **Révision** : 2026-11-30, PR 12 : terminal SSH du portail (trames v2 d'`ostena-frame`, xterm.js et sa cale CSP, JetBrains Mono, terminal de l'agent, même transcript), E2E avec un agent et une cible, test des contrastes (« Mise en œuvre de la PR 12 »)
+- **Révision** : 2026-12-22, jalon M3 (PR 14a) : sessions de tous les utilisateurs pour le rôle audit (`GET /api/v1/audit/access-sessions`, page « Sessions (audit) »), rejeu des transcripts SSH (ADR-0016, ADR-0023)
 - **Révision** : 2026-11-30, PR 16a : catalogue (`GET /api/v1/catalog`, tiré du PDP) et sessions de l'utilisateur (`GET /api/v1/access-sessions`), lancement en deux clics depuis le catalogue, français et anglais, choix du thème, E2E du catalogue, du lancement, de la seconde langue, du clavier seul, de l'expiration et de la révocation (« Mise en œuvre de la PR 16 ») ; section 5 acceptée, sauf la préférence de langue enregistrée sur le core (écart ci-dessous)
+- **Révision** : 2026-12-22, refonte du parcours ([ADR-0037](0037-parcours-du-portail-et-noms-affiches.md)) : les pages, les libellés et les vues décrits ci-dessous sont ceux de la première version ; l'ADR-0037 donne leur correspondance. Le terminal, les bureaux et les relectures sont toujours sombres (section 5, écart au « même rang » des thèmes, qui reste la règle partout ailleurs)
 - **Révision** : 2026-11-30, PR 16b : administration minimale de l'inventaire (`/api/v1/admin/…`, rôle `admin`, changements audités avec le canal `web`, authentification récente pour ce qui accorde), vue « Administration » du portail et son E2E (« Mise en œuvre de la PR 16 »)
 
 ## Contexte
@@ -324,7 +326,9 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 | `WEB-E009` | 401 | second facteur exigé : session ouverte par une source fédérée, en attente (ADR-0021) |
 | `WEB-E010` | 401 | ticket Kerberos attendu, avec `WWW-Authenticate: Negotiate` (ADR-0021) |
 | `WEB-E011` | 403 | authentification récente exigée d'une session ouverte par une source d'identité : aucun facteur local à redemander : second facteur (`POST /api/v1/session/second-factor`, TOTP ou WebAuthn) ou ré-authentification auprès de la source (`POST /api/v1/sso/reauthenticate`, ADR-0021) |
-| `WEB-E012` | 422 | enregistrement non servi au lecteur : plus de 256 Mio, ou différent de son sceau (ADR-0023) |
+| `WEB-E012` | 422 | enregistrement non servi au lecteur : plus de 4 Mio demandés sans `from` (le lecteur lit par fenêtres), ou différent de son sceau (ADR-0023) |
+| `WEB-E013` | 400 | rejeu de la session d'un autre utilisateur sans motif (`reason`, ADR-0023, plan M3, R8) |
+| `WEB-E014` | 503 | trop de lectures d'enregistrements en cours, à réessayer (ADR-0023, § 7) |
 | `GTW-E001` | 403 | grant absent, inconnu, expiré, déjà présenté ou émis pour une autre session |
 | `GTW-E002` | 400 | sous-protocole `ostena-frame.v1` absent, ou poignée de main WebSocket invalide |
 | `GTW-E003` | 503 | aucun agent du groupe joignable |

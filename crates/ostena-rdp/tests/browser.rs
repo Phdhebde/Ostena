@@ -28,16 +28,19 @@ use ostena_crypto::hmac::HmacKey;
 use ostena_frame::header::{Direction, Flags};
 use ostena_frame::payload::{KeyInput, KeyKind, Opaque, PointerInput};
 use ostena_frame::{
-    Decoded, DecoderCapabilities, GraphicsAck, GraphicsKind, Outgoing, Payload, Receiver,
-    SUPPORTED_VERSIONS, Sender, decode_stream,
+    CURRENT_VERSION, Decoded, DecoderCapabilities, GraphicsAck, GraphicsKind, Outgoing, Payload,
+    Receiver, SUPPORTED_VERSIONS, Sender, decode_stream,
 };
 use ostena_rdp::RdpError;
-use ostena_rdp::browser::{Bridge, BridgeCause, BridgeClipboard, BridgeLink, CLIPBOARD_REFUSED};
+use ostena_rdp::browser::{
+    Bridge, BridgeCause, BridgeClipboard, BridgeLink, CLIPBOARD_REFUSED, Negotiated,
+};
 use ostena_rdp::cliprdr::ClipboardPolicy;
 use ostena_rdp::driver::{
     Graphics, RdpDriver, RdpMode, RdpPolicy, RdpSessionParams, SecretSource, TargetParams,
     Validation,
 };
+use ostena_rdp::keyboard::KeyboardLayout;
 use ostena_rdp::profile::to_hex;
 use ostena_rdp::session::{BrowserLink, ClipboardLink};
 use ostena_rdp::target_sessions::TargetNames;
@@ -205,14 +208,18 @@ async fn graphics_pipeline_reaches_the_browser_and_inputs_the_target() {
         })
         .await;
     let negotiated = bridge.negotiate().await.unwrap();
-    assert_eq!(negotiated.version, 2);
+    assert_eq!(negotiated.version, CURRENT_VERSION);
     assert_eq!(negotiated.decoder, decoder);
     let (Payload::HelloAck { version, .. }, _, _) = browser.next().await.unwrap() else {
         panic!("HelloAck expected");
     };
-    assert_eq!(version, 2);
-    browser.sender.set_version(2);
-    browser.receiver.set_version(2);
+    assert_eq!(version, CURRENT_VERSION);
+    browser.sender.set_version(version);
+    browser.receiver.set_version(version);
+    browser
+        .send(&Payload::KeyboardLayout { layout: 0x040c })
+        .await;
+    let keyboard = bridge.keyboard_layout(&negotiated).await.unwrap();
 
     let (to_browser, relayed) = mpsc::channel(16);
     let (acks_tx, acks) = mpsc::channel(16);
@@ -227,6 +234,7 @@ async fn graphics_pipeline_reaches_the_browser_and_inputs_the_target() {
             profile: None,
             license: None,
         },
+        keyboard,
         label: "admin@target".into(),
         graphics: Some(Graphics {
             decoder: negotiated.decoder,
@@ -235,9 +243,11 @@ async fn graphics_pipeline_reaches_the_browser_and_inputs_the_target() {
                 to_browser,
                 acks,
                 clipboard: None,
+                drives: None,
             },
             observer: None,
             clipboard: ClipboardPolicy::DENIED,
+            native: None,
         }),
     };
     let connection = driver()
@@ -311,6 +321,8 @@ async fn graphics_pipeline_reaches_the_browser_and_inputs_the_target() {
 
     let seen = target.join();
     assert_eq!(seen.error, None);
+    // The layout of the browser, announced to the target.
+    assert_eq!(seen.keyboard_layout, 0x040c);
     assert_eq!(seen.frame_acks, (1..=GRAPHICS_FRAMES).collect::<Vec<_>>());
     assert_eq!(seen.graphics_advertised, [0x8_0105, 0x8_0004]);
     let inputs: Vec<FastPathInputEvent> = seen
@@ -400,6 +412,7 @@ async fn clipboard_session(
             profile: None,
             license: None,
         },
+        keyboard: KeyboardLayout::UNSPECIFIED,
         label: "admin@target".into(),
         graphics: Some(Graphics {
             decoder: negotiated.decoder,
@@ -411,9 +424,11 @@ async fn clipboard_session(
                     to_browser: copied_tx,
                     from_browser: pasted_rx,
                 }),
+                drives: None,
             },
             observer: None,
             clipboard: policy,
+            native: None,
         }),
     };
     let connection = driver()
@@ -610,6 +625,75 @@ async fn bridge_alone() -> (
         720,
     ));
     (bridged, browser, to_bridge)
+}
+
+/// A bridge negotiated with a browser that supports `versions`, and the
+/// browser.
+async fn negotiated_bridge(
+    versions: u32,
+) -> (
+    Bridge<tokio::io::ReadHalf<DuplexStream>, tokio::io::WriteHalf<DuplexStream>>,
+    Negotiated,
+    Browser,
+) {
+    let (agent_side, browser_side) = tokio::io::duplex(64 * 1024);
+    let (reader, writer) = tokio::io::split(agent_side);
+    let mut bridge = Bridge::new(reader, writer);
+    let mut browser = Browser {
+        stream: browser_side,
+        sender: Sender::new(Direction::ToGateway),
+        receiver: Receiver::new(),
+        buf: Vec::new(),
+    };
+    browser
+        .send(&Payload::Hello {
+            versions,
+            capabilities: DecoderCapabilities::AVC420.bits(),
+        })
+        .await;
+    let negotiated = bridge.negotiate().await.unwrap();
+    browser.sender.set_version(negotiated.version);
+    (bridge, negotiated, browser)
+}
+
+/// The keyboard layout of the browser: waited for from version 3 on, only
+/// a listed value kept, any other first frame refused.
+#[tokio::test]
+async fn the_keyboard_layout_comes_first_and_is_checked() {
+    // A browser of version 2 sends none, and is not waited for.
+    let (mut bridge, negotiated, _browser) = negotiated_bridge(0b011).await;
+    assert_eq!(negotiated.version, 2);
+    assert_eq!(
+        bridge.keyboard_layout(&negotiated).await.unwrap(),
+        KeyboardLayout::UNSPECIFIED
+    );
+
+    for (sent, kept) in [
+        (0x0000_040c, 0x0000_040c),
+        (0, 0),
+        (0x0000_0411, 0),
+        (0xdead_beef, 0),
+    ] {
+        let (mut bridge, negotiated, mut browser) = negotiated_bridge(SUPPORTED_VERSIONS).await;
+        browser
+            .send(&Payload::KeyboardLayout { layout: sent })
+            .await;
+        let layout = bridge.keyboard_layout(&negotiated).await.unwrap();
+        assert_eq!(layout.id(), kept, "{sent:#x}");
+    }
+
+    let (mut bridge, negotiated, mut browser) = negotiated_bridge(SUPPORTED_VERSIONS).await;
+    browser.send(&Payload::Ping { token: 1 }).await;
+    assert!(matches!(
+        bridge.keyboard_layout(&negotiated).await,
+        Err(RdpError::Protocol(_))
+    ));
+    let (mut bridge, negotiated, mut browser) = negotiated_bridge(SUPPORTED_VERSIONS).await;
+    browser.send(&Payload::Close { reason: 1 }).await;
+    assert!(matches!(
+        bridge.keyboard_layout(&negotiated).await,
+        Err(RdpError::Unreachable(_))
+    ));
 }
 
 /// What ended the bridge is told apart: a Close frame of the browser (with

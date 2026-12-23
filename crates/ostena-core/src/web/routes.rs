@@ -86,6 +86,8 @@ pub enum Handler {
     Gateway,
     /// The identity providers of the login page.
     Providers,
+    /// The information notice of the login page (`[core.notice]`).
+    Notice,
     /// Starts a login at an OIDC provider.
     OidcStart,
     /// The return of an OIDC provider.
@@ -125,10 +127,14 @@ pub enum Handler {
     AccessSessions,
     /// The sealed recording of a session, for the player (ADR-0023).
     Recording,
+    /// The sessions of every user, for the audit role (plan M3, R8).
+    AuditSessions,
     /// The minimal inventory, for its administration.
     AdminInventory,
     /// Adds a resource.
     AdminAddResource,
+    /// Sets or clears the display name of a resource.
+    AdminDisplayName,
     /// Adds an account to a resource.
     AdminAddAccount,
     /// Creates a group of accounts.
@@ -137,6 +143,22 @@ pub enum Handler {
     AdminAddMember,
     /// Removes an account from a group of accounts.
     AdminRemoveMember,
+    /// The access requests of the user (ADR-0031, § 8).
+    AccessRequests,
+    /// Asks for an access out of its window or out of any rule.
+    CreateAccessRequest,
+    /// Withdraws a pending request of the user.
+    CancelAccessRequest,
+    /// The pending requests of the others, for the role `policy`.
+    Approvals,
+    /// Approves a request: an allowing rule for its range.
+    Approve,
+    /// Denies a request, with a reason.
+    Deny,
+    /// The access windows (ADR-0031, § 1).
+    AdminSchedules,
+    /// Creates an access window.
+    AdminAddSchedule,
 }
 
 /// One route.
@@ -257,6 +279,7 @@ pub static ROUTES: &[Route] = &[
         Access::Public,
         Handler::Providers,
     ),
+    route(Verb::Get, "/api/v1/notice", Access::Public, Handler::Notice),
     route(
         Verb::Get,
         "/api/v1/sso/oidc/start",
@@ -397,6 +420,14 @@ pub static ROUTES: &[Route] = &[
         Access::Session,
         Handler::Recording,
     ),
+    // The sessions of every user, whose recordings the audit role replays
+    // with a reason (plan M3, R8).
+    route(
+        Verb::Get,
+        "/api/v1/audit/access-sessions",
+        Access::Role(Role::Audit),
+        Handler::AuditSessions,
+    ),
     route(
         Verb::Get,
         "/api/v1/admin/inventory",
@@ -412,6 +443,16 @@ pub static ROUTES: &[Route] = &[
             "/api/v1/admin/resources",
             Access::Role(Role::Admin),
             Handler::AdminAddResource,
+        )
+    },
+    // Granting: it changes what the users read before they choose a target.
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/resource-display-names",
+            Access::Role(Role::Admin),
+            Handler::AdminDisplayName,
         )
     },
     Route {
@@ -447,6 +488,64 @@ pub static ROUTES: &[Route] = &[
         Access::Role(Role::Admin),
         Handler::AdminRemoveMember,
     ),
+    // Access requests (ADR-0031, § 8): any user asks and withdraws; the
+    // role `policy` decides, never on its own request (checked by the
+    // backend). An approval grants: fresh authentication, as any change
+    // that grants; a denial only refuses.
+    route(
+        Verb::Get,
+        "/api/v1/access-requests",
+        Access::Session,
+        Handler::AccessRequests,
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/access-requests",
+        Access::Session,
+        Handler::CreateAccessRequest,
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/access-requests/{id}/cancel",
+        Access::Session,
+        Handler::CancelAccessRequest,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/approvals",
+        Access::Role(Role::Policy),
+        Handler::Approvals,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/approvals/{id}/approve",
+            Access::Role(Role::Policy),
+            Handler::Approve,
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/approvals/{id}/deny",
+        Access::Role(Role::Policy),
+        Handler::Deny,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/schedules",
+        Access::Role(Role::Policy),
+        Handler::AdminSchedules,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/schedules",
+            Access::Role(Role::Policy),
+            Handler::AdminAddSchedule,
+        )
+    },
 ];
 
 /// The typed parameters of a matched path.

@@ -14,6 +14,7 @@ use ostena_audit::{EventKind, TrustedKeys, field, timestamp};
 use ostena_common::config::HttpTarget;
 use ostena_core::audit::{self, Cadence, HeadSigner, ManualClock};
 use ostena_core::cache::AgentCache;
+use ostena_core::epochs::{self, Keeper, RetireRules};
 use ostena_core::store::PgStore;
 use ostena_core::timestamping::{StampError, Timestamper, failed_event};
 use ostena_crypto::p256::SigningKey;
@@ -247,6 +248,115 @@ fn failures_have_their_codes_and_are_recorded() {
             record.field(field::CODE),
             Some(&ostena_audit::Value::Text("TSP-E005".into()))
         );
+        drop(store);
+        db.drop_database().await;
+    });
+}
+
+/// The keeper of the epochs (ADR-0034) closes the current epoch when due
+/// and has its closing head stamped; the retirement waits for that stamp.
+#[test]
+fn the_closing_head_of_an_epoch_is_stamped_before_retirement() {
+    block_on(async {
+        let Some(db) =
+            TestDb::create("the_closing_head_of_an_epoch_is_stamped_before_retirement").await
+        else {
+            return;
+        };
+        db.migrate().await;
+        let store = PgStore::new(db.pool().await, Arc::new(AgentCache::default()));
+        let pool = store.pool().clone();
+        audit::ensure_genesis(&pool).await.unwrap();
+        let key = Arc::new(SigningKey::generate().unwrap().0);
+        let clock = Arc::new(ManualClock::new(ostena_audit::unix_now_ms()));
+        let recorder = store.recorder();
+        let signer = Arc::new(HeadSigner::new(
+            pool.clone(),
+            key.clone(),
+            Cadence {
+                head_interval: Duration::from_secs(10),
+                heartbeat_secs: 3600,
+                max_records: 1000,
+            },
+            clock.clone(),
+            recorder.clone(),
+        ));
+        signer.sign_now().await.unwrap();
+        let writer = tokio::spawn(audit::run_writer(pool.clone(), recorder.clone()));
+        let tsa = Arc::new(TestTsa::new());
+        let stamper = Arc::new(timestamper(serve(tsa.clone(), Answer::Granted).await, &tsa));
+        let keeper = |stamper: Option<Arc<Timestamper>>, epoch_days: u32| {
+            Keeper::new(
+                pool.clone(),
+                signer.clone(),
+                stamper,
+                recorder.clone(),
+                (epoch_days, 30),
+                clock.clone(),
+            )
+        };
+        // Not due yet.
+        assert!(
+            keeper(Some(stamper.clone()), 30)
+                .pass()
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // Due 31 days later: closed, but stamped only with an authority.
+        clock.advance(Duration::from_hours(31 * 24));
+        let closed = keeper(None, 30).pass().await.unwrap().unwrap();
+        signer.sign_now().await.unwrap().unwrap();
+        let export = epochs::export(&pool, Vec::new(), 1).await.unwrap().0;
+        let rules = RetireRules {
+            audit_days: 30,
+            timestamping: true,
+            now_ms: ostena_audit::unix_now_ms() + 31 * 86_400_000,
+        };
+        let owner = db.owner_pool().await;
+        let e = epochs::retire(&owner, 1, export.as_slice(), rules)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("horodatée"), "{e}");
+        // The next pass stamps the closing head, once (the clock is ahead
+        // of the records: a longer epoch keeps the next one open).
+        assert!(
+            keeper(Some(stamper.clone()), 365)
+                .pass()
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(recorder.flush(Duration::from_secs(5)).await);
+        keeper(Some(stamper.clone()), 365).pass().await.unwrap();
+        assert!(recorder.flush(Duration::from_secs(5)).await);
+        let stamps: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_record WHERE event = 'audit.head_timestamped'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stamps, 1);
+        clock.advance(Duration::from_secs(2));
+        signer.sign_now().await.unwrap().unwrap();
+        let retired = epochs::retire(&owner, 1, export.as_slice(), rules)
+            .await
+            .unwrap();
+        assert_eq!(retired.head_no, closed.head.head_no());
+        // The stamp of the closing head verifies against the anchor of what
+        // remains.
+        let mut keys = TrustedKeys::new();
+        keys.insert(key.verifying_key()).unwrap();
+        clock.advance(Duration::from_secs(2));
+        signer.sign_now().await.unwrap().unwrap();
+        let report = audit::verify_online(&pool, keys, Some(tsa.trust()))
+            .await
+            .unwrap();
+        // The manual clock of the signer is a month ahead of the authority:
+        // AUD-W009 only.
+        assert_eq!(report.errors, 0, "{:?}", report.findings);
+        assert_eq!((report.timestamps, report.timestamps_verified), (1, 1));
+        writer.abort();
         drop(store);
         db.drop_database().await;
     });

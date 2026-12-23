@@ -149,13 +149,62 @@ pub enum Code {
     /// Agent: invalid `[agent.rdp]` (bound, workstation, realm, KDC).
     AgentRdp,
     /// Agent: secrets of the resource accounts in clear on disk
-    /// (`agent.rdp.secret_storage = "plain"`).
+    /// (`secret_storage = "plain"` in `[agent.rdp]`, `[agent.vnc]` or
+    /// `[agent.web]`).
     RdpSecretsInClear,
+    /// Core: no `[core.retention]`, so no retention period chosen for the
+    /// recordings, the sessions and the audit chain (ADR-0033); short
+    /// development periods apply.
+    RetentionUnset,
+    /// Core: `[core.ssh]` without `recording_key`, so the recordings are
+    /// written in clear on the disk of the core (ADR-0035).
+    RecordingsInClear,
+    /// Core: invalid `[core.notice]` (text and file of one language, no
+    /// French text, empty or too long text, forbidden character,
+    /// unreadable file).
+    CoreNotice,
+    /// Core: the information notice still has blanks of the template
+    /// (`[[…]]`); a warning at every start in production, never a refusal.
+    NoticeBlanks,
+    /// Core: `core.retention.accounts_days` shorter than `audit_days`: the
+    /// audit chain still names an erased account until its epoch is
+    /// retired; a warning at every start, never a refusal.
+    AccountsBeforeAudit,
+    /// Agent: invalid `[agent.rdp_native]` (address, name, bound, no
+    /// `[agent.rdp]`).
+    AgentRdpNative,
+    /// Agent: a native listener on an unspecified address (`0.0.0.0`,
+    /// `::`), exposed on the side of the targets too (ADR-0028).
+    NativeListenUnspecified,
+    /// Agent: TLS 1.2 admitted on a native listener; an accepted deviation
+    /// (ADR-0009, 2026-12-07), logged at every start and never refused.
+    NativeTls12,
+    /// Agent: direct door of the native RDP server, NTLM on the client
+    /// side; an accepted deviation (ADR-0009, 2026-12-07), logged at every
+    /// start and never refused.
+    RdpNativeDirect,
+    /// Agent: invalid `[agent.vnc]` (delay).
+    AgentVnc,
+    /// Agent: invalid `[agent.vnc_native]` (address, name, bound, no
+    /// `[agent.vnc]`, address of the native RDP listener).
+    AgentVncNative,
+    // `CFG-P036` (native VNC listener while the VNC sessions were not
+    // recorded) is retired since the screen is recorded (ADR-0029,
+    // section 10): never reused.
+    /// Core: the `.rdp` files of the portal are not signed
+    /// (`core.rdp_files.sign = false`, ADR-0028).
+    RdpFilesUnsigned,
+    /// Core: the `.rdp` files are signed with RSA; an accepted fallback
+    /// (ADR-0009, 2026-12-07), logged at every start and never refused.
+    RdpFilesRsa,
+    /// Agent: invalid `[agent.rd_gateway]` (address, name, bound, no
+    /// `[agent.rdp]`, address of another native listener).
+    AgentRdGateway,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 65] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -207,6 +256,20 @@ impl Code {
         Self::KerberosSha1,
         Self::AgentRdp,
         Self::RdpSecretsInClear,
+        Self::RetentionUnset,
+        Self::CoreNotice,
+        Self::NoticeBlanks,
+        Self::AccountsBeforeAudit,
+        Self::AgentRdpNative,
+        Self::NativeListenUnspecified,
+        Self::NativeTls12,
+        Self::RdpNativeDirect,
+        Self::RecordingsInClear,
+        Self::AgentVnc,
+        Self::AgentVncNative,
+        Self::RdpFilesUnsigned,
+        Self::RdpFilesRsa,
+        Self::AgentRdGateway,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -263,6 +326,20 @@ impl Code {
             Self::KerberosSha1 => "CFG-P027",
             Self::AgentRdp => "CFG-V022",
             Self::RdpSecretsInClear => "CFG-P028",
+            Self::RetentionUnset => "CFG-P034",
+            Self::CoreNotice => "CFG-V023",
+            Self::NoticeBlanks => "CFG-W001",
+            Self::AccountsBeforeAudit => "CFG-W002",
+            Self::AgentRdpNative => "CFG-V024",
+            Self::NativeListenUnspecified => "CFG-P029",
+            Self::NativeTls12 => "CFG-P030",
+            Self::RdpNativeDirect => "CFG-P031",
+            Self::RecordingsInClear => "CFG-P035",
+            Self::AgentVnc => "CFG-V025",
+            Self::AgentVncNative => "CFG-V026",
+            Self::RdpFilesUnsigned => "CFG-P032",
+            Self::RdpFilesRsa => "CFG-P033",
+            Self::AgentRdGateway => "CFG-V027",
         }
     }
 
@@ -297,6 +374,13 @@ impl Code {
                 | Self::IdpInitiated
                 | Self::KerberosSha1
                 | Self::RdpSecretsInClear
+                | Self::RetentionUnset
+                | Self::NativeListenUnspecified
+                | Self::NativeTls12
+                | Self::RdpNativeDirect
+                | Self::RecordingsInClear
+                | Self::RdpFilesUnsigned
+                | Self::RdpFilesRsa
         )
     }
 }
@@ -375,6 +459,9 @@ pub(crate) fn consistency(config: &Config) -> Vec<Violation> {
     }
     if let Some(core) = &config.core {
         super::core::consistency(core, &mut out);
+        if let Some(notice) = &core.notice {
+            super::notice::rules(notice, &mut out);
+        }
     }
     let rdp = &config.rdp;
 
@@ -619,6 +706,9 @@ pub(crate) fn is_local_address(address: &str) -> bool {
 /// seconds): accepted, and logged at every start.
 pub(crate) fn tolerated(config: &Config, now: u64) -> Vec<Violation> {
     let mut out = Vec::new();
+    if let Some(agent) = &config.agent {
+        super::agent::tolerated(agent, &mut out);
+    }
     if let Some(core) = &config.core {
         super::core::tolerated(core, now, &mut out);
     }

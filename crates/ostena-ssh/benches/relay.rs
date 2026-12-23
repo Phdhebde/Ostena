@@ -3,19 +3,21 @@
 //! agent (client → server → driver → target) against the same round trips
 //! straight to the target; then the time to set up a session (connection,
 //! certificate checks, authorisation, connection to the target, channel and
-//! shell) against a direct session. Prints p50 and p99; target: at most
-//! 3 ms added at p99 (CLAUDE.md). Not a gate (ADR-0005).
+//! shell) against a direct session. Objectives: at most 3 ms added at p99,
+//! a session in less than 5 s at p95 (NF-01, NF-02), checked by `cargo
+//! xtask bench` on the samples this bench writes (docs/bancs.md).
 //!
-//! `cargo bench -p ostena-ssh --bench relay`; with `OSTENA_BENCH_OUT`, the
-//! results are also appended there as JSON Lines (`cargo xtask bench-ssh`).
+//! `cargo bench -p ostena-ssh --bench relay`
 
 #![allow(
     clippy::expect_used,
     clippy::unwrap_used,
-    clippy::print_stdout,
     clippy::unused_async_trait_impl,
-    reason = "benchmark binary: prints its results, fixed inputs; the SSH handler methods are async by trait"
+    reason = "benchmark binary: fixed inputs; the SSH handler methods are async by trait"
 )]
+
+#[path = "../../../tests/bench/paired.rs"]
+mod paired;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,6 +32,7 @@ use ostena_ssh::server::{
     AccessRequest, Authorized, Authorizer, Refusal, ServerSettings, SessionSummary, SshIdentity,
     SshServer,
 };
+use paired::{Plan, paired};
 use russh::keys::{
     Certificate, PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate,
 };
@@ -37,18 +40,7 @@ use russh::server::{Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId, ChannelMsg};
 use tokio::net::{TcpListener, TcpStream};
 
-const ROUND_TRIPS: usize = 3_000;
-const WARM_UP: usize = 300;
-const SETUPS: usize = 30;
 const MESSAGE: [u8; 64] = [0x5a; 64];
-
-fn percentile(sorted: &[Duration], per_mille: usize) -> Duration {
-    sorted[(sorted.len() - 1) * per_mille / 1000]
-}
-
-fn micros(d: Duration) -> f64 {
-    d.as_secs_f64() * 1e6
-}
 
 fn key() -> PrivateKey {
     let generated = ostena_ssh::keys::generate("bench").expect("key");
@@ -218,85 +210,36 @@ async fn shell(addr: std::net::SocketAddr, user: &str, login: &Login) -> Shell {
     (handle, channel)
 }
 
-async fn round_trips((_handle, mut channel): Shell) -> Vec<Duration> {
-    // Wait for the shell answer.
+/// Waits for the answer to the shell request.
+async fn started(channel: &mut Channel<russh::client::Msg>) {
     while let Some(message) = channel.wait().await {
         if matches!(message, ChannelMsg::Success) {
             break;
         }
     }
-    let mut samples = Vec::with_capacity(ROUND_TRIPS);
-    for i in 0..WARM_UP + ROUND_TRIPS {
-        let start = Instant::now();
-        channel.data_bytes(MESSAGE.to_vec()).await.unwrap();
-        let mut got = 0;
-        while got < MESSAGE.len() {
-            match channel.wait().await {
-                Some(ChannelMsg::Data { data }) => got += data.len(),
-                Some(_) => {}
-                None => unreachable!("channel closed"),
-            }
-        }
-        if i >= WARM_UP {
-            samples.push(start.elapsed());
+}
+
+/// One message to the target and its echo.
+async fn round_trip(channel: &mut Channel<russh::client::Msg>) -> Duration {
+    let start = Instant::now();
+    channel.data_bytes(MESSAGE.to_vec()).await.unwrap();
+    let mut got = 0;
+    while got < MESSAGE.len() {
+        match channel.wait().await {
+            Some(ChannelMsg::Data { data }) => got += data.len(),
+            Some(_) => {}
+            None => unreachable!("channel closed"),
         }
     }
-    samples
+    start.elapsed()
 }
 
-async fn setups(addr: std::net::SocketAddr, user: &str, login: &Login) -> Vec<Duration> {
-    let mut samples = Vec::with_capacity(SETUPS);
-    for _ in 0..SETUPS {
-        let start = Instant::now();
-        let (_handle, mut channel) = shell(addr, user, login).await;
-        while let Some(message) = channel.wait().await {
-            if matches!(message, ChannelMsg::Success) {
-                break;
-            }
-        }
-        samples.push(start.elapsed());
-    }
-    samples
-}
-
-/// Appends one result to `$OSTENA_BENCH_OUT` (JSON Lines), read by
-/// `cargo xtask bench-ssh`; durations in microseconds.
-fn record(case: &str, samples: usize, direct: [Duration; 2], through: [Duration; 2]) {
-    use std::io::Write as _;
-    let Some(path) = std::env::var_os("OSTENA_BENCH_OUT") else {
-        return;
-    };
-    let line = format!(
-        "{{\"bench\":\"ssh-relay\",\"case\":\"{case}\",\"samples\":{samples},\
-         \"direct_p50_us\":{},\"direct_p99_us\":{},\"through_p50_us\":{},\"through_p99_us\":{}}}\n",
-        direct[0].as_micros(),
-        direct[1].as_micros(),
-        through[0].as_micros(),
-        through[1].as_micros(),
-    );
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .and_then(|mut f| f.write_all(line.as_bytes()))
-        .expect("OSTENA_BENCH_OUT");
-}
-
-fn report(name: &str, case: &str, through: &mut [Duration], direct: &mut [Duration]) {
-    through.sort_unstable();
-    direct.sort_unstable();
-    let (t50, t99) = (percentile(through, 500), percentile(through, 990));
-    let (d50, d99) = (percentile(direct, 500), percentile(direct, 990));
-    println!(
-        "{name}: direct p50 {:.0} µs p99 {:.0} µs | via l'agent p50 {:.0} µs p99 {:.0} µs | ajouté p50 {:.0} µs p99 {:.0} µs",
-        micros(d50),
-        micros(d99),
-        micros(t50),
-        micros(t99),
-        micros(t50.saturating_sub(d50)),
-        micros(t99.saturating_sub(d99)),
-    );
-    record(case, through.len(), [d50, d99], [t50, t99]);
+/// A session from the TCP connection to the shell of the target.
+async fn setup(addr: std::net::SocketAddr, user: &str, login: &Login) -> Duration {
+    let start = Instant::now();
+    let (_handle, mut channel) = shell(addr, user, login).await;
+    started(&mut channel).await;
+    start.elapsed()
 }
 
 async fn bench() {
@@ -385,22 +328,24 @@ async fn bench() {
     );
     let direct = Login::Key(agent_key.clone());
 
-    let mut via = round_trips(shell(agent_addr, "ostena@bench", &certificate).await).await;
-    let mut straight = round_trips(shell(target_addr, "ostena", &direct).await).await;
-    report(
-        "aller-retour 64 octets",
-        "round_trip_64",
-        &mut via,
-        &mut straight,
-    );
-    let mut via = setups(agent_addr, "ostena@bench", &certificate).await;
-    let mut straight = setups(target_addr, "ostena", &direct).await;
-    report(
-        "établissement de session",
-        "session_setup",
-        &mut via,
-        &mut straight,
-    );
+    let (_via_handle, mut via) = shell(agent_addr, "ostena@bench", &certificate).await;
+    let (_direct_handle, mut straight) = shell(target_addr, "ostena", &direct).await;
+    started(&mut via).await;
+    started(&mut straight).await;
+    paired(
+        ("ssh", "round_trip"),
+        Plan::ROUND_TRIP,
+        async || round_trip(&mut straight).await,
+        async || round_trip(&mut via).await,
+    )
+    .await;
+    paired(
+        ("ssh", "setup"),
+        Plan::SETUP,
+        async || setup(target_addr, "ostena", &direct).await,
+        async || setup(agent_addr, "ostena@bench", &certificate).await,
+    )
+    .await;
 }
 
 fn main() {

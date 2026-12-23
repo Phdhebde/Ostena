@@ -106,6 +106,10 @@ event_kinds! {
     AccessSessionRefused => "access.session_refused",
     /// A session ended (reason, bytes).
     AccessSessionClosed => "access.session_closed",
+    /// The core brought the end of an open session forward after an
+    /// installation of the policy (ADR-0031): refused, or shortened.
+    /// Protective.
+    AccessSessionDeadlineChanged => "access.session_deadline_changed",
     /// The SSH host key of an agent was certified.
     SshHostCertified => "ssh.host_certified",
     /// The SSH host key of an agent was not certified (code, reason).
@@ -118,6 +122,15 @@ event_kinds! {
     UserCreated => "user.created",
     /// A user was disabled (their login sessions revoked).
     UserDisabled => "user.disabled",
+    /// The factors of a disabled user were deleted (ADR-0033, section 7):
+    /// which ones (`factors`), never the name. Protective in the
+    /// transaction of the disabling, granting in the hourly pass.
+    UserFactorsErased => "user.factors_erased",
+    /// A disabled user was erased (ADR-0033, section 7): their UUID, the
+    /// origin (`command`, with the length and keyed hash of the reason, or
+    /// `retention`, with the period), never the name. Granting, in the
+    /// transaction of the erasure.
+    UserErased => "user.erased",
     /// `ostena login` succeeded: a login session opened and its user
     /// certificate issued (ADR-0010).
     LoginSucceeded => "login.succeeded",
@@ -225,6 +238,15 @@ event_kinds! {
     AccountGroupMemberAdded => "account_group.member_added",
     /// A target account left a group of accounts: protective.
     AccountGroupMemberRemoved => "account_group.member_removed",
+    /// An access window was created (ADR-0031): granting, a rule may name
+    /// it.
+    AccessScheduleCreated => "access_schedule.created",
+    /// The time zone of a resource was set or cleared (ADR-0031): granting,
+    /// it moves the windows that follow the target.
+    ResourceTimeZoneSet => "resource.time_zone_set",
+    /// The display name of a resource was set or cleared: granting, users
+    /// choose their target by it.
+    ResourceDisplayNameSet => "resource.display_name_set",
     /// An account that holds incompatible administration roles, allowed by
     /// `core.admin.allow_role_cumulation`, used one of them (best effort).
     AdminRoleCumulationUsed => "admin.role_cumulation_used",
@@ -249,8 +271,83 @@ event_kinds! {
     /// A signed-in user denied a device authorization in the portal.
     DeviceDenied => "device.denied",
     /// A sealed session recording was served to the player of the portal
-    /// (ADR-0023): granting, nothing is served without it.
+    /// (ADR-0023): granting, nothing is served without it. The session of
+    /// another user, for the audit role, carries `role` and the mandatory
+    /// `reason` (plan M3, R8).
     RecordingViewed => "recording.viewed",
+    /// A grant of the direct door of the native RDP server was issued and
+    /// pushed to the connected agents of its group (ADR-0028): granting.
+    AccessNativeGranted => "access.native_granted",
+    /// The core certified the listener key of an agent for its native RDP
+    /// listeners (ADR-0028): names, end of validity.
+    RdpListenerCertified => "rdp.listener_certified",
+    /// The core refused to certify the listener key of an agent (code,
+    /// reason).
+    RdpListenerRefused => "rdp.listener_refused",
+    /// A signed single-use `.rdp` file was issued with its grant
+    /// (ADR-0028, section 3): jti, life of the grant, mode (`direct` or
+    /// `gateway`), signature algorithm. Granting, in the transaction that
+    /// records the grant.
+    AccessRdpFileIssued => "access.rdp_file_issued",
+    /// A launch code of a web application was exchanged for the cookie of
+    /// one public host of its session (ADR-0030, section 4).
+    WebAppLaunched => "web_app.launched",
+    /// A sealed transcript or recording past `core.retention.recordings_days`
+    /// was purged (ADR-0033): session, format, size and SHA-256 of the
+    /// sealed file. Granting, written before the file is removed from the
+    /// write-once storage; `ostena audit verify --transcripts` accepts the
+    /// absence of a file purged so.
+    RecordingPurged => "recording.purged",
+    /// Operational rows past `core.retention.sessions_days` were deleted
+    /// (ADR-0033): counts of access sessions, grants and login sessions,
+    /// and the limit. Granting, in the transaction of the deletion.
+    RetentionPurged => "retention.purged",
+    /// An access session was held for a litigation (ADR-0033): neither it
+    /// nor its recording is purged until the hold is removed. Granting,
+    /// with the reason.
+    RetentionHoldAdded => "retention.hold_added",
+    /// The litigation hold of an access session was removed, with the
+    /// reason. Granting.
+    RetentionHoldRemoved => "retention.hold_removed",
+    /// A user asked for an access out of its window or out of any right
+    /// (ADR-0031, § 8): account, protocol, range, length and keyed hash of
+    /// the reason; at best.
+    AccessRequestCreated => "access_request.created",
+    /// A second account with the role `policy` approved a request: the
+    /// allowing rule created for its range (granting).
+    AccessRequestApproved => "access_request.approved",
+    /// A second account with the role `policy` denied a request, with a
+    /// reason; at best.
+    AccessRequestDenied => "access_request.denied",
+    /// A request was not decided within `core.approval.request_ttl_secs`,
+    /// or its range passed; at best.
+    AccessRequestExpired => "access_request.expired",
+    /// The requester withdrew a pending request; at best.
+    AccessRequestCancelled => "access_request.cancelled",
+    /// A user of the audit role had the keyed hash of a login name computed
+    /// by the core, to compare it with a `login.refused` for an unknown
+    /// name (ADR-0016, amendment of 2026-12-07): the hash, its key
+    /// identifier and the length, never the name.
+    AuditNameHmacComputed => "audit.name_hmac_computed",
+    /// A user of the audit role exported the data of a person (`ostena
+    /// audit user-export`, right of access, GDPR art. 15): the person
+    /// (`user_id`), the SHA-256 and size of the document served, the
+    /// number of events of the person in it and the range of the chain
+    /// read. Granting: nothing is served unless it is recorded.
+    UserDataExported => "user.data_exported",
+    /// The current epoch of the chain was closed (ADR-0034): its number and
+    /// its first seq. Granting; the head signed right after it, covering
+    /// it, is the closing head of the epoch.
+    AuditEpochClosed => "audit.epoch_closed",
+    /// The next epoch started, linked to the closing head of the previous
+    /// one (`head_no`, `head_hash`), with the key of the signer (`kid`,
+    /// `p256_public`). Granting, written right after the closing head.
+    AuditEpochStarted => "audit.epoch_started",
+    /// A closed epoch was retired from the database by its owner, after
+    /// the comparison of its export (ADR-0034): epoch, first and last seq,
+    /// closing head, heads deleted, SHA-256 of the export, retention.
+    /// Granting, in the transaction of the deletion.
+    AuditEpochRetired => "audit.epoch_retired",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -288,6 +385,8 @@ pub mod field {
     pub const LAST_SEQ: &str = "last_seq";
     /// Head number.
     pub const HEAD_NO: &str = "head_no";
+    /// Number of an epoch of the chain, from 1 (ADR-0034).
+    pub const EPOCH: &str = "epoch";
     /// Hash of a head (`audit.head_timestamped`).
     pub const HEAD_HASH: &str = "head_hash";
     /// `genTime` of a time-stamp token, Unix milliseconds.
@@ -338,7 +437,7 @@ pub mod field {
     pub const JTI: &str = "jti";
     /// A name: user, resource, group.
     pub const NAME: &str = "name";
-    /// Display name of a user.
+    /// Display name of a user, or of a resource (`-` when cleared).
     pub const DISPLAY_NAME: &str = "display_name";
     /// Resource name, as asked.
     pub const RESOURCE: &str = "resource";
@@ -441,6 +540,24 @@ pub mod field {
     pub const COMPILE_MICROS: &str = "compile_micros";
     /// The refusal of functions that narrowed an access (ADR-0022).
     pub const RESTRICTED_BY: &str = "restricted_by";
+    /// End of the access window open when an access was granted, Unix
+    /// seconds (ADR-0031).
+    pub const WINDOW_UNTIL: &str = "window_until";
+    /// Access window (schedule) UUID (ADR-0031).
+    pub const SCHEDULE_ID: &str = "schedule_id";
+    /// End of an open session as the core set it, Unix seconds (ADR-0031).
+    pub const DEADLINE_AT: &str = "deadline_at";
+    /// Whether an open session is refused by the policy now (ADR-0031): it
+    /// ends after the warning of the agent.
+    pub const REFUSED: &str = "refused";
+    /// Name of an access window.
+    pub const SCHEDULE: &str = "schedule";
+    /// IANA time zone of an access window or of a resource (ADR-0031).
+    pub const TIME_ZONE: &str = "time_zone";
+    /// Whether an access window follows the time zone of the target.
+    pub const TARGET_ZONE: &str = "target_zone";
+    /// Ranges of an access window, e.g. `mon-fri/08:00-18:00`.
+    pub const SLOTS: &str = "slots";
     /// Group of target accounts UUID.
     pub const ACCOUNT_GROUP_ID: &str = "account_group_id";
     /// Name of a group of target accounts.
@@ -460,7 +577,9 @@ pub mod field {
     /// A Kerberos client principal, `name@REALM`.
     pub const PRINCIPAL: &str = "principal";
     /// The algorithm that signed an assertion of an identity provider
-    /// (`ES256`, `RS256`, `PS256`; ADR-0009).
+    /// (`ES256`, `RS256`, `PS256`; ADR-0009), or a `.rdp` file
+    /// (`ecdsa-p256-sha256`, `rsa-pkcs1-sha256`, `none` in development;
+    /// ADR-0028).
     pub const SIGNATURE_ALGORITHM: &str = "signature_algorithm";
     /// The second factor of a login: `totp`, `webauthn`, `source` (attested
     /// by the identity provider), `radius` or `pending`.
@@ -482,6 +601,84 @@ pub mod field {
     pub const RDP_MODE: &str = "rdp_mode";
     /// The DNS name of an RDP target (ADR-0019).
     pub const RDP_TARGET_NAME: &str = "rdp_target_name";
+    /// The door of a native access (ADR-0028, ADR-0029): `rdp-direct`,
+    /// `vnc-native`.
+    pub const DOOR: &str = "door";
+    /// The life of a grant, seconds (a `.rdp` file, ADR-0028).
+    pub const TTL_SECS: &str = "ttl_secs";
+    /// How a `.rdp` file reaches the agent: `direct` (the direct door of
+    /// the native RDP server) or `gateway` (its RD Gateway), ADR-0028.
+    pub const RDP_FILE_MODE: &str = "rdp_file_mode";
+    /// The VNC port of a resource (ADR-0029).
+    pub const VNC_PORT: &str = "vnc_port";
+    /// How a VNC target is secured: `vencrypt` or `legacy` (ADR-0029).
+    pub const VNC_SECURITY: &str = "vnc_security";
+    /// The DNS name of a VNC target (ADR-0029).
+    pub const VNC_TARGET_NAME: &str = "vnc_target_name";
+    /// The legacy types declared for a VNC target, space separated
+    /// (`ard`, `vnc_auth`, `none`, `plain`; ADR-0029).
+    pub const VNC_LEGACY: &str = "vnc_legacy";
+    /// What the agent plays towards a VNC target: `none`, `password` or
+    /// `account` (ADR-0029); never the secret.
+    pub const VNC_AUTH: &str = "vnc_auth";
+    /// The allowed origins of a web application, space separated
+    /// (ADR-0030).
+    pub const WEB_ORIGINS: &str = "web_origins";
+    /// How a web application is served: `proxy` or `isolated`.
+    pub const WEB_MODE: &str = "web_mode";
+    /// How the certificate of a web application is trusted: `spki_pin` or
+    /// `pki`.
+    pub const WEB_TRUST: &str = "web_trust";
+    /// The allowed paths of a web application, space separated.
+    pub const WEB_PATHS: &str = "web_paths";
+    /// 1 when TLS 1.2 is admitted towards a web application.
+    pub const WEB_TLS12: &str = "web_tls12";
+    /// The authentication the agent plays towards a web application:
+    /// `none`, `basic`, `header` or `form` (ADR-0030, PR 7b2); never the
+    /// secret.
+    pub const WEB_AUTH: &str = "web_auth";
+    /// The public host of a web application session
+    /// (`<id>.<apps domain>`).
+    pub const WEB_HOST: &str = "web_host";
+    /// A retention period, days (ADR-0033).
+    pub const RETENTION_DAYS: &str = "retention_days";
+    /// The limit of a purge: what ended before it went, Unix seconds.
+    pub const PURGED_BEFORE: &str = "purged_before";
+    /// Access sessions deleted by a purge.
+    pub const PURGED_SESSIONS: &str = "purged_sessions";
+    /// Grants deleted by a purge.
+    pub const PURGED_GRANTS: &str = "purged_grants";
+    /// Login sessions deleted by a purge.
+    pub const PURGED_LOGIN_SESSIONS: &str = "purged_login_sessions";
+    /// Access requests deleted by a purge, with the rules of their
+    /// approvals.
+    pub const PURGED_ACCESS_REQUESTS: &str = "purged_access_requests";
+    /// An access request (ADR-0031, § 8).
+    pub const ACCESS_REQUEST: &str = "access_request";
+    /// Start of a validity range, Unix seconds.
+    pub const VALID_FROM: &str = "valid_from";
+    /// Length asked for an access, seconds.
+    pub const DURATION_SECS: &str = "duration_secs";
+    /// HMAC-SHA-256 of the reason of a request or of a decision, keyed by
+    /// the command key of the transcripts (ADR-0016); the reason itself
+    /// stays in the database.
+    pub const REASON_HMAC: &str = "reason_hmac";
+    /// Keyed hash (HMAC-SHA-256) of a login name that matches no account
+    /// (ADR-0016, amendment of 2026-12-07): written instead of the name.
+    pub const NAME_HMAC: &str = "name_hmac";
+    /// Whether a sealed recording is encrypted at rest (ADR-0035).
+    pub const ENCRYPTED: &str = "encrypted";
+    /// Identifier of the master key that wraps the key of an encrypted
+    /// recording (ADR-0035).
+    pub const RECORDING_KID: &str = "recording_kid";
+    /// Whether the purge destroyed the wrapped key of an encrypted
+    /// recording (crypto-erasure, ADR-0035).
+    pub const CRYPTO_ERASED: &str = "crypto_erased";
+    /// The factors deleted from a disabled account, comma separated
+    /// (`password`, `totp`, `webauthn`; ADR-0033).
+    pub const FACTORS: &str = "factors";
+    /// Why an account was erased: `command` or `retention` (ADR-0033).
+    pub const ORIGIN: &str = "origin";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
@@ -592,6 +789,40 @@ pub mod field {
         RDP_PORT,
         RDP_MODE,
         RDP_TARGET_NAME,
+        DOOR,
+        TTL_SECS,
+        RDP_FILE_MODE,
+        VNC_PORT,
+        VNC_SECURITY,
+        VNC_TARGET_NAME,
+        VNC_LEGACY,
+        VNC_AUTH,
+        WEB_ORIGINS,
+        WEB_MODE,
+        WEB_TRUST,
+        WEB_PATHS,
+        WEB_TLS12,
+        WEB_AUTH,
+        WEB_HOST,
+        RETENTION_DAYS,
+        EPOCH,
+        PURGED_BEFORE,
+        PURGED_SESSIONS,
+        PURGED_GRANTS,
+        PURGED_LOGIN_SESSIONS,
+        PURGED_ACCESS_REQUESTS,
+        ACCESS_REQUEST,
+        VALID_FROM,
+        DURATION_SECS,
+        REASON_HMAC,
+        DEADLINE_AT,
+        REFUSED,
+        NAME_HMAC,
+        ENCRYPTED,
+        RECORDING_KID,
+        CRYPTO_ERASED,
+        FACTORS,
+        ORIGIN,
     ];
 }
 
@@ -761,7 +992,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 92);
+        assert_eq!(names.len(), 117);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

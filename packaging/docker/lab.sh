@@ -18,6 +18,9 @@
 # root shares) go to packaging/docker/run/, ignored by git.
 #
 #   OSTENA_LAB_MODE      mode of the core: development (default) or production
+#   OSTENA_LAB_SIEM      1: with the laboratory SIEM (image ostena/siem-lab,
+#                        build-image.sh siem): the core exports its audit
+#                        to it, pseudonymized; checked by lab/siem-check.sh
 #
 # Laboratory only: keys in plain files, root of the PKI
 # in a volume with its shares on the host. Production: see the
@@ -60,7 +63,11 @@ cmd_init() {
     *) die "OSTENA_LAB_MODE : development ou production" ;;
   esac
   [ ${#names[@]} -gt 0 ] || names=(localhost 127.0.0.1)
-  for image in "ostena/core:${OSTENA_TAG:-0.0.0}" "ostena/postgres:${OSTENA_POSTGRES_TAG:-16}"; do
+  local siem="${OSTENA_LAB_SIEM:-0}"
+  case "$siem" in 0|1) ;; *) die "OSTENA_LAB_SIEM : 0 ou 1" ;; esac
+  local images=("ostena/core:${OSTENA_TAG:-0.0.0}" "ostena/postgres:${OSTENA_POSTGRES_TAG:-16}")
+  [ "$siem" = 0 ] || images+=("ostena/siem-lab:${OSTENA_SIEM_TAG:-lab}")
+  for image in "${images[@]}"; do
     docker image inspect "$image" >/dev/null 2>&1 \
       || die "image absente : $image (packaging/docker/build-image.sh)"
   done
@@ -94,9 +101,28 @@ cmd_init() {
   done
   ostena_tool ca key new-mac --out /etc/ostena/keys/ssh-command-mac.key > /dev/null
   ostena_tool ca key new-mac --out /etc/ostena/keys/totp.key > /dev/null
+  ostena_tool ca key new-mac --out /etc/ostena/keys/recording.key > /dev/null
 
   # Public files out (agents, auditors, SSH clients); the root certificate
   # into the keys of the core.
+  if [ "$siem" = 1 ]; then
+    echo "== SIEM du laboratoire : certificat de siem, clé des pseudonymes"
+    ostena_tool ca key new --key-out siem.key --public-out siem.pub > /dev/null
+    ostena_tool ca server sign --root media1 --public-key siem.pub --name siem \
+      --out siem.pem < "$run/shares.txt" > /dev/null
+    ostena_tool ca key new-mac --out /etc/ostena/keys/siem-pseudonym.key > /dev/null
+    # Certificate and key to the volume of the collector, owned by its uid.
+    local tmp
+    tmp="$(mktemp -d)"
+    docker cp -q "$ctr:/var/lib/ostena/siem.pem" "$tmp/siem.pem"
+    docker cp -q "$ctr:/var/lib/ostena/siem.key" "$tmp/siem.key"
+    chmod 444 "$tmp/siem.pem"
+    chmod 400 "$tmp/siem.key"
+    tar --owner=10003 --group=10000 --numeric-owner -C "$tmp" -cf - siem.pem siem.key \
+      | docker cp -q - "$ctr:/etc/siem"
+    rm -rf "$tmp"
+  fi
+
   docker cp -q "$ctr:/var/lib/ostena/media1/root.pem" "$run/root.pem"
   for pub in audit ssh-user-ca ssh-host-ca; do
     docker cp -q "$ctr:/var/lib/ostena/$pub.pub" "$run/$pub.pub"
@@ -122,11 +148,19 @@ grant_signing_key = { file = "/etc/ostena/keys/grant.key" }
 
 [core.audit]
 signing_key = { file = "/etc/ostena/keys/audit.key" }
+$( [ "$siem" = 0 ] || echo 'siem_pseudonym_key = { file = "/etc/ostena/keys/siem-pseudonym.key" }' )
+
+[core.retention]   # durées de conservation (ADR-0033), obligatoires en production
+recordings_days = 180
+audit_days = 365
+sessions_days = 365
+accounts_days = 365
 
 [core.ssh]
 user_ca_key = { file = "/etc/ostena/keys/ssh-user-ca.key" }
 host_ca_key = { file = "/etc/ostena/keys/ssh-host-ca.key" }
 command_mac_key = { file = "/etc/ostena/keys/ssh-command-mac.key" }
+recording_key = { file = "/etc/ostena/keys/recording.key" }
 transcripts_dir = "/var/lib/ostena/transcripts"
 
 [core.login]
@@ -141,6 +175,20 @@ origin = "https://$origin_host:${OSTENA_WEB_PORT:-8446}"
 [core.database]
 socket_dir = "/var/run/postgresql"
 TOML
+  if [ "$siem" = 1 ]; then
+    cat >> "$run/ostena.toml" <<'TOML'
+
+# Laboratory SIEM (lab/siem-check.sh): syslog over TLS, OCSF, pseudonymized.
+[[audit.outputs]]
+kind = "syslog"
+address = "siem:6514"
+transport = "tls"
+
+[audit.outputs.tls]
+ca = "/etc/ostena/keys/root.pem"
+TOML
+    touch "$run/siem.enabled"
+  fi
   chmod 644 "$run/ostena.toml"
   cp_in "$ctr" "$run/ostena.toml" /etc/ostena/
 
@@ -157,6 +205,8 @@ TXT
 }
 
 cmd_up() {
+  # The collector first: the core exports to it from its start.
+  [ ! -e "$run/siem.enabled" ] || "${compose[@]}" --profile siem up -d siem
   "${compose[@]}" up -d --wait postgres
   "${compose[@]}" up -d core
   local i
@@ -194,9 +244,9 @@ case "$command" in
   up) cmd_up ;;
   admin) cmd_admin "$@" ;;
   logs) "${compose[@]}" logs -f core ;;
-  down) "${compose[@]}" --profile tools down ;;
+  down) "${compose[@]}" --profile tools --profile siem down ;;
   destroy)
-    "${compose[@]}" --profile tools down --volumes
+    "${compose[@]}" --profile tools --profile siem down --volumes
     rm -rf "$run"
     ;;
   *) usage ;;

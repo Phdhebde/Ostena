@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id::text AS \"id!\" FROM target_account a\n               JOIN resource r ON r.id = a.resource_id\n               WHERE r.name = $1 AND a.name = $2\n                 AND r.disabled_at IS NULL AND a.disabled_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f9c642c955a2bb1d2a16d9722131291706886fbe2c211afef3f1ee9ddbd5b222"
+}

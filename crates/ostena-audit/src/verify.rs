@@ -13,6 +13,7 @@ use std::fmt;
 use std::io::Read;
 
 use crate::AuditError;
+use crate::epoch::{EpochClose, EpochStart, EpochTracker};
 use crate::export::{ExportReader, Frame};
 use crate::head::{Head, TrustedKeys};
 use crate::ids::ChainId;
@@ -201,6 +202,35 @@ pub enum Finding {
         /// How far ahead, ms.
         ahead_ms: u64,
     },
+    /// `AUD-W010`: a transcript purged (`recording.purged`, ADR-0033) whose
+    /// purge record is not covered by a signed head: the record may still
+    /// be changed, and the absence of the file is not yet proven lawful.
+    TranscriptPurgeUncovered {
+        /// Its file name.
+        file: String,
+        /// Seq of its purge record.
+        seq: u64,
+    },
+    /// `AUD-W011`: a transcript purged in the export still in the
+    /// directory, as sealed: its removal failed or was not done yet (the
+    /// core removes it again at its next pass).
+    TranscriptPurgedPresent {
+        /// Its file name.
+        file: String,
+        /// Seq of its purge record.
+        seq: u64,
+    },
+    /// `AUD-E023`: the epochs of the chain do not follow (ADR-0034): an
+    /// epoch closed without its closing head or without the start of the
+    /// next one, an epoch started without the close of the previous one,
+    /// an epoch record that is malformed, or exports of epochs that do not
+    /// follow each other ([`crate::epoch::link`]).
+    Epoch {
+        /// Seq of the record concerned, if any.
+        seq: Option<u64>,
+        /// What is wrong.
+        why: String,
+    },
     /// `AUD-W006`: a transcript sealed as incomplete (stream cut, core
     /// stopped): it is intact, but the session may not be in full.
     TranscriptIncomplete {
@@ -249,6 +279,7 @@ impl SshSession {
             None => "cast",
             Some(Value::Text(p)) if p == "ssh" => "cast",
             Some(Value::Text(p)) if p == "rdp" => "mkv",
+            Some(Value::Text(p)) if p == "web" => "jsonl",
             Some(_) => return None,
         };
         let session = match get(crate::field::ACCESS_SESSION)? {
@@ -321,6 +352,71 @@ pub struct TranscriptSeal {
     pub extension: &'static str,
 }
 
+/// The purge of a sealed transcript or recording, read from a
+/// `recording.purged` record (ADR-0033): it names the session and repeats
+/// the size and SHA-256 of the seal. A malformed one is ignored: it then
+/// excuses no absence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranscriptPurge {
+    /// Seq of the record.
+    pub seq: u64,
+    /// The access session.
+    pub session: [u8; 16],
+    /// Size and SHA-256 of the purged file, as sealed.
+    pub digest: (u64, [u8; 32]),
+    /// Extension of its file.
+    pub extension: &'static str,
+}
+
+impl TranscriptPurge {
+    /// The purge carried by `record`, if it is a well-formed
+    /// `recording.purged` record.
+    fn of(record: &Record) -> Option<Self> {
+        if record.event != "recording.purged" {
+            return None;
+        }
+        let get = |name: &str| {
+            record
+                .fields
+                .iter()
+                .find(|f| f.name == name)
+                .map(|f| &f.value)
+        };
+        let session = match get(crate::field::ACCESS_SESSION)? {
+            Value::Uuid(u) => *u,
+            _ => return None,
+        };
+        let digest = match (get(crate::field::SIZE)?, get(crate::field::SHA256)?) {
+            (Value::U64(size), Value::Bytes(b)) => {
+                (*size, <[u8; 32]>::try_from(b.as_slice()).ok()?)
+            }
+            _ => return None,
+        };
+        let extension = match get(crate::field::FORMAT) {
+            None => "cast",
+            Some(Value::Text(f)) if f == "asciicast" => "cast",
+            Some(Value::Text(f)) if f == "mkv" => "mkv",
+            Some(Value::Text(f)) if f == "web-jsonl" => "jsonl",
+            Some(_) => return None,
+        };
+        Some(Self {
+            seq: record.seq,
+            session,
+            digest,
+            extension,
+        })
+    }
+
+    /// Whether it purges the file of `seal`: same session, same file, same
+    /// digest, after the seal.
+    pub fn purges(&self, seal: &TranscriptSeal) -> bool {
+        self.session == seal.session
+            && self.extension == seal.extension
+            && seal.digest == Some(self.digest)
+            && self.seq > seal.seq
+    }
+}
+
 impl TranscriptSeal {
     /// The seal carried by `record`, if it is a well-formed
     /// `transcript.sealed` record.
@@ -354,6 +450,7 @@ impl TranscriptSeal {
         let extension = match get(crate::field::FORMAT) {
             None => "cast",
             Some(Value::Text(f)) if f == "mkv" => "mkv",
+            Some(Value::Text(f)) if f == "web-jsonl" => "jsonl",
             Some(_) => return None,
         };
         Some(Self {
@@ -398,6 +495,9 @@ impl Finding {
             Self::TranscriptSealUncovered { .. } => "AUD-W008",
             Self::TimestampInvalid { .. } => "AUD-E021",
             Self::TimestampBeforeHead { .. } => "AUD-W009",
+            Self::TranscriptPurgeUncovered { .. } => "AUD-W010",
+            Self::TranscriptPurgedPresent { .. } => "AUD-W011",
+            Self::Epoch { .. } => "AUD-E023",
         }
     }
 
@@ -412,7 +512,9 @@ impl Finding {
             | Self::TranscriptIncomplete { .. }
             | Self::TranscriptPending { .. }
             | Self::TranscriptSealUncovered { .. }
-            | Self::TimestampBeforeHead { .. } => Severity::Warning,
+            | Self::TimestampBeforeHead { .. }
+            | Self::TranscriptPurgeUncovered { .. }
+            | Self::TranscriptPurgedPresent { .. } => Severity::Warning,
             _ => Severity::Error,
         }
     }
@@ -585,7 +687,27 @@ impl Finding {
                 "[{code}] la tête n° {head_no} est horodatée (enregistrement n° {seq}) \
                  {ahead_ms} ms avant l'heure qu'elle porte : horloge du core en avance"
             ),
-            // Errors are written by `Display::fmt`.
+            Self::TranscriptPurgeUncovered { file, seq } => write!(
+                f,
+                "[{code}] transcript {file} purgé (enregistrement n° {seq}) : purge non couverte \
+                 par une tête signée ; attendre la tête suivante et réexporter"
+            ),
+            Self::TranscriptPurgedPresent { file, seq } => write!(
+                f,
+                "[{code}] transcript {file} purgé (enregistrement n° {seq}) mais encore présent \
+                 dans le répertoire : suppression échouée ou pas encore faite"
+            ),
+            Self::Epoch {
+                seq: Some(seq),
+                why,
+            } => write!(
+                f,
+                "[{code}] époques rompues à l'enregistrement n° {seq} : {why}"
+            ),
+            Self::Epoch { seq: None, why } => {
+                write!(f, "[{code}] enchaînement des époques rompu : {why}")
+            }
+            // Other errors are written by `Display::fmt`.
             _ => write!(f, "[{code}]"),
         }
     }
@@ -620,7 +742,7 @@ impl Default for Options {
 }
 
 /// Result of a verification.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     /// Records read.
     pub records: u64,
@@ -644,6 +766,12 @@ pub struct Report {
     /// The SSH sessions opened in the export, in chain order, for
     /// [`crate::transcripts::check`].
     pub ssh_sessions: Vec<SshSession>,
+    /// The purges of transcripts and recordings in the export, in chain
+    /// order, for [`crate::transcripts::check`] (ADR-0033).
+    pub purges: Vec<TranscriptPurge>,
+    /// Transcripts sealed in the export, absent from the directory and
+    /// purged by a matching `recording.purged` record: not a break.
+    pub transcripts_purged: u64,
     /// Time of the export, Unix milliseconds, when known.
     pub export_time_ms: Option<u64>,
     /// `audit.head_timestamped` records read.
@@ -653,6 +781,17 @@ pub struct Report {
     /// The last head whose time-stamp verified, and its `genTime` (Unix
     /// ms): the chain up to this head existed then.
     pub last_timestamp: Option<(u64, u64)>,
+    /// The chain read.
+    pub chain_id: Option<ChainId>,
+    /// The anchor of a partial export: number and hash of the head.
+    pub anchor: Option<(u64, Digest)>,
+    /// The epoch started by the first record after the anchor (ADR-0034).
+    pub epoch_started: Option<EpochStart>,
+    /// The last epoch closed in the export and sealed by its closing head.
+    pub epoch_closed: Option<EpochClose>,
+    /// Whether the export ends on that closed epoch: its last record is
+    /// the `audit.epoch_closed`, covered by the closing head.
+    pub ends_closed: bool,
 }
 
 impl Report {
@@ -731,12 +870,15 @@ pub struct Verifier {
     /// Sessions sealed so far: a second seal is an error.
     sealed_sessions: std::collections::HashSet<[u8; 16]>,
     ssh_sessions: Vec<SshSession>,
+    purges: Vec<TranscriptPurge>,
     tsa: Option<ostena_crypto::tsp::TsaTrust>,
     /// The last heads read: number, hash, time.
     recent_heads: std::collections::VecDeque<(u64, Digest, u64)>,
     timestamps: u64,
     timestamps_verified: u64,
     last_timestamp: Option<(u64, u64)>,
+    anchor_head: Option<(u64, Digest)>,
+    epochs: EpochTracker,
 }
 
 impl Verifier {
@@ -765,11 +907,14 @@ impl Verifier {
             transcripts: Vec::new(),
             sealed_sessions: std::collections::HashSet::new(),
             ssh_sessions: Vec::new(),
+            purges: Vec::new(),
             tsa: options.tsa,
             recent_heads: std::collections::VecDeque::with_capacity(RECENT_HEADS),
             timestamps: 0,
             timestamps_verified: 0,
             last_timestamp: None,
+            anchor_head: None,
+            epochs: EpochTracker::default(),
         };
         for head in options.external_heads {
             match head.verify(&verifier.keys) {
@@ -880,6 +1025,7 @@ impl Verifier {
             return Err(finding);
         }
         self.anchored = true;
+        self.anchor_head = Some((head.head_no(), head.hash()));
         self.tip = Some((head.record_seq(), head.record_hash()));
         self.covered_seq = Some(head.record_seq());
         self.last_head = Some(LastHead {
@@ -916,6 +1062,8 @@ impl Verifier {
             );
         } else if let Some(opened) = SshSession::of(record) {
             self.ssh_sessions.push(opened);
+        } else if let Some(purge) = TranscriptPurge::of(record) {
+            self.purges.push(purge);
         }
     }
 
@@ -1087,6 +1235,14 @@ impl Verifier {
                 self.check_external(&mut first, record.seq, &hash);
                 self.collect_transcripts(&mut first, &record);
                 self.check_timestamp(&mut first, &record);
+                let after_anchor = if self.records == 0 {
+                    self.anchor_head
+                } else {
+                    None
+                };
+                for finding in self.epochs.record(&record, after_anchor) {
+                    self.flag(&mut first, finding);
+                }
                 record.seq
             }
         };
@@ -1182,6 +1338,8 @@ impl Verifier {
         self.remember_head(head);
         if matches_tip {
             self.covered_seq = Some(head.record_seq());
+            self.epochs
+                .head(head.record_seq(), head.head_no(), head.hash());
         }
         first.map_or(Ok(()), Err)
     }
@@ -1197,7 +1355,10 @@ impl Verifier {
                 });
             }
         }
-        if let (Some(now), Some(head)) = (export_time_ms, self.last_head) {
+        let ends_closed = self.epochs.ends_closed(self.last_seq);
+        // A closed epoch is exported long after its closing head: its age
+        // says nothing of a truncation (ADR-0034).
+        if let (Some(now), Some(head), false) = (export_time_ms, self.last_head, ends_closed) {
             let allowed_secs = u64::from(head.heartbeat_secs).saturating_mul(2);
             let age_ms = now.saturating_sub(head.time_ms);
             if age_ms > allowed_secs.saturating_mul(1000) {
@@ -1249,10 +1410,17 @@ impl Verifier {
             warnings: self.warnings,
             transcripts: self.transcripts,
             ssh_sessions: self.ssh_sessions,
+            purges: self.purges,
+            transcripts_purged: 0,
             export_time_ms,
             timestamps: self.timestamps,
             timestamps_verified: self.timestamps_verified,
             last_timestamp: self.last_timestamp,
+            chain_id: self.chain_id,
+            anchor: self.anchor_head,
+            epoch_started: self.epochs.started,
+            epoch_closed: self.epochs.closed,
+            ends_closed,
         }
     }
 }

@@ -1,0 +1,109 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT q.requester_id::text AS \"requester!\", q.account_id::text AS \"account!\",\n                      q.protocol, q.functions, q.starts_at, q.duration_secs, q.state,\n                      q.expires_at, u.state = 'active' AS \"active!\"\n               FROM access_request q JOIN app_user u ON u.id = q.requester_id\n               WHERE q.id = $1::text::uuid FOR UPDATE OF q",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "requester!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "account!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "protocol",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "protocol"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "functions",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "functions"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "starts_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "starts_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "duration_secs",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "duration_secs"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "expires_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_request",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "active!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "28a8199e87c49327e56cee6f9860831ccb9ba15f96fade305d587c8bd8fa3963"
+}

@@ -1,6 +1,7 @@
-//! Functions of an SSH right beyond the terminal and the commands
-//! (ADR-0010): none by default, each granted explicitly, carried by the
-//! grant as its rights bits (ADR-0004) and enforced by the agent.
+//! Functions of a right beyond the terminal, the commands and the reading
+//! of a web application (ADR-0010, ADR-0030): none by default, each
+//! granted explicitly, carried by the grant as its rights bits (ADR-0004)
+//! and enforced by the agent.
 
 use ostena_grant::Rights;
 
@@ -17,15 +18,25 @@ pub enum Function {
     AgentForwarding,
     /// X11 forwarding (`-X`).
     X11Forwarding,
+    /// Web application: files sent to the application (ADR-0030).
+    Upload,
+    /// Web application: files saved from the application (ADR-0030).
+    Download,
+    /// Web application: methods that change state and WebSocket; without
+    /// it, the session is read-only (ADR-0030).
+    Write,
 }
 
 impl Function {
     /// Every function, in the order they are listed.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 7] = [
         Self::Transfer,
         Self::PortForwarding,
         Self::AgentForwarding,
         Self::X11Forwarding,
+        Self::Upload,
+        Self::Download,
+        Self::Write,
     ];
 
     /// Its name, as stored and typed (`right grant --allow`).
@@ -35,6 +46,9 @@ impl Function {
             Self::PortForwarding => "port-forwarding",
             Self::AgentForwarding => "agent-forwarding",
             Self::X11Forwarding => "x11-forwarding",
+            Self::Upload => "upload",
+            Self::Download => "download",
+            Self::Write => "write",
         }
     }
 
@@ -50,6 +64,9 @@ impl Function {
             Self::PortForwarding => Rights::SSH_PORT_FORWARDING,
             Self::AgentForwarding => Rights::SSH_AGENT_FORWARDING,
             Self::X11Forwarding => Rights::SSH_X11_FORWARDING,
+            Self::Upload => Rights::FILE_UPLOAD,
+            Self::Download => Rights::FILE_DOWNLOAD,
+            Self::Write => Rights::WEB_WRITE,
         }
     }
 }
@@ -157,6 +174,8 @@ mod tests {
         );
         assert_eq!(Functions::NONE.rights(), Rights::NONE);
         assert!(Functions::parse(&["shell"]).is_err());
+        let web = Functions::parse(&["write", "download"]).unwrap();
+        assert_eq!(web.rights(), Rights::WEB_WRITE.with(Rights::FILE_DOWNLOAD));
         assert_eq!(
             Functions::from_stored(&["agent-forwarding".into(), "bogus".into()]),
             Functions::NONE.with(Function::AgentForwarding)

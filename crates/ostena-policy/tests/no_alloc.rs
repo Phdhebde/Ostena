@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use ostena_policy::{
     AccountGroupId, AccountId, CompiledPolicy, Effect, Function, Functions, Pdp, Protocol,
-    Protocols, Request, Rule, RuleId, Snapshot, Subject, Target, UserGroupId, UserId,
+    Protocols, Request, Rule, RuleId, Schedule, ScheduleId, Slot, Snapshot, Subject, Target,
+    UserGroupId, UserId, Weekdays,
 };
 
 #[global_allocator]
@@ -39,6 +40,8 @@ fn decision_does_not_allocate() {
             },
             valid_from: 0,
             valid_until: 1_000_000,
+            // One allowing rule in three has a window (ADR-0031).
+            schedule: (i % 10 > 1 && i % 3 == 0).then_some(ScheduleId(u128::from(i % 2 == 0))),
         })
         .collect();
     let snapshot = Snapshot {
@@ -50,6 +53,29 @@ fn decision_does_not_allocate() {
             .map(|a| (AccountGroupId(a % 4), AccountId(a % 11)))
             .collect(),
         rules,
+        schedules: vec![
+            Schedule {
+                id: ScheduleId(0),
+                time_zone: "Europe/Paris".to_owned(),
+                target_zone: true,
+                slots: vec![Slot {
+                    days: Weekdays::ALL,
+                    start: 0,
+                    end: 600,
+                }],
+            },
+            Schedule {
+                id: ScheduleId(1),
+                time_zone: "America/New_York".to_owned(),
+                target_zone: false,
+                slots: vec![Slot {
+                    days: Weekdays::ALL,
+                    start: 1_200,
+                    end: 300,
+                }],
+            },
+        ],
+        account_zones: vec![(AccountId(3), "Asia/Tokyo".to_owned())],
     };
     let policy = Arc::new(CompiledPolicy::compile(&snapshot).unwrap());
     let pdp = Pdp::new();
@@ -60,7 +86,7 @@ fn decision_does_not_allocate() {
             account: AccountId(i % 12),
             protocol: Protocol::ALL[(i % 4) as usize],
             wanted: Functions::TRANSFER,
-            now: 500_000,
+            now: 400_000 + u64::try_from(i).unwrap() * 7_919,
         })
         .collect();
     let mut allowed = 0;

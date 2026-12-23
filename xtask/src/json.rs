@@ -37,7 +37,6 @@ impl Value {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the tests"))]
     pub(crate) fn as_array(&self) -> Option<&[Value]> {
         match self {
             Self::Array(items) => Some(items),

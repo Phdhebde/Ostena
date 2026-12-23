@@ -222,6 +222,7 @@ for key in grant audit user_ca host_ca; do
 done
 ostena ca key new-mac --out "$work/credentials/mac.key" > /dev/null
 ostena ca key new-mac --out "$work/credentials/totp.key" > /dev/null
+ostena ca key new-mac --out "$work/credentials/recording.key" > /dev/null
 root_fp=$(python3 -c 'import base64,hashlib,re,sys
 pem = open(sys.argv[1]).read()
 der = base64.b64decode(re.search(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", pem, re.S).group(1))
@@ -262,6 +263,7 @@ grant_signing_key = { credential = "grant.key" }
 user_ca_key = { credential = "user_ca.key" }
 host_ca_key = { credential = "host_ca.key" }
 command_mac_key = { credential = "mac.key" }
+recording_key = { credential = "recording.key" }
 transcripts_dir = "$core_dir/transcripts"
 
 [core.login]
@@ -278,6 +280,12 @@ origin = "$origin"
 signing_key = { credential = "audit.key" }
 head_interval_secs = 1
 heartbeat_secs = 60
+
+[core.retention]   # durées de conservation (ADR-0033), obligatoires en production
+recordings_days = 180
+audit_days = 365
+sessions_days = 365
+accounts_days = 365
 
 [core.database]
 socket_dir = "$db_socket"
@@ -566,7 +574,7 @@ pw=0
   env OSTENA_DEMO_ORIGIN="$origin" OSTENA_DEMO_USER="$work/alice.json" \
     OSTENA_DEMO_SSH="srv-linux $target_user" OSTENA_DEMO_RDP="${rdp_env# }" \
     OSTENA_DEMO_OUTPUT="$out" OSTENA_DEMO_CHANNEL="$channel" \
-    npx --no-install playwright test --config demo.config.ts
+    npx --no-install playwright test --config demo.config.ts demo-m2
 ) || pw=$?
 video=$(find "$out/playwright" -name '*.webm' 2>/dev/null | head -1)
 [ -z "$video" ] || cp "$video" "$out/demo-m2.webm"
@@ -639,6 +647,22 @@ while IFS= read -r line; do
   [ -z "$v" ] || measure "RDP : latence de relais de l'agent Windows, p99 (rdp.web_ended)" "$v" "—" "≤ 5 ms (RDP passthrough)"
 done < <(grep '^{' "$work/rdp-web-ended.log" || true)
 cp "$work/rdp-web-ended.log" "$out/rdp-web-ended.jsonl"
+# How long the target took at most to draw after an input: a slow
+# keystroke of the portal is the target's if both agree (docs/bancs.md).
+sed 's/rdp\.web_ended/rdp.session_ended/' "$work/web-ended.ps1" > "$work/session-ended.ps1"
+on_vm gw2022 "$work/session-ended.ps1" 120 > "$out/rdp-session-ended.jsonl" 2>&1 || true
+while IFS= read -r line; do
+  v=$(printf '%s' "$line" | jq -r '(.fields // .).target_answer_max_ms // empty' 2>/dev/null || true)
+  [ -z "$v" ] || measure "RDP : plus longue attente de la cible après une entrée (rdp.session_ended)" "$v" ms "— (la cible, pas le bastion)"
+  v=$(printf '%s' "$line" | jq -r '(.fields // .).target_answers_slow // empty' 2>/dev/null || true)
+  [ -z "$v" ] || measure "RDP : attentes de la cible de plus d'une seconde (rdp.session_ended)" "$v" "—" "— (la cible, pas le bastion)"
+done < <(grep '^{' "$out/rdp-session-ended.jsonl" || true)
+for t in "${rdp_targets[@]}"; do
+  v=$(jq -r --arg k "rdp_${t}_key_to_image_slow" '.[$k] // empty' "$out/portal-measures.json")
+  [ -z "$v" ] || measure "RDP navigateur $t : frappes de plus d'une seconde" "$v" "—" "— (docs/bancs.md)"
+  v=$(jq -r --arg k "rdp_${t}_settled_key_to_image_slow" '.[$k] // empty' "$out/portal-measures.json")
+  [ -z "$v" ] || measure "RDP navigateur $t, session ouverte depuis 30 s : frappes de plus d'une seconde" "$v" "—" "— (docs/bancs.md)"
+done
 {
   echo "## Démonstration M2 (lab/demo-m2.sh)"
   echo

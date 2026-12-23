@@ -21,12 +21,27 @@
 //! A transcript left unsealed by a stop of the core is sealed as
 //! incomplete at the next start ([`recover`]), from the file as it is.
 //!
+//! **Encryption at rest** (ADR-0035): with a master key
+//! ([`Transcripts::with_recording_keys`]), each file is encrypted in
+//! chunks under a key of its own (`ostena_crypto::recording`), wrapped by
+//! the master key and stored in its row before the file is created. The
+//! seal is over the encrypted file: it is checked without any key. The
+//! purge destroys the wrapped key (crypto-erasure, `retention`).
+//!
 //! **RDP recordings** (ADR-0023) take the same path: a stream for an RDP
 //! session of the agent is read by the strict Matroska reader
 //! (`ostena_recorder::graphics`), its units written as received to
 //! `<session>.mkv`, and sealed by the same `transcript.sealed` record with
 //! `format = "mkv"`; the counts are its messages (`events`) and its bytes
 //! on the video track (`output_bytes`).
+//!
+//! **Web journals** (ADR-0030) too: a stream for a web session of the
+//! agent is read line by line by the strict reader of `web-jsonl-v1`
+//! (`ostena_recorder::web`, the session of each line checked), written as
+//! received to `<session>.jsonl`, and sealed with `format = "web-jsonl"`;
+//! the counts are its lines (`events`) and the body bytes sent to the
+//! browser (`output_bytes`). It is complete with its `end` line, which
+//! gives the end reason of the seal.
 //!
 //! **Acknowledgements and resumption.** The core acknowledges on the
 //! stream the transcript bytes written to the file (flushed to the kernel,
@@ -46,7 +61,7 @@
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Read};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -54,8 +69,10 @@ use std::time::Duration;
 use ostena_audit::{Event, EventKind, Outcome, field};
 use ostena_common::config::WormSetting;
 use ostena_crypto::hmac::HmacKey;
+use ostena_crypto::recording::{Content as Contents, DataKey, EncryptWriter, MasterKey, OpenError};
 use ostena_platform::worm::{self, Protection};
 use ostena_recorder::graphics::{self, Content, GraphicsReader};
+use ostena_recorder::web;
 use ostena_recorder::{
     CastWriter, Decoder, EndReason, Frame, Limits, NoteKind, RecorderError, Sealed,
 };
@@ -89,9 +106,9 @@ pub const RESUME_MARGIN: Duration = Duration::from_secs(30);
 /// Domain of the keyed hash of a command: never the same input as another
 /// use of the key.
 const EXEC_DOMAIN: &[u8] = b"ostena/ssh-exec/v1\0";
-/// Domain of the identifier of the command key: a short keyed hash of a
-/// constant, which names the key without revealing it.
-const KEY_ID_DOMAIN: &[u8] = b"ostena/ssh-exec/key-id/v1\0";
+/// Domain of the keyed hash of the reason of an access request or of its
+/// decision (ADR-0031, § 8), apart from the commands.
+const REASON_DOMAIN: &[u8] = b"ostena/access-request-reason/v1\0";
 /// Bytes read from the stream at once.
 const READ_CHUNK: usize = 16 * 1024;
 /// Buffer of the file writer.
@@ -104,8 +121,11 @@ const WRITE_QUEUE: usize = 16;
 pub enum Format {
     /// SSH: asciicast v2, written by the core (ADR-0016).
     Asciicast,
-    /// RDP: Matroska, written by the agent (ADR-0023).
+    /// RDP and VNC: Matroska, written by the agent (ADR-0023, ADR-0029).
     Mkv,
+    /// Web application: the `web-jsonl-v1` journal, written by the agent
+    /// (ADR-0030).
+    WebJsonl,
 }
 
 impl Format {
@@ -114,6 +134,7 @@ impl Format {
         match self {
             Self::Asciicast => "asciicast",
             Self::Mkv => "mkv",
+            Self::WebJsonl => "web-jsonl",
         }
     }
 
@@ -122,26 +143,99 @@ impl Format {
         match self {
             Self::Asciicast => "cast",
             Self::Mkv => "mkv",
+            Self::WebJsonl => "jsonl",
+        }
+    }
+
+    /// What an encrypted file of this format contains.
+    pub const fn content(self) -> Contents {
+        match self {
+            Self::Asciicast => Contents::Asciicast,
+            Self::Mkv => Contents::Matroska,
+            Self::WebJsonl => Contents::WebJsonl,
         }
     }
 
     /// The format of a name.
     pub fn parse(name: &str) -> Option<Self> {
-        [Self::Asciicast, Self::Mkv]
+        [Self::Asciicast, Self::Mkv, Self::WebJsonl]
             .into_iter()
             .find(|f| f.name() == name)
     }
 }
 
-/// A sealed file read for the portal ([`Transcripts::read_sealed`]).
+/// A window of a sealed file read for the player
+/// ([`Transcripts::read_window`]).
 #[derive(Debug, PartialEq, Eq)]
-pub enum Served {
-    /// Its bytes, as sealed.
-    Bytes(Vec<u8>),
-    /// Larger than the portal serves: its size.
-    TooLarge(u64),
-    /// Not the file that was sealed (size or digest).
+pub enum WindowRead {
+    /// Plaintext, and where the next window starts (`None` at the end).
+    Bytes {
+        /// The plaintext of the window.
+        plain: Vec<u8>,
+        /// Position of the next window.
+        next: Option<Cursor>,
+    },
+    /// Not the file that was sealed: another size, a chunk that does not
+    /// authenticate, or cut before its end though sealed complete.
     Altered,
+    /// A position that is not one the core gave.
+    BadCursor,
+}
+
+/// Where a window of a sealed file starts: the offset in the stored file
+/// and, for an encrypted file, the number of the chunk there (ADR-0035).
+/// `Cursor::START` is the start of the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    /// Offset in the stored file.
+    pub offset: u64,
+    /// Number of the chunk at `offset` (0 for a plaintext file).
+    pub index: u64,
+}
+
+impl Cursor {
+    /// The start of the file.
+    pub const START: Self = Self {
+        offset: 0,
+        index: 0,
+    };
+}
+
+/// Why a sealed file cannot be read for the player.
+#[derive(Debug, thiserror::Error)]
+pub enum Unreadable {
+    /// The file cannot be read.
+    #[error("{0}")]
+    Io(std::io::Error),
+    /// Encrypted under a master key the core does not have (rotated out of
+    /// `core.ssh.recording_previous_keys`, or the core runs without
+    /// `recording_key`).
+    #[error("clé maîtresse de l'enregistrement absente du core")]
+    UnknownKey,
+    /// The wrapped key does not open under its master key.
+    #[error("clé de l'enregistrement impossible à déballer")]
+    Key,
+}
+
+/// The master keys of the recordings (ADR-0035): the current one wraps
+/// the key of every new recording; former ones only unwrap.
+pub struct RecordingKeys {
+    current: MasterKey,
+    previous: Vec<MasterKey>,
+}
+
+impl RecordingKeys {
+    /// The current key and the former ones.
+    pub fn new(current: MasterKey, previous: Vec<MasterKey>) -> Self {
+        Self { current, previous }
+    }
+
+    /// The master key of identifier `kid`.
+    fn find(&self, kid: &str) -> Option<&MasterKey> {
+        std::iter::once(&self.current)
+            .chain(&self.previous)
+            .find(|k| k.kid() == kid)
+    }
 }
 
 /// The transcript directory and the key of the command hashes.
@@ -151,8 +245,12 @@ pub struct Transcripts {
     key_id: String,
     limits: Limits,
     graphics_limits: graphics::Limits,
+    web_limits: web::Limits,
     /// Files append only while written, immutable once sealed.
     worm: bool,
+    /// The master keys of the recordings (ADR-0035); `None`: written in
+    /// clear (development only, `CFG-P035`).
+    keys: Option<RecordingKeys>,
     /// The transcripts being recorded, by session: their agent, and where
     /// a stream that resumes one is handed over.
     recording: Mutex<HashMap<Uuid, (Uuid, mpsc::Sender<Channel>)>>,
@@ -320,21 +418,50 @@ impl Transcripts {
                 dir.display()
             )));
         }
-        let id = mac.tag(&[KEY_ID_DOMAIN]);
-        let key_id = id[..8].iter().fold(String::with_capacity(16), |mut s, b| {
-            use std::fmt::Write as _;
-            let _ = write!(s, "{b:02x}");
-            s
-        });
+        let key_id = crate::name_mac::key_id(&mac);
         Ok(Self {
             dir: dir.to_path_buf(),
             mac,
             key_id,
             limits: Limits::default(),
             graphics_limits: graphics::Limits::default(),
+            web_limits: web::Limits::default(),
             worm,
+            keys: None,
             recording: Mutex::default(),
         })
+    }
+
+    /// The same, encrypting every new file under a key of its own wrapped
+    /// by `keys` (ADR-0035).
+    #[must_use]
+    pub fn with_recording_keys(mut self, keys: RecordingKeys) -> Self {
+        self.keys = Some(keys);
+        self
+    }
+
+    /// The identifier of the current master key, if the files are
+    /// encrypted.
+    pub fn recording_kid(&self) -> Option<&str> {
+        self.keys.as_ref().map(|k| k.current.kid())
+    }
+
+    /// The key of the recording `session`, unwrapped by the master key of
+    /// identifier `kid`.
+    fn data_key(
+        &self,
+        session: Uuid,
+        format: Format,
+        (wrapped, kid): (&[u8], &str),
+    ) -> Result<DataKey, Unreadable> {
+        let master = self
+            .keys
+            .as_ref()
+            .and_then(|k| k.find(kid))
+            .ok_or(Unreadable::UnknownKey)?;
+        master
+            .open_data_key(wrapped, session.to_bytes(), format.content())
+            .map_err(|_| Unreadable::Key)
     }
 
     /// The same, with other stream limits (tests).
@@ -356,36 +483,146 @@ impl Transcripts {
         self.dir.join(format!("{session}.{}", format.extension()))
     }
 
-    /// The sealed file of `session` as its seal describes it (`sha256`,
-    /// `size`), for the player of the portal (ADR-0023, § 7): read whole,
-    /// up to `max` bytes, and checked against the seal.
+    /// Whether the stored file of `session` is the sealed one (size and
+    /// SHA-256 of the stored bytes), read in a bounded buffer: the check
+    /// made when a replay by windows opens (ADR-0023, § 7).
     ///
     /// # Errors
     ///
     /// The file cannot be read.
-    pub fn read_sealed(
+    pub fn matches_seal(
         &self,
         session: Uuid,
         format: Format,
         (sha256, size): ([u8; 32], u64),
-        max: u64,
-    ) -> std::io::Result<Served> {
-        if size > max {
-            return Ok(Served::TooLarge(size));
+    ) -> Result<bool, Unreadable> {
+        let file = File::open(self.path(session, format)).map_err(Unreadable::Io)?;
+        let mut limited = file.take(size.saturating_add(1));
+        let mut hasher = ostena_crypto::sha256::Hasher::new();
+        let mut buf = vec![0u8; WRITE_BUFFER];
+        loop {
+            let n = limited.read(&mut buf).map_err(Unreadable::Io)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
         }
-        let file = File::open(self.path(session, format))?;
-        let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-        // One byte more than the seal says: a longer file is altered.
-        file.take(size.saturating_add(1)).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != size || ostena_crypto::sha256::digest(&bytes) != sha256 {
-            return Ok(Served::Altered);
+        Ok(hasher.len() == size && hasher.finish() == sha256)
+    }
+
+    /// One window of the sealed file of `session`, from `cursor`: at least
+    /// `want` bytes of plaintext (whole chunks for an encrypted file), or
+    /// up to the end. The seal is checked when the replay opens
+    /// ([`Self::matches_seal`]); each window checks the size of the file,
+    /// and each chunk of an encrypted file authenticates. An incomplete
+    /// recording ends at its last authentic chunk.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read, or its key cannot be unwrapped.
+    pub fn read_window(
+        &self,
+        session: Uuid,
+        format: Format,
+        (size, complete): (u64, bool),
+        key: Option<(&[u8], &str)>,
+        cursor: Cursor,
+        want: usize,
+    ) -> Result<WindowRead, Unreadable> {
+        use std::io::{Seek, SeekFrom};
+        let mut file = File::open(self.path(session, format)).map_err(Unreadable::Io)?;
+        if file.metadata().map_err(Unreadable::Io)?.len() != size {
+            return Ok(WindowRead::Altered);
         }
-        Ok(Served::Bytes(bytes))
+        if cursor.offset > size || (cursor.offset == 0 && cursor.index != 0) {
+            return Ok(WindowRead::BadCursor);
+        }
+        file.seek(SeekFrom::Start(cursor.offset))
+            .map_err(Unreadable::Io)?;
+        let Some(key) = key else {
+            if cursor.index != 0 {
+                return Ok(WindowRead::BadCursor);
+            }
+            let left = size - cursor.offset;
+            let take = left.min(want as u64);
+            let mut plain = vec![0u8; usize::try_from(take).unwrap_or(0)];
+            file.read_exact(&mut plain).map_err(Unreadable::Io)?;
+            let offset = cursor.offset + take;
+            return Ok(WindowRead::Bytes {
+                plain,
+                next: (offset < size).then_some(Cursor { offset, index: 0 }),
+            });
+        };
+        let data_key = self.data_key(session, format, key)?;
+        let window = ostena_crypto::recording::read_window(
+            &mut file,
+            &data_key,
+            (session.to_bytes(), format.content()),
+            (cursor.offset == 0, cursor.index),
+            want,
+        )
+        .map_err(Unreadable::Io)?;
+        let next = match window.end {
+            None => Some(Cursor {
+                offset: cursor.offset + window.consumed,
+                index: window.next_index,
+            }),
+            Some(Ok(())) => None,
+            Some(Err(OpenError::Truncated)) if !complete => None,
+            Some(Err(_)) => return Ok(WindowRead::Altered),
+        };
+        Ok(WindowRead::Bytes {
+            plain: window.plain,
+            next,
+        })
+    }
+
+    /// Removes the sealed file of `session` from the write-once storage
+    /// (ADR-0033), once its `recording.purged` record is written: its
+    /// attribute is cleared first (`CAP_LINUX_IMMUTABLE`, as for the
+    /// seal), then the file is removed and the directory synced. A file
+    /// already gone is not an error.
+    ///
+    /// # Errors
+    ///
+    /// The attribute cannot be cleared or the file removed.
+    pub fn remove(&self, session: Uuid, format: Format) -> std::io::Result<()> {
+        let path = self.path(session, format);
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        // Read even without `worm`: a file sealed before the setting changed
+        // keeps its attribute.
+        match worm::protection(&file) {
+            Ok(Protection::None) => {}
+            Ok(_) => worm::protect(&file, Protection::None)?,
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported && !self.worm => {}
+            Err(e) => return Err(e),
+        }
+        drop(file);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        #[cfg(unix)]
+        File::open(&self.dir)?.sync_all()?;
+        Ok(())
     }
 
     /// The keyed hash of the command of `session`.
     pub fn command_tag(&self, session: Uuid, command: &[u8]) -> [u8; 32] {
         self.mac.tag(&[EXEC_DOMAIN, &session.to_bytes(), command])
+    }
+
+    /// The keyed hash of the reason of the access request `request` (or of
+    /// its decision), for the audit chain: the reason itself stays in the
+    /// database (ADR-0031, § 8).
+    pub fn reason_tag(&self, request: Uuid, reason: &str) -> [u8; 32] {
+        self.mac
+            .tag(&[REASON_DOMAIN, &request.to_bytes(), reason.as_bytes()])
     }
 
     /// The identifier of the command key (16 hexadecimal digits), kept with
@@ -447,6 +684,8 @@ struct Ending {
     /// The file is immutable (`core.audit.worm`).
     immutable: bool,
     format: Format,
+    /// Encrypted (ADR-0035): the identifier of its master key.
+    kid: Option<String>,
 }
 
 /// Seals the transcript of `session`: row and `transcript.sealed` record in
@@ -530,6 +769,11 @@ async fn seal(
     if ending.format != Format::Asciicast {
         event = event.text(field::FORMAT, ending.format.name());
     }
+    if let Some(kid) = &ending.kid {
+        event = event
+            .bool(field::ENCRYPTED, true)
+            .text(field::RECORDING_KID, kid.as_str());
+    }
     let appended = audit::append(&mut tx, event).await?;
     tx.commit()
         .await
@@ -538,8 +782,41 @@ async fn seal(
     Ok(())
 }
 
-/// Registers the transcript of `session` for `agent`: an open SSH or RDP
-/// session of this agent, not yet recorded; its format follows the
+/// Draws the key of the recording `session` and stores it wrapped in its
+/// row, with the identifier of the master key; `None` without master key
+/// (recording in clear, development only).
+async fn new_key(
+    pool: &PgPool,
+    store: &Transcripts,
+    session: Uuid,
+    format: Format,
+) -> Result<Option<DataKey>, String> {
+    let Some(keys) = &store.keys else {
+        return Ok(None);
+    };
+    let (key, wrapped) = keys
+        .current
+        .new_data_key(session.to_bytes(), format.content())
+        .map_err(|e| format!("clé de l'enregistrement : {e}"))?;
+    let stored = sqlx::query!(
+        "UPDATE session_transcript SET wrapped_key = $2, key_kid = $3
+         WHERE session_id = $1::text::uuid AND state = 'recording' AND wrapped_key IS NULL",
+        session.to_string(),
+        wrapped,
+        keys.current.kid(),
+    )
+    .execute(pool)
+    .await
+    .map_err(|e| format!("clé de l'enregistrement non enregistrée : {e}"))?
+    .rows_affected();
+    if stored != 1 {
+        return Err("clé de l'enregistrement non enregistrée".into());
+    }
+    Ok(Some(key))
+}
+
+/// Registers the transcript of `session` for `agent`: an open SSH, RDP,
+/// VNC or web session of this agent, not yet recorded; its format follows the
 /// protocol. `None`: not recordable.
 async fn register(
     pool: &PgPool,
@@ -550,10 +827,11 @@ async fn register(
     let inserted = sqlx::query_scalar!(
         "INSERT INTO session_transcript (session_id, agent_id, started_at, format)
          SELECT s.id, s.agent_id, $3,
-                CASE g.protocol WHEN 'ssh' THEN 'asciicast' ELSE 'mkv' END
+                CASE g.protocol WHEN 'ssh' THEN 'asciicast'
+                                WHEN 'web' THEN 'web-jsonl' ELSE 'mkv' END
          FROM access_session s JOIN access_grant g ON g.jti = s.jti
          WHERE s.id = $1::text::uuid AND s.agent_id = $2::text::uuid
-           AND s.closed_at IS NULL AND g.protocol IN ('ssh', 'rdp')
+           AND s.closed_at IS NULL AND g.protocol IN ('ssh', 'rdp', 'vnc', 'web')
          ON CONFLICT (session_id) DO NOTHING
          RETURNING format",
         session.to_string(),
@@ -617,17 +895,24 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 ///
 /// [`RecorderError::Io`] (`REC-E004`), or an error of the writer.
 fn write_file(
-    file: File,
+    (file, key): (File, Option<DataKey>),
     path: &Path,
     (worm, format): (bool, Format),
     session: Uuid,
     mut items: mpsc::Receiver<Item>,
     written: &watch::Sender<u64>,
 ) -> Result<Sealed, RecorderError> {
-    let out = BufWriter::with_capacity(WRITE_BUFFER, file);
+    let out = match key {
+        // The encrypting writer buffers one chunk, in place of the buffer.
+        Some(key) => Sink::Encrypted(
+            EncryptWriter::new(file, key, session.to_bytes(), format.content())
+                .map_err(|e| io_error(&e))?,
+        ),
+        None => Sink::Plain(BufWriter::with_capacity(WRITE_BUFFER, file)),
+    };
     let mut writer = match format {
         Format::Asciicast => FileWriter::Cast(CastWriter::new(out, session.to_bytes())),
-        Format::Mkv => FileWriter::Raw {
+        Format::Mkv | Format::WebJsonl => FileWriter::Raw {
             out,
             hasher: ostena_crypto::sha256::Hasher::new(),
             messages: 0,
@@ -645,10 +930,14 @@ fn write_file(
             written.send_if_modified(|w| std::mem::replace(w, mark) != mark);
         }
     }
-    let (sealed, inner) = writer.finish()?;
-    let file = inner
-        .into_inner()
-        .map_err(|e| RecorderError::Io(e.error().to_string()))?;
+    let (mut sealed, inner) = writer.finish()?;
+    let (file, encrypted) = inner.finish().map_err(|e| io_error(&e))?;
+    // Encrypted: the seal is over the file as written, the counts are of
+    // the plaintext.
+    if let Some(encrypted) = encrypted {
+        sealed.size = encrypted.size;
+        sealed.sha256 = encrypted.sha256;
+    }
     file.sync_all()
         .map_err(|e| RecorderError::Io(e.to_string()))?;
     seal_rights(path, worm).map_err(|e| RecorderError::Io(e.to_string()))?;
@@ -656,12 +945,55 @@ fn write_file(
     Ok(sealed)
 }
 
+/// Where the file writer writes: through a buffer, or through the
+/// encrypting writer (ADR-0035), which hashes the encrypted bytes.
+enum Sink {
+    Plain(BufWriter<File>),
+    Encrypted(EncryptWriter<File>),
+}
+
+impl Sink {
+    /// Flushes and returns the file, with what was written when encrypted.
+    fn finish(self) -> std::io::Result<(File, Option<ostena_crypto::recording::Written>)> {
+        match self {
+            Self::Plain(out) => out
+                .into_inner()
+                .map(|f| (f, None))
+                .map_err(|e| std::io::Error::other(e.error().to_string())),
+            Self::Encrypted(out) => out.finish().map(|(f, w)| (f, Some(w))),
+        }
+    }
+}
+
+impl Write for Sink {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(out) => out.write(data),
+            Self::Encrypted(out) => out.write(data),
+        }
+    }
+
+    fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
+        match self {
+            Self::Plain(out) => out.write_all(data),
+            Self::Encrypted(out) => out.write_all(data),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Plain(out) => out.flush(),
+            Self::Encrypted(out) => out.flush(),
+        }
+    }
+}
+
 /// Writes the file: asciicast from the frames, or the units of a
 /// recording as they are, hashed as written.
 enum FileWriter {
-    Cast(CastWriter<BufWriter<File>>),
+    Cast(CastWriter<Sink>),
     Raw {
-        out: BufWriter<File>,
+        out: Sink,
         hasher: ostena_crypto::sha256::Hasher,
         messages: u64,
     },
@@ -682,7 +1014,6 @@ impl FileWriter {
     }
 
     fn unit(&mut self, bytes: &[u8], message: bool) -> Result<(), RecorderError> {
-        use std::io::Write as _;
         match self {
             Self::Cast(_) => Err(RecorderError::Malformed(
                 "enregistrement dans un transcript",
@@ -701,15 +1032,13 @@ impl FileWriter {
     }
 
     fn flush(&mut self) -> Result<(), RecorderError> {
-        use std::io::Write as _;
         match self {
             Self::Cast(w) => w.flush(),
             Self::Raw { out, .. } => out.flush().map_err(|e| io_error(&e)),
         }
     }
 
-    fn finish(self) -> Result<(Sealed, BufWriter<File>), RecorderError> {
-        use std::io::Write as _;
+    fn finish(self) -> Result<(Sealed, Sink), RecorderError> {
         match self {
             Self::Cast(w) => w.finish(),
             Self::Raw {
@@ -823,13 +1152,18 @@ async fn remember_command(pool: &PgPool, session: Uuid, command: &Command) {
 enum StreamReader {
     Cast(Decoder),
     Mkv(GraphicsReader),
+    Web(web::JournalReader),
 }
 
 impl StreamReader {
-    fn new(format: Format, store: &Transcripts) -> Self {
+    fn new(format: Format, store: &Transcripts, session: Uuid) -> Self {
         match format {
             Format::Asciicast => Self::Cast(Decoder::new(store.limits)),
             Format::Mkv => Self::Mkv(GraphicsReader::new(store.graphics_limits)),
+            Format::WebJsonl => Self::Web(web::JournalReader::new(
+                store.web_limits,
+                &session.to_string(),
+            )),
         }
     }
 
@@ -837,6 +1171,7 @@ impl StreamReader {
         match self {
             Self::Cast(d) => d.feed(bytes),
             Self::Mkv(r) => r.feed(bytes),
+            Self::Web(r) => r.feed(bytes),
         }
     }
 
@@ -844,6 +1179,7 @@ impl StreamReader {
         match self {
             Self::Cast(d) => d.pending(),
             Self::Mkv(r) => r.pending(),
+            Self::Web(r) => r.pending(),
         }
     }
 
@@ -851,14 +1187,40 @@ impl StreamReader {
         match self {
             Self::Cast(d) => d.finish(),
             Self::Mkv(r) => r.finish(),
+            Self::Web(r) => r.finish(),
         }
     }
 
-    /// Output bytes (asciicast), or bytes on the video track (Matroska).
+    /// The next unit of a recording (Matroska, web journal), written as
+    /// received; its end reason goes to `out`.
+    fn next_unit(&mut self, out: &mut Received) -> Result<Option<Item>, RecorderError> {
+        match self {
+            Self::Cast(_) => Err(RecorderError::Malformed(
+                "enregistrement dans un transcript",
+            )),
+            Self::Mkv(r) => Ok(r.next_unit()?.map(|unit| {
+                if let Content::End { reason, .. } = unit.content {
+                    out.reason = Some(reason);
+                }
+                let message = matches!(unit.content, Content::Message { .. });
+                Item::Unit(unit.raw, message)
+            })),
+            Self::Web(r) => Ok(r.next_line()?.map(|line| {
+                if let Some(end) = line.event.end {
+                    out.reason = Some(end);
+                }
+                Item::Unit(line.raw, true)
+            })),
+        }
+    }
+
+    /// Output bytes (asciicast), bytes on the video track (Matroska), or
+    /// body bytes sent to the browser (web journal).
     fn output_bytes(&self) -> u64 {
         match self {
             Self::Cast(d) => d.output_bytes(),
             Self::Mkv(r) => r.counts().video_bytes,
+            Self::Web(r) => r.bytes_out(),
         }
     }
 }
@@ -970,7 +1332,7 @@ async fn read_stream(
     format: Format,
 ) -> Received {
     let Resumption { streams, wait } = resumption;
-    let mut decoder = StreamReader::new(format, store);
+    let mut decoder = StreamReader::new(format, store, session);
     let mut buf = vec![0u8; READ_CHUNK];
     let mut received = 0u64;
     let mut out = Received {
@@ -1012,14 +1374,8 @@ async fn read_stream(
                                 break 'stream;
                             }
                         },
-                        StreamReader::Mkv(r) => match r.next_unit() {
-                            Ok(Some(unit)) => {
-                                if let Content::End { reason, .. } = unit.content {
-                                    out.reason = Some(reason);
-                                }
-                                let message = matches!(unit.content, Content::Message { .. });
-                                Item::Unit(unit.raw, message)
-                            }
+                        reader => match reader.next_unit(&mut out) {
+                            Ok(Some(item)) => item,
                             Ok(None) => break,
                             Err(e) => {
                                 out.failure = Some(e);
@@ -1080,7 +1436,7 @@ async fn record(
     agent: Uuid,
     session: Uuid,
     channel: &mut Channel,
-    (file, format): (File, Format),
+    (file, key, format): (File, Option<DataKey>, Format),
     resumption: Resumption<'_>,
 ) -> (Received, Result<Sealed, RecorderError>, u64) {
     let (items, queued) = mpsc::channel(WRITE_QUEUE);
@@ -1089,7 +1445,7 @@ async fn record(
         let path = store.path(session, format);
         let worm = store.worm;
         tokio::task::spawn_blocking(move || {
-            write_file(file, &path, (worm, format), session, queued, &acked)
+            write_file((file, key), &path, (worm, format), session, queued, &acked)
         })
     };
     let mut read = read_stream(
@@ -1191,7 +1547,7 @@ pub async fn receive(
             let event = refuse(
                 &mut channel,
                 REFUSED,
-                "session inconnue, d'un autre agent, close, ni SSH ni RDP, ou déjà enregistrée",
+                "session inconnue, d'un autre agent, close, ni SSH, ni RDP, ni web, ou déjà enregistrée",
             );
             protect(pool, recorder, event).await;
             return;
@@ -1208,22 +1564,25 @@ pub async fn receive(
     }
     let registered = Recording { store, session };
     let path = store.path(session, format);
-    let created = {
-        let path = path.clone();
-        let worm = store.worm;
-        tokio::task::spawn_blocking(move || create(&path, worm))
-            .await
-            .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+    // The key of the recording, wrapped into its row before the file
+    // exists: no encrypted file without its key (ADR-0035).
+    let created = match new_key(pool, store, session, format).await {
+        Ok(key) => {
+            let to = path.clone();
+            let worm = store.worm;
+            tokio::task::spawn_blocking(move || create(&to, worm))
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+                .map(|file| (file, key))
+                .map_err(|e| format!("{} : {e}", path.display()))
+        }
+        Err(e) => Err(e),
     };
-    let file = match created {
-        Ok(file) => file,
+    let (file, key) = match created {
+        Ok(created) => created,
         Err(e) => {
             drop(registered);
-            let event = refuse(
-                &mut channel,
-                WRITE_FAILED,
-                &format!("{} : {e}", path.display()),
-            );
+            let event = refuse(&mut channel, WRITE_FAILED, &e);
             protect(pool, recorder, event).await;
             // No file written: the seal says so, without a digest.
             let ending = Ending {
@@ -1234,6 +1593,7 @@ pub async fn receive(
                 command: None,
                 immutable: false,
                 format,
+                kid: None,
             };
             if let Err(e) = seal(pool, recorder, agent, session, &ending, now()).await {
                 tracing::warn!(event = "transcript.seal_failed", session = %session, code = e.code(), "{e}");
@@ -1256,7 +1616,7 @@ pub async fn receive(
         agent,
         session,
         &mut channel,
-        (file, format),
+        (file, key, format),
         resumption,
     )
     .await;
@@ -1275,6 +1635,7 @@ pub async fn receive(
         let _ = send_offset(&mut channel, acked).await;
         let _ = channel.send.finish();
     }
+    let sealed_kid = store.recording_kid().map(str::to_owned);
     let Some((sealed, code)) = finish(written, &path, store.worm, session, code).await else {
         // Left unsealed, sealed at the next start of the core (or the
         // start is refused): never a made-up digest.
@@ -1295,6 +1656,7 @@ pub async fn receive(
         code,
         command: read.command,
         format,
+        kid: sealed_kid,
     };
     match seal(pool, recorder, agent, session, &ending, now()).await {
         Ok(()) => tracing::info!(
@@ -1361,7 +1723,7 @@ pub async fn recover(
 ) -> Result<usize, CoreError> {
     let rows = sqlx::query!(
         r#"SELECT session_id::text AS "session!", agent_id::text AS "agent!",
-                  command_hmac, command_len, command_kid, format
+                  command_hmac, command_len, command_kid, format, key_kid
            FROM session_transcript WHERE state = 'recording'"#
     )
     .fetch_all(pool)
@@ -1399,6 +1761,7 @@ pub async fn recover(
             command,
             immutable: on_disk.is_some() && is_immutable(&path),
             format,
+            kid: row.key_kid.clone(),
         };
         seal(pool, recorder, agent, session, &ending, now).await?;
         tracing::warn!(
@@ -1428,25 +1791,253 @@ mod tests {
         dir
     }
 
+    fn master(byte: u8) -> MasterKey {
+        let mut bytes = vec![byte; 32];
+        bytes[0] = 0;
+        MasterKey::new(&ostena_common::secret::SecretBytes::from(bytes)).unwrap()
+    }
+
+    /// ADR-0035: an encrypted file is decrypted as it is read, checked
+    /// against its seal (over the encrypted bytes), served in clear; a
+    /// truncated file is served only if it was sealed incomplete.
     #[test]
-    fn sealed_files_are_served_only_as_sealed() {
-        let dir = dir("served");
+    fn encrypted_files_are_served_decrypted() {
+        let dir = dir("served-encrypted");
         let t = Transcripts::open(
             &dir,
             HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
             WormSetting::Disabled,
         )
-        .unwrap();
-        let session = Uuid::from_bytes([3; 16]);
-        let bytes = b"sealed bytes".to_vec();
-        std::fs::write(t.path(session, Format::Mkv), &bytes).unwrap();
-        let seal = (ostena_crypto::sha256::digest(&bytes), bytes.len() as u64);
-        let read = |seal, max| t.read_sealed(session, Format::Mkv, seal, max).unwrap();
-        assert_eq!(read(seal, 64), Served::Bytes(bytes.clone()));
-        assert_eq!(read(seal, 4), Served::TooLarge(12));
-        assert_eq!(read((seal.0, 11), 64), Served::Altered);
-        assert_eq!(read(([0; 32], 12), 64), Served::Altered);
-        assert!(t.read_sealed(session, Format::Asciicast, seal, 64).is_err());
+        .unwrap()
+        .with_recording_keys(RecordingKeys::new(master(1), vec![master(2)]));
+        let session = Uuid::from_bytes([4; 16]);
+        let plain: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        // Wrapped by the former key: still read after a rotation.
+        let former = master(2);
+        let (key, wrapped) = former
+            .new_data_key(session.to_bytes(), Contents::Matroska)
+            .unwrap();
+        let mut writer =
+            EncryptWriter::new(Vec::new(), key, session.to_bytes(), Contents::Matroska).unwrap();
+        writer.write_all(&plain).unwrap();
+        let (file, written) = writer.finish().unwrap();
+        std::fs::write(t.path(session, Format::Mkv), &file).unwrap();
+        let seal = (written.sha256, written.size);
+        let key = Some((wrapped.as_slice(), former.kid()));
+        // As the portal: the seal, then the file in one window here.
+        let read = |seal: ([u8; 32], u64), key, complete| {
+            if !t.matches_seal(session, Format::Mkv, seal)? {
+                return Ok(None);
+            }
+            let sealed = (seal.1, complete);
+            match t.read_window(session, Format::Mkv, sealed, key, Cursor::START, 1 << 20)? {
+                WindowRead::Bytes { plain, next: None } => Ok(Some(plain)),
+                WindowRead::Altered => Ok(None),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(read(seal, key, true).unwrap(), Some(plain.clone()));
+        // Another seal, another wrapped key, an unknown master key.
+        assert_eq!(read(([1; 32], seal.1), key, true).unwrap(), None);
+        let mut other = wrapped.clone();
+        other[20] ^= 1;
+        assert!(matches!(
+            read(seal, Some((&other, former.kid())), true),
+            Err(Unreadable::Key)
+        ));
+        assert!(matches!(
+            read(seal, Some((&wrapped, "0000000000000000")), true),
+            Err(Unreadable::UnknownKey)
+        ));
+        // A truncated file (core stopped): refused if sealed complete,
+        // served up to its last authentic chunk if sealed incomplete.
+        let cut = &file[..file.len() - 30];
+        std::fs::remove_file(t.path(session, Format::Mkv)).unwrap();
+        std::fs::write(t.path(session, Format::Mkv), cut).unwrap();
+        let seal = (ostena_crypto::sha256::digest(cut), cut.len() as u64);
+        assert_eq!(read(seal, key, true).unwrap(), None);
+        let bytes = read(seal, key, false).unwrap().unwrap();
+        assert!(!bytes.is_empty() && plain.starts_with(&bytes));
+        // An altered chunk is never served.
+        let mut altered = file.clone();
+        altered[100] ^= 1;
+        std::fs::remove_file(t.path(session, Format::Mkv)).unwrap();
+        std::fs::write(t.path(session, Format::Mkv), &altered).unwrap();
+        let seal = (
+            ostena_crypto::sha256::digest(&altered),
+            altered.len() as u64,
+        );
+        assert_eq!(read(seal, key, false).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Reads every window of `session` from the start: the plaintext and
+    /// the last outcome.
+    fn windows(
+        t: &Transcripts,
+        session: Uuid,
+        size: u64,
+        key: Option<(&[u8], &str)>,
+        complete: bool,
+        want: usize,
+    ) -> Result<Vec<u8>, WindowRead> {
+        let mut cursor = Cursor::START;
+        let mut out = Vec::new();
+        loop {
+            match t
+                .read_window(session, Format::Mkv, (size, complete), key, cursor, want)
+                .unwrap()
+            {
+                WindowRead::Bytes { plain, next } => {
+                    assert!(plain.len() >= want.min(1) || next.is_none());
+                    out.extend_from_slice(&plain);
+                    match next {
+                        Some(n) => {
+                            assert!(n.offset > cursor.offset);
+                            cursor = n;
+                        }
+                        None => return Ok(out),
+                    }
+                }
+                other => return Err(other),
+            }
+        }
+    }
+
+    /// Plan M3, PR 14b: a sealed file read by windows, plaintext or
+    /// encrypted, gives the plaintext back; the seal is checked at the
+    /// opening; a file of another size, an altered chunk, a cut file
+    /// sealed complete or a forged position are refused.
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario: in clear, then encrypted"
+    )]
+    fn sealed_files_are_read_by_windows() {
+        let dir = dir("windows");
+        let t = Transcripts::open(
+            &dir,
+            HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
+            WormSetting::Disabled,
+        )
+        .unwrap()
+        .with_recording_keys(RecordingKeys::new(master(1), vec![]));
+        let session = Uuid::from_bytes([5; 16]);
+        let plain: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
+        let path = t.path(session, Format::Mkv);
+
+        // In clear (written before encryption, or in development).
+        std::fs::write(&path, &plain).unwrap();
+        let size = plain.len() as u64;
+        let seal = (ostena_crypto::sha256::digest(&plain), size);
+        assert!(t.matches_seal(session, Format::Mkv, seal).unwrap());
+        assert!(
+            !t.matches_seal(session, Format::Mkv, ([0; 32], size))
+                .unwrap()
+        );
+        assert!(
+            !t.matches_seal(session, Format::Mkv, (seal.0, size - 1))
+                .unwrap()
+        );
+        for want in [1, 1000, 65_536, 1 << 20] {
+            assert_eq!(
+                windows(&t, session, size, None, true, want),
+                Ok(plain.clone())
+            );
+        }
+        assert_eq!(
+            windows(&t, session, size + 1, None, true, 10),
+            Err(WindowRead::Altered)
+        );
+        let forged = |cursor| {
+            t.read_window(session, Format::Mkv, (size, true), None, cursor, 10)
+                .unwrap()
+        };
+        assert_eq!(
+            forged(Cursor {
+                offset: size + 1,
+                index: 0
+            }),
+            WindowRead::BadCursor
+        );
+        assert_eq!(
+            forged(Cursor {
+                offset: 10,
+                index: 1
+            }),
+            WindowRead::BadCursor
+        );
+        assert_eq!(
+            forged(Cursor {
+                offset: 0,
+                index: 3
+            }),
+            WindowRead::BadCursor
+        );
+        std::fs::remove_file(&path).unwrap();
+
+        // Encrypted, flushed in short chunks here and there.
+        let master = master(1);
+        let (key, wrapped) = master
+            .new_data_key(session.to_bytes(), Contents::Matroska)
+            .unwrap();
+        let mut writer =
+            EncryptWriter::new(Vec::new(), key, session.to_bytes(), Contents::Matroska).unwrap();
+        for piece in plain.chunks(77_777) {
+            writer.write_all(piece).unwrap();
+            writer.flush().unwrap();
+        }
+        let (file, written) = writer.finish().unwrap();
+        std::fs::write(&path, &file).unwrap();
+        let key = Some((wrapped.as_slice(), master.kid()));
+        assert!(
+            t.matches_seal(session, Format::Mkv, (written.sha256, written.size))
+                .unwrap()
+        );
+        for want in [1, 1000, 65_536, 1 << 20] {
+            assert_eq!(
+                windows(&t, session, written.size, key, true, want),
+                Ok(plain.clone())
+            );
+        }
+        // A position off a chunk boundary does not authenticate.
+        assert_eq!(
+            t.read_window(
+                session,
+                Format::Mkv,
+                (written.size, true),
+                key,
+                Cursor {
+                    offset: 100,
+                    index: 1
+                },
+                10
+            )
+            .unwrap(),
+            WindowRead::Altered
+        );
+        // Cut: refused if sealed complete, up to the last authentic chunk
+        // if sealed incomplete.
+        let cut = &file[..file.len() - 30];
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, cut).unwrap();
+        let size = cut.len() as u64;
+        assert_eq!(
+            windows(&t, session, size, key, true, 50_000),
+            Err(WindowRead::Altered)
+        );
+        let served = windows(&t, session, size, key, false, 50_000).unwrap();
+        assert!(!served.is_empty() && plain.starts_with(&served));
+        // An altered chunk is never served.
+        let mut altered = file.clone();
+        altered[200_000] ^= 1;
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, &altered).unwrap();
+        let size = altered.len() as u64;
+        assert_eq!(
+            windows(&t, session, size, key, false, 50_000),
+            Err(WindowRead::Altered)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1476,15 +2067,11 @@ mod tests {
         ]
     }
 
-    /// The file writer runs off the async workers, fed by a bounded queue:
-    /// what it seals is what is on disk, read-only.
-    #[test]
-    fn the_file_writer_seals_what_it_wrote() {
+    /// Writes `frames()` through the file writer to a new file of `dir`.
+    fn write_frames(dir: &Path, session: Uuid, key: Option<DataKey>) -> (PathBuf, Sealed) {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let dir = dir("writer");
-        let session = Uuid::random().unwrap();
         let path = dir.join(format!("{session}.cast"));
         let file = create(&path, false).unwrap();
         assert!(create(&path, false).is_err(), "never over another file");
@@ -1494,7 +2081,14 @@ mod tests {
             let written = {
                 let path = path.clone();
                 tokio::task::spawn_blocking(move || {
-                    write_file(file, &path, (false, Format::Asciicast), session, rx, &acked)
+                    write_file(
+                        (file, key),
+                        &path,
+                        (false, Format::Asciicast),
+                        session,
+                        rx,
+                        &acked,
+                    )
                 })
             };
             for (i, frame) in frames().into_iter().enumerate() {
@@ -1510,13 +2104,63 @@ mod tests {
         assert_eq!(sealed.size, bytes.len() as u64);
         assert_eq!(sealed.sha256, ostena_crypto::sha256::digest(&bytes));
         assert_eq!(measure(&path).unwrap(), Some((sealed.size, sealed.sha256)));
-        assert_eq!(measure(&dir.join("absent.cast")).unwrap(), None);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o400);
         }
+        (path, sealed)
+    }
+
+    /// The file writer runs off the async workers, fed by a bounded queue:
+    /// what it seals is what is on disk, read-only.
+    #[test]
+    fn the_file_writer_seals_what_it_wrote() {
+        let dir = dir("writer");
+        write_frames(&dir, Uuid::random().unwrap(), None);
+        assert_eq!(measure(&dir.join("absent.cast")).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-0035: with a key, the file is the encrypted asciicast; the seal
+    /// is over the encrypted bytes, the counts are those of the plaintext.
+    #[test]
+    fn the_file_writer_encrypts_and_seals_the_ciphertext() {
+        let dir = dir("writer-encrypted");
+        let (plain_path, plain) = write_frames(&dir, Uuid::random().unwrap(), None);
+        let session = Uuid::random().unwrap();
+        let master = master(5);
+        let (key, wrapped) = master
+            .new_data_key(session.to_bytes(), Contents::Asciicast)
+            .unwrap();
+        let (path, sealed) = write_frames(&dir, session, Some(key));
+        assert_ne!(sealed.sha256, plain.sha256);
+        assert_eq!(sealed.events, plain.events);
+        let file = std::fs::read(&path).unwrap();
+        assert_eq!(
+            ostena_crypto::recording::identify(&file),
+            Some((session.to_bytes(), Contents::Asciicast))
+        );
+        let key = master
+            .open_data_key(&wrapped, session.to_bytes(), Contents::Asciicast)
+            .unwrap();
+        let mut decrypted = Vec::new();
+        ostena_crypto::recording::DecryptReader::new(
+            &file[..],
+            key,
+            session.to_bytes(),
+            Contents::Asciicast,
+        )
+        .read_to_end(&mut decrypted)
+        .unwrap();
+        // The same asciicast, but for the title, which names the session.
+        let expected = String::from_utf8(std::fs::read(&plain_path).unwrap()).unwrap();
+        let name = |p: &Path| p.file_stem().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            String::from_utf8(decrypted).unwrap(),
+            expected.replace(&name(&plain_path), &name(&path))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1592,7 +2236,14 @@ mod tests {
             let written = {
                 let path = path.clone();
                 tokio::task::spawn_blocking(move || {
-                    write_file(file, &path, (true, Format::Asciicast), session, rx, &acked)
+                    write_file(
+                        (file, None),
+                        &path,
+                        (true, Format::Asciicast),
+                        session,
+                        rx,
+                        &acked,
+                    )
                 })
             };
             for frame in frames() {

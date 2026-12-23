@@ -18,7 +18,7 @@ use hyper_util::rt::TokioIo;
 use ostena_common::api::device::{DEVICE_AUTHORIZE_PATH, DEVICE_TOKEN_PATH};
 use ostena_common::api::login::{
     ErrorResponse, LOGIN_PATH, LOGOUT_PATH, LoginRequest, LoginResponse, LogoutRequest,
-    SshHostsRequest, SshHostsResponse,
+    NAME_HMAC_PATH, SshHostsRequest, SshHostsResponse,
 };
 use ostena_core::api::{ApiError, Authenticator, Limits, LoginListener};
 use ostena_crypto::pki::testing::TestPki;
@@ -489,5 +489,34 @@ fn connections_are_capped_per_source_from_accept() {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+    });
+}
+
+/// `POST /v1/audit/name-hmac` (ADR-0016, amendment of 2026-12-07): a body
+/// that is not a request is `AUTH-E003`, one whose name could never be
+/// recorded too; a valid one reaches the authenticator (here without the
+/// route: `AUTH-E006`).
+#[test]
+fn the_name_hmac_route_parses_then_asks_the_authenticator() {
+    runtime().block_on(async {
+        let f = start(Limits::default()).await;
+        let addr = f.listener.local_addr();
+        let root = f.pki.root_anchor();
+        let body = |name: &str| {
+            format!(
+                r#"{{"protocol":1,"login_session":"0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70","certificate":"ecdsa-sha2-nistp256-cert-v01@openssh.com AAAA","issued_at":1800000000,"name":"{name}","signature":"{}"}}"#,
+                "A".repeat(86)
+            )
+            .into_bytes()
+        };
+        let (status, answer) =
+            send(addr, &root, "POST", NAME_HMAC_PATH, JSON, b"{}".to_vec()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(code(&answer), "AUTH-E003");
+        let (status, answer) = send(addr, &root, "POST", NAME_HMAC_PATH, JSON, body("A B")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(code(&answer), "AUTH-E003");
+        let (_, answer) = send(addr, &root, "POST", NAME_HMAC_PATH, JSON, body("jdupont")).await;
+        assert_eq!(code(&answer), "AUTH-E006");
     });
 }

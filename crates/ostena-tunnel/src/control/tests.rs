@@ -63,6 +63,9 @@ fn valid_core_messages() -> Vec<CoreMessage> {
             account: None,
             target_p256_public: None,
             rdp: Some(serde_json::json!({"mode": "restricted_admin", "width": 1280})),
+            login_session: None,
+            web: None,
+            vnc: None,
         },
         CoreMessage::SessionRefused {
             request_id: 7,
@@ -321,6 +324,9 @@ fn session_params_are_checked() {
         account: Some("root".into()),
         target_p256_public: Some(point()),
         rdp: None,
+        login_session: None,
+        web: None,
+        vnc: None,
     };
     assert!(params("10.0.0.1", 22, 60, GROUP).validate().is_ok());
     assert!(refused_core(&params("", 22, 60, GROUP)));
@@ -428,7 +434,20 @@ fn ssh_messages_round_trip() {
         CoreMessage::LoginRevoked {
             login_session: GROUP.into(),
         },
+        CoreMessage::SessionDeadline {
+            session_id: GROUP.into(),
+            deadline_secs: 0,
+            code: "POL-E001".into(),
+        },
+        CoreMessage::SessionDeadline {
+            session_id: GROUP.into(),
+            deadline_secs: MAX_DEADLINE_SECS,
+            code: "POL-E007".into(),
+        },
         CoreMessage::ReportAck { report_id: 7 },
+        CoreMessage::Notice {
+            banner: ostena_common::config::Notice::template().banner(),
+        },
         CoreMessage::SessionParams {
             request_id: 3,
             session_id: GROUP.into(),
@@ -439,6 +458,9 @@ fn ssh_messages_round_trip() {
             account: Some("root".into()),
             target_p256_public: Some(point()),
             rdp: None,
+            login_session: None,
+            web: None,
+            vnc: None,
         },
     ];
     for m in core {
@@ -547,6 +569,31 @@ fn ssh_trust_and_host_key_are_checked() {
     assert!(refused_core(&CoreMessage::LoginRevoked {
         login_session: "x".into()
     }));
+    for (session_id, deadline_secs, code) in [
+        ("x", 0, "POL-E001"),
+        (GROUP, MAX_DEADLINE_SECS + 1, "POL-E001"),
+        (GROUP, 10, "POL-E004"),
+        (GROUP, 10, "ACC-E006"),
+        (GROUP, 10, ""),
+    ] {
+        assert!(
+            refused_core(&CoreMessage::SessionDeadline {
+                session_id: session_id.into(),
+                deadline_secs,
+                code: code.into(),
+            }),
+            "{session_id} {deadline_secs} {code}"
+        );
+    }
+    for banner in [
+        String::new(),
+        "a\u{1b}[2Jb".into(),
+        "a\r\nb".into(),
+        "a\u{202E}b".into(),
+        "a".repeat(ostena_common::config::notice::BANNER_MAX_BYTES + 1),
+    ] {
+        assert!(refused_core(&CoreMessage::Notice { banner }));
+    }
     assert!(refused_core(&CoreMessage::SshGrant {
         request_id: 1,
         grant: "x".into()
@@ -573,6 +620,9 @@ fn ssh_session_params_need_account_and_host_key() {
             account: account.map(str::to_owned),
             target_p256_public: target,
             rdp: None,
+            login_session: None,
+            web: None,
+            vnc: None,
         };
     assert!(
         params(SessionProtocol::Ssh, Some("root"), Some(point()))
@@ -626,6 +676,9 @@ fn rdp_session_params_are_an_object_for_rdp_only() {
         account: None,
         target_p256_public: None,
         rdp,
+        login_session: None,
+        web: None,
+        vnc: None,
     };
     let object = serde_json::json!({"account": "CORP\\admin", "mode": "restricted_admin"});
     assert!(
@@ -650,6 +703,116 @@ fn rdp_session_params_are_an_object_for_rdp_only() {
         decoded,
         CoreMessage::SessionParams { rdp: Some(_), .. }
     ));
+}
+
+#[test]
+fn web_session_params_are_an_object_for_web_only() {
+    let params = |protocol, web: Option<serde_json::Value>| CoreMessage::SessionParams {
+        request_id: 1,
+        session_id: GROUP.into(),
+        protocol,
+        host: "bmc.example.test".into(),
+        port: 443,
+        max_session_secs: 60,
+        account: None,
+        target_p256_public: None,
+        rdp: None,
+        login_session: None,
+        web,
+        vnc: None,
+    };
+    let object = WebTargetParams {
+        account: "admin".into(),
+        site: "abcdefghijklmnopqrstuvwxyz".into(),
+        apps_domain: "apps.example".into(),
+        public_port: 443,
+        origins: vec!["https://bmc.example.test".into()],
+        spki_sha256: vec![],
+        tls12: false,
+        paths: vec![],
+        auth: ostena_common::api::portal::WebAuth::Header {
+            name: "X-Api-Key".into(),
+            prefix: String::new(),
+        },
+    }
+    .to_value();
+    assert!(!object.as_object().unwrap().contains_key("paths"));
+    let back: WebTargetParams = serde_json::from_value(object.clone()).unwrap();
+    assert_eq!(back.auth.kind(), "header");
+    let mut without = object.clone();
+    without.as_object_mut().unwrap().remove("auth");
+    let back: WebTargetParams = serde_json::from_value(without).unwrap();
+    assert_eq!(back.auth.kind(), "none", "an older core plays nothing");
+    assert!(
+        params(SessionProtocol::Web, Some(object.clone()))
+            .validate()
+            .is_ok()
+    );
+    assert!(refused_core(&params(SessionProtocol::Web, None)));
+    assert!(refused_core(&params(
+        SessionProtocol::Rdp,
+        Some(object.clone())
+    )));
+    let back: WebTargetParams = serde_json::from_value(object).unwrap();
+    assert_eq!(back.public_port, 443);
+    assert!(
+        serde_json::from_value::<WebTargetParams>(serde_json::json!({"account": "a", "x": 1}))
+            .is_err()
+    );
+}
+
+#[test]
+fn vnc_session_params_are_an_object_for_vnc_only() {
+    use ostena_common::api::portal::{VncCredentials, VncLegacy, VncSecurity};
+    let params = |protocol, vnc: Option<serde_json::Value>| CoreMessage::SessionParams {
+        request_id: 1,
+        session_id: GROUP.into(),
+        protocol,
+        host: "kvm01.example.test".into(),
+        port: 5900,
+        max_session_secs: 60,
+        account: None,
+        target_p256_public: None,
+        rdp: None,
+        login_session: Some(GROUP.into()),
+        web: None,
+        vnc,
+    };
+    let object = VncTargetParams {
+        account: "vnc".into(),
+        resource: "kvm01".into(),
+        security: VncSecurity::Legacy,
+        target_name: None,
+        certificate_sha256: None,
+        legacy: vec![VncLegacy::VncAuth],
+        credentials: VncCredentials::Password,
+    }
+    .to_value();
+    assert!(!object.as_object().unwrap().contains_key("target_name"));
+    assert_eq!(object["legacy"], serde_json::json!(["vnc_auth"]));
+    assert!(
+        params(SessionProtocol::Vnc, Some(object.clone()))
+            .validate()
+            .is_ok()
+    );
+    assert!(refused_core(&params(SessionProtocol::Vnc, None)));
+    assert!(refused_core(&params(
+        SessionProtocol::Vnc,
+        Some(serde_json::json!("vnc"))
+    )));
+    assert!(refused_core(&params(
+        SessionProtocol::Rdp,
+        Some(object.clone())
+    )));
+    let back: VncTargetParams = serde_json::from_value(object).unwrap();
+    assert_eq!(back.credentials, VncCredentials::Password);
+    assert!(
+        serde_json::from_value::<VncTargetParams>(serde_json::json!({
+            "account": "a", "resource": "r", "security": "vencrypt",
+            "credentials": "none", "password": "x"
+        }))
+        .is_err()
+    );
 }
 
 /// The form of the core of `SessionParams.rdp`: optional fields left out,
@@ -743,5 +906,57 @@ fn ssh_field_names_are_not_redacted() {
             !ostena_common::logging::is_sensitive_field(name),
             "{name} would be redacted"
         );
+    }
+}
+
+fn direct_grant(account: &str, target: &str) -> CoreMessage {
+    CoreMessage::RdpDirectGrant {
+        account: account.into(),
+        target: target.into(),
+        grant: "A".repeat(246),
+        expires_at: 1_800_000_000,
+    }
+}
+
+#[test]
+fn native_rdp_messages_round_trip_and_are_checked() {
+    let pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    for m in [
+        direct_grant("CORP\\admin", "srv01"),
+        CoreMessage::RdpListenerCertificate {
+            certificate: format!("{pem}{pem}"),
+            not_after: 1_800_000_000,
+        },
+    ] {
+        m.validate().unwrap();
+        let back: CoreMessage = decode(&payload(&m)).unwrap();
+        assert_eq!(back, m);
+    }
+    // A `#` in the account would make `account#target` ambiguous.
+    assert!(refused_core(&direct_grant("adm#in", "srv01")));
+    assert!(refused_core(&direct_grant("admin", "SRV 01")));
+    assert!(refused_core(&CoreMessage::RdpDirectGrant {
+        account: "admin".into(),
+        target: "srv01".into(),
+        grant: "x".into(),
+        expires_at: 1,
+    }));
+    assert!(refused_core(&CoreMessage::RdpListenerCertificate {
+        certificate: "not a certificate".into(),
+        not_after: 1,
+    }));
+    let key = |names: Vec<String>| AgentMessage::RdpListenerKey {
+        p256_public: point(),
+        proof: URL_SAFE_NO_PAD.encode([1u8; 64]),
+        names,
+    };
+    key(vec!["gw01.corp.example".into()]).validate().unwrap();
+    for names in [
+        vec![],
+        vec!["-bad.example".into()],
+        vec!["a b".into()],
+        vec!["x.example".into(); 9],
+    ] {
+        assert!(key(names).validate().is_err());
     }
 }

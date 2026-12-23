@@ -14,12 +14,15 @@ members = [
     "crates/ostena-frame",
     "crates/ostena-web-client",
     "crates/ostena-ws",
+    "crates/ostena-webproxy",
     "crates/ostena-session",
     "crates/ostena-policy",
     "crates/ostena-platform",
     "crates/ostena-tunnel",
     "crates/ostena-ssh",
     "crates/ostena-rdp",
+    "crates/ostena-rfb",
+    "crates/ostena-tsgu",
     "crates/ostena-ldap",
     "crates/ostena-kerberos",
     "crates/ostena-authn",
@@ -53,13 +56,16 @@ ostena-ldap = { path = "crates/ostena-ldap" }
 ostena-platform = { path = "crates/ostena-platform" }
 ostena-policy = { path = "crates/ostena-policy" }
 ostena-rdp = { path = "crates/ostena-rdp" }
+ostena-rfb = { path = "crates/ostena-rfb" }
 # Without its sealing (`seal`), for the player of the portal in
 # WebAssembly: the crates that seal ask for it.
 ostena-recorder = { path = "crates/ostena-recorder", default-features = false }
 ostena-scope = { path = "crates/ostena-scope" }
 ostena-session = { path = "crates/ostena-session" }
 ostena-ssh = { path = "crates/ostena-ssh" }
+ostena-tsgu = { path = "crates/ostena-tsgu" }
 ostena-tunnel = { path = "crates/ostena-tunnel" }
+ostena-webproxy = { path = "crates/ostena-webproxy" }
 ostena-ws = { path = "crates/ostena-ws" }
 
 # Third-party dependencies. Each one is justified in the PR that adds it.
@@ -79,6 +85,11 @@ rustls-webpki = { version = "0.103.16", default-features = false, features = ["a
 # X.509 issuance (core CA, agent certificates); no parser (no x509-parser).
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 time = { version = "0.3.55", default-features = false }
+# IANA time zones of the access windows (ADR-0031), in ostena-policy only:
+# the database is embedded (jiff-tzdb, "Unlicense OR MIT"), never read from
+# the system, so that every core decides alike, offline, in a container
+# without tzdata. No system zone, no serde, no logging.
+jiff = { version = "1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
 # HTTPS login API of the core and its client `ostena login` (ADR-0015):
 # HTTP/1.1 only, no axum yet. tokio-rustls carries the TLS configurations of
 # ostena-crypto::tls; it never builds one.
@@ -124,6 +135,11 @@ ironrdp-cliprdr = { version = "=0.9.0", default-features = false }
 # ZGFX compressor of the tests; tile decoders of the browser (PR 13b).
 ironrdp-graphics = { version = "=0.11.0", default-features = false }
 sspi = { version = "=0.23.0", default-features = false }
+# Types of sspi's SPNEGO, for the guard of the native server against a
+# panic of picky-krb 0.12.4 (ApplicationTag0, see ostena-rdp server/nla.rs):
+# the same versions as sspi, no new crate. Parsing only, in ostena-rdp only.
+picky-asn1-der = { version = "=0.5.7", default-features = false }
+picky-krb = { version = "=0.12.4", default-features = false }
 url = { version = "2.5", default-features = false, features = ["std"] }
 # Test only: the server side of the sequence, for the test target.
 ironrdp-acceptor = { version = "=0.12.0", default-features = false }
@@ -143,7 +159,7 @@ clap = { version = "4.6.7", default-features = false, features = ["std", "derive
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 secrecy = "0.10.3"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 thiserror = "2.0.21"
 # Agent runtime. No "macros" feature: it would pull a second syn.
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "signal", "sync", "net", "time", "io-util"] }

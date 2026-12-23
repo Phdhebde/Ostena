@@ -688,3 +688,62 @@ fn an_agent_without_browser_driver_refuses_and_burns_the_grant() {
         assert_eq!(core.sessions_closed(), Vec::new());
     });
 }
+
+#[test]
+fn session_deadlines_reach_the_subscribers() {
+    run(async {
+        let core = TestCore::start(Limits::default(), Behaviour::default()).unwrap();
+        let dir = dir("deadline");
+        let gateway = agent(&core, &dir, "a", "a.version", allow(&["10.0.0.0/8"])).await;
+        let mut deadlines = gateway.subscribe_session_deadlines();
+        let session = Uuid::random().unwrap();
+        let before = tokio::time::Instant::now();
+        assert_eq!(core.session_deadline(session, 0, "POL-E002").await, 1);
+        assert_eq!(core.session_deadline(session, 120, "POL-E007").await, 1);
+        let refused = tokio::time::timeout(Duration::from_secs(5), deadlines.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(refused.session_id, session);
+        assert_eq!(refused.after, None);
+        assert_eq!(refused.code, "POL-E002");
+        assert!(refused.received >= before);
+        let shortened = deadlines.recv().await.unwrap();
+        assert_eq!(shortened.after, Some(Duration::from_secs(120)));
+        assert_eq!(shortened.code, "POL-E007");
+    });
+}
+
+#[test]
+fn notice_is_applied_and_followed() {
+    run(async {
+        let core = TestCore::start(Limits::default(), Behaviour::default()).unwrap();
+        let dir = dir("notice");
+        let gateway = agent(&core, &dir, "a", "a.version", allow(&["10.0.0.0/8"])).await;
+        let mut notice = gateway.state().subscribe_notice();
+        assert!(notice.borrow().is_none());
+        core.push(&CoreMessage::Notice {
+            banner: "Mention\nNotice".into(),
+        })
+        .await;
+        processed(&core, &gateway, 1).await;
+        assert!(notice.has_changed().unwrap());
+        assert_eq!(
+            notice.borrow_and_update().as_deref(),
+            Some("Mention\nNotice")
+        );
+        // The same text again changes nothing; another one replaces it.
+        core.push(&CoreMessage::Notice {
+            banner: "Mention\nNotice".into(),
+        })
+        .await;
+        processed(&core, &gateway, 2).await;
+        assert!(!notice.has_changed().unwrap());
+        core.push(&CoreMessage::Notice {
+            banner: "Autre".into(),
+        })
+        .await;
+        processed(&core, &gateway, 3).await;
+        assert_eq!(notice.borrow_and_update().as_deref(), Some("Autre"));
+    });
+}

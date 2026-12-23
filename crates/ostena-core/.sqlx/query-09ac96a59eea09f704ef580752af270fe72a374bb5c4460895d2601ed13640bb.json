@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"all!\",\n                      count(*) FILTER (WHERE account_id = $3::text::uuid\n                                       AND protocol = $4) AS \"same!\"\n               FROM access_request\n               WHERE requester_id = $1::text::uuid AND state = 'pending'\n                 AND expires_at > $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "all!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "same!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "09ac96a59eea09f704ef580752af270fe72a374bb5c4460895d2601ed13640bb"
+}

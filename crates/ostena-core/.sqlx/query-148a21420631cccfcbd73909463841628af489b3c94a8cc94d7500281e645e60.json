@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT role, extract(epoch FROM granted_at)::bigint AS \"granted_at!\", granted_by\n           FROM user_role WHERE user_id = $1::text::uuid ORDER BY role",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "role",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_role",
+            "name": "role"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "granted_at!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "granted_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_role",
+            "name": "granted_by"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "148a21420631cccfcbd73909463841628af489b3c94a8cc94d7500281e645e60"
+}

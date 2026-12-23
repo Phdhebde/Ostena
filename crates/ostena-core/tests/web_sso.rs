@@ -503,6 +503,14 @@ fn an_oidc_login_with_the_second_factor() {
         assert_eq!(groups, ["admins"]);
         assert_eq!(f.count("identity.user_provisioned").await, 1);
         assert_eq!(f.count("login.refused").await, 1);
+        // A federated refusal names no one in clear (ADR-0016, amendment
+        // of 2026-12-07).
+        assert!(
+            ostena_core::testing::unknown_refusals(&f.pool)
+                .await
+                .iter()
+                .all(|r| !r.3)
+        );
 
         // Enrolled: the session opens, waiting for the second factor.
         let totp = f.enroll("idp/jdupont").await;

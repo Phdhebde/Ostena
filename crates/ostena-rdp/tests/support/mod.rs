@@ -100,18 +100,38 @@ pub enum Script {
     /// `AVC420` frames, each after the acknowledgement of the previous
     /// one, counts the inputs, then logs off.
     Graphics,
+    /// Opens the graphics pipeline as [`Self::Graphics`], then answers each
+    /// key pressed with one frame, until the client leaves: a character
+    /// typed (two macroblocks), or a whole row of macroblocks (about 31 KB)
+    /// for the scan code [`ROW_KEY`]. For the latency bench: nothing of the
+    /// session is kept in [`Seen`].
+    Echo,
     /// Offers `drdynvc` and `cliprdr`; on `cliprdr`, Monitor Ready, then
     /// copies [`TARGET_TEXT`] (text and an image), serves it when asked,
     /// pastes what the client offers ([`Options::clipboard_paste`]), and
     /// logs off at the first fast-path input.
     Clipboard,
+    /// Offers `drdynvc` and `rdpdr`; on `rdpdr`, the initialization of
+    /// [MS-RDPEFS], then on the first drive announced: opens
+    /// [`DRIVE_FILE`], reads it, tries to write it, queries it, closes it,
+    /// and logs off.
+    Drives,
 }
+
+/// The file the drive script opens on the drive of the client.
+pub const DRIVE_FILE: &str = "\\report.txt";
 
 /// The text the clipboard script copies on the target.
 pub const TARGET_TEXT: &str = "Get-Service | Where Status -eq 'Running' ✓";
 
 /// Frames the graphics script sends.
 pub const GRAPHICS_FRAMES: u32 = 3;
+
+/// The scan code that [`Script::Echo`] answers with a row of macroblocks.
+pub const ROW_KEY: u8 = 0x30;
+
+/// The desktop of [`Script::Echo`].
+pub const ECHO_DESKTOP: (u16, u16) = (1280, 720);
 
 /// The identifier of the graphics dynamic channel of the target.
 pub const GFX_CHANNEL: u32 = 5;
@@ -146,6 +166,10 @@ impl Default for Options {
 
 /// What the target saw.
 #[derive(Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "observations of a test target"
+)]
 pub struct Seen {
     /// The X.224 Connection Request, raw.
     pub connection_request: Vec<u8>,
@@ -155,6 +179,8 @@ pub struct Seen {
     pub early_capabilities: Option<ClientEarlyCapabilityFlags>,
     /// The client name in the Connect Initial.
     pub client_name: String,
+    /// The keyboard layout in the Connect Initial.
+    pub keyboard_layout: u32,
     /// CredSSP finished.
     pub credssp_done: bool,
     /// Bytes received after TLS, before the end of CredSSP.
@@ -169,6 +195,9 @@ pub struct Seen {
     pub sent: Vec<Vec<u8>>,
     /// Index in `sent` of the first PDU of the session (after activation).
     pub session_start: Option<usize>,
+    /// Every PDU the target read from the client, in clear (seeds of the
+    /// corpora of the native server, ADR-0028).
+    pub received_pdus: Vec<Vec<u8>>,
     /// The capability sets the client advertised on the graphics channel.
     pub graphics_advertised: Vec<u32>,
     /// Frame acknowledgements received, by frame.
@@ -185,6 +214,13 @@ pub struct Seen {
     pub clipboard_requests: Vec<u32>,
     /// The text the target pasted from the client.
     pub clipboard_pasted: Option<String>,
+    /// The client joined `rdpdr`.
+    pub rdpdr_joined: bool,
+    /// The devices the client announced on `rdpdr`, by type and identifier.
+    pub drive_devices: Vec<(u32, u32)>,
+    /// The responses of the client on `rdpdr`, whole, by completion
+    /// identifier.
+    pub drive_responses: Vec<(u32, Vec<u8>)>,
 }
 
 /// A running target.
@@ -215,17 +251,21 @@ impl Target {
                 return seen;
             };
             tcp.set_read_timeout(Some(Duration::from_secs(20))).ok();
+            tcp.set_nodelay(true).ok();
             let mut stream = Stream {
                 tcp,
                 tls: None,
                 pending: Vec::new(),
                 received: 0,
                 sent: Vec::new(),
+                received_pdus: Vec::new(),
+                keep: true,
             };
             if let Err(e) = serve(&mut stream, options, &id, &mut seen) {
                 seen.error = Some(e);
             }
             seen.sent = stream.sent;
+            seen.received_pdus = stream.received_pdus;
             seen
         });
         Self {
@@ -253,6 +293,9 @@ struct Stream {
     pending: Vec<u8>,
     received: usize,
     sent: Vec<Vec<u8>>,
+    received_pdus: Vec<Vec<u8>>,
+    /// Whether `sent` and `received_pdus` grow.
+    keep: bool,
 }
 
 impl Stream {
@@ -288,7 +331,9 @@ impl Stream {
     }
 
     fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
-        self.sent.push(data.to_vec());
+        if self.keep {
+            self.sent.push(data.to_vec());
+        }
         match &mut self.tls {
             None => self.tcp.write_all(data),
             Some(tls) => {
@@ -323,7 +368,11 @@ impl Stream {
             if let Some(n) = size(&self.pending)
                 && self.pending.len() >= n
             {
-                return Ok(self.pending.drain(..n).collect());
+                let pdu: Vec<u8> = self.pending.drain(..n).collect();
+                if self.keep {
+                    self.received_pdus.push(pdu.clone());
+                }
+                return Ok(pdu);
             }
             self.fill()?;
         }
@@ -335,6 +384,7 @@ impl Stream {
                 Some((matched, n)) if self.pending.len() >= n => {
                     let pdu: Vec<u8> = self.pending.drain(..n).collect();
                     if matched {
+                        self.received_pdus.push(pdu.clone());
                         return Ok(pdu);
                     }
                 }
@@ -444,7 +494,10 @@ fn serve(
         SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX
     };
     let mut acceptor = Acceptor::new(security, size, capabilities(size), None);
-    if matches!(options.script, Script::Graphics | Script::Clipboard) {
+    if matches!(
+        options.script,
+        Script::Graphics | Script::Echo | Script::Clipboard | Script::Drives
+    ) {
         assert!(acceptor.attach_dynamic_static_channel(Declared::new(DRDYNVC).unwrap()));
     }
     if options.script == Script::Clipboard {
@@ -452,6 +505,12 @@ fn serve(
             acceptor.attach_dynamic_static_channel(
                 Declared::new(ostena_rdp::cliprdr::CHANNEL).unwrap()
             )
+        );
+    }
+    if options.script == Script::Drives {
+        assert!(
+            acceptor
+                .attach_dynamic_static_channel(Declared::new(ostena_rdp::rdpdr::CHANNEL).unwrap())
         );
     }
     let mut buf = WriteBuf::new();
@@ -584,6 +643,7 @@ fn serve(
                     let blocks = initial.conference_create_request.gcc_blocks();
                     seen.early_capabilities = blocks.core.optional_data.early_capability_flags;
                     seen.client_name.clone_from(&blocks.core.client_name);
+                    seen.keyboard_layout = blocks.core.keyboard_layout;
                 }
                 acceptor.step(&pdu, None, &mut buf)
             }
@@ -659,12 +719,33 @@ fn serve(
             )?;
             stream.write_all(&ultimatum()).map_err(|e| err("fin", e))?;
         }
+        Script::Echo => {
+            let drdynvc = ostena_rdp::channels::StaticChannels::from_set(&result.static_channels)
+                .id_of(DRDYNVC)
+                .ok_or("drdynvc non joint")?;
+            return echo(stream, seen, user, drdynvc);
+        }
         Script::Clipboard => {
             let cliprdr = ostena_rdp::channels::StaticChannels::from_set(&result.static_channels)
                 .id_of(ostena_rdp::cliprdr::CHANNEL);
             seen.cliprdr_joined = cliprdr.is_some();
             match cliprdr {
                 Some(id) => clipboard(stream, seen, user, id, options.clipboard_paste)?,
+                None => wait_input(stream, seen)?,
+            }
+            send(
+                stream,
+                io,
+                error_info(ProtocolIndependentCode::LogoffByUser),
+            )?;
+            stream.write_all(&ultimatum()).map_err(|e| err("fin", e))?;
+        }
+        Script::Drives => {
+            let rdpdr = ostena_rdp::channels::StaticChannels::from_set(&result.static_channels)
+                .id_of(ostena_rdp::rdpdr::CHANNEL);
+            seen.rdpdr_joined = rdpdr.is_some();
+            match rdpdr {
+                Some(id) => drives(stream, seen, user, id)?,
                 None => wait_input(stream, seen)?,
             }
             send(
@@ -792,92 +873,190 @@ fn serve(
     Ok(())
 }
 
-/// The graphics script ([`Script::Graphics`]).
-fn graphics(stream: &mut Stream, seen: &mut Seen, user: u16, drdynvc: u16) -> Result<(), String> {
-    use ironrdp_dvc::pdu::{
-        CapabilitiesRequestPdu, CapsVersion, CreateRequestPdu, DataPdu, DrdynvcClientPdu,
-        DrdynvcDataPdu, DrdynvcServerPdu,
-    };
-    use ironrdp_egfx::pdu::{CapabilitiesV81Flags, CapabilitySet, GfxPdu};
-    use ostena_rdp::testing::egfx::{avc420_wire, confirm, create, end, start, wrap};
+/// Sends `pdu` on `drdynvc` (`to.1`), from user `to.0`.
+fn dvc_send(
+    stream: &mut Stream,
+    to: (u16, u16),
+    pdu: &ironrdp_dvc::pdu::DrdynvcServerPdu,
+) -> Result<(), String> {
+    channel_send(stream, to, &encode_vec(pdu).unwrap())
+}
 
-    let send = |stream: &mut Stream, pdu: &DrdynvcServerPdu| -> Result<(), String> {
-        let message = encode_vec(pdu).unwrap();
-        let mut chunk = encode_vec(&ChannelPduHeader {
-            length: u32::try_from(message.len()).unwrap(),
-            flags: ChannelControlFlags::FLAG_FIRST | ChannelControlFlags::FLAG_LAST,
-        })
-        .unwrap();
-        chunk.extend_from_slice(&message);
-        let frame = X224(McsMessage::SendDataIndication(SendDataIndication {
-            initiator_id: user,
-            channel_id: drdynvc,
-            user_data: Cow::Owned(chunk),
-        }));
-        stream
-            .write_all(&encode_vec(&frame).unwrap())
-            .map_err(|e| err("drdynvc", e))
-    };
-    // Reads until a graphics PDU of the client comes; counts inputs.
-    let next_gfx = |stream: &mut Stream, seen: &mut Seen| -> Result<GfxPdu, String> {
-        loop {
-            let frame = stream.read_frame().map_err(|e| err("drdynvc", e))?;
-            if frame.first().is_some_and(|b| b.trailing_zeros() >= 2) {
-                seen.fast_path_inputs.push(frame);
-                continue;
-            }
-            let Ok(X224(McsMessage::SendDataRequest(data))) =
-                decode::<X224<McsMessage<'_>>>(&frame)
-            else {
-                continue;
-            };
-            if data.channel_id != drdynvc || data.user_data.len() < 8 {
-                continue;
-            }
-            let pdu: DrdynvcClientPdu =
-                decode(&data.user_data[8..]).map_err(|e| err("drdynvc", e))?;
-            if let DrdynvcClientPdu::Data(DrdynvcDataPdu::Data(d)) = pdu {
-                return decode(d.data()).map_err(|e| err("EGFX", e));
-            }
-        }
-    };
-
-    send(
+/// Sends graphics PDUs in one message.
+fn gfx_send(
+    stream: &mut Stream,
+    to: (u16, u16),
+    pdus: &[ironrdp_egfx::pdu::GfxPdu],
+) -> Result<(), String> {
+    use ironrdp_dvc::pdu::{DataPdu, DrdynvcDataPdu, DrdynvcServerPdu};
+    dvc_send(
         stream,
+        to,
+        &DrdynvcServerPdu::Data(DrdynvcDataPdu::Data(DataPdu::new(
+            GFX_CHANNEL,
+            ostena_rdp::testing::egfx::wrap(pdus).0,
+        ))),
+    )
+}
+
+/// Reads until a graphics PDU of the client comes; counts inputs.
+fn gfx_next(
+    stream: &mut Stream,
+    seen: &mut Seen,
+    drdynvc: u16,
+) -> Result<ironrdp_egfx::pdu::GfxPdu, String> {
+    use ironrdp_dvc::pdu::{DrdynvcClientPdu, DrdynvcDataPdu};
+    loop {
+        let frame = stream.read_frame().map_err(|e| err("drdynvc", e))?;
+        if is_fast_path(&frame) {
+            seen.fast_path_inputs.push(frame);
+            continue;
+        }
+        let Ok(X224(McsMessage::SendDataRequest(data))) = decode::<X224<McsMessage<'_>>>(&frame)
+        else {
+            continue;
+        };
+        if data.channel_id != drdynvc || data.user_data.len() < 8 {
+            continue;
+        }
+        let pdu: DrdynvcClientPdu = decode(&data.user_data[8..]).map_err(|e| err("drdynvc", e))?;
+        if let DrdynvcClientPdu::Data(DrdynvcDataPdu::Data(d)) = pdu {
+            return decode(d.data()).map_err(|e| err("EGFX", e));
+        }
+    }
+}
+
+/// Opens the graphics pipeline and creates surface 1.
+fn gfx_open(
+    stream: &mut Stream,
+    seen: &mut Seen,
+    to: (u16, u16),
+    (width, height): (u16, u16),
+) -> Result<bool, String> {
+    use ironrdp_dvc::pdu::{
+        CapabilitiesRequestPdu, CapsVersion, CreateRequestPdu, DrdynvcServerPdu,
+    };
+    use ironrdp_egfx::pdu::{CapabilitiesV8Flags, CapabilitiesV81Flags, CapabilitySet, GfxPdu};
+    use ostena_rdp::testing::egfx::{confirm, create};
+
+    dvc_send(
+        stream,
+        to,
         &DrdynvcServerPdu::Capabilities(CapabilitiesRequestPdu::new(CapsVersion::V2, Some([0; 4]))),
     )?;
-    send(
+    dvc_send(
         stream,
+        to,
         &DrdynvcServerPdu::Create(CreateRequestPdu::new(
             GFX_CHANNEL,
             ironrdp_egfx::CHANNEL_NAME.into(),
         )),
     )?;
-    let GfxPdu::CapabilitiesAdvertise(advertise) = next_gfx(stream, seen)? else {
+    let GfxPdu::CapabilitiesAdvertise(advertise) = gfx_next(stream, seen, to.1)? else {
         return Err("capacités graphiques attendues".into());
     };
     seen.graphics_advertised = advertise.0.iter().map(|s| s.version.0).collect();
-    let set = CapabilitySet::V8_1 {
+    let v8_1 = CapabilitySet::V8_1 {
         flags: CapabilitiesV81Flags::SMALL_CACHE | CapabilitiesV81Flags::AVC420_ENABLED,
     };
-    let data = |pdus: &[GfxPdu]| {
-        DrdynvcServerPdu::Data(DrdynvcDataPdu::Data(DataPdu::new(
-            GFX_CHANNEL,
-            wrap(pdus).0,
-        )))
+    // A client built without H.264 does not offer it.
+    let avc420 = advertise.0.iter().any(|s| s.version == v8_1.version());
+    let set = if avc420 {
+        v8_1
+    } else {
+        CapabilitySet::V8 {
+            flags: CapabilitiesV8Flags::SMALL_CACHE,
+        }
     };
-    send(stream, &data(&[confirm(&set), create(1, 64, 64)]))?;
+    gfx_send(stream, to, &[confirm(&set), create(1, width, height)])?;
+    Ok(avc420)
+}
+
+/// The graphics script ([`Script::Graphics`]).
+fn graphics(stream: &mut Stream, seen: &mut Seen, user: u16, drdynvc: u16) -> Result<(), String> {
+    use ironrdp_egfx::pdu::GfxPdu;
+    use ostena_rdp::testing::egfx::{avc420_wire, end, start};
+
+    let to = (user, drdynvc);
+    gfx_open(stream, seen, to, (64, 64))?;
     for frame in 1..=GRAPHICS_FRAMES {
-        send(
+        gfx_send(
             stream,
-            &data(&[start(frame), avc420_wire(1, 64, 64), end(frame)]),
+            to,
+            &[start(frame), avc420_wire(1, 64, 64), end(frame)],
         )?;
-        match next_gfx(stream, seen)? {
+        match gfx_next(stream, seen, drdynvc)? {
             GfxPdu::FrameAcknowledge(ack) => seen.frame_acks.push(ack.frame_id),
             other => return Err(format!("acquittement attendu : {other:?}")),
         }
     }
     Ok(())
+}
+
+/// The echo script ([`Script::Echo`]).
+fn echo(stream: &mut Stream, seen: &mut Seen, user: u16, drdynvc: u16) -> Result<(), String> {
+    use ironrdp_egfx::pdu::{
+        Avc420Region, Codec1Type, GfxPdu, PixelFormat, WireToSurface1Pdu,
+        encode_avc420_bitmap_stream,
+    };
+    use ironrdp_pdu::input::fast_path::{FastPathInput, FastPathInputEvent, KeyboardFlags};
+    use ostena_rdp::testing::egfx::{end, rect, start};
+
+    let to = (user, drdynvc);
+    let (width, height) = ECHO_DESKTOP;
+    let avc420 = gfx_open(stream, seen, to, ECHO_DESKTOP)?;
+    stream.keep = false;
+    let mut encoder = ostena_rdp::testing::h264::Encoder::new(u32::from(width), u32::from(height));
+    let row: Vec<(u32, u32)> = (0..u32::from(width) / 16).map(|x| (x, 10)).collect();
+    let mut id = 0u32;
+    loop {
+        // The client leaves: the end of the script.
+        let Ok(frame) = stream.read_frame() else {
+            return Ok(());
+        };
+        if !is_fast_path(&frame) {
+            continue;
+        }
+        let input: FastPathInput = decode(&frame).map_err(|e| err("entrée", e))?;
+        for event in input.input_events() {
+            let FastPathInputEvent::KeyboardEvent(flags, code) = event else {
+                continue;
+            };
+            if flags.contains(KeyboardFlags::RELEASE) {
+                continue;
+            }
+            id += 1;
+            if !avc420 {
+                let left = u16::try_from(id % 80).unwrap() * 16;
+                let block = GfxPdu::WireToSurface1(WireToSurface1Pdu {
+                    surface_id: 1,
+                    codec_id: Codec1Type::Uncompressed,
+                    pixel_format: PixelFormat::XRgb,
+                    destination_rectangle: rect(left, 160, left + 16, 176),
+                    bitmap_data: vec![0xC0; 16 * 16 * 4],
+                });
+                gfx_send(stream, to, &[start(id), block, end(id)])?;
+                continue;
+            }
+            let typed = [(id % 80, 10), (id % 80, 11)];
+            let blocks: &[(u32, u32)] = if *code == ROW_KEY { &row } else { &typed };
+            let h264 = encoder.p_frame(
+                &|x: u32, y: u32| ((x ^ y).to_le_bytes()[0] | 1, 128, 128),
+                blocks,
+            );
+            let picture = GfxPdu::WireToSurface1(WireToSurface1Pdu {
+                surface_id: 1,
+                codec_id: Codec1Type::Avc420,
+                pixel_format: PixelFormat::XRgb,
+                destination_rectangle: rect(0, 0, width, height),
+                bitmap_data: encode_avc420_bitmap_stream(
+                    &[Avc420Region::full_frame(width, height, 22)],
+                    &h264,
+                ),
+            });
+            gfx_send(stream, to, &[start(id), picture, end(id)])?;
+        }
+    }
 }
 
 /// Whether `frame` is a fast-path input frame of the client.
@@ -1068,6 +1247,182 @@ fn clipboard(
             _ => {}
         }
     }
+    Ok(())
+}
+
+/// Sends one message on the static channel `to.1`, from user `to.0`.
+fn channel_send(stream: &mut Stream, to: (u16, u16), message: &[u8]) -> Result<(), String> {
+    let mut chunk = encode_vec(&ChannelPduHeader {
+        length: u32::try_from(message.len()).unwrap(),
+        flags: ChannelControlFlags::FLAG_FIRST | ChannelControlFlags::FLAG_LAST,
+    })
+    .unwrap();
+    chunk.extend_from_slice(message);
+    let frame = X224(McsMessage::SendDataIndication(SendDataIndication {
+        initiator_id: to.0,
+        channel_id: to.1,
+        user_data: Cow::Owned(chunk),
+    }));
+    stream
+        .write_all(&encode_vec(&frame).unwrap())
+        .map_err(|e| err("canal", e))
+}
+
+/// An `rdpdr` PDU of the core component.
+pub fn rdpdr_pdu(packet_id: u16, body: &[u8]) -> Vec<u8> {
+    let mut out = ostena_rdp::rdpdr::COMPONENT_CORE.to_le_bytes().to_vec();
+    out.extend_from_slice(&packet_id.to_le_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+/// A Device I/O Request on device `device`.
+pub fn rdpdr_request(device: u32, file: u32, completion: u32, major: u32, body: &[u8]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for v in [device, file, completion, major, 0] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(body);
+    rdpdr_pdu(ostena_rdp::rdpdr::packet::DEVICE_IOREQUEST, &b)
+}
+
+/// The next complete `rdpdr` message of the client, its packet identifier
+/// first.
+fn rdpdr_next(
+    stream: &mut Stream,
+    seen: &mut Seen,
+    id: u16,
+    pending: &mut Vec<u8>,
+) -> Result<(u16, Vec<u8>), String> {
+    loop {
+        let Some(message) = cliprdr_next(stream, seen, id, pending)? else {
+            continue;
+        };
+        let (header, _) = ostena_rdp::rdpdr::header(&message).map_err(|e| e.to_string())?;
+        return Ok((header.packet, message));
+    }
+}
+
+/// The drive script ([`Script::Drives`]) on channel `id`.
+#[allow(clippy::too_many_lines, reason = "one scripted exchange")]
+fn drives(stream: &mut Stream, seen: &mut Seen, user: u16, id: u16) -> Result<(), String> {
+    use ostena_rdp::rdpdr::{major, packet};
+    let to = (user, id);
+    let mut pending = Vec::new();
+    // Server Announce: version 1.12, client id 1.
+    let mut body = 1u16.to_le_bytes().to_vec();
+    body.extend_from_slice(&12u16.to_le_bytes());
+    body.extend_from_slice(&1u32.to_le_bytes());
+    channel_send(stream, to, &rdpdr_pdu(packet::SERVER_ANNOUNCE, &body))?;
+    // Client ID Confirm and Client Name.
+    loop {
+        let (p, _) = rdpdr_next(stream, seen, id, &mut pending)?;
+        if p == packet::CLIENT_NAME {
+            break;
+        }
+    }
+    // No capability set: the client answers with its own.
+    channel_send(
+        stream,
+        to,
+        &rdpdr_pdu(packet::SERVER_CAPABILITY, &[0, 0, 0, 0]),
+    )?;
+    loop {
+        let (p, _) = rdpdr_next(stream, seen, id, &mut pending)?;
+        if p == packet::CLIENT_CAPABILITY {
+            break;
+        }
+    }
+    channel_send(stream, to, &rdpdr_pdu(packet::CLIENTID_CONFIRM, &body))?;
+    let device = loop {
+        let (p, message) = rdpdr_next(stream, seen, id, &mut pending)?;
+        if p != packet::DEVICELIST_ANNOUNCE {
+            continue;
+        }
+        let (_, r) = ostena_rdp::rdpdr::header(&message).unwrap();
+        let list = ostena_rdp::rdpdr::devices(r).map_err(|e| e.to_string())?;
+        seen.drive_devices = list.iter().map(|d| (d.kind, d.id)).collect();
+        for d in &list {
+            let mut reply = d.id.to_le_bytes().to_vec();
+            reply.extend_from_slice(&0u32.to_le_bytes());
+            channel_send(stream, to, &rdpdr_pdu(packet::DEVICE_REPLY, &reply))?;
+        }
+        break list.first().map(|d| d.id).ok_or("aucun lecteur")?;
+    };
+    // Open the file for reading.
+    let path: Vec<u8> = DRIVE_FILE
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut create = Vec::new();
+    create.extend_from_slice(&0x8012_0089u32.to_le_bytes()); // GENERIC_READ | read bits
+    create.extend_from_slice(&0u64.to_le_bytes());
+    create.extend_from_slice(&0u32.to_le_bytes());
+    create.extend_from_slice(&7u32.to_le_bytes());
+    create.extend_from_slice(&1u32.to_le_bytes()); // FILE_OPEN
+    create.extend_from_slice(&0u32.to_le_bytes());
+    create.extend_from_slice(&u32::try_from(path.len()).unwrap().to_le_bytes());
+    create.extend_from_slice(&path);
+    let mut answer = |stream: &mut Stream,
+                      seen: &mut Seen,
+                      request: Vec<u8>,
+                      completion: u32|
+     -> Result<Vec<u8>, String> {
+        channel_send(stream, to, &request)?;
+        loop {
+            let (p, message) = rdpdr_next(stream, seen, id, &mut pending)?;
+            if p != packet::DEVICE_IOCOMPLETION {
+                continue;
+            }
+            let (r, _) = ostena_rdp::rdpdr::io_response(&message).map_err(|e| e.to_string())?;
+            seen.drive_responses.push((r.completion, message.clone()));
+            if r.completion == completion {
+                return Ok(message);
+            }
+        }
+    };
+    let created = answer(
+        stream,
+        seen,
+        rdpdr_request(device, 0, 1, major::CREATE, &create),
+        1,
+    )?;
+    let file = u32::from_le_bytes(created[16..20].try_into().unwrap());
+    let mut read = 4096u32.to_le_bytes().to_vec();
+    read.extend_from_slice(&0u64.to_le_bytes());
+    read.extend_from_slice(&[0; 20]);
+    answer(
+        stream,
+        seen,
+        rdpdr_request(device, file, 2, major::READ, &read),
+        2,
+    )?;
+    let mut write = 3u32.to_le_bytes().to_vec();
+    write.extend_from_slice(&0u64.to_le_bytes());
+    write.extend_from_slice(&[0; 20]);
+    write.extend_from_slice(b"bad");
+    answer(
+        stream,
+        seen,
+        rdpdr_request(device, file, 3, major::WRITE, &write),
+        3,
+    )?;
+    let mut query = 5u32.to_le_bytes().to_vec(); // FileStandardInformation
+    query.extend_from_slice(&0u32.to_le_bytes());
+    query.extend_from_slice(&[0; 24]);
+    answer(
+        stream,
+        seen,
+        rdpdr_request(device, file, 4, major::QUERY_INFORMATION, &query),
+        4,
+    )?;
+    answer(
+        stream,
+        seen,
+        rdpdr_request(device, file, 5, major::CLOSE, &[0; 32]),
+        5,
+    )?;
     Ok(())
 }
 

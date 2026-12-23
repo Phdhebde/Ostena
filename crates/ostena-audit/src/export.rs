@@ -232,6 +232,11 @@ impl<R: Read> ExportReader<R> {
         self.first_seq
     }
 
+    /// The reader, once the frames are read.
+    pub fn into_inner(self) -> R {
+        self.inner
+    }
+
     fn next_frame(&mut self) -> Result<Frame, AuditError> {
         let mut prefix = [0u8; 5];
         self.inner.read_exact(&mut prefix).map_err(|e| {

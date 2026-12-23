@@ -1,7 +1,7 @@
 //! The surfaces of the graphics pipeline when the target paints with tiles
 //! (the tile fallback, ADR-0019 section 5): a target without H.264 (no
-//! encoder, or AVC disabled) paints with `ClearCodec`, `Planar`, uncompressed
-//! pixels, solid fills, copies between surfaces and its cache of surfaces
+//! encoder, or AVC disabled) paints with `ClearCodec`, `Planar`, `RemoteFX`
+//! progressive (`WireToSurface2`), uncompressed pixels, solid fills, copies between surfaces and its cache of surfaces
 //! ([MS-RDPEGFX] 2.2.2). The agent validated and relayed each PDU as the
 //! target sent it; this module keeps an RGBA image of each surface and the
 //! cache slots, and tells the portal which rectangles of the output
@@ -10,18 +10,20 @@
 //! cache entry reads them.
 //!
 //! The codecs come from `ironrdp-graphics` (`ClearCodec`, RDP6 planar,
-//! alpha); `RemoteFX` progressive (`WireToSurface2`) and `RemoteFX`
-//! (`CAVIDEO`) are counted and skipped ([`Graphics::skipped`]).
+//! alpha, `RemoteFX` progressive); `RemoteFX` (`CAVIDEO`) is counted and
+//! skipped ([`Graphics::skipped`]).
 //!
 //! **Bounds**, before any allocation: at most [`MAX_SURFACES`] surfaces of
 //! at most [`MAX_SIDE`] pixels a side and [`MAX_SURFACE_BYTES`] in all;
 //! cache slots 1 to [`CACHE_SLOTS`] (the small cache the agent announces)
-//! holding [`MAX_CACHE_BYTES`] in all; every rectangle and point inside its
+//! holding [`MAX_CACHE_BYTES`] in all; surfaces painted with `RemoteFX`
+//! progressive of at most [`MAX_PROGRESSIVE_TILES`] tiles in all; every rectangle and point inside its
 //! surface; every PDU consuming exactly its header length. A refusal is an
 //! error: the portal closes the session.
 
 use ironrdp_graphics::alpha::{self, AlphaRun};
 use ironrdp_graphics::clearcodec::ClearCodecDecoder;
+use ironrdp_graphics::progressive::{ProgressiveDecoder, TILE_DIM};
 use ironrdp_graphics::rdp6::BitmapStreamDecoder;
 
 /// Surfaces at once, at most (as the agent).
@@ -38,6 +40,11 @@ pub const CACHE_SLOTS: u16 = 4096;
 
 /// RGBA bytes of the cache, at most: the 16 MiB of the small cache.
 pub const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+/// 64 × 64 tiles of the surfaces painted with `RemoteFX` progressive, at
+/// most: the coefficients of a tile are kept for its refinements, about
+/// 37 KiB once it is painted. Four 4K outputs.
+pub const MAX_PROGRESSIVE_TILES: usize = 4 * 60 * 34;
 
 /// Changed rectangles kept before they are merged, per surface.
 pub const MAX_DIRTY: usize = 64;
@@ -67,6 +74,7 @@ const MAP_SURFACE_TO_SCALED_WINDOW: u16 = 0x0018;
 /// `RDPGFX_CODECID_*`.
 const CODEC_UNCOMPRESSED: u16 = 0x0000;
 const CODEC_CAVIDEO: u16 = 0x0003;
+const CODEC_CAPROGRESSIVE: u16 = 0x0009;
 const CODEC_CLEARCODEC: u16 = 0x0008;
 const CODEC_PLANAR: u16 = 0x000A;
 const CODEC_AVC420: u16 = 0x000B;
@@ -136,6 +144,8 @@ struct Surface {
     rgba: Vec<u8>,
     origin: Option<(u16, u16)>,
     dirty: Vec<Rect>,
+    /// Painted with `RemoteFX` progressive: its tiles are kept.
+    progressive: bool,
 }
 
 impl Surface {
@@ -157,6 +167,11 @@ impl Surface {
         let right = x.checked_add(w).ok_or(EgfxError::OutOfSurface)?;
         let bottom = y.checked_add(h).ok_or(EgfxError::OutOfSurface)?;
         self.rect(x, y, right, bottom)
+    }
+
+    /// 64 × 64 tiles covering the surface.
+    fn tiles(&self) -> usize {
+        usize::from(self.width.div_ceil(TILE_DIM)) * usize::from(self.height.div_ceil(TILE_DIM))
     }
 
     fn changed(&mut self, r: Rect) {
@@ -229,6 +244,7 @@ pub struct Graphics {
     output: (u16, u16),
     clear: ClearCodecDecoder,
     planar: BitmapStreamDecoder,
+    progressive: ProgressiveDecoder,
     scratch: Vec<u8>,
     skipped: u32,
 }
@@ -317,6 +333,7 @@ impl Graphics {
             output: (0, 0),
             clear: ClearCodecDecoder::new(),
             planar: BitmapStreamDecoder::default(),
+            progressive: ProgressiveDecoder::new(),
             scratch: Vec::new(),
             skipped: 0,
         }
@@ -327,8 +344,8 @@ impl Graphics {
         self.output
     }
 
-    /// Bitmaps of codecs this client does not decode (`RemoteFX`, `RemoteFX`
-    /// progressive), skipped.
+    /// Bitmaps of the codec this client does not decode (`RemoteFX`),
+    /// skipped.
     pub fn skipped(&self) -> u32 {
         self.skipped
     }
@@ -386,11 +403,7 @@ impl Graphics {
         };
         match cmd {
             WIRE_TO_SURFACE_1 => self.wire_to_surface(&mut cur)?,
-            WIRE_TO_SURFACE_2 => {
-                self.surface(cur.u16()?)?;
-                self.skipped = self.skipped.saturating_add(1);
-                return Ok(());
-            }
+            WIRE_TO_SURFACE_2 => self.wire_to_surface_2(&mut cur)?,
             SOLID_FILL => self.solid_fill(&mut cur)?,
             SURFACE_TO_SURFACE => self.surface_to_surface(&mut cur)?,
             SURFACE_TO_CACHE => self.surface_to_cache(&mut cur)?,
@@ -411,6 +424,7 @@ impl Graphics {
                     .ok_or(EgfxError::UnknownSurface)?;
                 let gone = self.surfaces.swap_remove(i);
                 self.surface_bytes -= gone.rgba.len();
+                self.progressive.delete_surface(id);
             }
             RESET_GRAPHICS => {
                 let (w, h) = (side(cur.u32()?)?, side(cur.u32()?)?);
@@ -437,9 +451,19 @@ impl Graphics {
                 };
                 surf.changed(all);
             }
+            // The regions of a frame may show tiles sent earlier in it.
+            START_FRAME => {
+                self.progressive.begin_frame();
+                return Ok(());
+            }
+            END_FRAME => {
+                self.progressive.end_frame();
+                return Ok(());
+            }
+            // The tiles belong to the surface, not to the context
+            // ([MS-RDPEGFX] 3.3.1.2): Windows deletes a context after it
+            // has opened the next one, which refines the same tiles.
             DELETE_ENCODING_CONTEXT
-            | START_FRAME
-            | END_FRAME
             | CACHE_IMPORT_REPLY
             | CAPS_CONFIRM
             | MAP_SURFACE_TO_WINDOW
@@ -477,6 +501,7 @@ impl Graphics {
             rgba,
             origin: None,
             dirty: Vec::new(),
+            progressive: false,
         });
         Ok(())
     }
@@ -641,6 +666,56 @@ impl Graphics {
             _ => return Err(EgfxError::Unsupported),
         };
         self.surface_mut(id)?.write(rect, &pixels);
+        Ok(())
+    }
+
+    /// `RemoteFX` progressive ([MS-RDPEGFX] 2.2.2.2 and 2.2.4.2): tiles of
+    /// 64 × 64 pixels, sent coarse then refined.
+    fn wire_to_surface_2(&mut self, cur: &mut Cursor<'_>) -> Result<(), EgfxError> {
+        let id = cur.u16()?;
+        let codec = cur.u16()?;
+        let context = cur.u32()?;
+        let _format = cur.u8()?;
+        let length = usize::try_from(cur.u32()?).map_err(|_| EgfxError::Malformed)?;
+        let data = cur.bytes(length)?;
+        if codec != CODEC_CAPROGRESSIVE {
+            return Err(EgfxError::Unsupported);
+        }
+        let surf = self.surface(id)?;
+        let (width, height) = (surf.width, surf.height);
+        let kept: usize = self
+            .surfaces
+            .iter()
+            .filter(|s| s.progressive || s.id == id)
+            .map(Surface::tiles)
+            .sum();
+        if kept > MAX_PROGRESSIVE_TILES {
+            return Err(EgfxError::TooManySurfaces);
+        }
+        self.surface_mut(id)?.progressive = true;
+        let tiles = self
+            .progressive
+            .decode_bitmap(id, context, width, height, data)
+            .map_err(|_| EgfxError::Codec("RemoteFX progressif"))?;
+        let surf = self.surface_mut(id)?;
+        let tile_row = usize::from(TILE_DIM) * 4;
+        for tile in &tiles {
+            let (left, top) = (tile.x_idx * TILE_DIM, tile.y_idx * TILE_DIM);
+            for part in &tile.update_rectangles {
+                let rect = surf.rect(part.left, part.top, part.right, part.bottom)?;
+                let mut pixels = Vec::with_capacity(usize::from(rect.w) * usize::from(rect.h) * 4);
+                for y in 0..usize::from(rect.h) {
+                    let at =
+                        (usize::from(rect.y - top) + y) * tile_row + usize::from(rect.x - left) * 4;
+                    let row = tile
+                        .pixels
+                        .get(at..at + usize::from(rect.w) * 4)
+                        .ok_or(EgfxError::Codec("RemoteFX progressif"))?;
+                    pixels.extend_from_slice(row);
+                }
+                surf.write(rect, &pixels);
+            }
+        }
         Ok(())
     }
 

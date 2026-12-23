@@ -1,45 +1,28 @@
-/* The RDP desktop of the portal (ADR-0019), loaded with the desktop only. */
-.desktop-view {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  gap: 0.75rem;
-}
-
-.desktop-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-}
-
-.desktop-bar h1 {
-  margin: 0;
-  font-size: 1.25rem;
-}
-
-.desktop-bar button {
-  width: auto;
-}
-
+/* The desktop of a session in the portal (ADR-0019), loaded with the desktop
+   only: under the pill of the session, over the rest of the window. */
 .desktop-screen {
+  position: absolute;
+  inset: 4rem 0 0;
+  display: flex;
+  justify-content: center;
   overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: 0.375rem;
-  background: #000000;
+  background: #0f090b;
 }
 
 /* One desktop pixel per CSS pixel: the core granted the size of the
-   viewer; the pointer positions are scaled if the page zooms. */
+   viewer. The size of the desktop is the one of its opening: when the
+   window gets smaller, the whole desktop is still seen, reduced (the
+   pointer positions are scaled), never cut nor scrolled. */
 .desktop-screen canvas {
   display: block;
+  align-self: flex-start;
   max-width: 100%;
+  max-height: 100%;
   height: auto;
   cursor: default;
 }
 
 .desktop-screen canvas:focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: -3px;
+  outline: 2px solid #f3d3dd;
+  outline-offset: -2px;
 }

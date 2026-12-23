@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ironrdp_connector::DesktopSize;
+use ironrdp_egfx::pdu::CapabilityVersion;
 use ostena_common::config::DisconnectedSessions;
 use ostena_common::secret::SecretString;
 use ostena_crypto::hmac::HmacKey;
@@ -50,6 +51,7 @@ use crate::connect::{ConnectParams, ConnectReport, establish};
 use crate::credssp::{Authentication, Kdcs, Mechanism};
 use crate::egfx::{Egfx, GraphicsObserver};
 use crate::error::RdpError;
+use crate::keyboard::KeyboardLayout;
 use crate::profile::{StoredLicense, TargetProfile, client_identity, from_hex};
 use crate::session::{BrowserLink, Counters, SessionEnd, SessionLoop};
 use crate::target_sessions::{
@@ -247,6 +249,8 @@ pub fn mechanism(policy: &RdpPolicy, params: &RdpSessionParams) -> Result<Mechan
 pub struct TargetParams {
     /// From the core.
     pub session: RdpSessionParams,
+    /// Keyboard layout of the user, from the browser or the native client.
+    pub keyboard: KeyboardLayout,
     /// Names the target in events (`account@resource`, sanitised).
     pub label: String,
     /// The graphics pipeline relayed to a browser; `None` for a session
@@ -258,6 +262,7 @@ impl std::fmt::Debug for TargetParams {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TargetParams")
             .field("session", &self.session)
+            .field("keyboard", &self.keyboard)
             .field("label", &self.label)
             .field("graphics", &self.graphics.is_some())
             .finish()
@@ -277,6 +282,21 @@ pub struct Graphics {
     /// The clipboard the functions of the right allow (ADR-0019 section
     /// 11): served only with a [`crate::session::ClipboardLink`] in `link`.
     pub clipboard: ClipboardPolicy,
+    /// A native client instead of a browser (ADR-0028 section 4).
+    pub native: Option<NativeGraphics>,
+}
+
+/// What a native client takes, for the relay of its session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeGraphics {
+    /// Whether the client opened the graphics channel; without it the
+    /// target paints with bitmaps.
+    pub graphics: bool,
+    /// The EGFX versions the client advertised: only those are offered to
+    /// the target.
+    pub versions: Vec<CapabilityVersion>,
+    /// The pointers the client keeps (its pointer capability).
+    pub pointer_cache: u16,
 }
 
 impl std::fmt::Debug for Graphics {
@@ -286,6 +306,7 @@ impl std::fmt::Debug for Graphics {
             .field("avc444", &self.avc444)
             .field("observer", &self.observer.is_some())
             .field("clipboard", &self.clipboard)
+            .field("native", &self.native)
             .finish_non_exhaustive()
     }
 }
@@ -297,15 +318,27 @@ impl Graphics {
         self.clipboard.any() && self.link.clipboard.is_some()
     }
 
-    fn pipeline(self, label: &str) -> (Egfx, BrowserLink, Option<Clipboard>) {
+    /// Whether the drives of a native client are passed: a link for them
+    /// (given only when the grant allows the drive redirection).
+    fn serves_drives(&self) -> bool {
+        self.native.is_some() && self.link.drives.is_some()
+    }
+
+    fn pipeline(
+        self,
+        label: &str,
+    ) -> (Egfx, BrowserLink, Option<Clipboard>, Option<NativeGraphics>) {
         let clipboard = self
             .serves_clipboard()
             .then(|| Clipboard::new(self.clipboard, label));
         let mut egfx = Egfx::new(self.decoder, self.avc444);
+        if let Some(native) = &self.native {
+            egfx.restrict(native.versions.clone());
+        }
         if let Some(observer) = self.observer {
             egfx.set_observer(observer);
         }
-        (egfx, self.link, clipboard)
+        (egfx, self.link, clipboard, self.native)
     }
 }
 
@@ -462,6 +495,7 @@ impl RdpDriver {
                 width: session.width,
                 height: session.height,
             },
+            keyboard: params.keyboard,
             client_name,
             hardware_id,
             profile: session.profile,
@@ -472,6 +506,10 @@ impl RdpDriver {
                 .graphics
                 .as_ref()
                 .is_some_and(Graphics::serves_clipboard),
+            drives: params
+                .graphics
+                .as_ref()
+                .is_some_and(Graphics::serves_drives),
         })
     }
 }
@@ -611,6 +649,9 @@ fn log_end(label: &str, end: &SessionEnd, counters: &Counters) {
         fast_path = counters.fast_path,
         reactivations = counters.reactivations,
         inputs = counters.inputs,
+        target_answer_max_ms =
+            u64::try_from(counters.answers.longest().as_millis()).unwrap_or(u64::MAX),
+        target_answers_slow = counters.answers.slow(),
     );
 }
 
@@ -657,9 +698,11 @@ impl Driver for RdpDriver {
         let graphics = params.graphics.take();
         let wants_graphics = graphics.is_some();
         let wants_clipboard = graphics.as_ref().is_some_and(Graphics::serves_clipboard);
+        let wants_drives = graphics.as_ref().is_some_and(Graphics::serves_drives);
         let planned = self.plan(target, params).and_then(|mut planned| {
             planned.graphics = wants_graphics;
             planned.clipboard = wants_clipboard;
+            planned.drives = wants_drives;
             let cleanup = self.cleanup(target, &session, &label)?;
             Ok((planned, cleanup))
         });
@@ -761,12 +804,22 @@ impl RdpConnection {
         } = established;
         let mut session_loop = SessionLoop::new(transport, result);
         if let Some(graphics) = graphics {
-            let (egfx, link, clipboard) = graphics.pipeline(&label);
-            session_loop = session_loop.with_graphics(egfx, link).inspect_err(|e| {
+            let drives = graphics.serves_drives();
+            let (egfx, link, clipboard, native) = graphics.pipeline(&label);
+            session_loop = match native {
+                None => session_loop.with_graphics(egfx, link),
+                Some(n) => {
+                    session_loop.with_native_graphics(egfx, link, n.graphics, n.pointer_cache)
+                }
+            }
+            .inspect_err(|e| {
                 log_failure(&label, e);
             })?;
             if let Some(clipboard) = clipboard {
                 session_loop = session_loop.with_clipboard(clipboard);
+            }
+            if drives {
+                session_loop = session_loop.with_drives();
             }
         }
         let (inputs, input_rx) = mpsc::channel(INPUT_QUEUE);

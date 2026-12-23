@@ -156,6 +156,20 @@ fn start(
     tokio::task::JoinHandle<WebEnd>,
     tokio::task::JoinHandle<Vec<u8>>,
 ) {
+    start_as(setup, sessions, max, ostena_crypto::rand::array().unwrap())
+}
+
+/// [`start`] for the session `session_id`.
+fn start_as(
+    setup: &Setup,
+    sessions: &SessionManager,
+    max: Duration,
+    session_id: [u8; 16],
+) -> (
+    Browser,
+    tokio::task::JoinHandle<WebEnd>,
+    tokio::task::JoinHandle<Vec<u8>>,
+) {
     let (browser, agent) = tokio::io::duplex(64 * 1024);
     let (recv, send) = tokio::io::split(agent);
     let (transcript, mut frames) = Transcript::channel(64);
@@ -166,7 +180,6 @@ fn start(
         }
         all
     });
-    let session_id = ostena_crypto::rand::array().unwrap();
     let managed = sessions
         .open(
             Claim {
@@ -423,6 +436,50 @@ fn the_session_ends_at_its_maximum_length() {
                 ..
             }
         ));
+    });
+}
+
+#[test]
+fn a_revocation_warns_in_the_terminal_then_cuts() {
+    let runtime = common::runtime();
+    runtime.block_on(async {
+        let Some(setup) = setup("web-revoked").await else {
+            return;
+        };
+        let sessions = SessionManager::new(
+            Limits {
+                end_warning: Duration::from_secs(1),
+                ..Limits::new(8)
+            },
+            Vec::new(),
+        );
+        let id = [0x5e; 16];
+        let (mut browser, ended, _recorded) =
+            start_as(&setup, &sessions, Duration::from_secs(60), id);
+        negotiate(&mut browser, 0b11).await;
+        browser
+            .send(&Payload::TerminalSize(TerminalSize { cols: 80, rows: 24 }))
+            .await;
+        browser
+            .send(&Payload::TerminalInput(Opaque::new(b"up\r")))
+            .await;
+        browser.output_until(b"up\r").await;
+        // The core refuses the access now (ADR-0031): warned, then cut.
+        let started = Instant::now();
+        assert_eq!(
+            sessions.apply_core_deadline(id, None, tokio::time::Instant::now()),
+            ostena_session::Shortened::Shortened
+        );
+        let seen = browser
+            .output_until("(droit d'accès retiré)".as_bytes())
+            .await;
+        assert!(
+            String::from_utf8_lossy(&seen).contains("[ostena] La session sera coupée dans 1 s"),
+            "{seen:?}"
+        );
+        assert_eq!(browser.close().await.0, close_reason::REVOKED);
+        assert_eq!(ended.await.unwrap().reason, "révoquée");
+        assert!(started.elapsed() < Duration::from_secs(10));
     });
 }
 

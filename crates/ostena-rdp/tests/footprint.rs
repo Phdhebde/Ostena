@@ -133,6 +133,7 @@ async fn memory_per_session() {
                     profile: None,
                     license: None,
                 },
+                keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
                 label: "footprint".into(),
                 graphics: None,
             };

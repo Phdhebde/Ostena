@@ -16,10 +16,14 @@
 //!   ([`CompiledPolicy::decide`]).
 //! - [`roles`]: the audit role is incompatible with the roles that can
 //!   widen an access.
+//! - [`schedule`]: recurring windows of the allowing rules (days × ranges
+//!   in an IANA time zone, embedded database; ADR-0031). Outside its window
+//!   a rule does not apply (`POL-E007` when it was the only one), and a
+//!   session allowed by it ends with the window.
 //!
 //! No database, no API, no I/O: the crate is tested alone.
 //!
-//! Codes: `POL-E001` to `POL-E006` ([`Code`]).
+//! Codes: `POL-E001` to `POL-E007` ([`Code`]).
 
 #![forbid(unsafe_code)]
 
@@ -29,6 +33,7 @@ mod error;
 mod model;
 mod pdp;
 pub mod roles;
+pub mod schedule;
 
 pub use compiled::{
     CatalogEntry, CompiledPolicy, MAX_ALLOW_SECS, MAX_ITEMS, MAX_SESSION_SECS, MIN_SESSION_SECS,
@@ -38,6 +43,6 @@ pub use decision::{Allowed, Decision, Denied, Request};
 pub use error::{Code, PolicyError};
 pub use model::{
     AccountGroupId, AccountId, Effect, Function, Functions, Protocol, Protocols, Rule, RuleId,
-    Snapshot, Subject, Target, UserGroupId, UserId,
+    Schedule, ScheduleId, Slot, Snapshot, Subject, Target, UserGroupId, UserId, Weekday, Weekdays,
 };
 pub use pdp::{Installed, Pdp};

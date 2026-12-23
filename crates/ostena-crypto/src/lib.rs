@@ -10,6 +10,8 @@
 //! - [`password`] — PBKDF2-HMAC-SHA256 password digests;
 //! - [`totp`] — one-time passwords (RFC 6238);
 //! - [`aead`] — AES-256-GCM encryption of small secrets at rest;
+//! - [`recording`] — AES-256-GCM encryption of session recordings at
+//!   rest, in chunks, under wrapped keys of one recording each;
 //! - [`tls`] and [`pki`] — the tunnel TLS configurations and certificates;
 //! - [`sealed`] — sealing of the offline root key;
 //! - [`rand`] — operating system randomness;
@@ -18,8 +20,13 @@
 //! - [`kerberos`] — `aes256-cts-hmac-sha384-192` (RFC 8009), and the
 //!   AES-SHA1 types of RFC 3962 (HMAC-SHA-1, ADR-0009, amendment of
 //!   2026-11-30), for the tickets accepted by the core (SPNEGO);
+//! - [`legacy_vnc`] — VNC Authentication (DES) and Apple Remote Desktop
+//!   (Diffie-Hellman, MD5, AES-128-ECB) towards the VNC targets that offer
+//!   nothing better (ADR-0029, proposed deviation of ADR-0009);
 //! - [`sha256`] — digests;
 //! - [`release`] — signed release manifests (ADR-0017);
+//! - [`rdp_file`] — the CMS signature of the single-use `.rdp` files
+//!   (ADR-0028): ECDSA P-256, RSA PKCS#1 v1.5 as the accepted fallback;
 //! - [`websocket`] — the `Sec-WebSocket-Accept` value; with the TOTP and
 //!   the Kerberos AES-SHA1 types, the only SHA-1 (ADR-0009).
 
@@ -30,10 +37,13 @@ pub mod assertion;
 pub mod hkdf;
 pub mod hmac;
 pub mod kerberos;
+pub mod legacy_vnc;
 pub mod p256;
 pub mod password;
 pub mod pki;
 pub mod rand;
+pub mod rdp_file;
+pub mod recording;
 pub mod release;
 pub mod sealed;
 pub mod sha256;

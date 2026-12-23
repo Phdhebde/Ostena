@@ -18,7 +18,7 @@
 //! - **Input** frames from the caller are written as they come, and touch
 //!   the activity of the session (idle delay).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ironrdp_connector::connection_activation::ConnectionActivationState;
 use ironrdp_connector::{ConnectionResult, MonotonicInstant, Sequence as _};
@@ -50,6 +50,7 @@ use crate::cliprdr::{Clipboard, ClipboardCounters};
 use crate::egfx::Egfx;
 use crate::error::RdpError;
 use crate::pipeline::{GraphicsPipeline, Output, Relayed};
+use crate::server::output::{NativeOutput, Verdict};
 use crate::transport::{MAX_PDU, Transport};
 
 /// Error information codes that end a session normally ([MS-RDPBCGR]
@@ -94,6 +95,50 @@ pub struct Counters {
     pub logon_session: Option<u32>,
     /// What the clipboard counted (transfers, refusals).
     pub clipboard: ClipboardCounters,
+    /// The longest the target took to draw after an input.
+    pub answers: Answers,
+}
+
+/// How long the target takes to draw after an input: tells a slow target
+/// from a slow bastion. An input that changes nothing on the screen waits
+/// for whatever the target draws next, and counts as well: a long time is
+/// a question to the target, not a proof that it was slow.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Answers {
+    waiting: Option<Instant>,
+    longest: Duration,
+    slow: u64,
+}
+
+/// An answer of the target longer than this is counted as slow.
+const SLOW_ANSWER: Duration = Duration::from_secs(1);
+
+impl Answers {
+    /// An input was written to the target.
+    fn input(&mut self, now: Instant) {
+        self.waiting.get_or_insert(now);
+    }
+
+    /// The target drew.
+    fn drawn(&mut self, now: Instant) {
+        if let Some(since) = self.waiting.take() {
+            let answer = now.saturating_duration_since(since);
+            self.longest = self.longest.max(answer);
+            self.slow += u64::from(answer > SLOW_ANSWER);
+        }
+    }
+
+    /// The longest answer.
+    #[must_use]
+    pub fn longest(&self) -> Duration {
+        self.longest
+    }
+
+    /// Answers longer than a second.
+    #[must_use]
+    pub fn slow(&self) -> u64 {
+        self.slow
+    }
 }
 
 /// Continuous Auto-Detect ([MS-RDPBCGR] 3.2.5.17).
@@ -174,6 +219,20 @@ pub struct BrowserLink {
     pub acks: mpsc::Receiver<GraphicsAck>,
     /// The clipboard, when the functions of the right allow it.
     pub clipboard: Option<ClipboardLink>,
+    /// The drive redirection of a native client, when the functions of the
+    /// right allow it (ADR-0028 section 4).
+    pub drives: Option<DriveLink>,
+}
+
+/// The `rdpdr` messages between the session loop and the relay of a native
+/// client, which filters them ([`crate::server::drive`]): the loop only
+/// reassembles and chunks them.
+#[derive(Debug)]
+pub struct DriveLink {
+    /// Complete messages of the target, towards the relay.
+    pub to_client: mpsc::Sender<Vec<u8>>,
+    /// Complete messages for the target, filtered by the relay.
+    pub from_client: mpsc::Receiver<Vec<u8>>,
 }
 
 /// The clipboard texts between the session loop and the browser bridge.
@@ -213,8 +272,10 @@ pub struct Demux {
     responses: Vec<Vec<u8>>,
     graphics: Option<GraphicsPipeline>,
     bitmaps: Option<Bitmaps>,
+    native: Option<NativeOutput>,
     relay: Vec<Relayed>,
     copied: Vec<Copied>,
+    drive: Vec<Vec<u8>>,
 }
 
 impl std::fmt::Debug for SessionLoop {
@@ -267,6 +328,39 @@ impl SessionLoop {
         Ok(self)
     }
 
+    /// The same loop relaying to a native client (ADR-0028 section 4): the
+    /// messages of the graphics channel as the target sent them, once
+    /// validated (none when the client refused the channel: `graphics`
+    /// false), and the fast-path output frames as they came, checked, for
+    /// a client keeping `pointer_cache` pointers.
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::Channel`] if the target did not join `drdynvc`.
+    pub fn with_native_graphics(
+        mut self,
+        egfx: Egfx,
+        link: BrowserLink,
+        graphics: bool,
+        pointer_cache: u16,
+    ) -> Result<Self, RdpError> {
+        self.demux.graphics = Some(
+            GraphicsPipeline::new(
+                self.result.user_channel_id,
+                &self.result.static_channels,
+                egfx,
+            )?
+            .native(graphics),
+        );
+        self.demux.native = Some(NativeOutput::new(
+            self.result.desktop_size.width,
+            self.result.desktop_size.height,
+            pointer_cache,
+        ));
+        self.browser = Some(link);
+        Ok(self)
+    }
+
     /// The same loop serving the clipboard on `cliprdr` (after
     /// [`SessionLoop::with_graphics`]); nothing is served when the target
     /// did not join the channel.
@@ -279,6 +373,26 @@ impl SessionLoop {
             .is_some_and(|p| p.set_clipboard(clipboard));
         if !served {
             tracing::debug!("canal cliprdr non joint par la cible : presse-papiers non servi");
+        }
+        self
+    }
+
+    /// The same loop passing the `rdpdr` messages of the target to the
+    /// relay of a native client and back (after
+    /// [`SessionLoop::with_native_graphics`], with a [`DriveLink`] in its
+    /// link); nothing is passed when the target did not join the channel.
+    #[must_use]
+    pub fn with_drives(mut self) -> Self {
+        let served = self
+            .demux
+            .graphics
+            .as_mut()
+            .is_some_and(GraphicsPipeline::set_drives);
+        if !served {
+            tracing::debug!("canal rdpdr non joint par la cible : lecteurs non servis");
+            if let Some(link) = self.browser.as_mut() {
+                link.drives = None;
+            }
         }
         self
     }
@@ -300,12 +414,13 @@ impl SessionLoop {
             if *stop.borrow() {
                 break SessionEnd::Stopped;
             }
-            let (acks, copied) = match self.browser.as_mut() {
+            let (acks, copied, drive) = match self.browser.as_mut() {
                 Some(l) => (
                     Some(&mut l.acks),
                     l.clipboard.as_mut().map(|c| &mut c.from_browser),
+                    l.drives.as_mut().map(|d| &mut d.from_client),
                 ),
-                None => (None, None),
+                None => (None, None, None),
             };
             tokio::select! {
                 biased;
@@ -324,12 +439,18 @@ impl SessionLoop {
                         break SessionEnd::Failed(e);
                     }
                 }
+                message = next_drive(drive) => {
+                    if let Err(e) = self.forward_drive(message).await {
+                        break SessionEnd::Failed(e);
+                    }
+                }
                 input = inputs.recv(), if !inputs.is_closed() => {
                     if let Some(frame) = input {
                         if let Err(e) = self.transport.write_all(&frame).await {
                             break SessionEnd::Failed(e);
                         }
                         self.demux.counters.inputs += 1;
+                        self.demux.counters.answers.input(Instant::now());
                         if let Some(a) = &activity {
                             a.touch();
                         }
@@ -383,6 +504,24 @@ impl SessionLoop {
             return Ok(());
         };
         for frame in pipeline.clipboard_from_browser(text)? {
+            self.transport.write_all(&frame).await?;
+        }
+        Ok(())
+    }
+
+    /// Writes an `rdpdr` message the relay filtered; `None` when the relay
+    /// stopped sending (the drives are no longer served).
+    async fn forward_drive(&mut self, message: Option<Vec<u8>>) -> Result<(), RdpError> {
+        let Some(message) = message else {
+            if let Some(link) = self.browser.as_mut() {
+                link.drives = None;
+            }
+            return Ok(());
+        };
+        let Some(pipeline) = self.demux.graphics.as_ref() else {
+            return Ok(());
+        };
+        if let Some(frame) = pipeline.drive_to_target(&message)? {
             self.transport.write_all(&frame).await?;
         }
         Ok(())
@@ -443,7 +582,15 @@ impl SessionLoop {
                 tracing::debug!("presse-papiers du navigateur fermé : texte de la cible ignoré");
             }
         }
+        for message in std::mem::take(&mut self.demux.drive) {
+            if let Some(drives) = self.browser.as_ref().and_then(|l| l.drives.as_ref())
+                && drives.to_client.send(message).await.is_err()
+            {
+                return Err(RdpError::Channel("relais des lecteurs parti".into()));
+            }
+        }
         for relayed in std::mem::take(&mut self.demux.relay) {
+            self.demux.counters.answers.drawn(relayed.received);
             if let Some(link) = &self.browser
                 && link.to_browser.send(relayed).await.is_err()
             {
@@ -548,8 +695,10 @@ impl Demux {
             responses: Vec::new(),
             graphics: None,
             bitmaps: None,
+            native: None,
             relay: Vec::new(),
             copied: Vec::new(),
+            drive: Vec::new(),
         }
     }
 
@@ -557,6 +706,14 @@ impl Demux {
     #[must_use]
     pub fn with_graphics(mut self, pipeline: GraphicsPipeline) -> Self {
         self.graphics = Some(pipeline);
+        self
+    }
+
+    /// The same demultiplexer relaying the fast-path output to a native
+    /// client (fuzzing, tests).
+    #[must_use]
+    pub fn with_native_output(mut self, width: u16, height: u16, pointer_cache: u16) -> Self {
+        self.native = Some(NativeOutput::new(width, height, pointer_cache));
         self
     }
 
@@ -572,6 +729,24 @@ impl Demux {
     /// everything else counted and dropped.
     fn process_fast_path(&mut self, frame: &[u8]) -> Result<(), RdpError> {
         self.counters.fast_path += 1;
+        if let Some(native) = self.native.as_mut() {
+            let mut updates = Vec::new();
+            let verdict = native.check(frame, &mut updates)?;
+            if let Some(graphics) = self.graphics.as_mut() {
+                for update in &updates {
+                    graphics.egfx_mut().observe_bitmap(update)?;
+                }
+            }
+            if verdict == Verdict::Relay {
+                self.relay.push(Relayed {
+                    kind: GraphicsKind::Bitmap,
+                    data: frame.to_vec(),
+                    end_frames: Vec::new(),
+                    received: Instant::now(),
+                });
+            }
+            return Ok(());
+        }
         let Some(bitmaps) = self.bitmaps.as_mut() else {
             return Ok(());
         };
@@ -666,6 +841,7 @@ impl Demux {
             self.responses.extend(out.to_target);
             self.relay.extend(out.to_browser);
             self.copied.extend(out.clipboard.map(Copied));
+            self.drive.extend(out.drive);
             Ok(Step::Continue)
         } else {
             // No other static channel is joined.
@@ -762,6 +938,14 @@ async fn next_copied(copied: Option<&mut mpsc::Receiver<SecretString>>) -> Optio
     }
 }
 
+/// The next `rdpdr` message of the relay; never ready without drives.
+async fn next_drive(drive: Option<&mut mpsc::Receiver<Vec<u8>>>) -> Option<Vec<u8>> {
+    match drive {
+        Some(d) => d.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn next_ack(acks: Option<&mut mpsc::Receiver<GraphicsAck>>) -> Option<GraphicsAck> {
     match acks {
         Some(a) => a.recv().await,
@@ -841,6 +1025,28 @@ mod tests {
 
     const IO: u16 = 1003;
     const USER: u16 = 1007;
+
+    #[test]
+    fn the_longest_answer_runs_from_the_first_input_unanswered() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut answers = Answers::default();
+        // Drawn without an input: nothing to answer.
+        answers.drawn(at(5));
+        assert_eq!(answers.longest(), Duration::ZERO);
+        answers.input(at(10));
+        answers.input(at(30));
+        answers.drawn(at(50));
+        assert_eq!(answers.longest(), Duration::from_millis(40));
+        answers.drawn(at(500));
+        answers.input(at(600));
+        answers.drawn(at(610));
+        assert_eq!(answers.longest(), Duration::from_millis(40));
+        assert_eq!(answers.slow(), 0);
+        answers.input(at(700));
+        answers.drawn(at(1_701));
+        assert_eq!(answers.slow(), 1);
+    }
 
     fn frame(info: SaveSessionInfoPdu) -> Vec<u8> {
         let share = encode_vec(&ShareControlHeader {

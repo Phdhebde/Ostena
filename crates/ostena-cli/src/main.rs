@@ -7,6 +7,7 @@
 
 mod agent;
 mod audit;
+mod audit_siem;
 mod ca;
 mod control;
 #[cfg(target_os = "linux")]
@@ -14,21 +15,37 @@ mod core;
 #[cfg(target_os = "linux")]
 mod core_credential;
 #[cfg(target_os = "linux")]
+mod core_epochs;
+#[cfg(target_os = "linux")]
 mod core_inventory;
 mod core_link;
 mod enroll;
 mod keyset_state;
+#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+mod listener_cert;
 mod login;
+#[cfg(all(windows, feature = "rdp"))]
+mod native_rdp;
+#[cfg(feature = "vnc")]
+mod native_vnc;
+#[cfg(any(all(windows, feature = "rdp"), test))]
+mod rd_gateway;
 mod rdp_secret;
 mod release;
 mod sessions;
 mod setup;
 #[cfg(feature = "ssh")]
 mod ssh;
+#[cfg(feature = "vnc")]
+mod vnc_recording;
+#[cfg(feature = "web")]
+mod web_apps;
 #[cfg(all(windows, feature = "rdp"))]
 mod web_rdp;
 #[cfg(feature = "ssh")]
 mod web_ssh;
+#[cfg(feature = "vnc")]
+mod web_vnc;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -51,7 +68,8 @@ enum Command {
         #[command(subcommand)]
         command: AgentCommand,
     },
-    /// Audit chain: offline verification of an export (any workstation).
+    /// Audit chain: offline verification of an export (any workstation),
+    /// keyed hash of a login name (audit role).
     Audit {
         #[command(subcommand)]
         command: AuditCommand,
@@ -158,8 +176,33 @@ impl From<LoginArgs> for login::Options {
     }
 }
 
+/// Configuration of the core written by the `ostena-core` package
+/// (ADR-0032): distinct from the agent's, so that both run on one node.
 #[cfg(target_os = "linux")]
-const CORE_CONFIG: &str = "/etc/ostena/ostena.toml";
+const CORE_CONFIG: &str = "/etc/ostena/core.toml";
+/// Configuration of a core installed by hand (core-installation.md), which
+/// is also the agent's path.
+#[cfg(target_os = "linux")]
+const CORE_CONFIG_LEGACY: &str = "/etc/ostena/ostena.toml";
+
+/// Default `--config` of the core commands: [`CORE_CONFIG`] when it exists,
+/// otherwise [`CORE_CONFIG_LEGACY`].
+#[cfg(target_os = "linux")]
+fn core_config() -> PathBuf {
+    core_config_in(
+        std::path::Path::new(CORE_CONFIG),
+        std::path::Path::new(CORE_CONFIG_LEGACY),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn core_config_in(packaged: &std::path::Path, legacy: &std::path::Path) -> PathBuf {
+    if packaged.exists() {
+        packaged.to_path_buf()
+    } else {
+        legacy.to_path_buf()
+    }
+}
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, Subcommand)]
@@ -170,7 +213,7 @@ enum CoreDbCommand {
     /// the PostgreSQL superuser (sudo -u postgres). Idempotent.
     Init {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// The role allowed to create roles and databases, authenticated
         /// as the configuration says (peer on the socket in production).
@@ -187,7 +230,7 @@ enum CoreCommand {
     /// enrolment listeners. Connects as `user`, with the service role.
     Run {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
     /// Apply the embedded migrations, or only check them (exit code 1 if
@@ -195,7 +238,7 @@ enum CoreCommand {
     /// of the schema owner (run it under the administration account).
     Migrate {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Check only, change nothing.
         #[arg(long, conflicts_with = "revert_to")]
@@ -258,10 +301,29 @@ enum CoreCommand {
         #[command(subcommand)]
         command: CoreAccountGroupCommand,
     },
+    /// Access windows of the allowing rules: days and ranges of local
+    /// time in an IANA time zone (ADR-0031).
+    Schedule {
+        #[command(subcommand)]
+        command: CoreScheduleCommand,
+    },
+    /// Access requests of the portal and their decisions (ADR-0031): they
+    /// are asked and decided in the portal only, by a second account with
+    /// the role `policy`.
+    AccessRequest {
+        #[command(subcommand)]
+        command: CoreAccessRequestCommand,
+    },
     /// Login sessions (`ostena login`).
     Login {
         #[command(subcommand)]
         command: CoreLoginCommand,
+    },
+    /// Retention (ADR-0033): litigation holds, which keep a session and
+    /// its recording out of the purge.
+    Retention {
+        #[command(subcommand)]
+        command: CoreRetentionCommand,
     },
     /// Dry run of the access decision.
     Access {
@@ -282,7 +344,7 @@ enum CoreGroupCommand {
     /// Create a gateway group; prints its identifier.
     Add {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Name, `[a-z0-9][a-z0-9._-]{0,62}`.
         name: String,
@@ -297,7 +359,7 @@ enum CoreGroupCommand {
     /// Replace the SSH host names of a group.
     HostNames {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Group name.
         name: String,
@@ -309,7 +371,7 @@ enum CoreGroupCommand {
     /// `[[scope.policies]]` entry); it is compiled as in production first.
     Policy {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Group name.
         name: String,
@@ -319,7 +381,7 @@ enum CoreGroupCommand {
     /// List the groups.
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
 }
@@ -330,7 +392,7 @@ enum CoreUserCommand {
     /// Create a user; prints its identifier.
     Add {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name, `[a-z0-9][a-z0-9._-]{0,63}`.
         name: String,
@@ -341,22 +403,37 @@ enum CoreUserCommand {
     /// List the users.
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
-    /// Disable a user and revoke their login sessions.
+    /// Disable a user, revoke their login sessions and delete their
+    /// factors (password, TOTP, `WebAuthn` keys): there is no way back.
     Disable {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
+    },
+    /// Erase a disabled user now, without waiting for
+    /// `core.retention.accounts_days` (ADR-0033): names, identifiers,
+    /// roles, rights. Needs the command MAC key of the core.
+    Erase {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Login name.
+        name: String,
+        /// Why (required, 10 to 256 characters). Not kept: the audit chain
+        /// has its length and keyed hash only.
+        #[arg(long)]
+        reason: String,
     },
     /// Set the password of a user (typed twice without echo); clears the
     /// lockout.
     SetPassword {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
@@ -368,7 +445,7 @@ enum CoreUserCommand {
     /// activate it with a code of the application. Needs the TOTP key of the core.
     TotpEnroll {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
@@ -383,7 +460,7 @@ enum CoreUserCommand {
     /// enrolment is confirmed.
     TotpReset {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
@@ -391,7 +468,7 @@ enum CoreUserCommand {
     /// Clear the failed logins and the lockout of a user.
     Unlock {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
@@ -400,7 +477,7 @@ enum CoreUserCommand {
     /// with the two others, ADR-0022).
     RoleGrant {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
@@ -410,13 +487,94 @@ enum CoreUserCommand {
     /// Take a role of the portal from a user.
     RoleRevoke {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
         /// Role: `admin`.
         role: String,
     },
+}
+
+/// The web application flags of `ostena core resource add`.
+#[cfg(target_os = "linux")]
+#[derive(Debug, clap::Args)]
+struct WebArgs {
+    /// Origin of a web application, `https://host[:port]` (ADR-0030):
+    /// repeat for each allowed origin, the first being the entry point.
+    #[arg(id = "web_origin", long = "web-origin")]
+    origin: Vec<String>,
+    /// SHA-256 of the `SubjectPublicKeyInfo` of each origin, lower-case
+    /// hex, in the order of `--web-origin` (pinned validation); none
+    /// when the agents validate by PKI (`agent.web.ca_bundle`).
+    #[arg(long = "web-spki-sha256", requires = "web_origin")]
+    spki_sha256: Vec<String>,
+    /// Allowed path prefix of the web application; repeat; none: every
+    /// path.
+    #[arg(long = "web-path", requires = "web_origin")]
+    path: Vec<String>,
+    /// Admit TLS 1.2 towards this web application (accepted deviation,
+    /// logged at every session).
+    #[arg(long = "web-tls12", requires = "web_origin")]
+    tls12: bool,
+    /// `proxy` (mode 1, default) or `isolated` (mode 3, v1: refused
+    /// until it exists).
+    #[arg(long = "web-mode", requires = "web_origin", default_value = "proxy")]
+    mode: String,
+    /// Authentication of the agent to the web application: `none`
+    /// (default), `basic`, `header` or `form`; the secret is the one of
+    /// the account, read by the agent (`agent.web.accounts_dir`).
+    #[arg(long = "web-auth", requires = "web_origin", default_value = "none")]
+    auth: String,
+    /// Parameters of `--web-auth`, in order: `header`: name, then prefix
+    /// (may be empty); `form`: login path, user field, password field.
+    #[arg(long = "web-auth-param", requires = "web_origin")]
+    auth_param: Vec<String>,
+}
+
+/// The VNC flags of `ostena core resource add` (ADR-0029).
+#[cfg(target_os = "linux")]
+#[derive(Debug, clap::Args)]
+struct VncArgs {
+    /// VNC port of the target (5900 usually): the target is served by VNC
+    /// through the agents of the group.
+    #[arg(id = "vnc_port", long = "vnc-port")]
+    port: Option<u16>,
+    /// `vencrypt` (VeNCrypt X.509 only, TLS 1.3, default) or `legacy`
+    /// (the types of `--vnc-legacy` only, an accepted deviation logged at
+    /// every session).
+    #[arg(
+        id = "vnc_security",
+        long = "vnc-security",
+        requires = "vnc_port",
+        default_value = "vencrypt"
+    )]
+    security: String,
+    /// DNS name of the VeNCrypt target, checked in its certificate.
+    #[arg(id = "vnc_name", long = "vnc-name", requires = "vnc_port")]
+    name: Option<String>,
+    /// SHA-256 of the DER certificate of the VeNCrypt target, lower-case
+    /// hex (pinned validation); none when the agents validate by PKI
+    /// (`agent.vnc.pki_ca_bundle`).
+    #[arg(
+        id = "vnc_certificate_sha256",
+        long = "vnc-certificate-sha256",
+        requires = "vnc_port"
+    )]
+    certificate_sha256: Option<String>,
+    /// A legacy type declared for the target: `ard`, `vnc_auth`, `none`,
+    /// `plain`; repeat. Legacy security only.
+    #[arg(id = "vnc_legacy", long = "vnc-legacy", requires = "vnc_port")]
+    legacy: Vec<String>,
+    /// What the agent plays: `none`, `password` (the secret of the
+    /// account) or `account` (its name and secret).
+    #[arg(
+        id = "vnc_credentials",
+        long = "vnc-credentials",
+        requires = "vnc_port",
+        default_value = "password"
+    )]
+    credentials: String,
 }
 
 #[cfg(target_os = "linux")]
@@ -426,7 +584,7 @@ enum CoreResourceCommand {
     /// identifier.
     Add {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Name users type, `[a-z0-9][a-z0-9.-]{0,62}`.
         name: String,
@@ -440,8 +598,9 @@ enum CoreResourceCommand {
         #[arg(long)]
         group: String,
         /// The `ssh_host_ecdsa_key.pub` file of the target: its pinned host
-        /// key. Required unless the target is served by RDP only.
-        #[arg(long, required_unless_present = "rdp_port")]
+        /// key. Required unless the target is served by RDP or VNC or is a
+        /// web application only.
+        #[arg(long, required_unless_present_any = ["rdp_port", "web_origin", "vnc_port"])]
         host_key: Option<PathBuf>,
         /// RDP port of the target (3389 usually): the target is served by
         /// RDP through the Windows agents of the group (ADR-0019).
@@ -459,12 +618,40 @@ enum CoreResourceCommand {
         /// target) or `delegation`.
         #[arg(long, requires = "rdp_port", default_value = "restricted_admin")]
         rdp_mode: String,
+        /// The settings of a web application (ADR-0030).
+        #[command(flatten)]
+        web: Box<WebArgs>,
+        /// The VNC settings (ADR-0029).
+        #[command(flatten)]
+        vnc: Box<VncArgs>,
     },
     /// List the resources and their accounts.
     List {
         /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+    },
+    /// Set the IANA time zone of a resource, for the windows that follow
+    /// the target (ADR-0031); without a zone, clear it.
+    TimeZone {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        name: String,
+        /// IANA time zone, e.g. `America/New_York`.
+        zone: Option<String>,
+    },
+    /// Set the display name of a resource, shown by the portal in place of
+    /// its name; without one, clear it.
+    DisplayName {
+        /// Configuration file.
         #[arg(long, default_value = CORE_CONFIG)]
         config: PathBuf,
+        /// Resource name.
+        name: String,
+        /// 1 to 64 characters, e.g. `Base de production`.
+        display_name: Option<String>,
     },
 }
 
@@ -474,7 +661,7 @@ enum CoreAccountCommand {
     /// Add an account to a resource; prints its identifier.
     Add {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Resource name.
         #[arg(long)]
@@ -489,7 +676,7 @@ enum CoreAccountCommand {
 #[derive(Debug, clap::Args)]
 struct RightGrant {
     /// Configuration file.
-    #[arg(long, default_value = CORE_CONFIG)]
+    #[arg(long, default_value_os_t = core_config())]
     config: PathBuf,
     /// Login name.
     #[arg(long)]
@@ -522,13 +709,13 @@ enum CoreRightCommand {
     /// List the rights.
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
     /// Revoke a right: no new grant under it.
     Revoke {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Right identifier (UUID).
         right: String,
@@ -544,7 +731,7 @@ enum CoreRightCommand {
 )]
 struct RuleCreate {
     /// Configuration file.
-    #[arg(long, default_value = CORE_CONFIG)]
+    #[arg(long, default_value_os_t = core_config())]
     config: PathBuf,
     /// One user (login name).
     #[arg(
@@ -586,6 +773,56 @@ struct RuleCreate {
     /// commands, none by default. Repeatable.
     #[arg(long = "allow", value_name = "FUNCTION")]
     allow: Vec<String>,
+    /// Window of an allowing rule (`ostena core schedule`): outside it,
+    /// the rule does not apply, and a session ends with it (ADR-0031).
+    #[arg(long, conflicts_with_all = ["deny", "deny_function"])]
+    schedule: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreScheduleCommand {
+    /// Create a window; prints its identifier. A window is never changed:
+    /// create another one and a rule under it.
+    Create {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Its name, `[a-z0-9][a-z0-9._-]{0,62}`.
+        name: String,
+        /// IANA time zone, e.g. `Europe/Paris`.
+        #[arg(long)]
+        zone: String,
+        /// The time zone of the resource of the target, when it has one
+        /// (`ostena core resource time-zone`), replaces `--zone`.
+        #[arg(long)]
+        target_zone: bool,
+        /// A range: days `/` start `-` end, e.g. `mon-fri/08:00-18:00`,
+        /// `fri/22:00-06:00` (across midnight), `*/00:00-24:00`.
+        /// Repeatable, at least one.
+        #[arg(long = "slot", value_name = "SLOT", required = true)]
+        slots: Vec<String>,
+    },
+    /// List the windows.
+    List {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreAccessRequestCommand {
+    /// List the access requests, most recent first (100 at most).
+    List {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Only the pending ones, not expired.
+        #[arg(long)]
+        pending: bool,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -596,13 +833,13 @@ enum CoreRuleCommand {
     /// List the access rules.
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
     /// Revoke an access rule: no new grant under it.
     Revoke {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Rule identifier (UUID).
         rule: String,
@@ -615,7 +852,7 @@ enum CoreAccountGroupCommand {
     /// Create a group of accounts; prints its identifier.
     Create {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Group name.
         name: String,
@@ -623,7 +860,7 @@ enum CoreAccountGroupCommand {
     /// Add an account (`account@resource`) to a group.
     Add {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Group name.
         group: String,
@@ -633,7 +870,7 @@ enum CoreAccountGroupCommand {
     /// Remove an account (`account@resource`) from a group.
     Remove {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Group name.
         group: String,
@@ -643,7 +880,7 @@ enum CoreAccountGroupCommand {
     /// List the groups of accounts and their members.
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
 }
@@ -654,7 +891,7 @@ enum CoreLoginCommand {
     /// Revoke a login session: the agents cut its SSH sessions.
     Revoke {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login session (UUID, key identifier of the user certificate).
         session: String,
@@ -666,12 +903,57 @@ enum CoreLoginCommand {
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, Subcommand)]
+enum CoreRetentionCommand {
+    /// Litigation holds of access sessions.
+    Hold {
+        #[command(subcommand)]
+        command: CoreHoldCommand,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreHoldCommand {
+    /// Hold an access session: neither it nor its recording is purged
+    /// until the hold is removed (`retention.hold_added`).
+    Add {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Access session (UUID).
+        session: String,
+        /// Why (required, 10 to 256 characters; audit).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Remove the hold of an access session (`retention.hold_removed`);
+    /// the next purge takes what is past its period.
+    Remove {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Access session (UUID).
+        session: String,
+        /// Why (required, 10 to 256 characters; audit).
+        #[arg(long)]
+        reason: String,
+    },
+    /// List the holds.
+    List {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
 enum CoreAccessCommand {
     /// Would this user get SSH access to this account? Nothing is written,
     /// not even to the audit chain; exit code 1 if refused.
     Check {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         #[arg(long)]
@@ -692,7 +974,7 @@ enum CoreAgentCommand {
     /// enrolment listener of the running core.
     Token {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Gateway group (UUID).
         #[arg(long)]
@@ -708,13 +990,13 @@ enum CoreAgentCommand {
     /// List the agents and their certificates.
     List {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
     /// Revoke an agent and all its certificates; its tunnels are closed.
     Revoke {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Agent identifier (UUID).
         agent: String,
@@ -728,26 +1010,36 @@ enum CoreAuditCommand {
     /// `ostena audit verify` on another workstation.
     Export {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// File to create (mode 0600, never overwritten).
         #[arg(long)]
         out: PathBuf,
         /// Export only what follows this head (partial export anchored on it).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "epoch")]
         from_head: Option<u64>,
+        /// Export the closed epoch N alone (ADR-0034), anchored on the
+        /// closing head of the previous epoch.
+        #[arg(long)]
+        epoch: Option<u64>,
+    },
+    /// The epochs of the chain (ADR-0034): list, retirement of a closed
+    /// epoch by the owner of the database.
+    Epoch {
+        #[command(subcommand)]
+        command: CoreEpochCommand,
     },
     /// Print the last signed head, in text form, to keep outside the bastion.
     Head {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
     },
     /// Verify the chain in the database with the public keys of the head
     /// signer. Exit codes of `ostena audit verify`.
     Verify {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Public key file of the head signer, once per trusted key.
         #[arg(long = "key", required = true)]
@@ -764,11 +1056,36 @@ enum CoreAuditCommand {
     /// record `--seq`, so that the core signs heads again.
     AcknowledgeBreak {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// First record of the break.
         #[arg(long)]
         seq: u64,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreEpochCommand {
+    /// List the epochs: retired, closed, current.
+    List {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+    },
+    /// Retire a closed epoch from the database, as the owner of the schema
+    /// (`migration_user`): its export (`ostena core audit export --epoch`)
+    /// is compared with the database first; the oldest epoch only, once its
+    /// last record is older than `core.retention.audit_days`.
+    Retire {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Number of the epoch.
+        epoch: u64,
+        /// Its export, kept outside the bastion.
+        #[arg(long)]
+        export: PathBuf,
     },
 }
 
@@ -778,8 +1095,10 @@ enum AuditCommand {
     /// Exit code 0 intact and covered by a signed head, 1 error, 2 warnings
     /// only, 3 usage or input/output error.
     Verify {
-        /// Export file.
-        export: PathBuf,
+        /// Export file; several in chain order for consecutive epochs
+        /// (ADR-0034): each is verified, then their link.
+        #[arg(required = true, num_args = 1..)]
+        exports: Vec<PathBuf>,
         /// Public key file of the head signer (`ostena-p256-public-key-v1`),
         /// once per trusted key.
         #[arg(long = "key", required = true)]
@@ -807,6 +1126,75 @@ enum AuditCommand {
         /// Accepted delay of a head beyond its heartbeat, in seconds.
         #[arg(long, default_value_t = 60)]
         head_gap_tolerance_secs: u64,
+    },
+    /// Prove that what a SIEM collector received (`[[audit.outputs]]`) is
+    /// complete and intact, against an export of the chain: every head
+    /// received valid and held by the export, every record up to the last
+    /// head received present, every event received identical to the
+    /// event of its record. Exit code 0 complete and intact, 1 error, 2
+    /// warnings only, 3 usage or input/output error.
+    VerifySiem {
+        /// What the collector received: the RFC 5425 stream (`--format
+        /// frames`) or one message per line (`--format lines`).
+        #[arg(long)]
+        received: PathBuf,
+        /// How the collector stored it.
+        #[arg(long, value_enum, default_value_t = audit_siem::Format::Frames)]
+        format: audit_siem::Format,
+        /// Export of the chain (`ostena core audit export`), made after the
+        /// messages were received.
+        #[arg(long)]
+        export: PathBuf,
+        /// Public key file of the head signer, once per trusted key.
+        #[arg(long = "key", required = true)]
+        keys: Vec<PathBuf>,
+        /// The key of `core.audit.siem_pseudonym_key`, when the collector
+        /// receives pseudonyms: they are computed again to compare.
+        #[arg(long)]
+        pseudonym_key: Option<PathBuf>,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Accepted backward step of the clock between records, in ms.
+        #[arg(long, default_value_t = 5_000)]
+        clock_tolerance_ms: u64,
+        /// Accepted delay of a head beyond its heartbeat, in seconds.
+        #[arg(long, default_value_t = 60)]
+        head_gap_tolerance_secs: u64,
+    },
+    /// The keyed hash of a login name, computed by the core for a user of
+    /// the audit role (session of `ostena login`), to compare with the
+    /// `name_hmac` of a `login.refused`. The request is recorded
+    /// (`audit.name_hmac_computed`). Exit code 0, or 1 if refused.
+    Hmac {
+        /// The name; without it, read from the terminal without echo (keeps
+        /// it out of the shell history).
+        name: Option<String>,
+        /// Read the name from standard input (one line).
+        #[arg(long, conflicts_with = "name")]
+        stdin: bool,
+        /// The directory of the session files, ~/.ostena by default.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// The data the core holds on a person (right of access): account,
+    /// roles, rights, sessions, recordings with their seal and the events
+    /// of the audit chain that concern them, as one JSON document. For a
+    /// user of the audit role (session of `ostena login`); the export is
+    /// recorded (`user.data_exported`). Exit code 0, or 1 if refused.
+    UserExport {
+        /// Login name of the person.
+        name: String,
+        /// File to create (mode 0600, never overwritten).
+        #[arg(long)]
+        out: PathBuf,
+        /// Only the events recorded from this date (`YYYY-MM-DD`, UTC), for
+        /// a long history.
+        #[arg(long)]
+        since: Option<String>,
+        /// The directory of the session files, ~/.ostena by default.
+        #[arg(long)]
+        dir: Option<PathBuf>,
     },
 }
 
@@ -864,6 +1252,67 @@ enum CaCommand {
     Server {
         #[command(subcommand)]
         command: ServerCommand,
+    },
+    /// The online listener authority (server certificates of the native
+    /// RDP listeners of the agents, ADR-0028).
+    Listener {
+        #[command(subcommand)]
+        command: ListenerCommand,
+    },
+    /// The publisher of the signed `.rdp` files of the portal (ADR-0028).
+    RdpPublisher {
+        #[command(subcommand)]
+        command: RdpPublisherCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RdpPublisherCommand {
+    /// Certify the publisher key of the `.rdp` files with the root (shares
+    /// on standard input): code signing, no name.
+    Sign {
+        /// Directory holding the root copy.
+        #[arg(long)]
+        root: PathBuf,
+        /// Public key file from `ostena ca key new`.
+        #[arg(long)]
+        public_key: PathBuf,
+        /// Common name of the publisher, shown by the clients.
+        #[arg(long)]
+        name: String,
+        /// Validity in days.
+        #[arg(long, default_value_t = 365)]
+        days: u32,
+        /// Certificate to create (PEM).
+        #[arg(long)]
+        out: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ListenerCommand {
+    /// Certify the listener authority key with the root (shares on
+    /// standard input).
+    Sign {
+        /// Directory holding the root copy.
+        #[arg(long)]
+        root: PathBuf,
+        /// Public key file from `ostena ca key new`.
+        #[arg(long)]
+        public_key: PathBuf,
+        /// Common name of the listener authority.
+        #[arg(long)]
+        name: String,
+        /// DNS domains under which the listener names must be (name
+        /// constraints); none: any DNS name.
+        #[arg(long = "permit-dns")]
+        permitted: Vec<String>,
+        /// Validity in days.
+        #[arg(long, default_value_t = 365)]
+        days: u32,
+        /// Certificate to create (PEM).
+        #[arg(long)]
+        out: PathBuf,
     },
 }
 
@@ -1335,6 +1784,27 @@ fn run_ca(command: CaCommand) -> ExitCode {
                     out,
                 },
         } => ca::server_sign(&root, &public_key, &names, days, &out),
+        CaCommand::Listener {
+            command:
+                ListenerCommand::Sign {
+                    root,
+                    public_key,
+                    name,
+                    permitted,
+                    days,
+                    out,
+                },
+        } => ca::listener_sign(&root, &public_key, (&name, &permitted), days, &out),
+        CaCommand::RdpPublisher {
+            command:
+                RdpPublisherCommand::Sign {
+                    root,
+                    public_key,
+                    name,
+                    days,
+                    out,
+                },
+        } => ca::rdp_publisher_sign(&root, &public_key, &name, days, &out),
     }
 }
 
@@ -1358,7 +1828,7 @@ fn run_release(command: ReleaseCommand) -> ExitCode {
 fn run_audit(command: AuditCommand) -> ExitCode {
     match command {
         AuditCommand::Verify {
-            export,
+            exports,
             keys,
             heads,
             transcripts,
@@ -1367,7 +1837,7 @@ fn run_audit(command: AuditCommand) -> ExitCode {
             clock_tolerance_ms,
             head_gap_tolerance_secs,
         } => audit::verify(&audit::VerifyArgs {
-            export: &export,
+            exports: &exports,
             keys: &keys,
             heads: &heads,
             transcripts: transcripts.as_deref(),
@@ -1376,6 +1846,34 @@ fn run_audit(command: AuditCommand) -> ExitCode {
             clock_tolerance_ms,
             head_gap_tolerance_secs,
         }),
+        AuditCommand::VerifySiem {
+            received,
+            format,
+            export,
+            keys,
+            pseudonym_key,
+            json,
+            clock_tolerance_ms,
+            head_gap_tolerance_secs,
+        } => audit_siem::verify_siem(&audit_siem::VerifySiemArgs {
+            received: &received,
+            format,
+            export: &export,
+            keys: &keys,
+            pseudonym_key: pseudonym_key.as_deref(),
+            json,
+            clock_tolerance_ms,
+            head_gap_tolerance_secs,
+        }),
+        AuditCommand::Hmac { name, stdin, dir } => {
+            login::name_hmac(dir.as_deref(), name.as_deref(), stdin)
+        }
+        AuditCommand::UserExport {
+            name,
+            out,
+            since,
+            dir,
+        } => login::user_export(dir.as_deref(), &name, &out, since.as_deref()),
     }
 }
 
@@ -1406,7 +1904,19 @@ fn run_core(command: CoreCommand) -> ExitCode {
                 config,
                 out,
                 from_head,
-            } => core::audit_export(&config, &out, from_head),
+                epoch,
+            } => core::audit_export(&config, &out, from_head, epoch),
+            CoreAuditCommand::Epoch {
+                command: CoreEpochCommand::List { config },
+            } => core_epochs::list(&config),
+            CoreAuditCommand::Epoch {
+                command:
+                    CoreEpochCommand::Retire {
+                        config,
+                        epoch,
+                        export,
+                    },
+            } => core_epochs::retire(&config, epoch, &export),
             CoreAuditCommand::Head { config } => core::audit_head(&config),
             CoreAuditCommand::Verify {
                 config,
@@ -1440,9 +1950,100 @@ fn run_rule(command: CoreRuleCommand) -> ExitCode {
             days: rule.days,
             max_session_mins: rule.max_session_mins,
             allow: &rule.allow,
+            schedule: rule.schedule.as_deref(),
         }),
         CoreRuleCommand::List { config } => inv::rule_list(&config),
         CoreRuleCommand::Revoke { config, rule } => inv::rule_revoke(&config, &rule),
+    }
+}
+
+/// `ostena core resource`.
+#[cfg(target_os = "linux")]
+fn run_resource(command: CoreResourceCommand) -> ExitCode {
+    use core_inventory as inv;
+    use ostena_common::api::portal::{RdpMode, ResourceRdp, ResourceWeb, WebAuth, WebMode};
+    match command {
+        CoreResourceCommand::Add {
+            config,
+            name,
+            host,
+            port,
+            group,
+            host_key,
+            rdp_port,
+            rdp_name,
+            rdp_certificate_sha256,
+            rdp_mode,
+            web,
+            vnc,
+        } => {
+            let Some(auth) = WebAuth::stored(&web.auth, &web.auth_param) else {
+                return core::fail(
+                    "--web-auth : none, basic, header (nom, préfixe) ou form \
+                     (chemin, champ utilisateur, champ mot de passe), \
+                     paramètres par --web-auth-param",
+                );
+            };
+            inv::resource_add(
+                &config,
+                &inv::NewResourceArgs {
+                    name,
+                    host,
+                    port,
+                    group,
+                    host_key,
+                    rdp: rdp_port.map(|port| ResourceRdp {
+                        port,
+                        target_name: rdp_name,
+                        certificate_sha256: rdp_certificate_sha256,
+                        mode: RdpMode::parse(&rdp_mode).unwrap_or(RdpMode::RestrictedAdmin),
+                    }),
+                    rdp_mode,
+                    web: (!web.origin.is_empty()).then(|| ResourceWeb {
+                        origins: web.origin.clone(),
+                        spki_sha256: web.spki_sha256.clone(),
+                        mode: WebMode::parse(&web.mode).unwrap_or(WebMode::Proxy),
+                        tls12: web.tls12,
+                        paths: web.path.clone(),
+                        auth,
+                    }),
+                    web_mode: web.mode,
+                    vnc: vnc.port.map(|port| inv::VncArgs {
+                        port,
+                        security: vnc.security.clone(),
+                        target_name: vnc.name.clone(),
+                        certificate_sha256: vnc.certificate_sha256.clone(),
+                        legacy: vnc.legacy.clone(),
+                        credentials: vnc.credentials.clone(),
+                    }),
+                },
+            )
+        }
+        CoreResourceCommand::List { config } => inv::resource_list(&config),
+        CoreResourceCommand::TimeZone { config, name, zone } => {
+            inv::resource_time_zone(&config, &name, zone.as_deref())
+        }
+        CoreResourceCommand::DisplayName {
+            config,
+            name,
+            display_name,
+        } => inv::resource_display_name(&config, &name, display_name.as_deref()),
+    }
+}
+
+/// `ostena core schedule`.
+#[cfg(target_os = "linux")]
+fn run_schedule(command: CoreScheduleCommand) -> ExitCode {
+    use core_inventory as inv;
+    match command {
+        CoreScheduleCommand::Create {
+            config,
+            name,
+            zone,
+            target_zone,
+            slots,
+        } => inv::schedule_create(&config, &name, &zone, target_zone, &slots),
+        CoreScheduleCommand::List { config } => inv::schedule_list(&config),
     }
 }
 
@@ -1471,7 +2072,6 @@ fn run_account_group(command: CoreAccountGroupCommand) -> ExitCode {
 #[cfg(target_os = "linux")]
 fn run_core_inventory(command: CoreCommand) -> ExitCode {
     use core_inventory as inv;
-    use ostena_common::api::portal::{RdpMode, ResourceRdp};
     match command {
         CoreCommand::Group { command } => match command {
             CoreGroupCommand::Add {
@@ -1491,37 +2091,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
             CoreGroupCommand::List { config } => inv::group_list(&config),
         },
         CoreCommand::User { command } => run_core_user(command),
-        CoreCommand::Resource { command } => match command {
-            CoreResourceCommand::Add {
-                config,
-                name,
-                host,
-                port,
-                group,
-                host_key,
-                rdp_port,
-                rdp_name,
-                rdp_certificate_sha256,
-                rdp_mode,
-            } => inv::resource_add(
-                &config,
-                &inv::NewResourceArgs {
-                    name,
-                    host,
-                    port,
-                    group,
-                    host_key,
-                    rdp: rdp_port.map(|port| ResourceRdp {
-                        port,
-                        target_name: rdp_name,
-                        certificate_sha256: rdp_certificate_sha256,
-                        mode: RdpMode::parse(&rdp_mode).unwrap_or(RdpMode::RestrictedAdmin),
-                    }),
-                    rdp_mode,
-                },
-            ),
-            CoreResourceCommand::List { config } => inv::resource_list(&config),
-        },
+        CoreCommand::Resource { command } => run_resource(command),
         CoreCommand::Account {
             command:
                 CoreAccountCommand::Add {
@@ -1545,6 +2115,10 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         },
         CoreCommand::Rule { command } => run_rule(command),
         CoreCommand::AccountGroup { command } => run_account_group(command),
+        CoreCommand::Schedule { command } => run_schedule(command),
+        CoreCommand::AccessRequest {
+            command: CoreAccessRequestCommand::List { config, pending },
+        } => core_inventory::access_request_list(&config, pending),
         CoreCommand::Login {
             command:
                 CoreLoginCommand::Revoke {
@@ -1553,6 +2127,21 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
                     reason,
                 },
         } => inv::login_revoke(&config, &session, &reason),
+        CoreCommand::Retention {
+            command: CoreRetentionCommand::Hold { command },
+        } => match command {
+            CoreHoldCommand::Add {
+                config,
+                session,
+                reason,
+            } => inv::hold_add(&config, &session, &reason),
+            CoreHoldCommand::Remove {
+                config,
+                session,
+                reason,
+            } => inv::hold_remove(&config, &session, &reason),
+            CoreHoldCommand::List { config } => inv::hold_list(&config),
+        },
         CoreCommand::Access {
             command:
                 CoreAccessCommand::Check {
@@ -1583,6 +2172,11 @@ fn run_core_user(command: CoreUserCommand) -> ExitCode {
         } => inv::user_add(&config, &name, &display_name),
         CoreUserCommand::List { config } => inv::user_list(&config),
         CoreUserCommand::Disable { config, name } => inv::user_disable(&config, &name),
+        CoreUserCommand::Erase {
+            config,
+            name,
+            reason,
+        } => inv::user_erase(&config, &name, &reason),
         CoreUserCommand::SetPassword {
             config,
             name,
@@ -1664,5 +2258,49 @@ mod tests {
         assert_eq!(usage_exit_code(&error, &[]), 2);
         let help = Cli::command().error(clap::error::ErrorKind::DisplayHelp, "x");
         assert_eq!(usage_exit_code(&help, &["core", "audit"]), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_core_config_of_the_package_comes_first() {
+        let dir = std::env::temp_dir().join(format!("ostena-core-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let packaged = dir.join("core.toml");
+        let legacy = dir.join("ostena.toml");
+        assert_eq!(super::core_config_in(&packaged, &legacy), legacy);
+        std::fs::write(&packaged, "").unwrap();
+        assert_eq!(super::core_config_in(&packaged, &legacy), packaged);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_vnc_resource_needs_no_host_key_and_vnc_options_need_the_port() {
+        use clap::Parser;
+        let add = |extra: &[&str]| {
+            let mut args = vec![
+                "ostena", "core", "resource", "add", "kvm", "--host", "10.0.0.4", "--group", "lab",
+            ];
+            args.extend_from_slice(extra);
+            Cli::try_parse_from(args)
+        };
+        assert!(add(&["--vnc-port", "5900"]).is_ok());
+        assert!(
+            add(&[
+                "--vnc-port",
+                "5900",
+                "--vnc-security",
+                "legacy",
+                "--vnc-legacy",
+                "ard",
+                "--vnc-legacy",
+                "plain",
+                "--vnc-credentials",
+                "account",
+            ])
+            .is_ok()
+        );
+        assert!(add(&[]).is_err());
+        assert!(add(&["--host-key", "k.pub", "--vnc-name", "kvm.example"]).is_err());
     }
 }

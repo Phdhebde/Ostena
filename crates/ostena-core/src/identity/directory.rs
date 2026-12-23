@@ -114,6 +114,11 @@ pub enum Skip {
     LoginName,
 }
 
+/// The account is disabled in the directory.
+pub(super) const DISABLED: &str = "compte désactivé dans l'annuaire";
+/// The account is past its end in the directory.
+pub(super) const EXPIRED: &str = "compte expiré dans l'annuaire";
+
 /// A user as the directory sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirUser {
@@ -616,9 +621,9 @@ impl DirectorySource {
                     .and_then(filetime)
                     .is_some_and(|t| t <= now);
                 let disabled = if uac & 0x2 != 0 {
-                    Some("compte désactivé dans l'annuaire")
+                    Some(DISABLED)
                 } else if expired {
-                    Some("compte expiré dans l'annuaire")
+                    Some(EXPIRED)
                 } else {
                     None
                 };
@@ -634,7 +639,7 @@ impl DirectorySource {
                 entry
                     .first("nsAccountLock")
                     .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-                    .then_some("compte désactivé dans l'annuaire"),
+                    .then_some(DISABLED),
                 entry.first("krbLastPwdChange").and_then(generalized_time),
             ),
         };

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id::text AS \"id!\"\n               FROM access_session s\n               JOIN access_grant g ON g.jti = s.jti\n               LEFT JOIN session_transcript t ON t.session_id = s.id\n               WHERE COALESCE(s.closed_at, s.opened_at + g.max_session_secs) < $1\n                 AND NOT EXISTS (SELECT 1 FROM retention_hold h WHERE h.session_id = s.id)\n                 AND (t.session_id IS NULL OR t.removed_at IS NOT NULL)\n               ORDER BY s.opened_at, s.id\n               LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "7a761dd31f9dc7a7a86b1542890f17c9a6b3ecca5dd749e4e02433412c60859a"
+}

@@ -23,8 +23,18 @@ pub const LOGIN_PATH: &str = "/v1/login";
 pub const LOGOUT_PATH: &str = "/v1/logout";
 /// Path of the list of the user's SSH accesses (`ostena config ssh`).
 pub const SSH_HOSTS_PATH: &str = "/v1/ssh-hosts";
-/// Largest body, in either direction.
+/// Path of the keyed hash of a login name (`ostena audit hmac`, audit role).
+pub const NAME_HMAC_PATH: &str = "/v1/audit/name-hmac";
+/// Path of the export of the data of a person (`ostena audit user-export`,
+/// audit role).
+pub const USER_EXPORT_PATH: &str = "/v1/audit/user-export";
+/// Largest body, in either direction, but the answer of a
+/// [`UserExportRequest`].
 pub const MAX_BODY: usize = 16 * 1024;
+/// Largest answer of a [`UserExportRequest`]: the document is built in
+/// memory by the core, which refuses a larger one (`AUTH-E011`); a range
+/// (`since`) makes it smaller.
+pub const MAX_USER_EXPORT: usize = 32 * 1024 * 1024;
 /// Longest user name, in bytes: a name of 64 bytes and a domain suffix
 /// (ADR-0021).
 pub const MAX_USERNAME: usize = 320;
@@ -514,6 +524,216 @@ impl SshHostsResponse {
     }
 }
 
+/// Client → core: `POST /v1/audit/name-hmac`, the keyed hash of a login
+/// name as `login.refused` writes it for a name that matches no account
+/// (ADR-0016, amendment of 2026-12-07). Reserved to the audit role. The
+/// fields of a [`LogoutRequest`] and the name, signed by the session key
+/// under another domain ([`name_hmac_message`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameHmacRequest {
+    /// [`PROTOCOL`].
+    pub protocol: u16,
+    /// The login session of the auditor.
+    pub login_session: String,
+    /// The certificate of that session (OpenSSH line).
+    pub certificate: String,
+    /// When the request was signed, Unix seconds (within
+    /// ±[`LOGOUT_SKEW_SECS`]).
+    pub issued_at: u64,
+    /// The login name to hash, in lower case as clients send it
+    /// ([`is_username`]).
+    pub name: String,
+    /// ECDSA P-256 / SHA-256 signature `r ‖ s` (64 bytes, base64url) of
+    /// [`name_hmac_message`].
+    pub signature: String,
+}
+
+/// Domain separation of the signature of a [`NameHmacRequest`].
+const NAME_HMAC_DOMAIN: &[u8] = b"ostena-audit-name-hmac-v1\0";
+
+/// The bytes signed by a [`NameHmacRequest`]: the domain, the session, the
+/// time and the name (last, its length known from the request).
+pub fn name_hmac_message(login_session: &str, issued_at: u64, name: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(NAME_HMAC_DOMAIN.len() + 36 + 8 + name.len());
+    out.extend_from_slice(NAME_HMAC_DOMAIN);
+    out.extend_from_slice(login_session.as_bytes());
+    out.extend_from_slice(&issued_at.to_be_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out
+}
+
+impl NameHmacRequest {
+    /// The fields shared with a signed [`LogoutRequest`], to check the
+    /// session and the signature the same way.
+    pub fn signed_part(&self) -> LogoutRequest {
+        LogoutRequest {
+            protocol: self.protocol,
+            login_session: self.login_session.clone(),
+            certificate: self.certificate.clone(),
+            issued_at: self.issued_at,
+            signature: self.signature.clone(),
+        }
+    }
+
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let request: Self = parse_json(body)?;
+        // The session, certificate and signature as for a logout.
+        LogoutRequest::parse(
+            &serde_json::to_vec(&request.signed_part())
+                .map_err(|e| WireError::Json(e.to_string()))?,
+        )?;
+        if !is_username(&request.name) {
+            return Err(WireError::Field(
+                "name",
+                "identifiant en minuscules attendu (le seul qu'un refus puisse consigner)",
+            ));
+        }
+        Ok(request)
+    }
+}
+
+/// Core → client: the keyed hash of the name of a [`NameHmacRequest`], as
+/// `login.refused` would write it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameHmacResponse {
+    /// [`PROTOCOL`].
+    pub protocol: u16,
+    /// The tag, 64 lower-case hexadecimal digits (field `name_hmac`).
+    pub name_hmac: String,
+    /// The key identifier, 16 lower-case hexadecimal digits (field `kid`).
+    pub kid: String,
+    /// The length of the name, in bytes (field `length`).
+    pub length: u64,
+}
+
+fn is_lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl NameHmacResponse {
+    /// Parses and checks a response body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let response: Self = parse_json(body)?;
+        check_protocol(response.protocol)?;
+        if !is_lower_hex(&response.name_hmac, 64) {
+            return Err(WireError::Field("name_hmac", "64 chiffres hexadécimaux"));
+        }
+        if !is_lower_hex(&response.kid, 16) {
+            return Err(WireError::Field("kid", "16 chiffres hexadécimaux"));
+        }
+        if response.length == 0 || response.length > MAX_USERNAME as u64 {
+            return Err(WireError::Field("length", "longueur d'un identifiant"));
+        }
+        Ok(response)
+    }
+}
+
+/// Client → core: `POST /v1/audit/user-export`, the data the core holds
+/// on a person (right of access, GDPR art. 15). Reserved to the audit
+/// role. The fields of a [`LogoutRequest`], the name of the person and the
+/// start of the range of events, signed by the session key under their own
+/// domain ([`user_export_message`]). The answer is the document itself
+/// (JSON, at most [`MAX_USER_EXPORT`] bytes).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserExportRequest {
+    /// [`PROTOCOL`].
+    pub protocol: u16,
+    /// The login session of the auditor.
+    pub login_session: String,
+    /// The certificate of that session (OpenSSH line).
+    pub certificate: String,
+    /// When the request was signed, Unix seconds (within
+    /// ±[`LOGOUT_SKEW_SECS`]).
+    pub issued_at: u64,
+    /// The login name of the person ([`is_username`]).
+    pub name: String,
+    /// Only the events of the audit chain recorded from this time, Unix
+    /// seconds; every event still in the database without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    /// ECDSA P-256 / SHA-256 signature `r ‖ s` (64 bytes, base64url) of
+    /// [`user_export_message`].
+    pub signature: String,
+}
+
+/// Domain separation of the signature of a [`UserExportRequest`].
+const USER_EXPORT_DOMAIN: &[u8] = b"ostena-audit-user-export-v1\0";
+
+/// The bytes signed by a [`UserExportRequest`]: the domain, the session,
+/// the time, the range (a marker byte, then its start) and the name (last,
+/// its length known from the request).
+pub fn user_export_message(
+    login_session: &str,
+    issued_at: u64,
+    since: Option<u64>,
+    name: &str,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(USER_EXPORT_DOMAIN.len() + 36 + 17 + name.len());
+    out.extend_from_slice(USER_EXPORT_DOMAIN);
+    out.extend_from_slice(login_session.as_bytes());
+    out.extend_from_slice(&issued_at.to_be_bytes());
+    match since {
+        Some(t) => {
+            out.push(1);
+            out.extend_from_slice(&t.to_be_bytes());
+        }
+        None => out.push(0),
+    }
+    out.extend_from_slice(name.as_bytes());
+    out
+}
+
+impl UserExportRequest {
+    /// The fields shared with a signed [`LogoutRequest`], to check the
+    /// session and the signature the same way.
+    pub fn signed_part(&self) -> LogoutRequest {
+        LogoutRequest {
+            protocol: self.protocol,
+            login_session: self.login_session.clone(),
+            certificate: self.certificate.clone(),
+            issued_at: self.issued_at,
+            signature: self.signature.clone(),
+        }
+    }
+
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let request: Self = parse_json(body)?;
+        LogoutRequest::parse(
+            &serde_json::to_vec(&request.signed_part())
+                .map_err(|e| WireError::Json(e.to_string()))?,
+        )?;
+        if !is_username(&request.name) {
+            return Err(WireError::Field(
+                "name",
+                "identifiant en minuscules attendu",
+            ));
+        }
+        // Signed as eight bytes; a time beyond `i64` means nothing to the
+        // database.
+        if request.since.is_some_and(|t| t > i64::MAX as u64 / 1000) {
+            return Err(WireError::Field("since", "instant Unix en secondes"));
+        }
+        Ok(request)
+    }
+}
+
 /// Core → client: a refusal, with its stable code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -577,6 +797,24 @@ pub fn fuzz(data: &[u8]) {
         let again = serde_json::to_vec(&r).ok();
         assert_eq!(
             again.and_then(|b| SshHostsResponse::parse(&b).ok()),
+            Some(r)
+        );
+    }
+    if let Ok(r) = NameHmacRequest::parse(data) {
+        let again = serde_json::to_vec(&r).ok();
+        assert_eq!(again.and_then(|b| NameHmacRequest::parse(&b).ok()), Some(r));
+    }
+    if let Ok(r) = NameHmacResponse::parse(data) {
+        let again = serde_json::to_vec(&r).ok();
+        assert_eq!(
+            again.and_then(|b| NameHmacResponse::parse(&b).ok()),
+            Some(r)
+        );
+    }
+    if let Ok(r) = UserExportRequest::parse(data) {
+        let again = serde_json::to_vec(&r).ok();
+        assert_eq!(
+            again.and_then(|b| UserExportRequest::parse(&b).ok()),
             Some(r)
         );
     }

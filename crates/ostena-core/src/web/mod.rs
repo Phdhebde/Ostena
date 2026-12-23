@@ -26,6 +26,7 @@
 //! share the attempt limiter of `ostena login` (same counter per source);
 //! the lockout is the account's, in the database.
 
+pub mod apps;
 pub mod gateway;
 pub mod pg;
 pub mod portal;
@@ -52,8 +53,8 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceLookupRequest};
 use ostena_common::api::web::{
-    AccessRequest, ErrorBody, LogoutRedirect, NegotiateRequest, ReauthenticateRequest,
-    RevokeRequest, SessionRequest, WireError,
+    AccessGrant, AccessProtocol, AccessRequest, ErrorBody, LogoutRedirect, NegotiateRequest,
+    ReauthenticateRequest, RevokeRequest, SessionRequest, WireError,
 };
 use ostena_common::config::CoreWebConfig;
 use ostena_crypto::tls::ServerConfig;
@@ -137,11 +138,15 @@ pub enum WebCode {
     /// A recording that the portal does not serve: larger than its limit,
     /// or no longer the file that was sealed (ADR-0023).
     Recording,
+    /// The replay of another user's session needs a reason (plan M3, R8).
+    ReplayReason,
+    /// Too many windows of recordings are being read or sent (PT-M3-03).
+    ReplayBusy,
 }
 
 impl WebCode {
     /// Every code.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::NoSession,
         Self::Origin,
         Self::CrossSite,
@@ -154,6 +159,8 @@ impl WebCode {
         Self::Negotiate,
         Self::SourceReauthenticate,
         Self::Recording,
+        Self::ReplayReason,
+        Self::ReplayBusy,
     ];
 
     /// The code, e.g. `WEB-E001`.
@@ -171,6 +178,8 @@ impl WebCode {
             Self::Negotiate => "WEB-E010",
             Self::SourceReauthenticate => "WEB-E011",
             Self::Recording => "WEB-E012",
+            Self::ReplayReason => "WEB-E013",
+            Self::ReplayBusy => "WEB-E014",
         }
     }
 
@@ -184,8 +193,8 @@ impl WebCode {
                 StatusCode::FORBIDDEN
             }
             Self::NotFound => StatusCode::NOT_FOUND,
-            Self::Body => StatusCode::BAD_REQUEST,
-            Self::NoPortal => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Body | Self::ReplayReason => StatusCode::BAD_REQUEST,
+            Self::NoPortal | Self::ReplayBusy => StatusCode::SERVICE_UNAVAILABLE,
             Self::Recording => StatusCode::UNPROCESSABLE_ENTITY,
         }
     }
@@ -205,7 +214,11 @@ impl WebCode {
             Self::SourceReauthenticate => {
                 "session d'une source d'identité : reconnexion par la source exigée pour cette action"
             }
-            Self::Recording => "enregistrement trop grand pour le portail, ou altéré",
+            Self::Recording => "enregistrement trop grand pour être servi entier, ou altéré",
+            Self::ReplayReason => {
+                "motif obligatoire (10 à 256 caractères) pour rejouer la session d'un autre utilisateur"
+            }
+            Self::ReplayBusy => "trop de lectures d'enregistrements en cours, à réessayer",
         }
     }
 }
@@ -234,7 +247,7 @@ impl WebError {
         self.code
     }
 
-    fn body(error: &WireError) -> Self {
+    pub(crate) fn body(error: &WireError) -> Self {
         let status = if *error == WireError::TooLarge {
             StatusCode::PAYLOAD_TOO_LARGE
         } else {
@@ -310,6 +323,12 @@ pub struct WebSettings {
     pub sweep_interval: Duration,
     /// The files of the portal: the ones embedded in the binary.
     pub portal: &'static portal::Portal,
+    /// The public side of the web applications (`core.web.apps_domain`),
+    /// if any (ADR-0030).
+    pub apps: Option<crate::access::AppsSite>,
+    /// The body of `GET /api/v1/notice`: the information notice of
+    /// `[core.notice]`, serialised once.
+    pub notice: Bytes,
 }
 
 impl WebSettings {
@@ -322,6 +341,7 @@ impl WebSettings {
             bind_source: config.bind_source,
             max_connections: usize::try_from(config.max_connections).unwrap_or(256),
             connections_per_source: usize::try_from(config.connections_per_source).unwrap_or(16),
+            apps: crate::access::AppsSite::of(config),
             ..Self::new(config.origin.clone())
         }
     }
@@ -341,8 +361,23 @@ impl WebSettings {
             gateway_stall: gateway::STALL,
             sweep_interval: Duration::from_secs(30),
             portal: &portal::EMBEDDED,
+            apps: None,
+            notice: notice_body(&ostena_common::config::Notice::template()),
         }
     }
+
+    /// These settings with `notice` on the login page.
+    #[must_use]
+    pub fn with_notice(mut self, notice: &ostena_common::config::Notice) -> Self {
+        self.notice = notice_body(notice);
+        self
+    }
+}
+
+fn notice_body(notice: &ostena_common::config::Notice) -> Bytes {
+    Bytes::from(
+        serde_json::to_vec(&ostena_common::api::web::NoticeBody::of(notice)).unwrap_or_default(),
+    )
 }
 
 /// Most request headers.
@@ -361,6 +396,8 @@ struct Shared<B> {
     tls_logs: LogBudget,
     csrf_logs: LogBudget,
     csp_logs: LogBudget,
+    /// The web application sessions open (ADR-0030).
+    apps: Arc<apps::AppSessions>,
 }
 
 /// The bound web listener. Dropping it does not stop it: call
@@ -399,6 +436,7 @@ impl WebListener {
             tls_logs: LogBudget::default(),
             csrf_logs: LogBudget::default(),
             csp_logs: LogBudget::default(),
+            apps: Arc::default(),
         });
         let sweeper = tokio::spawn(sweep(shared.clone()));
         let task = tokio::spawn(accept(listener, TlsAcceptor::from(tls), shared));
@@ -507,10 +545,16 @@ async fn serve<B: WebBackend>(
     };
     let upgrades = Upgrades::default();
     let relays = upgrades.clone();
+    // The server name decides, with `Host`, between the portal and the
+    // public hosts of the web applications (ADR-0030).
+    let sni: Option<Arc<str>> = stream.get_ref().1.server_name().map(Arc::from);
     let service = hyper::service::service_fn(move |request| {
         let shared = shared.clone();
         let upgrades = upgrades.clone();
-        async move { Ok::<_, Infallible>(respond(request, peer, &shared, &upgrades).await) }
+        let sni = sni.clone();
+        async move {
+            Ok::<_, Infallible>(dispatch(request, peer, sni.as_deref(), &shared, &upgrades).await)
+        }
     });
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
@@ -572,6 +616,67 @@ fn secure(response: &mut Response<Full<Bytes>>) {
     if !headers.contains_key(CACHE_CONTROL) {
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
+}
+
+/// The portal and its API, or a public host of a web application.
+async fn dispatch<B: WebBackend>(
+    request: Request<Incoming>,
+    peer: SocketAddr,
+    sni: Option<&str>,
+    shared: &Arc<Shared<B>>,
+    upgrades: &Upgrades,
+) -> Response<apps::AppBody> {
+    match apps::destination(request.headers(), sni, shared.settings.apps.as_ref()) {
+        apps::Destination::Portal => respond(request, peer, shared, upgrades)
+            .await
+            .map(|body| body.map_err(|never| match never {}).boxed_unsync()),
+        apps::Destination::Misdirected => apps::refusal(apps::AppCode::Misdirected),
+        apps::Destination::App(label, index) => {
+            serve_app(request, peer, &label, index, shared, upgrades)
+                .await
+                .unwrap_or_else(apps::refusal)
+        }
+    }
+}
+
+/// A request to host `index` of the web application session `label`: its
+/// launch, or a request relayed to the agent with the cookie of the host.
+async fn serve_app<B: WebBackend>(
+    request: Request<Incoming>,
+    peer: SocketAddr,
+    label: &str,
+    index: usize,
+    shared: &Arc<Shared<B>>,
+    upgrades: &Upgrades,
+) -> Result<Response<apps::AppBody>, apps::AppCode> {
+    let site = shared
+        .settings
+        .apps
+        .as_ref()
+        .ok_or(apps::AppCode::Misdirected)?;
+    let bind = shared.settings.bind_source;
+    let path = request.uri().path();
+    let launching = apps::is_launch(request.method(), path);
+    let Some(app) = shared.apps.find(label).filter(|a| index < a.hosts) else {
+        return Err(if launching {
+            apps::AppCode::Launch
+        } else {
+            apps::AppCode::NoSession
+        });
+    };
+    if launching {
+        let (response, launched) =
+            apps::launch(&app, index, site, request.uri().query(), peer.ip(), bind)?;
+        shared.backend.web_app_launched(&app, &launched.host, peer);
+        return Ok(response);
+    }
+    if path.starts_with(apps::RESERVED_PREFIX) {
+        return Err(apps::AppCode::Reserved);
+    }
+    if !apps::admitted(&app, index, request.headers(), peer.ip(), bind) {
+        return Err(apps::AppCode::NoSession);
+    }
+    apps::relay(&app, request, upgrades).await
 }
 
 async fn respond<B: WebBackend>(
@@ -896,7 +1001,10 @@ async fn open_gateway<B: WebBackend>(
         return Err(WebCode::SecondFactor.into());
     }
     let (accept, grant) = check_upgrade(&request)?;
-    let stream = shared.backend.open_gateway(&session, &grant, peer).await?;
+    let stream = shared
+        .backend
+        .open_gateway(&session, &grant, peer, false)
+        .await?;
     let on_upgrade = hyper::upgrade::on(&mut request);
     let backend = shared.backend.clone();
     let stall = shared.settings.gateway_stall;
@@ -1090,6 +1198,13 @@ async fn run<B: WebBackend>(
             Ok(response)
         }
         Handler::Providers => Ok(json(StatusCode::OK, &c.shared.backend.sso_providers())),
+        Handler::Notice => {
+            let mut response = Response::new(Full::new(c.shared.settings.notice.clone()));
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            Ok(response)
+        }
         Handler::OidcStart => sso::start(&c, false).await,
         Handler::SamlStart => sso::start(&c, true).await,
         Handler::SamlAcs => Ok(sso::saml_acs(&c, body).await),
@@ -1110,15 +1225,7 @@ async fn run<B: WebBackend>(
         }
         // Answered by `open_gateway` before the body is read.
         Handler::Gateway => Err(WebCode::NotFound.into()),
-        Handler::Access => {
-            let request = AccessRequest::parse(body).map_err(|e| WebError::body(&e))?;
-            let grant = c
-                .shared
-                .backend
-                .grant_access(c.session()?, request, c.peer)
-                .await?;
-            Ok(json(StatusCode::OK, &grant))
-        }
+        Handler::Access => access(&c, body).await,
         Handler::DeviceLookup => device(&c, body, false).await,
         Handler::DeviceDecision => device(&c, body, true).await,
         Handler::Catalog
@@ -1127,11 +1234,161 @@ async fn run<B: WebBackend>(
         | Handler::AdminAddResource
         | Handler::AdminAddAccount
         | Handler::AdminAddAccountGroup
+        | Handler::AdminDisplayName
         | Handler::AdminAddMember
         | Handler::AdminRemoveMember => portal_view(route.handler, &c, body).await,
         Handler::Recording => recording(&c).await,
+        Handler::AuditSessions => audit_sessions(&c).await,
         Handler::RevokeLoginSession => revoke_login_session(&c, body).await,
+        Handler::AccessRequests
+        | Handler::CreateAccessRequest
+        | Handler::CancelAccessRequest
+        | Handler::Approvals
+        | Handler::Approve
+        | Handler::Deny
+        | Handler::AdminSchedules
+        | Handler::AdminAddSchedule => approval_view(route.handler, &c, body).await,
     }
+}
+
+/// The access requests, their decisions and the access windows
+/// (ADR-0031): `201` with the identifier of what was created, `204` for a
+/// decision or a withdrawal.
+async fn approval_view<B: WebBackend>(
+    handler: Handler,
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    use ostena_common::api::approval::{NewAccessRequest, RequestDecision, ScheduleItem};
+    let bad = |e: WireError| WebError::body(&e);
+    let backend = &c.shared.backend;
+    let session = c.session()?;
+    let id = || c.params.id.ok_or_else(|| WebError::from(WebCode::NotFound));
+    match handler {
+        Handler::AccessRequests => Ok(json(
+            StatusCode::OK,
+            &backend.access_requests(session).await?,
+        )),
+        Handler::CreateAccessRequest => {
+            let request = NewAccessRequest::parse(body).map_err(bad)?;
+            let created = backend.create_access_request(session, request).await?;
+            Ok(json(StatusCode::CREATED, &created))
+        }
+        Handler::CancelAccessRequest => {
+            backend.cancel_access_request(session, id()?).await?;
+            Ok(empty(StatusCode::NO_CONTENT))
+        }
+        Handler::Approvals => Ok(json(StatusCode::OK, &backend.approvals(session).await?)),
+        Handler::Approve | Handler::Deny => {
+            let decision = RequestDecision::parse(body).map_err(bad)?;
+            backend
+                .decide_access_request(session, id()?, handler == Handler::Approve, decision)
+                .await?;
+            Ok(empty(StatusCode::NO_CONTENT))
+        }
+        Handler::AdminSchedules => Ok(json(StatusCode::OK, &backend.schedules().await?)),
+        _ => {
+            let schedule = ScheduleItem::parse(body).map_err(bad)?;
+            let created = backend.add_schedule(session, schedule).await?;
+            Ok(json(StatusCode::CREATED, &created))
+        }
+    }
+}
+
+/// Opens the web application session of `grant` (ADR-0030): the core
+/// presents the grant itself on the lifeline stream, registers the session
+/// and returns its launch URL; a task watches it until it ends.
+/// `POST /api/v1/access`: the grant of an access; for a web application,
+/// with its launch URL (ADR-0030).
+async fn access<B: WebBackend>(
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let request = AccessRequest::parse(body).map_err(|e| WebError::body(&e))?;
+    let web = request.protocol == AccessProtocol::Web;
+    if web && c.shared.settings.apps.is_none() {
+        return Err(WebError::refused(
+            StatusCode::SERVICE_UNAVAILABLE,
+            crate::access::NO_APPS_DOMAIN,
+            crate::access::label(crate::access::NO_APPS_DOMAIN),
+        ));
+    }
+    let mut grant = c
+        .shared
+        .backend
+        .grant_access(c.session()?, request, c.peer)
+        .await?;
+    if web {
+        grant.launch = Some(open_app(c, &grant).await?);
+    }
+    Ok(json(StatusCode::OK, &grant))
+}
+
+async fn open_app<B: WebBackend>(
+    c: &Context<'_, B>,
+    grant: &AccessGrant,
+) -> Result<String, WebError> {
+    let session = c.session()?.clone();
+    let no_site = || {
+        WebError::refused(
+            StatusCode::SERVICE_UNAVAILABLE,
+            crate::access::NO_APPS_DOMAIN,
+            crate::access::label(crate::access::NO_APPS_DOMAIN),
+        )
+    };
+    let site = c.shared.settings.apps.as_ref().ok_or_else(no_site)?;
+    let stream = c
+        .shared
+        .backend
+        .open_gateway(&session, &grant.grant, c.peer, true)
+        .await?;
+    let backend = c.shared.backend.clone();
+    let peer = c.peer;
+    let opened = (stream.session, stream.jti);
+    let registered = stream.site.clone().and_then(|(label, hosts, entry)| {
+        c.shared.apps.open(
+            apps::NewApp {
+                label,
+                hosts,
+                entry: apps::entry_path(entry.as_deref()),
+                session: stream.session,
+                jti: stream.jti,
+                agent: stream.agent,
+                user: session.user,
+                login_session: session.login_session,
+                peer: peer.ip(),
+                ends_at: c
+                    .now
+                    .saturating_add(u64::from(grant.max_session_secs))
+                    .min(session.expires_at),
+                tunnel: stream.tunnel.clone(),
+            },
+            site,
+        )
+    });
+    let Some((app, url)) = registered else {
+        let ended = gateway::Relayed {
+            reason: "session d'application web non enregistrée",
+            code: None,
+            from_browser: 0,
+            to_browser: 0,
+        };
+        backend.gateway_closed(&session, peer, opened, &ended).await;
+        return Err(no_site());
+    };
+    let registry = c.shared.apps.clone();
+    tokio::spawn(async move {
+        let reason = apps::watch_until_end(&app, stream.channel, stream.cut).await;
+        registry.close(&app.label);
+        let ended = gateway::Relayed {
+            reason,
+            code: None,
+            from_browser: 0,
+            to_browser: 0,
+        };
+        backend.gateway_closed(&session, peer, opened, &ended).await;
+    });
+    Ok(url)
 }
 
 /// `DELETE /api/v1/login-sessions/{id}` (role `admin`).
@@ -1184,7 +1441,13 @@ async fn device<B: WebBackend>(
 async fn recording<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<Bytes>>, WebError> {
     let id = c.params.id.ok_or_else(recording_unknown)?;
     let session = c.session()?;
-    let file = c.shared.backend.recording(session, id, c.peer).await?;
+    let query = ostena_common::api::portal::recording_query(c.query.as_deref())
+        .map_err(|e| WebError::body(&e))?;
+    let file = c
+        .shared
+        .backend
+        .recording(session, id, query.reason, query.from, c.peer)
+        .await?;
     // The audit role read the session of another user: a use of the role,
     // recorded if it is cumulated (ADR-0022).
     if file.by_audit && cumulates(&session.roles) {
@@ -1195,11 +1458,36 @@ async fn recording<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<By
             c.peer,
         );
     }
-    let mut response = Response::new(Full::new(Bytes::from(file.bytes)));
+    let mut response = Response::new(Full::new(file.bytes));
     response
         .headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static(file.content_type));
+    if let Some((offset, index)) = file.next
+        && let Ok(next) = HeaderValue::from_str(&format!("{offset}.{index}"))
+    {
+        response.headers_mut().insert(RECORDING_NEXT, next);
+    }
     Ok(response)
+}
+
+/// Header of a window of a recording: where the next one starts, absent
+/// after the last (plan M3, PR 14b).
+const RECORDING_NEXT: HeaderName = HeaderName::from_static("ostena-recording-next");
+
+/// `GET /api/v1/audit/access-sessions?q=…` (role `audit`, plan M3, R8):
+/// the sessions of every user, filtered by user, account or resource (the
+/// router records the use of the role if it is cumulated, ADR-0022).
+async fn audit_sessions<B: WebBackend>(
+    c: &Context<'_, B>,
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let filter = ostena_common::api::portal::catalog_filter(c.query.as_deref())
+        .map_err(|e| WebError::body(&e))?;
+    let list = c
+        .shared
+        .backend
+        .audit_sessions(c.session()?, filter)
+        .await?;
+    Ok(json(StatusCode::OK, &list))
 }
 
 /// `404` `WEB-E005` for a recording unknown, hidden from the user, being
@@ -1252,13 +1540,16 @@ async fn change_inventory<B: WebBackend>(
     body: &[u8],
 ) -> Result<Response<Full<Bytes>>, WebError> {
     use ostena_common::api::portal::{
-        AccountGroupMember, NewAccountGroup, NewResource, parse_account,
+        AccountGroupMember, NewAccountGroup, NewResource, ResourceDisplayName, parse_account,
     };
     use session::InventoryChange;
     let bad = |e: WireError| WebError::body(&e);
     let change = match handler {
         Handler::AdminAddResource => {
-            InventoryChange::Resource(NewResource::parse(body).map_err(bad)?)
+            InventoryChange::Resource(Box::new(NewResource::parse(body).map_err(bad)?))
+        }
+        Handler::AdminDisplayName => {
+            InventoryChange::DisplayName(ResourceDisplayName::parse(body).map_err(bad)?)
         }
         Handler::AdminAddAccount => InventoryChange::Account(parse_account(body).map_err(bad)?),
         Handler::AdminAddAccountGroup => {
@@ -1415,13 +1706,15 @@ mod tests {
             codes,
             [
                 "WEB-E001", "WEB-E002", "WEB-E003", "WEB-E004", "WEB-E005", "WEB-E006", "WEB-E007",
-                "WEB-E008", "WEB-E009", "WEB-E010", "WEB-E011", "WEB-E012"
+                "WEB-E008", "WEB-E009", "WEB-E010", "WEB-E011", "WEB-E012", "WEB-E013", "WEB-E014"
             ]
         );
         let statuses: Vec<_> = WebCode::ALL.iter().map(|c| c.status().as_u16()).collect();
         assert_eq!(
             statuses,
-            [401, 403, 403, 403, 404, 400, 401, 503, 401, 401, 403, 422]
+            [
+                401, 403, 403, 403, 404, 400, 401, 503, 401, 401, 403, 422, 400, 503
+            ]
         );
     }
 

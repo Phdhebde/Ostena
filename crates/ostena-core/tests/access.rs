@@ -202,6 +202,7 @@ impl Fixture {
             GROUP,
             7,
             grant,
+            None,
             now(),
         )
         .await
@@ -346,14 +347,20 @@ fn a_grant_opens_one_session_once() {
             account,
             target_p256_public,
             rdp,
+            login_session,
+            web,
+            vnc,
         } = &opened.params
         else {
             panic!("pas des paramètres de session");
         };
         opened.params.validate().unwrap();
+        assert_eq!(*vnc, None);
+        assert_eq!(*login_session, None);
         assert_eq!(*request_id, 7);
         assert_eq!(session_id, &opened.session.to_string());
         assert_eq!(*rdp, None);
+        assert_eq!(*web, None);
         assert_eq!(*protocol, SessionProtocol::Ssh);
         assert_eq!((host.as_str(), *port), ("10.20.0.5", 22));
         assert_eq!(*max_session_secs, 3600);
@@ -399,6 +406,7 @@ fn a_grant_opens_one_session_once() {
             OTHER_GROUP,
             1,
             &issued.grant,
+            None,
             now(),
         )
         .await
@@ -822,6 +830,7 @@ fn revocations_reach_the_agent_that_consumed_the_grant() {
             GROUP,
             1,
             &issued.grant,
+            None,
             now(),
         )
         .await
@@ -1202,6 +1211,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                     max_session_secs: 1800,
                 },
                 valid_until: Some(now() + 86_400),
+                schedule: None,
             },
         )
         .await
@@ -1242,6 +1252,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 protocols: vec![Protocol::Ssh],
                 effect: RuleEffect::DenyFunctions(Functions::parse(&["transfer"]).unwrap()),
                 valid_until: None,
+                schedule: None,
             },
         )
         .await
@@ -1266,6 +1277,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 protocols: vec![Protocol::Ssh],
                 effect: RuleEffect::Deny,
                 valid_until: None,
+                schedule: None,
             },
         )
         .await
@@ -1322,6 +1334,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 max_session_secs: 600,
             },
             valid_until: None,
+            schedule: None,
         };
         assert!(inventory::create_rule(&f.pool, &endless).await.is_err());
         endless.valid_until = Some(now() + 60);
@@ -1334,6 +1347,161 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
     });
 }
 
+/// `hh:mm` of the UTC minute `minute` of the day, taken modulo one day.
+fn hhmm(minute: i64) -> String {
+    let m = minute.rem_euclid(1_440);
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+/// Access windows (ADR-0031): a rule under a window open now allows, its
+/// session ends with the window; under a closed window it is refused with
+/// POL-E007, audited; the zone of the target moves the window.
+#[test]
+fn access_windows_bound_and_refuse() {
+    use ostena_core::inventory::{NewRule, NewSchedule, RuleEffect, RuleSubject, RuleTarget};
+    use ostena_policy::Protocol;
+    use ostena_policy::schedule::parse_slot;
+
+    block_on(async {
+        let Some(f) = fixture("access_windows_bound_and_refuse").await else {
+            return;
+        };
+        let backup = f.request("srv-lab01", "backup");
+        assert_eq!(f.code(&backup).await, access::NO_RIGHT);
+        let minute = i64::try_from(now() % 86_400 / 60).unwrap();
+        // Open from a minute ago for ten minutes, every day, in UTC (a
+        // range across midnight reads the same).
+        let open = parse_slot(&format!("*/{}-{}", hhmm(minute - 1), hhmm(minute + 10))).unwrap();
+        // Opens in an hour.
+        let later = parse_slot(&format!("*/{}-{}", hhmm(minute + 60), hhmm(minute + 120))).unwrap();
+        for (name, slot, target_zone) in [("now", open, true), ("later", later, false)] {
+            inventory::create_schedule(
+                &f.pool,
+                &NewSchedule {
+                    name,
+                    time_zone: "UTC",
+                    target_zone,
+                    slots: vec![slot],
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let bad_zone = NewSchedule {
+            name: "mars",
+            time_zone: "Mars/Olympus",
+            target_zone: false,
+            slots: vec![open],
+        };
+        assert!(matches!(
+            inventory::create_schedule(&f.pool, &bad_zone).await,
+            Err(ostena_core::CoreError::Invalid(_))
+        ));
+        let rule = |schedule| NewRule {
+            subject: RuleSubject::User("alice"),
+            target: RuleTarget::Account {
+                resource: "srv-lab01",
+                account: "backup",
+            },
+            protocols: vec![Protocol::Ssh],
+            effect: RuleEffect::Allow {
+                functions: Functions::NONE,
+                max_session_secs: 3_600,
+            },
+            valid_until: Some(now() + 86_400),
+            schedule: Some(schedule),
+        };
+
+        // Closed: refused; the reason, for the audit record, names the rule
+        // and the version that decided.
+        let closed = inventory::create_rule(&f.pool, &rule("later"))
+            .await
+            .unwrap();
+        let refusal = f.grant(&backup).await.unwrap_err();
+        assert_eq!(refusal.code, access::OUTSIDE_WINDOW);
+        assert!(refusal.reason.starts_with("POL-E007"), "{}", refusal.reason);
+        assert!(
+            refusal.reason.contains(&closed.to_string()),
+            "{}",
+            refusal.reason
+        );
+        assert!(refusal.pdp_version.is_some());
+        assert_eq!(
+            access::label(refusal.code),
+            "hors de la fenêtre horaire autorisée"
+        );
+
+        // Open: allowed, the session ends with the window (at most ten
+        // minutes), and the record carries the end of the window.
+        let open_rule = inventory::create_rule(&f.pool, &rule("now")).await.unwrap();
+        let issued = f.grant(&backup).await.unwrap();
+        let secs = issued.content.claims.max_session_secs;
+        assert!((1..=600).contains(&secs), "{secs}");
+        let record = last_record(&f.pool, "access.ssh_granted").await;
+        assert_eq!(
+            uuid_field(&record, ostena_audit::field::RULE_ID),
+            Some(open_rule.to_bytes().to_vec())
+        );
+        assert!(
+            record
+                .fields
+                .iter()
+                .any(|x| x.name == ostena_audit::field::WINDOW_UNTIL)
+        );
+
+        // The zone of the target, fourteen hours ahead of UTC, replaces
+        // the zone of the window that follows it: closed there.
+        assert!(
+            inventory::set_resource_time_zone(&f.pool, "srv-lab01", Some("Etc/GMT-14"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !inventory::set_resource_time_zone(&f.pool, "srv-lab01", Some("Etc/GMT-14"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(f.code(&backup).await, access::OUTSIDE_WINDOW);
+        assert!(matches!(
+            inventory::set_resource_time_zone(&f.pool, "srv-lab01", Some("Nowhere/City")).await,
+            Err(ostena_core::CoreError::Invalid(_))
+        ));
+        inventory::set_resource_time_zone(&f.pool, "srv-lab01", None)
+            .await
+            .unwrap();
+        assert!(f.grant(&backup).await.is_ok());
+
+        // A refusal never has a window.
+        let mut deny = rule("now");
+        deny.effect = RuleEffect::Deny;
+        assert!(matches!(
+            inventory::create_rule(&f.pool, &deny).await,
+            Err(ostena_core::CoreError::Invalid(_))
+        ));
+        let mut unknown = rule("nowhere");
+        unknown.valid_until = Some(now() + 60);
+        assert!(matches!(
+            inventory::create_rule(&f.pool, &unknown).await,
+            Err(ostena_core::CoreError::NotFound(_))
+        ));
+
+        let schedules = inventory::list_schedules(&f.pool).await.unwrap();
+        assert_eq!(schedules.len(), 2);
+        assert_eq!(schedules[0].name, "later");
+        assert!(schedules[1].target_zone);
+        let rules = inventory::list_rules(&f.pool).await.unwrap();
+        assert!(rules.iter().any(|r| r.schedule.as_deref() == Some("later")));
+        for (event, count) in [
+            ("access_schedule.created", 2),
+            ("resource.time_zone_set", 2),
+            ("access_rule.created", 2),
+        ] {
+            assert_eq!(audit_count(&f.pool, event).await, count, "{event}");
+        }
+        f.db.drop_database().await;
+    });
+}
+
 /// An RDP access of the portal (ADR-0019): a resource with RDP settings and
 /// no SSH key, an access rule for RDP, a grant with the size of the
 /// desktop, and the session parameters the Windows agent reads; never a
@@ -1341,7 +1509,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
 #[test]
 fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
     use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode, ResourceRdp};
-    use ostena_common::api::web::Desktop;
+    use ostena_common::api::web::{AccessChannel, Desktop};
     use ostena_core::inventory::{
         Admin, NewRule, NewTarget, RdpSettings, RuleEffect, RuleSubject, RuleTarget,
     };
@@ -1370,6 +1538,8 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                 group: "lab",
                 ssh_host_key: None,
                 rdp: Some(&rdp),
+                web: None,
+                vnc: None,
             },
         )
         .await
@@ -1386,6 +1556,8 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                     group: "lab",
                     ssh_host_key: None,
                     rdp: None,
+                    web: None,
+                    vnc: None,
                 },
             )
             .await
@@ -1416,6 +1588,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
             resource: resource.into(),
             protocol,
             desktop,
+            channel: AccessChannel::Web,
             client_address: "192.0.2.7:443".into(),
         };
         let desktop = Some(Desktop {
@@ -1455,6 +1628,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                     max_session_secs: 1800,
                 },
                 valid_until: Some(now() + 86_400),
+                schedule: None,
             },
         )
         .await
@@ -1504,6 +1678,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                 client_address: "192.0.2.7:443",
             },
             &issued.grant,
+            false,
             now(),
         )
         .await
@@ -1541,6 +1716,451 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
         );
         let record = last_record(&f.pool, "access.session_opened").await;
         assert_eq!(text(&record, "protocol"), "rdp");
+        // The browser session param is not sent for the gateway.
+        let CoreMessage::SessionParams { login_session, .. } = &opened.params else {
+            unreachable!()
+        };
+        assert_eq!(login_session, &None);
+
+        // The direct door of the native server (ADR-0028): RDP only, no
+        // desktop; opened without presentation on the gateway, with the
+        // login session for the agent to check the binding.
+        let direct = |protocol, desktop| access::WebRequest {
+            channel: AccessChannel::RdpDirect,
+            ..request("win-lab01", protocol, desktop)
+        };
+        assert!(
+            web_grant(direct(AccessProtocol::Rdp, desktop))
+                .await
+                .is_err()
+        );
+        assert!(web_grant(direct(AccessProtocol::Ssh, None)).await.is_err());
+        let issued = web_grant(direct(AccessProtocol::Rdp, None)).await.unwrap();
+        let (channel, width): (String, Option<i32>) =
+            sqlx::query_as("SELECT channel, desktop_width FROM access_grant WHERE jti = $1")
+                .bind(&issued.content.jti.to_bytes()[..])
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!((channel.as_str(), width), ("rdp-direct", None));
+        let granted = last_record(&f.pool, "access.native_granted").await;
+        assert_eq!(text(&granted, "door"), "rdp-direct");
+        let opened = f.open(&issued.grant).await.unwrap();
+        opened.params.validate().unwrap();
+        let CoreMessage::SessionParams {
+            rdp, login_session, ..
+        } = &opened.params
+        else {
+            panic!("pas des paramètres de session");
+        };
+        assert_eq!(login_session.as_deref(), Some(f.login.to_string().as_str()));
+        let rdp: RdpTargetParams = serde_json::from_value(rdp.clone().unwrap()).unwrap();
+        assert_eq!((rdp.width, rdp.height), (0, 0));
+        // Used once.
+        assert_eq!(f.open(&issued.grant).await.unwrap_err().code, "GRT-E010");
+
+        // A signed `.rdp` file (ADR-0028, section 3): refused without
+        // `[core.rdp_files]`; issued with it, for the direct door of the
+        // group's DNS name, its grant living `ttl_secs`.
+        let file_request = access::WebRequest {
+            channel: AccessChannel::RdpFile,
+            ..request("win-lab01", AccessProtocol::Rdp, None)
+        };
+        assert_eq!(
+            web_grant(file_request.clone()).await.unwrap_err().code,
+            "ACC-E011"
+        );
+        let pki = ostena_crypto::pki::testing::TestPki::new("files").unwrap();
+        let (chain, key) = pki.rdp_publisher().unwrap();
+        let files = ostena_core::rdp_file::RdpFiles {
+            publisher: Some(
+                ostena_crypto::rdp_file::Publisher::from_pem(
+                    chain.as_bytes(),
+                    &key,
+                    ostena_crypto::rdp_file::Algorithm::EcdsaP256,
+                )
+                .unwrap(),
+            ),
+            ttl_secs: 120,
+            direct_port: 3390,
+            gateway_port: None,
+        };
+        let portal_grant = |r: access::WebRequest| {
+            let f = &f;
+            let files = &files;
+            async move {
+                access::portal_grant(
+                    &f.pool,
+                    (&f.policies, &f.authority, Some(files)),
+                    &r,
+                    |_| Some(AGENT),
+                    now(),
+                )
+                .await
+            }
+        };
+        let mut with_desktop = file_request.clone();
+        with_desktop.desktop = desktop;
+        assert!(portal_grant(with_desktop).await.is_err());
+        let issued = portal_grant(file_request.clone()).await.unwrap();
+        assert_eq!(issued.content.expires_at - issued.content.issued_at, 120);
+        let file = issued.rdp_file.clone().unwrap();
+        assert!(
+            file.contains("full address:s:bastion.lab:3390\r\n"),
+            "{file}"
+        );
+        assert!(
+            file.contains("username:s:CORP\\adm#win-lab01\r\n"),
+            "{file}"
+        );
+        assert!(file.contains("\r\nsignature:s:"), "{file}");
+        assert!(!file.contains(&issued.grant));
+        let channel: String = sqlx::query_scalar("SELECT channel FROM access_grant WHERE jti = $1")
+            .bind(&issued.content.jti.to_bytes()[..])
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(channel, "rdp-file");
+        let granted = last_record(&f.pool, "access.native_granted").await;
+        assert_eq!(text(&granted, "door"), "rdp-file");
+        let record = last_record(&f.pool, "access.rdp_file_issued").await;
+        assert_eq!(text(&record, "rdp_file_mode"), "direct");
+        assert_eq!(text(&record, "signature_algorithm"), "ecdsa-p256-sha256");
+        assert_eq!(text(&record, "door"), "rdp-file");
+        // Opened on the direct door like a grant of `rdp-direct`.
+        let opened = f.open(&issued.grant).await.unwrap();
+        let CoreMessage::SessionParams { login_session, .. } = &opened.params else {
+            panic!("pas des paramètres de session");
+        };
+        assert_eq!(login_session.as_deref(), Some(f.login.to_string().as_str()));
+
+        // The RD Gateway mode (PR 9b): the grant goes into the file, as
+        // the cookie of the tunnel; nothing to type.
+        let gateway_files = ostena_core::rdp_file::RdpFiles {
+            publisher: None,
+            ttl_secs: 60,
+            direct_port: 3390,
+            gateway_port: Some(8443),
+        };
+        let issued = access::portal_grant(
+            &f.pool,
+            (&f.policies, &f.authority, Some(&gateway_files)),
+            &file_request,
+            |_| Some(AGENT),
+            now(),
+        )
+        .await
+        .unwrap();
+        let file = issued.rdp_file.clone().unwrap();
+        assert!(file.contains("full address:s:bastion.lab\r\n"), "{file}");
+        assert!(
+            file.contains("gatewayhostname:s:bastion.lab:8443\r\n"),
+            "{file}"
+        );
+        assert!(
+            file.contains(&format!("gatewayaccesstoken:s:{}\r\n", issued.grant)),
+            "{file}"
+        );
+        assert!(!file.contains("username:"), "{file}");
+        let record = last_record(&f.pool, "access.rdp_file_issued").await;
+        assert_eq!(text(&record, "rdp_file_mode"), "gateway");
+        assert_eq!(text(&record, "signature_algorithm"), "none");
+        let opened = f.open(&issued.grant).await.unwrap();
+        let CoreMessage::SessionParams { login_session, .. } = &opened.params else {
+            panic!("pas des paramètres de session");
+        };
+        assert_eq!(login_session.as_deref(), Some(f.login.to_string().as_str()));
+        f.db.drop_database().await;
+    });
+}
+
+/// A VNC access of the native listener (ADR-0029): a resource with VNC
+/// settings and no SSH key, an access rule for VNC, a grant of channel
+/// `vnc-native` without presentation on the gateway, and the session
+/// parameters the agent reads, with the login session for the binding;
+/// never a secret.
+#[test]
+fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
+    use ostena_common::api::portal::{
+        Protocol as AccessProtocol, ResourceVnc, VncCredentials, VncLegacy, VncSecurity,
+    };
+    use ostena_common::api::web::AccessChannel;
+    use ostena_core::inventory::{
+        Admin, NewRule, NewTarget, RuleEffect, RuleSubject, RuleTarget, VncSettings,
+    };
+    use ostena_tunnel::control::VncTargetParams;
+
+    block_on(async {
+        let Some(f) = fixture("a_vnc_access_of_the_native_listener").await else {
+            return;
+        };
+        let fingerprint = "cd".repeat(32);
+        let vnc = VncSettings::of(&ResourceVnc {
+            port: 5901,
+            security: VncSecurity::Vencrypt,
+            target_name: Some("kvm-lab01.corp.example".into()),
+            certificate_sha256: Some(fingerprint.clone()),
+            legacy: vec![],
+            credentials: VncCredentials::Password,
+        })
+        .unwrap();
+        let legacy = VncSettings::of(&ResourceVnc {
+            port: 5900,
+            security: VncSecurity::Legacy,
+            target_name: None,
+            certificate_sha256: None,
+            legacy: vec![VncLegacy::Plain, VncLegacy::Ard],
+            credentials: VncCredentials::Account,
+        })
+        .unwrap();
+        for (name, host, settings) in [
+            ("kvm-lab01", "10.20.0.11", &vnc),
+            ("mac-lab01", "10.20.0.12", &legacy),
+        ] {
+            inventory::add_resource_by(
+                &f.pool,
+                Admin::Database,
+                &NewTarget {
+                    name,
+                    host,
+                    port: 22,
+                    group: "lab",
+                    ssh_host_key: None,
+                    rdp: None,
+                    web: None,
+                    vnc: Some(settings),
+                },
+            )
+            .await
+            .unwrap();
+            inventory::add_account(&f.pool, name, "admin")
+                .await
+                .unwrap();
+        }
+        let listed = inventory::list_resources(&f.pool).await.unwrap();
+        let kvm = listed.iter().find(|r| r.name == "kvm-lab01").unwrap();
+        assert_eq!(kvm.vnc.as_ref(), Some(&vnc.view()));
+        let mac = listed.iter().find(|r| r.name == "mac-lab01").unwrap();
+        // Kept in the order of preference of the driver.
+        assert_eq!(
+            mac.vnc.as_ref().unwrap().legacy,
+            vec![VncLegacy::Ard, VncLegacy::Plain]
+        );
+        let text = |record: &Record, name: &str| match record.field(name) {
+            Some(ostena_audit::Value::Text(t)) => t.clone(),
+            other => panic!("{name} : {other:?}"),
+        };
+        let record = last_record(&f.pool, "resource.created").await;
+        assert_eq!(text(&record, "vnc_security"), "legacy");
+        assert_eq!(text(&record, "vnc_legacy"), "ard plain");
+        assert_eq!(text(&record, "vnc_auth"), "account");
+        // The constraints of the table hold whatever the caller: VeNCrypt
+        // never declares a legacy type.
+        let refused =
+            sqlx::query("UPDATE resource SET vnc_legacy = '{vnc_auth}' WHERE name = 'kvm-lab01'")
+                .execute(&f.pool)
+                .await;
+        assert!(refused.is_err());
+
+        let request = |resource: &str, protocol, channel| access::WebRequest {
+            subject: f.user,
+            login_session: f.login,
+            account: "admin".into(),
+            resource: resource.into(),
+            protocol,
+            desktop: None,
+            channel,
+            client_address: "192.0.2.7:443".into(),
+        };
+        let web_grant = |r: access::WebRequest| {
+            let f = &f;
+            async move {
+                access::web_grant(
+                    &f.pool,
+                    &f.policies,
+                    &f.authority,
+                    &r,
+                    |_| Some(AGENT),
+                    now(),
+                )
+                .await
+            }
+        };
+        let native = |resource| request(resource, AccessProtocol::Vnc, AccessChannel::VncNative);
+        // No rule for VNC yet.
+        assert_eq!(
+            web_grant(native("kvm-lab01")).await.unwrap_err().code,
+            "ACC-E006"
+        );
+        for resource in ["kvm-lab01", "mac-lab01", "srv-lab01"] {
+            let account = if resource == "srv-lab01" {
+                "root"
+            } else {
+                "admin"
+            };
+            inventory::create_rule(
+                &f.pool,
+                &NewRule {
+                    subject: RuleSubject::User("alice"),
+                    target: RuleTarget::Account { resource, account },
+                    protocols: vec![ostena_policy::Protocol::Vnc],
+                    effect: RuleEffect::Allow {
+                        functions: Functions::NONE,
+                        max_session_secs: 1800,
+                    },
+                    valid_until: Some(now() + 86_400),
+                    schedule: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        // VNC on a resource without VNC settings; the native listener
+        // serves VNC only.
+        let mut no_vnc = native("srv-lab01");
+        no_vnc.account = "root".into();
+        assert_eq!(web_grant(no_vnc).await.unwrap_err().code, "INV-E009");
+        let mut sized = request("kvm-lab01", AccessProtocol::Vnc, AccessChannel::Web);
+        sized.desktop = Some(ostena_common::api::web::Desktop {
+            width: 1280,
+            height: 720,
+        });
+        assert!(web_grant(sized).await.is_err());
+        assert!(
+            web_grant(request(
+                "kvm-lab01",
+                AccessProtocol::Ssh,
+                AccessChannel::VncNative
+            ))
+            .await
+            .is_err()
+        );
+
+        let issued = web_grant(native("kvm-lab01")).await.unwrap();
+        assert_eq!(issued.content.claims.protocol, Protocol::Vnc);
+        let (protocol, channel): (String, String) =
+            sqlx::query_as("SELECT protocol, channel FROM access_grant WHERE jti = $1")
+                .bind(&issued.content.jti.to_bytes()[..])
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!((protocol.as_str(), channel.as_str()), ("vnc", "vnc-native"));
+        let granted = last_record(&f.pool, "access.native_granted").await;
+        assert_eq!(text(&granted, "door"), "vnc-native");
+        assert_eq!(text(&granted, "protocol"), "vnc");
+        // Never presented on the browser gateway.
+        assert!(
+            access::present_web_grant(
+                &f.pool,
+                &f.authority,
+                &access::Presenter {
+                    subject: f.user,
+                    login_session: f.login,
+                    client_address: "192.0.2.7:443",
+                },
+                &issued.grant,
+                false,
+                now(),
+            )
+            .await
+            .is_err()
+        );
+        let opened = f.open(&issued.grant).await.unwrap();
+        opened.params.validate().unwrap();
+        let CoreMessage::SessionParams {
+            protocol,
+            host,
+            port,
+            max_session_secs,
+            account,
+            rdp,
+            login_session,
+            vnc,
+            ..
+        } = &opened.params
+        else {
+            panic!("pas des paramètres de session");
+        };
+        assert_eq!(*protocol, SessionProtocol::Vnc);
+        assert_eq!((host.as_str(), *port), ("10.20.0.11", 5901));
+        assert!(*max_session_secs <= 1800);
+        assert_eq!((account, rdp), (&None, &None));
+        assert_eq!(login_session.as_deref(), Some(f.login.to_string().as_str()));
+        let vnc: VncTargetParams = serde_json::from_value(vnc.clone().unwrap()).unwrap();
+        assert_eq!(
+            vnc,
+            VncTargetParams {
+                account: "admin".into(),
+                resource: "kvm-lab01".into(),
+                security: VncSecurity::Vencrypt,
+                target_name: Some("kvm-lab01.corp.example".into()),
+                certificate_sha256: Some(fingerprint),
+                legacy: vec![],
+                credentials: VncCredentials::Password,
+            }
+        );
+        let record = last_record(&f.pool, "access.session_opened").await;
+        assert_eq!(text(&record, "protocol"), "vnc");
+        // Used once.
+        assert_eq!(f.open(&issued.grant).await.unwrap_err().code, "GRT-E010");
+
+        let issued = web_grant(native("mac-lab01")).await.unwrap();
+        let opened = f.open(&issued.grant).await.unwrap();
+        let CoreMessage::SessionParams { vnc, .. } = &opened.params else {
+            panic!("pas des paramètres de session");
+        };
+        let vnc: VncTargetParams = serde_json::from_value(vnc.clone().unwrap()).unwrap();
+        assert_eq!(
+            (vnc.security, vnc.legacy, vnc.credentials),
+            (
+                VncSecurity::Legacy,
+                vec![VncLegacy::Ard, VncLegacy::Plain],
+                VncCredentials::Account
+            )
+        );
+
+        // The VNC desktop of the portal (ADR-0029, section 9): a grant of
+        // channel `web`, presented on the browser gateway, opened with the
+        // same VNC parameters; the core cuts the browser stream itself, so
+        // no login session goes to the agent.
+        let issued = web_grant(request(
+            "kvm-lab01",
+            AccessProtocol::Vnc,
+            AccessChannel::Web,
+        ))
+        .await
+        .unwrap();
+        let granted = last_record(&f.pool, "access.web_granted").await;
+        assert_eq!(text(&granted, "protocol"), "vnc");
+        access::present_web_grant(
+            &f.pool,
+            &f.authority,
+            &access::Presenter {
+                subject: f.user,
+                login_session: f.login,
+                client_address: "192.0.2.7:443",
+            },
+            &issued.grant,
+            false,
+            now(),
+        )
+        .await
+        .unwrap();
+        let opened = f.open(&issued.grant).await.unwrap();
+        opened.params.validate().unwrap();
+        let CoreMessage::SessionParams {
+            protocol,
+            vnc,
+            login_session,
+            ..
+        } = &opened.params
+        else {
+            panic!("pas des paramètres de session");
+        };
+        assert_eq!(*protocol, SessionProtocol::Vnc);
+        assert_eq!(login_session, &None);
+        let vnc: VncTargetParams = serde_json::from_value(vnc.clone().unwrap()).unwrap();
+        assert_eq!(vnc.resource, "kvm-lab01");
         f.db.drop_database().await;
     });
 }

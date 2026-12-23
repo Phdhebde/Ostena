@@ -78,12 +78,13 @@ fn init(dir: &Path) -> (PathBuf, Vec<String>) {
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one ceremony, in order")]
 fn full_ceremony() {
     let dir = temp("full");
     let (media, shares) = init(&dir);
 
     // On the core: two keys, their public halves carried to the ceremony.
-    for name in ["issuing", "server"] {
+    for name in ["issuing", "server", "publisher"] {
         let out = ostena(
             &[
                 "ca",
@@ -163,7 +164,29 @@ fn full_ceremony() {
         "{}",
         String::from_utf8_lossy(&server.stderr)
     );
-    for cert in ["issuing.pem", "server.pem"] {
+    // The publisher of the `.rdp` files (ADR-0028).
+    let publisher = ostena(
+        &[
+            "ca",
+            "rdp-publisher",
+            "sign",
+            "--root",
+            s(&media),
+            "--public-key",
+            s(&dir.join("publisher.pub")),
+            "--name",
+            "Ostena RDP files",
+            "--out",
+            s(&dir.join("publisher.pem")),
+        ],
+        &format!("{}\n{}\n\n", shares[1], shares[2]),
+    );
+    assert!(
+        publisher.status.success(),
+        "{}",
+        String::from_utf8_lossy(&publisher.stderr)
+    );
+    for cert in ["issuing.pem", "server.pem", "publisher.pem"] {
         let pem = std::fs::read_to_string(dir.join(cert)).unwrap();
         assert!(pem.starts_with("-----BEGIN CERTIFICATE-----"), "{cert}");
     }

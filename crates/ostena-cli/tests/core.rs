@@ -203,11 +203,13 @@ impl Drop for Lab {
 /// The keys of the core besides TLS, as credentials in `dir/credentials`:
 /// the head signing key of the audit chain (its public key in
 /// `dir/audit.pub`, for the auditor), the grant signing key and the two SSH
-/// authorities (what `ostena ca key new` writes), and the command key (what
-/// `ostena ca key new-mac` writes).
+/// authorities (what `ostena ca key new` writes), and the command and
+/// recording keys (what `ostena ca key new-mac` writes).
 fn write_service_keys(dir: &Path) {
     let mac = ostena_crypto::rand::array::<32>().unwrap();
     write_private(&dir.join("credentials").join("mac.key"), &mac);
+    let recording = ostena_crypto::rand::array::<32>().unwrap();
+    write_private(&dir.join("credentials").join("recording.key"), &recording);
     for name in ["audit.key", "grant.key", "user_ca.key", "host_ca.key"] {
         let (key, pkcs8) = SigningKey::generate().unwrap();
         if name == "audit.key" {
@@ -311,11 +313,13 @@ fn lab(db: &TestDb) -> Lab {
              [core.ssh]\nuser_ca_key = {{ credential = \"user_ca.key\" }}\n\
              host_ca_key = {{ credential = \"host_ca.key\" }}\n\
              command_mac_key = {{ credential = \"mac.key\" }}\n\
+             recording_key = {{ credential = \"recording.key\" }}\n\
              transcripts_dir = \"{}\"\n\n\
              [core.login]\nlisten = \"127.0.0.1:{login_port}\"\n\
              totp_key = {{ credential = \"totp.key\" }}\nssh_hosts = [\"bastion.lab\"]\n\n\
              [core.audit]\nsigning_key = {{ credential = \"audit.key\" }}\nhead_interval_secs = 1\n\
              heartbeat_secs = 60\n\n\
+             [core.retention]\nrecordings_days = 180\naudit_days = 365\nsessions_days = 365\naccounts_days = 365\n\n\
              [core.database]\nport = {}\nname = \"{}\"\nuser = \"{}\"\nmigration_user = \"{}\"\n\
              {connection}",
         p("root.pem"),
@@ -375,6 +379,42 @@ fn lab(db: &TestDb) -> Lab {
     }
 }
 
+/// No retention period chosen: refused in production (ADR-0033).
+fn refused_without_retention(lab: &Lab, production: &Path) {
+    let unset = lab.dir.join("core-production-no-retention.toml");
+    let text = std::fs::read_to_string(production).unwrap().replace(
+        "[core.retention]\nrecordings_days = 180\naudit_days = 365\nsessions_days = 365\naccounts_days = 365\n",
+        "",
+    );
+    assert!(!text.contains("[core.retention]"));
+    std::fs::write(&unset, text).unwrap();
+    refused(lab, &["core", "run"], &unset, "CFG-P034");
+}
+
+/// Litigation holds (ADR-0033): none yet; an unknown session is refused,
+/// and so is a hold without a real reason.
+fn check_holds(lab: &Lab) {
+    let holds = command(&["core", "retention", "hold", "list"], &lab.core_config);
+    assert_eq!(holds.trim(), "session\tdepuis\tpar\tmotif");
+    let unknown = "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e0e";
+    for (reason, code) in [("plainte n° 2026-114", "CORE-E009"), ("court", "CORE-E012")] {
+        refused(
+            lab,
+            &[
+                "core",
+                "retention",
+                "hold",
+                "add",
+                unknown,
+                "--reason",
+                reason,
+            ],
+            &lab.core_config,
+            code,
+        );
+    }
+}
+
 #[test]
 fn the_agent_enrols_survives_core_restarts_and_is_cut_off_once_revoked() {
     let Some(db) = block_on(TestDb::create(
@@ -418,9 +458,11 @@ fn the_agent_enrols_survives_core_restarts_and_is_cut_off_once_revoked() {
         };
         refused(&lab, &["core", "run"], production, code);
         refused(&lab, &["core", "user", "list"], production, "CORE-E014");
+        refused_without_retention(&lab, production);
     }
     let mut core = Process::spawn(&["core", "run"], &lab.core_config);
     core.wait_for("core.started");
+    check_holds(&lab);
 
     // Enrolment with a token issued by the administration command.
     let token = lab.dir.join("token");
@@ -582,6 +624,52 @@ fn inventory_is_administered(lab: &Lab, agent: &mut Process) {
         ],
         config,
     );
+    // A web application without SSH nor RDP (ADR-0030).
+    command(
+        &[
+            "core",
+            "resource",
+            "add",
+            "bmc-lab01",
+            "--host",
+            "bmc-lab01.corp.example",
+            "--port",
+            "443",
+            "--group",
+            "lab",
+            "--web-origin",
+            "https://bmc-lab01.corp.example",
+            "--web-spki-sha256",
+            &"ab".repeat(32),
+            "--web-path",
+            "/ui",
+            "--web-tls12",
+        ],
+        config,
+    );
+    command(
+        &[
+            "core",
+            "resource",
+            "add",
+            "kvm-lab01",
+            "--host",
+            "10.20.0.40",
+            "--group",
+            "lab",
+            "--vnc-port",
+            "5900",
+            "--vnc-security",
+            "legacy",
+            "--vnc-legacy",
+            "plain",
+            "--vnc-legacy",
+            "ard",
+            "--vnc-credentials",
+            "account",
+        ],
+        config,
+    );
     let right = command(
         &[
             "core",
@@ -636,18 +724,44 @@ fn inventory_is_administered(lab: &Lab, agent: &mut Process) {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("ACC-E006"));
     let resources = command(&["core", "resource", "list"], config);
     assert!(
-        resources.contains("srv-lab01\t10.20.0.5:22\tlab\toui\t-\troot"),
+        resources.contains("srv-lab01\t10.20.0.5:22\tlab\toui\t-\t-\t-\troot"),
         "{resources}"
     );
     assert!(
         resources.contains(
-            "win-lab01\t10.20.0.9:22\tlab\tnon\twin-lab01.corp.example:3389 restricted_admin\t-"
+            "win-lab01\t10.20.0.9:22\tlab\tnon\twin-lab01.corp.example:3389 restricted_admin\t-\t-\t-"
         ),
         "{resources}"
+    );
+    assert!(
+        resources.contains(
+            "bmc-lab01\tbmc-lab01.corp.example:443\tlab\tnon\t-\t-\t\
+             https://bmc-lab01.corp.example proxy épinglé tls1.2\t-"
+        ),
+        "{resources}"
+    );
+    assert!(
+        resources.contains(
+            "kvm-lab01\t10.20.0.40:22\tlab\tnon\t-\t-:5900 legacy ard,plain account\t-\t-"
+        ),
+        "{resources}"
+    );
+    let reason = "demande d'effacement n° 2026-031";
+    let erase = ["core", "user", "erase", "alice", "--reason", reason];
+    let (ok, shown, err) = run_with_input(&erase, Some(config), "");
+    assert!(
+        !ok && format!("{shown}{err}").contains("CORE-E012"),
+        "{shown}{err}"
     );
     command(&["core", "user", "disable", "alice"], config);
     let users = command(&["core", "user", "list"], config);
     assert!(users.contains("alice\tAlice Martin\tdisabled"), "{users}");
+    // The keyed hash of the reason needs the credential of the core.
+    let (ok, shown, err) = run_with_input(&erase, Some(config), "");
+    assert!(ok, "{err}");
+    assert!(shown.contains("alice effacé"), "{shown}");
+    let users = command(&["core", "user", "list"], config);
+    assert!(!users.contains("Alice Martin"), "{users}");
 }
 
 /// Runs `args` with `CREDENTIALS_DIRECTORY` and `input` on its standard
@@ -811,6 +925,27 @@ fn verify(lab: &Lab, export: &Path) -> (i32, String) {
     )
 }
 
+/// A young chain is in its first epoch (ADR-0034), with none to export.
+fn first_epoch_is_current(lab: &Lab) {
+    let epochs = command(&["core", "audit", "epoch", "list"], &lab.core_config);
+    assert!(
+        epochs.starts_with("époque 1\ten cours\tdepuis le n° 1"),
+        "{epochs}"
+    );
+    let none = Command::new(env!("CARGO_BIN_EXE_ostena"))
+        .args(["core", "audit", "export", "--epoch", "1", "--out"])
+        .arg(lab.dir.join("epoch-1.ostaud"))
+        .arg("--config")
+        .arg(&lab.core_config)
+        .output()
+        .unwrap();
+    assert!(
+        !none.status.success(),
+        "the current epoch was exported as closed"
+    );
+    assert!(!lab.dir.join("epoch-1.ostaud").exists());
+}
+
 /// The audit chain of the demonstration: exported, then verified offline
 /// with the public key only; a graceful stop ends it with `core.stopped`
 /// and a last head; an edit by the database owner is found.
@@ -843,6 +978,7 @@ fn audit_chain_is_exported_and_verified(lab: &Lab, db: &TestDb, core: &mut Proce
     assert!(!refused.status.success(), "an export was overwritten");
     let head = command(&["core", "audit", "head"], &lab.core_config);
     assert!(head.starts_with("ostena-audit-head-v1:"), "{head}");
+    first_epoch_is_current(lab);
     let online = Command::new(env!("CARGO_BIN_EXE_ostena"))
         .args(["core", "audit", "verify", "--key"])
         .arg(lab.dir.join("audit.pub"))

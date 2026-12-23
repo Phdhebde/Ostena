@@ -203,23 +203,34 @@ impl Timestamper {
         let Some(head) = head.filter(|h| Some(h.head_no()) != already) else {
             return Ok(None);
         };
-        let hash = head.hash();
-        let (token, stamp) = self.stamp(&hash).await?;
-        let event = timestamp::event(head.head_no(), &hash, &token, &stamp)?;
+        let event = self.stamp_head(head.head_no(), &head.hash()).await?;
+        Ok(Some((head.head_no(), event)))
+    }
+
+    /// The `audit.head_timestamped` event of the head `head_no`, whose
+    /// hash is `hash`, stamped now (also the closing head of an epoch,
+    /// ADR-0034).
+    ///
+    /// # Errors
+    ///
+    /// [`StampError`].
+    pub async fn stamp_head(&self, head_no: u64, hash: &[u8; 32]) -> Result<Event, StampError> {
+        let (token, stamp) = self.stamp(hash).await?;
+        let event = timestamp::event(head_no, hash, &token, &stamp)?;
         tracing::info!(
             event = "audit.head_timestamped",
-            head_no = head.head_no(),
+            head_no,
             stamped_at = stamp.gen_time_ms,
             policy = %stamp.policy,
             size = token.len(),
             "tête horodatée par l'autorité"
         );
-        Ok(Some((head.head_no(), event)))
+        Ok(event)
     }
 
     /// [`Self::run`] in a task.
-    pub fn spawn(self, pool: PgPool, recorder: Arc<Recorder>) -> JoinHandle<()> {
-        tokio::spawn(Arc::new(self).run(pool, recorder))
+    pub fn spawn(self: Arc<Self>, pool: PgPool, recorder: Arc<Recorder>) -> JoinHandle<()> {
+        tokio::spawn(self.run(pool, recorder))
     }
 
     /// Stamps the last head every interval while it changes, written

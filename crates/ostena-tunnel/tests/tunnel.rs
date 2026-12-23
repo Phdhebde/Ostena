@@ -105,6 +105,43 @@ fn channels_echo_with_their_class_priority() {
 }
 
 #[test]
+fn a_channel_is_a_byte_stream_through_the_pipe() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    run(async {
+        let core = core();
+        let id = core.agent_identity(group(), valid(), true).unwrap();
+        let (tunnel, _) = connect(&core.agent_config(&id, group(), fast()).unwrap())
+            .await
+            .unwrap();
+        let channel = tunnel
+            .open_channel(Uuid::random().unwrap(), StreamClass::Transfer)
+            .await
+            .unwrap();
+        let (mut io, copies) = ostena_tunnel::pipe::duplex(channel, 1024);
+        // More than the buffer, echoed back by the test core while written.
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let (mut read, mut write) = tokio::io::split(&mut io);
+        let writer = async {
+            write.write_all(&data).await.unwrap();
+            write.shutdown().await.unwrap();
+        };
+        let reader = async {
+            let mut back = Vec::new();
+            read.read_to_end(&mut back).await.unwrap();
+            back
+        };
+        let ((), back) = tokio::join!(writer, reader);
+        assert_eq!(back, data);
+        drop(io);
+        let moved = tokio::time::timeout(Duration::from_secs(5), copies)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((moved.sent, moved.received), (200_000, 200_000));
+    });
+}
+
+#[test]
 fn stream_limit_is_enforced_by_the_peer() {
     run(async {
         let limits = Limits {

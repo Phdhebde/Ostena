@@ -103,6 +103,43 @@ pub enum RdpError {
     /// runs (ADR-0023): the session is refused, or cut.
     #[error("[RDP-E026] enregistrement de la session impossible : {0}")]
     Recording(String),
+    /// Native server (ADR-0028): the security protocol asked by the client
+    /// is refused (no NLA, standard RDP security, CredSSP older than 6).
+    #[error("[RDP-E027] protocole de sécurité du client refusé : {0}")]
+    NativeRefused(String),
+    /// Native server: the user name is not `account#target`, or its
+    /// account or target is invalid.
+    #[error("[RDP-E028] nom d'utilisateur refusé (compte#cible attendu) : {0}")]
+    NativeLogin(String),
+    /// Native server: NLA refused (no pending grant, wrong NTLM answer,
+    /// `TSCredentials` other than the grant).
+    #[error("[RDP-E029] authentification réseau (NLA) refusée : {0}")]
+    NativeAuth(String),
+    /// Native server: the grant is refused by its verification; carries
+    /// the code in cause (`GRT-…`, `TUN-…`).
+    #[error("[RDP-E030] grant refusé ({code}) : {why}")]
+    NativeGrant {
+        /// The code of the verification that refused (`GRT-E0xx`…).
+        code: String,
+        /// Why, without the grant.
+        why: String,
+    },
+    /// Native server: a mode asked by the client is refused (Restricted
+    /// Admin, Remote Credential Guard, redirection, automatic reconnection,
+    /// multitransport).
+    #[error("[RDP-E031] mode demandé par le client refusé : {0}")]
+    NativeMode(String),
+    /// Native server: the capabilities of the client cannot be reconciled
+    /// with the target.
+    #[error("[RDP-E032] capacités du client inconciliables avec la cible : {0}")]
+    NativeCapabilities(String),
+    /// Native server: a device or an RDPDR request refused (not fatal).
+    #[error("[RDP-E033] périphérique ou requête de redirection refusé : {0}")]
+    DeviceRefused(String),
+    /// Native server: too many connections not yet authenticated, or the
+    /// delay to authenticate is over.
+    #[error("[RDP-E034] connexion native limitée : {0}")]
+    NativeLimited(String),
     /// A dependency panicked; the session is cut, the agent goes on.
     #[error("[RDP-E099] erreur interne du driver RDP : session coupée")]
     Internal,
@@ -138,6 +175,14 @@ impl RdpError {
             Self::Channel(_) => "RDP-E024",
             Self::ClipboardRefused(_) => "RDP-E025",
             Self::Recording(_) => "RDP-E026",
+            Self::NativeRefused(_) => "RDP-E027",
+            Self::NativeLogin(_) => "RDP-E028",
+            Self::NativeAuth(_) => "RDP-E029",
+            Self::NativeGrant { .. } => "RDP-E030",
+            Self::NativeMode(_) => "RDP-E031",
+            Self::NativeCapabilities(_) => "RDP-E032",
+            Self::DeviceRefused(_) => "RDP-E033",
+            Self::NativeLimited(_) => "RDP-E034",
             Self::Internal => "RDP-E099",
         }
     }
@@ -170,6 +215,13 @@ impl RdpError {
             Self::Channel(_) => "rdp.channel_refused",
             Self::ClipboardRefused(_) => "rdp.clipboard_refused",
             Self::Recording(_) => "rdp.recording_unavailable",
+            Self::NativeRefused(_) | Self::NativeMode(_) | Self::NativeCapabilities(_) => {
+                "rdp.native_refused"
+            }
+            Self::NativeLogin(_) | Self::NativeAuth(_) => "rdp.native_auth_refused",
+            Self::NativeGrant { .. } => "rdp.native_access_refused",
+            Self::DeviceRefused(_) => "rdp.device_refused",
+            Self::NativeLimited(_) => "rdp.native_connection_limited",
             Self::Internal => "rdp.internal_error",
         }
     }
@@ -208,6 +260,17 @@ mod tests {
             RdpError::Channel("x".into()),
             RdpError::ClipboardRefused("x".into()),
             RdpError::Recording("x".into()),
+            RdpError::NativeRefused("x".into()),
+            RdpError::NativeLogin("x".into()),
+            RdpError::NativeAuth("x".into()),
+            RdpError::NativeGrant {
+                code: "GRT-E001".into(),
+                why: "x".into(),
+            },
+            RdpError::NativeMode("x".into()),
+            RdpError::NativeCapabilities("x".into()),
+            RdpError::DeviceRefused("x".into()),
+            RdpError::NativeLimited("x".into()),
             RdpError::Internal,
         ];
         let mut codes = std::collections::HashSet::new();

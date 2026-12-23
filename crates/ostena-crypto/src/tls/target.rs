@@ -1,4 +1,5 @@
-//! TLS towards the RDP targets (ADR-0019 section 3, ADR-0009 « écart RDP »).
+//! TLS towards the RDP targets (ADR-0019 section 3, ADR-0009 « écart RDP »),
+//! and towards the VNC targets in VeNCrypt, TLS 1.3 only (ADR-0029).
 //!
 //! Windows targets offer neither ML-KEM nor, for 2016 and 2019, TLS 1.3 for
 //! RDP: the frozen tunnel profile cannot apply. This profile is confined to
@@ -317,6 +318,27 @@ impl ServerCertVerifier for TargetVerifier {
 pub fn target_client_config(
     trust: &TargetTrust,
 ) -> Result<(Arc<ClientConfig>, TargetCheck), TlsError> {
+    client_config(trust, &[&rustls::version::TLS13, &rustls::version::TLS12])
+}
+
+/// The client configuration towards one VNC target in VeNCrypt (ADR-0029):
+/// the same verification, suites, groups and signatures as the RDP
+/// profile, TLS 1.3 only (every VeNCrypt server built on a current TLS
+/// library offers it).
+///
+/// # Errors
+///
+/// As [`target_client_config`].
+pub fn vnc_client_config(
+    trust: &TargetTrust,
+) -> Result<(Arc<ClientConfig>, TargetCheck), TlsError> {
+    client_config(trust, &[&rustls::version::TLS13])
+}
+
+fn client_config(
+    trust: &TargetTrust,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> Result<(Arc<ClientConfig>, TargetCheck), TlsError> {
     let provider = target_provider();
     let trust = match trust {
         TargetTrust::Pinned(pin) => Trust::Pinned(*pin),
@@ -339,7 +361,7 @@ pub fn target_client_config(
         check: check.clone(),
     });
     let mut config = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .with_protocol_versions(versions)
         .map_err(|e| TlsError::Config(e.to_string()))?
         .dangerous()
         .with_custom_certificate_verifier(verifier)

@@ -48,8 +48,10 @@ use ostena_rdp::driver::{
     Graphics, RdpDriver, RdpPolicy, RdpSessionParams, SecretSource, TargetParams, Validation,
 };
 use ostena_rdp::egfx::GraphicsObserver;
+use ostena_rdp::keyboard::KeyboardLayout;
 use ostena_rdp::recording::{self as rdp_recording, Recording};
-use ostena_rdp::session::{BrowserLink, ClipboardLink};
+use ostena_rdp::server::drive::DrivePolicy;
+use ostena_rdp::session::{BrowserLink, ClipboardLink, DriveLink};
 use ostena_rdp::target_sessions::TargetNames;
 use ostena_session::{Claim, Driver as _, DriverConnection as _, EndReason, SessionManager};
 use ostena_tunnel::browser::Ended;
@@ -569,6 +571,7 @@ impl WebRdp {
         W: tokio::io::AsyncWrite + Unpin + Send,
     {
         let negotiated = bridge.negotiate().await?;
+        let keyboard = bridge.keyboard_layout(&negotiated).await?;
         let driver = self.driver(self.realms(gateway).await)?;
         let (to_browser, relayed) = mpsc::channel(QUEUE);
         let (acks_tx, acks) = mpsc::channel(QUEUE);
@@ -576,6 +579,7 @@ impl WebRdp {
         let (session_clipboard, bridge_clipboard) = clipboard_links(clipboard);
         let target = TargetParams {
             session: params,
+            keyboard,
             label,
             graphics: Some(Graphics {
                 decoder: negotiated.decoder,
@@ -585,9 +589,11 @@ impl WebRdp {
                     to_browser,
                     acks,
                     clipboard: session_clipboard,
+                    drives: None,
                 },
                 observer: Some(observer),
                 clipboard,
+                native: None,
             }),
         };
         // A recording already refused by the core: nothing reaches the
@@ -635,6 +641,7 @@ impl WebRdp {
                     relayed = end.relayed,
                     bytes_to_browser = end.bytes_to_browser,
                     latency_p99_us = p99,
+                    latency_max_us = end.latency.percentile(100).unwrap_or(0),
                 );
                 match end.result {
                     Ok(()) => Ok(("fermée".to_owned(), EndReason::Closed)),
@@ -648,6 +655,312 @@ impl WebRdp {
         // Logs the Windows session off (ADR-0026) before the report.
         connection.close().await;
         result
+    }
+}
+
+/// The end of a session of the native server (ADR-0028), for its report
+/// and `rdp.native_session_closed`.
+pub(crate) struct NativeEnded {
+    /// The reason, as reported to the core.
+    pub reason: String,
+    /// Bytes written to the native client.
+    pub bytes_to_client: u64,
+    /// Inputs of the client forwarded to the target.
+    pub inputs: u64,
+    /// Added latency of the relay, p99, microseconds.
+    pub latency_p99_us: u64,
+}
+
+impl NativeEnded {
+    fn refused(session: Uuid, e: &RdpError) -> Self {
+        tracing::warn!(event = e.event(), code = e.code(), session = %session, "{e}");
+        Self {
+            reason: format!("{} : {e}", e.code()),
+            bytes_to_client: 0,
+            inputs: 0,
+            latency_p99_us: 0,
+        }
+    }
+}
+
+/// The parameters of the core for a native session: the desktop of the
+/// native client, which the grant of the direct door does not carry,
+/// bounded to what the driver admits.
+fn native_params(session: &Session, desktop: (u16, u16)) -> Result<RdpSessionParams, RdpError> {
+    let mut params = session
+        .rdp
+        .clone()
+        .map(serde_json::from_value::<RdpSessionParams>)
+        .ok_or_else(|| RdpError::Params("paramètres RDP absents".into()))?
+        .map_err(|e| RdpError::Params(e.to_string()))?;
+    params.width = desktop.0.clamp(NATIVE_DESKTOP.0, NATIVE_DESKTOP.1);
+    params.height = desktop.1.clamp(NATIVE_DESKTOP.0, NATIVE_DESKTOP.1);
+    params.validate()?;
+    Ok(params)
+}
+
+/// Bounds of a desktop the driver admits (ADR-0019).
+const NATIVE_DESKTOP: (u16, u16) = (200, 8192);
+
+impl WebRdp {
+    /// Cuts the sessions bound to the portal session `login`; returns how
+    /// many.
+    pub(crate) fn revoke_login(&self, login: [u8; 16]) -> usize {
+        self.0
+            .sessions
+            .cut_where(|s| s.claim.login_session == login, EndReason::Revoked)
+    }
+
+    /// Cuts every RDP session (revocations lost); returns how many.
+    pub(crate) fn revoke_all(&self) -> usize {
+        self.0.sessions.cut_where(
+            |s| s.claim.protocol == ostena_session::Protocol::Rdp,
+            EndReason::Revoked,
+        )
+    }
+
+    /// Runs the session of a native client accepted on the direct door
+    /// (ADR-0028): `session` is what the core answered for its grant. As
+    /// for the portal: the manager of the sessions, the recording opened
+    /// before the target is joined, the Windows session logged off at the
+    /// end; the graphics of the target relayed as they came.
+    pub(crate) async fn run_native(
+        &self,
+        session: &Session,
+        accepted: ostena_rdp::server::accept::Accepted<Session>,
+    ) -> NativeEnded {
+        use ostena_rdp::server::relay::NativeClient;
+        let session_id = session.session_id;
+        let keyboard = KeyboardLayout::from_native(accepted.client.keyboard_layout);
+        let mut client = match NativeClient::open(accepted.transport, &accepted.result).await {
+            Ok(client) => client,
+            Err(e) => return NativeEnded::refused(session_id, &e),
+        };
+        let params = match native_params(session, client.desktop()) {
+            Ok(params) => params,
+            Err(e) => return NativeEnded::refused(session_id, &e),
+        };
+        let resource = Uuid::from_bytes(session.grant.claims.resource.to_bytes()).to_string();
+        let label = format!(
+            "{}@{resource}",
+            params.account.chars().take(64).collect::<String>()
+        );
+        // The channels the grant allows and the client joined (ADR-0028
+        // section 4): the clipboard under the policy of the portal, the
+        // drives filtered by the relay.
+        let rights = session.grant.claims.rights;
+        let channels = client.serve_channels(
+            ClipboardPolicy::new(rights, self.0.clipboard_max_size),
+            DrivePolicy::new(rights),
+            &label,
+        );
+        let claim = Claim {
+            protocol: ostena_session::Protocol::Rdp,
+            subject: session.grant.claims.subject.to_bytes(),
+            // Cut when the core revokes the portal session of the grant.
+            login_session: session.login_session.unwrap_or(session_id).to_bytes(),
+            target: Arc::from(resource.as_str()),
+        };
+        let max = Duration::from_secs(session.max_session_secs.into());
+        let mut managed = match self.0.sessions.open(claim, session_id.to_bytes(), max) {
+            Ok(managed) => managed,
+            Err(e) => {
+                tracing::warn!(
+                    event = "rdp.native_refused",
+                    code = e.code(),
+                    session = %session_id,
+                    "limite des sessions de l'agent atteinte : {e}"
+                );
+                return NativeEnded {
+                    reason: format!("limite atteinte ({})", e.code()),
+                    bytes_to_client: 0,
+                    inputs: 0,
+                    latency_p99_us: 0,
+                };
+            }
+        };
+        let Some(gateway) = self.0.gateway.get() else {
+            managed.finish(EndReason::Error);
+            return NativeEnded::refused(session_id, &RdpError::Unreachable("core".into()));
+        };
+        let (mut recorder, observer) = match open_recording(gateway, session_id, &params).await {
+            Ok(opened) => opened,
+            Err(e) => {
+                managed.finish(EndReason::Error);
+                return NativeEnded::refused(session_id, &e);
+            }
+        };
+        let outcome = self
+            .native_session(
+                gateway,
+                session,
+                (params, keyboard, label, observer),
+                (client, channels),
+                &mut managed,
+                &mut recorder.pump,
+            )
+            .await;
+        let (ended, end) = match outcome {
+            Ok(pair) => pair,
+            Err(e) => (NativeEnded::refused(session_id, &e), EndReason::Error),
+        };
+        recorder.end(session_id, end).await;
+        managed.finish(end);
+        ended
+    }
+
+    /// Joins the target with the graphics the native client takes, then
+    /// relays until the client, the target or the manager ends the session.
+    async fn native_session(
+        &self,
+        gateway: &Gateway,
+        session: &Session,
+        (params, keyboard, label, observer): (
+            RdpSessionParams,
+            KeyboardLayout,
+            String,
+            Box<dyn GraphicsObserver>,
+        ),
+        (client, (serve_clipboard, serve_drives)): (
+            ostena_rdp::server::relay::NativeClient,
+            (bool, bool),
+        ),
+        managed: &mut ostena_session::Session,
+        pump: &mut Pump,
+    ) -> Result<(NativeEnded, EndReason), RdpError> {
+        use ostena_rdp::server::relay::{RelayCause, RelayLink};
+        let (decoder, avc444, native) = client.graphics()?;
+        let rights = session.grant.claims.rights;
+        let ChannelLinks {
+            session_clipboard,
+            relay_clipboard,
+            session_drives,
+            relay_drives,
+        } = ChannelLinks::new(serve_clipboard, serve_drives);
+        let driver = self.driver(self.realms(gateway).await)?;
+        let (to_client, relayed) = mpsc::channel(QUEUE);
+        let (acks_tx, acks) = mpsc::channel(QUEUE);
+        let target = TargetParams {
+            session: params,
+            keyboard,
+            label,
+            graphics: Some(Graphics {
+                decoder,
+                avc444,
+                link: BrowserLink {
+                    to_browser: to_client,
+                    acks,
+                    clipboard: session_clipboard,
+                    drives: session_drives,
+                },
+                observer: Some(observer),
+                clipboard: ClipboardPolicy::new(rights, self.0.clipboard_max_size),
+                native: Some(native),
+            }),
+        };
+        if pump.task.is_finished()
+            && let Err(e) = pump.wait().await
+        {
+            return Err(RdpError::Recording(e.clone()));
+        }
+        let connection = driver
+            .connect(&session.target, target, self.0.connect_timeout)
+            .await?;
+        let activity = managed.activity();
+        connection.set_activity(activity.clone());
+        let (inputs, mut inputs_rx) = mpsc::channel::<Vec<u8>>(QUEUE);
+        let towards_target = connection.inputs();
+        let forward = tokio::spawn(async move {
+            while let Some(frame) = inputs_rx.recv().await {
+                activity.touch();
+                if towards_target.send(frame).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let link = RelayLink {
+            relayed,
+            acks: acks_tx,
+            inputs,
+            clipboard: relay_clipboard,
+            drives: relay_drives,
+        };
+        let result = tokio::select! {
+            end = client.relay(link) => {
+                let ended = NativeEnded {
+                    reason: match (&end.error, &end.cause) {
+                        (Some(e), _) => format!("{} : {e}", e.code()),
+                        (None, RelayCause::ClientClosed) => "fermée par le client".to_owned(),
+                        (None, RelayCause::SessionEnded) => "fermée par la cible".to_owned(),
+                    },
+                    bytes_to_client: end.bytes_to_client,
+                    inputs: end.inputs,
+                    latency_p99_us: end.latency_p99_us,
+                };
+                let reason = if end.error.is_some() { EndReason::Error } else { EndReason::Closed };
+                Ok((ended, reason))
+            }
+            reason = managed.ended() => Ok((
+                NativeEnded {
+                    reason: format!("coupée ({})", reason.as_str()),
+                    bytes_to_client: 0,
+                    inputs: 0,
+                    latency_p99_us: 0,
+                },
+                reason,
+            )),
+            lost = pump.lost() => Err(lost),
+        };
+        forward.abort();
+        // Logs the Windows session off (ADR-0026) before the report.
+        connection.close().await;
+        result
+    }
+}
+
+/// The channel links of a native session, between the session loop and
+/// the relay, for the channels served.
+struct ChannelLinks {
+    session_clipboard: Option<ClipboardLink>,
+    relay_clipboard: Option<ostena_rdp::server::relay::NativeClipLink>,
+    session_drives: Option<DriveLink>,
+    relay_drives: Option<ostena_rdp::server::relay::NativeDriveLink>,
+}
+
+impl ChannelLinks {
+    fn new(clipboard: bool, drives: bool) -> Self {
+        use ostena_rdp::server::relay::{NativeClipLink, NativeDriveLink};
+        let mut links = Self {
+            session_clipboard: None,
+            relay_clipboard: None,
+            session_drives: None,
+            relay_drives: None,
+        };
+        if clipboard {
+            let (to_browser, from_target) = mpsc::channel(CLIPBOARD_QUEUE);
+            let (to_target, from_browser) = mpsc::channel(CLIPBOARD_QUEUE);
+            links.session_clipboard = Some(ClipboardLink {
+                to_browser,
+                from_browser,
+            });
+            links.relay_clipboard = Some(NativeClipLink {
+                to_target,
+                from_target,
+            });
+        }
+        if drives {
+            let (to_client, from_target) = mpsc::channel(QUEUE);
+            let (to_target, from_client) = mpsc::channel(QUEUE);
+            links.session_drives = Some(DriveLink {
+                to_client,
+                from_client,
+            });
+            links.relay_drives = Some(NativeDriveLink {
+                to_target,
+                from_target,
+            });
+        }
+        links
     }
 }
 

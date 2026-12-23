@@ -25,7 +25,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::{TestDb, block_on};
 use hyper::StatusCode;
 use ostena_audit::{Record, Value};
-use ostena_common::api::portal::{Created, InventoryView};
+use ostena_common::api::portal::{AccessSessionList, Created, InventoryView};
 use ostena_common::api::web::{AccessGrant, LoginSessionList, Role, SessionInfo};
 use ostena_common::config::CoreLoginConfig;
 use ostena_common::config::WormSetting;
@@ -72,6 +72,10 @@ impl Agents for FakeAgents {
     // No tunnel here: the gateway is tested end to end in web_gateway.rs.
     fn tunnel(&self, _: Uuid) -> Option<Arc<ostena_tunnel::CoreTunnel>> {
         None
+    }
+
+    fn group_tunnels(&self, _: Uuid) -> Vec<(Uuid, Arc<ostena_tunnel::CoreTunnel>)> {
+        Vec::new()
     }
 }
 
@@ -193,6 +197,7 @@ async fn fixture(test: &str) -> Option<Fixture> {
         policies: policies.clone(),
         agents: agents.clone(),
         relays: Arc::default(),
+        rdp_files: None,
     };
     let pki = TestPki::new("web-pg").unwrap();
     let server = pki.server(&["core.test"]).unwrap();
@@ -435,8 +440,10 @@ fn idle_and_moved_sessions_are_revoked() {
 
         // A background request does not push the idle deadline back.
         let (quiet, info) = f.login("alice", "127.0.0.1").await;
+        // Read once: the clock may pass to the next second meanwhile.
+        let since = now() - 600;
         sqlx::query("UPDATE web_session SET authenticated_at = $1, last_activity_at = $1 WHERE cookie_sha256 = $2")
-            .bind(i64::try_from(now() - 600).unwrap())
+            .bind(i64::try_from(since).unwrap())
             .bind(digest_of(&quiet))
             .execute(&f.pool)
             .await
@@ -447,7 +454,7 @@ fn idle_and_moved_sessions_are_revoked() {
             .insert("x-ostena-background", "1".parse().unwrap());
         let reply = f.connect("127.0.0.1").await.send(background).await;
         let seen = SessionInfo::parse(&reply.body).unwrap();
-        assert_eq!(seen.idle_expires_at, now() - 600 + 900);
+        assert_eq!(seen.idle_expires_at, since + 900);
         // An active request does.
         let reply = f.get(&quiet, "127.0.0.1").await;
         let seen = SessionInfo::parse(&reply.body).unwrap();
@@ -683,10 +690,44 @@ fn administrators_change_the_inventory_from_the_portal() {
         .await;
         assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
 
+        // The display name of a resource: set, then refused with a character
+        // that hides or reorders the text.
+        let reply = send(
+            "POST",
+            "/api/v1/admin/resource-display-names",
+            root.clone(),
+            r#"{"resource":"srv-lab02","display_name":"Base de production"}"#.into(),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        for bad in [r"a\u202eb", " a", "", r"a\nb"] {
+            let reply = send(
+                "POST",
+                "/api/v1/admin/resource-display-names",
+                root.clone(),
+                format!(r#"{{"resource":"srv-lab02","display_name":"{bad}"}}"#),
+            )
+            .await;
+            assert_eq!(reply.code(), "WEB-E006", "{bad}");
+        }
+        let reply = send(
+            "POST",
+            "/api/v1/admin/resource-display-names",
+            root.clone(),
+            r#"{"resource":"absent","display_name":null}"#.into(),
+        )
+        .await;
+        assert_eq!(reply.code(), "CORE-E009");
+
         let after = view().await;
         assert_eq!(after.resources.len(), 2);
         assert_eq!(after.resources[1].name, "srv-lab02");
         assert_eq!(after.resources[1].accounts, ["admin"]);
+        assert_eq!(
+            after.resources[1].display_name.as_deref(),
+            Some("Base de production")
+        );
+        assert_eq!(after.resources[0].display_name, None);
         assert_eq!(after.account_groups.len(), 1);
         assert_eq!(after.account_groups[0].name, "linux-root");
         assert_eq!(after.account_groups[0].members.len(), 1);
@@ -696,6 +737,7 @@ fn administrators_change_the_inventory_from_the_portal() {
         f.flushed().await;
         for event in [
             "resource.created",
+            "resource.display_name_set",
             "target_account.created",
             "account_group.created",
             "account_group.member_added",
@@ -841,6 +883,7 @@ fn an_access_of_the_portal_issues_a_web_grant() {
             GROUP,
             1,
             &granted.grant,
+            None,
             now(),
         )
         .await
@@ -852,15 +895,27 @@ fn an_access_of_the_portal_issues_a_web_grant() {
             login_session: login,
             client_address: "127.0.0.1:1",
         };
-        let presented =
-            ostena_core::access::present_web_grant(&f.pool, &f.grants, &by, &granted.grant, now())
-                .await
-                .unwrap();
+        let presented = ostena_core::access::present_web_grant(
+            &f.pool,
+            &f.grants,
+            &by,
+            &granted.grant,
+            false,
+            now(),
+        )
+        .await
+        .unwrap();
         assert_eq!((presented.agent, presented.group), (AGENT, GROUP));
-        let again =
-            ostena_core::access::present_web_grant(&f.pool, &f.grants, &by, &granted.grant, now())
-                .await
-                .unwrap_err();
+        let again = ostena_core::access::present_web_grant(
+            &f.pool,
+            &f.grants,
+            &by,
+            &granted.grant,
+            false,
+            now(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(again.code, "GTW-E001");
         let other = ostena_core::access::Presenter {
             login_session: Uuid::from_bytes([9; 16]),
@@ -872,6 +927,7 @@ fn an_access_of_the_portal_issues_a_web_grant() {
                 &f.grants,
                 &other,
                 &granted.grant,
+                false,
                 now()
             )
             .await
@@ -889,6 +945,7 @@ fn an_access_of_the_portal_issues_a_web_grant() {
             GROUP,
             1,
             &granted.grant,
+            None,
             now(),
         )
         .await
@@ -1094,7 +1151,7 @@ async fn web_session_of_alice(f: &Fixture, cookie: &str, info: &SessionInfo) -> 
         login_session: Uuid::parse(&info.login_session).unwrap(),
         client_address: "127.0.0.1:1",
     };
-    ostena_core::access::present_web_grant(&f.pool, &f.grants, &by, &grant, now())
+    ostena_core::access::present_web_grant(&f.pool, &f.grants, &by, &grant, false, now())
         .await
         .unwrap();
     let opened = ostena_core::access::open_session(
@@ -1105,6 +1162,7 @@ async fn web_session_of_alice(f: &Fixture, cookie: &str, info: &SessionInfo) -> 
         GROUP,
         1,
         &grant,
+        None,
         now(),
     )
     .await
@@ -1114,6 +1172,225 @@ async fn web_session_of_alice(f: &Fixture, cookie: &str, info: &SessionInfo) -> 
         panic!("pas de paramètres de session");
     };
     Uuid::parse(&session_id).unwrap()
+}
+
+/// The sessions of every user, for the audit role (plan M3, R8): refused
+/// to anyone else, filtered, each naming its user; the user's own list
+/// never names one.
+#[test]
+fn the_audit_role_lists_the_sessions_of_every_user() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_audit_sessions").await else {
+            return;
+        };
+        let (alice, info) = f.login("alice", "127.0.0.1").await;
+        let session = web_session_of_alice(&f, &alice, &info).await;
+        let get = |path: &'static str, cookie: String| {
+            let fx = &f;
+            async move {
+                fx.connect("127.0.0.1")
+                    .await
+                    .send(bare("GET", path, Some(&cookie)))
+                    .await
+            }
+        };
+        // The user's own list: no user named.
+        let reply = get("/api/v1/access-sessions", alice.clone()).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let own = AccessSessionList::parse(&reply.body).unwrap();
+        assert_eq!(own.sessions.len(), 1);
+        assert_eq!(own.sessions[0].user, None);
+        // Without the audit role: refused.
+        let reply = get("/api/v1/audit/access-sessions", alice.clone()).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::FORBIDDEN, "WEB-E004".into())
+        );
+        assert!(
+            inventory::grant_role(&f.pool, "root", Role::Audit, Separation::CumulationAllowed)
+                .await
+                .unwrap()
+        );
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        f.flushed().await;
+        let before = audit_count(&f.pool, "admin.role_cumulation_used").await;
+        let reply = get("/api/v1/audit/access-sessions", root.clone()).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let all = AccessSessionList::parse(&reply.body).unwrap();
+        assert_eq!(all.sessions.len(), 1);
+        assert_eq!(all.sessions[0].id, session.to_string());
+        assert_eq!(all.sessions[0].user.as_deref(), Some("alice"));
+        // Filtered by user, by account@resource; a filter that matches
+        // nothing; a malformed query.
+        for (path, count) in [
+            ("/api/v1/audit/access-sessions?q=ALI", 1),
+            ("/api/v1/audit/access-sessions?q=root%40", 1),
+            ("/api/v1/audit/access-sessions?q=personne", 0),
+        ] {
+            let reply = get(path, root.clone()).await;
+            assert_eq!(reply.status, StatusCode::OK, "{path}");
+            let list = AccessSessionList::parse(&reply.body).unwrap();
+            assert_eq!(list.sessions.len(), count, "{path}");
+        }
+        let reply = get("/api/v1/audit/access-sessions?x=1", root.clone()).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::BAD_REQUEST, "WEB-E006".into())
+        );
+        f.flushed().await;
+        // Each call is a use of the audit role cumulated with admin.
+        assert_eq!(
+            audit_count(&f.pool, "admin.role_cumulation_used").await,
+            before + 5
+        );
+        f.end().await;
+    });
+}
+
+/// Plan M3, PR 14b: a recording read by windows, each with the position
+/// of the next; the seal is checked and `recording.viewed` written once
+/// per opening; a forged position is refused; the audit role gives its
+/// reason on every window.
+#[test]
+fn recordings_are_served_by_windows() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_recording_windows").await else {
+            return;
+        };
+        let (alice, info) = f.login("alice", "127.0.0.1").await;
+        let session = web_session_of_alice(&f, &alice, &info).await;
+        // 9 MiB and a bit: three windows.
+        let mut bytes = b"{\"version\": 2, \"width\": 80, \"height\": 24}\n".to_vec();
+        while bytes.len() < (9 << 20) + 5 {
+            bytes.extend_from_slice(b"[0.5, \"o\", \"line of output\\r\\n\"]\n");
+        }
+        std::fs::write(f.transcripts.path(session, Format::Asciicast), &bytes).unwrap();
+        sqlx::query(
+            "INSERT INTO session_transcript (session_id, agent_id, started_at, format, state,
+                                             sealed_at, sha256, size, events, output_bytes,
+                                             end_reason)
+             VALUES ($1::text::uuid, $2::text::uuid, $3, 'asciicast', 'sealed', $3, $4, $5,
+                     1, 0, 'closed')",
+        )
+        .bind(session.to_string())
+        .bind(AGENT.to_string())
+        .bind(i64::try_from(now()).unwrap())
+        .bind(&ostena_crypto::sha256::digest(&bytes)[..])
+        .bind(i64::try_from(bytes.len()).unwrap())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        let fx = &f;
+        let get = |query: String, cookie: String| async move {
+            fx.connect("127.0.0.1")
+                .await
+                .send(bare(
+                    "GET",
+                    &format!("/api/v1/access-sessions/{session}/recording?{query}"),
+                    Some(&cookie),
+                ))
+                .await
+        };
+        let read_all = |cookie: String, reason: &'static str| async move {
+            let mut out = Vec::new();
+            let mut from = "0.0".to_owned();
+            let mut windows = 0;
+            loop {
+                let reply = get(format!("{reason}from={from}"), cookie.clone()).await;
+                assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+                assert!(reply.body.len() <= 4 << 20);
+                assert_eq!(
+                    reply.headers.get("content-type").unwrap(),
+                    "application/x-asciicast"
+                );
+                out.extend_from_slice(&reply.body);
+                windows += 1;
+                match reply.headers.get("ostena-recording-next") {
+                    Some(next) => from = next.to_str().unwrap().to_owned(),
+                    None => return (out, windows),
+                }
+            }
+        };
+        let (out, windows) = read_all(alice.clone(), "").await;
+        assert_eq!(out, bytes);
+        assert_eq!(windows, 3);
+        f.flushed().await;
+        // One consultation for the three windows.
+        assert_eq!(audit_count(&f.pool, "recording.viewed").await, 1);
+        // Read again from the start: another consultation.
+        let (out, _) = read_all(alice.clone(), "").await;
+        assert_eq!(out, bytes);
+        f.flushed().await;
+        assert_eq!(audit_count(&f.pool, "recording.viewed").await, 2);
+        // A position the core did not give, malformed or past the end.
+        for from in ["1.1", "99999999999.0"] {
+            let reply = get(format!("from={from}"), alice.clone()).await;
+            assert_eq!(
+                (reply.status, reply.code()),
+                (StatusCode::BAD_REQUEST, "WEB-E006".into()),
+                "{from}"
+            );
+        }
+        // A window of a replay not opened in this login session opens it.
+        let (alice2, _) = f.login("alice", "127.0.0.1").await;
+        let reply = get("from=4194304.0".into(), alice2).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        assert_eq!(reply.body, bytes[4 << 20..8 << 20]);
+        f.flushed().await;
+        assert_eq!(audit_count(&f.pool, "recording.viewed").await, 3);
+        // The audit role: a reason on every window.
+        assert!(
+            inventory::grant_role(&f.pool, "root", Role::Audit, Separation::CumulationAllowed)
+                .await
+                .unwrap()
+        );
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let reply = get("from=0.0".into(), root.clone()).await;
+        assert_eq!(reply.code(), "WEB-E013");
+        let (out, _) = read_all(root.clone(), "reason=Incident+INC-4211+rejeu&").await;
+        assert_eq!(out, bytes);
+        f.flushed().await;
+        assert_eq!(audit_count(&f.pool, "recording.viewed").await, 4);
+        // Without `from`, never more than a window in the memory of the core
+        // (PT-M3-03): refused before anything is read or recorded.
+        let reply = get(String::new(), alice.clone()).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::UNPROCESSABLE_ENTITY, "WEB-E012".into())
+        );
+        f.flushed().await;
+        assert_eq!(audit_count(&f.pool, "recording.viewed").await, 4);
+        // PT-M3-03: the windows a user does not read are bounded, whatever
+        // the connections; the others still replay, and a window sent or
+        // given up releases its slot.
+        let path = format!("/api/v1/access-sessions/{session}/recording?from=0.0");
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            let mut connection = f.connect("127.0.0.1").await;
+            let response = connection.start(bare("GET", &path, Some(&alice))).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            held.push((connection, response));
+        }
+        let reply = get("from=0.0".into(), alice.clone()).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::SERVICE_UNAVAILABLE, "WEB-E014".into())
+        );
+        let (out, _) = read_all(root.clone(), "reason=Incident+INC-4211+rejeu&").await;
+        assert_eq!(out, bytes);
+        drop(held.pop());
+        let (out, _) = read_all(alice.clone(), "").await;
+        assert_eq!(out, bytes);
+        drop(held);
+        // An altered file: the opening refuses it.
+        std::fs::write(f.transcripts.path(session, Format::Asciicast), b"altered").unwrap();
+        let reply = get("from=0.0".into(), alice.clone()).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::UNPROCESSABLE_ENTITY, "WEB-E012".into())
+        );
+        f.end().await;
+    });
 }
 
 /// `REG-RDP-07`, the player side: the sealed recording of a session is
@@ -1188,7 +1465,28 @@ fn recordings_are_served_to_their_user_and_the_audit_role() {
                 .unwrap()
         );
         let (root, _) = f.login("root", "127.0.0.1").await;
+        // The session of another user needs a reason (plan M3, R8).
         let reply = get(root.clone()).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::BAD_REQUEST, "WEB-E013".into())
+        );
+        let with_reason = |query: &str| {
+            let path = format!("{path}?{query}");
+            let cookie = root.clone();
+            async move {
+                fx.connect("127.0.0.1")
+                    .await
+                    .send(bare("GET", &path, Some(&cookie)))
+                    .await
+            }
+        };
+        let reply = with_reason("reason=court").await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::BAD_REQUEST, "WEB-E006".into())
+        );
+        let reply = with_reason("reason=Incident+INC-4211+%C3%A9cran+fig%C3%A9").await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
         assert_eq!(reply.body, bytes);
         f.flushed().await;
@@ -1208,10 +1506,22 @@ fn recordings_are_served_to_their_user_and_the_audit_role() {
                     record.field("access_session"),
                     Some(&Value::Uuid(session.to_bytes()))
                 );
-                record.field("role").cloned()
+                (
+                    record.field("role").cloned(),
+                    record.field("reason").cloned(),
+                )
             })
             .collect();
-        assert_eq!(roles, [None, Some(Value::Text("audit".into()))]);
+        assert_eq!(
+            roles,
+            [
+                (None, None),
+                (
+                    Some(Value::Text("audit".into())),
+                    Some(Value::Text("Incident INC-4211 écran figé".into()))
+                )
+            ]
+        );
 
         // A file that is no longer the sealed one is not served.
         std::fs::write(f.transcripts.path(session, Format::Mkv), b"altered").unwrap();

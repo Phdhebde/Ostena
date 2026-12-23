@@ -71,6 +71,15 @@ pub struct CoreConfig {
     /// Without it, SSH accesses are refused (`ACC-E007`).
     #[serde(default)]
     pub ssh: Option<CoreSshConfig>,
+    /// The native RDP server of the Windows agents (ADR-0028): the listener
+    /// authority that certifies their listeners. Absent, no listener
+    /// certificate is issued and the native listeners do not open.
+    #[serde(default)]
+    pub rdp_native: Option<CoreRdpNativeConfig>,
+    /// The single-use signed `.rdp` files of the portal (ADR-0028,
+    /// section 3): absent, the portal issues none (`ACC-E011`).
+    #[serde(default)]
+    pub rdp_files: Option<CoreRdpFilesConfig>,
     /// `ostena login` (ADR-0010, step 1): absent, the login listener is not
     /// started.
     #[serde(default)]
@@ -86,6 +95,105 @@ pub struct CoreConfig {
     /// The separate administration roles (ADR-0022).
     #[serde(default)]
     pub admin: CoreAdminConfig,
+    /// The information notice of the persons whose sessions are recorded
+    /// (login page of the portal, native SSH banner): absent, the template
+    /// of the repository, with its blanks (`CFG-W001`).
+    #[serde(default)]
+    pub notice: Option<super::notice::CoreNoticeConfig>,
+    /// Retention periods (ADR-0033): absent, the core refuses to start in
+    /// production (`CFG-P034`); in development the short periods of
+    /// [`CoreRetentionConfig::DEVELOPMENT`] apply.
+    #[serde(default)]
+    pub retention: Option<CoreRetentionConfig>,
+    /// The access requests and their approval (ADR-0031, § 8).
+    #[serde(default)]
+    pub approval: CoreApprovalConfig,
+}
+
+/// Default life of an access request not decided, seconds (1 h).
+pub const DEFAULT_REQUEST_TTL_SECS: u64 = 3_600;
+
+const fn default_request_ttl_secs() -> u64 {
+    DEFAULT_REQUEST_TTL_SECS
+}
+
+/// `[core.approval]`: the access requests (ADR-0031, § 8).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreApprovalConfig {
+    /// A request not decided expires after this long, 300 to 86 400
+    /// seconds.
+    #[serde(default = "default_request_ttl_secs")]
+    pub request_ttl_secs: u64,
+}
+
+impl Default for CoreApprovalConfig {
+    fn default() -> Self {
+        Self {
+            request_ttl_secs: DEFAULT_REQUEST_TTL_SECS,
+        }
+    }
+}
+
+/// `[core.retention]`: how long the core keeps what it records about the
+/// sessions (ADR-0033). Every field is required: a period is a choice of
+/// the data controller, never a default of the product.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreRetentionConfig {
+    /// Sealed transcripts and recordings, from their seal, in days
+    /// ([`RECORDINGS_DAYS`]); then removed from the write-once storage and
+    /// sealed by `recording.purged`.
+    pub recordings_days: u32,
+    /// The audit chain, in days ([`AUDIT_DAYS`]): at least the two other
+    /// periods, the chain being the proof of the sessions and the seals.
+    /// Applied by epochs (ADR-0034): a closed epoch whose last record is
+    /// older can be retired by the owner of the database.
+    pub audit_days: u32,
+    /// Operational rows of the sessions (access sessions, grants, login
+    /// and portal sessions), from their end, in days ([`SESSIONS_DAYS`]).
+    pub sessions_days: u32,
+    /// The disabled accounts, from their disabling, in days
+    /// ([`ACCOUNTS_DAYS`]): then erased, their row reduced to its UUID as
+    /// long as something kept refers to it.
+    pub accounts_days: u32,
+}
+
+/// Bounds of `core.retention.recordings_days`.
+pub const RECORDINGS_DAYS: (u32, u32) = (1, 1095);
+/// Bounds of `core.retention.audit_days`.
+pub const AUDIT_DAYS: (u32, u32) = (30, 3650);
+/// Bounds of `core.retention.sessions_days`.
+pub const SESSIONS_DAYS: (u32, u32) = (1, 1095);
+/// Bounds of `core.retention.accounts_days`.
+pub const ACCOUNTS_DAYS: (u32, u32) = (1, 3650);
+
+impl CoreRetentionConfig {
+    /// Development only, without `[core.retention]` (`CFG-P034`): short
+    /// periods, so that a test installation keeps little.
+    pub const DEVELOPMENT: Self = Self {
+        recordings_days: 7,
+        audit_days: 30,
+        sessions_days: 7,
+        accounts_days: 7,
+    };
+
+    /// The warning of accounts erased before the audit chain is retired
+    /// (`CFG-W002`): the chain keeps their names until then. Never a
+    /// refusal.
+    pub fn accounts_warning(&self) -> Option<Violation> {
+        (self.accounts_days < self.audit_days).then(|| {
+            Violation::new(
+                Code::AccountsBeforeAudit,
+                format!(
+                    "core.retention.accounts_days = {} est plus court que audit_days = {} : un \
+                     compte effacé garde son nom dans la chaîne d'audit jusqu'au retrait de \
+                     l'époque qui le nomme (ADR-0033, ADR-0034).",
+                    self.accounts_days, self.audit_days
+                ),
+            )
+        })
+    }
 }
 
 /// Shortest justification of `core.admin.allow_role_cumulation`, in
@@ -118,6 +226,108 @@ impl CoreAdminConfig {
     }
 }
 
+/// Default validity of a listener certificate, in days (ADR-0028).
+const fn default_listener_certificate_days() -> u32 {
+    30
+}
+
+/// `[core.rdp_native]`: the listener authority of the core (ADR-0028),
+/// certified by the root at the ceremony (`ostena ca listener sign`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreRdpNativeConfig {
+    /// The listener authority certificate (`listener.pem`).
+    pub listener_certificate: PathBuf,
+    /// Its private key.
+    pub listener_private_key: KeySource,
+    /// Validity of a listener certificate, 1 to 90 days; the agent asks
+    /// again after two thirds.
+    #[serde(default = "default_listener_certificate_days")]
+    pub listener_certificate_days: u32,
+}
+
+/// Default life of the grant of a `.rdp` file, seconds (ADR-0028).
+pub const DEFAULT_RDP_FILE_TTL_SECS: u32 = 60;
+/// Default port of the direct door of the native RDP listeners.
+pub const DEFAULT_RDP_DIRECT_PORT: u16 = 3389;
+
+const fn default_rdp_file_ttl_secs() -> u32 {
+    DEFAULT_RDP_FILE_TTL_SECS
+}
+
+const fn default_rdp_direct_port() -> u16 {
+    DEFAULT_RDP_DIRECT_PORT
+}
+
+/// Default port of the RD Gateway of the agents.
+pub const DEFAULT_RDP_GATEWAY_PORT: u16 = 443;
+
+const fn default_rdp_gateway_port() -> u16 {
+    DEFAULT_RDP_GATEWAY_PORT
+}
+
+/// The door the `.rdp` files name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RdpFileModeSetting {
+    /// The direct door `account#resource` (`[agent.rdp_native]`), the
+    /// grant pasted as password: the default.
+    #[default]
+    Direct,
+    /// The RD Gateway of the agents (`[agent.rd_gateway]`), the grant in
+    /// the file (`gatewayaccesstoken`): nothing to paste, no NTLM.
+    Gateway,
+}
+
+/// The signature algorithm of the `.rdp` files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RdpFileSignatureSetting {
+    /// ECDSA P-256 / SHA-256 (ADR-0009), the default.
+    #[default]
+    Ecdsa,
+    /// RSA PKCS#1 v1.5 / SHA-256, 3072 to 4096 bits: the accepted fallback
+    /// for a client that refuses ECDSA, logged at every start (`CFG-P033`).
+    Rsa,
+}
+
+/// `[core.rdp_files]`: the single-use signed `.rdp` files (ADR-0028,
+/// section 3).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreRdpFilesConfig {
+    /// Life of the grant a file carries, 30 to 300 s (the bound of the
+    /// verifier of the agents).
+    #[serde(default = "default_rdp_file_ttl_secs")]
+    pub ttl_secs: u32,
+    /// Sign the files; `false` in development only (`CFG-P032`).
+    #[serde(default = "default_true")]
+    pub sign: bool,
+    /// The algorithm of the publisher key: `ecdsa` (default) or `rsa`
+    /// (`CFG-P033`).
+    #[serde(default)]
+    pub signature: RdpFileSignatureSetting,
+    /// The publisher certificate chain (PEM, publisher first), required
+    /// with `sign`: `ostena ca rdp-publisher sign`, or the PKI the
+    /// workstations already trust.
+    #[serde(default)]
+    pub publisher_certificate: Option<PathBuf>,
+    /// Its private key (PKCS#8), required with `sign`.
+    #[serde(default)]
+    pub publisher_private_key: Option<KeySource>,
+    /// Port of the direct door of the native RDP listeners of the agents
+    /// (`[agent.rdp_native] listen`), written in the files.
+    #[serde(default = "default_rdp_direct_port")]
+    pub direct_port: u16,
+    /// The door the files name: `direct` (default) or `gateway`.
+    #[serde(default)]
+    pub mode: RdpFileModeSetting,
+    /// Port of the RD Gateway of the agents (`[agent.rd_gateway] listen`),
+    /// written in the files of the `gateway` mode.
+    #[serde(default = "default_rdp_gateway_port")]
+    pub gateway_port: u16,
+}
+
 /// `[core.ssh]`: the SSH certificate authorities of the core (ADR-0014).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -139,6 +349,16 @@ pub struct CoreSshConfig {
     /// `access.ssh_exec`, ADR-0016): exactly 32 random bytes
     /// (`ostena ca key new-mac`). One use, like every key of the core.
     pub command_mac_key: KeySource,
+    /// The master key of the recordings (ADR-0035): 32 random bytes
+    /// (`ostena ca key new-mac`), distinct from every other key, which
+    /// wraps the key of each recording. Without it, recordings are
+    /// written in clear: refused in production (`CFG-P035`).
+    #[serde(default)]
+    pub recording_key: Option<KeySource>,
+    /// Former master keys, kept to read the recordings they wrapped after
+    /// a rotation; never used to write.
+    #[serde(default)]
+    pub recording_previous_keys: Vec<KeySource>,
 }
 
 /// Default port of the SSH server of the agents, written into the
@@ -296,6 +516,31 @@ pub struct CoreWebConfig {
     /// ES256 stays the preferred algorithm; EdDSA is refused.
     #[serde(default)]
     pub webauthn_rs256: bool,
+    /// Domain of the web applications of the isolated proxy (ADR-0030):
+    /// each session is served at `https://<token>.<apps_domain>`. A lower
+    /// case DNS name of two labels at least, neither parent nor child of
+    /// the host of `origin`; the server certificate of the core must also
+    /// name `*.<apps_domain>`. Absent: no web application.
+    #[serde(default)]
+    pub apps_domain: Option<String>,
+}
+
+/// Whether `domain` may be the domain of the web applications next to the
+/// portal `origin` (ADR-0030, section 3): a lower-case DNS name of two
+/// labels at least, not an IPv4 address, neither the host of `origin`, nor
+/// one of its parents or children.
+pub fn is_apps_domain(domain: &str, origin: &str) -> bool {
+    let host = origin
+        .strip_prefix("https://")
+        .map(|r| r.rsplit_once(':').map_or(r, |(h, _)| h))
+        .unwrap_or_default();
+    is_dns_host(domain)
+        && domain.contains('.')
+        && domain.parse::<std::net::Ipv4Addr>().is_err()
+        && domain.bytes().any(|b| b.is_ascii_alphabetic())
+        && domain != host
+        && !host.ends_with(&format!(".{domain}"))
+        && !domain.ends_with(&format!(".{host}"))
 }
 
 /// Whether `origin` is `https://<host>[:<port>]`: a lower-case DNS name or
@@ -368,6 +613,15 @@ const fn default_head_max_records() -> u32 {
     DEFAULT_HEAD_MAX_RECORDS
 }
 
+/// Default length of an epoch of the audit chain, days (ADR-0034).
+pub const DEFAULT_EPOCH_DAYS: u32 = 30;
+/// Bounds of `core.audit.epoch_days`.
+pub const EPOCH_DAYS: (u32, u32) = (1, 365);
+
+const fn default_epoch_days() -> u32 {
+    DEFAULT_EPOCH_DAYS
+}
+
 /// `[core.audit]`: the audit chain of the core (ADR-0012).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -385,6 +639,12 @@ pub struct CoreAuditConfig {
     /// A head as soon as this many records are not covered, 1 to 100000.
     #[serde(default = "default_head_max_records")]
     pub head_max_records: u32,
+    /// Length of an epoch of the chain, 1 to 365 days (ADR-0034): the core
+    /// closes the current epoch once its first record is this old. Its
+    /// records are kept from `core.retention.audit_days` to `audit_days`
+    /// plus this length before their epoch can be retired.
+    #[serde(default = "default_epoch_days")]
+    pub epoch_days: u32,
     /// Write-once storage of the sealed files (transcripts, recordings):
     /// append only while written, immutable once sealed (ADR-0012,
     /// « Stockage en ajout seul »).
@@ -393,6 +653,12 @@ pub struct CoreAuditConfig {
     /// RFC 3161 time-stamps of the heads by an authority of the site
     /// (ADR-0012); none without this section.
     pub timestamping: Option<TimestampingConfig>,
+    /// HMAC key (32 bytes) of the pseudonyms of the SIEM export: with it,
+    /// every `[[audit.outputs]]` receives names, addresses, accounts and
+    /// reasons as keyed pseudonyms, never in clear (plan M3, R8). The
+    /// chain itself is unchanged.
+    #[serde(default)]
+    pub siem_pseudonym_key: Option<KeySource>,
 }
 
 /// Default interval between two time-stamps, seconds.
@@ -572,6 +838,12 @@ pub struct DatabaseTcp {
 }
 
 impl CoreConfig {
+    /// The retention periods in effect: `[core.retention]`, or the short
+    /// development periods (refused in production, `CFG-P034`).
+    pub fn retention(&self) -> CoreRetentionConfig {
+        self.retention.unwrap_or(CoreRetentionConfig::DEVELOPMENT)
+    }
+
     /// The enrolment address: `enrollment_listen`, or the address of
     /// `tunnel_listen` on port 8444.
     pub fn enrollment_listen(&self) -> SocketAddr {
@@ -600,13 +872,35 @@ impl CoreConfig {
             ("core.audit.signing_key", &self.audit.signing_key),
             ("core.grant_signing_key", &self.grant_signing_key),
         ];
+        if let Some(key) = &self.audit.siem_pseudonym_key {
+            keys.push(("core.audit.siem_pseudonym_key", key));
+        }
         if let Some(ssh) = &self.ssh {
             keys.push(("core.ssh.user_ca_key", &ssh.user_ca_key));
             keys.push(("core.ssh.host_ca_key", &ssh.host_ca_key));
             keys.push(("core.ssh.command_mac_key", &ssh.command_mac_key));
+            if let Some(key) = &ssh.recording_key {
+                keys.push(("core.ssh.recording_key", key));
+            }
+            for key in &ssh.recording_previous_keys {
+                keys.push(("core.ssh.recording_previous_keys", key));
+            }
         }
         if let Some(login) = &self.login {
             keys.push(("core.login.totp_key", &login.totp_key));
+        }
+        if let Some(rdp) = &self.rdp_native {
+            keys.push((
+                "core.rdp_native.listener_private_key",
+                &rdp.listener_private_key,
+            ));
+        }
+        if let Some(key) = self
+            .rdp_files
+            .as_ref()
+            .and_then(|f| f.publisher_private_key.as_ref())
+        {
+            keys.push(("core.rdp_files.publisher_private_key", key));
         }
         if let Some(key) = self
             .identity
@@ -643,6 +937,17 @@ fn bounds(out: &mut Vec<Violation>, field: &str, value: u64, min: u64, max: u64)
     }
 }
 
+/// Bounds of `[core.approval]` (`CFG-V012`, ADR-0031).
+fn approval_bounds(approval: &CoreApprovalConfig, out: &mut Vec<Violation>) {
+    bounds(
+        out,
+        "core.approval.request_ttl_secs",
+        approval.request_ttl_secs,
+        300,
+        86_400,
+    );
+}
+
 /// Bounds of `[core.audit]` (`CFG-V012`).
 fn audit_bounds(audit: &CoreAuditConfig, out: &mut Vec<Violation>) {
     bounds(
@@ -665,6 +970,13 @@ fn audit_bounds(audit: &CoreAuditConfig, out: &mut Vec<Violation>) {
         u64::from(audit.head_max_records),
         1,
         100_000,
+    );
+    bounds(
+        out,
+        "core.audit.epoch_days",
+        u64::from(audit.epoch_days),
+        u64::from(EPOCH_DAYS.0),
+        u64::from(EPOCH_DAYS.1),
     );
     if let Some(ts) = &audit.timestamping {
         if ts.target().is_none() {
@@ -705,6 +1017,50 @@ fn login_bounds(out: &mut Vec<Violation>, field: &str, value: u32, min: u32, max
             out,
             format!("{field} = {value} : attendu de {min} à {max}."),
         );
+    }
+}
+
+/// Bounds of `[core.retention]` (`CFG-V012`): each period, and the audit
+/// chain kept at least as long as what it proves.
+fn retention_bounds(retention: Option<&CoreRetentionConfig>, out: &mut Vec<Violation>) {
+    let Some(retention) = retention else {
+        return;
+    };
+    for (field, value, (min, max)) in [
+        (
+            "core.retention.recordings_days",
+            retention.recordings_days,
+            RECORDINGS_DAYS,
+        ),
+        (
+            "core.retention.audit_days",
+            retention.audit_days,
+            AUDIT_DAYS,
+        ),
+        (
+            "core.retention.sessions_days",
+            retention.sessions_days,
+            SESSIONS_DAYS,
+        ),
+        (
+            "core.retention.accounts_days",
+            retention.accounts_days,
+            ACCOUNTS_DAYS,
+        ),
+    ] {
+        bounds(out, field, u64::from(value), u64::from(min), u64::from(max));
+    }
+    let longest = retention.recordings_days.max(retention.sessions_days);
+    if retention.audit_days < longest {
+        out.push(Violation::new(
+            Code::CoreBounds,
+            format!(
+                "core.retention.audit_days = {} : au moins recordings_days et sessions_days \
+                 ({longest}) ; la chaîne d'audit prouve les sessions et scelle les \
+                 enregistrements.",
+                retention.audit_days
+            ),
+        ));
     }
 }
 
@@ -829,6 +1185,19 @@ fn web_rules(core: &CoreConfig, web: &CoreWebConfig, out: &mut Vec<Violation>) {
             ),
         );
     }
+    if let Some(domain) = &web.apps_domain
+        && !is_apps_domain(domain, &web.origin)
+    {
+        web_violation(
+            out,
+            format!(
+                "core.web.apps_domain = « {} » : nom DNS en minuscules d'au moins deux \
+                 étiquettes, ni l'hôte de core.web.origin, ni l'un de ses parents ou enfants \
+                 (ADR-0030).",
+                domain.escape_debug()
+            ),
+        );
+    }
     for (field, value, min, max) in [
         ("core.web.session_max_hours", web.session_max_hours, 1, 8),
         ("core.web.idle_minutes", web.idle_minutes, 5, 60),
@@ -891,10 +1260,74 @@ fn key_rules(core: &CoreConfig, out: &mut Vec<Violation>) {
 
 /// Consistency rules of the core section (`CFG-V008`, `CFG-V012` to
 /// `CFG-V014`, `CFG-V016`).
-pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
+/// Rules of `[core.rdp_native]` (ADR-0028).
+fn rdp_native_rules(rdp: &CoreRdpNativeConfig, out: &mut Vec<Violation>) {
+    path_rule(
+        out,
+        "core.rdp_native.listener_certificate",
+        &rdp.listener_certificate,
+    );
+    if !(1..=90).contains(&rdp.listener_certificate_days) {
+        out.push(Violation::new(
+            Code::CoreBounds,
+            format!(
+                "core.rdp_native.listener_certificate_days = {} : attendu de 1 à 90.",
+                rdp.listener_certificate_days
+            ),
+        ));
+    }
+}
+
+/// Rules of `[core.rdp_files]` (ADR-0028): the life of the grant, and the
+/// publisher with `sign`.
+fn rdp_files_rules(files: &CoreRdpFilesConfig, out: &mut Vec<Violation>) {
+    bounds(
+        out,
+        "core.rdp_files.ttl_secs",
+        u64::from(files.ttl_secs),
+        30,
+        300,
+    );
+    if files.direct_port == 0 {
+        out.push(Violation::new(
+            Code::CoreBounds,
+            "core.rdp_files.direct_port = 0 : port de la porte directe attendu.",
+        ));
+    }
+    if files.gateway_port == 0 {
+        out.push(Violation::new(
+            Code::CoreBounds,
+            "core.rdp_files.gateway_port = 0 : port de la RD Gateway attendu.",
+        ));
+    }
+    match (&files.publisher_certificate, &files.publisher_private_key) {
+        (Some(certificate), Some(_)) => {
+            path_rule(out, "core.rdp_files.publisher_certificate", certificate);
+        }
+        (None, None) if !files.sign => {}
+        _ => out.push(Violation::new(
+            Code::CoreBounds,
+            "core.rdp_files : publisher_certificate et publisher_private_key vont ensemble, \
+             et sont requis avec sign = true.",
+        )),
+    }
+}
+
+/// The certificate paths of the core and `[core.rdp_native]`.
+fn certificate_rules(core: &CoreConfig, out: &mut Vec<Violation>) {
     path_rule(out, "core.tls_root_ca", &core.tls_root_ca);
     path_rule(out, "core.tls_certificate", &core.tls_certificate);
     path_rule(out, "core.issuing_certificate", &core.issuing_certificate);
+    if let Some(rdp) = &core.rdp_native {
+        rdp_native_rules(rdp, out);
+    }
+    if let Some(files) = &core.rdp_files {
+        rdp_files_rules(files, out);
+    }
+}
+
+pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
+    certificate_rules(core, out);
     key_rules(core, out);
     if core.enrollment_listen() == core.tunnel_listen {
         out.push(Violation::new(
@@ -919,6 +1352,8 @@ pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
         );
     }
     audit_bounds(&core.audit, out);
+    retention_bounds(core.retention.as_ref(), out);
+    approval_bounds(&core.approval, out);
     if let Some(login) = &core.login {
         login_rules(core, login, out);
     }
@@ -1033,6 +1468,38 @@ pub(crate) fn weakenings(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) 
     if now >= KEY_FILE_WAIVER_END {
         key_files(core, out);
     }
+    if core.retention.is_none() {
+        let d = CoreRetentionConfig::DEVELOPMENT;
+        out.push(Violation::new(
+            Code::RetentionUnset,
+            format!(
+                "[core.retention] absente : aucune durée de conservation choisie pour les \
+                 enregistrements, les sessions, les comptes désactivés et la chaîne d'audit \
+                 (ADR-0033) ; en développement, valeurs courtes : recordings_days = {}, \
+                 sessions_days = {}, accounts_days = {}, audit_days = {}. Valeurs suggérées : \
+                 180 jours pour les enregistrements, 365 pour le reste.",
+                d.recordings_days, d.sessions_days, d.accounts_days, d.audit_days
+            ),
+        ));
+    }
+    if let Some(ssh) = &core.ssh
+        && ssh.recording_key.is_none()
+    {
+        out.push(Violation::new(
+            Code::RecordingsInClear,
+            "core.ssh.recording_key absente : les transcripts et enregistrements sont écrits en \
+             clair sur le disque du core, lisibles par toute copie du fichier, et la purge ne \
+             peut pas les effacer de façon cryptographique (ADR-0035).",
+        ));
+    }
+    if core.rdp_files.as_ref().is_some_and(|f| !f.sign) {
+        out.push(Violation::new(
+            Code::RdpFilesUnsigned,
+            "core.rdp_files.sign = false : les fichiers .rdp du portail ne sont pas signés ; \
+             le poste ne peut pas distinguer un fichier piégé d'un fichier du bastion \
+             (ADR-0028).",
+        ));
+    }
     if core.audit.worm == WormSetting::Disabled {
         out.push(Violation::new(
             Code::WormDisabled,
@@ -1092,6 +1559,18 @@ pub(crate) fn tolerated(core: &CoreConfig, now: u64, out: &mut Vec<Violation>) {
             "core.login.totp_algorithm = « sha1 » : les nouveaux enrôlements TOTP utilisent \
              HMAC-SHA-1, écart accepté (ADR-0009) pour les applications d'authentification ; \
              « sha256 » le supprime.",
+        ));
+    }
+    if core
+        .rdp_files
+        .as_ref()
+        .is_some_and(|f| f.sign && f.signature == RdpFileSignatureSetting::Rsa)
+    {
+        out.push(Violation::new(
+            Code::RdpFilesRsa,
+            "core.rdp_files.signature = « rsa » : les fichiers .rdp sont signés en RSA PKCS#1 \
+             v1.5 / SHA-256 (3072 à 4096 bits), repli accepté (ADR-0009, ADR-0028) pour un \
+             client qui refuse ECDSA ; « ecdsa » le supprime.",
         ));
     }
     provider_waivers(core, out);

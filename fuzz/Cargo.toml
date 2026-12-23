@@ -25,9 +25,12 @@ ostena-radius = { path = "../crates/ostena-radius" }
 ostena-rdp = { path = "../crates/ostena-rdp" }
 ostena-web-client = { path = "../crates/ostena-web-client" }
 ostena-recorder = { path = "../crates/ostena-recorder" }
+ostena-rfb = { path = "../crates/ostena-rfb" }
 ostena-scope = { path = "../crates/ostena-scope" }
 ostena-ssh = { path = "../crates/ostena-ssh", default-features = false }
+ostena-tsgu = { path = "../crates/ostena-tsgu" }
 ostena-tunnel = { path = "../crates/ostena-tunnel" }
+ostena-webproxy = { path = "../crates/ostena-webproxy" }
 ostena-ws = { path = "../crates/ostena-ws", features = ["client"] }
 
 [[bin]]
@@ -82,6 +85,13 @@ bench = false
 [[bin]]
 name = "syslog_frame"
 path = "fuzz_targets/syslog_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "siem_check"
+path = "fuzz_targets/siem_check.rs"
 test = false
 doc = false
 bench = false
@@ -179,6 +189,13 @@ bench = false
 [[bin]]
 name = "recorder_graphics"
 path = "fuzz_targets/recorder_graphics.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recorder_web"
+path = "fuzz_targets/recorder_web.rs"
 test = false
 doc = false
 bench = false
@@ -326,6 +343,132 @@ bench = false
 [[bin]]
 name = "webauthn_cbor"
 path = "fuzz_targets/webauthn_cbor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webproxy_url"
+path = "fuzz_targets/webproxy_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webproxy_headers"
+path = "fuzz_targets/webproxy_headers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webproxy_cookie"
+path = "fuzz_targets/webproxy_cookie.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rfb_handshake"
+path = "fuzz_targets/rfb_handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rfb_native_client"
+path = "fuzz_targets/rfb_native_client.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rfb_server_messages"
+path = "fuzz_targets/rfb_server_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rfb_zrle"
+path = "fuzz_targets/rfb_zrle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rfb_tight"
+path = "fuzz_targets/rfb_tight.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_x224"
+path = "fuzz_targets/rdp_server_x224.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_relay"
+path = "fuzz_targets/rdp_server_relay.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_rdpdr"
+path = "fuzz_targets/rdp_server_rdpdr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_cliprdr"
+path = "fuzz_targets/rdp_server_cliprdr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_mcs"
+path = "fuzz_targets/rdp_server_mcs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_server_credssp"
+path = "fuzz_targets/rdp_server_credssp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tsgu_http"
+path = "fuzz_targets/tsgu_http.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tsgu_packets"
+path = "fuzz_targets/tsgu_packets.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tsgu_websocket"
+path = "fuzz_targets/tsgu_websocket.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recording_open"
+path = "fuzz_targets/recording_open.rs"
 test = false
 doc = false
 bench = false

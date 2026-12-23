@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM access_request q WHERE q.requester_id = ANY($1::text[]::uuid[])\n            AND NOT EXISTS (SELECT 1 FROM access_rule r WHERE r.request_id = q.id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c60c94c7d6e870c92f8b1e5b7723892eef46234f6f237b2470852c7a30940afd"
+}

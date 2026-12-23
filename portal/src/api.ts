@@ -143,6 +143,26 @@ export async function providers(): Promise<Provider[]> {
   return body.providers;
 }
 
+/** The information notice of the persons whose sessions are recorded
+ *  (`[core.notice]`), in both languages: plain text, LF line endings. */
+export interface Notice {
+  /** False for the text model of the product, shown without
+   *  `[core.notice]`. */
+  configured: boolean;
+  fr: string;
+  en: string;
+}
+
+/** The information notice shown on the login page, and before a grant for
+ *  a native client that cannot show it. */
+export async function notice(): Promise<Notice> {
+  const response = await call("GET", "/api/v1/notice", undefined, true);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as Notice;
+}
+
 /** Where the browser starts a login at `provider`: a navigation, not a
  * call (the core answers with a redirection to the provider). */
 export function providerStart(provider: Provider): string {
@@ -180,12 +200,15 @@ export interface AccessGrant {
   protocol: AccessProtocol;
   expires_at: number;
   max_session_secs: number;
+  /** For a web application: the launch URL of its public host, to open
+   *  once within 60 s (ADR-0030). */
+  launch?: string;
+  /** Channel `rdp-file` (ADR-0028): the signed `.rdp` file. */
+  rdp_file?: string;
 }
 
-/** Asks an SSH terminal to `account@resource`: the core decides, and
- *  signs a grant valid one minute, used once by the gateway. */
 /** The protocols the portal opens in the browser. */
-export type AccessProtocol = "ssh" | "rdp";
+export type AccessProtocol = "ssh" | "rdp" | "vnc" | "web";
 
 /** The size of an RDP desktop, in pixels (200 to 8192 per side). */
 export interface Desktop {
@@ -193,11 +216,9 @@ export interface Desktop {
   height: number;
 }
 
-/** Bounds of a desktop side (the core refuses beyond). */
-export const DESKTOP_MIN = 200;
-export const DESKTOP_MAX = 8192;
-
-/** Asks for an access: a terminal (SSH), or a desktop of `desktop` (RDP). */
+/** Asks for an access: a terminal (SSH), a desktop of `desktop` (RDP),
+ *  the desktop a VNC target imposes (VNC), or a web application (its
+ *  launch URL in `launch`). */
 export async function requestAccess(
   resource: string,
   account: string,
@@ -214,6 +235,45 @@ export async function requestAccess(
     throw await refusal(response);
   }
   return (await response.json()) as AccessGrant;
+}
+
+/** The doors of the native RDP server of the agents (ADR-0028): the
+ *  direct door (`account#resource`, the grant as password) and a signed
+ *  single-use `.rdp` file. */
+export type NativeRdpChannel = "rdp-direct" | "rdp-file";
+
+/** Asks a grant for the native RDP client: no desktop, the client
+ *  chooses its own. */
+export async function requestNativeRdp(
+  resource: string,
+  account: string,
+  channel: NativeRdpChannel,
+): Promise<AccessGrant> {
+  const response = await call("POST", "/api/v1/access", {
+    resource,
+    account,
+    protocol: "rdp",
+    desktop: null,
+    channel,
+  });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as AccessGrant;
+}
+
+/** Saves `text` as the file `name` (`application/x-rdp`): nothing is
+ *  kept in the page once saved. */
+export function saveRdpFile(name: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/x-rdp" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 }
 
 /** A pending device authorization of `ostena login --device` (RFC 8628). */
@@ -258,6 +318,9 @@ export interface CatalogAccess {
   browser: boolean;
   max_session_secs: number;
   valid_until: number;
+  /** Granted by a rule whose window is closed now: no session (0 s), an
+   *  access request instead (ADR-0031). */
+  window_closed?: boolean;
 }
 
 /** One account of the catalogue. */
@@ -265,6 +328,8 @@ export interface CatalogItem {
   resource: string;
   account: string;
   accesses: CatalogAccess[];
+  /** What the portal shows in place of the name (ADR-0037). */
+  display_name?: string;
 }
 
 /** `GET /api/v1/catalog`. */
@@ -298,6 +363,9 @@ export interface AccessSession {
   closed_at: number | null;
   end: SessionEnd | null;
   recording: "recording" | "sealed" | "incomplete" | null;
+  /** The user of the session: in the list of the audit role only. */
+  user?: string;
+  display_name?: string;
 }
 
 /** The sessions of the user, most recent first. */
@@ -310,14 +378,78 @@ export async function accessSessions(): Promise<AccessSession[]> {
   return body.sessions;
 }
 
-/** The sealed recording of session `id`, for the player (ADR-0023): the
- *  file as sealed. Each call is recorded in the audit chain. */
-export async function recording(id: string): Promise<Uint8Array> {
-  const response = await call("GET", `/api/v1/access-sessions/${encodeURIComponent(id)}/recording`);
+/** The sessions of every user, for the audit role (plan M3, R8), most
+ *  recent first; `filter` is looked for in the user name and in
+ *  `account@resource`. */
+export async function auditSessions(filter: string): Promise<AccessSession[]> {
+  const query = filter === "" ? "" : `?${new URLSearchParams({ q: filter }).toString()}`;
+  const response = await call("GET", `/api/v1/audit/access-sessions${query}`);
   if (!response.ok) {
     throw await refusal(response);
   }
-  return new Uint8Array(await response.arrayBuffer());
+  const body = (await response.json()) as { sessions: AccessSession[] };
+  return body.sessions;
+}
+
+/** A window of a recording (plan M3, PR 14b): its bytes, and the
+ *  position of the next one (`null` after the last). */
+export interface RecordingWindow {
+  bytes: Uint8Array;
+  next: string | null;
+}
+
+/** Position of the first window of a recording. */
+export const FIRST_WINDOW = "0.0";
+
+const POSITION = /^(0|[1-9][0-9]{0,19})\.(0|[1-9][0-9]{0,19})$/;
+
+/** One window of the sealed recording of session `id`, from `from` (4 MiB
+ *  at most): the player reads a recording of any size in bounded memory.
+ *  The first window opens the replay (seal checked, `recording.viewed`
+ *  written by the core). The session of another user, for the audit role,
+ *  needs a `reason` (10 to 256 characters, `WEB-E013` without it), written
+ *  in `recording.viewed`. */
+export async function recordingWindow(
+  id: string,
+  from: string,
+  reason?: string,
+): Promise<RecordingWindow> {
+  const params = new URLSearchParams();
+  if (reason !== undefined) {
+    params.set("reason", reason);
+  }
+  params.set("from", from);
+  const response = await call(
+    "GET",
+    `/api/v1/access-sessions/${encodeURIComponent(id)}/recording?${params.toString()}`,
+  );
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const next = response.headers.get("Ostena-Recording-Next");
+  if (next !== null && !POSITION.test(next)) {
+    throw new ApiError(UNREACHABLE);
+  }
+  return { bytes: new Uint8Array(await response.arrayBuffer()), next };
+}
+
+/** The whole sealed recording of session `id`, read window after window:
+ *  for the journal of a web application only, which is read at once. */
+export async function recording(id: string, reason?: string): Promise<Uint8Array> {
+  const windows: Uint8Array[] = [];
+  let from: string | null = FIRST_WINDOW;
+  while (from !== null) {
+    const window: RecordingWindow = await recordingWindow(id, from, reason);
+    windows.push(window.bytes);
+    from = window.next;
+  }
+  const whole = new Uint8Array(windows.reduce((size, w) => size + w.length, 0));
+  let at = 0;
+  for (const w of windows) {
+    whole.set(w, at);
+    at += w.length;
+  }
+  return whole;
 }
 
 /** Whether the session of the portal ended (expired, revoked, logged out
@@ -417,6 +549,10 @@ export interface ResourceItem {
   accounts: string[];
   /** RDP settings, null for a target without RDP. */
   rdp: ResourceRdp | null;
+  /** Web application and VNC settings, null without them. */
+  web: object | null;
+  vnc: object | null;
+  display_name?: string;
 }
 
 /** One group of accounts and its members. */
@@ -477,9 +613,105 @@ async function change(method: string, path: string, body: unknown): Promise<void
 /** The changes of the inventory: each one is audited by the core. */
 export const admin = {
   addResource: (r: NewResource) => change("POST", "/api/v1/admin/resources", r),
+  setDisplayName: (resource: string, display_name: string | null) =>
+    change("POST", "/api/v1/admin/resource-display-names", { resource, display_name }),
   addAccount: (a: AccountRef) => change("POST", "/api/v1/admin/accounts", a),
   addAccountGroup: (name: string) => change("POST", "/api/v1/admin/account-groups", { name }),
   addMember: (m: AccountGroupMember) => change("POST", "/api/v1/admin/account-group-members", m),
   removeMember: (m: AccountGroupMember) =>
     change("DELETE", "/api/v1/admin/account-group-members", m),
 };
+
+/** Bounds of an access request (ADR-0031, § 8): the core refuses beyond. */
+export const REASON_MIN = 10;
+export const REASON_MAX = 500;
+export const DURATION_MIN = 900;
+export const DURATION_MAX = 43_200;
+
+/** Why an access was requested: a closed window, or no rule at all. */
+export type RequestBasis = "outside_window" | "no_rule";
+
+/** The state of an access request. */
+export type RequestState = "pending" | "approved" | "denied" | "expired" | "cancelled";
+
+/** An access request, as `POST /api/v1/access-requests` takes it. */
+export interface NewAccessRequest {
+  resource: string;
+  account: string;
+  protocol: Protocol;
+  /** Unix time of the start; absent, from the approval. */
+  starts_at?: number;
+  duration_secs: number;
+  reason: string;
+}
+
+/** An access request and its decision. */
+export interface AccessRequestItem {
+  id: string;
+  requester: string;
+  resource: string;
+  display_name?: string;
+  account: string;
+  protocol: Protocol;
+  functions: string[];
+  starts_at: number | null;
+  duration_secs: number;
+  reason: string;
+  basis: RequestBasis;
+  state: RequestState;
+  created_at: number;
+  expires_at: number;
+  decided_by: string | null;
+  decided_at: number | null;
+  decision_reason: string | null;
+  valid_from: number | null;
+  valid_until: number | null;
+}
+
+async function requestList(path: string, background: boolean): Promise<AccessRequestItem[]> {
+  const response = await call("GET", path, undefined, background);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return ((await response.json()) as { requests: AccessRequestItem[] }).requests;
+}
+
+/** The requests of the user, most recent first. `background` for the
+ *  polling of the notifications, which is not an activity. */
+export function accessRequests(background = false): Promise<AccessRequestItem[]> {
+  return requestList("/api/v1/access-requests", background);
+}
+
+/** The pending requests the user may decide (role policy), not its own. */
+export function approvals(background = false): Promise<AccessRequestItem[]> {
+  return requestList("/api/v1/approvals", background);
+}
+
+/** Asks for an access; its identifier. */
+export async function createAccessRequest(request: NewAccessRequest): Promise<string> {
+  const response = await call("POST", "/api/v1/access-requests", request);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return ((await response.json()) as { id: string }).id;
+}
+
+/** Cancels a pending request of the user. */
+export function cancelAccessRequest(id: string): Promise<void> {
+  return change("POST", `/api/v1/access-requests/${encodeURIComponent(id)}/cancel`, undefined);
+}
+
+/** Approves a request (a recent authentication, WEB-E007): the core adds a
+ *  temporary rule. */
+export function approveRequest(id: string, reason: string | null): Promise<void> {
+  return change(
+    "POST",
+    `/api/v1/approvals/${encodeURIComponent(id)}/approve`,
+    reason === null ? {} : { reason },
+  );
+}
+
+/** Denies a request, with a reason. */
+export function denyRequest(id: string, reason: string): Promise<void> {
+  return change("POST", `/api/v1/approvals/${encodeURIComponent(id)}/deny`, { reason });
+}

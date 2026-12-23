@@ -146,41 +146,80 @@ test.beforeEach(async ({ context }) => {
   );
 });
 
+interface Keystroke {
+  key: string;
+  /** Milliseconds from the start of the series to the frame of the key. */
+  at: number;
+  /** Milliseconds to the next graphics frame; null after 10 s without one. */
+  ms: number | null;
+}
+
+/** A keystroke this slow is looked at: a screenshot shows what the target
+ *  was drawing. */
+const SLOW_MS = 1_000;
+
 /** Keystroke to the next graphics frame of the desktop, `count` times: a
  *  character typed at the prompt of the target, then erased. The whole
  *  round trip (portal, core, tunnel, agent, target, its encoder and back),
- *  not the latency added by the bastion alone. */
-async function keyToImage(page: Page, count: number): Promise<number[]> {
-  const samples: number[] = [];
+ *  not the latency added by the bastion alone; in the order typed, so that
+ *  a slow one can be placed. */
+async function keyToImage(page: Page, count: number, name: string): Promise<Keystroke[]> {
+  const samples: Keystroke[] = [];
+  let origin: number | undefined;
   for (let i = 0; i < count; i += 1) {
-    for (const k of ["x", "Backspace"]) {
+    for (const key of ["x", "Backspace"]) {
       const before = await recorded(page);
       const t = before.keys.length;
-      await page.keyboard.press(k);
-      const ok = await page
+      await page.keyboard.press(key);
+      await page
         .waitForFunction(
-          ([n, g]) => {
+          (n) => {
             const r = (window as unknown as { __rdp: Recorded }).__rdp;
-            return r.keys.length > n && r.graphics.length > g;
+            const sent = r.keys[n];
+            return sent !== undefined && (r.graphics.at(-1) ?? 0) >= sent;
           },
-          [t, before.graphics.length],
-          { timeout: 5000 },
+          t,
+          { timeout: 10_000 },
         )
-        .then(() => true)
-        .catch(() => false);
-      if (!ok) {
+        .catch(() => undefined);
+      const r = await recorded(page);
+      const sent = r.keys[t];
+      if (sent === undefined) {
         continue;
       }
-      const r = await recorded(page);
-      const sent = r.keys[t] ?? NaN;
-      const image = r.graphics.find((g) => g >= sent) ?? NaN;
-      if (Number.isFinite(image - sent)) {
-        samples.push(image - sent);
+      origin ??= sent;
+      const image = r.graphics.find((g) => g >= sent);
+      const ms = image === undefined ? null : Number((image - sent).toFixed(1));
+      samples.push({ key, at: Math.round(sent - origin), ms });
+      if (ms === null || ms > SLOW_MS) {
+        console.log(`frappe ${samples.length} (${key}) : image après ${ms ?? "plus de 10 000"} ms`);
+        await shot(page, `${name}-frappe-lente-${samples.length}`);
       }
       await page.waitForTimeout(100);
     }
   }
-  return samples.sort((a, b) => a - b);
+  return samples;
+}
+
+/** A series of keystrokes on the desktop of `resource`, and its measures. */
+async function probe(page: Page, resource: string, name: string, picture: string) {
+  const series = await keyToImage(page, 25, picture);
+  writeFileSync(join(output, `${name}-${resource}.json`), `${JSON.stringify(series, null, 2)}\n`);
+  const samples = series.flatMap((k) => (k.ms === null ? [] : [k.ms])).sort((x, y) => x - y);
+  if (samples.length === 0) {
+    return;
+  }
+  measure(`rdp_${resource}_${name}_samples`, samples.length);
+  measure(`rdp_${resource}_${name}_p50_ms`, percentile(samples, 50));
+  measure(`rdp_${resource}_${name}_p99_ms`, percentile(samples, 99));
+  measure(
+    `rdp_${resource}_${name}_slow`,
+    series
+      .map((k, index) => ({ ...k, index: index + 1 }))
+      .filter((k) => k.ms === null || k.ms > SLOW_MS)
+      .map((k) => `n° ${k.index} (${k.key}, à ${k.at} ms) : ${k.ms ?? "> 10 000"} ms`)
+      .join(" ; ") || "aucune",
+  );
 }
 
 test("démonstration M2 : terminal SSH, bureau RDP, rejeu", async ({ page }) => {
@@ -196,18 +235,18 @@ test("démonstration M2 : terminal SSH, bureau RDP, rejeu", async ({ page }) => 
     await page.getByLabel("Identifiant").fill(user.name);
     await page.getByLabel("Mot de passe").fill(user.password);
     // The confirmation of the enrolment used the current step.
-    await page.getByLabel("Code à usage unique").fill(totp(user.secret, 1));
-    await page.getByRole("button", { name: "Se connecter", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
-    await expect(page.getByText(/Client de session prêt/)).toBeVisible();
+    await page.getByLabel("Code à six chiffres").fill(totp(user.secret, 1));
+    await page.getByRole("button", { name: "Entrer", exact: true }).click();
+    await expect(page.locator("#titre-home")).toBeVisible();
     measure("login_ms", Date.now() - t0);
-    await shot(page, "01-catalogue");
+    await shot(page, "01-accueil");
   });
 
   await test.step(`terminal SSH du portail : ${sshAccount}@${sshResource}`, async () => {
     const t0 = Date.now();
-    await page.getByRole("button", { name: `Ouvrir un terminal SSH sur ${sshAccount}@${sshResource}` }).click();
-    await expect(page.getByRole("status")).toContainText("Session ouverte");
+    await page.getByRole("button", { name: `Détails de ${sshResource}, ${sshAccount}@${sshResource}` }).click();
+    await page.getByRole("button", { name: "Ouvrir le terminal" }).click();
+    await expect(page.locator(".session .status")).toContainText("Session ouverte");
     measure("ssh_web_open_ms", Date.now() - t0);
     await page.keyboard.type("echo ostena-demo-m2-$((6*7)); uname -n");
     await page.keyboard.press("Enter");
@@ -217,17 +256,17 @@ test("démonstration M2 : terminal SSH, bureau RDP, rejeu", async ({ page }) => 
     await shot(page, "02-terminal-ssh");
     await page.keyboard.type("exit");
     await page.keyboard.press("Enter");
-    await expect(page.getByRole("status")).toContainText("La session est terminée.");
-    await page.getByRole("button", { name: "Retour" }).click();
-    await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
+    await expect(page.locator(".session .status")).toContainText("La session est terminée.");
+    await page.getByRole("button", { name: "Aller ailleurs" }).click();
+    await expect(page.locator("#titre-home")).toBeVisible();
   });
 
   let n = 3;
   for (const { resource, account } of rdp) {
     await test.step(`bureau RDP : ${account}@${resource}`, async () => {
       const t0 = Date.now();
-      await page.getByRole("button", { name: `Ouvrir un bureau RDP sur ${account}@${resource}` }).click();
-      await expect(page.getByRole("heading", { name: /Bureau RDP/ })).toBeVisible();
+      await page.getByRole("button", { name: `Détails de ${resource}, ${account}@${resource}` }).click();
+      await page.getByRole("button", { name: "Ouvrir le bureau Windows" }).click();
       const status = page.locator("p.status");
       // Opened by the agent: logon at the target, first image.
       await expect(status).toHaveAttribute("data-state", "open", { timeout: 90_000 });
@@ -244,18 +283,15 @@ test("démonstration M2 : terminal SSH, bureau RDP, rejeu", async ({ page }) => 
       await page.keyboard.press("Enter");
       await page.waitForTimeout(3000);
       await shot(page, `0${n}-bureau-${resource}`);
-      const samples = await keyToImage(page, 25);
-      if (samples.length > 0) {
-        measure(`rdp_${resource}_key_to_image_samples`, samples.length);
-        measure(`rdp_${resource}_key_to_image_p50_ms`, Number(percentile(samples, 50).toFixed(1)));
-        measure(`rdp_${resource}_key_to_image_p99_ms`, Number(percentile(samples, 99).toFixed(1)));
-      }
+      // At once, then when the shell of the target has had time to start:
+      // docs/bancs.md, section 6.
+      await probe(page, resource, "key_to_image", `0${n}-bureau-${resource}`);
+      await page.waitForTimeout(20_000);
+      await probe(page, resource, "settled_key_to_image", `0${n}-bureau-${resource}-etabli`);
       await expect(status).toHaveAttribute("data-state", "open");
       await page.keyboard.press("Control+Alt+Shift+F12");
-      await page.getByRole("button", { name: "Fermer la session" }).click();
-      await expect(status).not.toHaveAttribute("data-state", "open");
-      await page.getByRole("button", { name: "Retour" }).click();
-      await expect(page.getByRole("heading", { name: "Catalogue" })).toBeVisible();
+      await page.getByRole("button", { name: `Quitter ${resource}` }).click();
+      await expect(page.locator("#titre-home")).toBeVisible();
       n += 1;
     });
   }
@@ -263,9 +299,9 @@ test("démonstration M2 : terminal SSH, bureau RDP, rejeu", async ({ page }) => 
   const last = rdp[rdp.length - 1];
   if (last !== undefined) {
     await test.step(`rejeu de la session RDP ${last.account}@${last.resource}`, async () => {
-      await page.getByRole("link", { name: "Mes sessions" }).click();
-      await expect(page.getByRole("heading", { name: "Mes sessions" })).toBeVisible();
-      const replay = page.getByRole("button", { name: `Rejouer la session ${last.account}@${last.resource}` }).first();
+      await page.getByRole("link", { name: "Historique" }).click();
+      await expect(page.getByRole("heading", { name: "Vos derniers passages" })).toBeVisible();
+      const replay = page.getByRole("button", { name: `Revoir ${last.resource}, ${last.account}@${last.resource}` }).first();
       // The recording is sealed by the core once the agent finished it.
       const t0 = Date.now();
       await expect
@@ -281,9 +317,9 @@ test("démonstration M2 : terminal SSH, bureau RDP, rejeu", async ({ page }) => 
         )
         .toBe(true);
       measure("recording_sealed_after_close_ms", Date.now() - t0);
-      await shot(page, `0${n}-mes-sessions`);
+      await shot(page, `0${n}-historique`);
       await replay.click();
-      await expect(page.getByRole("heading", { name: /Rejeu/ })).toBeVisible();
+      await expect(page.getByRole("heading", { name: /Enregistrement de/ })).toBeVisible();
       await expect(page.getByRole("button", { name: "Lecture" }).or(page.getByRole("button", { name: "Pause" }))).toBeVisible();
       // The player starts by itself: its button turns to « Pause ». A click
       // on « Lecture » while it starts would pause it; click only if it did
@@ -294,13 +330,13 @@ test("démonstration M2 : terminal SSH, bureau RDP, rejeu", async ({ page }) => 
           await page.getByRole("button", { name: "Lecture" }).click();
         });
       await expect
-        .poll(async () => painted(page, ".replay-view canvas"), { timeout: 60_000, intervals: [500] })
+        .poll(async () => painted(page, ".replay canvas"), { timeout: 60_000, intervals: [500] })
         .toBe(true);
       await page.waitForTimeout(2000);
       await shot(page, `0${n + 1}-rejeu`);
       await expect(page.getByText("Fin de l'enregistrement.")).toBeVisible({ timeout: 180_000 });
       await shot(page, `0${n + 2}-rejeu-fin`);
-      await page.getByRole("button", { name: "Retour aux sessions" }).click();
+      await page.getByRole("button", { name: "Revenir à la liste" }).click();
     });
   }
 });

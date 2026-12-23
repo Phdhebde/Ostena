@@ -23,8 +23,11 @@ use ostena_common::logging::utc_text;
 use ostena_common::secret::SecretBytes;
 use ostena_ssh::cert;
 
+use ostena_crypto::p256::SigningKey;
+use ostena_crypto::tls::TrustAnchor;
+
 use super::{
-    CERTIFICATE, KEY, LoginError, ROOT, SSH_HOSTS, directory, fail, files, options, post,
+    CERTIFICATE, KEY, LoginError, ROOT, SSH_HOSTS, Settings, directory, fail, files, options, post,
     read_root, read_settings, refusal, runtime, say, unix_now, write_private,
 };
 
@@ -36,6 +39,79 @@ fn plain_account(account: &str) -> bool {
         && account
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// The session of `ostena login`, to sign a request with its key.
+pub(crate) struct SessionSigner {
+    pub(crate) settings: Settings,
+    pub(crate) root: TrustAnchor,
+    /// The OpenSSH line of the certificate.
+    pub(crate) certificate: String,
+    /// The login session (the key identifier of the certificate).
+    pub(crate) session: String,
+    key: SigningKey,
+}
+
+impl SessionSigner {
+    /// Reads the session files of `dir`: settings, root, certificate (not
+    /// expired) and its key.
+    ///
+    /// # Errors
+    ///
+    /// [`LoginError`].
+    pub(crate) fn load(dir: &Path) -> Result<Self, LoginError> {
+        let settings = read_settings(dir)?.ok_or_else(|| {
+            LoginError::Usage("aucune session : lancez d'abord ostena login".into())
+        })?;
+        let (root, _) = read_root(&dir.join(ROOT))?;
+        let certificate_path = dir.join(CERTIFICATE);
+        let line = std::fs::read_to_string(&certificate_path)
+            .map_err(|e| files(&certificate_path, &e))?
+            .trim()
+            .to_owned();
+        let blob = line
+            .split(' ')
+            .nth(1)
+            .and_then(|b| STANDARD.decode(b).ok())
+            .ok_or_else(|| LoginError::Certificate("ligne OpenSSH illisible".into()))?;
+        let parsed = cert::parse(&blob).map_err(|e| LoginError::Certificate(e.to_string()))?;
+        if parsed.valid_before <= unix_now() {
+            return Err(LoginError::Usage(
+                "session expirée : relancez ostena login".into(),
+            ));
+        }
+        let session = parsed.key_id.to_owned();
+        let key_path = dir.join(KEY);
+        let key_file =
+            SecretBytes::from(std::fs::read(&key_path).map_err(|e| files(&key_path, &e))?);
+        let (key, _) = ostena_ssh::keys::decode(&key_file)
+            .map_err(|e| LoginError::Files(format!("{} : {e}", key_path.display())))?;
+        if key.verifying_key() != parsed.public {
+            return Err(LoginError::Certificate(
+                "le certificat ne correspond pas à la clé".into(),
+            ));
+        }
+        Ok(Self {
+            settings,
+            root,
+            certificate: line,
+            session,
+            key,
+        })
+    }
+
+    /// The signature of `message` by the session key, base64url.
+    ///
+    /// # Errors
+    ///
+    /// [`LoginError::Usage`].
+    pub(crate) fn sign(&self, message: &[u8]) -> Result<String, LoginError> {
+        let signature = self
+            .key
+            .sign(message)
+            .map_err(|e| LoginError::Usage(e.to_string()))?;
+        Ok(URL_SAFE_NO_PAD.encode(signature.to_bytes()))
+    }
 }
 
 /// The `ssh_hosts` file for `response`, and the accesses left out (their
@@ -99,51 +175,21 @@ pub(crate) struct Written {
 ///
 /// [`LoginError`].
 pub(crate) async fn config_ssh_in(dir: &Path) -> Result<Written, LoginError> {
-    let settings = read_settings(dir)?
-        .ok_or_else(|| LoginError::Usage("aucune session : lancez d'abord ostena login".into()))?;
-    let (root, _) = read_root(&dir.join(ROOT))?;
-    let certificate_path = dir.join(CERTIFICATE);
-    let line = std::fs::read_to_string(&certificate_path)
-        .map_err(|e| files(&certificate_path, &e))?
-        .trim()
-        .to_owned();
-    let blob = line
-        .split(' ')
-        .nth(1)
-        .and_then(|b| STANDARD.decode(b).ok())
-        .ok_or_else(|| LoginError::Certificate("ligne OpenSSH illisible".into()))?;
-    let parsed = cert::parse(&blob).map_err(|e| LoginError::Certificate(e.to_string()))?;
+    let signer = SessionSigner::load(dir)?;
     let now = unix_now();
-    if parsed.valid_before <= now {
-        return Err(LoginError::Usage(
-            "session expirée : relancez ostena login".into(),
-        ));
-    }
-    let session = parsed.key_id.to_owned();
-    let key_path = dir.join(KEY);
-    let key_file = SecretBytes::from(std::fs::read(&key_path).map_err(|e| files(&key_path, &e))?);
-    let (key, _) = ostena_ssh::keys::decode(&key_file)
-        .map_err(|e| LoginError::Files(format!("{} : {e}", key_path.display())))?;
-    if key.verifying_key() != parsed.public {
-        return Err(LoginError::Certificate(
-            "le certificat ne correspond pas à la clé".into(),
-        ));
-    }
-    let signature = key
-        .sign(&login::ssh_hosts_message(&session, now))
-        .map_err(|e| LoginError::Usage(e.to_string()))?;
     let request = SshHostsRequest {
         protocol: login::PROTOCOL,
-        login_session: session,
-        certificate: line,
+        login_session: signer.session.clone(),
+        certificate: signer.certificate.clone(),
         issued_at: now,
-        signature: URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+        signature: signer.sign(&login::ssh_hosts_message(&signer.session, now))?,
     };
+    let (settings, root) = (&signer.settings, &signer.root);
     let body = serde_json::to_vec(&request).map_err(|e| LoginError::Usage(e.to_string()))?;
     // No secret: signed, bound to its session and its time.
     let (status, answer) = post(
         &settings.core,
-        &root,
+        root,
         SSH_HOSTS_PATH,
         Bytes::from(body),
         login::MAX_HOSTS_BODY,

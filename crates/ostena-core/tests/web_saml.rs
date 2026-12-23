@@ -373,6 +373,14 @@ fn a_saml_login_bound_to_its_browser() {
             .await;
         assert_eq!(location(&reply), "/?sso_error=SSO-E005");
         assert!(f.count("login.refused").await >= 4);
+        // A federated refusal names no one in clear (ADR-0016, amendment
+        // of 2026-12-07).
+        assert!(
+            ostena_core::testing::unknown_refusals(&f.pool)
+                .await
+                .iter()
+                .all(|r| !r.3)
+        );
 
         // Without a strong authentication, the second factor is due, and
         // this user has none enrolled.

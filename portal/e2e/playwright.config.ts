@@ -5,6 +5,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 const origin = process.env.OSTENA_E2E_ORIGIN ?? "https://localhost";
 const host = new URL(origin).hostname;
+const appsDomain = "apps-e2e.test";
 
 export default defineConfig({
   testDir: "tests",
@@ -28,7 +29,11 @@ export default defineConfig({
       use: {
         ...devices["Desktop Chrome"],
         // Any name resolution other than the portal's fails as well.
-        launchOptions: { args: [`--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${host}`] },
+        // Nothing resolves but the portal and the disposable origins of the
+        // web applications (tests/portal/e2e.sh, apps_domain).
+        launchOptions: {
+          args: [`--host-resolver-rules=MAP *.${appsDomain} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE ${host}`],
+        },
       },
     },
     { name: "firefox", use: { ...devices["Desktop Firefox"] } },

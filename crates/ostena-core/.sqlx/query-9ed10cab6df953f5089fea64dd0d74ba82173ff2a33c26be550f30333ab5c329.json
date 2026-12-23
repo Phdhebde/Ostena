@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE access_request SET state = 'denied', decided_by = $2::text::uuid,\n                    decided_at = $3, decision_reason = $4\n             WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9ed10cab6df953f5089fea64dd0d74ba82173ff2a33c26be550f30333ab5c329"
+}

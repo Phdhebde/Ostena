@@ -33,6 +33,7 @@ use crate::channels::{DRDYNVC, Declared};
 use crate::credssp::{self, Authentication};
 use crate::error::RdpError;
 use crate::guard::{self, Confirmed};
+use crate::keyboard::KeyboardLayout;
 use crate::profile::{
     Licenses, ServerSettings, StoredLicense, TargetProfile, server_settings, to_hex,
 };
@@ -49,6 +50,8 @@ pub struct ConnectParams {
     pub auth: Authentication,
     /// Desktop size requested.
     pub desktop: DesktopSize,
+    /// Keyboard layout of the user, for the scancodes of the session.
+    pub keyboard: KeyboardLayout,
     /// Client name presented (licences; [`crate::profile::client_identity`]).
     pub client_name: String,
     /// Hardware identifier presented (licences).
@@ -67,6 +70,10 @@ pub struct ConnectParams {
     /// declared (browser sessions only, ADR-0019 section 11). Without it,
     /// the target is never offered the channel.
     pub clipboard: bool,
+    /// The grant allows the drive redirection and the native client joined
+    /// `rdpdr`: the channel is declared (native sessions only, ADR-0028
+    /// section 4). Without it, the target is never offered the channel.
+    pub drives: bool,
 }
 
 impl std::fmt::Debug for ConnectParams {
@@ -75,9 +82,11 @@ impl std::fmt::Debug for ConnectParams {
             .field("server_name", &self.server_name)
             .field("auth", &self.auth)
             .field("desktop", &self.desktop)
+            .field("keyboard", &self.keyboard)
             .field("label", &self.label)
             .field("graphics", &self.graphics)
             .field("clipboard", &self.clipboard)
+            .field("drives", &self.drives)
             .finish_non_exhaustive()
     }
 }
@@ -261,7 +270,7 @@ fn connector_config(params: &ConnectParams, licenses: Arc<Licenses>) -> Config {
         keyboard_type: gcc::KeyboardType::IBM_ENHANCED,
         keyboard_subtype: 0,
         keyboard_functional_keys_count: 12,
-        keyboard_layout: 0,
+        keyboard_layout: params.keyboard.id(),
         connection_type: gcc::ConnectionType::Lan,
         ime_file_name: String::new(),
         bitmap: None,
@@ -352,20 +361,24 @@ struct Observed {
     removed: u32,
 }
 
-/// Declares the static channels of a browser session: DRDYNVC, and
-/// `cliprdr` only with a clipboard function (refused by default).
+/// Declares the static channels of a session: DRDYNVC, `cliprdr` only with
+/// a clipboard function, `rdpdr` only with the drive redirection of a
+/// native client (refused by default).
 fn declare_channels(
     connector: &mut ClientConnector,
     params: &ConnectParams,
 ) -> Result<(), RdpError> {
-    if !params.graphics {
-        return Ok(());
-    }
     // One processor type for every declared channel: each instance is
     // attached under its own key (a typed attach would replace it).
-    let mut names = vec![DRDYNVC];
+    let mut names = Vec::new();
+    if params.graphics {
+        names.push(DRDYNVC);
+    }
     if params.clipboard {
         names.push(crate::cliprdr::CHANNEL);
+    }
+    if params.drives {
+        names.push(crate::rdpdr::CHANNEL);
     }
     for name in names {
         if !connector.attach_dynamic_static_channel(Declared::new(name)?) {

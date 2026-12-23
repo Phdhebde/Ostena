@@ -219,9 +219,53 @@ impl Encode for Raw<'_> {
 ///
 /// [`RdpError::Channel`] if the message is longer than `u32`.
 pub fn encode_static(user: u16, channel: u16, message: &[u8]) -> Result<Vec<u8>, RdpError> {
+    let mut out = WriteBuf::new();
+    chunked(message, |chunk| {
+        ironrdp_pdu::mcs::encode_send_data_request(user, channel, &Raw(chunk), &mut out)
+            .map(|_| ())
+            .map_err(|e| RdpError::Channel(format!("envoi sur le canal : {e}")))
+    })?;
+    Ok(out.into_inner())
+}
+
+/// Encodes `message` for the static channel `channel` from the server side
+/// (native server, ADR-0028): the same chunks in MCS Send Data Indications
+/// from `initiator`.
+///
+/// # Errors
+///
+/// [`RdpError::Channel`] if the message is longer than `u32`.
+pub fn encode_static_indication(
+    initiator: u16,
+    channel: u16,
+    message: &[u8],
+) -> Result<Vec<u8>, RdpError> {
+    let mut out = Vec::with_capacity(message.len() + 32);
+    chunked(message, |chunk| {
+        let frame = encode_vec(&ironrdp_pdu::x224::X224(
+            ironrdp_pdu::mcs::McsMessage::SendDataIndication(
+                ironrdp_pdu::mcs::SendDataIndication {
+                    initiator_id: initiator,
+                    channel_id: channel,
+                    user_data: Cow::Borrowed(chunk),
+                },
+            ),
+        ))
+        .map_err(|e| RdpError::Channel(format!("envoi sur le canal : {e}")))?;
+        out.extend_from_slice(&frame);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Cuts `message` in chunks of at most [`CHUNK`] bytes, each with its
+/// `CHANNEL_PDU_HEADER`, handed to `emit`.
+fn chunked(
+    message: &[u8],
+    mut emit: impl FnMut(&[u8]) -> Result<(), RdpError>,
+) -> Result<(), RdpError> {
     let total =
         u32::try_from(message.len()).map_err(|_| RdpError::Channel("message trop long".into()))?;
-    let mut out = WriteBuf::new();
     let mut chunk = Vec::with_capacity(8 + CHUNK);
     let mut offset = 0usize;
     loop {
@@ -242,14 +286,12 @@ pub fn encode_static(user: u16, channel: u16, message: &[u8]) -> Result<Vec<u8>,
             .map_err(|e| RdpError::Channel(format!("en-tête de canal : {e}")))?,
         );
         chunk.extend_from_slice(&message[offset..end]);
-        ironrdp_pdu::mcs::encode_send_data_request(user, channel, &Raw(&chunk), &mut out)
-            .map_err(|e| RdpError::Channel(format!("envoi sur le canal : {e}")))?;
+        emit(&chunk)?;
         if end == message.len() {
-            break;
+            return Ok(());
         }
         offset = end;
     }
-    Ok(out.into_inner())
 }
 
 /// The user data of an MCS Send Data Indication, if `frame` is one on a

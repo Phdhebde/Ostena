@@ -559,6 +559,26 @@
         }
       }
     },
+    "/api/v1/notice": {
+      "get": {
+        "operationId": "notice",
+        "summary": "La mention d'information des personnes enregistrées, affichée sur la page de connexion et avant un grant pour un client natif.",
+        "description": "Texte de `[core.notice]` en français et en anglais (le texte modèle du dépôt à défaut ; l'anglais reprend le français s'il n'est pas configuré). Texte brut : fins de ligne LF, aucun autre caractère de contrôle, 4 096 octets au plus par langue. La même mention est envoyée en bannière par l'accès SSH natif et en message de consentement par la RD Gateway. RDP direct et VNC natif n'ont aucun message équivalent : le portail l'affiche avant de demander un grant `rdp-direct` ou `rdp-file`, et un client de l'API l'affiche avant de demander un grant `rdp-direct`, `rdp-file` ou `vnc-native`.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "La mention.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Notice"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/sso/oidc/start": {
       "get": {
         "operationId": "oidcStart",
@@ -1148,7 +1168,7 @@
       "get": {
         "operationId": "getRecording",
         "summary": "L'enregistrement scellé d'une session, pour le lecteur du portail (ADR-0023).",
-        "description": "D'une session de l'utilisateur, ou de toute session pour le rôle audit. Seuls les enregistrements scellés, complets ou non, sont servis, après vérification de leur taille et de leur SHA-256 contre le sceau, et une fois l'événement recording.viewed écrit dans la chaîne d'audit (sinon 503). 256 Mio au plus. Une session inconnue, d'un autre utilisateur hors du rôle audit, en cours d'enregistrement ou sans fichier donne la même réponse 404.",
+        "description": "D'une session de l'utilisateur, ou de toute session pour le rôle audit. Seuls les enregistrements scellés, complets ou non, sont servis, après vérification de leur taille et de leur SHA-256 contre le sceau, et une fois l'événement recording.viewed écrit dans la chaîne d'audit (sinon 503). Sans from, le fichier entier s'il tient dans une fenêtre (4 Mio), sinon WEB-E012. Seize lectures simultanées au plus pour tout le core, quatre par utilisateur, chacune jusqu'à la fin de l'envoi (sinon WEB-E014 après 5 s d'attente). Avec from, une fenêtre de 4 Mio au plus (morceaux entiers pour un enregistrement chiffré) et, dans l'en-tête Ostena-Recording-Next, la position de la suivante (absente après la dernière) : le lecteur rejoue un enregistrement de toute taille en mémoire bornée (plan M3, PR 14b). La lecture par fenêtres s'ouvre à from=0.0, ou quand son ouverture n'est plus connue du core (autre session de connexion, plus de 30 min sans fenêtre) : le sceau est alors vérifié sur tout le fichier et recording.viewed écrit ; les fenêtres suivantes vérifient la taille du fichier, et chaque morceau d'un enregistrement chiffré s'authentifie. Une session inconnue, d'un autre utilisateur hors du rôle audit, en cours d'enregistrement ou sans fichier donne la même réponse 404. Pour le rôle audit, la session d'un autre utilisateur exige un motif (reason), écrit dans recording.viewed.",
         "parameters": [
           {
             "name": "id",
@@ -1158,11 +1178,31 @@
             "schema": {
               "$ref": "#/components/schemas/Uuid"
             }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "description": "Motif de la consultation, obligatoire pour la session d'un autre utilisateur (rôle audit, plan M3, R8) et écrit dans recording.viewed ; ignoré pour une session de l'utilisateur. 10 à 256 caractères après retrait des espaces de début et de fin, sans caractère de contrôle, encodé en application/x-www-form-urlencoded.",
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Position d'une fenêtre : 0.0 pour le début, puis la valeur de l'en-tête Ostena-Recording-Next de la fenêtre précédente (<octet>.<morceau>, décimaux sans zéro de tête). Une position que le core n'a pas donnée est refusée (WEB-E006, ou WEB-E012 si un morceau ne s'authentifie pas).",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})\\.(0|[1-9][0-9]{0,19})$"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Le fichier tel que scellé : Matroska pour une session RDP, asciicast v2 pour une session SSH.",
+            "description": "Le fichier tel que scellé, déchiffré : Matroska pour une session RDP, asciicast v2 pour une session SSH, journal web-jsonl-v1 pour une application web. Avec from : une fenêtre du fichier déchiffré.",
             "content": {
               "video/x-matroska": {
                 "schema": {
@@ -1175,6 +1215,31 @@
                   "type": "string",
                   "contentMediaType": "application/x-asciicast"
                 }
+              },
+              "application/jsonl": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "application/jsonl"
+                }
+              }
+            },
+            "headers": {
+              "Ostena-Recording-Next": {
+                "description": "Avec from seulement : position de la fenêtre suivante, absente après la dernière.",
+                "schema": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]{0,19})\\.(0|[1-9][0-9]{0,19})$"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "WEB-E013 : session d'un autre utilisateur sans motif ; WEB-E006 : paramètre reason mal formé ou hors bornes, position from mal formée ou non donnée par le core.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
@@ -1185,7 +1250,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "422": {
-            "description": "WEB-E012 : enregistrement trop grand pour le portail (plus de 256 Mio), ou différent de son sceau (à vérifier avec ostena audit verify).",
+            "description": "WEB-E012 : enregistrement trop grand pour être servi entier (plus de 4 Mio sans from : le lire par fenêtres), ou différent de son sceau (à vérifier avec ostena audit verify).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1195,7 +1260,7 @@
             }
           },
           "503": {
-            "description": "AUTH-E006 : la consultation n'a pas pu être écrite dans la chaîne d'audit ; rien n'est servi.",
+            "description": "AUTH-E006 : la consultation n'a pas pu être écrite dans la chaîne d'audit ; rien n'est servi. WEB-E014 : trop de lectures d'enregistrements en cours, à réessayer.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1203,6 +1268,47 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/audit/access-sessions": {
+      "get": {
+        "operationId": "listAuditSessions",
+        "summary": "Les sessions de tous les utilisateurs, pour le rôle audit, les plus récentes d'abord.",
+        "description": "100 au plus, chacune avec l'identifiant de son utilisateur (`user`). Sert la page « Sessions (audit) » du portail : le rejeu de la session d'un autre utilisateur passe par GET /api/v1/access-sessions/{id}/recording avec un motif (reason, plan M3, R8), écrit dans recording.viewed. Lire la liste n'écrit rien dans la chaîne d'audit ; l'usage du rôle audit cumulé avec un autre est consigné (admin.role_cumulation_used).",
+        "x-ostena-role": "audit",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Filtre : 1 à 64 caractères, sans caractère de contrôle, cherché sans casse dans l'identifiant de l'utilisateur et dans « compte@ressource ». Seul paramètre admis, une fois.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Les sessions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessSessionList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -1343,6 +1449,48 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/InventoryNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/InventoryRefused"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/resource-display-names": {
+      "post": {
+        "operationId": "adminSetResourceDisplayName",
+        "summary": "Fixe ou efface le nom affiché d'une ressource.",
+        "description": "Le portail montre ce nom à la place du nom technique ; il ne sert ni à décider ni à joindre la cible. Exige une authentification de moins de 5 minutes (WEB-E007). Le changement est scellé dans la chaîne d'audit (`resource.display_name_set`) avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`.",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceDisplayName"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
           },
           "400": {
             "$ref": "#/components/responses/BadBody"
@@ -1543,6 +1691,314 @@
           }
         }
       }
+    },
+    "/api/v1/access-requests": {
+      "get": {
+        "operationId": "listAccessRequests",
+        "summary": "Les demandes d'accès de l'utilisateur, les plus récentes d'abord (ADR-0031).",
+        "description": "100 au plus. Le portail la sonde en arrière-plan (en-tête x-ostena-background: 1) pour annoncer les décisions.",
+        "responses": {
+          "200": {
+            "description": "Les demandes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessRequestList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createAccessRequest",
+        "summary": "Demande un accès hors fenêtre ou hors droit.",
+        "description": "Admise si le point de décision refuserait au début demandé hors fenêtre (POL-E007) ou faute de règle (POL-E001) ; jamais contre une interdiction (POL-E002 : APR-E003). La demande expire après core.approval.request_ttl_secs (1 h par défaut) si personne ne décide. Événement `access_request.created` (motif : longueur et HMAC).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAccessRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Demande enregistrée.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ApprovalBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/ApprovalRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/ApprovalUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ApprovalConflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/ApprovalRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/ApprovalUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/access-requests/{id}/cancel": {
+      "post": {
+        "operationId": "cancelAccessRequest",
+        "summary": "Annule une demande en attente de l'utilisateur.",
+        "description": "Le corps est ignoré (`{}`). Événement `access_request.cancelled`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Demande annulée."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSite"
+          },
+          "404": {
+            "$ref": "#/components/responses/ApprovalUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ApprovalConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/ApprovalUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/approvals": {
+      "get": {
+        "operationId": "listApprovals",
+        "summary": "Les demandes en attente des autres utilisateurs, à décider.",
+        "description": "Jamais celles de l'appelant. 100 au plus, les plus récentes d'abord. Le portail la sonde en arrière-plan pour la notification des approbateurs.",
+        "x-ostena-role": "policy",
+        "responses": {
+          "200": {
+            "description": "Les demandes en attente.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessRequestList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/{id}/approve": {
+      "post": {
+        "operationId": "approveAccessRequest",
+        "summary": "Approuve une demande : une règle d'autorisation pour sa plage.",
+        "description": "Par un second compte qui tient le rôle policy, jamais le demandeur (APR-E006, contrainte en base). Crée dans la même transaction une règle d'autorisation utilisateur × compte sur le protocole demandé, valide sur la plage (début demandé ou approbation, durée demandée), liée à la demande ; une interdiction l'emporte toujours (APR-E003 à l'approbation, puis le PDP). Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `access_request.approved` : pas d'enregistrement, pas d'approbation.",
+        "x-ostena-role": "policy",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestDecision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Approuvée."
+          },
+          "400": {
+            "$ref": "#/components/responses/ApprovalBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/ApprovalRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/ApprovalUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ApprovalConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/ApprovalUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/{id}/deny": {
+      "post": {
+        "operationId": "denyAccessRequest",
+        "summary": "Refuse une demande, avec un motif.",
+        "description": "Par un second compte qui tient le rôle policy, jamais le demandeur. Motif obligatoire (APR-E010). Événement `access_request.denied`.",
+        "x-ostena-role": "policy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestDecision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Refusée."
+          },
+          "400": {
+            "$ref": "#/components/responses/ApprovalBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/ApprovalRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/ApprovalUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ApprovalConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/ApprovalUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/schedules": {
+      "get": {
+        "operationId": "adminListSchedules",
+        "summary": "Les fenêtres horaires, par nom (ADR-0031).",
+        "x-ostena-role": "policy",
+        "responses": {
+          "200": {
+            "description": "Les fenêtres.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminAddSchedule",
+        "summary": "Crée une fenêtre horaire.",
+        "description": "Une fenêtre n'est jamais modifiée : on en crée une autre et une règle qui la nomme (`ostena core rule create --schedule`). Fuseau vérifié contre la base IANA embarquée. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `access_schedule.created`, acteur `user:<id>`, canal `web`.",
+        "x-ostena-role": "policy",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleItem"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Créée.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/InventoryRefused"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1686,7 +2142,7 @@
         }
       },
       "AccessRefused": {
-        "description": "Accès refusé, avec le code de la décision : ACC-E003 (session révoquée), ACC-E005 (utilisateur désactivé), ACC-E006 (aucun droit valide), INV-E001 (ressource inconnue), INV-E003 (compte inconnu), INV-E004 (clé d'hôte de la cible non épinglée) ; WEB-E002, WEB-E003 : voir CrossSite. Le message est un libellé générique ; la cause est dans la chaîne d'audit (access.web_refused).",
+        "description": "Accès refusé, avec le code de la décision : ACC-E003 (session révoquée), ACC-E005 (utilisateur désactivé), ACC-E006 (aucun droit valide), ACC-E011 (fichiers .rdp non configurés), INV-E001 (ressource inconnue), INV-E003 (compte inconnu), INV-E004 (clé d'hôte de la cible non épinglée) ; WEB-E002, WEB-E003 : voir CrossSite. Le message est un libellé générique ; la cause est dans la chaîne d'audit (access.web_refused).",
         "content": {
           "application/json": {
             "schema": {
@@ -1807,6 +2263,66 @@
       },
       "AuditUnavailable": {
         "description": "CORE-E010 : chaîne d'audit indisponible, rien n'a changé.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ApprovalRefused": {
+        "description": "APR-E003 : une interdiction s'applique (POL-E002), une approbation ne la lève pas ; APR-E006 : le demandeur ne décide pas de sa demande ; APR-E011 : rôle policy absent ou compte inactif.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ApprovalConflict": {
+        "description": "APR-E004 : accès déjà autorisé ; APR-E007 : demande déjà décidée, expirée, annulée ou plage passée ; APR-E012 : une demande est déjà en attente pour ce compte et ce protocole.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ApprovalUnknown": {
+        "description": "APR-E001 : demande inconnue, ou d'un autre utilisateur ; APR-E002 : compte ou ressource inconnu.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ApprovalBad": {
+        "description": "WEB-E006 : corps invalide ; APR-E005 : début dans le passé ou à plus de 7 jours ; APR-E010 : refus sans motif.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ApprovalRateLimited": {
+        "description": "APR-E008 : 20 demandes en attente au plus par utilisateur.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ApprovalUnavailable": {
+        "description": "APR-E009 : décision d'accès indisponible (POL-E003) ; AUTH-E006 : base indisponible ; CORE-E010 : chaîne d'audit indisponible (pas d'enregistrement, pas d'approbation).",
         "content": {
           "application/json": {
             "schema": {
@@ -2209,12 +2725,16 @@
         "type": "string",
         "enum": [
           "ssh",
-          "rdp"
+          "rdp",
+          "vnc",
+          "web"
         ],
-        "description": "Protocole demandé : terminal SSH, ou bureau RDP servi par un agent Windows (ADR-0019).",
+        "description": "Protocole demandé : terminal SSH, bureau RDP servi par un agent Windows (ADR-0019), bureau VNC servi par les agents, au portail (canal web) ou sur leur écoute native (canal vnc-native) (ADR-0029), ou application web du proxy isolé (ADR-0030).",
         "examples": [
           "ssh",
-          "rdp"
+          "rdp",
+          "vnc",
+          "web"
         ]
       },
       "AccessRequest": {
@@ -2225,6 +2745,9 @@
           "account",
           "protocol",
           "desktop"
+        ],
+        "x-ostena-optional": [
+          "channel"
         ],
         "properties": {
           "resource": {
@@ -2250,7 +2773,18 @@
                 "type": "null"
               }
             ],
-            "description": "Exigé pour RDP, null pour SSH."
+            "description": "Exigé pour RDP sur la passerelle du navigateur, null pour SSH, le web, VNC et la porte directe."
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "web",
+              "rdp-direct",
+              "rdp-file",
+              "vnc-native"
+            ],
+            "default": "web",
+            "description": "Où le grant sera présenté : web, la passerelle du navigateur (par défaut) ; rdp-direct, la porte directe du serveur RDP natif des agents (ADR-0028), où le grant sert de mot de passe de compte#ressource. Le core le pousse alors aux agents connectés du groupe et enregistre access.native_granted. rdp-direct sert RDP seul, sans bureau (desktop null) : le client natif choisit le sien. rdp-file : un fichier .rdp à usage unique, signé (ADR-0028, section 3), rendu dans rdp_file ; sans RD Gateway, il vise la porte directe (compte#ressource) et le grant, poussé aux agents comme pour rdp-direct, se colle comme mot de passe ; RDP seul, sans bureau ; sans [core.rdp_files], ACC-E011. vnc-native : l'écoute VNC native des agents (ADR-0029), où le grant sert de mot de passe VeNCrypt X509Plain, copié par l'utilisateur ; elle sert VNC seul. VNC ne prend jamais de bureau (desktop null) : la cible impose son écran."
           }
         },
         "examples": [
@@ -2268,9 +2802,29 @@
               "width": 1280,
               "height": 720
             }
+          },
+          {
+            "resource": "bmc-lab01",
+            "account": "admin",
+            "protocol": "web",
+            "desktop": null
+          },
+          {
+            "resource": "win-lab01",
+            "account": "CORP\\adm",
+            "protocol": "rdp",
+            "desktop": null,
+            "channel": "rdp-direct"
+          },
+          {
+            "resource": "kvm-lab01",
+            "account": "vnc",
+            "protocol": "vnc",
+            "desktop": null,
+            "channel": "vnc-native"
           }
         ],
-        "description": "Le bureau (`desktop`) est exigé pour RDP et refusé pour SSH."
+        "description": "Le bureau (`desktop`) est exigé pour RDP sur la passerelle du navigateur, refusé pour SSH, le web, la porte directe et les fichiers .rdp (`channel` = `rdp-direct` ou `rdp-file`)."
       },
       "AccessGrant": {
         "type": "object",
@@ -2310,6 +2864,17 @@
             "type": "integer",
             "minimum": 1,
             "description": "Durée de session la plus longue permise : le droit, sa fin et la session de connexion."
+          },
+          "launch": {
+            "type": "string",
+            "maxLength": 512,
+            "pattern": "^https://\\S+$",
+            "description": "Web seulement (présent si et seulement si protocol vaut web) : le core a présenté le grant lui-même et ouvert la session ; le portail ouvre cette URL de lancement (https://<étiquette>.<domaine des applications>/.ostena/launch?code=…) une fois, dans les 60 s."
+          },
+          "rdp_file": {
+            "type": "string",
+            "maxLength": 65536,
+            "description": "Canal rdp-file seulement : le fichier .rdp signé (lignes terminées par CRLF), à enregistrer sous <ressource>.rdp (application/x-rdp). Il ne porte le grant qu'en mode RD Gateway (gatewayaccesstoken) ; en mode direct, le grant se colle comme mot de passe."
           }
         },
         "examples": [
@@ -2320,7 +2885,20 @@
             "protocol": "ssh",
             "expires_at": 1800000060,
             "max_session_secs": 3600
+          },
+          {
+            "grant": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "resource": "bmc-lab01",
+            "account": "admin",
+            "protocol": "web",
+            "expires_at": 1800000060,
+            "max_session_secs": 3600,
+            "launch": "https://abcdefghijklmnopqrstuvwxyz.apps.corp.example/.ostena/launch?code=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
           }
+        ],
+        "x-ostena-optional": [
+          "launch",
+          "rdp_file"
         ]
       },
       "SecondFactorRequest": {
@@ -2402,6 +2980,40 @@
             "source": "entra",
             "label": "Compte de l'entreprise",
             "kind": "oidc"
+          }
+        ]
+      },
+      "Notice": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "configured",
+          "fr",
+          "en"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "description": "`[core.notice]` est écrite ; faux pour le texte modèle du dépôt, que le portail montre à la connexion mais pas avant un grant."
+          },
+          "fr": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "En français."
+          },
+          "en": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "En anglais."
+          }
+        },
+        "examples": [
+          {
+            "configured": true,
+            "fr": "Ce bastion enregistre vos sessions d'administration.",
+            "en": "This bastion records your administration sessions."
           }
         ]
       },
@@ -2800,13 +3412,17 @@
           },
           "max_session_secs": {
             "type": "integer",
-            "minimum": 1,
-            "description": "Durée maximale d'une session ouverte maintenant, en secondes."
+            "minimum": 0,
+            "description": "Durée maximale d'une session ouverte maintenant, en secondes ; 0 hors fenêtre."
           },
           "valid_until": {
             "type": "integer",
             "minimum": 1,
             "description": "Fin de l'autorisation, secondes Unix."
+          },
+          "window_closed": {
+            "type": "boolean",
+            "description": "Une règle l'autorise, hors de sa fenêtre maintenant (POL-E007, ADR-0031) : rien ne s'ouvre, l'utilisateur peut faire une demande d'accès (POST /api/v1/access-requests). Absent si faux."
           }
         },
         "examples": [
@@ -2821,7 +3437,17 @@
             "browser": false,
             "max_session_secs": 7200,
             "valid_until": 1800086400
+          },
+          {
+            "protocol": "ssh",
+            "browser": true,
+            "max_session_secs": 0,
+            "valid_until": 1800086400,
+            "window_closed": true
           }
+        ],
+        "x-ostena-optional": [
+          "window_closed"
         ]
       },
       "CatalogItem": {
@@ -2831,6 +3457,9 @@
           "resource",
           "account",
           "accesses"
+        ],
+        "x-ostena-optional": [
+          "display_name"
         ],
         "properties": {
           "resource": {
@@ -2850,6 +3479,9 @@
             "items": {
               "$ref": "#/components/schemas/CatalogAccess"
             }
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
           }
         },
         "examples": [
@@ -2985,6 +3617,10 @@
           "end",
           "recording"
         ],
+        "x-ostena-optional": [
+          "user",
+          "display_name"
+        ],
         "properties": {
           "id": {
             "$ref": "#/components/schemas/Uuid"
@@ -3034,6 +3670,13 @@
                 "type": "null"
               }
             ]
+          },
+          "user": {
+            "$ref": "#/components/schemas/Username",
+            "description": "L'utilisateur de la session : seulement dans la liste du rôle audit (GET /api/v1/audit/access-sessions)."
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
           }
         },
         "examples": [
@@ -3058,6 +3701,18 @@
             "closed_at": 1799990600,
             "end": "closed",
             "recording": "sealed"
+          },
+          {
+            "id": "5a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "channel": "cli",
+            "opened_at": 1799990000,
+            "closed_at": 1799990600,
+            "end": "closed",
+            "recording": "sealed",
+            "user": "alice"
           }
         ]
       },
@@ -3234,7 +3889,12 @@
           "group",
           "host_key_pinned",
           "accounts",
-          "rdp"
+          "rdp",
+          "web",
+          "vnc"
+        ],
+        "x-ostena-optional": [
+          "display_name"
         ],
         "properties": {
           "name": {
@@ -3278,6 +3938,31 @@
               }
             ],
             "description": "Réglages RDP ; null pour une cible sans RDP."
+          },
+          "web": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResourceWeb"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Réglages d'application web (ADR-0030) ; null pour une ressource qui n'en est pas une."
+          },
+          "vnc": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResourceVnc"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Réglages VNC (ADR-0029) ; null pour une cible sans VNC."
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
           }
         },
         "examples": [
@@ -3291,7 +3976,9 @@
               "admin",
               "root"
             ],
-            "rdp": null
+            "rdp": null,
+            "web": null,
+            "vnc": null
           },
           {
             "name": "win-lab01",
@@ -3307,6 +3994,52 @@
               "target_name": "win-lab01.corp.example",
               "certificate_sha256": null,
               "mode": "restricted_admin"
+            },
+            "web": null,
+            "vnc": null
+          },
+          {
+            "name": "bmc-lab01",
+            "host": "10.0.0.41",
+            "port": 443,
+            "group": "lab",
+            "host_key_pinned": false,
+            "accounts": [
+              "admin"
+            ],
+            "rdp": null,
+            "web": {
+              "origins": [
+                "https://bmc-lab01.corp.example"
+              ],
+              "spki_sha256": [],
+              "mode": "proxy",
+              "tls12": false,
+              "paths": [],
+              "auth": {
+                "kind": "none"
+              }
+            },
+            "vnc": null
+          },
+          {
+            "name": "kvm-lab01",
+            "host": "10.0.0.51",
+            "port": 22,
+            "group": "lab",
+            "host_key_pinned": false,
+            "accounts": [
+              "vnc"
+            ],
+            "rdp": null,
+            "web": null,
+            "vnc": {
+              "port": 5900,
+              "security": "vencrypt",
+              "target_name": "kvm-lab01.corp.example",
+              "certificate_sha256": null,
+              "legacy": [],
+              "credentials": "password"
             }
           }
         ]
@@ -3393,7 +4126,9 @@
                 "accounts": [
                   "root"
                 ],
-                "rdp": null
+                "rdp": null,
+                "web": null,
+                "vnc": null
               }
             ],
             "account_groups": [
@@ -3420,7 +4155,9 @@
           "port",
           "group",
           "ssh_host_key",
-          "rdp"
+          "rdp",
+          "web",
+          "vnc"
         ],
         "properties": {
           "name": {
@@ -3462,6 +4199,28 @@
               }
             ],
             "description": "Réglages RDP ; null pour une cible sans RDP."
+          },
+          "web": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResourceWeb"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Réglages d'application web (ADR-0030) ; null pour une ressource qui n'en est pas une."
+          },
+          "vnc": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResourceVnc"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Réglages VNC (ADR-0029) ; null pour une cible sans VNC."
           }
         },
         "examples": [
@@ -3471,7 +4230,9 @@
             "port": 22,
             "group": "lab",
             "ssh_host_key": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEXAMPLE= root@srv-lab02",
-            "rdp": null
+            "rdp": null,
+            "web": null,
+            "vnc": null
           },
           {
             "name": "win-lab01",
@@ -3484,10 +4245,97 @@
               "mode": "restricted_admin",
               "certificate_sha256": null
             },
-            "ssh_host_key": null
+            "ssh_host_key": null,
+            "web": null,
+            "vnc": null
+          },
+          {
+            "name": "bmc-lab01",
+            "host": "10.0.0.41",
+            "port": 443,
+            "group": "lab",
+            "ssh_host_key": null,
+            "rdp": null,
+            "web": {
+              "origins": [
+                "https://bmc-lab01.corp.example",
+                "https://bmc-lab01.corp.example:8443"
+              ],
+              "spki_sha256": [
+                "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+                "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e"
+              ],
+              "mode": "proxy",
+              "tls12": true,
+              "paths": [
+                "/ui",
+                "/api"
+              ],
+              "auth": {
+                "kind": "none"
+              }
+            },
+            "vnc": null
+          },
+          {
+            "name": "mac-lab01",
+            "host": "10.0.0.52",
+            "port": 22,
+            "group": "lab",
+            "ssh_host_key": null,
+            "rdp": null,
+            "web": null,
+            "vnc": {
+              "port": 5900,
+              "security": "legacy",
+              "target_name": null,
+              "certificate_sha256": null,
+              "legacy": [
+                "ard"
+              ],
+              "credentials": "account"
+            }
           }
         ],
-        "description": "Une clé d'hôte SSH, des réglages RDP, ou les deux."
+        "description": "Une clé d'hôte SSH, des réglages RDP ou d'application web, éventuellement plusieurs."
+      },
+      "ResourceDisplayName": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "display_name"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Nom affiché par le portail, sans caractère de contrôle ni invisible ; null l'efface."
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-lab01",
+            "display_name": "Serveur du laboratoire"
+          }
+        ]
+      },
+      "DisplayName": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "description": "Nom affiché de la ressource ; absent sans nom affiché.",
+        "examples": [
+          "Serveur du laboratoire"
+        ]
       },
       "NewAccountGroup": {
         "type": "object",
@@ -3647,6 +4495,268 @@
           }
         ]
       },
+      "WebMode": {
+        "type": "string",
+        "enum": [
+          "proxy",
+          "isolated"
+        ],
+        "description": "Mode de service d'une application web (ADR-0030) : proxy isolé, ou navigateur isolé (v1 ; une application dans ce mode ne s'ouvre pas encore).",
+        "examples": [
+          "proxy",
+          "isolated"
+        ]
+      },
+      "ResourceWeb": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "origins"
+        ],
+        "x-ostena-optional": [
+          "spki_sha256",
+          "mode",
+          "tls12",
+          "paths",
+          "auth"
+        ],
+        "properties": {
+          "origins": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "pattern": "^https://[^\\s/]+$",
+              "maxLength": 270
+            },
+            "description": "Origines autorisées https://hôte[:port], en minuscules ; la première est le point d'entrée. HTTP en clair refusé."
+          },
+          "spki_sha256": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "Empreinte SHA-256 de la clé publique (SubjectPublicKeyInfo) de chaque origine, dans le même ordre ; vide quand les agents valident par PKI ([agent.web] ca_bundle). Défaut : vide."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/WebMode"
+          },
+          "tls12": {
+            "type": "boolean",
+            "description": "TLS 1.2 admis vers cette application (écart accepté, journalisé à chaque session). Défaut : false."
+          },
+          "paths": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "pattern": "^/\\S*$",
+              "maxLength": 256
+            },
+            "description": "Préfixes de chemins autorisés ; vide : tous les chemins. Défaut : vide."
+          },
+          "auth": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "basic",
+                  "header",
+                  "form"
+                ],
+                "description": "none : rien ; basic : Authorization Basic (RFC 7617) ; header : un en-tête nommé, préfixe puis secret ; form : formulaire de connexion posté à l'ouverture."
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9-]{1,64}$",
+                "description": "header : nom de l'en-tête (ni Host, ni Cookie, ni en-tête du proxy)."
+              },
+              "prefix": {
+                "type": "string",
+                "maxLength": 64,
+                "description": "header : texte écrit avant le secret (ex. « Bearer »). Défaut : vide."
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^/\\S*$",
+                "maxLength": 256,
+                "description": "form : chemin du formulaire sur l'origine d'entrée."
+              },
+              "username_field": {
+                "type": "string",
+                "maxLength": 64,
+                "description": "form : champ du compte."
+              },
+              "password_field": {
+                "type": "string",
+                "maxLength": 64,
+                "description": "form : champ du secret."
+              }
+            },
+            "description": "Authentification que l'agent joue auprès de l'application avec le compte de l'accès et son secret, lu sur l'agent ([agent.web] accounts_dir) ; jamais le secret lui-même (PR 7b2). Défaut : none. Les champs autres que kind dépendent de kind."
+          }
+        },
+        "description": "Réglages d'application web d'une ressource (ADR-0030).",
+        "examples": [
+          {
+            "origins": [
+              "https://bmc-lab01.corp.example"
+            ],
+            "spki_sha256": [],
+            "mode": "proxy",
+            "tls12": false,
+            "paths": [],
+            "auth": {
+              "kind": "none"
+            }
+          },
+          {
+            "origins": [
+              "https://sw-lab01.corp.example",
+              "https://sw-lab01.corp.example:8443"
+            ],
+            "spki_sha256": [
+              "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+              "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e"
+            ],
+            "mode": "proxy",
+            "tls12": true,
+            "paths": [
+              "/ui"
+            ],
+            "auth": {
+              "kind": "form",
+              "path": "/ui/login",
+              "username_field": "user",
+              "password_field": "password"
+            }
+          }
+        ]
+      },
+      "ResourceVnc": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "port",
+          "security",
+          "target_name",
+          "certificate_sha256",
+          "legacy",
+          "credentials"
+        ],
+        "properties": {
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "security": {
+            "$ref": "#/components/schemas/VncSecurity"
+          },
+          "target_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$",
+            "description": "Nom DNS de la cible VeNCrypt, vérifié dans son certificat ; null sinon, et toujours null en sécurité héritée."
+          },
+          "certificate_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 du certificat DER de la cible VeNCrypt, épinglé ; null quand les agents valident par PKI (agent.vnc.pki_ca_bundle), et toujours null en sécurité héritée."
+          },
+          "legacy": {
+            "type": "array",
+            "maxItems": 4,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/VncLegacy"
+            },
+            "description": "Types hérités déclarés : au moins un en sécurité héritée, aucun avec VeNCrypt (pas de repli). Chacun doit pouvoir être joué avec credentials : none pour none, password pour vnc_auth, account pour ard et plain."
+          },
+          "credentials": {
+            "$ref": "#/components/schemas/VncCredentials"
+          }
+        },
+        "description": "Réglages VNC d'une ressource (ADR-0029) : la sécurité est décidée par l'inventaire, jamais par la cible. Le secret du compte reste sur l'agent.",
+        "examples": [
+          {
+            "port": 5900,
+            "security": "vencrypt",
+            "target_name": "kvm-lab01.corp.example",
+            "certificate_sha256": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+            "legacy": [],
+            "credentials": "password"
+          },
+          {
+            "port": 5900,
+            "security": "legacy",
+            "target_name": null,
+            "certificate_sha256": null,
+            "legacy": [
+              "ard",
+              "plain"
+            ],
+            "credentials": "account"
+          }
+        ]
+      },
+      "VncSecurity": {
+        "type": "string",
+        "enum": [
+          "vencrypt",
+          "legacy"
+        ],
+        "description": "vencrypt : VeNCrypt X.509 seul, TLS 1.3, certificat épinglé ou validé par PKI ; legacy : les seuls types hérités déclarés (écart accepté, journalisé à chaque session).",
+        "examples": [
+          "vencrypt",
+          "legacy"
+        ]
+      },
+      "VncLegacy": {
+        "type": "string",
+        "enum": [
+          "ard",
+          "vnc_auth",
+          "none",
+          "plain"
+        ],
+        "description": "Type de sécurité hérité déclaré pour une cible : Apple Remote Desktop, authentification VNC (DES), aucune, VeNCrypt Plain sans TLS (refusé en production par l'agent).",
+        "examples": [
+          "ard",
+          "vnc_auth",
+          "none",
+          "plain"
+        ]
+      },
+      "VncCredentials": {
+        "type": "string",
+        "enum": [
+          "none",
+          "password",
+          "account"
+        ],
+        "description": "Ce que l'agent joue vers la cible : rien, le mot de passe du compte, ou le compte et son mot de passe ; le secret est lu sur l'agent.",
+        "examples": [
+          "none",
+          "password",
+          "account"
+        ]
+      },
       "SsoRedirect": {
         "type": "object",
         "description": "URL vers laquelle le portail envoie le navigateur.",
@@ -3666,6 +4776,434 @@
         "examples": [
           {
             "redirect_url": "https://idp.example/authorize?response_type=code&client_id=ostena&prompt=login&max_age=0"
+          }
+        ]
+      },
+      "NewAccessRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "account",
+          "protocol",
+          "duration_secs",
+          "reason"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "functions": {
+            "type": "array",
+            "maxItems": 4,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "transfer",
+                "port-forwarding",
+                "agent-forwarding",
+                "x11-forwarding"
+              ]
+            },
+            "description": "Fonctions au-delà du terminal et des commandes ; aucune par défaut."
+          },
+          "starts_at": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Début de la plage, secondes Unix, au plus 7 jours devant ; absent : la plage commence à l'approbation."
+          },
+          "duration_secs": {
+            "type": "integer",
+            "minimum": 900,
+            "maximum": 43200,
+            "description": "Durée de la plage : 15 min à 12 h."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500,
+            "description": "Motif : 10 à 500 caractères sans les blancs aux extrémités, sans caractère de contrôle sauf le saut de ligne."
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "duration_secs": 3600,
+            "reason": "Incident 4242 : redémarrage du service de paie"
+          },
+          {
+            "resource": "win-lab01",
+            "account": "adm",
+            "protocol": "rdp",
+            "functions": [
+              "transfer"
+            ],
+            "starts_at": 1800000000,
+            "duration_secs": 7200,
+            "reason": "Mise à jour planifiée, changement CHG-1234"
+          }
+        ],
+        "x-ostena-optional": [
+          "functions",
+          "starts_at"
+        ]
+      },
+      "RequestBasis": {
+        "enum": [
+          "outside_window",
+          "no_rule"
+        ],
+        "description": "Ce que le point de décision répondait au début demandé : hors fenêtre (POL-E007) ou sans règle (POL-E001).",
+        "examples": [
+          "outside_window"
+        ]
+      },
+      "RequestState": {
+        "enum": [
+          "pending",
+          "approved",
+          "denied",
+          "expired",
+          "cancelled"
+        ],
+        "examples": [
+          "pending"
+        ]
+      },
+      "AccessRequestItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "requester",
+          "resource",
+          "account",
+          "protocol",
+          "functions",
+          "starts_at",
+          "duration_secs",
+          "reason",
+          "basis",
+          "state",
+          "created_at",
+          "expires_at",
+          "decided_by",
+          "decided_at",
+          "decision_reason",
+          "valid_from",
+          "valid_until"
+        ],
+        "x-ostena-optional": [
+          "display_name"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "requester": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "resource": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string"
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "functions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "starts_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Début demandé ; null : à l'approbation."
+          },
+          "duration_secs": {
+            "type": "integer",
+            "minimum": 900,
+            "maximum": 43200
+          },
+          "reason": {
+            "type": "string"
+          },
+          "basis": {
+            "$ref": "#/components/schemas/RequestBasis"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RequestState"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "expires_at": {
+            "type": "integer",
+            "description": "Expiration si personne ne décide (core.approval.request_ttl_secs, borné par la fin de la plage)."
+          },
+          "decided_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Username"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Approbateur ou auteur du refus."
+          },
+          "decided_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Instant de la décision."
+          },
+          "decision_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Motif de la décision, toujours présent pour un refus."
+          },
+          "valid_from": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Début de la règle créée par l'approbation."
+          },
+          "valid_until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Fin de la règle créée par l'approbation : la session est coupée au plus tard alors."
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "requester": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "functions": [],
+            "starts_at": null,
+            "duration_secs": 3600,
+            "reason": "Incident 4242 : redémarrage du service de paie",
+            "basis": "outside_window",
+            "state": "approved",
+            "created_at": 1800000000,
+            "expires_at": 1800003600,
+            "decided_by": "bob",
+            "decided_at": 1800000120,
+            "decision_reason": null,
+            "valid_from": 1800000120,
+            "valid_until": 1800003720
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "requester": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "functions": [],
+            "starts_at": null,
+            "duration_secs": 3600,
+            "reason": "Incident 4242 : redémarrage du service de paie",
+            "basis": "no_rule",
+            "state": "pending",
+            "created_at": 1800000000,
+            "expires_at": 1800003600,
+            "decided_by": null,
+            "decided_at": null,
+            "decision_reason": null,
+            "valid_from": null,
+            "valid_until": null
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "requester": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "functions": [],
+            "starts_at": null,
+            "duration_secs": 3600,
+            "reason": "Incident 4242 : redémarrage du service de paie",
+            "basis": "no_rule",
+            "state": "denied",
+            "created_at": 1800000000,
+            "expires_at": 1800003600,
+            "decided_by": "bob",
+            "decided_at": 1800000300,
+            "decision_reason": "Aucun incident ouvert sur ce serveur",
+            "valid_from": null,
+            "valid_until": null
+          }
+        ]
+      },
+      "AccessRequestList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "requests"
+        ],
+        "properties": {
+          "requests": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/AccessRequestItem"
+            }
+          }
+        },
+        "examples": [
+          {
+            "requests": [
+              {
+                "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "requester": "alice",
+                "resource": "srv-lab01",
+                "account": "root",
+                "protocol": "ssh",
+                "functions": [],
+                "starts_at": null,
+                "duration_secs": 3600,
+                "reason": "Incident 4242 : redémarrage du service de paie",
+                "basis": "outside_window",
+                "state": "approved",
+                "created_at": 1800000000,
+                "expires_at": 1800003600,
+                "decided_by": "bob",
+                "decided_at": 1800000120,
+                "decision_reason": null,
+                "valid_from": 1800000120,
+                "valid_until": 1800003720
+              }
+            ]
+          },
+          {
+            "requests": []
+          }
+        ]
+      },
+      "RequestDecision": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 10,
+            "maxLength": 500,
+            "description": "Motif ; obligatoire pour un refus (APR-E010)."
+          }
+        },
+        "examples": [
+          {},
+          {
+            "reason": "Incident 4242 confirmé par l'astreinte"
+          }
+        ],
+        "x-ostena-optional": [
+          "reason"
+        ]
+      },
+      "ScheduleItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "time_zone",
+          "target_zone",
+          "slots"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+          },
+          "time_zone": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_+/-]{1,64}$",
+            "description": "Fuseau IANA, connu de la base embarquée (2026f)."
+          },
+          "target_zone": {
+            "type": "boolean",
+            "description": "Le fuseau de la ressource du compte, s'il est renseigné, remplace time_zone."
+          },
+          "slots": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "type": "string",
+              "maxLength": 48
+            },
+            "description": "Plages jours/HH:MM-HH:MM (`mon-fri/08:00-18:00`, `*/00:00-24:00`) ; une fin qui n'est pas après le début franchit minuit."
+          }
+        },
+        "examples": [
+          {
+            "name": "jours-ouvres",
+            "time_zone": "Europe/Paris",
+            "target_zone": true,
+            "slots": [
+              "mon-fri/08:00-18:00"
+            ]
+          }
+        ]
+      },
+      "ScheduleList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schedules"
+        ],
+        "properties": {
+          "schedules": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/ScheduleItem"
+            }
+          }
+        },
+        "examples": [
+          {
+            "schedules": [
+              {
+                "name": "jours-ouvres",
+                "time_zone": "Europe/Paris",
+                "target_zone": true,
+                "slots": [
+                  "mon-fri/08:00-18:00"
+                ]
+              }
+            ]
           }
         ]
       }

@@ -377,11 +377,150 @@ fn h264_and_remotefx_are_left_alone() {
         .unwrap();
     g.apply(&wire(1, CODEC_CAVIDEO, (0, 0, 4, 4), &[1, 2, 3]))
         .unwrap();
-    let mut progressive = 1u16.to_le_bytes().to_vec();
-    progressive.extend_from_slice(&[9, 0, 1, 0, 0, 0, XRGB, 0, 0, 0, 0]);
-    g.apply(&pdu(WIRE_TO_SURFACE_2, &progressive)).unwrap();
-    assert_eq!(g.skipped(), 2);
+    assert_eq!(g.skipped(), 1);
     assert_eq!(g.take_changed(), []);
+}
+
+/// A `WireToSurface2`, `codec` 9 for `RemoteFX` progressive.
+fn wire2(id: u16, codec: u16, data: &[u8]) -> Vec<u8> {
+    let mut b = id.to_le_bytes().to_vec();
+    b.extend_from_slice(&codec.to_le_bytes());
+    b.extend_from_slice(&1u32.to_le_bytes());
+    b.push(XRGB);
+    b.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+    b.extend_from_slice(data);
+    pdu(WIRE_TO_SURFACE_2, &b)
+}
+
+/// What the tile of `seed-progressive` shows, and with its chroma planes
+/// exchanged.
+const RED: [u8; 3] = [200, 30, 40];
+const BLUE: [u8; 3] = [48, 68, 225];
+
+/// One plain tile of 64 × 64, `RED` or `BLUE`, at the tile `at`, shown in
+/// `region` (x, y, w, h): the stream of the fuzz seed `seed-progressive`
+/// (written with the encoder of `ironrdp-graphics`), its fields changed.
+fn progressive(rgb: [u8; 3], at: (u16, u16), region: (u16, u16, u16, u16)) -> Vec<u8> {
+    // StartFrame, the header of the WireToSurface2, then its stream, up to
+    // the EndFrame.
+    const STREAM: usize = 16 + 21;
+    // SYNC, CONTEXT, FRAME_BEGIN, then REGION: its rectangle, its table of
+    // quantisation, and its TILE_SIMPLE.
+    const RECT: usize = 12 + 10 + 12 + 18;
+    const TILE: usize = RECT + 8 + 5;
+    let seed = include_bytes!("../../../../../fuzz/corpus/web_rdp_egfx/seed-progressive");
+    let mut s = seed[STREAM..seed.len() - 12].to_vec();
+    let mut put = |at: usize, v: u16| s[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    put(RECT, region.0);
+    put(RECT + 2, region.1);
+    put(RECT + 4, region.2);
+    put(RECT + 6, region.3);
+    put(TILE + 9, at.0);
+    put(TILE + 11, at.1);
+    if rgb == BLUE {
+        // Cb and Cr exchanged, with their lengths.
+        let len = |i: usize| usize::from(u16::from_le_bytes([s[TILE + i], s[TILE + i + 1]]));
+        let (y, cb, cr) = (len(14), len(16), len(18));
+        let data = TILE + 22 + y;
+        s[data..data + cb + cr].rotate_left(cb);
+        let lengths = [s[TILE + 16], s[TILE + 17]];
+        s.copy_within(TILE + 18..TILE + 20, TILE + 16);
+        s[TILE + 18..TILE + 20].copy_from_slice(&lengths);
+    }
+    s
+}
+
+#[test]
+fn remotefx_progressive_paints_its_region() {
+    let mut g = Graphics::new();
+    // The second tile is cut by the right and bottom sides of the surface.
+    g.apply(&[create(1, 100, 50), map(1, 0, 0)].concat())
+        .unwrap();
+    g.take_changed();
+    let near = |p: [u8; 4], rgb: [u8; 3]| p[3] == 255 && (0..3).all(|i| p[i].abs_diff(rgb[i]) <= 6);
+    let red = RED;
+    let stream = progressive(red, (1, 0), (70, 10, 60, 60));
+    g.apply(&wire2(1, CODEC_CAPROGRESSIVE, &stream)).unwrap();
+    assert!(
+        near(pixel(&g, 1, 70, 10), red),
+        "{:?}",
+        pixel(&g, 1, 70, 10)
+    );
+    assert!(near(pixel(&g, 1, 99, 49), red));
+    // Out of the region: untouched.
+    assert_eq!(pixel(&g, 1, 69, 10), [0, 0, 0, 255]);
+    assert_eq!(pixel(&g, 1, 70, 9), [0, 0, 0, 255]);
+    let changed = g.take_changed();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(
+        (
+            changed[0].x,
+            changed[0].y,
+            changed[0].width,
+            changed[0].height
+        ),
+        (70, 10, 30, 40)
+    );
+    assert_eq!(g.skipped(), 0);
+}
+
+#[test]
+fn remotefx_progressive_shows_a_tile_of_the_same_frame_only() {
+    let mut g = Graphics::new();
+    g.apply(&[create(1, 128, 64), map(1, 0, 0)].concat())
+        .unwrap();
+    let start = pdu(START_FRAME, &[0; 8]);
+    let end = pdu(END_FRAME, &[0; 4]);
+    // The first bitmap shows the left of its tile; the second one, with
+    // another tile, the rest of the first.
+    let first = progressive(RED, (0, 0), (0, 0, 8, 64));
+    let second = progressive(BLUE, (1, 0), (8, 0, 120, 64));
+    let wires = |id| {
+        [
+            wire2(id, CODEC_CAPROGRESSIVE, &first),
+            wire2(id, CODEC_CAPROGRESSIVE, &second),
+        ]
+    };
+    let [a, b] = wires(1);
+    g.apply(&[&start[..], &a, &b, &end].concat()).unwrap();
+    assert!(pixel(&g, 1, 60, 30)[0] > 180, "tile of the same frame");
+    assert!(pixel(&g, 1, 100, 30)[2] > 180);
+    // In two frames, the second one shows its own tile only.
+    g.apply(&create(2, 128, 64)).unwrap();
+    let [a, b] = wires(2);
+    g.apply(&[&start[..], &a, &end, &start, &b, &end].concat())
+        .unwrap();
+    assert_eq!(pixel(&g, 2, 60, 30), [0, 0, 0, 255]);
+    assert!(pixel(&g, 2, 100, 30)[2] > 180);
+}
+
+#[test]
+fn remotefx_progressive_is_checked_and_bounded() {
+    let mut g = graphics();
+    let stream = progressive(RED, (0, 0), (0, 0, 4, 4));
+    assert_eq!(g.apply(&wire2(1, 8, &stream)), Err(EgfxError::Unsupported));
+    assert_eq!(
+        g.apply(&wire2(9, CODEC_CAPROGRESSIVE, &stream)),
+        Err(EgfxError::UnknownSurface)
+    );
+    assert!(matches!(
+        g.apply(&wire2(1, CODEC_CAPROGRESSIVE, &stream[..stream.len() - 9])),
+        Err(EgfxError::Codec(_))
+    ));
+    // A deleted surface gives its tiles back.
+    let mut g = Graphics::new();
+    g.apply(&create(1, 4096, 4096)).unwrap();
+    g.apply(&wire2(1, CODEC_CAPROGRESSIVE, &stream)).unwrap();
+    g.apply(&pdu(DELETE_SURFACE, &[1, 0])).unwrap();
+    g.apply(&create(2, 4096, 4096)).unwrap();
+    g.apply(&wire2(2, CODEC_CAPROGRESSIVE, &stream)).unwrap();
+    // Over the bound (a surface no PDU can create: the bytes come first).
+    g.surfaces[0].width = 8192;
+    g.surfaces[0].height = 8192;
+    assert_eq!(
+        g.apply(&wire2(2, CODEC_CAPROGRESSIVE, &stream)),
+        Err(EgfxError::TooManySurfaces)
+    );
 }
 
 #[test]
@@ -434,6 +573,9 @@ fn replay_web_rdp_egfx_corpus() {
     assert!(count > 0);
     let seed = std::fs::read(dir.join("seed-tiles")).unwrap();
     let mut g = graphics();
+    g.apply(&seed).unwrap();
+    assert_ne!(g.take_changed(), []);
+    let seed = std::fs::read(dir.join("seed-progressive")).unwrap();
     g.apply(&seed).unwrap();
     assert_ne!(g.take_changed(), []);
 }

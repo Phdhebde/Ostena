@@ -7,7 +7,11 @@
 # a network namespace (as lab/demo-m1.sh), with a right for the terminal
 # tests; then runs Playwright in portal/e2e/. Fails if the core logged a CSP
 # report (web.csp_report), or if no transcript of a portal terminal session
-# was sealed with the output of the command typed in the browser.
+# was sealed with the output of the command typed in the browser. With the
+# agent, a web console (tests/portal/console.py, HTTP Basic) in the same
+# namespace is opened from the catalogue by the proxy of the web
+# applications (ADR-0030): the agent authenticates with the secret of the
+# account, and the journal of the session must be sealed, encrypted.
 #
 # Usage : tests/portal/e2e.sh [arguments de playwright test]
 #   e.g. tests/portal/e2e.sh --project chromium
@@ -24,11 +28,18 @@
 #   OSTENA_E2E_KEEP=1      conserve le dossier de travail
 #   OSTENA_E2E_SSH=0       sans agent ni cible : les tests du terminal sont
 #                          sautés
+#   OSTENA_E2E_BENCH       banc de latence (`cargo xtask bench portal`,
+#                          portal/e2e/bench) : fichier où écrire ses
+#                          échantillons ; sans bureau VNC, et sans les
+#                          contrôles propres aux tests
+#   OSTENA_E2E_VNC=0|1     bureau VNC (QEMU dans l'espace de noms de la
+#                          cible) ; par défaut, s'il y a l'agent et QEMU
 #
 # Prérequis : node, et `npm ci` fait dans portal/e2e/ (Playwright et ses
 # navigateurs : `npx playwright install`, jamais dans le build hors ligne) ;
 # pour le terminal, ip (iproute2), sshd et ssh-keygen, root ou sudo (espace
-# de noms réseau de la cible).
+# de noms réseau de la cible) ; pour le bureau VNC, qemu-system-x86_64 ;
+# pour la console web, python3 et openssl.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -48,10 +59,23 @@ SUDO=""
 [ "$(id -u)" -eq 0 ] || SUDO="sudo"
 sshd_bin="$(command -v sshd || echo /usr/sbin/sshd)"
 if [ "$ssh_target" = "1" ]; then
-  for tool in ip ssh-keygen; do
+  for tool in ip ssh-keygen python3 openssl; do
     command -v "$tool" > /dev/null || die "outil absent : $tool (ou OSTENA_E2E_SSH=0)"
   done
   [ -x "$sshd_bin" ] || die "sshd absent (ou OSTENA_E2E_SSH=0)"
+fi
+# The VNC desktop (ADR-0029, section 9): a QEMU VNC server in the network
+# namespace of the target, as the interoperability tests of ostena-rfb.
+qemu_bin="$(command -v qemu-system-x86_64 || true)"
+bench="${OSTENA_E2E_BENCH:-}"
+vnc_target="${OSTENA_E2E_VNC:-}"
+[ -z "$bench" ] || vnc_target=0
+if [ -z "$vnc_target" ]; then
+  if [ "$ssh_target" = "1" ] && [ -n "$qemu_bin" ]; then vnc_target=1; else vnc_target=0; fi
+fi
+if [ "$vnc_target" = "1" ]; then
+  [ "$ssh_target" = "1" ] || die "OSTENA_E2E_VNC=1 demande l'agent (OSTENA_E2E_SSH=1)"
+  [ -n "$qemu_bin" ] || die "qemu-system-x86_64 absent (ou OSTENA_E2E_VNC=0)"
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/ostena-e2e.XXXXXX")"
@@ -61,15 +85,21 @@ ns="ostena-e2e-$$"
 veth="oe2e$$"
 core_pid=""
 agent_pid=""
+console_pid=""
+echo_pid=""
 netns_made=""
 db_made=""
 cleanup() {
   status=$?
   [ -z "$agent_pid" ] || kill "$agent_pid" 2>/dev/null || true
+  [ -z "$echo_pid" ] || kill "$echo_pid" 2>/dev/null || true
+  [ -z "$console_pid" ] || $SUDO kill "$console_pid" 2>/dev/null || true
   [ -z "$core_pid" ] || kill "$core_pid" 2>/dev/null || true
-  if [ -f "$work/target/sshd.pid" ]; then
-    $SUDO kill "$(cat "$work/target/sshd.pid")" 2>/dev/null || true
-  fi
+  for pid in sshd qemu; do
+    if [ -f "$work/target/$pid.pid" ]; then
+      $SUDO kill "$(cat "$work/target/$pid.pid")" 2>/dev/null || true
+    fi
+  done
   if [ -n "$netns_made" ]; then
     $SUDO ip link del "${veth}a" 2>/dev/null || true
     $SUDO ip netns del "$ns" 2>/dev/null || true
@@ -117,6 +147,7 @@ chmod 700 "$work/credentials"
   "$bin" ca key new --key-out "$work/credentials/server.key" --public-out server.pub > /dev/null
   # localhost for the browsers, 127.0.0.1 for the agent.
   "$bin" ca server sign --root media1 --public-key server.pub --name localhost --name 127.0.0.1 \
+    --name '*.apps-e2e.test' \
     --out "$work/server.pem" < shares.txt > /dev/null 2>&1
   "$bin" ca key new --key-out "$work/credentials/issuing.key" --public-out issuing.pub > /dev/null
   "$bin" ca issuing sign --root media1 --public-key issuing.pub --name "Ostena e2e issuing" \
@@ -128,6 +159,7 @@ for key in grant audit user_ca host_ca; do
 done
 "$bin" ca key new-mac --out "$work/credentials/totp.key" > /dev/null
 "$bin" ca key new-mac --out "$work/credentials/mac.key" > /dev/null
+"$bin" ca key new-mac --out "$work/credentials/recording.key" > /dev/null
 mkdir -m 700 "$work/transcripts"
 
 # Free ports next to the portal's for the other listeners.
@@ -149,6 +181,7 @@ grant_signing_key = { credential = "grant.key" }
 user_ca_key = { credential = "user_ca.key" }
 host_ca_key = { credential = "host_ca.key" }
 command_mac_key = { credential = "mac.key" }
+recording_key = { credential = "recording.key" }
 transcripts_dir = "$work/transcripts"
 
 [core.login]
@@ -167,6 +200,17 @@ origin = "$origin"
 # one source (16), which the core then closes (NS_ERROR_NET_RESET). The
 # limit itself is covered by the tests of the core (`Sources`, login API).
 connections_per_source = 256
+# The disposable origins of the web applications (ADR-0030): the browsers
+# map *.apps-e2e.test to 127.0.0.1 (playwright.config.ts).
+apps_domain = "apps-e2e.test"
+
+# The information notice of the login page (portal.spec.ts): French
+# inline, English in a file.
+[core.notice]
+fr = """
+Mention d'information du laboratoire E2E.
+Vos sessions sont enregistrées."""
+en_file = "$work/notice.en.txt"
 
 [core.audit]
 signing_key = { credential = "audit.key" }
@@ -174,12 +218,19 @@ signing_key = { credential = "audit.key" }
 # tolerated in development, refused in production (CFG-P024).
 worm = "disabled"
 
+[core.retention]   # durées de conservation (ADR-0033), obligatoires en production
+recordings_days = 180
+audit_days = 365
+sessions_days = 365
+accounts_days = 365
+
 [core.database]
 socket_dir = "$db_socket"
 name = "$db"
 user = "$db_user"
 migration_user = "$db_user"
 EOF
+printf 'Information notice of the E2E lab.\nYour sessions are recorded.\n' > "$work/notice.en.txt"
 core() { CREDENTIALS_DIRECTORY="$work/credentials" "$bin" core "$@" --config "$work/core.toml"; }
 
 core db init --superuser "$db_user" > /dev/null
@@ -198,10 +249,14 @@ sep=""
 for project in chromium firefox; do
   # 1 to 3: login page; 4 and 5: terminal; 6 to 11: catalogue, language,
   # keyboard, expiry, revocation and its administrator; 12: administration
-  # of the inventory; 13: security keys; 14: RDP desktop (portal.spec.ts,
-  # terminal.spec.ts, catalog.spec.ts, admin.spec.ts, keys.spec.ts,
-  # rdp.spec.ts).
-  for slot in $(seq 1 14); do
+  # of the inventory; 13: security keys; 14: RDP desktop; 15 and 16: access
+  # request and its approver; 17: VNC desktop; 18: web application; 19:
+  # auditor who replays the session of another user; 20: administrator who
+  # names a destination; 21: grant for the native RDP client; 22: keyboard
+  # of the RDP desktops
+  # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
+  # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts).
+  for slot in $(seq 1 22); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -221,6 +276,11 @@ chmod 600 "$users"
 for project in chromium firefox; do
   core user role-grant "e2e-$project-11" admin > /dev/null
   core user role-grant "e2e-$project-12" admin > /dev/null
+  core user role-grant "e2e-$project-20" admin > /dev/null
+  # The approver of the access requests (ADR-0031, § 8).
+  core user role-grant "e2e-$project-16" policy > /dev/null
+  # The auditor who replays the session of another user (plan M3, R8).
+  core user role-grant "e2e-$project-19" audit > /dev/null
 done
 
 # The terminal: an agent with [agent.ssh] (development mode, like the
@@ -228,10 +288,14 @@ done
 # agent never reaches loopback nor its own addresses (scope control).
 ssh_env=()
 rdp_env=()
+vnc_env=()
+web_env=()
 if [ "$ssh_target" = "1" ]; then
   target_host=10.79.0.2
   agent_addr=10.79.0.1
   target_port=2022
+  vnc_port=5900
+  console_port=8443
   target_user="$(id -un)"
   mkdir -p "$work/agent" "$work/target"
   cp "$work/root.pem" "$work/agent/root.pem"
@@ -256,10 +320,18 @@ control_endpoint = "$work/agent/run/agent.sock"
 
 [[agent.scope.allow]]
 networks = ["10.79.0.0/24"]
-ports = ["$target_port"]
+ports = ["$target_port", "$vnc_port", "$console_port"]
 
 [agent.ssh]
 listen = ["127.0.0.1:$((port + 4))"]
+
+[agent.vnc]
+connect_timeout_secs = 5
+
+# Development mode: the secrets of the web accounts in clear (CFG-P028).
+[agent.web]
+accounts_dir = "$work/agent/web-accounts"
+secret_storage = "plain"
 EOF
   "$bin" agent enroll --timeout 10 --config "$work/agent/ostena.toml" --token-file "$work/token" > /dev/null
   "$bin" agent run --config "$work/agent/ostena.toml" > "$work/agent.log" 2>&1 &
@@ -302,7 +374,9 @@ EOF
   "$bin" agent ssh-key --config "$work/agent/ostena.toml" --from "$agent_addr" --pty --line \
     > "$work/target/authorized_keys"
 
-  printf '[[allow]]\nnetworks = ["10.79.0.0/24"]\nports = ["%s"]\n' "$target_port" > "$work/policy.toml"
+  printf '[[allow]]\nnetworks = ["10.79.0.0/24"]\nports = ["%s", "%s", "%s"]\n' \
+    "$target_port" "$vnc_port" "$console_port" \
+    > "$work/policy.toml"
   core group policy e2e "$work/policy.toml" > /dev/null
   wait_log agent.policy_applied agent
   core resource add srv-e2e --host "$target_host" --port "$target_port" --group e2e \
@@ -330,12 +404,78 @@ EOF
     --rdp-name win-e2e.e2e.test > /dev/null
   core account add --resource win-e2e 'E2E\adm' > /dev/null
   for project in chromium firefox; do
-    core rule create --user "e2e-$project-14" --account 'E2E\adm@win-e2e' --protocol rdp \
-      --days 1 --max-session-mins 30 > /dev/null
+    for slot in 14 21; do
+      core rule create --user "e2e-$project-$slot" --account 'E2E\adm@win-e2e' --protocol rdp \
+        --days 1 --max-session-mins 30 > /dev/null
+    done
+  done
+  # A window closed now (an hour, six hours from now, UTC): the access is
+  # listed, refused, and asked for (approval.spec.ts).
+  closed_from="$(date -u -d '+6 hours' +%H)"
+  closed_to="$(printf '%02d' $((10#$closed_from + 1)))"
+  core schedule create e2e-closed --zone UTC --slot "*/$closed_from:00-$closed_to:00" > /dev/null
+  for project in chromium firefox; do
+    core rule create --user "e2e-$project-15" --account "$target_user@srv-e2e" --protocol ssh \
+      --days 1 --max-session-mins 30 --schedule e2e-closed > /dev/null
   done
   ssh_env=(OSTENA_E2E_SSH_RESOURCE=srv-e2e OSTENA_E2E_SSH_ACCOUNT="$target_user")
   rdp_env=(OSTENA_E2E_RDP_RESOURCE=win-e2e)
+  if [ "$vnc_target" = "1" ]; then
+    # QEMU without disk: its BIOS writes on the standard VGA screen (720x400
+    # in text mode), which the recording must show; a VNC server without
+    # authentication (legacy type None, an accepted deviation of the
+    # development mode, ADR-0029).
+    $SUDO ip netns exec "$ns" ${SUDO:+sudo -u "$target_user"} "$qemu_bin" \
+      -machine pc -accel tcg -nodefaults -vga std -display none -m 32 \
+      -vnc "$target_host:$((vnc_port - 5900))" \
+      -daemonize -pidfile "$work/target/qemu.pid" > "$work/target/qemu.log" 2>&1 \
+      || die "QEMU n'a pas démarré : $(cat "$work/target/qemu.log" 2>/dev/null)"
+    core resource add kvm-e2e --host "$target_host" --group e2e --vnc-port "$vnc_port" \
+      --vnc-security legacy --vnc-legacy none --vnc-credentials none > /dev/null
+    core account add --resource kvm-e2e console > /dev/null
+    for project in chromium firefox; do
+      core rule create --user "e2e-$project-17" --account console@kvm-e2e --protocol vnc \
+        --days 1 --max-session-mins 30 > /dev/null
+    done
+    vnc_env=(OSTENA_E2E_VNC_RESOURCE=kvm-e2e)
+  fi
+  # The web console (ADR-0030): TLS 1.3, its key pinned in the inventory,
+  # HTTP Basic with the account admin, whose secret only the agent holds.
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
+    -subj "/CN=console.e2e" -keyout "$work/target/console.key" -out "$work/target/console.pem" \
+    2> /dev/null
+  console_pin="$(openssl x509 -in "$work/target/console.pem" -pubkey -noout \
+    | openssl pkey -pubin -outform der | sha256sum | cut -d' ' -f1)"
+  mkdir -m 700 "$work/agent/web-accounts"
+  console_secret="console e2e $RANDOM$RANDOM"
+  printf '%s' "$console_secret" > "$work/agent/web-accounts/admin.cred"
+  chmod 600 "$work/agent/web-accounts/admin.cred"
+  cp "$work/agent/web-accounts/admin.cred" "$work/target/console.secret"
+  chmod 644 "$work/target/console.key" "$work/target/console.secret"
+  $SUDO ip netns exec "$ns" ${SUDO:+sudo -u "$target_user"} python3 "$repo/tests/portal/console.py" \
+    "$target_host" "$console_port" "$work/target/console.pem" "$work/target/console.key" \
+    admin "$work/target/console.secret" 2> "$work/console.log" &
+  console_pid=$!
+  core resource add bmc-e2e --host "$target_host" --port "$console_port" --group e2e \
+    --web-origin "https://$target_host:$console_port" --web-spki-sha256 "$console_pin" \
+    --web-path /ui --web-auth basic > /dev/null
+  core account add --resource bmc-e2e admin > /dev/null
+  # Read-only (no function): the console's form is refused (WPX-E003).
+  for project in chromium firefox; do
+    core rule create --user "e2e-$project-18" --account admin@bmc-e2e --protocol web \
+      --days 1 --max-session-mins 30 > /dev/null
+  done
+  web_env=(OSTENA_E2E_WEB_RESOURCE=bmc-e2e)
   echo "agent : groupe e2e, cible $target_user@$target_host:$target_port (journal : $work/agent.log)"
+fi
+
+bench_env=()
+if [ -n "$bench" ]; then
+  node "$repo/tests/bench/ws-echo.mjs" > "$work/echo.port" &
+  echo_pid=$!
+  for _ in $(seq 1 50); do [ -s "$work/echo.port" ] && break; sleep 0.1; done
+  [ -s "$work/echo.port" ] || die "l'écho WebSocket du banc n'a pas démarré"
+  bench_env=(OSTENA_E2E_BENCH="$bench" OSTENA_E2E_BENCH_ECHO="$(cat "$work/echo.port")")
 fi
 
 echo "core : $origin (journal : $work/core.log)"
@@ -347,7 +487,8 @@ status=0
   psql_args="[\"psql\",\"-h\",\"$db_socket\",\"-U\",\"$db_user\",\"-d\",\"$db\"]"
   env OSTENA_E2E_ORIGIN="$origin" OSTENA_E2E_USERS="$users" OSTENA_E2E_RESULTS="$work/results" \
     OSTENA_E2E_PSQL="$psql_args" \
-    "${ssh_env[@]}" "${rdp_env[@]}" npx --no-install playwright test "$@"
+    "${ssh_env[@]}" "${rdp_env[@]}" "${vnc_env[@]}" "${web_env[@]}" "${bench_env[@]}" \
+    npx --no-install playwright test "$@"
 ) || status=$?
 
 # The browsers also report CSP violations to the core.
@@ -356,14 +497,35 @@ if grep -q web.csp_report "$work/core.log"; then
   die "rapport CSP reçu par le core"
 fi
 [ "$status" -eq 0 ] || die "playwright : code $status"
+if [ -n "$bench" ]; then
+  echo "banc du portail : échantillons dans $bench"
+  exit 0
+fi
 
 if [ "$ssh_target" = "1" ]; then
   # Same transcript as the native access: sealed by the core, with the
   # output of the command typed in the browser.
   grep -q transcript.sealed "$work/core.log" || die "aucun transcript scellé"
-  grep -l 'ostena-e2e-42' "$work/transcripts"/*.cast > /dev/null 2>&1 \
-    || die "la sortie de la commande est absente des transcripts"
+  # Encrypted at rest (ADR-0035): every transcript starts with the header of
+  # the format and never holds the output in clear. The decrypted replay is
+  # checked by the tests of the core (ssh_e2e).
+  for cast in "$work/transcripts"/*.cast; do
+    [ "$(head -c 8 "$cast")" = "OSTRECE1" ] || die "transcript non chiffré : $cast"
+  done
+  if grep -l 'ostena-e2e-42' "$work/transcripts"/*.cast > /dev/null 2>&1; then
+    die "la sortie de la commande est en clair dans les transcripts"
+  fi
   echo "transcripts scellés : $(grep -c transcript.sealed "$work/core.log")"
+  # The journal of the web sessions (web-jsonl-v1): sealed, encrypted at
+  # rest, and the secret of the account never in it nor in the logs.
+  compgen -G "$work/transcripts/*.jsonl" > /dev/null || die "aucun journal web scellé"
+  for journal in "$work/transcripts"/*.jsonl; do
+    [ "$(head -c 8 "$journal")" = "OSTRECE1" ] || die "journal web non chiffré : $journal"
+  done
+  grep -q "^GET /ui" "$work/console.log" || die "la console n'a reçu aucune requête"
+  if grep -rlF "$console_secret" "$work/core.log" "$work/agent.log" "$work/transcripts" > /dev/null; then
+    die "le secret du compte web paraît dans un journal"
+  fi
   rows=""
   for file in "$work"/results/latency-*.json; do
     [ -f "$file" ] || continue

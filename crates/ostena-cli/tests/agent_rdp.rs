@@ -347,8 +347,8 @@ impl Browser {
         }
     }
 
-    /// The `Hello` of the portal (AVC420 and the tile codecs), then its
-    /// answer.
+    /// The `Hello` of the portal (AVC420 and the tile codecs), its answer,
+    /// then the keyboard layout.
     async fn negotiate(&mut self) -> bool {
         let decoder = DecoderCapabilities::AVC420.union(DecoderCapabilities::TILES);
         self.send(&Payload::Hello {
@@ -360,11 +360,15 @@ impl Browser {
             match decode_stream(&self.buf, Direction::ToBrowser).unwrap() {
                 Decoded::Frame(frame, used) => {
                     self.receiver.accept(&frame).unwrap();
-                    let ack = matches!(frame.payload, Payload::HelloAck { .. });
+                    let ack = match frame.payload {
+                        Payload::HelloAck { version, .. } => Some(version),
+                        _ => None,
+                    };
                     self.buf.drain(..used);
-                    if ack {
-                        self.sender.set_version(2);
-                        self.receiver.set_version(2);
+                    if let Some(version) = ack {
+                        self.sender.set_version(version);
+                        self.receiver.set_version(version);
+                        self.send(&Payload::KeyboardLayout { layout: 0x040c }).await;
                         return true;
                     }
                     return false;
@@ -536,6 +540,7 @@ fn a_portal_session_is_recorded_and_reaches_the_core() {
                 match message {
                     Message::Egfx(pdu) => egfx.extend(pdu),
                     Message::Bitmap(update) => bitmaps.extend(update),
+                    Message::Screen { .. } => panic!("image VNC dans un enregistrement RDP"),
                 }
             }
             Content::End { reason, .. } => end = Some(reason),

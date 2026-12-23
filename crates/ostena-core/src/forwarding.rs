@@ -12,15 +12,30 @@
 //! cannot be reached delays the export, logged at every attempt and
 //! recorded once per run of failures (`audit.forward_failed`).
 //!
+//! The signed heads go too (`MSGID` `head`, event `audit.head`), each after
+//! the records it covers: the collector keeps copies of them outside the
+//! bastion, against which an export is later compared (`ostena audit
+//! verify-siem`). After a reconnection, the last head covering the
+//! position is sent again, then every head after it.
+//!
 //! The chain stays the proof: a SIEM holds a copy, never the reference.
+//!
+//! With `core.audit.siem_pseudonym_key` (plan M3, R8), the collectors
+//! receive names, addresses, accounts and reasons as keyed pseudonyms
+//! ([`Pseudonyms`]): `ps-` and 32 hexadecimal digits of
+//! `HMAC-SHA-256(key, "ostena/siem-pseudonym/v1\0" ‖ text)`. The same text
+//! gives the same pseudonym, so that events still correlate; only the
+//! holder of the key, on the bastion, can tell whether a given text is
+//! behind one.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ostena_audit::siem::{frame, message};
-use ostena_audit::{ActorKind, Event, EventKind, Outcome, Record, Value, field};
-use ostena_common::config::{Output, SyslogTls, Transport};
+use ostena_audit::siem::{frame, head_message, message, pseudonym, pseudonymized};
+use ostena_audit::{ActorKind, Event, EventKind, Head, Outcome, Record, Value, field};
+use ostena_common::config::{KeySource, Output, SyslogTls, Transport};
+use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::tls::syslog::syslog_client_config;
 use ostena_crypto::tls::target::anchors_from_pem;
 use ostena_crypto::tls::{ClientConfig, Identity, ServerName};
@@ -83,8 +98,43 @@ impl ForwardError {
     }
 }
 
+/// The keyed pseudonyms of the SIEM export. Implements neither `Debug`
+/// nor `Clone`.
+pub struct Pseudonyms {
+    key: HmacKey,
+}
+
+impl Pseudonyms {
+    /// The pseudonyms under `key`.
+    pub fn new(key: HmacKey) -> Self {
+        Self { key }
+    }
+
+    /// The key of `core.audit.siem_pseudonym_key`, read now.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Keys`] for a key that cannot be read or is not 32
+    /// bytes.
+    pub fn load(source: &KeySource, credentials: Option<&Path>) -> Result<Self, CoreError> {
+        let field = "core.audit.siem_pseudonym_key";
+        let bytes = crate::server::read_key(field, source, credentials)?;
+        let key = HmacKey::new(&bytes).map_err(|e| {
+            CoreError::Keys(format!(
+                "{field} : {e} (32 octets aléatoires attendus : ostena ca key new-mac)"
+            ))
+        })?;
+        Ok(Self::new(key))
+    }
+
+    /// The pseudonym of `text`.
+    pub fn of(&self, text: &str) -> String {
+        pseudonym(&self.key, text)
+    }
+}
+
 /// One collector of `[[audit.outputs]]`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Forwarder {
     destination: String,
     host: String,
@@ -93,6 +143,16 @@ pub struct Forwarder {
     tls: Arc<ClientConfig>,
     hostname: String,
     position_interval: Duration,
+    pseudonyms: Option<Arc<Pseudonyms>>,
+}
+
+impl std::fmt::Debug for Forwarder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Forwarder")
+            .field("destination", &self.destination)
+            .field("pseudonymized", &self.pseudonyms.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// `host:port` or `[ipv6]:port`.
@@ -200,7 +260,34 @@ impl Forwarder {
             tls,
             hostname,
             position_interval: POSITION_INTERVAL,
+            pseudonyms: None,
         }
+    }
+
+    /// The same, sending pseudonyms instead of personal texts.
+    #[must_use]
+    pub fn with_pseudonyms(mut self, pseudonyms: Arc<Pseudonyms>) -> Self {
+        self.pseudonyms = Some(pseudonyms);
+        self
+    }
+
+    /// The framed RFC 5424 message of `record`, pseudonymized if the
+    /// collector is.
+    pub fn framed(&self, record: &Record, version: &str) -> Vec<u8> {
+        match &self.pseudonyms {
+            Some(p) => frame(&message(
+                &pseudonymized(record, &|t: &str| p.of(t)),
+                &self.hostname,
+                version,
+            )),
+            None => frame(&message(record, &self.hostname, version)),
+        }
+    }
+
+    /// The framed RFC 5424 message of a signed head (never pseudonymized:
+    /// it holds no personal data).
+    pub fn framed_head(&self, head: &Head, version: &str) -> Vec<u8> {
+        frame(&head_message(head, &self.hostname, version))
     }
 
     /// The same, recording its position every `interval` (tests).
@@ -334,6 +421,17 @@ impl Forwarder {
         };
         let version = env!("CARGO_PKG_VERSION");
         let mut sent = *confirmed;
+        // The last head sent: the one before the last head covering the
+        // position, so that this one goes again.
+        let mut heads_sent = loop {
+            match last_head_covering(pool, sent).await {
+                Ok(head_no) => break head_no.saturating_sub(1),
+                Err(e) => {
+                    tracing::warn!(event = "audit.forward_failed", destination = %self.destination, "lecture des têtes impossible : {e}");
+                    tokio::time::sleep(POLL).await;
+                }
+            }
+        };
         // Records other than positions sent since the last position.
         let mut unrecorded = false;
         let mut recorded_at = Instant::now();
@@ -346,13 +444,25 @@ impl Forwarder {
                     continue;
                 }
             };
-            if batch.is_empty() {
+            let through = batch.last().map_or(sent, |r| r.seq);
+            // The heads of what is sent now, after it; tried again at the
+            // next round if they cannot be read.
+            let heads = read_heads(pool, heads_sent, through)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!(event = "audit.forward_failed", destination = %self.destination, "lecture des têtes impossible : {e}");
+                    Vec::new()
+                });
+            if batch.is_empty() && heads.is_empty() {
                 tokio::time::sleep(POLL).await;
             } else {
-                let mut bytes = Vec::with_capacity(batch.len() * 1024);
+                let mut bytes = Vec::with_capacity(batch.len() * 1024 + heads.len() * 1024);
                 for record in &batch {
-                    bytes.extend(frame(&message(record, &self.hostname, version)));
+                    bytes.extend(self.framed(record, version));
                     unrecorded |= record.event != EventKind::AuditForwarded.name();
+                }
+                for head in &heads {
+                    bytes.extend(self.framed_head(head, version));
                 }
                 let write = async {
                     stream.write_all(&bytes).await?;
@@ -362,7 +472,8 @@ impl Forwarder {
                     .await
                     .map_err(|_| lost("délai d'écriture dépassé".into()))?
                     .map_err(|e| lost(e.to_string()))?;
-                sent = batch.last().map_or(sent, |r| r.seq);
+                sent = through;
+                heads_sent = heads.last().map_or(heads_sent, Head::head_no);
             }
             if unrecorded && recorded_at.elapsed() >= self.position_interval {
                 recorder.emit(position_event(&self.destination, sent));
@@ -372,6 +483,40 @@ impl Forwarder {
             }
         }
     }
+}
+
+/// The number of the last head covering a record up to `seq`, 0 if none.
+async fn last_head_covering(pool: &PgPool, seq: u64) -> Result<u64, CoreError> {
+    let seq = i64::try_from(seq).unwrap_or(i64::MAX);
+    let head_no = sqlx::query_scalar!(
+        r#"SELECT COALESCE(max(head_no), 0) AS "head_no!" FROM audit_head WHERE record_seq <= $1"#,
+        seq
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(u64::try_from(head_no).unwrap_or(0))
+}
+
+/// The heads after `head_no` covering records up to `seq`, at most
+/// [`BATCH`], in order.
+async fn read_heads(pool: &PgPool, head_no: u64, seq: u64) -> Result<Vec<Head>, CoreError> {
+    let after = i64::try_from(head_no).unwrap_or(i64::MAX);
+    let seq = i64::try_from(seq).unwrap_or(i64::MAX);
+    let rows = sqlx::query!(
+        "SELECT head_no, body FROM audit_head WHERE head_no > $1 AND record_seq <= $2 \
+         ORDER BY head_no LIMIT $3",
+        after,
+        seq,
+        BATCH
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Head::decode(&row.body)
+                .map_err(|e| CoreError::AuditChain(format!("tête n° {} : {e}", row.head_no)))
+        })
+        .collect()
 }
 
 /// The records after `seq`, at most [`BATCH`], in order.
@@ -458,6 +603,59 @@ pub fn failed_event(destination: &str, error: &ForwardError) -> Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pseudonymized_collector_receives_no_name() {
+        use ostena_common::secret::SecretBytes;
+        let key =
+            |b: u8| HmacKey::new(&SecretBytes::from((b..b + 32).collect::<Vec<u8>>())).unwrap();
+        let pseudonyms = Arc::new(Pseudonyms::new(key(7)));
+        let p = pseudonyms.of("corp/jdupont");
+        assert_eq!(p.len(), 35);
+        assert!(p.starts_with("ps-"));
+        assert_eq!(p, pseudonyms.of("corp/jdupont"));
+        assert_ne!(p, pseudonyms.of("corp/jdupond"));
+        assert_ne!(p, Pseudonyms::new(key(8)).of("corp/jdupont"));
+
+        let record = ostena_audit::ChainTip::empty(ostena_audit::ChainId::from_bytes([1; 16]));
+        let mut tip = record;
+        let record = tip
+            .append(
+                Event::new(
+                    EventKind::UserCreated,
+                    Outcome::Success,
+                    ActorKind::Admin,
+                    "root",
+                )
+                .uuid(field::USER_ID, [2; 16])
+                .text(field::NAME, "corp/jdupont")
+                .text(field::DISPLAY_NAME, "Jean Dupont"),
+                1,
+            )
+            .unwrap();
+        let record = Record::decode(&record.body).unwrap();
+        let ca = ostena_crypto::tls::target::testing::TargetCa::new("siem ca").unwrap();
+        let config = syslog_client_config(&[ca.anchor()], None).unwrap();
+        let plain = Forwarder::new(
+            "siem:6514".into(),
+            "siem".into(),
+            6514,
+            server_name("siem").unwrap(),
+            config,
+            "bastion".into(),
+        );
+        let clear = String::from_utf8(plain.framed(&record, "0.0.0")).unwrap();
+        assert!(clear.contains("Jean Dupont") && clear.contains("\"root\""));
+        let hidden = plain.with_pseudonyms(pseudonyms.clone());
+        let sent = String::from_utf8(hidden.framed(&record, "0.0.0")).unwrap();
+        assert!(
+            !sent.contains("Dupont") && !sent.contains("jdupont"),
+            "{sent}"
+        );
+        assert!(!sent.contains("\"root\""));
+        assert!(sent.contains(&pseudonyms.of("corp/jdupont")));
+        assert!(sent.contains("02020202-0202-0202-0202-020202020202"));
+    }
 
     #[test]
     fn addresses_split() {

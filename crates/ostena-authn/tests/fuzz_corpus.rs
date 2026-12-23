@@ -68,6 +68,7 @@ fn replay_saml_xml_corpus() {
         idp_entity_id: "https://idp.test/saml",
         sp_entity_id: "https://core.test/api/v1/sso/saml/metadata",
         acs_url: "https://core.test/api/v1/sso/saml/acs",
+        slo_url: "https://core.test/api/v1/sso/saml/slo",
         keys: &[],
         algorithms: &[
             ostena_authn::Algorithm::Es256,

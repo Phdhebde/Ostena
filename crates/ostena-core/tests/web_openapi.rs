@@ -12,13 +12,15 @@ use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, DeviceLookup
 use ostena_common::api::portal::{
     AccessSessionItem, AccessSessionList, AccountGroupItem, AccountGroupMember, Catalog,
     CatalogAccess, CatalogItem, Created, InventoryView, NewAccountGroup, NewResource, Protocol,
-    RdpMode, Recording, ResourceItem, ResourceRdp, SessionChannel, SessionEnd, parse_account,
+    RdpMode, Recording, ResourceDisplayName, ResourceItem, ResourceRdp, ResourceVnc, ResourceWeb,
+    SessionChannel, SessionEnd, VncCredentials, VncLegacy, VncSecurity, WebMode, is_display_name,
+    parse_account,
 };
 use ostena_common::api::web::{
-    AccessGrant, AccessProtocol, AccessRequest, Channel, Desktop, ErrorBody, LoginSessionItem,
-    LoginSessionList, LogoutRedirect, NegotiateRequest, ProviderItem, ProviderKind, ProviderList,
-    ReauthenticateRequest, RevokeRequest, Role, SecondFactorRequest, SessionInfo, SessionRequest,
-    SsoRedirect,
+    AccessChannel, AccessGrant, AccessProtocol, AccessRequest, Channel, Desktop, ErrorBody,
+    LoginSessionItem, LoginSessionList, LogoutRedirect, NegotiateRequest, ProviderItem,
+    ProviderKind, ProviderList, ReauthenticateRequest, RevokeRequest, Role, SecondFactorRequest,
+    SessionInfo, SessionRequest, SsoRedirect,
 };
 use ostena_common::api::webauthn::{
     WebAuthnAssertion, WebAuthnChallenge, WebAuthnCreation, WebAuthnCredentialItem,
@@ -146,7 +148,44 @@ fn portal_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "Recording" => {
             serde_json::to_value(serde_json::from_slice::<Recording>(bytes).unwrap()).unwrap()
         }
-        _ => return admin_round_trip(name, bytes),
+        _ => return approval_round_trip(name, bytes).or_else(|| admin_round_trip(name, bytes)),
+    })
+}
+
+/// The messages of the access requests and of the windows (ADR-0031).
+fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::approval::{
+        AccessRequestItem, AccessRequestList, NewAccessRequest, RequestBasis, RequestDecision,
+        RequestState, ScheduleItem, ScheduleList,
+    };
+    Some(match name {
+        "NewAccessRequest" => {
+            serde_json::to_value(NewAccessRequest::parse(bytes).unwrap()).unwrap()
+        }
+        "AccessRequestList" => {
+            serde_json::to_value(AccessRequestList::parse(bytes).unwrap()).unwrap()
+        }
+        "AccessRequestItem" => {
+            let item: AccessRequestItem = serde_json::from_slice(bytes).unwrap();
+            AccessRequestList::parse(
+                &serde_json::to_vec(&AccessRequestList {
+                    requests: vec![item.clone()],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "RequestBasis" => {
+            serde_json::to_value(serde_json::from_slice::<RequestBasis>(bytes).unwrap()).unwrap()
+        }
+        "RequestState" => {
+            serde_json::to_value(serde_json::from_slice::<RequestState>(bytes).unwrap()).unwrap()
+        }
+        "RequestDecision" => serde_json::to_value(RequestDecision::parse(bytes).unwrap()).unwrap(),
+        "ScheduleItem" => serde_json::to_value(ScheduleItem::parse(bytes).unwrap()).unwrap(),
+        "ScheduleList" => serde_json::to_value(ScheduleList::parse(bytes).unwrap()).unwrap(),
+        _ => return None,
     })
 }
 
@@ -175,6 +214,14 @@ fn admin_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         }
         "AccountRef" => serde_json::to_value(parse_account(bytes).unwrap()).unwrap(),
         "NewResource" => serde_json::to_value(NewResource::parse(bytes).unwrap()).unwrap(),
+        "ResourceDisplayName" => {
+            serde_json::to_value(ResourceDisplayName::parse(bytes).unwrap()).unwrap()
+        }
+        "DisplayName" => {
+            let display_name: String = serde_json::from_slice(bytes).unwrap();
+            assert!(is_display_name(&display_name));
+            serde_json::to_value(display_name).unwrap()
+        }
         "NewAccountGroup" => serde_json::to_value(NewAccountGroup::parse(bytes).unwrap()).unwrap(),
         "AccountGroupMember" => {
             serde_json::to_value(AccountGroupMember::parse(bytes).unwrap()).unwrap()
@@ -188,6 +235,28 @@ fn admin_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "RdpMode" => {
             serde_json::to_value(serde_json::from_slice::<RdpMode>(bytes).unwrap()).unwrap()
         }
+        "ResourceWeb" => {
+            let web: ResourceWeb = serde_json::from_slice(bytes).unwrap();
+            web.check().unwrap();
+            serde_json::to_value(web).unwrap()
+        }
+        "WebMode" => {
+            serde_json::to_value(serde_json::from_slice::<WebMode>(bytes).unwrap()).unwrap()
+        }
+        "ResourceVnc" => {
+            let vnc: ResourceVnc = serde_json::from_slice(bytes).unwrap();
+            vnc.check().unwrap();
+            serde_json::to_value(vnc).unwrap()
+        }
+        "VncSecurity" => {
+            serde_json::to_value(serde_json::from_slice::<VncSecurity>(bytes).unwrap()).unwrap()
+        }
+        "VncLegacy" => {
+            serde_json::to_value(serde_json::from_slice::<VncLegacy>(bytes).unwrap()).unwrap()
+        }
+        "VncCredentials" => {
+            serde_json::to_value(serde_json::from_slice::<VncCredentials>(bytes).unwrap()).unwrap()
+        }
         "Desktop" => {
             let desktop: Desktop = serde_json::from_slice(bytes).unwrap();
             // Checked as part of an RDP access request.
@@ -197,6 +266,7 @@ fn admin_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
                     account: "adm".to_owned(),
                     protocol: AccessProtocol::Rdp,
                     desktop: Some(desktop),
+                    channel: AccessChannel::Web,
                 })
                 .unwrap(),
             )
@@ -278,6 +348,10 @@ fn round_trip(name: &str, example: &Value) -> Value {
             serde_json::to_value(serde_json::from_slice::<DeviceInfo>(&bytes).unwrap()).unwrap()
         }
         "Role" => serde_json::to_value(serde_json::from_slice::<Role>(&bytes).unwrap()).unwrap(),
+        "Notice" => serde_json::to_value(
+            serde_json::from_slice::<ostena_common::api::web::NoticeBody>(&bytes).unwrap(),
+        )
+        .unwrap(),
         "Channel" => {
             serde_json::to_value(serde_json::from_slice::<Channel>(&bytes).unwrap()).unwrap()
         }

@@ -147,6 +147,22 @@ impl Issuer {
         claims: &Claims,
         now: u64,
     ) -> Result<(Grant, SignedGrant), CryptoError> {
+        self.issue_grant_for(claims, now, self.ttl_secs)
+    }
+
+    /// As [`Self::issue_grant`], valid `ttl_secs` (at least 1 s) instead of
+    /// the configured lifetime: the signed `.rdp` files choose theirs
+    /// (ADR-0028, 30 to 300 s, the bound of the verifier).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issue`].
+    pub fn issue_grant_for(
+        &self,
+        claims: &Claims,
+        now: u64,
+        ttl_secs: u32,
+    ) -> Result<(Grant, SignedGrant), CryptoError> {
         let grant = Grant {
             kid: self.kid,
             jti: Jti::random()?,
@@ -155,7 +171,7 @@ impl Issuer {
                 ..*claims
             },
             issued_at: now,
-            expires_at: now.saturating_add(u64::from(self.ttl_secs)),
+            expires_at: now.saturating_add(u64::from(ttl_secs.max(1))),
         };
         Ok((grant, self.sign(&grant)?))
     }

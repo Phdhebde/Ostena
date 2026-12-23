@@ -41,6 +41,10 @@ Une place est rendue quand la `Reservation` ou la `Session` est abandonnée (`Dr
 
 **Observateurs.** Un `Observer` est prévenu de chaque ouverture, refus et fin (raison, durée), hors du verrou, sur la tâche qui ouvre ou termine la session. C'est le point d'accroche de l'audit et de l'enregistrement pour les protocoles à venir ; le SSH garde ses événements `ssh.*` et son bilan au core (ADR-0010, ADR-0016).
 
+### Échéances avancées par le core et avertissement (ADR-0031)
+
+L'échéance d'une session ouverte vit dans son emplacement : `SessionManager::shorten` (et `apply_core_deadline` pour un message `session_deadline` du core) l'**avance**, jamais ne la recule. Une échéance porte sa raison : `Expired` (durée maximale, droit raccourci) ou `Revoked` (accès refusé : coupure après l'avertissement). `Session::next` rend un avertissement (`SessionEvent::Warning`, temps restant et raison) `end_warning` avant chaque échéance, une fois par échéance (aussitôt si elle est plus proche), puis la fin ; `Session::ended` saute les avertissements, pour les drivers qui ne savent pas les montrer (RDP).
+
 ### Le trait `Driver`
 
 Chaque protocole fournit un `Driver` : `connect(&PinnedTarget, Params, délai) -> Connection`. Il ne reçoit **qu'une `PinnedTarget`** à joindre : ses adresses ont passé le contrôle de périmètre (ADR-0005). Le contrôle est ainsi appliqué à tous les drivers par le type, et non par convention. Ce que le driver joue vers la cible (compte, clé ou certificat épinglé, référence du secret) est dans ses propres `Params` ; ses erreurs gardent leurs codes. La connexion obtenue (`DriverConnection`) sait se fermer et dire si la cible l'a fermée. `ostena_ssh::driver::SshDriver` en est la première implémentation ; RDP (PR 7) et le web (PR 8) suivront.

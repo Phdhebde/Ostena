@@ -129,7 +129,9 @@ fn codes_are_stable_and_unique() {
         "CFG-P014", "CFG-V015", "CFG-V016", "CFG-V017", "CFG-P015", "CFG-P016", "CFG-V018",
         "CFG-P017", "CFG-V019", "CFG-P018", "CFG-P019", "CFG-V020", "CFG-P020", "CFG-P021",
         "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
-        "CFG-V022", "CFG-P028",
+        "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-W002", "CFG-V024",
+        "CFG-P029", "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P032",
+        "CFG-P033", "CFG-V027",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -871,6 +873,8 @@ fn sessions_section_has_safe_defaults_and_bounds() {
         ("max_sessions_per_target", 257, 256),
         ("idle_timeout_secs", 59, 60),
         ("idle_timeout_secs", 86_401, 86_400),
+        ("end_warning_secs", 301, 300),
+        ("end_warning_secs", 1_000_000, 0),
     ] {
         let c = parse(&format!("{AGENT}\n[agent.sessions]\n{field} = {bad}\n"));
         assert_eq!(
@@ -928,6 +932,7 @@ fn ssh_section_parses_with_safe_defaults() {
             max_sessions_per_user: 8,
             max_sessions_per_target: 8,
             idle_timeout_secs: Some(900),
+            end_warning_secs: 15,
         }
     );
     assert_eq!(ssh.max_unauthenticated, 16);
@@ -1199,6 +1204,7 @@ tls_private_key = { credential = "server.key" }
 issuing_certificate = "/etc/ostena/ca/issuing.pem"
 issuing_private_key = { credential = "issuing.key" }
 grant_signing_key = { credential = "grant.key" }
+retention = { recordings_days = 180, audit_days = 365, sessions_days = 365, accounts_days = 365 }
 audit = { signing_key = { credential = "audit.key" } }
 "#;
 
@@ -1230,14 +1236,75 @@ fn core_section_defaults_are_safe() {
         (
             audit.head_interval_secs,
             audit.heartbeat_secs,
-            audit.head_max_records
+            audit.head_max_records,
+            audit.epoch_days
         ),
-        (60, 300, 1000)
+        (60, 300, 1000, 30)
     );
     assert_eq!(core.keys()[2].0, "core.audit.signing_key");
     assert_eq!(core.keys()[3].0, "core.grant_signing_key");
     assert_eq!(core.keys().len(), 4);
     assert!(core.ssh.is_none());
+    assert!(audit.siem_pseudonym_key.is_none());
+}
+
+#[test]
+fn core_siem_pseudonym_key() {
+    let c = parse(&CORE.replace(
+        "audit = { signing_key = { credential = \"audit.key\" } }",
+        "audit = { signing_key = { credential = \"audit.key\" }, \
+         siem_pseudonym_key = { credential = \"siem-pseudonym.key\" } }",
+    ));
+    assert_eq!(production_codes(&c), Vec::new());
+    let core = c.core.as_ref().unwrap();
+    assert_eq!(
+        core.audit.siem_pseudonym_key,
+        Some(KeySource::Credential("siem-pseudonym.key".into()))
+    );
+    // A private key like the others: its file is checked, tolerated in
+    // clear as they are.
+    assert!(
+        core.keys()
+            .iter()
+            .any(|(name, _)| *name == "core.audit.siem_pseudonym_key")
+    );
+}
+
+#[test]
+fn core_rdp_native_section() {
+    const NATIVE: &str = "[core.rdp_native]\nlistener_certificate = \"/etc/ostena/ca/listener.pem\"\n\
+                          listener_private_key = { credential = \"listener.key\" }\n";
+    assert!(parse(CORE).core.unwrap().rdp_native.is_none());
+    let c = core_with(NATIVE);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    let core = c.core.unwrap();
+    assert_eq!(
+        core.rdp_native.as_ref().unwrap().listener_certificate_days,
+        30
+    );
+    let names: Vec<_> = core.keys().iter().map(|(n, _)| *n).collect();
+    assert!(names.contains(&"core.rdp_native.listener_private_key"));
+    for (extra, code) in [
+        ("listener_certificate_days = 0\n", Code::CoreBounds),
+        ("listener_certificate_days = 91\n", Code::CoreBounds),
+    ] {
+        assert_eq!(
+            core_codes(&core_with(&format!("{NATIVE}{extra}"))),
+            vec![code],
+            "{extra}"
+        );
+    }
+    let relative = NATIVE.replace("/etc/ostena/ca/listener.pem", "listener.pem");
+    assert_eq!(core_codes(&core_with(&relative)), vec![Code::RelativePath]);
+    let reused = NATIVE.replace("listener.key", "grant.key");
+    assert_eq!(core_codes(&core_with(&reused)), vec![Code::CoreKeyReused]);
+    assert_eq!(
+        Config::from_toml_str(&format!("{CORE}{NATIVE}other = 1\n"))
+            .unwrap_err()
+            .codes(),
+        vec![Code::Parse]
+    );
 }
 
 #[test]
@@ -1337,12 +1404,12 @@ fn core_audit_section_is_required_and_strict() {
 fn v012_core_audit_bounds() {
     let ok = parse(&core_audit(
         "audit = { signing_key = { credential = \"a\" }, head_interval_secs = 3600, \
-         heartbeat_secs = 3600, head_max_records = 100000 }",
+         heartbeat_secs = 3600, head_max_records = 100000, epoch_days = 365 }",
     ));
     assert_eq!(core_codes(&ok), Vec::new());
     let ok = parse(&core_audit(
         "audit = { signing_key = { credential = \"a\" }, head_interval_secs = 1, \
-         heartbeat_secs = 86400, head_max_records = 1 }",
+         heartbeat_secs = 86400, head_max_records = 1, epoch_days = 1 }",
     ));
     assert_eq!(core_codes(&ok), Vec::new());
     for audit in [
@@ -1352,6 +1419,8 @@ fn v012_core_audit_bounds() {
         "heartbeat_secs = 86401",
         "head_max_records = 0",
         "head_max_records = 100001",
+        "epoch_days = 0",
+        "epoch_days = 366",
     ] {
         let c = parse(&core_audit(&format!(
             "audit = {{ signing_key = {{ credential = \"a\" }}, {audit} }}"
@@ -1500,7 +1569,8 @@ fn p016_transcript_directory_through_the_injected_checker() {
         format!(
             "{CORE}[core.ssh]\nuser_ca_key = {{ credential = \"ssh-user.key\" }}\n\
              host_ca_key = {{ credential = \"ssh-host.key\" }}\n\
-             transcripts_dir = '{}'\ncommand_mac_key = {{ credential = \"mac.key\" }}\n",
+             transcripts_dir = '{}'\ncommand_mac_key = {{ credential = \"mac.key\" }}\n\
+             recording_key = {{ credential = \"recording.key\" }}\n",
             path.display()
         )
     };
@@ -1578,6 +1648,7 @@ user_ca_key = { credential = "ssh-user.key" }
 host_ca_key = { credential = "ssh-host.key" }
 transcripts_dir = "/var/lib/ostena/transcripts"
 command_mac_key = { credential = "mac.key" }
+recording_key = { credential = "recording.key" }
 
 [core.login]
 listen = "0.0.0.0:8445"
@@ -1814,6 +1885,40 @@ fn web_origins() {
     let c = core_with(&format!(
         "{LOGIN}{}",
         WEB.replace("https://bastion.example", "https://x/")
+    ));
+    assert_eq!(core_codes(&c), vec![Code::CoreWeb]);
+}
+
+#[test]
+fn apps_domains() {
+    let origin = "https://bastion.example";
+    for ok in [
+        "bastion-apps.example",
+        "apps.other.example",
+        "apps.example.org",
+    ] {
+        assert!(is_apps_domain(ok, origin), "{ok}");
+        let c = core_with(&format!("{LOGIN}{WEB}apps_domain = \"{ok}\"\n"));
+        assert_eq!(core_codes(&c), Vec::new(), "{ok}");
+    }
+    for bad in [
+        "",
+        "example",
+        "bastion.example",
+        "example.bastion.example",
+        "apps.bastion.example",
+        "Apps.example",
+        "10.0.0.1",
+        "*.apps.example",
+        "apps.example.",
+    ] {
+        assert!(!is_apps_domain(bad, origin), "{bad}");
+    }
+    // The parent of the portal would see its cookies and its children.
+    assert!(!is_apps_domain("example", "https://bastion.example:8443"));
+    assert!(!is_apps_domain("x.example", "https://a.x.example:8443"));
+    let c = core_with(&format!(
+        "{LOGIN}{WEB}apps_domain = \"x.bastion.example\"\n"
     ));
     assert_eq!(core_codes(&c), vec![Code::CoreWeb]);
 }
@@ -2303,6 +2408,152 @@ fn p024_worm_disabled_is_refused_in_production() {
     assert!(Config::from_toml_str(&unknown).is_err());
 }
 
+// ---------------------------------------------------------------- retention
+
+/// The core without `[core.retention]`.
+fn core_without_retention() -> String {
+    CORE.replace(
+        "retention = { recordings_days = 180, audit_days = 365, sessions_days = 365, accounts_days = 365 }\n",
+        "",
+    )
+}
+
+/// ADR-0033: in production, the core refuses to start until the retention
+/// periods are chosen (`CFG-P034`); development applies short periods,
+/// logged as a weakening.
+#[test]
+fn p034_retention_is_required_in_production() {
+    let text = core_without_retention();
+    assert_ne!(text, CORE);
+    let c = parse(&text);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), vec![Code::RetentionUnset]);
+    let message = c.validate_for_production().unwrap_err().to_string();
+    assert!(
+        message.contains("[CFG-P034] [core.retention] absente"),
+        "{message}"
+    );
+    assert!(
+        message.contains("180") && message.contains("365"),
+        "{message}"
+    );
+    let core = c.core.as_ref().unwrap();
+    assert_eq!(core.retention, None);
+    assert_eq!(core.retention(), CoreRetentionConfig::DEVELOPMENT);
+    let dev = parse(&format!("mode = \"development\"\n{text}"));
+    assert_eq!(
+        dev.weakenings().iter().map(|v| v.code).collect::<Vec<_>>(),
+        vec![Code::RetentionUnset]
+    );
+    // Given, it is used as is.
+    let given = parse(CORE).core.unwrap();
+    assert_eq!(
+        given.retention(),
+        CoreRetentionConfig {
+            recordings_days: 180,
+            audit_days: 365,
+            sessions_days: 365,
+            accounts_days: 365,
+        }
+    );
+}
+
+/// ADR-0035: with `[core.ssh]`, the recordings are encrypted under
+/// `recording_key`; without it they would be written in clear, refused in
+/// production (`CFG-P035`) and logged in development.
+#[test]
+fn p035_recordings_in_clear_are_refused_in_production() {
+    let ssh = "[core.ssh]\nuser_ca_key = { credential = \"u\" }\nhost_ca_key = { credential = \"h\" }\n\
+               transcripts_dir = \"/var/lib/ostena/transcripts\"\ncommand_mac_key = { credential = \"m\" }\n";
+    let c = core_with(ssh);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), vec![Code::RecordingsInClear]);
+    let message = c.validate_for_production().unwrap_err().to_string();
+    assert!(
+        message.contains("[CFG-P035] core.ssh.recording_key"),
+        "{message}"
+    );
+    let dev = parse(&format!("mode = \"development\"\n{CORE}{ssh}"));
+    assert!(
+        dev.weakenings()
+            .iter()
+            .any(|v| v.code == Code::RecordingsInClear)
+    );
+    // With the key, and former keys for reading.
+    let c = core_with(&format!(
+        "{ssh}recording_key = {{ credential = \"recording.key\" }}\n\
+         recording_previous_keys = [{{ credential = \"recording-2026.key\" }}]\n"
+    ));
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    let core = c.core.unwrap();
+    let names: Vec<_> = core.keys().iter().map(|(n, _)| *n).collect();
+    assert!(names.contains(&"core.ssh.recording_key"));
+    assert!(names.contains(&"core.ssh.recording_previous_keys"));
+    let ssh = core.ssh.unwrap();
+    assert_eq!(
+        ssh.recording_key,
+        Some(KeySource::Credential("recording.key".into()))
+    );
+    assert_eq!(ssh.recording_previous_keys.len(), 1);
+}
+
+#[test]
+fn retention_periods_are_bounded() {
+    let with = |r: &str, a: &str, s: &str, u: &str| {
+        let text = core_without_retention().replace(
+            "audit = {",
+            &format!(
+                "retention = {{ recordings_days = {r}, audit_days = {a}, sessions_days = {s}, \
+                 accounts_days = {u} }}\naudit = {{"
+            ),
+        );
+        parse(&text)
+    };
+    assert_eq!(core_codes(&with("1", "30", "1", "1")), Vec::new());
+    assert_eq!(
+        core_codes(&with("1095", "3650", "1095", "3650")),
+        Vec::new()
+    );
+    for (r, a, s, u) in [
+        ("0", "30", "1", "1"),
+        ("1096", "3650", "1", "1"),
+        ("1", "29", "1", "1"),
+        ("1", "3651", "1", "1"),
+        ("1", "30", "0", "1"),
+        ("1", "3650", "1096", "1"),
+        ("1", "30", "1", "0"),
+        ("1", "3650", "1", "3651"),
+        // The chain is kept at least as long as what it proves.
+        ("200", "180", "1", "1"),
+        ("1", "180", "200", "1"),
+    ] {
+        let c = with(r, a, s, u);
+        assert_eq!(core_codes(&c), vec![Code::CoreBounds], "{r} {a} {s} {u}");
+    }
+    // Every field is required, and no other is accepted.
+    for text in [
+        "retention = { recordings_days = 180, audit_days = 365, sessions_days = 365 }",
+        "retention = { recordings_days = 180, audit_days = 365, accounts_days = 365 }",
+        "retention = { recordings_days = 180, audit_days = 365, sessions_days = 365, \
+         accounts_days = 365, logs_days = 1 }",
+    ] {
+        let toml = core_without_retention().replace("audit = {", &format!("{text}\naudit = {{"));
+        assert!(Config::from_toml_str(&toml).is_err(), "{text}");
+    }
+    // Accounts erased before the chain is retired: a warning, no refusal.
+    let warning = |u: &str| {
+        let c = with("30", "365", "60", u);
+        assert_eq!(core_codes(&c), Vec::new());
+        assert_eq!(production_codes(&c), Vec::new());
+        c.core.unwrap().retention().accounts_warning()
+    };
+    let w = warning("364").unwrap();
+    assert_eq!(w.code.as_str(), "CFG-W002");
+    assert!(w.message.contains("364") && w.message.contains("365"));
+    assert!(warning("365").is_none());
+}
+
 // ---------------------------------------------------------------- time-stamps
 
 #[test]
@@ -2605,6 +2856,39 @@ fn radius_rules() {
 
 const RDP: &str = "\n[agent.rdp]\naccounts_dir = \"/etc/ostena/rdp-accounts\"\n";
 
+#[test]
+fn agent_web_section() {
+    let c = parse(&format!("{AGENT}\n[agent.web]\n"));
+    assert_eq!(
+        c.agent.as_ref().unwrap().web,
+        Some(AgentWebConfig::default())
+    );
+    assert!(c.validate().is_ok());
+    let c = parse(&format!(
+        "{AGENT}\n[agent.web]\nca_bundle = \"/etc/ostena/web-ca.pem\"\n"
+    ));
+    assert!(c.validate().is_ok());
+    let c = parse(&format!(
+        "{AGENT}\n[agent.web]\nca_bundle = \"relatif.pem\"\n"
+    ));
+    assert_eq!(agent_codes(&c), vec![Code::RelativePath]);
+    assert!(Config::from_toml_str(&format!("{AGENT}\n[agent.web]\nother = 1\n")).is_err());
+    let c = parse(&format!(
+        "{AGENT}\n[agent.web]\naccounts_dir = \"relatif\"\n"
+    ));
+    assert_eq!(agent_codes(&c), vec![Code::RelativePath]);
+    let c = parse(&format!(
+        "{AGENT}\n[agent.web]\naccounts_dir = \"/etc/ostena/web-accounts\"\n"
+    ));
+    assert!(c.validate().is_ok());
+    assert_eq!(production_codes(&c), []);
+    let c = parse(&format!(
+        "{AGENT}\n[agent.web]\nsecret_storage = \"plain\"\n"
+    ));
+    assert!(c.validate().is_ok());
+    assert_eq!(production_codes(&c), vec![Code::RdpSecretsInClear]);
+}
+
 fn agent_rdp(extra: &str) -> Config {
     parse(&format!("{AGENT}{RDP}{extra}"))
 }
@@ -2711,4 +2995,419 @@ fn p008_rdp_secrets_through_the_injected_checker() {
         load_with(&path, &open).unwrap_err().codes(),
         vec![Code::PrivateKeyExposed]
     );
+}
+
+#[test]
+fn core_approval_ttl_is_bounded() {
+    let audit = "audit = { signing_key = { credential = \"audit.key\" } }";
+    let c = parse(CORE);
+    assert_eq!(c.core.as_ref().unwrap().approval.request_ttl_secs, 3_600);
+    for (ttl, ok) in [(300, true), (86_400, true), (299, false), (86_401, false)] {
+        let c = parse(&core_audit(&format!(
+            "{audit}\napproval = {{ request_ttl_secs = {ttl} }}"
+        )));
+        let expected = if ok { vec![] } else { vec![Code::CoreBounds] };
+        assert_eq!(core_codes(&c), expected, "{ttl}");
+    }
+    let text = core_audit(&format!("{audit}\napproval = {{ ttl = 300 }}"));
+    assert_eq!(
+        Config::from_toml_str(&text).unwrap_err().codes(),
+        vec![Code::Parse]
+    );
+}
+
+// ---------------------------------------------------------------- [core.notice]
+
+#[test]
+fn v023_notice_section() {
+    // Absent: the template, no violation (the warning comes at the start).
+    assert!(parse(CORE).core.unwrap().notice.is_none());
+    for ok in [
+        "[core.notice]\nfr = \"Texte\"\n",
+        "[core.notice]\nfr = \"Texte\"\nen = \"Text\"\n",
+        "[core.notice]\nfr_file = \"/etc/ostena/notice.fr.txt\"\nen_file = \"/etc/ostena/notice.en.txt\"\n",
+        "[core.notice]\nfr = \"\"\"\nLigne 1\nLigne 2\n\"\"\"\n",
+    ] {
+        assert_eq!(core_codes(&core_with(ok)), Vec::new(), "{ok}");
+    }
+    for bad in [
+        "[core.notice]\n",
+        "[core.notice]\nen = \"Text\"\n",
+        "[core.notice]\nfr = \"Texte\"\nfr_file = \"/etc/ostena/notice.fr.txt\"\n",
+        "[core.notice]\nfr = \"Texte\"\nen = \"a\"\nen_file = \"/b\"\n",
+        "[core.notice]\nfr = \"  \"\n",
+        "[core.notice]\nfr = \"a\\u001b[2Jb\"\n",
+        "[core.notice]\nfr = \"a\\u202Eb\"\n",
+    ] {
+        assert_eq!(core_codes(&core_with(bad)), vec![Code::CoreNotice], "{bad}");
+    }
+    let long = format!("[core.notice]\nfr = \"{}\"\n", "a".repeat(4097));
+    assert_eq!(core_codes(&core_with(&long)), vec![Code::CoreNotice]);
+    assert_eq!(
+        core_codes(&core_with("[core.notice]\nfr_file = \"notice.txt\"\n")),
+        vec![Code::RelativePath]
+    );
+    assert_eq!(
+        Config::from_toml_str(&format!("{CORE}[core.notice]\nfr = \"a\"\nunknown = 1\n"))
+            .unwrap_err()
+            .codes(),
+        vec![Code::Parse]
+    );
+    // Never a production refusal.
+    assert_eq!(
+        production_codes(&core_with("[core.notice]\nfr = \"[[à compléter]]\"\n")),
+        Vec::new()
+    );
+}
+
+// ---------------------------------------------------------------- [agent.rdp_native]
+
+const RDP_NATIVE: &str =
+    "\n[agent.rdp_native]\nlisten = [\"10.20.0.5:3389\"]\nnames = [\"gw01.corp.example.test\"]\n";
+
+fn agent_rdp_native(extra: &str) -> Config {
+    parse(&format!("{AGENT}{RDP}{RDP_NATIVE}{extra}"))
+}
+
+fn tolerated_codes(c: &Config) -> Vec<Code> {
+    c.tolerated().iter().map(|v| v.code).collect()
+}
+
+#[test]
+fn rdp_native_is_off_by_default_and_parses_with_safe_defaults() {
+    assert!(parse(AGENT).agent.unwrap().rdp_native.is_none());
+    assert_eq!(tolerated_codes(&agent_rdp("")), Vec::new());
+    let c = agent_rdp_native("");
+    assert!(c.validate_for_production().is_ok());
+    let native = c.agent.as_ref().unwrap().rdp_native.as_ref().unwrap();
+    assert_eq!(native.max_unauthenticated, 16);
+    assert_eq!(native.max_unauthenticated_per_source, 4);
+    assert_eq!(native.login_grace_secs, 30);
+    assert!(!native.tls12_clients);
+    // The direct door is an accepted deviation, logged at every start.
+    assert_eq!(tolerated_codes(&c), vec![Code::RdpNativeDirect]);
+    let text = format!("{AGENT}{RDP}{RDP_NATIVE}password = \"x\"\n");
+    assert_eq!(
+        Config::from_toml_str(&text).unwrap_err().codes(),
+        vec![Code::Parse]
+    );
+}
+
+#[test]
+fn v023_rdp_native_addresses_names_and_bounds() {
+    for (extra, n) in [
+        ("max_unauthenticated = 0\n", 1),
+        ("max_unauthenticated_per_source = 257\n", 1),
+        ("login_grace_secs = 4\n", 1),
+        ("login_grace_secs = 121\n", 1),
+    ] {
+        let c = agent_rdp_native(extra);
+        assert_eq!(agent_codes(&c), vec![Code::AgentRdpNative; n], "{extra}");
+    }
+    for (section, n) in [
+        ("listen = []\nnames = [\"gw\"]\n", 1),
+        ("listen = [\"gw01:3389\"]\nnames = [\"gw\"]\n", 1),
+        ("listen = [\"10.0.0.1:0\"]\nnames = [\"gw\"]\n", 1),
+        ("listen = [\"10.0.0.1:3389\"]\nnames = []\n", 1),
+        (
+            "listen = [\"10.0.0.1:3389\"]\nnames = [\"10.0.0.1\", \"a b\"]\n",
+            2,
+        ),
+    ] {
+        let c = parse(&format!("{AGENT}{RDP}\n[agent.rdp_native]\n{section}"));
+        assert_eq!(agent_codes(&c), vec![Code::AgentRdpNative; n], "{section}");
+    }
+    // The session towards the target needs the driver.
+    let c = parse(&format!("{AGENT}{RDP_NATIVE}"));
+    assert_eq!(agent_codes(&c), vec![Code::AgentRdpNative]);
+    let c = parse(&format!(
+        "{AGENT}{RDP}\n[agent.rdp_native]\nlisten = [\"[2001:db8::5]:3390\"]\nnames = [\"gw\"]\n"
+    ));
+    assert!(c.validate().is_ok());
+}
+
+#[test]
+fn p029_unspecified_listen_address() {
+    for address in ["0.0.0.0:3389", "[::]:3389"] {
+        let c = parse(&format!(
+            "{AGENT}{RDP}\n[agent.rdp_native]\nlisten = [\"10.0.0.1:3389\", \"{address}\"]\n\
+             names = [\"gw\"]\n"
+        ));
+        assert!(c.validate().is_ok());
+        assert_eq!(production_codes(&c), vec![Code::NativeListenUnspecified]);
+    }
+    assert_eq!(production_codes(&agent_rdp_native("")), Vec::new());
+}
+
+#[test]
+fn p030_tls12_clients_is_tolerated_and_logged() {
+    let c = agent_rdp_native("tls12_clients = true\n");
+    assert!(c.validate_for_production().is_ok());
+    assert_eq!(
+        tolerated_codes(&c),
+        vec![Code::RdpNativeDirect, Code::NativeTls12]
+    );
+}
+
+// ---------------------------------------------------------------- [agent.vnc], [agent.vnc_native]
+
+const VNC: &str = "\n[agent.vnc]\n";
+const VNC_NATIVE: &str =
+    "\n[agent.vnc_native]\nlisten = [\"10.20.0.5:5900\"]\nnames = [\"gw01.corp.example.test\"]\n";
+
+#[test]
+fn vnc_is_off_by_default_and_parses_with_safe_defaults() {
+    let agent = parse(AGENT).agent.unwrap();
+    assert!(agent.vnc.is_none() && agent.vnc_native.is_none());
+    let c = parse(&format!("{AGENT}{VNC}"));
+    assert!(c.validate_for_production().is_ok());
+    let vnc = c.agent.as_ref().unwrap().vnc.as_ref().unwrap();
+    assert_eq!(vnc.connect_timeout_secs, 10);
+    assert_eq!(vnc.secret_storage, SecretStorage::Platform);
+    assert!(vnc.accounts_dir.is_none() && vnc.pki_ca_bundle.is_none());
+    let c = parse(&format!("{AGENT}{VNC}{VNC_NATIVE}"));
+    assert!(c.validate().is_ok());
+    let native = c.agent.as_ref().unwrap().vnc_native.as_ref().unwrap();
+    assert_eq!(
+        (
+            native.max_unauthenticated,
+            native.max_unauthenticated_per_source,
+            native.login_grace_secs
+        ),
+        (16, 4, 30)
+    );
+    assert_eq!(tolerated_codes(&c), Vec::new());
+}
+
+#[test]
+fn v025_vnc_delay_and_paths() {
+    for (extra, codes) in [
+        ("connect_timeout_secs = 1\n", vec![Code::AgentVnc]),
+        ("connect_timeout_secs = 61\n", vec![Code::AgentVnc]),
+        ("accounts_dir = \"vnc\"\n", vec![Code::RelativePath]),
+        ("pki_ca_bundle = \"ca.pem\"\n", vec![Code::RelativePath]),
+    ] {
+        let c = parse(&format!("{AGENT}{VNC}{extra}"));
+        assert_eq!(agent_codes(&c), codes, "{extra}");
+    }
+}
+
+#[test]
+fn v026_vnc_native_addresses_names_bounds_and_driver() {
+    for (extra, n) in [
+        ("max_unauthenticated = 0\n", 1),
+        ("max_unauthenticated_per_source = 257\n", 1),
+        ("login_grace_secs = 121\n", 1),
+    ] {
+        let c = parse(&format!("{AGENT}{VNC}{VNC_NATIVE}{extra}"));
+        assert_eq!(agent_codes(&c), vec![Code::AgentVncNative; n], "{extra}");
+    }
+    for (section, n) in [
+        ("listen = []\nnames = [\"gw\"]\n", 1),
+        ("listen = [\"gw01:5900\"]\nnames = [\"gw\"]\n", 1),
+        (
+            "listen = [\"10.0.0.1:5900\"]\nnames = [\"10.0.0.1\", \"a b\"]\n",
+            2,
+        ),
+    ] {
+        let c = parse(&format!("{AGENT}{VNC}\n[agent.vnc_native]\n{section}"));
+        assert_eq!(agent_codes(&c), vec![Code::AgentVncNative; n], "{section}");
+    }
+    // The session towards the target needs the driver.
+    let c = parse(&format!("{AGENT}{VNC_NATIVE}"));
+    assert_eq!(agent_codes(&c), vec![Code::AgentVncNative]);
+    // Never the address of the native RDP listener.
+    let c = parse(&format!(
+        "{AGENT}{RDP}{RDP_NATIVE}{VNC}\n[agent.vnc_native]\nlisten = [\"10.20.0.5:3389\"]\n\
+         names = [\"gw\"]\n"
+    ));
+    assert_eq!(agent_codes(&c), vec![Code::AgentVncNative]);
+}
+
+#[test]
+fn vnc_native_is_admitted_in_production_now_recorded() {
+    let c = parse(&format!("{AGENT}{VNC}{VNC_NATIVE}"));
+    assert!(c.validate().is_ok());
+    assert_eq!(production_codes(&c), Vec::<Code>::new());
+    let c = parse(&format!(
+        "{AGENT}{VNC}\n[agent.vnc_native]\nlisten = [\"0.0.0.0:5900\"]\nnames = [\"gw\"]\n"
+    ));
+    assert_eq!(production_codes(&c), vec![Code::NativeListenUnspecified]);
+    let c = parse(&format!("{AGENT}{VNC}secret_storage = \"plain\"\n"));
+    assert_eq!(production_codes(&c), vec![Code::RdpSecretsInClear]);
+}
+
+// ---------------------------------------------------------------- [agent.rd_gateway]
+
+const RD_GATEWAY: &str =
+    "\n[agent.rd_gateway]\nlisten = [\"10.20.0.5:443\"]\nnames = [\"rdg.corp.example.test\"]\n";
+
+/// ADR-0028, door 3: off by default, PAA cookie only, WebSocket on.
+#[test]
+fn rd_gateway_is_off_by_default_and_parses_with_safe_defaults() {
+    assert!(parse(AGENT).agent.unwrap().rd_gateway.is_none());
+    let c = parse(&format!("{AGENT}{RDP}{RD_GATEWAY}"));
+    assert!(c.validate_for_production().is_ok());
+    assert_eq!(tolerated_codes(&c), Vec::new());
+    let gateway = c.agent.as_ref().unwrap().rd_gateway.as_ref().unwrap();
+    assert!(gateway.websocket && !gateway.basic && !gateway.tls12_clients);
+    assert_eq!(
+        (
+            gateway.max_unauthenticated,
+            gateway.max_unauthenticated_per_source,
+            gateway.login_grace_secs,
+            gateway.max_parked
+        ),
+        (16, 4, 30, 16)
+    );
+    let text = format!("{AGENT}{RDP}{RD_GATEWAY}ntlm = true\n");
+    assert_eq!(
+        Config::from_toml_str(&text).unwrap_err().codes(),
+        vec![Code::Parse]
+    );
+}
+
+#[test]
+fn v027_rd_gateway_addresses_names_bounds_and_driver() {
+    for (extra, n) in [
+        ("max_unauthenticated = 0\n", 1),
+        ("max_unauthenticated_per_source = 257\n", 1),
+        ("login_grace_secs = 4\n", 1),
+        ("max_parked = 0\n", 1),
+        ("max_parked = 257\n", 1),
+    ] {
+        let c = parse(&format!("{AGENT}{RDP}{RD_GATEWAY}{extra}"));
+        assert_eq!(agent_codes(&c), vec![Code::AgentRdGateway; n], "{extra}");
+    }
+    for (section, n) in [
+        ("listen = []\nnames = [\"gw\"]\n", 1),
+        ("listen = [\"rdg:443\"]\nnames = [\"gw\"]\n", 1),
+        ("listen = [\"10.0.0.1:443\"]\nnames = [\"10.0.0.1\"]\n", 1),
+    ] {
+        let c = parse(&format!("{AGENT}{RDP}\n[agent.rd_gateway]\n{section}"));
+        assert_eq!(agent_codes(&c), vec![Code::AgentRdGateway; n], "{section}");
+    }
+    // The inner connection goes to the native server, on the driver.
+    let c = parse(&format!("{AGENT}{RD_GATEWAY}"));
+    assert_eq!(agent_codes(&c), vec![Code::AgentRdGateway]);
+    // Never the address of another native listener.
+    let c = parse(&format!(
+        "{AGENT}{RDP}{RDP_NATIVE}\n[agent.rd_gateway]\nlisten = [\"10.20.0.5:3389\"]\n\
+         names = [\"gw\"]\n"
+    ));
+    assert_eq!(agent_codes(&c), vec![Code::AgentRdGateway]);
+    // Next to the direct door, on its own port.
+    let c = parse(&format!("{AGENT}{RDP}{RDP_NATIVE}{RD_GATEWAY}"));
+    assert!(c.validate().is_ok());
+}
+
+#[test]
+fn rd_gateway_unspecified_address_and_tls12() {
+    let c = parse(&format!(
+        "{AGENT}{RDP}\n[agent.rd_gateway]\nlisten = [\"[::]:443\"]\nnames = [\"gw\"]\n"
+    ));
+    assert!(c.validate().is_ok());
+    assert_eq!(production_codes(&c), vec![Code::NativeListenUnspecified]);
+    let c = parse(&format!("{AGENT}{RDP}{RD_GATEWAY}tls12_clients = true\n"));
+    assert!(c.validate_for_production().is_ok());
+    assert_eq!(tolerated_codes(&c), vec![Code::NativeTls12]);
+}
+
+// ------------------------------------------------------- core.rdp_files
+
+const RDP_FILES: &str = "[core.rdp_files]\npublisher_certificate = \"/etc/ostena/rdp-publisher.pem\"\n\
+                         publisher_private_key = { credential = \"rdp-publisher.key\" }\n";
+
+/// ADR-0028: the signed `.rdp` files, ECDSA, 60 s, port 3389 by default.
+#[test]
+fn rdp_files_parse_with_safe_defaults() {
+    assert!(parse(CORE).core.unwrap().rdp_files.is_none());
+    let c = core_with(RDP_FILES);
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), Vec::new());
+    assert_eq!(tolerated_codes(&c), Vec::new());
+    let files = c.core.unwrap().rdp_files.unwrap();
+    assert_eq!(files.ttl_secs, 60);
+    assert!(files.sign);
+    assert_eq!(files.signature, RdpFileSignatureSetting::Ecdsa);
+    assert_eq!(files.direct_port, 3389);
+    assert_eq!(files.mode, RdpFileModeSetting::Direct);
+    assert_eq!(files.gateway_port, 443);
+    let c = core_with(&format!(
+        "{RDP_FILES}mode = \"gateway\"\ngateway_port = 8443\n"
+    ));
+    assert_eq!(core_codes(&c), Vec::new());
+    let files = c.core.unwrap().rdp_files.unwrap();
+    assert_eq!(
+        (files.mode, files.gateway_port),
+        (RdpFileModeSetting::Gateway, 8443)
+    );
+    let text = format!("{CORE}{RDP_FILES}mode = \"proxy\"\n");
+    assert!(Config::from_toml_str(&text).is_err());
+}
+
+/// The life of the grant is that the verifier admits; the publisher is
+/// required to sign.
+#[test]
+fn rdp_files_bounds_and_publisher() {
+    for ttl in [29, 301] {
+        let c = core_with(&format!("{RDP_FILES}ttl_secs = {ttl}\n"));
+        assert_eq!(core_codes(&c), vec![Code::CoreBounds], "{ttl}");
+    }
+    for ttl in [30, 300] {
+        assert_eq!(
+            core_codes(&core_with(&format!("{RDP_FILES}ttl_secs = {ttl}\n"))),
+            Vec::new()
+        );
+    }
+    let c = core_with("[core.rdp_files]\n");
+    assert_eq!(core_codes(&c), vec![Code::CoreBounds]);
+    let c = core_with(&format!("{RDP_FILES}direct_port = 0\n"));
+    assert_eq!(core_codes(&c), vec![Code::CoreBounds]);
+    let c = core_with(&format!("{RDP_FILES}gateway_port = 0\n"));
+    assert_eq!(core_codes(&c), vec![Code::CoreBounds]);
+    let c = core_with(
+        "[core.rdp_files]\npublisher_certificate = \"relative.pem\"\n\
+                       publisher_private_key = { credential = \"k\" }\n",
+    );
+    assert_eq!(core_codes(&c), vec![Code::RelativePath]);
+}
+
+/// `sign = false` is refused in production (`CFG-P032`), logged in
+/// development.
+#[test]
+fn p032_unsigned_rdp_files_are_refused_in_production() {
+    let c = core_with("[core.rdp_files]\nsign = false\n");
+    assert_eq!(core_codes(&c), Vec::new());
+    assert_eq!(production_codes(&c), vec![Code::RdpFilesUnsigned]);
+    let message = c.validate_for_production().unwrap_err().to_string();
+    assert!(
+        message.contains("[CFG-P032] core.rdp_files.sign"),
+        "{message}"
+    );
+    let dev = parse(&format!(
+        "mode = \"development\"\n{CORE}[core.rdp_files]\nsign = false\n"
+    ));
+    assert!(
+        dev.weakenings()
+            .iter()
+            .any(|v| v.code == Code::RdpFilesUnsigned)
+    );
+}
+
+/// RSA is the accepted fallback: admitted in production, logged at every
+/// start (`CFG-P033`).
+#[test]
+fn p033_rsa_rdp_files_are_tolerated_and_logged() {
+    let c = core_with(&format!("{RDP_FILES}signature = \"rsa\"\n"));
+    assert_eq!(core_codes(&c), Vec::new());
+    assert!(c.validate_for_production().is_ok());
+    assert_eq!(tolerated_codes(&c), vec![Code::RdpFilesRsa]);
+    assert!(toml_refuses(&format!(
+        "{CORE}{RDP_FILES}signature = \"dsa\"\n"
+    )));
+}
+
+fn toml_refuses(text: &str) -> bool {
+    Config::from_toml_str(text).is_err()
 }

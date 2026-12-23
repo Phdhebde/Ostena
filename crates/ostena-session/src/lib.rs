@@ -15,6 +15,10 @@
 //!   session must end; the driver then disconnects.
 //! - **Cuts**: a revocation, the stop of the agent or a lost transcript cut
 //!   a session, reserved or open ([`SessionManager::cut_where`]).
+//! - **Deadlines** (ADR-0031): the core may bring the end of an open
+//!   session forward, never push it back ([`SessionManager::shorten`]);
+//!   [`Session::next`] warns before a known end
+//!   ([`Limits::end_warning`]).
 //! - **Observers** ([`Observer`]): told of each opening, refusal and end,
 //!   outside the lock, for the audit and the recording.
 //!
@@ -31,6 +35,7 @@ mod manager;
 pub use driver::{Driver, DriverConnection};
 pub use error::SessionError;
 pub use manager::{
-    Activity, Claim, EndReason, Ending, Limits, Observer, Protocol, Reservation, Session,
-    SessionInfo, SessionManager,
+    Activity, Claim, Deadline, EndReason, Ending, Limits, MAX_END_WARNING, MAX_REVOCATION_WARNING,
+    Observer, Protocol, Reservation, Session, SessionEvent, SessionInfo, SessionManager, Shortened,
+    Warning,
 };

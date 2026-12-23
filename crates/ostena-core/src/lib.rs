@@ -7,11 +7,15 @@
 
 pub mod access;
 pub mod api;
+pub mod approval;
 pub mod audit;
 pub mod authn;
 pub mod cache;
 pub mod credential;
 pub mod db;
+pub mod deadlines;
+pub mod epochs;
+pub mod erasure;
 mod error;
 pub mod forwarding;
 pub mod functions;
@@ -19,9 +23,12 @@ pub mod grant_keys;
 pub mod identity;
 pub mod inventory;
 pub mod login;
+pub mod name_mac;
 pub mod policy;
 pub mod pushes;
 pub mod rate;
+pub mod rdp_file;
+pub mod retention;
 pub mod roles;
 pub mod schema;
 pub mod server;
@@ -31,6 +38,7 @@ pub mod store;
 pub mod testing;
 pub mod timestamping;
 pub mod transcripts;
+pub mod user_export;
 pub mod web;
 
 pub use error::CoreError;

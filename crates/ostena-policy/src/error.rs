@@ -1,6 +1,6 @@
 //! Stable codes and errors (ADR-0022).
 
-use crate::model::RuleId;
+use crate::model::{RuleId, ScheduleId};
 
 /// Stable codes. Never renumber or reuse one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -17,6 +17,8 @@ pub enum Code {
     StaleVersion,
     /// One account holds the audit role and a role that widens accesses.
     RoleCumulation,
+    /// An allowing rule would apply, but outside its window (ADR-0031).
+    OutsideWindow,
 }
 
 impl Code {
@@ -29,6 +31,7 @@ impl Code {
             Self::InvalidPolicy => "POL-E004",
             Self::StaleVersion => "POL-E005",
             Self::RoleCumulation => "POL-E006",
+            Self::OutsideWindow => "POL-E007",
         }
     }
 
@@ -41,6 +44,7 @@ impl Code {
             Self::InvalidPolicy => "politique d'accès invalide",
             Self::StaleVersion => "politique d'accès plus ancienne que celle en place",
             Self::RoleCumulation => "rôles d'administration incompatibles",
+            Self::OutsideWindow => "hors de la fenêtre horaire autorisée",
         }
     }
 }
@@ -76,6 +80,21 @@ pub enum PolicyError {
         /// The bound.
         max: usize,
     },
+    /// Two schedules have the same identifier.
+    #[error("POL-E004: fenêtre {0} en double")]
+    DuplicateSchedule(ScheduleId),
+    /// A schedule without slot, with too many, or with a malformed one.
+    #[error("POL-E004: fenêtre {0} : plages absentes, trop nombreuses ou mal formées")]
+    Slots(ScheduleId),
+    /// A time zone unknown to the embedded database.
+    #[error("POL-E004: fuseau horaire inconnu « {0} »")]
+    UnknownZone(String),
+    /// A rule names a schedule absent from the snapshot.
+    #[error("POL-E004: règle {0} : fenêtre inconnue")]
+    UnknownSchedule(RuleId),
+    /// A refusing rule names a schedule.
+    #[error("POL-E004: règle {0} : une interdiction n'a pas de fenêtre")]
+    ScheduleOnRefusal(RuleId),
     /// A version older than the installed one.
     #[error("POL-E005: version {offered} plus ancienne que la version en place {installed}")]
     Stale {

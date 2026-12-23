@@ -443,6 +443,28 @@ fn binary_serves(agent: &AgentConfig) -> bool {
         );
         return false;
     }
+    if cfg!(not(all(windows, feature = "rdp")))
+        && (agent.rdp_native.is_some() || agent.rd_gateway.is_some())
+    {
+        // The native server and the RD Gateway relay to the RDP driver,
+        // linked into the Windows agent only (ADR-0028).
+        tracing::error!(
+            event = "agent.config_refused",
+            code = "AGT-E018",
+            "[AGT-E018] [agent.rdp_native] ou [agent.rd_gateway] présent, mais ce binaire ne lie \
+             pas le driver RDP (agent Windows seulement, ADR-0028) : retirez la section"
+        );
+        return false;
+    }
+    if cfg!(not(feature = "vnc")) && (agent.vnc.is_some() || agent.vnc_native.is_some()) {
+        tracing::error!(
+            event = "agent.config_refused",
+            code = "AGT-E019",
+            "[AGT-E019] [agent.vnc] ou [agent.vnc_native] présent, mais ce binaire est construit \
+             sans VNC (mesure d'empreinte seulement) : utilisez le binaire de release"
+        );
+        return false;
+    }
     if cfg!(not(feature = "ssh")) && agent.ssh.is_some() {
         tracing::error!(
             event = "agent.config_refused",
@@ -452,6 +474,41 @@ fn binary_serves(agent: &AgentConfig) -> bool {
         return false;
     }
     true
+}
+
+/// Follows the certificate of the native listeners when one is
+/// configured (`[agent.rdp_native]` and `[agent.rd_gateway]` on Windows,
+/// `[agent.vnc_native]`).
+///
+/// # Errors
+///
+/// No link to the core, listener key unreadable.
+#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+fn native_listener_certificate(
+    agent: &AgentConfig,
+    info: &control::AgentInfo,
+) -> Result<Option<(crate::listener_cert::Certified, tokio::task::JoinHandle<()>)>, String> {
+    let names = crate::listener_cert::names(agent);
+    if names.is_empty() {
+        return Ok(None);
+    }
+    let unusable = if agent.vnc_native.is_some() {
+        "AGT-E019"
+    } else {
+        "AGT-E018"
+    };
+    let core = info
+        .gateway
+        .get()
+        .ok_or_else(|| format!("[{unusable}] l'écoute native demande le lien avec le core"))?;
+    let key = crate::listener_cert::listener_key(agent).map_err(|e| format!("[{unusable}] {e}"))?;
+    Ok(Some(crate::listener_cert::follow(
+        core.link().clone(),
+        core.subscribe_listener_certificate(),
+        key,
+        names,
+        unusable,
+    )))
 }
 
 /// The agent itself. Returns the process exit code.
@@ -577,6 +634,10 @@ async fn start_core_link(
     true
 }
 
+/// What serves the request streams of the web applications (ADR-0030):
+/// the session they belong to and the stream.
+type Transfers = Arc<dyn Fn(ostena_tunnel::Uuid, ostena_tunnel::Channel) + Send + Sync>;
+
 /// Serves the browser streams the core opens (ADR-0020, § 4): each grant
 /// is verified and consumed in the journal, then the session is run by
 /// `drivers` (the SSH terminal), or refused with `GTW-E006` for a protocol
@@ -585,12 +646,20 @@ fn serve_browser_streams<D: ostena_tunnel::browser::BrowserDriver + Clone>(
     gateway: Arc<std::sync::OnceLock<ostena_tunnel::gateway::Gateway>>,
     journal: Arc<FileReplayStore>,
     drivers: D,
+    transfers: Option<Transfers>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     use ostena_tunnel::browser;
     let mut incoming = gateway.get()?.link().take_incoming()?;
     Some(tokio::spawn(async move {
-        while let Some((_, class, channel)) = incoming.recv().await {
-            // Only the core opens channels, and only browser streams.
+        while let Some((session, class, channel)) = incoming.recv().await {
+            // Only the core opens channels: browser streams, and the
+            // request streams of the web applications (ADR-0030).
+            if class == ostena_tunnel::StreamClass::Transfer
+                && let Some(attach) = &transfers
+            {
+                attach(session, channel);
+                continue;
+            }
             if class != ostena_tunnel::StreamClass::Interactive {
                 tracing::warn!(event = "agent.channel_refused", class = ?class);
                 continue;
@@ -686,8 +755,9 @@ async fn serve_until_stopped(
     };
     // The RDP sessions of the portal (ADR-0019), in the manager of the SSH
     // server when it runs: the same quotas for every protocol (ADR-0018).
-    #[cfg(all(windows, feature = "rdp"))]
-    let rdp_sessions = ssh.as_ref().map_or_else(
+    // The web applications (ADR-0030) as well.
+    #[cfg(feature = "ssh")]
+    let shared_sessions = ssh.as_ref().map_or_else(
         || {
             let bounds = agent.session_bounds();
             ostena_session::SessionManager::new(
@@ -695,6 +765,7 @@ async fn serve_until_stopped(
                     max_per_user: Some(bounds.max_sessions_per_user as usize),
                     max_per_target: Some(bounds.max_sessions_per_target as usize),
                     idle_timeout: bounds.idle_timeout_secs.map(Duration::from_secs),
+                    end_warning: Duration::from_secs(bounds.end_warning_secs),
                     ..ostena_session::Limits::new(bounds.max_sessions as usize)
                 },
                 Vec::new(),
@@ -702,6 +773,19 @@ async fn serve_until_stopped(
         },
         crate::ssh::SshService::sessions_manager,
     );
+    // The deadlines of the core (ADR-0031): followed by the SSH server for
+    // its manager; here when RDP or VNC has a manager of its own.
+    #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+    if ssh.is_none()
+        && let Some(gateway) = info.gateway.get()
+    {
+        tokio::spawn(crate::ssh::follow_deadlines(
+            gateway.subscribe_session_deadlines(),
+            shared_sessions.clone(),
+        ));
+    }
+    #[cfg(all(windows, feature = "rdp"))]
+    let rdp_sessions = shared_sessions.clone();
     #[cfg(all(windows, feature = "rdp"))]
     let rdp = match crate::web_rdp::start(loaded, agent, info.gateway.clone(), rdp_sessions.clone())
     {
@@ -715,16 +799,132 @@ async fn serve_until_stopped(
             return false;
         }
     };
+    // The certificate of the native listeners, RDP and VNC (ADR-0028,
+    // ADR-0029): one key, one certificate, the names of both.
+    #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+    let (certified, listener_cert) = match native_listener_certificate(agent, &info) {
+        Ok(followed) => followed.unzip(),
+        Err(e) => {
+            tracing::error!(event = "agent.native_listener_unavailable", "{e}");
+            refresher.abort();
+            if let Some(link) = info.link.get() {
+                link.stop().await;
+            }
+            return false;
+        }
+    };
+    // The native RDP server (ADR-0028), on the sessions of the portal.
+    #[cfg(all(windows, feature = "rdp"))]
+    let native = match crate::native_rdp::start(
+        agent,
+        rdp.as_ref(),
+        info.gateway.clone(),
+        journal.clone(),
+        certified.clone(),
+    )
+    .await
+    {
+        Ok(native) => native,
+        Err(e) => {
+            tracing::error!(event = "agent.rdp_native_unavailable", "{e}");
+            refresher.abort();
+            if let Some(link) = info.link.get() {
+                link.stop().await;
+            }
+            return false;
+        }
+    };
+    // The RD Gateway (ADR-0028, door 3), towards the same native server.
+    #[cfg(all(windows, feature = "rdp"))]
+    let rd_gateway = match crate::rd_gateway::native::start(
+        agent,
+        rdp.as_ref(),
+        info.gateway.clone(),
+        journal.clone(),
+        certified.clone(),
+    )
+    .await
+    {
+        Ok(gateway) => gateway,
+        Err(e) => {
+            tracing::error!(event = "agent.rd_gateway_unavailable", "{e}");
+            refresher.abort();
+            if let Some(link) = info.link.get() {
+                link.stop().await;
+            }
+            return false;
+        }
+    };
+    // The native VNC listener (ADR-0029), on the shared manager.
+    #[cfg(feature = "vnc")]
+    let native_vnc = match crate::native_vnc::start(
+        agent,
+        mode,
+        info.gateway.clone(),
+        journal.clone(),
+        shared_sessions.clone(),
+        certified,
+    )
+    .await
+    {
+        Ok(native) => native,
+        Err(e) => {
+            tracing::error!(event = "agent.vnc_native_unavailable", "{e}");
+            refresher.abort();
+            if let Some(link) = info.link.get() {
+                link.stop().await;
+            }
+            return false;
+        }
+    };
+    #[cfg(feature = "web")]
+    let web =
+        match crate::web_apps::WebApps::start(agent, info.gateway.clone(), shared_sessions.clone())
+        {
+            Ok(web) => web,
+            Err(e) => {
+                tracing::error!(event = "agent.web_unavailable", "{e}");
+                refresher.abort();
+                if let Some(link) = info.link.get() {
+                    link.stop().await;
+                }
+                return false;
+            }
+        };
+    // The VNC desktops of the portal (ADR-0029, section 9).
+    #[cfg(feature = "vnc")]
+    let web_vnc =
+        match crate::web_vnc::start(agent, mode, info.gateway.clone(), shared_sessions.clone()) {
+            Ok(vnc) => vnc,
+            Err(e) => {
+                tracing::error!(event = "agent.vnc_web_unavailable", "{e}");
+                refresher.abort();
+                if let Some(link) = info.link.get() {
+                    link.stop().await;
+                }
+                return false;
+            }
+        };
+    #[cfg(feature = "web")]
+    let transfers = web
+        .clone()
+        .map(|web| Arc::new(move |session, channel| web.attach(session, channel)) as Transfers);
+    #[cfg(not(feature = "web"))]
+    let transfers = None;
     // The terminal of the portal when the SSH server runs (ADR-0020).
     #[cfg(feature = "ssh")]
     let drivers = crate::web_ssh::Drivers {
         ssh: ssh.as_ref().map(crate::ssh::SshService::web),
         #[cfg(all(windows, feature = "rdp"))]
         rdp,
+        #[cfg(feature = "web")]
+        web,
+        #[cfg(feature = "vnc")]
+        vnc: web_vnc,
     };
     #[cfg(not(feature = "ssh"))]
     let drivers = ostena_tunnel::browser::NoDriver;
-    let browsers = serve_browser_streams(info.gateway.clone(), journal, drivers);
+    let browsers = serve_browser_streams(info.gateway.clone(), journal, drivers, transfers);
     let server = tokio::spawn(control::serve(Arc::clone(&listener), Arc::clone(&info)));
     let footprint = tokio::spawn(async {
         tokio::time::sleep(IDLE_FOOTPRINT_DELAY).await;
@@ -751,6 +951,18 @@ async fn serve_until_stopped(
         sessions = info.sessions.active(),
         grace_secs = grace.as_secs()
     );
+    // No new native RDP connection once the stop is asked.
+    #[cfg(all(windows, feature = "rdp"))]
+    drop(native);
+    #[cfg(all(windows, feature = "rdp"))]
+    drop(rd_gateway);
+    // Nor native VNC connection.
+    #[cfg(feature = "vnc")]
+    drop(native_vnc);
+    #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+    if let Some(task) = listener_cert {
+        task.abort();
+    }
     // One grace for every session, SSH or not: both stop at once, and the
     // SSH reports are sent before the link closes.
     #[cfg(feature = "ssh")]
@@ -764,13 +976,11 @@ async fn serve_until_stopped(
         // The RDP sessions: their manager is the SSH one when it runs
         // (stopped with it), else their own; each logs its Windows session
         // off (ADR-0026) within the grace.
-        #[cfg(all(windows, feature = "rdp"))]
+        // The web sessions likewise.
         let rdp = async {
-            rdp_sessions.shutdown();
-            let _ = tokio::time::timeout_at(deadline.into(), rdp_sessions.drained()).await;
+            shared_sessions.shutdown();
+            let _ = tokio::time::timeout_at(deadline.into(), shared_sessions.drained()).await;
         };
-        #[cfg(not(all(windows, feature = "rdp")))]
-        let rdp = async {};
         tokio::join!(ssh, rdp, info.sessions.shutdown(grace)).2
     };
     #[cfg(not(feature = "ssh"))]

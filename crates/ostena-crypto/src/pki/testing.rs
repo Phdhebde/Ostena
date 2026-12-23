@@ -57,6 +57,25 @@ impl TestPki {
         })
     }
 
+    /// A publisher of the `.rdp` files certified by the root (ADR-0028):
+    /// its PEM chain (publisher, then root) and its PEM PKCS#8 key.
+    ///
+    /// # Errors
+    ///
+    /// If a key or a certificate cannot be produced.
+    pub fn rdp_publisher(&self) -> Result<(String, SecretBytes), PkiError> {
+        let (key, pkcs8) = p256::SigningKey::generate().map_err(|_| PkiError::Issuance)?;
+        let cert =
+            self.root
+                .sign_rdp_publisher(&key.verifying_key(), "Test RDP publisher", valid())?;
+        let chain = format!(
+            "{}{}",
+            super::pem_certificate(&cert),
+            self.root.certificate_pem()
+        );
+        Ok((chain, super::pem_private_key(&pkcs8)))
+    }
+
     /// The anchor the agents pin.
     pub fn root_anchor(&self) -> TrustAnchor {
         self.root.trust_anchor()

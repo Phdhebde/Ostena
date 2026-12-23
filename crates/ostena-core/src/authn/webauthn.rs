@@ -201,7 +201,7 @@ impl PgAuthenticator {
         }
         let refused = audit::append_protective(
             &mut tx,
-            refusal_event(cause, Some(a.user), a.name, a.peer, a.channel),
+            refusal_event(cause, Some(a.user), a.name, a.peer, a.channel, None),
         )
         .await;
         let event = user_event(

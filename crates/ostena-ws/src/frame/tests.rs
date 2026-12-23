@@ -220,6 +220,19 @@ fn every_violation_is_refused_with_its_code() {
         small.parse(&masked(Opcode::Binary, true, b"12345")),
         Err(WsError::TooBig)
     );
+    // A larger bound, as the RD Gateway asks, capped at MAX_LIMIT.
+    let mut large = Parser::new(70_000);
+    let message = masked(Opcode::Binary, true, &vec![5; 70_000]);
+    let (used, event) = large.parse(&message).unwrap();
+    assert_eq!(used, message.len());
+    assert!(matches!(event, Some(Event::Binary(m)) if m.len() == 70_000));
+    let mut capped = Parser::new(usize::MAX);
+    let header = masked(Opcode::Binary, true, &vec![0; MAX_LIMIT + 1]);
+    assert_eq!(capped.parse(&header[..14]), Err(WsError::TooBig));
+    // Wiped: the next message starts from an empty buffer.
+    large.wipe();
+    let (_, event) = large.parse(&masked(Opcode::Binary, true, b"ab")).unwrap();
+    assert_eq!(event, Some(Event::Binary(b"ab")));
 }
 
 #[test]

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO retention_hold (session_id, reason, held_at, held_by)\n         VALUES ($1::text::uuid, $2, $3, $4) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e04f0d2cd53953a783a9da35a80648a96385d1450619b460088105f70d41c418"
+}

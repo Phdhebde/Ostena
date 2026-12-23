@@ -1,0 +1,3 @@
+a=b; Expires=Sun, 06 Nov 1994 08:49:37 GMT
+__Host-x=1; Secure; Path=/
+c=d; Domain=other.example

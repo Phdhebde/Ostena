@@ -68,9 +68,7 @@ pub enum DvcEvent {
 struct Open {
     id: u32,
     name: &'static str,
-    /// Total length announced by `DataFirst`, while a message is reassembled.
-    expected: Option<usize>,
-    data: Vec<u8>,
+    reassembly: Reassembly,
 }
 
 /// The state of the dynamic channels of a session.
@@ -150,8 +148,7 @@ impl Drdynvc {
                         self.open.push(Open {
                             id,
                             name,
-                            expected: None,
-                            data: Vec::new(),
+                            reassembly: Reassembly::default(),
                         });
                         events.push(DvcEvent::Opened { id, name });
                         CreationStatus::OK
@@ -193,51 +190,7 @@ impl Drdynvc {
         let Some(open) = self.open.iter_mut().find(|o| o.id == id) else {
             return Err(refused("données sur un canal non ouvert"));
         };
-        let complete = match pdu {
-            DrdynvcDataPdu::DataFirst(first) => {
-                let total = usize::try_from(first.length()).unwrap_or(usize::MAX);
-                if open.expected.is_some() {
-                    return Err(refused("début de message avant la fin du précédent"));
-                }
-                if total > MAX_DVC_MESSAGE {
-                    return Err(refused("message de canal dynamique trop long"));
-                }
-                let data = first.into_data();
-                if data.len() > total {
-                    return Err(refused("premier fragment plus long que le message"));
-                }
-                if data.len() == total {
-                    Some(data)
-                } else {
-                    open.data.clear();
-                    open.data.reserve(total.min(64 * 1024));
-                    open.data.extend_from_slice(&data);
-                    open.expected = Some(total);
-                    None
-                }
-            }
-            DrdynvcDataPdu::Data(data) => match open.expected {
-                None => Some(data.into_data()),
-                Some(total) => {
-                    let data = data.data();
-                    if open.data.len() + data.len() > total {
-                        return Err(refused("fragments au-delà de la longueur annoncée"));
-                    }
-                    open.data.extend_from_slice(data);
-                    if open.data.len() == total {
-                        open.expected = None;
-                        Some(std::mem::take(&mut open.data))
-                    } else {
-                        None
-                    }
-                }
-            },
-            _ => return Err(refused("données compressées (non négociées)")),
-        };
-        if let Some(data) = complete {
-            if data.len() > MAX_DVC_MESSAGE {
-                return Err(refused("message de canal dynamique trop long"));
-            }
+        if let Some(data) = open.reassembly.feed(pdu)? {
             events.push(DvcEvent::Message {
                 id,
                 name: open.name,
@@ -258,27 +211,100 @@ impl Drdynvc {
         if !self.open.iter().any(|o| o.id == id) {
             return Err(refused("envoi sur un canal non ouvert"));
         }
-        if message.len() > MAX_DVC_MESSAGE {
-            return Err(refused("message trop long"));
-        }
-        if message.len() <= MAX_DATA {
-            return Ok(vec![encode(&DrdynvcClientPdu::Data(
-                DrdynvcDataPdu::Data(DataPdu::new(id, message.to_vec())),
-            ))?]);
-        }
-        let total = u32::try_from(message.len()).map_err(|_| refused("message trop long"))?;
-        // The first fragment leaves room for the length field.
-        let first_len = MAX_DATA - 4;
-        let mut out = vec![encode(&DrdynvcClientPdu::Data(DrdynvcDataPdu::DataFirst(
-            DataFirstPdu::new(id, total, message[..first_len].to_vec()),
-        )))?];
-        for part in message[first_len..].chunks(MAX_DATA) {
-            out.push(encode(&DrdynvcClientPdu::Data(DrdynvcDataPdu::Data(
-                DataPdu::new(id, part.to_vec()),
-            )))?);
-        }
-        Ok(out)
+        encode_data(id, message)
     }
+}
+
+/// The reassembly of the messages of one dynamic channel, bounded by
+/// [`MAX_DVC_MESSAGE`] whatever the peer announces (shared by the client
+/// side towards the target and the server side towards a native client).
+#[derive(Debug, Default)]
+pub(crate) struct Reassembly {
+    /// Total length announced by `DataFirst`, while a message is reassembled.
+    expected: Option<usize>,
+    data: Vec<u8>,
+}
+
+impl Reassembly {
+    /// Feeds one data PDU; the message once complete.
+    pub(crate) fn feed(&mut self, pdu: DrdynvcDataPdu) -> Result<Option<Vec<u8>>, RdpError> {
+        let complete = match pdu {
+            DrdynvcDataPdu::DataFirst(first) => {
+                let total = usize::try_from(first.length()).unwrap_or(usize::MAX);
+                if self.expected.is_some() {
+                    return Err(refused("début de message avant la fin du précédent"));
+                }
+                if total > MAX_DVC_MESSAGE {
+                    return Err(refused("message de canal dynamique trop long"));
+                }
+                let data = first.into_data();
+                if data.len() > total {
+                    return Err(refused("premier fragment plus long que le message"));
+                }
+                if data.len() == total {
+                    Some(data)
+                } else {
+                    self.data.clear();
+                    self.data.reserve(total.min(64 * 1024));
+                    self.data.extend_from_slice(&data);
+                    self.expected = Some(total);
+                    None
+                }
+            }
+            DrdynvcDataPdu::Data(data) => match self.expected {
+                None => Some(data.into_data()),
+                Some(total) => {
+                    let data = data.data();
+                    if self.data.len() + data.len() > total {
+                        return Err(refused("fragments au-delà de la longueur annoncée"));
+                    }
+                    self.data.extend_from_slice(data);
+                    if self.data.len() == total {
+                        self.expected = None;
+                        Some(std::mem::take(&mut self.data))
+                    } else {
+                        None
+                    }
+                }
+            },
+            _ => return Err(refused("données compressées (non négociées)")),
+        };
+        if complete.as_ref().is_some_and(|d| d.len() > MAX_DVC_MESSAGE) {
+            return Err(refused("message de canal dynamique trop long"));
+        }
+        Ok(complete)
+    }
+}
+
+/// The data PDUs that carry `message` on channel `id` (one `Data`, or a
+/// `DataFirst` and its `Data`): the same bytes in both directions.
+pub(crate) fn encode_data(id: u32, message: &[u8]) -> Result<Vec<Vec<u8>>, RdpError> {
+    let encode =
+        |pdu: &DrdynvcDataPdu| encode_vec(pdu).map_err(|e| refused(&format!("encodage : {e}")));
+    if message.len() > MAX_DVC_MESSAGE {
+        return Err(refused("message trop long"));
+    }
+    if message.len() <= MAX_DATA {
+        return Ok(vec![encode(&DrdynvcDataPdu::Data(DataPdu::new(
+            id,
+            message.to_vec(),
+        )))?]);
+    }
+    let total = u32::try_from(message.len()).map_err(|_| refused("message trop long"))?;
+    // The first fragment leaves room for the length field.
+    let first_len = MAX_DATA - 4;
+    let mut out = vec![encode(&DrdynvcDataPdu::DataFirst(DataFirstPdu::new(
+        id,
+        total,
+        message[..first_len].to_vec(),
+    )))?];
+    for part in message[first_len..].chunks(MAX_DATA) {
+        out.push(encode(&DrdynvcDataPdu::Data(DataPdu::new(
+            id,
+            part.to_vec(),
+        )))?);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

@@ -377,6 +377,17 @@ proptest! {
         prop_assert_eq!(g.expires_at, NOW + u64::from(ttl));
     }
 
+    /// A lifetime chosen per grant (the signed `.rdp` files, ADR-0028)
+    /// replaces that of the issuer.
+    #[test]
+    fn prop_grants_issued_for_a_lifetime_verify(c in arb_claims(), ttl in 1u32..=300) {
+        let f = fixture();
+        let (content, signed) = f.issuer.issue_grant_for(&c, NOW, ttl).unwrap();
+        let g = f.verifier.check(signed.as_bytes(), NOW).unwrap();
+        prop_assert_eq!(g.expires_at, NOW + u64::from(ttl));
+        prop_assert_eq!(content.expires_at, g.expires_at);
+    }
+
     /// The core property: a grant with any single bit flipped is refused.
     #[test]
     fn prop_any_single_bit_flip_is_refused(c in arb_claims(), bit in 0usize..(GRANT_LEN * 8)) {

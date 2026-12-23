@@ -1,0 +1,4 @@
+location: https://app.lan.example:8443/next
+set-cookie: a=b
+connection: x-a
+x-a: 1

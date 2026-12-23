@@ -46,6 +46,14 @@ pub struct Channel {
     _open: OpenChannel,
 }
 
+impl Channel {
+    /// Refuses the channel: both directions are reset with an error.
+    pub fn refuse(mut self) {
+        let _ = self.recv.stop(CLOSE_ERROR);
+        let _ = self.send.reset(CLOSE_ERROR);
+    }
+}
+
 /// Counts a channel as open until it is dropped.
 #[derive(Debug)]
 struct OpenChannel(Arc<Shared>);

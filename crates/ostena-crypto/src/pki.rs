@@ -119,6 +119,36 @@ pub(crate) fn issuing_params(common_name: &str) -> CertificateParams {
     params
 }
 
+/// The listener authority (ADR-0028): server certificates of the native
+/// listeners of the agents, DNS names only, under `permitted` DNS subtrees
+/// when given; no IP address.
+pub(crate) fn listener_params(common_name: &str, permitted: &[String]) -> CertificateParams {
+    let mut params = named(common_name);
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    params.name_constraints = Some(NameConstraints {
+        permitted_subtrees: permitted
+            .iter()
+            .map(|d| GeneralSubtree::DnsName(d.clone()))
+            .collect(),
+        excluded_subtrees: vec![
+            GeneralSubtree::IpAddress(CidrSubnet::V4([0; 4], [0; 4])),
+            GeneralSubtree::IpAddress(CidrSubnet::V6([0; 16], [0; 16])),
+        ],
+    });
+    params
+}
+
+/// The publisher of the `.rdp` files (ADR-0028): an end entity, digital
+/// signature and code signing.
+pub(crate) fn rdp_publisher_params(common_name: &str) -> CertificateParams {
+    let mut params = named(common_name);
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::CodeSigning];
+    params
+}
+
 fn load_key(pkcs8: &SecretBytes) -> Result<KeyPair, PkiError> {
     // SECRET-EXPOSURE: the CA key is loaded by rcgen to sign certificates.
     #[expect(clippy::disallowed_methods)]
@@ -255,6 +285,79 @@ impl RootAuthority {
         )
     }
 
+    /// Signs the listener authority certificate for `public_key`
+    /// (generated on the core): server certificates of the native RDP
+    /// listeners only (ADR-0028), DNS names under `permitted` when given.
+    ///
+    /// # Errors
+    ///
+    /// [`PkiError::Name`] for a permitted domain that is not a DNS name,
+    /// [`PkiError::Validity`] or [`PkiError::Issuance`].
+    pub fn sign_listener(
+        &self,
+        public_key: &p256::VerifyingKey,
+        common_name: &str,
+        permitted: &[String],
+        validity: Validity,
+    ) -> Result<CertificateDer<'static>, PkiError> {
+        for domain in permitted {
+            san(domain)?;
+        }
+        sign(
+            listener_params(common_name, permitted),
+            validity,
+            public_key,
+            &self.issuer(),
+        )
+    }
+
+    /// Signs the certificate of the publisher of the `.rdp` files for
+    /// `public_key` (generated on the core, ADR-0028): digital signature
+    /// and code signing only, no name, no authority. The workstations
+    /// declare it as a trusted publisher.
+    ///
+    /// # Errors
+    ///
+    /// [`PkiError::Validity`] or [`PkiError::Issuance`].
+    pub fn sign_rdp_publisher(
+        &self,
+        public_key: &p256::VerifyingKey,
+        common_name: &str,
+        validity: Validity,
+    ) -> Result<CertificateDer<'static>, PkiError> {
+        sign(
+            rdp_publisher_params(common_name),
+            validity,
+            public_key,
+            &self.issuer(),
+        )
+    }
+
+    /// Tests: the publisher certificate of an RSA key (PKCS#1 public key).
+    #[cfg(test)]
+    pub(crate) fn sign_rdp_publisher_rsa(
+        &self,
+        pkcs1: &[u8],
+        validity: Validity,
+    ) -> Result<CertificateDer<'static>, PkiError> {
+        struct Rsa<'a>(&'a [u8]);
+        impl PublicKeyData for Rsa<'_> {
+            fn der_bytes(&self) -> &[u8] {
+                self.0
+            }
+            fn algorithm(&self) -> &'static SignatureAlgorithm {
+                &rcgen::PKCS_RSA_SHA256
+            }
+        }
+        let mut params = rdp_publisher_params("Test RSA publisher");
+        validity.apply(&mut params)?;
+        params.serial_number = Some(random_serial()?);
+        let cert = params
+            .signed_by(&Rsa(pkcs1), &self.issuer())
+            .map_err(|_| PkiError::Issuance)?;
+        Ok(cert.der().clone())
+    }
+
     /// Signs the core server certificate for `public_key` (generated on the
     /// core) and `names` (DNS names or IP addresses): server authentication
     /// only.
@@ -384,12 +487,94 @@ impl IssuingAuthority {
     }
 }
 
+/// The online listener authority of the core (ADR-0028): server
+/// certificates of the native listeners of the agents, DNS names only. No
+/// `Debug`, no `Clone`.
+pub struct ListenerAuthority {
+    params: CertificateParams,
+    key: KeyPair,
+    certificate: CertificateDer<'static>,
+}
+
+impl ListenerAuthority {
+    /// Loads the authority from its PKCS#8 key and the certificate the root
+    /// signed; the key must be the one it certifies.
+    ///
+    /// # Errors
+    ///
+    /// [`PkiError::Issuance`] if the certificate cannot be read, the key is
+    /// not ECDSA P-256, or it is not the certified key.
+    pub fn from_certificate(
+        pkcs8: &SecretBytes,
+        certificate: CertificateDer<'static>,
+    ) -> Result<Self, PkiError> {
+        let subject = certificate_subject(&certificate).ok_or(PkiError::Issuance)?;
+        let signing = p256::SigningKey::from_pkcs8(pkcs8).map_err(|_| PkiError::Issuance)?;
+        if subject.public_key != signing.verifying_key().to_bytes() {
+            return Err(PkiError::Issuance);
+        }
+        Ok(Self {
+            params: listener_params(&subject.common_name, &[]),
+            key: load_key(pkcs8)?,
+            certificate,
+        })
+    }
+
+    /// The authority certificate in PEM, sent after each listener
+    /// certificate.
+    pub fn certificate_pem(&self) -> String {
+        pem_certificate(&self.certificate)
+    }
+
+    /// Issues a listener certificate for `public_key` (generated on the
+    /// agent) and `names` (DNS names, no IP address): server authentication
+    /// only.
+    ///
+    /// # Errors
+    ///
+    /// [`PkiError::Name`], [`PkiError::Validity`] or [`PkiError::Issuance`].
+    pub fn issue_listener(
+        &self,
+        public_key: &p256::VerifyingKey,
+        names: &[&str],
+        validity: Validity,
+    ) -> Result<CertificateDer<'static>, PkiError> {
+        let first = names
+            .first()
+            .ok_or_else(|| PkiError::Name("aucun nom".into()))?;
+        let mut params = named(first);
+        params.subject_alt_names = names
+            .iter()
+            .map(|n| match san(n)? {
+                SanType::DnsName(d) => Ok(SanType::DnsName(d)),
+                _ => Err(PkiError::Name((*n).to_owned())),
+            })
+            .collect::<Result<_, _>>()?;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        sign(
+            params,
+            validity,
+            public_key,
+            &Issuer::from_params(&self.params, &self.key),
+        )
+    }
+}
+
 fn san(name: &str) -> Result<SanType, PkiError> {
     if let Ok(ip) = name.parse() {
         return Ok(SanType::IpAddress(ip));
     }
+    // A wildcard in the leftmost label only, over a name of two labels at
+    // least: the public hosts of the web applications (`*.<apps_domain>`,
+    // ADR-0030), which the verifier matches on one label.
+    let checked = match name.strip_prefix("*.") {
+        Some(rest) if rest.contains('.') && !rest.contains('*') => rest,
+        Some(_) => return Err(PkiError::Name(name.to_owned())),
+        None => name,
+    };
     // The same DNS name rules as the verifier, stricter than an IA5String.
-    match crate::tls::ServerName::try_from(name) {
+    match crate::tls::ServerName::try_from(checked) {
         Ok(crate::tls::ServerName::DnsName(_)) => name
             .to_owned()
             .try_into()

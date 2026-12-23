@@ -128,7 +128,22 @@ pub enum AgentMessage {
         /// Address of the SSH client, `ip:port`.
         client_address: String,
     },
+    /// The public key of the native RDP listener of the agent (ADR-0028),
+    /// with a proof of possession bound to the tunnel certificate
+    /// ([`crate::rdp::listener_key_message`]) and the DNS names it asks
+    /// for: the core answers [`CoreMessage::RdpListenerCertificate`].
+    RdpListenerKey {
+        /// Uncompressed SEC1 point, base64url without padding.
+        p256_public: String,
+        /// Signature by that key, base64url without padding.
+        proof: String,
+        /// DNS names of the certificate (1 to [`MAX_LISTENER_NAMES`]).
+        names: Vec<String>,
+    },
 }
+
+/// Most DNS names of a listener certificate.
+pub const MAX_LISTENER_NAMES: usize = 8;
 
 /// A grant verification key pushed by the core.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,6 +233,22 @@ pub enum CoreMessage {
         /// ones.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rdp: Option<serde_json::Value>,
+        /// The login session of the portal the grant is bound to, for a
+        /// native RDP grant (ADR-0028): its revocation cuts the session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        login_session: Option<String>,
+        /// Web application parameters of the session (ADR-0030: account,
+        /// public site, origins, trust, TLS versions, allowed paths): a
+        /// JSON object, required for web, absent otherwise, checked by the
+        /// web driver of the agent ([`WebTargetParams`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        web: Option<serde_json::Value>,
+        /// VNC parameters of the session (ADR-0029: account, resource,
+        /// security, trust, declared legacy types, credentials to play): a
+        /// JSON object, required for VNC, absent otherwise, checked by the
+        /// agent ([`VncTargetParams`]). Never a secret.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vnc: Option<serde_json::Value>,
     },
     /// The session is refused.
     SessionRefused {
@@ -272,6 +303,44 @@ pub enum CoreMessage {
         /// The login session (UUID).
         login_session: String,
     },
+    /// A direct grant of the native RDP server (ADR-0028, door 1): kept
+    /// in memory by every agent of the audience group until it expires,
+    /// one per `(account, target)`, never written to disk.
+    RdpDirectGrant {
+        /// Account on the target, as the client types it before `#`.
+        account: String,
+        /// The resource, after `#`.
+        target: String,
+        /// The grant, text form: the password the client presents.
+        grant: String,
+        /// End of validity of the grant, Unix seconds.
+        expires_at: u64,
+    },
+    /// The certificate of the native RDP listener (ADR-0028), issued by
+    /// the listener authority of the core for the key and the names of
+    /// [`AgentMessage::RdpListenerKey`]: PEM, the certificate then the
+    /// authority, with its end of validity.
+    RdpListenerCertificate {
+        /// The chain, PEM.
+        certificate: String,
+        /// End of validity (Unix seconds).
+        not_after: u64,
+    },
+    /// The end of an open session is brought forward (ADR-0031): its right
+    /// was revoked or shortened. The agent can only bring the end of a
+    /// session forward, never push it back. Repeated by the core at every
+    /// connection and every 5 s until the agent reports the end.
+    SessionDeadline {
+        /// The session (UUID).
+        session_id: String,
+        /// Seconds from the reception (no absolute clock between core and
+        /// agent), at most [`MAX_DEADLINE_SECS`]; 0: the access is refused,
+        /// the agent ends the session after its warning
+        /// (`agent.sessions.end_warning_secs`, at most 25 s).
+        deadline_secs: u32,
+        /// Why: one of [`DEADLINE_CODES`].
+        code: String,
+    },
     /// A report of the agent ([`AgentMessage::SessionClosed`],
     /// [`AgentMessage::ReportsLost`]) is written: the agent drops it from
     /// its queue.
@@ -279,7 +348,26 @@ pub enum CoreMessage {
         /// The report.
         report_id: u64,
     },
+    /// The information notice of the persons whose sessions are recorded
+    /// (`[core.notice]`): the agent SSH server sends it as its
+    /// authentication banner (`SSH_MSG_USERAUTH_BANNER`). Pushed at every
+    /// connection, before the SSH trust; the last one received applies.
+    Notice {
+        /// The French text, then the English one if it differs, LF line
+        /// endings, no other control character
+        /// (`ostena_common::config::notice::is_banner`).
+        banner: String,
+    },
 }
+
+/// Longest deadline of [`CoreMessage::SessionDeadline`], in seconds: the
+/// longest session (12 h, ADR-0022).
+pub const MAX_DEADLINE_SECS: u32 = 43_200;
+
+/// Codes of [`CoreMessage::SessionDeadline`]: no rule allows the access any
+/// more (`POL-E001`), a refusal applies (`POL-E002`), no policy is in place
+/// (`POL-E003`), outside the window (`POL-E007`).
+pub const DEADLINE_CODES: [&str; 4] = ["POL-E001", "POL-E002", "POL-E003", "POL-E007"];
 
 /// Most user certificate authorities pushed at once (rotation).
 pub const MAX_USER_CAS: usize = 4;
@@ -342,6 +430,41 @@ fn account(value: &str) -> Result<(), TunnelError> {
         return Err(invalid("account invalide"));
     }
     Ok(())
+}
+
+/// One or more PEM certificates, at most `max` bytes.
+fn pem_certificates(certificate: &str, max: usize) -> Result<(), TunnelError> {
+    let pem_chars = certificate
+        .bytes()
+        .all(|b| b.is_ascii_graphic() || matches!(b, b' ' | b'\n' | b'\r'));
+    if certificate.len() > max
+        || !pem_chars
+        || !certificate.starts_with("-----BEGIN CERTIFICATE-----")
+        || !certificate
+            .trim_end()
+            .ends_with("-----END CERTIFICATE-----")
+    {
+        return Err(invalid("certificate n'est pas un certificat PEM"));
+    }
+    Ok(())
+}
+
+/// A DNS name: labels of letters, digits and dashes, at most 253 bytes.
+fn dns_name(value: &str) -> Result<(), TunnelError> {
+    let valid = !value.is_empty()
+        && value.len() <= 253
+        && value.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    if valid {
+        Ok(())
+    } else {
+        Err(invalid("nom DNS invalide"))
+    }
 }
 
 /// A resource name, `[a-z0-9][a-z0-9.-]{0,62}`.
@@ -444,6 +567,21 @@ impl AgentMessage {
                 }
                 Ok(())
             }
+            Self::RdpListenerKey {
+                p256_public,
+                proof,
+                names,
+            } => {
+                p256_point("p256_public", p256_public)?;
+                let proof_len = URL_SAFE_NO_PAD.decode(proof).map(|p| p.len());
+                if proof_len != Ok(p256::SIGNATURE_LEN) {
+                    return Err(invalid("proof n'est pas une signature P-256 en base64url"));
+                }
+                if names.is_empty() || names.len() > MAX_LISTENER_NAMES {
+                    return Err(invalid("names : de 1 à 8 noms"));
+                }
+                names.iter().try_for_each(|n| dns_name(n))
+            }
             Self::SshGrantRequest {
                 subject,
                 login_session,
@@ -527,6 +665,122 @@ impl RdpTargetParams {
     }
 }
 
+/// The web application part of `SessionParams` (ADR-0030), as the core
+/// sends it and the web driver of the agent reads it (unknown fields
+/// refused). Never a secret: the functions come from the verified grant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebTargetParams {
+    /// Account of the application (the authentication towards it comes
+    /// with the secrets of the agent).
+    pub account: String,
+    /// Label of the public origin of the session: `https://<site>.<domain>`
+    /// (26 base32 characters, drawn by the core).
+    pub site: String,
+    /// The domain of the web applications (`core.web.apps_domain`).
+    pub apps_domain: String,
+    /// Port of the public origins (the port of `core.web.origin`).
+    pub public_port: u16,
+    /// The allowed origins of the application, the first being the entry
+    /// point.
+    pub origins: Vec<String>,
+    /// One SPKI pin per origin, lower-case hex; none: PKI of the agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spki_sha256: Vec<String>,
+    /// TLS 1.2 admitted towards the application.
+    #[serde(default)]
+    pub tls12: bool,
+    /// Allowed path prefixes; none: every path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// The authentication the agent plays, with `account` and its secret
+    /// on the agent (PR 7b2); never the secret itself.
+    #[serde(default)]
+    pub auth: ostena_common::api::portal::WebAuth,
+}
+
+impl WebTargetParams {
+    /// The JSON object of `SessionParams.web`.
+    pub fn to_value(&self) -> serde_json::Value {
+        // A struct of strings, integers and booleans always serializes.
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+    }
+}
+
+/// The VNC part of `SessionParams` (ADR-0029), as the core sends it and
+/// the agent reads it (unknown fields refused). Never a secret: the agent
+/// reads the secret of the account itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VncTargetParams {
+    /// Account on the target: the name played (ARD, X509Plain) and the
+    /// name of its secret on the agent.
+    pub account: String,
+    /// The resource, by name: a native client may name it as its user
+    /// name.
+    pub resource: String,
+    /// VeNCrypt X.509 or the declared legacy types.
+    pub security: ostena_common::api::portal::VncSecurity,
+    /// DNS name of the target (VeNCrypt), when the inventory has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
+    /// Pinned SHA-256 of the DER certificate of the target, lower-case hex
+    /// (VeNCrypt); absent: the PKI of the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_sha256: Option<String>,
+    /// The legacy types declared (legacy security only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legacy: Vec<ostena_common::api::portal::VncLegacy>,
+    /// What the agent plays.
+    pub credentials: ostena_common::api::portal::VncCredentials,
+}
+
+impl VncTargetParams {
+    /// The JSON object of `SessionParams.vnc`.
+    pub fn to_value(&self) -> serde_json::Value {
+        // A struct of strings and enumerations always serializes.
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+    }
+}
+
+/// The VNC part of session parameters: a bounded JSON object for VNC,
+/// nothing otherwise.
+fn vnc_session_fields(
+    protocol: SessionProtocol,
+    vnc: Option<&serde_json::Value>,
+) -> Result<(), TunnelError> {
+    match (protocol, vnc) {
+        (SessionProtocol::Vnc, Some(value @ serde_json::Value::Object(_))) => {
+            if serde_json::to_vec(value).map_or(true, |v| v.len() > MAX_RDP_PARAMS) {
+                return Err(invalid("paramètres VNC trop grands"));
+            }
+            Ok(())
+        }
+        (SessionProtocol::Vnc, _) => Err(invalid("vnc (objet) est requis pour VNC")),
+        (_, None) => Ok(()),
+        (_, Some(_)) => Err(invalid("vnc est réservé à VNC")),
+    }
+}
+
+/// The web part of session parameters: a bounded JSON object for web,
+/// nothing otherwise.
+fn web_session_fields(
+    protocol: SessionProtocol,
+    web: Option<&serde_json::Value>,
+) -> Result<(), TunnelError> {
+    match (protocol, web) {
+        (SessionProtocol::Web, Some(value @ serde_json::Value::Object(_))) => {
+            if serde_json::to_vec(value).map_or(true, |v| v.len() > MAX_RDP_PARAMS) {
+                return Err(invalid("paramètres web trop grands"));
+            }
+            Ok(())
+        }
+        (SessionProtocol::Web, _) => Err(invalid("web (objet) est requis pour le web")),
+        (_, None) => Ok(()),
+        (_, Some(_)) => Err(invalid("web est réservé au web")),
+    }
+}
+
 /// The RDP parameters of session parameters: a bounded JSON object for RDP,
 /// nothing otherwise.
 fn rdp_session_fields(
@@ -603,15 +857,23 @@ impl CoreMessage {
                 account: name,
                 target_p256_public,
                 rdp,
+                login_session,
+                web,
+                vnc,
                 ..
             } => {
                 uuid("session_id", session_id)?;
+                if let Some(login) = login_session {
+                    uuid("login_session", login)?;
+                }
                 ostena_scope::parse_host(host).map_err(|e| invalid(format!("host : {e}")))?;
                 if *port == 0 || *max_session_secs == 0 {
                     return Err(invalid("port ou durée de session nuls"));
                 }
                 ssh_session_fields(*protocol, name.as_deref(), target_p256_public.as_deref())?;
-                rdp_session_fields(*protocol, rdp.as_ref())
+                rdp_session_fields(*protocol, rdp.as_ref())?;
+                vnc_session_fields(*protocol, vnc.as_ref())?;
+                web_session_fields(*protocol, web.as_ref())
             }
             Self::SessionRefused { code, message, .. } => {
                 if !is_code(code) {
@@ -623,31 +885,59 @@ impl CoreMessage {
                 certificate,
                 not_before,
                 not_after,
-            } => {
-                if not_after <= not_before {
-                    return Err(invalid("validité du certificat incohérente"));
-                }
-                let pem_chars = certificate
-                    .bytes()
-                    .all(|b| b.is_ascii_graphic() || matches!(b, b' ' | b'\n' | b'\r'));
-                if certificate.len() > 8 * 1024
-                    || !pem_chars
-                    || !certificate.starts_with("-----BEGIN CERTIFICATE-----")
-                    || !certificate
-                        .trim_end()
-                        .ends_with("-----END CERTIFICATE-----")
-                {
-                    return Err(invalid("certificate n'est pas un certificat PEM"));
-                }
-                Ok(())
-            }
+            } => certificate_fields(certificate, *not_before, *not_after),
             Self::Shutdown { reason } => text("reason", reason, 128),
             Self::SshTrust { .. } => self.check_ssh_trust(),
             Self::SshGrant { grant, .. } => SignedGrant::from_text(grant)
                 .map(|_| ())
                 .map_err(|e| invalid(format!("grant : {e}"))),
             Self::LoginRevoked { login_session } => uuid("login_session", login_session),
+            Self::RdpDirectGrant { .. } | Self::RdpListenerCertificate { .. } => {
+                check_native_rdp(self)
+            }
+            Self::SessionDeadline {
+                session_id,
+                deadline_secs,
+                code,
+            } => session_deadline(session_id, *deadline_secs, code),
+            Self::Notice { banner } => notice(banner),
         }
+    }
+}
+
+/// The fields of [`CoreMessage::Certificate`]: a coherent validity and one
+/// PEM certificate of at most 8 KiB.
+fn certificate_fields(
+    certificate: &str,
+    not_before: u64,
+    not_after: u64,
+) -> Result<(), TunnelError> {
+    if not_after <= not_before {
+        return Err(invalid("validité du certificat incohérente"));
+    }
+    pem_certificates(certificate, 8 * 1024)
+}
+
+/// The fields of [`CoreMessage::SessionDeadline`].
+fn session_deadline(session_id: &str, deadline_secs: u32, code: &str) -> Result<(), TunnelError> {
+    uuid("session_id", session_id)?;
+    if deadline_secs > MAX_DEADLINE_SECS {
+        return Err(invalid("deadline_secs au-delà de 12 h"));
+    }
+    if !DEADLINE_CODES.contains(&code) {
+        return Err(invalid("code d'échéance inconnu"));
+    }
+    Ok(())
+}
+
+/// The SSH banner of [`CoreMessage::Notice`].
+fn notice(banner: &str) -> Result<(), TunnelError> {
+    if ostena_common::config::notice::is_banner(banner) {
+        Ok(())
+    } else {
+        Err(invalid(
+            "banner vide, trop long ou avec des caractères de contrôle",
+        ))
     }
 }
 
@@ -678,6 +968,40 @@ fn ssh_session_fields(
         )),
         (_, None, None) => Ok(()),
         _ => Err(invalid("account et target_p256_public sont réservés à SSH")),
+    }
+}
+
+/// The pushes of the native RDP server (ADR-0028).
+fn check_native_rdp(message: &CoreMessage) -> Result<(), TunnelError> {
+    match message {
+        CoreMessage::RdpDirectGrant {
+            account: name,
+            target,
+            grant,
+            expires_at,
+        } => {
+            account(name)?;
+            if name.contains('#') {
+                return Err(invalid("account contient #"));
+            }
+            resource(target)?;
+            if *expires_at == 0 {
+                return Err(invalid("expires_at nul"));
+            }
+            SignedGrant::from_text(grant)
+                .map(|_| ())
+                .map_err(|e| invalid(format!("grant : {e}")))
+        }
+        CoreMessage::RdpListenerCertificate {
+            certificate,
+            not_after,
+        } => {
+            if *not_after == 0 {
+                return Err(invalid("not_after nul"));
+            }
+            pem_certificates(certificate, 16 * 1024)
+        }
+        _ => Ok(()),
     }
 }
 

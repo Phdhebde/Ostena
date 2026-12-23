@@ -19,5 +19,16 @@ command -v sshd || test -x /usr/sbin/sshd \
   # (H.264 by WebCodecs).
   npx --no-install playwright install --with-deps chromium
 )
+status=0
 OSTENA_SIGNED="$LAB_ARTIFACTS/ostena-test-signed" OSTENA_DEMO_OUT="$LAB_OUTPUTS" \
-  OSTENA_DEMO_DIR="$RUNNER_TEMP/demo-m2" bash "$repo/lab/demo-m2.sh"
+  OSTENA_DEMO_DIR="$RUNNER_TEMP/demo-m2" bash "$repo/lab/demo-m2.sh" || status=$?
+# The measures as an annotation of the run: read without the artifact.
+if [ -f "$LAB_OUTPUTS/portal-measures.json" ]; then
+  echo "::notice title=demo-m2, portail::$(jq -c . "$LAB_OUTPUTS/portal-measures.json")"
+fi
+for log in rdp-web-ended rdp-session-ended; do
+  if [ -s "$LAB_OUTPUTS/$log.jsonl" ]; then
+    echo "::notice title=demo-m2, $log::$(grep '^{' "$LAB_OUTPUTS/$log.jsonl" | tail -n 1)"
+  fi
+done
+exit "$status"

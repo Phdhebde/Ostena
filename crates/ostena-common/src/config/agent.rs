@@ -74,6 +74,209 @@ pub struct AgentConfig {
     /// RDP sessions opened by the agent (ADR-0019); absent: no RDP.
     #[serde(default)]
     pub rdp: Option<AgentRdpConfig>,
+    /// Web applications served by the isolated proxy of the agent
+    /// (ADR-0030); absent: no web application.
+    #[serde(default)]
+    pub web: Option<AgentWebConfig>,
+    /// Native RDP server of the agent, direct door `account#target`
+    /// (ADR-0028); absent: no listener (the default, never written by
+    /// `ostena agent setup`).
+    #[serde(default)]
+    pub rdp_native: Option<AgentRdpNativeConfig>,
+    /// VNC sessions opened by the agent (ADR-0029); absent: no VNC.
+    #[serde(default)]
+    pub vnc: Option<AgentVncConfig>,
+    /// Native VNC listener of the agent (ADR-0029, section 8); absent: no
+    /// listener (the default, never written by `ostena agent setup`).
+    #[serde(default)]
+    pub vnc_native: Option<AgentVncNativeConfig>,
+    /// RD Gateway of the Windows agent (ADR-0028, door 3); absent: no
+    /// listener (the default, never written by `ostena agent setup`).
+    #[serde(default)]
+    pub rd_gateway: Option<AgentRdGatewayConfig>,
+}
+
+/// `[agent.web]`: the isolated proxy of the web applications (ADR-0030).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentWebConfig {
+    /// CA bundle (PEM) of the customer PKI, for the applications whose
+    /// certificate is not pinned in the inventory; absent: only pinned
+    /// applications can be opened. Never the public or system roots.
+    #[serde(default)]
+    pub ca_bundle: Option<PathBuf>,
+    /// Directory of the secrets of the resource accounts that the agent
+    /// presents to the applications (`basic`, `header`, `form`), one file
+    /// per account, protected like those of `[agent.rdp]`; absent: only
+    /// the applications without authentication are opened.
+    #[serde(default)]
+    pub accounts_dir: Option<PathBuf>,
+    /// How the secrets are protected at rest: `platform` (default) or
+    /// `plain` (`CFG-P028`, refused in production).
+    #[serde(default)]
+    pub secret_storage: SecretStorage,
+}
+
+/// Default bound of the native RDP connections not yet authenticated.
+pub const DEFAULT_RDP_NATIVE_MAX_UNAUTHENTICATED: u32 = 16;
+/// Default bound of the native RDP connections not yet authenticated from
+/// one source address.
+pub const DEFAULT_RDP_NATIVE_MAX_UNAUTHENTICATED_PER_SOURCE: u32 = 4;
+/// Default delay to authenticate on the native RDP listener, in seconds.
+pub const DEFAULT_RDP_NATIVE_LOGIN_GRACE_SECS: u64 = 30;
+
+const fn default_rdp_native_max_unauthenticated() -> u32 {
+    DEFAULT_RDP_NATIVE_MAX_UNAUTHENTICATED
+}
+const fn default_rdp_native_max_unauthenticated_per_source() -> u32 {
+    DEFAULT_RDP_NATIVE_MAX_UNAUTHENTICATED_PER_SOURCE
+}
+const fn default_rdp_native_login_grace() -> u64 {
+    DEFAULT_RDP_NATIVE_LOGIN_GRACE_SECS
+}
+
+/// `[agent.rdp_native]`: the native RDP server of the Windows agent, direct
+/// door `account#target` with the grant as password (ADR-0028). Its
+/// presence is an accepted deviation (NTLM on the client side, `CFG-P031`),
+/// logged at every start.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRdpNativeConfig {
+    /// Addresses to listen on, `ip:port`, on the interface of the
+    /// administration zone (at least one). An unspecified address
+    /// (`0.0.0.0`, `::`) is refused in production (`CFG-P029`).
+    pub listen: Vec<String>,
+    /// DNS names of the listener certificate, issued by the CA of the core
+    /// (at least one).
+    pub names: Vec<String>,
+    /// Connections not yet authenticated, 1 to 256.
+    #[serde(default = "default_rdp_native_max_unauthenticated")]
+    pub max_unauthenticated: u32,
+    /// Connections not yet authenticated from one source address, 1 to 256
+    /// (within `max_unauthenticated` anyway).
+    #[serde(default = "default_rdp_native_max_unauthenticated_per_source")]
+    pub max_unauthenticated_per_source: u32,
+    /// Delay to authenticate (TLS and CredSSP), 5 to 120 s.
+    #[serde(default = "default_rdp_native_login_grace")]
+    pub login_grace_secs: u64,
+    /// TLS 1.2 admitted for the workstations without TLS 1.3 (`CFG-P030`,
+    /// accepted deviation, logged at every start).
+    #[serde(default)]
+    pub tls12_clients: bool,
+}
+
+/// Default bound of the connections of the HTTP transport of the RD
+/// Gateway waiting for their other half.
+pub const DEFAULT_RD_GATEWAY_MAX_PARKED: u32 = 16;
+
+const fn default_true() -> bool {
+    true
+}
+const fn default_rd_gateway_max_parked() -> u32 {
+    DEFAULT_RD_GATEWAY_MAX_PARKED
+}
+
+/// `[agent.rd_gateway]`: the RD Gateway of the Windows agent ([MS-TSGU],
+/// ADR-0028, door 3). The grant of the portal comes as the PAA cookie of a
+/// `.rdp` file (`gatewayaccesstoken`), or as the HTTP Basic password with
+/// `basic = true`; the channel goes to the native RDP server of the agent,
+/// in memory, never to the host the client names.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRdGatewayConfig {
+    /// Addresses to listen on, `ip:port`, on the interface of the
+    /// administration zone (at least one). An unspecified address
+    /// (`0.0.0.0`, `::`) is refused in production (`CFG-P029`).
+    pub listen: Vec<String>,
+    /// DNS names of the listener certificate, issued by the listener
+    /// authority of the core (at least one); shared with the other native
+    /// listeners. The first one is the `gatewayhostname` of the `.rdp`
+    /// files when the core names no other.
+    pub names: Vec<String>,
+    /// The WebSocket transport (true by default).
+    #[serde(default = "default_true")]
+    pub websocket: bool,
+    /// The grant as the HTTP Basic password (false by default: the PAA
+    /// cookie of the `.rdp` file only).
+    #[serde(default)]
+    pub basic: bool,
+    /// Connections not yet authenticated, 1 to 256.
+    #[serde(default = "default_rdp_native_max_unauthenticated")]
+    pub max_unauthenticated: u32,
+    /// Connections not yet authenticated from one source address, 1 to 256
+    /// (within `max_unauthenticated` anyway).
+    #[serde(default = "default_rdp_native_max_unauthenticated_per_source")]
+    pub max_unauthenticated_per_source: u32,
+    /// Delay from the connection to the open channel, then for the TLS of
+    /// the inner connection, 5 to 120 s.
+    #[serde(default = "default_rdp_native_login_grace")]
+    pub login_grace_secs: u64,
+    /// Connections of the HTTP transport waiting for their other half, 1 to
+    /// 256.
+    #[serde(default = "default_rd_gateway_max_parked")]
+    pub max_parked: u32,
+    /// TLS 1.2 admitted for the workstations without TLS 1.3 (`CFG-P030`,
+    /// accepted deviation, logged at every start).
+    #[serde(default)]
+    pub tls12_clients: bool,
+}
+
+/// Default delay to establish a VNC session, in seconds.
+pub const DEFAULT_VNC_CONNECT_TIMEOUT_SECS: u64 = 10;
+
+const fn default_vnc_connect_timeout() -> u64 {
+    DEFAULT_VNC_CONNECT_TIMEOUT_SECS
+}
+
+/// `[agent.vnc]`: the VNC driver of the agent (ADR-0029), Debian and
+/// Windows agents alike.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentVncConfig {
+    /// Directory of the secrets of the resource accounts, one file per
+    /// account, protected like those of `[agent.rdp]`; absent: only the
+    /// targets that ask for no secret (`credentials = none`) are joined.
+    #[serde(default)]
+    pub accounts_dir: Option<PathBuf>,
+    /// How the secrets are protected at rest: `platform` (default) or
+    /// `plain` (`CFG-P028`, refused in production).
+    #[serde(default)]
+    pub secret_storage: SecretStorage,
+    /// CA bundle (PEM) of the customer PKI, for the VeNCrypt targets whose
+    /// certificate is not pinned in the inventory; absent: only pinned
+    /// VeNCrypt targets are joined. Never the public or system roots.
+    #[serde(default)]
+    pub pki_ca_bundle: Option<PathBuf>,
+    /// Delay to establish a session, 2 to 60 s.
+    #[serde(default = "default_vnc_connect_timeout")]
+    pub connect_timeout_secs: u64,
+}
+
+/// `[agent.vnc_native]`: the native VNC listener of the agent (ADR-0029,
+/// section 8): RFB 3.7 or 3.8, VeNCrypt X509Plain only, the grant as the
+/// password. Its sessions are recorded like those of the portal
+/// (ADR-0029, section 10).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentVncNativeConfig {
+    /// Addresses to listen on, `ip:port`, on the interface of the
+    /// administration zone (at least one). An unspecified address
+    /// (`0.0.0.0`, `::`) is refused in production (`CFG-P029`).
+    pub listen: Vec<String>,
+    /// DNS names of the listener certificate, issued by the listener
+    /// authority of the core (at least one); shared with the native RDP
+    /// listener when both are configured.
+    pub names: Vec<String>,
+    /// Connections not yet authenticated, 1 to 256.
+    #[serde(default = "default_rdp_native_max_unauthenticated")]
+    pub max_unauthenticated: u32,
+    /// Connections not yet authenticated from one source address, 1 to 256
+    /// (within `max_unauthenticated` anyway).
+    #[serde(default = "default_rdp_native_max_unauthenticated_per_source")]
+    pub max_unauthenticated_per_source: u32,
+    /// Delay to authenticate (RFB, TLS and the grant), 5 to 120 s.
+    #[serde(default = "default_rdp_native_login_grace")]
+    pub login_grace_secs: u64,
 }
 
 /// Default delay to establish an RDP session, in seconds.
@@ -155,6 +358,11 @@ pub const DEFAULT_MAX_SESSIONS_PER_USER: u32 = 8;
 pub const DEFAULT_MAX_SESSIONS_PER_TARGET: u32 = 8;
 /// Default idle delay of a session, in seconds (ADR-0018).
 pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 900;
+/// Default warning before the end of a session, in seconds (ADR-0031).
+pub const DEFAULT_END_WARNING_SECS: u64 = 15;
+/// Longest warning before the end of a session, in seconds (ADR-0031): a
+/// revocation leaves at most 25 s of it.
+pub const MAX_END_WARNING_SECS: u64 = 300;
 
 const fn default_max_sessions_per_user() -> u32 {
     DEFAULT_MAX_SESSIONS_PER_USER
@@ -164,6 +372,9 @@ const fn default_max_sessions_per_target() -> u32 {
 }
 const fn default_idle_timeout() -> u64 {
     DEFAULT_IDLE_TIMEOUT_SECS
+}
+const fn default_end_warning() -> u64 {
+    DEFAULT_END_WARNING_SECS
 }
 
 /// `[agent.sessions]`: the quotas and delays of the session manager of the
@@ -185,6 +396,11 @@ pub struct AgentSessionsConfig {
     /// 86 400 s; 0: never (`CFG-P017` in production).
     #[serde(default = "default_idle_timeout")]
     pub idle_timeout_secs: u64,
+    /// How long before the end of a session the user is warned, 0 to
+    /// 300 s; 0: never (ADR-0031). After a revocation, the session is cut
+    /// that long after the notice of the core, at most 25 s.
+    #[serde(default = "default_end_warning")]
+    pub end_warning_secs: u64,
 }
 
 impl Default for AgentSessionsConfig {
@@ -194,6 +410,7 @@ impl Default for AgentSessionsConfig {
             max_sessions_per_user: DEFAULT_MAX_SESSIONS_PER_USER,
             max_sessions_per_target: DEFAULT_MAX_SESSIONS_PER_TARGET,
             idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
+            end_warning_secs: DEFAULT_END_WARNING_SECS,
         }
     }
 }
@@ -210,6 +427,8 @@ pub struct SessionBounds {
     pub max_sessions_per_target: u32,
     /// Idle delay; `None`: never (development only).
     pub idle_timeout_secs: Option<u64>,
+    /// Warning before the end of a session; 0: never.
+    pub end_warning_secs: u64,
 }
 
 /// Transport of the tunnel to the core (ADR-0008). TCP is a performance
@@ -379,6 +598,7 @@ impl AgentConfig {
             max_sessions_per_target: sessions.max_sessions_per_target,
             idle_timeout_secs: (sessions.idle_timeout_secs != 0)
                 .then_some(sessions.idle_timeout_secs),
+            end_warning_secs: sessions.end_warning_secs,
         }
     }
 
@@ -498,6 +718,11 @@ fn sessions_consistency(sessions: &AgentSessionsConfig, out: &mut Vec<Violation>
             "max_sessions_per_target",
             Some(u64::from(sessions.max_sessions_per_target)),
             1..=256,
+        ),
+        (
+            "end_warning_secs",
+            Some(sessions.end_warning_secs),
+            0..=MAX_END_WARNING_SECS,
         ),
     ];
     for (field, value, range) in bounds {
@@ -657,7 +882,18 @@ pub(crate) fn consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
     ssh_consistency(agent, out);
     sessions_consistency(&agent.sessions, out);
     agent.rdp.iter().for_each(|rdp| rdp_consistency(rdp, out));
-    for (i, endpoint) in agent.infrastructure.iter().enumerate() {
+    agent.web.iter().for_each(|web| web_consistency(web, out));
+    (agent.rdp_native.iter()).for_each(|native| rdp_native_consistency(agent, native, out));
+    agent.vnc.iter().for_each(|vnc| vnc_consistency(vnc, out));
+    (agent.vnc_native.iter()).for_each(|native| vnc_native_consistency(agent, native, out));
+    (agent.rd_gateway.iter()).for_each(|gateway| rd_gateway_consistency(agent, gateway, out));
+    infrastructure_consistency(&agent.infrastructure, out);
+}
+
+/// Every `[[agent.infrastructure]]` names at least one well-formed address
+/// (`CFG-V010`).
+fn infrastructure_consistency(infrastructure: &[InfrastructureEndpoint], out: &mut Vec<Violation>) {
+    for (i, endpoint) in infrastructure.iter().enumerate() {
         if endpoint.addresses.is_empty() {
             out.push(Violation::new(
                 Code::AgentInfrastructure,
@@ -672,6 +908,16 @@ pub(crate) fn consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
                 ));
             }
         }
+    }
+}
+
+/// Rules of `[agent.web]` (`CFG-V008` for a relative path).
+fn web_consistency(web: &AgentWebConfig, out: &mut Vec<Violation>) {
+    if let Some(bundle) = &web.ca_bundle {
+        path_rule(out, "agent.web.ca_bundle", bundle);
+    }
+    if let Some(dir) = &web.accounts_dir {
+        path_rule(out, "agent.web.accounts_dir", dir);
     }
 }
 
@@ -749,8 +995,261 @@ fn rdp_consistency(rdp: &AgentRdpConfig, out: &mut Vec<Violation>) {
     }
 }
 
+/// Rules of `[agent.rdp_native]` (`CFG-V024`).
+fn rdp_native_consistency(
+    agent: &AgentConfig,
+    native: &AgentRdpNativeConfig,
+    out: &mut Vec<Violation>,
+) {
+    if agent.rdp.is_none() {
+        out.push(Violation::new(
+            Code::AgentRdpNative,
+            "agent.rdp_native exige [agent.rdp] : la session vers la cible est ouverte par le \
+             driver RDP de l'agent.",
+        ));
+    }
+    native_listener_rules(
+        "rdp_native",
+        (&native.listen, &native.names),
+        [
+            (
+                "max_unauthenticated",
+                u64::from(native.max_unauthenticated),
+                1..=256,
+            ),
+            (
+                "max_unauthenticated_per_source",
+                u64::from(native.max_unauthenticated_per_source),
+                1..=256,
+            ),
+            ("login_grace_secs", native.login_grace_secs, 5..=120),
+        ],
+        Code::AgentRdpNative,
+        out,
+    );
+}
+
+/// The rules shared by the native listeners (`listen`, `names` and the
+/// bounds of `section`), each violation under `code`.
+fn native_listener_rules(
+    section: &str,
+    (listen, names): (&[String], &[String]),
+    bounds: [(&str, u64, std::ops::RangeInclusive<u64>); 3],
+    code: Code,
+    out: &mut Vec<Violation>,
+) {
+    let mut refuse = |message: String| out.push(Violation::new(code, message));
+    if listen.is_empty() {
+        refuse(format!(
+            "agent.{section}.listen est vide : au moins une adresse ip:port est requise."
+        ));
+    }
+    for (i, address) in listen.iter().enumerate() {
+        if address.parse::<std::net::SocketAddr>().is_err() || address.ends_with(":0") {
+            refuse(format!(
+                "agent.{section}.listen[{i}] = « {address} » : attendu ipv4:port ou [ipv6]:port \
+                 (une adresse explicite de la zone d'administration, pas un nom)."
+            ));
+        }
+    }
+    if names.is_empty() {
+        refuse(format!(
+            "agent.{section}.names est vide : au moins un nom DNS du certificat de l'écoute est \
+             requis."
+        ));
+    }
+    for (i, name) in names.iter().enumerate() {
+        if parse_host_port(&format!("{name}:1")).is_none()
+            || name.parse::<std::net::IpAddr>().is_ok()
+        {
+            refuse(format!(
+                "agent.{section}.names[{i}] = « {name} » : nom DNS attendu."
+            ));
+        }
+    }
+    for (field, value, range) in bounds {
+        if !range.contains(&value) {
+            refuse(format!(
+                "agent.{section}.{field} = {value} : attendu de {} à {}.",
+                range.start(),
+                range.end()
+            ));
+        }
+    }
+}
+
+/// Rules of `[agent.vnc]` (`CFG-V025`, `CFG-V008` for a relative path).
+fn vnc_consistency(vnc: &AgentVncConfig, out: &mut Vec<Violation>) {
+    if let Some(dir) = &vnc.accounts_dir {
+        path_rule(out, "agent.vnc.accounts_dir", dir);
+    }
+    if let Some(bundle) = &vnc.pki_ca_bundle {
+        path_rule(out, "agent.vnc.pki_ca_bundle", bundle);
+    }
+    if !(2..=60).contains(&vnc.connect_timeout_secs) {
+        out.push(Violation::new(
+            Code::AgentVnc,
+            format!(
+                "agent.vnc.connect_timeout_secs = {} : attendu de 2 à 60.",
+                vnc.connect_timeout_secs
+            ),
+        ));
+    }
+}
+
+/// Rules of `[agent.vnc_native]` (`CFG-V026`): those of every native
+/// listener, `[agent.vnc]` required, no address shared with the native
+/// RDP listener.
+fn vnc_native_consistency(
+    agent: &AgentConfig,
+    native: &AgentVncNativeConfig,
+    out: &mut Vec<Violation>,
+) {
+    if agent.vnc.is_none() {
+        out.push(Violation::new(
+            Code::AgentVncNative,
+            "agent.vnc_native exige [agent.vnc] : la session vers la cible est ouverte par le \
+             driver VNC de l'agent.",
+        ));
+    }
+    native_listener_rules(
+        "vnc_native",
+        (&native.listen, &native.names),
+        [
+            (
+                "max_unauthenticated",
+                u64::from(native.max_unauthenticated),
+                1..=256,
+            ),
+            (
+                "max_unauthenticated_per_source",
+                u64::from(native.max_unauthenticated_per_source),
+                1..=256,
+            ),
+            ("login_grace_secs", native.login_grace_secs, 5..=120),
+        ],
+        Code::AgentVncNative,
+        out,
+    );
+    let rdp: Vec<std::net::SocketAddr> = agent
+        .rdp_native
+        .iter()
+        .flat_map(|n| n.listen.iter())
+        .filter_map(|a| a.parse().ok())
+        .collect();
+    for (i, address) in native.listen.iter().enumerate() {
+        if address
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|a| rdp.contains(&a))
+        {
+            out.push(Violation::new(
+                Code::AgentVncNative,
+                format!(
+                    "agent.vnc_native.listen[{i}] = « {address} » : déjà l'adresse de \
+                     agent.rdp_native.listen."
+                ),
+            ));
+        }
+    }
+}
+
+/// Rules of `[agent.rd_gateway]` (`CFG-V027`): those of every native
+/// listener, `[agent.rdp]` required (the inner connection goes to the
+/// native RDP server, whose session is the driver's), a transport at
+/// least, no address shared with another native listener.
+fn rd_gateway_consistency(
+    agent: &AgentConfig,
+    gateway: &AgentRdGatewayConfig,
+    out: &mut Vec<Violation>,
+) {
+    if agent.rdp.is_none() {
+        out.push(Violation::new(
+            Code::AgentRdGateway,
+            "agent.rd_gateway exige [agent.rdp] : la session vers la cible est ouverte par le \
+             driver RDP de l'agent.",
+        ));
+    }
+    native_listener_rules(
+        "rd_gateway",
+        (&gateway.listen, &gateway.names),
+        [
+            (
+                "max_unauthenticated",
+                u64::from(gateway.max_unauthenticated),
+                1..=256,
+            ),
+            (
+                "max_unauthenticated_per_source",
+                u64::from(gateway.max_unauthenticated_per_source),
+                1..=256,
+            ),
+            ("login_grace_secs", gateway.login_grace_secs, 5..=120),
+        ],
+        Code::AgentRdGateway,
+        out,
+    );
+    if !(1..=256).contains(&gateway.max_parked) {
+        out.push(Violation::new(
+            Code::AgentRdGateway,
+            format!(
+                "agent.rd_gateway.max_parked = {} : attendu de 1 à 256.",
+                gateway.max_parked
+            ),
+        ));
+    }
+    let others: Vec<std::net::SocketAddr> = (agent.rdp_native.iter().flat_map(|n| n.listen.iter()))
+        .chain(agent.vnc_native.iter().flat_map(|n| n.listen.iter()))
+        .filter_map(|a| a.parse().ok())
+        .collect();
+    for (i, address) in gateway.listen.iter().enumerate() {
+        if address
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|a| others.contains(&a))
+        {
+            out.push(Violation::new(
+                Code::AgentRdGateway,
+                format!(
+                    "agent.rd_gateway.listen[{i}] = « {address} » : déjà l'adresse d'une autre \
+                     écoute native (agent.rdp_native ou agent.vnc_native)."
+                ),
+            ));
+        }
+    }
+}
+
+/// Weakenings of the agent tolerated in production, logged at every start:
+/// the direct door of the native RDP server (`CFG-P031`) and TLS 1.2 on its
+/// listener (`CFG-P030`), accepted deviations of 2026-12-07 (ADR-0009,
+/// ADR-0028).
+pub(crate) fn tolerated(agent: &AgentConfig, out: &mut Vec<Violation>) {
+    if let Some(native) = &agent.rdp_native {
+        out.push(Violation::new(
+            Code::RdpNativeDirect,
+            "agent.rdp_native : porte directe compte#cible ouverte ; NTLM côté client (MD4, \
+             HMAC-MD5, RC4) prouve la connaissance du grant à usage unique, écart accepté \
+             (ADR-0009, ADR-0028) ; chaque authentification est journalisée (rdp.native_ntlm).",
+        ));
+        if native.tls12_clients {
+            out.push(Violation::new(
+                Code::NativeTls12,
+                "agent.rdp_native.tls12_clients = true : TLS 1.2 admis sur l'écoute RDP native \
+                 (ECDHE, AES-256-GCM, extended master secret), écart accepté (ADR-0009) ; chaque \
+                 connexion en TLS 1.2 est journalisée.",
+            ));
+        }
+    }
+    if agent.rd_gateway.as_ref().is_some_and(|g| g.tls12_clients) {
+        out.push(Violation::new(
+            Code::NativeTls12,
+            "agent.rd_gateway.tls12_clients = true : TLS 1.2 admis sur l'écoute de la RD Gateway \
+             et sur la connexion intérieure (ECDHE, AES-256-GCM, extended master secret), écart \
+             accepté (ADR-0009) ; chaque connexion en TLS 1.2 est journalisée.",
+        ));
+    }
+}
+
 /// Production refusals of the agent section that do not need the file
-/// system (`CFG-P007`, `CFG-P017`, `CFG-P028`).
+/// system (`CFG-P007`, `CFG-P017`, `CFG-P028`, `CFG-P029`).
 pub(crate) fn weakenings(agent: &AgentConfig, out: &mut Vec<Violation>) {
     if agent.tls_core_ca.is_none() {
         out.push(Violation::new(
@@ -767,6 +1266,31 @@ pub(crate) fn weakenings(agent: &AgentConfig, out: &mut Vec<Violation>) {
         ));
     }
     if agent
+        .vnc
+        .as_ref()
+        .is_some_and(|v| v.secret_storage == SecretStorage::Plain)
+    {
+        out.push(Violation::new(
+            Code::RdpSecretsInClear,
+            "agent.vnc.secret_storage = \"plain\" : les mots de passe des comptes de ressource \
+             sont en clair sur le disque de l'agent ; en production, ils sont chiffrés (DPAPI \
+             sous Windows, credential systemd lié au TPM sous Linux).",
+        ));
+    }
+    if agent
+        .web
+        .as_ref()
+        .is_some_and(|w| w.secret_storage == SecretStorage::Plain)
+    {
+        out.push(Violation::new(
+            Code::RdpSecretsInClear,
+            "agent.web.secret_storage = \"plain\" : les secrets des comptes de ressource \
+             sont en clair sur le disque de l'agent ; en production, ils sont chiffrés (DPAPI \
+             sous Windows, credential systemd lié au TPM sous Linux).",
+        ));
+    }
+    unspecified_listen(agent, out);
+    if agent
         .rdp
         .as_ref()
         .is_some_and(|r| r.secret_storage == SecretStorage::Plain)
@@ -777,6 +1301,33 @@ pub(crate) fn weakenings(agent: &AgentConfig, out: &mut Vec<Violation>) {
              sont en clair sur le disque de l'agent ; en production, ils sont chiffrés (DPAPI \
              sous Windows, credential systemd lié au TPM sous Linux).",
         ));
+    }
+}
+
+/// A native listener on an unspecified address (`CFG-P029`): RDP, VNC and
+/// the RD Gateway.
+fn unspecified_listen(agent: &AgentConfig, out: &mut Vec<Violation>) {
+    let listeners = [
+        ("rdp_native", agent.rdp_native.as_ref().map(|n| &n.listen)),
+        ("vnc_native", agent.vnc_native.as_ref().map(|n| &n.listen)),
+        ("rd_gateway", agent.rd_gateway.as_ref().map(|n| &n.listen)),
+    ];
+    for (section, listen) in listeners {
+        for (i, address) in listen.into_iter().flatten().enumerate() {
+            if address
+                .parse::<std::net::SocketAddr>()
+                .is_ok_and(|a| a.ip().is_unspecified())
+            {
+                out.push(Violation::new(
+                    Code::NativeListenUnspecified,
+                    format!(
+                        "agent.{section}.listen[{i}] = « {address} » : une adresse non spécifiée \
+                         expose aussi l'écoute côté cibles ; nommez l'adresse de l'interface \
+                         tournée vers les postes d'administration."
+                    ),
+                ));
+            }
+        }
     }
 }
 

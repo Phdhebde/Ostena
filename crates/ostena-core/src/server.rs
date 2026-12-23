@@ -25,6 +25,7 @@ use ostena_common::config::{CoreConfig, KeySource, Output};
 use ostena_common::secret::SecretBytes;
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::{IssuingAuthority, Validity};
+use ostena_crypto::recording::MasterKey;
 use ostena_crypto::tls::{self, ClientAuth, Identity, TrustAnchor, WebGroups};
 use ostena_grant::Issuer;
 use ostena_tunnel::control::{AgentMessage, CoreMessage, PROTOCOL_VERSION};
@@ -40,14 +41,15 @@ use crate::authn::PgAuthenticator;
 use crate::cache::AgentCache;
 use crate::credential::TotpKey;
 use crate::error::CoreError;
-use crate::forwarding::Forwarder;
+use crate::forwarding::{Forwarder, Pseudonyms};
 use crate::grant_keys::GrantAuthority;
 use crate::identity::Directories;
+use crate::name_mac::NameMac;
 use crate::policy::Policies;
 use crate::ssh_ca::SshAuthorities;
 use crate::store::{CHANNEL, Notice, PgStore, agent_event, truncate};
 use crate::timestamping::Timestamper;
-use crate::transcripts::{self, Transcripts};
+use crate::transcripts::{self, RecordingKeys, Transcripts};
 use crate::web::gateway::Relays;
 use crate::web::pg::{Agents, PgWebBackend, WebAccess};
 use crate::web::{WebListener, WebSettings};
@@ -99,11 +101,34 @@ pub struct Keys {
     /// The transcript directory and the command key, with `[core.ssh]`
     /// (ADR-0016): no SSH without them.
     pub transcripts: Option<Arc<Transcripts>>,
+    /// The keyed hash of unknown login names, under the same key as the
+    /// commands, with `[core.ssh]` (ADR-0016, amendment of 2026-12-07).
+    pub name_mac: Option<Arc<NameMac>>,
     /// The LDAPS identity sources of `[core.identity]` (ADR-0021).
     pub directories: Option<Arc<Directories>>,
     /// The key that signs the SAML requests, if
     /// `core.identity.saml_signing_key` is set (ADR-0021).
     pub saml: Option<Arc<SigningKey>>,
+    /// The listener authority of the native RDP listeners, with the
+    /// validity of their certificates in days, if `[core.rdp_native]` is
+    /// set (ADR-0028).
+    pub listener: Option<(Arc<ostena_crypto::pki::ListenerAuthority>, u32)>,
+    /// The signed `.rdp` files of the portal, if `[core.rdp_files]` is set
+    /// (ADR-0028).
+    pub rdp_files: Option<Arc<crate::rdp_file::RdpFiles>>,
+}
+
+/// Writes `core.started`, with the version and the tunnel address.
+async fn write_started(store: &PgStore, tunnel_addr: SocketAddr) -> Result<(), CoreError> {
+    write_granting(
+        store,
+        vec![
+            core_event(EventKind::CoreStarted)
+                .text(field::VERSION, env!("CARGO_PKG_VERSION"))
+                .text(field::PEER_ADDR, tunnel_addr.to_string()),
+        ],
+    )
+    .await
 }
 
 impl std::fmt::Debug for Keys {
@@ -118,28 +143,184 @@ fn read(path: &Path) -> Result<Vec<u8>, CoreError> {
     std::fs::read(path).map_err(|e| CoreError::Keys(format!("{} : {e}", path.display())))
 }
 
+/// The listener authority of `[core.rdp_native]` (ADR-0028), its public
+/// key (for the distinct-keys rule) and the validity of its certificates.
+fn load_listener(
+    rdp: &ostena_common::config::core::CoreRdpNativeConfig,
+    credentials: Option<&Path>,
+) -> Result<
+    (
+        ostena_crypto::pki::ListenerAuthority,
+        ostena_crypto::p256::VerifyingKey,
+        u32,
+    ),
+    CoreError,
+> {
+    let keys = |what: &str, e: &dyn std::fmt::Display| CoreError::Keys(format!("{what} : {e}"));
+    let field = "core.rdp_native.listener_private_key";
+    let pkcs8 = ostena_crypto::pki::pkcs8_from_pem(&read_key(
+        field,
+        &rdp.listener_private_key,
+        credentials,
+    )?)
+    .map_err(|e| keys(field, &e))?;
+    let certificate = TrustAnchor::from_pem(&read(&rdp.listener_certificate)?)
+        .map_err(|e| keys("core.rdp_native.listener_certificate", &e))?
+        .certificate()
+        .clone();
+    let public = SigningKey::from_pkcs8(&pkcs8)
+        .map_err(|e| keys(field, &e))?
+        .verifying_key();
+    let authority = ostena_crypto::pki::ListenerAuthority::from_certificate(&pkcs8, certificate)
+        .map_err(|e| {
+            keys(
+                "core.rdp_native.listener_certificate / listener_private_key",
+                &format!("{e} (la clé n'est pas celle du certificat ?)"),
+            )
+        })?;
+    Ok((authority, public, rdp.listener_certificate_days))
+}
+
+/// The `.rdp` files of `[core.rdp_files]` (ADR-0028): the publisher, when
+/// they are signed, must be of the algorithm chosen and valid now.
+fn load_rdp_files(
+    files: &ostena_common::config::CoreRdpFilesConfig,
+    credentials: Option<&Path>,
+) -> Result<crate::rdp_file::RdpFiles, CoreError> {
+    use ostena_common::config::{RdpFileModeSetting, RdpFileSignatureSetting};
+    use ostena_crypto::rdp_file::{Algorithm, Publisher};
+    let publisher = match (
+        files.sign,
+        &files.publisher_certificate,
+        &files.publisher_private_key,
+    ) {
+        (true, Some(certificate), Some(key)) => {
+            let field = "core.rdp_files.publisher_private_key";
+            let key = read_key(field, key, credentials)?;
+            let algorithm = match files.signature {
+                RdpFileSignatureSetting::Ecdsa => Algorithm::EcdsaP256,
+                RdpFileSignatureSetting::Rsa => Algorithm::Rsa,
+            };
+            let publisher = Publisher::from_pem(&read(certificate)?, &key, algorithm)
+                .map_err(|e| CoreError::Keys(format!("core.rdp_files : {e}")))?;
+            if publisher.not_after() <= ostena_grant::unix_now() {
+                return Err(CoreError::Keys(
+                    "core.rdp_files.publisher_certificate : certificat expiré".into(),
+                ));
+            }
+            Some(publisher)
+        }
+        (true, _, _) => {
+            return Err(CoreError::Keys(
+                "core.rdp_files : éditeur requis pour signer".into(),
+            ));
+        }
+        (false, _, _) => None,
+    };
+    Ok(crate::rdp_file::RdpFiles {
+        publisher,
+        ttl_secs: files.ttl_secs,
+        direct_port: files.direct_port,
+        gateway_port: (files.mode == RdpFileModeSetting::Gateway).then_some(files.gateway_port),
+    })
+}
+
 /// Reads a private key: a plain file (`CFG-P012`), or a systemd credential
 /// from `credentials` (`$CREDENTIALS_DIRECTORY`).
+/// The transcripts and the keyed hash of the unknown login names, both
+/// under the command key, if `[core.ssh]` is set.
+type CommandKey = (Option<Arc<Transcripts>>, Option<Arc<NameMac>>);
+
 /// The transcript directory and the command key of `[core.ssh]`
-/// (ADR-0016): no SSH without them.
+/// (ADR-0016): no SSH without them. The same key hashes the unknown login
+/// names, under its own domain (amendment of 2026-12-07).
 fn load_transcripts(
     config: &CoreConfig,
     credentials: Option<&Path>,
-) -> Result<Option<Arc<Transcripts>>, CoreError> {
+) -> Result<CommandKey, CoreError> {
     let Some(ssh) = &config.ssh else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let field = "core.ssh.command_mac_key";
-    let mac = HmacKey::new(&read_key(field, &ssh.command_mac_key, credentials)?).map_err(|e| {
-        CoreError::Keys(format!(
-            "{field} : {e} (32 octets aléatoires attendus : ostena ca key new-mac)"
-        ))
-    })?;
-    Ok(Some(Arc::new(Transcripts::open(
-        &ssh.transcripts_dir,
-        mac,
-        config.audit.worm,
-    )?)))
+    let bytes = read_key(field, &ssh.command_mac_key, credentials)?;
+    let mac = |bytes| {
+        HmacKey::new(bytes).map_err(|e| {
+            CoreError::Keys(format!(
+                "{field} : {e} (32 octets aléatoires attendus : ostena ca key new-mac)"
+            ))
+        })
+    };
+    let names = Arc::new(NameMac::new(mac(&bytes)?));
+    let mut transcripts = Transcripts::open(&ssh.transcripts_dir, mac(&bytes)?, config.audit.worm)?;
+    if let Some(keys) = load_recording_keys(config, ssh, &bytes, credentials)? {
+        transcripts = transcripts.with_recording_keys(keys);
+    }
+    Ok((Some(Arc::new(transcripts)), Some(names)))
+}
+
+/// Whether two secrets are the same bytes (constant time).
+fn same_secret(a: &SecretBytes, b: &SecretBytes) -> bool {
+    // SECRET-EXPOSURE: compared in constant time, never copied.
+    #[expect(clippy::disallowed_methods)]
+    let same = ostena_crypto::constant_time_eq(a.expose_secret(), b.expose_secret());
+    same
+}
+
+/// The master keys of the recordings (ADR-0035): `recording_key`, and
+/// the former ones for reading. Each is 32 random bytes, distinct from the
+/// command key, from the TOTP key and from one another. `None` without
+/// `recording_key`: recordings in clear, refused in production
+/// (`CFG-P035`).
+fn load_recording_keys(
+    config: &CoreConfig,
+    ssh: &ostena_common::config::CoreSshConfig,
+    command_key: &SecretBytes,
+    credentials: Option<&Path>,
+) -> Result<Option<RecordingKeys>, CoreError> {
+    let Some(source) = &ssh.recording_key else {
+        return Ok(None);
+    };
+    let totp = match &config.login {
+        Some(login) => Some(read_key(
+            "core.login.totp_key",
+            &login.totp_key,
+            credentials,
+        )?),
+        None => None,
+    };
+    let mut loaded: Vec<(&'static str, SecretBytes)> = Vec::new();
+    let mut load = |field: &'static str, source: &KeySource| {
+        let bytes = read_key(field, source, credentials)?;
+        let fixed = [
+            Some(("core.ssh.command_mac_key", command_key)),
+            totp.as_ref().map(|t| ("core.login.totp_key", t)),
+        ];
+        let reused = fixed
+            .into_iter()
+            .flatten()
+            .chain(loaded.iter().map(|(f, b)| (*f, b)))
+            .find(|(_, other)| same_secret(other, &bytes))
+            .map(|(other, _)| other);
+        if let Some(other) = reused {
+            return Err(CoreError::Keys(format!(
+                "{field} : même clé que {other} (une clé, un usage)"
+            )));
+        }
+        let key = MasterKey::new(&bytes).map_err(|e| {
+            CoreError::Keys(format!(
+                "{field} : {e} (32 octets aléatoires attendus : ostena ca key new-mac)"
+            ))
+        })?;
+        loaded.push((field, bytes));
+        Ok::<_, CoreError>(key)
+    };
+    let current = load("core.ssh.recording_key", source)?;
+    let previous = ssh
+        .recording_previous_keys
+        .iter()
+        .map(|source| load("core.ssh.recording_previous_keys", source))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(RecordingKeys::new(current, previous)))
 }
 
 pub(crate) fn read_key(
@@ -170,6 +351,10 @@ impl Keys {
     /// # Errors
     ///
     /// [`CoreError::Keys`] naming the file at fault.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one key after the other, then the rule of distinct keys over all"
+    )]
     pub fn load(config: &CoreConfig, credentials: Option<&Path>) -> Result<Self, CoreError> {
         let keys = |what: &str, e: &dyn std::fmt::Display| CoreError::Keys(format!("{what} : {e}"));
         let root = TrustAnchor::from_pem(&read(&config.tls_root_ca)?)
@@ -195,16 +380,11 @@ impl Keys {
                     &format!("{e} (la clé n'est pas celle du certificat ?)"),
                 )
             })?;
-        let audit = ostena_crypto::pki::signing_key_from_pem(&read_key(
-            "core.audit.signing_key",
-            &config.audit.signing_key,
-            credentials,
-        )?)
-        .map_err(|e| keys("core.audit.signing_key", &e))?;
         let signing = |field: &str, source: &KeySource| -> Result<SigningKey, CoreError> {
             ostena_crypto::pki::signing_key_from_pem(&read_key(field, source, credentials)?)
                 .map_err(|e| keys(field, &e))
         };
+        let audit = signing("core.audit.signing_key", &config.audit.signing_key)?;
         let grant = signing("core.grant_signing_key", &config.grant_signing_key)?;
         let ssh = match &config.ssh {
             Some(ssh) => Some(SshAuthorities::new(
@@ -220,7 +400,12 @@ impl Keys {
             .and_then(|i| i.saml_signing_key.as_ref())
             .map(|source| signing("core.identity.saml_signing_key", source))
             .transpose()?;
-        let transcripts = load_transcripts(config, credentials)?;
+        let (transcripts, name_mac) = load_transcripts(config, credentials)?;
+        let listener = config
+            .rdp_native
+            .as_ref()
+            .map(|rdp| load_listener(rdp, credentials))
+            .transpose()?;
         // One key, one use, whatever the files (CFG-V016 compares sources).
         let issuing_public = SigningKey::from_pkcs8(&issuing_key)
             .map_err(|e| keys("core.issuing_private_key", &e))?
@@ -240,6 +425,21 @@ impl Keys {
         }
         if let Some(saml) = &saml {
             publics.push(("core.identity.saml_signing_key", saml.verifying_key()));
+        }
+        if let Some((_, public, _)) = &listener {
+            publics.push(("core.rdp_native.listener_private_key", *public));
+        }
+        let rdp_files = config
+            .rdp_files
+            .as_ref()
+            .map(|files| load_rdp_files(files, credentials))
+            .transpose()?;
+        if let Some(public) = rdp_files
+            .as_ref()
+            .and_then(|f| f.publisher.as_ref())
+            .and_then(ostena_crypto::rdp_file::Publisher::p256_public_key)
+        {
+            publics.push(("core.rdp_files.publisher_private_key", public));
         }
         distinct_keys(&publics)?;
         let totp = match &config.login {
@@ -270,8 +470,11 @@ impl Keys {
             ssh: ssh.map(Arc::new),
             totp,
             transcripts,
+            name_mac,
             directories,
             saml: saml.map(Arc::new),
+            listener: listener.map(|(authority, _, days)| (Arc::new(authority), days)),
+            rdp_files: rdp_files.map(Arc::new),
         })
     }
 }
@@ -335,6 +538,26 @@ pub fn load_totp_key(
         .ok_or_else(|| CoreError::Keys("section [core.login] absente".into()))?;
     let bytes = read_key("core.login.totp_key", &login.totp_key, credentials)?;
     TotpKey::from_bytes(&bytes, &[])
+}
+
+/// The keyed hash of the reasons alone, for `ostena core user erase`, under
+/// the key of the command hashes; `None` without `[core.ssh]`.
+///
+/// # Errors
+///
+/// [`CoreError::Keys`].
+pub fn load_reason_mac(
+    config: &CoreConfig,
+    credentials: Option<&Path>,
+) -> Result<Option<NameMac>, CoreError> {
+    let Some(ssh) = &config.ssh else {
+        return Ok(None);
+    };
+    let field = "core.ssh.command_mac_key";
+    let bytes = read_key(field, &ssh.command_mac_key, credentials)?;
+    HmacKey::new(&bytes)
+        .map(|key| Some(NameMac::new(key)))
+        .map_err(|e| CoreError::Keys(format!("{field} : {e}")))
 }
 
 /// `$CREDENTIALS_DIRECTORY`, set by systemd for the credentials of the unit.
@@ -441,6 +664,17 @@ impl Agents for Directory {
             .into_iter()
             .find_map(|(fp, tunnel)| (self.cache.active(&fp)?.agent == agent).then_some(tunnel))
     }
+
+    fn group_tunnels(&self, group: Uuid) -> Vec<(Uuid, Arc<CoreTunnel>)> {
+        self.tunnels
+            .live()
+            .into_iter()
+            .filter_map(|(fp, tunnel)| {
+                let entry = self.cache.active(&fp)?;
+                (entry.group == group).then_some((entry.agent, tunnel))
+            })
+            .collect()
+    }
 }
 
 struct Shared {
@@ -456,6 +690,11 @@ struct Shared {
     recorder: Arc<Recorder>,
     grants: Arc<GrantAuthority>,
     ssh: Option<Arc<SshAuthorities>>,
+    /// The listener authority of the native RDP listeners and the validity
+    /// of their certificates, days (ADR-0028).
+    listener: Option<(Arc<ostena_crypto::pki::ListenerAuthority>, u32)>,
+    /// The signed `.rdp` files (ADR-0028).
+    rdp_files: Option<Arc<crate::rdp_file::RdpFiles>>,
     transcripts: Option<Arc<Transcripts>>,
     /// The decision point of the accesses (ADR-0022).
     policies: Arc<Policies>,
@@ -465,6 +704,17 @@ struct Shared {
     grant_requests: rate::Limiter,
     host_keys: rate::Limiter,
     stream_refusals: rate::Limiter,
+    /// The public side of the web applications, with `core.web.apps_domain`
+    /// (ADR-0030).
+    apps: Option<access::AppsSite>,
+    /// The SSH banner of the agents: the information notice.
+    banner: String,
+}
+
+/// The public side of the web applications of `config`: the domain and
+/// the port of the portal origin.
+fn apps_site(config: &CoreConfig) -> Option<access::AppsSite> {
+    access::AppsSite::of(config.web.as_ref()?)
 }
 
 /// What the start of the core writes to the audit chain besides
@@ -476,12 +726,16 @@ pub struct StartInfo {
     pub waivers: Vec<(String, String)>,
     /// `[[audit.outputs]]`: the syslog collectors of the audit export.
     pub audit_outputs: Vec<Output>,
+    /// The information notice of `[core.notice]`, its files read
+    /// (the template by default): login page of the portal and banner of
+    /// the native SSH access.
+    pub notice: ostena_common::config::Notice,
 }
 
 /// What leaves the core besides the chain itself: the time-stamps of the
 /// heads and the SIEM export (ADR-0012).
 struct Exports {
-    timestamper: Option<Timestamper>,
+    timestamper: Option<Arc<Timestamper>>,
     forwarders: Vec<Forwarder>,
 }
 
@@ -489,11 +743,21 @@ impl Exports {
     /// Reads the anchors, bundles and keys of both.
     fn load(config: &CoreConfig, info: &StartInfo) -> Result<Self, CoreError> {
         Ok(Self {
-            timestamper: Timestamper::of(&config.audit)?,
-            forwarders: Forwarder::load_all(
-                &info.audit_outputs,
-                credentials_directory().as_deref(),
-            )?,
+            timestamper: Timestamper::of(&config.audit)?.map(Arc::new),
+            forwarders: {
+                let credentials = credentials_directory();
+                let forwarders = Forwarder::load_all(&info.audit_outputs, credentials.as_deref())?;
+                match &config.audit.siem_pseudonym_key {
+                    Some(key) => {
+                        let pseudonyms = Arc::new(Pseudonyms::load(key, credentials.as_deref())?);
+                        forwarders
+                            .into_iter()
+                            .map(|f| f.with_pseudonyms(pseudonyms.clone()))
+                            .collect()
+                    }
+                    None => forwarders,
+                }
+            },
         })
     }
 
@@ -587,6 +851,37 @@ fn identity_of(
     )))
 }
 
+/// The purge past the retention periods (ADR-0033).
+fn retention(shared: &Shared, config: &CoreConfig) -> JoinHandle<()> {
+    Arc::new(crate::retention::Retention::new(
+        shared.store.pool().clone(),
+        shared.recorder.clone(),
+        shared.transcripts.clone(),
+        config.retention(),
+        crate::erasure::directories(config),
+        Arc::new(SystemClock),
+    ))
+    .spawn()
+}
+
+/// The epochs of the audit chain (ADR-0034).
+fn epoch_keeper(
+    shared: &Shared,
+    signer: &Arc<HeadSigner>,
+    stamping: Option<Arc<Timestamper>>,
+    config: &CoreConfig,
+) -> JoinHandle<()> {
+    crate::epochs::Keeper::new(
+        shared.store.pool().clone(),
+        signer.clone(),
+        stamping,
+        shared.recorder.clone(),
+        (config.audit.epoch_days, config.retention().audit_days),
+        Arc::new(SystemClock),
+    )
+    .spawn()
+}
+
 /// The background tasks of a started core.
 fn background(
     listener: &Arc<CoreListener>,
@@ -602,6 +897,8 @@ fn background(
         tokio::spawn(reload_periodically(shared.clone())),
         tokio::spawn(signer.clone().run()),
         tokio::spawn(renew_host_certificates(shared.clone())),
+        tokio::spawn(follow_policy_changes(shared.clone())),
+        tokio::spawn(repeat_deadlines(shared.clone())),
     ];
     // The synchronisation of the identity sources (ADR-0021).
     if let Some(identity) = identity {
@@ -619,12 +916,15 @@ async fn start_login(
     shared: &Arc<Shared>,
     recorder: &Arc<Recorder>,
     identity: Option<Arc<crate::identity::Identity>>,
+    notice: &ostena_common::config::Notice,
 ) -> Result<(Option<LoginListener>, Option<WebListener>), CoreError> {
     let store = &shared.store;
     let Some(settings) = &config.login else {
         return Ok((None, None));
     };
-    let (Some(ssh), Some(totp)) = (keys.ssh.clone(), keys.totp.clone()) else {
+    let (Some(ssh), Some(totp), Some(name_mac)) =
+        (keys.ssh.clone(), keys.totp.clone(), keys.name_mac.clone())
+    else {
         return Err(CoreError::Startup(
             "[core.login] exige [core.ssh] et core.login.totp_key".into(),
         ));
@@ -632,7 +932,8 @@ async fn start_login(
     let tls = tls::server_config(&keys.server, ClientAuth::None, &[b"http/1.1"])
         .map_err(|e| CoreError::Startup(e.to_string()))?;
     let mut authenticator =
-        PgAuthenticator::new(store.pool().clone(), recorder.clone(), ssh, totp, settings);
+        PgAuthenticator::new(store.pool().clone(), recorder.clone(), ssh, totp, settings)
+            .with_name_mac(name_mac);
     if let Some(identity) = identity {
         authenticator = authenticator.with_identity(identity);
     }
@@ -688,9 +989,16 @@ async fn start_login(
     let listener = WebListener::bind(
         web.listen,
         tls,
-        WebSettings::from_config(web),
+        WebSettings::from_config(web).with_notice(notice),
         Arc::new(
             PgWebBackend::new(authenticator)
+                .with_approvals(crate::approval::Approvals::new(
+                    store.pool().clone(),
+                    recorder.clone(),
+                    shared.policies.clone(),
+                    shared.transcripts.clone(),
+                    config.approval.request_ttl_secs,
+                ))
                 .with_access(web_access(shared))
                 .with_transcripts(shared.transcripts.clone())
                 .with_oidc(oidc)
@@ -739,6 +1047,7 @@ fn web_access(shared: &Shared) -> WebAccess {
             cache: shared.cache.clone(),
         }),
         relays: shared.relays.clone(),
+        rdp_files: shared.rdp_files.clone(),
     }
 }
 
@@ -808,30 +1117,37 @@ impl RunningCore {
             recorder: recorder.clone(),
             grants: Arc::new(grants),
             ssh: keys.ssh.clone(),
+            listener: keys.listener.clone(),
+            rdp_files: keys.rdp_files.clone(),
             transcripts: keys.transcripts.clone(),
             policies,
             resync: tokio::sync::Notify::new(),
             grant_requests: rate::Limiter::new(rate::GRANT_REQUESTS),
             host_keys: rate::Limiter::new(rate::HOST_KEYS),
             stream_refusals: rate::Limiter::new(rate::STREAM_REFUSALS),
+            apps: apps_site(config),
+            banner: info.notice.banner(),
         });
-        write_granting(
-            &shared.store,
-            vec![
-                core_event(EventKind::CoreStarted)
-                    .text(field::VERSION, env!("CARGO_PKG_VERSION"))
-                    .text(field::PEER_ADDR, tunnel_addr.to_string()),
-            ],
+        write_started(&shared.store, tunnel_addr).await?;
+        let identity = identity_of(keys, &shared.store, &recorder);
+        let (login, web) = start_login(
+            config,
+            keys,
+            &shared,
+            &recorder,
+            identity.clone(),
+            &info.notice,
         )
         .await?;
-        let identity = identity_of(keys, &shared.store, &recorder);
-        let (login, web) = start_login(config, keys, &shared, &recorder, identity.clone()).await?;
         // Tokens issued while the core was stopped.
         shared.enrollment.wake().await.map_err(startup)?;
         let notices = listen(shared.store.pool()).await?;
+        let stamping = exports.timestamper.clone();
         let exporting = exports.spawn(shared.store.pool(), &recorder);
         let writer = tokio::spawn(audit::run_writer(shared.store.pool().clone(), recorder));
         let mut tasks = background(&listener, notices, &shared, &signer, identity.as_ref());
+        tasks.push(retention(&shared, config));
+        tasks.push(epoch_keeper(&shared, &signer, stamping, config));
         tasks.extend(exporting);
         tracing::info!(
             event = "core.started",
@@ -1163,7 +1479,14 @@ async fn push_on_connect(tunnel: &CoreTunnel, agent: Uuid, group: Uuid, shared: 
             tracing::warn!(event = "core.push_failed", agent = %agent, code = e.code(), "{e}");
         }
     }
+    // Before the SSH trust: the agent applies the pushes in order, so its
+    // SSH server has the banner once it has an identity.
+    let notice = CoreMessage::Notice {
+        banner: shared.banner.clone(),
+    };
+    send(tunnel, agent, &notice).await;
     push_ssh_trust(tunnel, agent, group, shared).await;
+    send_pending_deadlines(Some((agent, tunnel)), shared).await;
     if !repeat_revocations(tunnel, agent, shared).await {
         // Not lost: the replay retries until it can read them.
         shared.resync.notify_one();
@@ -1245,6 +1568,96 @@ async fn certify_host(
                 .emit(pushes::host_key_refused_event(agent, &refusal));
         }
     }
+}
+
+/// The core refused to certify a listener key (ADR-0028).
+const LISTENER_REFUSED: &str = "RDP-E035";
+
+fn listener_refused(agent: Uuid, code: &str, reason: &str, shared: &Shared) {
+    tracing::warn!(event = "rdp.listener_refused", agent = %agent, code, "{reason}");
+    shared.recorder.emit(
+        agent_event(EventKind::RdpListenerRefused, Outcome::Refused, agent)
+            .text(field::CODE, code)
+            .text(field::REASON, truncate(reason)),
+    );
+}
+
+/// Certifies the listener key of `agent` of `group` for `names`, which
+/// must all be DNS names of the group (`ssh_host_names`, the names its
+/// agents answer to), then sends the certificate and the authority. The
+/// granting `rdp.listener_certified` record is written first.
+async fn certify_listener(
+    tunnel: &CoreTunnel,
+    agent: Uuid,
+    group: Uuid,
+    key: &ostena_crypto::p256::VerifyingKey,
+    names: &[String],
+    shared: &Shared,
+) {
+    let refuse = |reason: String| listener_refused(agent, LISTENER_REFUSED, &reason, shared);
+    let Some((authority, days)) = &shared.listener else {
+        refuse("clé d'écoute RDP reçue, mais [core.rdp_native] n'est pas configuré".into());
+        return;
+    };
+    let known = match pushes::group_host_names(shared.store.pool(), group).await {
+        Ok(known) => known,
+        Err(e) => {
+            tracing::warn!(event = "rdp.listener_refused", agent = %agent, "{e}");
+            return;
+        }
+    };
+    if let Some(name) = names
+        .iter()
+        .find(|n| !known.iter().any(|k| k.eq_ignore_ascii_case(n)))
+    {
+        refuse(format!(
+            "nom {name} hors des noms du groupe {group} (gateway_group.ssh_host_names)"
+        ));
+        return;
+    }
+    let now = unix_now();
+    let validity = Validity {
+        not_before: now.saturating_sub(SKEW),
+        not_after: now + u64::from(*days) * 86_400,
+    };
+    let borrowed: Vec<&str> = names.iter().map(String::as_str).collect();
+    let cert = match authority.issue_listener(key, &borrowed, validity) {
+        Ok(cert) => cert,
+        Err(e) => {
+            refuse(e.to_string());
+            return;
+        }
+    };
+    let event = agent_event(EventKind::RdpListenerCertified, Outcome::Success, agent)
+        .uuid(field::GROUP_ID, group.to_bytes())
+        .bytes(field::P256_PUBLIC, key.to_bytes())
+        .text(field::HOST_NAMES, truncate(&names.join(",")))
+        .bytes(field::FINGERPRINT, tls::fingerprint(&cert))
+        .u64(field::NOT_AFTER, validity.not_after);
+    if let Err(e) = write_granting(&shared.store, vec![event]).await {
+        tracing::warn!(event = "rdp.listener_certified", agent = %agent, "{e}");
+        return;
+    }
+    tracing::info!(
+        event = "rdp.listener_certified",
+        agent = %agent,
+        not_after = validity.not_after,
+        "certificat d'écoute RDP émis"
+    );
+    let chain = format!(
+        "{}{}",
+        ostena_crypto::pki::pem_certificate(&cert),
+        authority.certificate_pem()
+    );
+    send(
+        tunnel,
+        agent,
+        &CoreMessage::RdpListenerCertificate {
+            certificate: chain,
+            not_after: validity.not_after,
+        },
+    )
+    .await;
 }
 
 fn parse_hex32(text: &str) -> Option<[u8; 32]> {
@@ -1363,6 +1776,7 @@ async fn answer_session(
         group,
         request_id,
         grant,
+        shared.apps.as_ref(),
         unix_now(),
     )
     .await;
@@ -1550,6 +1964,25 @@ async fn control(
             {
                 // Ignored: the agent keeps its certificate, if any.
             }
+            AgentMessage::RdpListenerKey { .. }
+                if !within_limit(&shared.host_keys, agent, "rdp_listener_key") => {}
+            AgentMessage::RdpListenerKey {
+                p256_public,
+                proof,
+                names,
+            } => match ostena_tunnel::rdp::verify_listener_key(
+                &p256_public,
+                &proof,
+                &names,
+                &fingerprint,
+            ) {
+                Ok(key) => certify_listener(&tunnel, agent, group, &key, &names, &shared).await,
+                Err(e) => {
+                    listener_refused(agent, e.code(), &e.to_string(), &shared);
+                    tunnel.close(e);
+                    break;
+                }
+            },
             AgentMessage::SshGrantRequest { request_id, .. }
                 if !within_limit(&shared.grant_requests, agent, "ssh_grant_request") =>
             {
@@ -1935,6 +2368,94 @@ async fn apply_group_change(shared: &Shared, group: Uuid) -> bool {
         }
     }
     done
+}
+
+/// Decides again the open sessions after every installation or
+/// invalidation of the policy, the first one included (ADR-0031): the
+/// deadlines brought forward are written, audited and sent to the
+/// connected agents. A pass that fails is tried again every
+/// [`RETRY_INTERVAL`] until one succeeds; changes meanwhile are merged.
+async fn follow_policy_changes(shared: Arc<Shared>) {
+    let mut changes = shared.policies.subscribe_changes();
+    // An installation before this task started is not missed.
+    changes.mark_changed();
+    while changes.changed().await.is_ok() {
+        loop {
+            match reevaluate_sessions(&shared).await {
+                Ok(()) => break,
+                Err(e) => {
+                    tracing::warn!(
+                        event = "access.session_reevaluation_failed",
+                        code = e.code(),
+                        "{e}"
+                    );
+                    tokio::time::sleep(RETRY_INTERVAL).await;
+                    // A newer change is merged into the next pass.
+                    changes.borrow_and_update();
+                }
+            }
+        }
+    }
+}
+
+async fn reevaluate_sessions(shared: &Shared) -> Result<(), CoreError> {
+    let tunnels = connected(shared);
+    let now = unix_now();
+    let changed = crate::deadlines::reevaluate(shared.store.pool(), &shared.policies, now, |a| {
+        tunnels.iter().any(|(agent, _, _)| *agent == a)
+    })
+    .await?;
+    let appended: Vec<_> = changed.iter().filter_map(|c| c.appended).collect();
+    if !appended.is_empty() {
+        shared.recorder.critical(&appended);
+    }
+    for change in changed {
+        if let Some((agent, _, tunnel)) = tunnels.iter().find(|(a, _, _)| *a == change.agent) {
+            send(tunnel, *agent, &change.message).await;
+        }
+    }
+    Ok(())
+}
+
+/// Sends again the deadlines not yet followed by a report of the end
+/// (ADR-0031), to `only` or to every connected agent.
+async fn send_pending_deadlines(only: Option<(Uuid, &CoreTunnel)>, shared: &Shared) {
+    let pending = match crate::deadlines::pending(
+        shared.store.pool(),
+        only.map(|(a, _)| a),
+        unix_now(),
+    )
+    .await
+    {
+        Ok(pending) => pending,
+        Err(e) => {
+            tracing::warn!(event = "core.push_failed", code = e.code(), "{e}");
+            return;
+        }
+    };
+    if pending.is_empty() {
+        return;
+    }
+    if let Some((agent, tunnel)) = only {
+        for (_, message) in &pending {
+            send(tunnel, agent, message).await;
+        }
+        return;
+    }
+    for (agent, _, tunnel) in connected(shared) {
+        for (_, message) in pending.iter().filter(|(a, _)| *a == agent) {
+            send(&tunnel, agent, message).await;
+        }
+    }
+}
+
+/// Every [`crate::deadlines::REPEAT_INTERVAL`], the deadlines not yet
+/// followed by a report of the end, to the connected agents (ADR-0031).
+async fn repeat_deadlines(shared: Arc<Shared>) {
+    loop {
+        tokio::time::sleep(crate::deadlines::REPEAT_INTERVAL).await;
+        send_pending_deadlines(None, &shared).await;
+    }
 }
 
 /// Renews the host certificates due (two thirds of their life) of the

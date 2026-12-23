@@ -6,6 +6,7 @@
 //! protective: it commits even if its audit record cannot be written, and
 //! the running core tells the agents concerned, as for `ostena login`.
 
+mod approval;
 mod saml;
 mod sso;
 mod views;
@@ -16,12 +17,15 @@ use std::sync::Arc;
 
 use hyper::StatusCode;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
+use ostena_common::api::approval::{
+    AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
+};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, user_code_from};
 use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView, Protocol};
 use ostena_common::api::web::{
-    AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem, LoginSessionList,
-    MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest, Role,
-    SecondFactorRequest, SecondProof, SessionRequest,
+    AccessChannel, AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem,
+    LoginSessionList, MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest,
+    Role, SecondFactorRequest, SecondProof, SessionRequest,
 };
 use ostena_common::api::webauthn::{
     WebAuthnChallenge, WebAuthnCreation, WebAuthnCredentialItem, WebAuthnCredentialList,
@@ -55,6 +59,10 @@ pub trait Agents: Send + Sync + 'static {
 
     /// The tunnel of `agent`, if it is connected.
     fn tunnel(&self, agent: Uuid) -> Option<Arc<CoreTunnel>>;
+
+    /// Every connected agent of `group` and its tunnel: the grants of the
+    /// direct door are pushed to all of them (ADR-0028).
+    fn group_tunnels(&self, group: Uuid) -> Vec<(Uuid, Arc<CoreTunnel>)>;
 }
 
 /// What the access decisions of the portal need (ADR-0020, § 4).
@@ -67,6 +75,8 @@ pub struct WebAccess {
     pub agents: Arc<dyn Agents>,
     /// The gateway sessions, cut by the revocation of their login session.
     pub relays: Arc<Relays>,
+    /// The signed `.rdp` files, with `[core.rdp_files]` (ADR-0028).
+    pub rdp_files: Option<Arc<crate::rdp_file::RdpFiles>>,
 }
 
 impl std::fmt::Debug for WebAccess {
@@ -103,6 +113,12 @@ pub struct PgWebBackend {
     saml: Arc<SamlProviders>,
     /// The recordings of the sessions (ADR-0016, ADR-0023), for the player.
     transcripts: Option<Arc<Transcripts>>,
+    /// The access requests (ADR-0031, § 8).
+    approvals: Option<crate::approval::Approvals>,
+    /// The replays by windows opened (plan M3, PR 14b).
+    openings: views::Openings,
+    /// The bound of the reads of recordings (PT-M3-03).
+    reads: views::ReadSlots,
 }
 
 impl PgWebBackend {
@@ -117,7 +133,17 @@ impl PgWebBackend {
             oidc: Arc::default(),
             saml: Arc::default(),
             transcripts: None,
+            approvals: None,
+            openings: views::Openings::default(),
+            reads: views::ReadSlots::default(),
         }
+    }
+
+    /// The same store, with the access requests of `approvals`.
+    #[must_use]
+    pub fn with_approvals(mut self, approvals: crate::approval::Approvals) -> Self {
+        self.approvals = Some(approvals);
+        self
     }
 
     /// The same store, serving the recordings of `transcripts`.
@@ -166,6 +192,30 @@ fn gateway_refused(code: &'static str) -> WebError {
 
 /// The answer to a refused access: the stable code and its generic label;
 /// the reason goes to the audit chain only.
+/// Pushes a grant of the direct door to every connected agent of its group
+/// (ADR-0028): the native client presents it to whichever listener it
+/// reaches. An agent that misses it (gone, link full) refuses the login
+/// (`RDP-E029`); the user asks again.
+async fn push_direct_grant(agents: &dyn Agents, request: &WebRequest, issued: &access::WebIssued) {
+    let group = Uuid::from_bytes(issued.content.claims.audience.to_bytes());
+    let message = ostena_tunnel::control::CoreMessage::RdpDirectGrant {
+        account: request.account.clone(),
+        target: request.resource.clone(),
+        grant: issued.grant.clone(),
+        expires_at: issued.content.expires_at,
+    };
+    for (agent, tunnel) in agents.group_tunnels(group) {
+        if let Err(e) = tunnel.send(&message).await {
+            tracing::warn!(
+                event = "access.native_push_failed",
+                agent = %agent,
+                jti = %issued.content.jti,
+                "{e}"
+            );
+        }
+    }
+}
+
 fn access_refused(refusal: &Refusal) -> WebError {
     let status = match refusal.code {
         access::NO_AGENT => StatusCode::SERVICE_UNAVAILABLE,
@@ -640,6 +690,17 @@ impl WebBackend for PgWebBackend {
     }
 
     async fn sweep(&self, now: u64, idle_secs: u64) -> Result<usize, ApiError> {
+        // The access requests not decided in time (ADR-0031, § 8), at the
+        // pace of the idle sessions.
+        if let Some(approvals) = &self.approvals
+            && let Err(e) = approvals.expire_due(now).await
+        {
+            tracing::warn!(
+                event = "access_request.expiry_failed",
+                code = e.code(),
+                "{e}"
+            );
+        }
         let idle = sqlx::query!(
             r#"SELECT w.login_session_id::text AS "id!", w.last_activity_at
                FROM web_session w JOIN login_session l ON l.id = w.login_session_id
@@ -681,6 +742,7 @@ impl WebBackend for PgWebBackend {
         session: &SessionRecord,
         grant: &str,
         peer: SocketAddr,
+        web_app: bool,
     ) -> Result<GatewayStream, WebError> {
         let Some(web) = &self.access else {
             return Err(gateway_refused(access::NO_AGENT));
@@ -707,13 +769,19 @@ impl WebBackend for PgWebBackend {
         // Watched before the grant is presented: a revocation in between
         // still cuts the session.
         let cut = web.relays.watch(session.login_session);
-        let presented =
-            match access::present_web_grant(self.auth.pool(), &web.grants, &by, grant, unix_now())
-                .await
-            {
-                Ok(presented) => presented,
-                Err(refusal) => return Err(refuse(refusal)),
-            };
+        let presented = match access::present_web_grant(
+            self.auth.pool(),
+            &web.grants,
+            &by,
+            grant,
+            web_app,
+            unix_now(),
+        )
+        .await
+        {
+            Ok(presented) => presented,
+            Err(refusal) => return Err(refuse(refusal)),
+        };
         self.auth.recorder().critical(&[presented.appended]);
         // The agent chosen at issue, or another agent of the group.
         let tunnel = web
@@ -731,7 +799,8 @@ impl WebBackend for PgWebBackend {
                 pdp_version: None,
             }));
         };
-        match gateway::open_stream(&tunnel, presented.jti, grant).await {
+        let opened = gateway::open_stream(&tunnel, presented.jti, grant).await;
+        match opened {
             Ok(StreamOpening::Opened(id, channel)) => {
                 tracing::info!(
                     event = "gateway.opened",
@@ -745,7 +814,9 @@ impl WebBackend for PgWebBackend {
                     jti: presented.jti,
                     agent,
                     channel,
+                    tunnel,
                     cut,
+                    site: presented.site,
                 })
             }
             Ok(StreamOpening::Refused(code)) => {
@@ -798,6 +869,28 @@ impl WebBackend for PgWebBackend {
             ended.code.unwrap_or(ended.reason),
             ended.from_browser,
             ended.to_browser,
+        ));
+    }
+
+    fn web_app_launched(&self, app: &super::apps::AppSession, host: &str, peer: SocketAddr) {
+        let client = peer.to_string();
+        let by = access::Presenter {
+            subject: app.user,
+            login_session: app.login_session,
+            client_address: &client,
+        };
+        tracing::info!(
+            event = "web_app.launched",
+            login_session = %app.login_session,
+            session = %app.session,
+            host,
+            "application web ouverte"
+        );
+        self.auth.recorder().emit(access::web_app_launched_event(
+            &by,
+            app.session,
+            app.jti,
+            host,
         ));
     }
 
@@ -892,13 +985,24 @@ impl WebBackend for PgWebBackend {
         self.access_sessions_of(session).await
     }
 
+    async fn audit_sessions(
+        &self,
+        session: &SessionRecord,
+        filter: Option<String>,
+    ) -> Result<AccessSessionList, WebError> {
+        self.audit_sessions_of(session, filter).await
+    }
+
     async fn recording(
         &self,
         session: &SessionRecord,
         id: Uuid,
+        reason: Option<String>,
+        from: Option<(u64, u64)>,
         peer: SocketAddr,
     ) -> Result<RecordingFile, WebError> {
-        self.recording_of(session, id, peer).await
+        let from = from.map(|(offset, index)| crate::transcripts::Cursor { offset, index });
+        self.recording_of(session, id, reason, from, peer).await
     }
 
     async fn inventory(&self) -> Result<InventoryView, WebError> {
@@ -911,6 +1015,55 @@ impl WebBackend for PgWebBackend {
         change: InventoryChange,
     ) -> Result<Option<Created>, WebError> {
         self.change(session, change).await
+    }
+
+    async fn access_requests(
+        &self,
+        session: &SessionRecord,
+    ) -> Result<AccessRequestList, WebError> {
+        self.access_requests_of(session).await
+    }
+
+    async fn create_access_request(
+        &self,
+        session: &SessionRecord,
+        request: NewAccessRequest,
+    ) -> Result<Created, WebError> {
+        self.create_request(session, request).await
+    }
+
+    async fn cancel_access_request(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+    ) -> Result<(), WebError> {
+        self.cancel_request(session, id).await
+    }
+
+    async fn approvals(&self, session: &SessionRecord) -> Result<AccessRequestList, WebError> {
+        self.approvals_of(session).await
+    }
+
+    async fn decide_access_request(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        approve: bool,
+        decision: RequestDecision,
+    ) -> Result<(), WebError> {
+        self.decide_request(session, id, approve, decision).await
+    }
+
+    async fn schedules(&self) -> Result<ScheduleList, WebError> {
+        self.schedule_list().await
+    }
+
+    async fn add_schedule(
+        &self,
+        session: &SessionRecord,
+        schedule: ScheduleItem,
+    ) -> Result<Created, WebError> {
+        self.create_schedule(session, schedule).await
     }
 
     async fn grant_access(
@@ -927,8 +1080,11 @@ impl WebBackend for PgWebBackend {
             protocol: match request.protocol {
                 AccessProtocol::Ssh => Protocol::Ssh,
                 AccessProtocol::Rdp => Protocol::Rdp,
+                AccessProtocol::Vnc => Protocol::Vnc,
+                AccessProtocol::Web => Protocol::Web,
             },
             desktop: request.desktop,
+            channel: request.channel,
             client_address: peer.to_string(),
         };
         let decided = match &self.access {
@@ -950,10 +1106,9 @@ impl WebBackend for PgWebBackend {
                 })
             }
             Some(web) => {
-                access::web_grant(
+                access::portal_grant(
                     self.auth.pool(),
-                    &web.policies,
-                    &web.grants,
+                    (&web.policies, &web.grants, web.rdp_files.as_deref()),
                     &request_of,
                     |group| web.agents.pick(group),
                     unix_now(),
@@ -965,11 +1120,25 @@ impl WebBackend for PgWebBackend {
             Ok(issued) => {
                 self.auth.recorder().critical(&[issued.appended]);
                 tracing::info!(
-                    event = "access.web_granted",
+                    event = if request.channel == AccessChannel::Web {
+                        "access.web_granted"
+                    } else {
+                        "access.native_granted"
+                    },
                     login_session = %session.login_session,
                     jti = %issued.content.jti,
                     agent = %issued.agent,
                 );
+                // The direct door, and the files that target it
+                // (ADR-0028): the agents keep the grant for NTLM. Never
+                // the grant of a file of the RD Gateway.
+                if let Some(web) = &self.access
+                    && (request.channel == AccessChannel::RdpDirect
+                        || (request.channel == AccessChannel::RdpFile
+                            && web.rdp_files.as_ref().is_some_and(|f| f.direct())))
+                {
+                    push_direct_grant(web.agents.as_ref(), &request_of, &issued).await;
+                }
                 Ok(AccessGrant {
                     grant: issued.grant,
                     resource: request_of.resource,
@@ -977,6 +1146,8 @@ impl WebBackend for PgWebBackend {
                     protocol: request.protocol,
                     expires_at: issued.content.expires_at,
                     max_session_secs: issued.content.claims.max_session_secs,
+                    launch: None,
+                    rdp_file: issued.rdp_file,
                 })
             }
             Err(refusal) => {

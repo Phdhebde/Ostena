@@ -945,12 +945,8 @@ fn only_the_core_starts_a_chain_and_never_over_signed_heads() {
         append(&pool, 1).await;
         let signer = Fixture::new(&pool, store.recorder(), now_ms());
         signer.signer.sign_now().await.unwrap().unwrap();
-        as_owner(
-            &db,
-            "ALTER TABLE audit_head DROP CONSTRAINT audit_head_record_seq_fkey;
-             DELETE FROM audit_record;",
-        )
-        .await;
+        // No foreign key since the epochs (migration 25, ADR-0034).
+        as_owner(&db, "DELETE FROM audit_record;").await;
         let e = audit::ensure_genesis(&pool).await.unwrap_err();
         assert_eq!(e.code(), "CORE-E011", "{e}");
         assert_eq!(count(&pool, "SELECT count(*) FROM audit_record").await, 0);

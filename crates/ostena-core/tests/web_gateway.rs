@@ -129,6 +129,8 @@ fn keys(pki: TestPki, totp: Arc<TotpKey>, transcripts: &Path) -> Keys {
             )
             .unwrap(),
         )),
+        listener: None,
+        rdp_files: None,
         totp: Some(totp),
         transcripts: Some(Arc::new(
             // Browser streams write no transcript: rights only, so that the
@@ -140,6 +142,9 @@ fn keys(pki: TestPki, totp: Arc<TotpKey>, transcripts: &Path) -> Keys {
             )
             .unwrap(),
         )),
+        name_mac: Some(Arc::new(ostena_core::name_mac::NameMac::new(
+            HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
+        ))),
         directories: None,
         saml: None,
     }
