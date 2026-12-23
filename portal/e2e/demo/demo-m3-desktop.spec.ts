@@ -10,6 +10,7 @@
 //   OSTENA_DEMO_USER     JSON file {name, password, secret}
 //   OSTENA_DEMO_RDP      "resource=account" of the desktop
 //   OSTENA_DEMO_TYPED    file written on the target by the text typed
+//   OSTENA_DEMO_PASTED   file written on the target by the text pasted
 //   OSTENA_DEMO_CAPTURE  1: keeps the graphics frames received, in
 //                        graphics.bin (length u32 LE, then the frame), to
 //                        study a picture drawn wrong
@@ -23,6 +24,10 @@ const rdp = process.env.OSTENA_DEMO_RDP ?? "";
 const resource = rdp.slice(0, rdp.indexOf("="));
 const account = rdp.slice(rdp.indexOf("=") + 1);
 const typedFile = process.env.OSTENA_DEMO_TYPED ?? "C:\\ostena-m3-portail.txt";
+const pastedFile = process.env.OSTENA_DEMO_PASTED ?? "C:\\ostena-m3-colle.txt";
+/** The clipboard, one text for each way. */
+const PASTED = "colle depuis le poste, 1234";
+const COPIED = "copie depuis la cible 5678";
 /** Letters, digits and the symbols of a US keyboard, with and without
  *  Shift, but those cmd and PowerShell would read. */
 const TYPED = "Ostena M3 {a+b} [c;d] 'e' f_g=h:i,j?k!l@m#n*o~p/q (R) 0123456789";
@@ -220,6 +225,25 @@ test("bureau Windows Server 2022 dans le portail", async ({ page }) => {
     writeFileSync(join(output, "desktop-ocr.txt"), await screenText(canvas));
     await shot(page, "13-bureau-texte");
     writeFileSync(join(output, "screenshots", "13-bureau-texte-canvas.png"), await pixels(canvas));
+  });
+
+  await test.step("presse-papiers, dans les deux sens", async () => {
+    // Granted by the rule (clipboard); the browser asks its user.
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.evaluate((text) => navigator.clipboard.writeText(text), PASTED);
+    // The console may paste at once: Escape clears the line.
+    await page.keyboard.press("Control+v");
+    await page.waitForTimeout(2000);
+    await shot(page, "13-presse-papiers");
+    await page.keyboard.press("Escape");
+    await typeKeys(page, `Get-Clipboard | Set-Content ${pastedFile}`);
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(1500);
+    writeFileSync(join(output, "pasted-expected.txt"), PASTED);
+    await typeKeys(page, `Set-Clipboard '${COPIED}'`);
+    await page.keyboard.press("Enter");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(COPIED);
+    m.set("clipboard_both_ways", true);
   });
 
   await test.step("frappe → image", async () => {

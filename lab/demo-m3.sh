@@ -41,7 +41,7 @@
 #
 # Prérequis : Docker, root ou sudo, qemu-system-x86, openssl, jq, python3,
 # node et `npm ci` dans portal/e2e, tesseract-ocr, imagemagick ; avec
-# Windows : freerdp3-x11, xvfb, xdotool.
+# Windows : freerdp3-x11, xvfb, xdotool, xclip.
 #
 # Codes de sortie : 0 démonstration réussie, 1 une étape a échoué.
 set -euo pipefail
@@ -496,7 +496,8 @@ core user role-grant carole policy > /dev/null
 rule() { core rule create --user alice --days 1 --max-session-mins 60 "$@" > /dev/null; }
 rule --account console@hyperviseur --protocol vnc
 rule --account root@pare-feu --protocol web --allow write
-[ "$windows" = 0 ] || rule --account "$rdp_account@$rdp_target" --protocol rdp
+[ "$windows" = 0 ] || rule --account "$rdp_account@$rdp_target" --protocol rdp \
+  --allow clipboard --allow drive-redirection --allow transfer
 # Closed now: one hour, six hours from now. The access is listed, refused,
 # and asked for.
 from=$(date -u -d '+6 hours' +%H)
@@ -542,12 +543,19 @@ target_file() { # <file>: its content on the target
   on_vm "$rdp_target" "$work/read.ps1" 120 | tr -d '\r'
 }
 if [ "$windows" = 1 ]; then
-  if journey demo-m3-desktop OSTENA_DEMO_RDP="$rdp_target=$rdp_account" OSTENA_DEMO_TYPED='C:\ostena-m3-portail.txt'; then
+  if journey demo-m3-desktop OSTENA_DEMO_RDP="$rdp_target=$rdp_account" OSTENA_DEMO_TYPED='C:\ostena-m3-portail.txt' \
+    OSTENA_DEMO_PASTED='C:\ostena-m3-colle.txt'; then
     typed=$(target_file 'C:\ostena-m3-portail.txt')
     if [ "$typed" = "$(cat "$out/typed-expected.txt")" ]; then
       ok "session ouverte, texte tapé retrouvé tel quel dans un fichier de la cible, session fermée puis rejouée"
     else
       failed "texte tapé différent sur la cible : « $typed »"
+    fi
+    typed=$(target_file 'C:\ostena-m3-colle.txt')
+    if [ "$typed" = "$(cat "$out/pasted-expected.txt")" ]; then
+      ok "presse-papiers du navigateur : texte du poste collé sur la cible, texte de la cible reçu sur le poste"
+    else
+      failed "texte collé différent sur la cible : « $typed »"
     fi
   else
     failed "parcours du bureau (vidéo demo-m3-desktop.webm)"
@@ -575,6 +583,12 @@ native() { # <door>
     ok "porte $door : bureau affiché par FreeRDP, texte tapé retrouvé dans un fichier de la cible"
   else
     failed "porte $door : texte absent de la cible (« $typed »)"
+  fi
+  typed="$(target_file "C:\\ostena-m3-$door-depot.txt")/$(target_file "C:\\ostena-m3-$door-colle.txt")"
+  if [ "$typed" = "depot-ostena-m3-$door/colle-ostena-m3-$door" ]; then
+    ok "porte $door : fichier et texte copiés du poste vers la cible et de la cible vers le poste"
+  else
+    failed "porte $door : fichier ou texte du poste absent de la cible (« $typed »)"
   fi
   from_json "native-$door" first_image_ms "RDP natif, porte $door : client lancé → première image" ms "< 5 000 ms"
 }
