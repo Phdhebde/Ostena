@@ -9,6 +9,12 @@
 //! answer, or a line that cannot be read, ends the observation with an
 //! error.
 //!
+//! **Limit** ([`ScpFollower::with_limit`]). The line that announces a file
+//! larger than the right allows is not relayed: the sender gets an error in
+//! place of the answer it waits for and goes on with the next file, as when
+//! the other side refuses one. The announced size is a bound: exactly that
+//! many bytes are taken for data. Lines are then relayed whole, once read.
+//!
 //! A file is complete when all its announced bytes passed, the sender said
 //! they were good and the other side confirmed them.
 
@@ -18,7 +24,7 @@ use ostena_recorder::NoteKind;
 use ostena_recorder::event::MAX_PATH;
 
 use super::digest::Content;
-use super::{Direction, Observed, Partial, Seen, TransferError, path};
+use super::{Direction, Observed, Partial, Refused, Seen, TransferError, limit, path, shown};
 
 /// Longest line of the sender, its end included.
 pub const MAX_LINE: usize = 8 * 1024;
@@ -97,6 +103,12 @@ pub struct ScpFollower {
     /// The directory entered, and its length at each level above.
     directory: Vec<u8>,
     levels: Vec<usize>,
+    /// The largest file let through, in bytes.
+    limit: Option<u64>,
+    /// Under a limit, what is relayed of the bytes given.
+    pass: Vec<u8>,
+    /// Errors for the sender, not yet placed in the stream of answers.
+    replies: Vec<u8>,
 }
 
 fn unreadable<T>(what: &'static str) -> Result<T, TransferError> {
@@ -140,6 +152,45 @@ impl ScpFollower {
             message: None,
             directory: Vec::new(),
             levels: Vec::new(),
+            limit: None,
+            pass: Vec::new(),
+            replies: Vec::new(),
+        }
+    }
+
+    /// The same, for files of at most `limit` bytes.
+    pub(super) fn with_limit(direction: Direction, limit: u64) -> Self {
+        Self {
+            limit: Some(limit),
+            ..Self::new(direction)
+        }
+    }
+
+    pub(super) fn is_upload(&self) -> bool {
+        self.direction == Direction::Upload
+    }
+
+    /// What is relayed of the bytes given since the last call.
+    pub(super) fn passed(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.pass)
+    }
+
+    /// The errors waiting for the sender, when no answer of the other side
+    /// is cut in two.
+    pub(super) fn for_sender(&mut self) -> Vec<u8> {
+        if self.message.is_some() {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.replies)
+    }
+
+    pub(super) fn waits(&self) -> bool {
+        !self.replies.is_empty()
+    }
+
+    fn relay(&mut self, data: &[u8]) {
+        if self.limit.is_some() {
+            self.pass.extend_from_slice(data);
         }
     }
 
@@ -185,6 +236,7 @@ impl ScpFollower {
 
     /// Bytes of the receiving side: answers.
     fn answered(&mut self, mut data: &[u8], out: &mut Vec<Seen>) -> Result<(), TransferError> {
+        self.relay(data);
         while let Some((&first, rest)) = data.split_first() {
             let answer = if let Some((passed, answer)) = &mut self.message {
                 let (taken, ended) = message(data, passed)?;
@@ -287,35 +339,16 @@ impl ScpFollower {
     /// Bytes of the sending side: lines, data, status.
     fn sent(&mut self, mut data: &[u8], out: &mut Vec<Seen>) -> Result<(), TransferError> {
         while !data.is_empty() {
+            let before = data;
+            // A line is relayed once whole, by `end_of_line`.
+            let mut held = false;
             match &mut self.stage {
                 Stage::Failed => return unreadable("flux déjà refusé"),
                 Stage::Over => return unreadable("données après la fin"),
                 Stage::Answer(_) | Stage::Confirm { .. } => {
                     return unreadable("données envoyées sans attendre la réponse");
                 }
-                Stage::Line(line) => {
-                    if line.is_empty() && matches!(data[0], 1 | 2) {
-                        self.stage = Stage::Message {
-                            passed: 0,
-                            fatal: data[0] == 2,
-                        };
-                        data = &data[1..];
-                        continue;
-                    }
-                    let end = data.iter().position(|b| *b == b'\n');
-                    let taken = end.map_or(data.len(), |e| e + 1);
-                    if line.len() + taken > MAX_LINE {
-                        return unreadable("ligne trop longue");
-                    }
-                    line.extend_from_slice(&data[..taken]);
-                    data = &data[taken..];
-                    if end.is_some() {
-                        let mut line = std::mem::take(line);
-                        line.pop();
-                        self.stage = Stage::Answer(self.line(&line, out)?);
-                        self.take_answer(out);
-                    }
-                }
+                Stage::Line(_) => (data, held) = self.line_data(data, out)?,
                 Stage::Message { passed, fatal } => {
                     let (taken, ended) = message(data, passed)?;
                     data = &data[taken..];
@@ -384,7 +417,81 @@ impl ScpFollower {
                     }
                 }
             }
+            if !held {
+                self.relay(&before[..before.len() - data.len()]);
+            }
         }
+        Ok(())
+    }
+
+    /// Bytes of the sender where a line starts or goes on: those left, and
+    /// whether the ones taken wait for the end of the line.
+    fn line_data<'a>(
+        &mut self,
+        data: &'a [u8],
+        out: &mut Vec<Seen>,
+    ) -> Result<(&'a [u8], bool), TransferError> {
+        let Stage::Line(line) = &mut self.stage else {
+            return Ok((data, false));
+        };
+        if let (true, Some((&first @ (1 | 2), rest))) = (line.is_empty(), data.split_first()) {
+            self.stage = Stage::Message {
+                passed: 0,
+                fatal: first == 2,
+            };
+            return Ok((rest, false));
+        }
+        let end = data.iter().position(|b| *b == b'\n');
+        let (taken, rest) = data.split_at(end.map_or(data.len(), |e| e + 1));
+        if line.len() + taken.len() > MAX_LINE {
+            return unreadable("ligne trop longue");
+        }
+        line.extend_from_slice(taken);
+        if end.is_some() {
+            let line = std::mem::take(line);
+            self.end_of_line(&line, out)?;
+        }
+        Ok((rest, true))
+    }
+
+    /// A whole line of the sender, its end included: refused, or relayed
+    /// and waiting for its answer.
+    fn end_of_line(&mut self, whole: &[u8], out: &mut Vec<Seen>) -> Result<(), TransferError> {
+        let line = whole.strip_suffix(b"\n").unwrap_or(whole);
+        if let Some(limit) = self.limit
+            && let Some(rest) = line.strip_prefix(b"C")
+            && let Some((size, name)) = announced(rest)
+            && size > limit
+        {
+            // An answer given before it was asked for would be taken for
+            // that of the file refused.
+            if self.message.is_some() || !self.answers.is_empty() {
+                return unreadable("réponse donnée d'avance");
+            }
+            let refused = Refused {
+                direction: self.direction,
+                path: path(&[self.directory.as_slice(), name].concat()),
+                why: limit::LIMIT,
+            };
+            let error = format!(
+                "\u{1}scp: {} : {} ({} Mio au plus)\n",
+                shown(&refused.path),
+                refused.why,
+                limit >> 20
+            );
+            // The user reads it too when it is the target that sends.
+            if self.direction == Direction::Download {
+                self.relay(error.as_bytes());
+            }
+            self.replies.extend(error.as_bytes());
+            out.push(Seen::Refused(refused));
+            self.stage = Stage::Line(Vec::new());
+            return Ok(());
+        }
+        let announced = self.line(line, out)?;
+        self.relay(whole);
+        self.stage = Stage::Answer(announced);
+        self.take_answer(out);
         Ok(())
     }
 

@@ -20,15 +20,21 @@
 //! pass unseen. The protocol of `rsync` is not read: no file of it is
 //! named, none has a digest, and the transcript says so
 //! ([`NOT_FOLLOWED`]).
+//!
+//! **Limit.** When the right limits the size of the files, [`Transfer`] also
+//! decides what of the stream goes through ([`limit`] for SFTP, [`scp`]),
+//! and `rsync`, whose files it cannot see, is refused.
 
 use ostena_recorder::NoteKind;
-use ostena_recorder::event::MAX_PATH;
+use ostena_recorder::event::{MAX_NOTE_LABEL, MAX_PATH};
 
 pub mod digest;
+mod limit;
 pub mod scp;
 pub mod sftp;
 
 pub use digest::{Direction, FileReport, Partial};
+use limit::SftpGate;
 use scp::ScpFollower;
 use sftp::SftpFollower;
 
@@ -170,6 +176,45 @@ pub enum Seen {
     Operation(Observed),
     /// A file closed.
     File(FileReport),
+    /// A file refused for its size.
+    Refused(Refused),
+}
+
+/// A file the limit of the right stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    /// Which way it went.
+    pub direction: Direction,
+    /// Its path, as sent, cut at [`MAX_PATH`] bytes.
+    pub path: Vec<u8>,
+    /// Why.
+    pub why: &'static str,
+}
+
+impl Refused {
+    /// The path for a journal event.
+    pub fn logged_path(&self) -> String {
+        shown(&self.path)
+    }
+
+    /// Its transcript note: printable ASCII, the function first.
+    pub fn note(&self) -> Vec<u8> {
+        format!(
+            "max-file-size {} {}",
+            self.direction.name(),
+            shown(&self.path)
+        )
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_graphic() || b == b' ' {
+                b
+            } else {
+                b'?'
+            }
+        })
+        .take(MAX_NOTE_LABEL)
+        .collect()
+    }
 }
 
 impl Seen {
@@ -178,6 +223,7 @@ impl Seen {
         match self {
             Self::Operation(o) => (o.kind, o.text.clone()),
             Self::File(f) => (NoteKind::Digest, f.note()),
+            Self::Refused(r) => (NoteKind::Refused, r.note()),
         }
     }
 }
@@ -243,6 +289,144 @@ impl Follower {
     }
 }
 
+/// A transfer relayed by the agent: followed, and kept within the limit of
+/// the right when it has one.
+#[derive(Debug)]
+pub struct Transfer {
+    follower: Follower,
+    limit: Option<u64>,
+    /// SFTP under a limit.
+    gate: Option<Box<SftpGate>>,
+    /// Texts for the standard error of the user.
+    notices: String,
+}
+
+impl Transfer {
+    /// As [`Follower::new`], for files of at most `limit` bytes. With a
+    /// limit, a protocol that is not read must be refused (`None`).
+    pub fn new(protocol: Protocol, command: Option<&[u8]>, limit: Option<u64>) -> Option<Self> {
+        let follower = match (protocol, limit) {
+            (Protocol::Scp, Some(limit)) => {
+                let direction = scp_direction(command.unwrap_or_default());
+                Follower::Scp(Box::new(ScpFollower::with_limit(direction, limit)))
+            }
+            _ => Follower::new(protocol, command)?,
+        };
+        let gate = limit
+            .filter(|_| protocol == Protocol::Sftp)
+            .map(|limit| Box::new(SftpGate::new(limit)));
+        Some(Self {
+            follower,
+            limit,
+            gate,
+            notices: String::new(),
+        })
+    }
+
+    /// `data`, the next bytes from the user: what of them goes to the
+    /// target, `None` for all of them unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`TransferError`]; nothing more may be relayed, either way.
+    pub fn from_user(
+        &mut self,
+        data: &[u8],
+        out: &mut Vec<Seen>,
+    ) -> Result<Option<Vec<u8>>, TransferError> {
+        self.relay(data, out, SftpGate::user_data, Follower::from_user)
+    }
+
+    /// The same for the next bytes from the target, to the user.
+    ///
+    /// # Errors
+    ///
+    /// As [`Transfer::from_user`].
+    pub fn from_target(
+        &mut self,
+        data: &[u8],
+        out: &mut Vec<Seen>,
+    ) -> Result<Option<Vec<u8>>, TransferError> {
+        self.relay(data, out, SftpGate::target_data, Follower::from_target)
+    }
+
+    #[allow(clippy::type_complexity, reason = "one method of each, by way")]
+    fn relay(
+        &mut self,
+        data: &[u8],
+        out: &mut Vec<Seen>,
+        gate: fn(&mut SftpGate, &[u8], &mut Vec<u8>, &mut Vec<Seen>) -> Result<(), TransferError>,
+        follow: fn(&mut Follower, &[u8], &mut Vec<Seen>) -> Result<(), TransferError>,
+    ) -> Result<Option<Vec<u8>>, TransferError> {
+        let Some(limit) = self.limit else {
+            follow(&mut self.follower, data, out)?;
+            return Ok(None);
+        };
+        let first = out.len();
+        let mut pass = Vec::with_capacity(data.len());
+        let relayed = if let Some(g) = &mut self.gate {
+            gate(g, data, &mut pass, out).and_then(|()| follow(&mut self.follower, &pass, out))
+        } else {
+            follow(&mut self.follower, data, out)
+        };
+        if let Follower::Scp(scp) = &mut self.follower {
+            pass = scp.passed();
+        }
+        for one in out.iter().skip(first) {
+            let (Seen::Refused(refused), Follower::Sftp(sftp)) = (one, &mut self.follower) else {
+                continue;
+            };
+            // What the target holds is not the whole file of the user.
+            if refused.direction == Direction::Upload {
+                sftp.touched(&refused.path, Partial::SizeLimit);
+            }
+            if self.notices.len() < MAX_NOTICES {
+                self.notices.push_str(&limit::notice(refused, limit));
+            }
+        }
+        relayed.map(|()| Some(pass))
+    }
+
+    /// Whether something waits for the user or for the target; never without
+    /// a limit.
+    pub fn waits(&self) -> bool {
+        !self.notices.is_empty()
+            || self.gate.as_ref().is_some_and(|g| g.waits())
+            || matches!(&self.follower, Follower::Scp(scp) if scp.waits())
+    }
+
+    /// The answers of the agent waiting for the user, if they can be sent
+    /// now; to call after [`Transfer::from_user`].
+    pub fn for_user(&mut self) -> Vec<u8> {
+        match (&mut self.gate, &mut self.follower) {
+            (Some(gate), _) => gate.for_user(),
+            (None, Follower::Scp(scp)) if scp.is_upload() => scp.for_sender(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The same for the target, after [`Transfer::from_target`].
+    pub fn for_target(&mut self) -> Vec<u8> {
+        match &mut self.follower {
+            Follower::Scp(scp) if !scp.is_upload() => scp.for_sender(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What the user should read, on its standard error.
+    pub fn notices(&mut self) -> String {
+        std::mem::take(&mut self.notices)
+    }
+
+    /// The end of the session: the files still open are reported.
+    pub fn finish(&mut self, out: &mut Vec<Seen>) {
+        self.follower.finish(out);
+    }
+}
+
+/// Text kept for the user at once.
+const MAX_NOTICES: usize = 16 * 1024;
+
 /// Which way a legacy `scp` command classified as a transfer goes: with
 /// `-f` the target sends, with `-t` it receives. With both, OpenSSH sends
 /// (it looks at `-f` first).
@@ -271,6 +455,31 @@ fn path(p: &[u8]) -> Vec<u8> {
         .take(MAX_PATH)
         .map(|&b| if b == 0 { b'?' } else { b })
         .collect()
+}
+
+/// Longest path shown in the journal (as `rdp.drive_file`) or to the user,
+/// in characters.
+const MAX_SHOWN: usize = 260;
+
+/// A path for the journal or the user: bounded, the control and format
+/// characters replaced.
+fn shown(path: &[u8]) -> String {
+    let text = String::from_utf8_lossy(path);
+    let mut out: String = text
+        .chars()
+        .map(|c| {
+            if c.is_control() || crate::text::is_format(c) {
+                '?'
+            } else {
+                c
+            }
+        })
+        .take(MAX_SHOWN)
+        .collect();
+    if text.chars().count() > MAX_SHOWN {
+        out.push('…');
+    }
+    out
 }
 
 #[cfg(test)]

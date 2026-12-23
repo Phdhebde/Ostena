@@ -989,6 +989,8 @@ pub struct TestAuthorizer {
     /// The functions of the right (rights bits of the grant); none by
     /// default.
     pub rights: Mutex<ostena_grant::Rights>,
+    /// The largest file transferred, in bytes.
+    pub max_file_bytes: Mutex<Option<u64>>,
 }
 
 impl TestAuthorizer {
@@ -1046,6 +1048,7 @@ impl ostena_ssh::server::Authorizer for TestAuthorizer {
                 max_session,
                 transcript: ostena_ssh::transcript::Transcript::with_timeout(tx, wait),
                 rights: *self.rights.lock().unwrap(),
+                max_file_bytes: *self.max_file_bytes.lock().unwrap(),
             });
         }
         let (transcript, mut rx) = ostena_ssh::transcript::Transcript::channel(8);
@@ -1078,6 +1081,7 @@ impl ostena_ssh::server::Authorizer for TestAuthorizer {
             max_session,
             transcript,
             rights: *self.rights.lock().unwrap(),
+            max_file_bytes: *self.max_file_bytes.lock().unwrap(),
         })
     }
 
