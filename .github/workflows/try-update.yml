@@ -1,0 +1,72 @@
+name: try-update
+on:
+  push:
+    branches: [m3/offline-update-try]
+permissions:
+  contents: read
+concurrency:
+  group: try-update
+  cancel-in-progress: true
+jobs:
+  binary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with: {node-version-file: portal/.node-version}
+      - run: rustup toolchain install && sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - id: new
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: {path: bin, key: try-bin-1}
+      - if: steps.new.outputs.cache-hit != 'true'
+        run: |
+          cargo xtask portal
+          cargo build --release --locked --package ostena-cli --target x86_64-unknown-linux-musl
+          mkdir bin; cp target/x86_64-unknown-linux-musl/release/ostena bin/
+      - id: previous
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: deb-previous
+          key: previous-debs-${{ hashFiles('tests/packaging/previous-commit', 'tests/packaging/previous-debs.sh') }}
+      - if: steps.previous.outputs.cache-hit != 'true'
+        run: bash tests/packaging/previous-debs.sh deb-previous
+  update:
+    needs: binary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false, fetch-depth: 0}
+      - run: rustup toolchain install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: {path: bin, key: try-bin-1}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: deb-previous
+          key: previous-debs-${{ hashFiles('tests/packaging/previous-commit', 'tests/packaging/previous-debs.sh') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: target/bundle-cache
+          key: bundle-${{ hashFiles('packaging/bundle/debian12-amd64.lock') }}
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with: {node-version-file: portal/.node-version}
+      - run: |
+          packaging/debian/build-deb.sh bin/ostena deb
+          cargo xtask offline-bundle --debs deb --out out/bundle
+          cargo xtask offline-bundle --debs deb-previous --out out/previous
+          git show "$(grep -v '^#' tests/packaging/previous-commit):docs/guide-installation.md" > out/guide-previous.md
+      - run: >-
+          bash tests/packaging/all-in-one-update.sh out/previous/ostena-bundle-*-debian12-amd64.tar
+          out/guide-previous.md out/bundle/ostena-bundle-*-debian12-amd64.tar
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with: {node-version-file: portal/.node-version}
+      - run: rustup toolchain install && sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - run: bash tests/offline/build.sh
