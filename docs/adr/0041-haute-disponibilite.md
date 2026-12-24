@@ -4,6 +4,7 @@
   - PR 5 du [plan M4](../plan-m4.md) (lot L15, exigence NF-04) : essai et décision.
   - PR 12a (`pair-relay`), 2026-12-23 : relais, `[pair]`, certificats de paire, transfert des clés, préparation de PostgreSQL et mode « seul » livrés ; voir [État après la PR 12a](#état-après-la-pr-12a). Aucune bascule.
   - PR 12b (`core-two-nodes`), 2026-12-24 : core actif ou passif, barrière d'activation, mandat, `promote` et `rejoin` ; voir [État après la PR 12b](#état-après-la-pr-12b), qui précise les sections 3 et 4. **Bascule par commande seulement.**
+  - PR 12c (`agent-addresses`), 2026-12-24 : listes d'adresses, mandat gardé par l'agent, versions des messages, `GET /api/v1/health` ; voir [État après la PR 12c](#état-après-la-pr-12c).
   - Mise en œuvre : PR 12 (`core-two-nodes`), PR 13 (`recording-handover`), PR 14 (`web-session-handover`), PR 22 (`signed-updates`).
 - **Date** : 2026-12-23
 - **Complète** : ADR-0008 (tunnel, reconnexion), ADR-0011 (base, socket local), ADR-0012 (chaîne d'audit), ADR-0016 et ADR-0023 (enregistrements), ADR-0020 (portail), ADR-0032 (installation tout-en-un)
@@ -331,10 +332,36 @@ Un PostgreSQL figé est abandonné après 3 s sans réponse ; il n'acquitte rien
 
 - Un administrateur de la base qui annule une attente (`pg_cancel_backend`), ou qui déclare « seul » à la main dans `pair_mode`, contourne la barrière : la limite de la section 4 demeure.
 - Une bascule volontaire demande d'éteindre l'autre machine. Une bascule ordonnée viendra avec la PR 22.
-- L'agent envoie `term = 0` : il ne retient rien avant la PR 12c. D'ici là, un ancien actif est écarté par les barrières 1 et 3 seulement.
-- Non livrés : `GET /api/v1/health`, `pair.mismatch`, retard des enregistrements dans `status`.
+- L'agent envoyait `term = 0` : il retient le mandat depuis la PR 12c.
+- Non livrés : `pair.mismatch`, retard des enregistrements dans `status`.
 
 **Vérifié** par `crates/ostena-cli/tests/pair/active.rs`, avec deux PostgreSQL 16, deux relais et deux `ostena core run` réels : `kill -9` de l'actif sous charge (817 bilans et 308 enregistrements acquittés dans un essai, tous présents sur l'autre nœud), puis `promote` ; service rendu 7,9 s après la commande, dont 5 s d'attentes voulues ; ancien actif relancé seul, qui n'écoute ni ne signe ; `rejoin`, puis bascule dans l'autre sens ; deux activations concurrentes ; core tué entre l'écriture et l'accusé de `core.node_activated`, `audit.signing_started`, `grant.key_activated`, `core.started` et `agent.reports_lost` ; réplique laissée en arrière refusée. PostgreSQL arrêté ou verrou perdu : écouteurs fermés en 0,2 s ; PostgreSQL figé : 3,2 s. La chaîne finale est exportée et vérifiée hors ligne avec la seule clé publique. Ce sont les temps de quelques essais, pas des garanties. Les deux nœuds sont sur la même machine ; la machine éteinte est imitée par un port qui ne répond plus.
+
+### État après la PR 12c
+
+**Livré.**
+
+- **Agent** : `core_addresses`, de 1 à 4, ou `core_address` seul, jamais les deux (`CFG-V007`). La dernière adresse qui a répondu d'abord, puis toutes les autres en parallèle, après 1 s ou dès qu'elle échoue. Le premier tunnel établi reste, les autres essais sont abandonnés. Le renouvellement passe par le tunnel, donc par la même liste.
+- **Enrôlement** : même ordre, avec `enrollment_addresses` (une par adresse du core) ou, à défaut, le port 8444 de chaque hôte. Un core qui refuse le jeton a le dernier mot : le jeton n'est pas montré au suivant.
+- **Périmètre** : avec une liste, chaque hôte est protégé comme un composant du core, sans le redéclarer dans `[[agent.infrastructure]]`. Un nom introuvable refuse donc le démarrage en production (`CFG-P010`), même celui du nœud passif.
+- **`ostena login`** : `--core a,b`, gardé en `cores = [...]` dans `config.toml`. L'adresse suivante n'est essayée que si la connexion ou TLS a échoué, donc avant l'envoi du moindre octet de la requête. Ensuite, la réponse est définitive, une réponse perdue comprise. Vaut aussi pour `logout`, `config ssh`, `audit user-export`, `access-at` et `hmac`.
+- **Mandat** : l'agent garde le plus haut dans `core.term` (dossier d'état, privé, écriture atomique), **avant** de se servir de la connexion. Il l'envoie dans `hello` et refuse aussi de son côté un `hello_ack` au mandat inférieur ou absent (`TUN-E031`). Fichier illisible : refus de démarrer (`TUN-E015`).
+- **Mandat qui recule** : une base restaurée dans une instance neuve repart de la ligne de temps 1. L'agent ne peut pas distinguer ce cas d'un ancien actif : il refuse, et l'opérateur tranche, agent par agent, avec `ostena agent core-term reset` (agent arrêté, saisie exigée, ancien fichier gardé, `core_term.reset` journalisé). Une restauration à un instant donné (PITR) change de ligne de temps : rien à faire.
+- **Versions des messages** : `messages` dans `hello` et `hello_ack`, 1 pour cette PR. Chaque message connaît sa version, et n'est pas envoyé à un pair plus ancien (`TUN-E032`), qui fermerait le tunnel. Les champs inconnus de ces deux premiers messages sont tolérés désormais ; tous les autres restent stricts. Un test fige les champs de chaque message : en ajouter un sans relever la version échoue.
+- **`GET /api/v1/health`** : 503 quand une écriture attend la réplique depuis 10 s.
+
+**Écarts à la décision.**
+
+- `health` répond **204** et non 200 sur l'actif : la route existait, sans corps, et un répartiteur accepte tout code 2xx.
+- Avec plusieurs adresses, l'attente entre deux tentatives est bornée à **10 s** au lieu de 60, et une poignée de main à **4 s** au lieu de 10. Sans cela, un agent pouvait attendre une minute un core déjà promu. La « reconnexion en 4 s au plus » de la section 8 ne vaut que pendant la grâce d'une session.
+
+**Limites connues.**
+
+- **Le core se met à jour en premier** : un core de la PR 12b ou plus ancien refuse le `hello` d'un agent plus récent, champ inconnu. Les versions suivantes n'auront plus cette contrainte pour `hello`.
+- Un ancien actif coupé de l'autre nœud, mais encore joignable des agents, garde ceux qui lui sont connectés : ils n'ont pas vu le nouveau mandat. Il n'accorde plus rien (réplication synchrone), mais leurs sessions restent. D'où « éteint ou débranché » avant `promote`.
+- La dernière adresse qui a répondu n'est gardée qu'en mémoire : un agent relancé reprend l'ordre de la configuration, au prix d'une seconde.
+
+**Vérifié** : ordre des essais en temps simulé et par propriétés ; agent réel et core de test pour le nom refusé, l'adresse suivante et le mandat inférieur après redémarrage ; dans `crates/ostena-cli/tests/pair/active.rs`, un vrai `ostena agent run` sur deux cores réels. L'actif perdu (machine muette), le second nœud promu à la main 15 s plus tard, l'agent s'y connecte seul **0,4 à 4,0 s après sa mise en service** (quatre essais), soit 23,5 à 27 s après la perte, dont ces 15 s et les attentes voulues de `promote`. Au pire, il faut compter l'attente bornée (10 s), plus un essai qui venait de commencer (4 s). Les deux nœuds sont sur la même machine.
 
 ## Essais exigés
 

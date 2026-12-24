@@ -9,6 +9,7 @@
 - **Révision** : 2026-11-26, grâce de reconnexion des sessions SSH, reprise du flux de transcript, nouvelle tentative rapprochée pendant la grâce (jalon M2, PR 2c, ADR-0016)
 - **Révision** : 2026-12-07, message `notice` : mention d'information envoyée en bannière par le serveur SSH de l'agent (jalon M3, R1), et depuis le 2026-12-22 en message de consentement par sa RD Gateway (ADR-0028)
 - **Révision** : 2026-12-24, mandat du core (jalon M4, PR 12b, [ADR-0041](0041-haute-disponibilite.md)) : champ facultatif `term` de `hello` et `hello_ack`, `TUN-E031`
+- **Révision** : 2026-12-24, plusieurs adresses de core, mandat gardé par l'agent, version des messages (jalon M4, PR 12c, ADR-0041) : `core.term`, champ `messages`, `TUN-E032`
 
 ## Contexte
 
@@ -77,7 +78,7 @@ Paramètres (ADR-0009, construits par `ostena-crypto::tls` uniquement) :
 
 **Côté agent :**
 - la **racine hors ligne** est épinglée (`agent.tls_core_ca`) ;
-- le certificat du core doit être **signé directement par la racine**, avec l'EKU serverAuth et le nom de `agent.core_address` (nom DNS ou adresse IP) ;
+- le certificat du core doit être **signé directement par la racine**, avec l'EKU serverAuth et le nom de `agent.core_address`, ou de l'adresse essayée parmi `agent.core_addresses` (nom DNS ou adresse IP) ;
 - un core qui présente une chaîne (par exemple un certificat signé par la CA émettrice en ligne, avec son intermédiaire) est refusé avant tout autre contrôle (`TUN-E017`) ; sans son intermédiaire, ce certificat ne remonte pas à la racine (`TUN-E003`).
 
 **Côté core :**
@@ -112,6 +113,7 @@ Le flux d'enregistrement passe avant l'affichage et le transfert : une sortie n'
   - keep-alive QUIC toutes les 5 s, délai d'inactivité de 15 s (`TUN-E013`) ;
   - **heartbeat applicatif** sur le flux de contrôle : Ping toutes les 10 s au plus (l'intervalle est annoncé par le core dans `HelloAck`), et pair déclaré muet sans Pong pendant 30 s (`TUN-E012`). Il détecte un core dont QUIC répond mais dont l'application est bloquée.
 - **Reconnexion** (`ostena_tunnel::link::AgentLink`, démarré avec l'agent, quel que soit le transport) :
+  - avec plusieurs adresses (`agent.core_addresses`, ADR-0041) : la dernière qui a répondu, puis les autres en parallèle après 1 s ou dès son échec ; le backoff est alors borné à 10 s et la poignée de main à 4 s ;
   - backoff exponentiel de 1 s à 60 s, avec une **gigue complète** : un délai tiré au hasard entre zéro et la borne, pour que des agents coupés ensemble ne reviennent pas ensemble ;
   - la séquence repart de zéro après une connexion restée stable 60 s ;
   - tant qu'un transcript de session attend sa reprise (grâce, ADR-0016), le délai est ramené à 2 s au plus : la grâce court ;
@@ -128,10 +130,12 @@ Le flux d'enregistrement passe avant l'affichage et le transfert : une sortie n'
 
 | Sens | Messages |
 |---|---|
-| agent → core | `hello`, `ping`, `pong`, `session_request`, `session_closed`, `reports_lost`, `renew`, `ssh_host_key`, `ssh_grant_request` |
-| core → agent | `hello_ack`, `ping`, `pong`, `policy`, `key_set`, `session_params`, `session_refused`, `certificate`, `shutdown`, `ssh_trust`, `ssh_grant`, `login_revoked`, `session_deadline`, `report_ack`, `notice` |
+| agent → core | `hello`, `ping`, `pong`, `session_request`, `session_closed`, `reports_lost`, `renew`, `ssh_host_key`, `ssh_grant_request`, `vault_request` (ADR-0038) |
+| core → agent | `hello_ack`, `ping`, `pong`, `policy`, `key_set`, `session_params`, `session_refused`, `certificate`, `shutdown`, `ssh_trust`, `ssh_grant`, `login_revoked`, `session_deadline`, `report_ack`, `notice`, `vault_answer` (ADR-0038) |
 
-**Mandat** (`term`, ADR-0041) : l'agent envoie le plus haut qu'il connaisse (0 tant qu'il n'en garde aucun, avant la PR 12c), le core répond par le sien. Un agent plus ancien n'envoie pas le champ : le core l'omet alors de `hello_ack`, qu'un champ inconnu ferait refuser. Un core plus ancien refuserait le `hello` d'un agent plus récent : le core se met à jour en premier, comme toujours. Un agent qui connaît un mandat supérieur est refusé (`TUN-E031`) : ce core n'est plus l'actif.
+**Mandat** (`term`, ADR-0041) : l'agent envoie le plus haut qu'il connaisse (0 s'il n'en connaît aucun), le core répond par le sien. L'agent le garde dans `core.term`, à côté de `keyset.version` et écrit de la même façon, avant de se servir de la connexion ; il refuse un core qui en annonce un inférieur, ou plus aucun. Illisible, ce fichier refuse le démarrage (`TUN-E015`). Seule reprise : `ostena agent core-term reset`. Un agent plus ancien n'envoie pas le champ : le core l'omet alors de `hello_ack`, qu'un champ inconnu ferait refuser. Un core plus ancien refuserait le `hello` d'un agent plus récent : le core se met à jour en premier, comme toujours. Un agent qui connaît un mandat supérieur est refusé (`TUN-E031`) : ce core n'est plus l'actif.
+
+**Version des messages** (`messages`, ADR-0041) : chacun annonce la version des messages qu'il comprend, l'agent dans `hello`, le core dans `hello_ack` (omis si l'agent ne l'a pas envoyé). Un pair qui n'annonce rien vaut 0, soit tous les messages d'avant le 2026-12-24. Un message plus récent que le pair n'est pas envoyé (`TUN-E032`). Les champs inconnus de `hello` et `hello_ack` sont ignorés, pour que ces deux messages puissent encore évoluer ; partout ailleurs, un champ inconnu reste une violation. **Ajouter un message ou un champ** : relever `MESSAGES_VERSION` et le dire dans `Message::since` ; un test qui fige les champs le rappelle.
 
 `session_closed` porte `report_id` et `closed_at` ; `reports_lost` (nombre de bilans écartés, premier et dernier instant, `unreadable`) et `report_ack` servent la file chiffrée des bilans de l'agent (ADR-0012, PR 11d).
 
@@ -402,8 +406,9 @@ En développement, les trois sont journalisées et acceptées.
 | `TUN-E029` | registre des agents (ou magasin des jetons) du core illisible : refus plutôt que copie périmée (ADR-0011) |
 | `TUN-E030` | confiance SSH poussée par le core refusée (version inférieure à celle appliquée, ou même version avec un autre contenu) |
 | `TUN-E031` | mandat du core inférieur à celui que l'agent connaît : ce core n'est plus le nœud actif (ADR-0041) |
+| `TUN-E032` | message non envoyé : le pair est trop ancien pour le comprendre (ADR-0041) |
 
-Événements : `tunnel.connected` (avec le transport), `tunnel.refused`, `tunnel.message_refused`, `tunnel.accept_failed` (écoute TCP du core) ; côté agent : `tunnel.fallback` (avertissement : repli sur TCP, et pourquoi), `agent.core_connected`, `agent.core_disconnected` (code, délai avant la tentative suivante), `agent.core_link_disabled`, `agent.renewal_requested`, `agent.certificate_renewed`, `agent.renewal_failed`, `agent.infrastructure_refreshed`, `agent.infrastructure_unresolved`, `agent.identity_rotated`, `agent.renewal_impossible`, `tunnel.renewal_overdue` (avertissement, répété chaque heure).
+Événements : `tunnel.connected` (avec le transport), `tunnel.refused`, `tunnel.message_refused`, `tunnel.accept_failed` (écoute TCP du core) ; côté agent : `tunnel.fallback` (avertissement : repli sur TCP, et pourquoi), `agent.core_connected` (adresse, mandat), `agent.core_address_failed` (adresse, code), `agent.core_term_kept` (nouveau mandat), `agent.core_disconnected` (code, délai avant la tentative suivante), `agent.core_link_disabled`, `agent.renewal_requested`, `agent.certificate_renewed`, `agent.renewal_failed`, `agent.infrastructure_refreshed`, `agent.infrastructure_unresolved`, `agent.identity_rotated`, `agent.renewal_impossible`, `tunnel.renewal_overdue` (avertissement, répété chaque heure).
 
 ## Conséquences
 
