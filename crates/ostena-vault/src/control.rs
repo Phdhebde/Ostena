@@ -117,6 +117,9 @@ pub enum Request {
     JournalExport {
         /// Only what follows this head.
         from_head: Option<u64>,
+        /// The directory of the names is read with it.
+        #[serde(default)]
+        names: bool,
     },
     /// One page of that export.
     JournalPage {
@@ -124,6 +127,15 @@ pub enum Request {
         after: Position,
         /// End of the export.
         through: Position,
+    },
+    /// One page of the directory of names of that export (ADR-0036).
+    JournalNames {
+        /// First record of the export.
+        first_seq: u64,
+        /// Its last record.
+        last_seq: u64,
+        /// The last reference of the page before.
+        after: Option<String>,
     },
     /// Accept a break of the journal.
     JournalAcknowledge {

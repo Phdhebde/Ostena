@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT reference, salt, subject::text, text FROM audit_name\n              WHERE reference > $1 AND first_seq <= $3 AND last_seq >= $2\n              ORDER BY reference LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "reference",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "audit_name",
+            "name": "reference"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "salt",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "audit_name",
+            "name": "salt"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "subject",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "text",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "audit_name",
+            "name": "text"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "5a052613c61727cf86f0c630b4fbf2254702877452cc182a86b21ef75fdcfe35"
+}

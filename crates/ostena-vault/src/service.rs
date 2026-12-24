@@ -264,17 +264,19 @@ async fn handle(
             Ok(Answer::new(json!({})))
         }
         Request::JournalStatus {} => value(&vault.journal_status().await?),
-        Request::JournalExport { from_head } => {
-            let start = vault.export_start(by, from_head).await?;
-            tracing::info!(
-                event = "vault.journal_exported",
-                uid,
-                first_seq = start.first_seq,
-                last_seq = start.through.seq
-            );
-            value(&start)
+        Request::JournalExport { from_head, names } => {
+            journal_export(vault, uid, from_head, names).await
         }
         Request::JournalPage { after, through } => value(&vault.export_page(after, through).await?),
+        Request::JournalNames {
+            first_seq,
+            last_seq,
+            after,
+        } => value(
+            &vault
+                .export_names(first_seq, last_seq, after.as_deref())
+                .await?,
+        ),
         Request::JournalAcknowledge { first_seq } => {
             let signed = vault.acknowledge_break(by, first_seq).await?;
             tracing::warn!(
@@ -286,6 +288,25 @@ async fn handle(
             Ok(Answer::new(json!({ "signed": signed })))
         }
     }
+}
+
+async fn journal_export(
+    vault: &Vault,
+    uid: u32,
+    from_head: Option<u64>,
+    names: bool,
+) -> Result<Answer, VaultError> {
+    let start = vault
+        .export_start(Actor::Admin(uid), from_head, names)
+        .await?;
+    tracing::info!(
+        event = "vault.journal_exported",
+        uid,
+        first_seq = start.first_seq,
+        last_seq = start.through.seq,
+        names
+    );
+    value(&start)
 }
 
 async fn peer(vault: &Vault, uid: u32, action: PeerAction) -> Result<Answer, VaultError> {

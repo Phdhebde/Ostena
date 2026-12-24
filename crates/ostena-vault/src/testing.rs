@@ -178,6 +178,28 @@ impl TestDb {
         text
     }
 
+    /// `record` as the auditor reads it, with the names of the journal in
+    /// place of their references (ADR-0036).
+    pub async fn named(&self, record: &ostena_audit::Record) -> ostena_audit::Record {
+        let pool = self.owner_pool().await;
+        let lines: Vec<String> = sqlx::query_scalar(
+            "SELECT encode(salt, 'hex') || ' ' || coalesce(subject::text, '-') || ' ' || text
+               FROM audit_name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        let mut text = Vec::new();
+        ostena_audit::names::write_header(&mut text, record.chain_id).unwrap();
+        for line in lines {
+            text.extend_from_slice(line.as_bytes());
+            text.push(b'\n');
+        }
+        let names = ostena_audit::names::Directory::read(&text[..]).unwrap();
+        ostena_audit::names::resolved(record, &|reference| names.text(reference))
+    }
+
     /// Makes every new record of the journal wait, until
     /// [`JournalLock::release`].
     pub async fn lock_journal(&self) -> JournalLock {

@@ -372,7 +372,7 @@ fn a_secret_leaves_for_one_agent_by_either_path() {
         assert_eq!(records.len(), 2);
         for (record, path) in records.iter().zip(["direct", "relayed"]) {
             assert_eq!(text(record, "path"), path);
-            assert_eq!(text(record, "account"), "svc");
+            assert_eq!(text(&site.db.named(record).await, "account"), "svc");
             assert_eq!(text(record, "protocol"), "rdp");
             assert_eq!(text(record, "destinations"), "srv1.corp.example:3389");
             assert_eq!(record.actor, site.agent.id.to_string());
