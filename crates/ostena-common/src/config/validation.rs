@@ -506,6 +506,15 @@ pub(crate) fn consistency(config: &Config) -> Vec<Violation> {
     if let Some(pair) = &config.pair {
         super::pair::consistency(pair, config.core.as_ref(), &mut out);
     }
+    if let Some(witness) = &config.witness {
+        let other = [
+            ("core", config.core.is_some()),
+            ("agent", config.agent.is_some()),
+            ("vault", config.vault.is_some()),
+        ];
+        let other = other.iter().find(|(_, present)| *present).map(|o| o.0);
+        super::pair::witness_consistency(witness, other, &mut out);
+    }
     let rdp = &config.rdp;
 
     match (rdp.certificate_validation, &rdp.pki_ca_bundle) {
@@ -594,7 +603,10 @@ pub(crate) fn weakenings(config: &Config, now: u64) -> Vec<Violation> {
         super::vault::weakenings(vault, other_role, &mut out);
     }
     if let Some(pair) = &config.pair {
-        super::pair::weakenings(pair, &mut out);
+        super::pair::weakenings("pair.private_key", &pair.private_key, &mut out);
+    }
+    if let Some(witness) = &config.witness {
+        super::pair::weakenings("witness.private_key", &witness.private_key, &mut out);
     }
 
     if config.ssh.host_key_verification != HostKeyVerification::Strict {
@@ -763,6 +775,9 @@ pub(crate) fn tolerated(config: &Config, now: u64) -> Vec<Violation> {
     }
     if let Some(core) = &config.core {
         super::core::tolerated(core, now, &mut out);
+    }
+    if let Some(vault) = &config.vault {
+        super::vault::tolerated(vault, &mut out);
     }
     out
 }

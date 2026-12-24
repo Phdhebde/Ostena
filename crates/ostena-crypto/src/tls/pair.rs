@@ -11,6 +11,10 @@
 //!    ([`crate::pki::pair_name`]);
 //! 2. **and** has a SHA-256 named in the configuration ([`PeerPins`]): a
 //!    certificate signed by the root for anything else opens nothing here.
+//!
+//! With a witness, a relay has two peers: it listens for the pins of both,
+//! then tells them apart by the certificate received ([`peer_fingerprint`]),
+//! since they may not ask for the same things.
 
 use std::sync::Arc;
 
@@ -53,7 +57,8 @@ impl PeerPins {
         Ok(Self(pins))
     }
 
-    fn contains(&self, certificate: &[u8; 32]) -> bool {
+    /// Whether `certificate` is the SHA-256 of one of them.
+    pub fn contains(&self, certificate: &[u8; 32]) -> bool {
         self.0.contains(certificate)
     }
 }
@@ -151,6 +156,15 @@ pub fn listener_config(
         },
         &[ALPN],
     )
+}
+
+/// SHA-256 of the certificate that the other side presented, once the
+/// handshake is over.
+pub fn peer_fingerprint(connection: &rustls::CommonState) -> Option<[u8; 32]> {
+    connection
+        .peer_certificates()
+        .and_then(<[_]>::first)
+        .map(fingerprint)
 }
 
 /// The name the connecting side asks for, for the pair node `node`.

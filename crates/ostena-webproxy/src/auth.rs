@@ -19,8 +19,8 @@
 //!   fields (anti-CSRF token) and its submit button go with the form, and
 //!   a login that fails closes the session to the browser.
 //!
-//! The secret is held in a [`SecretString`] (zeroed when the session
-//! ends); the header values built from it are marked sensitive and built
+//! The secret is held in a [`SecretString`], zeroed when the session ends
+//! (Basic, header) or as soon as the form left; the header values built from it are marked sensitive and built
 //! per request, the form body in a zeroed buffer.
 
 use base64::Engine as _;
@@ -381,15 +381,30 @@ impl AppAuth {
         })
     }
 
-    /// The body of the login form, with what its page adds (`page`: the
+    /// Takes the secret of a login form out: it serves once, then it is
+    /// erased, while the rest of the session goes on.
+    pub(crate) fn take_form_secret(&mut self) -> Option<SecretString> {
+        match self {
+            Self::Form { password, .. } => {
+                let empty = SecretString::from(String::new());
+                Some(std::mem::replace(password, empty))
+            }
+            _ => None,
+        }
+    }
+
+    /// The body of the login form for `password`, with what its page adds (`page`: the
     /// hidden fields first, the submit button last, as in most pages).
     /// Empty for another kind.
-    pub(crate) fn form_body(&self, page: &PageFields) -> Zeroizing<Vec<u8>> {
+    pub(crate) fn form_body(
+        &self,
+        password: &SecretString,
+        page: &PageFields,
+    ) -> Zeroizing<Vec<u8>> {
         let Self::Form {
             username_field,
             password_field,
             user,
-            password,
             ..
         } = self
         else {
@@ -509,27 +524,36 @@ mod tests {
             password_field: "pass".into(),
             hidden_fields: false,
         };
-        let auth = AppAuth::of(&form, "adm", || Ok::<_, ()>(secret("p"))).unwrap();
+        let mut auth = AppAuth::of(&form, "adm", || Ok::<_, ()>(secret("p"))).unwrap();
         auth.validate().unwrap();
+        let password = auth.take_form_secret().unwrap();
         let form = auth.form().unwrap();
         assert_eq!(form.path, "/login");
         assert_eq!(
-            &auth.form_body(&PageFields::default())[..],
+            &auth.form_body(&password, &PageFields::default())[..],
             b"user=adm&pass=p"
         );
         let page = PageFields {
             hidden: vec![("t[k]".into(), "a&b".into()), ("e".into(), String::new())],
             button: Some(("login".into(), "1".into())),
         };
-        let body = auth.form_body(&page);
+        let body = auth.form_body(&password, &page);
         assert_eq!(&body[..], b"t%5Bk%5D=a%26b&e=&user=adm&pass=p&login=1");
         assert!(body.len() <= body.capacity());
+        // Nothing of it is left in the session.
+        let left = auth.take_form_secret().unwrap();
+        assert_eq!(
+            &auth.form_body(&left, &PageFields::default())[..],
+            b"user=adm&pass="
+        );
         let header = WebAuth::Header {
             name: "X-Key".into(),
             prefix: String::new(),
         };
         let auth = AppAuth::of(&header, "adm", || Ok::<_, ()>(secret("k"))).unwrap();
         assert_eq!(auth.kind(), "header");
+        let mut auth = auth;
+        assert!(auth.take_form_secret().is_none(), "kept: on every request");
     }
 
     #[test]
@@ -626,7 +650,7 @@ mod tests {
             password: secret("a b&c=d%é"),
         };
         auth.validate().unwrap();
-        let body = auth.form_body(&PageFields::default());
+        let body = auth.form_body(&secret("a b&c=d%é"), &PageFields::default());
         assert_eq!(auth.form().unwrap().path, "/login?next=/ui");
         assert_eq!(
             std::str::from_utf8(&body).unwrap(),

@@ -4,9 +4,11 @@
 //! configuration). `[core.vault]` and `[agent.vault]` name the vault that a
 //! core and an agent are paired with.
 //!
-//! The later sections of the vault (`[vault.unseal]`, `[vault.rotation]`,
-//! `[vault.scope]`) are added with the functions that
-//! read them: until then they are unknown fields, refused.
+//! `[vault.rotation]` turns the rotation of the passwords on, and
+//! `[vault.scope]` says which targets the vault may join for it.
+//!
+//! The later section of the vault (`[vault.unseal]`) is added with the
+//! function that reads it: until then it is an unknown field, refused.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -15,7 +17,9 @@ use serde::Deserialize;
 
 use super::agent::path_rule;
 use super::core::{DatabaseTcp, is_identifier};
+use super::identity::DirectoryTlsVersion;
 use super::pair::parse_fingerprint;
+use super::scope::{InfrastructureRole, PolicySpec};
 use super::validation::{Code, Violation, parse_host_port};
 
 /// Owner of the schema of the vault: taken by `ostena vault migrate` only.
@@ -41,6 +45,41 @@ pub struct VaultConfig {
     pub database: VaultDatabaseConfig,
     /// How many secrets may leave: `VLT-E006` beyond.
     pub limits: VaultLimitsConfig,
+    /// The rotation of the passwords (ADR-0038, section 12); absent: the
+    /// vault joins no target and changes nothing.
+    pub rotation: Option<VaultRotationConfig>,
+    /// Which targets the vault may join for a rotation. Empty: none.
+    pub scope: PolicySpec,
+}
+
+/// How the vault changes the passwords it keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VaultRotationConfig {
+    /// The authorities that certify the domain controllers, PEM; needed to
+    /// rotate accounts of Active Directory.
+    pub directory_ca: Option<PathBuf>,
+    /// Lowest TLS version towards them: `"1.3"` or `"1.2"` (`CFG-P021`, as
+    /// for a directory of the core).
+    pub directory_tls_min_version: DirectoryTlsVersion,
+    /// How long a former password is kept, in days, 1 to 3650.
+    pub keep_days: u32,
+    /// Wait after a first failure, 1 to 3600 s; longer after each other.
+    pub retry_secs: u32,
+    /// Longest time of one operation on a target, 2 to 60 s.
+    pub timeout_secs: u32,
+}
+
+impl Default for VaultRotationConfig {
+    fn default() -> Self {
+        Self {
+            directory_ca: None,
+            directory_tls_min_version: DirectoryTlsVersion::default(),
+            keep_days: 30,
+            retry_secs: 60,
+            timeout_secs: 10,
+        }
+    }
 }
 
 /// Releases of secrets over the last minute and the last hour: what a
@@ -81,6 +120,8 @@ impl Default for VaultConfig {
             state_dir: PathBuf::from("/var/lib/ostena-vault"),
             database: VaultDatabaseConfig::default(),
             limits: VaultLimitsConfig::default(),
+            rotation: None,
+            scope: PolicySpec::default(),
         }
     }
 }
@@ -255,6 +296,64 @@ fn limits_consistency(limits: &VaultLimitsConfig, out: &mut Vec<Violation>) {
     }
 }
 
+/// Bounds of the rotation; the addresses of the bastion must be declared,
+/// so that the vault never joins them.
+fn rotation_consistency(vault: &VaultConfig, out: &mut Vec<Violation>) {
+    let Some(rotation) = &vault.rotation else {
+        if vault.scope != PolicySpec::default() {
+            out.push(Violation::new(
+                Code::Vault,
+                "[vault.scope] sans [vault.rotation] : le coffre ne joint de cible que pour une \
+                 rotation.",
+            ));
+        }
+        return;
+    };
+    if let Some(ca) = &rotation.directory_ca {
+        path_rule(out, "vault.rotation.directory_ca", ca);
+    }
+    for (field, value, min, max) in [
+        ("keep_days", rotation.keep_days, 1, 3650),
+        ("retry_secs", rotation.retry_secs, 1, 3600),
+        ("timeout_secs", rotation.timeout_secs, 2, 60),
+    ] {
+        if !(min..=max).contains(&value) {
+            out.push(Violation::new(
+                Code::Vault,
+                format!("vault.rotation.{field} = {value} : attendu de {min} à {max}."),
+            ));
+        }
+    }
+    let core = vault
+        .scope
+        .infrastructure
+        .iter()
+        .any(|i| i.role == InfrastructureRole::Core && !i.networks.is_empty());
+    if !core {
+        out.push(Violation::new(
+            Code::Vault,
+            "[vault.rotation] sans [[vault.scope.infrastructure]] de rôle « core » : déclarez les \
+             adresses du bastion, le coffre ne doit jamais les joindre.",
+        ));
+    }
+}
+
+/// `CFG-P021`, accepted deviation (ADR-0009), logged at every start.
+pub(crate) fn tolerated(vault: &VaultConfig, out: &mut Vec<Violation>) {
+    if vault
+        .rotation
+        .as_ref()
+        .is_some_and(|r| r.directory_tls_min_version == DirectoryTlsVersion::Tls12)
+    {
+        out.push(Violation::new(
+            Code::DirectoryTls12,
+            "vault.rotation.directory_tls_min_version = « 1.2 » : TLS 1.2 admis vers les \
+             contrôleurs de domaine (ECDHE, AES-256-GCM, extended master secret), écart accepté \
+             (ADR-0009).",
+        ));
+    }
+}
+
 /// Consistency rules of `[vault]`.
 pub(crate) fn consistency(vault: &VaultConfig, out: &mut Vec<Violation>) {
     path_rule(out, "vault.control_socket", &vault.control_socket);
@@ -281,6 +380,7 @@ pub(crate) fn consistency(vault: &VaultConfig, out: &mut Vec<Violation>) {
         ));
     }
     limits_consistency(&vault.limits, out);
+    rotation_consistency(vault, out);
     let db = &vault.database;
     path_rule(out, "vault.database.socket_dir", &db.socket_dir);
     for (field, value) in [

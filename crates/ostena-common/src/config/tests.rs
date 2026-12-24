@@ -608,6 +608,7 @@ fn config() -> impl Strategy<Value = Config> {
                 core: None,
                 vault: None,
                 pair: None,
+                witness: None,
             },
         )
 }
@@ -3642,8 +3643,9 @@ fn the_vault_section_is_safe_by_default() {
     assert_eq!(vault.database.user, "ostena_vault");
     assert!(vault.database.tcp.is_none());
     assert!(vault.listen.is_none(), "no network face by default");
+    assert!(vault.rotation.is_none(), "no password changed by default");
     // The functions to come are not silently accepted.
-    for later in ["[vault.unseal]\ntpm = true", "[vault.rotation]"] {
+    for later in ["[vault.unseal]\ntpm = true", "[vault.rotation]\nx = 1"] {
         assert_eq!(
             Config::from_toml_str(later).unwrap_err().codes(),
             vec![Code::Parse],
@@ -3755,6 +3757,36 @@ fn v028_the_limits_of_the_releases_are_bounded_and_ordered() {
         let codes = limits(bad).validate().unwrap_err().codes();
         assert_eq!(codes, vec![Code::Vault], "{bad}");
     }
+}
+
+#[test]
+fn v028_the_rotation_names_the_bastion_it_never_joins() {
+    let bastion = "[[vault.scope.infrastructure]]\nrole = \"core\"\nnetworks = [\"10.0.0.5\"]\n";
+    let with = |text: &str| parse(&format!("[vault.rotation]\n{text}\n{bastion}"));
+    assert_eq!(parse("[vault]").vault.unwrap().rotation, None);
+    let on = with("");
+    assert!(on.validate().is_ok());
+    let rotation = on.vault.unwrap().rotation.unwrap();
+    assert_eq!((rotation.keep_days, rotation.retry_secs), (30, 60));
+    let allow = "[[vault.scope.allow]]\nnetworks = [\"10.1.0.0/16\"]\nports = [\"22\"]\n";
+    for bad in [
+        "[vault.rotation]".to_owned(),
+        // Which targets, but nothing to do there.
+        format!("[vault]\n{allow}"),
+        format!("[vault.rotation]\nkeep_days = 0\n{bastion}"),
+        format!("[vault.rotation]\nretry_secs = 3601\n{bastion}"),
+        format!("[vault.rotation]\ntimeout_secs = 1\n{bastion}"),
+    ] {
+        let codes = parse(&bad).validate().unwrap_err().codes();
+        assert_eq!(codes, vec![Code::Vault], "{bad}");
+    }
+    let relative = with("directory_ca = \"ad.pem\"").validate().unwrap_err();
+    assert_eq!(relative.codes(), vec![Code::RelativePath]);
+    // TLS 1.2 towards the domain controllers: accepted, and logged.
+    let old = with("directory_tls_min_version = \"1.2\"");
+    assert!(old.validate().is_ok());
+    let codes: Vec<_> = old.tolerated().iter().map(|v| v.code).collect();
+    assert_eq!(codes, vec![Code::DirectoryTls12]);
 }
 
 // ------------------------------------------------------- rights_review
@@ -3876,11 +3908,10 @@ fn the_pair_section_is_safe_by_default() {
     assert_eq!((pair.max_connections, pair.connect_timeout_secs), (8, 5));
     let pin = pair::parse_fingerprint(&pair.peer_fingerprints[0]).unwrap();
     assert_eq!((pin[1], pin[31]), (0x11, 0xff));
-    // The witness and the copy of the recordings are not silently accepted.
-    for later in ["witness = \"10.0.0.3:8447\"", "recordings = true"] {
-        let error = Config::from_toml_str(&format!("{CORE}{PAIR}{later}")).unwrap_err();
-        assert_eq!(error.codes(), vec![Code::Parse], "{later}");
-    }
+    assert_eq!(pair.witness, None);
+    // The copy of the recordings is not silently accepted.
+    let error = Config::from_toml_str(&format!("{CORE}{PAIR}recordings = true")).unwrap_err();
+    assert_eq!(error.codes(), vec![Code::Parse]);
 }
 
 #[test]
@@ -3931,6 +3962,74 @@ fn v029_pair_rules() {
         "{PAIR}\n[core.database.tcp]\nhost = \"127.0.0.1\""
     ));
     assert_eq!(core_codes(&tcp), vec![Code::Pair]);
+}
+
+const PAIR_WITNESS: &str = r#"
+[pair.witness]
+node = "witness"
+address = "10.0.0.3:8447"
+fingerprints = ["1111111111111111111111111111111111111111111111111111111111111111"]
+"#;
+
+#[test]
+fn v029_the_witness_of_a_pair_is_a_third_machine() {
+    let config = core_with(&format!("{PAIR}{PAIR_WITNESS}"));
+    assert!(config.validate_for_production().is_ok());
+    for (from, to) in [
+        ("node = \"witness\"", "node = \"bastion-b\""),
+        ("node = \"witness\"", "node = \"Witness\""),
+        ("10.0.0.3:8447", "bastion-b.example:8447"),
+        ("10.0.0.3:8447", "10.0.0.3"),
+        (
+            "1111111111111111111111111111111111111111111111111111111111111111",
+            "00112233445566778899AABBCCDDEEFF00112233445566778899aabbccddeeff",
+        ),
+    ] {
+        let config = core_with(&format!("{PAIR}{}", PAIR_WITNESS.replace(from, to)));
+        assert_eq!(core_codes(&config), vec![Code::Pair], "{to}");
+    }
+    let relative = format!("{PAIR}{PAIR_WITNESS}data_dir = \"main\"\n");
+    assert_eq!(core_codes(&core_with(&relative)), vec![Code::RelativePath]);
+}
+
+const WITNESS: &str = r#"
+[witness]
+node = "witness"
+listen = "10.0.0.3:8447"
+tls_root_ca = "/etc/ostena/ca/root.pem"
+certificate = "/etc/ostena/ca/pair.pem"
+private_key = { credential = "pair.key" }
+nodes = [
+  { node = "bastion-a", address = "10.0.0.1:8447", fingerprints = ["1111111111111111111111111111111111111111111111111111111111111111"] },
+  { node = "bastion-b", address = "10.0.0.2:8447", fingerprints = ["2222222222222222222222222222222222222222222222222222222222222222"] },
+]
+"#;
+
+#[test]
+fn v029_witness_rules() {
+    assert!(parse(WITNESS).validate_for_production().is_ok());
+    for (from, to) in [
+        ("listen = \"10.0.0.3:8447\"", "listen = \"10.0.0.3:0\""),
+        ("node = \"bastion-b\"", "node = \"bastion-a\""),
+        ("node = \"bastion-b\"", "node = \"witness\""),
+        ("10.0.0.2:8447", "10.0.0.1:8447"),
+        (
+            "2222222222222222222222222222222222222222222222222222222222222222",
+            "1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        ("credential = \"pair.key\"", "credential = \"../pair.key\""),
+        ("[witness]\n", "[witness]\nmax_connections = 1\n"),
+    ] {
+        let codes = core_codes(&parse(&WITNESS.replace(from, to)));
+        assert_eq!(codes, vec![Code::Pair], "{to}");
+    }
+    // On a machine of its own.
+    assert_eq!(core_codes(&core_with(WITNESS)), vec![Code::Pair]);
+    let in_file = WITNESS.replace("credential = \"pair.key\"", "file = \"/etc/pair.key\"");
+    assert_eq!(
+        production_codes(&parse(&in_file)),
+        vec![Code::PairKeyInFile]
+    );
 }
 
 #[test]

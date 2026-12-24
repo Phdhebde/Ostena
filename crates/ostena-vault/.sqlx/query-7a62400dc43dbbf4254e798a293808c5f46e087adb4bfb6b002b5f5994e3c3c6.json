@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM secret_version v\n              WHERE v.secret = $1::text::uuid AND v.version < $2\n                AND EXISTS (SELECT FROM secret_version n\n                             WHERE n.secret = v.secret AND n.version > v.version\n                               AND n.version <= $2\n                               AND n.created_at < now() - make_interval(secs => $3::float8))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7a62400dc43dbbf4254e798a293808c5f46e087adb4bfb6b002b5f5994e3c3c6"
+}

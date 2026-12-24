@@ -50,7 +50,10 @@ pub use identity::{
     SAML_ALGORITHMS, SamlSourceConfig, parse_https_url,
 };
 pub use notice::{CoreNoticeConfig, Notice};
-pub use pair::{PAIR_ACCOUNT, PairConfig, REPLICATION_ROLE, REPLICATION_SLOT, shared_keys};
+pub use pair::{
+    PAIR_ACCOUNT, PairConfig, PairWitness, REPLICATION_ROLE, REPLICATION_SLOT, WitnessConfig,
+    shared_keys,
+};
 pub use permissions::{DefaultPermissions, PermissionChecker};
 pub use rights_review::{CoreRightsReviewConfig, PeriodicCampaignConfig};
 pub use scim::CoreScimConfig;
@@ -59,7 +62,7 @@ pub use validation::{
 };
 pub use vault::{
     CoreVaultConfig, VAULT_APP_ROLE, VAULT_OWNER_ROLE, VaultConfig, VaultDatabaseConfig,
-    VaultLimitsConfig, VaultLinkConfig, VaultPath,
+    VaultLimitsConfig, VaultLinkConfig, VaultPath, VaultRotationConfig,
 };
 
 /// The whole configuration file.
@@ -86,6 +89,8 @@ pub struct Config {
     pub vault: Option<VaultConfig>,
     /// The relay to the other core node (only on the nodes of a pair).
     pub pair: Option<PairConfig>,
+    /// The witness of a pair (only on its own machine).
+    pub witness: Option<WitnessConfig>,
 }
 
 /// Run mode. Production refuses every weakening option.

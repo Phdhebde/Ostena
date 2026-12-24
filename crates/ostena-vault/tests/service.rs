@@ -40,6 +40,7 @@ impl Running {
                 service::run(
                     &config,
                     Mode::Development,
+                    None,
                     || ready.notify_one(),
                     async move { stop.notified().await },
                 )
@@ -120,7 +121,7 @@ fn the_service_starts_sealed_after_each_restart() {
             ..VaultConfig::default()
         };
         refused(
-            service::run(&other, Mode::Development, || {}, async {}).await,
+            service::run(&other, Mode::Development, None, || {}, async {}).await,
             "VLT-E026",
         );
         first.stop().await;
@@ -177,7 +178,7 @@ fn production_is_judged_on_its_merits() {
             database: db.config.clone(),
             ..VaultConfig::default()
         };
-        let e = service::run(&config, Mode::Production, || {}, async {})
+        let e = service::run(&config, Mode::Production, None, || {}, async {})
             .await
             .unwrap_err();
         assert!(
@@ -208,13 +209,15 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("peer.revoked_at", &["UPDATE"]),
     ("peer.tag", &["UPDATE"]),
     ("released_grant", &["DELETE", "INSERT", "SELECT"]),
+    ("rotation", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("sealed_master_key", &["INSERT", "SELECT"]),
     ("secret", &["INSERT", "SELECT"]),
     ("secret.kid", &["UPDATE"]),
     ("secret.sheet", &["UPDATE"]),
     ("secret.tag", &["UPDATE"]),
     ("secret_account", &["DELETE", "INSERT", "SELECT"]),
-    ("secret_version", &["INSERT", "SELECT"]),
+    ("secret_use", &["DELETE", "INSERT", "SELECT"]),
+    ("secret_version", &["DELETE", "INSERT", "SELECT"]),
     ("secret_version.kid", &["UPDATE"]),
     ("secret_version.sealed", &["UPDATE"]),
     ("ssh_authority", &["INSERT", "SELECT"]),
@@ -271,7 +274,8 @@ fn the_service_role_holds_these_privileges_only() {
         assert_eq!(others, 0);
         for forbidden in [
             "DELETE FROM secret",
-            "DELETE FROM secret_version",
+            // It destroys former versions (ADR-0038, section 12), one by one.
+            "TRUNCATE secret_version",
             "UPDATE secret_version SET version = 9",
             "DROP TABLE secret",
             "DELETE FROM audit_record",

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO rotation (secret, every_days, after_session, changed_at, used)\n             VALUES ($1::text::uuid, $2, $3,\n                     (SELECT created_at FROM secret_version\n                       WHERE secret = $1::text::uuid AND version = $4),\n                     EXISTS (SELECT FROM secret_use WHERE secret = $1::text::uuid))\n             ON CONFLICT (secret) DO UPDATE\n                SET every_days = excluded.every_days, after_session = excluded.after_session",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4",
+        "Bool",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c7f546e3d6d255fd1ae26b02a3fb5fc6436cecb4bb755e047610155a2ef5a751"
+}

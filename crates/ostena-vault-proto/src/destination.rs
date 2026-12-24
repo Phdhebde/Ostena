@@ -20,6 +20,10 @@ pub const MAX_DESTINATIONS: usize = 32;
 pub enum Identity {
     /// SHA-256 of its certificate, 64 hexadecimal digits in lower case.
     CertificateSha256(String),
+    /// SHA-256 of the public key of its certificate (`SubjectPublicKeyInfo`),
+    /// 64 hexadecimal digits in lower case: what the gateway pins for a web
+    /// application (ADR-0030).
+    SpkiSha256(String),
     /// Name in its certificate, issued by a PKI the gateway trusts.
     PkiName(String),
     /// SSH host key, `SHA256:` and 43 base64 characters.
@@ -43,6 +47,8 @@ pub struct Destination {
 pub enum Demanded<'a> {
     /// The certificate with this SHA-256, and no other.
     CertificateSha256(&'a [u8; 32]),
+    /// A certificate whose public key has this SHA-256, and no other.
+    SpkiSha256(&'a [u8; 32]),
     /// A certificate for this name, issued by a PKI the gateway trusts.
     PkiName(&'a str),
     /// The SSH host key with this fingerprint (`SHA256:…`), and no other.
@@ -108,7 +114,7 @@ impl Destination {
             return Err(format!("destination « {} » : port 0", self.host));
         }
         let ok = match &self.identity {
-            Identity::CertificateSha256(v) => {
+            Identity::CertificateSha256(v) | Identity::SpkiSha256(v) => {
                 v.len() == 64
                     && v.bytes()
                         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -140,7 +146,8 @@ impl Destination {
         let form = || {
             format!(
                 "destination « {text} » : attendu hôte:port,certificate-sha256=…, \
-                 hôte:port,pki-name=… ou hôte:port,ssh-host-key=SHA256:…"
+                 hôte:port,spki-sha256=…, hôte:port,pki-name=… ou \
+                 hôte:port,ssh-host-key=SHA256:…"
             )
         };
         let (address, identity) = text.split_once(',').ok_or_else(form)?;
@@ -157,6 +164,7 @@ impl Destination {
             port: port.parse().map_err(|_| form())?,
             identity: match kind {
                 "certificate-sha256" => Identity::CertificateSha256(value),
+                "spki-sha256" => Identity::SpkiSha256(value),
                 "pki-name" => Identity::PkiName(value),
                 "ssh-host-key" => Identity::SshHostKey(value),
                 _ => return Err(form()),
@@ -185,7 +193,8 @@ impl Destination {
             Err(_) => target.name.is_some_and(|name| same_name(name, &self.host)),
         };
         let identity = match (&self.identity, target.identity) {
-            (Identity::CertificateSha256(declared), Demanded::CertificateSha256(pinned)) => {
+            (Identity::CertificateSha256(declared), Demanded::CertificateSha256(pinned))
+            | (Identity::SpkiSha256(declared), Demanded::SpkiSha256(pinned)) => {
                 pinned.map(|b| format!("{b:02x}")).concat() == *declared
             }
             (Identity::PkiName(declared), Demanded::PkiName(checked)) => {
@@ -244,6 +253,24 @@ mod tests {
         assert!(!covers(
             &format!("10.0.0.7:3389,certificate-sha256={other}"),
             &pinned
+        ));
+        // The key of a certificate is not the certificate.
+        let spki = Target {
+            identity: Demanded::SpkiSha256(&pin),
+            ..pki
+        };
+        assert!(covers(&format!("10.0.0.7:3389,spki-sha256={hex}"), &spki));
+        assert!(!covers(
+            &format!("10.0.0.7:3389,spki-sha256={hex}"),
+            &pinned
+        ));
+        assert!(!covers(
+            &format!("10.0.0.7:3389,certificate-sha256={hex}"),
+            &spki
+        ));
+        assert!(!covers(
+            &format!("10.0.0.7:3389,spki-sha256={other}"),
+            &spki
         ));
         // One declared address of a target that has two: not enough.
         let both = Target {

@@ -4,6 +4,14 @@
 //!   byte, then the Unix socket of the local PostgreSQL.
 //! - From the local PostgreSQL: a Unix socket named as PostgreSQL names its
 //!   own, open to its account only, then the relay of the other node.
+//! - With a witness: loopback listeners too, one per other machine, open to
+//!   the same account ([`crate::loopback`]).
+//!
+//! | asks \ is asked | a node | the witness |
+//! |---|---|---|
+//! | the other node | replication, « left behind » | — |
+//! | the witness | whether PostgreSQL answers | — |
+//! | a node | — | its PostgreSQL |
 //!
 //! Everything is bounded: handshakes in progress, in all and per source,
 //! connections relayed in each direction, buffers, and every wait.
@@ -18,11 +26,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ostena_common::config::{CoreConfig, KeySource, PairConfig, pair::parse_fingerprint};
+use ostena_common::config::pair::{Machine, loopback, parse_fingerprint};
+use ostena_common::config::{CoreConfig, KeySource, PairConfig, WitnessConfig};
 use ostena_common::secret::SecretBytes;
-use ostena_crypto::tls::pair::{PeerPins, connector_config, listener_config, server_name};
+use ostena_crypto::tls::pair::{
+    PeerPins, connector_config, listener_config, peer_fingerprint, server_name,
+};
 use ostena_crypto::tls::{Identity, ServerConfig, TrustAnchor, classify_io};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
@@ -32,8 +43,8 @@ use tokio_rustls::server::TlsStream;
 use crate::PairError;
 use crate::header::{Answer, Destination, HeaderError};
 use crate::link::{LinkError, LinkState, Peer};
-use crate::splice::{Spliced, splice};
-use crate::{mark, status};
+use crate::splice::{Spliced, Waits, splice};
+use crate::{loopback as local, mark, status};
 
 /// Handshakes in progress from the network, before any certificate is
 /// checked: further connections are closed at once.
@@ -46,6 +57,9 @@ const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 /// Shortest delay between two log lines about refused connections.
 const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
+/// Longest wait for an answer of the witness, in seconds.
+pub const ANSWER_SECS: u64 = 3;
+
 /// The delays of the relay.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -55,6 +69,9 @@ pub struct Limits {
     pub idle: Duration,
     /// The same, once one side has closed.
     pub drain: Duration,
+    /// A question to the witness without an answer: the link is cut, and a
+    /// primary that is alone must know it before the other one is promoted.
+    pub answer: Duration,
 }
 
 impl Default for Limits {
@@ -63,25 +80,171 @@ impl Default for Limits {
             handshake: Duration::from_secs(10),
             idle: Duration::from_secs(300),
             drain: Duration::from_secs(10),
+            answer: Duration::from_secs(ANSWER_SECS),
         }
     }
+}
+
+/// What another machine is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Node,
+    Witness,
+}
+
+/// Another machine of the pair.
+struct Remote {
+    name: String,
+    kind: Kind,
+    peer: Peer,
+    pins: PeerPins,
+    /// Where the local PostgreSQL finds it, with a witness.
+    loopback: Option<SocketAddr>,
+    /// Connections from it, each machine having its own share: the witness
+    /// cannot take the place of the replication.
+    inbound: Arc<Semaphore>,
+    /// Connections to it.
+    outbound: Arc<Semaphore>,
+    /// Whether the last use of the link by PostgreSQL reached it.
+    linked: Mutex<Option<bool>>,
+}
+
+/// What only the relay of a core node has: its local sockets.
+struct Sockets {
+    dir: PathBuf,
+    state_dir: PathBuf,
+    /// As PostgreSQL names its own.
+    name: String,
 }
 
 /// What a relay runs with.
 pub struct Settings {
     node: String,
-    peer_node: String,
+    kind: Kind,
     listen: SocketAddr,
-    socket_dir: PathBuf,
-    state_dir: PathBuf,
-    socket_name: String,
+    sockets: Option<Sockets>,
     postgresql: PathBuf,
+    /// The loopback listener of the local PostgreSQL, with a witness.
+    postgresql_loopback: Option<SocketAddr>,
     postgresql_uid: u32,
     max_connections: usize,
     certificate_not_after: u64,
     tls: Arc<ServerConfig>,
-    peer: Peer,
+    /// The other node, or the two nodes on the witness.
+    first: Remote,
+    /// The witness, or the second node on it.
+    second: Option<Remote>,
     limits: Limits,
+}
+
+/// The names of the settings that a relay reads, in the section of a node
+/// or of the witness.
+struct Fields<'a> {
+    section: &'static str,
+    root: (&'static str, &'a Path),
+    certificate: &'a Path,
+    private_key: &'a KeySource,
+    account: &'a str,
+    max_connections: u32,
+    connect_timeout: Duration,
+}
+
+/// Another machine, as the configuration names it.
+struct Named<'a> {
+    name: &'a str,
+    kind: Kind,
+    address: &'a str,
+    fingerprints: &'a [String],
+    loopback: Option<SocketAddr>,
+}
+
+/// What both kinds of relays read from the disk.
+struct Loaded {
+    root: TrustAnchor,
+    identity: Identity,
+    certificate_not_after: u64,
+    postgresql_uid: u32,
+    max_connections: usize,
+}
+
+impl Fields<'_> {
+    fn load(&self, credentials: Option<&Path>) -> Result<Loaded, PairError> {
+        let section = self.section;
+        let certificate = format!("{section}.certificate");
+        let root = TrustAnchor::from_pem(&read(self.root.0, self.root.1)?)
+            .map_err(|e| startup(self.root.0, e))?;
+        let identity = Identity::from_pem(
+            &read(&certificate, self.certificate)?,
+            &read_key(
+                &format!("{section}.private_key"),
+                self.private_key,
+                credentials,
+            )?,
+        )
+        .map_err(|e| startup(&format!("{certificate} / {section}.private_key"), e))?;
+        let (_, certificate_not_after) =
+            ostena_crypto::pki::certificate_validity(identity.certificate())
+                .ok_or_else(|| startup(&certificate, "certificat illisible"))?;
+        Ok(Loaded {
+            root,
+            identity,
+            certificate_not_after,
+            postgresql_uid: uid_of(self.account).ok_or_else(|| {
+                startup(
+                    &format!("{section}.postgresql_account"),
+                    format!("compte « {} » inconnu", self.account.escape_debug()),
+                )
+            })?,
+            max_connections: usize::try_from(self.max_connections).unwrap_or(2),
+        })
+    }
+
+    fn remote(
+        &self,
+        loaded: &Loaded,
+        limits: &Limits,
+        named: &Named<'_>,
+    ) -> Result<Remote, PairError> {
+        let failed = |e: &dyn Display| startup(&format!("empreintes de {}", named.name), e);
+        let pins = parse_pins(named.fingerprints).ok_or_else(|| failed(&"empreinte invalide"))?;
+        let pins = PeerPins::new(pins, &loaded.identity).map_err(|e| failed(&e))?;
+        Ok(Remote {
+            name: named.name.to_owned(),
+            kind: named.kind,
+            peer: Peer {
+                address: named.address.to_owned(),
+                name: server_name(named.name).map_err(|e| startup("TLS", e))?,
+                tls: connector_config(&loaded.root, &loaded.identity, &pins)
+                    .map_err(|e| startup("TLS", e))?,
+                connect_timeout: self.connect_timeout,
+                handshake_timeout: limits.handshake,
+            },
+            pins,
+            loopback: named.loopback,
+            inbound: Arc::new(Semaphore::new(loaded.max_connections)),
+            outbound: Arc::new(Semaphore::new(loaded.max_connections)),
+            linked: Mutex::new(None),
+        })
+    }
+}
+
+fn parse_pins(texts: &[String]) -> Option<Vec<[u8; 32]>> {
+    texts.iter().map(|text| parse_fingerprint(text)).collect()
+}
+
+impl Loaded {
+    /// The side that listens: for the certificates of every other machine.
+    fn listener(&self, named: &[&Named<'_>]) -> Result<Arc<ServerConfig>, PairError> {
+        let pins = named
+            .iter()
+            .map(|n| parse_pins(n.fingerprints))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| startup("TLS", "empreinte invalide"))?
+            .concat();
+        PeerPins::new(pins, &self.identity)
+            .and_then(|pins| listener_config(&self.root, &self.identity, &pins))
+            .map_err(|e| startup("TLS", e))
+    }
 }
 
 impl Settings {
@@ -97,53 +260,135 @@ impl Settings {
         credentials: Option<&Path>,
         limits: Limits,
     ) -> Result<Self, PairError> {
-        let root = TrustAnchor::from_pem(&read("core.tls_root_ca", &core.tls_root_ca)?)
-            .map_err(|e| startup("core.tls_root_ca", e))?;
-        let identity = Identity::from_pem(
-            &read("pair.certificate", &pair.certificate)?,
-            &read_key(&pair.private_key, credentials)?,
-        )
-        .map_err(|e| startup("pair.certificate / pair.private_key", e))?;
-        let (_, certificate_not_after) =
-            ostena_crypto::pki::certificate_validity(identity.certificate())
-                .ok_or_else(|| startup("pair.certificate", "certificat illisible"))?;
-        let pins = pair
-            .peer_fingerprints
-            .iter()
-            .map(|text| parse_fingerprint(text))
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| startup("pair.peer_fingerprints", "empreinte invalide"))?;
-        let pins =
-            PeerPins::new(pins, &identity).map_err(|e| startup("pair.peer_fingerprints", e))?;
-        let tls = |e| startup("TLS", e);
-        let account = &pair.postgresql_account;
+        let fields = Fields {
+            section: "pair",
+            root: ("core.tls_root_ca", &core.tls_root_ca),
+            certificate: &pair.certificate,
+            private_key: &pair.private_key,
+            account: &pair.postgresql_account,
+            max_connections: pair.max_connections,
+            connect_timeout: Duration::from_secs(pair.connect_timeout_secs),
+        };
+        let loaded = fields.load(credentials)?;
+        let at = |machine| {
+            let ip = loopback([&pair.node, &pair.peer_node], machine);
+            pair.witness
+                .as_ref()
+                .map(|_| SocketAddr::from((ip, core.database.port)))
+        };
+        let other = Named {
+            name: &pair.peer_node,
+            kind: Kind::Node,
+            address: &pair.peer_address,
+            fingerprints: &pair.peer_fingerprints,
+            loopback: at(Machine::Node(&pair.peer_node)),
+        };
+        let witness = pair.witness.as_ref().map(|w| Named {
+            name: &w.node,
+            kind: Kind::Witness,
+            address: &w.address,
+            fingerprints: &w.fingerprints,
+            loopback: at(Machine::Witness),
+        });
         let socket_name = format!(".s.PGSQL.{}", core.database.port);
+        let named: Vec<_> = std::iter::once(&other).chain(&witness).collect();
         Ok(Self {
             node: pair.node.clone(),
-            peer_node: pair.peer_node.clone(),
+            kind: Kind::Node,
             listen: pair.listen,
-            socket_dir: pair.socket_dir.clone(),
-            state_dir: pair.state_dir.clone(),
             postgresql: core.database.socket_dir.join(&socket_name),
-            socket_name,
-            postgresql_uid: uid_of(account).ok_or_else(|| {
-                startup(
-                    "pair.postgresql_account",
-                    format!("compte « {} » inconnu", account.escape_debug()),
-                )
-            })?,
-            max_connections: usize::try_from(pair.max_connections).unwrap_or(2),
-            certificate_not_after,
-            tls: listener_config(&root, &identity, &pins).map_err(tls)?,
-            peer: Peer {
-                address: pair.peer_address.clone(),
-                name: server_name(&pair.peer_node).map_err(tls)?,
-                tls: connector_config(&root, &identity, &pins).map_err(tls)?,
-                connect_timeout: Duration::from_secs(pair.connect_timeout_secs),
-                handshake_timeout: limits.handshake,
-            },
+            sockets: Some(Sockets {
+                dir: pair.socket_dir.clone(),
+                state_dir: pair.state_dir.clone(),
+                name: socket_name,
+            }),
+            postgresql_loopback: at(Machine::Node(&pair.node)),
+            postgresql_uid: loaded.postgresql_uid,
+            max_connections: loaded.max_connections,
+            certificate_not_after: loaded.certificate_not_after,
+            tls: loaded.listener(&named)?,
+            first: fields.remote(&loaded, &limits, &other)?,
+            second: witness
+                .map(|w| fields.remote(&loaded, &limits, &w))
+                .transpose()?,
             limits,
         })
+    }
+
+    /// The same, on the machine of the witness.
+    ///
+    /// # Errors
+    ///
+    /// [`PairError::Startup`] naming the field at fault.
+    pub fn load_witness(
+        witness: &WitnessConfig,
+        credentials: Option<&Path>,
+        limits: Limits,
+    ) -> Result<Self, PairError> {
+        let [a, b] = witness.nodes.as_slice() else {
+            return Err(startup("witness.nodes", "deux nœuds attendus"));
+        };
+        let fields = Fields {
+            section: "witness",
+            root: ("witness.tls_root_ca", &witness.tls_root_ca),
+            certificate: &witness.certificate,
+            private_key: &witness.private_key,
+            account: &witness.postgresql_account,
+            max_connections: witness.max_connections,
+            connect_timeout: Duration::from_secs(witness.connect_timeout_secs),
+        };
+        let loaded = fields.load(credentials)?;
+        let [first, second] = [a, b].map(|node| Named {
+            name: &node.node,
+            kind: Kind::Node,
+            address: &node.address,
+            fingerprints: &node.fingerprints,
+            loopback: Some(SocketAddr::from((
+                loopback([&a.node, &b.node], Machine::Node(&node.node)),
+                witness.port,
+            ))),
+        });
+        Ok(Self {
+            node: witness.node.clone(),
+            kind: Kind::Witness,
+            listen: witness.listen,
+            sockets: None,
+            postgresql: witness
+                .postgresql_socket_dir
+                .join(format!(".s.PGSQL.{}", witness.port)),
+            postgresql_loopback: None,
+            postgresql_uid: loaded.postgresql_uid,
+            max_connections: loaded.max_connections,
+            certificate_not_after: loaded.certificate_not_after,
+            tls: loaded.listener(&[&first, &second])?,
+            first: fields.remote(&loaded, &limits, &first)?,
+            second: Some(fields.remote(&loaded, &limits, &second)?),
+            limits,
+        })
+    }
+
+    /// Whether a machine `from` may ask this one for `destination`.
+    fn allows(&self, from: Kind, destination: Destination) -> bool {
+        match destination {
+            Destination::Replication | Destination::LeftBehind => {
+                (self.kind, from) == (Kind::Node, Kind::Node)
+            }
+            Destination::Health => (self.kind, from) == (Kind::Node, Kind::Witness),
+            Destination::Witness => (self.kind, from) == (Kind::Witness, Kind::Node),
+        }
+    }
+
+    /// What the local PostgreSQL asks `remote` for.
+    fn wanted(&self, remote: &Remote) -> Destination {
+        match (self.kind, remote.kind) {
+            (Kind::Witness, _) => Destination::Health,
+            (Kind::Node, Kind::Witness) => Destination::Witness,
+            (Kind::Node, Kind::Node) => Destination::Replication,
+        }
+    }
+
+    fn remotes(&self) -> impl Iterator<Item = &Remote> {
+        std::iter::once(&self.first).chain(&self.second)
     }
 }
 
@@ -155,13 +400,17 @@ fn read(field: &str, path: &Path) -> Result<Vec<u8>, PairError> {
     std::fs::read(path).map_err(|e| startup(field, format!("{} : {e}", path.display())))
 }
 
-fn read_key(source: &KeySource, credentials: Option<&Path>) -> Result<SecretBytes, PairError> {
+fn read_key(
+    field: &str,
+    source: &KeySource,
+    credentials: Option<&Path>,
+) -> Result<SecretBytes, PairError> {
     let path = match source {
         KeySource::File(path) => path.clone(),
         KeySource::Credential(name) => credentials
             .ok_or_else(|| {
                 startup(
-                    "pair.private_key",
+                    field,
                     format!(
                         "credential « {name} » demandé, mais CREDENTIALS_DIRECTORY n'est pas \
                          défini (LoadCredentialEncrypted= dans l'unité systemd)"
@@ -170,7 +419,7 @@ fn read_key(source: &KeySource, credentials: Option<&Path>) -> Result<SecretByte
             })?
             .join(name),
     };
-    read("pair.private_key", &path).map(SecretBytes::from)
+    read(field, &path).map(SecretBytes::from)
 }
 
 /// Effective uid, from the owner of `/proc/self` (no FFI).
@@ -344,13 +593,14 @@ struct Relay {
     /// Handshakes in progress.
     handshakes: Arc<Semaphore>,
     sources: Arc<Sources>,
-    /// Connections from the other node.
-    inbound: Arc<Semaphore>,
-    /// Connections to the other node.
-    outbound: Arc<Semaphore>,
     refusals: RefusalLog,
-    /// Whether the last use of the link by PostgreSQL reached the other node.
-    linked: Mutex<Option<bool>>,
+}
+
+/// The local listeners of a core node.
+struct Local {
+    replication: LocalSocket,
+    status: LocalSocket,
+    marks: LocalSocket,
 }
 
 /// Runs the relay until `stop`; `ready` is called once it listens.
@@ -363,17 +613,25 @@ pub async fn run(
     ready: impl FnOnce(),
     stop: impl Future<Output = ()>,
 ) -> Result<(), PairError> {
-    prepare_dir(&settings.socket_dir)?;
-    let tcp = TcpListener::bind(settings.listen)
-        .await
-        .map_err(|e| PairError::Listen(format!("{} : {e}", settings.listen)))?;
-    let local = LocalSocket::bind(&settings.socket_dir, &settings.socket_name)?;
-    let status = LocalSocket::bind(&settings.socket_dir, status::SOCKET)?;
-    let marks = LocalSocket::bind(&settings.socket_dir, mark::SOCKET)?;
+    let tcp = listen(settings.listen).await?;
+    let local = match &settings.sockets {
+        Some(sockets) => {
+            prepare_dir(&sockets.dir)?;
+            Some(Local {
+                replication: LocalSocket::bind(&sockets.dir, &sockets.name)?,
+                status: LocalSocket::bind(&sockets.dir, status::SOCKET)?,
+                marks: LocalSocket::bind(&sockets.dir, mark::SOCKET)?,
+            })
+        }
+        None => None,
+    };
+    let first = bind_loopback(Some(&settings.first)).await?;
+    let second = bind_loopback(settings.second.as_ref()).await?;
     tracing::info!(
         event = "pair.started",
         node = %settings.node,
-        peer_node = %settings.peer_node,
+        peer_node = %settings.first.name,
+        second_node = settings.second.as_ref().map(|r| r.name.as_str()),
         listen = %settings.listen,
         certificate_not_after = settings.certificate_not_after,
         "relais de paire en écoute"
@@ -381,24 +639,72 @@ pub async fn run(
     let relay = Arc::new(Relay {
         handshakes: Arc::new(Semaphore::new(HANDSHAKES)),
         sources: Arc::default(),
-        inbound: Arc::new(Semaphore::new(settings.max_connections)),
-        outbound: Arc::new(Semaphore::new(settings.max_connections)),
         refusals: RefusalLog::default(),
-        linked: Mutex::new(None),
         settings,
     });
     ready();
+    let sockets = async {
+        match &local {
+            Some(local) => tokio::select! {
+                () = relay.serve_local(&local.replication) => {}
+                () = relay.serve_status(&local.status) => {}
+                () = relay.serve_marks(&local.marks) => {}
+            },
+            None => std::future::pending().await,
+        }
+    };
     tokio::select! {
         () = relay.serve_network(&tcp) => {}
-        () = relay.serve_local(&local) => {}
-        () = relay.serve_status(&status) => {}
-        () = relay.serve_marks(&marks) => {}
+        () = sockets => {}
+        () = relay.serve_loopback(first.as_ref(), Which::First) => {}
+        () = relay.serve_loopback(second.as_ref(), Which::Second) => {}
         () = stop => {}
     }
     // The connections end with their tasks, aborted with the loops above:
     // PostgreSQL on each side sees its replication closed.
     tracing::info!(event = "pair.stopped", "relais de paire arrêté");
     Ok(())
+}
+
+async fn listen(address: SocketAddr) -> Result<TcpListener, PairError> {
+    TcpListener::bind(address)
+        .await
+        .map_err(|e| PairError::Listen(format!("{address} : {e}")))
+}
+
+async fn bind_loopback(remote: Option<&Remote>) -> Result<Option<TcpListener>, PairError> {
+    match remote.and_then(|r| r.loopback) {
+        Some(address) => listen(address).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// One of the other machines, in a task of its own.
+#[derive(Debug, Clone, Copy)]
+enum Which {
+    First,
+    Second,
+}
+
+/// The local end of a relayed connection.
+trait Stream: AsyncRead + AsyncWrite + Unpin + Send + Sync {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + Sync> Stream for T {}
+
+/// A connection from the network, accepted.
+struct Admitted {
+    stream: TlsStream<TcpStream>,
+    postgresql: Box<dyn Stream>,
+    destination: Destination,
+    _permit: OwnedSemaphorePermit,
+}
+
+const fn name_of(destination: Destination) -> &'static str {
+    match destination {
+        Destination::Replication => "replication",
+        Destination::LeftBehind => "left_behind",
+        Destination::Witness => "witness",
+        Destination::Health => "health",
+    }
 }
 
 /// Forgets the tasks already ended.
@@ -435,21 +741,39 @@ impl Relay {
             tokio::time::timeout(self.settings.limits.handshake, self.admit(tcp, acceptor)).await;
         // From here on, an authenticated connection counts in `inbound`.
         drop(slot);
-        let (stream, postgresql, _permit) = match handshake {
+        let admitted = match handshake {
             Ok(Ok(Some(admitted))) => admitted,
             // Answered in full already.
             Ok(Ok(None)) => return,
             Ok(Err(reason)) => return self.refusals.write(&peer, &reason),
             Err(_) => return self.refusals.write(&peer, &"délai dépassé"),
         };
-        tracing::info!(
-            event = "pair.replication_opened",
-            direction = "in",
-            peer = %peer
-        );
-        let limits = self.settings.limits;
-        let end = splice(stream, postgresql, limits.idle, limits.drain).await;
-        closed("in", &end);
+        let destination = admitted.destination;
+        opened("in", destination, &peer);
+        let waits = self.waits(destination);
+        let end = splice(admitted.stream, admitted.postgresql, waits).await;
+        closed("in", destination, &end);
+    }
+
+    fn waits(&self, destination: Destination) -> Waits {
+        let Limits {
+            idle,
+            drain,
+            answer,
+            ..
+        } = self.settings.limits;
+        Waits {
+            idle,
+            drain,
+            answer: (destination == Destination::Witness).then_some(answer),
+        }
+    }
+
+    fn other(&self, which: Which) -> &Remote {
+        match (which, &self.settings.second) {
+            (Which::Second, Some(second)) => second,
+            _ => &self.settings.first,
+        }
     }
 
     /// The handshake, the header, and the connection to PostgreSQL, if the
@@ -458,7 +782,7 @@ impl Relay {
         &self,
         tcp: TcpStream,
         acceptor: &TlsAcceptor,
-    ) -> Result<Option<(TlsStream<TcpStream>, UnixStream, OwnedSemaphorePermit)>, String> {
+    ) -> Result<Option<Admitted>, String> {
         tcp.set_nodelay(true).map_err(|e| e.to_string())?;
         let mut stream = acceptor
             .accept(tcp)
@@ -467,12 +791,18 @@ impl Relay {
                 Some(failure) => format!("TLS : {failure:?} ({e})"),
                 None => format!("TLS : {e}"),
             })?;
+        let from = peer_fingerprint(stream.get_ref().1)
+            .and_then(|f| self.settings.remotes().find(|r| r.pins.contains(&f)))
+            .ok_or("certificat non nommé")?;
         let byte = stream
             .read_u8()
             .await
             .map_err(|e| format!("en-tête : {e}"))?;
         let opened = match Destination::from_byte(byte) {
-            Ok(Destination::Replication) => self.postgresql().await.map(Some),
+            Ok(d) if !self.settings.allows(from.kind, d) => Err((
+                Answer::Refused,
+                format!("destination {} refusée à {}", name_of(d), from.name),
+            )),
             Ok(Destination::LeftBehind) => {
                 let mark = stream
                     .read_u64()
@@ -480,6 +810,7 @@ impl Relay {
                     .map_err(|e| format!("en-tête : {e}"))?;
                 self.left_behind(mark).await.map(|()| None)
             }
+            Ok(d) => self.postgresql(from, d).await.map(|(s, p)| Some((s, p, d))),
             Err(HeaderError::Reserved(b)) => Err((
                 Answer::Refused,
                 format!("destination {b:#04x} réservée, pas encore servie"),
@@ -503,19 +834,26 @@ impl Relay {
         .await;
         let connected = result?;
         sent.map_err(|e| format!("réponse : {e}"))?;
-        Ok(connected.map(|(postgresql, permit)| (stream, postgresql, permit)))
+        Ok(connected.map(|(postgresql, permit, destination)| Admitted {
+            stream,
+            postgresql,
+            destination,
+            _permit: permit,
+        }))
     }
 
     /// The other node goes on alone: kept on the disk before the answer.
     async fn left_behind(&self, mark: u64) -> Result<(), (Answer, String)> {
-        let dir = self.settings.state_dir.clone();
+        let Some(dir) = self.state_dir().map(Path::to_path_buf) else {
+            return Err((Answer::Refused, "aucun état sur cette machine".into()));
+        };
         let shown = dir.display().to_string();
         let written = tokio::task::spawn_blocking(move || mark::write(&dir, mark)).await;
         match written {
             Ok(Ok(())) => {
                 tracing::warn!(
                     event = "pair.left_behind",
-                    peer_node = %self.settings.peer_node,
+                    peer_node = %self.settings.first.name,
                     mark,
                     "l'autre nœud continue seul : ce nœud ne doit plus être promu"
                 );
@@ -526,14 +864,38 @@ impl Relay {
         }
     }
 
-    /// The local PostgreSQL, whose account is checked: another process on
-    /// its socket would receive the requests of the other node.
-    async fn postgresql(&self) -> Result<(UnixStream, OwnedSemaphorePermit), (Answer, String)> {
-        let permit = self
+    fn state_dir(&self) -> Option<&Path> {
+        self.settings
+            .sockets
+            .as_ref()
+            .map(|s| s.state_dir.as_path())
+    }
+
+    /// The local PostgreSQL. On its Unix socket, its account is checked:
+    /// another process there would receive the requests of the other node.
+    async fn postgresql(
+        &self,
+        from: &Remote,
+        destination: Destination,
+    ) -> Result<(Box<dyn Stream>, OwnedSemaphorePermit), (Answer, String)> {
+        let permit = from
             .inbound
             .clone()
             .try_acquire_owned()
             .map_err(|_| (Answer::Busy, "trop de connexions relayées".to_owned()))?;
+        if destination == Destination::Health {
+            // What `pg_hba.conf` lets in there is the role of the witness
+            // alone, which has no right.
+            let address = self
+                .settings
+                .postgresql_loopback
+                .ok_or_else(|| (Answer::Refused, "aucun témoin configuré".to_owned()))?;
+            let stream = TcpStream::connect(address)
+                .await
+                .and_then(|s| s.set_nodelay(true).map(|()| s))
+                .map_err(|e| (Answer::Unavailable, format!("PostgreSQL ({address}) : {e}")))?;
+            return Ok((Box::new(stream), permit));
+        }
         let path = &self.settings.postgresql;
         let failed = |e: &dyn Display| {
             (
@@ -545,10 +907,10 @@ impl Relay {
         let uid = stream.peer_cred().map_err(|e| failed(&e))?.uid();
         if uid != self.settings.postgresql_uid {
             return Err(failed(&format!(
-                "servi par l'uid {uid}, pas par pair.postgresql_account"
+                "servi par l'uid {uid}, pas par le compte de PostgreSQL"
             )));
         }
-        Ok((stream, permit))
+        Ok((Box::new(stream), permit))
     }
 
     async fn serve_local(self: &Arc<Self>, socket: &LocalSocket) {
@@ -563,45 +925,114 @@ impl Relay {
                 );
                 continue;
             }
-            let Ok(permit) = self.outbound.clone().try_acquire_owned() else {
-                self.refusals
-                    .write(&format_args!("uid {uid}"), &"trop de connexions relayées");
-                continue;
-            };
-            let relay = self.clone();
-            tasks.spawn(async move {
-                relay.outbound(stream).await;
-                drop(permit);
-            });
+            self.relay_out(&mut tasks, Which::First, Box::new(stream), uid);
         }
     }
 
-    /// One connection of the local PostgreSQL to the other node.
-    async fn outbound(&self, stream: UnixStream) {
-        let opened = self.settings.peer.open(Destination::Replication).await;
-        self.note(opened.as_ref().err());
+    /// The loopback address of another machine, if this relay stands for it.
+    async fn serve_loopback(self: &Arc<Self>, listener: Option<&TcpListener>, which: Which) {
+        let Some(listener) = listener else {
+            return std::future::pending().await;
+        };
+        let mut tasks = JoinSet::new();
+        loop {
+            let accepted = match listener.accept().await {
+                Ok((stream, client)) => stream
+                    .set_nodelay(true)
+                    .and_then(|()| stream.local_addr())
+                    .map(|server| (stream, client, server)),
+                Err(e) => Err(e),
+            };
+            let (stream, client, server) = match accepted {
+                Ok(accepted) => accepted,
+                Err(e) => {
+                    tracing::warn!(event = "pair.accept_failed", "boucle locale : {e}");
+                    tokio::time::sleep(ACCEPT_PAUSE).await;
+                    continue;
+                }
+            };
+            reap(&mut tasks);
+            // One at a time: PostgreSQL opens a few connections, and nobody
+            // else makes this relay read the table faster.
+            match local::uid_of(client, server).await {
+                Some(uid) if uid == self.settings.postgresql_uid => {
+                    self.relay_out(&mut tasks, which, Box::new(stream), uid);
+                }
+                uid => self.refusals.write(
+                    &format_args!(
+                        "{client} (uid {})",
+                        uid.map_or("?".into(), |u| u.to_string())
+                    ),
+                    &"seul le compte de PostgreSQL utilise cette adresse",
+                ),
+            }
+        }
+    }
+
+    /// Relays a connection of the local PostgreSQL to another machine.
+    fn relay_out(
+        self: &Arc<Self>,
+        tasks: &mut JoinSet<()>,
+        which: Which,
+        stream: Box<dyn Stream>,
+        uid: u32,
+    ) {
+        let Ok(permit) = self.other(which).outbound.clone().try_acquire_owned() else {
+            self.refusals
+                .write(&format_args!("uid {uid}"), &"trop de connexions relayées");
+            return;
+        };
+        let relay = self.clone();
+        tasks.spawn(async move {
+            relay.outbound(which, stream).await;
+            drop(permit);
+        });
+    }
+
+    /// One connection of the local PostgreSQL to another machine.
+    async fn outbound(&self, which: Which, stream: Box<dyn Stream>) {
+        let remote = self.other(which);
+        let destination = self.settings.wanted(remote);
+        let link = remote.peer.open(destination).await;
+        Self::note(remote, link.as_ref().err());
         // Closing the socket is the answer PostgreSQL gets; it tries again
         // after wal_retrieve_retry_interval.
-        let Ok(link) = opened else { return };
-        tracing::info!(event = "pair.replication_opened", direction = "out");
-        let limits = self.settings.limits;
-        let end = splice(stream, link, limits.idle, limits.drain).await;
-        closed("out", &end);
+        let Ok(link) = link else { return };
+        opened("out", destination, &remote.name);
+        let end = splice(stream, link, self.waits(destination)).await;
+        if end.unanswered() {
+            Self::note(
+                remote,
+                Some(&LinkError {
+                    state: LinkState::Unreachable,
+                    detail: "aucune réponse sur une connexion ouverte".into(),
+                }),
+            );
+        }
+        closed("out", destination, &end);
     }
 
     /// Logs the changes of the link only: PostgreSQL retries every few
     /// seconds.
-    fn note(&self, failure: Option<&LinkError>) {
-        let mut linked = self.linked.lock().unwrap_or_else(PoisonError::into_inner);
+    fn note(remote: &Remote, failure: Option<&LinkError>) {
+        let mut linked = remote.linked.lock().unwrap_or_else(PoisonError::into_inner);
         let up = failure.is_none();
         if linked.replace(up) == Some(up) {
             return;
         }
         drop(linked);
-        let peer_node = &self.settings.peer_node;
-        match failure {
-            None => tracing::info!(event = "pair.link_up", peer_node = %peer_node),
-            Some(e) => tracing::warn!(
+        let peer_node = &remote.name;
+        match (failure, remote.kind) {
+            (None, _) => tracing::info!(event = "pair.link_up", peer_node = %peer_node),
+            // It stops nothing, so nobody would notice.
+            (Some(e), Kind::Witness) => tracing::error!(
+                event = "pair.witness_lost",
+                peer_node = %peer_node,
+                state = e.state.as_str(),
+                "témoin injoignable, plus de bascule automatique : {}",
+                e.detail
+            ),
+            (Some(e), Kind::Node) => tracing::warn!(
                 event = "pair.link_lost",
                 peer_node = %peer_node,
                 state = e.state.as_str(),
@@ -634,7 +1065,7 @@ impl Relay {
             let Ok(Ok(mark)) = tokio::time::timeout(limit, stream.read_u64()).await else {
                 continue;
             };
-            let answer = match self.settings.peer.leave_behind(mark).await {
+            let answer = match self.settings.first.peer.leave_behind(mark).await {
                 Ok(()) => mark::DELIVERED.to_owned(),
                 Err(e) => e.detail,
             };
@@ -659,16 +1090,44 @@ impl Relay {
         }
     }
 
-    /// Asks the other node, by a connection opened then closed.
-    async fn status(&self) -> Vec<u8> {
-        let (link, detail) = match self.settings.peer.open(Destination::Replication).await {
+    /// Asks `remote`, by a connection opened then closed: its state, why,
+    /// and the end of its certificate.
+    async fn ask(&self, remote: &Remote) -> (LinkState, Option<String>, Option<u64>) {
+        match remote.peer.open(self.settings.wanted(remote)).await {
             Ok(mut stream) => {
+                let not_after = stream
+                    .get_ref()
+                    .1
+                    .peer_certificates()
+                    .and_then(<[_]>::first)
+                    .and_then(|c| ostena_crypto::pki::certificate_validity(c))
+                    .map(|(_, not_after)| not_after);
                 let _ =
                     tokio::time::timeout(self.settings.limits.handshake, stream.shutdown()).await;
-                (LinkState::Ready, None)
+                (LinkState::Ready, None, not_after)
             }
-            Err(e) => (e.state, Some(e.detail)),
+            Err(e) => (e.state, Some(e.detail), None),
+        }
+    }
+
+    /// The other machines, asked at once.
+    async fn status(&self) -> Vec<u8> {
+        let (first, second) = (&self.settings.first, self.settings.second.as_ref());
+        let witness = async {
+            match second {
+                Some(remote) => {
+                    let (link, detail, certificate_not_after) = self.ask(remote).await;
+                    Some(status::WitnessLink {
+                        node: remote.name.clone(),
+                        link,
+                        detail,
+                        certificate_not_after,
+                    })
+                }
+                None => None,
+            }
         };
+        let ((link, detail, _), witness) = tokio::join!(self.ask(first), witness);
         let used = |s: &Semaphore| {
             self.settings
                 .max_connections
@@ -676,20 +1135,44 @@ impl Relay {
         };
         serde_json::to_vec(&status::RelayStatus {
             node: self.settings.node.clone(),
-            peer_node: self.settings.peer_node.clone(),
+            peer_node: first.name.clone(),
             link,
             detail,
             certificate_not_after: self.settings.certificate_not_after,
-            connections_in: used(&self.inbound),
-            connections_out: used(&self.outbound),
-            left_behind: mark::read(&self.settings.state_dir),
+            connections_in: used(&first.inbound),
+            connections_out: used(&first.outbound),
+            left_behind: self.state_dir().and_then(mark::read),
+            witness,
         })
         .unwrap_or_default()
     }
 }
 
-fn closed(direction: &str, end: &Spliced) {
+/// The replication lasts, so each of its connections is logged. The two
+/// others come every second.
+fn opened(direction: &str, destination: Destination, peer: &dyn Display) {
+    if destination == Destination::Replication {
+        tracing::info!(event = "pair.replication_opened", direction, peer = %peer);
+    } else {
+        tracing::debug!(
+            event = "pair.connection_opened",
+            direction,
+            destination = name_of(destination)
+        );
+    }
+}
+
+fn closed(direction: &str, destination: Destination, end: &Spliced) {
     let (sent, received) = (end.forward, end.backward);
+    if destination != Destination::Replication {
+        tracing::debug!(
+            event = "pair.connection_closed",
+            direction,
+            destination = name_of(destination),
+            error = end.error.as_ref().map(ToString::to_string)
+        );
+        return;
+    }
     match &end.error {
         None => tracing::info!(
             event = "pair.replication_closed",

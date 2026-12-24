@@ -20,7 +20,7 @@ use crate::db::is_duplicate;
 use crate::error::VaultError;
 use crate::id::Id;
 use crate::journal::{Actor, done, event};
-use crate::sheet::{Kind, Scope, Sheet};
+use crate::sheet::{Kind, Scope, Sheet, Stage};
 use crate::vault::{Keyring, Vault, hex, signer};
 
 /// Most sheets of one page of [`Vault::list`].
@@ -97,23 +97,23 @@ pub struct Checked {
 }
 
 /// A row of `secret`.
-struct Row {
+pub(crate) struct Row {
     id: String,
     sheet: Vec<u8>,
     kid: Vec<u8>,
     tag: Vec<u8>,
 }
 
-fn altered(id: Id) -> VaultError {
+pub(crate) fn altered(id: Id) -> VaultError {
     VaultError::Altered(format!("fiche {id}"))
 }
 
-fn row_id(id: &str) -> Result<Id, VaultError> {
+pub(crate) fn row_id(id: &str) -> Result<Id, VaultError> {
     Id::parse(id).ok_or_else(|| VaultError::Database(format!("identifiant de fiche « {id} »")))
 }
 
 /// The sheet of `row`, once authenticated.
-fn authentic(keys: &Keyring, id: Id, row: &Row) -> Result<Sheet, VaultError> {
+pub(crate) fn authentic(keys: &Keyring, id: Id, row: &Row) -> Result<Sheet, VaultError> {
     let kid: Kid = row.kid.as_slice().try_into().map_err(|_| altered(id))?;
     keys.get(kid)
         .filter(|k| k.verify_tag(keys.vault, id.to_bytes(), &row.sheet, &row.tag))
@@ -135,14 +135,13 @@ fn number(version: u32) -> Result<i32, VaultError> {
 }
 
 /// Encrypts and writes version `version` of `sheet`.
-async fn insert_version(
+pub(crate) async fn insert_version(
     conn: &mut sqlx::PgConnection,
     keys: &Keyring,
     id: Id,
-    sheet: &Sheet,
+    (sheet, version): (&Sheet, u32),
     value: &SecretBytes,
 ) -> Result<(), VaultError> {
-    let version = sheet.current_version;
     let sealed = keys
         .active
         .seal(value, &binding(keys, id, sheet, version))
@@ -166,7 +165,7 @@ async fn insert_version(
 }
 
 /// Writes `sheet` over the stored one, with its tag under the active key.
-async fn update_sheet(
+pub(crate) async fn update_sheet(
     conn: &mut sqlx::PgConnection,
     keys: &Keyring,
     id: Id,
@@ -185,7 +184,7 @@ async fn update_sheet(
 }
 
 /// The row of `id`, locked until the end of the transaction.
-async fn lock_row(conn: &mut sqlx::PgConnection, id: Id) -> Result<Row, VaultError> {
+pub(crate) async fn lock_row(conn: &mut sqlx::PgConnection, id: Id) -> Result<Row, VaultError> {
     sqlx::query_as!(
         Row,
         r#"SELECT id::text AS "id!", sheet, kid, tag FROM secret
@@ -195,6 +194,23 @@ async fn lock_row(conn: &mut sqlx::PgConnection, id: Id) -> Result<Row, VaultErr
     .fetch_optional(conn)
     .await?
     .ok_or_else(|| VaultError::NotFound(id.to_string()))
+}
+
+/// The sheet of `id` as it is, not locked.
+pub(crate) async fn read_sheet(
+    conn: &mut sqlx::PgConnection,
+    keys: &Keyring,
+    id: Id,
+) -> Result<Sheet, VaultError> {
+    let row = sqlx::query_as!(
+        Row,
+        r#"SELECT id::text AS "id!", sheet, kid, tag FROM secret WHERE id = $1::text::uuid"#,
+        id.to_string()
+    )
+    .fetch_optional(conn)
+    .await?
+    .ok_or_else(|| VaultError::NotFound(id.to_string()))?;
+    authentic(keys, id, &row)
 }
 
 /// The sheet of type `kind` in use that covers `account` on `resource`, kept as it is until
@@ -232,15 +248,14 @@ pub(crate) async fn covering(
     }
 }
 
-/// The value in use of `sheet`: only for a release, which encrypts it again
-/// at once.
-pub(crate) async fn current_value(
+/// The value of a version of `sheet`: only for a release, which encrypts it
+/// again at once, and for a rotation, which tries it on its target.
+pub(crate) async fn value_of(
     conn: &mut sqlx::PgConnection,
     keys: &Keyring,
     id: Id,
-    sheet: &Sheet,
+    (sheet, version): (&Sheet, u32),
 ) -> Result<SecretBytes, VaultError> {
-    let version = sheet.current_version;
     let sealed = sqlx::query_scalar!(
         "SELECT sealed FROM secret_version WHERE secret = $1::text::uuid AND version = $2",
         id.to_string(),
@@ -261,7 +276,7 @@ pub(crate) async fn current_value(
 /// The record of a change of a sheet: its account and the SHA-256 of what
 /// is stored of it (resources, groups, destinations, version in use), never
 /// anything of the value of the secret.
-fn sheet_record(
+pub(crate) fn sheet_record(
     kind: EventKind,
     by: Actor,
     id: Id,
@@ -330,7 +345,7 @@ impl Vault {
             }
         })?;
         if valued {
-            insert_version(&mut tx, keys, id, &sheet, value).await?;
+            insert_version(&mut tx, keys, id, (&sheet, sheet.current_version), value).await?;
         }
         let record = sheet_record(EventKind::VaultSheetCreated, by, id, &sheet, &bytes);
         self.journal
@@ -340,7 +355,8 @@ impl Vault {
     }
 
     /// Adds a version and puts it into use; the former ones stay. Returns
-    /// its number.
+    /// its number. It ends a rotation that is not being done right now: the
+    /// administrator knows the password, and answers for it.
     ///
     /// # Errors
     ///
@@ -362,8 +378,13 @@ impl Vault {
         if sheet.scope.kind == Kind::SshCertificate {
             return Err(VaultError::Invalid(NO_VALUE.into()));
         }
-        sheet.current_version = sheet.current_version.saturating_add(1);
-        insert_version(&mut tx, keys, id, &sheet, value).await?;
+        if sheet.change.is_some_and(|c| c.stage == Stage::Applying) && self.rotations.works_on(id) {
+            return Err(VaultError::Rotating(crate::rotation::IN_PROGRESS));
+        }
+        sheet.current_version = sheet.last_version().saturating_add(1);
+        sheet.change = None;
+        insert_version(&mut tx, keys, id, (&sheet, sheet.current_version), value).await?;
+        crate::rotation::in_use(&mut tx, id).await?;
         let bytes = sheet.encode()?;
         update_sheet(&mut tx, keys, id, &bytes).await?;
         let record = sheet_record(EventKind::VaultVersionAdded, by, id, &sheet, &bytes);
@@ -396,6 +417,7 @@ impl Vault {
         )
         .execute(&mut *tx)
         .await?;
+        crate::rotation::forget(&mut tx, id).await?;
         let record = sheet_record(EventKind::VaultSheetDisabled, by, id, &sheet, &bytes);
         self.journal
             .commit_protective(tx, signer(guard.as_ref()), record)
@@ -411,15 +433,8 @@ impl Vault {
     pub async fn show(&self, id: Id) -> Result<Details, VaultError> {
         let guard = self.keys.read().await;
         let keys = guard.as_ref().ok_or(VaultError::Sealed)?;
-        let row = sqlx::query_as!(
-            Row,
-            r#"SELECT id::text AS "id!", sheet, kid, tag FROM secret WHERE id = $1::text::uuid"#,
-            id.to_string()
-        )
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| VaultError::NotFound(id.to_string()))?;
-        let sheet = authentic(keys, id, &row)?;
+        let mut conn = self.pool.acquire().await?;
+        let sheet = read_sheet(&mut conn, keys, id).await?;
         let versions = sqlx::query!(
             r#"SELECT version, kid,
                       to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
@@ -429,10 +444,10 @@ impl Vault {
             id.to_string(),
             SHOWN
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await?;
         let last = versions.first().map_or(0, |v| v.version);
-        if last != number(sheet.current_version)? {
+        if last != number(sheet.last_version())? {
             return Err(altered(id));
         }
         let versions = versions
@@ -551,7 +566,11 @@ impl Vault {
         )
         .fetch_all(&mut *tx)
         .await?;
-        if versions.last().map_or(0, |v| v.version) != number(sheet.current_version)? {
+        let current = number(sheet.current_version)?;
+        // The former ones may have been destroyed, never these.
+        if versions.last().map_or(0, |v| v.version) != number(sheet.last_version())?
+            || (current > 0 && !versions.iter().any(|v| v.version == current))
+        {
             return Err(altered(id));
         }
         for v in &versions {

@@ -7,6 +7,8 @@
   - PR 8 : autorité et écouteur du coffre, appairage du core et des agents, renouvellement, révocation. Précisions : sections 3, 4, 9, 15 et 17.
   - PR 9a : libération pour RDP et VNC, relais par le core, source du secret par compte, rapprochement des deux journaux. Précisions et écarts : sections 4, 5, 6, 9, 10, 14, 15 et 17. Restent les applications web (PR 9b) et les certificats SSH (PR 10).
   - PR 10 : autorité SSH du coffre et certificats de 5 minutes, pour les sessions SSH natives et du portail. Précisions et écarts : sections 9, 10, 11, 14 et 15.
+  - PR 9b : applications web. Précisions : sections 5, 10, 14, 15 et 17.
+  - PR 11 : rotation des mots de passe, Active Directory et Linux. Précisions et écarts : sections 4, 9, 12, 14, 15 et 16.
 - **Date** : 2026-12-23
 - **Complète** : ADR-0004 (grants), ADR-0008 (tunnel, enrôlement), ADR-0009 (coffre-fort, cryptographie hybride), ADR-0010 (clés de l'agent sur les cibles), ADR-0019 (secrets des comptes RDP), ADR-0029 et ADR-0030 (secrets VNC et web)
 
@@ -94,6 +96,8 @@ TCP, TLS 1.3 au profil figé du tunnel (`SecP256r1MLKEM768`, AES-256-GCM, certif
 
 **Mise en œuvre (PR 9a).** `release` et `released` sont servis ; `relay`, admis du seul core, porte une demande d'agent. Un message fait 32 Kio au plus, au lieu de 16 : l'enveloppe d'un secret de 4096 octets et ses destinations n'y tenaient pas. L'agent garde une connexion ouverte et la réemploie dans les 5 min, sans message d'entretien ; au-delà, il en ouvre une autre. Une connexion réemployée qui se révèle morte vaut un second essai, un seul, sur une connexion neuve. Chaque essai est borné à 2 s.
 
+**Mise en œuvre (PR 11).** `sessions-ended`, admis d'un core validé seulement, porte les jti (256 au plus par message) des sessions closes qui employaient un mot de passe du coffre. Le core l'envoie avec ses autres annonces, chaque minute, pour les sessions closes depuis 24 h au plus. Un jti inconnu du coffre est ignoré. Un core compromis peut mentir : il avance ou retarde une rotation, rien de plus.
+
 ### 5. Libération liée au grant
 
 **Fiche d'un secret**, écrite par l'administrateur du coffre : ressources (UUID du core) et compte, type, groupes de passerelles autorisés, et **destinations** : adresse ou nom, port, et preuve d'identité de la cible (clé hôte SSH, empreinte de certificat, ou nom sous PKI).
@@ -126,6 +130,15 @@ L'usage unique du coffre est indépendant de ceux de l'agent et du core : un cor
 - *Destinations* : toutes les adresses de la session doivent être couvertes par la fiche, avec la preuve d'identité que l'agent exigera vraiment de la cible. Dans une ferme RDS (ADR-0042), **chaque membre** doit être une destination de la fiche : le broker peut envoyer la session chez n'importe lequel. Une cible sans preuve d'identité (sécurité VNC ancienne, ADR-0029) ne peut pas avoir son secret au coffre : `VLT-E008`, sans dépenser le grant.
 - *Écart, effacement en RDP* : le mot de passe reste dans son `Secret<…>` **jusqu'à la fin de la session**, pas seulement jusqu'à l'authentification. La redirection vers un membre de ferme et la fermeture de session (ADR-0026) s'authentifient de nouveau, quand le grant est déjà dépensé. En VNC, il est effacé après la poignée de main.
 - *Refus consignés* : `secret.release_refused`, au plus 60 par agent et par minute, pour qu'un agent compromis ne remplisse pas la chaîne. Le journal du service les a tous.
+
+**Mise en œuvre (PR 9b), applications web.**
+
+- *Même demande, mêmes sept contrôles* que RDP et VNC, en direct ou par le core. L'agent demande le secret à l'ouverture de la session de l'application, avant la première requête vers la cible.
+- *Preuve d'identité* : celle de l'ADR-0030. Une destination web porte `spki-sha256=` (l'empreinte de clé publique épinglée) ou `pki-name=` (le nom, sous la PKI du client).
+- *Chaque origine* de l'application doit être une destination de la fiche : le secret part vers celle qui le demande, et une page peut mener de l'une à l'autre. Une origine désignée par un **nom** n'est couverte que par une destination du même nom, jamais par une adresse : le proxy résout de nouveau ce nom à chaque connexion. Une origine sans épinglage et désignée par une adresse n'a pas d'identité vérifiable : `VLT-E008`.
+- *Effacement* : le mot de passe d'un formulaire est retiré de la session au moment de l'envoi, et effacé dès que le corps de la requête est écrit. En `Basic` ou en en-tête, il vit autant que la session.
+- *Application sans authentification jouée* (`none` : l'utilisateur se connecte à la main) : rien n'est demandé au coffre, même si le compte y est.
+- *Version du tunnel* : le message `session_params` d'une application au coffre est de version 3. Un agent plus ancien l'aurait lu sans comprendre d'où vient le secret, et aurait cherché son fichier : le core lui refuse la session.
 
 ### 6. Enveloppe et relais des zones isolées
 
@@ -222,6 +235,8 @@ Une adresse d'un côté et un nom de l'autre ne se comparent pas hors ligne : ce
 
 **PR 10**, deux événements accordants : `vault.ssh_authority_created` (`fingerprint`, `p256_public`) et `vault.peer_addresses_set` (`addresses` ; vide : plus aucune). Pour SSH, `secret.released` porte aussi `serial`, `valid_until` et `fingerprint` (la clé certifiée).
 
+**PR 11.** Accordants : `vault.rotation_set` (`method` ; `none` : retirée), `vault.rotation_ordered` (`reason` : `rotate`, `force`, `check`), `secret.rotation_prepared` (`next_version`, `reason`), `secret.rotation_started` (avant tout envoi), `secret.rotated`, `secret.rotation_checked`, `secret.versions_destroyed` (`versions`). Protecteurs : `secret.rotation_failed` (`code`, étape dans `reason`), `secret.rotation_incident`. Jamais le mot de passe ni son empreinte.
+
 L'acteur est `uid:<n>`, donné par le noyau, `vault` pour ce que le service fait seul, ou, par le réseau, le core ou l'agent authentifié, sinon l'adresse. Un jeton inconnu ne va qu'au journal du service : un inconnu ne remplit pas la chaîne. Une fiche est désignée par son identifiant, son compte, sa version et le SHA-256 de la fiche enregistrée (ressources, groupes, destinations) ; **jamais un secret, une part, ni l'empreinte de l'un d'eux**. Restent au seul journal du service : les demandes refusées pour leur forme ou l'état du coffre, les appelants refusés, et `ostena vault migrate` (la version du schéma est dans `vault.started`).
 
 *Un seul écrivain.* Le service, seul sur sa base, se souvient du bout qu'il a écrit. Une base qui finit ailleurs, ou un segment incohérent, donne `VLT-E029` : plus aucun acte accordant, descellement compris, jusqu'à `ostena vault audit acknowledge-break --seq N`. La rupture reste visible pour tout vérificateur. Des tables vidées ne passent pas pour une installation neuve : le service refuse de démarrer si des têtes ou la clé de signature existent sans enregistrement.
@@ -248,7 +263,7 @@ L'acteur est `uid:<n>`, donné par le noyau, `vault` pour ce que le service fait
 **Mise en œuvre (PR 9a).** `ostena core account source <compte> vault --resource <ressource>` (colonne `target_account.secret_source`, migration 40, réversible tant qu'aucun compte n'est au coffre). L'événement `target_account.custody_set` est accordant. Le réglage vaut dès la session suivante ; les sessions ouvertes ne sont pas touchées.
 
 - RDP et VNC : natif et navigateur. L'agent dont `[agent.vault]` manque refuse la session (`VLT-E012`) ; il ne cherche pas de fichier.
-- **Application web** : le lancement est refusé au core (`INV-E010`) tant que la PR 9b n'est pas là, avant tout grant.
+- **Application web** : `Basic`, en-tête et formulaire (PR 9b). `INV-E010`, qui les refusait en attendant, est retiré et ne sera pas réemployé.
 - **SSH** : un certificat de la section 11, natif et navigateur (PR 10). La session ne revient jamais à la clé de l'agent.
 
 ### 11. Certificats SSH de 5 minutes
@@ -293,6 +308,30 @@ stable(vN) ─ préparer ─> préparé(vN, vN+1 chiffré) ─ appliquer ─> ap
 - Un seul travail par compte (verrou de ligne). Pendant la rotation, une libération attend 5 s au plus, puis échoue (`VLT-E010`).
 - **La dernière version valide n'est jamais supprimée** ; les anciennes sont détruites après une durée réglable (30 jours par défaut), utile après la restauration d'une cible.
 
+**Mise en œuvre (PR 11).** Le moteur est dans `ostena-vault::rotation`, sans connexion ; les cibles sont jointes par le binaire (`vault_targets`), à travers `ostena-scope`.
+
+| Étape écrite dans la fiche | Mot de passe valide | Libération | Au redémarrage |
+|---|---|---|---|
+| aucune | vN | vN | rien |
+| `prepared` | vN | vN | vN+1, **le même**, est envoyé |
+| `applying` | vN ou vN+1 | `VLT-E010` | essai de vN+1, puis de vN |
+| `incident` | inconnu | `VLT-E010` | rien, jusqu'à un administrateur |
+
+- L'étape est dans la **fiche authentifiée**. La table `rotation` n'en porte qu'une copie et les échéances : modifiée à la main, elle avance ou retarde un travail, elle ne change pas quel mot de passe est en service.
+- **Une demande crue perdue peut encore arriver.** C'est pourquoi la cible qui garde vN ramène à `prepared` et non à « rien » : le même vN+1 est renvoyé jusqu'à la preuve. Entre-temps vN est libéré ; si la demande arrive à ce moment, une session peut échouer, aucun mot de passe n'est perdu.
+- **La preuve décide, pas la réponse** : après chaque envoi, même annoncé réussi ou refusé, le coffre s'authentifie sur le même serveur avec vN+1, puis au besoin vN. Deux essais au plus par passage. Une réponse qui ne juge pas le mot de passe (compte verrouillé, expiré, serveur muet) ne conclut rien. En LDAP, seul le code 49 avec `data 52e`, ou sans précision, vaut « mot de passe faux ».
+- **Attentes après échec** : 1, 5, 15, 60 puis 360 fois `retry_secs` (60 s) ; 1 puis 5 fois tant que le mot de passe valide n'est pas connu, car rien n'est libéré. Une rotation interrompue reprend après `retry_secs`.
+- **Incident** : un ordre `run` refait un passage de deux essais ; `secret new-version` enregistre le mot de passe connu de l'administrateur et clôt l'incident. Rien d'autre n'en sort.
+- **Écart** : une libération attend **1,5 s**, et non 5 s : l'agent n'attend que 2 s chaque essai (section 4).
+- **Sessions actives** : chaque libération d'un mot de passe est notée avec sa fin la plus tardive (fin du grant, durée maximale de session, 60 s). La ligne disparaît quand le core annonce la fin, ou à cette échéance. L'ordre `--force` passe outre.
+- **Active Directory** : la fiche `rotation-account` porte le compte qui réinitialise ; elle n'a ni ressource ni groupe, n'est jamais libérable, et sa seule destination est **le** contrôleur de domaine, par son nom et non celui du domaine : la preuve se fait sur le serveur qui a reçu le changement. Son propre mot de passe n'est pas tourné automatiquement.
+- **Linux** : `sudo -n /usr/sbin/chpasswd`, imposé par le certificat lui-même (`force-command`, ni terminal ni redirection, 5 minutes). Le compte de rotation reste l'équivalent de root sur la machine : `chpasswd` change aussi le mot de passe de root. Le certificat n'a pas de `source-address`. La cible doit accepter les mots de passe en SSH **depuis le coffre**, sinon la rotation est refusée avant tout envoi : elle ne pourrait pas être prouvée.
+- **Mots de passe** : 32 caractères par défaut, 24 à 127, tirage uniforme, toutes les classes présentes. Ponctuation sans `:`, guillemets ni barre oblique inverse.
+- **Destruction** : une version est détruite `keep_days` après son remplacement, jamais celle en service, ni pendant une rotation non conclue. Elle vaut aussi pour les fiches sans rotation dès que `[vault.rotation]` est présent. Le service reçoit pour cela le droit `DELETE` sur `secret_version`.
+- Les travaux se font **un par un**, sans verrou sur les clés ni sur la base pendant les échanges : le coffre se scelle et libère les autres comptes pendant ce temps.
+- `ostena-ldap` ne compile l'écriture qu'avec son option `modify`, demandée par le binaire pour le coffre. Le binaire étant unique, le code est aussi présent sur un core, qui ne l'appelle pas.
+- **Limites** : jamais essayé contre un vrai Active Directory, seulement contre l'annuaire de test du dépôt en LDAPS. Les copies internes de `russh` et de `rustls` ne sont pas effacées.
+
 Un compte partagé par plusieurs ressources a **une** fiche. Un compte de service, employé par des tâches ou des services Windows, n'est pas tourné : le coffre ne connaît pas ces dépendances.
 
 ### 13. Consultation d'un mot de passe (PR 19)
@@ -329,12 +368,22 @@ Rotation obligatoire ensuite, au plus tard 1 h après l'affichage ; un compte sa
   | par le core, portail | 8,98 ms | 13,53 ms | 14,22 ms |
 
   L'objectif de 20 ms est tenu. Le relais ajoute 2,3 à 2,5 ms à la médiane, 1,4 à 5,3 ms au p99. Une autre série, sur une machine plus chargée, a atteint 18,4 ms au p99 par le core.
+  **Mesuré (PR 9b)**, demande de l'agent jusqu'au secret déchiffré, mêmes conditions, 50 sessions web par chemin (le p99 est donc le maximum) :
+
+  | Chemin | p50 | p99 | max |
+  |---|---|---|---|
+  | direct | 6,57 ms | 11,75 ms | 11,75 ms |
+  | par le core | 8,65 ms | 30,00 ms | 30,00 ms |
+
+  **L'objectif de 20 ms n'est pas tenu au p99 par le core dans cette série**, sur une machine chargée par d'autres compilations. À reprendre au laboratoire.
 - **Sauvegarde** (ADR-0043) : la base est chiffrée par construction, et inutile sans trois parts. **Restaurer une base ancienne** ramène d'anciens mots de passe et oublie des jti consommés : au premier descellement après une restauration, le coffre pose une barrière (tout grant émis avant est refusé, comme la réparation de l'anti-rejeu, ADR-0004) et réconcilie chaque compte avant de le libérer.
+  **Écart (PR 11)** : le coffre ne reconnaît pas une base restaurée, il ne réconcilie donc pas de lui-même. L'exploitant lance `ostena vault rotation check --all` : chaque mot de passe est essayé une fois, un refus devient un incident. À étudier avec la PR 20.
 
 ### 15. Configuration et codes réservés
 
 - Coffre : `[vault]` (écoute explicite, base, `state_dir`), `[vault.unseal]`, `[vault.limits]`, `[vault.rotation]`, `[vault.scope]`. Agent : `[agent.vault]` (adresse, empreinte de l'autorité, `via`). Core : `[core.vault]`. Le coffre se déclare aussi dans `[[agent.infrastructure]]`.
 - Une section n'est admise que dans la version qui la lit : après la PR 9a, `[vault]` connaît `control_socket`, `listen`, `state_dir`, `[vault.database]` et `[vault.limits]` ; `[core.vault]` et `[agent.vault]`, `address` et `authority_fingerprint` (et `state_dir` pour le core, `via` pour l'agent : `direct`, le défaut, ou `core`, qui se passe d'`address`). Le reste est refusé comme champ inconnu. Sans `listen`, le coffre n'a aucune face réseau ; toutes les interfaces (`0.0.0.0`, `::`) sont refusées.
+- PR 11 : `[vault.rotation]` (`directory_ca`, `directory_tls_min_version`, `keep_days`, `retry_secs`, `timeout_secs`) allume la rotation ; `[vault.scope]`, au format des politiques de groupe, dit ce que le coffre peut joindre, et doit déclarer les adresses du core (`[[vault.scope.infrastructure]]`). Sans `[vault.rotation]`, le coffre ne joint personne.
 - `CFG-V028` : cohérence de ces sections. `CFG-P037` : coffre et autre rôle sur la même machine (PR 7a : dans le même fichier de configuration ; la détection sur la machine vient avec les paquets, PR 20). `CFG-P038` : descellement par TPM sans dérogation valide.
 
 | Code | Signification |
@@ -372,8 +421,11 @@ Rotation obligatoire ensuite, au plus tard 1 h après l'affichage ; un compte sa
 | `VLT-E031` | aucun pair de cet identifiant |
 | `VLT-E032` | certificat de l'écouteur impossible à émettre ou à écrire |
 | `VLT-E033` | aucune adresse déclarée pour cet agent : pas de certificat SSH |
+| `VLT-E034` | cible d'une rotation injoignable, muette, ou qui garde l'ancien mot de passe |
 
 L'utilisateur ne voit que « accès au secret impossible » et le code ; le détail va dans les deux journaux.
+
+**Limite (PR 9b)** : pour une application web, l'utilisateur ne voit **pas** le code. Le core a déjà donné l'URL de lancement quand l'agent interroge le coffre ; la session se ferme et la page dit que le code de lancement n'est plus valable (`APP-E002`). Le code `VLT` est dans le journal de l'agent.
 
 ### 16. Tests des critères de sortie
 
@@ -387,6 +439,8 @@ L'utilisateur ne voit que « accès au secret impossible » et le code ; le dét
 | Rotation | arrêt brutal injecté à chaque transition, réponse perdue, cible injoignable : jamais de mot de passe perdu, jamais plus de deux essais |
 
 S'y ajoutent les tests de propriétés de la machine à états, la fuzz du protocole et des formats au repos, et la restauration.
+
+**Fait (PR 11)**, critère « Rotation » : `ostena-cli/tests/vault_rotation.rs` tue le vrai binaire (SIGKILL) à sept moments d'une rotation Active Directory (avant et après chaque écriture, demande reçue, faite sans réponse, preuve en cours) et à deux moments d'une rotation Linux (vrais `sshd`, `sudo` et `chpasswd`) ; il reprend seul et le mot de passe en service est essayé. `ostena-vault/tests/rotation.rs` coupe et fait échouer 250 passages au hasard contre une cible en mémoire.
 
 ### 17. Découpage
 
@@ -403,7 +457,7 @@ S'y ajoutent les tests de propriétés de la machine à états, la fuzz du proto
 
 La PR 7 est scindée : 7a (sections 2, 7 et 8 : descellement, format, base, fiches du type `password` et CLI) et 7b (section 9 : journal, et levée du refus du mode production). La PR 9 aussi : RDP et VNC d'abord, web ensuite. La PR 8 est faite en une fois ; le relais (`via = "core"`) et l'emploi de la clé d'enveloppe sont venus avec la PR 9a.
 
-**Après la PR 9a**, restent : à la PR 9b, les applications web (`Basic`, en-tête, formulaire) et la levée d'`INV-E010` ; à la PR 10, SSH (fait) ; à la PR 11, `VLT-E010` et l'annonce de fin de session ; à la PR 20 et au laboratoire, les preuves « ajout sans interruption », « aucune connexion vers le bastion » et « passerelle compromise » de la section 16.
+**Après la PR 9a**, restaient : à la PR 9b, les applications web et la levée d'`INV-E010` (fait) ; à la PR 10, SSH (fait) ; à la PR 11, `VLT-E010` et l'annonce de fin de session (fait) ; à la PR 20 et au laboratoire, les preuves « ajout sans interruption », « aucune connexion vers le bastion » et « passerelle compromise » de la section 16.
 
 ## Conséquences
 

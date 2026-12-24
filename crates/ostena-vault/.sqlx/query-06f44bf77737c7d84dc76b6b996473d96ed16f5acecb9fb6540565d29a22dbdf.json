@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT v.secret::text AS \"id!\" FROM secret_version v\n                    WHERE ($1::text IS NULL OR v.secret > $1::text::uuid)\n                      AND EXISTS (SELECT FROM secret_version n\n                                   WHERE n.secret = v.secret AND n.version > v.version\n                                     AND n.created_at < now() - make_interval(secs => $2::float8))\n                      AND NOT EXISTS (SELECT FROM rotation r\n                                       WHERE r.secret = v.secret\n                                         AND (r.stage IS NOT NULL OR r.changed_at\n                                              >= now() - make_interval(secs => $2::float8)))\n                    ORDER BY v.secret LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "06f44bf77737c7d84dc76b6b996473d96ed16f5acecb9fb6540565d29a22dbdf"
+}

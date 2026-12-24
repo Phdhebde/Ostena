@@ -51,6 +51,62 @@ fn replay_rdp_license_corpus() {
 }
 
 #[test]
+fn replay_rdp_license_file_corpus() {
+    replay("rdp_license_file", ostena_rdp::fuzz::license_file);
+}
+
+/// The licence seeds: its fields as a server issues them, cut by the first
+/// three bytes, and the body of its file.
+fn license_seeds() -> [(&'static str, Vec<u8>); 2] {
+    use ironrdp_pdu::rdp::server_license::LicenseInformation;
+    let info = LicenseInformation {
+        version: 0x000a_0000,
+        scope: "microsoft.com".into(),
+        company_name: "Microsoft Corporation".into(),
+        product_id: "A02".into(),
+        license_info: b"licence".to_vec(),
+    };
+    let kept = ostena_rdp::license::StoredLicense::from_issued(&info).unwrap();
+    [
+        (
+            "seed-issued",
+            [
+                &[13, 21, 3][..],
+                info.scope.as_bytes(),
+                info.company_name.as_bytes(),
+                info.product_id.as_bytes(),
+                &info.license_info,
+            ]
+            .concat(),
+        ),
+        ("seed-kept", kept.encode()),
+    ]
+}
+
+/// The stored licence seeds are these ones, and that of a file is read.
+#[test]
+fn license_seeds_are_accepted() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/rdp_license_file");
+    for (name, seed) in license_seeds() {
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), seed, "{name}");
+    }
+    let [_, (_, kept)] = license_seeds();
+    assert!(ostena_rdp::license::StoredLicense::decode(&kept).is_some());
+}
+
+/// Regenerates them:
+/// `cargo test -p ostena-rdp --test fuzz_corpus -- --ignored write_license_seeds`.
+#[test]
+#[ignore = "writes files; run on demand"]
+fn write_license_seeds() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/rdp_license_file");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, seed) in license_seeds() {
+        std::fs::write(dir.join(name), seed).unwrap();
+    }
+}
+
+#[test]
 fn replay_rdp_redirection_corpus() {
     replay("rdp_redirection", ostena_rdp::fuzz::redirection);
 }
@@ -485,7 +541,7 @@ async fn write_server_seed_corpus() {
             client_name: "ADMIN-WS".into(),
             hardware_id: [1, 2, 3, 4],
             profile: None,
-            license: None,
+            licenses: ostena_rdp::license::Licenses::new(None),
             label: "seed".into(),
             graphics,
             clipboard: false,
@@ -613,7 +669,7 @@ async fn write_seed_corpus() {
             client_name: "OST-0123456789".into(),
             hardware_id: [1, 2, 3, 4],
             profile: None,
-            license: None,
+            licenses: ostena_rdp::license::Licenses::new(None),
             label: "seed".into(),
             graphics: false,
             clipboard: false,

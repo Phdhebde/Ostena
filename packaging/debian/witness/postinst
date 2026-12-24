@@ -1,0 +1,31 @@
+#!/bin/sh
+# postinst of ostena-witness (ADR-0041). Idempotent. The witness is
+# configured by the administrator (docs/exploitation/paire-de-noeuds.md),
+# never by this script.
+set -e
+
+case "$1" in
+configure)
+    # The relay, distinct from the account of PostgreSQL.
+    if ! getent passwd ostena_pair >/dev/null; then
+        useradd --system --user-group --no-create-home --home-dir /nonexistent \
+            --shell /usr/sbin/nologin ostena_pair
+    fi
+    install -d -m 0755 /etc/ostena /etc/ostena/ca
+    install -d -m 0700 /etc/ostena/credentials
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload || true
+        # ostena-witness.service is left alone: it runs pg_autoctl, not the
+        # binary of this package.
+        systemctl try-restart ostena-pair.service || true
+    fi
+    ;;
+abort-upgrade | abort-remove | abort-deconfigure)
+    ;;
+*)
+    echo "postinst called with unknown argument '$1'" >&2
+    exit 1
+    ;;
+esac
+
+exit 0

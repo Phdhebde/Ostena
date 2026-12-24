@@ -1,0 +1,48 @@
+# Unit of the ostena-core package for a pair with a witness (ADR-0041), on
+# the two nodes: it writes in the audit chain that this node goes on alone,
+# or not any more, when the witness decided so. Without it, the core of a
+# promoted node does not serve. Never enabled by the package.
+[Unit]
+Description=Ostena decisions of the witness, in the audit chain
+Documentation=https://github.com/Phdhebde/Ostena
+After=ostena-pair.service ostena-witness.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/ostena witness follow --config /etc/ostena/core.toml
+Restart=always
+RestartSec=1
+TimeoutStopSec=15
+User=postgres
+Group=postgres
+UMask=0077
+
+AmbientCapabilities=
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+# pg_autoctl, asked for the local state, writes beside the data.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/postgresql
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

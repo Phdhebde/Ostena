@@ -30,6 +30,10 @@ ostena-common.workspace = true
 ostena-crypto.workspace = true
 ostena-frame.workspace = true
 ostena-grant.workspace = true
+# Private files of the RDS licences (ADR-0042), and on Windows the sessions
+# of the target account through the WTS API (ADR-0026): the unsafe FFI stays
+# in ostena-platform.
+ostena-platform.workspace = true
 ostena-recorder.workspace = true
 ostena-scope.workspace = true
 ostena-session.workspace = true
@@ -44,11 +48,6 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["macros"] }
 tracing.workspace = true
 url.workspace = true
-
-# Windows sessions of the target account through the WTS API (ADR-0026):
-# the unsafe FFI stays in ostena-platform.
-[target.'cfg(windows)'.dependencies]
-ostena-platform.workspace = true
 
 [dev-dependencies]
 # The helpers of the tests (H.264 and EGFX generators).

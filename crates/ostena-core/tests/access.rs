@@ -3039,3 +3039,130 @@ fn the_functions_of_a_desktop_are_those_its_door_serves() {
         f.db.drop_database().await;
     });
 }
+
+/// A web application whose account is at the vault (ADR-0038, section 5):
+/// the agent is told, with the login session the vault checks the grant
+/// against. An application where the user logs in by hand asks for nothing.
+#[test]
+fn the_agent_is_told_of_a_web_account_at_the_vault() {
+    use inventory::{Admin, NewRule, NewTarget, RuleEffect, RuleSubject, RuleTarget, WebSettings};
+    use ostena_common::api::portal::{Protocol as AccessProtocol, ResourceWeb, WebAuth, WebMode};
+    use ostena_common::api::web::AccessChannel;
+
+    block_on(async {
+        let Some(f) = fixture("the_agent_is_told_of_a_web_account_at_the_vault").await else {
+            return;
+        };
+        let apps = access::AppsSite {
+            domain: "apps.test".into(),
+            port: 443,
+        };
+        let client = "192.0.2.7:443";
+        for (name, auth, vault, told) in [
+            ("bmc-basic", WebAuth::Basic {}, true, true),
+            ("bmc-local", WebAuth::Basic {}, false, false),
+            ("bmc-hand", WebAuth::None {}, true, false),
+        ] {
+            let web = WebSettings::of(&ResourceWeb {
+                origins: vec!["https://10.20.0.7".into()],
+                spki_sha256: vec!["ab".repeat(32)],
+                mode: WebMode::Proxy,
+                tls12: false,
+                paths: vec![],
+                auth,
+            })
+            .unwrap();
+            let target = NewTarget {
+                name,
+                host: "10.20.0.7",
+                port: 443,
+                group: "lab",
+                ssh_host_key: None,
+                rdp: None,
+                web: Some(&web),
+                vnc: None,
+            };
+            inventory::add_resource_by(&f.pool, Admin::Database, &target)
+                .await
+                .unwrap();
+            inventory::add_account(&f.pool, name, "admin")
+                .await
+                .unwrap();
+            let rule = NewRule {
+                subject: RuleSubject::User("alice"),
+                target: RuleTarget::Account {
+                    resource: name,
+                    account: "admin",
+                },
+                protocols: vec![ostena_policy::Protocol::Web],
+                effect: RuleEffect::Allow {
+                    functions: Functions::NONE,
+                    max_session_secs: 1800,
+                    max_file_mib: None,
+                    emergency_secs: None,
+                },
+                valid_until: Some(now() + 86_400),
+                schedule: None,
+            };
+            inventory::create_rule(&f.pool, &rule).await.unwrap();
+            if vault {
+                inventory::set_account_in_vault(&f.pool, Admin::Database, name, "admin", true)
+                    .await
+                    .unwrap();
+            }
+            let request = access::WebRequest {
+                subject: f.user,
+                login_session: f.login,
+                account: "admin".into(),
+                resource: name.into(),
+                protocol: AccessProtocol::Web,
+                desktop: None,
+                channel: AccessChannel::Web,
+                client_address: client.into(),
+            };
+            let agent = |_: Uuid| Some(AGENT);
+            let issued =
+                access::web_grant(&f.pool, &f.policies, &f.authority, &request, agent, now())
+                    .await
+                    .unwrap();
+            let by = access::Presenter {
+                subject: f.user,
+                login_session: f.login,
+                client_address: client,
+            };
+            access::present_web_grant(&f.pool, &f.authority, &by, &issued.grant, true, now())
+                .await
+                .unwrap();
+            let opened = access::open_session(
+                &f.pool,
+                &f.policies,
+                &f.authority,
+                AGENT,
+                GROUP,
+                7,
+                &issued.grant,
+                Some(&apps),
+                now(),
+            )
+            .await
+            .unwrap();
+            opened.params.validate().unwrap();
+            let CoreMessage::SessionParams {
+                vault: sent,
+                login_session,
+                ..
+            } = &opened.params
+            else {
+                panic!("pas des paramètres de session");
+            };
+            assert_eq!(*sent, told, "{name}");
+            if told {
+                assert_eq!(login_session, &Some(f.login.to_string()));
+            }
+            let record = last_record(&f.pool, "access.session_opened").await;
+            let custody = record.fields.iter().any(|field| field.name == "custody");
+            assert_eq!(custody, told, "{name}");
+        }
+        f.db.drop_database().await;
+    });
+}

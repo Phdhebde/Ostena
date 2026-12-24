@@ -2,8 +2,10 @@
 //! its directories, and nothing else.
 //!
 //! - **Operations**: simple bind, search (with the simple paged results
-//!   control, RFC 2696), unbind. No write operation, no SASL, no `StartTLS`,
-//!   no referral chasing.
+//!   control, RFC 2696), unbind. No SASL, no `StartTLS`, no referral
+//!   chasing. One write operation, behind the feature `modify`, that only
+//!   the vault enables: the replacement of the single value of an attribute
+//!   (ADR-0038, section 12).
 //! - **Encoding**: a strict subset of BER ([`ber`](crate)), fuzzed
 //!   (`fuzz/fuzz_targets/ldap_message.rs`, `ldap_filter.rs`).
 //! - **Transport**: any `AsyncRead + AsyncWrite` stream, opened by the
@@ -32,7 +34,7 @@ pub use filter::{Filter, MATCHING_RULE_IN_CHAIN};
 pub use message::{
     Attribute, Control, Entry, LdapResult, MAX_FIELD, Message, NOTICE_OF_DISCONNECTION_OID,
     PAGED_RESULTS_OID, Request, Response, Scope, SearchRequest, decode_request, decode_response,
-    encode_bind, encode_response, encode_search, encode_unbind,
+    encode_bind, encode_replace, encode_response, encode_search, encode_unbind,
 };
 
 /// Fuzzing entry points (`fuzz/`): never panic, whatever the input.

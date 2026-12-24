@@ -27,11 +27,13 @@ pub const PROTOCOL_VERSION: u16 = 1;
 /// - 0: announced by nobody; everything known before the announcement;
 /// - 1: the announcement itself;
 /// - 2: the secrets of the vault (ADR-0038): `vault_request`,
-///   `vault_answer`, and `session_params` with `vault` true.
+///   `vault_answer`, and `session_params` with `vault` true;
+/// - 3: the same for a web application: an agent of version 2 would have
+///   read its secret in a file.
 ///
 /// A new message, or a new field of an existing one, raises it by one, and
 /// takes that number in [`Message::since`].
-pub const MESSAGES_VERSION: u16 = 2;
+pub const MESSAGES_VERSION: u16 = 3;
 /// Largest control message, policy excepted.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 /// Largest request to the vault, or answer of it, carried by the core
@@ -1309,6 +1311,11 @@ impl Message for CoreMessage {
             | Self::SessionDeadline { .. }
             | Self::ReportAck { .. }
             | Self::Notice { .. } => 0,
+            Self::SessionParams {
+                vault: true,
+                protocol: SessionProtocol::Web,
+                ..
+            } => 3,
             Self::SessionParams { vault: true, .. } | Self::VaultAnswer { .. } => 2,
         }
     }

@@ -12,13 +12,19 @@ pub enum Destination {
     /// The relay itself: the node that connects goes on alone. Eight more
     /// bytes, the number of the passage, big endian ([`crate::mark`]).
     LeftBehind,
+    /// The PostgreSQL of the witness, for the two nodes only.
+    Witness,
+    /// The PostgreSQL of a node over its loopback, for the witness only: it
+    /// sees whether it accepts a connection. Never the Unix socket, where
+    /// the relay may ask for the replication.
+    Health,
 }
 
 /// Why a header is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderError {
-    /// Set aside for the witness (PR 12d) or the copy of the recordings (PR
-    /// 13a), which this version does not serve.
+    /// Set aside for the copy of the recordings (PR 13a), which this version
+    /// does not serve.
     Reserved(u8),
     /// Not in the list.
     Unknown(u8),
@@ -28,6 +34,7 @@ const REPLICATION: u8 = 0x01;
 const WITNESS: u8 = 0x02;
 const RECORDINGS: u8 = 0x03;
 const LEFT_BEHIND: u8 = 0x04;
+const HEALTH: u8 = 0x05;
 
 impl Destination {
     /// The header byte.
@@ -35,6 +42,8 @@ impl Destination {
         match self {
             Self::Replication => REPLICATION,
             Self::LeftBehind => LEFT_BEHIND,
+            Self::Witness => WITNESS,
+            Self::Health => HEALTH,
         }
     }
 
@@ -47,7 +56,9 @@ impl Destination {
         match byte {
             REPLICATION => Ok(Self::Replication),
             LEFT_BEHIND => Ok(Self::LeftBehind),
-            WITNESS | RECORDINGS => Err(HeaderError::Reserved(byte)),
+            WITNESS => Ok(Self::Witness),
+            HEALTH => Ok(Self::Health),
+            RECORDINGS => Err(HeaderError::Reserved(byte)),
             _ => Err(HeaderError::Unknown(byte)),
         }
     }
@@ -58,7 +69,8 @@ impl Destination {
 pub enum Answer {
     /// The destination is connected: what follows is its own.
     Accepted,
-    /// The destination does not exist in this version.
+    /// The destination does not exist in this version, or is not for the
+    /// machine that asks.
     Refused,
     /// The destination is known, but does not accept connections
     /// (PostgreSQL stopped).
@@ -115,8 +127,10 @@ mod tests {
         for byte in 0..=u8::MAX {
             let expected = match byte {
                 1 => Ok(Destination::Replication),
+                2 => Ok(Destination::Witness),
                 4 => Ok(Destination::LeftBehind),
-                2 | 3 => Err(HeaderError::Reserved(byte)),
+                5 => Ok(Destination::Health),
+                3 => Err(HeaderError::Reserved(byte)),
                 _ => Err(HeaderError::Unknown(byte)),
             };
             assert_eq!(Destination::from_byte(byte), expected);

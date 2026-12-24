@@ -115,6 +115,10 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
             "revoke-agents",
             encode(&PeerRequest::RevokeAgents { agents: vec![id] }),
         ),
+        (
+            "sessions-ended",
+            encode(&PeerRequest::SessionsEnded { grants: vec![id] }),
+        ),
         ("hello", encode(&hello)),
         ("paired", encode(&paired)),
         ("state", encode(&state)),
@@ -163,6 +167,15 @@ fn release_seeds(id: Id, envelope: &RecipientKey) -> Vec<(&'static str, Vec<u8>)
             .unwrap(),
         ],
     };
+    // A web application (`spki-sha256`).
+    let released_web = Answer::Released {
+        secret: id,
+        version: 1,
+        envelope: Blob(vec![8; 1300]),
+        destinations: vec![
+            Destination::parse(&format!("10.20.0.7:443,spki-sha256={}", "ab".repeat(32))).unwrap(),
+        ],
+    };
     [
         (
             "release",
@@ -184,6 +197,7 @@ fn release_seeds(id: Id, envelope: &RecipientKey) -> Vec<(&'static str, Vec<u8>)
         ("relay-renew", relay(carried_renewal)),
         ("relay-pair", relay(carried_pair.unwrap())),
         ("released", encode(&released)),
+        ("released-web", encode(&released_web)),
     ]
     .into_iter()
     .map(|(name, bytes)| (name, bytes.unwrap()))
@@ -208,5 +222,5 @@ fn replay_vault_protocol_corpus() {
         ostena_vault_proto::fuzz(&data);
         valid += reads::<PairRequest>(&data) + reads::<PeerRequest>(&data) + reads::<Answer>(&data);
     }
-    assert!(valid >= 18, "each kind of message is in the corpus");
+    assert!(valid >= 20, "each kind of message is in the corpus");
 }

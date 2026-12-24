@@ -87,6 +87,22 @@ pub struct Pair {
     pub node: String,
     /// The other one.
     pub peer_node: String,
+    /// Whether a witness decides the failover (`[pair.witness]`). It then
+    /// requires the standby under a name of its own.
+    pub witness: bool,
+}
+
+impl Pair {
+    /// Whether `names` (`synchronous_standby_names`) requires the other
+    /// node. With a witness, any requirement is one: the pair has a single
+    /// standby. That nothing is required must be declared either way.
+    fn is_required(&self, names: &str) -> bool {
+        if self.witness {
+            !names.trim().is_empty()
+        } else {
+            names == required(&self.peer_node)
+        }
+    }
 }
 
 /// Whether a core may become active on this database.
@@ -142,11 +158,16 @@ fn decide(seen: &Seen, pair: Option<&Pair>) -> Result<Readiness, CoreError> {
             seen.fsync, seen.commit
         )));
     }
-    if seen.required == required(&pair.peer_node) {
+    if pair.is_required(&seen.required) {
         return Ok(Readiness::Ready);
     }
     Ok(match (seen.required.is_empty(), seen.solo) {
         (true, Some(true)) => Readiness::Ready,
+        (true, _) if pair.witness => Readiness::Blocked(
+            "aucune réplique n'est exigée et le passage « seul » n'est pas encore déclaré \
+             (ostena-witness-follow.service)"
+                .into(),
+        ),
         (true, _) => Readiness::Blocked(format!(
             "aucune réplique n'est exigée et ce nœud n'est pas déclaré « seul » : si {} n'est pas \
              primaire, `ostena core pair solo`",
@@ -211,6 +232,11 @@ fn term_of(timeline: i32, number: i64) -> Option<i64> {
     let fits = (1..1 << (63 - TERM_SHIFT)).contains(&timeline)
         && (1..1i64 << TERM_SHIFT).contains(&number);
     fits.then_some((timeline << TERM_SHIFT) | number)
+}
+
+/// The timeline of a term.
+pub(crate) const fn timeline_of(term: i64) -> i64 {
+    term >> TERM_SHIFT
 }
 
 /// A connection of its own, outside the pool, under the role of the
@@ -532,7 +558,7 @@ async fn watch_pair(
             return "PostgreSQL est redevenu réplique".into();
         }
         let now = Instant::now();
-        let lifted = seen.required != required(&pair.peer_node) && !seen.solo;
+        let lifted = !pair.is_required(&seen.required) && !seen.solo;
         if undeclared.update(now, lifted.then_some(())) >= UNDECLARED {
             return format!(
                 "la réplique {} n'est plus exigée, sans passage « seul » déclaré",
@@ -632,6 +658,7 @@ mod tests {
         Pair {
             node: "a".into(),
             peer_node: "b".into(),
+            witness: false,
         }
     }
 
@@ -679,6 +706,28 @@ mod tests {
     }
 
     #[test]
+    fn with_a_witness_alone_is_still_declared() {
+        let pair = Pair {
+            witness: true,
+            ..pair()
+        };
+        let of = |required: &str, solo| {
+            let seen = Seen {
+                required: required.into(),
+                solo,
+                ..primary()
+            };
+            decide(&seen, Some(&pair)).unwrap()
+        };
+        assert_eq!(of("ANY 1 (standby_2)", Some(false)), Readiness::Ready);
+        assert_eq!(of("\"b\"", Some(false)), Readiness::Ready);
+        assert_eq!(of("", Some(true)), Readiness::Ready);
+        for solo in [Some(false), None] {
+            assert!(matches!(of("", solo), Readiness::Blocked(_)));
+        }
+    }
+
+    #[test]
     fn the_postgresql_of_a_pair_is_refused_without_its_section() {
         let single = Seen {
             commit: "off".into(),
@@ -702,6 +751,7 @@ mod tests {
         assert!(term_of(2, 1).unwrap() > term_of(1, last).unwrap());
         assert!(term_of(1, 2).unwrap() > term_of(1, 1).unwrap());
         assert!(term_of((1 << 23) - 1, last).unwrap() > 0);
+        assert_eq!(timeline_of(term_of(3, last).unwrap()), 3);
         for (timeline, number) in [(0, 1), (-1, 1), (1 << 23, 1), (1, 0), (1, last + 1)] {
             assert_eq!(term_of(timeline, number), None);
         }

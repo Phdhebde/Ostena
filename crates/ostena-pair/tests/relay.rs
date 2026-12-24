@@ -186,18 +186,7 @@ postgresql_account = "{account}"
             limits,
         )
         .unwrap();
-        let (ready, listening) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
-            relay::run(
-                settings,
-                || ready.send(()).unwrap(),
-                std::future::pending::<()>(),
-            )
-            .await
-            .unwrap();
-        });
-        listening.await.unwrap();
-        Running(task)
+        Self::run(settings).await
     }
 
     fn postgresql(&self, node: usize) -> UnixListener {
@@ -221,16 +210,93 @@ postgresql_account = "{account}"
 
     /// A TLS connection to the relay of node 0, with the identity of node 1.
     async fn raw(&self) -> tokio_rustls::client::TlsStream<TcpStream> {
-        let own = &self.nodes[1].identity;
-        let pins = PeerPins::new(vec![self.pin(0)], own).unwrap();
+        self.connect(&self.nodes[1], &self.nodes[0]).await
+    }
+
+    /// A TLS connection to the relay of `to`, with the identity of `own`.
+    async fn connect(&self, own: &Node, to: &Node) -> tokio_rustls::client::TlsStream<TcpStream> {
+        let own = &own.identity;
+        let pins = PeerPins::new(vec![fingerprint(to.identity.certificate())], own).unwrap();
         let tls = connector_config(&self.pki.root_anchor(), own, &pins).unwrap();
-        let tcp = TcpStream::connect(("127.0.0.1", self.nodes[0].port))
-            .await
-            .unwrap();
+        let tcp = TcpStream::connect(("127.0.0.1", to.port)).await.unwrap();
         tokio_rustls::TlsConnector::from(tls)
-            .connect(server_name("a").unwrap(), tcp)
+            .connect(server_name(to.name).unwrap(), tcp)
             .await
             .unwrap()
+    }
+
+    /// What the relay of `to` answers when `own` asks for each of the known
+    /// destinations.
+    async fn answers(&self, own: &Node, to: &Node) -> Vec<u8> {
+        let mut answers = Vec::new();
+        for destination in [0x01, 0x02, 0x04, 0x05] {
+            let mut stream = self.connect(own, to).await;
+            // The number that follows 0x04; read by nobody otherwise.
+            let mut header = vec![destination];
+            header.extend(if destination == 4 { &[0u8; 8][..] } else { &[] });
+            stream.write_all(&header).await.unwrap();
+            stream.flush().await.unwrap();
+            answers.push(within(stream.read_u8()).await.unwrap());
+        }
+        answers
+    }
+
+    async fn run(settings: Settings) -> Running {
+        let (ready, listening) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            relay::run(
+                settings,
+                || ready.send(()).unwrap(),
+                std::future::pending::<()>(),
+            )
+            .await
+            .unwrap();
+        });
+        listening.await.unwrap();
+        Running(task)
+    }
+
+    /// The configuration of the witness `w` of the two nodes.
+    fn witness(&self, w: &Node, port: u16) -> Config {
+        let path = |name: &str| w.dir.join(name).display().to_string();
+        let nodes: Vec<String> = self
+            .nodes
+            .iter()
+            .map(|n| {
+                format!(
+                    "{{ node = \"{}\", address = \"127.0.0.1:{}\", fingerprints = [\"{}\"] }},",
+                    n.name,
+                    n.port,
+                    hex(&fingerprint(n.identity.certificate()))
+                )
+            })
+            .collect();
+        let nodes = nodes.concat();
+        let config = Config::from_toml_str(&format!(
+            r#"mode = "development"
+[witness]
+node = "{name}"
+listen = "127.0.0.1:{listen}"
+tls_root_ca = "{root}"
+certificate = "{certificate}"
+private_key = {{ file = "{key}" }}
+nodes = [{nodes}]
+postgresql_socket_dir = "{pg}"
+postgresql_account = "{account}"
+port = {port}
+connect_timeout_secs = 1
+"#,
+            name = w.name,
+            listen = w.port,
+            root = path("root.pem"),
+            certificate = path("pair.pem"),
+            key = path("pair.key"),
+            pg = path("pg"),
+            account = account(),
+        ))
+        .unwrap();
+        config.validate().unwrap();
+        config
     }
 }
 
@@ -346,7 +412,7 @@ async fn a_header_outside_the_list_is_answered_and_closed() {
     let site = Site::new();
     let primary = site.postgresql(0);
     let _a = site.start(0).await;
-    for byte in [0x00, 0x02, 0x03, 0x05, b'\n', 0xff] {
+    for byte in [0x00, 0x02, 0x03, 0x05, 0x06, b'\n', 0xff] {
         let mut stream = site.raw().await;
         stream.write_all(&[byte]).await.unwrap();
         stream.flush().await.unwrap();
@@ -398,6 +464,7 @@ async fn connections_are_bounded_in_number_and_in_time() {
         handshake: Duration::from_millis(500),
         idle: Duration::from_millis(1500),
         drain: Duration::from_millis(200),
+        ..Limits::default()
     };
     let _primary = site.postgresql(0);
     let _a = site
@@ -483,4 +550,110 @@ async fn a_mute_machine_is_not_unreachable() {
     };
     let _a = site.start_with(0, &site.pin(1), "", limits).await;
     assert_eq!(site.status(0).await.link, LinkState::Rejected);
+}
+
+/// The witness sees whether the PostgreSQL of a node answers, and nothing
+/// else: neither the replication nor a mark. A node reaches the witness,
+/// and never becomes its health check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_machine_asks_only_for_what_is_its_own() {
+    let site = Site::new();
+    let w = node(&site.pki, &site.dir, "w");
+    let port = free_port();
+    let extra = format!(
+        "[pair.witness]\nnode = \"w\"\naddress = \"127.0.0.1:{}\"\nfingerprints = [\"{}\"]\n",
+        w.port,
+        hex(&fingerprint(w.identity.certificate()))
+    );
+    let mut config = site.config(0, &site.pin(1), &extra);
+    config.core.as_mut().unwrap().database.port = port;
+    let settings = Settings::load(
+        config.pair.as_ref().unwrap(),
+        config.core.as_ref().unwrap(),
+        None,
+        Limits::default(),
+    )
+    .unwrap();
+    let running = Site::run(settings).await;
+    let (a, b) = (&site.nodes[0], &site.nodes[1]);
+    let _socket = UnixListener::bind(a.dir.join(format!("pg/.s.PGSQL.{port}"))).unwrap();
+    assert_eq!(site.answers(b, a).await, [0x00, 0x01, 0x00, 0x01]);
+    // Not listening on its loopback address yet: known, unavailable.
+    assert_eq!(site.answers(&w, a).await, [0x01, 0x01, 0x01, 0x02]);
+    let loopback = TcpListener::bind(("127.0.84.1", port)).await.unwrap();
+    assert_eq!(site.answers(&w, a).await, [0x01, 0x01, 0x01, 0x00]);
+    drop((running, loopback));
+
+    // The witness itself.
+    let config = site.witness(&w, port);
+    let settings =
+        Settings::load_witness(config.witness.as_ref().unwrap(), None, Limits::default()).unwrap();
+    let _running = Site::run(settings).await;
+    let _socket = UnixListener::bind(w.dir.join(format!("pg/.s.PGSQL.{port}"))).unwrap();
+    for node in [a, b] {
+        assert_eq!(site.answers(node, &w).await, [0x01, 0x00, 0x01, 0x01]);
+    }
+}
+
+/// From the loopback address that stands for the witness to its PostgreSQL,
+/// both ways; the relay of the node tells the state of that link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loopback_address_leads_to_the_witness() {
+    let site = Site::new();
+    let w = node(&site.pki, &site.dir, "w");
+    // A stand-in for the relay of the witness: it takes the header, then
+    // answers the first question only.
+    let own = &w.identity;
+    let pins = PeerPins::new(vec![site.pin(0)], own).unwrap();
+    let tls =
+        ostena_crypto::tls::pair::listener_config(&site.pki.root_anchor(), own, &pins).unwrap();
+    let network = TcpListener::bind(("127.0.0.1", w.port)).await.unwrap();
+    tokio::spawn(async move {
+        let acceptor = tokio_rustls::TlsAcceptor::from(tls);
+        while let Ok((tcp, _)) = network.accept().await {
+            let mut stream = acceptor.accept(tcp).await.unwrap();
+            tokio::spawn(async move {
+                let mut byte = [0u8; 1];
+                stream.read_exact(&mut byte).await?;
+                assert_eq!(byte, [0x02]);
+                stream.write_all(&[0x00]).await?;
+                stream.read_exact(&mut byte).await?;
+                stream.write_all(b"!").await?;
+                stream.flush().await?;
+                std::future::pending::<std::io::Result<()>>().await
+            });
+        }
+    });
+    let port = free_port();
+    let extra = format!(
+        "[pair.witness]\nnode = \"w\"\naddress = \"127.0.0.1:{}\"\nfingerprints = [\"{}\"]\n",
+        w.port,
+        hex(&fingerprint(w.identity.certificate()))
+    );
+    let mut config = site.config(0, &site.pin(1), &extra);
+    config.core.as_mut().unwrap().database.port = port;
+    let settings = Settings::load(
+        config.pair.as_ref().unwrap(),
+        config.core.as_ref().unwrap(),
+        None,
+        Limits {
+            answer: Duration::from_millis(500),
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    let _running = Site::run(settings).await;
+    let mut client = TcpStream::connect(("127.0.84.3", port)).await.unwrap();
+    client.write_all(b"?").await.unwrap();
+    assert_eq!(within(client.read_u8()).await.unwrap(), b'!');
+    // The link is silent from now on: PostgreSQL is told by the end of its
+    // own connection.
+    client.write_all(b"?").await.unwrap();
+    assert!(is_closed(&mut client).await);
+    let witness = site.status(0).await.witness.unwrap();
+    assert_eq!(
+        (witness.node.as_str(), witness.link),
+        ("w", LinkState::Ready)
+    );
+    assert!(witness.certificate_not_after.is_some());
 }

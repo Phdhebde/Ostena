@@ -22,6 +22,7 @@ pub mod fuzz;
 pub mod guard;
 pub mod input;
 pub mod keyboard;
+pub mod license;
 pub mod pipeline;
 pub mod profile;
 pub mod rdpdr;

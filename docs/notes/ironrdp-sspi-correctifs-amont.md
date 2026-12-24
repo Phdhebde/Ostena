@@ -55,3 +55,23 @@ Chaque point décrit le comportement observé dans les sources publiées, ce que
 **Proposition (texte à déposer).**
 
 > Each CredSSP authentication with Kerberos performs a full AS and TGS exchange. Would you consider an API on the Kerberos client to export the TGT (with its session key, wrapped in a `Secret`) after a successful authentication, and to start a new authentication from a cached TGT, so that callers can implement a bounded in-memory ticket cache?
+
+## 6. `ironrdp-pdu` : réponse au défi de plateforme précédée de 8 octets nuls
+
+**Constat.** `ClientPlatformChallengeResponse::from_server_platform_challenge` (0.11.0) crée `vec![0u8; RESPONSE_DATA_STATIC_FIELDS_SIZE]`, puis écrit à la suite avec `write_all` : les huit octets nuls restent devant `wVersion`. `PLATFORM_CHALLENGE_RESPONSE_DATA` ([MS-RDPELE] 2.2.2.5.1) commence par la version ; le décodeur de la même crate refuse ce message.
+
+**En attendant.** Rien n'est réécrit : aucun essai avec un vrai serveur de licences n'a eu lieu ([ADR-0042](../adr/0042-fermes-rds.md), section 8). S'il refuse la réponse, l'agent ne reçoit aucune licence (`RDP-E010`).
+
+**Proposition (texte à déposer).**
+
+> `ClientPlatformChallengeResponse::from_server_platform_challenge` allocates `vec![0u8; RESPONSE_DATA_STATIC_FIELDS_SIZE]` and then appends the fields with `write_u16`/`write_all`. The encrypted PLATFORM_CHALLENGE_RESPONSE_DATA therefore starts with eight stray zero bytes before `wVersion`, and `PlatformChallengeResponseData::decode` rejects it. `Vec::with_capacity` was probably intended. We can send the pull request with a round-trip test.
+
+## 7. `ironrdp-pdu` : panique sur une licence délivrée tronquée
+
+**Constat.** Le décodeur des informations d'une licence délivrée (0.11.0) panique quand le message s'arrête après l'émetteur (`scope`). Trouvé par le fuzzing de la conservation des licences.
+
+**En attendant.** Seule une cible au certificat validé peut l'envoyer, et la panique ne coûte que sa session (`RDP-E099`, vérifié par un test).
+
+**Proposition (texte à déposer).**
+
+> Decoding the information of an issued licence that is truncated right after the scope panics instead of returning a `DecodeError`: a length check is missing before the next field. We can send the input found by our fuzzer and a pull request.

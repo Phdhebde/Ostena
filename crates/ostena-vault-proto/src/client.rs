@@ -345,6 +345,15 @@ impl Session {
     pub async fn revoke_agents(&mut self, agents: Vec<Id>) -> Result<(), LinkError> {
         self.done(PeerRequest::RevokeAgents { agents }).await
     }
+
+    /// Tells which sessions are over (a core only), by their grants.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::open`], [`LinkError::Refused`].
+    pub async fn sessions_ended(&mut self, grants: Vec<Id>) -> Result<(), LinkError> {
+        self.done(PeerRequest::SessionsEnded { grants }).await
+    }
 }
 
 impl Session {
