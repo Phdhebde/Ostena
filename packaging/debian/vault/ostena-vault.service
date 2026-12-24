@@ -1,0 +1,58 @@
+# Unit of the ostena-vault package (ADR-0038). No credential: the keys come
+# from the shares of the custodians, and live in the memory of the service
+# only. After every start the vault is sealed (ostena vault unseal).
+[Unit]
+Description=Ostena vault
+Documentation=https://github.com/Phdhebde/Ostena
+Wants=network-online.target postgresql.service
+After=network-online.target postgresql.service
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/ostena vault run --config /etc/ostena/vault.toml
+Restart=on-failure
+RestartSec=5
+User=ostena_vault
+Group=ostena_vault
+UMask=0077
+RuntimeDirectory=ostena-vault
+RuntimeDirectoryMode=0700
+StateDirectory=ostena-vault
+StateDirectoryMode=0700
+
+# The open keys never reach a disk: no core dump, no swap.
+LimitCORE=0
+MemorySwapMax=0
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# Not ProcSubset=pid: the service reads /proc/swaps.
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+PrivateIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@debug
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

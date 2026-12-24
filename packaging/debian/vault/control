@@ -1,0 +1,21 @@
+Package: ostena-vault
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Ostena project <maintainers@ostena.invalid>
+Installed-Size: @SIZE@
+Depends: ostena (= @VERSION@), systemd (>= 252), passwd, postgresql-16 | postgresql (>= 16)
+Conflicts: ostena-core, ostena-agent, ostena-witness
+Section: admin
+Priority: optional
+Homepage: https://github.com/Phdhebde/Ostena
+Description: Ostena administration bastion, vault
+ Vault of the Ostena administration bastion (PAM): keeps the secrets of the
+ targets out of the gateways, releases one per session against a signed
+ grant, changes the passwords and signs the SSH certificates. It has its
+ own machine, its own PostgreSQL database (Unix socket, peer
+ authentication), its own administrator, and never connects to the bastion.
+ .
+ The package installs the hardened systemd unit and an example
+ configuration. It starts nothing until the vault is configured
+ (docs/exploitation/coffre-installation.md), and the vault is sealed after
+ every start: its custodians open it.

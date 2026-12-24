@@ -9,10 +9,12 @@
 #                 pair of nodes stay disabled, ADR-0041), example
 #                 configuration (ADR-0032)
 #   ostena-witness  the third machine of a pair (ADR-0041)
+#   ostena-vault  the vault, on a machine of its own: system users,
+#                 hardened unit, example configuration (ADR-0038)
 #
 #   packaging/debian/build-deb.sh <ostena (x86_64 musl)> <output directory>
 #
-# Prints the paths of the four packages. Reproducible for a given binary
+# Prints the paths of the five packages. Reproducible for a given binary
 # and commit: owners root:root, file times set to SOURCE_DATE_EPOCH (the
 # commit time by default), xz compression.
 set -euo pipefail
@@ -73,6 +75,7 @@ build ostena-agent "$here/agent"
 install -d -m 0755 "$work/ostena-core/usr/lib/systemd/system" "$work/ostena-core/usr/share/ostena"
 install -m 0644 "$here/core/ostena-core.service" "$here/core/ostena-pair.service" \
     "$here/core/ostena-witness.service" "$here/core/ostena-witness-follow.service" \
+    "$here/core/ostena-core-backup.service" "$here/core/ostena-core-backup.timer" \
     "$work/ostena-core/usr/lib/systemd/system/"
 install -m 0644 "$here/core/core.toml.example" "$work/ostena-core/usr/share/ostena/"
 build ostena-core "$here/core"
@@ -87,3 +90,9 @@ for unit in ostena-pair.service ostena-witness.service; do
     chmod 0644 "$units/$unit"
 done
 build ostena-witness "$here/witness"
+
+install -d -m 0755 "$work/ostena-vault/usr/lib/systemd/system" "$work/ostena-vault/usr/share/ostena"
+install -m 0644 "$here/vault/ostena-vault.service" "$here/vault/ostena-vault-backup.service" \
+    "$here/vault/ostena-vault-backup.timer" "$work/ostena-vault/usr/lib/systemd/system/"
+install -m 0644 "$here/vault/vault.toml.example" "$work/ostena-vault/usr/share/ostena/"
+build ostena-vault "$here/vault"
