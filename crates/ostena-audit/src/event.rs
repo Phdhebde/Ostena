@@ -366,6 +366,34 @@ event_kinds! {
     ApprovalRequirementSet => "approval_requirement.set",
     /// Such a requirement was removed (granting).
     ApprovalRequirementRemoved => "approval_requirement.removed",
+    /// A campaign of review of the rights was opened, on the rights held at
+    /// its instant (ADR-0040, section 10). Granting.
+    ReviewOpened => "recertification.opened",
+    /// The deadline of a campaign was put off, once, for want of answers.
+    /// Granting.
+    ReviewPostponed => "recertification.postponed",
+    /// An administrator put off the deadline of a campaign. Granting.
+    ReviewExtended => "recertification.extended",
+    /// An administrator stopped a campaign: nothing unanswered is
+    /// suspended. Granting.
+    ReviewCancelled => "recertification.cancelled",
+    /// A campaign is over: what was confirmed, withdrawn, suspended.
+    /// Granting.
+    ReviewClosed => "recertification.closed",
+    /// The deadline of a campaign comes near. Best effort.
+    ReviewReminder => "recertification.reminder",
+    /// A periodic campaign could not be opened. Best effort.
+    ReviewOpenRefused => "recertification.open_refused",
+    /// A reviewer confirmed the right of a person. Granting.
+    RightConfirmed => "right.confirmed",
+    /// A right was taken from one person: withdrawn by a reviewer
+    /// (protective), not confirmed in time or unused for long (granting:
+    /// without its record, it stays).
+    RightSuspended => "right.suspended",
+    /// An administrator gave a suspended right back. Granting.
+    RightRestored => "right.restored",
+    /// Rights were found unused for long. Best effort.
+    RightsDormant => "right.dormant",
     /// A user of the audit role had the keyed hash of a login name computed
     /// by the core, to compare it with a `login.refused` for an unknown
     /// name (ADR-0016, amendment of 2026-12-07): the hash, its key
@@ -911,6 +939,24 @@ pub mod field {
     /// Fingerprint of a set of grant keys.
     pub const GRANT_SET_SHA256: &str = "grant_set_sha256";
 
+    /// A campaign of review of the rights (ADR-0040, section 10).
+    pub const CAMPAIGN_ID: &str = "campaign_id";
+    /// Rights a campaign, or a record, is about.
+    pub const REVIEWED_RIGHTS: &str = "reviewed_rights";
+    /// Rights of a campaign nobody decided on yet.
+    pub const UNDECIDED: &str = "undecided";
+    /// Rights of a campaign its reviewers confirmed.
+    pub const CONFIRMED: &str = "confirmed";
+    /// Rights of a campaign its reviewers withdrew.
+    pub const WITHDRAWN: &str = "withdrawn";
+    /// Rights of a campaign suspended at its deadline.
+    pub const EXPIRED: &str = "expired";
+    /// Rights of a campaign left at its deadline to the last
+    /// administrators who have one.
+    pub const SPARED: &str = "spared";
+    /// Campaigns deleted by the retention.
+    pub const PURGED_REVIEWS: &str = "purged_reviews";
+
     /// Name of a SCIM client (`scim.*`, ADR-0040).
     pub const SCIM_CLIENT: &str = "scim_client";
     /// Name of a group at its identity provider.
@@ -927,6 +973,14 @@ pub mod field {
 
     /// Every name above.
     pub const ALL: &[&str] = &[
+        CAMPAIGN_ID,
+        REVIEWED_RIGHTS,
+        UNDECIDED,
+        CONFIRMED,
+        WITHDRAWN,
+        EXPIRED,
+        SPARED,
+        PURGED_REVIEWS,
         SCIM_CLIENT,
         SCIM_GROUP,
         DEPARTURES,
@@ -1275,7 +1329,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 166);
+        assert_eq!(names.len(), 177);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
