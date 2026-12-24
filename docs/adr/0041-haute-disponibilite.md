@@ -7,6 +7,8 @@
   - PR 12c (`agent-addresses`), 2026-12-24 : listes d'adresses, mandat gardé par l'agent, versions des messages, `GET /api/v1/health` ; voir [État après la PR 12c](#état-après-la-pr-12c).
   - PR 12d (`pair-witness`), 2026-12-24 : témoin et bascule automatique ; voir [État après la PR 12d](#état-après-la-pr-12d), qui précise les sections 3 à 5.
   - PR 13a (`recording-copies`), 2026-12-24 : enregistrements copiés avant l'accusé, rattrapage, purge des deux côtés ; voir [État après la PR 13a](#état-après-la-pr-13a), qui précise la section 8.
+  - PR 13b (`recording-handover`), 2026-12-24 : segments, enregistrement poursuivi par l'autre core ; voir [État après la PR 13b](#état-après-la-pr-13b).
+  - PR 13c (`desktop-grace`), 2026-12-24 : grâce des bureaux RDP et VNC natifs, session figée au lieu de coupée ; voir [État après la PR 13c](#état-après-la-pr-13c).
   - Mise en œuvre : PR 12 (`core-two-nodes`), PR 13 (`recording-handover`), PR 14 (`web-session-handover`), PR 22 (`signed-updates`).
 - **Date** : 2026-12-23
 - **Complète** : ADR-0008 (tunnel, reconnexion), ADR-0011 (base, socket local), ADR-0012 (chaîne d'audit), ADR-0016 et ADR-0023 (enregistrements), ADR-0020 (portail), ADR-0032 (installation tout-en-un)
@@ -464,6 +466,55 @@ L'accusé ne retarde pas l'affichage. Entre deux machines, ajoutez un aller-reto
 - Non essayé : deux vraies machines, latence entre sites, disque plein sur le passif, des milliers de sessions.
 
 **Préparé pour la PR 13b**, sans être utilisé : `ostena_recorder::CastState`, l'état qu'il faut pour continuer un asciicast ailleurs (dernier temps, compteurs, fin de séquence UTF-8), de 38 octets. Essai par propriétés : un transcript repris après n'importe quelle trame, plusieurs fois, donne le même clair et les mêmes comptes. Les enregistrements Matroska et les journaux web n'en ont pas besoin : leur clair est le flux de l'agent, il suffit de le relire.
+
+### État après la PR 13b
+
+**Livré.** Un enregistrement interrompu par la perte ou l'arrêt du core continue dans un **nouveau fichier**, sur ce nœud ou sur l'autre. La session native ne s'arrête pas si l'agent retrouve un core dans sa grâce.
+
+- **Attente.** À l'activation, le core ne scelle plus les enregistrements ouverts : il attend l'agent pendant la grâce de la session plus 30 s, puis scelle incomplet (`REC-E005`), comme avant. Un enregistrement dont la fin était reçue est scellé entier, sans agent.
+- **Reprise, dans l'ordre.** Le fichier est coupé à son dernier octet sûr, rendu immuable et copié sur l'autre nœud (sauf « seul »). Puis une seule transaction écrit son sceau (`REC-E007`, `final` = faux) et la ligne du suivant, avec sa clé. L'agent reçoit enfin l'offset gardé et renvoie la suite. Un arrêt avant la transaction recommence tout ; un arrêt après continue sur le nouveau fichier. Aucun fichier n'est scellé deux fois.
+- **Fichiers.** `<session>.cast`, puis `<session>.2.cast`, etc. (de même `.mkv`, `.jsonl`). Table `transcript_segment` pour les fichiers clos (migration 0044) ; `session_transcript` garde le dernier.
+- **État de reprise.** Le clair d'un asciicast ne suffit pas : `<session>[.n].state` porte la position, les compteurs et la fin de séquence UTF-8. Il fait 168 octets : deux emplacements chiffrés et authentifiés par une clé dérivée de celle du fichier, écrits à tour de rôle, donc une écriture coupée laisse l'autre. Il part au passif avec les octets qu'il décrit et disparaît au scellement. Matroska et journaux web sont relus.
+- **Sceaux.** `transcript.sealed` porte `segment` et `final` dès qu'une session a plusieurs fichiers, et le nom du format gagne `-segment`. **Un vérificateur plus ancien refuse donc cette chaîne** (`AUD-E020`) au lieu d'en valider une partie. Le nouveau exige des rangs qui se suivent et un dernier fichier final. Une session d'un seul fichier s'écrit comme avant.
+- **Rejeu, export, purge** portent sur tous les fichiers. Le portail vérifie tous les sceaux avant de montrer le premier octet. La purge écrit un `recording.purged` par fichier et détruit toutes les clés.
+
+**Protocole de copie : version 2.** Deux nœuds de versions différentes ne copient pas (`pair.recordings_refused`).
+
+**Vérifié** avec deux cores, deux relais et deux PostgreSQL réels : actif tué avec des sessions à toutes les étapes, 11 reprises, 7 678 messages accusés, tous sur `b`, une fois et dans l'ordre ; core tué à chaque étape d'une reprise, trois formats, 6 fichiers par session, même contenu sur les deux nœuds. Chaîne et fichiers vérifiés hors ligne. Essai par propriétés : arrêts tirés au sort pendant l'écriture et la reprise.
+
+**Limites.**
+
+- Un nœud **seul** qui perd son courant peut ne pas pouvoir reprendre : ni le fichier ni l'état ne sont synchronisés à chaque accusé. L'enregistrement est alors scellé incomplet et la session coupée.
+- Une note ou l'événement `access.ssh_exec` reçu juste avant l'arrêt peut être écrit deux fois dans la chaîne.
+- Sans reprise, les 3 octets au plus d'une séquence UTF-8 coupée ne sont pas dans le fichier.
+- Un descripteur de fichier de plus par enregistrement SSH en cours.
+
+### État après la PR 13c
+
+**Livré.** Les sessions RDP et VNC **natives** (porte directe et RD Gateway) ont la grâce des sessions SSH : `[agent.sessions] desktop_grace_secs`, 60 par défaut, de 0 à 300 ; 0 les coupe à la perte du core. Les bureaux du portail restent sans grâce : leur image passe par le core (PR 14b).
+
+- **Figer au lieu de couper**, SSH compris. Tampon plein, l'agent ne lit plus la cible : l'image s'arrête, puis reprend. À la fin de la grâce, la session est coupée (`RFB-E016`, `RDP-E026`, `SSH-E021`).
+- **Entrées.** Sur un bureau figé, clavier, souris, presse-papiers et lecteurs attendent aussi, dans l'ordre. Rien n'agit sur un écran qu'on ne voit plus. En SSH, les frappes passent encore ; leurs effets attendent.
+- **Mémoire de l'agent.** Par session : 1 Mio, et 1 Mio d'images en attente. Pendant une coupure seulement, un bureau prend jusqu'à 7 Mio de plus dans une **réserve de 32 Mio commune à tout l'agent**, rendue une fois le core rattrapé. Au-delà, il se fige plus tôt.
+- **Borne de ce qui est montré sans être chez un core** : 8 Mio de tampon, 1 Mio en attente, et les images en cours de passage. Mesuré : 11,5 Mio au plus, avec des images de bruit de 0,45 Mio.
+
+**Mesuré** (binaire de développement, écran VNC de 640 × 480 rempli de bruit à cinq images par seconde, le pire cas pour l'encodeur ; le processus mesuré contient aussi les cibles et les postes de l'essai) :
+
+| | mémoire du processus avant la perte | toutes sessions figées |
+|---|---|---|
+| 2 bureaux, premier essai | 57 Mio | 95 Mio |
+| 2 bureaux, second essai | 64 Mio | 116 Mio |
+| 8 bureaux | 58 Mio | 140 Mio (10 Mio par bureau) |
+
+L'image revient 1,6 à 4 s après le démarrage de l'autre core.
+
+**Vérifié** : nœud actif tué sous des bureaux qui dessinent sans arrêt, promotion de `b`, fichiers de `b` identiques à tout ce qui avait été enregistré (SHA-256) ; troisième bureau, grâce plus courte, coupé. Écoute VNC réelle avec poste, cible et core arrêté puis relancé. Boucle RDP figée puis relancée contre la cible d'essai.
+
+**Limites.**
+
+- Fermer son client pendant que l'image est figée ne libère la session qu'au retour du core ou à la fin de la grâce.
+- Pendant la grâce, une révocation n'atteint pas l'agent : comme en SSH.
+- Non essayé : un vrai Windows ou `mstsc` laissés figés longtemps, l'agent Windows de bout en bout, deux vraies machines.
 
 ## Essais exigés
 

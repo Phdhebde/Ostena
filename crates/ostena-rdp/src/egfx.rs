@@ -35,6 +35,8 @@
 //! **Extension point**: a [`GraphicsObserver`] sees every validated PDU and,
 //! typed, every H.264 sample (the recording, PR 14).
 
+use std::sync::Arc;
+
 use ironrdp_core::{ReadCursor, decode_cursor, encode_vec};
 use ironrdp_egfx::pdu::{
     Avc420BitmapStream, Avc444BitmapStream, CapabilitiesAdvertisePdu, CapabilitiesV8Flags,
@@ -44,6 +46,7 @@ use ironrdp_egfx::pdu::{
 };
 use ironrdp_pdu::geometry::ExclusiveRectangle;
 use ostena_frame::{DecoderCapabilities, GraphicsAck};
+use ostena_session::Backlog;
 
 use crate::error::RdpError;
 use crate::zgfx::Zgfx;
@@ -110,6 +113,11 @@ pub struct H264Sample<'a> {
 /// returns at once. `false` from [`GraphicsObserver::pdu`] refuses the
 /// relay (fail closed: a PDU the recorder could not take is never shown).
 pub trait GraphicsObserver: Send {
+    /// What the recording has not handed over yet: the session loop freezes
+    /// while it is full. `None`: never.
+    fn backlog(&self) -> Option<Arc<Backlog>> {
+        None
+    }
     /// A surface was created.
     fn surface_created(&mut self, _surface: u16, _width: u16, _height: u16) {}
     /// A surface was deleted.
@@ -258,6 +266,11 @@ impl Egfx {
             return Err(refused("mise à jour non remise à l'enregistreur"));
         }
         Ok(())
+    }
+
+    /// The backlog of the observer ([`GraphicsObserver::backlog`]).
+    pub fn backlog(&self) -> Option<Arc<Backlog>> {
+        self.observer.as_ref().and_then(|o| o.backlog())
     }
 
     /// What was counted.

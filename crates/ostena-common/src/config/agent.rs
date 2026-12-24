@@ -417,6 +417,12 @@ pub struct AgentSessionsConfig {
     /// that long after the notice of the core, at most 25 s.
     #[serde(default = "default_end_warning")]
     pub end_warning_secs: u64,
+    /// How long a native desktop session (RDP, VNC) goes on while the link
+    /// to the core is lost, its recording buffered until it is resumed, 0 to
+    /// 300 s; 0 cuts it at once (ADR-0041). For SSH:
+    /// `agent.ssh.reconnect_grace_secs`.
+    #[serde(default = "default_ssh_reconnect_grace")]
+    pub desktop_grace_secs: u64,
 }
 
 impl Default for AgentSessionsConfig {
@@ -427,6 +433,7 @@ impl Default for AgentSessionsConfig {
             max_sessions_per_target: DEFAULT_MAX_SESSIONS_PER_TARGET,
             idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
             end_warning_secs: DEFAULT_END_WARNING_SECS,
+            desktop_grace_secs: DEFAULT_SSH_RECONNECT_GRACE_SECS,
         }
     }
 }
@@ -761,6 +768,11 @@ fn sessions_consistency(sessions: &AgentSessionsConfig, out: &mut Vec<Violation>
             "end_warning_secs",
             Some(sessions.end_warning_secs),
             0..=MAX_END_WARNING_SECS,
+        ),
+        (
+            "desktop_grace_secs",
+            Some(sessions.desktop_grace_secs),
+            0..=MAX_SSH_RECONNECT_GRACE_SECS,
         ),
     ];
     for (field, value, range) in bounds {

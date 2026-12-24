@@ -436,6 +436,7 @@ async fn the_screen_is_recorded_after_the_browser() {
         session: [1; 16],
         started_ms: 1_800_000_000_000,
         budget: recording::BUDGET,
+        freeze: recording::FREEZE,
     });
     let (to_pump, mut pieces) = tokio::sync::mpsc::channel(64);
     let forward = tokio::spawn(feed.forward(to_pump));

@@ -128,10 +128,6 @@ const MAX_X11_TEXT: usize = 128;
 /// Longest text of a note built from what the client asked.
 const MAX_LABEL: usize = 200;
 
-/// How long the end of a transcript may take: a start and an end frame,
-/// each waiting at most [`crate::transcript::SEND_TIMEOUT`], and the lock.
-const END_TIMEOUT: Duration = Duration::from_secs(40);
-
 /// Bounds and delays of the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerSettings {
@@ -2454,7 +2450,7 @@ async fn connection<A: Authorizer>(
         session: authorized.session_id,
     };
     // Bounded: the permit and the report below are always given back.
-    let ended = tokio::time::timeout(END_TIMEOUT, async {
+    let ended = tokio::time::timeout(transcript.end_timeout(), async {
         if reason != TRANSCRIPT_LOST {
             following.finish().await;
         }

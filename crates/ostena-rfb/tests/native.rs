@@ -23,6 +23,7 @@ use ostena_crypto::tls::target::TargetTrust;
 use ostena_crypto::tls::vnc_listener::vnc_listener_config;
 use ostena_rfb::handshake::{Credentials, HandshakeConfig, Legacy, Security, handshake};
 use ostena_rfb::messages::Event;
+use ostena_rfb::recording::{self, ScreenRecording};
 use ostena_rfb::relay::{Cause, RelayPolicy, relay};
 use ostena_rfb::server::{ClientMessage, ClientProgress, accept, parse_client_message};
 use ostena_rfb::{Limits, Rect, RfbError, Session, TargetParams, VncDriver, VncPolicy};
@@ -150,6 +151,15 @@ async fn agent(target_port: u16) -> Agent {
 
 /// [`agent`] with a certificate for `names`.
 async fn agent_named(target_port: u16, names: &[&str]) -> Agent {
+    agent_recorded(target_port, names, None).await
+}
+
+/// [`agent_named`], the screen recorded.
+async fn agent_recorded(
+    target_port: u16,
+    names: &[&str],
+    recording: Option<ScreenRecording>,
+) -> Agent {
     let pki = TestPki::new("Ostena test").unwrap();
     let identity = pki.server(names).unwrap();
     let tls = vnc_listener_config(&identity).unwrap();
@@ -197,7 +207,7 @@ async fn agent_named(target_port: u16, names: &[&str]) -> Agent {
             client,
             Arc::new(session),
             RelayPolicy::default(),
-            None,
+            recording,
             || {},
         )
         .await;
@@ -292,6 +302,73 @@ async fn a_native_client_sees_the_target_and_types_on_it() {
         .unwrap();
     assert_eq!(end.cause, Cause::ClientClosed, "{:?}", end.result);
     assert!(end.updates >= 2);
+}
+
+/// A recording whose pump takes nothing freezes the session (ADR-0041): no
+/// key reaches a target whose answer would not be kept, nor seen. Once the
+/// pump goes on, they all do, in order.
+#[tokio::test]
+async fn a_recording_behind_freezes_the_session_without_a_loss() {
+    const KEYS: usize = 8;
+    let keys = Arc::new(AtomicUsize::new(0));
+    let (screen, feed) = ScreenRecording::start(recording::Options {
+        session: [7; 16],
+        started_ms: 1_800_000_000_000,
+        budget: recording::BUDGET,
+        freeze: 0,
+    });
+    let (to_pump, mut pump) = tokio::sync::mpsc::channel(1);
+    let forwarded = tokio::spawn(feed.forward(to_pump));
+    let agent = agent_recorded(
+        target(keys.clone()).await,
+        &["agent.test"],
+        Some(screen.clone()),
+    )
+    .await;
+    let trust = TargetTrust::Pki(vec![agent.identity_pki.root_anchor()]);
+    let client = Arc::new(native_client(&agent, GRANT, trust).await.unwrap());
+    let shown = Arc::new(AtomicUsize::new(0));
+    let reading = tokio::spawn({
+        let (client, shown) = (client.clone(), shown.clone());
+        async move {
+            while let Ok(event) = client.next_event().await {
+                if matches!(event, Event::UpdateEnd) {
+                    shown.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+    });
+    for key in (0x41..).take(KEYS) {
+        client.key(true, key).await.unwrap();
+        tokio::time::sleep(recording::INTERVAL + Duration::from_millis(50)).await;
+    }
+    // One picture in the pump, one waiting: two changes, the third is the
+    // first one that may be held.
+    let (typed, seen) = (keys.load(Ordering::SeqCst), shown.load(Ordering::SeqCst));
+    assert!(typed <= 3, "{typed} keys reached the target");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(keys.load(Ordering::SeqCst), typed);
+    assert_eq!(shown.load(Ordering::SeqCst), seen, "the image goes on");
+
+    let taken = tokio::spawn(async move {
+        let mut bytes = 0;
+        while let Some(piece) = pump.recv().await {
+            bytes += piece.len();
+        }
+        bytes
+    });
+    let start = std::time::Instant::now();
+    while keys.load(Ordering::SeqCst) < KEYS {
+        assert!(start.elapsed() < Duration::from_secs(10), "still frozen");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    client.shutdown().await;
+    reading.abort();
+    screen.finish(recording::EndReason::Closed);
+    assert!(forwarded.await.unwrap());
+    let counters = screen.counters();
+    assert_eq!(taken.await.unwrap() as u64, counters.bytes);
+    assert!(counters.pictures >= 2);
 }
 
 #[tokio::test]

@@ -8,13 +8,14 @@ fn options(budget: usize) -> Options {
         session: [9; 16],
         started_ms: 1_800_000_000_000,
         budget,
+        freeze: FREEZE,
     }
 }
 
 fn drain(feed: &mut Feed) -> Vec<u8> {
     let mut out = Vec::new();
     while let Ok(piece) = feed.queue.try_recv() {
-        feed.queued.fetch_sub(piece.len(), Ordering::AcqRel);
+        feed.queued.sub(piece.len());
         out.extend_from_slice(&piece);
     }
     out

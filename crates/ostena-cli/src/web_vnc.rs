@@ -227,7 +227,10 @@ impl WebVnc {
             return ended("pas de lien avec le core", 0);
         };
         // The recording first: without it, nothing reaches the target.
-        let mut recording = match VncRecording::open(gateway, session_id).await {
+        // Without grace: the stream of the browser goes through the same
+        // connection, and does not survive its loss.
+        let opened = VncRecording::open(gateway, session_id, Duration::ZERO).await;
+        let mut recording = match opened {
             Ok(recording) => recording,
             Err(e) => {
                 tracing::warn!(event = "vnc.web_refused", code = LOST, session = %session_id, "{e}");

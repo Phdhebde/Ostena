@@ -978,6 +978,8 @@ fn sessions_section_has_safe_defaults_and_bounds() {
         ("idle_timeout_secs", 86_401, 86_400),
         ("end_warning_secs", 301, 300),
         ("end_warning_secs", 1_000_000, 0),
+        ("desktop_grace_secs", 301, 300),
+        ("desktop_grace_secs", 1_000_000, 0),
     ] {
         let c = parse(&format!("{AGENT}\n[agent.sessions]\n{field} = {bad}\n"));
         assert_eq!(

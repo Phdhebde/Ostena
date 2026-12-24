@@ -468,10 +468,17 @@ fn a_cut_longer_than_the_grace_cuts_the_session() {
     });
 }
 
-/// A full buffer while the link is down cuts the session at once: nothing
-/// more is shown that could not be recorded.
+/// A full buffer while the link is down freezes the session (ADR-0041):
+/// nothing more is shown that is not kept, and all of it reaches the core
+/// once the link is back.
 #[test]
-fn a_full_buffer_during_a_cut_cuts_the_session() {
+fn a_full_buffer_during_a_cut_freezes_the_session() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use ostena_recorder::{EndReason, Event};
+    use ostena_tunnel::recording::{BUFFER, QUEUE};
+    const PIECE: usize = 16 * 1024;
+    const PIECES: usize = 160;
     run(async {
         let core = TestCore::start(Limits::default(), Behaviour::default()).unwrap();
         let dir = dir("transcript-grace-full");
@@ -488,21 +495,126 @@ fn a_full_buffer_during_a_cut_cuts_the_session() {
         transcript.start(None, None).await.unwrap();
         known_to_core(&core, id).await;
         core.stop();
+        let piece = |i: usize| vec![i.to_le_bytes()[0]; PIECE];
+        let shown = Arc::new(AtomicUsize::new(0));
         let writer = tokio::spawn({
-            let transcript = transcript.clone();
+            let (transcript, shown) = (transcript.clone(), shown.clone());
             async move {
-                for _ in 0..160 {
-                    transcript.output(&[b'x'; 16 * 1024]).await?;
+                for i in 0..PIECES {
+                    transcript.output(&piece(i)).await?;
+                    shown.fetch_add(PIECE, Ordering::SeqCst);
                 }
                 Ok::<_, ostena_ssh::SshError>(())
             }
         });
-        tokio::time::timeout(Duration::from_secs(20), transcript.closed())
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let frozen_at = shown.load(Ordering::SeqCst);
+        // The buffer, the queue, and the frame waiting for room.
+        assert!(frozen_at <= BUFFER + (QUEUE + 1) * PIECE, "{frozen_at}");
+        assert!(frozen_at >= BUFFER / 2, "{frozen_at}");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(shown.load(Ordering::SeqCst), frozen_at, "frozen");
+        assert!(!pumped.is_finished());
+
+        core.restart().await.unwrap();
+        writer.await.unwrap().unwrap();
+        transcript.end(EndReason::Closed).await.unwrap();
+        drop(transcript);
+        pumped.await.unwrap().unwrap();
+        let (bytes, finished) = core
+            .finished_recording(id, Duration::from_secs(5))
             .await
-            .expect("session cut when the buffer is full");
-        let error = pumped.await.unwrap().unwrap_err().to_string();
-        assert!(error.contains("tampon"), "{error}");
-        assert_eq!(writer.await.unwrap().unwrap_err().code(), "SSH-E021");
+            .expect("transcript read to its end by the core");
+        assert!(finished);
+        let outputs = frames_of(&bytes).into_iter().filter_map(|f| match f.event {
+            Event::Output(data) => Some(data),
+            _ => None,
+        });
+        assert!(outputs.eq((0..PIECES).map(piece)));
+    });
+}
+
+/// The buffer of a desktop grows from the reserve of the agent while the
+/// link is down, no further than its share nor than what is left, and gives
+/// it back once the core has caught up.
+#[test]
+fn a_desktop_grows_from_the_reserve_during_a_cut_only() {
+    use std::sync::Arc;
+
+    use ostena_tunnel::recording::{BUFFER, Growth, Options, QUEUE, Reserve, Resume, run as pump};
+    const MIB: usize = 1024 * 1024;
+    const PIECE: usize = 64 * 1024;
+    run(async {
+        let core = TestCore::start(Limits::default(), Behaviour::default()).unwrap();
+        let dir = dir("desktop-reserve");
+        let gateway = agent(&core, &dir, allow(&["10.0.0.0/8"])).await;
+        push(&core, &gateway, allow(&["10.20.0.0/16"]), true).await;
+        core.add_ssh_resource("srv-lab01", SshResource::new("10.20.0.5", 22, target_key()));
+        let store = MemoryReplayStore::new();
+        // Two desktops of 3 MiB more at most each, 4 MiB for both.
+        let reserve = Arc::new(Reserve::new(4 * MIB));
+        let mut desktops = Vec::new();
+        for _ in 0..2 {
+            let session = gateway
+                .open_ssh_session(&access("root", "srv-lab01"), now(), &store)
+                .await
+                .unwrap();
+            let id = session.session.session_id;
+            let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(QUEUE);
+            let options = Options {
+                growth: Some(Growth {
+                    reserve: reserve.clone(),
+                    most: 3 * MIB,
+                }),
+                resume: Some(Resume {
+                    link: gateway.link().clone(),
+                    session: id,
+                    grace: Duration::from_secs(60),
+                }),
+                ..Options::default()
+            };
+            let pumped = tokio::spawn(pump(rx, session.recording, options));
+            tx.send(vec![1; 16]).await.unwrap();
+            known_to_core(&core, id).await;
+            desktops.push((id, tx, pumped));
+        }
+        assert_eq!(reserve.left(), 4 * MIB);
+        core.stop();
+        // What each could give until it froze.
+        let mut given = Vec::new();
+        for (_, tx, _) in &desktops {
+            let mut taken = 0usize;
+            while let Ok(sent) =
+                tokio::time::timeout(Duration::from_secs(3), tx.send(vec![2; PIECE])).await
+            {
+                sent.unwrap();
+                taken += PIECE;
+            }
+            given.push(taken);
+        }
+        let queue = (QUEUE + 1) * PIECE;
+        assert!(
+            (4 * MIB - PIECE..=4 * MIB + queue).contains(&given[0]),
+            "{given:?}"
+        );
+        assert!(
+            (2 * MIB - PIECE..=2 * MIB + queue).contains(&given[1]),
+            "{given:?}"
+        );
+        assert!(given.iter().sum::<usize>() <= 2 * BUFFER + 4 * MIB + 2 * queue);
+        assert_eq!(reserve.left(), 0);
+
+        core.restart().await.unwrap();
+        for ((id, tx, pumped), given) in desktops.into_iter().zip(given) {
+            drop(tx);
+            pumped.await.unwrap().unwrap();
+            let (bytes, _) = core
+                .finished_recording(id, Duration::from_secs(10))
+                .await
+                .expect("recording read to its end by the core");
+            assert_eq!(bytes.len(), 16 + given);
+        }
+        assert_eq!(reserve.left(), 4 * MIB, "given back");
     });
 }
 

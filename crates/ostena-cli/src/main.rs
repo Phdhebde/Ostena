@@ -32,6 +32,8 @@ mod keyset_state;
 #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
 mod listener_cert;
 mod login;
+#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+mod native_grace;
 #[cfg(all(windows, feature = "rdp"))]
 mod native_rdp;
 #[cfg(feature = "vnc")]

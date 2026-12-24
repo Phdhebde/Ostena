@@ -302,11 +302,9 @@ pub(crate) async fn run_session(
         event = "rdp.native_session_opened",
         session = %session_id,
         door,
-        client_name = %accepted.client.name,
         client_build = accepted.client.build,
         protocol = ?accepted.protocol,
         tls_version = %accepted.tls_version,
-        peer = %accepted.peer,
         credssp_rounds = accepted.credssp_rounds,
     );
     let started = Instant::now();
