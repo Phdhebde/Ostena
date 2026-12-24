@@ -440,6 +440,8 @@ pub struct AgentConfig {
 pub struct HelloAck {
     /// Heartbeat interval used.
     pub heartbeat: Duration,
+    /// The term of the core (ADR-0041); `None` from an older core.
+    pub term: Option<u64>,
 }
 
 async fn dial_quic(config: &AgentConfig) -> Result<(Conn, Endpoint), TunnelError> {
@@ -533,6 +535,9 @@ pub async fn connect(config: &AgentConfig) -> Result<(AgentTunnel, HelloAck), Tu
         agent_version: config.hello.agent_version.clone(),
         gateway_group: config.hello.gateway_group.to_string(),
         config_fingerprint: config.hello.config_fingerprint.clone(),
+        // The agent keeps no term yet (ADR-0041, PR 12c): it asks for the
+        // one of the core, and compares nothing.
+        term: Some(0),
     };
     let hello = control::encode(&hello)?;
     let opened = async {
@@ -556,8 +561,12 @@ pub async fn connect(config: &AgentConfig) -> Result<(AgentTunnel, HelloAck), Tu
         }
     })
     .await;
-    let heartbeat_secs = match answer {
-        Ok(CoreMessage::HelloAck { heartbeat_secs, .. }) => heartbeat_secs,
+    let (heartbeat_secs, term) = match answer {
+        Ok(CoreMessage::HelloAck {
+            heartbeat_secs,
+            term,
+            ..
+        }) => (heartbeat_secs, term),
         Ok(_) => {
             let e = TunnelError::Protocol("réponse au hello inattendue".into());
             conn.close(CLOSE_ERROR, &e);
@@ -583,9 +592,10 @@ pub async fn connect(config: &AgentConfig) -> Result<(AgentTunnel, HelloAck), Tu
     tracing::info!(
         event = "tunnel.connected",
         core = %config.core,
-        transport = transport.as_str()
+        transport = transport.as_str(),
+        term
     );
-    Ok((tunnel, HelloAck { heartbeat }))
+    Ok((tunnel, HelloAck { heartbeat, term }))
 }
 
 /// How long `auto` waits for QUIC before it dials TCP in parallel.
@@ -682,6 +692,9 @@ pub struct Accepted {
     pub tunnel: CoreTunnel,
     /// What the agent announced.
     pub hello: Hello,
+    /// The highest term it knows (ADR-0041); `None` from an older agent,
+    /// which must not be sent one.
+    pub term: Option<u64>,
     /// SHA-256 of the agent certificate: its identity in the registry.
     pub fingerprint: [u8; 32],
 }
@@ -937,6 +950,7 @@ async fn accept_hello(conn: Conn, limits: Limits) -> Result<Accepted, TunnelErro
         agent_version,
         gateway_group,
         config_fingerprint,
+        term,
         ..
     } = hello
     else {
@@ -963,6 +977,7 @@ async fn accept_hello(conn: Conn, limits: Limits) -> Result<Accepted, TunnelErro
     Ok(Accepted {
         tunnel,
         hello,
+        term,
         fingerprint,
     })
 }

@@ -1141,6 +1141,7 @@ async fn serve(
             protocol: PROTOCOL_VERSION,
             core_version: "test".into(),
             heartbeat_secs,
+            term: accepted.term.map(|_| 1),
         };
         if accepted.tunnel.send(&ack).await.is_err() {
             continue;
