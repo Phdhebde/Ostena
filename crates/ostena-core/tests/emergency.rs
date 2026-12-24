@@ -818,6 +818,8 @@ fn what_is_kept_exported_and_erased() {
         assert!(schema::revert(&owner, 40).await.is_err());
         // The connection keeps the lock of the migrations.
         owner.close().await;
+        // The later migrations went back, one by one: applied again.
+        f.db.migrate().await;
 
         // Reviewed.
         f.review("polly", opened.id, Verdict::Justified, t + 1_800)
