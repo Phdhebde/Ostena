@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE authority SET kid = $1, sealed = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bb9bbc10bcaa799eac002e9bf83330fc6131ba35a458e4dc6e75b80a04fb5d37"
+}

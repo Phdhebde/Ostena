@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT (SELECT count(*) FROM secret) AS \"secrets!\",\n                      (SELECT count(*) FROM master_key WHERE state = 'retiring') AS \"retiring!\",\n                      (SELECT encode(kid, 'hex') FROM master_key WHERE state = 'active') AS active,\n                      EXISTS (SELECT FROM unseal_set WHERE state = 'pending') AS \"pending!\"",
+  "query": "SELECT (SELECT count(*) FROM secret) AS \"secrets!\",\n                      (SELECT count(*) FROM master_key WHERE state = 'retiring') AS \"retiring!\",\n                      (SELECT encode(kid, 'hex') FROM master_key WHERE state = 'active') AS active,\n                      (SELECT count(*) FROM peer WHERE revoked_at IS NULL) AS \"peers!\",\n                      EXISTS (SELECT FROM unseal_set WHERE state = 'pending') AS \"pending!\"",
   "describe": {
     "columns": [
       {
@@ -23,6 +23,12 @@
       },
       {
         "ordinal": 3,
+        "name": "peers!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
         "name": "pending!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -35,8 +41,9 @@
       null,
       null,
       null,
+      null,
       null
     ]
   },
-  "hash": "0617d9d60aa4e991dce74d945be62819ef3ec5399bad5609714c18cce7256ebe"
+  "hash": "62b7d33f9b1888312d19c4593a29c57d5bb7340d2d76c2b6c9af82ed3ed069e5"
 }

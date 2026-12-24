@@ -28,6 +28,7 @@ use ostena_vault::{Id, VaultError, service};
 use serde::de::DeserializeOwned;
 
 use crate::core::{fail, init_admin_logging, runtime};
+use crate::vault_peer::PeerCommand;
 
 /// Default configuration file: never the one of the core.
 const CONFIG: &str = "/etc/ostena/vault.toml";
@@ -108,6 +109,11 @@ pub(crate) enum VaultCommand {
     Secret {
         #[command(subcommand)]
         command: SecretCommand,
+    },
+    /// The core and the agents allowed to talk to the vault.
+    Peer {
+        #[command(subcommand)]
+        command: PeerCommand,
     },
     /// The sealed journal of the vault: export, last head, public key,
     /// break acknowledgement.
@@ -286,6 +292,7 @@ pub(crate) fn main(command: VaultCommand) -> ExitCode {
         },
         VaultCommand::RotateKey(input) => share(&input, Purpose::RotateKey {}),
         VaultCommand::Secret { command } => secret(command),
+        VaultCommand::Peer { command } => crate::vault_peer::run(command),
         VaultCommand::Audit { command } => audit(command),
     };
     match done {
@@ -405,11 +412,11 @@ fn migrate(path: &Path, check: bool) -> Result<(), String> {
 
 // ------------------------------------------------- through the service
 
-fn say(text: &str) -> Result<(), String> {
+pub(crate) fn say(text: &str) -> Result<(), String> {
     writeln!(io::stdout(), "{text}").map_err(|e| format!("sortie standard : {e}"))
 }
 
-fn send(config: &ConfigArg, request: &Request) -> Result<Answer, String> {
+pub(crate) fn send(config: &ConfigArg, request: &Request) -> Result<Answer, String> {
     send_with(config, request, &SecretBytes::from(Vec::new()))
 }
 
@@ -429,11 +436,11 @@ fn send_with(
         .map_err(|e| e.to_string())
 }
 
-fn decode<T: DeserializeOwned>(answer: Answer) -> Result<T, String> {
+pub(crate) fn decode<T: DeserializeOwned>(answer: Answer) -> Result<T, String> {
     serde_json::from_value(answer.value).map_err(|e| format!("réponse du service illisible : {e}"))
 }
 
-fn json(value: &impl serde::Serialize) -> Result<(), String> {
+pub(crate) fn json(value: &impl serde::Serialize) -> Result<(), String> {
     say(&serde_json::to_string_pretty(value).map_err(|e| e.to_string())?)
 }
 
@@ -553,6 +560,10 @@ fn status(config: &ConfigArg, as_json: bool) -> Result<(), String> {
             status.retiring_keys
         ))?;
     }
+    if let Some(authority) = &status.authority {
+        say(&format!("empreinte de l'autorité : {authority}"))?;
+    }
+    say(&format!("pairs : {}", status.peers))?;
     say(&format!("fiches : {}", status.secrets))
 }
 

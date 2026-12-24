@@ -31,6 +31,7 @@ impl Running {
         let config = VaultConfig {
             control_socket: socket,
             database: db.config.clone(),
+            ..VaultConfig::default()
         };
         let (stop, ready) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
         let task = tokio::spawn({
@@ -116,6 +117,7 @@ fn the_service_starts_sealed_after_each_restart() {
         let other = VaultConfig {
             control_socket: socket("second"),
             database: db.config.clone(),
+            ..VaultConfig::default()
         };
         refused(
             service::run(&other, Mode::Development, || {}, async {}).await,
@@ -173,6 +175,7 @@ fn production_is_judged_on_its_merits() {
         let config = VaultConfig {
             control_socket: socket("production"),
             database: db.config.clone(),
+            ..VaultConfig::default()
         };
         let e = service::run(&config, Mode::Production, || {}, async {})
             .await
@@ -194,8 +197,16 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("audit_signing_key", &["INSERT", "SELECT"]),
     ("audit_signing_key.kid", &["UPDATE"]),
     ("audit_signing_key.sealed", &["UPDATE"]),
+    ("authority", &["INSERT", "SELECT"]),
+    ("authority.kid", &["UPDATE"]),
+    ("authority.sealed", &["UPDATE"]),
     ("master_key", &["DELETE", "INSERT", "SELECT"]),
     ("master_key.state", &["UPDATE"]),
+    ("peer", &["INSERT", "SELECT"]),
+    ("peer.body", &["UPDATE"]),
+    ("peer.kid", &["UPDATE"]),
+    ("peer.revoked_at", &["UPDATE"]),
+    ("peer.tag", &["UPDATE"]),
     ("sealed_master_key", &["INSERT", "SELECT"]),
     ("secret", &["INSERT", "SELECT"]),
     ("secret.kid", &["UPDATE"]),

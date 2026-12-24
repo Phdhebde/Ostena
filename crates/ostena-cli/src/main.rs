@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod agent;
+mod agent_vault;
 mod audit;
 mod audit_siem;
 mod ca;
@@ -19,6 +20,8 @@ mod core_epochs;
 #[cfg(target_os = "linux")]
 mod core_inventory;
 mod core_link;
+#[cfg(target_os = "linux")]
+mod core_vault;
 mod enroll;
 mod keyset_state;
 #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
@@ -42,6 +45,8 @@ mod setup;
 mod ssh;
 #[cfg(target_os = "linux")]
 mod vault;
+#[cfg(target_os = "linux")]
+mod vault_peer;
 #[cfg(feature = "vnc")]
 mod vnc_recording;
 #[cfg(feature = "web")]
@@ -279,6 +284,11 @@ enum CoreCommand {
     Pair {
         #[command(subcommand)]
         command: pair::CorePairCommand,
+    },
+    /// The vault of this core: pairing, state.
+    Vault {
+        #[command(subcommand)]
+        command: core_vault::CoreVaultCommand,
     },
     /// Administer the agents (the running core applies changes at once).
     Agent {
@@ -1749,6 +1759,20 @@ enum AgentCommand {
         #[arg(long, default_value_t = 15)]
         timeout: u64,
     },
+    /// Enrol the agent with the vault of `[agent.vault]`, once enrolled with
+    /// the core (service account on Linux, administrator on Windows). The
+    /// token is typed without echo.
+    VaultEnroll {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = agent::default_config())]
+        config: PathBuf,
+        /// Read the token from the standard input instead of the terminal.
+        #[arg(long)]
+        stdin: bool,
+        /// Replace the present identity of the agent at the vault.
+        #[arg(long)]
+        replace: bool,
+    },
     /// Show the agent SSH key on the targets and the `authorized_keys` line
     /// to deposit (`restrict,from=…`). The agent creates its keys at its
     /// first start.
@@ -1888,6 +1912,11 @@ fn run_agent(command: AgentCommand) -> ExitCode {
             token_file,
             timeout,
         } => enroll::enroll_agent(&config, &token_file, timeout),
+        AgentCommand::VaultEnroll {
+            config,
+            stdin,
+            replace,
+        } => agent_vault::enroll(&config, stdin, replace),
         AgentCommand::SshKey {
             config,
             from,
@@ -2189,6 +2218,7 @@ fn run_core(command: CoreCommand) -> ExitCode {
             }
         },
         CoreCommand::Pair { command } => pair::core(command),
+        CoreCommand::Vault { command } => core_vault::main(command),
         CoreCommand::PortalManifest => core::portal_manifest(),
         command => run_core_inventory(command),
     }
@@ -2484,6 +2514,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         | CoreCommand::Migrate { .. }
         | CoreCommand::Db { .. }
         | CoreCommand::Pair { .. }
+        | CoreCommand::Vault { .. }
         | CoreCommand::Agent { .. }
         | CoreCommand::Scim { .. }
         | CoreCommand::Audit { .. }

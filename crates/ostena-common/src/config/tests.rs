@@ -3465,10 +3465,11 @@ fn the_vault_section_is_safe_by_default() {
     assert_eq!(vault.database.name, "ostena_vault");
     assert_eq!(vault.database.user, "ostena_vault");
     assert!(vault.database.tcp.is_none());
+    assert!(vault.listen.is_none(), "no network face by default");
     // The functions to come are not silently accepted.
     for later in [
         "[vault.unseal]\ntpm = true",
-        "[vault]\nlisten = \"0.0.0.0:7443\"",
+        "[vault.limits]",
         "[vault.rotation]",
     ] {
         assert_eq!(
@@ -3487,6 +3488,10 @@ fn v028_vault_bounds_and_paths() {
             "[vault]\ncontrol_socket = \"vault/control.sock\"",
             Code::RelativePath,
         ),
+        ("[vault]\nlisten = \"0.0.0.0:7443\"", Code::Vault),
+        ("[vault]\nlisten = \"[::]:7443\"", Code::Vault),
+        ("[vault]\nlisten = \"10.0.0.5:0\"", Code::Vault),
+        ("[vault]\nstate_dir = \"state\"", Code::RelativePath),
         ("[vault.database]\nmax_connections = 1", Code::Vault),
         ("[vault.database]\nport = 0", Code::Vault),
         ("[vault.database]\nconnect_timeout_secs = 61", Code::Vault),
@@ -3513,6 +3518,39 @@ fn p037_the_vault_shares_its_machine_with_no_other_role() {
     assert_eq!(codes(&config), []);
     config.core = core_with("").core;
     assert!(codes(&config).contains(&Code::VaultWithAnotherRole));
+}
+
+/// `address` and `authority_fingerprint` of a vault.
+fn vault_link(address: &str, fingerprint: &str) -> String {
+    format!("address = \"{address}\"\nauthority_fingerprint = \"{fingerprint}\"\n")
+}
+
+#[test]
+fn v028_the_vault_of_a_core_is_an_address_and_a_fingerprint() {
+    let section = |link: String| core_with(&format!("\n[core.vault]\n{link}"));
+    let good = section(vault_link("coffre.example:7443", &"0a".repeat(32)));
+    assert_eq!(core_codes(&good), Vec::new());
+    let vault = good.core.unwrap().vault.unwrap();
+    assert_eq!(vault.link().authority(), Some([0x0a; 32]));
+    assert_eq!(vault.state_dir, PathBuf::from("/var/lib/ostena-core/vault"));
+    for (address, fingerprint) in [
+        ("coffre.example", "0a".repeat(32)),
+        ("coffre.example:0", "0a".repeat(32)),
+        ("coffre.example:7443", "0a".repeat(31)),
+        ("coffre.example:7443", "zz".repeat(32)),
+    ] {
+        let bad = section(vault_link(address, &fingerprint));
+        assert_eq!(core_codes(&bad), vec![Code::Vault], "{address}");
+    }
+}
+
+#[test]
+fn v028_an_agent_never_opens_a_session_to_its_vault() {
+    let link = vault_link("coffre.example:7443", &"0a".repeat(32));
+    let with = |extra: &str| parse(&format!("{AGENT}\n[agent.vault]\n{link}\n{extra}"));
+    assert_eq!(agent_codes(&with("")), vec![Code::Vault]);
+    let declared = "[[agent.infrastructure]]\nrole = \"vault\"\naddresses = [\"coffre.example\"]";
+    assert_eq!(agent_codes(&with(declared)), Vec::new());
 }
 
 // ---------------------------------------------------------------- scim

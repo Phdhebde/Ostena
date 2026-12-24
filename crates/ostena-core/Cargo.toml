@@ -46,6 +46,8 @@ ostena-scope.workspace = true
 # core never runs (ADR-0014).
 ostena-ssh = { path = "../ostena-ssh", default-features = false }
 ostena-tunnel.workspace = true
+# The core as a client of the vault (ADR-0038); never ostena-vault itself.
+ostena-vault-proto.workspace = true
 # Web applications (ADR-0030): the strict parser of their origins and
 # allowed paths, and the names of their public hosts. The engine itself runs
 # on the agent, never in the core.

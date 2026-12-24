@@ -26,6 +26,7 @@ use zeroize::Zeroizing;
 use crate::error::VaultError;
 use crate::id::Id;
 use crate::journal::export::Position;
+use crate::peers::Invited;
 use crate::sheet::Scope;
 use crate::vault::Purpose;
 
@@ -91,6 +92,11 @@ pub enum Request {
     },
     /// Check every sheet and every version.
     SecretCheck {},
+    /// Act on the clients of the vault.
+    Peer {
+        /// What to do.
+        action: PeerAction,
+    },
     /// Last head and public key of the journal.
     JournalStatus {},
     /// Record an export of the journal and say what it holds.
@@ -109,6 +115,36 @@ pub enum Request {
     JournalAcknowledge {
         /// First record in cause.
         first_seq: u64,
+    },
+}
+
+/// What an administrator does to the clients of the vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum PeerAction {
+    /// Make a pairing token, in the secret part of the answer.
+    Invite {
+        /// Whom it is for.
+        whom: Invited,
+        /// Name shown in the lists.
+        label: String,
+    },
+    /// Validate a core.
+    Confirm {
+        /// The core.
+        id: Id,
+        /// Fingerprint of its grant keys, read on the core.
+        fingerprint: String,
+    },
+    /// Refuse a client from now on.
+    Revoke {
+        /// The client.
+        id: Id,
+    },
+    /// One page of clients.
+    List {
+        /// Last identifier of the page before.
+        after: Option<Id>,
     },
 }
 

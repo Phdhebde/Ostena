@@ -55,7 +55,7 @@ use crate::transcripts::{self, RecordingKeys, Transcripts};
 use crate::web::gateway::Relays;
 use crate::web::pg::{Agents, PgWebBackend, WebAccess};
 use crate::web::{WebListener, WebSettings};
-use crate::{login, pushes, rate};
+use crate::{login, pushes, rate, vault_link};
 use ostena_crypto::hmac::HmacKey;
 
 /// Full reload of the registry copy.
@@ -1213,6 +1213,7 @@ impl RunningCore {
         tasks.push(retention(&shared, config));
         tasks.push(epoch_keeper(&shared, &signer, stamping, config));
         tasks.extend(exporting);
+        tasks.extend(vault_link::spawn(config, &shared.store, &shared.recorder));
         tracing::info!(
             event = "core.started",
             tunnel = %tunnel_addr,

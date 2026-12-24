@@ -29,6 +29,7 @@ use std::time::Duration;
 
 use ostena_audit::{EventKind, Outcome as Ended, field};
 use ostena_common::secret::{SecretBytes, SecretString};
+use ostena_crypto::pki::vault::VaultAuthority;
 use ostena_crypto::sealed::{RootSecret, SealError, Share, Sharing};
 use ostena_crypto::vault::{Kid, MasterKey};
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,7 @@ use crate::db::Pool;
 use crate::error::VaultError;
 use crate::id::Id;
 use crate::journal::{Actor, HEARTBEAT, Journal, Signer, done, event};
+use crate::peers::{self, Peers, TOKEN_TTL};
 
 /// Shares made by default.
 pub const DEFAULT_SHARES: u8 = 5;
@@ -56,6 +58,8 @@ pub struct Options {
     /// Longest interval between two signed heads of the journal, while the
     /// vault is open.
     pub heartbeat: Duration,
+    /// Life of a pairing token.
+    pub token_ttl: Duration,
 }
 
 impl Default for Options {
@@ -63,6 +67,7 @@ impl Default for Options {
         Self {
             share_ttl: Duration::from_mins(15),
             heartbeat: HEARTBEAT,
+            token_ttl: TOKEN_TTL,
         }
     }
 }
@@ -154,6 +159,8 @@ pub(crate) struct Keyring {
     retiring: Vec<MasterKey>,
     /// Signs the heads of the journal.
     signer: Option<Signer>,
+    /// Certifies the clients of the vault.
+    pub(crate) authority: Option<VaultAuthority>,
 }
 
 /// The signer of an open vault; none when it is sealed.
@@ -195,17 +202,23 @@ pub struct Status {
     pub retiring_keys: i64,
     /// Sheets, disabled ones included.
     pub secrets: i64,
+    /// SHA-256 of the authority of the vault, once unsealed for the first
+    /// time: what its clients are given.
+    pub authority: Option<String>,
+    /// Core and agents paired, the revoked ones excluded.
+    pub peers: i64,
 }
 
 /// The vault.
 pub struct Vault {
     pub(crate) pool: Pool,
-    options: Options,
+    pub(crate) options: Options,
     entry: Mutex<Option<Entry>>,
     pub(crate) keys: RwLock<Option<Keyring>>,
     /// Wakes [`Vault::maintain`]: new deadline, or data keys to rewrap.
     pub(crate) wake: Notify,
     pub(crate) journal: Journal,
+    pub(crate) peers: Peers,
 }
 
 pub(crate) fn hex(kid: Kid) -> String {
@@ -317,6 +330,7 @@ fn open_keys(
             active,
             retiring,
             signer: None,
+            authority: None,
         }),
         (None, Some(_)) if retiring.is_empty() => Err(VaultError::WrongShares),
         (_, Some(kid)) => Err(VaultError::Altered(format!("clé maîtresse {}", hex(kid)))),
@@ -334,6 +348,7 @@ impl Vault {
             keys: RwLock::new(None),
             wake: Notify::new(),
             journal: Journal::new(options.heartbeat),
+            peers: Peers::new(),
         }
     }
 
@@ -349,7 +364,8 @@ impl Vault {
         let started = done(EventKind::VaultStarted, Actor::Service)
             .text(field::VERSION, ostena_common::VERSION)
             .u64(field::SCHEMA_VERSION, schema.map_or(0, i64::unsigned_abs));
-        self.journal.start(&self.pool, started).await
+        self.journal.start(&self.pool, started).await?;
+        self.load_registry().await
     }
 
     async fn vault_id(&self) -> Result<Id, VaultError> {
@@ -584,18 +600,22 @@ impl Vault {
             Some(signer) => signer,
             None => Signer::create(&mut tx, &opened).await?,
         };
+        let (authority, created) = peers::load_authority(&mut tx, &opened).await?;
         sqlx::query!("UPDATE vault SET first_unsealed_at = now() WHERE first_unsealed_at IS NULL")
             .execute(&mut *tx)
             .await?;
-        let records = vec![
+        let mut records = vec![
             done(EventKind::VaultUnsealed, by)
                 .uuid(field::VAULT_ID, vault.to_bytes())
                 .bytes(field::KID, opened.active.kid()),
             signer.announce(self.journal.heartbeat()),
         ];
+        records.extend(created);
         self.journal.commit(tx, Some(&signer), records).await?;
         opened.signer = Some(signer);
+        opened.authority = Some(authority);
         *keys = Some(opened);
+        self.peers.announce_opening();
         // A rewrapping interrupted by the last stop goes on.
         self.wake.notify_one();
         Ok(Outcome::Unsealed)
@@ -677,6 +697,7 @@ impl Vault {
             .await?;
         insert_active_key(&mut tx, set, kid, &sealed).await?;
         Signer::rewrap(&mut tx, &former, &key).await?;
+        peers::rewrap(&mut tx, &former, &key).await?;
         let record = done(EventKind::VaultMasterRotated, by).bytes(field::KID, kid);
         if let Err(e) = self
             .journal
@@ -691,7 +712,9 @@ impl Vault {
             }
             return Err(e);
         }
-        let signer = keys.take().and_then(|k| k.signer);
+        let (signer, authority) = keys
+            .take()
+            .map_or((None, None), |k| (k.signer, k.authority));
         let mut retiring = former.retiring;
         retiring.push(former.active);
         *keys = Some(Keyring {
@@ -699,6 +722,7 @@ impl Vault {
             active: key,
             retiring,
             signer,
+            authority,
         });
         self.wake.notify_one();
         Ok(Outcome::Rotated(kid))
@@ -770,6 +794,7 @@ impl Vault {
     /// stuck, never delays the erasure of the master keys.
     async fn close(&self, keys: &mut Option<Keyring>, by: Actor, kind: EventKind) -> bool {
         let open = keys.take();
+        self.peers.void_tokens();
         let was_open = open.is_some();
         let signer = open.and_then(|k| k.signer);
         let record = done(kind, by).bool(field::WAS_OPEN, was_open);
@@ -822,10 +847,12 @@ impl Vault {
             r#"SELECT (SELECT count(*) FROM secret) AS "secrets!",
                       (SELECT count(*) FROM master_key WHERE state = 'retiring') AS "retiring!",
                       (SELECT encode(kid, 'hex') FROM master_key WHERE state = 'active') AS active,
+                      (SELECT count(*) FROM peer WHERE revoked_at IS NULL) AS "peers!",
                       EXISTS (SELECT FROM unseal_set WHERE state = 'pending') AS "pending!""#
         )
         .fetch_one(&self.pool)
         .await?;
+        let authority = self.authority_fingerprint().await?;
         let entry = self.entry.lock().await;
         Ok(Status {
             state: match (vault, unsealed) {
@@ -847,6 +874,8 @@ impl Vault {
             master_key: counts.active,
             retiring_keys: counts.retiring,
             secrets: counts.secrets,
+            authority: authority.map(|sha256| peers::hex(&sha256)),
+            peers: counts.peers,
         })
     }
 

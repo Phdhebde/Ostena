@@ -416,6 +416,13 @@ event_kinds! {
     /// listener and any other record of this core.
     CoreNodeActivated => "core.node_activated",
     /// This core was paired with its vault (ADR-0038, section 3): the
+    /// authority of the vault (`fingerprint`), its identifier there
+    /// (`peer_id`), its certificate and the grant keys it gave. Granting:
+    /// the identity is not installed without it.
+    CoreVaultPaired => "core.vault_paired",
+    /// The certificate of this core at its vault was renewed, with a new
+    /// key: end of validity. Best effort.
+    CoreVaultRenewed => "core.vault_renewed",
     /// The vault started, sealed (ADR-0038, section 9). Every `vault.…`
     /// event is written to the chain of the vault, never to the core's; the
     /// actor `core` of its records is the vault itself (`vault`). Granting.
@@ -458,6 +465,38 @@ event_kinds! {
     /// Every version of every sheet was opened and checked: counts.
     /// Granting: the result is not given without it.
     VaultChecked => "vault.checked",
+    /// The certification authority of the vault was drawn, by the first
+    /// unsealing that finds none: its `fingerprint`. Granting.
+    VaultAuthorityCreated => "vault.authority_created",
+    /// The authority certified a key of the network listener of the vault:
+    /// certificate, end of validity. Granting.
+    VaultServerCertified => "vault.server_certified",
+    /// An administrator made a pairing token (`enrollment_id`), for a core
+    /// or for one agent of a group; never its content. Granting.
+    VaultPeerInvited => "vault.peer_invited",
+    /// A core or an agent spent its token and got a certificate; an agent
+    /// gave its envelope key (`envelope_sha256`), a core its grant keys.
+    /// Granting.
+    VaultPeerEnrolled => "vault.peer_enrolled",
+    /// A pairing was refused (code, reason): wrong or used token, wrong
+    /// proof, other agent or group; `burned` when the token is of no more
+    /// use. Protective.
+    VaultPeerRefused => "vault.peer_refused",
+    /// An administrator compared the grant keys of a core and validated it.
+    /// Granting.
+    VaultPeerConfirmed => "vault.peer_confirmed",
+    /// A paired core announced another set of grant keys: version and
+    /// fingerprint. Accepted alone, so to watch. Granting.
+    VaultGrantKeysChanged => "vault.grant_keys_changed",
+    /// A paired client got a certificate for a new key. Granting.
+    VaultPeerRenewed => "vault.peer_renewed",
+    /// A paired client used its new certificate: the former one is refused
+    /// from now on. Protective.
+    VaultPeerCertificateRetired => "vault.peer_certificate_retired",
+    /// A core or an agent is refused from now on, its connections closed:
+    /// by an administrator of the vault, or an agent by its core.
+    /// Protective.
+    VaultPeerRevoked => "vault.peer_revoked",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -863,6 +902,14 @@ pub mod field {
     pub const VERSIONS: &str = "versions";
     /// Sheets found altered by a check.
     pub const ALTERED: &str = "altered";
+    /// Identifier of a client of the vault, core or agent.
+    pub const PEER_ID: &str = "peer_id";
+    /// SHA-256 of the public envelope key of an agent.
+    pub const ENVELOPE_SHA256: &str = "envelope_sha256";
+    /// Version of a set of grant keys.
+    pub const GRANT_SET_VERSION: &str = "grant_set_version";
+    /// Fingerprint of a set of grant keys.
+    pub const GRANT_SET_SHA256: &str = "grant_set_sha256";
 
     /// Name of a SCIM client (`scim.*`, ADR-0040).
     pub const SCIM_CLIENT: &str = "scim_client";
@@ -1055,6 +1102,10 @@ pub mod field {
         SHEETS,
         VERSIONS,
         ALTERED,
+        PEER_ID,
+        ENVELOPE_SHA256,
+        GRANT_SET_VERSION,
+        GRANT_SET_SHA256,
     ];
 }
 
@@ -1224,7 +1275,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 154);
+        assert_eq!(names.len(), 166);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

@@ -943,7 +943,11 @@ async fn serve_until_stopped(
         control_endpoint = %endpoint,
         pid = std::process::id(),
     );
+    let vault = crate::agent_vault::keep(agent);
     stopped.await;
+    if let Some(vault) = vault {
+        vault.abort();
+    }
     #[cfg(target_os = "linux")]
     ostena_platform::service::notify("STOPPING=1");
     tracing::info!(

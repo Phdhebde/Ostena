@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO peer (id, body, kid, tag) VALUES ($1::text::uuid, $2, $3, $4)\n         ON CONFLICT (id) DO UPDATE SET body = $2, kid = $3, tag = $4, revoked_at = NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Bytea",
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fe2bb707a067a8246ff4dde631764b5c21b766a7a5dff2fbc26c8fa33990b133"
+}
