@@ -627,6 +627,11 @@ impl TestCore {
         })
     }
 
+    /// The TLS configuration of the core, for a listener of its own.
+    pub fn server_tls(&self) -> Arc<ServerConfig> {
+        self.server_tls.clone()
+    }
+
     /// The term sent to the agents from now on (1 at the start).
     pub fn set_term(&self, term: u64) {
         self.state.term.store(term, Ordering::SeqCst);
