@@ -36,7 +36,7 @@
   import ReviewsView from "./ReviewsView.svelte";
   import Ring from "./Ring.svelte";
   import SessionView from "./SessionView.svelte";
-  import type { Ending } from "./SessionView.svelte";
+  import type { Ending } from "./gateway";
   import SessionsView from "./SessionsView.svelte";
   import VaultView from "./VaultView.svelte";
   import { openOnes } from "./checkouts";

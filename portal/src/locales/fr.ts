@@ -144,6 +144,8 @@ export const fr = {
   "session.quitDone": "Vous avez quitté {name}.",
   "session.again": "Y retourner",
   "session.elsewhere": "Aller ailleurs",
+  "session.away": "Reconnexion…",
+  "session.awayHint": "Votre session continue. Rien à faire : elle revient d'elle-même.",
   "terminal.open": "Session ouverte. Ce que le terminal affiche est enregistré, pas vos frappes. Ctrl+Alt+Maj+F12 rend le clavier à Ostena.",
   "desktop.open": "Session ouverte. L'écran est enregistré, ni le clavier ni la souris. Ctrl+Alt+Maj+F12 rend le clavier à Ostena.",
   "desktop.label": "Bureau distant de {label}",
@@ -768,6 +770,9 @@ export const fr = {
   "refusal.GTW-E004": "La connexion est trop lente : la session a été coupée.",
   "refusal.GTW-E005": "La passerelle a refusé un message de la session.",
   "refusal.GTW-E006": "La passerelle ne sert pas ce protocole dans le navigateur.",
+  "refusal.GTW-E008": "Cette page ne peut plus reprendre la session.",
+  "refusal.GTW-E009": "La session n'est plus ouverte : elle s'est terminée pendant la coupure.",
+  "refusal.GTW-E010": "La session ne peut pas être reprise pour l'instant.",
 } as const;
 
 export type Key = keyof typeof fr;

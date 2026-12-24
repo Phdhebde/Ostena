@@ -144,6 +144,8 @@ export const en: Record<Key, string> = {
   "session.quitDone": "You left {name}.",
   "session.again": "Go back",
   "session.elsewhere": "Go elsewhere",
+  "session.away": "Reconnecting…",
+  "session.awayHint": "Your session goes on. Nothing to do: it comes back by itself.",
   "terminal.open": "Session open. What the terminal shows is recorded, not your keystrokes. Ctrl+Alt+Shift+F12 gives the keyboard back to Ostena.",
   "desktop.open": "Session open. The screen is recorded, not the keyboard nor the mouse. Ctrl+Alt+Shift+F12 gives the keyboard back to Ostena.",
   "desktop.label": "Remote desktop of {label}",
@@ -768,4 +770,7 @@ export const en: Record<Key, string> = {
   "refusal.GTW-E004": "The connection is too slow: the session was cut.",
   "refusal.GTW-E005": "The gateway refused a message of the session.",
   "refusal.GTW-E006": "The gateway does not serve this protocol in the browser.",
+  "refusal.GTW-E008": "This page can no longer resume the session.",
+  "refusal.GTW-E009": "The session is no longer open: it ended during the interruption.",
+  "refusal.GTW-E010": "The session cannot be resumed for now.",
 };

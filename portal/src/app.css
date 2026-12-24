@@ -1886,6 +1886,32 @@ kbd {
   height: 7.5rem;
 }
 
+/* The connection of a session is being found again: over the screen, which
+   stays as it was. */
+.away {
+  position: absolute;
+  inset: 4rem 0 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 1.5rem;
+  background: rgb(15 9 11 / 0.82);
+  color: var(--pill-text);
+  text-align: center;
+}
+
+.away .hint {
+  color: inherit;
+}
+
+.away .ring {
+  width: 4rem;
+  height: 4rem;
+}
+
 /* ---- Administration ---- */
 
 .admin-band {

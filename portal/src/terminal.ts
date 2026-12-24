@@ -12,38 +12,19 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { loadClient } from "./client";
 import { withConstructableStyles } from "./constructable";
+import { GatewayLink } from "./gateway";
+import type { Ending } from "./gateway";
 import themes from "./terminal-theme.json";
 import {
   Client,
   closeType,
-  errorType,
   helloAckType,
+  resumeType,
   terminalOutputType,
 } from "./wasm/ostena_web_client.js";
 
-/** The sub-protocol of the frames (the core selects only this one). */
-const FRAME_PROTOCOL = "ostena-frame.v1";
-/** Prefix of the sub-protocol carrying the grant (never in the URL). */
-const GRANT_PREFIX = "ostena-grant.";
-/** Close reason sent when the user closes the terminal. */
-const CLOSE_BY_USER = 1;
-/** Above this much unsent data, frames wait for the socket to drain. */
-const HIGH_WATER = 64 * 1024;
 /** Largest input given to the client in one call (its own limit). */
 const MAX_INPUT = 64 * 1024;
-/** How long the agent may take to end the session the user closed. */
-const CLOSE_DELAY_MS = 5000;
-/** Local close reason: the WebSocket ended without a Close frame. */
-export const LOST = 0;
-
-/** How a terminal session ended. */
-export interface Ending {
-  /** The reason of the agent's Close frame, `LOST` without one. */
-  reason: number;
-  /** The stable code given by the core when it closed the WebSocket. */
-  code: string | null;
-}
-
 export interface TerminalOptions {
   /** The xterm.js screen reader mode (a user preference). */
   screenReader: boolean;
@@ -52,6 +33,10 @@ export interface TerminalOptions {
   escape: () => void;
   /** Called once the gateway accepted the session (HelloAck). */
   onOpen: () => void;
+  /** The connection is lost, the session goes on: no input until it is
+   *  back. */
+  onAway: () => void;
+  onBack: () => void;
   /** Called once, when the session ends. */
   onEnd: (ending: Ending) => void;
 }
@@ -64,14 +49,6 @@ export interface TerminalHandle {
   focus: () => void;
   /** Removes the terminal from the page (after its end, or to leave). */
   dispose: () => void;
-}
-
-const CODE = /^[A-Z]{2,5}-E[0-9]{3}$/;
-
-function gatewayUrl(): string {
-  const url = new URL("/api/v1/gateway", window.location.href);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  return url.toString();
 }
 
 /** Opens a terminal in `element` for the session that `grant` allows. */
@@ -102,83 +79,61 @@ export async function openTerminal(
   fit.fit();
 
   const client = new Client();
-  const socket = new WebSocket(gatewayUrl(), [FRAME_PROTOCOL, GRANT_PREFIX + grant]);
-  socket.binaryType = "arraybuffer";
   const encoder = new TextEncoder();
-  let ready = false;
-  let ended = false;
-  let reason = LOST;
-  let drain: number | undefined;
+
+  const link = new GatewayLink(
+    client,
+    { helloAck: helloAckType(), close: closeType(), resume: resumeType() },
+    grant,
+    {
+      hello: () => client.hello(),
+      open: () => {
+        // The agent opens the pty at this size.
+        resize(term.cols, term.rows);
+        options.onOpen();
+      },
+      frame: (type) => {
+        if (type === terminalOutputType()) {
+          term.write(client.takeData());
+        }
+      },
+      away: () => {
+        term.options.disableStdin = true;
+        options.onAway();
+      },
+      back: () => {
+        term.options.disableStdin = false;
+        // The window may have changed meanwhile.
+        resize(term.cols, term.rows);
+        options.onBack();
+      },
+      end: (ending) => {
+        observer.disconnect();
+        term.options.disableStdin = true;
+        term.options.cursorBlink = false;
+        client.free();
+        options.onEnd(ending);
+      },
+    },
+  );
 
   const observer = new ResizeObserver(() => {
-    if (!ended) {
+    if (!link.ended) {
       fit.fit();
     }
   });
   observer.observe(element);
 
-  function finish(code: string | null) {
-    if (ended) {
-      return;
-    }
-    ended = true;
-    window.clearTimeout(drain);
-    observer.disconnect();
-    term.options.disableStdin = true;
-    term.options.cursorBlink = false;
-    client.free();
-    options.onEnd({ reason, code });
-  }
-
-  // Sends the queued frames while the socket keeps up; the rest stays in
-  // the client's queue until the socket drains: a large paste never
-  // floods the WebSocket.
-  function flush() {
-    if (ended || socket.readyState !== WebSocket.OPEN) {
-      return;
-    }
-    window.clearTimeout(drain);
-    drain = undefined;
-    try {
-      while (socket.bufferedAmount < HIGH_WATER) {
-        const frame = client.nextFrame();
-        if (frame === undefined) {
-          return;
-        }
-        socket.send(frame as Uint8Array<ArrayBuffer>);
-      }
-    } catch {
-      socket.close();
-      return;
-    }
-    drain = window.setTimeout(flush, 10);
-  }
-
   function input(bytes: Uint8Array) {
-    if (!ready || ended) {
-      return;
-    }
-    try {
+    link.send(() => {
       for (let at = 0; at < bytes.length; at += MAX_INPUT) {
         client.input(bytes.subarray(at, at + MAX_INPUT));
       }
-    } catch {
-      socket.close();
-      return;
-    }
-    flush();
+    });
   }
 
   function resize(cols: number, rows: number) {
-    if (!ready || ended) {
-      return;
-    }
-    try {
-      client.resize(cols, rows);
-    } catch {
-      return;
-    }
-    flush();
+    link.send(() => client.resize(cols, rows));
   }
 
   term.attachCustomKeyEventHandler((event) => {
@@ -195,69 +150,11 @@ export async function openTerminal(
   term.onBinary((data) => input(Uint8Array.from(data, (c) => c.charCodeAt(0) & 0xff)));
   term.onResize(({ cols, rows }) => resize(cols, rows));
 
-  socket.addEventListener("open", () => {
-    try {
-      client.hello();
-    } catch {
-      socket.close();
-      return;
-    }
-    flush();
-  });
-  socket.addEventListener("message", (event: MessageEvent<ArrayBuffer>) => {
-    if (ended || !(event.data instanceof ArrayBuffer)) {
-      return;
-    }
-    let type: number;
-    try {
-      type = client.receive(new Uint8Array(event.data));
-    } catch {
-      // A frame refused by the client: the session cannot go on.
-      reason = 6;
-      socket.close();
-      return;
-    }
-    if (type === terminalOutputType()) {
-      term.write(client.takeData());
-    } else if (type === helloAckType()) {
-      ready = true;
-      // The agent opens the pty at this size.
-      resize(term.cols, term.rows);
-      options.onOpen();
-    } else if (type === closeType()) {
-      reason = client.lastCode();
-    } else if (type === errorType()) {
-      // An Error is followed by the Close that ends the session.
-    }
-  });
-  socket.addEventListener("close", (event: CloseEvent) => {
-    finish(CODE.test(event.reason) ? event.reason : null);
-  });
-
   return {
-    close: () => {
-      if (ended) {
-        return;
-      }
-      if (ready) {
-        try {
-          client.close(CLOSE_BY_USER);
-          flush();
-          reason = CLOSE_BY_USER;
-          window.setTimeout(() => socket.close(), CLOSE_DELAY_MS);
-        } catch {
-          socket.close();
-        }
-      } else {
-        socket.close();
-      }
-    },
+    close: () => link.close(),
     focus: () => term.focus(),
     dispose: () => {
-      if (!ended) {
-        socket.close();
-      }
-      finish(null);
+      link.finish(null);
       term.dispose();
     },
   };
