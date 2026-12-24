@@ -95,8 +95,8 @@ Celles de M3, avec ce que M3 a appris :
 | 21 | `backup` | L15 | Sauvegarde chiffrée du core et du coffre, restauration rejouée en CI, contrôle de la chaîne d'audit après restauration. | 0043 | 7b, 12 | en revue ; clés, enregistrements et configurations restent à sauvegarder à part |
 | 22 | `signed-updates` | L15 | Dépôt du bundle signé, contrôle du manifeste avant toute mise à jour, refus d'un manifeste altéré ; mise à jour d'une paire de nœuds. La clé réelle attend sa cérémonie. | 0017, 0032 (amendements) | 12 | en revue ; clé réelle et paquets sur une vraie paire à venir |
 | 23 | `audit-pseudonyms` | RGPD | Ligne R9 du [plan M3](plan-m3.md) : identifiant stable seul dans la chaîne, noms résolus à l'affichage. | 0036 | 4 | en revue ; les enregistrements d'avant la migration 45 gardent leurs noms jusqu'au retrait de leur époque |
-| 24 | `m4-pentest` | L16 | Grille écrite d'avance : coffre, passerelle compromise, bascule, SCIM, webhook ; corrections ; rapport. | — | 9 à 17 | à faire |
-| 25 | `m4-demo` | — | `lab/demo-m4.sh`, `docs/demo-m4.md`, matrice de traçabilité, bancs repassés ; puis `dev` dans `main`. | — | toutes | à faire |
+| 24 | `m4-pentest` | L16 | Grille écrite d'avance : coffre, passerelle compromise, bascule, SCIM, webhook ; corrections ; rapport. | — | 9 à 17 | livré : [rapport](securite/rapport-test-intrusion-m4.md) |
+| 25 | `m4-demo` | — | `lab/demo-m4.sh`, `docs/demo-m4.md`, matrice de traçabilité, bancs repassés ; puis `dev` dans `main`. | — | toutes | en cours : [dossier](demo-m4.md) |
 
 ## Parallélisme
 
