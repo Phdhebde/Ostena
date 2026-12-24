@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ceil(extract(epoch FROM\n                    max(released_at) + make_interval(secs => $2::bigint::float8)\n                    - clock_timestamp()))::bigint AS \"left\"\n             FROM released_grant WHERE released_at <= to_timestamp($1::bigint::float8)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "left",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e8a8420faeaa9a0d8175b67c17791568a742262113a73063305c7cc564329b27"
+}

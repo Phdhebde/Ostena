@@ -38,7 +38,7 @@ pub mod rotation;
 pub mod secrets;
 pub mod service;
 pub mod sheet;
-mod ssh;
+pub mod ssh;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod vault;

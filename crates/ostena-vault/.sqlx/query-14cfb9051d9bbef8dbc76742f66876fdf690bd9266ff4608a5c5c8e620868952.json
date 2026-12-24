@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ssh_replacement (kid, state, tag) VALUES ($1, $2, $3)\n             ON CONFLICT (singleton) DO UPDATE SET kid = $1, state = $2, tag = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "14cfb9051d9bbef8dbc76742f66876fdf690bd9266ff4608a5c5c8e620868952"
+}

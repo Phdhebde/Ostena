@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ssh_confirmation (access, kid, confirmation, tag)\n                 VALUES ($1, $2, $3, $4)\n                 ON CONFLICT (access) DO UPDATE SET kid = $2, confirmation = $3, tag = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Bytea",
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b97d9d3706ee64e125bc1702c9aac25771136a9ae774c48e918a8c69bbef1b3f"
+}

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT public, sealed FROM ssh_authority",
+  "query": "SELECT public, sealed FROM ssh_authority FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -34,5 +34,5 @@
       false
     ]
   },
-  "hash": "148de9a25baffc1b2b5ad79262e577c38fa11ec3690f1069cc51e7a19d59d793"
+  "hash": "2f7e84fc4ff2e0dbe7e266a80076c79c1bf6ed18b62a0403273426b9db469471"
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ssh_replacement",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "f5d9f5623b22c0525ace73306d4735f8f9e8e50a98485a76f198fe72c1de0a28"
+}

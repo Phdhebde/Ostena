@@ -289,7 +289,8 @@ impl Vault {
                 None,
             ),
             Some((key, sources)) => {
-                let mut issued = ssh::certify(keys, &grant, &request.account, key, &sources)?;
+                let to = (&**key, &sources[..]);
+                let mut issued = ssh::certify(&mut tx, keys, &grant, &request.account, to).await?;
                 let blob = std::mem::take(&mut issued.blob);
                 let key = ssh_keys::fingerprint_sha256(&key.public_key.0);
                 (SecretBytes::from(blob), Some((issued, key)))

@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM master_key m\n              WHERE state = 'retiring'\n                AND NOT EXISTS (SELECT FROM secret s WHERE s.kid = m.kid)\n                AND NOT EXISTS (SELECT FROM secret_version v WHERE v.kid = m.kid)\n                AND NOT EXISTS (SELECT FROM audit_signing_key a WHERE a.kid = m.kid)\n                AND NOT EXISTS (SELECT FROM authority c WHERE c.kid = m.kid)\n                AND NOT EXISTS (SELECT FROM ssh_authority c WHERE c.kid = m.kid)\n                AND NOT EXISTS (SELECT FROM ssh_replacement r WHERE r.kid = m.kid)\n                AND NOT EXISTS (SELECT FROM ssh_confirmation c WHERE c.kid = m.kid)\n              RETURNING kid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kid",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "master_key",
+            "name": "kid"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2c3b56e81dc0e2c9e6154e97f4454844c2a6d1e09db5460d1e15c3583daf4e35"
+}

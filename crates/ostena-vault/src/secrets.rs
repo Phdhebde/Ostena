@@ -213,6 +213,23 @@ pub(crate) async fn read_sheet(
     authentic(keys, id, &row)
 }
 
+/// Every sheet, disabled ones included; `None` for one that does not
+/// authenticate.
+pub(crate) async fn every_sheet(
+    conn: &mut sqlx::PgConnection,
+    keys: &Keyring,
+) -> Result<Vec<Option<Sheet>>, VaultError> {
+    let rows = sqlx::query_as!(
+        Row,
+        r#"SELECT id::text AS "id!", sheet, kid, tag FROM secret"#
+    )
+    .fetch_all(conn)
+    .await?;
+    rows.iter()
+        .map(|row| Ok(authentic(keys, row_id(&row.id)?, row).ok()))
+        .collect()
+}
+
 /// The sheet of type `kind` in use that covers `account` on `resource`, kept as it is until
 /// the end of the transaction.
 pub(crate) async fn covering(
@@ -742,6 +759,8 @@ impl Vault {
                 AND NOT EXISTS (SELECT FROM audit_signing_key a WHERE a.kid = m.kid)
                 AND NOT EXISTS (SELECT FROM authority c WHERE c.kid = m.kid)
                 AND NOT EXISTS (SELECT FROM ssh_authority c WHERE c.kid = m.kid)
+                AND NOT EXISTS (SELECT FROM ssh_replacement r WHERE r.kid = m.kid)
+                AND NOT EXISTS (SELECT FROM ssh_confirmation c WHERE c.kid = m.kid)
               RETURNING kid"
         )
         .fetch_all(&mut *tx)

@@ -46,6 +46,7 @@ use crate::secrets::{
     value_of,
 };
 use crate::sheet::{Change, Destination, Kind, Method, Rotation, Sheet, Stage};
+use crate::ssh::{self, replacement::Probe};
 use crate::vault::{Keyring, RotationOptions, Vault, signer};
 
 /// Why nothing is released while a password is being changed.
@@ -110,6 +111,11 @@ pub trait Targets: Send + Sync {
     /// Whether the account of `job` opens with `password` on the same
     /// server, tried once. An error says that the server did not judge it.
     fn verify<'a>(&'a self, job: &'a Job, password: &'a SecretString) -> Step<'a, bool>;
+
+    /// Whether the machine of `probe` opens its account with its
+    /// certificate; nothing is run there. An error says that the machine
+    /// did not judge it.
+    fn admits<'a>(&'a self, probe: &'a Probe) -> Step<'a, bool>;
 }
 
 /// A server ready to change a password.
@@ -421,15 +427,12 @@ impl Job {
             }
             Method::Linux { server, user } => {
                 let refused = |e: String| VaultError::Certificate(e);
-                let authority = keys
-                    .ssh_authority
-                    .as_ref()
-                    .ok_or_else(|| VaultError::Altered("autorité des certificats SSH".into()))?;
+                let authority = ssh::in_use(conn, keys).await?;
                 let key = ssh_keys::generate("rotation").map_err(|e| refused(e.to_string()))?;
                 let public = ssh_keys::parse_public_line(&key.public)
                     .ok_or_else(|| refused("clé illisible".into()))?;
                 let certificate =
-                    target_cert::issue_rotation(&public, user, id.to_bytes(), now(), authority)
+                    target_cert::issue_rotation(&public, user, id.to_bytes(), now(), &authority)
                         .map_err(|e| refused(e.to_string()))?;
                 Means::Linux {
                     server: server.clone(),

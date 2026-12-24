@@ -30,6 +30,7 @@ use crate::journal::export::Position;
 use crate::peers::Invited;
 use crate::rotation::RotationAction;
 use crate::sheet::Scope;
+use crate::ssh::replacement::SshCaAction;
 use crate::vault::Purpose;
 
 /// Largest JSON part of a request.
@@ -96,6 +97,11 @@ pub enum Request {
     SecretCheck {},
     /// Show the authority that the SSH targets trust.
     SshAuthority {},
+    /// Replace it.
+    SshCa {
+        /// What to do.
+        action: SshCaAction,
+    },
     /// Act on the clients of the vault.
     Peer {
         /// What to do.

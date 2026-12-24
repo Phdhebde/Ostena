@@ -528,6 +528,23 @@ event_kinds! {
     /// unsealing that finds none: its public half and `fingerprint`.
     /// Granting.
     VaultSshAuthorityCreated => "vault.ssh_authority_created",
+    /// An administrator had the next authority of the SSH certificates drawn
+    /// (its public half and `fingerprint`); it signs nothing yet. In the
+    /// chain of the vault, as the next ones (ADR-0038, section 11).
+    /// Granting.
+    VaultSshAuthorityPrepared => "vault.ssh_authority_prepared",
+    /// Whether a target (`destinations`, `account`) trusts both authorities
+    /// was looked at, by a login or from its file (`method`: `probe`,
+    /// `file`); refused, with what it does not trust (`reason`), if not.
+    /// Granting: nothing is confirmed without it.
+    VaultSshAccessChecked => "vault.ssh_access_checked",
+    /// Another authority signs the SSH certificates from now on, the one of
+    /// this `fingerprint` (`reason`: `switch`, `revert`). Granting.
+    VaultSshAuthoritySwitched => "vault.ssh_authority_switched",
+    /// An authority of the SSH certificates was destroyed: the former one
+    /// (`reason`: `withdraw`), or the next one given up (`cancel`).
+    /// Granting: it is kept until this can be written.
+    VaultSshAuthorityDestroyed => "vault.ssh_authority_destroyed",
     /// The authority certified a key of the network listener of the vault:
     /// certificate, end of validity. Granting.
     VaultServerCertified => "vault.server_certified",
@@ -1534,7 +1551,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 212);
+        assert_eq!(names.len(), 216);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
