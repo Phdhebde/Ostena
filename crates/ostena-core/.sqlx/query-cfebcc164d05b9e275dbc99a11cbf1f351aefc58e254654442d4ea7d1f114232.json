@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM password_checkout\n              WHERE id IN (SELECT id FROM password_checkout WHERE ended_at < $1\n                            ORDER BY ended_at LIMIT $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cfebcc164d05b9e275dbc99a11cbf1f351aefc58e254654442d4ea7d1f114232"
+}

@@ -249,7 +249,33 @@ async fn strip(tx: &mut Tx<'_>, ids: &[String]) -> Result<(), CoreError> {
          WHERE user_id = ANY($1::text[]::uuid[]) AND revoked_at IS NULL",
         "DELETE FROM access_request q WHERE q.requester_id = ANY($1::text[]::uuid[])
             AND NOT EXISTS (SELECT 1 FROM access_rule r WHERE r.request_id = q.id)",
+        // The passwords of the vault they asked to see (ADR-0038): the vault
+        // changes by itself those it showed.
+        "DELETE FROM password_checkout WHERE user_id = ANY($1::text[]::uuid[])",
     );
+    strip_texts(tx, ids).await
+}
+
+/// Empties the free texts written by the erased accounts `ids`, or about
+/// them, in the rows that stay.
+async fn strip_texts(tx: &mut Tx<'_>, ids: &[String]) -> Result<(), CoreError> {
+    // Written by the person about someone else.
+    sqlx::query!(
+        "UPDATE password_checkout SET denial_reason = $2
+         WHERE denied_by = ANY($1::text[]::uuid[]) AND denial_reason <> $2",
+        ids,
+        ERASED_REASON,
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "UPDATE password_checkout_approval SET reason = $2
+         WHERE approver_id = ANY($1::text[]::uuid[]) AND reason <> $2",
+        ids,
+        ERASED_REASON,
+    )
+    .execute(&mut **tx)
+    .await?;
     sqlx::query!(
         "UPDATE access_request SET reason = $2
          WHERE requester_id = ANY($1::text[]::uuid[]) AND reason <> $2",
@@ -317,6 +343,9 @@ pub(crate) async fn remove_emptied(tx: &mut Tx<'_>) -> Result<usize, CoreError> 
              AND NOT EXISTS (SELECT 1 FROM access_request q WHERE q.decided_by = u.id)
              AND NOT EXISTS (SELECT 1 FROM access_request_approval a WHERE a.approver_id = u.id)
              AND NOT EXISTS (SELECT 1 FROM review_item i WHERE i.decided_by = u.id)
+             AND NOT EXISTS (SELECT 1 FROM password_checkout c WHERE c.denied_by = u.id)
+             AND NOT EXISTS (SELECT 1 FROM password_checkout_approval a
+                              WHERE a.approver_id = u.id)
              AND NOT EXISTS (SELECT 1 FROM emergency_access e
                               WHERE e.reviewed_by = u.id OR e.ended_by = u.id)
            ORDER BY u.erased_at, u.id

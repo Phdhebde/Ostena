@@ -1,0 +1,216 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id::text AS \"id!\", u.name AS requester, r.name AS resource, r.display_name,\n                  a.name AS account, c.reason, c.ticket, c.state, c.created_at, c.expires_at,\n                  c.approvals_required, d.name AS \"denied_by?\", c.denial_reason, c.ended_at,\n                  c.rotates_at,\n                  COALESCE(p.names, '{}') AS \"approvers!\",\n                  COALESCE(p.times, '{}') AS \"approved_at!\",\n                  COALESCE(p.reasons, '{}') AS \"approval_reasons!: Vec<Option<String>>\"\n             FROM password_checkout c\n             JOIN app_user u ON u.id = c.user_id\n             JOIN target_account a ON a.id = c.account_id\n             JOIN resource r ON r.id = a.resource_id\n             LEFT JOIN app_user d ON d.id = c.denied_by\n             LEFT JOIN LATERAL (\n                 SELECT array_agg(l.name ORDER BY l.approved_at, l.name) AS names,\n                        array_agg(l.approved_at ORDER BY l.approved_at, l.name) AS times,\n                        array_agg(l.reason ORDER BY l.approved_at, l.name) AS reasons\n                   FROM (SELECT w.name, v.approved_at, v.reason\n                           FROM password_checkout_approval v JOIN app_user w ON w.id = v.approver_id\n                          WHERE v.checkout_id = c.id\n                            AND (c.ended_at IS NOT NULL\n                                 OR (w.state = 'active'\n                                     AND EXISTS (SELECT 1 FROM user_role x\n                                                  WHERE x.user_id = w.id AND x.role = 'policy')))\n                          ORDER BY v.approved_at DESC, w.name LIMIT $5) l) p ON true\n            WHERE CASE WHEN $1::text IS NOT NULL THEN c.user_id = $1::text::uuid\n                       ELSE c.state = 'pending' AND c.expires_at > $3 AND u.state = 'active'\n                            AND c.user_id <> $2::text::uuid\n                            AND NOT EXISTS (SELECT 1 FROM password_checkout_approval m\n                                             WHERE m.checkout_id = c.id\n                                               AND m.approver_id = $2::text::uuid)\n                  END\n            ORDER BY c.created_at DESC, c.id LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "requester",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "resource",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "target_account",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "password_checkout",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "ticket",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "password_checkout",
+            "name": "ticket"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "password_checkout",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "created_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "password_checkout",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "expires_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "password_checkout",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "approvals_required",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "password_checkout",
+            "name": "approvals_required"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "denied_by?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "denial_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "password_checkout",
+            "name": "denial_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "ended_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "password_checkout",
+            "name": "ended_at"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "rotates_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "password_checkout",
+            "name": "rotates_at"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "approvers!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
+        "name": "approved_at!",
+        "type_info": "Int8Array",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 17,
+        "name": "approval_reasons!: Vec<Option<String>>",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "bbffe79224c03c329ec9cb6c9d831a3644111611e55a76936c4391f19519b5fd"
+}

@@ -166,6 +166,24 @@ pub enum Handler {
     EmergencyReviews,
     /// Reviews an emergency access of someone else.
     ReviewEmergency,
+    /// The accounts of the vault and where they stand (ADR-0038).
+    VaultAccounts,
+    /// The accounts whose password the user may ask to see.
+    Requestable,
+    /// The requests of the user to see a password (ADR-0038, section 13).
+    Checkouts,
+    /// Asks to see a password of the vault.
+    CreateCheckout,
+    /// Gives up such a request.
+    CancelCheckout,
+    /// Shows the password, once, encrypted to the page.
+    ShowCheckout,
+    /// The pending requests of the others, for the role `policy`.
+    CheckoutApprovals,
+    /// Approves the request of someone else.
+    ApproveCheckout,
+    /// Refuses it, with a reason.
+    DenyCheckout,
     /// The access windows (ADR-0031, § 1).
     AdminSchedules,
     /// Creates an access window.
@@ -215,19 +233,20 @@ pub struct Route {
 
 impl Route {
     /// How old the authentication may be, seconds, on a route that needs a
-    /// fresh one. An emergency access has no approver: a local account
-    /// gives its factors again for each one. A session of an identity
+    /// fresh one. An emergency access has no approver, and a password seen
+    /// leaves the bastion: a local account gives its factors again for each
+    /// one. A session of an identity
     /// source goes through its provider, and keeps the usual time.
     pub const fn fresh_secs(&self, local: bool) -> u64 {
         match self.handler {
-            Handler::OpenEmergency if local => EMERGENCY_REAUTH_SECS,
+            Handler::OpenEmergency | Handler::ShowCheckout if local => EMERGENCY_REAUTH_SECS,
             _ => super::session::REAUTH_SECS,
         }
     }
 }
 
-/// Oldest authentication of a local account that opens an emergency access,
-/// seconds.
+/// Oldest authentication of a local account that opens an emergency access
+/// or sees a password of the vault, seconds.
 pub const EMERGENCY_REAUTH_SECS: u64 = 120;
 
 const JSON: usize = ostena_common::api::web::MAX_BODY;
@@ -619,6 +638,72 @@ pub static ROUTES: &[Route] = &[
             Handler::ReviewEmergency,
         )
     },
+    // The vault (ADR-0038, section 13): whoever may use an account asks to
+    // see its password, someone else approves (checked by the backend), and
+    // the envelope that comes back opens in the page alone.
+    route(
+        Verb::Get,
+        "/api/v1/vault/accounts",
+        Access::Role(Role::Admin),
+        Handler::VaultAccounts,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/vault/requestable",
+        Access::Session,
+        Handler::Requestable,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/vault/checkouts",
+        Access::Session,
+        Handler::Checkouts,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/vault/checkouts",
+            Access::Session,
+            Handler::CreateCheckout,
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/vault/checkouts/{id}/cancel",
+        Access::Session,
+        Handler::CancelCheckout,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/vault/checkouts/{id}/show",
+            Access::Session,
+            Handler::ShowCheckout,
+        )
+    },
+    route(
+        Verb::Get,
+        "/api/v1/vault/checkout-approvals",
+        Access::Role(Role::Policy),
+        Handler::CheckoutApprovals,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/vault/checkout-approvals/{id}/approve",
+            Access::Role(Role::Policy),
+            Handler::ApproveCheckout,
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/vault/checkout-approvals/{id}/deny",
+        Access::Role(Role::Policy),
+        Handler::DenyCheckout,
+    ),
     route(
         Verb::Get,
         "/api/v1/admin/schedules",
@@ -762,13 +847,15 @@ pub fn find(method: &Method, path: &str) -> Option<(&'static Route, Params)> {
 mod tests {
     use super::*;
 
-    /// An emergency access asks for more than the other actions, and only of
-    /// the accounts whose factors the core holds.
+    /// An emergency access and a password shown ask for more than the other
+    /// actions, and only of the accounts whose factors the core holds.
     #[test]
     fn an_emergency_needs_a_very_recent_authentication() {
         for route in ROUTES {
             let usual = super::super::session::REAUTH_SECS;
-            let expected = if route.handler == Handler::OpenEmergency {
+            let strict = [Handler::OpenEmergency, Handler::ShowCheckout];
+            let expected = if strict.contains(&route.handler) {
+                assert!(route.fresh);
                 EMERGENCY_REAUTH_SECS
             } else {
                 usual

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE password_checkout SET state = 'expired', ended_at = $3\n              WHERE user_id = $1::text::uuid AND account_id = $2::text::uuid\n                AND state IN ('pending', 'approved')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5693297990c279e3a36e753a87dee20f9d323f0636ac270965ef0c8ce8c7e3b1"
+}

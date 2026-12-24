@@ -2123,6 +2123,356 @@
         }
       }
     },
+    "/api/v1/vault/accounts": {
+      "get": {
+        "operationId": "listVaultAccounts",
+        "summary": "Les comptes dont le secret est au coffre, et leur état (ADR-0038).",
+        "description": "256 au plus, par ressource puis compte. L'état vient du coffre à chaque appel : rotation, incident, affichage permis, jamais rien de la valeur. Si le coffre ne répond pas, les comptes sont listés sans état et `unavailable` porte le code.",
+        "x-ostena-role": "admin",
+        "responses": {
+          "200": {
+            "description": "Les comptes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultAccountList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/requestable": {
+      "get": {
+        "operationId": "listRequestablePasswords",
+        "summary": "Les comptes dont l'utilisateur peut demander à voir le mot de passe.",
+        "description": "64 au plus : ceux qu'une règle lui ouvre en ce moment, dont le secret est au coffre et dont l'administrateur du coffre permet l'affichage. Vide si `core.vault.checkout` n'est pas activé.",
+        "responses": {
+          "200": {
+            "description": "Les comptes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestableList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/checkouts": {
+      "get": {
+        "operationId": "listCheckouts",
+        "summary": "Les demandes de l'utilisateur pour voir un mot de passe (ADR-0038, section 13).",
+        "description": "100 au plus, la plus récente d'abord.",
+        "responses": {
+          "200": {
+            "description": "Les demandes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createCheckout",
+        "summary": "Demande à voir le mot de passe d'un compte du coffre.",
+        "description": "Admise si une règle ouvre le compte à la personne en ce moment et si aucune interdiction ne s'applique : la demande ne donne aucun droit nouveau. Les exigences d'approbation du compte valent ici aussi (ADR-0039 : deux personnes, ticket). Exige une authentification de moins de 5 minutes (WEB-E007). Une demande en cours par compte, 10 en tout. Limité à 10 demandes ou affichages, puis un toutes les 30 s. Événement `checkout.created`.",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewCheckout"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Demande créée.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/CheckoutBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CheckoutRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/CheckoutUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/CheckoutConflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/CheckoutLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/CheckoutUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/checkouts/{id}/cancel": {
+      "post": {
+        "operationId": "cancelCheckout",
+        "summary": "Retire une demande en cours de l'utilisateur.",
+        "description": "Avant ou après l'accord, tant que le mot de passe n'a pas été affiché. Événement `checkout.cancelled`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Retirée."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CheckoutRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/CheckoutUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/CheckoutConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/CheckoutUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/checkouts/{id}/show": {
+      "post": {
+        "operationId": "showCheckout",
+        "summary": "Affiche le mot de passe d'une demande approuvée, une seule fois.",
+        "description": "La page fabrique une clé P-256 pour ce seul affichage et n'en donne que la moitié publique. Le core contrôle de nouveau la demande, le droit et les approbations, écrit l'événement accordant `checkout.ordered`, puis signe un ordre qui nomme cette clé ; le coffre chiffre le mot de passe pour elle. Le core relaie l'enveloppe sans pouvoir la lire, après l'événement accordant `checkout.shown`. Exige une authentification de moins de 2 minutes pour un compte local, de moins de 5 minutes pour une session ouverte par une source d'identité (WEB-E007). Le coffre change le mot de passe à `rotates_at`.",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShowCheckout"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "L'enveloppe, que seule la page sait ouvrir.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShownPassword"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/CheckoutBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CheckoutRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/CheckoutUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/CheckoutConflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/CheckoutLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/CheckoutUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/checkout-approvals": {
+      "get": {
+        "operationId": "listCheckoutApprovals",
+        "summary": "Les demandes des autres qui attendent une décision.",
+        "description": "Ni celles de l'utilisateur, ni celles qu'il a déjà approuvées.",
+        "x-ostena-role": "policy",
+        "responses": {
+          "200": {
+            "description": "Les demandes en attente.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/checkout-approvals/{id}/approve": {
+      "post": {
+        "operationId": "approveCheckout",
+        "summary": "Approuve la demande d'une autre personne.",
+        "description": "Jamais la sienne (CKO-E013, contrainte en base). La dernière approbation nécessaire rend l'affichage possible pendant une heure. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `checkout.approved` ou `checkout.approval_added`.",
+        "x-ostena-role": "policy",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestDecision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Approuvée."
+          },
+          "400": {
+            "$ref": "#/components/responses/CheckoutBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CheckoutRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/CheckoutUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/CheckoutConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/CheckoutUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/checkout-approvals/{id}/deny": {
+      "post": {
+        "operationId": "denyCheckout",
+        "summary": "Refuse la demande d'une autre personne, avec un motif.",
+        "description": "Motif obligatoire (CKO-E016). Événement `checkout.denied`.",
+        "x-ostena-role": "policy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestDecision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Refusée."
+          },
+          "400": {
+            "$ref": "#/components/responses/CheckoutBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CheckoutRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/CheckoutUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/CheckoutConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/CheckoutUnavailable"
+          }
+        }
+      }
+    },
     "/api/v1/admin/schedules": {
       "get": {
         "operationId": "adminListSchedules",
@@ -2670,7 +3020,7 @@
     },
     "responses": {
       "NoSession": {
-        "description": "WEB-E001 : session absente, inconnue, expirée ou révoquée ; WEB-E007 : authentification de moins de 5 minutes exigée (2 minutes pour ouvrir un accès d'urgence avec un compte local) ; WEB-E009 : second facteur exigé (session ouverte par une source fédérée).",
+        "description": "WEB-E001 : session absente, inconnue, expirée ou révoquée ; WEB-E007 : authentification de moins de 5 minutes exigée (2 minutes pour ouvrir un accès d'urgence ou afficher un mot de passe du coffre avec un compte local) ; WEB-E009 : second facteur exigé (session ouverte par une source fédérée).",
         "content": {
           "application/json": {
             "schema": {
@@ -2991,6 +3341,66 @@
       },
       "EmergencyUnavailable": {
         "description": "EMG-E015 : décision d'accès indisponible (POL-E003) ; AUTH-E006 : base indisponible ; CORE-E010 : chaîne d'audit indisponible (pas d'enregistrement, pas d'accès).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "CheckoutBad": {
+        "description": "WEB-E006 : corps invalide ; CKO-E008 : numéro de ticket hors des formats admis ; CKO-E009 : ticket exigé ; CKO-E016 : un refus demande un motif ; CKO-E020 : clé de la page invalide.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "CheckoutRefused": {
+        "description": "CKO-E001 : affichage non activé sur ce core ; CKO-E003 : une interdiction s'applique (POL-E002) ; CKO-E004 : aucune règle n'ouvre ce compte à la personne en ce moment ; CKO-E010 : ticket refusé par le système de tickets ; CKO-E013 : personne n'approuve sa propre demande ; CKO-E014, WEB-E004 : rôle policy absent ou compte inactif ; WEB-E011 : reconnexion par la source d'identité.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "CheckoutUnknown": {
+        "description": "CKO-E002 : compte ou ressource inconnu ; CKO-E012 : demande inconnue, ou que l'appelant ne peut pas voir.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "CheckoutConflict": {
+        "description": "CKO-E005 : le secret du compte n'est pas au coffre ; CKO-E006 : une demande est déjà en cours ; CKO-E015 : demande déjà décidée, annulée ou expirée ; CKO-E017 : déjà approuvée par cette personne ; CKO-E018 : demande non approuvée, expirée ou déjà utilisée ; CKO-E019 : il manque des approbations valables. Refus du coffre : VLT-E001 (scellé), VLT-E005 (aucune fiche), VLT-E006 (plafond par heure), VLT-E007 (déjà affiché, ou coffre à peine descellé), VLT-E010 (mot de passe en changement ou déjà vu par quelqu'un), VLT-E035 (affichage non permis pour cette fiche).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "CheckoutLimited": {
+        "description": "CKO-E007 : trop de demandes en cours ; AUTH-E002 : demandes trop rapprochées (une toutes les 30 s après les 10 premières).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "CheckoutUnavailable": {
+        "description": "CKO-E011 : système de tickets injoignable ; CKO-E021 : coffre injoignable ; CKO-E022 : décision d'accès indisponible (POL-E003) ; AUTH-E006 : base indisponible ; CORE-E010 : chaîne d'audit indisponible (pas d'enregistrement, pas d'affichage).",
         "content": {
           "application/json": {
             "schema": {
@@ -6312,6 +6722,629 @@
             }
           }
         ]
+      },
+      "NewCheckout": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "account",
+          "reason"
+        ],
+        "x-ostena-optional": [
+          "ticket"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500,
+            "description": "Motif : 10 à 500 caractères sans les blancs aux extrémités, sans caractère de contrôle sauf le saut de ligne."
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/Ticket"
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-lab01",
+            "account": "root",
+            "reason": "Console du boîtier, hors du bastion"
+          },
+          {
+            "resource": "srv-lab01",
+            "account": "root",
+            "reason": "Console du boîtier, hors du bastion",
+            "ticket": "INC0012345"
+          }
+        ],
+        "description": "Une demande pour voir le mot de passe d'un compte du coffre."
+      },
+      "CheckoutState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "approved",
+          "denied",
+          "cancelled",
+          "expired",
+          "shown"
+        ],
+        "description": "approved : affichable une fois avant expires_at ; expired : ni décidée ni utilisée à temps.",
+        "examples": [
+          "pending",
+          "approved",
+          "denied",
+          "cancelled",
+          "expired",
+          "shown"
+        ]
+      },
+      "CheckoutItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "requester",
+          "resource",
+          "account",
+          "reason",
+          "state",
+          "created_at",
+          "expires_at",
+          "approvals_required",
+          "approvals"
+        ],
+        "x-ostena-optional": [
+          "display_name",
+          "ticket",
+          "denied_by",
+          "denial_reason",
+          "shown_at",
+          "rotates_at"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "requester": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "resource": {
+            "type": "string"
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
+          },
+          "account": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/Ticket"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CheckoutState"
+          },
+          "created_at": {
+            "type": "integer",
+            "description": "Secondes Unix."
+          },
+          "expires_at": {
+            "type": "integer",
+            "description": "À décider avant, puis, une fois approuvée, à afficher avant."
+          },
+          "approvals_required": {
+            "type": "integer",
+            "description": "Approbations de personnes différentes nécessaires.",
+            "minimum": 1,
+            "maximum": 2
+          },
+          "approvals": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/RequestApproval"
+            }
+          },
+          "denied_by": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "denial_reason": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500
+          },
+          "shown_at": {
+            "type": "integer",
+            "description": "Affichage, secondes Unix."
+          },
+          "rotates_at": {
+            "type": "integer",
+            "description": "Changement du mot de passe par le coffre, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "requester": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "reason": "Console du boîtier, hors du bastion",
+            "state": "pending",
+            "created_at": 1800000000,
+            "expires_at": 1800003600,
+            "approvals_required": 1,
+            "approvals": []
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "requester": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "reason": "Console du boîtier, hors du bastion",
+            "state": "denied",
+            "created_at": 1800000000,
+            "expires_at": 1800003600,
+            "approvals_required": 1,
+            "approvals": [],
+            "display_name": "Serveur de paie",
+            "ticket": "INC0012345",
+            "denied_by": "bob",
+            "denial_reason": "Le portail suffit pour cela"
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "requester": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "reason": "Console du boîtier, hors du bastion",
+            "state": "shown",
+            "created_at": 1800000000,
+            "expires_at": 1800003600,
+            "approvals_required": 1,
+            "approvals": [
+              {
+                "approver": "bob",
+                "approved_at": 1800000060,
+                "reason": null
+              }
+            ],
+            "shown_at": 1800000120,
+            "rotates_at": 1800001020
+          }
+        ],
+        "description": "Une demande pour voir un mot de passe du coffre."
+      },
+      "CheckoutList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "enabled",
+          "checkouts"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "`core.vault.checkout` : des mots de passe peuvent être affichés."
+          },
+          "checkouts": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/CheckoutItem"
+            }
+          }
+        },
+        "examples": [
+          {
+            "enabled": true,
+            "checkouts": [
+              {
+                "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "requester": "alice",
+                "resource": "srv-lab01",
+                "account": "root",
+                "reason": "Console du boîtier, hors du bastion",
+                "state": "pending",
+                "created_at": 1800000000,
+                "expires_at": 1800003600,
+                "approvals_required": 1,
+                "approvals": []
+              }
+            ]
+          },
+          {
+            "enabled": false,
+            "checkouts": []
+          }
+        ],
+        "description": "Des demandes."
+      },
+      "RequestableAccount": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "account",
+          "approvals_required",
+          "ticket_required",
+          "shown_for_mins"
+        ],
+        "x-ostena-optional": [
+          "display_name"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string"
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
+          },
+          "account": {
+            "type": "string"
+          },
+          "approvals_required": {
+            "type": "integer",
+            "description": "Approbations nécessaires.",
+            "minimum": 1,
+            "maximum": 2
+          },
+          "ticket_required": {
+            "type": "boolean"
+          },
+          "shown_for_mins": {
+            "type": "integer",
+            "description": "Le coffre change le mot de passe ce nombre de minutes après l'affichage."
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-lab01",
+            "display_name": "Serveur de paie",
+            "account": "root",
+            "approvals_required": 1,
+            "ticket_required": false,
+            "shown_for_mins": 15
+          }
+        ],
+        "description": "Un compte dont l'utilisateur peut demander à voir le mot de passe."
+      },
+      "RequestableList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "available",
+          "accounts"
+        ],
+        "x-ostena-optional": [
+          "ticket_formats"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "Le coffre a répondu ; sinon `accounts` est vide."
+          },
+          "accounts": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/RequestableAccount"
+            }
+          },
+          "ticket_formats": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string"
+            },
+            "description": "Formats admis des numéros de ticket."
+          }
+        },
+        "examples": [
+          {
+            "available": true,
+            "accounts": [
+              {
+                "resource": "srv-lab01",
+                "display_name": "Serveur de paie",
+                "account": "root",
+                "approvals_required": 1,
+                "ticket_required": false,
+                "shown_for_mins": 15
+              }
+            ],
+            "ticket_formats": [
+              "INC#{7}"
+            ]
+          },
+          {
+            "available": false,
+            "accounts": []
+          }
+        ],
+        "description": "Les comptes que l'utilisateur peut demander."
+      },
+      "ShowCheckout": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "public_key"
+        ],
+        "properties": {
+          "public_key": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{87}$",
+            "description": "Point P-256 non compressé (65 octets) en base64url, fabriqué par la page pour ce seul affichage."
+          }
+        },
+        "examples": [
+          {
+            "public_key": "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"
+          }
+        ],
+        "description": "La clé de la page."
+      },
+      "ShownPassword": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "secret",
+          "version",
+          "rotates_at",
+          "envelope"
+        ],
+        "properties": {
+          "secret": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "version": {
+            "type": "integer",
+            "description": "Version affichée.",
+            "minimum": 1
+          },
+          "rotates_at": {
+            "type": "integer",
+            "description": "Changement du mot de passe, secondes Unix."
+          },
+          "envelope": {
+            "type": "string",
+            "description": "base64url : suite 0x0002, point éphémère P-256, 512 octets chiffrés, étiquette AES-256-GCM (ADR-0038, section 13). Le core ne peut pas la lire."
+          }
+        },
+        "examples": [
+          {
+            "secret": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "version": 3,
+            "rotates_at": 1800001020,
+            "envelope": "AAIEXL7Z7zPY"
+          }
+        ],
+        "description": "Le mot de passe, chiffré par le coffre pour la page."
+      },
+      "VaultAccountStatus": {
+        "type": "string",
+        "enum": [
+          "absent",
+          "altered",
+          "ready",
+          "rotating",
+          "incident"
+        ],
+        "description": "absent : aucune fiche en service ; altered : la fiche ne s'authentifie pas ; incident : la cible refuse les mots de passe connus.",
+        "examples": [
+          "absent",
+          "altered",
+          "ready",
+          "rotating",
+          "incident"
+        ]
+      },
+      "VaultAccountState": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "certificate",
+          "rotation",
+          "failures"
+        ],
+        "x-ostena-optional": [
+          "changed_at",
+          "every_days",
+          "shown_for_mins",
+          "rotates_at"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/VaultAccountStatus"
+          },
+          "certificate": {
+            "type": "boolean",
+            "description": "Certificats SSH, sans mot de passe."
+          },
+          "rotation": {
+            "type": "boolean",
+            "description": "Le coffre change lui-même ce mot de passe."
+          },
+          "changed_at": {
+            "type": "integer",
+            "description": "Dernier changement, secondes Unix."
+          },
+          "every_days": {
+            "type": "integer",
+            "description": "Âge du changement, jours."
+          },
+          "failures": {
+            "type": "integer",
+            "description": "Échecs de suite de la rotation.",
+            "minimum": 0
+          },
+          "shown_for_mins": {
+            "type": "integer",
+            "description": "Affichage permis, changé après ce nombre de minutes."
+          },
+          "rotates_at": {
+            "type": "integer",
+            "description": "Vu par une personne : changement prévu, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "status": "ready",
+            "certificate": false,
+            "rotation": true,
+            "failures": 0,
+            "changed_at": 1799000000,
+            "every_days": 30,
+            "shown_for_mins": 15,
+            "rotates_at": 1800001020
+          },
+          {
+            "status": "incident",
+            "certificate": false,
+            "rotation": true,
+            "failures": 4
+          }
+        ],
+        "description": "Ce que le coffre dit d'un compte, jamais rien de la valeur."
+      },
+      "VaultAccount": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "account"
+        ],
+        "x-ostena-optional": [
+          "display_name",
+          "state"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string"
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
+          },
+          "account": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/VaultAccountState"
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-lab01",
+            "display_name": "Serveur de paie",
+            "account": "root",
+            "state": {
+              "status": "ready",
+              "certificate": false,
+              "rotation": true,
+              "failures": 0,
+              "changed_at": 1799000000,
+              "every_days": 30,
+              "shown_for_mins": 15,
+              "rotates_at": 1800001020
+            }
+          },
+          {
+            "resource": "srv-lab02",
+            "account": "svc"
+          }
+        ],
+        "description": "Un compte dont le secret est au coffre."
+      },
+      "VaultAccountList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "configured",
+          "accounts",
+          "truncated"
+        ],
+        "x-ostena-optional": [
+          "unavailable"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "description": "Ce core a un coffre."
+          },
+          "unavailable": {
+            "type": "string",
+            "description": "Code de l'erreur si le coffre n'a pas répondu."
+          },
+          "accounts": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/VaultAccount"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "examples": [
+          {
+            "configured": true,
+            "accounts": [
+              {
+                "resource": "srv-lab01",
+                "display_name": "Serveur de paie",
+                "account": "root",
+                "state": {
+                  "status": "ready",
+                  "certificate": false,
+                  "rotation": true,
+                  "failures": 0,
+                  "changed_at": 1799000000,
+                  "every_days": 30,
+                  "shown_for_mins": 15,
+                  "rotates_at": 1800001020
+                }
+              },
+              {
+                "resource": "srv-lab02",
+                "account": "svc"
+              }
+            ],
+            "truncated": false
+          },
+          {
+            "configured": true,
+            "unavailable": "CKO-E021",
+            "accounts": [
+              {
+                "resource": "srv-lab02",
+                "account": "svc"
+              }
+            ],
+            "truncated": false
+          },
+          {
+            "configured": false,
+            "accounts": [],
+            "truncated": false
+          }
+        ],
+        "description": "Les comptes du coffre."
       },
       "EmergencyList": {
         "type": "object",

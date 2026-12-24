@@ -1,0 +1,67 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id::text AS \"id!\", r.id::text AS \"resource!\", r.name AS resource_name,\n                      r.display_name, a.name AS account\n                 FROM target_account a JOIN resource r ON r.id = a.resource_id\n                WHERE a.secret_source = 'vault' AND a.disabled_at IS NULL\n                  AND r.disabled_at IS NULL\n                  AND ($1::text[] IS NULL OR a.id = ANY($1::text[]::uuid[]))\n                ORDER BY r.name, a.name LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "resource!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "resource_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "target_account",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "2c7ba4ce82b77d7e5aa24cfa0878c145968d86864a7c8eb9bade98f73ebc58f3"
+}

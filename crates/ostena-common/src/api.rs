@@ -2,6 +2,7 @@
 //! parsers, no I/O: fuzzed alone.
 
 pub mod approval;
+pub mod checkout;
 pub mod device;
 pub mod emergency;
 pub mod history;

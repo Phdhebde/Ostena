@@ -250,6 +250,19 @@ impl Relay {
         Some(Self(Line::new(endpoint(config).ok()?, store(config))))
     }
 
+    /// The answer of the vault to a request of the core itself (ADR-0038,
+    /// section 13).
+    ///
+    /// # Errors
+    ///
+    /// [`LinkError`]: nothing was answered.
+    pub async fn ask(&self, request: PeerRequest) -> Result<Answer, LinkError> {
+        self.0
+            .ask(|_| Ok((request.clone(), ())))
+            .await
+            .map(|(answer, ..)| answer)
+    }
+
     /// The answer to `request`, a refusal included, and its code if it is
     /// one. Never logged whole.
     pub async fn carry(&self, request: &str) -> (String, Option<String>) {

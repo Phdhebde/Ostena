@@ -99,6 +99,23 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("emergency_access.reviewed_by", &["UPDATE"]),
     ("emergency_access.ticket", &["UPDATE"]),
     ("emergency_access.verdict", &["UPDATE"]),
+    // Passwords of the vault shown (ADR-0038): neither who, what nor when;
+    // the texts go with an erased account (trigger).
+    ("password_checkout", &["DELETE", "INSERT", "SELECT"]),
+    ("password_checkout.approvals_required", &["UPDATE"]),
+    ("password_checkout.denial_reason", &["UPDATE"]),
+    ("password_checkout.denied_by", &["UPDATE"]),
+    ("password_checkout.ended_at", &["UPDATE"]),
+    ("password_checkout.expires_at", &["UPDATE"]),
+    ("password_checkout.ordered_at", &["UPDATE"]),
+    ("password_checkout.reason", &["UPDATE"]),
+    ("password_checkout.rotates_at", &["UPDATE"]),
+    ("password_checkout.sheet_id", &["UPDATE"]),
+    ("password_checkout.sheet_version", &["UPDATE"]),
+    ("password_checkout.state", &["UPDATE"]),
+    ("password_checkout.ticket", &["UPDATE"]),
+    ("password_checkout_approval", &["INSERT", "SELECT"]),
+    ("password_checkout_approval.reason", &["UPDATE"]),
     (
         "device_authorization",
         &["DELETE", "INSERT", "SELECT", "UPDATE"],

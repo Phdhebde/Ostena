@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE password_checkout SET state = 'cancelled', ended_at = $2\n              WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "49b8cc49fedb01841fc0bcdf724258fb945756a1174cbc868dfcdd4c30c18c0b"
+}

@@ -1262,6 +1262,15 @@ async fn run<B: WebBackend>(
         | Handler::EndEmergency
         | Handler::EmergencyReviews
         | Handler::ReviewEmergency => emergency_view(route.handler, &c, body).await,
+        Handler::VaultAccounts
+        | Handler::Requestable
+        | Handler::Checkouts
+        | Handler::CreateCheckout
+        | Handler::CancelCheckout
+        | Handler::ShowCheckout
+        | Handler::CheckoutApprovals
+        | Handler::ApproveCheckout
+        | Handler::DenyCheckout => vault_view(route.handler, &c, body).await,
         Handler::Reviews
         | Handler::ReviewRights
         | Handler::ReviewConfirm
@@ -1349,6 +1358,54 @@ async fn emergency_view<B: WebBackend>(
         _ => {
             let review = EmergencyReview::parse(body).map_err(bad)?;
             backend.review_emergency(session, id()?, review).await?;
+            Ok(empty(StatusCode::NO_CONTENT))
+        }
+    }
+}
+
+/// The vault (ADR-0038, section 13): `201` with the identifier of a
+/// request, `204` for a decision, `200` with the envelope of a password
+/// shown, that nothing on the way may keep (`Cache-Control: no-store` as
+/// every answer of the API).
+async fn vault_view<B: WebBackend>(
+    handler: Handler,
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    use ostena_common::api::approval::RequestDecision;
+    use ostena_common::api::checkout::{NewCheckout, ShowCheckout};
+    let bad = |e: WireError| WebError::body(&e);
+    let backend = &c.shared.backend;
+    let session = c.session()?;
+    let id = || c.params.id.ok_or_else(|| WebError::from(WebCode::NotFound));
+    match handler {
+        Handler::VaultAccounts => Ok(json(StatusCode::OK, &backend.vault_accounts().await?)),
+        Handler::Requestable => Ok(json(StatusCode::OK, &backend.requestable(session).await?)),
+        Handler::Checkouts | Handler::CheckoutApprovals => {
+            let others = handler == Handler::CheckoutApprovals;
+            let list = backend.checkouts(session, others).await?;
+            Ok(json(StatusCode::OK, &list))
+        }
+        Handler::CreateCheckout => {
+            let request = NewCheckout::parse(body).map_err(bad)?;
+            let created = backend.create_checkout(session, request).await?;
+            Ok(json(StatusCode::CREATED, &created))
+        }
+        Handler::CancelCheckout => {
+            backend.cancel_checkout(session, id()?).await?;
+            Ok(empty(StatusCode::NO_CONTENT))
+        }
+        Handler::ShowCheckout => {
+            let request = ShowCheckout::parse(body).map_err(bad)?;
+            let shown = backend.show_checkout(session, id()?, request).await?;
+            Ok(json(StatusCode::OK, &shown))
+        }
+        _ => {
+            let decision = RequestDecision::parse(body).map_err(bad)?;
+            let approve = handler == Handler::ApproveCheckout;
+            backend
+                .decide_checkout(session, id()?, approve, decision)
+                .await?;
             Ok(empty(StatusCode::NO_CONTENT))
         }
     }

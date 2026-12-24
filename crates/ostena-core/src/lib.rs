@@ -12,6 +12,7 @@ pub mod audit;
 pub mod authn;
 pub mod backup;
 pub mod cache;
+pub mod checkout;
 #[cfg(target_os = "linux")]
 pub mod copies;
 #[cfg(not(target_os = "linux"))]

@@ -1,0 +1,1 @@
+{"configured": true, "accounts": [{"resource": "srv", "account": "root", "state": {"status": "incident", "certificate": false, "rotation": true, "failures": 4}}], "truncated": false}

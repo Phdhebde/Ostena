@@ -7,6 +7,7 @@
 //! the running core tells the agents concerned, as for `ostena login`.
 
 mod approval;
+mod checkout;
 mod emergency;
 mod review;
 mod saml;
@@ -21,6 +22,9 @@ use hyper::StatusCode;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::approval::{
     AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
+};
+use ostena_common::api::checkout::{
+    CheckoutList, NewCheckout, RequestableList, ShowCheckout, ShownPassword, VaultAccountList,
 };
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, user_code_from};
 use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency};
@@ -113,6 +117,13 @@ pub const EMERGENCY_REQUESTS: rate::Rate = rate::Rate {
     refill: std::time::Duration::from_secs(30),
 };
 
+/// Passwords of the vault asked for and shown to one user, refused ones
+/// included: 10 at once, then one every 30 s.
+pub const CHECKOUT_REQUESTS: rate::Rate = rate::Rate {
+    burst: 10,
+    refill: std::time::Duration::from_secs(30),
+};
+
 /// The browser sessions in PostgreSQL.
 #[derive(Debug)]
 pub struct PgWebBackend {
@@ -132,6 +143,10 @@ pub struct PgWebBackend {
     emergencies: Option<crate::emergency::Emergencies>,
     /// Emergency accesses asked for, by person.
     emergency_requests: rate::Limiter,
+    /// The accounts of the vault (ADR-0038, section 13), with `[core.vault]`.
+    checkouts: Option<crate::checkout::Checkouts>,
+    /// Their passwords asked for, by person.
+    checkout_requests: rate::Limiter,
     /// `core.rights_review.suspend_after_days`, to tell when an unused right
     /// goes (ADR-0040, section 10).
     suspend_after_days: Option<u32>,
@@ -158,6 +173,8 @@ impl PgWebBackend {
             approvals: None,
             emergencies: None,
             emergency_requests: rate::Limiter::new(EMERGENCY_REQUESTS),
+            checkouts: None,
+            checkout_requests: rate::Limiter::new(CHECKOUT_REQUESTS),
             suspend_after_days: None,
             openings: views::Openings::default(),
             reads: views::ReadSlots::default(),
@@ -184,6 +201,13 @@ impl PgWebBackend {
     #[must_use]
     pub fn with_emergencies(mut self, emergencies: crate::emergency::Emergencies) -> Self {
         self.emergencies = Some(emergencies);
+        self
+    }
+
+    /// The same store, with the accounts of the vault, if there is one.
+    #[must_use]
+    pub fn with_checkouts(mut self, checkouts: Option<crate::checkout::Checkouts>) -> Self {
+        self.checkouts = checkouts;
         self
     }
 
@@ -762,6 +786,12 @@ impl WebBackend for PgWebBackend {
         {
             tracing::warn!(event = "emergency.reminder_failed", code = e.code(), "{e}");
         }
+        // The passwords asked for and not shown in time (ADR-0038).
+        if let Some(checkouts) = &self.checkouts
+            && let Err(e) = checkouts.sweep(now).await
+        {
+            tracing::warn!(event = "checkout.expiry_failed", code = e.code(), "{e}");
+        }
         let idle = sqlx::query!(
             r#"SELECT w.login_session_id::text AS "id!", w.last_activity_at
                FROM web_session w JOIN login_session l ON l.id = w.login_session_id
@@ -1113,6 +1143,53 @@ impl WebBackend for PgWebBackend {
         decision: RequestDecision,
     ) -> Result<(), WebError> {
         self.decide_request(session, id, approve, decision).await
+    }
+
+    async fn vault_accounts(&self) -> Result<VaultAccountList, WebError> {
+        self.accounts_of_vault().await
+    }
+
+    async fn requestable(&self, session: &SessionRecord) -> Result<RequestableList, WebError> {
+        self.requestable_of(session).await
+    }
+
+    async fn checkouts(
+        &self,
+        session: &SessionRecord,
+        others: bool,
+    ) -> Result<CheckoutList, WebError> {
+        self.checkouts_of(session, others).await
+    }
+
+    async fn create_checkout(
+        &self,
+        session: &SessionRecord,
+        request: NewCheckout,
+    ) -> Result<Created, WebError> {
+        self.checkout_created(session, request).await
+    }
+
+    async fn cancel_checkout(&self, session: &SessionRecord, id: Uuid) -> Result<(), WebError> {
+        self.checkout_cancelled(session, id).await
+    }
+
+    async fn show_checkout(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: ShowCheckout,
+    ) -> Result<ShownPassword, WebError> {
+        self.checkout_shown(session, id, request).await
+    }
+
+    async fn decide_checkout(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        approve: bool,
+        decision: RequestDecision,
+    ) -> Result<(), WebError> {
+        self.checkout_decided(session, id, approve, decision).await
     }
 
     async fn emergencies(

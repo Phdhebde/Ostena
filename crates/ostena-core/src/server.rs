@@ -954,14 +954,55 @@ fn background(
     tasks
 }
 
+/// The accounts of the vault in the portal (ADR-0038, section 13), if this
+/// core has one; the tickets are those of the access requests.
+fn checkouts(
+    config: &CoreConfig,
+    keys: &Keys,
+    shared: &Shared,
+    recorder: &Arc<Recorder>,
+    tickets: (
+        Vec<ostena_common::ticket::TicketFormat>,
+        Option<Arc<crate::ticket_webhook::TicketWebhook>>,
+    ),
+) -> Option<crate::checkout::Checkouts> {
+    let (vault, relay) = (config.vault.as_ref()?, shared.vault.clone()?);
+    Some(crate::checkout::Checkouts::new(
+        shared.store.pool().clone(),
+        recorder.clone(),
+        shared.policies.clone(),
+        shared.transcripts.clone(),
+        keys.grant.clone(),
+        Arc::new(move |request| {
+            let relay = relay.clone();
+            Box::pin(async move { relay.ask(request).await })
+        }),
+        crate::checkout::Settings {
+            enabled: vault.checkout,
+            ttl_secs: config.approval.request_ttl_secs,
+            keep_secs: u64::from(config.retention().sessions_days) * 86_400,
+            tickets: tickets.0,
+            webhook: tickets.1,
+        },
+    ))
+}
+
 /// The access requests of the portal (ADR-0031, ADR-0039), and its
 /// emergency accesses, with the ticket system of both.
 fn approvals(
     config: &CoreConfig,
+    keys: &Keys,
     shared: &Shared,
     recorder: &Arc<Recorder>,
     credentials: Option<&Path>,
-) -> Result<(crate::approval::Approvals, crate::emergency::Emergencies), CoreError> {
+) -> Result<
+    (
+        crate::approval::Approvals,
+        crate::emergency::Emergencies,
+        Option<crate::checkout::Checkouts>,
+    ),
+    CoreError,
+> {
     // Checked with the configuration (CFG-V012).
     let tickets = ostena_common::ticket::parse_all(&config.approval.ticket_formats).map_err(
         |(format, e)| {
@@ -985,6 +1026,8 @@ fn approvals(
         config.approval.emergency,
     )
     .with_tickets(tickets.clone(), webhook.clone());
+    let passwords = (tickets.clone(), webhook.clone());
+    let checkouts = checkouts(config, keys, shared, recorder, passwords);
     let approvals = crate::approval::Approvals::new(
         shared.store.pool().clone(),
         recorder.clone(),
@@ -994,7 +1037,7 @@ fn approvals(
     )
     .with_ticket_formats(tickets)
     .with_ticket_webhook(webhook);
-    Ok((approvals, emergencies))
+    Ok((approvals, emergencies, checkouts))
 }
 
 /// The review of the rights (ADR-0040, section 10).
@@ -1087,8 +1130,13 @@ async fn start_login(
         }
         None => crate::identity::saml::SamlProviders::default(),
     });
-    let (approvals, emergencies) =
-        approvals(config, shared, recorder, credentials_directory().as_deref())?;
+    let (approvals, emergencies, checkouts) = approvals(
+        config,
+        keys,
+        shared,
+        recorder,
+        credentials_directory().as_deref(),
+    )?;
     let listener = WebListener::bind(
         web.listen,
         tls,
@@ -1098,6 +1146,7 @@ async fn start_login(
                 .with_stalled(shared.stalled.clone())
                 .with_approvals(approvals)
                 .with_emergencies(emergencies)
+                .with_checkouts(checkouts)
                 .with_suspend_after_days(config.rights_review.suspend_after_days)
                 .with_access(web_access(shared))
                 .with_transcripts(shared.transcripts.clone())

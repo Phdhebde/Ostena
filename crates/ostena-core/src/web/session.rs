@@ -32,6 +32,9 @@ use zeroize::Zeroizing;
 use ostena_common::api::approval::{
     AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
 };
+use ostena_common::api::checkout::{
+    CheckoutList, NewCheckout, RequestableList, ShowCheckout, ShownPassword, VaultAccountList,
+};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo};
 use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency};
 use ostena_common::api::review::{
@@ -537,6 +540,80 @@ pub trait WebBackend: Send + Sync + 'static {
         review: EmergencyReview,
     ) -> impl Future<Output = Result<(), WebError>> + Send {
         let _ = (session, id, review);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// The accounts of the vault and where they stand (ADR-0038).
+    fn vault_accounts(&self) -> impl Future<Output = Result<VaultAccountList, WebError>> + Send {
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// The accounts whose password the user of `session` may ask to see.
+    fn requestable(
+        &self,
+        session: &SessionRecord,
+    ) -> impl Future<Output = Result<RequestableList, WebError>> + Send {
+        let _ = session;
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// The requests of the user of `session` to see a password (ADR-0038,
+    /// section 13), or those of the `others` to decide.
+    fn checkouts(
+        &self,
+        session: &SessionRecord,
+        others: bool,
+    ) -> impl Future<Output = Result<CheckoutList, WebError>> + Send {
+        let _ = (session, others);
+        std::future::ready(Ok(CheckoutList {
+            enabled: false,
+            checkouts: vec![],
+        }))
+    }
+
+    /// Asks to see a password, for the user of `session`, whose
+    /// authentication is fresh.
+    fn create_checkout(
+        &self,
+        session: &SessionRecord,
+        request: NewCheckout,
+    ) -> impl Future<Output = Result<Created, WebError>> + Send {
+        let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Gives up the request `id` of the user of `session`.
+    fn cancel_checkout(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Shows the password of the request `id` to the user of `session`,
+    /// encrypted to the key of their page.
+    fn show_checkout(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: ShowCheckout,
+    ) -> impl Future<Output = Result<ShownPassword, WebError>> + Send {
+        let _ = (session, id, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Approves or refuses the request `id` of someone else, as the user of
+    /// `session` (role `policy`).
+    fn decide_checkout(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        approve: bool,
+        decision: RequestDecision,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id, approve, decision);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 
