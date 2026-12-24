@@ -3,11 +3,14 @@
 //! single node has no such section and pays nothing. Rules: `CFG-V029`
 //! (consistency) and `CFG-P039` (private key in a file).
 //!
-//! The witness (a third machine) and the copy of the recordings are added
-//! with the functions that read them: until then their fields are unknown,
-//! refused.
+//! `[pair.witness]`, on the two nodes, names a third machine that decides
+//! the failover; `[witness]`, alone in its configuration, is that machine.
+//! No failover tool is named here: `ostena witness` knows it.
+//!
+//! The copy of the recordings is added with the functions that read it:
+//! until then its fields are unknown, refused.
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -65,6 +68,120 @@ pub struct PairConfig {
     /// Timeout of a connection to the other node, 1 to 30 s.
     #[serde(default = "default_connect_timeout_secs")]
     pub connect_timeout_secs: u64,
+    /// The machine that decides the failover, if there is one. Without it,
+    /// a command does.
+    pub witness: Option<PairWitness>,
+}
+
+/// `[pair.witness]`: the third machine, and the PostgreSQL that it drives.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairWitness {
+    /// Name of the witness, in its pair certificate.
+    pub node: String,
+    /// Its relay, `host:port`.
+    pub address: String,
+    /// SHA-256 of its certificates, as `pair.peer_fingerprints`.
+    pub fingerprints: Vec<String>,
+    /// Data directory of the local PostgreSQL.
+    #[serde(default = "default_data_dir")]
+    pub data_dir: PathBuf,
+    /// Directory of the programs of PostgreSQL.
+    #[serde(default = "default_programs")]
+    pub programs: PathBuf,
+}
+
+/// `[witness]`: the third machine of a pair. No core there, nothing of the
+/// bastion: its own small PostgreSQL and a relay.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WitnessConfig {
+    /// Name of this machine, in its pair certificate.
+    pub node: String,
+    /// Address of its relay (TCP), usually port 8447.
+    pub listen: SocketAddr,
+    /// The root pinned by the nodes too.
+    pub tls_root_ca: PathBuf,
+    /// Certificate of its relay, signed by that root.
+    pub certificate: PathBuf,
+    /// Its private key.
+    pub private_key: KeySource,
+    /// The two core nodes.
+    pub nodes: Vec<WitnessedNode>,
+    /// Directory of the Unix socket of its PostgreSQL.
+    #[serde(default = "default_postgresql_socket_dir")]
+    pub postgresql_socket_dir: PathBuf,
+    /// Port of its PostgreSQL: the one of the two nodes.
+    #[serde(default = "default_postgresql_port")]
+    pub port: u16,
+    /// System account of its PostgreSQL.
+    #[serde(default = "default_postgresql_account")]
+    pub postgresql_account: String,
+    /// Data directory of its PostgreSQL, created by `ostena witness init`.
+    #[serde(default = "default_witness_data_dir")]
+    pub data_dir: PathBuf,
+    /// Directory of the programs of PostgreSQL.
+    #[serde(default = "default_programs")]
+    pub programs: PathBuf,
+    /// As `pair.max_connections`, for each node.
+    #[serde(default = "default_max_connections")]
+    pub max_connections: u32,
+    /// As `pair.connect_timeout_secs`.
+    #[serde(default = "default_connect_timeout_secs")]
+    pub connect_timeout_secs: u64,
+}
+
+/// One node, as the witness knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WitnessedNode {
+    /// Its name (`pair.node`).
+    pub node: String,
+    /// Its relay, `host:port`.
+    pub address: String,
+    /// SHA-256 of its certificates, as `pair.peer_fingerprints`.
+    pub fingerprints: Vec<String>,
+}
+
+/// A machine, as its PostgreSQL is named to the two others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Machine<'a> {
+    /// A core node, by its name.
+    Node(&'a str),
+    /// The witness.
+    Witness,
+}
+
+/// The loopback address that stands for a machine, the same on the three:
+/// there, its PostgreSQL itself; elsewhere, the relay that leads to it. The
+/// nodes are numbered in the order of their names. Not 127.0.1.1, which
+/// Debian gives to the name of the machine.
+pub fn loopback(nodes: [&str; 2], machine: Machine<'_>) -> Ipv4Addr {
+    let last = match machine {
+        Machine::Node(name) => 1 + u8::from(nodes.into_iter().any(|other| other < name)),
+        Machine::Witness => 3,
+    };
+    Ipv4Addr::new(127, 0, 84, last)
+}
+
+fn default_data_dir() -> PathBuf {
+    PathBuf::from("/var/lib/postgresql/16/main")
+}
+
+fn default_witness_data_dir() -> PathBuf {
+    PathBuf::from("/var/lib/postgresql/16/witness")
+}
+
+fn default_programs() -> PathBuf {
+    PathBuf::from("/usr/lib/postgresql/16/bin")
+}
+
+fn default_postgresql_socket_dir() -> PathBuf {
+    PathBuf::from("/var/run/postgresql")
+}
+
+fn default_postgresql_port() -> u16 {
+    5432
 }
 
 fn default_socket_dir() -> PathBuf {
@@ -160,76 +277,130 @@ fn is_node(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Consistency rules of `[pair]`, beside `core`.
-pub(crate) fn consistency(pair: &PairConfig, core: Option<&CoreConfig>, out: &mut Vec<Violation>) {
-    let mut refuse = |text: String| out.push(Violation::new(Code::Pair, text));
-    for (field, name) in [
-        ("pair.node", &pair.node),
-        ("pair.peer_node", &pair.peer_node),
+fn node_rule(field: &str, name: &str, refuse: &mut impl FnMut(String)) {
+    if !is_node(name) {
+        refuse(format!(
+            "{field} = « {} » : 1 à 40 minuscules, chiffres et tirets, sans tiret au bord.",
+            name.escape_debug()
+        ));
+    }
+}
+
+fn address_rule(field: &str, address: &str, refuse: &mut impl FnMut(String)) {
+    if parse_host_port(address).is_none() {
+        refuse(format!(
+            "{field} = « {} » : hôte:port attendu.",
+            address.escape_debug()
+        ));
+    }
+}
+
+fn pins_rule(field: &str, texts: &[String], refuse: &mut impl FnMut(String)) {
+    let pins: Vec<_> = texts.iter().map(|text| parse_fingerprint(text)).collect();
+    if !(1..=2).contains(&pins.len()) || pins.contains(&None) {
+        refuse(format!(
+            "{field} : une empreinte SHA-256 de 64 chiffres hexadécimaux, ou deux pendant un \
+             renouvellement."
+        ));
+    } else if pins.len() == 2 && pins[0] == pins[1] {
+        refuse(format!("{field} : deux fois la même empreinte."));
+    }
+}
+
+/// Whether two machines have a certificate in common, however it is written.
+fn share_a_pin(a: &[String], b: &[String]) -> bool {
+    let of = |texts: &[String]| -> Vec<_> {
+        texts.iter().filter_map(|t| parse_fingerprint(t)).collect()
+    };
+    let b = of(b);
+    of(a).iter().any(|pin| b.contains(pin))
+}
+
+/// Bounds, account and key, common to the relay of a node and to the one of
+/// the witness.
+fn relay_rules(
+    section: &str,
+    (max_connections, connect_timeout_secs): (u32, u64),
+    account: &str,
+    key: &KeySource,
+    refuse: &mut impl FnMut(String),
+) {
+    for (field, value, min, max) in [
+        ("max_connections", u64::from(max_connections), 2, 16),
+        ("connect_timeout_secs", connect_timeout_secs, 1, 30),
     ] {
-        if !is_node(name) {
+        if !(min..=max).contains(&value) {
             refuse(format!(
-                "{field} = « {} » : 1 à 40 minuscules, chiffres et tirets, sans tiret au bord.",
-                name.escape_debug()
+                "{section}.{field} = {value} : attendu de {min} à {max}."
             ));
         }
     }
+    if account.is_empty() || account.contains(|c: char| c == ':' || c.is_control()) {
+        refuse(format!(
+            "{section}.postgresql_account : nom de compte système attendu."
+        ));
+    }
+    if let KeySource::Credential(name) = key
+        && (name.is_empty() || name.starts_with('.') || name.contains(['/', '\\', '\0']))
+    {
+        refuse(format!(
+            "{section}.private_key = {{ credential = « {} » }} : nom de credential systemd sans \
+             séparateur attendu.",
+            name.escape_debug()
+        ));
+    }
+}
+
+/// Consistency rules of `[pair]`, beside `core`.
+pub(crate) fn consistency(pair: &PairConfig, core: Option<&CoreConfig>, out: &mut Vec<Violation>) {
+    let mut refuse = |text: String| out.push(Violation::new(Code::Pair, text));
+    node_rule("pair.node", &pair.node, &mut refuse);
+    node_rule("pair.peer_node", &pair.peer_node, &mut refuse);
     if pair.node == pair.peer_node {
         refuse("pair.node et pair.peer_node sont identiques : chaque nœud a son nom.".into());
     }
     if pair.listen.port() == 0 {
         refuse("pair.listen : port nul.".into());
     }
-    if parse_host_port(&pair.peer_address).is_none() {
-        refuse(format!(
-            "pair.peer_address = « {} » : hôte:port attendu.",
-            pair.peer_address.escape_debug()
-        ));
-    }
-    let pins: Vec<_> = pair
-        .peer_fingerprints
-        .iter()
-        .map(|text| parse_fingerprint(text))
-        .collect();
-    if !(1..=2).contains(&pins.len()) || pins.contains(&None) {
-        refuse(
-            "pair.peer_fingerprints : une empreinte SHA-256 de 64 chiffres hexadécimaux, ou deux \
-             pendant un renouvellement."
-                .into(),
-        );
-    } else if pins.len() == 2 && pins[0] == pins[1] {
-        refuse("pair.peer_fingerprints : deux fois la même empreinte.".into());
-    }
-    for (field, value, min, max) in [
-        ("max_connections", u64::from(pair.max_connections), 2, 16),
-        ("connect_timeout_secs", pair.connect_timeout_secs, 1, 30),
-    ] {
-        if !(min..=max).contains(&value) {
-            refuse(format!(
-                "pair.{field} = {value} : attendu de {min} à {max}."
-            ));
-        }
-    }
-    let account = &pair.postgresql_account;
-    if account.is_empty() || account.contains(|c: char| c == ':' || c.is_control()) {
-        refuse("pair.postgresql_account : nom de compte système attendu.".into());
-    }
+    address_rule("pair.peer_address", &pair.peer_address, &mut refuse);
+    pins_rule(
+        "pair.peer_fingerprints",
+        &pair.peer_fingerprints,
+        &mut refuse,
+    );
+    relay_rules(
+        "pair",
+        (pair.max_connections, pair.connect_timeout_secs),
+        &pair.postgresql_account,
+        &pair.private_key,
+        &mut refuse,
+    );
     if pair.socket_dir == Path::new("/") {
         refuse("pair.socket_dir : un dossier réservé au relais est attendu.".into());
     }
-    if let KeySource::Credential(name) = &pair.private_key
-        && (name.is_empty() || name.starts_with('.') || name.contains(['/', '\\', '\0']))
-    {
-        refuse(format!(
-            "pair.private_key = {{ credential = « {} » }} : nom de credential systemd sans \
-             séparateur attendu.",
-            name.escape_debug()
-        ));
+    if let Some(witness) = &pair.witness {
+        node_rule("pair.witness.node", &witness.node, &mut refuse);
+        address_rule("pair.witness.address", &witness.address, &mut refuse);
+        pins_rule(
+            "pair.witness.fingerprints",
+            &witness.fingerprints,
+            &mut refuse,
+        );
+        if [&pair.node, &pair.peer_node].contains(&&witness.node)
+            || witness.address == pair.peer_address
+            || share_a_pin(&witness.fingerprints, &pair.peer_fingerprints)
+        {
+            refuse(
+                "pair.witness : le témoin est une troisième machine, avec son nom, son adresse et \
+                 son certificat."
+                    .into(),
+            );
+        }
     }
     match core {
         None => refuse(
-            "[pair] sans [core] : le relais accompagne un nœud core ; le témoin sur une machine \
-             à part n'existe pas encore."
+            "[pair] sans [core] : le relais accompagne un nœud core ; la machine témoin a sa \
+             propre section, [witness]."
                 .into(),
         ),
         Some(core) => beside_core(pair, core, &mut refuse),
@@ -239,6 +410,77 @@ pub(crate) fn consistency(pair: &PairConfig, core: Option<&CoreConfig>, out: &mu
     path_rule(out, "pair.state_dir", &pair.state_dir);
     if let KeySource::File(path) = &pair.private_key {
         path_rule(out, "pair.private_key", path);
+    }
+    if let Some(witness) = &pair.witness {
+        path_rule(out, "pair.witness.data_dir", &witness.data_dir);
+        path_rule(out, "pair.witness.programs", &witness.programs);
+    }
+}
+
+/// Consistency rules of `[witness]`; `other` names a section of another
+/// role in the same configuration, if any.
+pub(crate) fn witness_consistency(
+    witness: &WitnessConfig,
+    other: Option<&str>,
+    out: &mut Vec<Violation>,
+) {
+    let mut refuse = |text: String| out.push(Violation::new(Code::Pair, text));
+    if let Some(other) = other {
+        refuse(format!(
+            "[witness] avec [{other}] : le témoin est une machine à part, dans un troisième \
+             domaine de panne."
+        ));
+    }
+    node_rule("witness.node", &witness.node, &mut refuse);
+    if witness.listen.port() == 0 || witness.port == 0 {
+        refuse("witness.listen, witness.port : port nul.".into());
+    }
+    relay_rules(
+        "witness",
+        (witness.max_connections, witness.connect_timeout_secs),
+        &witness.postgresql_account,
+        &witness.private_key,
+        &mut refuse,
+    );
+    for node in &witness.nodes {
+        node_rule("witness.nodes.node", &node.node, &mut refuse);
+        address_rule("witness.nodes.address", &node.address, &mut refuse);
+        pins_rule(
+            "witness.nodes.fingerprints",
+            &node.fingerprints,
+            &mut refuse,
+        );
+    }
+    let distinct = match witness.nodes.as_slice() {
+        [a, b] => {
+            a.node != b.node
+                && a.address != b.address
+                && !share_a_pin(&a.fingerprints, &b.fingerprints)
+                && ![&a.node, &b.node].contains(&&witness.node)
+        }
+        _ => false,
+    };
+    if !distinct {
+        refuse(
+            "witness.nodes : les deux nœuds core, chacun avec son nom, son adresse et son \
+             certificat, autres que ceux du témoin."
+                .into(),
+        );
+    }
+    for (field, path) in [
+        ("witness.tls_root_ca", &witness.tls_root_ca),
+        ("witness.certificate", &witness.certificate),
+        (
+            "witness.postgresql_socket_dir",
+            &witness.postgresql_socket_dir,
+        ),
+        ("witness.data_dir", &witness.data_dir),
+        ("witness.programs", &witness.programs),
+    ] {
+        path_rule(out, field, path);
+    }
+    if let KeySource::File(path) = &witness.private_key {
+        path_rule(out, "witness.private_key", path);
     }
 }
 
@@ -293,16 +535,32 @@ fn beside_core(pair: &PairConfig, core: &CoreConfig, refuse: &mut impl FnMut(Str
     }
 }
 
-/// Production refusals of `[pair]`.
-pub(crate) fn weakenings(pair: &PairConfig, out: &mut Vec<Violation>) {
-    if let KeySource::File(path) = &pair.private_key {
+/// Production refusals of `[pair]` and `[witness]`: `field` is the one of
+/// the private key.
+pub(crate) fn weakenings(field: &str, key: &KeySource, out: &mut Vec<Violation>) {
+    if let KeySource::File(path) = key {
         out.push(Violation::new(
             Code::PairKeyInFile,
             format!(
-                "pair.private_key {} : clé lue en clair dans un fichier ; un credential systemd \
-                 chiffré (LoadCredentialEncrypted=) est exigé en production.",
+                "{field} {} : clé lue en clair dans un fichier ; un credential systemd chiffré \
+                 (LoadCredentialEncrypted=) est exigé en production.",
                 path.display()
             ),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_machine_has_the_same_address_on_the_three() {
+        for nodes in [["a", "b"], ["b", "a"]] {
+            let of = |machine| loopback(nodes, machine).octets()[3];
+            assert_eq!(of(Machine::Node("a")), 1);
+            assert_eq!(of(Machine::Node("b")), 2);
+            assert_eq!(of(Machine::Witness), 3);
+        }
     }
 }
