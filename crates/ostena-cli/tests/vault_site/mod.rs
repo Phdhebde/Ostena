@@ -438,6 +438,39 @@ pub(crate) fn verified_chain(site: &Site, role: &str, key: &str) -> String {
     String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned()
 }
 
+/// The cookies of `count` sessions of `user` on the portal, as its login
+/// leaves them.
+pub(crate) async fn portal_logins(
+    pool: &sqlx::PgPool,
+    user: ostena_tunnel::Uuid,
+    count: usize,
+) -> Vec<String> {
+    let now = ostena_grant::unix_now();
+    let mut cookies = Vec::new();
+    for _ in 0..count {
+        let (cookie, digest) = ostena_core::web::session::new_cookie().unwrap();
+        let session = ostena_core::login::new_session_id().unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        ostena_core::login::open_web_session(&mut tx, session, user, now, now + 3600)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO web_session (login_session_id, cookie_sha256, source,
+                                      authenticated_at, last_activity_at)
+             VALUES ($1::text::uuid, $2, '127.0.0.1', $3, $3)",
+        )
+        .bind(session.to_string())
+        .bind(digest.to_vec())
+        .bind(i64::try_from(now).unwrap())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        cookies.push(cookie.to_string());
+    }
+    cookies
+}
+
 /// Starts the agent and waits for the events `ready`.
 pub(crate) fn start_agent(site: &Site, ready: &[&str]) -> Process {
     // A new journal: the events awaited are those of this start.

@@ -79,6 +79,9 @@ ostena-core.workspace = true
 ostena-pair.workspace = true
 # The protocols of an access rule (ADR-0022), with the core.
 ostena-policy.workspace = true
+# The rotation of the passwords of a directory by the vault (ADR-0038,
+# section 12): a workspace crate, already linked by the core.
+ostena-ldap = { workspace = true, features = ["modify"] }
 # The vault (ADR-0038), a Linux role too: a workspace crate that adds
 # nothing outside the graph of the core.
 ostena-vault.workspace = true
@@ -97,6 +100,8 @@ ostena-tsgu = { workspace = true, optional = true }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The demonstration test creates its own database.
 ostena-core = { workspace = true, features = ["testing"] }
+# The directory whose passwords the vault rotates (`vault_rotation`).
+ostena-ldap = { workspace = true, features = ["testing"] }
 # So does the test of the vault.
 ostena-vault = { workspace = true, features = ["testing"] }
 # The test of the released secrets plays a compromised core in its database;
@@ -156,7 +161,15 @@ name = "vault_release"
 required-features = ["vnc"]
 
 [[test]]
+name = "vault_web"
+required-features = ["web"]
+
+[[test]]
 name = "vault_ssh"
+required-features = ["ssh"]
+
+[[test]]
+name = "vault_rotation"
 required-features = ["ssh"]
 
 [lints]

@@ -518,6 +518,29 @@ fn a_vnc_password_comes_from_the_vault_directly_then_through_the_core() {
     let (exit, text) = reconciled(&site, "honest");
     assert_eq!(exit, 0, "{text}");
     assert!(text.contains(&format!("Concordantes : {}", 2 * MEASURED + 2)));
+    // The core tells the vault, each minute, which sessions are over: their
+    // password may then be changed (ADR-0038, section 12). The first agent
+    // was killed: the end of its last session may be known to nobody.
+    let unknown: i64 = portal
+        .runtime
+        .block_on(
+            sqlx::query_scalar("SELECT count(*) FROM access_session WHERE closed_at IS NULL")
+                .fetch_one(&pool),
+        )
+        .unwrap();
+    assert!(unknown <= 1, "{unknown}");
+    let start = Instant::now();
+    loop {
+        let in_use = block_on(vault_db.number("SELECT count(*) FROM secret_use"));
+        if in_use == unknown {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(90),
+            "{in_use}, {unknown}"
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
 
     // Sealed: no session, and no fallback to the file.
     site.ok(&["vault", "seal"], "");

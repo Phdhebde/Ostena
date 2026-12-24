@@ -13,6 +13,7 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Args, Subcommand};
 use ostena_common::config::{self, LoggingConfig, Mode, VaultConfig, VaultDatabaseConfig};
@@ -21,6 +22,7 @@ use ostena_platform::private_file::{self, Reader};
 use ostena_vault::control::{self, Answer, Request};
 use ostena_vault::db::{self, Role};
 use ostena_vault::journal::export::{ExportStart, Item, JournalStatus, Writer};
+use ostena_vault::rotation::Targets;
 use ostena_vault::secrets::{Checked, Details, Summary};
 use ostena_vault::sheet::{Destination, Identity, Kind, Scope, Settings};
 use ostena_vault::vault::{Purpose, Status};
@@ -29,6 +31,8 @@ use serde::de::DeserializeOwned;
 
 use crate::core::{fail, init_admin_logging, runtime};
 use crate::vault_peer::PeerCommand;
+use crate::vault_rotation::RotationCommand;
+use crate::vault_targets::VaultTargets;
 
 /// Default configuration file: never the one of the core.
 const CONFIG: &str = "/etc/ostena/vault.toml";
@@ -109,6 +113,11 @@ pub(crate) enum VaultCommand {
     Secret {
         #[command(subcommand)]
         command: SecretCommand,
+    },
+    /// The rotation of the passwords: how, when, and where it stands.
+    Rotation {
+        #[command(subcommand)]
+        command: RotationCommand,
     },
     /// Print the authority of the SSH certificates, one line for the file
     /// that `TrustedUserCAKeys` names on the targets. The vault must be
@@ -198,28 +207,35 @@ pub(crate) enum SecretType {
     Password,
     /// SSH certificates.
     SshCertificate,
+    /// The account that resets the passwords of a directory: used by the
+    /// vault itself (`ostena vault rotation`), never released.
+    RotationAccount,
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum SecretCommand {
     /// Create a sheet and its first version; prints its identifier.
     Put {
-        /// Identifier of a resource of the core (repeatable).
-        #[arg(long = "resource", required = true, value_parser = id)]
+        /// Identifier of a resource of the core (repeatable); none for a
+        /// rotation account.
+        #[arg(long = "resource", value_parser = id)]
         resources: Vec<Id>,
-        /// What it is: a password (RDP, VNC), or an SSH account, for which
-        /// nothing is asked: the vault signs a certificate for each session.
+        /// What it is: a password (RDP, VNC, web), or an SSH account, for which
+        /// nothing is asked: the vault signs a certificate for each session;
+        /// or the account that resets the passwords of a directory, by its
+        /// distinguished name, with its domain controller as destination.
         #[arg(long = "type", value_enum, default_value_t = SecretType::Password)]
         kind: SecretType,
         /// The account whose password it is, or that the certificates name.
         #[arg(long)]
         account: String,
-        /// Identifier of a gateway group allowed to use it (repeatable).
-        #[arg(long = "group", required = true, value_parser = id)]
+        /// Identifier of a gateway group allowed to use it (repeatable);
+        /// none for a rotation account.
+        #[arg(long = "group", value_parser = id)]
         groups: Vec<Id>,
         /// Where it may be presented (repeatable): `host:port,` then
-        /// `certificate-sha256=…`, `pki-name=…` or, for SSH,
-        /// `ssh-host-key=SHA256:…`.
+        /// `certificate-sha256=…`, `pki-name=…`, `spki-sha256=…` for a web
+        /// application with a pinned key or, for SSH, `ssh-host-key=SHA256:…`.
         #[arg(long = "destination", required = true, value_parser = destination)]
         destinations: Vec<Destination>,
         /// Text for the administrators.
@@ -268,11 +284,11 @@ pub(crate) enum SecretCommand {
     Check(ConfigArg),
 }
 
-fn id(text: &str) -> Result<Id, String> {
+pub(crate) fn id(text: &str) -> Result<Id, String> {
     Id::parse(text).ok_or_else(|| "UUID attendu (minuscules, forme canonique)".into())
 }
 
-fn destination(text: &str) -> Result<Destination, String> {
+pub(crate) fn destination(text: &str) -> Result<Destination, String> {
     Destination::parse(text)
 }
 
@@ -309,6 +325,7 @@ pub(crate) fn main(command: VaultCommand) -> ExitCode {
         },
         VaultCommand::RotateKey(input) => share(&input, Purpose::RotateKey {}),
         VaultCommand::Secret { command } => secret(command),
+        VaultCommand::Rotation { command } => crate::vault_rotation::run(command),
         VaultCommand::SshCa(config) => ssh_ca(&config),
         VaultCommand::Peer { command } => crate::vault_peer::run(command),
         VaultCommand::Audit { command } => audit(command),
@@ -347,6 +364,13 @@ fn run(path: &Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let targets = match VaultTargets::load(mode, &vault) {
+        Ok(targets) => targets.map(|t| Arc::new(t) as Arc<dyn Targets>),
+        Err(e) => {
+            tracing::error!(event = "vault.config_refused", "{e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let rt = match runtime(2) {
         Ok(rt) => rt,
         Err(e) => return fail(&e),
@@ -354,7 +378,7 @@ fn run(path: &Path) -> ExitCode {
     let ready = || ostena_platform::service::notify("READY=1");
     let outcome = rt.block_on(async {
         let stop = crate::agent::wait_for_signals();
-        service::run(&vault, mode, ready, stop).await
+        service::run(&vault, mode, targets, ready, stop).await
     });
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
@@ -620,17 +644,21 @@ fn secret(command: SecretCommand) -> Result<(), String> {
                 kind: match kind {
                     SecretType::Password => Kind::Password,
                     SecretType::SshCertificate => Kind::SshCertificate,
+                    SecretType::RotationAccount => Kind::RotationAccount,
                 },
                 resources,
                 account,
                 groups,
                 destinations,
-                settings: Settings { label },
+                settings: Settings {
+                    label,
+                    rotation: None,
+                },
             };
             // Before the password is asked for.
             scope.check().map_err(|e| e.to_string())?;
             let value = match kind {
-                SecretType::Password => password(&input)?,
+                SecretType::Password | SecretType::RotationAccount => password(&input)?,
                 SecretType::SshCertificate => SecretBytes::from(Vec::new()),
             };
             let answer = send_with(&input.config, &Request::SecretCreate { scope }, &value)?;
@@ -798,6 +826,9 @@ fn list(config: &ConfigArg, as_json: bool) -> Result<(), String> {
             sheet.account,
             match sheet.kind {
                 Kind::Password => format!("version {}", sheet.current_version),
+                Kind::RotationAccount => {
+                    format!("compte de rotation, version {}", sheet.current_version)
+                }
                 Kind::SshCertificate => "certificats SSH".into(),
             },
             if sheet.disabled { "  désactivée" } else { "" },
@@ -821,6 +852,7 @@ fn show(details: &Details) -> Result<(), String> {
         details.id,
         match scope.kind {
             Kind::Password => "mot de passe",
+            Kind::RotationAccount => "compte de rotation d'un annuaire (jamais libéré)",
             Kind::SshCertificate => "certificats SSH (aucun secret gardé)",
         },
         if sheet.disabled {
@@ -836,6 +868,7 @@ fn show(details: &Details) -> Result<(), String> {
     for d in &scope.destinations {
         let proof = match &d.identity {
             Identity::CertificateSha256(v) => format!("certificate-sha256={v}"),
+            Identity::SpkiSha256(v) => format!("spki-sha256={v}"),
             Identity::PkiName(v) => format!("pki-name={v}"),
             Identity::SshHostKey(v) => format!("ssh-host-key={v}"),
         };
@@ -850,6 +883,11 @@ fn show(details: &Details) -> Result<(), String> {
             v.version,
             if u32::try_from(v.version) == Ok(sheet.current_version) {
                 " (en service)"
+            } else if sheet
+                .change
+                .is_some_and(|c| u32::try_from(v.version) == Ok(c.version))
+            {
+                " (rotation en cours)"
             } else {
                 ""
             },

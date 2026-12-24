@@ -25,8 +25,12 @@
 //! (ADR-0016): a journal the core does not take (stream refused or lost,
 //! more than [`JOURNAL_BUDGET`] bytes waiting) cuts the session. The
 //! last line names the end of the session.
+//!
+//! The **secret** of an account at the vault (ADR-0038) is asked against the
+//! grant when the session opens, for the origins the sheet names, and never
+//! looked for in `accounts_dir`: without the vault, no session.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -52,6 +56,8 @@ use ostena_webproxy::{
     WebEvent, WebSession, WebTls, WebTrust,
 };
 use tokio::sync::{mpsc, watch};
+
+use crate::agent_vault::{self, AgentVault};
 
 /// Buffer of one relayed connection, each direction.
 const PIPE: usize = 64 * 1024;
@@ -286,8 +292,33 @@ pub(crate) struct WebApps {
     anchors: Option<Arc<Vec<TrustAnchor>>>,
     /// Where the secrets of the accounts are read (`[agent.web]`).
     secrets: Option<Arc<Secrets>>,
+    /// The vault, for the accounts it serves.
+    vault: Option<Arc<AgentVault>>,
     open: Arc<Mutex<HashMap<Uuid, Open>>>,
+    /// The sessions about to be in `open`, or to be refused: the vault may
+    /// take a while, and the browser does not wait for it.
+    opening: Arc<watch::Sender<HashSet<Uuid>>>,
     holds: Arc<Mutex<LoginHolds>>,
+}
+
+/// A session being opened, until dropped.
+struct Opening(Uuid, Arc<watch::Sender<HashSet<Uuid>>>);
+
+impl Opening {
+    fn new(session: Uuid, all: &Arc<watch::Sender<HashSet<Uuid>>>) -> Self {
+        all.send_modify(|all| {
+            all.insert(session);
+        });
+        Self(session, Arc::clone(all))
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        self.1.send_modify(|all| {
+            all.remove(&self.0);
+        });
+    }
 }
 
 /// How long the login of an account is not played again after the
@@ -346,8 +377,8 @@ impl Secrets {
     }
 }
 
-/// The authentication of `params`, with the secret of its account when
-/// its kind plays one.
+/// The authentication of `params`, with the secret of its account, read on
+/// this agent, when its kind plays one.
 fn auth_of(params: &WebTargetParams, secrets: Option<&Secrets>) -> Result<AppAuth, String> {
     AppAuth::of(&params.auth, &params.account, || {
         let secrets = secrets.ok_or(
@@ -448,6 +479,7 @@ impl WebApps {
         agent: &AgentConfig,
         gateway: Arc<OnceLock<Gateway>>,
         sessions: SessionManager,
+        vault: Option<Arc<AgentVault>>,
     ) -> Result<Option<Self>, String> {
         let Some(web) = &agent.web else {
             return Ok(None);
@@ -467,7 +499,9 @@ impl WebApps {
             sessions,
             anchors,
             secrets: Secrets::of(web).map(Arc::new),
+            vault,
             open: Arc::default(),
+            opening: Arc::default(),
             holds: Arc::default(),
         }))
     }
@@ -478,7 +512,7 @@ impl WebApps {
 
     /// The parameters of the core and the description of the session for
     /// the engine.
-    fn prepare(&self, session: &Session) -> Result<(WebTargetParams, SessionSpec), Ended> {
+    async fn prepare(&self, session: &Session) -> Result<(WebTargetParams, SessionSpec), Ended> {
         let session_id = session.session_id;
         let Some(params) = session
             .web
@@ -488,7 +522,16 @@ impl WebApps {
             return Err(ended("paramètres web absents de la réponse du core"));
         };
         let claims = &session.grant.claims;
-        let spec = auth_of(&params, self.secrets.as_deref())
+        let auth = if session.vault && params.auth != (WebAuth::None {}) {
+            // Never a file of this agent instead.
+            let secret = agent_vault::web_secret(self.vault.as_deref(), session, &params)
+                .await
+                .map_err(|e| ended(e.logged(session_id).to_string()))?;
+            AppAuth::of(&params.auth, &params.account, || Ok(secret))
+        } else {
+            auth_of(&params, self.secrets.as_deref())
+        };
+        let spec = auth
             .and_then(|auth| {
                 spec_of(
                     session_id,
@@ -564,7 +607,8 @@ impl WebApps {
     /// Runs the web session `session` as long as its lifeline `channel`.
     pub(crate) async fn run(&self, session: Session, channel: Channel) -> Ended {
         let session_id = session.session_id;
-        let (params, spec) = match self.prepare(&session) {
+        let opening = Opening::new(session_id, &self.opening);
+        let (params, spec) = match self.prepare(&session).await {
             Ok(prepared) => prepared,
             Err(e) => return e,
         };
@@ -618,6 +662,7 @@ impl WebApps {
                 live,
             },
         );
+        drop(opening);
         // Registered first: the browser arrives while the form is played, and
         // its requests wait for the end of it in the engine.
         self.login(&engine, &params, session_id).await;
@@ -659,9 +704,23 @@ impl WebApps {
     }
 
     /// Serves the requests of one connection of the browser, relayed by the
-    /// core on `channel`, for the web session `session`; an unknown session
-    /// has its stream reset.
+    /// core on `channel`, for the web session `session`, once it is open; an
+    /// unknown session has its stream reset.
     pub(crate) fn attach(&self, session: Uuid, channel: Channel) {
+        if !self.opening.borrow().contains(&session) {
+            return self.serve(session, channel);
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            let mut opening = this.opening.subscribe();
+            // The sender lives as long as `this`: no error.
+            let _ = opening.wait_for(|all| !all.contains(&session)).await;
+            drop(opening);
+            this.serve(session, channel);
+        });
+    }
+
+    fn serve(&self, session: Uuid, channel: Channel) {
         let found = self.lock().get(&session).map(|o| {
             (
                 o.engine.clone(),
