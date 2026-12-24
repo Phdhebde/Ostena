@@ -203,16 +203,16 @@ impl CoreRetentionConfig {
     };
 
     /// The warning of accounts erased before the audit chain is retired
-    /// (`CFG-W002`): the chain keeps their names until then. Never a
-    /// refusal.
+    /// (`CFG-W002`): until then, its records say what was done, no longer by
+    /// whom. Never a refusal.
     pub fn accounts_warning(&self) -> Option<Violation> {
         (self.accounts_days < self.audit_days).then(|| {
             Violation::new(
                 Code::AccountsBeforeAudit,
                 format!(
-                    "core.retention.accounts_days = {} est plus court que audit_days = {} : un \
-                     compte effacé garde son nom dans la chaîne d'audit jusqu'au retrait de \
-                     l'époque qui le nomme (ADR-0033, ADR-0034).",
+                    "core.retention.accounts_days = {} est plus court que audit_days = {} : les \
+                     enregistrements d'audit d'un compte effacé restent, sans son nom, \
+                     jusqu'au retrait de leur époque (ADR-0033, ADR-0036).",
                     self.accounts_days, self.audit_days
                 ),
             )
@@ -678,11 +678,18 @@ pub struct CoreAuditConfig {
     /// (ADR-0012); none without this section.
     pub timestamping: Option<TimestampingConfig>,
     /// HMAC key (32 bytes) of the pseudonyms of the SIEM export: with it,
-    /// every `[[audit.outputs]]` receives names, addresses, accounts and
-    /// reasons as keyed pseudonyms, never in clear (plan M3, R8). The
-    /// chain itself is unchanged.
+    /// every `[[audit.outputs]]` receives a keyed pseudonym of the names,
+    /// addresses, accounts and reasons besides their references (plan M3,
+    /// R8). The chain itself is unchanged.
     #[serde(default)]
     pub siem_pseudonym_key: Option<KeySource>,
+    /// Whether every `[[audit.outputs]]` receives the names, addresses,
+    /// accounts and reasons in clear besides their references (ADR-0036).
+    /// By default it receives the references only: a collector keeps what
+    /// it was sent after the erasure of an account. Not with
+    /// `siem_pseudonym_key`.
+    #[serde(default)]
+    pub siem_names: bool,
 }
 
 /// Default interval between two time-stamps, seconds.
@@ -1031,6 +1038,13 @@ fn audit_bounds(audit: &CoreAuditConfig, out: &mut Vec<Violation>) {
         u64::from(EPOCH_DAYS.0),
         u64::from(EPOCH_DAYS.1),
     );
+    if audit.siem_names && audit.siem_pseudonym_key.is_some() {
+        out.push(Violation::new(
+            Code::CoreBounds,
+            "core.audit.siem_names = true avec siem_pseudonym_key : les collecteurs reçoivent \
+             les noms en clair ou leurs pseudonymes, pas les deux ; retirez l'un des réglages.",
+        ));
+    }
     if let Some(ts) = &audit.timestamping {
         if ts.target().is_none() {
             out.push(Violation::new(

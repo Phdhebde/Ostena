@@ -13,6 +13,8 @@
 //! - [`epoch`] — the epochs of a chain and the link of their exports;
 //! - [`timestamp`] — the RFC 3161 time-stamps of the heads, as records;
 //! - [`store`] — the checks shared by the databases that keep a chain;
+//! - [`names`] — what stays out of the records: the names of people, their
+//!   references in the chain and the directory given with an export.
 //! - [`siem`] — OCSF events in RFC 5424 messages, framed as RFC 5425 says.
 //!
 //! This crate has no I/O of its own besides [`std::io::Read`] and
@@ -28,6 +30,7 @@ pub mod event;
 pub mod export;
 pub mod head;
 mod ids;
+pub mod names;
 pub mod record;
 pub mod siem;
 pub mod store;

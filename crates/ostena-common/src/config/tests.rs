@@ -1366,6 +1366,19 @@ fn core_siem_pseudonym_key() {
         core.audit.siem_pseudonym_key,
         Some(KeySource::Credential("siem-pseudonym.key".into()))
     );
+    assert!(!core.audit.siem_names);
+    // The names in clear are a choice of the site, not both (ADR-0036).
+    let names = CORE.replace(
+        "audit = { signing_key = { credential = \"audit.key\" } }",
+        "audit = { signing_key = { credential = \"audit.key\" }, siem_names = true }",
+    );
+    assert_eq!(production_codes(&parse(&names)), Vec::new());
+    assert!(parse(&names).core.unwrap().audit.siem_names);
+    let both = names.replace(
+        "siem_names = true",
+        "siem_names = true, siem_pseudonym_key = { credential = \"k\" }",
+    );
+    assert_eq!(core_codes(&parse(&both)), vec![Code::CoreBounds]);
     // A private key like the others: its file is checked, tolerated in
     // clear as they are.
     assert!(

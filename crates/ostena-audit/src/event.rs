@@ -747,8 +747,15 @@ pub mod field {
     pub const PORT: &str = "port";
     /// SHA-256 of a user certificate.
     pub const CERTIFICATE_SHA256: &str = "certificate_sha256";
-    /// Address of a client, `ip:port`.
+    /// Address of a client, `ip:port`; by reference, without its port
+    /// (ADR-0036).
     pub const CLIENT_ADDR: &str = "client_addr";
+    /// Port of [`CLIENT_ADDR`], when the address is a reference.
+    pub const CLIENT_PORT: &str = "client_port";
+    /// Port of [`PEER_ADDR`], when the address is a reference.
+    pub const PEER_PORT: &str = "peer_port";
+    /// Names given with an export (ADR-0036).
+    pub const NAMES: &str = "names";
     /// Maximum session length, seconds.
     pub const MAX_SESSION_SECS: &str = "max_session_secs";
     /// Largest file transferred, MiB; absent without limit.
@@ -1192,6 +1199,9 @@ pub mod field {
         PORT,
         CERTIFICATE_SHA256,
         CLIENT_ADDR,
+        CLIENT_PORT,
+        PEER_PORT,
+        NAMES,
         MAX_SESSION_SECS,
         MAX_FILE_MIB,
         VALID_UNTIL,
@@ -1340,11 +1350,11 @@ pub mod field {
 /// An audit event before it gets its place in a chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
-    kind: EventKind,
+    pub(crate) kind: EventKind,
     outcome: Outcome,
-    actor_kind: ActorKind,
-    actor: String,
-    fields: Vec<Field>,
+    pub(crate) actor_kind: ActorKind,
+    pub(crate) actor: String,
+    pub(crate) fields: Vec<Field>,
 }
 
 impl Event {
@@ -1480,8 +1490,25 @@ impl ChainTip {
     /// # Errors
     ///
     /// [`AuditError::MalformedRecord`] if the event breaks a rule of the
-    /// format, or if the chain is full.
+    /// format, if it holds the name of a person, or another personal text,
+    /// in place of a reference ([`crate::names`]), or if the chain is full.
     pub fn append(&mut self, event: Event, time_ms: u64) -> Result<Appended, AuditError> {
+        if event.is_clear() {
+            return Err(AuditError::MalformedRecord(
+                "texte personnel en clair (ADR-0036)",
+            ));
+        }
+        self.append_clear(event, time_ms)
+    }
+
+    /// [`ChainTip::append`] as before ADR-0036, personal texts in clear: for
+    /// a schema that has no table of names (its migration reverted), and to
+    /// make old chains in tests.
+    ///
+    /// # Errors
+    ///
+    /// As [`ChainTip::append`], personal texts aside.
+    pub fn append_clear(&mut self, event: Event, time_ms: u64) -> Result<Appended, AuditError> {
         let seq = self
             .seq
             .checked_add(1)

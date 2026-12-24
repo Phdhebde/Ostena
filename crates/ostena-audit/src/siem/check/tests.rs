@@ -5,8 +5,11 @@ use super::*;
 use crate::event::{ChainTip, Event, EventKind};
 use crate::export::ExportWriter;
 use crate::head::UnsignedHead;
+use crate::names::Memory;
 use crate::record::{ActorKind, Outcome};
-use crate::siem::{Format, frame, head_message, head_message_as, message, message_as};
+use crate::siem::{
+    Format, frame, head_message, head_message_as, message, message_as, message_named,
+};
 
 /// A chain of `records` records, with a head after each record in
 /// `heads_after`.
@@ -25,6 +28,16 @@ impl Chain {
 
     /// The same chain id, names `<salt>-<seq>`.
     fn salted(records: u64, heads_after: &[u64], salt: &str) -> Self {
+        // In clear, as before ADR-0036: such chains stay provable.
+        Self::build(records, heads_after, salt, None)
+    }
+
+    fn build(
+        records: u64,
+        heads_after: &[u64],
+        salt: &str,
+        mut names: Option<&mut Memory>,
+    ) -> Self {
         let key = SigningKey::generate().unwrap().0;
         let chain_id = ChainId::from_bytes([0x5a; 16]);
         let mut tip = ChainTip::empty(chain_id);
@@ -41,7 +54,11 @@ impl Chain {
             )
             .text("name", format!("{salt}-{seq}"))
             .u64("version", seq);
-            bodies.push(tip.append(event, t).unwrap().body);
+            let appended = match names.as_mut() {
+                None => tip.append_clear(event, t),
+                Some(names) => tip.append(names.hide(event).unwrap(), t),
+            };
+            bodies.push(appended.unwrap().body);
             if heads_after.contains(&seq) {
                 t += 1;
                 let head = UnsignedHead::after(heads.last(), chain_id, tip.seq, tip.hash, t, 60)
@@ -483,5 +500,138 @@ proptest! {
         prop_assert_eq!(&missing, &expected);
         prop_assert_eq!(report.exit_code(), u8::from(!expected.is_empty()));
         prop_assert_eq!(report.pending, drop.iter().filter(|s| **s > 9).count() as u64);
+    }
+}
+
+// ------------------------------------------------- the names (ADR-0036)
+
+/// A chain with its names out of it, its directory, and the same directory
+/// without the names of the records at `erased`.
+fn named_chain(records: u64, erased: &[u64]) -> (Chain, Directory, Directory) {
+    let mut names = Memory::default();
+    let chain = Chain::build(records, &[records], "jdupont", Some(&mut names));
+    let mut file = Vec::new();
+    names.write(&mut file, chain.id).unwrap();
+    let file = String::from_utf8(file).unwrap();
+    let left: String = file
+        .lines()
+        .filter(|l| {
+            !erased
+                .iter()
+                .any(|seq| l.ends_with(&format!(" jdupont-{seq}")))
+        })
+        .flat_map(|l| [l, "\n"])
+        .collect();
+    (
+        chain,
+        Directory::read(file.as_bytes()).unwrap(),
+        Directory::read(left.as_bytes()).unwrap(),
+    )
+}
+
+/// What the core sends of `chain`, with the names of `directory`.
+fn sent(
+    chain: &Chain,
+    directory: &Directory,
+    format: Format,
+    names: Names<'_>,
+) -> Vec<(u64, Vec<u8>)> {
+    let text = |d: &Digest| directory.text(d);
+    let mut out: Vec<_> = (1..=chain.records.len() as u64)
+        .map(|seq| {
+            let r = chain.record(seq);
+            (
+                seq,
+                message_named(format, &r, "core", "0.4.0", names, &text),
+            )
+        })
+        .collect();
+    for head in &chain.heads {
+        out.push((HEAD, head_message_as(format, head, "core", "0.4.0")));
+    }
+    out
+}
+
+fn contains(messages: &[(u64, Vec<u8>)], text: &str) -> bool {
+    messages
+        .iter()
+        .any(|(_, m)| String::from_utf8_lossy(m).contains(text))
+}
+
+#[test]
+fn a_collector_reads_references_unless_told_otherwise() {
+    let (chain, directory, _) = named_chain(4, &[]);
+    let pseudonym = |t: &str| format!("ps-{}", t.len());
+    let old = Chain::new(3, &[3]);
+    for format in [Format::Ocsf, Format::Cef] {
+        let references = sent(&chain, &directory, format, Names::default());
+        assert!(!contains(&references, "dupont") && !contains(&references, "operator"));
+        let report = chain.check(chain.received(&references), &chain.export(1, 4));
+        assert_eq!((report.exit_code(), report.names_unproved), (0, 0));
+
+        let clear = sent(&chain, &directory, format, Names::Clear);
+        assert!(contains(&clear, "jdupont-2") && contains(&clear, "operator"));
+        let hidden = sent(&chain, &directory, format, Names::Pseudonyms(&pseudonym));
+        assert!(contains(&hidden, "ps-9") && !contains(&hidden, "dupont"));
+
+        // The records of before, whose names are in the chain itself.
+        let masked = sent(&old, &directory, format, Names::default());
+        assert!(!contains(&masked, "user-") && !contains(&masked, "operator"));
+        let report = old.check(old.received(&masked), &old.export(1, 3));
+        assert_eq!(report.exit_code(), 0, "{:?}", report.findings);
+    }
+}
+
+#[test]
+fn a_copy_with_names_is_proved_before_and_after_an_erasure() {
+    let (chain, directory, left) = named_chain(4, &[2]);
+    let pseudonym = |t: &str| format!("ps-{}", t.len());
+    let export = chain.export(1, 4);
+    for format in [Format::Ocsf, Format::Cef] {
+        for keyed in [false, true] {
+            let names = if keyed {
+                Names::Pseudonyms(&pseudonym)
+            } else {
+                Names::Clear
+            };
+            let key: Option<&dyn Fn(&str) -> String> = keyed.then_some(&pseudonym as _);
+            let messages = sent(&chain, &directory, format, names);
+            let check = |received| check(received, &export[..], Options::default(), key).unwrap();
+            // Nothing to compare the names with: the events are proved.
+            let report = check(chain.received(&messages));
+            assert_eq!((report.exit_code(), report.names_unproved), (0, 4));
+            // The names too.
+            let report = check(chain.received(&messages).with_names(directory.clone()));
+            assert_eq!((report.exit_code(), report.names_unproved), (0, 0));
+            // One was erased since: its event stays proved.
+            let report = check(chain.received(&messages).with_names(left.clone()));
+            assert_eq!((report.exit_code(), report.names_unproved), (0, 1));
+            assert_eq!(report.matched, 4);
+        }
+    }
+}
+
+#[test]
+fn a_name_changed_in_a_copy_is_found_with_the_directory() {
+    let (chain, directory, _) = named_chain(3, &[]);
+    for format in [Format::Ocsf, Format::Cef] {
+        let mut messages = sent(&chain, &directory, format, Names::Clear);
+        let text = String::from_utf8(messages[1].1.clone()).unwrap();
+        messages[1].1 = text.replace("jdupont-2", "jdurand-2").into_bytes();
+        let export = chain.export(1, 3);
+        let report = chain.check(chain.received(&messages), &export);
+        assert_eq!((report.exit_code(), report.names_unproved), (0, 3));
+        let report = chain.check(
+            chain.received(&messages).with_names(directory.clone()),
+            &export,
+        );
+        assert_eq!(codes(&report), ["AUD-E025"]);
+        // The event itself, altered, is found without any name.
+        messages[1].1 = text
+            .replacen("jdupont-2", "x", 1)
+            .replacen("ref:", "ref:0", 1)
+            .into_bytes();
+        let report = chain.check(chain.received(&messages), &export);
+        assert_eq!(codes(&report), ["AUD-E024", "AUD-E025"]);
     }
 }
