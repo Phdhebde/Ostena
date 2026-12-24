@@ -66,10 +66,22 @@ impl Link {
         link
     }
 
-    fn socket() -> TcpSocket {
-        let socket = TcpSocket::new_v4().unwrap();
-        socket.set_reuseaddr(true).unwrap();
-        socket
+    /// A socket bound to the port of this link. A process that another test
+    /// is starting holds a copy of the former listener until its `exec`.
+    async fn bound(&self) -> TcpSocket {
+        let start = Instant::now();
+        loop {
+            let socket = TcpSocket::new_v4().unwrap();
+            socket.set_reuseaddr(true).unwrap();
+            match socket.bind(self.address()) {
+                Ok(()) => return socket,
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                    assert!(start.elapsed() < WAIT, "{e}");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
     }
 
     fn address(&self) -> std::net::SocketAddr {
@@ -86,8 +98,7 @@ impl Link {
 
     async fn open(&mut self) {
         self.close().await;
-        let socket = Self::socket();
-        socket.bind(self.address()).unwrap();
+        let socket = self.bound().await;
         let listener = socket.listen(64).unwrap();
         let to = self.to;
         self.tasks.push(tokio::spawn(async move {
@@ -114,14 +125,14 @@ impl Link {
     /// whose queue is full does the same.
     async fn silence(&mut self) {
         self.close().await;
-        let socket = Self::socket();
-        socket.bind(self.address()).unwrap();
+        let socket = self.bound().await;
         let listener = socket.listen(0).unwrap();
-        let filler = TcpStream::connect(self.address()).await.unwrap();
-        self.silent = vec![
-            listener.into_std().unwrap().into(),
-            filler.into_std().unwrap().into(),
-        ];
+        self.silent = vec![listener.into_std().unwrap().into()];
+        // A probe of the relay may have filled the queue first: as good.
+        let filler = TcpStream::connect(self.address());
+        if let Ok(filler) = tokio::time::timeout(Duration::from_secs(1), filler).await {
+            self.silent.push(filler.unwrap().into_std().unwrap().into());
+        }
     }
 }
 
@@ -213,7 +224,7 @@ struct Duo {
 }
 
 /// The keys of both nodes: shared, but the ones of the server.
-fn install_keys(site: &Site) {
+pub(super) fn install_keys(site: &Site) {
     use ostena_common::secret::SecretBytes;
     let write = |node: &Node, name: &str, key: &SecretBytes| {
         let path = node.dir.join("credentials").join(format!("{name}.key"));
@@ -487,50 +498,54 @@ impl Duo {
         Ok((tunnel, ack.term.expect("the term of the core")))
     }
 
-    /// The whole chain of `node`, verified offline with the public key of
-    /// the heads alone, as an auditor does.
     fn verified(&self, node: &Node) -> Vec<Record> {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let start = Instant::now();
-        loop {
-            let export = self.site.dir.join(format!(
-                "audit-{}.ostaud",
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let path = export.to_str().unwrap();
-            ok(&ostena(
-                &[
-                    "core",
-                    "audit",
-                    "export",
-                    "--out",
-                    path,
-                    "--config",
-                    &node.config(),
-                ],
-                "",
-                &[],
-            ));
-            let key = self.site.dir.join("audit.pub");
-            let out = ostena(
-                &["audit", "verify", path, "--key", key.to_str().unwrap()],
-                "",
-                &[],
-            );
-            // The last records may wait for their head.
-            if out.status.success() {
-                assert!(text(&out).contains("chaîne intacte"), "{}", text(&out));
-                return ExportReader::new(std::fs::File::open(&export).unwrap())
-                    .unwrap()
-                    .filter_map(|frame| match frame.unwrap() {
-                        Frame::Record(body) => Some(Record::decode(&body).unwrap()),
-                        _ => None,
-                    })
-                    .collect();
-            }
-            assert!(start.elapsed() < WAIT, "{}", text(&out));
-            std::thread::sleep(Duration::from_millis(300));
+        verified(&self.site, node)
+    }
+}
+
+/// The whole chain of `node`, verified offline with the public key of the
+/// heads alone, as an auditor does.
+pub(super) fn verified(site: &Site, node: &Node) -> Vec<Record> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let start = Instant::now();
+    loop {
+        let export = site.dir.join(format!(
+            "audit-{}.ostaud",
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = export.to_str().unwrap();
+        ok(&ostena(
+            &[
+                "core",
+                "audit",
+                "export",
+                "--out",
+                path,
+                "--config",
+                &node.config(),
+            ],
+            "",
+            &[],
+        ));
+        let key = site.dir.join("audit.pub");
+        let out = ostena(
+            &["audit", "verify", path, "--key", key.to_str().unwrap()],
+            "",
+            &[],
+        );
+        // The last records may wait for their head.
+        if out.status.success() {
+            assert!(text(&out).contains("chaîne intacte"), "{}", text(&out));
+            return ExportReader::new(std::fs::File::open(&export).unwrap())
+                .unwrap()
+                .filter_map(|frame| match frame.unwrap() {
+                    Frame::Record(body) => Some(Record::decode(&body).unwrap()),
+                    _ => None,
+                })
+                .collect();
         }
+        assert!(start.elapsed() < WAIT, "{}", text(&out));
+        std::thread::sleep(Duration::from_millis(300));
     }
 }
 

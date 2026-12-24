@@ -7,7 +7,8 @@
 //! PostgreSQL 16 is not installed, unless `OSTENA_REQUIRE_PAIR` is set.
 //!
 //! The active and passive cores, their failover and its barriers are in
-//! `pair/active.rs`, on the helpers of this file.
+//! `pair/active.rs`, on the helpers of this file; the automatic failover, on
+//! three machines, is in `pair/witness.rs` (tests/pair/witness-lab.sh).
 
 #![cfg(target_os = "linux")]
 #![allow(
@@ -40,6 +41,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 #[path = "pair/active.rs"]
 mod active;
+#[path = "pair/witness.rs"]
+mod witness;
 
 const OSTENA: &str = env!("CARGO_BIN_EXE_ostena");
 const WAIT: Duration = Duration::from_secs(30);
@@ -90,12 +93,20 @@ fn account(matches: impl Fn(&str, u32) -> bool) -> Option<Account> {
     })
 }
 
+/// A port below those the system gives to outgoing connections (32768 and
+/// above): the many connections of the test never take it before its
+/// listener does. Never given twice.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let rank = std::process::id()
+            .wrapping_mul(97)
+            .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
+        let port = 20_000 + u16::try_from(rank % 12_000).unwrap();
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -199,6 +210,17 @@ struct Site {
 
 impl Drop for Site {
     fn drop(&mut self) {
+        // What the relays and PostgreSQL said, with the failure.
+        if std::thread::panicking() {
+            for node in [&self.a, &self.b] {
+                for log in ["relay.log", "postgresql.log"] {
+                    let text = std::fs::read_to_string(node.dir.join(log)).unwrap_or_default();
+                    let from = text.len().saturating_sub(4096);
+                    let from = text.ceil_char_boundary(from);
+                    eprintln!("--- {} {log}\n{}", node.name, &text[from..]);
+                }
+            }
+        }
         // The instances were stopped by their guards.
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -310,7 +332,7 @@ private_key = {{ file = "{key}" }}
 peer_fingerprints = ["{pin}"]
 socket_dir = "{run}"
 state_dir = "{state}"
-connect_timeout_secs = 1
+connect_timeout_secs = 3
 postgresql_account = "{account}"
 "#,
             tunnel = node.tunnel,
@@ -436,9 +458,10 @@ postgresql_account = "{account}"
             .stderr(log)
             .spawn()
             .unwrap();
-        let running = Running(child);
+        let mut running = Running(child);
         let port = node.port;
         wait_for("the relay", || {
+            assert!(running.0.try_wait().unwrap().is_none(), "the relay ended");
             std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
         });
         running
