@@ -921,7 +921,7 @@ impl CoreConfig {
 
 /// A PostgreSQL identifier we accept unquoted: lower case, digits and `_`,
 /// not starting with a digit, at most 63 bytes.
-fn is_identifier(s: &str) -> bool {
+pub(crate) fn is_identifier(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 63
         && !s.starts_with(|c: char| c.is_ascii_digit())

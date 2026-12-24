@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM unseal_set WHERE state = 'current'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "45684c6e7a5c7427a9df14ffda8274233bcfa20b767aeaddcd85e393fec5fa2a"
+}

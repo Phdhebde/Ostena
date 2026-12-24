@@ -40,6 +40,10 @@ pub const ENVELOPE_SUITE: u16 = 0x0001;
 /// Suite of the signatures and of their keys: ML-DSA-65 and ECDSA P-256
 /// with SHA-256.
 pub const SIGNATURE_SUITE: u16 = 0x0101;
+/// Suite of the objects at rest in the vault ([`crate::vault`]), which are
+/// symmetric only: HKDF-SHA-256, HMAC-SHA-256, AES-256-GCM. Listed here so
+/// that no number is used twice.
+pub const AT_REST_SUITE: u16 = 0x0201;
 
 /// What an encoding holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

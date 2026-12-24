@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE master_key SET state = 'retiring' WHERE state = 'active'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "d2de64d656549187e4420c8ca8ef5a8e9da2369ea88e924d867f794e2bf47c68"
+}

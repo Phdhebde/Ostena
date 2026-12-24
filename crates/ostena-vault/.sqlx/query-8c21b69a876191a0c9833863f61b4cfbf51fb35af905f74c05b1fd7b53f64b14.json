@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO master_key (kid, state) VALUES ($1, 'active')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8c21b69a876191a0c9833863f61b4cfbf51fb35af905f74c05b1fd7b53f64b14"
+}

@@ -19,6 +19,7 @@ pub mod notice;
 mod permissions;
 pub mod scope;
 mod validation;
+pub mod vault;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -48,6 +49,7 @@ pub use permissions::{DefaultPermissions, PermissionChecker};
 pub use validation::{
     Code, GRANT_SIGNATURE_ALGORITHM, KNOWN_SIGNATURE_ALGORITHMS, Violation, Violations,
 };
+pub use vault::{VAULT_APP_ROLE, VAULT_OWNER_ROLE, VaultConfig, VaultDatabaseConfig};
 
 /// The whole configuration file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -69,6 +71,8 @@ pub struct Config {
     pub agent: Option<AgentConfig>,
     /// The core (only on the core host).
     pub core: Option<CoreConfig>,
+    /// The vault (only on its own host).
+    pub vault: Option<VaultConfig>,
 }
 
 /// Run mode. Production refuses every weakening option.

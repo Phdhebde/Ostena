@@ -14,8 +14,9 @@
 //!   rest, in chunks, under wrapped keys of one recording each;
 //! - [`hybrid`] — hybrid post-quantum envelope (P-256, ML-KEM-768) and
 //!   signature (ECDSA P-256, ML-DSA-65) of the vault;
+//! - [`vault`] — the keys and secrets of the vault at rest (ADR-0038);
 //! - [`tls`] and [`pki`] — the tunnel TLS configurations and certificates;
-//! - [`sealed`] — sealing of the offline root key;
+//! - [`sealed`] — sealing of the offline root key, secret sharing;
 //! - [`rand`] — operating system randomness;
 //! - [`hkdf`] — HKDF-SHA-256;
 //! - [`hmac`] — HMAC-SHA-256 under a 256-bit key;
@@ -53,6 +54,7 @@ pub mod sha256;
 pub mod tls;
 pub mod totp;
 pub mod tsp;
+pub mod vault;
 pub mod websocket;
 
 /// Errors raised by this crate. Deliberately coarse: callers must not be able

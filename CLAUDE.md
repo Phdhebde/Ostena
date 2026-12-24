@@ -100,6 +100,8 @@ cargo xtask <tâche>        # build reproductible, SBOM, etc.
 # Requêtes du core : après une migration ou une requête modifiée, régénérer le
 # cache hors ligne contre une base de développement migrée.
 (cd crates/ostena-core && DATABASE_URL=postgres://… cargo sqlx prepare -- --all-targets)
+# De même pour le coffre (le rôle ostena_vault_app doit exister) :
+(cd crates/ostena-vault && DATABASE_URL=postgres://… cargo sqlx prepare -- --all-targets)
 # Tests qui demandent PostgreSQL (sautés sinon) : OSTENA_TEST_DB_SOCKET ou
 # OSTENA_TEST_DB_TCP, avec OSTENA_TEST_DB_USER (voir ostena_core::testing).
 # Ce rôle doit avoir CREATEDB et CREATEROLE (il crée les rôles du core,
