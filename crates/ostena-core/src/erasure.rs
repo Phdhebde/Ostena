@@ -24,7 +24,8 @@
 //! (`source_gone_at`), written by the synchronisation. A source that is not
 //! a configured directory (an identity provider, a source removed) says
 //! nothing between two logins: its silence for `accounts_days` is the
-//! proof.
+//! proof. An identity provider that announces the person through SCIM does
+//! say it (ADR-0040, section 9): as long as it presents them, no erasure.
 //!
 //! The database enforces the essential on its side (migration 31): the
 //! service role can empty only a disabled account that is not held, and
@@ -162,7 +163,8 @@ pub(crate) async fn due_accounts(
              AND u.disabled_at < to_timestamp($1::bigint)
              AND (u.source = 'local'
                   OR u.source_gone_at <= $2
-                  OR (u.source <> ALL($3::text[]) AND COALESCE(u.synced_at, 0) < $1))
+                  OR (u.source <> ALL($3::text[]) AND COALESCE(u.synced_at, 0) < $1
+                      AND NOT scim_presents(u.id)))
              AND NOT account_held(u.id)
            ORDER BY u.disabled_at, u.id
            LIMIT $4
@@ -208,6 +210,8 @@ async fn strip(tx: &mut Tx<'_>, ids: &[String]) -> Result<(), CoreError> {
         "DELETE FROM webauthn_credential WHERE user_id = ANY($1::text[]::uuid[])",
         "DELETE FROM user_credential WHERE user_id = ANY($1::text[]::uuid[])",
         "DELETE FROM user_role WHERE user_id = ANY($1::text[]::uuid[])",
+        // The name at the identity provider (ADR-0040, section 9).
+        "DELETE FROM scim_user WHERE user_id = ANY($1::text[]::uuid[])",
         "DELETE FROM user_group_member WHERE user_id = ANY($1::text[]::uuid[])",
         "DELETE FROM device_authorization WHERE user_id = ANY($1::text[]::uuid[])",
         // The flows and the portal sessions hold the subject at the provider
@@ -330,7 +334,7 @@ pub async fn erase_user(
     let actor = audit::admin_actor(&mut tx).await?;
     let user = sqlx::query!(
         r#"SELECT id::text AS "id!", state, source, source_gone_at, synced_at,
-                  account_held(id) AS "held!"
+                  account_held(id) AS "held!", scim_presents(id) AS "presented!"
            FROM app_user WHERE name = $1 AND erased_at IS NULL FOR UPDATE"#,
         name,
     )
@@ -356,7 +360,7 @@ pub async fn erase_user(
                 "sa source ne le présente plus depuis moins de trois jours ; un incident \
                  d'annuaire aurait le même effet : recommencez passé ce délai",
             );
-        } else if synchronised {
+        } else if synchronised || user.presented {
             return refused(
                 "sa source le présente encore comme actif et le recréerait ; désactivez-le ou \
                  retirez-le de l'annuaire, puis attendez la synchronisation suivante",

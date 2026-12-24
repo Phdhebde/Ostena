@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE scim_user SET departed_at = COALESCE(departed_at, $2), deleted_at = $2\n             WHERE user_id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "965a8bb7370fee158db16f05299a9452949b5529aff295dcff0cc168d0bee490"
+}

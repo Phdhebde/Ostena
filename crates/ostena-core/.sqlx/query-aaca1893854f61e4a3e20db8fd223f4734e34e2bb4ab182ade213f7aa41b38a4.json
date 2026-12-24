@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM scim_user s USING app_user u\n             WHERE u.id = s.user_id AND u.source = $1 AND s.departed_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aaca1893854f61e4a3e20db8fd223f4734e34e2bb4ab182ade213f7aa41b38a4"
+}

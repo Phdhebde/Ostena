@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_group (id, name) VALUES ($1::text::uuid, $2)\n               ON CONFLICT (name) DO NOTHING RETURNING true AS \"created!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "created!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1f4ae08a6da5365f951b1984cd9e79bb7b74485d02f3568a41754ddb2668f2b1"
+}

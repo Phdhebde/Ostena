@@ -82,6 +82,10 @@ struct Person {
     synced_at: Option<i64>,
     created_at: i64,
     disabled_at: Option<i64>,
+    /// What their provider said through SCIM (ADR-0040, section 9).
+    scim_user_name: Option<String>,
+    scim_departed_at: Option<i64>,
+    scim_deleted_at: Option<i64>,
 }
 
 #[derive(Serialize, Default)]
@@ -458,8 +462,10 @@ async fn person(conn: &mut PgConnection, name: &str) -> Result<Option<Person>, C
         r#"SELECT id::text AS "id!", name, display_name, state, source, external_id,
                   directory_dn, directory_disabled, synced_at,
                   extract(epoch FROM created_at)::bigint AS "created_at!",
-                  extract(epoch FROM disabled_at)::bigint AS disabled_at
-           FROM app_user WHERE name = $1 AND erased_at IS NULL"#,
+                  extract(epoch FROM disabled_at)::bigint AS disabled_at,
+                  s.user_name AS "scim_user_name?", s.departed_at, s.deleted_at
+           FROM app_user LEFT JOIN scim_user s ON s.user_id = id
+           WHERE name = $1 AND erased_at IS NULL"#,
         name,
     )
     .fetch_optional(&mut *conn)
@@ -479,6 +485,9 @@ async fn person(conn: &mut PgConnection, name: &str) -> Result<Option<Person>, C
         synced_at: p.synced_at,
         created_at: p.created_at,
         disabled_at: p.disabled_at,
+        scim_user_name: p.scim_user_name,
+        scim_departed_at: p.departed_at,
+        scim_deleted_at: p.deleted_at,
     }))
 }
 

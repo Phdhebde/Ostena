@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT departed_at IS NOT NULL AS \"departed!\" FROM scim_user\n           WHERE user_id = $1::text::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "departed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e92e89bdfcb1cf2adda183b898c1db4917919fdaf3ea89f5db666e2d8b88b5b6"
+}

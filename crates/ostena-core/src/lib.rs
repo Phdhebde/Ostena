@@ -1,7 +1,7 @@
 //! The core (ADR-0011): agent registry and enrolment tokens in PostgreSQL,
 //! tunnel and enrolment listeners, audit chain (ADR-0012), minimal
 //! inventory and native SSH authorisation (ADR-0014), HTTPS login API
-//! (ADR-0015), identity sources (ADR-0021).
+//! (ADR-0015), identity sources (ADR-0021), inbound SCIM (ADR-0040).
 
 #![forbid(unsafe_code)]
 
@@ -33,6 +33,7 @@ pub mod rdp_file;
 pub mod retention;
 pub mod roles;
 pub mod schema;
+pub mod scim;
 pub mod server;
 pub mod ssh_ca;
 pub mod store;

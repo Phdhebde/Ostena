@@ -76,6 +76,22 @@ const EXPECTED: &[(&str, &[&str])] = &[
     // The hosts of a farm (ADR-0042); their name never changes.
     ("rdp_farm_member", &["DELETE", "INSERT", "SELECT"]),
     ("rdp_farm_member.certificate_sha256", &["UPDATE"]),
+    // SCIM (ADR-0040, section 9): no right to rename a client, to move it to
+    // another source, nor to change a digest.
+    ("scim_client", &["INSERT", "SELECT"]),
+    ("scim_client.extra_departures", &["UPDATE"]),
+    ("scim_client.extra_until", &["UPDATE"]),
+    ("scim_client.revoked_at", &["UPDATE"]),
+    ("scim_client.revoked_by", &["UPDATE"]),
+    ("scim_token", &["DELETE", "INSERT", "SELECT"]),
+    ("scim_token.expires_at", &["UPDATE"]),
+    ("scim_user", &["DELETE", "INSERT", "SELECT"]),
+    ("scim_user.user_name", &["UPDATE"]),
+    ("scim_user.departed_at", &["UPDATE"]),
+    ("scim_user.deleted_at", &["UPDATE"]),
+    ("scim_group", &["DELETE", "INSERT", "SELECT"]),
+    ("scim_group.display_name", &["UPDATE"]),
+    ("scim_group.external_id", &["UPDATE"]),
     ("resource", &["INSERT", "SELECT"]),
     ("resource.disabled_at", &["UPDATE"]),
     ("resource.rdp_load_balance_info", &["UPDATE"]),
