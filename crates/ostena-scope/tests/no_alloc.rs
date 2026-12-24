@@ -2,6 +2,8 @@
 //! Alone in its process, without the test harness, whose own thread would
 //! allocate at times: dhat counts every allocation of the process.
 
+#![allow(clippy::expect_used, reason = "test setup")]
+
 use std::hint::black_box;
 use std::net::SocketAddr;
 
