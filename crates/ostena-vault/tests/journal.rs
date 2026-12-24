@@ -2,6 +2,7 @@
 //! happens when it cannot be recorded, and what an altered chain does to
 //! the vault and to the auditor.
 
+#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, reason = "test helpers")]
 
 mod common;
@@ -107,6 +108,7 @@ fn who_and_how(records: &[Record]) {
                 | "vault.started"
                 | "vault.stopped"
                 | "vault.master_destroyed"
+                | "vault.authority_created"
         );
         let kind = if own {
             ActorKind::Core
@@ -203,6 +205,7 @@ fn each_act_is_recorded_and_the_export_verifies() {
             share,
             "vault.unsealed",
             "audit.signing_started",
+            "vault.authority_created",
             "vault.sheet_created",
             "vault.version_added",
             "vault.checked",
