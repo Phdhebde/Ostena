@@ -14,6 +14,7 @@ pub mod cache;
 pub mod credential;
 pub mod db;
 pub mod deadlines;
+pub mod emergency;
 pub mod epochs;
 pub mod erasure;
 mod error;
@@ -41,6 +42,7 @@ pub mod ssh_ca;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod ticket_webhook;
 pub mod timestamping;
 pub mod transcripts;
 pub mod user_export;

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE emergency_access SET reason = $2, ticket = NULL\n         WHERE user_id = ANY($1::text[]::uuid[]) AND (reason <> $2 OR ticket IS NOT NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "69dc5fe69667fa395aa202b00634b086c9dacc56cd3c61724da8218c8c956aa3"
+}

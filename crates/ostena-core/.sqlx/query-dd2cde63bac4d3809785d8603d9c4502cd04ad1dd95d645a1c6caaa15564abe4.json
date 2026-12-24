@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE emergency_access SET next_notice_at = $2, notices = notices + 1\n             WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dd2cde63bac4d3809785d8603d9c4502cd04ad1dd95d645a1c6caaa15564abe4"
+}

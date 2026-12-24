@@ -43,6 +43,7 @@ use crate::functions::Functions;
 use crate::inventory::{Requirement, requirement_of};
 use crate::policy::{self, Policies, id128};
 use crate::store::{i64_of, notify_audit, uuid};
+use crate::ticket_webhook::{Purpose, TicketAnswer, TicketQuestion, TicketWebhook};
 use crate::transcripts::Transcripts;
 
 /// Most pending requests of one user.
@@ -92,11 +93,16 @@ pub enum ApprovalCode {
     /// The access requires a ticket number, but the core has no format to
     /// check it against.
     NoTicketFormat,
+    /// The ticket system does not know this ticket for this access.
+    TicketRefused,
+    /// The ticket system did not answer: without it, nothing is created nor
+    /// approved.
+    TicketUnavailable,
 }
 
 impl ApprovalCode {
     /// Every code.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::UnknownRequest,
         Self::UnknownAccount,
         Self::Forbidden,
@@ -113,6 +119,8 @@ impl ApprovalCode {
         Self::BadTicket,
         Self::AlreadyApproved,
         Self::NoTicketFormat,
+        Self::TicketRefused,
+        Self::TicketUnavailable,
     ];
 
     /// The code, e.g. `APR-E001`.
@@ -134,6 +142,8 @@ impl ApprovalCode {
             Self::BadTicket => "APR-E014",
             Self::AlreadyApproved => "APR-E015",
             Self::NoTicketFormat => "APR-E016",
+            Self::TicketRefused => "APR-E017",
+            Self::TicketUnavailable => "APR-E018",
         }
     }
 
@@ -145,12 +155,15 @@ impl ApprovalCode {
             Self::AlreadyAllowed
             | Self::NotPending
             | Self::AlreadyPending
-            | Self::AlreadyApproved => StatusCode::CONFLICT,
+            | Self::AlreadyApproved
+            | Self::TicketRefused => StatusCode::CONFLICT,
             Self::BadRange | Self::ReasonRequired | Self::TicketRequired | Self::BadTicket => {
                 StatusCode::BAD_REQUEST
             }
             Self::TooMany => StatusCode::TOO_MANY_REQUESTS,
-            Self::Unavailable | Self::NoTicketFormat => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Unavailable | Self::NoTicketFormat | Self::TicketUnavailable => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
         }
     }
 
@@ -179,6 +192,12 @@ impl ApprovalCode {
             Self::NoTicketFormat => {
                 "cet accès exige un numéro de ticket, mais aucun format n'est configuré"
             }
+            Self::TicketRefused => {
+                "le système de tickets ne reconnaît pas ce ticket pour cet accès"
+            }
+            Self::TicketUnavailable => {
+                "le système de tickets ne répond pas : la demande n'est pas prise en compte"
+            }
         }
     }
 }
@@ -200,11 +219,59 @@ impl From<sqlx::Error> for ApprovalError {
     }
 }
 
+/// `event` with the length and the keyed hash of `reason`, about the
+/// request or the emergency access `id`.
+pub(crate) fn tag_reason(
+    tagger: Option<&Transcripts>,
+    event: Event,
+    id: Uuid,
+    reason: &str,
+) -> Event {
+    let event = event.u64(field::LENGTH, reason.chars().count() as u64);
+    match tagger {
+        Some(t) => event
+            .bytes(field::REASON_HMAC, t.reason_tag(id, reason))
+            .text(field::KID, t.key_id()),
+        None => event,
+    }
+}
+
+/// `event` with the length and the keyed hash of `ticket`, if any. The key
+/// is named with the reason, always given with a ticket.
+pub(crate) fn tag_ticket(
+    tagger: Option<&Transcripts>,
+    event: Event,
+    id: Uuid,
+    ticket: Option<&str>,
+) -> Event {
+    let Some(ticket) = ticket else { return event };
+    let event = event.u64(field::TICKET_LENGTH, ticket.len() as u64);
+    match tagger {
+        Some(t) => event.bytes(field::TICKET_HMAC, t.ticket_tag(id, ticket)),
+        None => event,
+    }
+}
+
+/// Decides `request` with a policy no older than the database; `None`
+/// without one.
+pub(crate) async fn decide_fresh(
+    policies: &Policies,
+    pool: &PgPool,
+    tx: &mut Tx<'_>,
+    request: &Request,
+) -> Result<Option<Decision>, CoreError> {
+    let stored = policy::stored_version(tx).await?;
+    if policies.version() != Some(stored) && policies.reload(pool, request.now).await.is_err() {
+        return Ok(None);
+    }
+    Ok(Some(policies.decide(request)))
+}
+
 fn refused<T>(code: ApprovalCode) -> Result<T, ApprovalError> {
     Err(ApprovalError::Refused(code))
 }
 
-const fn protocol_of(p: WireProtocol) -> Protocol {
+pub(crate) const fn protocol_of(p: WireProtocol) -> Protocol {
     match p {
         WireProtocol::Ssh => Protocol::Ssh,
         WireProtocol::Rdp => Protocol::Rdp,
@@ -213,7 +280,7 @@ const fn protocol_of(p: WireProtocol) -> Protocol {
     }
 }
 
-fn user_event(kind: EventKind, outcome: Outcome, user: Uuid) -> Event {
+pub(crate) fn user_event(kind: EventKind, outcome: Outcome, user: Uuid) -> Event {
     Event::new(kind, outcome, ActorKind::User, user.to_string()).text(field::CHANNEL, "web")
 }
 
@@ -405,6 +472,8 @@ pub struct Approvals {
     ttl_secs: u64,
     /// `core.approval.ticket_formats`.
     tickets: Vec<TicketFormat>,
+    /// The ticket system asked about them, if any (ADR-0039, section 12).
+    webhook: Option<Arc<TicketWebhook>>,
 }
 
 impl std::fmt::Debug for Approvals {
@@ -458,7 +527,16 @@ impl Approvals {
             tagger,
             ttl_secs,
             tickets: Vec::new(),
+            webhook: None,
         }
+    }
+
+    /// With the ticket system that says whether a ticket is valid, at the
+    /// request and at each approval. Closed: without its answer, neither.
+    #[must_use]
+    pub fn with_ticket_webhook(mut self, webhook: Option<Arc<TicketWebhook>>) -> Self {
+        self.webhook = webhook;
+        self
     }
 
     /// With the formats of the ticket numbers (ADR-0039): without them, no
@@ -483,37 +561,167 @@ impl Approvals {
         })
     }
 
-    /// `event` with the length and the keyed hash of `ticket`, if any. The
-    /// key is named with the reason, always given with a ticket.
+    /// [`tag_ticket`].
     fn with_ticket(&self, event: Event, request: Uuid, ticket: Option<&str>) -> Event {
-        let Some(ticket) = ticket else { return event };
-        let event = event.u64(field::TICKET_LENGTH, ticket.len() as u64);
-        match &self.tagger {
-            Some(t) => event.bytes(field::TICKET_HMAC, t.ticket_tag(request, ticket)),
-            None => event,
-        }
+        tag_ticket(self.tagger.as_deref(), event, request, ticket)
     }
 
-    /// `event` with the length and the keyed hash of `reason`.
+    /// [`tag_reason`].
     fn with_reason(&self, event: Event, request: Uuid, reason: &str) -> Event {
-        let event = event.u64(field::LENGTH, reason.chars().count() as u64);
-        match &self.tagger {
-            Some(t) => event
-                .bytes(field::REASON_HMAC, t.reason_tag(request, reason))
-                .text(field::KID, t.key_id()),
-            None => event,
-        }
+        tag_reason(self.tagger.as_deref(), event, request, reason)
     }
 
     /// Decides `request` with a policy no older than the database.
     async fn decide(&self, tx: &mut Tx<'_>, request: &Request) -> Result<Decision, ApprovalError> {
-        let stored = policy::stored_version(tx).await?;
-        if self.policies.version() != Some(stored)
-            && self.policies.reload(&self.pool, request.now).await.is_err()
-        {
-            return refused(ApprovalCode::Unavailable);
+        match decide_fresh(&self.policies, &self.pool, tx, request).await? {
+            Some(decision) => Ok(decision),
+            None => refused(ApprovalCode::Unavailable),
         }
-        Ok(self.policies.decide(request))
+    }
+
+    /// Why `r` is needed, once `requester` may make it: the account, what
+    /// it requires, and the basis.
+    async fn admissible(
+        &self,
+        tx: &mut Tx<'_>,
+        requester: Uuid,
+        r: &NewAccessRequest,
+        functions: Functions,
+        now: u64,
+    ) -> Result<(Uuid, Requirement, RequestBasis), ApprovalError> {
+        let protocol = protocol_of(r.protocol);
+        let account = admit(tx, requester, r, protocol, now).await?;
+        let requirement = requirement_of(tx, account).await?;
+        if let Some(code) = self.check_ticket(requirement, r.ticket.as_deref()) {
+            return refused(code);
+        }
+        let decision = self
+            .decide(
+                tx,
+                &Request {
+                    user: UserId(id128(requester)),
+                    account: AccountId(id128(account)),
+                    protocol,
+                    wanted: policy::functions(functions),
+                    wanted_file_mib: 0,
+                    now: r.starts_at.map_or(now, |s| s.max(now)),
+                },
+            )
+            .await?;
+        let basis = match decision {
+            Decision::Allow(a) if a.missing.is_empty() => {
+                return refused(ApprovalCode::AlreadyAllowed);
+            }
+            // Functions beyond the rule: out of any right for them.
+            Decision::Allow(_) => RequestBasis::NoRule,
+            Decision::Deny(d) => match d.code {
+                Code::OutsideWindow => RequestBasis::OutsideWindow,
+                Code::NoRule => RequestBasis::NoRule,
+                Code::DeniedByRule => return refused(ApprovalCode::Forbidden),
+                _ => return refused(ApprovalCode::Unavailable),
+            },
+        };
+        Ok((account, requirement, basis))
+    }
+
+    /// Asks the ticket system, if any, about the ticket of a request that
+    /// would be admitted. No transaction is held while it answers: what was
+    /// checked is checked again afterwards.
+    async fn ask_at_creation(
+        &self,
+        requester: Uuid,
+        r: &NewAccessRequest,
+        functions: Functions,
+        now: u64,
+    ) -> Result<(), ApprovalError> {
+        let (Some(webhook), Some(ticket)) = (&self.webhook, r.ticket.as_deref()) else {
+            return Ok(());
+        };
+        let mut tx = self.pool.begin().await?;
+        self.admissible(&mut tx, requester, r, functions, now)
+            .await?;
+        let name = sqlx::query_scalar!(
+            "SELECT name FROM app_user WHERE id = $1::text::uuid",
+            requester.to_string(),
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        let question = TicketQuestion {
+            ticket,
+            purpose: Purpose::Request,
+            resource: &r.resource,
+            account: &r.account,
+            protocol: protocol_of(r.protocol).name(),
+            requester: &name,
+        };
+        self.ask(webhook, &question, requester, None, now).await
+    }
+
+    /// Asks the ticket system, if any, about the ticket of the request `id`
+    /// that `approver` could approve: a ticket closed since the request
+    /// opens nothing.
+    async fn ask_at_approval(
+        &self,
+        approver: Uuid,
+        id: Uuid,
+        now: u64,
+    ) -> Result<(), ApprovalError> {
+        let Some(webhook) = &self.webhook else {
+            return Ok(());
+        };
+        let mut tx = self.pool.begin().await?;
+        let p = self.lock_pending(&mut tx, approver, id, now).await?;
+        counted_approvers(&mut tx, approver, id).await?;
+        let Some(ticket) = p.ticket.as_deref() else {
+            return Ok(());
+        };
+        let names = sqlx::query!(
+            "SELECT u.name AS requester, r.name AS resource, a.name AS account
+             FROM app_user u, target_account a JOIN resource r ON r.id = a.resource_id
+             WHERE u.id = $1::text::uuid AND a.id = $2::text::uuid",
+            p.requester.to_string(),
+            p.account.to_string(),
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        let question = TicketQuestion {
+            ticket,
+            purpose: Purpose::Approval,
+            resource: &names.resource,
+            account: &names.account,
+            protocol: p.protocol.name(),
+            requester: &names.requester,
+        };
+        self.ask(webhook, &question, approver, Some(id), now).await
+    }
+
+    /// The answer of the ticket system: anything but « valid » refuses, and
+    /// is recorded (best effort).
+    async fn ask(
+        &self,
+        webhook: &TicketWebhook,
+        question: &TicketQuestion<'_>,
+        by: Uuid,
+        request: Option<Uuid>,
+        now: u64,
+    ) -> Result<(), ApprovalError> {
+        let code = match webhook.check(question, now, None).await {
+            TicketAnswer::Valid => return Ok(()),
+            TicketAnswer::Refused => ApprovalCode::TicketRefused,
+            TicketAnswer::Unavailable => ApprovalCode::TicketUnavailable,
+        };
+        let mut event = user_event(EventKind::TicketRefused, Outcome::Refused, by)
+            .text(field::RESOURCE, question.resource)
+            .text(field::ACCOUNT, question.account)
+            .text(field::PROTOCOL, question.protocol)
+            .text(field::CODE, code.as_str());
+        if let Some(id) = request {
+            event = event.uuid(field::ACCESS_REQUEST, id.to_bytes());
+        }
+        self.recorder.emit(event);
+        refused(code)
     }
 
     /// Creates the request `r` of `requester` at `now`; returns its
@@ -522,7 +730,7 @@ impl Approvals {
     /// # Errors
     ///
     /// [`ApprovalError::Refused`] (`APR-E002`, `-E003`, `-E004`, `-E005`,
-    /// `-E008`, `-E009`, `-E012`, `-E013`, `-E014`, `-E016`),
+    /// `-E008`, `-E009`, `-E012`, `-E013`, `-E014`, `-E016` to `-E018`),
     /// [`ApprovalError::Core`].
     pub async fn create(
         &self,
@@ -542,39 +750,11 @@ impl Approvals {
         }
         let functions = Functions::parse(&r.functions)?;
         let protocol = protocol_of(r.protocol);
+        self.ask_at_creation(requester, r, functions, now).await?;
         let mut tx = self.pool.begin().await?;
-        let account = admit(&mut tx, requester, r, protocol, now).await?;
-        let requirement = requirement_of(&mut tx, account).await?;
-        if let Some(code) = self.check_ticket(requirement, ticket) {
-            return refused(code);
-        }
-        let at = r.starts_at.map_or(now, |s| s.max(now));
-        let decision = self
-            .decide(
-                &mut tx,
-                &Request {
-                    user: UserId(id128(requester)),
-                    account: AccountId(id128(account)),
-                    protocol,
-                    wanted: policy::functions(functions),
-                    wanted_file_mib: 0,
-                    now: at,
-                },
-            )
+        let (account, requirement, basis) = self
+            .admissible(&mut tx, requester, r, functions, now)
             .await?;
-        let basis = match decision {
-            Decision::Allow(a) if a.missing.is_empty() => {
-                return refused(ApprovalCode::AlreadyAllowed);
-            }
-            // Functions beyond the rule: out of any right for them.
-            Decision::Allow(_) => RequestBasis::NoRule,
-            Decision::Deny(d) => match d.code {
-                Code::OutsideWindow => RequestBasis::OutsideWindow,
-                Code::NoRule => RequestBasis::NoRule,
-                Code::DeniedByRule => return refused(ApprovalCode::Forbidden),
-                _ => return refused(ApprovalCode::Unavailable),
-            },
-        };
         let duration = u64::from(r.duration_secs);
         let mut expires_at = now.saturating_add(self.ttl_secs);
         if let Some(start) = r.starts_at {
@@ -700,7 +880,7 @@ impl Approvals {
     /// # Errors
     ///
     /// [`ApprovalError::Refused`] (`APR-E001`, `-E003`, `-E006`, `-E007`,
-    /// `-E009`, `-E011`, `-E013`, `-E015`, `-E016`),
+    /// `-E009`, `-E011`, `-E013`, `-E015` to `-E018`),
     /// [`ApprovalError::Core`] (`CORE-E010` if the record cannot be written:
     /// no record, no approval).
     pub async fn approve(
@@ -710,6 +890,7 @@ impl Approvals {
         reason: Option<&str>,
         now: u64,
     ) -> Result<Approval, ApprovalError> {
+        self.ask_at_approval(approver, id, now).await?;
         let mut tx = self.pool.begin().await?;
         let p = self.lock_pending(&mut tx, approver, id, now).await?;
         let counted = counted_approvers(&mut tx, approver, id).await?;

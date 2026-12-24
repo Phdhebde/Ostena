@@ -187,6 +187,7 @@ async fn allow(pool: &PgPool, subject: RuleSubject<'_>, target: RuleTarget<'_>) 
                 functions: Functions::NONE,
                 max_session_secs: 3600,
                 max_file_mib: None,
+                emergency_secs: None,
             },
             valid_until: Some(now() + 300 * DAY),
             schedule: None,

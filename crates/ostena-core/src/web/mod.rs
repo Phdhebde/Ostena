@@ -878,7 +878,10 @@ async fn handle<B: WebBackend>(
         }
     }
     if let Some(s) = &mut session {
-        if route.fresh && now.saturating_sub(s.authenticated_at) > session::REAUTH_SECS {
+        if route.fresh
+            && now.saturating_sub(s.authenticated_at)
+                > route.fresh_secs(s.identity_source.is_none())
+        {
             // A session of an identity source has no local factor to ask
             // again: it signs in again at its source (ADR-0020, PR 15).
             return Err(if s.identity_source.is_some() {
@@ -1160,6 +1163,7 @@ async fn login<B: WebBackend>(
     Ok(with_cookie(response, &session::set_cookie(&cookie)))
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm per handler")]
 async fn run<B: WebBackend>(
     route: &Route,
     c: Context<'_, B>,
@@ -1253,6 +1257,11 @@ async fn run<B: WebBackend>(
         | Handler::Deny
         | Handler::AdminSchedules
         | Handler::AdminAddSchedule => approval_view(route.handler, &c, body).await,
+        Handler::EmergencyAccesses
+        | Handler::OpenEmergency
+        | Handler::EndEmergency
+        | Handler::EmergencyReviews
+        | Handler::ReviewEmergency => emergency_view(route.handler, &c, body).await,
         Handler::Reviews
         | Handler::ReviewRights
         | Handler::ReviewConfirm
@@ -1306,6 +1315,41 @@ async fn approval_view<B: WebBackend>(
             let schedule = ScheduleItem::parse(body).map_err(bad)?;
             let created = backend.add_schedule(session, schedule).await?;
             Ok(json(StatusCode::CREATED, &created))
+        }
+    }
+}
+
+/// The emergency accesses and their reviews (ADR-0039, section 11): `201`
+/// with the identifier of the access opened, `204` for an end or a review.
+async fn emergency_view<B: WebBackend>(
+    handler: Handler,
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    use ostena_common::api::emergency::{EmergencyReview, NewEmergency};
+    let bad = |e: WireError| WebError::body(&e);
+    let backend = &c.shared.backend;
+    let session = c.session()?;
+    let id = || c.params.id.ok_or_else(|| WebError::from(WebCode::NotFound));
+    match handler {
+        Handler::EmergencyAccesses | Handler::EmergencyReviews => {
+            let others = handler == Handler::EmergencyReviews;
+            let list = backend.emergencies(session, others).await?;
+            Ok(json(StatusCode::OK, &list))
+        }
+        Handler::OpenEmergency => {
+            let request = NewEmergency::parse(body).map_err(bad)?;
+            let created = backend.open_emergency(session, request).await?;
+            Ok(json(StatusCode::CREATED, &created))
+        }
+        Handler::EndEmergency => {
+            backend.end_emergency(session, id()?).await?;
+            Ok(empty(StatusCode::NO_CONTENT))
+        }
+        _ => {
+            let review = EmergencyReview::parse(body).map_err(bad)?;
+            backend.review_emergency(session, id()?, review).await?;
+            Ok(empty(StatusCode::NO_CONTENT))
         }
     }
 }

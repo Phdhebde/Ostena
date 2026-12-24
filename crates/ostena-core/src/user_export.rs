@@ -13,6 +13,9 @@
 //!   record does), the rights suspended or flagged, the day
 //!   each was last used; of the reviews the person made, how many rights
 //!   they confirmed and withdrew, never whose;
+//! - the emergency accesses they opened (ADR-0039), with what the review
+//!   said, not who made it; of those they reviewed, their words and the
+//!   identifier only;
 //! - login sessions, access sessions, and the recordings of these sessions
 //!   with their seal (SHA-256 and size of the stored file: of the
 //!   encrypted file when it is encrypted, ADR-0035, so that `sha256sum`
@@ -282,6 +285,8 @@ struct Header<'a> {
     request_decisions: &'a [DecisionItem],
     #[serde(flatten)]
     reviews: &'a Reviews,
+    #[serde(flatten)]
+    emergencies: &'a Emergencies,
     login_sessions: &'a [LoginItem],
     access_sessions: &'a [SessionItem],
     recordings: &'a [RecordingItem],
@@ -334,6 +339,45 @@ struct Reviews {
     /// By the person.
     #[serde(rename = "rights_reviewed")]
     made: Vec<ReviewerItem>,
+}
+
+/// An emergency access of the person (ADR-0039, section 11).
+#[derive(Serialize)]
+struct EmergencyItem {
+    id: String,
+    resource: String,
+    account: String,
+    protocol: String,
+    /// The rule that allowed it.
+    rule: String,
+    reason: String,
+    ticket: Option<String>,
+    ticket_check: String,
+    opened_at: i64,
+    valid_until: i64,
+    ended_at: Option<i64>,
+    review_due_at: i64,
+    reviewed_at: Option<i64>,
+    verdict: Option<String>,
+    review_note: Option<String>,
+}
+
+/// A review by the person of an emergency access of someone else.
+#[derive(Serialize)]
+struct EmergencyReviewItem {
+    emergency_access: String,
+    reviewed_at: i64,
+    verdict: String,
+    review_note: String,
+}
+
+/// The emergency accesses, in the document.
+#[derive(Serialize)]
+struct Emergencies {
+    #[serde(rename = "emergency_accesses")]
+    opened: Vec<EmergencyItem>,
+    #[serde(rename = "emergency_reviews")]
+    reviewed: Vec<EmergencyReviewItem>,
 }
 
 /// What the document says of the chain, after its events.
@@ -403,6 +447,7 @@ fn written(e: &io::Error, out: &Capped) -> Option<CoreError> {
 ///
 /// [`CoreError::Database`], [`CoreError::AuditChain`] for a record that
 /// does not decode.
+#[allow(clippy::too_many_lines, reason = "one transaction, read in order")]
 pub async fn build(
     pool: &PgPool,
     name: &str,
@@ -424,6 +469,7 @@ pub async fn build(
     let (rights, rules, access_requests) = access(&mut tx, id).await?;
     let request_decisions = decisions(&mut tx, id).await?;
     let reviews = reviews(&mut tx, id).await?;
+    let emergencies = emergencies(&mut tx, id).await?;
     let (login_sessions, access_sessions, recordings) = sessions(&mut tx, id).await?;
     // The UUIDs that point at the person in the chain.
     let mut ids: HashSet<[u8; 16]> = HashSet::new();
@@ -455,6 +501,7 @@ pub async fn build(
         access_requests: &access_requests,
         request_decisions: &request_decisions,
         reviews: &reviews,
+        emergencies: &emergencies,
         login_sessions: &login_sessions,
         access_sessions: &access_sessions,
         recordings: &recordings,
@@ -952,6 +999,35 @@ async fn reviews(conn: &mut PgConnection, id: &str) -> Result<Reviews, CoreError
     })
     .collect();
     Ok(Reviews { used, about, made })
+}
+
+/// The emergency accesses of the person, and their reviews of those of
+/// others: the identity of the other one stays out.
+async fn emergencies(conn: &mut PgConnection, id: &str) -> Result<Emergencies, CoreError> {
+    let opened = sqlx::query_as!(
+        EmergencyItem,
+        r#"SELECT e.id::text AS "id!", res.name AS resource, a.name AS account, e.protocol,
+                  e.source_rule_id::text AS "rule!", e.reason, e.ticket, e.ticket_check,
+                  e.opened_at, e.valid_until, e.ended_at, e.review_due_at, e.reviewed_at,
+                  e.verdict, e.review_note
+           FROM emergency_access e
+           JOIN target_account a ON a.id = e.account_id
+           JOIN resource res ON res.id = a.resource_id
+           WHERE e.user_id = $1::text::uuid ORDER BY e.opened_at, e.id"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let reviewed = sqlx::query_as!(
+        EmergencyReviewItem,
+        r#"SELECT id::text AS "emergency_access!", reviewed_at AS "reviewed_at!",
+                  verdict AS "verdict!", review_note AS "review_note!"
+           FROM emergency_access WHERE reviewed_by = $1::text::uuid ORDER BY reviewed_at, id"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(Emergencies { opened, reviewed })
 }
 
 /// Login sessions, access sessions and their recordings.

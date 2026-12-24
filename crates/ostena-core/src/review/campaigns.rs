@@ -231,7 +231,7 @@ async fn read(
         .collect();
     let approvals = sqlx::query_scalar!(
         r#"SELECT id::text AS "id!" FROM access_rule
-           WHERE request_id IS NOT NULL AND valid_until > $1"#,
+           WHERE (request_id IS NOT NULL OR emergency_id IS NOT NULL) AND valid_until > $1"#,
         i64_of(at),
     )
     .fetch_all(&mut *tx)

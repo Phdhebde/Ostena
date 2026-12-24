@@ -156,6 +156,16 @@ pub enum Handler {
     Approve,
     /// Denies a request, with a reason.
     Deny,
+    /// The emergency accesses of the user (ADR-0039, section 11).
+    EmergencyAccesses,
+    /// Opens an access at once, without approver.
+    OpenEmergency,
+    /// Ends an emergency access before its time.
+    EndEmergency,
+    /// The emergency accesses of the others, for the role `policy`.
+    EmergencyReviews,
+    /// Reviews an emergency access of someone else.
+    ReviewEmergency,
     /// The access windows (ADR-0031, § 1).
     AdminSchedules,
     /// Creates an access window.
@@ -202,6 +212,23 @@ pub struct Route {
     /// What it does.
     pub handler: Handler,
 }
+
+impl Route {
+    /// How old the authentication may be, seconds, on a route that needs a
+    /// fresh one. An emergency access has no approver: a local account
+    /// gives its factors again for each one. A session of an identity
+    /// source goes through its provider, and keeps the usual time.
+    pub const fn fresh_secs(&self, local: bool) -> u64 {
+        match self.handler {
+            Handler::OpenEmergency if local => EMERGENCY_REAUTH_SECS,
+            _ => super::session::REAUTH_SECS,
+        }
+    }
+}
+
+/// Oldest authentication of a local account that opens an emergency access,
+/// seconds.
+pub const EMERGENCY_REAUTH_SECS: u64 = 120;
 
 const JSON: usize = ostena_common::api::web::MAX_BODY;
 
@@ -552,6 +579,46 @@ pub static ROUTES: &[Route] = &[
         Access::Role(Role::Policy),
         Handler::Deny,
     ),
+    // Emergency accesses (ADR-0039, section 11): whoever a rule covers opens
+    // one, with a fresh authentication ([`Route::fresh_secs`]); the role
+    // `policy` reviews it, never its own (checked by the backend). An end
+    // only takes away.
+    route(
+        Verb::Get,
+        "/api/v1/emergency-accesses",
+        Access::Session,
+        Handler::EmergencyAccesses,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/emergency-accesses",
+            Access::Session,
+            Handler::OpenEmergency,
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/emergency-accesses/{id}/end",
+        Access::Session,
+        Handler::EndEmergency,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/emergency-reviews",
+        Access::Role(Role::Policy),
+        Handler::EmergencyReviews,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/emergency-reviews/{id}",
+            Access::Role(Role::Policy),
+            Handler::ReviewEmergency,
+        )
+    },
     route(
         Verb::Get,
         "/api/v1/admin/schedules",
@@ -694,6 +761,25 @@ pub fn find(method: &Method, path: &str) -> Option<(&'static Route, Params)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An emergency access asks for more than the other actions, and only of
+    /// the accounts whose factors the core holds.
+    #[test]
+    fn an_emergency_needs_a_very_recent_authentication() {
+        for route in ROUTES {
+            let usual = super::super::session::REAUTH_SECS;
+            let expected = if route.handler == Handler::OpenEmergency {
+                EMERGENCY_REAUTH_SECS
+            } else {
+                usual
+            };
+            assert_eq!(route.fresh_secs(true), expected, "{}", route.path);
+            assert_eq!(route.fresh_secs(false), usual, "{}", route.path);
+        }
+        const { assert!(EMERGENCY_REAUTH_SECS < super::super::session::REAUTH_SECS) };
+        let opening = find(&Method::POST, "/api/v1/emergency-accesses").unwrap().0;
+        assert!(opening.fresh);
+    }
 
     #[test]
     fn paths_are_matched_exactly() {

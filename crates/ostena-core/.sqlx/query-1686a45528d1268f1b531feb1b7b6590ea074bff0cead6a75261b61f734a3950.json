@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id::text AS \"id!\" FROM access_rule\n           WHERE request_id IS NOT NULL AND valid_until > $1",
+  "query": "SELECT id::text AS \"id!\" FROM access_rule\n           WHERE (request_id IS NOT NULL OR emergency_id IS NOT NULL) AND valid_until > $1",
   "describe": {
     "columns": [
       {
@@ -19,5 +19,5 @@
       null
     ]
   },
-  "hash": "6c9c4362f37fb4cfd802702b6c21d01019d072d09ee8d02918f34c31a6e54c9a"
+  "hash": "1686a45528d1268f1b531feb1b7b6590ea074bff0cead6a75261b61f734a3950"
 }

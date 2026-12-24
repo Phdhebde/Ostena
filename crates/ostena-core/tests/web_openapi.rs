@@ -194,7 +194,40 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "RequestDecision" => serde_json::to_value(RequestDecision::parse(bytes).unwrap()).unwrap(),
         "ScheduleItem" => serde_json::to_value(ScheduleItem::parse(bytes).unwrap()).unwrap(),
         "ScheduleList" => serde_json::to_value(ScheduleList::parse(bytes).unwrap()).unwrap(),
-        _ => return review_round_trip(name, bytes),
+        _ => return emergency_round_trip(name, bytes).or_else(|| review_round_trip(name, bytes)),
+    })
+}
+
+/// The messages of the emergency accesses (ADR-0039, section 11).
+fn emergency_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::emergency::{
+        EmergencyItem, EmergencyList, EmergencyReview, EmergencyReviewed, EmergencyState,
+        NewEmergency, TicketCheck, Verdict,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "NewEmergency" => serde_json::to_value(NewEmergency::parse(bytes).unwrap()).unwrap(),
+        "EmergencyReview" => serde_json::to_value(EmergencyReview::parse(bytes).unwrap()).unwrap(),
+        "EmergencyList" => serde_json::to_value(EmergencyList::parse(bytes).unwrap()).unwrap(),
+        "EmergencyItem" => {
+            let item: EmergencyItem = serde_json::from_slice(bytes).unwrap();
+            // Checked as a list of one.
+            EmergencyList::parse(
+                &serde_json::to_vec(&EmergencyList {
+                    accesses: vec![item.clone()],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "EmergencyReviewed" => strict::<EmergencyReviewed>(bytes),
+        "EmergencyState" => strict::<EmergencyState>(bytes),
+        "TicketCheck" => strict::<TicketCheck>(bytes),
+        "Verdict" => strict::<Verdict>(bytes),
+        _ => return None,
     })
 }
 

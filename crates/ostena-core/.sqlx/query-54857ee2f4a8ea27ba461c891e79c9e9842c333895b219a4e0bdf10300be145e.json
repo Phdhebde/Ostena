@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT user_id::text AS \"user!\", LEAST(valid_until, ended_at) AS \"until!\",\n                      review_due_at, reviewed_at\n               FROM emergency_access WHERE id = $1::text::uuid FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "until!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "review_due_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "review_due_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "reviewed_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "reviewed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      true
+    ]
+  },
+  "hash": "54857ee2f4a8ea27ba461c891e79c9e9842c333895b219a4e0bdf10300be145e"
+}

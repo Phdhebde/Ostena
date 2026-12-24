@@ -7,6 +7,7 @@
 //! the running core tells the agents concerned, as for `ostena login`.
 
 mod approval;
+mod emergency;
 mod review;
 mod saml;
 mod sso;
@@ -22,6 +23,7 @@ use ostena_common::api::approval::{
     AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
 };
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, user_code_from};
+use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency};
 use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView, Protocol};
 use ostena_common::api::review::{
     NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
@@ -104,6 +106,13 @@ pub const DEVICE_REQUESTS: rate::Rate = rate::Rate {
     refill: std::time::Duration::from_secs(30),
 };
 
+/// Emergency accesses asked for by one user, refused ones included: 5 at
+/// once, then one every 30 s. The limits over 24 hours count those opened.
+pub const EMERGENCY_REQUESTS: rate::Rate = rate::Rate {
+    burst: 5,
+    refill: std::time::Duration::from_secs(30),
+};
+
 /// The browser sessions in PostgreSQL.
 #[derive(Debug)]
 pub struct PgWebBackend {
@@ -119,6 +128,10 @@ pub struct PgWebBackend {
     transcripts: Option<Arc<Transcripts>>,
     /// The access requests (ADR-0031, § 8).
     approvals: Option<crate::approval::Approvals>,
+    /// The emergency accesses (ADR-0039, section 11), if there are any.
+    emergencies: Option<crate::emergency::Emergencies>,
+    /// Emergency accesses asked for, by person.
+    emergency_requests: rate::Limiter,
     /// `core.rights_review.suspend_after_days`, to tell when an unused right
     /// goes (ADR-0040, section 10).
     suspend_after_days: Option<u32>,
@@ -143,6 +156,8 @@ impl PgWebBackend {
             saml: Arc::default(),
             transcripts: None,
             approvals: None,
+            emergencies: None,
+            emergency_requests: rate::Limiter::new(EMERGENCY_REQUESTS),
             suspend_after_days: None,
             openings: views::Openings::default(),
             reads: views::ReadSlots::default(),
@@ -162,6 +177,13 @@ impl PgWebBackend {
     #[must_use]
     pub fn with_approvals(mut self, approvals: crate::approval::Approvals) -> Self {
         self.approvals = Some(approvals);
+        self
+    }
+
+    /// The same store, with the emergency accesses of `emergencies`.
+    #[must_use]
+    pub fn with_emergencies(mut self, emergencies: crate::emergency::Emergencies) -> Self {
+        self.emergencies = Some(emergencies);
         self
     }
 
@@ -734,6 +756,12 @@ impl WebBackend for PgWebBackend {
                 "{e}"
             );
         }
+        // The reviews of the emergency accesses still to be made (ADR-0039).
+        if let Some(emergencies) = &self.emergencies
+            && let Err(e) = emergencies.remind(now).await
+        {
+            tracing::warn!(event = "emergency.reminder_failed", code = e.code(), "{e}");
+        }
         let idle = sqlx::query!(
             r#"SELECT w.login_session_id::text AS "id!", w.last_activity_at
                FROM web_session w JOIN login_session l ON l.id = w.login_session_id
@@ -1085,6 +1113,35 @@ impl WebBackend for PgWebBackend {
         decision: RequestDecision,
     ) -> Result<(), WebError> {
         self.decide_request(session, id, approve, decision).await
+    }
+
+    async fn emergencies(
+        &self,
+        session: &SessionRecord,
+        others: bool,
+    ) -> Result<EmergencyList, WebError> {
+        self.emergencies_of(session, others).await
+    }
+
+    async fn open_emergency(
+        &self,
+        session: &SessionRecord,
+        request: NewEmergency,
+    ) -> Result<Created, WebError> {
+        self.emergency_opened(session, request).await
+    }
+
+    async fn end_emergency(&self, session: &SessionRecord, id: Uuid) -> Result<(), WebError> {
+        self.emergency_ended(session, id).await
+    }
+
+    async fn review_emergency(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        review: EmergencyReview,
+    ) -> Result<(), WebError> {
+        self.emergency_reviewed(session, id, review).await
     }
 
     async fn schedules(&self) -> Result<ScheduleList, WebError> {

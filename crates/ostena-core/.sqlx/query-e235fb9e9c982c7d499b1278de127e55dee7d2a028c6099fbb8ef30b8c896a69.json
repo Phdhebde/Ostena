@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT emergency_id::text AS \"id!\" FROM access_rule\n                   WHERE id = $1::text::uuid AND emergency_id IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e235fb9e9c982c7d499b1278de127e55dee7d2a028c6099fbb8ef30b8c896a69"
+}

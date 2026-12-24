@@ -936,12 +936,14 @@ fn background(
     tasks
 }
 
-/// The access requests of the portal (ADR-0031, ADR-0039).
+/// The access requests of the portal (ADR-0031, ADR-0039), and its
+/// emergency accesses, with the ticket system of both.
 fn approvals(
     config: &CoreConfig,
     shared: &Shared,
     recorder: &Arc<Recorder>,
-) -> Result<crate::approval::Approvals, CoreError> {
+    credentials: Option<&Path>,
+) -> Result<(crate::approval::Approvals, crate::emergency::Emergencies), CoreError> {
     // Checked with the configuration (CFG-V012).
     let tickets = ostena_common::ticket::parse_all(&config.approval.ticket_formats).map_err(
         |(format, e)| {
@@ -951,14 +953,30 @@ fn approvals(
             ))
         },
     )?;
-    Ok(crate::approval::Approvals::new(
+    let webhook = config
+        .approval
+        .ticket_webhook
+        .as_ref()
+        .map(|w| crate::ticket_webhook::TicketWebhook::load(w, credentials).map(Arc::new))
+        .transpose()?;
+    let emergencies = crate::emergency::Emergencies::new(
+        shared.store.pool().clone(),
+        recorder.clone(),
+        shared.policies.clone(),
+        shared.transcripts.clone(),
+        config.approval.emergency,
+    )
+    .with_tickets(tickets.clone(), webhook.clone());
+    let approvals = crate::approval::Approvals::new(
         shared.store.pool().clone(),
         recorder.clone(),
         shared.policies.clone(),
         shared.transcripts.clone(),
         config.approval.request_ttl_secs,
     )
-    .with_ticket_formats(tickets))
+    .with_ticket_formats(tickets)
+    .with_ticket_webhook(webhook);
+    Ok((approvals, emergencies))
 }
 
 /// The review of the rights (ADR-0040, section 10).
@@ -1051,6 +1069,8 @@ async fn start_login(
         }
         None => crate::identity::saml::SamlProviders::default(),
     });
+    let (approvals, emergencies) =
+        approvals(config, shared, recorder, credentials_directory().as_deref())?;
     let listener = WebListener::bind(
         web.listen,
         tls,
@@ -1058,7 +1078,8 @@ async fn start_login(
         Arc::new(
             PgWebBackend::new(authenticator)
                 .with_stalled(shared.stalled.clone())
-                .with_approvals(approvals(config, shared, recorder)?)
+                .with_approvals(approvals)
+                .with_emergencies(emergencies)
                 .with_suspend_after_days(config.rights_review.suspend_after_days)
                 .with_access(web_access(shared))
                 .with_transcripts(shared.transcripts.clone())

@@ -86,6 +86,19 @@ const EXPECTED: &[(&str, &[&str])] = &[
     // The active node (ADR-0041); « solo » is declared by the superuser.
     ("core_activation", &["INSERT", "SELECT", "UPDATE"]),
     ("pair_mode", &["SELECT"]),
+    // Emergency accesses (ADR-0039): neither who, what, when nor under which
+    // rule; the texts go with an erased account (trigger).
+    ("emergency_access", &["DELETE", "INSERT", "SELECT"]),
+    ("emergency_access.ended_at", &["UPDATE"]),
+    ("emergency_access.ended_by", &["UPDATE"]),
+    ("emergency_access.next_notice_at", &["UPDATE"]),
+    ("emergency_access.notices", &["UPDATE"]),
+    ("emergency_access.reason", &["UPDATE"]),
+    ("emergency_access.review_note", &["UPDATE"]),
+    ("emergency_access.reviewed_at", &["UPDATE"]),
+    ("emergency_access.reviewed_by", &["UPDATE"]),
+    ("emergency_access.ticket", &["UPDATE"]),
+    ("emergency_access.verdict", &["UPDATE"]),
     (
         "device_authorization",
         &["DELETE", "INSERT", "SELECT", "UPDATE"],

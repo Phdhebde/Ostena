@@ -1935,6 +1935,194 @@
         }
       }
     },
+    "/api/v1/emergency-accesses": {
+      "get": {
+        "operationId": "listEmergencyAccesses",
+        "summary": "Les accès d'urgence de l'utilisateur (ADR-0039, section 11).",
+        "description": "100 au plus : d'abord ceux dont la revue reste à faire, puis les plus récents. Servie aussi quand core.approval.emergency n'est plus configuré : ce qui a été ouvert reste à revoir.",
+        "responses": {
+          "200": {
+            "description": "Les accès d'urgence.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          }
+        }
+      },
+      "post": {
+        "operationId": "openEmergencyAccess",
+        "summary": "Ouvre tout de suite, sans approbateur, un accès qu'une règle prévoit en urgence.",
+        "description": "Admis si le point de décision refuserait maintenant hors fenêtre (POL-E007) et si une règle active qui couvre la personne et le compte porte `emergency_secs`. La durée et les fonctions sont celles de la règle, bornées par la configuration : le corps ne les choisit pas. Jamais contre une interdiction (EMG-E003). Exige une authentification de moins de 2 minutes pour un compte local, de moins de 5 minutes pour une session ouverte par une source d'identité (WEB-E007). Un numéro de ticket est facultatif ; le système de tickets, s'il est configuré, est interrogé 2 s au plus et sa réponse ne bloque jamais l'ouverture : elle est montrée au relecteur. Événement accordant et critique `emergency.opened`, envoyé au SIEM sans attendre son tour : pas d'enregistrement, pas d'accès. Toutes les sessions ouvertes ainsi sont enregistrées et marquées. Limité à 5 demandes, puis une toutes les 30 s.",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewEmergency"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Accès d'urgence ouvert.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/EmergencyBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/EmergencyRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/EmergencyUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/EmergencyConflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/EmergencyLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/EmergencyUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/emergency-accesses/{id}/end": {
+      "post": {
+        "operationId": "endEmergencyAccess",
+        "summary": "Met fin à un accès d'urgence avant son terme.",
+        "description": "Par la personne qui l'a ouvert, ou par une personne qui tient le rôle policy. Les sessions ouvertes sont coupées. La revue reste à faire. Le corps est ignoré (`{}`). Événement `emergency.ended`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "L'accès d'urgence, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Accès terminé."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSite"
+          },
+          "404": {
+            "$ref": "#/components/responses/EmergencyUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/EmergencyConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/EmergencyUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/emergency-reviews": {
+      "get": {
+        "operationId": "listEmergencyReviews",
+        "summary": "Les accès d'urgence des autres utilisateurs, à revoir.",
+        "description": "Jamais ceux de l'appelant. 100 au plus : d'abord ceux qui restent à revoir, puis les plus récents.",
+        "x-ostena-role": "policy",
+        "responses": {
+          "200": {
+            "description": "Les accès d'urgence.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/emergency-reviews/{id}": {
+      "post": {
+        "operationId": "reviewEmergencyAccess",
+        "summary": "Revoit un accès d'urgence terminé.",
+        "description": "Par une personne qui tient le rôle policy, jamais celle qui l'a ouvert (EMG-E010, contrainte en base), une seule fois. La note est obligatoire. Un verdict `not_justified` ne retire aucun droit : il est journalisé en échec, de gravité élevée. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `emergency.reviewed` : pas d'enregistrement, pas de revue.",
+        "x-ostena-role": "policy",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "L'accès d'urgence, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmergencyReview"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Revue enregistrée."
+          },
+          "400": {
+            "$ref": "#/components/responses/EmergencyBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/EmergencyRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/EmergencyUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/EmergencyConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/EmergencyUnavailable"
+          }
+        }
+      }
+    },
     "/api/v1/admin/schedules": {
       "get": {
         "operationId": "adminListSchedules",
@@ -2482,7 +2670,7 @@
     },
     "responses": {
       "NoSession": {
-        "description": "WEB-E001 : session absente, inconnue, expirée ou révoquée ; WEB-E007 : authentification de moins de 5 minutes exigée ; WEB-E009 : second facteur exigé (session ouverte par une source fédérée).",
+        "description": "WEB-E001 : session absente, inconnue, expirée ou révoquée ; WEB-E007 : authentification de moins de 5 minutes exigée (2 minutes pour ouvrir un accès d'urgence avec un compte local) ; WEB-E009 : second facteur exigé (session ouverte par une source fédérée).",
         "content": {
           "application/json": {
             "schema": {
@@ -2702,7 +2890,7 @@
         }
       },
       "ApprovalConflict": {
-        "description": "APR-E004 : accès déjà autorisé ; APR-E007 : demande déjà décidée, expirée, annulée ou plage passée ; APR-E012 : une demande est déjà en attente pour ce compte et ce protocole ; APR-E015 : déjà approuvée par l'appelant, une autre personne doit approuver.",
+        "description": "APR-E004 : accès déjà autorisé ; APR-E007 : demande déjà décidée, expirée, annulée ou plage passée ; APR-E012 : une demande est déjà en attente pour ce compte et ce protocole ; APR-E015 : déjà approuvée par l'appelant, une autre personne doit approuver ; APR-E017 : le système de tickets ne connaît pas ce ticket pour cet accès.",
         "content": {
           "application/json": {
             "schema": {
@@ -2742,7 +2930,67 @@
         }
       },
       "ApprovalUnavailable": {
-        "description": "APR-E009 : décision d'accès indisponible (POL-E003) ; AUTH-E006 : base indisponible ; CORE-E010 : chaîne d'audit indisponible (pas d'enregistrement, pas d'approbation) ; APR-E016 : ticket exigé, mais aucun format configuré.",
+        "description": "APR-E009 : décision d'accès indisponible (POL-E003) ; AUTH-E006 : base indisponible ; CORE-E010 : chaîne d'audit indisponible (pas d'enregistrement, pas d'approbation) ; APR-E016 : ticket exigé, mais aucun format configuré ; APR-E018 : système de tickets injoignable ou réponse inattendue (rien n'est accordé).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "EmergencyBad": {
+        "description": "WEB-E006 : corps invalide ; EMG-E009 : numéro de ticket hors des formats admis.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "EmergencyRefused": {
+        "description": "EMG-E003 : une interdiction s'applique (POL-E002), l'urgence ne la lève pas ; EMG-E005 : aucune règle ne prévoit d'accès d'urgence, ou il n'est pas configuré ; EMG-E010 : personne ne revoit son propre accès ; EMG-E011 : rôle policy absent ou compte inactif.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "EmergencyUnknown": {
+        "description": "EMG-E001 : accès d'urgence inconnu, ou que l'appelant ne peut pas voir ; EMG-E002 : compte ou ressource inconnu.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "EmergencyConflict": {
+        "description": "EMG-E004 : accès déjà autorisé ; EMG-E008 : la revue d'un accès d'urgence précédent de la personne est en retard ; EMG-E012 : déjà revu ; EMG-E013 : encore ouvert, y mettre fin avant de le revoir ; EMG-E014 : déjà terminé.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "EmergencyLimited": {
+        "description": "EMG-E006 : nombre d'accès d'urgence permis à la personne sur 24 heures atteint ; EMG-E007 : nombre permis à tous atteint ; AUTH-E002 : demandes trop rapprochées (une toutes les 30 s après les 5 premières).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "EmergencyUnavailable": {
+        "description": "EMG-E015 : décision d'accès indisponible (POL-E003) ; AUTH-E006 : base indisponible ; CORE-E010 : chaîne d'audit indisponible (pas d'enregistrement, pas d'accès).",
         "content": {
           "application/json": {
             "schema": {
@@ -3883,6 +4131,11 @@
           "window_closed": {
             "type": "boolean",
             "description": "Une règle l'autorise, hors de sa fenêtre maintenant (POL-E007, ADR-0031) : rien ne s'ouvre, l'utilisateur peut faire une demande d'accès (POST /api/v1/access-requests). Absent si faux."
+          },
+          "emergency_secs": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Hors de sa fenêtre, l'utilisateur peut l'ouvrir tout de suite en urgence, pour cette durée au plus (POST /api/v1/emergency-accesses, ADR-0039). Absent si la règle ne le prévoit pas."
           }
         },
         "examples": [
@@ -3904,10 +4157,19 @@
             "max_session_secs": 0,
             "valid_until": 1800086400,
             "window_closed": true
+          },
+          {
+            "protocol": "ssh",
+            "browser": true,
+            "max_session_secs": 0,
+            "valid_until": 1800086400,
+            "window_closed": true,
+            "emergency_secs": 3600
           }
         ],
         "x-ostena-optional": [
-          "window_closed"
+          "window_closed",
+          "emergency_secs"
         ]
       },
       "CatalogItem": {
@@ -4079,7 +4341,8 @@
         ],
         "x-ostena-optional": [
           "user",
-          "display_name"
+          "display_name",
+          "emergency"
         ],
         "properties": {
           "id": {
@@ -4137,6 +4400,10 @@
           },
           "display_name": {
             "$ref": "#/components/schemas/DisplayName"
+          },
+          "emergency": {
+            "type": "boolean",
+            "description": "Ouverte sous un accès d'urgence, sans approbateur (ADR-0039). Absent si faux."
           }
         },
         "examples": [
@@ -4173,6 +4440,18 @@
             "end": "closed",
             "recording": "sealed",
             "user": "alice"
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "channel": "web",
+            "opened_at": 1800000000,
+            "closed_at": null,
+            "end": null,
+            "recording": "recording",
+            "emergency": true
           }
         ]
       },
@@ -5736,6 +6015,343 @@
         ],
         "x-ostena-optional": [
           "reason"
+        ]
+      },
+      "NewEmergency": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "account",
+          "protocol",
+          "reason"
+        ],
+        "x-ostena-optional": [
+          "ticket"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500,
+            "description": "Motif : 10 à 500 caractères sans les blancs aux extrémités, sans caractère de contrôle sauf le saut de ligne."
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/Ticket"
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "reason": "Panne du stockage, service de paie arrêté"
+          },
+          {
+            "resource": "win-lab01",
+            "account": "adm",
+            "protocol": "rdp",
+            "reason": "Contrôleur de domaine injoignable",
+            "ticket": "INC0012345"
+          }
+        ]
+      },
+      "TicketCheck": {
+        "enum": [
+          "none",
+          "unchecked",
+          "valid",
+          "refused",
+          "unavailable"
+        ],
+        "description": "Ce que le système de tickets a dit à l'ouverture : pas de ticket ; ticket non vérifié (aucun système configuré) ; reconnu ; refusé ; système injoignable.",
+        "examples": [
+          "none",
+          "unchecked",
+          "valid",
+          "refused",
+          "unavailable"
+        ]
+      },
+      "Verdict": {
+        "enum": [
+          "justified",
+          "not_justified"
+        ],
+        "description": "Avis du relecteur.",
+        "examples": [
+          "justified",
+          "not_justified"
+        ]
+      },
+      "EmergencyState": {
+        "enum": [
+          "active",
+          "to_review",
+          "reviewed"
+        ],
+        "description": "Utilisable ; terminé et à revoir ; revu.",
+        "examples": [
+          "active",
+          "to_review",
+          "reviewed"
+        ]
+      },
+      "EmergencyReview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "verdict",
+          "note"
+        ],
+        "properties": {
+          "verdict": {
+            "$ref": "#/components/schemas/Verdict"
+          },
+          "note": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500,
+            "description": "Ce qui a été vérifié, toujours exigé."
+          }
+        },
+        "examples": [
+          {
+            "verdict": "not_justified",
+            "note": "Aucune panne ce jour-là d'après la supervision"
+          }
+        ]
+      },
+      "EmergencyReviewed": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "by",
+          "at",
+          "verdict",
+          "note"
+        ],
+        "properties": {
+          "by": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "at": {
+            "type": "integer",
+            "description": "Instant de la revue."
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/Verdict"
+          },
+          "note": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500
+          }
+        },
+        "examples": [
+          {
+            "by": "bob",
+            "at": 1800010000,
+            "verdict": "justified",
+            "note": "Enregistrement relu, panne confirmée"
+          }
+        ]
+      },
+      "EmergencyItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "user",
+          "resource",
+          "account",
+          "protocol",
+          "reason",
+          "ticket_check",
+          "state",
+          "opened_at",
+          "until",
+          "sessions",
+          "review_due_at",
+          "overdue"
+        ],
+        "x-ostena-optional": [
+          "display_name",
+          "ticket",
+          "ended_by",
+          "review"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "user": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "resource": {
+            "type": "string"
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
+          },
+          "account": {
+            "type": "string"
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/Ticket"
+          },
+          "ticket_check": {
+            "$ref": "#/components/schemas/TicketCheck"
+          },
+          "state": {
+            "$ref": "#/components/schemas/EmergencyState"
+          },
+          "opened_at": {
+            "type": "integer",
+            "description": "Ouverture, secondes Unix."
+          },
+          "until": {
+            "type": "integer",
+            "description": "Fin de l'accès : les sessions sont coupées au plus tard alors."
+          },
+          "ended_by": {
+            "$ref": "#/components/schemas/Username",
+            "description": "Qui y a mis fin avant son terme."
+          },
+          "sessions": {
+            "type": "integer",
+            "description": "Sessions ouvertes sous cet accès.",
+            "minimum": 0
+          },
+          "review_due_at": {
+            "type": "integer",
+            "description": "Échéance de la revue."
+          },
+          "overdue": {
+            "type": "boolean",
+            "description": "La revue est en retard : l'accès n'est jamais clos sans elle, et la personne ne peut plus en ouvrir."
+          },
+          "review": {
+            "$ref": "#/components/schemas/EmergencyReviewed"
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "user": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "reason": "Panne du stockage, service de paie arrêté",
+            "ticket": "INC0012345",
+            "ticket_check": "unavailable",
+            "state": "active",
+            "opened_at": 1800000000,
+            "until": 1800003600,
+            "sessions": 1,
+            "review_due_at": 1800262800,
+            "overdue": false
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "user": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "reason": "Panne du stockage, service de paie arrêté",
+            "ticket": "INC0012345",
+            "ticket_check": "unavailable",
+            "state": "to_review",
+            "opened_at": 1800000000,
+            "until": 1800001200,
+            "sessions": 1,
+            "review_due_at": 1800262800,
+            "overdue": true,
+            "display_name": "Serveur de paie",
+            "ended_by": "bob"
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "user": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "reason": "Panne du stockage, service de paie arrêté",
+            "ticket_check": "none",
+            "state": "reviewed",
+            "opened_at": 1800000000,
+            "until": 1800003600,
+            "sessions": 1,
+            "review_due_at": 1800262800,
+            "overdue": false,
+            "review": {
+              "by": "bob",
+              "at": 1800010000,
+              "verdict": "justified",
+              "note": "Enregistrement relu, panne confirmée"
+            }
+          }
+        ]
+      },
+      "EmergencyList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "accesses"
+        ],
+        "properties": {
+          "accesses": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/EmergencyItem"
+            }
+          }
+        },
+        "examples": [
+          {
+            "accesses": [
+              {
+                "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "user": "alice",
+                "resource": "srv-lab01",
+                "account": "root",
+                "protocol": "ssh",
+                "reason": "Panne du stockage, service de paie arrêté",
+                "ticket": "INC0012345",
+                "ticket_check": "unavailable",
+                "state": "active",
+                "opened_at": 1800000000,
+                "until": 1800003600,
+                "sessions": 1,
+                "review_due_at": 1800262800,
+                "overdue": false
+              }
+            ]
+          },
+          {
+            "accesses": []
+          }
         ]
       },
       "ScheduleItem": {

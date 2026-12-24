@@ -285,12 +285,14 @@ pub struct Allowed {
     pub window_until: Option<u64>,
     /// The vault keeps the password of the account (ADR-0038, section 10).
     pub vault: bool,
+    /// The emergency access the rule comes from (ADR-0039).
+    pub emergency: Option<Uuid>,
 }
 
 impl Allowed {
     /// `event` with the fields of the decision: the right (`right_id`, when
     /// the rule is one), the rule, the version and the refusal of functions
-    /// that narrowed the access.
+    /// that narrowed the access, the emergency access behind the rule.
     fn record(&self, event: Event) -> Event {
         let event = match self.right {
             Some(right) => event.uuid(field::RIGHT_ID, right.to_bytes()),
@@ -300,6 +302,10 @@ impl Allowed {
         .u64(field::PDP_VERSION, self.pdp_version);
         let event = match self.window_until {
             Some(until) => event.u64(field::WINDOW_UNTIL, until),
+            None => event,
+        };
+        let event = match self.emergency {
+            Some(id) => event.uuid(field::EMERGENCY_ACCESS, id.to_bytes()),
             None => event,
         };
         match self.restricted_by {
@@ -528,6 +534,7 @@ async fn allowed(
         // For SSH, a certificate made for the session (ADR-0038, section
         // 11), and never the key of the gateway.
         vault: found.vault,
+        emergency: right.emergency,
     })
 }
 
@@ -648,6 +655,7 @@ struct DecidedRight {
     pdp_version: u64,
     restricted_by: Option<Uuid>,
     window_until: Option<u64>,
+    emergency: Option<Uuid>,
 }
 
 /// What the database says of a decision.
@@ -736,6 +744,15 @@ async fn confirm(
             )
             .fetch_one(&mut **tx)
             .await?;
+            let emergency = sqlx::query_scalar!(
+                r#"SELECT emergency_id::text AS "id!" FROM access_rule
+                   WHERE id = $1::text::uuid AND emergency_id IS NOT NULL"#,
+                rule.to_string(),
+            )
+            .fetch_optional(&mut **tx)
+            .await?
+            .map(|id| uuid(&id))
+            .transpose()?;
             Ok(Confirmed::Right(DecidedRight {
                 rule,
                 right,
@@ -748,6 +765,7 @@ async fn confirm(
                 pdp_version: a.version,
                 restricted_by: a.restricted_by.map(|r| policy::uuid_of(r.0)),
                 window_until: a.window_until,
+                emergency,
             }))
         }
         Decision::Deny(d) if d.code == Code::NoRule => Ok(Confirmed::Refused(

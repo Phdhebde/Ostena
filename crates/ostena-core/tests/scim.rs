@@ -1295,6 +1295,7 @@ fn a_departure_cuts_the_open_sessions_in_less_than_a_minute() {
                     functions: Functions::NONE,
                     max_session_secs: 3_600,
                     max_file_mib: None,
+                    emergency_secs: None,
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,

@@ -235,8 +235,16 @@ async fn strip(tx: &mut Tx<'_>, ids: &[String]) -> Result<(), CoreError> {
             AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.right_id = r.id)",
         "UPDATE access_right SET revoked_at = now(), revoked_by = 'core'
          WHERE user_id = ANY($1::text[]::uuid[]) AND revoked_at IS NULL",
+        // The emergency accesses, reviewed all (`account_held`): their rules
+        // first, and before the rules they were opened under (ADR-0039).
         "DELETE FROM access_rule r WHERE r.user_id = ANY($1::text[]::uuid[])
+            AND r.emergency_id IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.rule_id = r.id)",
+        "DELETE FROM emergency_access e WHERE e.user_id = ANY($1::text[]::uuid[])
+            AND NOT EXISTS (SELECT 1 FROM access_rule r WHERE r.emergency_id = e.id)",
+        "DELETE FROM access_rule r WHERE r.user_id = ANY($1::text[]::uuid[])
+            AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.rule_id = r.id)
+            AND NOT EXISTS (SELECT 1 FROM emergency_access e WHERE e.source_rule_id = r.id)",
         "UPDATE access_rule SET revoked_at = now(), revoked_by = 'core'
          WHERE user_id = ANY($1::text[]::uuid[]) AND revoked_at IS NULL",
         "DELETE FROM access_request q WHERE q.requester_id = ANY($1::text[]::uuid[])
@@ -277,12 +285,29 @@ async fn strip(tx: &mut Tx<'_>, ids: &[String]) -> Result<(), CoreError> {
     )
     .execute(&mut **tx)
     .await?;
+    sqlx::query!(
+        "UPDATE emergency_access SET reason = $2, ticket = NULL
+         WHERE user_id = ANY($1::text[]::uuid[]) AND (reason <> $2 OR ticket IS NOT NULL)",
+        ids,
+        ERASED_REASON,
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "UPDATE emergency_access SET review_note = $2
+         WHERE (user_id = ANY($1::text[]::uuid[]) OR reviewed_by = ANY($1::text[]::uuid[]))
+           AND review_note <> $2",
+        ids,
+        ERASED_REASON,
+    )
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
 /// One batch of emptied rows that nothing kept refers to any more (no
 /// login session, so no grant nor access session; no request decided nor
-/// approved, no right reviewed for someone else): deleted, with what the
+/// approved, no right nor emergency access reviewed for someone else): deleted, with what the
 /// kept grants held back. Returns how many.
 pub(crate) async fn remove_emptied(tx: &mut Tx<'_>) -> Result<usize, CoreError> {
     let free = sqlx::query_scalar!(
@@ -292,6 +317,8 @@ pub(crate) async fn remove_emptied(tx: &mut Tx<'_>) -> Result<usize, CoreError> 
              AND NOT EXISTS (SELECT 1 FROM access_request q WHERE q.decided_by = u.id)
              AND NOT EXISTS (SELECT 1 FROM access_request_approval a WHERE a.approver_id = u.id)
              AND NOT EXISTS (SELECT 1 FROM review_item i WHERE i.decided_by = u.id)
+             AND NOT EXISTS (SELECT 1 FROM emergency_access e
+                              WHERE e.reviewed_by = u.id OR e.ended_by = u.id)
            ORDER BY u.erased_at, u.id
            LIMIT $1
            FOR UPDATE OF u"#,
@@ -323,7 +350,8 @@ pub(crate) async fn remove_emptied(tx: &mut Tx<'_>) -> Result<usize, CoreError> 
 /// # Errors
 ///
 /// [`CoreError::Invalid`] for a reason too short or too long, an active
-/// account, one held for a litigation, or one its source may still present
+/// account, one held for a litigation or with an emergency access not
+/// reviewed, or one its source may still present
 /// as active; [`CoreError::NotFound`]; [`CoreError::Database`] or
 /// [`CoreError::AuditWrite`].
 pub async fn erase_user(
@@ -354,7 +382,8 @@ pub async fn erase_user(
     }
     if user.held {
         return refused(
-            "une session gelée pour contentieux s'y rattache (ostena core retention hold list)",
+            "une session gelée pour contentieux s'y rattache (ostena core retention hold list), \
+             ou l'un de ses accès d'urgence n'est pas revu (ostena core emergency list)",
         );
     }
     if user.source != "local" {

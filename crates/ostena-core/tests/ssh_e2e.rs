@@ -2324,6 +2324,7 @@ fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
                     functions: Functions::NONE,
                     max_session_secs: 3_600,
                     max_file_mib: None,
+                    emergency_secs: None,
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: Some("short"),

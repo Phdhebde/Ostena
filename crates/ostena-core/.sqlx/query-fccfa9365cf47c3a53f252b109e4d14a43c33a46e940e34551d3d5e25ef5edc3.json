@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id::text AS \"id!\", user_id::text AS \"user?\", user_group_id::text AS \"user_group?\",\n                  account_id::text AS \"account?\", account_group_id::text AS \"account_group?\",\n                  protocols, effect, functions, max_session_secs, valid_from, valid_until,\n                  schedule_id::text AS \"schedule?\", max_file_mib\n           FROM access_rule\n           WHERE revoked_at IS NULL AND (valid_until IS NULL OR valid_until > $1)",
+  "query": "SELECT r.id::text AS \"id!\", r.user_id::text AS \"user?\",\n                  r.user_group_id::text AS \"user_group?\", r.account_id::text AS \"account?\",\n                  r.account_group_id::text AS \"account_group?\", r.protocols, r.effect,\n                  r.functions, r.max_session_secs, r.valid_from, r.valid_until,\n                  r.schedule_id::text AS \"schedule?\", r.max_file_mib,\n                  e.source_rule_id::text AS \"emergency_source?\"\n           FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id\n           WHERE r.revoked_at IS NULL AND (r.valid_until IS NULL OR r.valid_until > $1)",
   "describe": {
     "columns": [
       {
@@ -115,6 +115,12 @@
             "name": "max_file_mib"
           }
         }
+      },
+      {
+        "ordinal": 13,
+        "name": "emergency_source?",
+        "type_info": "Text",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -135,8 +141,9 @@
       false,
       true,
       null,
-      true
+      true,
+      null
     ]
   },
-  "hash": "609eb864506935dd3822afa5a392810f54ec0bb240f8e4a6a789460f21443490"
+  "hash": "fccfa9365cf47c3a53f252b109e4d14a43c33a46e940e34551d3d5e25ef5edc3"
 }

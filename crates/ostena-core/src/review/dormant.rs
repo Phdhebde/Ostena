@@ -164,7 +164,9 @@ async fn forget_ended(pool: &PgPool, now: u64) -> Result<(), CoreError> {
 }
 
 /// Flags the rights in force unused for `days`, and unflags the others.
-/// Returns how many were flagged.
+/// Returns how many were flagged. A rule that allows emergency accesses is
+/// never flagged: it is there for the day it serves (ADR-0039), and the
+/// campaigns still review it.
 async fn flag(pool: &PgPool, days: u32, now: u64) -> Result<u64, CoreError> {
     let today = day_of(now);
     let days = i32::try_from(days).unwrap_or(i32::MAX);
@@ -200,6 +202,8 @@ async fn flag(pool: &PgPool, days: u32, now: u64) -> Result<u64, CoreError> {
                 < $2 - $3::integer
             AND NOT EXISTS (SELECT 1 FROM right_suspension s
                              WHERE s.user_id = h.user_id AND s.source = h.source)
+            AND NOT EXISTS (SELECT 1 FROM access_rule e
+                             WHERE e.id = h.rule_id AND e.emergency_secs IS NOT NULL)
          ON CONFLICT DO NOTHING",
         i64_of(now),
         today,

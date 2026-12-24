@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id::text AS \"emergency_access!\", reviewed_at AS \"reviewed_at!\",\n                  verdict AS \"verdict!\", review_note AS \"review_note!\"\n           FROM emergency_access WHERE reviewed_by = $1::text::uuid ORDER BY reviewed_at, id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "emergency_access!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "reviewed_at!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "reviewed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "verdict!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "verdict"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "review_note!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "review_note"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "afa226350d1f0245644fb7d9f6131732ee7639424b97786f3e71f207a286ed8c"
+}

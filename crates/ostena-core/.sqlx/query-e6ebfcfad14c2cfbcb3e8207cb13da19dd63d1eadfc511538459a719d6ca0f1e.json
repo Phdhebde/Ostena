@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id::text AS \"id!\", user_id::text AS \"user?\", user_group_id::text AS \"user_group?\",\n                  account_id::text AS \"account?\", account_group_id::text AS \"account_group?\",\n                  protocols, effect, functions, max_session_secs, valid_from, valid_until,\n                  schedule_id::text AS \"schedule?\", max_file_mib\n           FROM access_rule\n           WHERE created_at <= to_timestamp($1::bigint)\n             AND (revoked_at IS NULL OR revoked_at > to_timestamp($1::bigint))\n             AND (valid_until IS NULL OR valid_until > $1)",
+  "query": "SELECT r.id::text AS \"id!\", r.user_id::text AS \"user?\",\n                  r.user_group_id::text AS \"user_group?\", r.account_id::text AS \"account?\",\n                  r.account_group_id::text AS \"account_group?\", r.protocols AS \"protocols!\",\n                  r.effect AS \"effect!\", r.functions AS \"functions!\", r.max_session_secs,\n                  r.valid_from AS \"valid_from!\", r.valid_until,\n                  r.schedule_id::text AS \"schedule?\", r.max_file_mib,\n                  e.source_rule_id::text AS \"emergency_source?\"\n           FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id\n           WHERE r.created_at <= to_timestamp($1::bigint)\n             AND (r.revoked_at IS NULL OR r.revoked_at > to_timestamp($1::bigint))\n             AND (r.valid_until IS NULL OR r.valid_until > $1)",
   "describe": {
     "columns": [
       {
@@ -35,7 +35,7 @@
       },
       {
         "ordinal": 5,
-        "name": "protocols",
+        "name": "protocols!",
         "type_info": "TextArray",
         "origin": {
           "Table": {
@@ -46,7 +46,7 @@
       },
       {
         "ordinal": 6,
-        "name": "effect",
+        "name": "effect!",
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -57,7 +57,7 @@
       },
       {
         "ordinal": 7,
-        "name": "functions",
+        "name": "functions!",
         "type_info": "TextArray",
         "origin": {
           "Table": {
@@ -79,7 +79,7 @@
       },
       {
         "ordinal": 9,
-        "name": "valid_from",
+        "name": "valid_from!",
         "type_info": "Int8",
         "origin": {
           "Table": {
@@ -115,6 +115,12 @@
             "name": "max_file_mib"
           }
         }
+      },
+      {
+        "ordinal": 13,
+        "name": "emergency_source?",
+        "type_info": "Text",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -128,15 +134,16 @@
       null,
       null,
       null,
-      false,
-      false,
-      false,
       true,
-      false,
+      true,
+      true,
+      true,
+      true,
       true,
       null,
-      true
+      true,
+      null
     ]
   },
-  "hash": "0ec2f8d2224f86033a2db60b160ce697e9b779e1579e23adaedf7c6b5d02de84"
+  "hash": "e6ebfcfad14c2cfbcb3e8207cb13da19dd63d1eadfc511538459a719d6ca0f1e"
 }

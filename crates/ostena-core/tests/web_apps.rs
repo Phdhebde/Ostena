@@ -452,6 +452,7 @@ fn web_application_end_to_end() {
                     functions: Functions::parse(&["write", "download"]).unwrap(),
                     max_session_secs: 1800,
                     max_file_mib: None,
+                    emergency_secs: None,
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,

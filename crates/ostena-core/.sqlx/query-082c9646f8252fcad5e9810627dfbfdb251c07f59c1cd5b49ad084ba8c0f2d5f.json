@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT s.id::text AS \"id!\", r.name AS resource, r.display_name,\n                      g.account, g.protocol,\n                      g.channel, s.opened_at, s.closed_at, s.close_reason,\n                      CASE WHEN t.purged_at IS NULL THEN t.state END AS \"recording?\",\n                      u.name AS \"user!\"\n               FROM access_session s\n               JOIN access_grant g ON g.jti = s.jti\n               JOIN login_session l ON l.id = g.login_session_id\n               JOIN app_user u ON u.id = l.user_id\n               JOIN resource r ON r.id = g.resource_id\n               LEFT JOIN session_transcript t ON t.session_id = s.id\n               WHERE $1::text IS NULL\n                  OR strpos(lower(u.name), lower($1)) > 0\n                  OR strpos(lower(g.account || '@' || r.name), lower($1)) > 0\n                  OR strpos(lower(r.display_name), lower($1)) > 0\n               ORDER BY s.opened_at DESC, s.id\n               LIMIT $2",
+  "query": "SELECT s.id::text AS \"id!\", r.name AS resource, r.display_name,\n                      g.account, g.protocol,\n                      g.channel, s.opened_at, s.closed_at, s.close_reason,\n                      CASE WHEN t.purged_at IS NULL THEN t.state END AS \"recording?\",\n                      u.name AS \"user!\",\n                      EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id\n                                AND ar.emergency_id IS NOT NULL) AS \"emergency!\"\n               FROM access_session s\n               JOIN access_grant g ON g.jti = s.jti\n               JOIN login_session l ON l.id = g.login_session_id\n               JOIN app_user u ON u.id = l.user_id\n               JOIN resource r ON r.id = g.resource_id\n               LEFT JOIN session_transcript t ON t.session_id = s.id\n               WHERE $1::text IS NULL\n                  OR strpos(lower(u.name), lower($1)) > 0\n                  OR strpos(lower(g.account || '@' || r.name), lower($1)) > 0\n                  OR strpos(lower(r.display_name), lower($1)) > 0\n               ORDER BY s.opened_at DESC, s.id\n               LIMIT $2",
   "describe": {
     "columns": [
       {
@@ -113,6 +113,12 @@
             "name": "name"
           }
         }
+      },
+      {
+        "ordinal": 11,
+        "name": "emergency!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -132,8 +138,9 @@
       true,
       true,
       null,
-      false
+      false,
+      null
     ]
   },
-  "hash": "ed0574e7c4abdbc54ef82d46fc3598d9a97b38a802eacac4d120a0831dc86feb"
+  "hash": "082c9646f8252fcad5e9810627dfbfdb251c07f59c1cd5b49ad084ba8c0f2d5f"
 }

@@ -33,6 +33,7 @@ use ostena_common::api::approval::{
     AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
 };
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo};
+use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency};
 use ostena_common::api::review::{
     NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
 };
@@ -491,6 +492,51 @@ pub trait WebBackend: Send + Sync + 'static {
         id: Uuid,
     ) -> impl Future<Output = Result<(), WebError>> + Send {
         let _ = (session, id);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// The emergency accesses of the user of `session`, or those of the
+    /// `others` for the role `policy` (ADR-0039, section 11). A store
+    /// without emergency access has none.
+    fn emergencies(
+        &self,
+        session: &SessionRecord,
+        others: bool,
+    ) -> impl Future<Output = Result<EmergencyList, WebError>> + Send {
+        let _ = (session, others);
+        std::future::ready(Ok(EmergencyList { accesses: vec![] }))
+    }
+
+    /// Opens an emergency access for the user of `session`, whose
+    /// authentication is fresh. A store without emergency access refuses.
+    fn open_emergency(
+        &self,
+        session: &SessionRecord,
+        request: NewEmergency,
+    ) -> impl Future<Output = Result<Created, WebError>> + Send {
+        let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Ends the emergency access `id` before its time.
+    fn end_emergency(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Reviews the emergency access `id` of someone else as the user of
+    /// `session` (role `policy`).
+    fn review_emergency(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        review: EmergencyReview,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id, review);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 
