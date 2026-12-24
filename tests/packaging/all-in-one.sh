@@ -234,7 +234,7 @@ t0=$(now)
 docker cp -q "$BUNDLE" "$NODE:/root/"
 docker cp -q "$BUNDLE.sha256" "$NODE:/root/"
 if [ -n "$SIGNED" ]; then
-    for file in "${BUNDLE%.tar}".{update,manifest,manifest.sig} "$SIGN_KEYS"/publication.{pub,p256}; do
+    for file in "${BUNDLE%.tar}".{update,manifest,manifest.sig} "$SIGN_KEYS/publication.pub"; do
         docker cp -q "$file" "$NODE:/root/"
     done
 fi
