@@ -2163,7 +2163,6 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "sqlx",
  "thiserror",
  "tokio",
  "tokio-rustls",

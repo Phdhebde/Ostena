@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use ostena_core::db::Pool;
 use ostena_core::functions::Functions;
 use ostena_core::inventory::{self, NewRule, RuleEffect, RuleSubject, RuleTarget};
 use ostena_core::login;
@@ -42,7 +43,6 @@ use ostena_ssh::cert::{self, Kind, Template};
 use ostena_ssh::keys;
 use ostena_tunnel::Uuid;
 use ostena_ws::Opcode;
-use sqlx::PgPool;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
@@ -396,7 +396,7 @@ impl Terminal {
 // ------------------------------------------------------------- the site
 
 /// The group, the target, its account and the right of alice on it.
-async fn inventory_of(pool: &PgPool, host: &str, key: &VerifyingKey) -> (Uuid, Uuid) {
+async fn inventory_of(pool: &Pool, host: &str, key: &VerifyingKey) -> (Uuid, Uuid) {
     let resource = inventory::add_resource(pool, "srv01", host, 22, "lab", key)
         .await
         .unwrap();
@@ -423,7 +423,7 @@ async fn inventory_of(pool: &PgPool, host: &str, key: &VerifyingKey) -> (Uuid, U
 }
 
 /// The browser sessions of alice on the portal, as its login leaves them.
-async fn browser_of(pool: &PgPool, user: Uuid, pki: TestPki, port: u16) -> Browser {
+async fn browser_of(pool: &Pool, user: Uuid, pki: TestPki, port: u16) -> Browser {
     let cookies = portal_logins(pool, user, (2 * MEASURED + 4) / PER_COOKIE + 1).await;
     Browser {
         pki,
@@ -689,16 +689,12 @@ fn ssh_sessions_open_with_a_certificate_of_the_vault_and_nothing_else() {
     // The core turns: it sends the agent to a machine of the attacker,
     // whose host key it pins.
     std::thread::sleep(Duration::from_secs(6));
-    runtime.block_on(async {
-        sqlx::query(
-            "UPDATE resource SET host = $1, ssh_host_p256_public = $2 WHERE name = 'srv01'",
-        )
-        .bind(format!("{}.3", namespace.net))
-        .bind(targets.evil.to_bytes().to_vec())
-        .execute(&core_db.owner_pool().await)
-        .await
-        .unwrap();
-    });
+    let key = ostena_crypto::release::hex(&targets.evil.to_bytes());
+    runtime.block_on(core_db.execute(&format!(
+        "UPDATE resource SET host = '{}.3', ssh_host_p256_public = decode('{key}', 'hex')
+          WHERE name = 'srv01'",
+        namespace.net
+    )));
     native.refused("VLT-E008");
     assert!(!targets.log(1).contains("Connection from"));
     let (exit, text) = reconciled(&site, "attacked");

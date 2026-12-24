@@ -37,6 +37,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use ostena_common::api::portal::{ResourceWeb, WebAuth, WebMode};
+use ostena_core::db::Pool;
 use ostena_core::functions::Functions;
 use ostena_core::inventory::{
     self, Admin, NewRule, NewTarget, RuleEffect, RuleSubject, RuleTarget, WebSettings,
@@ -47,7 +48,6 @@ use ostena_crypto::tls::target::testing::{KeyKind, Versions, self_signed, server
 use ostena_crypto::tls::testing::{Offer, browser_client_config};
 use ostena_crypto::tls::webapp::spki_sha256;
 use ostena_tunnel::Uuid;
-use sqlx::PgPool;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::rustls::pki_types::ServerName;
 use vault_site::{
@@ -334,7 +334,7 @@ impl Browser {
 // ------------------------------------------------------------- the site
 
 /// One application, its account and the right of alice on it.
-async fn application(pool: &PgPool, name: &str, origin: &str, pin: &str, auth: WebAuth) -> Uuid {
+async fn application(pool: &Pool, name: &str, origin: &str, pin: &str, auth: WebAuth) -> Uuid {
     let web = WebSettings::of(&ResourceWeb {
         origins: vec![origin.to_owned()],
         spki_sha256: vec![pin.to_owned()],
@@ -605,20 +605,15 @@ fn the_secret_of_an_application_comes_from_the_vault_directly_then_through_the_c
     let evil = format!("https://{}.3", namespace.net);
     let good = format!("https://{host}");
     let turn = |origins: &[&str], pins: &[&str]| {
-        runtime.block_on(async {
-            sqlx::query(
-                "UPDATE resource SET host = $1, web_origins = $2,
-                        web_spki_sha256 = (SELECT array_agg(decode(p, 'hex') ORDER BY n)
-                                             FROM unnest($3::text[]) WITH ORDINALITY u(p, n))
-                  WHERE name = 'basic'",
-            )
-            .bind(origins[0].strip_prefix("https://").unwrap())
-            .bind(origins)
-            .bind(pins)
-            .execute(&core_db.owner_pool().await)
-            .await
-            .unwrap();
-        });
+        runtime.block_on(core_db.execute(&format!(
+            "UPDATE resource SET host = '{}', web_origins = ARRAY['{}'],
+                    web_spki_sha256 = (SELECT array_agg(decode(p, 'hex') ORDER BY n)
+                                         FROM unnest(ARRAY['{}']) WITH ORDINALITY u(p, n))
+              WHERE name = 'basic'",
+            origins[0].strip_prefix("https://").unwrap(),
+            origins.join("', '"),
+            pins.join("', '"),
+        )));
     };
     turn(&[&good, &evil], &[&pins[0], &pins[2]]);
     runtime.block_on(browser.refused("basic"));

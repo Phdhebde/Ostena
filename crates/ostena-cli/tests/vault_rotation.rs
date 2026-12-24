@@ -153,13 +153,7 @@ impl Bench {
 
     /// What the database says, the vault being dead.
     async fn stage(&self) -> Option<String> {
-        let pool = self.db.owner_pool().await;
-        let stage = sqlx::query_scalar("SELECT stage FROM rotation")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        pool.close().await;
-        stage
+        self.db.text("SELECT stage FROM rotation").await
     }
 
     /// The password in use is the one of the target: the vault tries it.

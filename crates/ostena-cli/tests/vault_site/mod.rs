@@ -441,7 +441,7 @@ pub(crate) fn verified_chain(site: &Site, role: &str, key: &str) -> String {
 /// The cookies of `count` sessions of `user` on the portal, as its login
 /// leaves them.
 pub(crate) async fn portal_logins(
-    pool: &sqlx::PgPool,
+    pool: &ostena_core::db::Pool,
     user: ostena_tunnel::Uuid,
     count: usize,
 ) -> Vec<String> {
@@ -454,17 +454,13 @@ pub(crate) async fn portal_logins(
         ostena_core::login::open_web_session(&mut tx, session, user, now, now + 3600)
             .await
             .unwrap();
-        sqlx::query(
-            "INSERT INTO web_session (login_session_id, cookie_sha256, source,
-                                      authenticated_at, last_activity_at)
-             VALUES ($1::text::uuid, $2, '127.0.0.1', $3, $3)",
+        ostena_core::testing::add_browser_cookie(
+            &mut tx,
+            &session.to_string(),
+            digest.as_ref(),
+            now,
         )
-        .bind(session.to_string())
-        .bind(digest.to_vec())
-        .bind(i64::try_from(now).unwrap())
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+        .await;
         tx.commit().await.unwrap();
         cookies.push(cookie.to_string());
     }

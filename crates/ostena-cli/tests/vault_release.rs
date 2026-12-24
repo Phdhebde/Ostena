@@ -31,6 +31,7 @@ use ostena_common::api::portal::{ResourceVnc, VncCredentials, VncSecurity};
 use ostena_common::api::web::AccessChannel;
 use ostena_common::secret::SecretString;
 use ostena_core::access::{self, WebRequest};
+use ostena_core::db::Pool;
 use ostena_core::functions::Functions;
 use ostena_core::grant_keys::GrantAuthority;
 use ostena_core::inventory::{
@@ -48,7 +49,6 @@ use ostena_grant::Issuer;
 use ostena_rfb::handshake::{Credentials, HandshakeConfig, Legacy, handshake};
 use ostena_rfb::{Limits, RfbError};
 use ostena_tunnel::Uuid;
-use sqlx::PgPool;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::rustls::pki_types::ServerName;
 use vault_site::{
@@ -156,7 +156,7 @@ fn play(namespace: &mut Namespace, dir: &Path, certificates: &[String]) {
 struct Portal {
     /// One for the whole test: the pool belongs to it.
     runtime: tokio::runtime::Runtime,
-    pool: PgPool,
+    pool: Pool,
     policies: Arc<Policies>,
     authority: GrantAuthority,
     user: Uuid,
@@ -229,7 +229,7 @@ fn target_certificate() -> (String, String) {
 }
 
 /// The group, the target, its account and the right of alice on it.
-async fn inventory_of(pool: &PgPool, host: &str, pin: &str) -> (Uuid, Uuid) {
+async fn inventory_of(pool: &Pool, host: &str, pin: &str) -> (Uuid, Uuid) {
     let vnc = VncSettings::of(&ResourceVnc {
         port: 5900,
         security: VncSecurity::Vencrypt,
@@ -523,11 +523,7 @@ fn a_vnc_password_comes_from_the_vault_directly_then_through_the_core() {
     // was killed: the end of its last session may be known to nobody.
     let unknown: i64 = portal
         .runtime
-        .block_on(
-            sqlx::query_scalar("SELECT count(*) FROM access_session WHERE closed_at IS NULL")
-                .fetch_one(&pool),
-        )
-        .unwrap();
+        .block_on(core_db.number("SELECT count(*) FROM access_session WHERE closed_at IS NULL"));
     assert!(unknown <= 1, "{unknown}");
     let start = Instant::now();
     loop {
@@ -554,17 +550,11 @@ fn a_vnc_password_comes_from_the_vault_directly_then_through_the_core() {
     // The core turns: it sends the agent to a machine of the attacker,
     // whose certificate it pins.
     std::thread::sleep(Duration::from_secs(6));
-    portal.runtime.block_on(async {
-        sqlx::query(
-            "UPDATE resource SET host = $1, vnc_certificate_sha256 = decode($2, 'hex')
-              WHERE name = 'kvm01'",
-        )
-        .bind(format!("{}.3", namespace.net))
-        .bind(&evil.1)
-        .execute(&core_db.owner_pool().await)
-        .await
-        .unwrap();
-    });
+    portal.runtime.block_on(core_db.execute(&format!(
+        "UPDATE resource SET host = '{}.3', vnc_certificate_sha256 = decode('{}', 'hex')
+          WHERE name = 'kvm01'",
+        namespace.net, evil.1
+    )));
     assert!(portal.session().is_err());
     agent.wait_for("[VLT-E008] accès au secret impossible");
     let seen = std::fs::read_to_string(played.join("1.seen")).unwrap();
