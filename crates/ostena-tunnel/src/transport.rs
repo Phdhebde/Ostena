@@ -425,3 +425,17 @@ impl Conn {
         }
     }
 }
+
+/// A connection dropped is closed, whoever gives it up: QUIC does so by
+/// itself, the tasks of the TCP multiplexer would keep theirs alive, and the
+/// peer would take it for a tunnel (the transport that loses in `auto`).
+impl Drop for Conn {
+    fn drop(&mut self) {
+        if let Self::Tcp { conn, .. } = self {
+            conn.close(
+                TunnelError::ConnectionLost("connexion abandonnée".into()),
+                0,
+            );
+        }
+    }
+}

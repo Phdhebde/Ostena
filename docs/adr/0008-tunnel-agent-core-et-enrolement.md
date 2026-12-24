@@ -36,6 +36,8 @@ Il doit résister aux coupures et rester borné en mémoire. Les algorithmes son
 - `auto` (par défaut) : l'agent tente QUIC et lance TCP en parallèle s'il n'a pas de réponse en 1 s (`FALLBACK_AFTER`), ou aussitôt si QUIC échoue sur le chemin (connexion perdue, erreur locale, poignée de main interrompue). Le premier tunnel établi gagne, l'autre tentative est abandonnée. Un refus du pair (certificat, groupe, suite, ALPN) n'est pas retenté sur TCP : il y serait le même ;
 - `quic` ou `tcp` : un seul transport ;
 - le repli est journalisé (`tunnel.fallback`, avertissement) à chaque connexion qui l'utilise : QUIC est retenté à chaque reconnexion ;
+- en mode `auto`, un core lent à répondre (il démarre, ou il est chargé) voit arriver les deux transports : l'agent garde le premier qui aboutit et **ferme l'autre aussitôt**. Resté ouvert, il passerait pour un tunnel de l'agent et le core pourrait y envoyer des sessions que personne ne sert, jusqu'au délai du heartbeat ;
+- le core mène les poignées de main en parallèle, au plus 32 à la fois par transport : un pair qui commence la sienne et se tait n'occupe que sa place, jusqu'au délai `handshake_timeout`, et ne retarde pas les agents ;
 - `ostena agent status` affiche le transport en cours (« connecté (TCP) »).
 
 C'est une rétrogradation de performance, pas de sécurité : la configuration TLS est la même (`ostena-crypto::tls`, `SecP256r1MLKEM768` seul, `TLS_AES_256_GCM_SHA384` seule), l'ALPN aussi (`ostena-tunnel/1`). Le core écoute en TCP **sur le même port** que QUIC (8443 par défaut) : l'agent n'a qu'une adresse du core. Le core mène au plus 32 poignées de main TCP à la fois ; au-delà, les connexions attendent.

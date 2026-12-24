@@ -288,7 +288,7 @@ async fn sign(
         "INSERT INTO audit_head (head_no, record_seq, body, hash) VALUES ($1, $2, $3, $4)",
         i64_of(head.head_no()),
         i64_of(head.record_seq()),
-        &head.encode()[..],
+        head.encode(),
         &head.hash()[..]
     )
     .execute(conn)
@@ -365,7 +365,7 @@ async fn settle(conn: &mut PgConnection, breaks: &Breaks) -> Result<(), VaultErr
 // --------------------------------------------------------------- journal
 
 /// Where the chain ends: its last record and its last head.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct End {
     tip: Option<ChainTip>,
     head: Option<Head>,
@@ -416,9 +416,9 @@ impl Journal {
             "la base finit à l'enregistrement n° {} et à la tête n° {}, et non au n° {} et à la \
              tête n° {} que le service y a écrits",
             end.seq(),
-            end.head.map_or(0, |h| h.head_no()),
+            end.head.as_ref().map_or(0, Head::head_no),
             last.seq(),
-            last.head.map_or(0, |h| h.head_no()),
+            last.head.as_ref().map_or(0, Head::head_no),
         )))
     }
 
@@ -441,7 +441,7 @@ impl Journal {
             insert(conn, &mut tip, event).await?;
         }
         let head = match signer {
-            None => before.head,
+            None => before.head.clone(),
             Some(s) => Some(sign(conn, s, before.head.as_ref(), tip, self.heartbeat).await?),
         };
         let after = End {
@@ -465,9 +465,9 @@ impl Journal {
     ) -> Result<End, VaultError> {
         let mut known = self.known.lock().await;
         let (before, after) = self.append(&mut tx, &known, signer, events).await?;
-        *known = vec![before, after];
+        *known = vec![before, after.clone()];
         tx.commit().await?;
-        *known = vec![after];
+        *known = vec![after.clone()];
         Ok(after)
     }
 
@@ -514,7 +514,7 @@ impl Journal {
         let mut known = self.known.lock().await;
         let appended = self.append_apart(&mut tx, &known, signer, &event).await;
         match &appended {
-            Ok((before, after, _)) => *known = vec![*before, *after],
+            Ok((before, after, _)) => *known = vec![before.clone(), after.clone()],
             Err(e) => log_failure(e, event.kind(), "acte fait sans enregistrement"),
         }
         tx.commit().await?;
@@ -581,7 +581,7 @@ impl Journal {
         let event = done(EventKind::AuditBreakAcknowledged, by).u64(field::FIRST_SEQ, first_seq);
         // Against nothing known: what the database holds is accepted.
         let (before, after, covered) = self.append_apart(&mut tx, &[], signer, &event).await?;
-        *known = vec![before, after];
+        *known = vec![before, after.clone()];
         tx.commit().await?;
         *known = vec![after];
         Ok(covered)
@@ -599,7 +599,7 @@ impl Journal {
         let Some(tip) = before.tip else {
             return Ok(period);
         };
-        if let Some(head) = before.head.filter(|h| h.record_seq() == tip.seq) {
+        if let Some(head) = before.head.as_ref().filter(|h| h.record_seq() == tip.seq) {
             let age = Duration::from_millis(unix_now_ms().saturating_sub(head.time_ms()));
             if let Some(left) = period.checked_sub(age).filter(|d| !d.is_zero()) {
                 return Ok(left);
@@ -610,7 +610,7 @@ impl Journal {
             head: Some(head),
             ..before
         };
-        *known = vec![before, after];
+        *known = vec![before, after.clone()];
         tx.commit().await?;
         *known = vec![after];
         Ok(period)

@@ -418,3 +418,28 @@ fn pushes_reach_the_agent_and_invalid_ones_close_the_tunnel() {
         assert_eq!(why.code(), "TUN-E010", "{why}");
     });
 }
+
+/// A peer that starts a QUIC handshake and says nothing more holds its own
+/// place only: an agent that comes after connects at once.
+#[test]
+fn a_stalled_handshake_delays_nobody_else() {
+    run(async {
+        let core = core();
+        let id = core.agent_identity(group(), valid(), true).unwrap();
+        let config = core.agent_config(&id, group(), fast()).unwrap();
+        // Only the first datagram of the stalled peer reaches the core.
+        let relay = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut stalled = config.clone();
+        stalled.core = relay.local_addr().unwrap();
+        let stalled = tokio::spawn(async move { connect(&stalled).await });
+        let mut datagram = [0u8; 2048];
+        let (n, _) = relay.recv_from(&mut datagram).await.unwrap();
+        relay.send_to(&datagram[..n], config.core).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let up = tokio::time::timeout(Duration::from_secs(2), connect(&config)).await;
+        assert!(up.expect("held up by the stalled peer").is_ok());
+        assert!(!stalled.is_finished());
+        stalled.abort();
+    });
+}

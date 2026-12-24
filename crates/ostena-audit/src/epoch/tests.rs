@@ -81,8 +81,8 @@ impl Chain {
         )
         .sign(&self.key)
         .unwrap();
-        self.last_head = Some(head);
-        self.items.push(Item::Head(head));
+        self.last_head = Some(head.clone());
+        self.items.push(Item::Head(head.clone()));
         head
     }
 

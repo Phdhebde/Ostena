@@ -44,7 +44,10 @@ pub mod fuzz;
 pub use error::AuditError;
 pub use event::{ChainTip, Event, EventKind, field};
 pub use export::{ExportReader, ExportWriter, Frame};
-pub use head::{HEAD_LEN, Head, MAX_TRUSTED_KEYS, TrustedKeys, UnsignedHead};
+pub use head::{
+    HEAD_LEN, HEAD_V2_LEN, Head, HeadSigningKey, HeadVerifyingKey, MAX_TRUSTED_KEYS, TrustedKeys,
+    UnsignedHead,
+};
 pub use ids::{ChainId, Kid};
 pub use record::{
     ActorKind, Digest, Field, MAX_RECORD_LEN, MIN_RECORD_LEN, Outcome, Record, Value, ZERO_DIGEST,

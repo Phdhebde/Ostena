@@ -13,7 +13,7 @@ use crate::VaultError;
 use crate::journal::{self, Actor};
 
 /// Where an audit chain ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainEnd {
     /// Its last record.
     pub tip: ChainTip,

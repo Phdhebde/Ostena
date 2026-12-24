@@ -10,7 +10,7 @@ use crate::CoreError;
 use crate::audit::{admin_actor, append, chain_error, ensure_genesis, u64_of};
 
 /// Where an audit chain ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainEnd {
     /// Its last record.
     pub tip: ChainTip,

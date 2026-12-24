@@ -1,6 +1,7 @@
 //! Entry points shared by the cargo-fuzz targets (`fuzz/`) and the stable
 //! tests that replay their corpora. Not part of the API.
 
+use ostena_crypto::hybrid::key_file;
 use ostena_crypto::p256::VerifyingKey;
 
 use crate::export::ExportReader;
@@ -31,7 +32,7 @@ pub fn decode(data: &[u8]) {
     }
     if let Ok(head) = Head::decode(data) {
         assert_eq!(head.encode().as_slice(), data, "canonical head");
-        assert_eq!(Head::from_text(&head.to_text()), Ok(head));
+        assert_eq!(Head::from_text(&head.to_text()), Ok(head.clone()));
         let _ = head.hash();
     }
     if let Ok(text) = std::str::from_utf8(data) {
@@ -47,10 +48,17 @@ pub fn decode(data: &[u8]) {
     names(data);
 }
 
-/// The trusted keys of the harness: [`FUZZ_KEY`].
+/// The public file of the hybrid test key of the harness, for heads v2; its
+/// private half is in `tests/fuzz_corpus.rs`.
+pub const FUZZ_HYBRID_KEY: &str = include_str!("fuzz/hybrid.pub");
+
+/// The trusted keys of the harness: [`FUZZ_KEY`] and [`FUZZ_HYBRID_KEY`].
 pub fn keys() -> TrustedKeys {
     let mut keys = TrustedKeys::new();
     if let Ok(key) = VerifyingKey::from_bytes(&FUZZ_KEY) {
+        let _ = keys.insert(key);
+    }
+    if let Ok(key) = key_file::decode_public(FUZZ_HYBRID_KEY) {
         let _ = keys.insert(key);
     }
     keys

@@ -34,8 +34,11 @@ pub const ALPN: &[u8] = b"ostena-tunnel/1";
 pub(crate) const CLOSE_ERROR: u32 = 1;
 /// Messages buffered for the application before the reader waits.
 const INBOX: usize = 64;
-/// TLS handshakes over TCP the core runs at once; more connections wait.
-const TCP_HANDSHAKES: usize = 32;
+/// Handshakes the core runs at once over each transport; more connections
+/// wait.
+const HANDSHAKES: usize = 32;
+/// Agents accepted, waiting for the core to take them.
+const ACCEPTED: usize = 16;
 
 /// A session channel: one bidirectional stream (QUIC, or the TCP
 /// multiplexer).
@@ -747,25 +750,23 @@ pub struct Accepted {
     pub fingerprint: [u8; 32],
 }
 
-/// The TCP side of the core listener: an accept task that runs the TLS
-/// handshakes (a bounded number at once) and queues the results.
-#[derive(Debug)]
-struct TcpSide {
-    addr: SocketAddr,
-    accepted: tokio::sync::Mutex<mpsc::Receiver<Result<Accepted, TunnelError>>>,
-    task: JoinHandle<()>,
-}
+/// Where the accept tasks queue their results.
+type AcceptedTx = mpsc::Sender<Result<Accepted, TunnelError>>;
 
 /// The core listener of the tunnel: QUIC, and TLS 1.3 over TCP for the
 /// agents that fall back to it.
+///
+/// Each transport has an accept task, and each connection its own handshake
+/// (a bounded number at once): a peer that stalls delays nobody else.
 #[derive(Debug)]
 pub struct CoreListener {
     endpoint: Endpoint,
-    limits: Limits,
-    tcp: TcpSide,
+    tcp_addr: SocketAddr,
+    accepted: tokio::sync::Mutex<mpsc::Receiver<Result<Accepted, TunnelError>>>,
+    tasks: [JoinHandle<()>; 2],
     /// Test core only: drop every QUIC connection attempt unanswered, as a
     /// firewall that blocks UDP.
-    quic_dropped: AtomicBool,
+    quic_dropped: Arc<AtomicBool>,
 }
 
 impl CoreListener {
@@ -797,18 +798,27 @@ impl CoreListener {
         let bound = endpoint
             .local_addr()
             .map_err(|e| TunnelError::Io(e.to_string()))?;
-        let tcp = match bind_tcp(bound, tls, limits) {
+        let (tx, accepted) = mpsc::channel(ACCEPTED);
+        let (tcp_addr, tcp) = match bind_tcp(bound, tls, limits, tx.clone()) {
             Ok(tcp) => tcp,
             Err(e) => {
                 endpoint.close(VarInt::from_u32(0), b"");
                 return Err(e);
             }
         };
+        let quic_dropped = Arc::new(AtomicBool::new(false));
+        let quic = tokio::spawn(accept_quic(
+            endpoint.clone(),
+            limits,
+            tx,
+            quic_dropped.clone(),
+        ));
         Ok(Self {
             endpoint,
-            limits,
-            tcp,
-            quic_dropped: AtomicBool::new(false),
+            tcp_addr,
+            accepted: tokio::sync::Mutex::new(accepted),
+            tasks: [quic, tcp],
+            quic_dropped,
         })
     }
 
@@ -825,41 +835,17 @@ impl CoreListener {
 
     /// The bound TCP address (the port of the QUIC one).
     pub fn tcp_local_addr(&self) -> SocketAddr {
-        self.tcp.addr
+        self.tcp_addr
     }
 
     /// The next agent connection, over either transport; `None` once the
     /// listener is closed.
     pub async fn accept(&self) -> Option<Result<Accepted, TunnelError>> {
-        let tcp = &self.tcp;
-        let result = loop {
-            break tokio::select! {
-                incoming = self.endpoint.accept() => {
-                    let incoming = incoming?;
-                    if self.quic_dropped.load(Ordering::Relaxed) {
-                        incoming.ignore();
-                        continue;
-                    }
-                    self.handshake(incoming).await
-                }
-                accepted = async { tcp.accepted.lock().await.recv().await } => accepted?,
-            };
-        };
+        let result = self.accepted.lock().await.recv().await?;
         if let Err(e) = &result {
             tracing::warn!(event = "tunnel.refused", code = e.code(), "{e}");
         }
         Some(result)
-    }
-
-    async fn handshake(&self, incoming: quinn::Incoming) -> Result<Accepted, TunnelError> {
-        let limits = self.limits;
-        let connecting = incoming.accept().map_err(TunnelError::from)?;
-        let conn = within(limits.handshake_timeout, "poignée de main", async {
-            connecting.await.map_err(TunnelError::from)
-        })
-        .await?;
-        check_alpn(&conn)?;
-        accept_hello(Conn::Quic(conn), limits).await
     }
 
     /// Test core only: drop QUIC connection attempts unanswered.
@@ -868,32 +854,74 @@ impl CoreListener {
         self.quic_dropped.store(true, Ordering::Relaxed);
     }
 
+    fn stop(&self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+
     /// Stops accepting and closes every connection.
     pub fn close(&self) {
         self.endpoint.close(VarInt::from_u32(0), b"");
-        self.tcp.task.abort();
+        self.stop();
     }
 }
 
 impl Drop for CoreListener {
     fn drop(&mut self) {
-        self.tcp.task.abort();
+        self.stop();
     }
+}
+
+/// Accepts the QUIC connections, each in its own task.
+async fn accept_quic(endpoint: Endpoint, limits: Limits, tx: AcceptedTx, dropped: Arc<AtomicBool>) {
+    let permits = Arc::new(Semaphore::new(HANDSHAKES));
+    loop {
+        let Ok(permit) = permits.clone().acquire_owned().await else {
+            return;
+        };
+        let Some(incoming) = endpoint.accept().await else {
+            return;
+        };
+        if dropped.load(Ordering::Relaxed) {
+            incoming.ignore();
+            continue;
+        }
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let result = handshake_quic(incoming, limits).await;
+            drop(permit);
+            let _ = tx.send(result).await;
+        });
+    }
+}
+
+async fn handshake_quic(
+    incoming: quinn::Incoming,
+    limits: Limits,
+) -> Result<Accepted, TunnelError> {
+    let connecting = incoming.accept().map_err(TunnelError::from)?;
+    let conn = within(limits.handshake_timeout, "poignée de main", async {
+        connecting.await.map_err(TunnelError::from)
+    })
+    .await?;
+    check_alpn(&conn)?;
+    accept_hello(Conn::Quic(conn), limits).await
 }
 
 fn bind_tcp(
     addr: SocketAddr,
     tls: Arc<ServerConfig>,
     limits: Limits,
-) -> Result<TcpSide, TunnelError> {
+    tx: AcceptedTx,
+) -> Result<(SocketAddr, JoinHandle<()>), TunnelError> {
     let io = |e: std::io::Error| TunnelError::Io(format!("écoute TCP {addr} : {e}"));
     let std_listener = std::net::TcpListener::bind(addr).map_err(io)?;
     std_listener.set_nonblocking(true).map_err(io)?;
     let listener = TcpListener::from_std(std_listener).map_err(io)?;
     let bound = listener.local_addr().map_err(io)?;
-    let (tx, rx) = mpsc::channel(16);
     let acceptor = TlsAcceptor::from(tls);
-    let permits = Arc::new(Semaphore::new(TCP_HANDSHAKES));
+    let permits = Arc::new(Semaphore::new(HANDSHAKES));
     let task = tokio::spawn(async move {
         loop {
             let Ok(permit) = permits.clone().acquire_owned().await else {
@@ -916,11 +944,7 @@ fn bind_tcp(
             });
         }
     });
-    Ok(TcpSide {
-        addr: bound,
-        accepted: tokio::sync::Mutex::new(rx),
-        task,
-    })
+    Ok((bound, task))
 }
 
 /// How long a refused TCP connection is drained before it is closed.

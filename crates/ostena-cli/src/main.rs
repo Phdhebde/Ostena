@@ -1802,6 +1802,10 @@ enum KeyCommand {
         /// Public key file to carry to the ceremony.
         #[arg(long)]
         public_out: PathBuf,
+        /// A key in double signature, ECDSA P-256 and ML-DSA-65, for the
+        /// audit chain (`core.audit.signing_key`) and nothing else.
+        #[arg(long, conflicts_with_all = ["certificate_out", "certificate_name"])]
+        hybrid: bool,
         /// Also write a self-signed certificate of the key (PEM), for a
         /// SAML provider that takes the signing key of the core in a
         /// certificate (`core.identity.saml_signing_key`).
@@ -2255,6 +2259,16 @@ fn run_ca(command: CaCommand) -> ExitCode {
                 KeyCommand::New {
                     key_out,
                     public_out,
+                    hybrid: true,
+                    ..
+                },
+        } => ca::hybrid_key_new(&key_out, &public_out),
+        CaCommand::Key {
+            command:
+                KeyCommand::New {
+                    key_out,
+                    public_out,
+                    hybrid: false,
                     certificate_out,
                     certificate_name,
                     certificate_days,

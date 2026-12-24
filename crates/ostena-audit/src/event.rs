@@ -680,6 +680,18 @@ pub mod field {
     pub const KID: &str = "kid";
     /// A public key, uncompressed SEC1.
     pub const P256_PUBLIC: &str = "p256_public";
+    /// A hybrid public key, longer than a field may be: its encoding cut
+    /// into pieces of 256 bytes, in this order (ADR-0044).
+    pub const HYBRID_PUBLIC: [&str; 8] = [
+        "hybrid_public_1",
+        "hybrid_public_2",
+        "hybrid_public_3",
+        "hybrid_public_4",
+        "hybrid_public_5",
+        "hybrid_public_6",
+        "hybrid_public_7",
+        "hybrid_public_8",
+    ];
     /// Remote address.
     pub const PEER_ADDR: &str = "peer_addr";
     /// Stable error or refusal code (e.g. `TUN-E012`).
@@ -1184,6 +1196,14 @@ pub mod field {
         NOT_AFTER,
         KID,
         P256_PUBLIC,
+        HYBRID_PUBLIC[0],
+        HYBRID_PUBLIC[1],
+        HYBRID_PUBLIC[2],
+        HYBRID_PUBLIC[3],
+        HYBRID_PUBLIC[4],
+        HYBRID_PUBLIC[5],
+        HYBRID_PUBLIC[6],
+        HYBRID_PUBLIC[7],
         PEER_ADDR,
         CODE,
         REASON,

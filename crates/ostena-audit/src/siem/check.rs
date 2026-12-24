@@ -42,14 +42,12 @@ use super::{
 };
 use crate::AuditError;
 use crate::export::{ExportReader, Frame};
-use crate::head::{Head, TEXT_PREFIX, TrustedKeys};
+use crate::head::{Head, TrustedKeys};
 use crate::ids::ChainId;
 use crate::names::{Directory, named};
 use crate::record::{Digest, Record, record_hash};
 use crate::verify::{MAX_FINDINGS, Options, Report, Severity, Verifier};
 
-/// Length of the text form of a head.
-const HEAD_TEXT_LEN: usize = TEXT_PREFIX.len() + 2 * crate::HEAD_LEN;
 /// Versions of the names of one event compared: in clear, in pseudonyms,
 /// whole or after an erasure; more only from a forger.
 const MAX_NAMES: usize = 16;
@@ -295,13 +293,18 @@ impl Received {
 
     fn push_head(&mut self, index: u64, msg: &[u8]) {
         let bad = |detail: String| SiemFinding::BadHead { index, detail };
-        let text = find(msg, TEXT_PREFIX.as_bytes())
-            .and_then(|start| msg.get(start..start + HEAD_TEXT_LEN))
-            .and_then(|t| std::str::from_utf8(t).ok());
+        let text = std::str::from_utf8(msg).ok().and_then(|event| {
+            if is_cef(msg) {
+                return cef::head_text(event);
+            }
+            // A JSON string: the text form holds nothing to escape.
+            let start = event.find("ostena-audit-head-v")?;
+            event[start..].split('"').next().map(str::to_owned)
+        });
         let Some(text) = text else {
-            return self.report(bad("forme texte ostena-audit-head-v1 absente".into()));
+            return self.report(bad("forme texte ostena-audit-head absente".into()));
         };
-        let head = match Head::from_text(text).and_then(|h| h.verify(&self.keys).map(|()| h)) {
+        let head = match Head::from_text(&text).and_then(|h| h.verify(&self.keys).map(|()| h)) {
             Ok(head) => head,
             Err(e) => return self.report(bad(e.to_string())),
         };

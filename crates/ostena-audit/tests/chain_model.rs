@@ -90,7 +90,7 @@ fn build(n: usize, heads: &[bool]) -> Model {
             )
             .sign(&model.key)
             .unwrap();
-            model.heads.push(head);
+            model.heads.push(head.clone());
             model.items.push(Item::Head(head));
         }
     }
@@ -216,8 +216,8 @@ fn apply(model: &Model, tamper: &Tamper) -> (Vec<u8>, TrustedKeys, &'static [&'s
             &["AUD-E012"]
         }
         Tamper::ReplayOldHead { head } => {
-            let old = model.heads[head % model.heads.len()];
-            items.push(Item::Head(old));
+            let old = &model.heads[head % model.heads.len()];
+            items.push(Item::Head(old.clone()));
             &["AUD-E012"]
         }
         Tamper::TruncateTail { keep } => {
@@ -248,7 +248,7 @@ fn verify(model: &Model, tamper: &Tamper) -> (Report, &'static [&'static str]) {
     let (bytes, keys, expected) = apply(model, tamper);
     // The last head is kept outside the core (an external copy).
     let options = Options {
-        external_heads: vec![*model.heads.last().unwrap()],
+        external_heads: vec![model.heads.last().unwrap().clone()],
         ..Options::default()
     };
     (
