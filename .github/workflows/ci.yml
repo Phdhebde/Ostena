@@ -457,6 +457,33 @@ jobs:
           cargo sqlx migrate run
           cargo sqlx prepare --check -- --all-targets
 
+  # The automatic failover of a pair of nodes, decided by a witness
+  # (ADR-0041, « Essais exigés »): three machines as network namespaces, real
+  # PostgreSQL 16 and pg_auto_failover, losses and partitions under load. No
+  # acknowledged record may be lost, no two cores may be active. Ubuntu
+  # packages version 2.1; 2.2 was played by hand, with the same script.
+  pair-lab:
+    needs: changes
+    if: contains(needs.changes.outputs.jobs, ' pair-lab ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-16 pg-auto-failover-cli postgresql-16-auto-failover
+      - name: Build the laboratory
+        run: |
+          cargo test --locked -p ostena-cli --test pair --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "pair") | .executable' > pair-binary
+          test -s pair-binary
+      - name: Losses and partitions
+        run: sudo tests/pair/witness-lab.sh "$(cat pair-binary)"
+
   # Static release binary, with the portal: the Linux release artifact.
   release-linux:
     needs: [changes, portal]
@@ -860,7 +887,7 @@ jobs:
             dpkg-deb --info "$deb"
             dpkg-deb --contents "$deb"
           done
-          test "$(ls out/deb/*.deb | wc -l)" = 3
+          test "$(ls out/deb/*.deb | wc -l)" = 4
       - run: packaging/windows/build-msi.sh bin/windows/ostena.exe out/msi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1594,6 +1621,7 @@ jobs:
       - ssh-interop
       - vnc-interop
       - core-db
+      - pair-lab
       - release-linux
       - references-linux
       - agent-linux

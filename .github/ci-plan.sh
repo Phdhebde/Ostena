@@ -17,7 +17,7 @@
 set -euo pipefail
 
 # Every job that ci-ok waits for, except changes and checks, which always run.
-ALL="linux portal offline-build ssh-interop vnc-interop core-db release-linux references-linux
+ALL="linux portal offline-build ssh-interop vnc-interop core-db pair-lab release-linux references-linux
 agent-linux portal-e2e fuzz-smoke windows-tests release-windows
 references-windows agent-windows rdp-windows bench package msi-sign
 install-windows install-debian all-in-one all-in-one-update release-sign demo-m1
@@ -93,6 +93,10 @@ jobs_of() {
         crates/ostena-rdp/* | third_party/*) echo "linux core-db windows-tests rdp-windows vnc-interop" ;;
         crates/ostena-rfb/* | crates/ostena-recorder/*) echo "linux core-db vnc-interop" ;;
         crates/ostena-ssh/* | crates/ostena-tunnel/*) echo "linux core-db windows-tests ssh-interop" ;;
+        # The pair of nodes and its failover (ADR-0041): three machines.
+        crates/ostena-pair/* | crates/ostena-core/src/node.rs | crates/ostena-core/src/pair.rs) echo "linux core-db pair-lab" ;;
+        crates/ostena-cli/src/pair.rs | crates/ostena-cli/src/witness.rs | crates/ostena-cli/tests/pair*) echo "linux core-db windows-tests pair-lab" ;;
+        tests/pair/*) echo "pair-lab" ;;
         # The code of the agent service and of its control pipe.
         crates/ostena-cli/* | crates/ostena-platform/*) echo "linux core-db windows-tests" ;;
         crates/*) echo "linux core-db" ;;
