@@ -114,6 +114,10 @@ cargo xtask <tâche>        # build reproductible, SBOM, etc.
 packaging/docker/build-image.sh core target/x86_64-unknown-linux-musl/release/ostena
 packaging/docker/build-image.sh postgres
 packaging/docker/lab.sh init && packaging/docker/lab.sh up
+# Bascule automatique d'une paire (ADR-0041), laboratoire à trois nœuds :
+sudo tests/pair/witness-lab.sh <binaire ostena>
+# Signature jetable d'un bundle de test (ADR-0017) :
+tests/packaging/sign-bundle.sh <bundle.tar> <dossier de clés>
 ```
 
 (À compléter au fil de l'eau quand des commandes s'ajoutent.)

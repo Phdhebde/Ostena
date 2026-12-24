@@ -61,7 +61,7 @@ docs_only() {
     local files
     files="$(git diff --name-only "$1" "$2")" || return 1
     ! grep -qvE '^docs/|\.md$|^LICENSE$|^$' <<< "$files" \
-        && ! grep -qxE 'docs/(guide-installation|exploitation/(coffre-installation|sauvegarde))\.md' <<< "$files"
+        && ! grep -qxE 'docs/(guide-installation|exploitation/(coffre-installation|sauvegarde|paire-de-noeuds))\.md' <<< "$files"
 }
 
 tree() { git rev-parse --verify --quiet "$1^{tree}"; }
@@ -76,9 +76,11 @@ dev_result() {
 # The jobs for one file of a pull request to dev.
 jobs_of() {
     case "$1" in
-        docs/guide-installation.md | packaging/bundle/* | tests/packaging/all-in-one.sh) echo "$AIO $VAULT $BACKUP" ;;
+        docs/guide-installation.md | packaging/bundle/* | tests/packaging/all-in-one.sh | tests/packaging/sign-bundle.sh) echo "$AIO $VAULT $BACKUP" ;;
         docs/exploitation/coffre-installation.md | tests/packaging/vault-add.sh) echo "$VAULT" ;;
         docs/exploitation/sauvegarde.md | tests/packaging/backup-restore.sh) echo "$BACKUP" ;;
+        # The order of the update of a pair, held by a test of ostena-cli.
+        docs/exploitation/paire-de-noeuds.md) echo "core-db" ;;
         tests/packaging/all-in-one* | tests/packaging/previous-* | tests/packaging/replay.mjs) echo "$AIO" ;;
         xtask/src/bundle.rs) echo "linux windows-tests $AIO $VAULT $BACKUP" ;;
         docs/* | *.md | LICENSE) ;;
@@ -96,6 +98,9 @@ jobs_of() {
         portal/* | tests/portal/*) echo "$PORTAL" ;;
         # The backups, restored by the real binary.
         crates/*/src/backup*.rs | crates/ostena-cli/tests/backup.rs) echo "linux core-db windows-tests $BACKUP" ;;
+        # The signed updates, played by the packages (ADR-0017).
+        crates/ostena-crypto/src/release*.rs | crates/ostena-cli/src/release.rs | crates/ostena-cli/src/update.rs \
+            | crates/ostena-cli/tests/update.rs) echo "linux core-db windows-tests $AIO" ;;
         # A migration must also pass on a node in use, and back.
         crates/ostena-core/migrations/*) echo "linux core-db $AIO" ;;
         crates/ostena-web-client/* | crates/ostena-core/src/web/*) echo "linux core-db $PORTAL" ;;
