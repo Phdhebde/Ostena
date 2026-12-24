@@ -10,6 +10,7 @@
   - PR 9b : applications web. Précisions : sections 5, 10, 14, 15 et 17.
   - PR 11 : rotation des mots de passe, Active Directory et Linux. Précisions et écarts : sections 4, 9, 12, 14, 15 et 16.
   - PR 19 : consultation d'un mot de passe et écrans du portail. Section 13 réécrite : le mot de passe ne passe plus en clair dans le core. Précisions : sections 9 et 15.
+  - Remplacement de l'autorité SSH (reste de la PR 10). Précisions : sections 9, 11, 15 et 16.
 - **Date** : 2026-12-23
 - **Complète** : ADR-0004 (grants), ADR-0008 (tunnel, enrôlement), ADR-0009 (coffre-fort, cryptographie hybride), ADR-0010 (clés de l'agent sur les cibles), ADR-0019 (secrets des comptes RDP), ADR-0029 et ADR-0030 (secrets VNC et web)
 
@@ -236,6 +237,8 @@ Une adresse d'un côté et un nom de l'autre ne se comparent pas hors ligne : ce
 
 **PR 10**, deux événements accordants : `vault.ssh_authority_created` (`fingerprint`, `p256_public`) et `vault.peer_addresses_set` (`addresses` ; vide : plus aucune). Pour SSH, `secret.released` porte aussi `serial`, `valid_until` et `fingerprint` (la clé certifiée).
 
+**Remplacement de l'autorité SSH**, quatre événements accordants : `vault.ssh_authority_prepared`, `vault.ssh_access_checked`, `vault.ssh_authority_switched` (bascule et retour) et `vault.ssh_authority_destroyed` (retrait et abandon), avec l'empreinte de l'autorité.
+
 **PR 11.** Accordants : `vault.rotation_set` (`method` ; `none` : retirée), `vault.rotation_ordered` (`reason` : `rotate`, `force`, `check`), `secret.rotation_prepared` (`next_version`, `reason`), `secret.rotation_started` (avant tout envoi), `secret.rotated`, `secret.rotation_checked`, `secret.versions_destroyed` (`versions`). Protecteurs : `secret.rotation_failed` (`code`, étape dans `reason`), `secret.rotation_incident`. Jamais le mot de passe ni son empreinte.
 
 **PR 19.** Au coffre, accordants : `vault.checkout_set` et `secret.shown` (`checkout`, la demande ; la personne et `approvers`). Protecteur : `secret.show_refused`. Au core, accordants : `checkout.created`, `checkout.approval_added`, `checkout.approved`, `checkout.ordered` (avant que l'ordre parte) et `checkout.shown` (avant que l'enveloppe aille à la page) ; protecteurs : `checkout.denied`, `checkout.cancelled` ; au mieux : `checkout.refused`. Le champ `checkout` relie les deux chaînes ; `ostena audit reconcile` **ne le rapproche pas encore**. Une demande qui expire n'est pas journalisée.
@@ -277,7 +280,7 @@ La cible n'a besoin que de `TrustedUserCAKeys` et, conseillé, d'`AuthorizedPrin
 
 **Mise en œuvre (PR 10).** `ostena_ssh::target_cert` émet (coffre) et contrôle (agent) ; `ostena-vault` lie `ostena-ssh` sans `russh`. Migration 5 du coffre.
 
-- *Autorité* : une clé P-256 créée au premier descellement de cette version, chiffrée sous la clé maîtresse et réemballée à chaque rotation, comme l'autorité des pairs dont elle est distincte. `ostena vault ssh-ca` donne la ligne pour `TrustedUserCAKeys`, **coffre ouvert seulement** : scellé, il ne saurait pas distinguer sa clé d'une autre mise dans sa base. Il n'y a pas encore de commande pour la remplacer.
+- *Autorité* : une clé P-256 créée au premier descellement de cette version, chiffrée sous la clé maîtresse et réemballée à chaque rotation, comme l'autorité des pairs dont elle est distincte. `ostena vault ssh-ca` donne la ligne pour `TrustedUserCAKeys`, **coffre ouvert seulement** : scellé, il ne saurait pas distinguer sa clé d'une autre mise dans sa base. Son remplacement est décrit plus bas.
 - *Fiche* : type `ssh-certificate`, sans valeur ni version. Ses destinations portent toutes une clé hôte (`ssh-host-key=`), et les autres types n'en portent jamais. Un compte peut avoir une fiche de chaque type sur une même ressource.
 - *Demande* : `release` gagne `session_key`, la clé publique et une signature par cette clé de toute la demande. Sans cette preuve, un agent pourrait faire certifier la clé d'un autre. La signature de l'agent couvre aussi la clé, sous un domaine distinct de celui des mots de passe : un relais ne peut ni l'ôter ni la changer.
 - *Ordre* : les sept contrôles et l'usage unique de la section 5, sans changement. Un grant SSH sans clé, ou un autre grant avec une clé, est refusé.
@@ -288,6 +291,16 @@ La cible n'a besoin que de `TrustedUserCAKeys` et, conseillé, d'`AuthorizedPrin
 - *Moment* : le certificat est demandé avant de joindre la cible. Refusé, la cible n'est pas appelée.
 - *Aucun repli* : une session d'un compte au coffre n'essaie jamais la clé permanente, même si la cible l'accepte encore. L'utilisateur voit `SSH-E025` et le code du coffre.
 - *Retour en arrière* : la migration inverse détruit l'autorité. Une version antérieure voit les fiches SSH, et les agents dont les adresses sont déclarées, comme altérés.
+
+**Remplacement de l'autorité.** Migration 9 du coffre ; commandes `ostena vault ssh-ca prepare`, `check`, `confirm`, `switch`, `revert`, `withdraw`, `cancel` et `status`.
+
+- *Deux autorités, un état* : de la préparation au retrait, la base contient deux autorités, et une ligne d'état authentifiée sous la clé maîtresse dit laquelle signe. Une simple colonne aurait laissé qui écrit dans la base rappeler l'ancienne. `TrustedUserCAKeys` admet plusieurs lignes : les cibles font confiance aux deux entre-temps.
+- *Accès* : une machine, par sa clé hôte, et un compte, tirés des fiches `ssh-certificate` et des fiches à rotation Linux. Chacun est confirmé pour chaque autorité, par une **connexion** du coffre (certificat à commande forcée, sans extension) ou, s'il ne joint pas la cible, par le **contenu du fichier** donné par l'administrateur. L'état dit lequel des deux.
+- *Refus* (`VLT-E036`) : la bascule demande la confiance de chaque accès aux deux autorités, donc le retour est toujours possible ; le retour, à l'ancienne ; le retrait, à la nouvelle, l'empreinte de l'ancienne tapée, et plus aucun certificat de l'ancienne en cours de validité.
+- *Une fiche altérée ne retient rien* : elle n'ouvre rien, et sinon une ligne abîmée dans la base suffirait à empêcher un remplacement d'urgence. `status` les compte.
+- *Interruption* : chaque étape est une transaction avec son enregistrement au journal. L'autorité n'est plus gardée en mémoire mais relue à chaque emploi : une réponse perdue de la base ne peut pas laisser le service et la base en désaccord.
+- *Retour en arrière de la version* : la migration inverse est refusée pendant un remplacement.
+- *Limites* : la vérification ne rejoue pas la restriction `source-address` des agents. Une ligne entière d'une ancienne base reste authentique jusqu'à la rotation de la clé maîtresse, à lancer après une compromission. Retirer l'ancienne ligne des cibles reste à la charge de l'exploitant : le coffre ne le vérifie pas.
 
 ### 12. Rotation des mots de passe
 
@@ -466,6 +479,7 @@ Montrer un mot de passe à une personne, pour un usage hors du bastion : console
 | `VLT-E033` | aucune adresse déclarée pour cet agent : pas de certificat SSH |
 | `VLT-E034` | cible d'une rotation injoignable, muette, ou qui garde l'ancien mot de passe |
 | `VLT-E035` | consultation de ce mot de passe non admise au coffre |
+| `VLT-E036` | étape du remplacement de l'autorité SSH refusée : elle fermerait un accès |
 
 L'utilisateur ne voit que « accès au secret impossible » et le code ; le détail va dans les deux journaux.
 
@@ -485,6 +499,8 @@ L'utilisateur ne voit que « accès au secret impossible » et le code ; le dét
 S'y ajoutent les tests de propriétés de la machine à états, la fuzz du protocole et des formats au repos, et la restauration.
 
 **Fait (PR 11)**, critère « Rotation » : `ostena-cli/tests/vault_rotation.rs` tue le vrai binaire (SIGKILL) à sept moments d'une rotation Active Directory (avant et après chaque écriture, demande reçue, faite sans réponse, preuve en cours) et à deux moments d'une rotation Linux (vrais `sshd`, `sudo` et `chpasswd`) ; il reprend seul et le mot de passe en service est essayé. `ostena-vault/tests/rotation.rs` coupe et fait échouer 250 passages au hasard contre une cible en mémoire.
+
+**Fait (remplacement de l'autorité SSH)** : `ostena-cli/tests/vault_ssh_ca.rs` remplace l'autorité sous une session ouverte du début à la fin, avec deux vrais `sshd`, et tue le coffre (SIGKILL) pendant la préparation, la bascule et le retrait, puis après chacun ; à chaque étape une session s'ouvre et `sshd` dit quelle autorité a signé.
 
 ### 17. Découpage
 

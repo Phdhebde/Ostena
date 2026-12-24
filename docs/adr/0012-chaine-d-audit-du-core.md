@@ -46,6 +46,7 @@
 - **Révision** : 2026-12-24, pseudonymes de la chaîne (jalon M4, PR 23, [ADR-0036](0036-pseudonymes-de-la-chaine-d-audit.md)) : les textes qui désignent une personne sont écrits par référence, leur ouverture reste dans la table `audit_name` (migration 45) ; champs `client_port` et `peer_port` ; `ostena core audit export --names`, `ostena audit read`, `verify-siem --names` ; l'export SIEM ne porte que les références par défaut, `core.audit.siem_names` ajoute les noms ; code `AUD-E028`. Format des enregistrements et `ostena audit verify` inchangés
 - **Révision** : 2026-12-24, reprise d'un enregistrement (jalon M4, PR 13b, [ADR-0041](0041-haute-disponibilite.md)) : champs `segment` et `final` de `transcript.sealed`, absents d'un enregistrement d'un seul fichier ; `AUD-W013` ; `AUD-E019` et `AUD-E020` couvrent les segments. Un vérificateur plus ancien refuse une telle chaîne (`AUD-E020`) au lieu de la dire intacte
 - **Révision** : 2026-12-24, reprise d'une session du portail (jalon M4, PR 14, [ADR-0041](0041-haute-disponibilite.md)) : `gateway.resumed` (accordant)
+- **Révision** : 2026-12-24, remplacement de l'autorité SSH du coffre (jalon M4, ligne 10, [ADR-0038](0038-coffre-fort.md), section 11), dans la chaîne du coffre seulement : `vault.ssh_authority_prepared`, `vault.ssh_access_checked`, `vault.ssh_authority_switched`, `vault.ssh_authority_destroyed` (accordants)
 
 ## Contexte
 
