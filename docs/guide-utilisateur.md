@@ -137,6 +137,21 @@ Certaines destinations fermées s'ouvrent tout de suite, sans accord, quand atte
 
 **Urgences** (rôle `policy` seulement) apparaît dans le menu quand un accès d'une autre personne est à revoir. Vous pouvez y mettre fin s'il est encore ouvert, puis dire s'il était **Justifié** ou **Pas justifié**, avec ce que vous avez vérifié (10 caractères au moins). La personne concernée lit cette note.
 
+#### Voir un mot de passe
+
+**Mots de passe** apparaît dans le menu si votre organisation l'a activé. Il sert **hors d'Ostena** seulement, par exemple à la console d'un boîtier : pour vous connecter par le bastion, ouvrez la destination, sans mot de passe.
+
+1. Choisissez le **Compte**, donnez la **Raison** et au besoin le **Numéro de ticket**, puis **Envoyer**. La liste ne montre que les comptes que vous pouvez ouvrir en ce moment.
+2. Une autre personne accepte ou refuse ; deux, pour certaines destinations.
+3. Une fois la demande acceptée, vous avez une heure pour **Afficher**, une seule fois. Le portail peut vous demander de confirmer votre identité.
+4. Le mot de passe reste 60 secondes à l'écran ; **Masquer maintenant** l'efface plus tôt. **Copier** le met dans votre presse-papiers : videz-le ensuite, le portail ne le fait pas.
+
+Le coffre change ce mot de passe à l'heure affichée, même si vous l'utilisez encore. Ne le notez pas.
+
+Si vous avez le rôle `policy`, les demandes des autres sont en haut de cet écran. Avant d'accepter, demandez-vous si une session ordinaire ne suffirait pas : avec un mot de passe, rien n'est enregistré.
+
+**Coffre** (rôle `admin`, dans l'administration) montre les comptes gardés au coffre : **En service**, **Vu**, **À surveiller** ou **Incident**. Un incident se traite sur le coffre.
+
 ### 2.9 Historique et relecture
 
 **Historique** (**Vos derniers passages**) liste vos dernières sessions par jour, celles du portail et celles d'un client natif (« avec un client natif ») : heure, durée, type d'accès, raison de la fin quand elle n'est pas ordinaire, nom technique et état de l'enregistrement :
@@ -280,6 +295,10 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | `EMG-E005` | aucune règle ne prévoit d'urgence ici | faites une demande |
 | `EMG-E006`, `EMG-E007` | limite d'accès d'urgence sur 24 heures atteinte | faites une demande |
 | `EMG-E008` | la revue de votre accès d'urgence précédent est en retard | demandez-la à une personne du rôle `policy` |
+| `CKO-E004` | aucun droit sur ce compte en ce moment | demandez d'abord l'accès (section 2.8) |
+| `CKO-E018`, `VLT-E007` | demande expirée ou déjà servie | refaites une demande |
+| `CKO-E019` | un accord ne vaut plus (personne partie ou sans le rôle) | refaites une demande |
+| `VLT-E010` | mot de passe en cours de changement, ou vu par une autre personne | réessayez plus tard ; prévenez l'exploitation si cela dure |
 
 ### 4.3 Sessions et relecture
 

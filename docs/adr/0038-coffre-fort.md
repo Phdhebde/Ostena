@@ -9,6 +9,7 @@
   - PR 10 : autorité SSH du coffre et certificats de 5 minutes, pour les sessions SSH natives et du portail. Précisions et écarts : sections 9, 10, 11, 14 et 15.
   - PR 9b : applications web. Précisions : sections 5, 10, 14, 15 et 17.
   - PR 11 : rotation des mots de passe, Active Directory et Linux. Précisions et écarts : sections 4, 9, 12, 14, 15 et 16.
+  - PR 19 : consultation d'un mot de passe et écrans du portail. Section 13 réécrite : le mot de passe ne passe plus en clair dans le core. Précisions : sections 9 et 15.
 - **Date** : 2026-12-23
 - **Complète** : ADR-0004 (grants), ADR-0008 (tunnel, enrôlement), ADR-0009 (coffre-fort, cryptographie hybride), ADR-0010 (clés de l'agent sur les cibles), ADR-0019 (secrets des comptes RDP), ADR-0029 et ADR-0030 (secrets VNC et web)
 
@@ -237,6 +238,8 @@ Une adresse d'un côté et un nom de l'autre ne se comparent pas hors ligne : ce
 
 **PR 11.** Accordants : `vault.rotation_set` (`method` ; `none` : retirée), `vault.rotation_ordered` (`reason` : `rotate`, `force`, `check`), `secret.rotation_prepared` (`next_version`, `reason`), `secret.rotation_started` (avant tout envoi), `secret.rotated`, `secret.rotation_checked`, `secret.versions_destroyed` (`versions`). Protecteurs : `secret.rotation_failed` (`code`, étape dans `reason`), `secret.rotation_incident`. Jamais le mot de passe ni son empreinte.
 
+**PR 19.** Au coffre, accordants : `vault.checkout_set` et `secret.shown` (`checkout`, la demande ; la personne et `approvers`). Protecteur : `secret.show_refused`. Au core, accordants : `checkout.created`, `checkout.approval_added`, `checkout.approved`, `checkout.ordered` (avant que l'ordre parte) et `checkout.shown` (avant que l'enveloppe aille à la page) ; protecteurs : `checkout.denied`, `checkout.cancelled` ; au mieux : `checkout.refused`. Le champ `checkout` relie les deux chaînes ; `ostena audit reconcile` **ne le rapproche pas encore**. Une demande qui expire n'est pas journalisée.
+
 L'acteur est `uid:<n>`, donné par le noyau, `vault` pour ce que le service fait seul, ou, par le réseau, le core ou l'agent authentifié, sinon l'adresse. Un jeton inconnu ne va qu'au journal du service : un inconnu ne remplit pas la chaîne. Une fiche est désignée par son identifiant, son compte, sa version et le SHA-256 de la fiche enregistrée (ressources, groupes, destinations) ; **jamais un secret, une part, ni l'empreinte de l'un d'eux**. Restent au seul journal du service : les demandes refusées pour leur forme ou l'état du coffre, les appelants refusés, et `ostena vault migrate` (la version du schéma est dans `vault.started`).
 
 *Un seul écrivain.* Le service, seul sur sa base, se souvient du bout qu'il a écrit. Une base qui finit ailleurs, ou un segment incohérent, donne `VLT-E029` : plus aucun acte accordant, descellement compris, jusqu'à `ostena vault audit acknowledge-break --seq N`. La rupture reste visible pour tout vérificateur. Des tables vidées ne passent pas pour une installation neuve : le service refuse de démarrer si des têtes ou la clé de signature existent sans enregistrement.
@@ -336,12 +339,51 @@ Un compte partagé par plusieurs ressources a **une** fiche. Un compte de servic
 
 ### 13. Consultation d'un mot de passe (PR 19)
 
-Fonction distincte, désactivée par défaut, permise fiche par fiche **au coffre**. Elle exige une approbation (ADR-0039), un motif et une authentification récente. L'autorisation est un jeton signé d'un type distinct du grant de session, avec son propre domaine de signature : l'un ne peut servir pour l'autre.
+Montrer un mot de passe à une personne, pour un usage hors du bastion : console d'un boîtier, machine coupée du réseau. Pendant ce temps, rien n'est enregistré et rien n'est limité : c'est l'exception, pas une autre façon d'ouvrir une session.
 
-- **Par la ligne de commande** (défaut) : `ostena vault-checkout` crée une clé d'enveloppe éphémère sur le poste ; le core relaie sans lire.
-- **Dans le portail**, si la fiche l'admet : le mot de passe passe **en clair dans le core** le temps de l'affichage. Chiffrer jusqu'au navigateur ne protégerait de rien, puisque le core sert le code de la page. L'écran du coffre le dit à qui active l'option.
+**Deux verrous, fermés par défaut**, tenus par deux administrateurs : `ostena vault checkout allow <fiche> --minutes N` au coffre (5 à 60 minutes, 15 par défaut), refusé pour une fiche sans rotation (une fiche non admise répond `VLT-E035`), et `[core.vault] checkout = true` au core.
 
-Rotation obligatoire ensuite, au plus tard 1 h après l'affichage ; un compte sans rotation automatique ne peut pas être consulté sans l'accepter explicitement dans sa fiche.
+**Le chemin.**
+
+1. La personne demande, avec une raison et au besoin un ticket. Il lui faut **déjà** un droit sur ce compte en ce moment ; une interdiction, sur n'importe quel protocole, l'emporte. La demande ne donne aucun droit nouveau.
+2. Une autre personne du rôle `policy` accepte, ou deux si l'exigence de l'ADR-0039 le dit pour cette ressource. Authentification de moins de 5 minutes pour demander et pour accepter, comme pour l'ADR-0039.
+3. Dans l'heure, la personne affiche, une fois. Pour un compte local, l'authentification doit avoir moins de 2 minutes. Le core revérifie tout : droit, approbateurs toujours actifs et toujours du rôle.
+4. La page tire une paire de clés P-256 à usage unique (WebCrypto, moitié privée non extractible). Le core signe un **ordre** qui nomme la demande, la personne, les approbateurs, la ressource, le compte et la clé de la page. Domaine de signature `ostena-checkout-v1`, distinct de celui des grants : l'un ne sert jamais pour l'autre. Il vaut 30 s ; le coffre en refuse un de plus de 60 s.
+5. Le coffre vérifie l'ordre, le consomme (`VLT-E007` ensuite), écrit `secret.shown`, puis scelle le mot de passe **pour cette clé**. Le core relaie l'enveloppe sans pouvoir l'ouvrir.
+6. La page l'affiche 60 s, puis l'efface. Rien dans l'adresse, l'historique ni le stockage ; le presse-papiers seulement par le bouton **Copier**, avec l'avertissement que le bastion ne le vide pas.
+7. À l'échéance de la fiche, la rotation part, **même sous une session active**. Jusque-là, personne d'autre ne peut voir ce mot de passe (`VLT-E010`), et la rotation ne peut être ni retirée ni la fiche désactivée. Si la cible ne répond pas, les nouvelles tentatives suivent les attentes de la section 12.
+
+**L'enveloppe du navigateur** (`ostena_crypto::browser_envelope`, suite `0x0002`) : ECDH P-256, HKDF-SHA-256, AES-256-GCM. Les données authentifiées portent la demande, la fiche, sa version et l'échéance. Le clair a une taille fixe de 512 octets : la longueur du mot de passe ne se voit pas.
+
+**Écart à l'ADR-0009 : cette enveloppe est classique, pas hybride.** WebCrypto n'offre pas ML-KEM. L'ajouter en WebAssembly ferait entrer une implémentation non auditée, hors d'`ostena-crypto`, pour ce seul usage. L'écart est borné : les deux sauts (coffre vers core, core vers navigateur) sont déjà en TLS hybride, donc seul le core voit l'enveloppe ; le mot de passe est changé dans l'heure, si bien que la déchiffrer des années plus tard ne donne rien. **Sortie** : passer à P-256 + ML-KEM-768 quand les navigateurs l'offrent dans WebCrypto ; l'identifiant de suite est prévu pour cela.
+
+**Ce que cela protège, et ce que cela ne protège pas.**
+
+- Protégé : un core honnête mais observé. Ni sa mémoire, ni ses journaux, ni sa base, ni ses sauvegardes ne contiennent le mot de passe.
+- **Pas protégé : un core compromis.** Il sert le code de la page et signe les ordres : il peut donc se faire montrer un mot de passe. Ce qui le borne est au coffre : les seules fiches admises, `shown_per_hour` (20 par défaut), un affichage à la fois par compte, la rotation, et `secret.shown` dans un journal qu'il ne contrôle pas. N'admettez la consultation que pour les comptes qui en ont besoin.
+- L'enveloppe ne prouve pas à la page qu'elle vient du coffre : un core compromis peut montrer une fausse valeur. Il n'y apprend rien.
+- Une chaîne JavaScript ne s'efface pas à la demande : le mot de passe reste dans la mémoire du navigateur jusqu'au ramasse-miettes.
+
+**Écarté.** Le mot de passe en clair dans le core le temps de l'affichage, prévu à l'origine pour le portail : le core n'a pas à le connaître. La commande `ostena vault-checkout` sur le poste, prévue par défaut : elle est **reportée**. Elle seule ôterait au core le contrôle du code qui ouvre l'enveloppe.
+
+**Une réponse perdue** après l'acte du coffre laisse la demande acceptée au core et consommée au coffre : l'essai suivant donne `VLT-E007`, et le mot de passe change quand même. Refaire une demande.
+
+**Codes du core.**
+
+| Code | Signification |
+|---|---|
+| `CKO-E001` | affichage non activé sur ce bastion |
+| `CKO-E002` | compte ou ressource inconnu |
+| `CKO-E003`, `CKO-E004` | interdiction ; aucun droit en ce moment |
+| `CKO-E005` | secret hors du coffre |
+| `CKO-E006`, `CKO-E007` | demande déjà ouverte pour ce compte ; trop de demandes ouvertes (10) |
+| `CKO-E008` à `CKO-E011` | ticket mal formé, exigé, refusé par l'outil, outil muet |
+| `CKO-E012` | demande inconnue |
+| `CKO-E013`, `CKO-E014` | sa propre demande ; pas du rôle `policy` |
+| `CKO-E015` à `CKO-E017` | déjà décidée ou expirée ; refus sans motif ; déjà acceptée par cette personne |
+| `CKO-E018`, `CKO-E019` | pas utilisable (non acceptée, expirée, déjà servie) ; accords qui ne valent plus |
+| `CKO-E020` | clé de la page refusée |
+| `CKO-E021`, `CKO-E022` | coffre injoignable ou réponse invalide ; décision d'accès indisponible |
 
 ### 14. Indisponibilité, latence, sauvegarde
 
@@ -384,6 +426,7 @@ Rotation obligatoire ensuite, au plus tard 1 h après l'affichage ; un compte sa
 - Coffre : `[vault]` (écoute explicite, base, `state_dir`), `[vault.unseal]`, `[vault.limits]`, `[vault.rotation]`, `[vault.scope]`. Agent : `[agent.vault]` (adresse, empreinte de l'autorité, `via`). Core : `[core.vault]`. Le coffre se déclare aussi dans `[[agent.infrastructure]]`.
 - Une section n'est admise que dans la version qui la lit : après la PR 9a, `[vault]` connaît `control_socket`, `listen`, `state_dir`, `[vault.database]` et `[vault.limits]` ; `[core.vault]` et `[agent.vault]`, `address` et `authority_fingerprint` (et `state_dir` pour le core, `via` pour l'agent : `direct`, le défaut, ou `core`, qui se passe d'`address`). Le reste est refusé comme champ inconnu. Sans `listen`, le coffre n'a aucune face réseau ; toutes les interfaces (`0.0.0.0`, `::`) sont refusées.
 - PR 11 : `[vault.rotation]` (`directory_ca`, `directory_tls_min_version`, `keep_days`, `retry_secs`, `timeout_secs`) allume la rotation ; `[vault.scope]`, au format des politiques de groupe, dit ce que le coffre peut joindre, et doit déclarer les adresses du core (`[[vault.scope.infrastructure]]`). Sans `[vault.rotation]`, le coffre ne joint personne.
+- PR 19 : `[vault.limits] shown_per_hour` (20) et `[core.vault] checkout` (`false`).
 - `CFG-V028` : cohérence de ces sections. `CFG-P037` : coffre et autre rôle sur la même machine (PR 7a : dans le même fichier de configuration ; la détection sur la machine vient avec les paquets, PR 20). `CFG-P038` : descellement par TPM sans dérogation valide.
 
 | Code | Signification |
@@ -422,6 +465,7 @@ Rotation obligatoire ensuite, au plus tard 1 h après l'affichage ; un compte sa
 | `VLT-E032` | certificat de l'écouteur impossible à émettre ou à écrire |
 | `VLT-E033` | aucune adresse déclarée pour cet agent : pas de certificat SSH |
 | `VLT-E034` | cible d'une rotation injoignable, muette, ou qui garde l'ancien mot de passe |
+| `VLT-E035` | consultation de ce mot de passe non admise au coffre |
 
 L'utilisateur ne voit que « accès au secret impossible » et le code ; le détail va dans les deux journaux.
 
