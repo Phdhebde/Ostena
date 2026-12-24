@@ -766,6 +766,7 @@ pub struct CoreListener {
     tasks: [JoinHandle<()>; 2],
     /// Test core only: drop every QUIC connection attempt unanswered, as a
     /// firewall that blocks UDP.
+    #[cfg(feature = "testing")]
     quic_dropped: Arc<AtomicBool>,
 }
 
@@ -818,6 +819,7 @@ impl CoreListener {
             tcp_addr,
             accepted: tokio::sync::Mutex::new(accepted),
             tasks: [quic, tcp],
+            #[cfg(feature = "testing")]
             quic_dropped,
         })
     }
