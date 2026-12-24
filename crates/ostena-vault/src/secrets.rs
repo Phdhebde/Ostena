@@ -213,6 +213,23 @@ pub(crate) async fn read_sheet(
     authentic(keys, id, &row)
 }
 
+/// Every sheet, disabled ones included; `None` for one that does not
+/// authenticate.
+pub(crate) async fn every_sheet(
+    conn: &mut sqlx::PgConnection,
+    keys: &Keyring,
+) -> Result<Vec<Option<Sheet>>, VaultError> {
+    let rows = sqlx::query_as!(
+        Row,
+        r#"SELECT id::text AS "id!", sheet, kid, tag FROM secret"#
+    )
+    .fetch_all(conn)
+    .await?;
+    rows.iter()
+        .map(|row| Ok(authentic(keys, row_id(&row.id)?, row).ok()))
+        .collect()
+}
+
 /// The sheet of type `kind` in use that covers `account` on `resource`, kept as it is until
 /// the end of the transaction.
 pub(crate) async fn covering(
@@ -433,8 +450,13 @@ impl Vault {
     pub async fn show(&self, id: Id) -> Result<Details, VaultError> {
         let guard = self.keys.read().await;
         let keys = guard.as_ref().ok_or(VaultError::Sealed)?;
-        let mut conn = self.pool.acquire().await?;
-        let sheet = read_sheet(&mut conn, keys, id).await?;
+        // One snapshot for both reads: a change committed in between would
+        // make a healthy sheet look altered.
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        let sheet = read_sheet(&mut tx, keys, id).await?;
         let versions = sqlx::query!(
             r#"SELECT version, kid,
                       to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
@@ -444,8 +466,9 @@ impl Vault {
             id.to_string(),
             SHOWN
         )
-        .fetch_all(&mut *conn)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         let last = versions.first().map_or(0, |v| v.version);
         if last != number(sheet.last_version())? {
             return Err(altered(id));
@@ -736,6 +759,8 @@ impl Vault {
                 AND NOT EXISTS (SELECT FROM audit_signing_key a WHERE a.kid = m.kid)
                 AND NOT EXISTS (SELECT FROM authority c WHERE c.kid = m.kid)
                 AND NOT EXISTS (SELECT FROM ssh_authority c WHERE c.kid = m.kid)
+                AND NOT EXISTS (SELECT FROM ssh_replacement r WHERE r.kid = m.kid)
+                AND NOT EXISTS (SELECT FROM ssh_confirmation c WHERE c.kid = m.kid)
               RETURNING kid"
         )
         .fetch_all(&mut *tx)

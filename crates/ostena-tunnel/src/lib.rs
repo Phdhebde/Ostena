@@ -8,6 +8,7 @@
 //! - [`channel`] — one stream per session and traffic class, input first;
 //! - [`limits`] — bounds on sessions, streams, buffers and timers;
 //! - [`recording`] — the transcript stream of a session, agent side;
+//! - [`held`] — a browser session kept across the connections, agent side;
 //! - [`tunnel`] — connection, heartbeat, channels, on both ends;
 //! - [`mux`] — the multiplexer of the TLS 1.3 over TCP fallback;
 //! - [`transport`] — QUIC and TCP behind one interface;
@@ -23,6 +24,7 @@ pub mod control;
 pub mod enroll;
 mod error;
 pub mod gateway;
+pub mod held;
 mod ids;
 pub mod limits;
 pub mod link;

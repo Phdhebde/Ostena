@@ -24,7 +24,7 @@ use ostena_ssh::server::{
     AccessRequest, Authorized, Authorizer, Refusal, ServerSettings, SessionSummary, SshIdentity,
     SshServer,
 };
-use ostena_ssh::transcript::Transcript;
+use ostena_ssh::transcript::{SEND_TIMEOUT, Transcript};
 use ostena_tunnel::Uuid;
 use ostena_tunnel::control::AgentMessage;
 use ostena_tunnel::gateway::{Gateway, SshAccess};
@@ -129,7 +129,11 @@ pub(crate) fn record(
     session_id: Uuid,
     recording: ostena_tunnel::Channel,
 ) -> Transcript {
-    let (transcript, frames) = Transcript::channel(recording::QUEUE);
+    let (queue, frames) = tokio::sync::mpsc::channel(recording::QUEUE);
+    // Within the grace a full buffer freezes the session: the pump decides
+    // when it ends, after the time it takes to see the core gone.
+    let transcript =
+        Transcript::with_timeout(queue, SEND_TIMEOUT + recording::RESUME_TIMEOUT + grace);
     let sending = reports.sending();
     let options = recording::Options {
         resume: core.link.get().map(|link| recording::Resume {

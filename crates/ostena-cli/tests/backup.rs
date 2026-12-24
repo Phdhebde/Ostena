@@ -334,6 +334,17 @@ fn refusals(role: &str, config: &str, backup: &Backup, other: &Backup) {
     let shown = ok(&["backup", "show", &cut]);
     let truncated = with(&cut, &backup.opening, after(&shown, "sha256 : "));
     refused(&restore(role, config, &truncated), "tronquée");
+    // One bit changed anywhere, header included, with the sum that suits it.
+    let altered = format!("{}.altered", backup.file);
+    for at in [12, 60, bytes.len() / 2, bytes.len() - 1] {
+        let mut changed = bytes.clone();
+        changed[at] ^= 1;
+        std::fs::write(&altered, &changed).unwrap();
+        let sum = ostena_crypto::release::hex(&ostena_crypto::sha256::digest(&changed));
+        let forged = with(&altered, &backup.opening, &sum);
+        // Before the database is looked at: it is not empty here.
+        refused(&restore(role, config, &forged), "ne s'ouvre pas");
+    }
     let role_of_other = if role == "core" { "vault" } else { "core" };
     assert!(shown.contains(&format!("origine : {role}")));
     assert!(!shown.contains(&format!("origine : {role_of_other}")));

@@ -8,7 +8,8 @@ use std::sync::Arc;
 use ostena_tunnel::Uuid;
 use tokio::sync::watch;
 
-use crate::transcripts::{Format, Progress};
+use crate::transcripts::state::SealedState;
+use crate::transcripts::{Format, Progress, Transcripts};
 
 /// The active side of the copy.
 #[derive(Debug)]
@@ -50,6 +51,19 @@ impl Copies {
     }
 
     pub(crate) fn remove(&self, _: Uuid, _: Format) -> Ready<bool> {
+        match *self {}
+    }
+
+    pub(crate) fn complete(&self, _: &Arc<Transcripts>, _: &Source, _: Format) -> Ready<()> {
+        match *self {}
+    }
+
+    pub(crate) fn copy_closed(
+        &self,
+        _: &Source,
+        _: (u64, [u8; 32]),
+        _: Option<SealedState>,
+    ) -> Ready<Option<[u8; 16]>> {
         match *self {}
     }
 }

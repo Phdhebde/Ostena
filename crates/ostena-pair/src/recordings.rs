@@ -30,7 +30,7 @@ pub const SEND: u8 = 1;
 /// First byte of the passive core: join me to the next one that asks.
 pub const RECEIVE: u8 = 2;
 /// Version of these messages.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 /// Most bytes of a file in one message.
 pub const MAX_BYTES: usize = 256 * 1024;
 /// Most bytes of the reason of a failure.
@@ -38,7 +38,10 @@ const MAX_REASON: usize = 256;
 /// Bytes of a wrapped key (`ostena_crypto::recording::WRAPPED_LEN`).
 const WRAPPED: usize = 61;
 /// Longest frame, its length left out.
-const MAX_FRAME: usize = MAX_BYTES + 64;
+const MAX_FRAME: usize = MAX_BYTES + 128;
+/// Bytes of the state of a recording, sealed by the active core: what
+/// another one needs to go on after the bytes it comes with.
+pub const STATE: usize = 84;
 
 /// One file of a recording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -89,8 +92,10 @@ pub enum Request {
         file: FileId,
         /// Where they go.
         offset: u64,
-        /// 1 to [`MAX_BYTES`].
+        /// Up to [`MAX_BYTES`]; empty only with a state.
         bytes: Vec<u8>,
+        /// The state of the recording after these bytes, if it has one.
+        state: Option<Box<[u8; STATE]>>,
     },
     /// The file is whole: to check, sync and make immutable.
     /// [`Response::Done`].
@@ -115,6 +120,12 @@ pub enum Request {
         file: FileId,
         /// From where.
         offset: u64,
+    },
+    /// The last state of a file, which the active node may have lost.
+    /// [`Response::Bytes`], empty if there is none.
+    State {
+        /// The file.
+        file: FileId,
     },
 }
 
@@ -323,9 +334,12 @@ impl Request {
                 file,
                 offset,
                 bytes,
+                state,
             } => Frame::new(number, 3)
                 .file(file)
                 .put(&offset.to_be_bytes())
+                .put(&[u8::from(state.is_some())])
+                .put(state.as_ref().map_or(&[], |s| &s[..]))
                 .put(bytes),
             Self::Seal { file, seal } => Frame::new(number, 4).file(file).seal(seal),
             Self::Remove { session, content } => {
@@ -334,6 +348,7 @@ impl Request {
             Self::Read { file, offset } => {
                 Frame::new(number, 6).file(file).put(&offset.to_be_bytes())
             }
+            Self::State { file } => Frame::new(number, 7).file(file),
         }
         .end()
     }
@@ -366,14 +381,21 @@ impl Request {
                 },
             },
             3 => {
-                let (file, offset, bytes) = (f.file()?, f.u64()?, f.bytes()?);
-                if bytes.is_empty() {
+                let (file, offset) = (f.file()?, f.u64()?);
+                let state = match f.u8()? {
+                    0 => None,
+                    1 => Some(Box::new(f.array()?)),
+                    _ => return Err(Malformed("drapeau")),
+                };
+                let bytes = f.bytes()?;
+                if bytes.is_empty() && state.is_none() {
                     return Err(Malformed("morceau vide"));
                 }
                 Self::Data {
                     file,
                     offset,
                     bytes,
+                    state,
                 }
             }
             4 => Self::Seal {
@@ -388,6 +410,7 @@ impl Request {
                 file: f.file()?,
                 offset: f.u64()?,
             },
+            7 => Self::State { file: f.file()? },
             _ => return Err(Malformed("demande inconnue")),
         };
         f.end((number, request))
@@ -524,17 +547,23 @@ mod tests {
             (
                 file(),
                 any::<u64>(),
-                proptest::collection::vec(any::<u8>(), 1..200)
+                proptest::collection::vec(any::<u8>(), 0..200),
+                proptest::option::of(any::<u8>())
             )
-                .prop_map(|(file, offset, bytes)| Request::Data {
+                .prop_filter("neither bytes nor state", |(.., bytes, state)| {
+                    !bytes.is_empty() || state.is_some()
+                })
+                .prop_map(|(file, offset, bytes, state)| Request::Data {
                     file,
                     offset,
-                    bytes
+                    bytes,
+                    state: state.map(|byte| Box::new([byte; STATE])),
                 }),
             (file(), seal()).prop_map(|(file, seal)| Request::Seal { file, seal }),
             (any::<[u8; 16]>(), 1..=3u8)
                 .prop_map(|(session, content)| Request::Remove { session, content }),
             (file(), any::<u64>()).prop_map(|(file, offset)| Request::Read { file, offset }),
+            file().prop_map(|file| Request::State { file }),
         ]
     }
 
@@ -592,6 +621,7 @@ mod tests {
             },
             offset: 0,
             bytes: vec![0; MAX_BYTES],
+            state: Some(Box::new([0; STATE])),
         }
         .encode(1);
         assert!(read_frame(&mut most.as_slice()).await.unwrap().is_some());

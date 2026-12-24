@@ -21,6 +21,13 @@
 //! yet covered by a signed head is reported (`AUD-W010`). A purged file
 //! still present, as sealed, is reported (`AUD-W011`). A file absent
 //! without such a record stays an error (`AUD-E017`), as before.
+//!
+//! **Segments** (ADR-0041). A recording taken over by another core goes on
+//! in `<session>.2.cast`, then `.3`, each sealed on its own: their numbers
+//! follow one another, all the files are there, and the last seal says that
+//! it is the last. Otherwise the rest is missing: `AUD-E019`, or `AUD-W007`
+//! while the session may still run. An export that starts between two
+//! segments (epochs, ADR-0034) says so: `AUD-W013`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -30,12 +37,56 @@ use std::path::Path;
 use ostena_crypto::sha256::Hasher;
 
 use crate::AuditError;
-use crate::verify::{Finding, Report, TranscriptPurge, TranscriptSeal};
+use crate::verify::{Finding, Report, TranscriptPurge, TranscriptSeal, file_name};
 
 /// Time after the maximum length of a session within which its transcript
 /// may still be unsealed: the cut of the session, the end of the stream,
 /// the seal.
 const END_MARGIN_MS: u64 = 5 * 60 * 1000;
+/// The same, from the last seal of a recording whose session is opened
+/// before the export: longer than any session.
+const ANY_SESSION_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// Whether `name` is that of a recorded file: `<uuid>.<extension>` or
+/// `<uuid>.<segment>.<extension>`.
+fn is_recording(name: &str) -> bool {
+    let Some((_, rest)) = name.split_at_checked(36) else {
+        return false;
+    };
+    let mut parts = rest.split('.');
+    let (Some(""), Some(extension)) = (parts.next(), parts.next_back()) else {
+        return false;
+    };
+    let segment = parts.next();
+    parts.next().is_none()
+        && segment.is_none_or(|n| n.parse::<u16>().is_ok())
+        && ["cast", "mkv", "jsonl"]
+            .iter()
+            .any(|e| extension.eq_ignore_ascii_case(e))
+}
+
+/// The last seal of each session, in chain order, once the segments of each
+/// recording are checked to follow one another across the exports.
+fn last_seals(report: &mut Report, seals: &[TranscriptSeal]) -> Vec<TranscriptSeal> {
+    let mut last: HashMap<[u8; 16], &TranscriptSeal> = HashMap::new();
+    for seal in seals {
+        match last.insert(seal.session, seal) {
+            Some(previous) => {
+                if let Err(why) = seal.after(previous) {
+                    report.add(Finding::TranscriptSealInvalid { seq: seal.seq, why });
+                }
+            }
+            None if seal.segment > 1 => report.add(Finding::TranscriptStartsBefore {
+                file: seal.file_name(),
+                seq: seal.seq,
+            }),
+            None => {}
+        }
+    }
+    let mut last: Vec<_> = last.into_values().cloned().collect();
+    last.sort_by_key(|s| s.seq);
+    last
+}
 
 /// Size and SHA-256 of `path`, read in chunks.
 fn measure(path: &Path) -> std::io::Result<(u64, [u8; 32])> {
@@ -106,7 +157,8 @@ fn check_file(
             return Ok(());
         }
     }
-    if !seal.complete {
+    // A segment that another one follows has no end of its own.
+    if !seal.complete && seal.last {
         report.add(Finding::TranscriptIncomplete {
             file,
             seq: seal.seq,
@@ -117,9 +169,9 @@ fn check_file(
 }
 
 /// Checks the transcripts of `dir` against the seals of `report`, and adds
-/// the findings to it. The last seal of a session counts (a session is
-/// sealed once; a second seal would be an anomaly of the core, and its file
-/// must match the last one).
+/// the findings to it. The last seal of a file counts (it is sealed once; a
+/// second seal would be an anomaly of the core, and the file must match the
+/// last one).
 ///
 /// # Errors
 ///
@@ -128,9 +180,10 @@ pub fn check(report: &mut Report, dir: &Path) -> Result<(), AuditError> {
     let io = |e: std::io::Error| AuditError::Io(format!("{} : {e}", dir.display()));
     let seals = std::mem::take(&mut report.transcripts);
     let purges = std::mem::take(&mut report.purges);
-    // The last purge of each session.
-    let by_session: HashMap<[u8; 16], &TranscriptPurge> =
-        purges.iter().map(|p| (p.session, p)).collect();
+    let ends = last_seals(report, &seals);
+    // The last purge of each file.
+    let by_file: HashMap<([u8; 16], u16), &TranscriptPurge> =
+        purges.iter().map(|p| ((p.session, p.segment), p)).collect();
     let mut sealed = HashSet::with_capacity(seals.len());
     for seal in seals.iter().rev() {
         let file = seal.file_name();
@@ -150,23 +203,14 @@ pub fn check(report: &mut Report, dir: &Path) -> Result<(), AuditError> {
             dir,
             seal,
             file,
-            by_session.get(&seal.session).copied(),
+            by_file.get(&(seal.session, seal.segment)).copied(),
         )?;
     }
     let mut unsealed: Vec<String> = std::fs::read_dir(dir)
         .map_err(io)?
         .filter_map(Result::ok)
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|name| {
-            let ext = Path::new(name).extension().and_then(|e| e.to_str());
-            let known = match ext {
-                Some(e) if e.eq_ignore_ascii_case("cast") => name.len() == 41,
-                Some(e) if e.eq_ignore_ascii_case("mkv") => name.len() == 40,
-                Some(e) if e.eq_ignore_ascii_case("jsonl") => name.len() == 42,
-                _ => false,
-            };
-            known && !sealed.contains(name)
-        })
+        .filter(|name| is_recording(name) && !sealed.contains(name))
         .collect();
     unsealed.sort();
     for file in unsealed {
@@ -193,6 +237,26 @@ pub fn check(report: &mut Report, dir: &Path) -> Result<(), AuditError> {
                 seq: opened.seq,
             });
         }
+    }
+    // Every recording taken over goes on to a last segment.
+    for seal in ends.iter().filter(|s| !s.last) {
+        let ended_by = sessions
+            .iter()
+            .find(|s| s.session == seal.session)
+            .map_or(seal.time_ms.saturating_add(ANY_SESSION_MS), |s| {
+                s.ended_by_ms(END_MARGIN_MS)
+            });
+        let file = file_name(
+            &seal.session,
+            seal.segment.saturating_add(1),
+            seal.extension,
+        );
+        let seq = seal.seq;
+        report.add(if ended_by > export_ms {
+            Finding::TranscriptPending { file, seq }
+        } else {
+            Finding::TranscriptNeverSealed { file, seq }
+        });
     }
     report.ssh_sessions = sessions;
     report.transcripts = seals;
@@ -239,6 +303,9 @@ mod tests {
             complete,
             code: (!complete).then(|| "REC-E005".to_owned()),
             extension: "cast",
+            segment: 1,
+            last: true,
+            time_ms: 0,
         }
     }
 
@@ -342,6 +409,7 @@ mod tests {
             session: seal.session,
             digest: seal.digest.unwrap(),
             extension: seal.extension,
+            segment: seal.segment,
         };
         let purged = seal(1, b"purged", true);
         let by_hand = seal(2, b"removed by hand", true);
@@ -387,6 +455,101 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// ADR-0041: every file of a recording in segments is checked, and the
+    /// rest of one that has no last segment is missing.
+    #[test]
+    fn every_segment_is_checked_up_to_the_last() {
+        let dir =
+            std::env::temp_dir().join(format!("ostena-audit-segments-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut seq = 0;
+        let mut segment = |session: u8, segment: u16, last: bool| {
+            seq += 1;
+            let content = [session, u8::try_from(segment).unwrap()];
+            let seal = TranscriptSeal {
+                seq,
+                segment,
+                last,
+                time_ms: 9_000_000,
+                ..seal(session, &content, last)
+            };
+            std::fs::write(dir.join(seal.file_name()), content).unwrap();
+            seal
+        };
+        let whole = [
+            segment(1, 1, false),
+            segment(1, 2, false),
+            segment(1, 3, true),
+        ];
+        assert_eq!(
+            whole[1].file_name(),
+            "01010101-0101-0101-0101-010101010101.2.cast"
+        );
+        let codes = |seals: &[TranscriptSeal], export_ms: u64| {
+            let mut r = report(seals.to_vec());
+            r.export_time_ms = Some(export_ms);
+            r.ssh_sessions = vec![SshSession {
+                seq: 1,
+                session: [1; 16],
+                opened_ms: 0,
+                max_session_secs: 60,
+                extension: "cast",
+            }];
+            check(&mut r, &dir).unwrap();
+            r.findings.iter().map(Finding::code).collect::<Vec<_>>()
+        };
+        assert_eq!(codes(&whole, 10_000_000), [""; 0]);
+        // The end is missing, or may still come.
+        assert_eq!(codes(&whole[..2], 10_000_000), ["AUD-W005", "AUD-E019"]);
+        assert_eq!(codes(&whole[..2], 100_000), ["AUD-W005", "AUD-W007"]);
+        // The start is in another export; without it, a gap.
+        assert_eq!(codes(&whole[1..], 10_000_000)[0], "AUD-W013");
+        let gap = [whole[0].clone(), whole[2].clone()];
+        assert_eq!(codes(&gap, 10_000_000), ["AUD-E020", "AUD-W005"]);
+        // A file altered, or gone, in the middle.
+        std::fs::write(dir.join(whole[1].file_name()), b"??").unwrap();
+        assert_eq!(codes(&whole, 10_000_000), ["AUD-E018"]);
+        std::fs::remove_file(dir.join(whole[1].file_name())).unwrap();
+        assert_eq!(codes(&whole, 10_000_000), ["AUD-E017"]);
+        // Its purge excuses that file alone.
+        let purge = |segment| TranscriptPurge {
+            seq: 90,
+            session: [1; 16],
+            digest: whole[1].digest.unwrap(),
+            extension: "cast",
+            segment,
+        };
+        let mut r = report(whole.to_vec());
+        r.purges = vec![purge(2)];
+        check(&mut r, &dir).unwrap();
+        assert!(r.findings.is_empty(), "{:?}", r.findings);
+        r.purges = vec![purge(1)];
+        check(&mut r, &dir).unwrap();
+        assert!(r.has("AUD-E017"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_recorded_files_are_looked_at() {
+        let id = "01010101-0101-0101-0101-010101010101";
+        for name in [".cast", ".mkv", ".jsonl", ".2.cast", ".12.MKV"] {
+            assert!(is_recording(&format!("{id}{name}")), "{name}");
+        }
+        for name in [
+            "",
+            ".state",
+            ".2.state",
+            "cast",
+            ".2.3.cast",
+            ".x.cast",
+            ".cast.new",
+        ] {
+            assert!(!is_recording(&format!("{id}{name}")), "{name}");
+        }
+        assert!(!is_recording("notes.cast"));
+    }
+
     proptest::proptest! {
         /// A purge excuses the absence of a sealed file exactly when it
         /// names the same session and file with the digest of the seal,
@@ -415,6 +578,7 @@ mod tests {
                 session: if other_session { [session ^ 1; 16] } else { [session; 16] },
                 digest: (size + size_delta, sha256),
                 extension: if mkv { "mkv" } else { "cast" },
+                segment: 1,
             };
             let lawful = !other_session && !mkv && size_delta == 0 && !flip
                 && purge_seq > sealed.seq;

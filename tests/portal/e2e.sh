@@ -275,11 +275,12 @@ for project in chromium firefox; do
   # of the RDP desktops; 23 to 25: access request that needs two approvals,
   # and its approvers; 26 to 28: review of the rights, its administrator,
   # its reviewer and the person reviewed; 29 and 30: emergency access and
-  # its reviewer
+  # its reviewer; 31 to 33: password of the vault asked for, its approver,
+  # the administrator who follows the vault
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
   # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
-  # review.spec.ts, emergency.spec.ts).
-  for slot in $(seq 1 30); do
+  # review.spec.ts, emergency.spec.ts, vault.spec.ts).
+  for slot in $(seq 1 33); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -310,6 +311,9 @@ for project in chromium firefox; do
   core user role-grant "e2e-$project-27" policy > /dev/null
   # The review of the emergency accesses (ADR-0039, section 11).
   core user role-grant "e2e-$project-30" policy > /dev/null
+  # The passwords of the vault (ADR-0038, section 13).
+  core user role-grant "e2e-$project-32" policy > /dev/null
+  core user role-grant "e2e-$project-33" admin > /dev/null
   # The auditor who replays the session of another user (plan M3, R8).
   core user role-grant "e2e-$project-19" audit > /dev/null
 done

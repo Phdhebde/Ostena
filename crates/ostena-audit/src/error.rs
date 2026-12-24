@@ -46,6 +46,14 @@ pub enum AuditError {
         /// Identifier of the signing key.
         kid: Kid,
     },
+    /// A directory of names is malformed (ADR-0036).
+    #[error("[AUD-E028] répertoire des noms mal formé, ligne {line} : {why}")]
+    MalformedNames {
+        /// The line, from 1.
+        line: u64,
+        /// Why.
+        why: &'static str,
+    },
     /// Signing a head or drawing a chain identifier failed.
     #[error("[AUD-E015] échec cryptographique : {0}")]
     Crypto(CryptoError),
@@ -64,6 +72,7 @@ impl AuditError {
             Self::MalformedExport(_) | Self::Io(_) => "AUD-E004",
             Self::BadSignature { .. } => "AUD-E008",
             Self::UnknownKid { .. } => "AUD-E009",
+            Self::MalformedNames { .. } => "AUD-E028",
             Self::Crypto(_) => "AUD-E015",
             Self::TooManyKeys => "AUD-E016",
         }
@@ -100,10 +109,11 @@ mod tests {
             },
             AuditError::Crypto(CryptoError::Signing),
             AuditError::TooManyKeys,
+            AuditError::MalformedNames { line: 1, why: "x" },
         ];
         let codes = [
             "AUD-E001", "AUD-E002", "AUD-E003", "AUD-E004", "AUD-E004", "AUD-E008", "AUD-E009",
-            "AUD-E015", "AUD-E016",
+            "AUD-E015", "AUD-E016", "AUD-E028",
         ];
         for (e, code) in samples.iter().zip(codes) {
             assert_eq!(e.code(), code);

@@ -15,7 +15,9 @@
 //!   row keeps its UUID and nothing else; its roles, memberships, rights,
 //!   rules and requests are deleted, except those a grant still kept was
 //!   issued under, revoked and without reason. The row goes once nothing
-//!   refers to it ([`remove_emptied`]).
+//!   refers to it ([`remove_emptied`]). What opened their names in the
+//!   audit chain is destroyed ([`crate::audit_names`], ADR-0036): the
+//!   records stay, and name nobody any more.
 //!
 //! An account is not erased while it is active, while a litigation hold
 //! needs it, nor while its source may still present it as active: the next
@@ -194,7 +196,9 @@ pub(crate) async fn erase(tx: &mut Tx<'_>, ids: &[String], now: u64) -> Result<(
     )
     .execute(&mut **tx)
     .await?;
-    strip(tx, ids).await
+    strip(tx, ids).await?;
+    // What names them in the audit chain (ADR-0036).
+    crate::audit_names::forget(tx, ids).await
 }
 
 /// Deletes what depends on the erased accounts `ids`. A right, a rule or a
@@ -249,7 +253,33 @@ async fn strip(tx: &mut Tx<'_>, ids: &[String]) -> Result<(), CoreError> {
          WHERE user_id = ANY($1::text[]::uuid[]) AND revoked_at IS NULL",
         "DELETE FROM access_request q WHERE q.requester_id = ANY($1::text[]::uuid[])
             AND NOT EXISTS (SELECT 1 FROM access_rule r WHERE r.request_id = q.id)",
+        // The passwords of the vault they asked to see (ADR-0038): the vault
+        // changes by itself those it showed.
+        "DELETE FROM password_checkout WHERE user_id = ANY($1::text[]::uuid[])",
     );
+    strip_texts(tx, ids).await
+}
+
+/// Empties the free texts written by the erased accounts `ids`, or about
+/// them, in the rows that stay.
+async fn strip_texts(tx: &mut Tx<'_>, ids: &[String]) -> Result<(), CoreError> {
+    // Written by the person about someone else.
+    sqlx::query!(
+        "UPDATE password_checkout SET denial_reason = $2
+         WHERE denied_by = ANY($1::text[]::uuid[]) AND denial_reason <> $2",
+        ids,
+        ERASED_REASON,
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "UPDATE password_checkout_approval SET reason = $2
+         WHERE approver_id = ANY($1::text[]::uuid[]) AND reason <> $2",
+        ids,
+        ERASED_REASON,
+    )
+    .execute(&mut **tx)
+    .await?;
     sqlx::query!(
         "UPDATE access_request SET reason = $2
          WHERE requester_id = ANY($1::text[]::uuid[]) AND reason <> $2",
@@ -317,6 +347,9 @@ pub(crate) async fn remove_emptied(tx: &mut Tx<'_>) -> Result<usize, CoreError> 
              AND NOT EXISTS (SELECT 1 FROM access_request q WHERE q.decided_by = u.id)
              AND NOT EXISTS (SELECT 1 FROM access_request_approval a WHERE a.approver_id = u.id)
              AND NOT EXISTS (SELECT 1 FROM review_item i WHERE i.decided_by = u.id)
+             AND NOT EXISTS (SELECT 1 FROM password_checkout c WHERE c.denied_by = u.id)
+             AND NOT EXISTS (SELECT 1 FROM password_checkout_approval a
+                              WHERE a.approver_id = u.id)
              AND NOT EXISTS (SELECT 1 FROM emergency_access e
                               WHERE e.reviewed_by = u.id OR e.ended_by = u.id)
            ORDER BY u.erased_at, u.id
@@ -332,6 +365,7 @@ pub(crate) async fn remove_emptied(tx: &mut Tx<'_>) -> Result<usize, CoreError> 
         return Ok(0);
     }
     strip(tx, &free).await?;
+    crate::audit_names::forget(tx, &free).await?;
     sqlx::query!(
         "DELETE FROM app_user WHERE id = ANY($1::text[]::uuid[])",
         &free,

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE session_transcript SET segment = segment + 1, wrapped_key = $3, key_kid = $4\n         WHERE session_id = $1::text::uuid AND state = 'recording' AND segment = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4",
+        "Bytea",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "842cfc924b03478281608f7ef0152f42f315032901d59eb84d7c7a7d05d0ea50"
+}

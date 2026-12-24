@@ -30,6 +30,7 @@
 //! acknowledges the break.
 
 pub mod export;
+pub mod names;
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -240,6 +241,7 @@ pub(crate) async fn insert(
     event: Event,
 ) -> Result<(), VaultError> {
     let name = event.kind().name();
+    let event = names::hide(conn, event, tip.seq.saturating_add(1)).await?;
     let encoded = tip.append(event, unix_now_ms()).map_err(refused)?;
     sqlx::query!(
         "INSERT INTO audit_record (seq, body, hash, event) VALUES ($1, $2, $3, $4)",

@@ -20,7 +20,7 @@ use ostena_common::secret::SecretBytes;
 use ostena_core::audit::{self, ManualClock, Recorder};
 use ostena_core::copies::{Copies, Receiver};
 use ostena_core::retention::Retention;
-use ostena_core::transcripts::{Format, RecordingKeys, Transcripts};
+use ostena_core::transcripts::{Format, RecordingKey, RecordingKeys, Transcripts};
 use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::recording::{Content, EncryptWriter, MasterKey};
 use ostena_pair::recordings::{
@@ -35,6 +35,9 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 const DAY: u64 = 86_400;
+/// Every file closed by a takeover is copied, once there are two.
+const CLOSED_COPIED: &str = "segment = 3 AND (SELECT count(*) FROM transcript_segment s \
+     WHERE s.session_id = session_transcript.session_id AND s.copied_to IS NOT NULL) = 2";
 const WAIT: Duration = Duration::from_secs(20);
 const USER: &str = "11111111-1111-1111-1111-111111111111";
 const GROUP: &str = "22222222-2222-2222-2222-222222222222";
@@ -44,8 +47,12 @@ const ACCOUNT: &str = "55555555-5555-5555-5555-555555555555";
 const RIGHT: &str = "66666666-6666-6666-6666-666666666666";
 const LOGIN: &str = "77777777-7777-7777-7777-777777777777";
 
+fn secret() -> SecretBytes {
+    SecretBytes::from((1..=32).collect::<Vec<u8>>())
+}
+
 fn master() -> MasterKey {
-    MasterKey::new(&SecretBytes::from((1..=32).collect::<Vec<u8>>())).unwrap()
+    MasterKey::new(&secret()).unwrap()
 }
 
 fn session(n: u8) -> Uuid {
@@ -107,7 +114,10 @@ impl Fixture {
             Arc::new(
                 Transcripts::open(&dir.join(node), mac, worm)
                     .unwrap()
-                    .with_recording_keys(RecordingKeys::new(master(), Vec::new())),
+                    .with_recording_keys(RecordingKeys::new(
+                        RecordingKey::new(&secret()).unwrap(),
+                        Vec::new(),
+                    )),
             )
         });
         let now = ostena_audit::unix_now_ms() / 1000;
@@ -173,6 +183,53 @@ impl Fixture {
             ))
             .await;
         bytes
+    }
+
+    /// The same recording in three files, two of them closed by a takeover.
+    async fn in_parts(&self, n: u8, age: u64) -> Vec<Vec<u8>> {
+        let last = self.sealed(n, age, 90_000).await;
+        let (id, at) = (session(n), self.now - age);
+        let mut parts = Vec::new();
+        for segment in 1..=2u8 {
+            let (key, wrapped) = master()
+                .new_data_key(id.to_bytes(), Content::Asciicast)
+                .unwrap();
+            let mut bytes = Vec::new();
+            let mut writer =
+                EncryptWriter::new(&mut bytes, key, id.to_bytes(), Content::Asciicast).unwrap();
+            writer.write_all(&vec![segment; 200_000]).unwrap();
+            writer.flush().unwrap();
+            self.db
+                .execute(&format!(
+                    "INSERT INTO transcript_segment (session_id, segment, sealed_at, sha256,
+                         size, wrapped_key, key_kid)
+                     VALUES ('{id}', {segment}, {at}, '\\x{}', {}, '\\x{}', '{}');",
+                    hex(&ostena_crypto::sha256::digest(&bytes)),
+                    bytes.len(),
+                    hex(&wrapped),
+                    master().kid(),
+                ))
+                .await;
+            parts.push(bytes);
+        }
+        parts.push(last);
+        self.db
+            .execute(&format!(
+                "UPDATE session_transcript SET segment = 3 WHERE session_id = '{id}'"
+            ))
+            .await;
+        std::fs::remove_file(self.path_a(n)).unwrap();
+        for (segment, bytes) in (1..).zip(&parts) {
+            std::fs::write(Fixture::part(&self.path_a(n), segment), bytes).unwrap();
+        }
+        parts
+    }
+
+    fn part(first: &Path, segment: usize) -> PathBuf {
+        match segment {
+            1 => first.to_owned(),
+            n => first.with_extension(format!("{n}.cast")),
+        }
     }
 
     fn receiver(&self) -> Receiver {
@@ -256,6 +313,8 @@ fn sealed_recordings_are_caught_up_fetched_and_purged_on_both_nodes() {
         for (n, size) in [(1, 10), (2, 700_000), (3, 3_000_000), (4, 65_536)] {
             files.push(f.sealed(n, 40 * DAY, size).await);
         }
+        let parts = f.in_parts(5, 40 * DAY).await;
+        std::fs::write(Fixture::part(&f.path_b(5), 2), &parts[1][..70_000]).unwrap();
         // Leftovers of b: cut, altered, and foreign.
         std::fs::write(f.path_b(2), &files[1][..300_001]).unwrap();
         let mut altered = files[2].clone();
@@ -264,9 +323,16 @@ fn sealed_recordings_are_caught_up_fetched_and_purged_on_both_nodes() {
         std::fs::write(f.path_b(4), b"nothing of ours").unwrap();
         let receiver = f.receiver();
         let (_, tasks) = f.sender();
-        f.until("copied_to IS NOT NULL", 4).await;
+        f.until("copied_to IS NOT NULL", 5).await;
+        f.until(CLOSED_COPIED, 1).await;
         for (n, bytes) in (1..).zip(&files) {
             assert!(&std::fs::read(f.path_b(n)).unwrap() == bytes, "{n}");
+        }
+        for (segment, bytes) in (1..).zip(&parts) {
+            assert_eq!(
+                &std::fs::read(Fixture::part(&f.path_b(5), segment)).unwrap(),
+                bytes
+            );
         }
         stop(tasks);
 
@@ -276,16 +342,25 @@ fn sealed_recordings_are_caught_up_fetched_and_purged_on_both_nodes() {
             unprotect(&f.path_a(n));
             std::fs::remove_file(f.path_a(n)).unwrap();
         }
-        f.db.execute("UPDATE session_transcript SET copied_to = NULL")
-            .await;
+        let second = Fixture::part(&f.path_a(5), 2);
+        unprotect(&second);
+        std::fs::remove_file(&second).unwrap();
+        f.db.execute(
+            "UPDATE session_transcript SET copied_to = NULL;
+             UPDATE transcript_segment SET copied_to = NULL;",
+        )
+        .await;
         let (copies, tasks) = f.sender();
-        f.until("copied_to IS NOT NULL", 4).await;
+        f.until("copied_to IS NOT NULL", 5).await;
+        f.until(CLOSED_COPIED, 1).await;
         for n in [1u8, 3] {
             assert_eq!(
                 ostena_crypto::sha256::digest(&std::fs::read(f.path_a(n)).unwrap()),
                 ostena_crypto::sha256::digest(&files[usize::from(n) - 1])
             );
         }
+
+        assert_eq!(std::fs::read(&second).unwrap(), parts[1]);
 
         // A purge while b is away: gone from a, and said so only once b
         // has removed its copy.
@@ -311,22 +386,25 @@ fn sealed_recordings_are_caught_up_fetched_and_purged_on_both_nodes() {
         receiver.stop().await;
         tokio::time::sleep(Duration::from_millis(300)).await;
         let first = purge().await;
-        assert_eq!((first.recordings, first.files_removed), (4, 0));
-        assert!((1..=4).all(|n| !f.path_a(n).exists() && f.path_b(n).exists()));
+        assert_eq!((first.recordings, first.files_removed), (5, 0));
+        assert!((1..=5).all(|n| !f.path_a(n).exists() && f.path_b(n).exists()));
         assert_eq!(
             f.count("purged_at IS NOT NULL AND removed_at IS NULL")
                 .await,
-            4
+            5
         );
 
         let receiver = f.receiver();
         let start = Instant::now();
-        while f.count("removed_at IS NOT NULL").await < 4 {
+        while f.count("removed_at IS NOT NULL").await < 5 {
             assert!(start.elapsed() < WAIT, "still on b");
             purge().await;
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert!((1..=4).all(|n| !f.path_b(n).exists()));
+        assert!((1..=5).all(|n| !f.path_b(n).exists()));
+        for path in [f.path_a(5), f.path_b(5)] {
+            assert!((1..=3).all(|segment| !Fixture::part(&path, segment).exists()));
+        }
         receiver.stop().await;
         stop(tasks);
         f.drop().await;
@@ -415,6 +493,7 @@ fn the_passive_core_keeps_nothing_it_cannot_verify() {
             file,
             offset: offset as u64,
             bytes: bytes.to_vec(),
+            state: None,
         };
         let kid = master().kid().to_owned();
 

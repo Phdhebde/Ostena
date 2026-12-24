@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT public, sealed FROM ssh_authority FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "public",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "ssh_authority",
+            "name": "public"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sealed",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "ssh_authority",
+            "name": "sealed"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "2f7e84fc4ff2e0dbe7e266a80076c79c1bf6ed18b62a0403273426b9db469471"
+}

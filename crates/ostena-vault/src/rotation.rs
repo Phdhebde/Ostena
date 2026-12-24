@@ -36,6 +36,7 @@ use sqlx::PgConnection;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+use crate::checkout;
 use crate::error::VaultError;
 use crate::id::Id;
 use crate::journal::{Actor, Tx, event};
@@ -45,6 +46,7 @@ use crate::secrets::{
     value_of,
 };
 use crate::sheet::{Change, Destination, Kind, Method, Rotation, Sheet, Stage};
+use crate::ssh::{self, replacement::Probe};
 use crate::vault::{Keyring, RotationOptions, Vault, signer};
 
 /// Why nothing is released while a password is being changed.
@@ -53,6 +55,9 @@ pub(crate) const IN_PROGRESS: &str =
 /// The same, in an incident.
 pub(crate) const IN_INCIDENT: &str = "incident de rotation : la cible refuse les mots de passe du coffre, un administrateur doit \
      intervenir (ostena vault rotation status)";
+/// Why a password already seen is not shown again.
+pub(crate) const ALREADY_SHOWN: &str =
+    "mot de passe déjà consulté : il change bientôt, redemandez-le ensuite";
 /// Longest wait of a release for the end of a rotation: less than the time
 /// that the agent gives to each of its attempts.
 pub(crate) const RELEASE_WAITS: Duration = Duration::from_millis(1500);
@@ -106,6 +111,11 @@ pub trait Targets: Send + Sync {
     /// Whether the account of `job` opens with `password` on the same
     /// server, tried once. An error says that the server did not judge it.
     fn verify<'a>(&'a self, job: &'a Job, password: &'a SecretString) -> Step<'a, bool>;
+
+    /// Whether the machine of `probe` opens its account with its
+    /// certificate; nothing is run there. An error says that the machine
+    /// did not judge it.
+    fn admits<'a>(&'a self, probe: &'a Probe) -> Step<'a, bool>;
 }
 
 /// A server ready to change a password.
@@ -229,6 +239,8 @@ pub struct RotationLine {
     pub last_code: Option<String>,
     /// No attempt before this date.
     pub not_before: String,
+    /// A person saw the password in use: changed at this date.
+    pub rotates_at: Option<String>,
 }
 
 /// The rotation side of [`Vault`].
@@ -270,6 +282,10 @@ impl Drop for Working<'_> {
 }
 
 /// The row of a sheet in `rotation`.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts read from the row, one column each"
+)]
 struct Due {
     /// At the age planned.
     old: bool,
@@ -278,18 +294,30 @@ struct Due {
     ordered: Option<String>,
     failures: i32,
     open_sessions: bool,
+    /// A person saw the password in use, and their time is over.
+    seen: bool,
+    /// The same, and their time is not over.
+    held: bool,
 }
 
 impl Due {
+    /// Changed whatever uses it.
     fn is_forced(&self) -> bool {
-        self.ordered.as_deref() == Some("force")
+        self.seen || self.ordered.as_deref() == Some("force")
+    }
+
+    /// Whether a change waits: for the sessions, or for the person who has
+    /// just been shown the password.
+    fn waits(&self) -> bool {
+        (self.open_sessions || self.held) && !self.is_forced()
     }
 
     /// Why the password is to be changed now.
     fn reason(&self) -> Option<&'static str> {
         match self.ordered.as_deref() {
             Some("force") => Some("force"),
-            _ if self.open_sessions => None,
+            _ if self.seen => Some("checkout"),
+            _ if self.waits() => None,
             Some("rotate") => Some("order"),
             _ if self.old => Some("age"),
             _ if self.used => Some("session"),
@@ -399,15 +427,12 @@ impl Job {
             }
             Method::Linux { server, user } => {
                 let refused = |e: String| VaultError::Certificate(e);
-                let authority = keys
-                    .ssh_authority
-                    .as_ref()
-                    .ok_or_else(|| VaultError::Altered("autorité des certificats SSH".into()))?;
+                let authority = ssh::in_use(conn, keys).await?;
                 let key = ssh_keys::generate("rotation").map_err(|e| refused(e.to_string()))?;
                 let public = ssh_keys::parse_public_line(&key.public)
                     .ok_or_else(|| refused("clé illisible".into()))?;
                 let certificate =
-                    target_cert::issue_rotation(&public, user, id.to_bytes(), now(), authority)
+                    target_cert::issue_rotation(&public, user, id.to_bytes(), now(), &authority)
                         .map_err(|e| refused(e.to_string()))?;
                 Means::Linux {
                     server: server.clone(),
@@ -457,7 +482,7 @@ pub(crate) async fn note_use(tx: &mut Tx<'_>, grant: &Grant, sheet: Id) -> Resul
 pub(crate) async fn in_use(conn: &mut PgConnection, sheet: Id) -> Result<(), VaultError> {
     sqlx::query!(
         "UPDATE rotation SET stage = NULL, changed_at = now(), used = false, ordered = NULL,
-                failures = 0, not_before = now(), last_code = NULL
+                failures = 0, not_before = now(), last_code = NULL, rotates_at = NULL
           WHERE secret = $1::text::uuid",
         sheet.to_string()
     )
@@ -485,7 +510,9 @@ async fn due(conn: &mut PgConnection, sheet: Id) -> Result<Option<Due>, VaultErr
                   coalesce(changed_at + make_interval(days => every_days) <= now(), false)
                       AS "old!",
                   EXISTS (SELECT FROM secret_use u
-                           WHERE u.secret = r.secret AND u.ends_at > now()) AS "open_sessions!"
+                           WHERE u.secret = r.secret AND u.ends_at > now()) AS "open_sessions!",
+                  coalesce(rotates_at <= now(), false) AS "seen!",
+                  coalesce(rotates_at > now(), false) AS "held!"
              FROM rotation r WHERE secret = $1::text::uuid"#,
         sheet.to_string()
     )
@@ -576,7 +603,7 @@ impl RotationOptions {
 
 impl Vault {
     /// Whether a rotation is possible at all.
-    fn rotation_options(&self) -> Result<RotationOptions, VaultError> {
+    pub(crate) fn rotation_options(&self) -> Result<RotationOptions, VaultError> {
         self.options.rotation.ok_or_else(|| {
             invalid("rotation éteinte sur ce coffre : section [vault.rotation] absente")
         })
@@ -672,6 +699,12 @@ impl Vault {
         if sheet.change.is_some() {
             return Err(unfinished(id));
         }
+        if sheet.scope.settings.checkout.is_some() || checkout::is_shown(&mut tx, id).await? {
+            return Err(invalid(format!(
+                "le mot de passe de la fiche {id} peut être consulté, ou l'a été : il doit \
+                 pouvoir changer (ostena vault checkout forbid {id})"
+            )));
+        }
         if sheet.scope.settings.rotation.take().is_none() {
             return Err(invalid(format!("fiche {id} sans rotation")));
         }
@@ -741,6 +774,8 @@ impl Vault {
                           AS "changed_at!",
                       to_char(r.not_before AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
                           AS "not_before!",
+                      to_char(r.rotates_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+                          AS "rotates_at",
                       (SELECT count(*) FROM secret_use u
                         WHERE u.secret = r.secret AND u.ends_at > now()) AS "sessions!"
                  FROM rotation r
@@ -775,6 +810,7 @@ impl Vault {
                 failures: row.failures,
                 last_code: row.last_code,
                 not_before: row.not_before,
+                rotates_at: row.rotates_at,
             });
         }
         Ok(lines)
@@ -854,7 +890,9 @@ impl Vault {
                   AND (r.ordered IN ('force', 'check')
                        OR r.stage = 'applying'
                        OR (r.stage = 'incident' AND r.ordered IS NOT NULL)
+                       OR (r.stage IS DISTINCT FROM 'incident' AND r.rotates_at <= now())
                        OR (r.stage IS DISTINCT FROM 'incident'
+                           AND r.rotates_at IS NULL
                            AND (r.stage = 'prepared'
                                 OR r.ordered IS NOT NULL
                                 OR r.changed_at + make_interval(days => r.every_days) <= now()
@@ -872,10 +910,12 @@ impl Vault {
     /// How long until the next attempt of a change not concluded.
     async fn next_try(&self) -> Result<Option<Duration>, VaultError> {
         let secs = sqlx::query_scalar!(
-            r#"SELECT extract(epoch FROM min(not_before) - now())::float8 AS "secs"
-                 FROM rotation
-                WHERE not_before > now()
-                  AND (stage IN ('prepared', 'applying') OR ordered IS NOT NULL)"#
+            r#"SELECT extract(epoch FROM min(at) - now())::float8 AS "secs"
+                 FROM (SELECT not_before AS at FROM rotation
+                        WHERE stage IN ('prepared', 'applying') OR ordered IS NOT NULL
+                       UNION ALL SELECT greatest(rotates_at, not_before) FROM rotation
+                        WHERE rotates_at IS NOT NULL) t
+                WHERE at > now()"#
         )
         .fetch_one(&self.pool)
         .await?;
@@ -964,7 +1004,7 @@ impl Vault {
                     // The one in use, then the next one: a request believed
                     // lost may have arrived.
                     Act::Settle(change)
-                } else if due.open_sessions && !due.is_forced() {
+                } else if due.waits() {
                     return Ok(None);
                 } else {
                     Act::Change(change.version)
@@ -1050,8 +1090,8 @@ impl Vault {
         };
         if sheet.disabled
             || sheet.change != Some(prepared)
-            // A session began since: after it.
-            || (due.open_sessions && !due.is_forced())
+            // A session began since, or the password was shown: after it.
+            || due.waits()
         {
             return Ok(None);
         }

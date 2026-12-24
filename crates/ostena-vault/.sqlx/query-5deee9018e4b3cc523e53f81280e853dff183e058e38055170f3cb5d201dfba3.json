@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ssh_confirmation SET kid = $2, confirmation = $3, tag = $4\n                  WHERE access = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Bytea",
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5deee9018e4b3cc523e53f81280e853dff183e058e38055170f3cb5d201dfba3"
+}

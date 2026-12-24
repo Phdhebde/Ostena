@@ -41,6 +41,8 @@ tracing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+# The page that opens the envelope of a password.
+ostena-crypto = { workspace = true, features = ["testing"] }
 ostena-vault = { path = ".", features = ["testing"] }
 proptest.workspace = true
 

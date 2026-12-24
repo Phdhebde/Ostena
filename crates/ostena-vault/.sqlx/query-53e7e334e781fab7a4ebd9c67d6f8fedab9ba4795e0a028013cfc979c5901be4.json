@@ -1,0 +1,74 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.public, a.sealed, r.kid AS \"kid?\", r.state AS \"state?\", r.tag AS \"tag?\"\n                 FROM ssh_authority a FULL JOIN ssh_replacement r ON true\n                WHERE a.public IS NOT NULL OR r.state IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "public",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "ssh_authority",
+            "name": "public"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sealed",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "ssh_authority",
+            "name": "sealed"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "kid?",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "ssh_replacement",
+            "name": "kid"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "state?",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "ssh_replacement",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "tag?",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "ssh_replacement",
+            "name": "tag"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "53e7e334e781fab7a4ebd9c67d6f8fedab9ba4795e0a028013cfc979c5901be4"
+}

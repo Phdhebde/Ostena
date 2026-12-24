@@ -5,9 +5,11 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use ostena_common::secret::SecretString;
+use ostena_ssh::{cert, keys};
 use ostena_vault::Id;
 use ostena_vault::rotation::{Access, Job, Means, Step, TargetError, Targets};
 use ostena_vault::sheet::{Destination, Method, Rotation};
+use ostena_vault::ssh::replacement::{Access as SshAccess, Probe};
 use tokio::sync::Notify;
 
 /// What happens to one request.
@@ -43,6 +45,9 @@ pub struct State {
     pub means: Vec<String>,
     /// Each change waits for this.
     pub gate: Option<Arc<Notify>>,
+    /// Fingerprints of the SSH authorities that each machine trusts; a
+    /// machine not here is not joined.
+    pub trusts: Vec<(SshAccess, Vec<String>)>,
 }
 
 #[derive(Clone, Default)]
@@ -135,6 +140,20 @@ impl Targets for Fake {
             let accepted = state.password == text(password);
             state.wrong = if accepted { 0 } else { state.wrong + 1 };
             Ok(accepted)
+        })
+    }
+
+    fn admits<'a>(&'a self, probe: &'a Probe) -> Step<'a, bool> {
+        Box::pin(async move {
+            let read = cert::parse(&probe.certificate).unwrap();
+            assert_eq!(read.principals, [probe.access.account.as_str()]);
+            assert_eq!(read.critical_options[0].0, "force-command");
+            assert_eq!(read.extensions, []);
+            let authority = keys::fingerprint(&read.authority);
+            let state = self.state();
+            let machine = state.trusts.iter().find(|(a, _)| *a == probe.access);
+            let (_, trusted) = machine.ok_or_else(|| error("TST-OPEN"))?;
+            Ok(trusted.contains(&authority))
         })
     }
 }

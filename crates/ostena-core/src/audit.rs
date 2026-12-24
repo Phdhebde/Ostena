@@ -55,6 +55,7 @@ use ostena_crypto::p256::{SigningKey, VerifyingKey};
 use sqlx::{Acquire, PgConnection, PgPool, Postgres, Transaction};
 use tokio::sync::{Notify, mpsc};
 
+use crate::audit_names;
 use crate::error::CoreError;
 
 /// Key of the transaction-level advisory lock of the chain. sqlx locks its
@@ -116,19 +117,21 @@ pub(crate) async fn lock(conn: &mut PgConnection) -> Result<(), CoreError> {
         .map_err(write_error)
 }
 
-/// The tip of the chain, checked against its body; `None` for an empty
-/// chain.
-async fn read_tip(conn: &mut PgConnection) -> Result<Option<ChainTip>, CoreError> {
-    let Some(row) =
-        sqlx::query!("SELECT seq, body, hash FROM audit_record ORDER BY seq DESC LIMIT 1")
-            .fetch_optional(&mut *conn)
-            .await
-            .map_err(write_error)?
+/// The tip of the chain, checked against its body, and whether the schema
+/// has the table of the names (migration 45); `None` for an empty chain.
+async fn read_tip(conn: &mut PgConnection) -> Result<Option<(ChainTip, bool)>, CoreError> {
+    let Some(row) = sqlx::query!(
+        r#"SELECT seq, body, hash, to_regclass('public.audit_name') IS NOT NULL AS "names!"
+           FROM audit_record ORDER BY seq DESC LIMIT 1"#
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(write_error)?
     else {
         return Ok(None);
     };
     stored_tip(u64_of(row.seq), &row.body, &row.hash)
-        .map(Some)
+        .map(|tip| Some((tip, row.names)))
         .map_err(chain_error)
 }
 
@@ -150,9 +153,21 @@ async fn insert(
     .map_err(write_error)
 }
 
-fn encode(tip: &mut ChainTip, event: Event) -> Result<(EventKind, Encoded), CoreError> {
+/// `names`: the schema has the table of the names, so that `event` holds
+/// none (ADR-0036). Without it, right after its migration was reverted, the
+/// chain is written as before that migration.
+fn encode(
+    tip: &mut ChainTip,
+    event: Event,
+    names: bool,
+) -> Result<(EventKind, Encoded), CoreError> {
     let kind = event.kind();
-    tip.append(event, unix_now_ms())
+    let encoded = if names {
+        tip.append(event, unix_now_ms())
+    } else {
+        tip.append_clear(event, unix_now_ms())
+    };
+    encoded
         .map(|encoded| (kind, encoded))
         .map_err(|e| CoreError::AuditWrite(e.to_string()))
 }
@@ -169,7 +184,7 @@ async fn genesis(conn: &mut PgConnection) -> Result<ChainTip, CoreError> {
         CORE_ACTOR,
     )
     .text(field::VERSION, env!("CARGO_PKG_VERSION"));
-    let (kind, encoded) = encode(&mut tip, event)?;
+    let (kind, encoded) = encode(&mut tip, event, true)?;
     insert(conn, kind, &encoded).await?;
     // Warn level: a new chain where one was expected must be visible.
     tracing::warn!(
@@ -191,12 +206,17 @@ async fn append_locked(
     events: Vec<Event>,
 ) -> Result<Vec<Appended>, CoreError> {
     lock(conn).await?;
-    let mut tip = read_tip(conn)
+    let (mut tip, names) = read_tip(conn)
         .await?
         .ok_or_else(|| CoreError::AuditWrite(NOT_INITIALISED.into()))?;
+    let events = if names {
+        audit_names::hide(conn, events, tip.seq.saturating_add(1)).await?
+    } else {
+        events
+    };
     let mut out = Vec::with_capacity(events.len());
     for event in events {
-        let (kind, encoded) = encode(&mut tip, event)?;
+        let (kind, encoded) = encode(&mut tip, event, names)?;
         insert(conn, kind, &encoded).await?;
         out.push(Appended {
             seq: encoded.seq,
@@ -309,7 +329,7 @@ pub async fn admin_actor(tx: &mut Tx<'_>) -> Result<String, CoreError> {
 pub async fn ensure_genesis(pool: &PgPool) -> Result<ChainId, CoreError> {
     let mut tx = pool.begin().await.map_err(write_error)?;
     lock(&mut tx).await?;
-    let tip = if let Some(tip) = read_tip(&mut tx).await? {
+    let tip = if let Some((tip, _)) = read_tip(&mut tx).await? {
         tip
     } else {
         let heads = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM audit_head"#)
@@ -1598,13 +1618,17 @@ pub(crate) async fn export_range<W: Write>(
 }
 
 /// Records an export made by an administrator (`audit.exported`, with its
-/// first and last seq and its head count).
+/// first and last seq, its head count and how many `names` went with it).
 ///
 /// # Errors
 ///
 /// [`CoreError::AuditWrite`], [`CoreError::AuditChain`],
 /// [`CoreError::Database`].
-pub async fn record_export(pool: &PgPool, summary: &ExportSummary) -> Result<Appended, CoreError> {
+pub async fn record_export(
+    pool: &PgPool,
+    summary: &ExportSummary,
+    names: Option<u64>,
+) -> Result<Appended, CoreError> {
     let mut tx = pool.begin().await?;
     let actor = admin_actor(&mut tx).await?;
     crate::store::notify_audit(&mut tx).await?;
@@ -1621,6 +1645,9 @@ pub async fn record_export(pool: &PgPool, summary: &ExportSummary) -> Result<App
     }
     if let Some(epoch) = summary.epoch {
         event = event.u64(field::EPOCH, epoch);
+    }
+    if let Some(names) = names {
+        event = event.u64(field::NAMES, names);
     }
     let appended = append(&mut tx, event).await?;
     tx.commit().await.map_err(write_error)?;

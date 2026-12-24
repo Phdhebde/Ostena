@@ -14,6 +14,7 @@
 //!   seven checks;
 //! - [`rotation`] — the change of a password on its target, without ever
 //!   losing the valid one;
+//! - [`checkout`] — a password shown to a person, then changed;
 //! - [`db`] — the PostgreSQL database of the vault, with its own roles and
 //!   migrations;
 //! - [`service`] and [`control`] — the running role and its local socket.
@@ -25,6 +26,7 @@
 #![forbid(unsafe_code)]
 
 pub mod backup;
+pub mod checkout;
 pub mod control;
 pub mod db;
 pub mod error;
@@ -36,7 +38,7 @@ pub mod rotation;
 pub mod secrets;
 pub mod service;
 pub mod sheet;
-mod ssh;
+pub mod ssh;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod vault;

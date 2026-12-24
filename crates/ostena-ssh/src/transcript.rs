@@ -102,7 +102,9 @@ impl Transcript {
         Self::with_timeout(tx, SEND_TIMEOUT)
     }
 
-    /// The same, waiting at most `send_timeout` for room (tests).
+    /// The same, waiting at most `send_timeout` for room: with a grace,
+    /// a full queue waits for the core as long as the pump does, and the
+    /// session with it (ADR-0041).
     pub fn with_timeout(tx: mpsc::Sender<Vec<u8>>, send_timeout: Duration) -> Self {
         Self {
             signal: Arc::new(Signal {
@@ -128,6 +130,13 @@ impl Transcript {
     pub fn channel(capacity: usize) -> (Self, mpsc::Receiver<Vec<u8>>) {
         let (tx, rx) = mpsc::channel(capacity.max(1));
         (Self::new(tx), rx)
+    }
+
+    /// How long the end of a transcript may take: a start and an end frame,
+    /// each waiting for room, and the lock.
+    #[cfg(feature = "russh")]
+    pub(crate) fn end_timeout(&self) -> Duration {
+        self.send_timeout * 2 + Duration::from_secs(10)
     }
 
     /// Drops the queue and wakes [`Transcript::closed`]: the session is

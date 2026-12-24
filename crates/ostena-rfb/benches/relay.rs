@@ -46,7 +46,7 @@ use ostena_frame::{Decoded, Outgoing, SUPPORTED_VERSIONS, Sender, decode_stream}
 use ostena_rfb::browser::Bridge;
 use ostena_rfb::handshake::{Credentials, HandshakeConfig, Legacy, handshake};
 use ostena_rfb::messages::Event;
-use ostena_rfb::recording::{BUDGET, Options, ScreenRecording};
+use ostena_rfb::recording::{BUDGET, FREEZE, Options, ScreenRecording};
 use ostena_rfb::relay::{RelayPolicy, relay};
 use ostena_rfb::server::accept;
 use ostena_rfb::{Limits, Session, TargetParams, VncConnection, VncDriver, VncPolicy};
@@ -93,6 +93,7 @@ fn recording() -> ScreenRecording {
         session: [1; 16],
         started_ms: 1_764_000_000_000,
         budget: BUDGET,
+        freeze: FREEZE,
     });
     let (to_pump, mut pieces) = tokio::sync::mpsc::channel::<Vec<u8>>(2);
     tokio::spawn(feed.forward(to_pump));

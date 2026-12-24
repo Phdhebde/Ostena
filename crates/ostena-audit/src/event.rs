@@ -240,6 +240,10 @@ event_kinds! {
     /// A grant presented by its browser session opened the WebSocket of the
     /// gateway (ADR-0020): granting, with the marking of the grant.
     GatewayOpened => "gateway.opened",
+    /// A session of the portal goes on over another connection, on this
+    /// core or on the other one of the pair, once decided again (ADR-0041,
+    /// section 9). Granting.
+    GatewayResumed => "gateway.resumed",
     /// A WebSocket of the gateway refused after its session was
     /// authenticated (grant, agent).
     GatewayRefused => "gateway.refused",
@@ -524,6 +528,23 @@ event_kinds! {
     /// unsealing that finds none: its public half and `fingerprint`.
     /// Granting.
     VaultSshAuthorityCreated => "vault.ssh_authority_created",
+    /// An administrator had the next authority of the SSH certificates drawn
+    /// (its public half and `fingerprint`); it signs nothing yet. In the
+    /// chain of the vault, as the next ones (ADR-0038, section 11).
+    /// Granting.
+    VaultSshAuthorityPrepared => "vault.ssh_authority_prepared",
+    /// Whether a target (`destinations`, `account`) trusts both authorities
+    /// was looked at, by a login or from its file (`method`: `probe`,
+    /// `file`); refused, with what it does not trust (`reason`), if not.
+    /// Granting: nothing is confirmed without it.
+    VaultSshAccessChecked => "vault.ssh_access_checked",
+    /// Another authority signs the SSH certificates from now on, the one of
+    /// this `fingerprint` (`reason`: `switch`, `revert`). Granting.
+    VaultSshAuthoritySwitched => "vault.ssh_authority_switched",
+    /// An authority of the SSH certificates was destroyed: the former one
+    /// (`reason`: `withdraw`), or the next one given up (`cancel`).
+    /// Granting: it is kept until this can be written.
+    VaultSshAuthorityDestroyed => "vault.ssh_authority_destroyed",
     /// The authority certified a key of the network listener of the vault:
     /// certificate, end of validity. Granting.
     VaultServerCertified => "vault.server_certified",
@@ -597,6 +618,38 @@ event_kinds! {
     /// Former versions of a secret, out of use for longer than
     /// `vault.rotation.keep_days`, were destroyed (`versions`). Granting.
     SecretVersionsDestroyed => "secret.versions_destroyed",
+    /// An administrator of the vault let the password of a sheet be shown to
+    /// a person, or no longer (`duration_secs`: how long before it is
+    /// changed; none: no longer). Granting (ADR-0038, section 13).
+    VaultCheckoutSet => "vault.checkout_set",
+    /// A password was encrypted to the page of a person, against an order
+    /// signed by the core (`checkout`, `user_id`, `approvers`), and when it
+    /// is changed (`valid_until`). Never the password. Granting, before the
+    /// answer is sent.
+    SecretShown => "secret.shown",
+    /// The vault refused to show a password (`code`). Protective.
+    SecretShowRefused => "secret.show_refused",
+    /// A person asked to see a password of the vault: account, length and
+    /// keyed hash of the reason. Best effort.
+    CheckoutCreated => "checkout.created",
+    /// One of several people accepted such a request. Granting.
+    CheckoutApprovalAdded => "checkout.approval_added",
+    /// The last approval of such a request. Granting.
+    CheckoutApproved => "checkout.approved",
+    /// Such a request was refused. Protective.
+    CheckoutDenied => "checkout.denied",
+    /// The person gave up such a request. Protective.
+    CheckoutCancelled => "checkout.cancelled",
+    /// The core signs the order to show the password: written before it
+    /// leaves for the vault. Granting.
+    CheckoutOrdered => "checkout.ordered",
+    /// The vault answered, and the envelope goes to the page of the person
+    /// (`sheet_id`, `sheet_version`, `valid_until`). The core does not read
+    /// it. Granting: without it, nothing is sent to the page.
+    CheckoutShown => "checkout.shown",
+    /// A request to see a password, or its display, was refused (`code`).
+    /// Best effort.
+    CheckoutRefused => "checkout.refused",
     /// A backup of the database was written (`backup_id`, `sha256`, `size`,
     /// `backup_time`). Granting, after the file (ADR-0043).
     BackupCreated => "backup.created",
@@ -715,8 +768,15 @@ pub mod field {
     pub const PORT: &str = "port";
     /// SHA-256 of a user certificate.
     pub const CERTIFICATE_SHA256: &str = "certificate_sha256";
-    /// Address of a client, `ip:port`.
+    /// Address of a client, `ip:port`; by reference, without its port
+    /// (ADR-0036).
     pub const CLIENT_ADDR: &str = "client_addr";
+    /// Port of [`CLIENT_ADDR`], when the address is a reference.
+    pub const CLIENT_PORT: &str = "client_port";
+    /// Port of [`PEER_ADDR`], when the address is a reference.
+    pub const PEER_PORT: &str = "peer_port";
+    /// Names given with an export (ADR-0036).
+    pub const NAMES: &str = "names";
     /// Maximum session length, seconds.
     pub const MAX_SESSION_SECS: &str = "max_session_secs";
     /// Largest file transferred, MiB; absent without limit.
@@ -759,6 +819,11 @@ pub mod field {
     pub const IMMUTABLE: &str = "immutable";
     /// Format of a sealed recording file (`mkv`; absent: asciicast).
     pub const FORMAT: &str = "format";
+    /// Number, from 1, of a part of a recording that several cores wrote,
+    /// each in its own file (ADR-0041); absent from a recording in one file.
+    pub const SEGMENT: &str = "segment";
+    /// Whether a segment is the last one of its recording.
+    pub const FINAL: &str = "final";
     /// How a login session is opened: `cli` (`ostena login`) or `web` (the
     /// portal).
     pub const CHANNEL: &str = "channel";
@@ -950,6 +1015,11 @@ pub mod field {
     /// The earlier approvers counted with the actor of the last approval:
     /// UUIDs, comma separated.
     pub const EARLIER_APPROVERS: &str = "earlier_approvers";
+    /// A request to see a password of the vault (UUID), the same in the
+    /// chain of the core and in the one of the vault (ADR-0038).
+    pub const CHECKOUT: &str = "checkout";
+    /// Everybody who approved: UUIDs, comma separated.
+    pub const APPROVERS: &str = "approvers";
     /// Identifier of a backup (ADR-0043).
     pub const BACKUP_ID: &str = "backup_id";
     /// When a backup was begun, Unix seconds.
@@ -1150,6 +1220,9 @@ pub mod field {
         PORT,
         CERTIFICATE_SHA256,
         CLIENT_ADDR,
+        CLIENT_PORT,
+        PEER_PORT,
+        NAMES,
         MAX_SESSION_SECS,
         MAX_FILE_MIB,
         VALID_UNTIL,
@@ -1171,6 +1244,8 @@ pub mod field {
         COMPLETE,
         IMMUTABLE,
         FORMAT,
+        SEGMENT,
+        FINAL,
         CHANNEL,
         ROLE,
         SOURCE,
@@ -1244,6 +1319,8 @@ pub mod field {
         APPROVALS,
         APPROVALS_REQUIRED,
         EARLIER_APPROVERS,
+        CHECKOUT,
+        APPROVERS,
         BACKUP_ID,
         BACKUP_TIME,
         TICKET_REQUIRED,
@@ -1294,11 +1371,11 @@ pub mod field {
 /// An audit event before it gets its place in a chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
-    kind: EventKind,
+    pub(crate) kind: EventKind,
     outcome: Outcome,
-    actor_kind: ActorKind,
-    actor: String,
-    fields: Vec<Field>,
+    pub(crate) actor_kind: ActorKind,
+    pub(crate) actor: String,
+    pub(crate) fields: Vec<Field>,
 }
 
 impl Event {
@@ -1434,8 +1511,25 @@ impl ChainTip {
     /// # Errors
     ///
     /// [`AuditError::MalformedRecord`] if the event breaks a rule of the
-    /// format, or if the chain is full.
+    /// format, if it holds the name of a person, or another personal text,
+    /// in place of a reference ([`crate::names`]), or if the chain is full.
     pub fn append(&mut self, event: Event, time_ms: u64) -> Result<Appended, AuditError> {
+        if event.is_clear() {
+            return Err(AuditError::MalformedRecord(
+                "texte personnel en clair (ADR-0036)",
+            ));
+        }
+        self.append_clear(event, time_ms)
+    }
+
+    /// [`ChainTip::append`] as before ADR-0036, personal texts in clear: for
+    /// a schema that has no table of names (its migration reverted), and to
+    /// make old chains in tests.
+    ///
+    /// # Errors
+    ///
+    /// As [`ChainTip::append`], personal texts aside.
+    pub fn append_clear(&mut self, event: Event, time_ms: u64) -> Result<Appended, AuditError> {
         let seq = self
             .seq
             .checked_add(1)
@@ -1457,7 +1551,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 200);
+        assert_eq!(names.len(), 216);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

@@ -21,6 +21,7 @@
 //!   ([`Limits::end_warning`]).
 //! - **Observers** ([`Observer`]): told of each opening, refusal and end,
 //!   outside the lock, for the audit and the recording.
+//! - **Back-pressure** of the recording of a desktop ([`Backlog`]).
 //!
 //! No database, no API, no I/O: the crate is tested alone.
 //!
@@ -28,10 +29,12 @@
 
 #![forbid(unsafe_code)]
 
+mod backlog;
 mod driver;
 mod error;
 mod manager;
 
+pub use backlog::Backlog;
 pub use driver::{Driver, DriverConnection};
 pub use error::SessionError;
 pub use manager::{

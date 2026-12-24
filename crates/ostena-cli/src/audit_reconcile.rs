@@ -7,6 +7,10 @@
 //! destination of the secret, once. A session whose secret is at the vault
 //! must have its release.
 //!
+//! Each side draws its own references to the accounts (ADR-0036): they are
+//! compared when the directory of names of both exports is given, and
+//! counted as not compared otherwise.
+//!
 //! For SSH, a release is a certificate. The JSON output lists them as the
 //! targets write them down (`sshd`: `ID <grant> (serial <n>)`), so that
 //! their logs can be compared in turn: a connection by a certificate that is
@@ -25,10 +29,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ostena_audit::export::{ExportReader, Frame};
+use ostena_audit::names::resolved;
 use ostena_audit::record::Value;
-use ostena_audit::{EventKind, Options, Record, field, verify_export};
+use ostena_audit::{Digest, EventKind, Options, Record, field, verify_export};
 
 use crate::audit::{USAGE_ERROR, read_keys, summary, utc};
+use crate::audit_read::names_of;
 
 /// Clocks of the two machines, and the time from a session to its release.
 const MARGIN_MS: u64 = 120_000;
@@ -39,6 +45,8 @@ pub(crate) struct Args<'a> {
     pub(crate) vault: &'a Path,
     pub(crate) core_keys: &'a [PathBuf],
     pub(crate) vault_keys: &'a [PathBuf],
+    pub(crate) core_names: Option<&'a Path>,
+    pub(crate) vault_names: Option<&'a Path>,
     pub(crate) json: bool,
 }
 
@@ -64,8 +72,8 @@ fn compared(args: &Args<'_>) -> Result<(String, u8), String> {
             return Ok((summary(export, &report), 1));
         }
     }
-    let core = Journal::read(args.core)?;
-    let vault = Journal::read(args.vault)?;
+    let core = Journal::read(args.core, args.core_names)?;
+    let vault = Journal::read(args.vault, args.vault_names)?;
     let result = reconcile(&core, &vault);
     let text = if args.json {
         result.json()
@@ -90,7 +98,9 @@ struct Line {
     agent: String,
     login: String,
     resource: String,
-    account: String,
+    /// Not known when the record holds a reference that no directory opens
+    /// (ADR-0036).
+    account: Option<String>,
     /// `host:port` of the session, or the destinations of the secret.
     places: Vec<String>,
     /// The destinations were too many for the record.
@@ -132,6 +142,14 @@ fn text(record: &Record, name: &str) -> String {
     }
 }
 
+/// The account of `record`, unless it is a reference.
+fn account(record: &Record) -> Option<String> {
+    match record.field(field::ACCOUNT) {
+        Some(Value::Bytes(_)) => None,
+        _ => Some(text(record, field::ACCOUNT)),
+    }
+}
+
 fn text_of(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut hex, b| {
         let _ = write!(hex, "{b:02x}");
@@ -155,9 +173,11 @@ fn certificate(record: &Record) -> Option<Certificate> {
 }
 
 impl Journal {
-    fn read(path: &Path) -> Result<Self, String> {
+    fn read(path: &Path, names: Option<&Path>) -> Result<Self, String> {
         let failed = |e: &dyn std::fmt::Display| format!("{} : {e}", path.display());
         let reader = ExportReader::new(open(path)?).map_err(|e| failed(&e))?;
+        let names = names.map(|names| names_of(names, &reader)).transpose()?;
+        let opened = |reference: &Digest| names.as_ref().and_then(|n| n.text(reference));
         let mut journal = Self {
             to_ms: reader.export_time_ms(),
             from_ms: u64::MAX,
@@ -165,7 +185,8 @@ impl Journal {
         };
         for frame in reader {
             if let Frame::Record(body) = frame.map_err(|e| failed(&e))? {
-                journal.add(&Record::decode(&body).map_err(|e| failed(&e))?);
+                let record = Record::decode(&body).map_err(|e| failed(&e))?;
+                journal.add(&resolved(&record, &opened));
             }
         }
         Ok(journal)
@@ -198,7 +219,7 @@ impl Journal {
             agent: text(record, field::AGENT_ID),
             login: text(record, field::LOGIN_SESSION),
             resource: text(record, field::RESOURCE_ID),
-            account: text(record, field::ACCOUNT),
+            account: account(record),
             places,
             more,
             at_vault: text(record, field::CUSTODY) == "vault",
@@ -257,10 +278,41 @@ struct Reconciled {
     matched: usize,
     /// Targets that the records do not allow to compare.
     undecided: usize,
+    /// Accounts that a side only has by reference.
+    accounts_undecided: usize,
     /// The certificates released, and their account.
-    certificates: Vec<(Certificate, String)>,
+    certificates: Vec<(Certificate, Option<String>)>,
     errors: Vec<Finding>,
     warnings: Vec<Finding>,
+}
+
+/// The sessions of the core whose secret the vault never released.
+fn unreleased(core: &Journal, vault: &Journal, released: &HashMap<&str, &Line>) -> Vec<Finding> {
+    let mut found = Vec::new();
+    for session in core.lines.iter().filter(|l| l.at_vault) {
+        if released.contains_key(session.jti.as_str()) {
+            continue;
+        }
+        let why = match vault.refused.get(&session.jti) {
+            Some(refusal) => format!("refusée par le coffre ({refusal})"),
+            None if vault.covers(session.time_ms) => {
+                "inconnue du coffre : injoignable, scellé, session abandonnée, ou libération \
+                 effacée de son journal"
+                    .into()
+            }
+            None => "l'export du coffre ne couvre pas cette date".into(),
+        };
+        found.push(Finding {
+            kind: "session_without_release",
+            jti: session.jti.clone(),
+            what: format!(
+                "session n° {} du core, le {} : sans libération, {why}",
+                session.seq,
+                utc(session.time_ms)
+            ),
+        });
+    }
+    found
 }
 
 fn reconcile(core: &Journal, vault: &Journal) -> Reconciled {
@@ -316,12 +368,16 @@ fn reconcile(core: &Journal, vault: &Journal) -> Reconciled {
             ("agent", &session.agent, &release.agent),
             ("session de connexion", &session.login, &release.login),
             ("ressource", &session.resource, &release.resource),
-            ("compte", &session.account, &release.account),
             ("protocole", &session.protocol, &release.protocol),
         ] {
             if ours != theirs {
                 differ("other_binding", name, ours, theirs);
             }
+        }
+        match (&session.account, &release.account) {
+            (Some(ours), Some(theirs)) if ours == theirs => {}
+            (Some(ours), Some(theirs)) => differ("other_binding", "compte", ours, theirs),
+            _ => result.accounts_undecided += 1,
         }
         let target = session.places.first().map_or("", String::as_str);
         match within(target, &release.places, release.more) {
@@ -339,29 +395,7 @@ fn reconcile(core: &Journal, vault: &Journal) -> Reconciled {
             result.matched += 1;
         }
     }
-    for session in core.lines.iter().filter(|l| l.at_vault) {
-        if released.contains_key(session.jti.as_str()) {
-            continue;
-        }
-        let why = match vault.refused.get(&session.jti) {
-            Some(refusal) => format!("refusée par le coffre ({refusal})"),
-            None if vault.covers(session.time_ms) => {
-                "inconnue du coffre : injoignable, scellé, session abandonnée, ou libération \
-                 effacée de son journal"
-                    .into()
-            }
-            None => "l'export du coffre ne couvre pas cette date".into(),
-        };
-        result.warnings.push(Finding {
-            kind: "session_without_release",
-            jti: session.jti.clone(),
-            what: format!(
-                "session n° {} du core, le {} : sans libération, {why}",
-                session.seq,
-                utc(session.time_ms)
-            ),
-        });
-    }
+    result.warnings.extend(unreleased(core, vault, &released));
     result
 }
 
@@ -380,12 +414,14 @@ impl Reconciled {
              secret est au coffre : {}\n\
              Concordantes : {}\n\
              Cibles non comparables (adresse d'un côté, nom de l'autre) : {}\n\
+             Comptes non comparés (--core-names et --vault-names) : {}\n\
              Écarts : {} ; à examiner : {}\n",
             self.releases,
             self.certificates.len(),
             self.sessions,
             self.matched,
             self.undecided,
+            self.accounts_undecided,
             self.errors.len(),
             self.warnings.len(),
         );
@@ -426,6 +462,7 @@ impl Reconciled {
             "sessions": self.sessions,
             "matched": self.matched,
             "undecided": self.undecided,
+            "accounts_undecided": self.accounts_undecided,
             "errors": list(&self.errors),
             "warnings": list(&self.warnings),
             "exit_code": self.exit_code(),
@@ -448,7 +485,7 @@ mod tests {
             agent: "agent".into(),
             login: "login".into(),
             resource: "resource".into(),
-            account: "svc".into(),
+            account: Some("svc".into()),
             places: places.iter().map(|p| (*p).to_owned()).collect(),
             more: false,
             at_vault: true,
@@ -501,7 +538,7 @@ mod tests {
             |l: &mut Line| l.agent = "other".into(),
             |l: &mut Line| l.login = "other".into(),
             |l: &mut Line| l.resource = "other".into(),
-            |l: &mut Line| l.account = "other".into(),
+            |l: &mut Line| l.account = Some("other".into()),
             |l: &mut Line| l.protocol = "ssh".into(),
         ] {
             let mut other = release();

@@ -16,6 +16,7 @@ use crate::error::VaultError;
 use crate::journal::Actor;
 use crate::net::{Limits, Network};
 use crate::rotation::{RotationAction, Targets};
+use crate::ssh::replacement::{Seen, SshCaAction};
 use crate::vault::{Options, Outcome, RotationOptions, Vault, hex};
 
 /// Commands served at once.
@@ -95,14 +96,13 @@ pub async fn run(
         let vault = Arc::clone(&vault);
         async move { vault.maintain().await }
     });
-    let rotation = targets
-        .filter(|_| config.rotation.is_some())
-        .map(|targets| {
-            let vault = Arc::clone(&vault);
-            tokio::spawn(async move { vault.run_rotations(&*targets).await })
-        });
+    let targets = targets.filter(|_| config.rotation.is_some());
+    let server = tokio::spawn(serve(listener, Arc::clone(&vault), targets.clone()));
+    let rotation = targets.map(|targets| {
+        let vault = Arc::clone(&vault);
+        tokio::spawn(async move { vault.run_rotations(&*targets).await })
+    });
     let network = network.map(|n| tokio::spawn(n.run()));
-    let server = tokio::spawn(serve(listener, Arc::clone(&vault)));
     ready();
     stop.await;
     if let Some(network) = network {
@@ -126,8 +126,9 @@ pub async fn run(
     Ok(())
 }
 
-/// Answers the callers until aborted.
-pub async fn serve(listener: Listener, vault: Arc<Vault>) {
+/// Answers the callers until aborted. `targets` joins the machines that a
+/// command tries.
+pub async fn serve(listener: Listener, vault: Arc<Vault>, targets: Option<Arc<dyn Targets>>) {
     let slots = Arc::new(Semaphore::new(MAX_CALLERS));
     loop {
         let Ok(slot) = Arc::clone(&slots).acquire_owned().await else {
@@ -143,11 +144,12 @@ pub async fn serve(listener: Listener, vault: Arc<Vault>) {
             }
         };
         let vault = Arc::clone(&vault);
+        let targets = targets.clone();
         tokio::spawn(async move {
             let uid = caller.uid;
             let result = match caller.request().await {
                 Ok((request, secret)) => {
-                    let result = handle(&vault, uid, request, &secret).await;
+                    let result = handle(&vault, targets.as_deref(), uid, request, &secret).await;
                     if let Err(e) = &result {
                         tracing::warn!(
                             event = "vault.command_refused",
@@ -191,6 +193,7 @@ fn lines(shares: &[ostena_common::secret::SecretString]) -> SecretBytes {
 /// the sealed journal by [`Vault`], and logged here.
 async fn handle(
     vault: &Vault,
+    targets: Option<&dyn Targets>,
     uid: u32,
     request: Request,
     secret: &SecretBytes,
@@ -256,20 +259,28 @@ async fn handle(
             value(&checked)
         }
         Request::SshAuthority {} => value(&vault.ssh_authority().await?),
+        Request::SshCa { action } => ssh_ca(vault, targets, uid, action).await,
         Request::Peer { action } => peer(vault, uid, action).await,
         Request::Rotation { action } => rotation(vault, uid, action).await,
+        Request::Checkout { action } => {
+            tracing::warn!(event = "vault.checkout_set", uid, ?action);
+            vault.checkout_set(by, action).await?;
+            Ok(Answer::new(json!({})))
+        }
         Request::JournalStatus {} => value(&vault.journal_status().await?),
-        Request::JournalExport { from_head } => {
-            let start = vault.export_start(by, from_head).await?;
-            tracing::info!(
-                event = "vault.journal_exported",
-                uid,
-                first_seq = start.first_seq,
-                last_seq = start.through.seq
-            );
-            value(&start)
+        Request::JournalExport { from_head, names } => {
+            journal_export(vault, uid, from_head, names).await
         }
         Request::JournalPage { after, through } => value(&vault.export_page(after, through).await?),
+        Request::JournalNames {
+            first_seq,
+            last_seq,
+            after,
+        } => value(
+            &vault
+                .export_names(first_seq, last_seq, after.as_deref())
+                .await?,
+        ),
         Request::JournalAcknowledge { first_seq } => {
             let signed = vault.acknowledge_break(by, first_seq).await?;
             tracing::warn!(
@@ -281,6 +292,25 @@ async fn handle(
             Ok(Answer::new(json!({ "signed": signed })))
         }
     }
+}
+
+async fn journal_export(
+    vault: &Vault,
+    uid: u32,
+    from_head: Option<u64>,
+    names: bool,
+) -> Result<Answer, VaultError> {
+    let start = vault
+        .export_start(Actor::Admin(uid), from_head, names)
+        .await?;
+    tracing::info!(
+        event = "vault.journal_exported",
+        uid,
+        first_seq = start.first_seq,
+        last_seq = start.through.seq,
+        names
+    );
+    value(&start)
 }
 
 async fn peer(vault: &Vault, uid: u32, action: PeerAction) -> Result<Answer, VaultError> {
@@ -313,6 +343,65 @@ async fn peer(vault: &Vault, uid: u32, action: PeerAction) -> Result<Answer, Vau
         }
         PeerAction::List { after } => value(&vault.peer_list(after).await?),
     }
+}
+
+async fn ssh_ca(
+    vault: &Vault,
+    targets: Option<&dyn Targets>,
+    uid: u32,
+    action: SshCaAction,
+) -> Result<Answer, VaultError> {
+    let by = Actor::Admin(uid);
+    let seen = |target: &str, seen: &Seen| {
+        tracing::info!(
+            event = "vault.ssh_access_checked",
+            uid,
+            target,
+            former = seen.former,
+            new = seen.new
+        );
+        value(seen)
+    };
+    match action {
+        SshCaAction::Status { skip } => return value(&vault.ssh_replacement(skip).await?),
+        SshCaAction::Probe { access } => {
+            let targets = targets.ok_or_else(|| {
+                VaultError::Invalid(
+                    "ce coffre ne joint aucune cible ([vault.rotation] absente) : donnez le \
+                     fichier de la cible (ostena vault ssh-ca confirm)"
+                        .into(),
+                )
+            })?;
+            let target = access.to_string();
+            return seen(&target, &vault.ssh_probe(by, targets, access).await?);
+        }
+        SshCaAction::Confirm { server, file } => {
+            return seen(&server, &vault.ssh_confirm(by, &server, &file).await?);
+        }
+        SshCaAction::Prepare {} => {
+            let fingerprint = vault.ssh_prepare(by).await?;
+            tracing::warn!(event = "vault.ssh_authority_prepared", uid, %fingerprint);
+            return value(&fingerprint);
+        }
+        SshCaAction::Switch {} => {
+            vault.ssh_switch(by).await?;
+            tracing::warn!(event = "vault.ssh_authority_switched", uid);
+        }
+        SshCaAction::Revert {} => {
+            vault.ssh_revert(by).await?;
+            tracing::warn!(event = "vault.ssh_authority_reverted", uid);
+        }
+        SshCaAction::Withdraw { fingerprint } => {
+            vault.ssh_withdraw(by, &fingerprint).await?;
+            tracing::warn!(event = "vault.ssh_authority_destroyed", uid, %fingerprint);
+        }
+        SshCaAction::Cancel {} => {
+            let fingerprint = vault.ssh_cancel(by).await?;
+            tracing::warn!(event = "vault.ssh_authority_destroyed", uid, %fingerprint);
+            return value(&fingerprint);
+        }
+    }
+    Ok(Answer::new(json!({})))
 }
 
 async fn rotation(vault: &Vault, uid: u32, action: RotationAction) -> Result<Answer, VaultError> {

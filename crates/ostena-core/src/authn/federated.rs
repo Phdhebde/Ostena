@@ -172,7 +172,6 @@ impl PgAuthenticator {
             login_session = %session,
             identity_source = o.source,
             second_factor,
-            client_addr = %o.peer,
             "session du portail ouverte par une source fédérée"
         );
         Ok(Ok(()))
@@ -350,7 +349,6 @@ impl PgAuthenticator {
             user = %user,
             login_session = %session,
             identity_source = current.identity_source,
-            client_addr = %peer,
             "second facteur accepté pour une session d'une source fédérée"
         );
         Ok(Opened::Web)
@@ -420,7 +418,6 @@ impl PgAuthenticator {
             user = %r.user,
             login_session = %r.session,
             identity_source = r.source,
-            client_addr = %r.peer,
             "session authentifiée de nouveau par sa source fédérée"
         );
         Ok(Ok(()))

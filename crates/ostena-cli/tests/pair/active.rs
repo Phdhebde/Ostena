@@ -942,6 +942,12 @@ impl<'a> Gate<'a> {
         self.wait(event, &Self::locks(false));
     }
 
+    /// Lets every writer go.
+    fn release(mut self) {
+        drop(self.held.0.stdin.take());
+        assert!(self.held.0.wait().unwrap().success());
+    }
+
     /// Lets the writer go up to its COMMIT, which waits for the standby:
     /// written on this disk, acknowledged to nobody.
     fn open(mut self) {

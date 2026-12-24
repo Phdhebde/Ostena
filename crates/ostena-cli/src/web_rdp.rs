@@ -223,6 +223,8 @@ struct Shared {
     gateway: Arc<OnceLock<Gateway>>,
     sessions: SessionManager,
     connect_timeout: Duration,
+    /// How long a session survives the loss of the core.
+    grace: Duration,
     clipboard_max_size: u32,
 }
 
@@ -321,6 +323,7 @@ pub(crate) fn start(
         gateway,
         sessions,
         connect_timeout: Duration::from_secs(rdp.connect_timeout_secs),
+        grace: Duration::from_secs(agent.sessions.desktop_grace_secs),
         clipboard_max_size: bounds.clipboard_max_size,
     };
     tracing::info!(
@@ -379,17 +382,11 @@ struct Pump {
 
 impl Pump {
     /// Sends what `feed` takes from the observer on `channel`, the
-    /// recording stream of the session. Without grace: the browser stream
-    /// goes through the same tunnel connection, and does not survive its
-    /// loss either.
-    fn start(feed: rdp_recording::Feed, channel: Channel) -> Self {
+    /// recording stream of the session.
+    fn start(feed: rdp_recording::Feed, channel: Channel, options: recording::Options) -> Self {
         let (to_pump, pieces) = mpsc::channel(recording::QUEUE);
         tokio::spawn(feed.forward(to_pump));
-        let task = tokio::spawn(recording::run(
-            pieces,
-            channel,
-            recording::Options::default(),
-        ));
+        let task = tokio::spawn(recording::run(pieces, channel, options));
         Self { task, result: None }
     }
 
@@ -449,6 +446,11 @@ impl SessionRecording {
 }
 
 impl WebRdp {
+    /// How long a desktop waits for its browser.
+    pub(crate) fn grace(&self) -> Duration {
+        self.0.grace
+    }
+
     /// The KDCs of every configured realm, pinned now by the scope control
     /// (a KDC refused by the scope is left out, logged).
     async fn realms(&self, gateway: &Gateway) -> Vec<Kdcs> {
@@ -566,7 +568,10 @@ impl WebRdp {
         };
         // The recording first (ADR-0023): without it, nothing reaches the
         // target nor the browser.
-        let (mut recorder, observer) = match open_recording(gateway, session_id, &params).await {
+        // With the grace of the browser stream: both survive the loss of
+        // the connection (ADR-0041, sections 8 and 9).
+        let opened = open_recording(gateway, session_id, &params, self.0.grace).await;
+        let (mut recorder, observer) = match opened {
             Ok(opened) => opened,
             Err(e) => {
                 managed.finish(EndReason::Error);
@@ -862,7 +867,8 @@ impl WebRdp {
             managed.finish(EndReason::Error);
             return NativeEnded::refused(session_id, &RdpError::Unreachable("core".into()));
         };
-        let (mut recorder, observer) = match open_recording(gateway, session_id, &params).await {
+        let opened = open_recording(gateway, session_id, &params, self.0.grace).await;
+        let (mut recorder, observer) = match opened {
             Ok(opened) => opened,
             Err(e) => {
                 managed.finish(EndReason::Error);
@@ -1051,11 +1057,14 @@ impl ChannelLinks {
 }
 
 /// Opens the recording stream of `session_id` and starts its recording:
-/// the handle and the pump, and the observer for the graphics pipeline.
+/// the handle and the pump, and the observer for the graphics pipeline. A
+/// lost connection to the core is survived for `grace`
+/// ([`crate::native_grace`]).
 async fn open_recording(
     gateway: &Gateway,
     session_id: Uuid,
     params: &RdpSessionParams,
+    grace: Duration,
 ) -> Result<(SessionRecording, Box<dyn GraphicsObserver>), RdpError> {
     let channel = gateway
         .open_recording(session_id)
@@ -1070,8 +1079,13 @@ async fn open_recording(
         width: params.width,
         height: params.height,
         budget: rdp_recording::BUDGET,
+        freeze: rdp_recording::FREEZE,
     });
-    let pump = Pump::start(feed, channel);
+    let pump = Pump::start(
+        feed,
+        channel,
+        crate::native_grace::pump(gateway, session_id, grace),
+    );
     Ok((SessionRecording { handle, pump }, observer))
 }
 

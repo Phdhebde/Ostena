@@ -12,6 +12,13 @@
 //! the user has seen and the core has not written is at most that buffer,
 //! and it is always known.
 //!
+//! **Back-pressure.** A full buffer takes nothing more: the queue fills, and
+//! the session freezes instead of going on unrecorded, the core being slow
+//! or gone for the time of the grace (ADR-0041). While the connection is
+//! lost, the buffer of a desktop grows with what the [`Reserve`] of the
+//! agent gives it, at most to [`DESKTOP_BUFFER`]; it gives it back once the
+//! core has caught up.
+//!
 //! **Grace.** When the connection is lost, the session goes on for at most
 //! the grace ([`Resume::grace`]): the pump keeps taking the frames into the
 //! buffer, waits for the link to come back, opens a new stream that resumes
@@ -20,7 +27,6 @@
 //! (the queue is dropped, the SSH server sees it) when
 //!
 //! - the grace is over before the transcript could be resumed;
-//! - the buffer is full while the connection is lost;
 //! - the core refuses the stream or the resumption (stopped, finished);
 //! - the core, connected, acknowledges nothing for [`WRITE_TIMEOUT`];
 //!
@@ -54,6 +60,17 @@ pub const QUEUE: usize = 2;
 /// Transcript bytes the agent keeps until the core acknowledges them: what
 /// can be shown to the user before the core wrote it (ADR-0016).
 pub const BUFFER: usize = 1024 * 1024;
+
+/// Bytes the buffer of a desktop session may reach while the connection is
+/// lost, what it takes from the [`Reserve`] included (ADR-0041).
+pub const DESKTOP_BUFFER: usize = 8 * 1024 * 1024;
+
+/// What the desktop sessions of an agent take at most above [`BUFFER`], all
+/// together, while the connection is lost (ADR-0041).
+pub const DESKTOP_RESERVE: usize = 32 * 1024 * 1024;
+
+/// Bytes taken from the [`Reserve`] at once.
+const RESERVE_STEP: usize = 1024 * 1024;
 
 /// Longest grace the core accepts (seconds); a longer one announced by an
 /// agent is cut to it.
@@ -186,8 +203,52 @@ pub struct Options {
     pub write_timeout: Duration,
     /// See [`BUFFER`].
     pub buffer: usize,
+    /// What the buffer may take more while the connection is lost.
+    pub growth: Option<Growth>,
     /// `None`: no grace, a lost connection cuts the session.
     pub resume: Option<Resume>,
+}
+
+/// How far a buffer grows while the connection is lost.
+#[derive(Debug, Clone)]
+pub struct Growth {
+    /// Where the memory comes from.
+    pub reserve: Arc<Reserve>,
+    /// What this buffer takes from it at most.
+    pub most: usize,
+}
+
+/// Memory shared by the sessions of an agent: the recordings take from it
+/// only while their connection is lost, the browser sessions when a browser
+/// is far behind ([`crate::held`]). The agent has a bound, whatever their
+/// number.
+#[derive(Debug)]
+pub struct Reserve(AtomicUsize);
+
+impl Reserve {
+    /// A reserve of `bytes`.
+    #[must_use]
+    pub fn new(bytes: usize) -> Self {
+        Self(AtomicUsize::new(bytes))
+    }
+
+    /// Bytes left.
+    #[must_use]
+    pub fn left(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn take(&self, bytes: usize) -> bool {
+        self.0
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(bytes)
+            })
+            .is_ok()
+    }
+
+    pub(crate) fn give(&self, bytes: usize) {
+        self.0.fetch_add(bytes, Ordering::SeqCst);
+    }
 }
 
 impl Default for Options {
@@ -195,6 +256,7 @@ impl Default for Options {
         Self {
             write_timeout: WRITE_TIMEOUT,
             buffer: BUFFER,
+            growth: None,
             resume: None,
         }
     }
@@ -219,11 +281,57 @@ struct Buffer {
     ended: bool,
     /// A stream is up.
     connected: bool,
+    /// Bytes it holds without growing.
+    capacity: usize,
+    growth: Option<Growth>,
+    /// Bytes taken from the reserve.
+    taken: usize,
 }
 
 impl Buffer {
     fn unacked(&self) -> u64 {
         self.len - self.acked
+    }
+
+    /// Whether `len` bytes more fit, the buffer growing if the connection is
+    /// lost. An empty buffer takes any frame.
+    fn fits(&mut self, len: usize) -> bool {
+        let used = self.bytes.len();
+        if used == 0 || used + len <= self.capacity + self.taken {
+            return true;
+        }
+        let Some(growth) = self.growth.as_ref().filter(|_| !self.connected) else {
+            return false;
+        };
+        let missing = (used + len - self.capacity - self.taken).max(RESERVE_STEP);
+        if self.taken + missing > growth.most || !growth.reserve.take(missing) {
+            return false;
+        }
+        self.taken += missing;
+        // No more than what was taken: a ring that doubles would not say so.
+        self.bytes.reserve_exact(self.capacity + self.taken - used);
+        true
+    }
+
+    /// Gives back what was taken once the core has caught up.
+    fn give_back(&mut self) {
+        if self.taken > 0 && self.connected && self.bytes.len() <= self.capacity {
+            self.bytes.shrink_to(self.capacity);
+            self.release();
+        }
+    }
+
+    fn release(&mut self) {
+        if let Some(growth) = &self.growth {
+            growth.reserve.give(self.taken);
+        }
+        self.taken = 0;
+    }
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -231,7 +339,6 @@ impl Buffer {
 struct State {
     buffer: Mutex<Buffer>,
     changed: Notify,
-    capacity: usize,
 }
 
 impl State {
@@ -347,9 +454,11 @@ pub async fn run(
             progress: Instant::now(),
             ended: false,
             connected: true,
+            capacity: options.buffer.max(1),
+            growth: options.growth,
+            taken: 0,
         }),
         changed: Notify::new(),
-        capacity: options.buffer.max(1),
     };
     let grace_secs = options.resume.as_ref().map_or(0, |r| {
         u16::try_from(r.grace.as_secs())
@@ -399,11 +508,8 @@ pub async fn run(
     loop {
         tokio::select! {
             result = &mut link => return result,
-            taken = &mut intake, if taking => {
+            () = &mut intake, if taking => {
                 taking = false;
-                if let Err(why) = taken {
-                    return Err(lost_error(&why, state.with(|b| b.unacked())));
-                }
             }
         }
     }
@@ -411,24 +517,11 @@ pub async fn run(
 
 /// Takes the frames of the queue into the buffer; marks the end when the
 /// queue is closed.
-async fn intake(frames: &mut mpsc::Receiver<Vec<u8>>, state: &State) -> Result<(), String> {
+async fn intake(frames: &mut mpsc::Receiver<Vec<u8>>, state: &State) {
     while let Some(frame) = frames.recv().await {
-        let capacity = state.capacity;
-        let room = state
-            .until(|b| {
-                let used = b.bytes.len();
-                if used == 0 || used + frame.len() <= capacity {
-                    Some(Ok(()))
-                } else if !b.connected {
-                    Some(Err(format!(
-                        "tampon du transcript plein ({used} octets) pendant la coupure"
-                    )))
-                } else {
-                    None
-                }
-            })
-            .await;
-        room?;
+        // Full: the queue waits, and the session with it (back-pressure),
+        // until the core acknowledges or the grace is over.
+        state.until(|b| b.fits(frame.len()).then_some(())).await;
         state.with(|b| {
             if b.len == b.acked {
                 b.progress = Instant::now();
@@ -438,7 +531,6 @@ async fn intake(frames: &mut mpsc::Receiver<Vec<u8>>, state: &State) -> Result<(
         });
     }
     state.with(|b| b.ended = true);
-    Ok(())
 }
 
 fn classify_write(e: StreamError) -> Outcome {
@@ -511,6 +603,7 @@ async fn stream(channel: &mut Channel, state: &State, write_timeout: Duration) -
                 let n = usize::try_from(offset - b.acked).unwrap_or(usize::MAX);
                 b.bytes.drain(..n.min(b.bytes.len()));
                 b.acked = offset;
+                b.give_back();
                 b.progress = Instant::now();
                 true
             });

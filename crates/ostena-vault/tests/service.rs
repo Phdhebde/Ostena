@@ -143,7 +143,10 @@ fn the_service_starts_sealed_after_each_restart() {
         // The journal, read through the socket.
         let status = second.call(Request::JournalStatus {}, "").await.unwrap();
         assert_eq!(status.value["covered_seq"], status.value["last_seq"]);
-        let export = Request::JournalExport { from_head: None };
+        let export = Request::JournalExport {
+            from_head: None,
+            names: true,
+        };
         let start = second.call(export, "").await.unwrap().value;
         let page = Request::JournalPage {
             after: serde_json::from_value(start["after"].clone()).unwrap(),
@@ -151,8 +154,31 @@ fn the_service_starts_sealed_after_each_restart() {
         };
         let page = second.call(page, "").await.unwrap();
         assert!(page.value.as_array().unwrap().len() > 10);
+        // And its names (ADR-0036), each line proved by its reference.
+        let names = |after| Request::JournalNames {
+            first_seq: start["first_seq"].as_u64().unwrap(),
+            last_seq: start["through"]["seq"].as_u64().unwrap(),
+            after,
+        };
+        let lines = second.call(names(None), "").await.unwrap().value;
+        let lines = lines.as_array().unwrap();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l["line"].as_str().unwrap().ends_with(" - a"))
+        );
+        let at = lines.last().unwrap()["at"].as_str().unwrap().to_owned();
+        let end = second.call(names(Some(at)), "").await.unwrap();
+        assert_eq!(end.value, serde_json::json!([]));
+        let e = second
+            .call(names(Some("é".into())), "")
+            .await
+            .err()
+            .unwrap();
+        assert!(e.to_string().starts_with("[VLT-E021]"), "{e}");
         let none = Request::JournalExport {
             from_head: Some(9999),
+            names: false,
         };
         let e = second.call(none, "").await.err().unwrap();
         assert!(e.to_string().starts_with("[VLT-E021]"), "{e}");
@@ -194,6 +220,8 @@ fn production_is_judged_on_its_merits() {
 const EXPECTED: &[(&str, &[&str])] = &[
     ("_sqlx_migrations", &["SELECT"]),
     ("audit_head", &["INSERT", "SELECT"]),
+    ("audit_name", &["INSERT", "SELECT"]),
+    ("audit_name.last_seq", &["UPDATE"]),
     ("audit_record", &["INSERT", "SELECT"]),
     ("audit_signing_key", &["INSERT", "SELECT"]),
     ("audit_signing_key.kid", &["UPDATE"]),
@@ -220,9 +248,15 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("secret_version", &["DELETE", "INSERT", "SELECT"]),
     ("secret_version.kid", &["UPDATE"]),
     ("secret_version.sealed", &["UPDATE"]),
-    ("ssh_authority", &["INSERT", "SELECT"]),
+    ("shown_secret", &["DELETE", "INSERT", "SELECT"]),
+    ("ssh_authority", &["DELETE", "INSERT", "SELECT"]),
     ("ssh_authority.kid", &["UPDATE"]),
     ("ssh_authority.sealed", &["UPDATE"]),
+    (
+        "ssh_confirmation",
+        &["DELETE", "INSERT", "SELECT", "UPDATE"],
+    ),
+    ("ssh_replacement", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("unseal_set", &["DELETE", "INSERT", "SELECT"]),
     ("unseal_set.state", &["UPDATE"]),
     ("vault", &["INSERT", "SELECT"]),

@@ -304,6 +304,7 @@ pub(crate) fn refusal(e: &VaultError) -> Answer {
             "aucune adresse déclarée pour cet agent (ostena vault peer addresses)"
         }
         VaultError::Limit(_) => "plafond de libérations atteint",
+        VaultError::NotShown => "le coffre n'admet pas la consultation de ce mot de passe",
         VaultError::Rotating(why) | VaultError::Spent(why) => why,
         VaultError::Grant(_) => "grant refusé par le coffre",
         _ => "échec interne, décrit dans les journaux du coffre",

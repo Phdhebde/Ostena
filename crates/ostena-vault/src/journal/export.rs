@@ -73,7 +73,7 @@ pub struct Item {
     pub body: String,
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes
         .iter()
@@ -83,7 +83,7 @@ fn hex(bytes: &[u8]) -> String {
         })
 }
 
-fn unhex(text: &str) -> Option<Vec<u8>> {
+pub(super) fn unhex(text: &str) -> Option<Vec<u8>> {
     if !text.is_ascii() || !text.len().is_multiple_of(2) {
         return None;
     }
@@ -177,7 +177,8 @@ impl Vault {
     }
 
     /// Records an export of `by`, then says what it holds: the whole chain
-    /// up to that very record, or what follows the head `from_head`.
+    /// up to that very record, or what follows the head `from_head`. With
+    /// `names`, the record says that the names went with it, and how many.
     ///
     /// # Errors
     ///
@@ -188,6 +189,7 @@ impl Vault {
         &self,
         by: Actor,
         from_head: Option<u64>,
+        names: bool,
     ) -> Result<ExportStart, VaultError> {
         let guard = self.keys.read().await;
         let mut tx = self.pool.begin().await?;
@@ -208,7 +210,10 @@ impl Vault {
             ),
         };
         let first_seq = anchor.map_or(1, |h: Head| h.record_seq().saturating_add(1));
-        let record = done(EventKind::AuditExported, by).u64(field::FIRST_SEQ, first_seq);
+        let mut record = done(EventKind::AuditExported, by).u64(field::FIRST_SEQ, first_seq);
+        if names {
+            record = record.u64(field::NAMES, super::names::count(&mut tx, first_seq).await?);
+        }
         let end = self
             .journal
             .commit(tx, signer(guard.as_ref()), vec![record])

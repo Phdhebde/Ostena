@@ -9,6 +9,8 @@
   - Amendement du 2026-12-23 (jalon M4, PR 3, ADR-0039) : approbations et ticket d'une demande (§ 4, 5 et 7), migration 34.
   - Amendement du 2026-12-23 (jalon M4, PR 4, ADR-0040) : historique des droits (§ 4 et 7), migration 35.
   - Amendement du 2026-12-24 (jalon M4, PR 17, ADR-0040, section 10) : campagnes de revue et derniers usages (§ 4 et 7), migration 39.
+  - Amendement du 2026-12-24 (jalon M4, PR 13b, ADR-0041) : la purge porte sur tous les fichiers d'un enregistrement repris, et sur leurs états (§ 4), migration 44.
+  - Amendement du 2026-12-24 (jalon M4, PR 23, ADR-0036) : l'effacement supprime aussi les noms de la personne derrière la chaîne d'audit (§ 7), migration 45.
 - **Date** : 2026-12-07
 - **Complète** : ADR-0011 (rôles séparés de la base), ADR-0012 (chaîne d'audit, stockage en ajout seul), ADR-0016 (transcripts), ADR-0023 (enregistrements RDP)
 
@@ -116,6 +118,8 @@ Les 72 heures couvrent une fin de semaine. Pendant ce délai, le compte est inac
 
 La fiche vide n'existe que parce que des sessions, des grants ou des décisions encore gardés la désignent ; elle est supprimée dès que plus rien ne le fait (au plus tard avec `sessions_days`). Le nom est libre aussitôt : une personne de même nom reçoit un nouvel UUID, sans aucun lien avec l'ancien compte.
 
+**Chaîne d'audit** (ADR-0036). La chaîne ne porte que des références aux noms, comptes, adresses et motifs. Ce qui les ouvre pour cette personne est supprimé dans la même transaction : elle n'est plus nommable depuis la chaîne ni ses exports. Les enregistrements antérieurs à la migration 45 gardent leurs noms en clair jusqu'au retrait de leur époque.
+
 **Historique des droits** (ADR-0040). Les groupes, rôles et désactivations passés de la personne partent dans la même transaction. Une réponse sur un instant antérieur signale que des personnes peuvent manquer, sans dire lesquelles.
 
 **Revue des droits** (ADR-0040, section 10). Les lignes de campagne, suspensions, derniers usages et signalements de la personne partent dans la même transaction. Ses décisions sur les droits d'autres personnes gardent son UUID jusqu'à la purge de la campagne ; sa fiche vide reste jusque-là. Un relecteur nommé effacé n'ouvre pas la campagne aux autres.
@@ -132,7 +136,7 @@ La fiche vide n'existe que parce que des sessions, des grants ou des décisions 
 
 **Ce que l'effacement ne touche pas** :
 
-- la chaîne d'audit, qui garde le nom en clair jusqu'au retrait de l'époque (ADR-0034 ; pseudonymes prévus par R9) ;
+- les enregistrements d'audit antérieurs à la migration 45, qui gardent le nom en clair jusqu'au retrait de leur époque (ADR-0034, ADR-0036) ;
 - les enregistrements des sessions, soumis à `recordings_days` ;
 - les noms de comptes cibles (`target_account.name`, `access_grant.account`), qui peuvent être nominatifs : ce sont des comptes des systèmes administrés ;
 - le texte libre écrit par d'autres (motif d'un gel, motif et numéro de ticket de la demande d'un collègue) ;

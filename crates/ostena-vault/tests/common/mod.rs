@@ -110,6 +110,7 @@ pub fn scope(account: &str) -> Scope {
         settings: Settings {
             label: format!("label of {account}"),
             rotation: None,
+            checkout: None,
         },
     }
 }

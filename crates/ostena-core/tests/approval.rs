@@ -1080,3 +1080,33 @@ fn the_ticket_system_is_asked_at_the_request_and_at_the_approval() {
         records(&f.pool, "access_request.ticket_refused", 3).await;
     });
 }
+
+/// A request withdrawn while its last approval arrives (test grid of M4,
+/// D10): one of the two wins, and a withdrawn request never has a rule.
+#[test]
+fn a_withdrawal_and_an_approval_do_not_both_win() {
+    block_on(async {
+        let Some(f) = fixture("a_withdrawal_and_an_approval", 3_600).await else {
+            return;
+        };
+        let mut rules = 0;
+        for _ in 0..8 {
+            let t = now();
+            let id = f.approvals.create(f.alice, &ask("root"), t).await.unwrap();
+            let (approved, withdrawn) = tokio::join!(
+                f.approvals.approve(f.bob, id, None, t),
+                f.approvals.cancel(f.alice, id, t),
+            );
+            if withdrawn.is_ok() {
+                assert_eq!(code(approved), ApprovalCode::NotPending);
+            } else {
+                let rule = granted(approved);
+                assert_eq!(code(withdrawn), ApprovalCode::NotPending);
+                rules += 1;
+                inventory::revoke_rule(&f.pool, rule).await.unwrap();
+                f.policies.reload(&f.pool, t).await.unwrap();
+            }
+            assert_eq!(f.rules().await, rules);
+        }
+    });
+}

@@ -1601,6 +1601,47 @@ h4:has(+ .notice-box) {
   overflow-wrap: anywhere;
 }
 
+/* A password of the vault, for one minute (ADR-0038). */
+
+.secret-shown > * + * {
+  margin-top: 0.75rem;
+}
+
+.secret-box {
+  padding: 1rem 1.25rem;
+}
+
+.secret-box code {
+  font-size: 1.25rem;
+  line-height: 1.5;
+  /* Each character as it is typed, none joined to the next. */
+  font-variant-ligatures: none;
+  user-select: all;
+}
+
+.secret-left {
+  font-variant-numeric: tabular-nums;
+}
+
+.secret-time {
+  display: block;
+  height: 0.25rem;
+  margin-bottom: 0.5rem;
+  border-radius: 99px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.secret-time > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.password-form {
+  max-width: 36rem;
+}
+
 /* ---- The passage ---- */
 
 .passage {
@@ -1843,6 +1884,32 @@ kbd {
 .end .ring {
   width: 7.5rem;
   height: 7.5rem;
+}
+
+/* The connection of a session is being found again: over the screen, which
+   stays as it was. */
+.away {
+  position: absolute;
+  inset: 4rem 0 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 1.5rem;
+  background: rgb(15 9 11 / 0.82);
+  color: var(--pill-text);
+  text-align: center;
+}
+
+.away .hint {
+  color: inherit;
+}
+
+.away .ring {
+  width: 4rem;
+  height: 4rem;
 }
 
 /* ---- Administration ---- */

@@ -85,8 +85,6 @@ const SIZE_WAIT: Duration = Duration::from_secs(2);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the end may take to reach the browser.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the end of a transcript may take (two frames and the lock).
-const END_TIMEOUT: Duration = Duration::from_secs(40);
 /// Input kept before the shell runs.
 const MAX_EARLY_INPUT: usize = 64 * 1024;
 /// Frames of the browser waiting for the session.
@@ -886,7 +884,7 @@ async fn finish(
     let session = format_uuid(&params.session_id);
     let (end, managed_end, close) = ends(reason);
     let started = Instant::now();
-    let ended = tokio::time::timeout(END_TIMEOUT, params.transcript.end(end))
+    let ended = tokio::time::timeout(params.transcript.end_timeout(), params.transcript.end(end))
         .await
         .unwrap_or_else(|_| {
             Err(SshError::TranscriptLost(

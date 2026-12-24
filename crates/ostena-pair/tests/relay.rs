@@ -41,12 +41,20 @@ fn account() -> String {
         .to_owned()
 }
 
+/// A port below those the system gives to outgoing connections (32768 and
+/// above): no other test takes it between two starts of a relay. Never
+/// given twice.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let rank = std::process::id()
+            .wrapping_mul(97)
+            .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
+        let port = 20_000 + u16::try_from(rank % 12_000).unwrap();
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -303,6 +311,15 @@ connect_timeout_secs = 1
 
 struct Running(JoinHandle<()>);
 
+impl Running {
+    /// Returns once its sockets are closed, so that another relay can take
+    /// them over: `abort` alone does not wait.
+    async fn stop(mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+}
+
 impl Drop for Running {
     fn drop(&mut self) {
         self.0.abort();
@@ -402,7 +419,7 @@ async fn the_two_cores_are_joined_for_the_recordings() {
     }
     // An unknown role.
     assert!(is_closed(&mut connect(0, 7).await).await);
-    drop(b);
+    b.stop().await;
 }
 
 /// Without the account of the core on the machine, the relay serves the
@@ -454,7 +471,7 @@ async fn only_the_named_certificates_pass() {
     assert_eq!(answer.link, LinkState::Rejected, "{answer:?}");
     let mut standby = site.dial(1).await;
     assert!(is_closed(&mut standby).await);
-    drop(b);
+    b.stop().await;
 
     // The other way round: b does not recognise a.
     let site_b = site
@@ -467,7 +484,7 @@ async fn only_the_named_certificates_pass() {
         answer.detail.unwrap().contains("pair.peer_fingerprints"),
         "the reason names the field"
     );
-    drop(site_b);
+    site_b.stop().await;
     assert!(
         tokio::time::timeout(Duration::from_millis(200), primary.accept())
             .await
@@ -515,7 +532,7 @@ async fn a_node_left_behind_remembers_it() {
     send(5).await.unwrap();
     assert_eq!(site.status(1).await.left_behind, Some(7));
     assert_eq!(site.status(0).await.left_behind, None);
-    drop(b);
+    b.stop().await;
     let _b = site.start(1).await;
     assert_eq!(site.status(1).await.left_behind, Some(7), "on its disk");
     // A header cut short leaves nothing.
@@ -651,7 +668,8 @@ async fn each_machine_asks_only_for_what_is_its_own() {
     assert_eq!(site.answers(&w, a).await, [0x01, 0x01, 0x01, 0x02]);
     let loopback = TcpListener::bind(("127.0.84.1", port)).await.unwrap();
     assert_eq!(site.answers(&w, a).await, [0x01, 0x01, 0x01, 0x00]);
-    drop((running, loopback));
+    running.stop().await;
+    drop(loopback);
 
     // The witness itself.
     let config = site.witness(&w, port);

@@ -194,7 +194,11 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "RequestDecision" => serde_json::to_value(RequestDecision::parse(bytes).unwrap()).unwrap(),
         "ScheduleItem" => serde_json::to_value(ScheduleItem::parse(bytes).unwrap()).unwrap(),
         "ScheduleList" => serde_json::to_value(ScheduleList::parse(bytes).unwrap()).unwrap(),
-        _ => return emergency_round_trip(name, bytes).or_else(|| review_round_trip(name, bytes)),
+        _ => {
+            return emergency_round_trip(name, bytes)
+                .or_else(|| review_round_trip(name, bytes))
+                .or_else(|| vault_round_trip(name, bytes));
+        }
     })
 }
 
@@ -227,6 +231,44 @@ fn emergency_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "EmergencyState" => strict::<EmergencyState>(bytes),
         "TicketCheck" => strict::<TicketCheck>(bytes),
         "Verdict" => strict::<Verdict>(bytes),
+        _ => return None,
+    })
+}
+
+/// The messages of the vault (ADR-0038, section 13).
+fn vault_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::checkout::{
+        CheckoutItem, CheckoutList, CheckoutState, NewCheckout, RequestableAccount,
+        RequestableList, ShowCheckout, ShownPassword, VaultAccount, VaultAccountList,
+        VaultAccountState, VaultAccountStatus,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "NewCheckout" => serde_json::to_value(NewCheckout::parse(bytes).unwrap()).unwrap(),
+        "ShowCheckout" => serde_json::to_value(ShowCheckout::parse(bytes).unwrap()).unwrap(),
+        "ShownPassword" => serde_json::to_value(ShownPassword::parse(bytes).unwrap()).unwrap(),
+        "CheckoutList" => serde_json::to_value(CheckoutList::parse(bytes).unwrap()).unwrap(),
+        "CheckoutItem" => {
+            let item: CheckoutItem = serde_json::from_slice(bytes).unwrap();
+            // Checked as a list of one.
+            let list = CheckoutList {
+                enabled: true,
+                checkouts: vec![item.clone()],
+            };
+            CheckoutList::parse(&serde_json::to_vec(&list).unwrap()).unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "RequestableList" => serde_json::to_value(RequestableList::parse(bytes).unwrap()).unwrap(),
+        "VaultAccountList" => {
+            serde_json::to_value(VaultAccountList::parse(bytes).unwrap()).unwrap()
+        }
+        "CheckoutState" => strict::<CheckoutState>(bytes),
+        "RequestableAccount" => strict::<RequestableAccount>(bytes),
+        "VaultAccount" => strict::<VaultAccount>(bytes),
+        "VaultAccountState" => strict::<VaultAccountState>(bytes),
+        "VaultAccountStatus" => strict::<VaultAccountStatus>(bytes),
         _ => return None,
     })
 }

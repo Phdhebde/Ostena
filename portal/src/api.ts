@@ -1,6 +1,7 @@
 // Calls of the REST API of the core (ADR-0020, § 3). Same origin only; the
 // session is the HttpOnly cookie, never seen by this code. The portal shows
 // stable codes, never a free text from the server.
+import type { ShownPassword } from "./envelope";
 import * as webauthn from "./webauthn";
 import type { WebAuthnAssertion } from "./webauthn";
 
@@ -929,4 +930,116 @@ export function endEmergency(id: string): Promise<void> {
 /** Reviews an ended emergency access (a recent authentication). */
 export function reviewEmergency(id: string, verdict: Verdict, note: string): Promise<void> {
   return change("POST", `/api/v1/emergency-reviews/${encodeURIComponent(id)}`, { verdict, note });
+}
+
+/** Where a request to see a password stands (ADR-0038, section 13). */
+export type CheckoutState = "pending" | "approved" | "denied" | "cancelled" | "expired" | "shown";
+
+/** A request to see a password of the vault. */
+export interface CheckoutItem {
+  id: string;
+  requester: string;
+  resource: string;
+  display_name?: string;
+  account: string;
+  reason: string;
+  ticket?: string;
+  state: CheckoutState;
+  created_at: number;
+  /** To be decided before, then, once approved, to be shown before. */
+  expires_at: number;
+  approvals_required: number;
+  approvals: { approver: string; approved_at: number; reason: string | null }[];
+  denied_by?: string;
+  denial_reason?: string;
+  shown_at?: number;
+  /** When the vault changes the password shown. */
+  rotates_at?: number;
+}
+
+/** `enabled`: passwords can be shown on this core. */
+export interface CheckoutList {
+  enabled: boolean;
+  checkouts: CheckoutItem[];
+}
+
+/** An account whose password the user may ask to see. */
+export interface RequestableAccount {
+  resource: string;
+  display_name?: string;
+  account: string;
+  approvals_required: number;
+  ticket_required: boolean;
+  shown_for_mins: number;
+}
+
+export interface RequestableList {
+  /** The vault answered. */
+  available: boolean;
+  accounts: RequestableAccount[];
+  ticket_formats?: string[];
+}
+
+/** What the vault says of an account: never anything of its value. */
+export interface VaultAccountState {
+  status: "absent" | "altered" | "ready" | "rotating" | "incident";
+  certificate: boolean;
+  rotation: boolean;
+  changed_at?: number;
+  every_days?: number;
+  failures: number;
+  shown_for_mins?: number;
+  rotates_at?: number;
+}
+
+export interface VaultAccount {
+  resource: string;
+  display_name?: string;
+  account: string;
+  state?: VaultAccountState;
+}
+
+export interface VaultAccountList {
+  configured: boolean;
+  /** Why the vault did not answer. */
+  unavailable?: string;
+  accounts: VaultAccount[];
+  truncated: boolean;
+}
+
+const checkout = (id: string, action: string) => `/api/v1/vault/checkouts/${encodeURIComponent(id)}/${action}`;
+
+/** The vault in the portal (ADR-0038, section 13). */
+export const vault = {
+  /** The accounts kept there and where they stand (role admin). */
+  accounts: () => read<VaultAccountList>("/api/v1/vault/accounts"),
+  requestable: () => read<RequestableList>("/api/v1/vault/requestable"),
+  /** The requests of the user. */
+  mine: (background = false) => read<CheckoutList>("/api/v1/vault/checkouts", background),
+  /** Those of the others to decide (role policy). */
+  toApprove: (background = false) => read<CheckoutList>("/api/v1/vault/checkout-approvals", background),
+  /** Asks (a recent authentication, WEB-E007). */
+  ask: (request: { resource: string; account: string; reason: string; ticket?: string }) =>
+    change("POST", "/api/v1/vault/checkouts", request),
+  cancel: (id: string) => change("POST", checkout(id, "cancel"), {}),
+  decide: (id: string, decision: "approve" | "deny", reason: string | null) =>
+    change("POST", `/api/v1/vault/checkout-approvals/${encodeURIComponent(id)}/${decision}`, { reason }),
+};
+
+/** Shows the password of an approved request, once: a key made for this
+ *  display, the envelope of the vault, opened here. An authentication of
+ *  less than two minutes for a local account (WEB-E007). */
+export async function showPassword(id: string): Promise<{ password: string; rotates_at: number }> {
+  const { newPageKey, openEnvelope } = await import("./envelope");
+  const key = await newPageKey();
+  const response = await call("POST", checkout(id, "show"), { public_key: key.publicKey });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const shown = (await response.json()) as ShownPassword;
+  try {
+    return { password: await openEnvelope(key, id, shown), rotates_at: shown.rotates_at };
+  } catch {
+    throw new ApiError("PORTAL-E008");
+  }
 }

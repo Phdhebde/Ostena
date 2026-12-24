@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT FROM rotation\n                           WHERE secret = $1::text::uuid AND rotates_at IS NOT NULL) AS \"shown!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "shown!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "641e70190eb13c879d0795a3291a63c1866cebe41d24cce81486ae60f992193a"
+}

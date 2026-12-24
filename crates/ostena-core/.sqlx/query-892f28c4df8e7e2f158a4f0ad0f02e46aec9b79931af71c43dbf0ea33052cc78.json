@@ -1,0 +1,79 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.session_id::text AS \"session!\", t.format, t.segment, t.sha256, t.size,\n                      t.wrapped_key IS NOT NULL AS \"keyed!\"\n               FROM session_transcript t\n               WHERE t.purged_at IS NULL AND t.state <> 'recording' AND t.sealed_at < $1\n                 AND NOT EXISTS (SELECT 1 FROM retention_hold h\n                                 WHERE h.session_id = t.session_id)\n                 AND NOT EXISTS (SELECT 1 FROM access_session s\n                                   JOIN access_grant g ON g.jti = s.jti\n                                   JOIN access_rule ar ON ar.id = g.rule_id\n                                   JOIN emergency_access e ON e.id = ar.emergency_id\n                                  WHERE s.id = t.session_id AND e.reviewed_at IS NULL)\n               ORDER BY t.sealed_at, t.session_id\n               LIMIT $2\n               FOR UPDATE OF t",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "format",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "format"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "segment",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "segment"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "sha256",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "keyed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "892f28c4df8e7e2f158a4f0ad0f02e46aec9b79931af71c43dbf0ea33052cc78"
+}

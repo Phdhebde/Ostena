@@ -39,6 +39,7 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0033](0033-conservation-et-purge.md) | Conservation et purge | Accepté |
 | [0034](0034-epoques-de-la-chaine-d-audit.md) | Époques de la chaîne d'audit | Accepté |
 | [0035](0035-chiffrement-des-enregistrements.md) | Chiffrement des enregistrements au repos | Accepté |
+| [0036](0036-pseudonymes-de-la-chaine-d-audit.md) | Pseudonymes de la chaîne d'audit | Proposé |
 | [0037](0037-parcours-du-portail-et-noms-affiches.md) | Parcours du portail et noms affichés | Accepté |
 | [0038](0038-coffre-fort.md) | Coffre-fort séparé | Proposé |
 | [0039](0039-approbations-multiples-et-tickets.md) | Approbations multiples, tickets, accès d'urgence | Proposé |

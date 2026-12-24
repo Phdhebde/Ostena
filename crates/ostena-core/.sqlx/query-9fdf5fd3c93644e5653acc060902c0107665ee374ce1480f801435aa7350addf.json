@@ -1,0 +1,85 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.user_id::text AS \"person!\", c.account_id::text AS \"account!\", c.state,\n                  c.expires_at, c.approvals_required, c.ticket, u.state = 'active' AS \"active!\"\n             FROM password_checkout c JOIN app_user u ON u.id = c.user_id\n            WHERE c.id = $1::text::uuid FOR UPDATE OF c",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "person!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "account!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "password_checkout",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "expires_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "password_checkout",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "approvals_required",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "password_checkout",
+            "name": "approvals_required"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "ticket",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "password_checkout",
+            "name": "ticket"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "active!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      false,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "9fdf5fd3c93644e5653acc060902c0107665ee374ce1480f801435aa7350addf"
+}

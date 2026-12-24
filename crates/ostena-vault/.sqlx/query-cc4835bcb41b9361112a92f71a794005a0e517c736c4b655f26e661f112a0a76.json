@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT extract(epoch FROM changed_at)::bigint AS \"changed_at!\", every_days,\n                      failures, extract(epoch FROM rotates_at)::bigint AS rotates_at\n                 FROM rotation WHERE secret = $1::text::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "changed_at!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "every_days",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "rotation",
+            "name": "every_days"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "failures",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "rotation",
+            "name": "failures"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "rotates_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "cc4835bcb41b9361112a92f71a794005a0e517c736c4b655f26e661f112a0a76"
+}

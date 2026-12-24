@@ -57,6 +57,21 @@ pub struct Settings {
     /// How its password is rotated; none: by hand only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotation: Option<Rotation>,
+    /// Whether a person may see the password (ADR-0038, section 13);
+    /// absent: nobody.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<Checkout>,
+}
+
+/// Minutes between the display of a password and its change.
+pub const CHECKOUT_MINS: std::ops::RangeInclusive<u16> = 5..=60;
+
+/// How a password is shown to a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checkout {
+    /// It is changed this long after, in minutes, whatever uses it.
+    pub minutes: u16,
 }
 
 /// Shortest and longest password drawn, in characters.
@@ -343,6 +358,21 @@ impl Scope {
         if let Some(rotation) = &self.settings.rotation {
             rotation.check(self)?;
         }
+        if let Some(checkout) = self.settings.checkout {
+            if !CHECKOUT_MINS.contains(&checkout.minutes) {
+                return Err(invalid(format!(
+                    "consultation : changement du mot de passe de {} à {} minutes après",
+                    CHECKOUT_MINS.start(),
+                    CHECKOUT_MINS.end()
+                )));
+            }
+            if self.settings.rotation.is_none() {
+                return Err(invalid(
+                    "consultation sans rotation : le mot de passe vu resterait en service \
+                     (ostena vault rotation set)",
+                ));
+            }
+        }
         if self.account.is_empty() || !is_text(&self.account, MAX_ACCOUNT) {
             return Err(invalid(format!(
                 "compte : de 1 à {MAX_ACCOUNT} caractères, sans caractère de contrôle ni blanc \
@@ -504,6 +534,18 @@ mod tests {
             s.kind = Kind::RotationAccount;
             (s.resources, s.groups) = (vec![], vec![]);
         });
+    }
+
+    #[test]
+    fn a_password_is_shown_only_if_it_changes_after() {
+        let mut s = linux();
+        for (minutes, admitted) in [(4, false), (5, true), (60, true), (61, false)] {
+            s.settings.checkout = Some(Checkout { minutes });
+            assert_eq!(s.check().is_ok(), admitted, "{minutes}");
+        }
+        s.settings.checkout = Some(Checkout { minutes: 15 });
+        s.settings.rotation = None;
+        assert_eq!(s.check().unwrap_err().code(), "VLT-E021");
     }
 
     #[test]

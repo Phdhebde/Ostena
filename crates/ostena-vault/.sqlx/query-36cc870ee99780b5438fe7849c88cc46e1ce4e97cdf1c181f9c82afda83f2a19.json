@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT kid, confirmation, tag FROM ssh_confirmation",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kid",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "ssh_confirmation",
+            "name": "kid"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "confirmation",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "ssh_confirmation",
+            "name": "confirmation"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "tag",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "ssh_confirmation",
+            "name": "tag"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "36cc870ee99780b5438fe7849c88cc46e1ce4e97cdf1c181f9c82afda83f2a19"
+}

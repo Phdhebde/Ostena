@@ -34,9 +34,10 @@ Garanti par le logiciel (vérifiable dans le code et les ADR cités) :
 - **droit d'accès** outillé (`ostena audit user-export`, tracé par `user.data_exported`) ;
 - **accès passés** consultables par le rôle `audit` seulement, consultation tracée (`ostena audit access-at`, `access_history.read`, [ADR-0040](../adr/0040-historique-des-droits.md)) ;
 - **effacement des comptes** : facteurs supprimés à la désactivation, compte effacé après `accounts_days` ou par `ostena core user erase` ([ADR-0033](../adr/0033-conservation-et-purge.md), § 7) ;
-- **export SIEM pseudonymisé** en option (`core.audit.siem_pseudonym_key`).
+- **aucun nom dans la chaîne d'audit** : des références, dont les noms s'effacent avec le compte ([ADR-0036](../adr/0036-pseudonymes-de-la-chaine-d-audit.md)) ; les enregistrements antérieurs à la migration 45 gardent les leurs jusqu'au retrait de leur époque ;
+- **export SIEM sans nom** par défaut ; noms en clair sur option explicite (`core.audit.siem_names`).
 
-Non couvert aujourd'hui (voir « Limites connues » de l'[inventaire](inventaire-des-donnees.md#limites-connues)) : mention d'information dans les clients RDP directs et VNC (ces protocoles ne le permettent pas), pseudonymisation de la chaîne d'audit elle-même (R9, après M3).
+Non couvert aujourd'hui (voir « Limites connues » de l'[inventaire](inventaire-des-donnees.md#limites-connues)) : mention d'information dans les clients RDP directs et VNC (ces protocoles ne le permettent pas), terme automatique du journal du coffre.
 
 ## Mise à jour
 

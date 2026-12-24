@@ -645,6 +645,7 @@ pub struct Gateway {
     rdp: RdpPushes,
     deadlines: broadcast::Sender<SessionDeadline>,
     reports: Option<Arc<ReportQueue>>,
+    holds: Arc<crate::held::Holds>,
     task: JoinHandle<()>,
     queue_task: Option<JoinHandle<()>>,
 }
@@ -653,6 +654,11 @@ impl Gateway {
     /// The link to the core.
     pub fn link(&self) -> &Arc<AgentLink> {
         &self.link
+    }
+
+    /// The browser sessions kept across the connections.
+    pub fn holds(&self) -> &Arc<crate::held::Holds> {
+        &self.holds
     }
 
     /// Starts applying what the core pushes on `link`.
@@ -717,6 +723,7 @@ impl Gateway {
             rdp,
             deadlines,
             reports,
+            holds: Arc::default(),
             task,
             queue_task,
         })

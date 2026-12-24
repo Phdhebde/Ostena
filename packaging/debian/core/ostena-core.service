@@ -15,6 +15,8 @@ StartLimitIntervalSec=600
 StartLimitBurst=3
 
 [Service]
+# A recording in progress holds two files (ADR-0041).
+LimitNOFILE=65536
 Type=notify
 NotifyAccess=main
 ExecStart=/usr/bin/ostena core run --config /etc/ostena/core.toml

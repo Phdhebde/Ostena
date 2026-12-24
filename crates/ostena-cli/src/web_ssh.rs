@@ -181,6 +181,19 @@ impl BrowserDriver for Drivers {
         }
     }
 
+    fn grace(&self, protocol: Protocol) -> Duration {
+        match protocol {
+            Protocol::Ssh => self.ssh.as_ref().map(|s| s.grace),
+            #[cfg(all(windows, feature = "rdp"))]
+            Protocol::Rdp => self.rdp.as_ref().map(crate::web_rdp::WebRdp::grace),
+            #[cfg(feature = "vnc")]
+            Protocol::Vnc => self.vnc.as_ref().map(crate::web_vnc::WebVnc::grace),
+            // The web applications keep their own lifeline.
+            _ => None,
+        }
+        .unwrap_or_default()
+    }
+
     async fn run(&self, session: Session, channel: Channel) -> Ended {
         match session.grant.claims.protocol {
             Protocol::Ssh => match &self.ssh {

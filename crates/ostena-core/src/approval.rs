@@ -804,7 +804,6 @@ impl Approvals {
             event = "access_request.created",
             access_request = %id,
             user = %requester,
-            account = %account,
             protocol = protocol.name(),
             code,
         );

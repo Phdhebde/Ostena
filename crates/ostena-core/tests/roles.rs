@@ -82,6 +82,8 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("right_activity.user_id", &["INSERT"]),
     ("right_activity_start", &["SELECT"]),
     ("right_suspension", &["DELETE", "INSERT", "SELECT"]),
+    ("audit_name", &["DELETE", "INSERT", "SELECT"]),
+    ("audit_name.last_seq", &["UPDATE"]),
     ("audit_record", &["INSERT", "SELECT"]),
     // The active node (ADR-0041); « solo » is declared by the superuser.
     ("core_activation", &["INSERT", "SELECT", "UPDATE"]),
@@ -99,6 +101,23 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("emergency_access.reviewed_by", &["UPDATE"]),
     ("emergency_access.ticket", &["UPDATE"]),
     ("emergency_access.verdict", &["UPDATE"]),
+    // Passwords of the vault shown (ADR-0038): neither who, what nor when;
+    // the texts go with an erased account (trigger).
+    ("password_checkout", &["DELETE", "INSERT", "SELECT"]),
+    ("password_checkout.approvals_required", &["UPDATE"]),
+    ("password_checkout.denial_reason", &["UPDATE"]),
+    ("password_checkout.denied_by", &["UPDATE"]),
+    ("password_checkout.ended_at", &["UPDATE"]),
+    ("password_checkout.expires_at", &["UPDATE"]),
+    ("password_checkout.ordered_at", &["UPDATE"]),
+    ("password_checkout.reason", &["UPDATE"]),
+    ("password_checkout.rotates_at", &["UPDATE"]),
+    ("password_checkout.sheet_id", &["UPDATE"]),
+    ("password_checkout.sheet_version", &["UPDATE"]),
+    ("password_checkout.state", &["UPDATE"]),
+    ("password_checkout.ticket", &["UPDATE"]),
+    ("password_checkout_approval", &["INSERT", "SELECT"]),
+    ("password_checkout_approval.reason", &["UPDATE"]),
     (
         "device_authorization",
         &["DELETE", "INSERT", "SELECT", "UPDATE"],
@@ -107,6 +126,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("federated_flow", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("federated_replay", &["DELETE", "INSERT", "SELECT"]),
     ("gateway_group", &["INSERT", "SELECT", "UPDATE"]),
+    ("gateway_ticket", &["INSERT", "SELECT", "UPDATE"]),
     ("grant_key", &["INSERT", "SELECT", "UPDATE"]),
     ("grant_key_set", &["INSERT", "SELECT", "UPDATE"]),
     ("login_session", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
@@ -142,6 +162,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
         "session_transcript",
         &["DELETE", "INSERT", "SELECT", "UPDATE"],
     ),
+    ("transcript_segment", &["INSERT", "SELECT", "UPDATE"]),
     ("target_account", &["INSERT", "SELECT"]),
     ("target_account.disabled_at", &["UPDATE"]),
     ("target_account.secret_source", &["UPDATE"]),
@@ -149,6 +170,10 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("user_group", &["INSERT", "SELECT"]),
     ("user_group_member", &["DELETE", "INSERT", "SELECT"]),
     ("user_role", &["DELETE", "INSERT", "SELECT"]),
+    // Portal sessions that go on over another core (ADR-0041, section 9):
+    // digests only.
+    ("web_app_cookie", &["INSERT", "SELECT", "UPDATE"]),
+    ("web_app_session", &["DELETE", "INSERT", "SELECT"]),
     ("web_session", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     (
         "webauthn_credential",

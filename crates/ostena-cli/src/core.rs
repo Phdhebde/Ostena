@@ -603,51 +603,94 @@ pub(crate) fn agent_revoke(path: &Path, agent: &str) -> ExitCode {
 }
 
 /// `ostena core audit export`: the chain, or its part after head
-/// `from_head`, to `out` (created with mode 0600, never overwritten); then
+/// `from_head`, to `out`, and what its references name to `names`
+/// (ADR-0036), both created with mode 0600 and never overwritten; then
 /// records `audit.exported`.
 pub(crate) fn audit_export(
     path: &Path,
     out: &Path,
     from_head: Option<u64>,
     epoch: Option<u64>,
+    names: Option<&Path>,
 ) -> ExitCode {
     init_admin_logging(path);
-    if out.exists() {
-        return fail(&format!("{} existe déjà : jamais écrasé", out.display()));
+    for file in [Some(out), names].into_iter().flatten() {
+        if file.exists() {
+            return fail(&format!("{} existe déjà : jamais écrasé", file.display()));
+        }
     }
     let target = out.to_path_buf();
+    let directory = names.map(Path::to_path_buf);
     let outcome = admin(path, async move |pool| {
-        let file = private_file::create_new(&target, Reader::CurrentProcess)
-            .map_err(|e| CoreError::AuditWrite(format!("{} : {e}", target.display())))?;
-        let written = match epoch {
-            Some(epoch) => ostena_core::epochs::export(&pool, BufWriter::new(file), epoch).await,
-            None => core_audit::export(&pool, BufWriter::new(file), from_head).await,
-        };
-        let summary = match written.and_then(|(writer, summary)| {
-            let file = writer
-                .into_inner()
-                .map_err(|e| CoreError::AuditWrite(format!("{} : {e}", target.display())))?;
-            file.sync_all()
-                .map_err(|e| CoreError::AuditWrite(format!("{} : {e}", target.display())))?;
-            Ok(summary)
-        }) {
-            Ok(summary) => summary,
-            Err(e) => {
-                // A partial export is of no use: never leave one behind.
-                let _ = std::fs::remove_file(&target);
-                return Err(e);
+        let mut created = Vec::new();
+        let written = async {
+            let file = create_export(&target, &mut created)?;
+            let (writer, summary) = match epoch {
+                Some(epoch) => ostena_core::epochs::export(&pool, file, epoch).await?,
+                None => core_audit::export(&pool, file, from_head).await?,
+            };
+            finish_export(&target, writer)?;
+            let written_names = match (&directory, summary.last_seq) {
+                (Some(directory), last) => {
+                    let mut file = create_export(directory, &mut created)?;
+                    let written_names = ostena_core::audit_names::write_directory(
+                        &pool,
+                        &mut file,
+                        summary.chain_id,
+                        summary.first_seq,
+                        last.unwrap_or(0),
+                    )
+                    .await?;
+                    finish_export(directory, file)?;
+                    Some(written_names)
+                }
+                (None, _) => None,
+            };
+            // Without its record, an export is not given.
+            core_audit::record_export(&pool, &summary, written_names).await?;
+            Ok((summary, written_names))
+        }
+        .await;
+        if written.is_err() {
+            // A partial export is of no use: never leave one behind.
+            for file in &created {
+                let _ = std::fs::remove_file(file);
             }
-        };
-        core_audit::record_export(&pool, &summary).await?;
-        Ok(summary)
+        }
+        written
     });
     match outcome {
-        Ok(summary) => {
-            let _ = writeln!(io::stdout(), "{}", export_line(out, &summary));
+        Ok((summary, written_names)) => {
+            let mut stdout = io::stdout();
+            let _ = writeln!(stdout, "{}", export_line(out, &summary));
+            if let (Some(names), Some(written_names)) = (names, written_names) {
+                let _ = writeln!(
+                    stdout,
+                    "{}\tnoms {written_names}\tà garder à part et à détruire en premier",
+                    names.display()
+                );
+            }
             ExitCode::SUCCESS
         }
         Err(e) => fail(&e),
     }
+}
+
+fn create_export(
+    path: &Path,
+    created: &mut Vec<PathBuf>,
+) -> Result<BufWriter<std::fs::File>, CoreError> {
+    let file = private_file::create_new(path, Reader::CurrentProcess)
+        .map_err(|e| CoreError::AuditWrite(format!("{} : {e}", path.display())))?;
+    created.push(path.to_path_buf());
+    Ok(BufWriter::new(file))
+}
+
+fn finish_export(path: &Path, writer: BufWriter<std::fs::File>) -> Result<(), CoreError> {
+    let failed =
+        |e: &dyn std::fmt::Display| CoreError::AuditWrite(format!("{} : {e}", path.display()));
+    let file = writer.into_inner().map_err(|e| failed(&e))?;
+    file.sync_all().map_err(|e| failed(&e))
 }
 
 fn export_line(out: &Path, summary: &ExportSummary) -> String {

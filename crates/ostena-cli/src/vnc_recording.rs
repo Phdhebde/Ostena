@@ -6,6 +6,8 @@
 //! in a task of its own. A recording that cannot be opened refuses the
 //! session; a recording lost while the session runs cuts it (`RFB-E016`).
 
+use std::time::Duration;
+
 use ostena_rfb::recording::{self, EndReason as Recorded, Feed, Options, ScreenRecording};
 use ostena_session::EndReason;
 use ostena_tunnel::gateway::Gateway;
@@ -35,17 +37,11 @@ struct Pump {
 
 impl Pump {
     /// Sends what `feed` takes from the recording on `channel`, the
-    /// recording stream of the session. Without grace: the stream of the
-    /// session goes through the same tunnel connection, and does not
-    /// survive its loss either.
-    fn start(feed: Feed, channel: Channel) -> Self {
+    /// recording stream of the session.
+    fn start(feed: Feed, channel: Channel, options: ostena_tunnel::recording::Options) -> Self {
         let (to_pump, pieces) = mpsc::channel(ostena_tunnel::recording::QUEUE);
         tokio::spawn(feed.forward(to_pump));
-        let task = tokio::spawn(ostena_tunnel::recording::run(
-            pieces,
-            channel,
-            ostena_tunnel::recording::Options::default(),
-        ));
+        let task = tokio::spawn(ostena_tunnel::recording::run(pieces, channel, options));
         Self { task, result: None }
     }
 
@@ -72,12 +68,18 @@ pub(crate) struct VncRecording {
 
 impl VncRecording {
     /// Opens the recording stream of `session_id` and starts its
-    /// recording; the header waits for the size of the screen.
+    /// recording; the header waits for the size of the screen. A lost
+    /// connection to the core is survived for `grace`
+    /// ([`crate::native_grace`]).
     ///
     /// # Errors
     ///
     /// The stream refused by the core or the tunnel.
-    pub(crate) async fn open(gateway: &Gateway, session_id: Uuid) -> Result<Self, String> {
+    pub(crate) async fn open(
+        gateway: &Gateway,
+        session_id: Uuid,
+        grace: Duration,
+    ) -> Result<Self, String> {
         let channel = gateway
             .open_recording(session_id)
             .await
@@ -89,10 +91,15 @@ impl VncRecording {
             session: session_id.to_bytes(),
             started_ms,
             budget: recording::BUDGET,
+            freeze: recording::FREEZE,
         });
         Ok(Self {
             screen,
-            pump: Pump::start(feed, channel),
+            pump: Pump::start(
+                feed,
+                channel,
+                crate::native_grace::pump(gateway, session_id, grace),
+            ),
         })
     }
 

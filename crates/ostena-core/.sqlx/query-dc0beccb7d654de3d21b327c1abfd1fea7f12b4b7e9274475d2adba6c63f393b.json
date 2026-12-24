@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE password_checkout SET state = $2, expires_at = $3, approvals_required = $4\n              WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dc0beccb7d654de3d21b327c1abfd1fea7f12b4b7e9274475d2adba6c63f393b"
+}

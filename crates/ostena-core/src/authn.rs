@@ -922,7 +922,6 @@ impl PgAuthenticator {
         tracing::warn!(
             event = "login.locked",
             user = %user,
-            name,
             locked_until = until,
             "compte verrouillé après trop d'échecs"
         );
@@ -1064,9 +1063,7 @@ impl PgAuthenticator {
             user = %user,
             login_session = %session,
             expires_at,
-            client_addr = %peer,
             rehashed,
-            kerberos = kerberos.as_ref().map_or("", |k| k.principal.as_str()),
             enctype = kerberos.as_ref().map_or("", |k| k.enctype.as_str()),
             "session du portail ouverte"
         );
@@ -1111,7 +1108,6 @@ impl PgAuthenticator {
             event = "web_session.reauthenticated",
             user = %user,
             login_session = %session,
-            client_addr = %peer,
             "session du portail authentifiée de nouveau"
         );
         Ok(Opened::Web)
@@ -1172,7 +1168,6 @@ impl PgAuthenticator {
             user = %s.user,
             login_session = %session,
             expires_at = valid_before,
-            client_addr = %s.peer,
             rehashed = s.rehashed,
             "session de connexion ouverte"
         );
@@ -1387,9 +1382,7 @@ impl PgAuthenticator {
                 event = "login.refused",
                 channel = channel.as_str(),
                 user = %user,
-                name = %truncate(name).escape_debug(),
                 reason = cause.as_str(),
-                client_addr = %peer,
                 "connexion refusée"
             );
             return;
@@ -1677,7 +1670,7 @@ impl Authenticator for PgAuthenticator {
             event = "login.logout_refused",
             user = ?user.map(|u| u.to_string()),
             reason = cause.as_str(),
-            client_addr = %peer,
+            client_addr = ?user.is_none().then_some(peer),
             "déconnexion refusée"
         );
         Err(self.invalid_credentials(start).await)
@@ -1699,7 +1692,7 @@ impl Authenticator for PgAuthenticator {
             event = "login.ssh_hosts_refused",
             user = ?user.map(|u| u.to_string()),
             reason = cause.as_str(),
-            client_addr = %peer,
+            client_addr = ?user.is_none().then_some(peer),
             "liste des accès SSH refusée"
         );
         Err(self.invalid_credentials(start).await)
@@ -1721,7 +1714,7 @@ impl Authenticator for PgAuthenticator {
             event = "audit.name_hmac_refused",
             user = ?user.map(|u| u.to_string()),
             reason = cause.as_str(),
-            client_addr = %peer,
+            client_addr = ?user.is_none().then_some(peer),
             "empreinte d'un identifiant refusée"
         );
         Err(self.invalid_credentials(start).await)
@@ -1743,7 +1736,7 @@ impl Authenticator for PgAuthenticator {
             event = "audit.user_export_refused",
             user = ?user.map(|u| u.to_string()),
             reason = cause.as_str(),
-            client_addr = %peer,
+            client_addr = ?user.is_none().then_some(peer),
             "export des données d'une personne refusé"
         );
         Err(self.invalid_credentials(start).await)
@@ -1765,7 +1758,7 @@ impl Authenticator for PgAuthenticator {
             event = "audit.access_at_refused",
             user = ?user.map(|u| u.to_string()),
             reason = cause.as_str(),
-            client_addr = %peer,
+            client_addr = ?user.is_none().then_some(peer),
             "consultation des accès passés refusée"
         );
         Err(self.invalid_credentials(start).await)

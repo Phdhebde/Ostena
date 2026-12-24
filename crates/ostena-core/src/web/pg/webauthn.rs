@@ -260,7 +260,6 @@ impl PgWebBackend {
             session.user,
             credential,
             (algorithm, new.algorithm.is_rsa()),
-            peer,
         );
         Ok(WebAuthnCredentialItem {
             id: credential.to_string(),
@@ -345,7 +344,6 @@ impl PgWebBackend {
             event = "webauthn.credential_disabled",
             user = %session.user,
             authenticator = %id,
-            client_addr = %peer,
             "authentificateur WebAuthn retiré par son utilisateur"
         );
         Ok(true)
@@ -381,18 +379,12 @@ async fn consume_registration(
 
 /// The records of a registered authenticator; an RSA one is the accepted
 /// deviation `CFG-P025`.
-fn log_registered(
-    user: Uuid,
-    credential: Uuid,
-    (algorithm, rsa): (&'static str, bool),
-    peer: SocketAddr,
-) {
+fn log_registered(user: Uuid, credential: Uuid, (algorithm, rsa): (&'static str, bool)) {
     tracing::info!(
         event = "webauthn.credential_registered",
         user = %user,
         authenticator = %credential,
         signature_algorithm = algorithm,
-        client_addr = %peer,
         "authentificateur WebAuthn enregistré"
     );
     if rsa {

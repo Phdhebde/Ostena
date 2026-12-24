@@ -18,6 +18,7 @@
 //! - **Input** frames from the caller are written as they come, and touch
 //!   the activity of the session (idle delay).
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ironrdp_connector::connection_activation::ConnectionActivationState;
@@ -37,7 +38,7 @@ use ironrdp_pdu::rdp::server_error_info::ServerSetErrorInfoPdu;
 use ironrdp_pdu::rdp::session_info::InfoData;
 use ironrdp_pdu::x224::X224;
 use ironrdp_pdu::{Action, find_size};
-use ostena_session::Activity;
+use ostena_session::{Activity, Backlog};
 use tokio::sync::{mpsc, watch};
 
 use ostena_frame::{GraphicsAck, GraphicsKind};
@@ -208,6 +209,8 @@ pub struct SessionLoop {
     result: ConnectionResult,
     demux: Demux,
     browser: Option<BrowserLink>,
+    /// What the recording has not handed over yet.
+    backlog: Option<Arc<Backlog>>,
 }
 
 /// The browser side of a session that relays the graphics pipeline.
@@ -306,6 +309,7 @@ impl SessionLoop {
             result,
             demux,
             browser: None,
+            backlog: None,
         }
     }
 
@@ -315,6 +319,7 @@ impl SessionLoop {
     ///
     /// [`RdpError::Channel`] if the target did not join `drdynvc`.
     pub fn with_graphics(mut self, egfx: Egfx, link: BrowserLink) -> Result<Self, RdpError> {
+        self.backlog = egfx.backlog();
         self.demux.graphics = Some(GraphicsPipeline::new(
             self.result.user_channel_id,
             &self.result.static_channels,
@@ -344,6 +349,7 @@ impl SessionLoop {
         graphics: bool,
         pointer_cache: u16,
     ) -> Result<Self, RdpError> {
+        self.backlog = egfx.backlog();
         self.demux.graphics = Some(
             GraphicsPipeline::new(
                 self.result.user_channel_id,
@@ -399,6 +405,12 @@ impl SessionLoop {
 
     /// Runs until the target ends the session, `stop` turns true, or an
     /// error. Input frames from `inputs` are written to the target.
+    ///
+    /// While the recording is behind ([`Backlog`]) the session is frozen:
+    /// nothing more is read from the target, so nothing more is shown, and
+    /// nothing of the client reaches the target but its acknowledgements.
+    /// The inputs wait, in order, in the bounded queues and the connection
+    /// of the client.
     pub async fn run(
         mut self,
         mut inputs: mpsc::Receiver<Vec<u8>>,
@@ -422,6 +434,10 @@ impl SessionLoop {
                 ),
                 None => (None, None, None),
             };
+            // What the last read gave is handled: at most a chunk and the PDU
+            // it completes above the threshold.
+            let backlog = self.backlog.as_ref().filter(|b| b.full());
+            let frozen = backlog.is_some();
             tokio::select! {
                 biased;
                 changed = stop.changed() => {
@@ -434,17 +450,18 @@ impl SessionLoop {
                         break SessionEnd::Failed(e);
                     }
                 }
-                text = next_copied(copied) => {
+                () = room(backlog), if frozen => {}
+                text = next_copied(copied), if !frozen => {
                     if let Err(e) = self.forward_copied(text).await {
                         break SessionEnd::Failed(e);
                     }
                 }
-                message = next_drive(drive) => {
+                message = next_drive(drive), if !frozen => {
                     if let Err(e) = self.forward_drive(message).await {
                         break SessionEnd::Failed(e);
                     }
                 }
-                input = inputs.recv(), if !inputs.is_closed() => {
+                input = inputs.recv(), if !frozen && !inputs.is_closed() => {
                     if let Some(frame) = input {
                         if let Err(e) = self.transport.write_all(&frame).await {
                             break SessionEnd::Failed(e);
@@ -456,7 +473,7 @@ impl SessionLoop {
                         }
                     }
                 }
-                filled = self.transport.fill() => {
+                filled = self.transport.fill(), if !frozen => {
                     if let Err(e) = filled {
                         break match (e, self.demux.counters.error_info) {
                             (RdpError::Unreachable(reason), None) => {
@@ -942,6 +959,13 @@ async fn next_copied(copied: Option<&mut mpsc::Receiver<SecretString>>) -> Optio
 async fn next_drive(drive: Option<&mut mpsc::Receiver<Vec<u8>>>) -> Option<Vec<u8>> {
     match drive {
         Some(d) => d.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn room(backlog: Option<&Arc<Backlog>>) {
+    match backlog {
+        Some(b) => b.room().await,
         None => std::future::pending().await,
     }
 }

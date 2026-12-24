@@ -29,11 +29,13 @@ pub const PROTOCOL_VERSION: u16 = 1;
 /// - 2: the secrets of the vault (ADR-0038): `vault_request`,
 ///   `vault_answer`, and `session_params` with `vault` true;
 /// - 3: the same for a web application: an agent of version 2 would have
-///   read its secret in a file.
+///   read its secret in a file;
+/// - 4: no message, the openings of the browser streams that resume a
+///   session ([`crate::browser::RESUMABLE_SINCE`]).
 ///
 /// A new message, or a new field of an existing one, raises it by one, and
 /// takes that number in [`Message::since`].
-pub const MESSAGES_VERSION: u16 = 3;
+pub const MESSAGES_VERSION: u16 = 4;
 /// Largest control message, policy excepted.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 /// Largest request to the vault, or answer of it, carried by the core

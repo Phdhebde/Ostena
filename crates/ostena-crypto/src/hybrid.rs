@@ -37,6 +37,10 @@ const HEADER_LEN: usize = 8;
 /// Suite of the envelopes and of their keys: ML-KEM-768 and ECDH P-256,
 /// HKDF-SHA-256, AES-256-GCM.
 pub const ENVELOPE_SUITE: u16 = 0x0001;
+/// Suite of the envelopes for the page of a browser
+/// ([`crate::browser_envelope`]), which are classical only. Listed here so
+/// that no number is used twice.
+pub const BROWSER_SUITE: u16 = crate::browser_envelope::SUITE;
 /// Suite of the signatures and of their keys: ML-DSA-65 and ECDSA P-256
 /// with SHA-256.
 pub const SIGNATURE_SUITE: u16 = 0x0101;

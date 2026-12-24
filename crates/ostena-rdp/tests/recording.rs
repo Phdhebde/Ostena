@@ -36,7 +36,7 @@ use ostena_rdp::driver::{
     Validation,
 };
 use ostena_rdp::profile::to_hex;
-use ostena_rdp::recording::{BUDGET, Options as RecordingOptions, Recording};
+use ostena_rdp::recording::{BUDGET, FREEZE, Options as RecordingOptions, Recording};
 use ostena_rdp::session::BrowserLink;
 use ostena_rdp::target_sessions::TargetNames;
 use ostena_recorder::EndReason;
@@ -135,6 +135,15 @@ impl Browser {
 /// A recorded browser session: the file, and every graphics byte the
 /// browser received.
 async fn recorded_session() -> (Vec<u8>, Vec<u8>) {
+    recorded_session_with(FREEZE, std::future::ready(())).await
+}
+
+/// The same, the session freezing above `freeze` bytes, the pump taking
+/// nothing until `open`.
+async fn recorded_session_with(
+    freeze: usize,
+    open: impl Future<Output = ()> + Send + 'static,
+) -> (Vec<u8>, Vec<u8>) {
     let target = Target::start(Options {
         restricted_admin: true,
         script: Script::Graphics,
@@ -166,11 +175,13 @@ async fn recorded_session() -> (Vec<u8>, Vec<u8>) {
         width: 1280,
         height: 720,
         budget: BUDGET,
+        freeze,
     });
     // Stands for the transcript pump of the tunnel.
     let (to_pump, mut pump) = mpsc::channel::<Vec<u8>>(2);
     let forwarded = tokio::spawn(feed.forward(to_pump));
     let collected = tokio::spawn(async move {
+        open.await;
         let mut file = Vec::new();
         while let Some(piece) = pump.recv().await {
             file.extend_from_slice(&piece);
@@ -270,6 +281,39 @@ impl Browser {
             }
         }
     }
+}
+
+/// A recording whose pump takes nothing freezes the session: the target is
+/// no longer read, the browser sees nothing more. Once the pump goes on,
+/// so does the image, and nothing is missing on either side (ADR-0041).
+#[tokio::test]
+async fn a_recording_behind_freezes_the_session_without_a_loss() {
+    const HELD: Duration = Duration::from_millis(1500);
+    let (open, opened) = tokio::sync::oneshot::channel::<()>();
+    let session = tokio::spawn(recorded_session_with(0, async move {
+        let _ = opened.await;
+    }));
+    tokio::time::sleep(HELD).await;
+    assert!(!session.is_finished(), "the image did not stop");
+    open.send(()).unwrap();
+    let (file, seen) = tokio::time::timeout(Duration::from_secs(20), session)
+        .await
+        .expect("the image goes on")
+        .unwrap();
+    let mut reader = GraphicsReader::new(Limits::default());
+    reader.feed(&file);
+    let mut recorded = Vec::new();
+    while let Some(unit) = reader.next_unit().unwrap() {
+        if let Content::Message {
+            message: Message::Egfx(pdu),
+            ..
+        } = unit.content
+        {
+            recorded.extend(pdu);
+        }
+    }
+    reader.finish().unwrap();
+    assert_eq!(recorded, seen);
 }
 
 /// `REG-RDP-07`, agent side: the recording holds exactly what the browser

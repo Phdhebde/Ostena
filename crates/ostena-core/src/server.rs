@@ -26,7 +26,6 @@ use ostena_common::config::{CoreConfig, KeySource, Output};
 use ostena_common::secret::SecretBytes;
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::{IssuingAuthority, Validity};
-use ostena_crypto::recording::MasterKey;
 use ostena_crypto::tls::{self, ClientAuth, Identity, TrustAnchor, WebGroups};
 use ostena_grant::Issuer;
 use ostena_tunnel::control::{AgentMessage, CoreMessage, PROTOCOL_VERSION};
@@ -52,7 +51,7 @@ use crate::scim::store::Provisioner;
 use crate::ssh_ca::SshAuthorities;
 use crate::store::{CHANNEL, Notice, PgStore, agent_event, truncate};
 use crate::timestamping::Timestamper;
-use crate::transcripts::{self, RecordingKeys, Transcripts};
+use crate::transcripts::{self, RecordingKey, RecordingKeys, Transcripts};
 use crate::web::gateway::Relays;
 use crate::web::pg::{Agents, PgWebBackend, WebAccess};
 use crate::web::{WebListener, WebSettings};
@@ -309,7 +308,7 @@ fn load_recording_keys(
                 "{field} : même clé que {other} (une clé, un usage)"
             )));
         }
-        let key = MasterKey::new(&bytes).map_err(|e| {
+        let key = RecordingKey::new(&bytes).map_err(|e| {
             CoreError::Keys(format!(
                 "{field} : {e} (32 octets aléatoires attendus : ostena ca key new-mac)"
             ))
@@ -785,6 +784,17 @@ impl Exports {
                             .map(|f| f.with_pseudonyms(pseudonyms.clone()))
                             .collect()
                     }
+                    None if config.audit.siem_names => {
+                        if !forwarders.is_empty() {
+                            tracing::warn!(
+                                event = "audit.siem_names",
+                                "les collecteurs SIEM reçoivent les noms en clair \
+                                 (core.audit.siem_names) : ils y restent après l'effacement d'un \
+                                 compte (ADR-0036)"
+                            );
+                        }
+                        forwarders.into_iter().map(Forwarder::with_names).collect()
+                    }
                     None => forwarders,
                 }
             },
@@ -954,14 +964,55 @@ fn background(
     tasks
 }
 
+/// The accounts of the vault in the portal (ADR-0038, section 13), if this
+/// core has one; the tickets are those of the access requests.
+fn checkouts(
+    config: &CoreConfig,
+    keys: &Keys,
+    shared: &Shared,
+    recorder: &Arc<Recorder>,
+    tickets: (
+        Vec<ostena_common::ticket::TicketFormat>,
+        Option<Arc<crate::ticket_webhook::TicketWebhook>>,
+    ),
+) -> Option<crate::checkout::Checkouts> {
+    let (vault, relay) = (config.vault.as_ref()?, shared.vault.clone()?);
+    Some(crate::checkout::Checkouts::new(
+        shared.store.pool().clone(),
+        recorder.clone(),
+        shared.policies.clone(),
+        shared.transcripts.clone(),
+        keys.grant.clone(),
+        Arc::new(move |request| {
+            let relay = relay.clone();
+            Box::pin(async move { relay.ask(request).await })
+        }),
+        crate::checkout::Settings {
+            enabled: vault.checkout,
+            ttl_secs: config.approval.request_ttl_secs,
+            keep_secs: u64::from(config.retention().sessions_days) * 86_400,
+            tickets: tickets.0,
+            webhook: tickets.1,
+        },
+    ))
+}
+
 /// The access requests of the portal (ADR-0031, ADR-0039), and its
 /// emergency accesses, with the ticket system of both.
 fn approvals(
     config: &CoreConfig,
+    keys: &Keys,
     shared: &Shared,
     recorder: &Arc<Recorder>,
     credentials: Option<&Path>,
-) -> Result<(crate::approval::Approvals, crate::emergency::Emergencies), CoreError> {
+) -> Result<
+    (
+        crate::approval::Approvals,
+        crate::emergency::Emergencies,
+        Option<crate::checkout::Checkouts>,
+    ),
+    CoreError,
+> {
     // Checked with the configuration (CFG-V012).
     let tickets = ostena_common::ticket::parse_all(&config.approval.ticket_formats).map_err(
         |(format, e)| {
@@ -985,6 +1036,8 @@ fn approvals(
         config.approval.emergency,
     )
     .with_tickets(tickets.clone(), webhook.clone());
+    let passwords = (tickets.clone(), webhook.clone());
+    let checkouts = checkouts(config, keys, shared, recorder, passwords);
     let approvals = crate::approval::Approvals::new(
         shared.store.pool().clone(),
         recorder.clone(),
@@ -994,7 +1047,7 @@ fn approvals(
     )
     .with_ticket_formats(tickets)
     .with_ticket_webhook(webhook);
-    Ok((approvals, emergencies))
+    Ok((approvals, emergencies, checkouts))
 }
 
 /// The review of the rights (ADR-0040, section 10).
@@ -1087,8 +1140,13 @@ async fn start_login(
         }
         None => crate::identity::saml::SamlProviders::default(),
     });
-    let (approvals, emergencies) =
-        approvals(config, shared, recorder, credentials_directory().as_deref())?;
+    let (approvals, emergencies, checkouts) = approvals(
+        config,
+        keys,
+        shared,
+        recorder,
+        credentials_directory().as_deref(),
+    )?;
     let listener = WebListener::bind(
         web.listen,
         tls,
@@ -1098,6 +1156,7 @@ async fn start_login(
                 .with_stalled(shared.stalled.clone())
                 .with_approvals(approvals)
                 .with_emergencies(emergencies)
+                .with_checkouts(checkouts)
                 .with_suspend_after_days(config.rights_review.suspend_after_days)
                 .with_access(web_access(shared))
                 .with_transcripts(shared.transcripts.clone())
@@ -1219,7 +1278,7 @@ impl RunningCore {
         // A broken segment refuses the start (CORE-E011).
         signer.sign_now().await?;
         write_granting(&store, start_events(&signer, info)).await?;
-        recover_transcripts(keys, &store, &recorder).await?;
+        let recovered = recover_transcripts(keys, &store, &recorder).await?;
         let (grants, policies) = load_authorities(&store, keys, &recorder).await?;
         let startup = |e: TunnelError| CoreError::Startup(e.to_string());
         let limits = Limits::default();
@@ -1271,7 +1330,9 @@ impl RunningCore {
         let stamping = exports.timestamper.clone();
         let exporting = exports.spawn(shared.store.pool(), &recorder);
         let writer = tokio::spawn(audit::run_writer(shared.store.pool().clone(), recorder));
-        let copying = copy_recordings(keys, info, &shared.store, &lease)?;
+        let mut copying = copy_recordings(keys, info, &shared.store, &lease)?;
+        // Once their copy is set up, before the first agent.
+        copying.extend(recovered.into_iter().flat_map(|r| r.spawn(unix_now)));
         let mut tasks = background(&listener, notices, &shared, &signer, identity.as_ref());
         tasks.extend(copying);
         tasks.extend([retention(&shared, config), reviews(&shared, config)]);
@@ -1596,32 +1657,35 @@ fn copy_recordings(
     Ok(Vec::new())
 }
 
-/// Refuses SSH without its transcripts (ADR-0016), then seals as
-/// incomplete the transcripts left unsealed by the previous stop.
+/// Refuses SSH without its transcripts (ADR-0016), then finds those left
+/// unsealed by the previous stop, of this core or of the one of the other
+/// node.
 async fn recover_transcripts(
     keys: &Keys,
     store: &PgStore,
-    recorder: &Recorder,
-) -> Result<(), CoreError> {
+    recorder: &Arc<Recorder>,
+) -> Result<Option<transcripts::Recovered>, CoreError> {
     if keys.ssh.is_some() && keys.transcripts.is_none() {
         return Err(CoreError::Startup(format!(
             "[{}] [core.ssh] sans répertoire de transcripts ni clé d'empreinte des commandes",
             transcripts::REFUSED
         )));
     }
-    if let Some(transcripts) = &keys.transcripts {
-        let recovered =
-            transcripts::recover(store.pool(), recorder, transcripts, unix_now()).await?;
-        if recovered > 0 {
-            tracing::warn!(
-                event = "transcript.recovered",
-                count = recovered,
-                code = transcripts::INCOMPLETE,
-                "transcripts interrompus par l'arrêt précédent, scellés incomplets"
-            );
-        }
+    let Some(transcripts) = &keys.transcripts else {
+        return Ok(None);
+    };
+    let recovered = transcripts::recover(store.pool(), recorder, transcripts, unix_now()).await?;
+    if recovered.sealed > 0 || recovered.waiting() > 0 {
+        tracing::warn!(
+            event = "transcript.recovered",
+            sealed = recovered.sealed,
+            waiting = recovered.waiting(),
+            code = transcripts::INCOMPLETE,
+            "transcripts interrompus par l'arrêt précédent : scellés incomplets, ou reprise par \
+             leur agent attendue"
+        );
     }
-    Ok(())
+    Ok(Some(recovered))
 }
 
 /// Counts a refused session stream of `agent`: `true` if it is within the

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO web_app_cookie (session_id, host, cookie_sha256)\n         VALUES ($1::text::uuid, $2, $3)\n         ON CONFLICT (session_id, host) DO UPDATE SET cookie_sha256 = EXCLUDED.cookie_sha256",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int2",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a72529a3c87653a1aa42c6262ece70a840c2dc456a09feaabbe32582f1cb0d24"
+}

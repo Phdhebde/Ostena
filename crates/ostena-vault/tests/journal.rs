@@ -15,6 +15,7 @@ use common::{
     ROOT, TestDb, block_on, give, init, open, refused, scope, secret, typed, unseal, vault,
     with_options,
 };
+use ostena_audit::names::{Directory, resolved, write_header};
 use ostena_audit::{
     ActorKind, Options as VerifyOptions, Outcome, Record, Report, TrustedKeys, Value, verify_export,
 };
@@ -54,7 +55,7 @@ fn all<'a>(records: &'a [Record], kind: &str) -> Vec<&'a Record> {
 
 /// An export, as the command line writes it.
 async fn export(vault: &Vault, from_head: Option<u64>) -> Vec<u8> {
-    let start = vault.export_start(ROOT, from_head).await.unwrap();
+    let start = vault.export_start(ROOT, from_head, false).await.unwrap();
     let mut writer = Writer::new(Vec::new(), &start).unwrap();
     let mut after = start.after;
     loop {
@@ -133,6 +134,22 @@ fn nothing_secret(records: &[Record], hidden: &[String]) {
             assert!(!holds(&digest[..]), "{}", r.event);
         }
     }
+}
+
+/// The creation of the sheet of `svc-a` by uid 1234, with its names: they are
+/// not in the chain.
+async fn the_sheet_names_nobody(db: &TestDb, records: &[Record]) -> Record {
+    // Neither the account nor the administrator is in the chain
+    // (ADR-0036): what opens their references is beside it.
+    let created = all(records, "vault.sheet_created")[0];
+    for name in ["svc-a", "uid:1234"] {
+        nothing_secret(records, &[name.to_owned()]);
+    }
+    assert!(ostena_audit::names::actor_reference(&created.actor).is_some());
+    let created = db.named(created).await;
+    assert_eq!(created.actor, "uid:1234");
+    assert_eq!(created.field("account"), Some(&Value::Text("svc-a".into())));
+    created
 }
 
 #[test]
@@ -233,9 +250,7 @@ fn each_act_is_recorded_and_the_export_verifies() {
         assert_eq!(list, expected);
 
         who_and_how(&records);
-        let created = all(&records, "vault.sheet_created")[0];
-        assert_eq!(created.actor, "uid:1234");
-        assert_eq!(created.field("account"), Some(&Value::Text("svc-a".into())));
+        let created = the_sheet_names_nobody(&db, &records).await;
         assert_eq!(created.field("sheet_id"), Some(&Value::Uuid(id.to_bytes())));
 
         let canaries = ["canary-one".to_owned(), "canary-two".to_owned()];
@@ -266,7 +281,7 @@ fn no_record_no_act() {
         );
         refused(vault.add_version(ROOT, id, &secret("a2")).await, "VLT-E028");
         refused(vault.check(ROOT).await, "VLT-E028");
-        refused(vault.export_start(ROOT, None).await, "VLT-E028");
+        refused(vault.export_start(ROOT, None, false).await, "VLT-E028");
         refused(
             vault.submit(ROOT, REKEY, &secret(&shares[2])).await,
             "VLT-E028",
@@ -605,7 +620,7 @@ fn heartbeat_and_partial_export() {
         assert_eq!(report.errors, 0, "{:?}", report.findings);
         assert_eq!(report.first_seq, Some(seq + 1));
         refused::<_>(
-            vault.export_start(ROOT, Some(9999)).await,
+            vault.export_start(ROOT, Some(9999), false).await,
             VaultError::Invalid(String::new()).code(),
         );
         db.drop_database().await;
@@ -629,6 +644,68 @@ fn a_long_export_takes_several_pages() {
         let report = verified(&vault).await;
         assert_eq!(report.exit_code(), 0, "{:?}", report.findings);
         assert!(report.records > 520, "{}", report.records);
+        db.drop_database().await;
+    });
+}
+
+/// The export and its directory of names, read by the auditor offline: the
+/// names appear with it only, each proved by the signed chain, and a line
+/// destroyed names nobody any more without touching the export (ADR-0036).
+#[test]
+fn the_names_of_an_export_are_apart() {
+    block_on(async {
+        let Some(db) = TestDb::create("the_names_apart").await else {
+            return;
+        };
+        let (vault, _) = open(&db).await;
+        vault
+            .create(ROOT, scope("svc-a"), &secret("a"))
+            .await
+            .unwrap();
+        let start = vault.export_start(ROOT, None, true).await.unwrap();
+        let mut directory = Vec::new();
+        let chain = records(&db).await[0].chain_id;
+        write_header(&mut directory, chain).unwrap();
+        let mut after = None;
+        let mut lines = 0;
+        loop {
+            let page = vault
+                .export_names(start.first_seq, start.through.seq, after.as_deref())
+                .await
+                .unwrap();
+            let Some(last) = page.last() else { break };
+            after = Some(last.at.clone());
+            for item in page {
+                directory.extend_from_slice(item.line.as_bytes());
+                directory.push(b'\n');
+                lines += 1;
+            }
+        }
+        let records = records(&db).await;
+        let exported = all(&records, "audit.exported")[0];
+        assert_eq!(exported.field("names"), Some(&Value::U64(lines)));
+
+        let names = Directory::read(&directory[..]).unwrap();
+        let created = all(&records, "vault.sheet_created")[0];
+        let read = resolved(created, &|r| names.text(r));
+        assert_eq!(read.field("account"), Some(&Value::Text("svc-a".into())));
+
+        // A line destroyed.
+        let text = String::from_utf8(directory).unwrap();
+        let kept: String = text
+            .lines()
+            .filter(|l| !l.ends_with(" svc-a"))
+            .flat_map(|l| [l, "\n"])
+            .collect();
+        let names = Directory::read(kept.as_bytes()).unwrap();
+        let read = resolved(created, &|r| names.text(r));
+        assert_eq!(read.field("account"), created.field("account"));
+        assert_eq!(verified(&vault).await.errors, 0);
+
+        // A name changed in the table is not served.
+        db.execute("UPDATE audit_name SET text = 'svc-b' WHERE text = 'svc-a'")
+            .await;
+        refused(vault.export_names(1, u64::MAX, None).await, "VLT-E009");
         db.drop_database().await;
     });
 }

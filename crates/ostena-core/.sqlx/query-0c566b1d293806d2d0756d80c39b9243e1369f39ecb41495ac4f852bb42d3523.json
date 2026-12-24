@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE password_checkout SET denial_reason = $2\n         WHERE denied_by = ANY($1::text[]::uuid[]) AND denial_reason <> $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0c566b1d293806d2d0756d80c39b9243e1369f39ecb41495ac4f852bb42d3523"
+}

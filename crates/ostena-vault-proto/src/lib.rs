@@ -8,6 +8,8 @@
 //!
 //! - [`message`] — the messages, and what a client signs;
 //! - [`release`] — a secret against a grant, and what a core carries;
+//! - [`checkout`] — a password shown to a person, and the state of the
+//!   accounts;
 //! - [`destination`] — where a secret may be presented;
 //! - [`token`] — the single-use token of a pairing;
 //! - [`client`] — a connection to the vault;
@@ -17,6 +19,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod checkout;
 pub mod client;
 pub mod destination;
 pub mod error;

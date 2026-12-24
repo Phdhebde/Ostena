@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ssh_authority SET kid = $2, sealed = $3 WHERE public = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f8da68733814c2a68327dd89c83b2d02810df8cbcb7613d8424690a8610472b8"
+}

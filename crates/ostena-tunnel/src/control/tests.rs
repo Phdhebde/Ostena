@@ -295,7 +295,7 @@ fn opening<M: Message>() -> String {
 /// a peer that knows it, then update this list.
 #[test]
 fn the_messages_of_this_version_are_frozen() {
-    assert_eq!(MESSAGES_VERSION, 3);
+    assert_eq!(MESSAGES_VERSION, 4);
     assert_eq!(
         schema::<CoreMessage>(),
         [

@@ -883,7 +883,10 @@ fn what_is_kept_exported_and_erased() {
         );
         // Everything reviewed: the schema goes back.
         let owner = f.db.owner_pool().await;
-        assert_eq!(schema::revert(&owner, 40).await.unwrap(), [42, 41]);
+        assert_eq!(
+            schema::revert(&owner, 40).await.unwrap(),
+            [46, 45, 44, 43, 42, 41]
+        );
         owner.close().await;
         f.end().await;
     });
@@ -979,6 +982,38 @@ fn an_emergency_does_not_wait_for_the_ticket_system() {
         let mine = unchecked.of_user(f.people["percy"], t).await.unwrap();
         assert_eq!(mine[0].ticket_check, TicketCheck::Unchecked);
         assert!(!chain_contains(&f.pool, b"INC-004242").await);
+        f.end().await;
+    });
+}
+
+/// The attacks of several hands at once (test grid of M4, D10): the person
+/// reviews themselves with the role, and two reviewers, or one twice, reach
+/// the same review.
+#[test]
+fn a_review_is_never_ones_own_and_is_made_once() {
+    block_on(async {
+        let Some(f) = fixture("a_review_is_made_once").await else {
+            return;
+        };
+        let t = now();
+        let opened = f.open("percy", "root", t).await.unwrap();
+        let end = opened.valid_until;
+        let own = f.review("percy", opened.id, Verdict::Justified, end).await;
+        assert_eq!(code(own), EmergencyCode::SelfReview);
+        let (first, second, own) = tokio::join!(
+            f.review("polly", opened.id, Verdict::NotJustified, end),
+            f.review("polly", opened.id, Verdict::Justified, end),
+            f.review("percy", opened.id, Verdict::Justified, end),
+        );
+        assert_eq!(code(own), EmergencyCode::SelfReview);
+        let (done, late) = if first.is_ok() {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        done.unwrap();
+        assert_eq!(code(late), EmergencyCode::AlreadyReviewed);
+        assert_eq!(f.records("emergency.reviewed").await.len(), 1);
         f.end().await;
     });
 }

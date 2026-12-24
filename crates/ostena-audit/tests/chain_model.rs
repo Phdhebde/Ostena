@@ -74,7 +74,8 @@ fn build(n: usize, heads: &[bool]) -> Model {
     let mut time = T0;
     for (i, &flagged) in heads.iter().take(n).enumerate() {
         time += 1000;
-        let appended = tip.append(event(tip.seq + 1), time).unwrap();
+        // Records of before ADR-0036: their proof does not change.
+        let appended = tip.append_clear(event(tip.seq + 1), time).unwrap();
         model.records.push(appended.body.clone());
         model.items.push(Item::Record(appended.body));
         if i == 0 || i == n - 1 || flagged {

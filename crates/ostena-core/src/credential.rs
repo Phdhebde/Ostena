@@ -226,7 +226,7 @@ pub async fn set_password(
         .uuid(field::USER_ID, id.to_bytes())
         .text(field::NAME, name);
     commit_granting(tx, event).await?;
-    tracing::info!(event = "user.password_set", user = %id, name);
+    tracing::info!(event = "user.password_set", user = %id);
     Ok(())
 }
 
@@ -266,7 +266,7 @@ pub async fn enroll_totp(
         .text(field::HMAC, algorithm.as_str())
         .text(field::REASON, "nouveau secret en attente de confirmation");
     commit_protective(tx, event).await?;
-    tracing::warn!(event = "user.totp_reset", user = %id, name, pending = true);
+    tracing::warn!(event = "user.totp_reset", user = %id, pending = true);
     Ok(secret)
 }
 
@@ -322,7 +322,7 @@ pub async fn confirm_totp(
         .text(field::NAME, name)
         .text(field::HMAC, algorithm.as_str());
     commit_granting(tx, event).await?;
-    tracing::info!(event = "user.totp_enrolled", user = %id, name);
+    tracing::info!(event = "user.totp_enrolled", user = %id);
     Ok(())
 }
 
@@ -350,7 +350,7 @@ pub async fn reset_totp(pool: &PgPool, name: &str) -> Result<(), CoreError> {
         .text(field::NAME, name)
         .text(field::REASON, "secret retiré");
     commit_protective(tx, event).await?;
-    tracing::warn!(event = "user.totp_reset", user = %id, name, pending = false);
+    tracing::warn!(event = "user.totp_reset", user = %id, pending = false);
     Ok(())
 }
 
@@ -374,7 +374,7 @@ pub async fn unlock(pool: &PgPool, name: &str) -> Result<(), CoreError> {
         .uuid(field::USER_ID, id.to_bytes())
         .text(field::NAME, name);
     commit_granting(tx, event).await?;
-    tracing::info!(event = "user.unlocked", user = %id, name);
+    tracing::info!(event = "user.unlocked", user = %id);
     Ok(())
 }
 

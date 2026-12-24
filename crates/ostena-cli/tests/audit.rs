@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use ostena_audit::names::Memory;
 use ostena_audit::{
     ActorKind, ChainId, ChainTip, Event, EventKind, ExportWriter, Head, Outcome, UnsignedHead,
     field,
@@ -72,7 +73,7 @@ impl Fixture {
             )
             .uuid(field::AGENT_ID, [7; 16])
             .text(field::REASON, "poste perdu");
-            let appended = tip.append(event, T0 + seq * 1000).unwrap();
+            let appended = tip.append_clear(event, T0 + seq * 1000).unwrap();
             items.push(Item::Record(appended.body));
             if heads_after.contains(&seq) {
                 let head = UnsignedHead::after(
@@ -141,7 +142,7 @@ fn transcripts_are_checked_against_their_seals() {
     .bytes(field::SHA256, ostena_crypto::sha256::digest(content))
     .u64(field::SIZE, content.len() as u64)
     .bool(field::COMPLETE, true);
-    let appended = tip.append(event, T0 + 1000).unwrap();
+    let appended = tip.append_clear(event, T0 + 1000).unwrap();
     let head = UnsignedHead::after(None, chain_id, tip.seq, tip.hash, T0 + 1001, 3600)
         .sign(&key)
         .unwrap();
@@ -354,7 +355,7 @@ fn two_epochs(name: &str) -> (PathBuf, PathBuf, PathBuf, Head) {
     let mut first = ExportWriter::new(Vec::new(), chain_id, T0 + 60_000, 1).unwrap();
     let mut append = |tip: &mut ChainTip, event: Event| {
         time += 1000;
-        tip.append(event, time).unwrap()
+        tip.append_clear(event, time).unwrap()
     };
     let core = |kind| Event::new(kind, Outcome::Success, ActorKind::Core, "core");
     let r1 = append(&mut tip, core(EventKind::AuditChainStarted));
@@ -440,4 +441,154 @@ fn consecutive_epochs_are_verified_with_their_link() {
     // The rest alone verifies too: anchored on a trusted closing head.
     let out = ostena(&["audit", "verify", s(&two), "--key", s(&key)]);
     assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+}
+
+/// A chain of the core or of the vault with its references, its export, its
+/// directory of names and its key, for the commands that read them offline.
+struct Named {
+    export: PathBuf,
+    names: PathBuf,
+    key: PathBuf,
+}
+
+fn named(dir: &Path, name: &str, events: Vec<Event>) -> Named {
+    let key = SigningKey::generate().unwrap().0;
+    let chain = ChainId::random().unwrap();
+    let (mut tip, mut memory) = (ChainTip::empty(chain), Memory::default());
+    let mut writer = ExportWriter::new(Vec::new(), chain, T0 + 7_200_000, 1).unwrap();
+    for (i, event) in events.into_iter().enumerate() {
+        let event = memory.hide(event).unwrap();
+        let appended = tip.append(event, T0 + 3_600_000 + i as u64).unwrap();
+        writer.record(&appended.body).unwrap();
+    }
+    let head = UnsignedHead::after(None, chain, tip.seq, tip.hash, T0 + 7_200_000, 86_400);
+    writer.head(&head.sign(&key).unwrap()).unwrap();
+    let file = |what: &str, bytes: &[u8]| {
+        let path = dir.join(format!("{name}.{what}"));
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    let mut names = Vec::new();
+    memory.write(&mut names, chain).unwrap();
+    Named {
+        export: file("audit", &writer.finish().unwrap()),
+        names: file("names", &names),
+        key: file(
+            "pub",
+            pki::encode_public_key(&key.verifying_key()).as_bytes(),
+        ),
+    }
+}
+
+const PERSON: &str = "0a0b0c0d-0000-4000-8000-000000000001";
+
+#[test]
+fn an_export_is_read_offline_with_its_names() {
+    let dir = temp("read");
+    let event = |reason: &str| {
+        Event::new(
+            EventKind::RecordingViewed,
+            Outcome::Success,
+            ActorKind::User,
+            PERSON,
+        )
+        .text(field::REASON, reason)
+        .text(field::CLIENT_ADDR, "[2001:db8::7]:50123")
+    };
+    let f = named(
+        &dir,
+        "core",
+        vec![event("vu avec \"Alice\""), event("seul")],
+    );
+    let read = |args: &[&str]| ostena(&[&["audit", "read", s(&f.export)], args].concat());
+
+    let bare = read(&[]);
+    assert_eq!(bare.status.code(), Some(0));
+    let text = stdout(&bare);
+    assert_eq!(text.lines().count(), 2);
+    assert!(text.contains(&format!("utilisateur:{PERSON:?}")), "{text}");
+    assert!(text.contains("reason=ref:") && text.contains("client_port=50123"));
+    assert!(!text.contains("Alice") && !text.contains("2001:db8"));
+
+    let text = stdout(&read(&["--names", s(&f.names)]));
+    assert!(text.contains(r#"reason="vu avec \"Alice\"""#), "{text}");
+    assert!(text.contains("[2001:db8::7]:50123"), "{text}");
+    let json = stdout(&read(&["--names", s(&f.names), "--json"]));
+    for line in json.lines() {
+        serde_json::from_str::<serde_json::Value>(line).unwrap();
+    }
+    assert!(json.contains("Alice"));
+
+    // One line destroyed, then the whole file: the rest reads as before.
+    let all = std::fs::read_to_string(&f.names).unwrap();
+    let kept: String = all
+        .lines()
+        .filter(|l| !l.contains("Alice"))
+        .flat_map(|l| [l, "\n"])
+        .collect();
+    std::fs::write(&f.names, kept).unwrap();
+    let text = stdout(&read(&["--names", s(&f.names)]));
+    assert!(
+        !text.contains("Alice") && text.contains("\"seul\""),
+        "{text}"
+    );
+    let verified = ostena(&["audit", "verify", s(&f.export), "--key", s(&f.key)]);
+    assert_eq!(verified.status.code(), Some(0), "{}", stdout(&verified));
+
+    // Names of another chain, or no directory at all.
+    let other = named(&dir, "other", vec![event("autre")]);
+    for wrong in [&other.names, &f.key, &dir.join("absent")] {
+        let out = read(&["--names", s(wrong)]);
+        assert_eq!(out.status.code(), Some(3));
+        assert_eq!(stdout(&out), "");
+    }
+}
+
+/// The two journals draw their own references: the accounts are compared
+/// with both directories, and said not to be compared without them.
+#[test]
+fn the_journals_are_reconciled_with_their_names() {
+    let session = |kind, account: &str| {
+        Event::new(kind, Outcome::Success, ActorKind::Agent, PERSON)
+            .uuid(field::JTI, [7; 16])
+            .uuid(field::AGENT_ID, [1; 16])
+            .uuid(field::LOGIN_SESSION, [2; 16])
+            .uuid(field::RESOURCE_ID, [3; 16])
+            .text(field::PROTOCOL, "rdp")
+            .text(field::ACCOUNT, account)
+    };
+    let journals = |name: &str, theirs: &str| {
+        let dir = temp(name);
+        let opened = session(EventKind::AccessSessionOpened, "adm-alice")
+            .text(field::HOST, "srv1.corp")
+            .u64(field::PORT, 3389)
+            .text(field::CUSTODY, "vault");
+        let released =
+            session(EventKind::SecretReleased, theirs).text(field::DESTINATIONS, "srv1.corp:3389");
+        (
+            named(&dir, "core", vec![opened]),
+            named(&dir, "vault", vec![released]),
+        )
+    };
+    let reconcile = |(core, vault): &(Named, Named), names: bool| {
+        let mut args = vec!["audit", "reconcile", s(&core.export), s(&vault.export)];
+        args.extend(["--core-key", s(&core.key), "--vault-key", s(&vault.key)]);
+        if names {
+            args.extend(["--core-names", s(&core.names)]);
+            args.extend(["--vault-names", s(&vault.names)]);
+        }
+        let out = ostena(&args);
+        (out.status.code(), stdout(&out))
+    };
+    let same = journals("reconcile-same", "adm-alice");
+    let (code, text) = reconcile(&same, true);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("--vault-names) : 0"), "{text}");
+    let (code, text) = reconcile(&same, false);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("--vault-names) : 1"), "{text}");
+    let other = journals("reconcile-other", "root");
+    let (code, text) = reconcile(&other, true);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("other_binding"), "{text}");
 }

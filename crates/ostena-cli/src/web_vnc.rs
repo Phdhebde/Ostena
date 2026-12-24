@@ -56,6 +56,8 @@ struct Shared {
     secrets: Option<Secrets>,
     vault: Option<Arc<AgentVault>>,
     connect_timeout: Duration,
+    /// `agent.sessions.desktop_grace_secs`.
+    grace: Duration,
     gateway: Arc<OnceLock<Gateway>>,
     sessions: SessionManager,
 }
@@ -105,6 +107,7 @@ pub(crate) fn start(
         secrets: secrets(agent),
         vault,
         connect_timeout: Duration::from_secs(vnc.connect_timeout_secs),
+        grace: Duration::from_secs(agent.sessions.desktop_grace_secs),
         gateway,
         sessions,
     }))))
@@ -182,6 +185,11 @@ fn ended(reason: impl Into<String>, bytes: u64) -> Ended {
 }
 
 impl WebVnc {
+    /// How long a desktop waits for its browser.
+    pub(crate) fn grace(&self) -> Duration {
+        self.0.grace
+    }
+
     /// Runs the browser session `session` on `channel`.
     pub(crate) async fn run(&self, session: Session, channel: Channel) -> Ended {
         let session_id = session.session_id;
@@ -227,7 +235,10 @@ impl WebVnc {
             return ended("pas de lien avec le core", 0);
         };
         // The recording first: without it, nothing reaches the target.
-        let mut recording = match VncRecording::open(gateway, session_id).await {
+        // With the grace of the browser stream: both survive the loss of
+        // the connection (ADR-0041, sections 8 and 9).
+        let opened = VncRecording::open(gateway, session_id, s.grace).await;
+        let mut recording = match opened {
             Ok(recording) => recording,
             Err(e) => {
                 tracing::warn!(event = "vnc.web_refused", code = LOST, session = %session_id, "{e}");

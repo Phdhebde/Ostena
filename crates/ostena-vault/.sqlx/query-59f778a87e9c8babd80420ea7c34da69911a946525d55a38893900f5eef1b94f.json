@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE rotation SET stage = NULL, changed_at = now(), used = false, ordered = NULL,\n                failures = 0, not_before = now(), last_code = NULL, rotates_at = NULL\n          WHERE secret = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "59f778a87e9c8babd80420ea7c34da69911a946525d55a38893900f5eef1b94f"
+}

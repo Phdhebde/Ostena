@@ -16,12 +16,14 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Args, Subcommand};
+use ostena_audit::names::DIRECTORY_HEADER;
 use ostena_common::config::{self, LoggingConfig, Mode, VaultConfig, VaultDatabaseConfig};
 use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_platform::private_file::{self, Reader};
 use ostena_vault::control::{self, Answer, Request};
 use ostena_vault::db::{self, Role};
 use ostena_vault::journal::export::{ExportStart, Item, JournalStatus, Writer};
+use ostena_vault::journal::names::NameItem;
 use ostena_vault::rotation::Targets;
 use ostena_vault::secrets::{Checked, Details, Summary};
 use ostena_vault::sheet::{Destination, Identity, Kind, Scope, Settings};
@@ -30,8 +32,10 @@ use ostena_vault::{Id, VaultError, service};
 use serde::de::DeserializeOwned;
 
 use crate::core::{fail, init_admin_logging, runtime};
+use crate::vault_checkout::CheckoutCommand;
 use crate::vault_peer::PeerCommand;
 use crate::vault_rotation::RotationCommand;
+use crate::vault_ssh_ca::SshCaCommand;
 use crate::vault_targets::VaultTargets;
 
 /// Default configuration file: never the one of the core.
@@ -124,10 +128,23 @@ pub(crate) enum VaultCommand {
         #[command(subcommand)]
         command: RotationCommand,
     },
+    /// Which passwords a person may see in the portal, once somebody else
+    /// approved it: none by default.
+    Checkout {
+        #[command(subcommand)]
+        command: CheckoutCommand,
+    },
     /// Print the authority of the SSH certificates, one line for the file
     /// that `TrustedUserCAKeys` names on the targets. The vault must be
     /// open: a sealed one could not tell it from a key put in its database.
-    SshCa(ConfigArg),
+    /// Two lines while it is being replaced, by the commands below.
+    #[command(args_conflicts_with_subcommands = true)]
+    SshCa {
+        #[command(subcommand)]
+        command: Option<SshCaCommand>,
+        #[command(flatten)]
+        config: ConfigArg,
+    },
     /// The core and the agents allowed to talk to the vault.
     Peer {
         #[command(subcommand)]
@@ -152,6 +169,11 @@ pub(crate) enum AuditCommand {
         /// Export only what follows this head (partial export anchored on it).
         #[arg(long)]
         from_head: Option<u64>,
+        /// Also write what the references of the export name (ADR-0036:
+        /// accounts, administrators, addresses) in this second file (mode
+        /// 0600, never overwritten), to keep apart and destroy first.
+        #[arg(long)]
+        names: Option<PathBuf>,
         #[command(flatten)]
         config: ConfigArg,
     },
@@ -334,7 +356,11 @@ pub(crate) fn main(command: VaultCommand) -> ExitCode {
         VaultCommand::RotateKey(input) => share(&input, Purpose::RotateKey {}),
         VaultCommand::Secret { command } => secret(command),
         VaultCommand::Rotation { command } => crate::vault_rotation::run(command),
-        VaultCommand::SshCa(config) => ssh_ca(&config),
+        VaultCommand::Checkout { command } => crate::vault_checkout::run(command),
+        VaultCommand::SshCa { command, config } => match command {
+            None => ssh_ca(&config),
+            Some(command) => crate::vault_ssh_ca::run(command),
+        },
         VaultCommand::Peer { command } => crate::vault_peer::run(command),
         VaultCommand::Audit { command } => audit(command),
     };
@@ -661,6 +687,7 @@ fn secret(command: SecretCommand) -> Result<(), String> {
                 settings: Settings {
                     label,
                     rotation: None,
+                    checkout: None,
                 },
             };
             // Before the password is asked for.
@@ -723,7 +750,7 @@ fn secret(command: SecretCommand) -> Result<(), String> {
     }
 }
 
-/// `ostena vault ssh-ca`: one line, ready for the file of the targets.
+/// `ostena vault ssh-ca`: ready for the file of the targets.
 fn ssh_ca(config: &ConfigArg) -> Result<(), String> {
     let line: String = decode(send(config, &Request::SshAuthority {})?)?;
     say(&line)
@@ -737,8 +764,9 @@ fn audit(command: AuditCommand) -> Result<(), String> {
         AuditCommand::Export {
             out,
             from_head,
+            names,
             config,
-        } => export(&config, &out, from_head),
+        } => export(&config, &out, from_head, names.as_deref()),
         AuditCommand::Head(config) => say(&journal(&config)?
             .head
             .ok_or("aucune tête signée : le coffre n'a jamais été ouvert")?),
@@ -767,50 +795,113 @@ fn audit(command: AuditCommand) -> Result<(), String> {
     }
 }
 
-/// `ostena vault audit export`: a new file, mode 0600; nothing is left of
-/// an export that failed.
-fn export(config: &ConfigArg, out: &Path, from_head: Option<u64>) -> Result<(), String> {
-    let failed = |e: &dyn std::fmt::Display| format!("{} : {e}", out.display());
-    if out.exists() {
-        return Err(failed(&"existe déjà : jamais écrasé"));
-    }
-    let file = private_file::create_new(out, Reader::CurrentProcess).map_err(|e| failed(&e))?;
-    let written = (|| {
-        let start: ExportStart = decode(send(config, &Request::JournalExport { from_head })?)?;
-        let mut writer = Writer::new(io::BufWriter::new(file), &start).map_err(|e| failed(&e))?;
-        let (mut after, through) = (start.after, start.through);
-        loop {
-            let page: Vec<Item> = decode(send(config, &Request::JournalPage { after, through })?)?;
-            let Some(last) = page.last() else { break };
-            if last.at <= after {
-                return Err("réponse du service incohérente : page déjà reçue".into());
-            }
-            after = last.at;
-            writer.page(&page).map_err(|e| failed(&e))?;
+/// `ostena vault audit export`: new files, mode 0600; nothing is left of an
+/// export that failed.
+fn export(
+    config: &ConfigArg,
+    out: &Path,
+    from_head: Option<u64>,
+    names: Option<&Path>,
+) -> Result<(), String> {
+    for file in [Some(out), names].into_iter().flatten() {
+        if file.exists() {
+            return Err(format!("{} : existe déjà : jamais écrasé", file.display()));
         }
-        writer
-            .finish()
-            .map_err(|e| failed(&e))?
-            .into_inner()
-            .map_err(|e| failed(&e))?
-            .sync_all()
-            .map_err(|e| failed(&e))?;
-        Ok(start)
-    })();
-    match written {
-        Ok(start) => say(&format!(
-            "{}\tchaîne {}\tenregistrements n° {} à {}\tdernière tête n° {}",
-            out.display(),
-            start.chain,
-            start.first_seq,
-            start.through.seq,
-            start.through.head
+    }
+    let mut created = Vec::new();
+    let written = export_files(config, out, from_head, names, &mut created);
+    if written.is_err() {
+        for file in &created {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+    let (start, count) = written?;
+    say(&format!(
+        "{}\tchaîne {}\tenregistrements n° {} à {}\tdernière tête n° {}",
+        out.display(),
+        start.chain,
+        start.first_seq,
+        start.through.seq,
+        start.through.head
+    ))?;
+    match names {
+        Some(names) => say(&format!(
+            "{}\tnoms {count}\tà garder à part et à détruire en premier",
+            names.display()
         )),
-        Err(e) => {
-            let _ = std::fs::remove_file(out);
-            Err(e)
+        None => Ok(()),
+    }
+}
+
+fn new_file<'a>(
+    path: &'a Path,
+    created: &mut Vec<&'a Path>,
+) -> Result<io::BufWriter<std::fs::File>, String> {
+    let file = private_file::create_new(path, Reader::CurrentProcess)
+        .map_err(|e| format!("{} : {e}", path.display()))?;
+    created.push(path);
+    Ok(io::BufWriter::new(file))
+}
+
+fn close(path: &Path, writer: io::BufWriter<std::fs::File>) -> Result<(), String> {
+    let failed = |e: &dyn std::fmt::Display| format!("{} : {e}", path.display());
+    let file = writer.into_inner().map_err(|e| failed(&e))?;
+    file.sync_all().map_err(|e| failed(&e))
+}
+
+/// Writes the export, then its directory of names; how many it holds.
+fn export_files<'a>(
+    config: &ConfigArg,
+    out: &'a Path,
+    from_head: Option<u64>,
+    names: Option<&'a Path>,
+    created: &mut Vec<&'a Path>,
+) -> Result<(ExportStart, usize), String> {
+    let failed = |e: &dyn std::fmt::Display| format!("{} : {e}", out.display());
+    let file = new_file(out, created)?;
+    let request = Request::JournalExport {
+        from_head,
+        names: names.is_some(),
+    };
+    let start: ExportStart = decode(send(config, &request)?)?;
+    let mut writer = Writer::new(file, &start).map_err(|e| failed(&e))?;
+    let (mut after, through) = (start.after, start.through);
+    loop {
+        let page: Vec<Item> = decode(send(config, &Request::JournalPage { after, through })?)?;
+        let Some(last) = page.last() else { break };
+        if last.at <= after {
+            return Err("réponse du service incohérente : page déjà reçue".into());
+        }
+        after = last.at;
+        writer.page(&page).map_err(|e| failed(&e))?;
+    }
+    close(out, writer.finish().map_err(|e| failed(&e))?)?;
+    let Some(path) = names else {
+        return Ok((start, 0));
+    };
+    let failed = |e: &dyn std::fmt::Display| format!("{} : {e}", path.display());
+    let mut file = new_file(path, created)?;
+    writeln!(file, "{DIRECTORY_HEADER} {}", start.chain).map_err(|e| failed(&e))?;
+    let (mut after, mut count) = (None::<String>, 0);
+    loop {
+        let request = Request::JournalNames {
+            first_seq: start.first_seq,
+            last_seq: start.through.seq,
+            after: after.clone(),
+        };
+        let page: Vec<NameItem> = decode(send(config, &request)?)?;
+        let Some(last) = page.last() else { break };
+        if after.as_ref().is_some_and(|after| last.at <= *after) {
+            return Err("réponse du service incohérente : page déjà reçue".into());
+        }
+        after = Some(last.at.clone());
+        count += page.len();
+        for item in page {
+            writeln!(file, "{}", item.line).map_err(|e| failed(&e))?;
         }
     }
+    close(path, file)?;
+    Ok((start, count))
 }
 
 fn list(config: &ConfigArg, as_json: bool) -> Result<(), String> {
@@ -883,6 +974,12 @@ fn show(details: &Details) -> Result<(), String> {
         say(&format!(
             "destination : {} port {}, {proof}",
             d.host, d.port
+        ))?;
+    }
+    if let Some(checkout) = scope.settings.checkout {
+        say(&format!(
+            "consultation : admise sur approbation, mot de passe changé {} min après",
+            checkout.minutes
         ))?;
     }
     details.versions.iter().try_for_each(|v| {

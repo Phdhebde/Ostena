@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO web_app_session\n             (session_id, login_session_id, label, hosts, entry, source, ends_at)\n         VALUES ($1::text::uuid, $2::text::uuid, $3, $4, $5, $6, $7)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int2",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "917b5a902ae13ac4115fad142e50c094dfde71f6c398232b106cac9a4b498294"
+}

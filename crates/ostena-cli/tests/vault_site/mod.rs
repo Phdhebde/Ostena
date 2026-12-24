@@ -506,7 +506,9 @@ pub(crate) fn reconciled_as(site: &Site, name: &str, options: &[&str]) -> (i32, 
     let mut paths = Vec::new();
     for role in ["core", "vault"] {
         let out = site.path(&format!("{role}/{name}.audit"));
-        site.ok(&[role, "audit", "export", "--out", &out], "");
+        let names = format!("{out}.names");
+        let export = [role, "audit", "export", "--out", &out, "--names", &names];
+        site.ok(&export, "");
         paths.push(out);
     }
     let key = site.path("vault/vault.pub");
@@ -515,6 +517,8 @@ pub(crate) fn reconciled_as(site: &Site, name: &str, options: &[&str]) -> (i32, 
         .args(["audit", "reconcile", &paths[0], &paths[1]])
         .args(["--core-key", &site.path("core/audit.pub")])
         .args(["--vault-key", &key])
+        .args(["--core-names", &format!("{}.names", paths[0])])
+        .args(["--vault-names", &format!("{}.names", paths[1])])
         .args(options)
         .output()
         .unwrap();

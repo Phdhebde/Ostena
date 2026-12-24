@@ -410,7 +410,7 @@ pub async fn add_user(pool: &PgPool, name: &str, display_name: &str) -> Result<U
         .text(field::NAME, name)
         .text(field::DISPLAY_NAME, truncate(display_name));
     commit_granting(tx, event).await?;
-    tracing::info!(event = "user.created", user = %id, name);
+    tracing::info!(event = "user.created", user = %id);
     Ok(id)
 }
 
@@ -1550,9 +1550,8 @@ pub async fn grant_right(
     tracing::info!(
         event = "right.granted",
         right = %id,
-        user,
-        resource,
-        account,
+        user = %user_id,
+        account = %account_id,
         functions = %functions.label()
     );
     Ok(id)

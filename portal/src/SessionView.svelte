@@ -5,6 +5,7 @@
   // elsewhere in the portal (`front` false): the session goes on.
   import { onDestroy, onMount, tick } from "svelte";
   import type { AccessGrant, Desktop } from "./api";
+  import type { Ending } from "./gateway";
   import { endingMessage, refusalMessage, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { keyboardLayout, screenReader } from "./prefs.svelte";
@@ -13,11 +14,6 @@
   import type { Target } from "./targets";
   import { techOf } from "./targets";
 
-  /** How a session ended: a reason (0: lost) and the code of the core. */
-  export interface Ending {
-    reason: number;
-    code: string | null;
-  }
   interface Handle {
     close: () => void;
     focus: () => void;
@@ -43,6 +39,9 @@
   let title = $state<HTMLElement | null>(null);
   let handle: Handle | null = null;
   let phase = $state<"opening" | "open" | "ended">("opening");
+  /** The connection is lost, the agent holds the session: the page finds
+   *  it again by itself (ADR-0041, section 9). */
+  let away = $state(false);
   let ending = $state<Ending | null>(null);
   let size = $state<{ width: number; height: number } | null>(null);
   let deadline = $state(0);
@@ -62,6 +61,17 @@
         }
       });
     },
+    onAway: () => {
+      away = true;
+    },
+    onBack: () => {
+      away = false;
+      void tick().then(() => {
+        if (front) {
+          handle?.focus();
+        }
+      });
+    },
     onEnd: (end: Ending) => finish(end),
   };
 
@@ -70,6 +80,7 @@
       return;
     }
     ending = end;
+    away = false;
     phase = "ended";
     onEnd(end, quitting);
     void tick().then(() => title?.focus());
@@ -130,8 +141,10 @@
   inert={!front || phase === "opening"}
   aria-label={t("session.region", { name: target.name })}
 >
-  <p class="visually-hidden status" role="status" data-state={phase}>
-    {#if phase === "open"}
+  <p class="visually-hidden status" role="status" data-state={away ? "away" : phase}>
+    {#if away}
+      {t("session.away")} {t("session.awayHint")}
+    {:else if phase === "open"}
       {t(target.protocol === "ssh" ? "terminal.open" : "desktop.open")}
     {:else if ending}
       {endingMessage(ending.reason)}
@@ -152,11 +165,18 @@
     </div>
   {:else if phase === "open"}
     <SessionPill bind:this={pill} {target} {deadline} onQuit={quit} {onAside} onResume={() => handle?.focus()} />
+    {#if away}
+      <div class="away" aria-hidden="true">
+        <Ring />
+        <p>{t("session.away")}</p>
+        <p class="hint">{t("session.awayHint")}</p>
+      </div>
+    {/if}
   {/if}
   {#if target.protocol === "ssh"}
-    <div class="terminal-screen" hidden={phase === "ended"} bind:this={screen}></div>
+    <div class="terminal-screen" hidden={phase === "ended"} inert={away} bind:this={screen}></div>
   {:else}
-    <div class="desktop-screen" hidden={phase === "ended"}>
+    <div class="desktop-screen" hidden={phase === "ended"} inert={away}>
       <canvas
         bind:this={canvas}
         width={desktop?.width ?? 640}

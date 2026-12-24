@@ -344,6 +344,8 @@ struct Listener {
     tls: watch::Receiver<Option<Arc<ServerConfig>>>,
     admission: Admission,
     login_grace: Duration,
+    /// How long a session survives the loss of the core.
+    grace: Duration,
     connect_timeout: Duration,
     gateway: Arc<OnceLock<Gateway>>,
     journal: Arc<FileReplayStore>,
@@ -396,7 +398,7 @@ impl Listener {
                     tokio::time::timeout(this.login_grace, this.authenticate(tcp, tls, peer)).await;
                 drop(slot);
                 match authenticated {
-                    Ok(Some(authenticated)) => Box::pin(this.session(authenticated, peer)).await,
+                    Ok(Some(authenticated)) => Box::pin(this.session(authenticated)).await,
                     Ok(None) => {}
                     Err(_) => tracing::warn!(
                         event = "vnc.native_refused",
@@ -479,7 +481,7 @@ impl Listener {
         }
     }
 
-    async fn session(&self, authenticated: Authenticated, peer: SocketAddr) {
+    async fn session(&self, authenticated: Authenticated) {
         let Authenticated {
             pending,
             session,
@@ -487,7 +489,7 @@ impl Listener {
         } = authenticated;
         let session_id = session.session_id;
         let started = Instant::now();
-        let (reason, bytes) = self.run(pending, &session, &params, peer).await;
+        let (reason, bytes) = self.run(pending, &session, &params).await;
         tracing::info!(
             event = "vnc.native_session_closed",
             session = %session_id,
@@ -507,7 +509,6 @@ impl Listener {
         pending: Pending<TcpStream>,
         session: &Session,
         params: &VncTargetParams,
-        peer: SocketAddr,
     ) -> (String, u64) {
         let session_id = session.session_id;
         let target = match session_target(
@@ -550,7 +551,7 @@ impl Listener {
         };
         // The recording first (ADR-0029, section 10): without it, nothing
         // reaches the target.
-        let mut recording = match VncRecording::open(gateway, session_id).await {
+        let mut recording = match VncRecording::open(gateway, session_id, self.grace).await {
             Ok(recording) => recording,
             Err(e) => {
                 tracing::warn!(event = "vnc.native_target_refused", code = LOST, session = %session_id, "{e}");
@@ -564,7 +565,6 @@ impl Listener {
                 pending,
                 session,
                 params,
-                peer,
                 target,
                 (&mut managed, &mut recording),
             )
@@ -583,7 +583,6 @@ impl Listener {
         pending: Pending<TcpStream>,
         session: &Session,
         params: &VncTargetParams,
-        peer: SocketAddr,
         target: TargetParams,
         (managed, recording): (&mut ostena_session::Session, &mut VncRecording),
     ) -> (String, u64, EndReason) {
@@ -630,7 +629,6 @@ impl Listener {
             client_version = client.version.as_str(),
             target_security = vnc.security().as_str(),
             resource = %params.resource,
-            peer = %peer,
         );
         let activity = managed.activity();
         let policy = relay_policy(session.grant.claims.rights);
@@ -825,6 +823,7 @@ pub(crate) async fn start(
             secrets(agent),
             vault,
             Duration::from_secs(vnc.connect_timeout_secs),
+            Duration::from_secs(agent.sessions.desktop_grace_secs),
         ),
         sessions,
     ));
@@ -849,6 +848,7 @@ type Target = (
     Option<Secrets>,
     Option<Arc<AgentVault>>,
     Duration,
+    Duration,
 );
 
 fn listener_of(
@@ -856,7 +856,7 @@ fn listener_of(
     tls: watch::Receiver<Option<Arc<ServerConfig>>>,
     (gateway, journal): (Arc<OnceLock<Gateway>>, Arc<FileReplayStore>),
     driver: VncDriver,
-    (anchors, secrets, vault, connect_timeout): Target,
+    (anchors, secrets, vault, connect_timeout, grace): Target,
     sessions: SessionManager,
 ) -> Listener {
     Listener {
@@ -866,6 +866,7 @@ fn listener_of(
             native.max_unauthenticated_per_source as usize,
         ),
         login_grace: Duration::from_secs(native.login_grace_secs),
+        grace,
         connect_timeout,
         gateway,
         journal,
@@ -876,6 +877,9 @@ fn listener_of(
         sessions,
     }
 }
+
+#[cfg(test)]
+mod grace_tests;
 
 #[cfg(test)]
 mod tests {

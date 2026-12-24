@@ -16,6 +16,9 @@
 //!   is relayed; the clipboard only when
 //!   [`RelayPolicy::clipboard_to_client`].
 //!
+//! With a recording that is behind ([`ScreenRecording::room`]), both ways
+//! wait: the image stops, then goes on.
+//!
 //! The relay measures the latency it adds ([`Latency`]): from the end of
 //! an update of the target to the last byte of the answer written to the
 //! client.
@@ -218,7 +221,7 @@ where
         latency: Latency::default(),
     };
     let (cause, result) = tokio::select! {
-        r = from_client(reader, &session, &shared, policy, &activity) => match r {
+        r = from_client(reader, (&session, recording.as_ref()), &shared, policy, &activity) => match r {
             Ok(()) => (Cause::ClientClosed, Ok(())),
             Err(e @ RfbError::Client(_)) => (Cause::Client, Err(e)),
             Err(e) => (Cause::Target, Err(e)),
@@ -243,7 +246,7 @@ where
 
 async fn from_client<R, T>(
     mut reader: R,
-    session: &Session<T>,
+    (session, recording): (&Session<T>, Option<&ScreenRecording>),
     shared: &Mutex<Shared>,
     policy: RelayPolicy,
     activity: &(impl Fn() + Send + Sync),
@@ -279,6 +282,11 @@ where
                 }
             }
         };
+        // Frozen, the client waits: nothing is done on a screen it does not
+        // see, and what it sends stays in its connection, in order.
+        if let Some(r) = recording {
+            r.room().await;
+        }
         match message {
             ClientMessage::SetPixelFormat(format) => lock(shared).format = format,
             ClientMessage::SetEncodings(list) => {
@@ -372,6 +380,10 @@ where
     T: AsyncRead + AsyncWrite + Unpin + Send,
 {
     loop {
+        // Frozen, nothing more is read from the target, nor shown.
+        if let Some(r) = recording {
+            r.room().await;
+        }
         match session.next_event().await? {
             Event::UpdateBegin | Event::Ignored => {}
             Event::Region(rect) => {

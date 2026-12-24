@@ -29,7 +29,7 @@ impl Duo {
     }
 
     /// Node `i` cedes: its voucher.
-    fn cede(&mut self, i: usize) -> String {
+    pub(super) fn cede(&mut self, i: usize) -> String {
         let own = self.site.own.name.clone();
         let out = ok(&update(
             &self.site,
@@ -42,7 +42,7 @@ impl Duo {
         voucher.trim().to_owned()
     }
 
-    fn take(&self, i: usize, voucher: &str) -> Output {
+    pub(super) fn take(&self, i: usize, voucher: &str) -> Output {
         update(
             &self.site,
             self.node(i),
@@ -132,6 +132,12 @@ async fn the_service_is_handed_over_and_back_without_losing_a_record() {
     refused(
         &duo.take(1, &voucher[1..].replace('/', "")),
         "bon de passage",
+    );
+    // Forged with a position that this node never received.
+    let (system, _) = voucher.split_once(':').unwrap();
+    refused(
+        &duo.take(1, &format!("{system}:{rest}:FFFF/0")),
+        "n'a pas reçu les derniers enregistrements",
     );
     let taken = Instant::now();
     ok(&duo.take(1, &voucher));
