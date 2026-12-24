@@ -1,6 +1,7 @@
 //! Proves that a decision does not allocate (dhat), through the PDP and on
 //! the compiled policy. Alone in its file: dhat counts every allocation of
 //! the process.
+//! Without the test harness, whose own thread would allocate at times.
 
 use std::hint::black_box;
 use std::sync::Arc;
@@ -14,8 +15,7 @@ use ostena_policy::{
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-#[test]
-fn decision_does_not_allocate() {
+fn main() {
     let rules = (0..200u128)
         .map(|i| Rule {
             id: RuleId(i),
