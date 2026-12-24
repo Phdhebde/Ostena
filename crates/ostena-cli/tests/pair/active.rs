@@ -16,6 +16,9 @@ use tokio::task::JoinHandle;
 
 use super::*;
 
+#[path = "recordings.rs"]
+mod recordings;
+
 /// The result of `query` on `node`, as the superuser.
 fn sql(site: &Site, node: &Node, query: &str) -> String {
     let out = psql(site, node).args(["-c", query]).output().unwrap();
@@ -403,6 +406,11 @@ impl Agent {
 
 impl Duo {
     async fn new(bin: PathBuf) -> Self {
+        Self::with(bin, |_| {}).await
+    }
+
+    /// The same, `prepare` adding to the configuration of both nodes.
+    async fn with(bin: PathBuf, prepare: impl Fn(&Site)) -> Self {
         let site = Site::new(bin);
         let (a, b) = (&site.a, &site.b);
         install_keys(&site);
@@ -413,6 +421,7 @@ impl Duo {
         let links = [Link::new(b.port).await, Link::new(a.port).await];
         site.configure(a, "pair", links[0].port, &pins[1]);
         site.configure(b, "pair", links[1].port, &pins[0]);
+        prepare(&site);
         let pg_a = first_node(&site);
         let relays = [Site::start_relay(a), Site::start_relay(b)].map(Some);
         ok(&site

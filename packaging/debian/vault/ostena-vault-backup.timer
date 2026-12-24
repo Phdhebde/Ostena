@@ -1,0 +1,13 @@
+# Every night (ADR-0043); not enabled by the package. Another hour, or
+# more often: systemctl edit ostena-vault-backup.timer
+[Unit]
+Description=Ostena vault, nightly encrypted backup
+ConditionPathExists=/etc/ostena/backup-recovery.pub
+
+[Timer]
+OnCalendar=*-*-* 02:30
+RandomizedDelaySec=30min
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

@@ -77,8 +77,12 @@ pr "portal" true "portal release-linux portal-e2e" portal/src/App.svelte
 pr "RDP" true "linux core-db windows-tests rdp-windows vnc-interop" crates/ostena-rdp/src/lib.rs
 pr "two parts" true "linux core-db vnc-interop ssh-interop windows-tests" \
     crates/ostena-rfb/src/lib.rs crates/ostena-ssh/src/lib.rs
-pr "installation guide" true "portal release-linux all-in-one all-in-one-update" docs/guide-installation.md
-pr "offline bundle" true "linux windows-tests portal release-linux all-in-one all-in-one-update" xtask/src/bundle.rs packaging/bundle/debian12-amd64.lock
+pr "installation guide" true "portal release-linux all-in-one all-in-one-update vault-add backup" docs/guide-installation.md
+pr "guide of the vault" true "portal release-linux vault-add" docs/exploitation/coffre-installation.md tests/packaging/vault-add.sh
+pr "guide of the backups" true "portal release-linux backup" docs/exploitation/sauvegarde.md
+pr "another guide" false "" docs/exploitation/coffre-fort.md
+pr "the backups" true "linux core-db windows-tests portal release-linux backup" crates/ostena-crypto/src/backup.rs crates/ostena-cli/tests/backup.rs
+pr "offline bundle" true "linux windows-tests portal release-linux all-in-one all-in-one-update vault-add backup" xtask/src/bundle.rs packaging/bundle/debian12-amd64.lock
 pr "a bench" true "linux bench" crates/ostena-ssh/benches/relay.rs tests/bench/paired.rs
 pr "the gate of the benches" true "linux windows-tests bench" xtask/src/bench.rs
 pr "the bench of the portal" true "bench" portal/e2e/bench/latency.spec.ts portal/e2e/bench.config.ts
@@ -169,7 +173,7 @@ closed() { # name, jobs
     done
 }
 [ "$(needs_of all-in-one)" = "changes release-linux" ] || fail "needs of ci.yml not read"
-for file in docs/guide-installation.md packaging/debian/build-deb.sh packaging/docker/Dockerfile \
+for file in docs/guide-installation.md docs/exploitation/coffre-installation.md docs/exploitation/sauvegarde.md packaging/debian/build-deb.sh packaging/docker/Dockerfile \
     portal/src/App.svelte xtask/src/bundle.rs crates/ostena-core/migrations/1.sql tests/offline/build.sh; do
     git checkout -q --detach "$base"
     head="$(commit "$file")"

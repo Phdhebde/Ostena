@@ -20,16 +20,21 @@ set -euo pipefail
 ALL="linux portal offline-build ssh-interop vnc-interop core-db pair-lab release-linux references-linux
 agent-linux portal-e2e fuzz-smoke windows-tests release-windows
 references-windows agent-windows rdp-windows bench package msi-sign
-install-windows install-debian all-in-one all-in-one-update release-sign demo-m1
-docker"
+install-windows install-debian all-in-one all-in-one-update vault-add backup
+release-sign demo-m1 docker"
 
 PORTAL="portal release-linux portal-e2e"
 # The all-in-one node, installed by docs/guide-installation.md as written
 # (ADR-0032), then updated: that guide is code.
 AIO="portal release-linux all-in-one all-in-one-update"
+# The vault added to a node in service (ADR-0038), and the backups restored on
+# new machines (ADR-0043): their guides are code too, and both begin with a
+# node installed by the first one.
+VAULT="portal release-linux vault-add"
+BACKUP="portal release-linux backup"
 PACKAGES="portal release-linux references-linux agent-linux release-windows
 references-windows agent-windows package msi-sign install-windows
-install-debian docker $AIO"
+install-debian docker $AIO $VAULT $BACKUP"
 # What docker-publish needs (ADR-0027).
 PUBLISH="portal release-linux docker"
 
@@ -56,7 +61,7 @@ docs_only() {
     local files
     files="$(git diff --name-only "$1" "$2")" || return 1
     ! grep -qvE '^docs/|\.md$|^LICENSE$|^$' <<< "$files" \
-        && ! grep -qx 'docs/guide-installation.md' <<< "$files"
+        && ! grep -qxE 'docs/(guide-installation|exploitation/(coffre-installation|sauvegarde))\.md' <<< "$files"
 }
 
 tree() { git rev-parse --verify --quiet "$1^{tree}"; }
@@ -71,9 +76,11 @@ dev_result() {
 # The jobs for one file of a pull request to dev.
 jobs_of() {
     case "$1" in
-        docs/guide-installation.md | packaging/bundle/*) echo "$AIO" ;;
+        docs/guide-installation.md | packaging/bundle/* | tests/packaging/all-in-one.sh) echo "$AIO $VAULT $BACKUP" ;;
+        docs/exploitation/coffre-installation.md | tests/packaging/vault-add.sh) echo "$VAULT" ;;
+        docs/exploitation/sauvegarde.md | tests/packaging/backup-restore.sh) echo "$BACKUP" ;;
         tests/packaging/all-in-one* | tests/packaging/previous-* | tests/packaging/replay.mjs) echo "$AIO" ;;
-        xtask/src/bundle.rs) echo "linux windows-tests $AIO" ;;
+        xtask/src/bundle.rs) echo "linux windows-tests $AIO $VAULT $BACKUP" ;;
         docs/* | *.md | LICENSE) ;;
         # Used by everything, or the CI itself.
         Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/*) echo "$ALL" ;;
@@ -87,6 +94,8 @@ jobs_of() {
         tests/offline/*) echo "offline-build" ;;
         portal/package-lock.json | portal/.node-version | tools/wasm-bindgen/*) echo "$PORTAL offline-build" ;;
         portal/* | tests/portal/*) echo "$PORTAL" ;;
+        # The backups, restored by the real binary.
+        crates/*/src/backup*.rs | crates/ostena-cli/tests/backup.rs) echo "linux core-db windows-tests $BACKUP" ;;
         # A migration must also pass on a node in use, and back.
         crates/ostena-core/migrations/*) echo "linux core-db $AIO" ;;
         crates/ostena-web-client/* | crates/ostena-core/src/web/*) echo "linux core-db $PORTAL" ;;

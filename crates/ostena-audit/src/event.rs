@@ -597,6 +597,13 @@ event_kinds! {
     /// Former versions of a secret, out of use for longer than
     /// `vault.rotation.keep_days`, were destroyed (`versions`). Granting.
     SecretVersionsDestroyed => "secret.versions_destroyed",
+    /// A backup of the database was written (`backup_id`, `sha256`, `size`,
+    /// `backup_time`). Granting, after the file (ADR-0043).
+    BackupCreated => "backup.created",
+    /// The database was restored from a backup, whose chain ended at
+    /// `last_seq`: what was written after it is lost. Granting, before
+    /// anything else is written (ADR-0043).
+    AuditRestored => "audit.restored",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -943,6 +950,10 @@ pub mod field {
     /// The earlier approvers counted with the actor of the last approval:
     /// UUIDs, comma separated.
     pub const EARLIER_APPROVERS: &str = "earlier_approvers";
+    /// Identifier of a backup (ADR-0043).
+    pub const BACKUP_ID: &str = "backup_id";
+    /// When a backup was begun, Unix seconds.
+    pub const BACKUP_TIME: &str = "backup_time";
     /// Whether a requirement asks for a ticket number.
     pub const TICKET_REQUIRED: &str = "ticket_required";
     /// Length of the ticket number of a request.
@@ -1233,6 +1244,8 @@ pub mod field {
         APPROVALS,
         APPROVALS_REQUIRED,
         EARLIER_APPROVERS,
+        BACKUP_ID,
+        BACKUP_TIME,
         TICKET_REQUIRED,
         TICKET_LENGTH,
         TICKET_HMAC,
@@ -1444,7 +1457,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 198);
+        assert_eq!(names.len(), 200);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

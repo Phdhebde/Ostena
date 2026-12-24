@@ -9,6 +9,9 @@
 pub enum Destination {
     /// The Unix socket of its PostgreSQL, for the streaming replication.
     Replication,
+    /// The core of the other node, passive, that receives the recordings
+    /// ([`crate::recordings`]).
+    Recordings,
     /// The relay itself: the node that connects goes on alone. Eight more
     /// bytes, the number of the passage, big endian ([`crate::mark`]).
     LeftBehind,
@@ -23,9 +26,6 @@ pub enum Destination {
 /// Why a header is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderError {
-    /// Set aside for the copy of the recordings (PR 13a), which this version
-    /// does not serve.
-    Reserved(u8),
     /// Not in the list.
     Unknown(u8),
 }
@@ -41,6 +41,7 @@ impl Destination {
     pub const fn to_byte(self) -> u8 {
         match self {
             Self::Replication => REPLICATION,
+            Self::Recordings => RECORDINGS,
             Self::LeftBehind => LEFT_BEHIND,
             Self::Witness => WITNESS,
             Self::Health => HEALTH,
@@ -55,10 +56,10 @@ impl Destination {
     pub const fn from_byte(byte: u8) -> Result<Self, HeaderError> {
         match byte {
             REPLICATION => Ok(Self::Replication),
+            RECORDINGS => Ok(Self::Recordings),
             LEFT_BEHIND => Ok(Self::LeftBehind),
             WITNESS => Ok(Self::Witness),
             HEALTH => Ok(Self::Health),
-            RECORDINGS => Err(HeaderError::Reserved(byte)),
             _ => Err(HeaderError::Unknown(byte)),
         }
     }
@@ -73,7 +74,7 @@ pub enum Answer {
     /// machine that asks.
     Refused,
     /// The destination is known, but does not accept connections
-    /// (PostgreSQL stopped).
+    /// (PostgreSQL stopped, no passive core).
     Unavailable,
     /// Too many connections are relayed already.
     Busy,
@@ -128,9 +129,9 @@ mod tests {
             let expected = match byte {
                 1 => Ok(Destination::Replication),
                 2 => Ok(Destination::Witness),
+                3 => Ok(Destination::Recordings),
                 4 => Ok(Destination::LeftBehind),
                 5 => Ok(Destination::Health),
-                3 => Err(HeaderError::Reserved(byte)),
                 _ => Err(HeaderError::Unknown(byte)),
             };
             assert_eq!(Destination::from_byte(byte), expected);

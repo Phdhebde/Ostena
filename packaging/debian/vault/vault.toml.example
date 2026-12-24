@@ -1,0 +1,23 @@
+# Configuration of the Ostena vault installed by the ostena-vault package
+# (ADR-0038, docs/exploitation/coffre-installation.md). Copy to
+# /etc/ostena/vault.toml (root, 0644: it holds no secret).
+mode = "production"
+
+[vault]
+# The address of this machine seen by the core and the agents. Without it, no
+# network face. Never 0.0.0.0 nor [::] (CFG-V028).
+listen = "192.0.2.20:7443"
+# control_socket = "/run/ostena-vault/control.sock"
+# state_dir = "/var/lib/ostena-vault"
+
+[vault.database]
+# socket_dir = "/var/run/postgresql"
+# name = "ostena_vault"
+# user = "ostena_vault"                   # the service (peer)
+# migration_user = "ostena_vault_admin"   # ostena vault migrate (peer)
+
+# [vault.limits]                          # secrets released at most (VLT-E006)
+# agent_per_minute = 60
+# agent_per_hour = 600
+# total_per_minute = 300
+# total_per_hour = 3000

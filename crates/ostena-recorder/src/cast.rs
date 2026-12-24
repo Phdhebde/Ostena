@@ -36,6 +36,7 @@ use ostena_crypto::sha256::Hasher;
 
 use crate::error::RecorderError;
 use crate::event::{Event, Exit, Frame, NoteKind};
+use crate::resume::CastState;
 
 /// Size of a window when the session has no terminal.
 pub const DEFAULT_SIZE: (u16, u16) = (80, 24);
@@ -63,7 +64,11 @@ pub struct CastWriter<W: Write> {
     /// Start of a UTF-8 sequence waiting for its end (at most 3 bytes).
     carry: Vec<u8>,
     started: bool,
+    ended: bool,
+    exited: bool,
     last_at: u64,
+    /// Bytes of output received.
+    output: u64,
     line: String,
 }
 
@@ -164,9 +169,45 @@ impl<W: Write> CastWriter<W> {
             invalid_utf8: 0,
             carry: Vec::new(),
             started: false,
+            ended: false,
+            exited: false,
             last_at: 0,
+            output: 0,
             line: String::new(),
         }
+    }
+
+    /// A writer that goes on after `state`, in a file of its own: no header,
+    /// and counts that go on. Its digest is that of its file alone.
+    pub fn resume(inner: W, session: [u8; 16], state: &CastState) -> Self {
+        Self {
+            events: state.events,
+            invalid_utf8: state.invalid_utf8,
+            carry: state.carry.clone(),
+            started: true,
+            exited: state.exited,
+            last_at: state.last_at,
+            output: state.output,
+            ..Self::new(inner, session)
+        }
+    }
+
+    /// Where the transcript stands; `None` before its start and after its
+    /// end, where there is nothing to go on with.
+    pub fn state(&self) -> Option<CastState> {
+        (self.started && !self.ended).then(|| CastState {
+            last_at: self.last_at,
+            output: self.output,
+            events: self.events,
+            invalid_utf8: self.invalid_utf8,
+            exited: self.exited,
+            carry: self.carry.clone(),
+        })
+    }
+
+    /// Where the transcript is written.
+    pub fn get_ref(&self) -> &W {
+        &self.inner
     }
 
     fn emit(&mut self) -> Result<(), RecorderError> {
@@ -247,6 +288,7 @@ impl<W: Write> CastWriter<W> {
             }
             _ if !self.started => Err(RecorderError::Malformed("pas de début")),
             Event::Output(data) => {
+                self.output = self.output.saturating_add(data.len() as u64);
                 let mut bytes = std::mem::take(&mut self.carry);
                 bytes.extend_from_slice(data);
                 let mut text = String::with_capacity(bytes.len());
@@ -263,6 +305,7 @@ impl<W: Write> CastWriter<W> {
                 self.emit()
             }
             Event::Exit(exit) => {
+                self.exited = true;
                 self.line.push('[');
                 push_time(&mut self.line, frame.at_us);
                 let _ = match exit {
@@ -283,7 +326,10 @@ impl<W: Write> CastWriter<W> {
                 self.emit()
             }
             Event::Note { kind, text } => self.note(frame.at_us, *kind, text),
-            Event::End { .. } => self.flush_carry(frame.at_us),
+            Event::End { .. } => {
+                self.ended = true;
+                self.flush_carry(frame.at_us)
+            }
         }
     }
 

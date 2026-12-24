@@ -10,7 +10,13 @@ pub mod api;
 pub mod approval;
 pub mod audit;
 pub mod authn;
+pub mod backup;
 pub mod cache;
+#[cfg(target_os = "linux")]
+pub mod copies;
+#[cfg(not(target_os = "linux"))]
+#[path = "copies_absent.rs"]
+pub mod copies;
 pub mod credential;
 pub mod db;
 pub mod deadlines;

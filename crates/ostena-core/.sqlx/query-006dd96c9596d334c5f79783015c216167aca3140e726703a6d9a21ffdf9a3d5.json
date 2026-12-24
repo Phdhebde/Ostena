@@ -1,0 +1,98 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT session_id::text AS \"session!\", format, sha256 AS \"sha256!\",\n                          size AS \"size!\", sealed_at AS \"sealed_at!\",\n                          wrapped_key AS \"wrapped_key!\", key_kid AS \"key_kid!\"\n                   FROM session_transcript\n                   WHERE state <> 'recording' AND purged_at IS NULL AND sha256 IS NOT NULL\n                     AND wrapped_key IS NOT NULL AND copied_to IS DISTINCT FROM $1\n                     AND (sealed_at, session_id) > ($2, $3::text::uuid)\n                   ORDER BY sealed_at, session_id LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "format",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "format"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "sha256!",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "size!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "sealed_at!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "sealed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "wrapped_key!",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "wrapped_key"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "key_kid!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "key_kid"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "006dd96c9596d334c5f79783015c216167aca3140e726703a6d9a21ffdf9a3d5"
+}

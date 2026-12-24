@@ -217,6 +217,28 @@ async fn wait_for_primary(
     }
 }
 
+/// While this node is passive, receives the recordings of the other one
+/// (ADR-0041, section 8).
+#[cfg(target_os = "linux")]
+fn receive_recordings(
+    config: &Config,
+    core: &CoreConfig,
+    keys: &Keys,
+) -> Result<Option<ostena_core::copies::Receiver>, CoreError> {
+    let (Some(pair), Some(transcripts)) = (&config.pair, &keys.transcripts) else {
+        return Ok(None);
+    };
+    ostena_core::copies::require_key(transcripts)?;
+    ostena_core::copies::Receiver::spawn(
+        &pair.socket_dir,
+        transcripts.clone(),
+        core.database.clone(),
+        config.mode,
+    )
+    .map(Some)
+    .map_err(|e| CoreError::Startup(format!("core.ssh.transcripts_dir : {e}")))
+}
+
 async fn serve(loaded: Loaded) -> Result<End, CoreError> {
     let Loaded {
         config,
@@ -236,10 +258,16 @@ async fn serve(loaded: Loaded) -> Result<End, CoreError> {
         Some(pair) => {
             // A passive node is a service that runs, not one that starts.
             ostena_platform::service::notify("READY=1");
-            tokio::select! {
+            let receiver = receive_recordings(&config, &core, &keys)?;
+            let pool = tokio::select! {
                 pool = wait_for_primary(&core, config.mode, pair) => pool?,
                 () = &mut stopped => return Ok(End::Stopped),
+            };
+            // Nothing more from the former active node, once this one is.
+            if let Some(receiver) = receiver {
+                receiver.stop().await;
             }
+            pool
         }
     };
     // The core never migrates (ADR-0011): `ostena core migrate`, under the
@@ -263,6 +291,7 @@ async fn serve(loaded: Loaded) -> Result<End, CoreError> {
         audit_outputs: config.audit.outputs.clone(),
         notice: load_notice(&core, config.mode)?,
         pair,
+        pair_sockets: config.pair.as_ref().map(|p| p.socket_dir.clone()),
     };
     let mut start = std::pin::pin!(RunningCore::start(&core, store, &keys, &info));
     let mut asked = false;

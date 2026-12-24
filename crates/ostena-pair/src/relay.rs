@@ -4,12 +4,15 @@
 //!   byte, then the Unix socket of the local PostgreSQL.
 //! - From the local PostgreSQL: a Unix socket named as PostgreSQL names its
 //!   own, open to its account only, then the relay of the other node.
+//! - Between the two cores: a Unix socket, open to the account of the core
+//!   only ([`crate::recordings`]). The active core is joined to the passive
+//!   one, which waits on the same socket of its own node.
 //! - With a witness: loopback listeners too, one per other machine, open to
 //!   the same account ([`crate::loopback`]).
 //!
 //! | asks \ is asked | a node | the witness |
 //! |---|---|---|
-//! | the other node | replication, « left behind » | — |
+//! | the other node | replication, recordings, « left behind » | — |
 //! | the witness | whether PostgreSQL answers | — |
 //! | a node | — | its PostgreSQL |
 //!
@@ -44,7 +47,7 @@ use crate::PairError;
 use crate::header::{Answer, Destination, HeaderError};
 use crate::link::{LinkError, LinkState, Peer};
 use crate::splice::{Spliced, Waits, splice};
-use crate::{loopback as local, mark, status};
+use crate::{loopback as local, mark, recordings, status};
 
 /// Handshakes in progress from the network, before any certificate is
 /// checked: further connections are closed at once.
@@ -52,6 +55,10 @@ const HANDSHAKES: usize = 32;
 /// Of which from one source (an IPv4 address, an IPv6 /64): a stranger
 /// cannot take the place of the other node.
 const HANDSHAKES_PER_SOURCE: usize = 8;
+/// Connections of the copy of the recordings in each direction: one, and the
+/// one that replaces it before its end is noticed. Apart from those of
+/// PostgreSQL: neither takes the place of the other.
+const RECORDINGS: usize = 2;
 /// Pause after a failed `accept` (no file descriptor left).
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 /// Shortest delay between two log lines about refused connections.
@@ -127,6 +134,8 @@ pub struct Settings {
     /// The loopback listener of the local PostgreSQL, with a witness.
     postgresql_loopback: Option<SocketAddr>,
     postgresql_uid: u32,
+    /// The account of the core, on a node where it exists.
+    core_uid: Option<u32>,
     max_connections: usize,
     certificate_not_after: u64,
     tls: Arc<ServerConfig>,
@@ -290,6 +299,15 @@ impl Settings {
             fingerprints: &w.fingerprints,
             loopback: at(Machine::Witness),
         });
+        let core_uid = uid_of(&pair.core_account);
+        if core_uid.is_none() && core.ssh.is_some() {
+            tracing::warn!(
+                event = "pair.recordings_disabled",
+                "pair.core_account : compte « {} » inconnu, les enregistrements ne seront pas \
+                 copiés",
+                pair.core_account.escape_debug()
+            );
+        }
         let socket_name = format!(".s.PGSQL.{}", core.database.port);
         let named: Vec<_> = std::iter::once(&other).chain(&witness).collect();
         Ok(Self {
@@ -304,6 +322,7 @@ impl Settings {
             }),
             postgresql_loopback: at(Machine::Node(&pair.node)),
             postgresql_uid: loaded.postgresql_uid,
+            core_uid,
             max_connections: loaded.max_connections,
             certificate_not_after: loaded.certificate_not_after,
             tls: loaded.listener(&named)?,
@@ -358,6 +377,7 @@ impl Settings {
                 .join(format!(".s.PGSQL.{}", witness.port)),
             postgresql_loopback: None,
             postgresql_uid: loaded.postgresql_uid,
+            core_uid: None,
             max_connections: loaded.max_connections,
             certificate_not_after: loaded.certificate_not_after,
             tls: loaded.listener(&[&first, &second])?,
@@ -370,7 +390,7 @@ impl Settings {
     /// Whether a machine `from` may ask this one for `destination`.
     fn allows(&self, from: Kind, destination: Destination) -> bool {
         match destination {
-            Destination::Replication | Destination::LeftBehind => {
+            Destination::Replication | Destination::Recordings | Destination::LeftBehind => {
                 (self.kind, from) == (Kind::Node, Kind::Node)
             }
             Destination::Health => (self.kind, from) == (Kind::Node, Kind::Witness),
@@ -594,6 +614,10 @@ struct Relay {
     handshakes: Arc<Semaphore>,
     sources: Arc<Sources>,
     refusals: RefusalLog,
+    /// The passive core of this node, waiting for the active one.
+    waiting: Mutex<Option<UnixStream>>,
+    recordings_in: Arc<Semaphore>,
+    recordings_out: Arc<Semaphore>,
 }
 
 /// The local listeners of a core node.
@@ -601,6 +625,7 @@ struct Local {
     replication: LocalSocket,
     status: LocalSocket,
     marks: LocalSocket,
+    recordings: LocalSocket,
 }
 
 /// Runs the relay until `stop`; `ready` is called once it listens.
@@ -621,6 +646,7 @@ pub async fn run(
                 replication: LocalSocket::bind(&sockets.dir, &sockets.name)?,
                 status: LocalSocket::bind(&sockets.dir, status::SOCKET)?,
                 marks: LocalSocket::bind(&sockets.dir, mark::SOCKET)?,
+                recordings: LocalSocket::bind(&sockets.dir, recordings::SOCKET)?,
             })
         }
         None => None,
@@ -640,6 +666,9 @@ pub async fn run(
         handshakes: Arc::new(Semaphore::new(HANDSHAKES)),
         sources: Arc::default(),
         refusals: RefusalLog::default(),
+        waiting: Mutex::default(),
+        recordings_in: Arc::new(Semaphore::new(RECORDINGS)),
+        recordings_out: Arc::new(Semaphore::new(RECORDINGS)),
         settings,
     });
     ready();
@@ -649,6 +678,7 @@ pub async fn run(
                 () = relay.serve_local(&local.replication) => {}
                 () = relay.serve_status(&local.status) => {}
                 () = relay.serve_marks(&local.marks) => {}
+                () = relay.serve_recordings(&local.recordings) => {}
             },
             None => std::future::pending().await,
         }
@@ -693,7 +723,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + Sync> Stream for T {}
 /// A connection from the network, accepted.
 struct Admitted {
     stream: TlsStream<TcpStream>,
-    postgresql: Box<dyn Stream>,
+    /// PostgreSQL, or the passive core.
+    local: Box<dyn Stream>,
     destination: Destination,
     _permit: OwnedSemaphorePermit,
 }
@@ -701,6 +732,7 @@ struct Admitted {
 const fn name_of(destination: Destination) -> &'static str {
     match destination {
         Destination::Replication => "replication",
+        Destination::Recordings => "recordings",
         Destination::LeftBehind => "left_behind",
         Destination::Witness => "witness",
         Destination::Health => "health",
@@ -751,7 +783,7 @@ impl Relay {
         let destination = admitted.destination;
         opened("in", destination, &peer);
         let waits = self.waits(destination);
-        let end = splice(admitted.stream, admitted.postgresql, waits).await;
+        let end = splice(admitted.stream, admitted.local, waits).await;
         closed("in", destination, &end);
     }
 
@@ -776,8 +808,8 @@ impl Relay {
         }
     }
 
-    /// The handshake, the header, and the connection to PostgreSQL, if the
-    /// header asks for it.
+    /// The handshake, the header, and the local connection that the header
+    /// asks for.
     async fn admit(
         &self,
         tcp: TcpStream,
@@ -810,11 +842,10 @@ impl Relay {
                     .map_err(|e| format!("en-tête : {e}"))?;
                 self.left_behind(mark).await.map(|()| None)
             }
+            Ok(Destination::Recordings) => self
+                .passive_core()
+                .map(|(s, p)| Some((s, p, Destination::Recordings))),
             Ok(d) => self.postgresql(from, d).await.map(|(s, p)| Some((s, p, d))),
-            Err(HeaderError::Reserved(b)) => Err((
-                Answer::Refused,
-                format!("destination {b:#04x} réservée, pas encore servie"),
-            )),
             Err(HeaderError::Unknown(b)) => {
                 Err((Answer::Refused, format!("destination {b:#04x} inconnue")))
             }
@@ -834,9 +865,9 @@ impl Relay {
         .await;
         let connected = result?;
         sent.map_err(|e| format!("réponse : {e}"))?;
-        Ok(connected.map(|(postgresql, permit, destination)| Admitted {
+        Ok(connected.map(|(local, permit, destination)| Admitted {
             stream,
-            postgresql,
+            local,
             destination,
             _permit: permit,
         }))
@@ -911,6 +942,95 @@ impl Relay {
             )));
         }
         Ok((Box::new(stream), permit))
+    }
+
+    /// The passive core of this node, if it waits.
+    #[allow(clippy::type_complexity, reason = "as `postgresql`")]
+    fn passive_core(&self) -> Result<(Box<dyn Stream>, OwnedSemaphorePermit), (Answer, String)> {
+        let permit = self
+            .recordings_in
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                (
+                    Answer::Busy,
+                    "copie des enregistrements déjà ouverte".to_owned(),
+                )
+            })?;
+        let waiting = self
+            .waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        // It says nothing before it is spoken to: anything else is its end.
+        match waiting {
+            Some(core)
+                if core
+                    .try_read(&mut [0u8; 1])
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) =>
+            {
+                Ok((Box::new(core), permit))
+            }
+            _ => Err((
+                Answer::Unavailable,
+                "aucun core passif n'attend les enregistrements".into(),
+            )),
+        }
+    }
+
+    /// The core of this node: active, it sends its recordings to the other
+    /// one; passive, it waits for those of the other one.
+    async fn serve_recordings(self: &Arc<Self>, socket: &LocalSocket) {
+        let mut tasks = JoinSet::new();
+        loop {
+            let (stream, uid) = socket.accept().await;
+            reap(&mut tasks);
+            if Some(uid) != self.settings.core_uid {
+                self.refusals.write(
+                    &format_args!("uid {uid}"),
+                    &"seul pair.core_account utilise ce socket",
+                );
+                continue;
+            }
+            if tasks.len() >= 2 * RECORDINGS {
+                self.refusals.write(
+                    &format_args!("uid {uid}"),
+                    &"copie des enregistrements déjà ouverte",
+                );
+                continue;
+            }
+            let relay = self.clone();
+            tasks.spawn(async move { relay.recordings(stream).await });
+        }
+    }
+
+    async fn recordings(&self, mut stream: UnixStream) {
+        let limits = &self.settings.limits;
+        match tokio::time::timeout(limits.handshake, stream.read_u8()).await {
+            Ok(Ok(recordings::RECEIVE)) => {
+                *self.waiting.lock().unwrap_or_else(PoisonError::into_inner) = Some(stream);
+            }
+            Ok(Ok(recordings::SEND)) => {
+                let Ok(_permit) = self.recordings_out.try_acquire() else {
+                    return;
+                };
+                // Closing the socket is the answer the core gets.
+                match self.settings.first.peer.open(Destination::Recordings).await {
+                    Ok(link) => {
+                        opened("out", Destination::Recordings, &self.settings.first.name);
+                        let end = splice(stream, link, self.waits(Destination::Recordings)).await;
+                        closed("out", Destination::Recordings, &end);
+                    }
+                    Err(e) => tracing::debug!(
+                        event = "pair.recordings_unavailable",
+                        state = e.state.as_str(),
+                        "{}",
+                        e.detail
+                    ),
+                }
+            }
+            _ => {}
+        }
     }
 
     async fn serve_local(self: &Arc<Self>, socket: &LocalSocket) {

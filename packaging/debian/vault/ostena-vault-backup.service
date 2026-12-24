@@ -1,0 +1,50 @@
+# Unit of the ostena-vault package (ADR-0043): an encrypted backup of the
+# database, that this machine cannot read back. Started by its timer, which
+# is enabled once the public recovery key is there
+# (docs/exploitation/sauvegarde.md).
+[Unit]
+Description=Ostena vault, encrypted backup of the database
+Documentation=https://github.com/Phdhebde/Ostena
+Wants=postgresql.service
+After=postgresql.service
+ConditionPathExists=/etc/ostena/vault.toml
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ostena vault backup create --config /etc/ostena/vault.toml \
+    --recovery-key /etc/ostena/backup-recovery.pub \
+    --out-dir /var/lib/ostena-backup --keep-days 30
+User=ostena_vault_admin
+Group=ostena_vault_admin
+UMask=0077
+StateDirectory=ostena-backup
+StateDirectoryMode=0700
+Nice=10
+IOSchedulingClass=idle
+
+LimitCORE=0
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@debug
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX

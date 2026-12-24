@@ -77,8 +77,8 @@ Celles de M3, avec ce que M3 a appris :
 | 12b | `core-two-nodes` | L15 | Core actif ou passif, barrière d'activation, mandat, arrêt à la perte du rôle. Commandes `ostena core pair promote` et `rejoin`. Fini et essayé sans témoin. | 0041 | 12a | en revue |
 | 12c | `agent-addresses` | L15 | Listes d'adresses de l'agent et d'`ostena login`, mandat gardé par l'agent, versions des messages du tunnel. | 0041 | 12b | en revue |
 | 12d | `pair-witness` | L15 | Bascule automatique par un témoin, isolée dans un seul module et remplaçable ; laboratoire à trois nœuds, partitions réseau en CI. | 0041 | 12b | en revue ; coupure du seul lien entre nœuds : écritures en pause |
-| 13a | `recording-copies` | L15 | Enregistrements copiés sur les deux nœuds avant l'accusé ; rattrapage et purge des deux côtés. | 0041 | 12b | à faire |
-| 13b | `recording-handover` | L15 | Enregistrement repris par l'autre core en un nouveau segment, chaque segment scellé, rejeu et `ostena audit verify` sur l'ensemble. | 0016 (amendement) | 13a | à faire |
+| 13a | `recording-copies` | L15 | Enregistrements copiés sur les deux nœuds avant l'accusé ; rattrapage et purge des deux côtés. | 0041 | 12b | en revue ; core passif arrêté : sessions coupées après leur grâce, sauf `solo` |
+| 13b | `recording-handover` | L15 | Enregistrement repris par l'autre core en un nouveau segment, chaque segment scellé, rejeu et `ostena audit verify` sur l'ensemble. | 0016 (amendement) | 13a | à faire ; état de reprise asciicast prêt |
 | 13c | `desktop-grace` | L15 | Grâce et contre-pression pour RDP et VNC natifs, qui n'en ont aucune aujourd'hui. | 0041 | 13b | à faire |
 | 14a à 14c | `web-session-handover` | L15 | Session du portail gardée par l'agent pendant la bascule et retrouvée par le navigateur : terminal, puis bureaux, puis applications web. | 0041 | 12c, 13c | à faire |
 | 15 | `break-glass` | L11 | Accès d'urgence auto-approuvé avec motif, alerte immédiate au SIEM et revue obligatoire ensuite ; vérification du ticket par un webhook sortant, sous contrôle de périmètre. | 0039 | 3 | en revue |
@@ -91,8 +91,8 @@ Celles de M3, avec ce que M3 a appris :
 | PR | Nom | Lot | Contenu | ADR | Dépend de | État |
 |----|-----|-----|---------|-----|-----------|------|
 | 19 | `vault-checkout` | L12 | Affichage d'un mot de passe sous approbation, suivi d'une rotation ; écrans du coffre dans le portail. | 0038 | 3, 11 | à faire |
-| 20 | `vault-package` | L12 | Paquet du coffre, ajout hors ligne à un nœud en service, joué et chronométré en CI ; guide d'installation et d'exploitation. | 0038 | 9 | à faire |
-| 21 | `backup` | L15 | Sauvegarde chiffrée du core et du coffre, restauration rejouée en CI, contrôle de la chaîne d'audit après restauration. | 0043 | 7b, 12 | à faire |
+| 20 | `vault-package` | L12 | Paquet du coffre, ajout hors ligne à un nœud en service, joué et chronométré en CI ; guide d'installation et d'exploitation. | 0038 | 9 | en revue ; ajout sans coupure prouvé pour SSH, par une seconde passerelle |
+| 21 | `backup` | L15 | Sauvegarde chiffrée du core et du coffre, restauration rejouée en CI, contrôle de la chaîne d'audit après restauration. | 0043 | 7b, 12 | en revue ; clés, enregistrements et configurations restent à sauvegarder à part |
 | 22 | `signed-updates` | L15 | Dépôt du bundle signé, contrôle du manifeste avant toute mise à jour, refus d'un manifeste altéré ; mise à jour d'une paire de nœuds. La clé réelle attend sa cérémonie. | 0017 (amendement) | 12 | à faire |
 | 23 | `audit-pseudonyms` | RGPD | Ligne R9 du [plan M3](plan-m3.md) : identifiant stable seul dans la chaîne, noms résolus à l'affichage. | 0036 | 4 | à faire |
 | 24 | `m4-pentest` | L16 | Grille écrite d'avance : coffre, passerelle compromise, bascule, SCIM, webhook ; corrections ; rapport. | — | 9 à 17 | à faire |
