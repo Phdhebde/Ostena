@@ -106,6 +106,39 @@ impl Database {
             .find(|s| s.node == peer && s.state == "streaming")
     }
 
+    /// Whether the mode in force is not the one declared, on a primary whose
+    /// failover a witness decides: `Some(true)` if it writes alone without
+    /// having declared it, `Some(false)` if its standby is required again.
+    /// A pair never declared waits for `ostena core pair init`.
+    pub fn undeclared(&self) -> Option<bool> {
+        if self.standby {
+            return None;
+        }
+        let alone = self.required.is_empty();
+        self.solo.filter(|solo| *solo != alone).map(|_| alone)
+    }
+
+    /// Whether PostgreSQL was promoted here since a core was last active on
+    /// this database.
+    pub fn is_promoted_since(&self) -> bool {
+        self.activation
+            .as_ref()
+            .is_none_or(|a| crate::node::timeline_of(a.term) < i64::from(self.timeline))
+    }
+
+    /// [`Self::is_covered`] when a witness decides: it names the only
+    /// standby as it likes.
+    pub fn is_covered_with_witness(&self) -> bool {
+        if self.standby {
+            self.receiver.as_deref() == Some("streaming")
+        } else {
+            !self.required.is_empty()
+                && self.standbys.iter().any(|s| {
+                    s.state == "streaming" && matches!(s.sync_state.as_str(), "sync" | "quorum")
+                })
+        }
+    }
+
     /// Whether what this node acknowledges, or receives, is on both disks.
     pub fn is_covered(&self, peer: &str) -> bool {
         if self.standby {
@@ -626,6 +659,107 @@ pub async fn solo(pool: &PgPool, peer: &str, reason: &str) -> Result<(), CoreErr
 async fn alone(pool: &PgPool, peer: &str, reason: &str) -> Result<(), CoreError> {
     set_required(pool, "").await?;
     record(pool, EventKind::CorePairSolo, peer, Some(reason), true).await
+}
+
+/// Records what a witness decided on this primary, and declares it: alone,
+/// with `reason`, or its standby `peer` required again. The setting itself
+/// is already changed; a core serves alone only once this is declared.
+///
+/// # Errors
+///
+/// [`CoreError::Invalid`] if [`Database::undeclared`] says otherwise by now;
+/// [`CoreError::AuditWrite`] if it is not recorded.
+pub async fn declare_decided(
+    pool: &PgPool,
+    peer: &str,
+    alone: bool,
+    reason: &str,
+) -> Result<(), CoreError> {
+    if database(pool).await?.undeclared() != Some(alone) {
+        return Err(invalid("l'état a changé entre-temps"));
+    }
+    if alone {
+        record(pool, EventKind::CorePairSolo, peer, Some(reason), true).await
+    } else {
+        record(pool, EventKind::CorePairRestored, peer, None, false).await
+    }
+}
+
+/// A login role of a program that administers PostgreSQL beside this
+/// product, never a superuser: created, or corrected. Returns whether it
+/// changed.
+///
+/// # Errors
+///
+/// [`CoreError`].
+pub async fn restrict_role(
+    pool: &PgPool,
+    role: &str,
+    replication: bool,
+) -> Result<bool, CoreError> {
+    if role.is_empty() || !role.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+        return Err(invalid("nom de rôle inattendu"));
+    }
+    let superuser: Option<bool> =
+        sqlx::query_scalar("SELECT rolsuper FROM pg_roles WHERE rolname = $1")
+            .bind(role)
+            .fetch_optional(pool)
+            .await?;
+    let statement = match superuser {
+        Some(false) => return Ok(false),
+        Some(true) => format!("ALTER ROLE {role} NOSUPERUSER"),
+        None => format!(
+            "CREATE ROLE {role} LOGIN NOINHERIT {}",
+            if replication {
+                "REPLICATION"
+            } else {
+                "CONNECTION LIMIT 2"
+            }
+        ),
+    };
+    sqlx::raw_sql(AssertSqlSafe(statement))
+        .execute(pool)
+        .await?;
+    Ok(true)
+}
+
+/// Lets `role`, which already copies the whole database, copy only what
+/// differs (`pg_rewind`), in the database of `pool`. Without the role
+/// `pg_read_server_files`, these functions read nothing outside of the data
+/// and log directories.
+///
+/// # Errors
+///
+/// [`CoreError`].
+pub async fn allow_rewind(pool: &PgPool, role: &str) -> Result<(), CoreError> {
+    if role.is_empty() || !role.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+        return Err(invalid("nom de rôle inattendu"));
+    }
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "GRANT EXECUTE ON FUNCTION pg_catalog.pg_ls_dir(text, boolean, boolean), \
+         pg_catalog.pg_stat_file(text, boolean), pg_catalog.pg_read_binary_file(text), \
+         pg_catalog.pg_read_binary_file(text, bigint, bigint, boolean) TO {role}"
+    )))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Drops the slot of the manual mode, if nothing uses it: it would keep the
+/// WAL for ever.
+///
+/// # Errors
+///
+/// [`CoreError::Database`].
+pub async fn drop_slot(pool: &PgPool) -> Result<(), CoreError> {
+    sqlx::query(
+        "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots \
+         WHERE slot_name = $1 AND NOT active",
+    )
+    .bind(REPLICATION_SLOT)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Least time between the two looks at the other node before a promotion:
