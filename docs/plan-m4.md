@@ -54,43 +54,43 @@ Celles de M3, avec ce que M3 a appris :
 
 | PR | Nom | Lot | Contenu | ADR | Dépend de | État |
 |----|-----|-----|---------|-----|-----------|------|
-| 1 | `vault-adr` | L12 | Modèle de menace du coffre ; appairage ; libération d'un secret liée au grant ; enveloppe pour les agents d'une zone isolée, relayée par le core sans qu'il puisse la lire ; descellement (Shamir 3 sur 5, TPM 2.0 en option) ; qui joint les cibles pour la rotation. L'appairage respecte la règle « le coffre n'appelle jamais le bastion » : c'est le core qui se connecte. | 0038 | — | en revue |
-| 2 | `hybrid-crypto` | L12 | Dans `ostena-crypto` : enveloppe hybride P-256 + ML-KEM-768 vers AES-256-GCM, double signature ECDSA P-256 + ML-DSA-65, identifiant de suite sur chaque objet ; vecteurs de test, cibles de fuzz, mesure d'empreinte. | 0009 (amendement) | — | en revue ; empreinte à mesurer quand le coffre liera le code (PR 7) |
-| 3 | `multi-approval` | L11 | Règle demandant une ou deux approbations par des personnes différentes, jamais le demandeur ; numéro de ticket exigible, au format vérifié ; demandes portant aussi sur les fonctions des bureaux RDP et VNC ; écrans du portail. | 0039 | — | en revue |
-| 4 | `policy-history` | L11 | Historique des droits et commande « qui avait le droit à cet instant ? », comparée en test à une reconstitution depuis l'audit. | 0040 | — | en revue |
-| 5 | `ha-adr` | L15 | Essai des deux bascules de PostgreSQL, isolement de l'ancien primaire, adresse des nœuds, clés partagées par les deux cores ; ADR. | 0041 | — | en revue |
-| 6 | `rds-redirection` | L13 | Décodage de la PDU de redirection et de l'information de répartition ; nouvelle connexion vers l'hôte désigné, refusé s'il sort du périmètre ou n'est pas un membre déclaré de la ferme. | 0042 | — | en revue (driver seul) |
-| 6b | `rds-farm-inventory` | L13 | Ferme et membres dans l'inventaire du core, message du tunnel, commandes ; hôte final dans l'audit (ADR-0042, section 7). | 0042 | 3, 6 | en revue |
+| 1 | `vault-adr` | L12 | Modèle de menace du coffre ; appairage ; libération d'un secret liée au grant ; enveloppe pour les agents d'une zone isolée, relayée par le core sans qu'il puisse la lire ; descellement (Shamir 3 sur 5, TPM 2.0 en option) ; qui joint les cibles pour la rotation. L'appairage respecte la règle « le coffre n'appelle jamais le bastion » : c'est le core qui se connecte. | 0038 | — | fusionné |
+| 2 | `hybrid-crypto` | L12 | Dans `ostena-crypto` : enveloppe hybride P-256 + ML-KEM-768 vers AES-256-GCM, double signature ECDSA P-256 + ML-DSA-65, identifiant de suite sur chaque objet ; vecteurs de test, cibles de fuzz, mesure d'empreinte. | 0009 (amendement) | — | fusionné ; empreinte à mesurer quand le coffre liera le code (PR 7) |
+| 3 | `multi-approval` | L11 | Règle demandant une ou deux approbations par des personnes différentes, jamais le demandeur ; numéro de ticket exigible, au format vérifié ; demandes portant aussi sur les fonctions des bureaux RDP et VNC ; écrans du portail. | 0039 | — | fusionné |
+| 4 | `policy-history` | L11 | Historique des droits et commande « qui avait le droit à cet instant ? », comparée en test à une reconstitution depuis l'audit. | 0040 | — | fusionné |
+| 5 | `ha-adr` | L15 | Essai des deux bascules de PostgreSQL, isolement de l'ancien primaire, adresse des nœuds, clés partagées par les deux cores ; ADR. | 0041 | — | fusionné |
+| 6 | `rds-redirection` | L13 | Décodage de la PDU de redirection et de l'information de répartition ; nouvelle connexion vers l'hôte désigné, refusé s'il sort du périmètre ou n'est pas un membre déclaré de la ferme. | 0042 | — | fusionné (driver seul) |
+| 6b | `rds-farm-inventory` | L13 | Ferme et membres dans l'inventaire du core, message du tunnel, commandes ; hôte final dans l'audit (ADR-0042, section 7). | 0042 | 3, 6 | fusionné |
 
 ### Vague 2 : coffre, accès dans le temps, deux nœuds
 
 | PR | Nom | Lot | Contenu | ADR | Dépend de | État |
 |----|-----|-----|---------|-----|-----------|------|
-| 7a | `vault-core` | L12 | Crate `ostena-vault` et rôle du binaire : base PostgreSQL propre, initialisation et descellement, clés maîtresses et leur rotation, fiches de secrets chiffrées avant écriture, commandes `ostena vault`. Production refusée jusqu'à la PR 7b. Descellement par TPM pas encore là. | 0038 | 1, 2 | en revue |
-| 7b | `vault-journal` | L12 | Journal scellé propre au coffre (chaîne, clé de signature sous la clé maîtresse, actes accordants et protecteurs), exporté par `ostena vault audit export` et vérifié hors ligne par `ostena audit verify` ; refus du mode production levé. | 0038 | 7a | en revue |
-| 8 | `vault-pairing` | L12 | Appairage par jeton à usage unique et empreinte, certificats du coffre et des agents, révocation. | 0038 | 7b | en revue |
-| 9a | `vault-release` | L12 | Libération pour une session RDP ou VNC sur présentation du grant, directe ou relayée par le core ; les quatre refus du critère 1 ; `ostena audit reconcile` rapproche les deux journaux. RDP à essayer sur une vraie cible (PR 24, 25). | 0038 | 8 | en revue |
+| 7a | `vault-core` | L12 | Crate `ostena-vault` et rôle du binaire : base PostgreSQL propre, initialisation et descellement, clés maîtresses et leur rotation, fiches de secrets chiffrées avant écriture, commandes `ostena vault`. Production refusée jusqu'à la PR 7b. Descellement par TPM pas encore là. | 0038 | 1, 2 | fusionné |
+| 7b | `vault-journal` | L12 | Journal scellé propre au coffre (chaîne, clé de signature sous la clé maîtresse, actes accordants et protecteurs), exporté par `ostena vault audit export` et vérifié hors ligne par `ostena audit verify` ; refus du mode production levé. | 0038 | 7a | fusionné |
+| 8 | `vault-pairing` | L12 | Appairage par jeton à usage unique et empreinte, certificats du coffre et des agents, révocation. | 0038 | 7b | fusionné |
+| 9a | `vault-release` | L12 | Libération pour une session RDP ou VNC sur présentation du grant, directe ou relayée par le core ; les quatre refus du critère 1 ; `ostena audit reconcile` rapproche les deux journaux. RDP à essayer sur une vraie cible (PR 24, 25). | 0038 | 8 | fusionné |
 | 9b | `vault-release-web` | L12 | La même libération pour les applications web. | 0038 | 9a | en revue |
-| 10 | `vault-ssh-certificates` | L12 | Certificats SSH de 5 minutes émis par le coffre pour la session, à la place de la clé permanente de l'agent. | 0038 | 8 | en revue, reste le remplacement de l'autorité |
+| 10 | `vault-ssh-certificates` | L12 | Certificats SSH de 5 minutes émis par le coffre pour la session, à la place de la clé permanente de l'agent. | 0038 | 8 | fusionné, reste le remplacement de l'autorité |
 | 11 | `vault-rotation` | L12 | Rotation planifiée et après session : comptes Active Directory (LDAPS), comptes Linux (SSH) ; reprise après une rotation interrompue, sans jamais perdre le dernier mot de passe valide. | 0038 | 9 | en revue ; pas essayé sur un vrai Active Directory |
-| 12a | `pair-relay` | L15 | Relais de réplication entre les deux nœuds, section `[pair]`, certificats de paire, commandes `ostena core pair init`, `status` et `solo`, transfert des clés. Aucune bascule encore. | 0041 | 5 | en revue |
-| 12b | `core-two-nodes` | L15 | Core actif ou passif, barrière d'activation, mandat, arrêt à la perte du rôle. Commandes `ostena core pair promote` et `rejoin`. Fini et essayé sans témoin. | 0041 | 12a | en revue |
-| 12c | `agent-addresses` | L15 | Listes d'adresses de l'agent et d'`ostena login`, mandat gardé par l'agent, versions des messages du tunnel. | 0041 | 12b | en revue |
+| 12a | `pair-relay` | L15 | Relais de réplication entre les deux nœuds, section `[pair]`, certificats de paire, commandes `ostena core pair init`, `status` et `solo`, transfert des clés. Aucune bascule encore. | 0041 | 5 | fusionné |
+| 12b | `core-two-nodes` | L15 | Core actif ou passif, barrière d'activation, mandat, arrêt à la perte du rôle. Commandes `ostena core pair promote` et `rejoin`. Fini et essayé sans témoin. | 0041 | 12a | fusionné |
+| 12c | `agent-addresses` | L15 | Listes d'adresses de l'agent et d'`ostena login`, mandat gardé par l'agent, versions des messages du tunnel. | 0041 | 12b | fusionné |
 | 12d | `pair-witness` | L15 | Bascule automatique par un témoin, isolée dans un seul module et remplaçable ; laboratoire à trois nœuds, partitions réseau en CI. | 0041 | 12b | en revue ; coupure du seul lien entre nœuds : écritures en pause |
 | 13a | `recording-copies` | L15 | Enregistrements copiés sur les deux nœuds avant l'accusé ; rattrapage et purge des deux côtés. | 0041 | 12b | en revue ; core passif arrêté : sessions coupées après leur grâce, sauf `solo` |
 | 13b | `recording-handover` | L15 | Enregistrement repris par l'autre core en un nouveau segment, chaque segment scellé, rejeu et `ostena audit verify` sur l'ensemble. | 0016 (amendement) | 13a | à faire ; état de reprise asciicast prêt |
 | 13c | `desktop-grace` | L15 | Grâce et contre-pression pour RDP et VNC natifs, qui n'en ont aucune aujourd'hui. | 0041 | 13b | à faire |
 | 14a à 14c | `web-session-handover` | L15 | Session du portail gardée par l'agent pendant la bascule et retrouvée par le navigateur : terminal, puis bureaux, puis applications web. | 0041 | 12c, 13c | à faire |
-| 15 | `break-glass` | L11 | Accès d'urgence auto-approuvé avec motif, alerte immédiate au SIEM et revue obligatoire ensuite ; vérification du ticket par un webhook sortant, sous contrôle de périmètre. | 0039 | 3 | en revue |
-| 16 | `scim` | L11 | SCIM 2.0 entrant : arrivée, changement et départ ; un départ coupe les sessions en moins d'une minute. | 0040 | — | en revue |
-| 17 | `recertification` | L11 | Campagnes périodiques, droit non confirmé expiré, droits dormants signalés puis suspendus ; écrans du portail. | 0040 | 4 | en revue |
+| 15 | `break-glass` | L11 | Accès d'urgence auto-approuvé avec motif, alerte immédiate au SIEM et revue obligatoire ensuite ; vérification du ticket par un webhook sortant, sous contrôle de périmètre. | 0039 | 3 | fusionné |
+| 16 | `scim` | L11 | SCIM 2.0 entrant : arrivée, changement et départ ; un départ coupe les sessions en moins d'une minute. | 0040 | — | fusionné |
+| 17 | `recertification` | L11 | Campagnes périodiques, droit non confirmé expiré, droits dormants signalés puis suspendus ; écrans du portail. | 0040 | 4 | fusionné |
 | 18 | `rds-licences` | L13 | Licence d'accès conservée et présentée à la connexion suivante, par ferme ; ferme du laboratoire (Broker, deux hôtes, serveur de licences). | 0042 | 6b | en revue ; ferme du laboratoire à faire, aucun essai avec un vrai serveur de licences |
 
 ### Vague 3 : exploitation, sécurité, démonstration
 
 | PR | Nom | Lot | Contenu | ADR | Dépend de | État |
 |----|-----|-----|---------|-----|-----------|------|
-| 19 | `vault-checkout` | L12 | Affichage d'un mot de passe sous approbation, suivi d'une rotation ; écrans du coffre dans le portail. | 0038 | 3, 11 | à faire |
+| 19 | `vault-checkout` | L12 | Affichage d'un mot de passe sous approbation, suivi d'une rotation ; écrans du coffre dans le portail. | 0038 | 3, 11 | en revue ; commande sur le poste reportée |
 | 20 | `vault-package` | L12 | Paquet du coffre, ajout hors ligne à un nœud en service, joué et chronométré en CI ; guide d'installation et d'exploitation. | 0038 | 9 | en revue ; ajout sans coupure prouvé pour SSH, par une seconde passerelle |
 | 21 | `backup` | L15 | Sauvegarde chiffrée du core et du coffre, restauration rejouée en CI, contrôle de la chaîne d'audit après restauration. | 0043 | 7b, 12 | en revue ; clés, enregistrements et configurations restent à sauvegarder à part |
 | 22 | `signed-updates` | L15 | Dépôt du bundle signé, contrôle du manifeste avant toute mise à jour, refus d'un manifeste altéré ; mise à jour d'une paire de nœuds. La clé réelle attend sa cérémonie. | 0017 (amendement) | 12 | à faire |
