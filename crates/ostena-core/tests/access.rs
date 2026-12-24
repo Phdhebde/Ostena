@@ -1405,6 +1405,14 @@ fn hhmm(minute: i64) -> String {
     format!("{:02}:{:02}", m / 60, m % 60)
 }
 
+/// As [`hhmm`], for the end of a slot: midnight is written `24:00`.
+fn slot_end(minute: i64) -> String {
+    match hhmm(minute).as_str() {
+        "00:00" => "24:00".into(),
+        other => other.into(),
+    }
+}
+
 /// Access windows (ADR-0031): a rule under a window open now allows, its
 /// session ends with the window; under a closed window it is refused with
 /// POL-E007, audited; the zone of the target moves the window.
@@ -1423,9 +1431,15 @@ fn access_windows_bound_and_refuse() {
         let minute = i64::try_from(now() % 86_400 / 60).unwrap();
         // Open from a minute ago for ten minutes, every day, in UTC (a
         // range across midnight reads the same).
-        let open = parse_slot(&format!("*/{}-{}", hhmm(minute - 1), hhmm(minute + 10))).unwrap();
+        let open =
+            parse_slot(&format!("*/{}-{}", hhmm(minute - 1), slot_end(minute + 10))).unwrap();
         // Opens in an hour.
-        let later = parse_slot(&format!("*/{}-{}", hhmm(minute + 60), hhmm(minute + 120))).unwrap();
+        let later = parse_slot(&format!(
+            "*/{}-{}",
+            hhmm(minute + 60),
+            slot_end(minute + 120)
+        ))
+        .unwrap();
         for (name, slot, target_zone) in [("now", open, true), ("later", later, false)] {
             inventory::create_schedule(
                 &f.pool,

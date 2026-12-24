@@ -2220,6 +2220,14 @@ fn hhmm(minute: u64) -> String {
     format!("{:02}:{:02}", m / 60, m % 60)
 }
 
+/// As [`hhmm`], for the end of a slot: midnight is written `24:00`.
+fn slot_end(minute: u64) -> String {
+    match hhmm(minute).as_str() {
+        "00:00" => "24:00".into(),
+        other => other.into(),
+    }
+}
+
 /// Cut of a session in progress (ADR-0031, section 6), end to end: the real
 /// core on PostgreSQL, an agent link, its gateway and its session manager in
 /// the same process. A session under a window ends at the end of the
@@ -2308,7 +2316,12 @@ fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
         // backup: a rule under a window open from a minute ago for the next
         // two to three minutes, in UTC.
         let minute = now() % 86_400 / 60;
-        let slot = parse_slot(&format!("*/{}-{}", hhmm(minute + 1_439), hhmm(minute + 3))).unwrap();
+        let slot = parse_slot(&format!(
+            "*/{}-{}",
+            hhmm(minute + 1_439),
+            slot_end(minute + 3)
+        ))
+        .unwrap();
         inventory::create_schedule(
             &pool,
             &NewSchedule {

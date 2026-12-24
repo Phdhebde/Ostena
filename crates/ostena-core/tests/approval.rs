@@ -46,6 +46,14 @@ fn hhmm(minute: i64) -> String {
     format!("{:02}:{:02}", m / 60, m % 60)
 }
 
+/// As [`hhmm`], for the end of a slot: midnight is written `24:00`.
+fn slot_end(minute: i64) -> String {
+    match hhmm(minute).as_str() {
+        "00:00" => "24:00".into(),
+        other => other.into(),
+    }
+}
+
 struct Fixture {
     _db: TestDb,
     pool: PgPool,
@@ -86,7 +94,12 @@ async fn fixture(test: &str, ttl_secs: u64) -> Option<Fixture> {
             .unwrap();
     }
     let minute = i64::try_from(now() % 86_400 / 60).unwrap();
-    let later = parse_slot(&format!("*/{}-{}", hhmm(minute + 60), hhmm(minute + 120))).unwrap();
+    let later = parse_slot(&format!(
+        "*/{}-{}",
+        hhmm(minute + 60),
+        slot_end(minute + 120)
+    ))
+    .unwrap();
     inventory::create_schedule(
         &pool,
         &NewSchedule {
