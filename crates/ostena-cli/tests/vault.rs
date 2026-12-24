@@ -340,6 +340,26 @@ fn the_auditor_reads(site: &Site) -> String {
     assert_eq!(mode & 0o777, 0o600);
     // Never overwritten; nothing left of an export that fails.
     let path = out.to_str().unwrap();
+    // The names apart (ADR-0036), and the account of a sheet in them only.
+    let (export, names) = (site.dir.join("named.bin"), site.dir.join("named.names"));
+    let (n, d) = (export.to_str().unwrap(), names.to_str().unwrap());
+    let said = site.ok(&["audit", "export", "--out", n, "--names", d], "");
+    assert!(said.contains("à détruire en premier"), "{said}");
+    let mode = std::fs::metadata(&names).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let read = |more: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_ostena"))
+            .args(["audit", "read", n])
+            .args(more)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert!(!read(&[]).contains("uid:"), "{}", read(&[]));
+    assert!(read(&["--names", d]).contains("admin:\"uid:"));
+    let taken = ["audit", "export", "--out", "/nonexistent/x", "--names", d];
+    assert!(site.refused(&taken, "").contains("existe déjà"));
     let again = site.refused(&["audit", "export", "--out", path], "");
     assert!(again.contains("existe déjà"), "{again}");
     let none = site.dir.join("none.bin");

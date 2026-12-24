@@ -8,6 +8,7 @@
 mod agent;
 mod agent_vault;
 mod audit;
+mod audit_read;
 mod audit_reconcile;
 mod audit_siem;
 mod backup;
@@ -1320,6 +1321,11 @@ enum CoreAuditCommand {
         /// closing head of the previous epoch.
         #[arg(long)]
         epoch: Option<u64>,
+        /// Also write the names of the people that the export refers to
+        /// (ADR-0036) in this second file (mode 0600, never overwritten), to
+        /// keep apart and destroy first; the export itself holds none.
+        #[arg(long)]
+        names: Option<PathBuf>,
     },
     /// The epochs of the chain (ADR-0034): list, retirement of a closed
     /// epoch by the owner of the database.
@@ -1425,6 +1431,21 @@ enum AuditCommand {
         #[arg(long, default_value_t = 60)]
         head_gap_tolerance_secs: u64,
     },
+    /// Read an export: one line per record, with the names of the people
+    /// when their directory is given. Offline, without any key: it proves
+    /// nothing about the export, `verify` does. Exit code 0, or 3 for a file
+    /// that cannot be read.
+    Read {
+        /// Export file.
+        export: PathBuf,
+        /// Directory of the names, written with the export (`--names`);
+        /// without it, a person is a reference (`ref:…`).
+        #[arg(long)]
+        names: Option<PathBuf>,
+        /// One OCSF event per line, as sent to a SIEM.
+        #[arg(long)]
+        json: bool,
+    },
     /// Prove that what a SIEM collector received (`[[audit.outputs]]`) is
     /// complete and intact, against an export of the chain: every head
     /// received valid and held by the export, every record up to the last
@@ -1450,6 +1471,11 @@ enum AuditCommand {
         /// receives pseudonyms: they are computed again to compare.
         #[arg(long)]
         pseudonym_key: Option<PathBuf>,
+        /// Directory of the names of the export (`--names` of `ostena core
+        /// audit export`), when the collector receives names or pseudonyms:
+        /// without it, they are counted but not compared.
+        #[arg(long)]
+        names: Option<PathBuf>,
         /// Print the report as JSON.
         #[arg(long)]
         json: bool,
@@ -1477,6 +1503,13 @@ enum AuditCommand {
         /// Public key file of the vault (`ostena vault audit public-key`).
         #[arg(long = "vault-key", required = true)]
         vault_keys: Vec<PathBuf>,
+        /// Directory of the names of the export of the core (`--names` of
+        /// the export): with both, the accounts are compared too.
+        #[arg(long)]
+        core_names: Option<PathBuf>,
+        /// Directory of the names of the export of the vault.
+        #[arg(long)]
+        vault_names: Option<PathBuf>,
         /// Print the result as JSON.
         #[arg(long)]
         json: bool,
@@ -2348,12 +2381,18 @@ fn run_audit(command: AuditCommand) -> ExitCode {
             clock_tolerance_ms,
             head_gap_tolerance_secs,
         }),
+        AuditCommand::Read {
+            export,
+            names,
+            json,
+        } => audit_read::run(&export, names.as_deref(), json),
         AuditCommand::VerifySiem {
             received,
             format,
             export,
             keys,
             pseudonym_key,
+            names,
             json,
             clock_tolerance_ms,
             head_gap_tolerance_secs,
@@ -2363,6 +2402,7 @@ fn run_audit(command: AuditCommand) -> ExitCode {
             export: &export,
             keys: &keys,
             pseudonym_key: pseudonym_key.as_deref(),
+            names: names.as_deref(),
             json,
             clock_tolerance_ms,
             head_gap_tolerance_secs,
@@ -2372,12 +2412,16 @@ fn run_audit(command: AuditCommand) -> ExitCode {
             vault,
             core_keys,
             vault_keys,
+            core_names,
+            vault_names,
             json,
         } => audit_reconcile::run(&audit_reconcile::Args {
             core: &core,
             vault: &vault,
             core_keys: &core_keys,
             vault_keys: &vault_keys,
+            core_names: core_names.as_deref(),
+            vault_names: vault_names.as_deref(),
             json,
         }),
         AuditCommand::Hmac { name, stdin, dir } => {
@@ -2438,7 +2482,8 @@ fn run_core(command: CoreCommand) -> ExitCode {
                 out,
                 from_head,
                 epoch,
-            } => core::audit_export(&config, &out, from_head, epoch),
+                names,
+            } => core::audit_export(&config, &out, from_head, epoch, names.as_deref()),
             CoreAuditCommand::Epoch {
                 command: CoreEpochCommand::List { config },
             } => core_epochs::list(&config),

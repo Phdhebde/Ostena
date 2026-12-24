@@ -13,6 +13,7 @@ use std::process::ExitCode;
 
 use ostena_audit::export::ExportReader;
 use ostena_audit::head::TEXT_PREFIX;
+use ostena_audit::names::Directory;
 use ostena_audit::{
     Finding, Head, Options, Report, Severity, TrustedKeys, epoch, transcripts, verify_export,
 };
@@ -69,6 +70,13 @@ pub(crate) fn read_keys(paths: &[PathBuf]) -> Result<TrustedKeys, String> {
         keys.insert(key).map_err(|e| e.to_string())?;
     }
     Ok(keys)
+}
+
+/// The directory of the names of an export (ADR-0036).
+pub(crate) fn read_names(path: &Path) -> Result<Directory, String> {
+    let failed = |e: &dyn std::fmt::Display| format!("{} : {e}", path.display());
+    let file = File::open(path).map_err(|e| failed(&e))?;
+    Directory::read(BufReader::new(file)).map_err(|e| failed(&e))
 }
 
 /// The trusted certificates of the time-stamping authorities, from PEM

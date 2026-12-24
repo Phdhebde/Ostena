@@ -17,7 +17,7 @@ use ostena_audit::{Options, Severity};
 use ostena_common::secret::SecretBytes;
 use ostena_crypto::hmac::HmacKey;
 
-use crate::audit::{USAGE_ERROR, read_keys, summary};
+use crate::audit::{USAGE_ERROR, read_keys, read_names, summary};
 
 /// How the collector stored what it received.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -35,6 +35,7 @@ pub(crate) struct VerifySiemArgs<'a> {
     pub(crate) export: &'a Path,
     pub(crate) keys: &'a [PathBuf],
     pub(crate) pseudonym_key: Option<&'a Path>,
+    pub(crate) names: Option<&'a Path>,
     pub(crate) json: bool,
     pub(crate) clock_tolerance_ms: u64,
     pub(crate) head_gap_tolerance_secs: u64,
@@ -72,6 +73,9 @@ fn run(args: &VerifySiemArgs<'_>) -> Result<SiemReport, String> {
         None => None,
     };
     let mut received = Received::new(keys);
+    if let Some(path) = args.names {
+        received = received.with_names(read_names(path)?);
+    }
     let file =
         File::open(args.received).map_err(|e| format!("{} : {e}", args.received.display()))?;
     read_received(file, args.format, &mut received)
@@ -197,6 +201,18 @@ fn text(args: &VerifySiemArgs<'_>, report: &SiemReport) -> String {
     if args.pseudonym_key.is_some() {
         let _ = writeln!(out, "Pseudonymes recalculés avec la clé donnée");
     }
+    if report.names_unproved > 0 {
+        let _ = writeln!(
+            out,
+            "Événements dont les noms reçus n'ont pas pu être comparés : {}{}",
+            report.names_unproved,
+            if args.names.is_none() {
+                " (--names pour les vérifier)"
+            } else {
+                ""
+            }
+        );
+    }
     let _ = writeln!(
         out,
         "Constats sur la copie : {} erreur(s), {} avertissement(s)",
@@ -255,6 +271,7 @@ fn json(args: &VerifySiemArgs<'_>, report: &SiemReport) -> String {
         "pending": report.pending,
         "before_export": report.before_export,
         "pseudonymized": args.pseudonym_key.is_some(),
+        "names_unproved": report.names_unproved,
         "errors": report.errors,
         "warnings": report.warnings,
         "exit_code": report.exit_code(),
