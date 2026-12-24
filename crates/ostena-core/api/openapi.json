@@ -1317,6 +1317,152 @@
         }
       }
     },
+    "/api/v1/supervision/sessions": {
+      "get": {
+        "operationId": "listLiveSessions",
+        "summary": "Les sessions en cours de tous les utilisateurs, pour le rôle supervisor, les plus récentes d'abord.",
+        "description": "500 au plus (`truncated` au-delà : préciser le filtre). Lire la liste n'écrit rien dans la chaîne d'audit (ADR-0045).",
+        "x-ostena-role": "supervisor",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Filtre : 1 à 64 caractères, sans caractère de contrôle, cherché sans casse dans l'identifiant de l'utilisateur, dans « compte@ressource » et dans le nom affiché. Seul paramètre admis, une fois.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Les sessions en cours.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveSessionList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/supervision/sessions/{id}/cut": {
+      "post": {
+        "operationId": "cutSession",
+        "summary": "Coupe une session en cours, sans avertissement.",
+        "description": "L'ordre est écrit avec l'événement d'audit access.session_cut (protecteur), puis envoyé à l'agent, qui coupe aussitôt. Il est répété tant que la fin n'est pas rapportée, et la session ne se reprend pas. Couper une session déjà coupée réussit sans rien écrire. L'utilisateur garde son droit : il peut ouvrir une autre session (ADR-0045).",
+        "x-ostena-role": "supervisor",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La session, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CutRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "L'ordre est écrit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CutAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/LiveSessionUnknown"
+          }
+        }
+      }
+    },
+    "/api/v1/supervision/sessions/{id}/message": {
+      "post": {
+        "operationId": "tellSession",
+        "summary": "Montre un message à l'utilisateur d'une session en cours.",
+        "description": "Le texte est écrit dans access.session_message_sent (accordant) avant d'être envoyé, une seule fois et sans accusé. Les clients natifs RDP et VNC et les applications web ne peuvent rien afficher (SUP-E002).",
+        "x-ostena-role": "supervisor",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La session, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Message envoyé à l'agent."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/LiveSessionUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/MessageNotShown"
+          },
+          "503": {
+            "$ref": "#/components/responses/LiveAgentAbsent"
+          }
+        }
+      }
+    },
     "/api/v1/device/lookup": {
       "post": {
         "operationId": "lookupDevice",
@@ -3448,6 +3594,36 @@
             }
           }
         }
+      },
+      "LiveSessionUnknown": {
+        "description": "Session inconnue ou terminée (`WEB-E005`).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "MessageNotShown": {
+        "description": "Ce type de session ne peut pas afficher de message (`SUP-E002`).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "LiveAgentAbsent": {
+        "description": "Agent de la session non connecté, ou trop ancien pour les messages (`SUP-E001`) ; base indisponible.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       }
     },
     "schemas": {
@@ -3470,7 +3646,8 @@
         "enum": [
           "admin",
           "policy",
-          "audit"
+          "audit",
+          "supervisor"
         ],
         "examples": [
           "admin"
@@ -4713,6 +4890,7 @@
           "expired",
           "idle",
           "revoked",
+          "cut",
           "shutdown",
           "error",
           "other"
@@ -8139,6 +8317,188 @@
               }
             ],
             "dormant_total": 1
+          }
+        ]
+      },
+      "CutRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Motif, pour la chaîne d'audit ; jamais montré à l'utilisateur. 1 à 200 caractères, 256 octets au plus, sur une ligne, sans caractère de contrôle, bidirectionnel ou invisible."
+          }
+        },
+        "examples": [
+          {
+            "reason": "Commande inattendue sur le contrôleur"
+          }
+        ]
+      },
+      "CutAnswer": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "delivered"
+        ],
+        "properties": {
+          "delivered": {
+            "type": "boolean",
+            "description": "L'ordre est parti vers l'agent ; faux si l'agent n'est pas connecté : il partira à sa connexion."
+          }
+        },
+        "examples": [
+          {
+            "delivered": true
+          }
+        ]
+      },
+      "MessageRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Texte montré à l'utilisateur. 1 à 200 caractères, 256 octets au plus, sur une ligne, sans caractère de contrôle, bidirectionnel ou invisible."
+          }
+        },
+        "examples": [
+          {
+            "text": "Merci d'enregistrer : coupure à 18 h."
+          }
+        ]
+      },
+      "LiveSession": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "user",
+          "resource",
+          "account",
+          "protocol",
+          "channel",
+          "opened_at",
+          "ends_at",
+          "messages",
+          "cut"
+        ],
+        "x-ostena-optional": [
+          "display_name",
+          "emergency"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "user": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
+          },
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/SessionChannel"
+          },
+          "opened_at": {
+            "type": "integer",
+            "description": "Ouverture, secondes Unix."
+          },
+          "ends_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Fin au plus tard, secondes Unix, si le core la connaît."
+          },
+          "emergency": {
+            "type": "boolean",
+            "description": "Ouverte sous un accès d'urgence, sans approbateur (ADR-0039). Absent si faux."
+          },
+          "messages": {
+            "type": "boolean",
+            "description": "Cette session peut afficher un message à son utilisateur."
+          },
+          "cut": {
+            "type": "boolean",
+            "description": "Déjà coupée par un superviseur, fin non encore rapportée par l'agent."
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "user": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "channel": "cli",
+            "opened_at": 1800000000,
+            "ends_at": 1800028800,
+            "messages": true,
+            "cut": false
+          }
+        ]
+      },
+      "LiveSessionList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sessions",
+          "truncated"
+        ],
+        "properties": {
+          "sessions": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/LiveSession"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Il y en a d'autres : préciser le filtre."
+          }
+        },
+        "examples": [
+          {
+            "sessions": [
+              {
+                "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "user": "alice",
+                "resource": "srv-lab01",
+                "account": "root",
+                "protocol": "ssh",
+                "channel": "cli",
+                "opened_at": 1800000000,
+                "ends_at": 1800028800,
+                "messages": true,
+                "cut": false
+              }
+            ],
+            "truncated": false
           }
         ]
       }

@@ -32,12 +32,13 @@ use ostena_crypto::tls::TrustAnchor;
 use ostena_grant::Rights;
 use ostena_rfb::browser::{Bridge, ClipboardPolicy};
 use ostena_rfb::{Limits, RfbError, VncDriver, VncPolicy};
-use ostena_session::{Claim, EndReason, SessionManager};
+use ostena_session::{Claim, EndReason, MAX_MESSAGES, SessionManager};
 use ostena_tunnel::Channel;
 use ostena_tunnel::browser::Ended;
 use ostena_tunnel::control::VncTargetParams;
 use ostena_tunnel::gateway::{Gateway, Session};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::sync::mpsc;
 
 use crate::agent_vault::AgentVault;
 use crate::native_vnc::{NoTarget, Secrets, end_reason, secrets, session_target};
@@ -184,6 +185,10 @@ fn ended(reason: impl Into<String>, bytes: u64) -> Ended {
     }
 }
 
+/// How long the browser may take to read why its session ends, before the
+/// target is closed.
+const CLOSE_GRACE: Duration = Duration::from_millis(300);
+
 impl WebVnc {
     /// How long a desktop waits for its browser.
     pub(crate) fn grace(&self) -> Duration {
@@ -326,8 +331,12 @@ impl WebVnc {
             height = vnc.init().height,
         );
         let activity = managed.activity();
+        // The messages of a supervisor, then why the session ends.
+        let (words, heard) = mpsc::channel(MAX_MESSAGES + 1);
+        let running = bridge.with_words(heard).run(&vnc, move || activity.touch());
+        tokio::pin!(running);
         let (reason, end, bytes) = tokio::select! {
-            end = bridge.run(&vnc, move || activity.touch()) => {
+            end = &mut running => {
                 tracing::info!(
                     event = "vnc.web_bridge_ended",
                     session = %session_id,
@@ -341,7 +350,11 @@ impl WebVnc {
                     Err(e) => (e.to_string(), EndReason::Error, end.bytes_to_browser),
                 }
             }
-            reason = managed.ended() => (format!("coupée ({})", reason.as_str()), reason, 0),
+            reason = managed.follow(&words) => {
+                let end = tokio::time::timeout(CLOSE_GRACE, &mut running).await;
+                let bytes = end.map_or(0, |e| e.bytes_to_browser);
+                (format!("coupée ({})", reason.as_str()), reason, bytes)
+            }
             e = recording.lost() => {
                 tracing::warn!(event = "vnc.web_bridge_ended", code = LOST, session = %session_id, "{e} : session coupée");
                 (e, EndReason::Error, 0)

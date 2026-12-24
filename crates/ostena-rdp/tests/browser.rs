@@ -26,7 +26,7 @@ use ostena_common::config::DisconnectedSessions;
 use ostena_common::secret::SecretString;
 use ostena_crypto::hmac::HmacKey;
 use ostena_frame::header::{Direction, Flags};
-use ostena_frame::payload::{KeyInput, KeyKind, Opaque, PointerInput};
+use ostena_frame::payload::{KeyInput, KeyKind, Opaque, PointerInput, close_reason};
 use ostena_frame::{
     CURRENT_VERSION, Decoded, DecoderCapabilities, GraphicsAck, GraphicsKind, Outgoing, Payload,
     Receiver, SUPPORTED_VERSIONS, Sender, decode_stream,
@@ -44,7 +44,7 @@ use ostena_rdp::keyboard::KeyboardLayout;
 use ostena_rdp::profile::to_hex;
 use ostena_rdp::session::{BrowserLink, ClipboardLink};
 use ostena_rdp::target_sessions::TargetNames;
-use ostena_session::{Driver, DriverConnection};
+use ostena_session::{Driver, DriverConnection, EndReason, Word};
 use support::{
     GRAPHICS_FRAMES, Options, PASSWORD, Script, Seen, TARGET_TEXT, Target, USER, loopback,
 };
@@ -130,6 +130,10 @@ impl Browser {
                         ),
                         Payload::Close { reason } => (Payload::Close { reason }, Vec::new()),
                         Payload::Pong { token } => (Payload::Pong { token }, Vec::new()),
+                        Payload::Notice(text) => (
+                            Payload::ClipboardText(Opaque::new(&[])),
+                            text.as_str().as_bytes().to_vec(),
+                        ),
                         Payload::ClipboardText(text) => (
                             Payload::ClipboardText(Opaque::new(&[])),
                             text.as_bytes().to_vec(),
@@ -728,4 +732,45 @@ async fn the_bridge_tells_what_ended_it() {
         .unwrap();
     ended.result.unwrap();
     assert_eq!(ended.cause, BridgeCause::SessionEnded);
+}
+
+/// ADR-0045: the message of a supervisor to a browser that knows the frame
+/// (nothing to an older one), then the end with its reason.
+#[tokio::test]
+async fn the_words_of_a_supervisor_reach_the_browser() {
+    for (versions, shown) in [(0b0111, false), (0b1111, true)] {
+        let (bridge, _, mut browser) = negotiated_bridge(versions).await;
+        assert!(matches!(
+            browser.next().await,
+            Some((Payload::HelloAck { .. }, _, _))
+        ));
+        let (words, heard) = mpsc::channel(4);
+        let (inputs, _inputs) = mpsc::channel(4);
+        let (_relay, relayed) = mpsc::channel(4);
+        let (acks, _acks) = mpsc::channel(4);
+        let link = BridgeLink {
+            inputs,
+            relayed,
+            acks,
+            clipboard: None,
+        };
+        let bridged = tokio::spawn(bridge.with_words(heard).run(link, 1280, 720));
+        let text = "Coupure à 18 h.";
+        words.send(Word::Message(text.into())).await.unwrap();
+        words.send(Word::End(EndReason::Cut)).await.unwrap();
+        if shown {
+            let (_, _, data) = browser.next().await.unwrap();
+            assert_eq!(data, text.as_bytes());
+        }
+        let (Payload::Close { reason }, _, _) = browser.next().await.unwrap() else {
+            panic!("Close expected");
+        };
+        assert_eq!(reason, close_reason::CUT);
+        let ended = tokio::time::timeout(Duration::from_secs(10), bridged)
+            .await
+            .unwrap()
+            .unwrap();
+        ended.result.unwrap();
+        assert_eq!(ended.cause, BridgeCause::SessionEnded);
+    }
 }

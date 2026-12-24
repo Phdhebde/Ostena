@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT s.agent_id::text AS \"agent!\", encode(s.jti, 'hex') AS \"jti!\",\n                  l.user_id::text AS \"user!\", a.id::text AS \"account?\",\n                  g.gateway_group::text AS \"group!\",\n                  g.protocol, g.rights, g.max_file_mib,\n                  coalesce(g.right_id, g.rule_id)::text AS \"rule?\",\n                  s.closed_at IS NOT NULL AS \"closed!\",\n                  s.deadline_at, s.deadline_refused, s.deadline_code\n           FROM access_session s\n           JOIN access_grant g ON g.jti = s.jti\n           JOIN login_session l ON l.id = g.login_session_id\n           LEFT JOIN target_account a ON a.resource_id = g.resource_id AND a.name = g.account\n           WHERE s.id = $1::text::uuid\n           FOR UPDATE OF s",
+  "query": "SELECT s.agent_id::text AS \"agent!\", encode(s.jti, 'hex') AS \"jti!\",\n                  l.user_id::text AS \"user!\", a.id::text AS \"account?\",\n                  g.gateway_group::text AS \"group!\",\n                  g.protocol, g.rights, g.max_file_mib,\n                  coalesce(g.right_id, g.rule_id)::text AS \"rule?\",\n                  s.closed_at IS NOT NULL AS \"closed!\",\n                  s.deadline_at, s.deadline_refused, s.deadline_code,\n                  s.cut_at IS NOT NULL AS \"cut!\"\n           FROM access_session s\n           JOIN access_grant g ON g.jti = s.jti\n           JOIN login_session l ON l.id = g.login_session_id\n           LEFT JOIN target_account a ON a.resource_id = g.resource_id AND a.name = g.account\n           WHERE s.id = $1::text::uuid\n           FOR UPDATE OF s",
   "describe": {
     "columns": [
       {
@@ -110,6 +110,12 @@
             "name": "deadline_code"
           }
         }
+      },
+      {
+        "ordinal": 13,
+        "name": "cut!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -130,8 +136,9 @@
       null,
       true,
       false,
-      true
+      true,
+      null
     ]
   },
-  "hash": "b50e2cd81f8b88a9f6a7eff81fc76239c914620801eff0111c0ee66cecc7434b"
+  "hash": "b66d6ee879c0045c5b3283b72c98b00f77bba1925f4873bf3bf90cbec863f7ff"
 }

@@ -4,7 +4,8 @@
 //! trace of it. The audit role is therefore incompatible with every role
 //! that can widen an access: the policies, and the administration of the
 //! users and of the inventory (a membership added to a group is an access
-//! granted). The core refuses the cumulation when a role is given, and at
+//! granted). So is the role that watches the live sessions (ADR-0045), which
+//! may be held with the audit role. The core refuses the cumulation when a role is given, and at
 //! start for the roles already given, unless an explicit, justified and
 //! dated option allows it ([`Separation::CumulationAllowed`]).
 
@@ -20,11 +21,14 @@ pub enum AdminRole {
     /// Read the audit chain, the sessions and their transcripts; nothing
     /// else.
     Audit,
+    /// See the sessions in progress, write to their user, cut them
+    /// (ADR-0045); nothing else.
+    Supervisor,
 }
 
 impl AdminRole {
     /// Every role.
-    pub const ALL: [Self; 3] = [Self::Admin, Self::Policy, Self::Audit];
+    pub const ALL: [Self; 4] = [Self::Admin, Self::Policy, Self::Audit, Self::Supervisor];
 
     /// Its name, as stored and typed.
     pub const fn name(self) -> &'static str {
@@ -32,6 +36,7 @@ impl AdminRole {
             Self::Admin => "admin",
             Self::Policy => "policy",
             Self::Audit => "audit",
+            Self::Supervisor => "supervisor",
         }
     }
 
@@ -45,12 +50,14 @@ impl AdminRole {
         matches!(self, Self::Admin | Self::Policy)
     }
 
+    /// Whether the role watches what the others do with their accesses.
+    pub const fn watches(self) -> bool {
+        matches!(self, Self::Audit | Self::Supervisor)
+    }
+
     /// Whether one account may hold both roles under strict separation.
     pub const fn compatible(self, other: Self) -> bool {
-        !matches!(
-            (self, other),
-            (Self::Audit, Self::Admin | Self::Policy) | (Self::Admin | Self::Policy, Self::Audit)
-        )
+        !((self.watches() && other.widens_access()) || (other.watches() && self.widens_access()))
     }
 }
 
@@ -118,18 +125,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn audit_excludes_the_roles_that_widen_an_access() {
-        use AdminRole::{Admin, Audit, Policy};
+    fn watching_excludes_the_roles_that_widen_an_access() {
+        use AdminRole::{Admin, Audit, Policy, Supervisor};
         for a in AdminRole::ALL {
             for b in AdminRole::ALL {
                 assert_eq!(a.compatible(b), b.compatible(a), "{a:?} {b:?}");
-                let widening_and_audit =
-                    (a == Audit && b.widens_access()) || (b == Audit && a.widens_access());
-                assert_eq!(a.compatible(b), !widening_and_audit, "{a:?} {b:?}");
+                let both = (a.watches() && b.widens_access()) || (b.watches() && a.widens_access());
+                assert_eq!(a.compatible(b), !both, "{a:?} {b:?}");
             }
         }
         assert!(Admin.compatible(Policy));
         assert!(Audit.compatible(Audit));
+        assert!(Audit.compatible(Supervisor));
+        assert!(!Supervisor.compatible(Admin));
+        assert!(!Policy.compatible(Supervisor));
     }
 
     #[test]

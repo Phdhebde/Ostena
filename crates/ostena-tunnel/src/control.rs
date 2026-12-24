@@ -35,14 +35,19 @@ pub const PROTOCOL_VERSION: u16 = 1;
 ///   session ([`crate::browser::RESUMABLE_SINCE`]);
 /// - 5: the grants in double signature (ADR-0004, v3): `hybrid_keys` of
 ///   `key_set` and `vault_grant` of `session_params`. An older agent is
-///   sent grants v2 ([`HYBRID_GRANTS_SINCE`]).
+///   sent grants v2 ([`HYBRID_GRANTS_SINCE`]);
+/// - 6: the orders of a supervisor (ADR-0045): `session_cut` and
+///   `session_message` ([`SUPERVISION_SINCE`]).
 ///
 /// A new message, or a new field of an existing one, raises it by one, and
 /// takes that number in [`Message::since`].
-pub const MESSAGES_VERSION: u16 = 5;
+pub const MESSAGES_VERSION: u16 = 6;
 /// The version of the messages from which an agent verifies the grants in
 /// double signature.
 pub const HYBRID_GRANTS_SINCE: u16 = 5;
+/// The version of the messages from which an agent follows the orders of a
+/// supervisor.
+pub const SUPERVISION_SINCE: u16 = 6;
 /// Largest control message, policy excepted.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 /// Largest request to the vault, or answer of it, carried by the core
@@ -426,6 +431,22 @@ pub enum CoreMessage {
         deadline_secs: u32,
         /// Why: one of [`DEADLINE_CODES`].
         code: String,
+    },
+    /// A supervisor cuts an open session (ADR-0045): at once, without
+    /// warning. Repeated by the core at every connection and every 5 s
+    /// until the agent reports the end.
+    SessionCut {
+        /// The session (UUID).
+        session_id: String,
+    },
+    /// A supervisor writes to the user of an open session (ADR-0045). Sent
+    /// once, neither repeated nor acknowledged.
+    SessionMessage {
+        /// The session (UUID).
+        session_id: String,
+        /// The text, one line
+        /// (`ostena_common::api::supervision::is_message`).
+        text: String,
     },
     /// A report of the agent ([`AgentMessage::SessionClosed`],
     /// [`AgentMessage::ReportsLost`]) is written: the agent drops it from
@@ -1103,6 +1124,8 @@ impl CoreMessage {
                 deadline_secs,
                 code,
             } => session_deadline(session_id, *deadline_secs, code),
+            Self::SessionCut { session_id } => uuid("session_id", session_id),
+            Self::SessionMessage { session_id, text } => session_message(session_id, text),
             Self::Notice { banner } => notice(banner),
         }
     }
@@ -1131,6 +1154,16 @@ fn session_deadline(session_id: &str, deadline_secs: u32, code: &str) -> Result<
         return Err(invalid("code d'échéance inconnu"));
     }
     Ok(())
+}
+
+/// The fields of [`CoreMessage::SessionMessage`].
+fn session_message(session_id: &str, text: &str) -> Result<(), TunnelError> {
+    uuid("session_id", session_id)?;
+    if ostena_common::api::supervision::is_message(text) {
+        Ok(())
+    } else {
+        Err(invalid("message d'un superviseur refusé"))
+    }
 }
 
 /// The SSH banner of [`CoreMessage::Notice`].
@@ -1363,6 +1396,7 @@ impl Message for CoreMessage {
                 vault_grant: Some(_),
                 ..
             } => HYBRID_GRANTS_SINCE,
+            Self::SessionCut { .. } | Self::SessionMessage { .. } => SUPERVISION_SINCE,
             // Its recent fields answer those of the hello.
             Self::HelloAck { .. }
             | Self::Ping { .. }

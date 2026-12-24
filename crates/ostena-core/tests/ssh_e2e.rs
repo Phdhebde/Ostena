@@ -2526,9 +2526,11 @@ fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
             gateway.reports().unwrap().pending() == 0
         })
         .await;
-        let pending = ostena_core::deadlines::pending(&pool, None, now())
-            .await
-            .unwrap();
+        let pending = ostena_core::deadlines::pending(&pool, None, now(), |_| {
+            ostena_tunnel::control::MESSAGES_VERSION
+        })
+        .await
+        .unwrap();
         assert!(pending.is_empty(), "{pending:?}");
         assert_ne!(backup_id, root_id);
         core.stop().await;

@@ -53,6 +53,7 @@ use hyper::header::{
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceLookupRequest};
+use ostena_common::api::supervision::{CutRequest, MessageRequest};
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, ErrorBody, LogoutRedirect, NegotiateRequest,
     ReauthenticateRequest, RevokeRequest, SessionRequest, WireError,
@@ -1486,6 +1487,9 @@ async fn run<B: WebBackend>(
         | Handler::AdminRemoveMember => portal_view(route.handler, &c, body).await,
         Handler::Recording => recording(&c).await,
         Handler::AuditSessions => audit_sessions(&c).await,
+        Handler::LiveSessions | Handler::CutSession | Handler::TellSession => {
+            supervision(route.handler, &c, body).await
+        }
         Handler::RevokeLoginSession => revoke_login_session(&c, body).await,
         Handler::AccessRequests
         | Handler::CreateAccessRequest
@@ -1897,6 +1901,42 @@ async fn audit_sessions<B: WebBackend>(
         .audit_sessions(c.session()?, filter)
         .await?;
     Ok(json(StatusCode::OK, &list))
+}
+
+/// The supervision of the live sessions (role `supervisor`, ADR-0045).
+async fn supervision<B: WebBackend>(
+    handler: Handler,
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let backend = &c.shared.backend;
+    if handler == Handler::LiveSessions {
+        let filter = ostena_common::api::portal::catalog_filter(c.query.as_deref())
+            .map_err(|e| WebError::body(&e))?;
+        return Ok(json(StatusCode::OK, &backend.live_sessions(filter).await?));
+    }
+    let id = c.params.id.ok_or_else(access_session_unknown)?;
+    if handler == Handler::CutSession {
+        let request = CutRequest::parse(body).map_err(|e| WebError::body(&e))?;
+        let answer = backend
+            .cut_session(c.session()?, id, request, c.peer)
+            .await?;
+        return Ok(json(StatusCode::OK, &answer));
+    }
+    let request = MessageRequest::parse(body).map_err(|e| WebError::body(&e))?;
+    backend
+        .tell_session(c.session()?, id, request, c.peer)
+        .await?;
+    Ok(empty(StatusCode::NO_CONTENT))
+}
+
+/// `404` `WEB-E005` for a session unknown or finished.
+pub(crate) fn access_session_unknown() -> WebError {
+    WebError {
+        status: StatusCode::NOT_FOUND,
+        code: WebCode::NotFound.as_str(),
+        message: "session inconnue ou terminée".into(),
+    }
 }
 
 /// `404` `WEB-E005` for a recording unknown, hidden from the user, being

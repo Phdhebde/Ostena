@@ -592,8 +592,8 @@ enum CoreUserCommand {
         /// Login name.
         name: String,
     },
-    /// Give a role to a user: `admin`, `policy` or `audit` (incompatible
-    /// with the two others, ADR-0022).
+    /// Give a role to a user: `admin`, `policy`, `audit` or `supervisor`
+    /// (the last two are incompatible with the first two, ADR-0022).
     RoleGrant {
         /// Configuration file.
         #[arg(long, default_value_os_t = core_config())]

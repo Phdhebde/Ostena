@@ -428,13 +428,16 @@ pub enum Role {
     /// Administration of the access rules and the rights (ADR-0022).
     Policy,
     /// Reading of the audit chain, the sessions and their transcripts;
-    /// incompatible with the two others (ADR-0022).
+    /// incompatible with the two that widen an access (ADR-0022).
     Audit,
+    /// The sessions in progress of every user: see them, write to their
+    /// user, cut them; incompatible with the same two (ADR-0045).
+    Supervisor,
 }
 
 impl Role {
     /// Every role.
-    pub const ALL: [Self; 3] = [Self::Admin, Self::Policy, Self::Audit];
+    pub const ALL: [Self; 4] = [Self::Admin, Self::Policy, Self::Audit, Self::Supervisor];
 
     /// The name stored and sent, e.g. `admin`.
     pub const fn as_str(self) -> &'static str {
@@ -442,6 +445,7 @@ impl Role {
             Self::Admin => "admin",
             Self::Policy => "policy",
             Self::Audit => "audit",
+            Self::Supervisor => "supervisor",
         }
     }
 
@@ -924,6 +928,7 @@ impl ErrorBody {
 /// When an accepted message does not round-trip: a finding.
 pub fn fuzz(data: &[u8]) {
     super::webauthn::fuzz(data);
+    super::supervision::fuzz(data);
     if let Ok(r) = SessionInfo::parse(data) {
         let again = serde_json::to_vec(&r).ok();
         assert_eq!(again.and_then(|b| SessionInfo::parse(&b).ok()), Some(r));

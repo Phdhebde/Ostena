@@ -1,0 +1,82 @@
+# ADR-0045 : Supervision des sessions en direct
+
+- **Statut** : Proposé
+- **Date** : 2026-12-24
+- **Portée** : jalon M5, lignes 5 (coupure et message), 6 (observation) et 10 (quatre yeux) de [plan-m5.md](../plan-m5.md)
+- **Complète** : [ADR-0022](0022-pdp-et-roles-d-administration.md) (rôles), [ADR-0031](0031-fenetres-horaires-et-approbation.md) (coupure en cours de session), [ADR-0006](0006-framing-passerelle-navigateur.md) (framing), [ADR-0012](0012-chaine-d-audit-du-core.md) (événements)
+
+## Contexte
+
+Le core sait déjà mettre fin à une session ouverte quand la politique la refuse (ADR-0031) : l'agent avertit, puis coupe au plus 30 s après. Personne ne peut demander cette fin. Pendant un incident, l'exploitant doit révoquer la session de connexion entière (rôle `admin`) ou une règle (rôle `policy`), ce qui touche d'autres accès que celui qui pose problème, sans délai garanti sous la seconde.
+
+Le critère de sortie de M5 est une coupure en moins de 1 s.
+
+## Décision
+
+### 1. Un rôle `supervisor`
+
+- Le rôle voit les **sessions en cours** de tous les utilisateurs, leur envoie un message et les coupe. Il ne change ni un droit, ni l'inventaire, ni un compte.
+- Il est **incompatible avec `admin` et `policy`** (`POL-E006`), comme `audit` : celui qui ouvre les accès n'est pas celui qui les surveille. Il est compatible avec `audit` : les deux ne font que lire ou retirer.
+- Il ne donne pas accès aux enregistrements passés, qui restent au rôle `audit`, motif à l'appui.
+- Le rôle vaut pour toute l'installation. Un périmètre par groupe de cibles n'est pas offert.
+
+### 2. La coupure
+
+- `POST /api/v1/supervision/sessions/{id}/cut`, avec un **motif** obligatoire (1 à 200 caractères). Aucune réauthentification n'est demandée : l'acte ne fait que retirer un accès, et il presse. La session du portail, le jeton anti-CSRF et le rôle sont vérifiés comme partout.
+- Le core écrit l'ordre (`access_session.cut_at`) et l'événement d'audit dans **une même transaction**, puis envoie le message à l'agent. L'événement est **protecteur** (ADR-0012) : si lui seul ne peut pas être écrit, la coupure a lieu quand même et l'échec est journalisé et compté, comme pour toute révocation. Si la base ne répond pas, rien n'est coupé et l'appelant reçoit une erreur.
+- Message `CoreMessage::SessionCut { session_id }`, version 6 des messages. L'agent coupe **aussitôt, sans avertissement** (`EndReason::Cut`), à la différence d'un refus de la politique.
+- Un agent plus ancien reçoit à la place `SessionDeadline { deadline_secs: 1, code: "POL-E001" }`, qu'il connaît : la session finit en une seconde environ, sous le motif « durée atteinte ». Pendant une mise à jour, l'objectif de 1 s n'est donc pas garanti.
+- L'ordre est répété à la reconnexion de l'agent et toutes les 5 s, comme les échéances, tant que la fin n'est pas rapportée. Une session coupée ne se **reprend pas** (ADR-0041, sections 8 et 9), même si l'agent était injoignable au moment de l'ordre.
+- Le sceau de l'enregistrement garde le motif « révoquée » : ses formats n'ont pas de motif propre à la coupure, et la chaîne d'audit la nomme.
+- Couper une session déjà coupée réussit sans rien écrire. Une session finie ou inconnue répond 404.
+- Un superviseur peut couper sa propre session.
+- L'utilisateur voit que sa session a été coupée par un superviseur, sans son nom ni son motif : le motif peut décrire un incident en cours. L'auditeur trouve les deux dans la chaîne.
+- L'utilisateur garde son droit : il peut rouvrir une session. Pour l'en empêcher, la règle ou la session de connexion se révoque, avec un autre rôle. L'écran du superviseur le dit.
+
+### 3. Le message à l'utilisateur
+
+- `POST /api/v1/supervision/sessions/{id}/message`, texte de 1 à 200 caractères sans caractère de contrôle ni caractère de mise en forme bidirectionnelle : le texte s'affiche dans un terminal.
+- Message `CoreMessage::SessionMessage { session_id, text }`, version 6. Il part une fois et n'est **ni répété ni accusé** : un message qui arriverait après une reconnexion n'aurait plus de sens. L'agent en garde quatre au plus par session, les suivants sont jetés.
+- Affichage :
+
+| Session | Où le message s'affiche |
+| --- | --- |
+| SSH natif | sortie d'erreur du canal de session, comme l'avertissement de l'ADR-0031 |
+| Terminal du portail | bandeau du portail ; dans le terminal si le navigateur parle une version plus ancienne du framing |
+| RDP et VNC du portail | bandeau du portail |
+| RDP et VNC natifs, application web | aucun affichage possible : refus `SUP-E002`, rien n'est envoyé |
+
+- Le bandeau vient d'une trame `Notice` (0x51, version 4 du framing, vers le navigateur, UTF-8, 1 Kio au plus). Le portail l'affiche comme du texte, précédé de « Message d'un superviseur ».
+- Le texte est écrit dans la chaîne **avant** d'être envoyé (événement accordant) : sans trace, pas de message.
+- Le texte n'entre pas dans l'enregistrement de la session, qui ne contient que ce que la cible et l'utilisateur ont échangé. Il est dans la chaîne d'audit.
+
+### 4. Audit
+
+| Événement | Catégorie | Champs |
+| --- | --- | --- |
+| `access.session_cut` | protecteur | session, utilisateur de la session, agent, rôle, motif, agent joint ou non |
+| `access.session_message_sent` | accordant | session, utilisateur de la session, agent, rôle, texte |
+
+L'acteur est le superviseur. Le motif et le texte du message peuvent nommer une personne : la chaîne en garde une référence, comme pour les autres textes libres (ADR-0036). Lire la liste des sessions en cours n'écrit rien dans la chaîne, comme la liste du rôle `audit`.
+
+### 5. L'observation (ligne 6)
+
+L'observation lira le flux de l'enregistrement que le core reçoit déjà : ni second flux depuis l'agent, ni charge sur la cible. La personne observée est prévenue par la trame `ObserverPresence`, déjà réservée. Le détail (mise en mémoire de l'image courante, délai pour rejoindre, clients natifs) s'écrit ici avec la PR 6.
+
+### 6. Codes
+
+- `SUP-E001` : agent de la session non connecté, ou trop ancien pour les messages ; rien n'est envoyé.
+- `SUP-E002` : ce type de session ne peut pas afficher de message.
+
+Une coupure demandée pendant que l'agent est absent n'est pas une erreur : la réponse dit `delivered: false`, et l'ordre part à la reconnexion.
+
+## Mesures
+
+Sur une machine de développement (core, agent et base au même endroit) : l'agent reçoit l'ordre 9 ms après la demande (`web_gateway.rs`) ; dans Chromium, la page de l'utilisateur annonce la coupure 79 à 81 ms après le clic du superviseur (`supervision.spec.ts`, qui échoue au-delà de 1 s).
+
+## Conséquences
+
+- Migration 0049 du core : rôle admis, colonne `cut_at`. Le retour arrière retire les rôles `supervisor` donnés.
+- Ordre de mise à jour inchangé (agents, puis core) : un core récent parle aux anciens agents.
+- La base ne garde pas l'auteur d'une coupure : il est dans la chaîne d'audit, avec les règles de conservation et de pseudonymes qui s'y appliquent.
+- **Limites connues** : pas de périmètre par groupe ; pas de message vers un client natif RDP ou VNC ; pas d'accusé de lecture.

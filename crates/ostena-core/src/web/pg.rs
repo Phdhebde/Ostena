@@ -12,6 +12,7 @@ mod emergency;
 mod review;
 mod saml;
 mod sso;
+mod supervision;
 mod views;
 mod webauthn;
 
@@ -32,6 +33,7 @@ use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryV
 use ostena_common::api::review::{
     NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
 };
+use ostena_common::api::supervision::{CutAnswer, CutRequest, LiveSessionList, MessageRequest};
 use ostena_common::api::web::{
     AccessChannel, AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem,
     LoginSessionList, MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest,
@@ -1292,6 +1294,30 @@ impl WebBackend for PgWebBackend {
         session: &SessionRecord,
     ) -> Result<AccessSessionList, ApiError> {
         self.access_sessions_of(session).await
+    }
+
+    async fn live_sessions(&self, filter: Option<String>) -> Result<LiveSessionList, WebError> {
+        self.sessions_in_progress(filter).await
+    }
+
+    async fn cut_session(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: CutRequest,
+        peer: SocketAddr,
+    ) -> Result<CutAnswer, WebError> {
+        self.session_cut(session, id, &request, peer).await
+    }
+
+    async fn tell_session(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: MessageRequest,
+        peer: SocketAddr,
+    ) -> Result<(), WebError> {
+        self.session_told(session, id, &request, peer).await
     }
 
     async fn audit_sessions(

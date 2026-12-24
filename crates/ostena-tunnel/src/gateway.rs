@@ -658,6 +658,39 @@ impl SessionDeadline {
     }
 }
 
+/// An order of a supervisor for an open session (ADR-0045).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SupervisorOrder {
+    /// End it at once.
+    Cut {
+        /// The session.
+        session_id: Uuid,
+    },
+    /// Show `text` to its user.
+    Tell {
+        /// The session.
+        session_id: Uuid,
+        /// One line, checked at the decoding.
+        text: Arc<str>,
+    },
+}
+
+impl SupervisorOrder {
+    /// The order of a decoded message; `None` for another message.
+    pub fn of(message: &CoreMessage) -> Option<Self> {
+        match message {
+            CoreMessage::SessionCut { session_id } => Some(Self::Cut {
+                session_id: Uuid::parse(session_id)?,
+            }),
+            CoreMessage::SessionMessage { session_id, text } => Some(Self::Tell {
+                session_id: Uuid::parse(session_id)?,
+                text: text.as_str().into(),
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// What the core answered to a session request, after the common checks.
 struct Answer {
     session: Session,
@@ -675,6 +708,7 @@ pub struct Gateway {
     revocations: broadcast::Sender<Uuid>,
     rdp: RdpPushes,
     deadlines: broadcast::Sender<SessionDeadline>,
+    orders: broadcast::Sender<SupervisorOrder>,
     reports: Option<Arc<ReportQueue>>,
     holds: Arc<crate::held::Holds>,
     task: JoinHandle<()>,
@@ -731,6 +765,7 @@ impl Gateway {
             certificate: watch::channel(None).0,
         };
         let (deadlines, _) = broadcast::channel(256);
+        let (orders, _) = broadcast::channel(256);
         let task = tokio::spawn(dispatch(
             pushes,
             state.clone(),
@@ -738,6 +773,7 @@ impl Gateway {
             Told {
                 revocations: revocations.clone(),
                 deadlines: deadlines.clone(),
+                orders: orders.clone(),
                 rdp: rdp.clone(),
             },
             reports.clone(),
@@ -753,6 +789,7 @@ impl Gateway {
             revocations,
             rdp,
             deadlines,
+            orders,
             reports,
             holds: Arc::default(),
             task,
@@ -790,6 +827,13 @@ impl Gateway {
     /// some: the core repeats them every 5 s until the session ends.
     pub fn subscribe_session_deadlines(&self) -> broadcast::Receiver<SessionDeadline> {
         self.deadlines.subscribe()
+    }
+
+    /// The orders of the supervisors (ADR-0045), for the session manager. A
+    /// lagging receiver loses some: the core repeats the cuts every 5 s
+    /// until the session ends, never the messages to the user.
+    pub fn subscribe_supervisor_orders(&self) -> broadcast::Receiver<SupervisorOrder> {
+        self.orders.subscribe()
     }
 
     /// Sends the message built for a fresh request id and waits for the
@@ -1236,7 +1280,25 @@ impl RdpPushes {
 struct Told {
     revocations: broadcast::Sender<Uuid>,
     deadlines: broadcast::Sender<SessionDeadline>,
+    orders: broadcast::Sender<SupervisorOrder>,
     rdp: RdpPushes,
+}
+
+impl Told {
+    /// Passes what the core decides for an open session.
+    fn of_session(&self, message: &CoreMessage) {
+        if let Some(deadline) = SessionDeadline::of(message, tokio::time::Instant::now()) {
+            tracing::debug!(
+                event = "agent.session_deadline",
+                session = %deadline.session_id,
+                after_secs = deadline.after.map(|d| d.as_secs()),
+                code = deadline.code,
+            );
+            let _ = self.deadlines.send(deadline);
+        } else if let Some(order) = SupervisorOrder::of(message) {
+            let _ = self.orders.send(order);
+        }
+    }
 }
 
 /// Applies a pushed `ssh_trust` and logs the outcome.
@@ -1344,17 +1406,9 @@ async fn dispatch(
                     let _ = told.revocations.send(login);
                 }
             }
-            CoreMessage::SessionDeadline { .. } => {
-                if let Some(deadline) = SessionDeadline::of(&message, tokio::time::Instant::now()) {
-                    tracing::debug!(
-                        event = "agent.session_deadline",
-                        session = %deadline.session_id,
-                        after_secs = deadline.after.map(|d| d.as_secs()),
-                        code = deadline.code,
-                    );
-                    let _ = told.deadlines.send(deadline);
-                }
-            }
+            CoreMessage::SessionDeadline { .. }
+            | CoreMessage::SessionCut { .. }
+            | CoreMessage::SessionMessage { .. } => told.of_session(&message),
             message @ (CoreMessage::RdpDirectGrant { .. }
             | CoreMessage::RdpListenerCertificate { .. }) => told.rdp.apply(message),
             CoreMessage::SessionParams { request_id, .. }

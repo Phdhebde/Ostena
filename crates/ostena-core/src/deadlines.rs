@@ -33,6 +33,7 @@ use crate::audit::{self, Appended};
 use crate::error::CoreError;
 use crate::policy::{self, Policies};
 use crate::store::{i64_of, uuid};
+use crate::supervision;
 
 /// How often the deadlines not yet followed by a report of the end are
 /// sent again to the connected agents.
@@ -41,7 +42,7 @@ pub const REPEAT_INTERVAL: Duration = Duration::from_secs(5);
 /// Sessions opened longer ago than this are not decided again nor
 /// repeated: the longest session lasts 12 h (ADR-0022), the agent has ended
 /// them whatever the core says (a margin for the clocks).
-const OLDEST_SECS: u64 = 43_200 + 600;
+pub(crate) const OLDEST_SECS: u64 = 43_200 + 600;
 
 /// An open session, as the core decides it again.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,8 +375,10 @@ pub async fn reevaluate(
     Ok(changed)
 }
 
-/// The deadlines brought forward and not yet followed by a report of the
-/// end, of `agent` (all agents: `None`), as messages to send at `now`.
+/// The deadlines brought forward and the cuts of the supervisors
+/// (ADR-0045) not yet followed by a report of the end, of `agent` (all
+/// agents: `None`), as messages to send at `now`; `version` tells the version
+/// of the messages an agent knows.
 ///
 /// # Errors
 ///
@@ -384,12 +387,14 @@ pub async fn pending(
     pool: &PgPool,
     agent: Option<Uuid>,
     now: u64,
+    version: impl Fn(Uuid) -> u16,
 ) -> Result<Vec<(Uuid, CoreMessage)>, CoreError> {
     let rows = sqlx::query!(
         r#"SELECT id::text AS "session!", agent_id::text AS "agent!",
-                  deadline_at AS "deadline_at!", deadline_code AS "code!", deadline_refused
+                  deadline_at, deadline_code, deadline_refused, cut_at IS NOT NULL AS "cut!"
            FROM access_session
-           WHERE closed_at IS NULL AND deadline_code IS NOT NULL AND opened_at > $1
+           WHERE closed_at IS NULL AND (deadline_code IS NOT NULL OR cut_at IS NOT NULL)
+                 AND opened_at > $1
                  AND ($2::text IS NULL OR agent_id = $2::text::uuid)"#,
         i64_of(now.saturating_sub(OLDEST_SECS)),
         agent.map(|a| a.to_string()),
@@ -398,17 +403,22 @@ pub async fn pending(
     .await?;
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
-        let deadline_at = u64::try_from(r.deadline_at).unwrap_or(0);
-        out.push((
-            uuid(&r.agent)?,
-            message(
-                uuid(&r.session)?,
-                deadline_at,
+        let (agent, session) = (uuid(&r.agent)?, uuid(&r.session)?);
+        let message = match r.deadline_code {
+            // Sooner than any deadline.
+            _ if r.cut => supervision::cut_message(session, version(agent)),
+            Some(code) => message(
+                session,
+                r.deadline_at
+                    .and_then(|d| u64::try_from(d).ok())
+                    .unwrap_or(0),
                 r.deadline_refused,
-                &r.code,
+                &code,
                 now,
             ),
-        ));
+            None => continue,
+        };
+        out.push((agent, message));
     }
     Ok(out)
 }

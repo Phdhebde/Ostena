@@ -76,6 +76,7 @@ impl Browser {
                     Payload::Error { code, detail } => (code, detail.to_be_bytes().to_vec()),
                     Payload::TerminalOutput(data) => (0, data.as_bytes().to_vec()),
                     Payload::Pong { token } => (0, token.to_be_bytes().to_vec()),
+                    Payload::Notice(text) => (0, text.as_str().as_bytes().to_vec()),
                     _ => (0, Vec::new()),
                 };
                 self.pending.drain(..used);
@@ -481,6 +482,59 @@ fn a_revocation_warns_in_the_terminal_then_cuts() {
         assert_eq!(browser.close().await.0, close_reason::REVOKED);
         assert_eq!(ended.await.unwrap().reason, "révoquée");
         assert!(started.elapsed() < Duration::from_secs(10));
+    });
+}
+
+/// ADR-0045: the message of a supervisor in a frame of its own from version
+/// 4 on, in the terminal before; then the cut, at once.
+#[test]
+fn a_supervisor_writes_to_a_terminal_then_cuts_it() {
+    let runtime = common::runtime();
+    runtime.block_on(async {
+        let Some(setup) = setup("web-supervised").await else {
+            return;
+        };
+        for (versions, id) in [(0b11, [0x5a; 16]), (0b1111, [0x5b; 16])] {
+            let sessions = manager();
+            let (mut browser, ended, recorded) =
+                start_as(&setup, &sessions, Duration::from_secs(60), id);
+            negotiate(&mut browser, versions).await;
+            browser
+                .send(&Payload::TerminalSize(TerminalSize { cols: 80, rows: 24 }))
+                .await;
+            browser
+                .send(&Payload::TerminalInput(Opaque::new(b"up\r")))
+                .await;
+            browser.output_until(b"up\r").await;
+            let text = "Coupure à 18 h.";
+            assert!(sessions.tell(id, text.into()));
+            if versions == 0b11 {
+                let line = format!("[ostena] Message d'un superviseur : {text}\r\n");
+                browser.output_until(line.as_bytes()).await;
+            } else {
+                let (kind, _, data) = browser.next().await.unwrap();
+                assert_eq!((kind, data), (0x51, text.as_bytes().to_vec()));
+            }
+            let asked = Instant::now();
+            assert_eq!(
+                sessions.cut_where(|s| s.session_id == Some(id), ostena_session::EndReason::Cut),
+                1
+            );
+            assert_eq!(browser.close().await.0, close_reason::CUT);
+            assert!(asked.elapsed() < Duration::from_secs(1));
+            assert_eq!(ended.await.unwrap().reason, "coupée par un superviseur");
+            // Neither the text nor the cut comes from the target: the
+            // recording has no word of the first, and ends as revoked.
+            let bytes = recorded.await.unwrap();
+            assert!(!bytes.windows(9).any(|w| w == b"Coupure \xc3"));
+            assert!(matches!(
+                decode(&bytes).last().unwrap().event,
+                Recorded::End {
+                    reason: EndReason::Revoked,
+                    ..
+                }
+            ));
+        }
     });
 }
 

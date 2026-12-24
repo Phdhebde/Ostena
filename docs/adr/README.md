@@ -48,3 +48,4 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0042](0042-fermes-rds.md) | Fermes RDS et redirection par le Connection Broker | Proposé |
 | [0043](0043-sauvegarde-et-restauration.md) | Sauvegarde et restauration | Proposé |
 | [0044](0044-signatures-durables-hybrides.md) | Signatures durables en double signature | Proposé |
+| [0045](0045-supervision-des-sessions-en-direct.md) | Supervision des sessions en direct | Proposé |

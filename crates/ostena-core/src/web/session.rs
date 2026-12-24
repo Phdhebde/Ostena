@@ -40,6 +40,7 @@ use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency
 use ostena_common::api::review::{
     NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
 };
+use ostena_common::api::supervision::{CutAnswer, CutRequest, LiveSessionList, MessageRequest};
 
 use super::WebError;
 use super::gateway::{GatewayStream, Relayed};
@@ -416,6 +417,45 @@ pub trait WebBackend: Send + Sync + 'static {
     ) -> impl Future<Output = Result<AccessSessionList, WebError>> + Send {
         let _ = (session, filter);
         std::future::ready(Ok(AccessSessionList { sessions: vec![] }))
+    }
+
+    /// The sessions in progress of every user, filtered as
+    /// [`Self::audit_sessions`] (role `supervisor`, ADR-0045).
+    fn live_sessions(
+        &self,
+        filter: Option<String>,
+    ) -> impl Future<Output = Result<LiveSessionList, WebError>> + Send {
+        let _ = filter;
+        std::future::ready(Ok(LiveSessionList {
+            sessions: vec![],
+            truncated: false,
+        }))
+    }
+
+    /// Cuts the session `id` for the supervisor of `session`, asked from
+    /// `peer`; an unknown or finished one is `404`.
+    fn cut_session(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: CutRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<CutAnswer, WebError>> + Send {
+        let _ = (session, id, request, peer);
+        std::future::ready(Err(super::access_session_unknown()))
+    }
+
+    /// Sends a message of the supervisor of `session` to the user of the
+    /// session `id`, asked from `peer`.
+    fn tell_session(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: MessageRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id, request, peer);
+        std::future::ready(Err(super::access_session_unknown()))
     }
 
     /// The sealed recording of session `id` (`GET

@@ -56,7 +56,9 @@ use ostena_rdp::recording::{self as rdp_recording, Recording};
 use ostena_rdp::server::drive::DrivePolicy;
 use ostena_rdp::session::{BrowserLink, ClipboardLink, DriveLink};
 use ostena_rdp::target_sessions::TargetNames;
-use ostena_session::{Claim, Driver as _, DriverConnection as _, EndReason, SessionManager};
+use ostena_session::{
+    Claim, Driver as _, DriverConnection as _, EndReason, MAX_MESSAGES, SessionManager,
+};
 use ostena_tunnel::browser::Ended;
 use ostena_tunnel::gateway::{Gateway, Session};
 use ostena_tunnel::recording;
@@ -366,7 +368,8 @@ fn final_host(report: &ostena_rdp::connect::ConnectReport) -> Option<String> {
 fn recorded_end(end: EndReason) -> rdp_recording::EndReason {
     match end {
         EndReason::Closed => rdp_recording::EndReason::Closed,
-        EndReason::Revoked => rdp_recording::EndReason::Revoked,
+        // The transcript has no reason of its own for a cut (ADR-0045).
+        EndReason::Revoked | EndReason::Cut => rdp_recording::EndReason::Revoked,
         EndReason::Expired | EndReason::Idle => rdp_recording::EndReason::Expired,
         EndReason::Shutdown => rdp_recording::EndReason::Shutdown,
         EndReason::Error => rdp_recording::EndReason::Error,
@@ -703,8 +706,12 @@ impl WebRdp {
             acks: acks_tx,
             clipboard: bridge_clipboard,
         };
+        // The messages of a supervisor, then why the session ends.
+        let (words, heard) = mpsc::channel(MAX_MESSAGES + 1);
+        let running = bridge.with_words(heard).run(link, width, height);
+        tokio::pin!(running);
         let result = tokio::select! {
-            end = bridge.run(link, width, height) => {
+            end = &mut running => {
                 let p99 = end.latency.percentile(99).unwrap_or(0);
                 tracing::info!(
                     event = "rdp.web_ended",
@@ -724,7 +731,10 @@ impl WebRdp {
                     Err(e) => Err(e),
                 }
             }
-            reason = managed.ended() => Ok((format!("coupée ({})", reason.as_str()), reason)),
+            reason = managed.follow(&words) => {
+                let _ = tokio::time::timeout(CLOSE_GRACE, &mut running).await;
+                Ok((format!("coupée ({})", reason.as_str()), reason))
+            }
             lost = pump.lost() => Err(lost),
         };
         forward.abort();
@@ -733,6 +743,10 @@ impl WebRdp {
         result
     }
 }
+
+/// How long the browser may take to read why its session ends, before the
+/// target is closed.
+const CLOSE_GRACE: Duration = Duration::from_millis(300);
 
 /// The end of a session of the native server (ADR-0028), for its report
 /// and `rdp.native_session_closed`.

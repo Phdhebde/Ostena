@@ -113,6 +113,12 @@ event_kinds! {
     /// installation of the policy (ADR-0031): refused, or shortened.
     /// Protective.
     AccessSessionDeadlineChanged => "access.session_deadline_changed",
+    /// A supervisor cut an open session (ADR-0045): its reason, whether the
+    /// agent was connected. Protective.
+    AccessSessionCut => "access.session_cut",
+    /// A supervisor writes to the user of an open session (ADR-0045): the
+    /// text. Granting: not sent without its record.
+    AccessSessionMessageSent => "access.session_message_sent",
     /// The SSH host key of an agent was certified.
     SshHostCertified => "ssh.host_certified",
     /// The SSH host key of an agent was not certified (code, reason).
@@ -1022,6 +1028,8 @@ pub mod field {
     /// the command key of the transcripts (ADR-0016); the reason itself
     /// stays in the database.
     pub const REASON_HMAC: &str = "reason_hmac";
+    /// The text a supervisor wrote to the user of a session (ADR-0045).
+    pub const MESSAGE: &str = "message";
     /// Approvals of a request that count, the one recorded included
     /// (ADR-0039).
     pub const APPROVALS: &str = "approvals";
@@ -1339,6 +1347,7 @@ pub mod field {
         VALID_FROM,
         DURATION_SECS,
         REASON_HMAC,
+        MESSAGE,
         APPROVALS,
         APPROVALS_REQUIRED,
         EARLIER_APPROVERS,
@@ -1574,7 +1583,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 217);
+        assert_eq!(names.len(), 219);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

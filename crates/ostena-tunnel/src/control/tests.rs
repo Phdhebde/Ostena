@@ -297,7 +297,7 @@ fn opening<M: Message>() -> String {
 /// a peer that knows it, then update this list.
 #[test]
 fn the_messages_of_this_version_are_frozen() {
-    assert_eq!(MESSAGES_VERSION, 5);
+    assert_eq!(MESSAGES_VERSION, 6);
     assert_eq!(
         schema::<CoreMessage>(),
         [
@@ -319,6 +319,8 @@ fn the_messages_of_this_version_are_frozen() {
             "rdp_direct_grant: account target grant expires_at",
             "rdp_listener_certificate: certificate not_after",
             "session_deadline: session_id deadline_secs code",
+            "session_cut: session_id",
+            "session_message: session_id text",
             "report_ack: report_id",
             "notice: banner",
         ]
@@ -608,6 +610,13 @@ fn ssh_messages_round_trip() {
             deadline_secs: MAX_DEADLINE_SECS,
             code: "POL-E007".into(),
         },
+        CoreMessage::SessionCut {
+            session_id: GROUP.into(),
+        },
+        CoreMessage::SessionMessage {
+            session_id: GROUP.into(),
+            text: "Merci d'enregistrer : coupure à 18 h.".into(),
+        },
         CoreMessage::ReportAck { report_id: 7 },
         CoreMessage::Notice {
             banner: ostena_common::config::Notice::template().banner(),
@@ -682,6 +691,29 @@ fn ssh_grant_request_values_are_checked() {
         };
         *certificate_sha256 = "AB".repeat(32);
     }));
+}
+
+#[test]
+fn the_orders_of_a_supervisor_are_checked() {
+    assert!(refused_core(&CoreMessage::SessionCut {
+        session_id: "x".into()
+    }));
+    for (session_id, text) in [
+        ("x", "a"),
+        (GROUP, ""),
+        (GROUP, "a\nb"),
+        (GROUP, "a\u{1b}[2Jb"),
+        (GROUP, "a\u{202E}b"),
+        (GROUP, &"a".repeat(201)),
+    ] {
+        assert!(
+            refused_core(&CoreMessage::SessionMessage {
+                session_id: session_id.into(),
+                text: text.into(),
+            }),
+            "{session_id} {text:?}"
+        );
+    }
 }
 
 #[test]

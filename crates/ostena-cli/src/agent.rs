@@ -819,14 +819,18 @@ async fn serve_until_stopped(
         },
         crate::ssh::SshService::sessions_manager,
     );
-    // The deadlines of the core (ADR-0031): followed by the SSH server for
-    // its manager; here when RDP or VNC has a manager of its own.
+    // The deadlines and the orders of the core (ADR-0031, ADR-0045):
+    // followed by the SSH server for its manager; here when RDP or VNC has a manager of its own.
     #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
     if ssh.is_none()
         && let Some(gateway) = info.gateway.get()
     {
         tokio::spawn(crate::ssh::follow_deadlines(
             gateway.subscribe_session_deadlines(),
+            shared_sessions.clone(),
+        ));
+        tokio::spawn(crate::ssh::follow_orders(
+            gateway.subscribe_supervisor_orders(),
             shared_sessions.clone(),
         ));
     }

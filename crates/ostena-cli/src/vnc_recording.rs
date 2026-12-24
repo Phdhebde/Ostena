@@ -21,7 +21,8 @@ pub(crate) const LOST: &str = "RFB-E016";
 pub(crate) fn recorded_end(end: EndReason) -> Recorded {
     match end {
         EndReason::Closed => Recorded::Closed,
-        EndReason::Revoked => Recorded::Revoked,
+        // The transcript has no reason of its own for a cut (ADR-0045).
+        EndReason::Revoked | EndReason::Cut => Recorded::Revoked,
         EndReason::Expired | EndReason::Idle => Recorded::Expired,
         EndReason::Shutdown => Recorded::Shutdown,
         EndReason::Error => Recorded::Error,

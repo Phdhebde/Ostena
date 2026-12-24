@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id::text AS \"session!\", agent_id::text AS \"agent!\",\n                  deadline_at AS \"deadline_at!\", deadline_code AS \"code!\", deadline_refused\n           FROM access_session\n           WHERE closed_at IS NULL AND deadline_code IS NOT NULL AND opened_at > $1\n                 AND ($2::text IS NULL OR agent_id = $2::text::uuid)",
+  "query": "SELECT id::text AS \"session!\", agent_id::text AS \"agent!\",\n                  deadline_at, deadline_code, deadline_refused, cut_at IS NOT NULL AS \"cut!\"\n           FROM access_session\n           WHERE closed_at IS NULL AND (deadline_code IS NOT NULL OR cut_at IS NOT NULL)\n                 AND opened_at > $1\n                 AND ($2::text IS NULL OR agent_id = $2::text::uuid)",
   "describe": {
     "columns": [
       {
@@ -17,7 +17,7 @@
       },
       {
         "ordinal": 2,
-        "name": "deadline_at!",
+        "name": "deadline_at",
         "type_info": "Int8",
         "origin": {
           "Table": {
@@ -28,7 +28,7 @@
       },
       {
         "ordinal": 3,
-        "name": "code!",
+        "name": "deadline_code",
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -47,6 +47,12 @@
             "name": "deadline_refused"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "cut!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -60,8 +66,9 @@
       null,
       true,
       true,
-      false
+      false,
+      null
     ]
   },
-  "hash": "0fc706d3a2b67be3c4faf3a71f758307acce9518f49a74dade6e95aef12adb7d"
+  "hash": "7aa80b71cf5c665a5f9ae01ae16701bf6f78591112e8999710d648eab8fa63b3"
 }

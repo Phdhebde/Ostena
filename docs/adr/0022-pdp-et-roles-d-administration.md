@@ -179,8 +179,9 @@ Trois rôles (la PR 10c étend la contrainte de `user_role` ; aujourd'hui seul `
 | `admin` | utilisateurs, groupes et inventaire |
 | `policy` | règles d'autorisation et droits |
 | `audit` | lecture de la chaîne d'audit, des sessions et de leurs transcripts, export des données d'une personne (`ostena audit user-export`, plan M3, R6), accès d'un instant passé (`ostena audit access-at`, ADR-0040) ; rien d'autre |
+| `supervisor` | sessions en cours de tous les utilisateurs, message à l'utilisateur, coupure ([ADR-0045](0045-supervision-des-sessions-en-direct.md), amendement du 2026-12-24) ; rien d'autre |
 
-**`audit` est incompatible avec `admin` et avec `policy`.** La demande vise le cumul « politique et audit » ; on l'étend à `admin`, parce qu'ajouter un utilisateur à un groupe, ou un compte à un groupe de comptes, **accorde** un accès aussi sûrement qu'une règle : sans cela, la séparation se contourne en changeant de rôle. `admin` et `policy` restent cumulables : ils élargissent tous deux les accès, les séparer ne protège pas l'audit.
+**`audit` est incompatible avec `admin` et avec `policy`.** La demande vise le cumul « politique et audit » ; on l'étend à `admin`, parce qu'ajouter un utilisateur à un groupe, ou un compte à un groupe de comptes, **accorde** un accès aussi sûrement qu'une règle : sans cela, la séparation se contourne en changeant de rôle. `admin` et `policy` restent cumulables : ils élargissent tous deux les accès, les séparer ne protège pas l'audit. `supervisor` suit la même règle qu'`audit` : incompatible avec `admin` et `policy`, compatible avec `audit` (ADR-0045).
 
 - À l'attribution d'un rôle, le cumul est refusé (`POL-E006`, au même titre que `CORE-E012`).
 - Au démarrage, les rôles déjà donnés sont vérifiés : un cumul **arrête le core en production** (`POL-E006`), et n'est qu'averti en développement.
