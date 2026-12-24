@@ -495,11 +495,11 @@ impl Take {
         if self.protocol != "ssh" {
             assert!(self.sent.starts_with(&clear), "{} bytes", clear.len());
         }
-        let clear = String::from_utf8_lossy(&clear);
+        // A size or a time of the container may hold the byte of « < » too.
         let ranks: Vec<u64> = clear
-            .split('<')
-            .skip(1)
-            .map(|m| m[..8].parse().unwrap())
+            .windows(10)
+            .filter(|w| w[0] == b'<' && w[9] == b'>')
+            .filter_map(|w| std::str::from_utf8(&w[1..9]).ok()?.parse().ok())
             .collect();
         let expected: Vec<u64> = (0..ranks.len() as u64).collect();
         assert_eq!(ranks, expected, "a message twice, lost or misplaced");
