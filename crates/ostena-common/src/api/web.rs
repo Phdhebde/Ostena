@@ -633,9 +633,10 @@ impl RevokeRequest {
     }
 }
 
-/// Length of the text form of a grant (ADR-0004): 184 bytes in base64url
-/// without padding. It travels as the subprotocol `ostena-grant.<grant>`.
-pub const GRANT_TEXT_LEN: usize = 246;
+/// Length of the text form of a grant (ADR-0004), v2 then v3: 184 and 3501
+/// bytes in base64url without padding. It travels as the subprotocol
+/// `ostena-grant.<grant>`.
+pub const GRANT_TEXT_LENS: [usize; 2] = [246, 4668];
 
 /// The protocols a browser session may ask for (ADR-0020, § 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -807,7 +808,7 @@ impl AccessRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccessGrant {
-    /// The grant, text form ([`GRANT_TEXT_LEN`] base64url characters). It
+    /// The grant, text form ([`GRANT_TEXT_LENS`] base64url characters). It
     /// carries the authorisation, never a secret of the target.
     pub grant: String,
     /// The resource.
@@ -840,7 +841,7 @@ impl AccessGrant {
     /// [`WireError`].
     pub fn parse(body: &[u8]) -> Result<Self, WireError> {
         let grant: Self = parse_json(body)?;
-        if grant.grant.len() != GRANT_TEXT_LEN
+        if !GRANT_TEXT_LENS.contains(&grant.grant.len())
             || !grant
                 .grant
                 .bytes()
@@ -848,7 +849,7 @@ impl AccessGrant {
         {
             return Err(WireError::Field(
                 "grant",
-                "246 caractères base64url attendus",
+                "246 ou 4668 caractères base64url attendus",
             ));
         }
         if !is_resource(&grant.resource) || !is_account(&grant.account) {
@@ -1189,7 +1190,7 @@ mod tests {
             );
         }
         let grant = AccessGrant {
-            grant: "A".repeat(GRANT_TEXT_LEN),
+            grant: "A".repeat(GRANT_TEXT_LENS[0]),
             resource: "srv-01".into(),
             account: "root".into(),
             protocol: AccessProtocol::Ssh,

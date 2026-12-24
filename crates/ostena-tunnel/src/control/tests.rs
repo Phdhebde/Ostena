@@ -56,6 +56,7 @@ fn valid_core_messages() -> Vec<CoreMessage> {
         CoreMessage::KeySet {
             version: 2,
             keys: vec![grant_key(), grant_key()],
+            hybrid_keys: vec![],
         },
         CoreMessage::SessionParams {
             request_id: 7,
@@ -71,6 +72,7 @@ fn valid_core_messages() -> Vec<CoreMessage> {
             web: None,
             vnc: None,
             vault: false,
+            vault_grant: None,
         },
         CoreMessage::SessionRefused {
             request_id: 7,
@@ -295,7 +297,7 @@ fn opening<M: Message>() -> String {
 /// a peer that knows it, then update this list.
 #[test]
 fn the_messages_of_this_version_are_frozen() {
-    assert_eq!(MESSAGES_VERSION, 4);
+    assert_eq!(MESSAGES_VERSION, 5);
     assert_eq!(
         schema::<CoreMessage>(),
         [
@@ -303,9 +305,10 @@ fn the_messages_of_this_version_are_frozen() {
             "ping: seq",
             "pong: seq",
             "policy: version policy",
-            "key_set: version keys",
+            "key_set: version keys hybrid_keys",
             "session_params: request_id session_id protocol host port max_session_secs account \
-             target_p256_public rdp login_session web vnc vault",
+             target_p256_public rdp login_session web vnc vault \
+             vault_grant",
             "vault_answer: request_id answer",
             "session_refused: request_id code message",
             "certificate: certificate not_before not_after",
@@ -433,11 +436,16 @@ fn key_set_is_checked() {
         vec![dup.clone(), dup],
         (0..=MAX_KEYS).map(|_| grant_key()).collect(),
     ] {
-        assert!(refused_core(&CoreMessage::KeySet { version: 1, keys }));
+        assert!(refused_core(&CoreMessage::KeySet {
+            version: 1,
+            keys,
+            hybrid_keys: vec![]
+        }));
     }
     assert!(refused_core(&CoreMessage::KeySet {
         version: 0,
-        keys: vec![grant_key()]
+        keys: vec![grant_key()],
+        hybrid_keys: vec![]
     }));
 }
 
@@ -482,6 +490,7 @@ fn session_params_are_checked() {
         web: None,
         vnc: None,
         vault: false,
+        vault_grant: None,
     };
     assert!(params("10.0.0.1", 22, 60, GROUP).validate().is_ok());
     assert!(refused_core(&params("", 22, 60, GROUP)));
@@ -617,6 +626,7 @@ fn ssh_messages_round_trip() {
             web: None,
             vnc: None,
             vault: false,
+            vault_grant: None,
         },
     ];
     for m in core {
@@ -780,6 +790,7 @@ fn ssh_session_params_need_account_and_host_key() {
             web: None,
             vnc: None,
             vault: false,
+            vault_grant: None,
         };
     assert!(
         params(SessionProtocol::Ssh, Some("root"), Some(point()))
@@ -837,6 +848,7 @@ fn rdp_session_params_are_an_object_for_rdp_only() {
         web: None,
         vnc: None,
         vault: false,
+        vault_grant: None,
     };
     let object = serde_json::json!({"account": "CORP\\admin", "mode": "restricted_admin"});
     assert!(
@@ -879,6 +891,7 @@ fn web_session_params_are_an_object_for_web_only() {
         web,
         vnc: None,
         vault: false,
+        vault_grant: None,
     };
     let object = WebTargetParams {
         account: "admin".into(),
@@ -937,6 +950,7 @@ fn vnc_session_params_are_an_object_for_vnc_only() {
         web: None,
         vnc,
         vault: false,
+        vault_grant: None,
     };
     let object = VncTargetParams {
         account: "vnc".into(),
@@ -993,6 +1007,7 @@ fn a_secret_of_the_vault_is_asked_with_its_login_session() {
         web: None,
         vnc: None,
         vault,
+        vault_grant: None,
     };
     assert!(params(true, Some(GROUP)).validate().is_ok());
     assert!(refused_core(&params(true, None)));
@@ -1024,6 +1039,7 @@ fn a_secret_of_the_vault_is_asked_with_its_login_session() {
         web: None,
         vnc: None,
         vault: true,
+        vault_grant: None,
     };
     assert_eq!(web.since(), 3);
     assert_eq!(params(false, None).since(), 0);

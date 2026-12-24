@@ -9,6 +9,7 @@ use std::fmt;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostena_crypto::hybrid::envelope::{self, RecipientPublicKey};
+use ostena_crypto::hybrid::signature as hybrid;
 use ostena_crypto::p256::{self, Signature, SigningKey, VerifyingKey};
 use ostena_crypto::sha256;
 use serde::de::{DeserializeOwned, Error as _};
@@ -24,6 +25,8 @@ use crate::release::{self, Carried, ReleaseRequest};
 pub const PROTOCOL: u16 = 1;
 /// Most grant verification keys in one set.
 pub const MAX_GRANT_KEYS: usize = 16;
+/// Most hybrid ones: 2.7 KiB each.
+pub const MAX_HYBRID_GRANT_KEYS: usize = 4;
 /// Most agents in one `revoke-agents`.
 pub const MAX_REVOKED_AGENTS: usize = 256;
 /// Most sessions in one `sessions-ended`.
@@ -32,6 +35,7 @@ pub const MAX_ENDED_SESSIONS: usize = 256;
 const PAIR_DOMAIN: &[u8] = b"ostena/vault/pair/v1\0";
 const RENEW_DOMAIN: &[u8] = b"ostena/vault/renew/v1\0";
 const KEY_SET_DOMAIN: &[u8] = b"ostena/vault/grant-keys/v1\0";
+const HYBRID_KEY_SET_DOMAIN: &[u8] = b"ostena/vault/grant-keys/v2\0";
 
 /// `N` bytes, base64url without padding.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -144,14 +148,48 @@ pub struct GrantKey {
     pub retire_at: Option<u64>,
 }
 
+/// A public key in double signature, ECDSA P-256 and ML-DSA-65; base64url.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HybridPublicKey(pub hybrid::VerifyingKey);
+
+impl Serialize for HybridPublicKey {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&URL_SAFE_NO_PAD.encode(self.0.to_bytes()))
+    }
+}
+
+impl<'de> Deserialize<'de> for HybridPublicKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let bytes = Bytes::<{ hybrid::PUBLIC_KEY_LEN }>::deserialize(deserializer)?;
+        hybrid::VerifyingKey::from_bytes(&bytes.0)
+            .map(Self)
+            .map_err(|_| D::Error::custom("clé publique hybride invalide"))
+    }
+}
+
+/// One key that verifies the grants of the core in double signature.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HybridGrantKey {
+    /// The key.
+    pub public_key: HybridPublicKey,
+    /// As in [`GrantKey`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retire_at: Option<u64>,
+}
+
 /// The keys that verify the grants of the core.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GrantKeys {
     /// Version of the set at the core: it only grows.
     pub version: u64,
-    /// The keys, at least one in use.
+    /// The P-256 keys, at least one in use.
     pub keys: Vec<GrantKey>,
+    /// The hybrid keys: once one is in use, P-256 alone is refused. Absent
+    /// from a core that has none: a former vault then reads the set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hybrid_keys: Vec<HybridGrantKey>,
 }
 
 impl GrantKeys {
@@ -172,6 +210,17 @@ impl GrantKeys {
         if distinct.len() != self.keys.len() {
             return Err("jeu de clés de vérification des grants : clé en double");
         }
+        if self.hybrid_keys.len() > MAX_HYBRID_GRANT_KEYS {
+            return Err("jeu de clés de vérification des grants : 4 clés hybrides au plus");
+        }
+        let distinct: BTreeSet<_> = self
+            .hybrid_keys
+            .iter()
+            .map(|k| k.public_key.0.id())
+            .collect();
+        if distinct.len() != self.hybrid_keys.len() {
+            return Err("jeu de clés de vérification des grants : clé hybride en double");
+        }
         if self.keys.iter().all(|k| k.retire_at.is_some()) {
             return Err("jeu de clés de vérification des grants : aucune clé en service");
         }
@@ -187,11 +236,29 @@ impl GrantKeys {
             .map(|k| (k.public_key.0.to_bytes(), k.retire_at.unwrap_or(0)))
             .collect();
         keys.sort_unstable();
+        let mut hybrid: Vec<_> = self
+            .hybrid_keys
+            .iter()
+            .map(|k| (k.public_key.0.id(), k.retire_at.unwrap_or(0)))
+            .collect();
+        hybrid.sort_unstable();
         let mut hasher = sha256::Hasher::new();
-        hasher.update(KEY_SET_DOMAIN);
+        // Unchanged for a set without hybrid key: already confirmed.
+        hasher.update(if hybrid.is_empty() {
+            KEY_SET_DOMAIN
+        } else {
+            HYBRID_KEY_SET_DOMAIN
+        });
         hasher.update(&self.version.to_be_bytes());
+        if !hybrid.is_empty() {
+            hasher.update(&(keys.len() as u64).to_be_bytes());
+        }
         for (key, retire_at) in keys {
             hasher.update(&key);
+            hasher.update(&retire_at.to_be_bytes());
+        }
+        for (id, retire_at) in hybrid {
+            hasher.update(&id);
             hasher.update(&retire_at.to_be_bytes());
         }
         hasher.finish()
@@ -526,7 +593,7 @@ impl Message for PeerRequest {
     fn check(&self) -> Result<(), &'static str> {
         match self {
             Self::Status {} | Self::Renew { .. } => Ok(()),
-            Self::GrantKeys { grant_keys } => grant_keys.check(),
+            Self::GrantKeys { grant_keys, .. } => grant_keys.check(),
             Self::RevokeAgents { agents } if (1..=MAX_REVOKED_AGENTS).contains(&agents.len()) => {
                 Ok(())
             }
@@ -655,6 +722,7 @@ mod tests {
                     retire_at,
                 })
                 .collect(),
+            hybrid_keys: vec![],
         }
     }
 
@@ -737,6 +805,44 @@ mod tests {
         assert_ne!(one.fingerprint(), other.fingerprint());
         other.keys.pop();
         assert_ne!(one.fingerprint(), other.fingerprint());
+    }
+
+    /// Without a hybrid key, a set reads and is confirmed as before; with
+    /// one, its fingerprint covers it.
+    #[test]
+    fn a_hybrid_key_counts_in_the_set() {
+        let hybrid = |retire_at| HybridGrantKey {
+            public_key: HybridPublicKey(
+                hybrid::SigningKey::generate()
+                    .unwrap()
+                    .0
+                    .verifying_key()
+                    .clone(),
+            ),
+            retire_at,
+        };
+        let classical = set(&[None]);
+        let text = serde_json::to_string(&classical).unwrap();
+        assert!(!text.contains("hybrid_keys"));
+
+        let mut both = classical.clone();
+        both.hybrid_keys = vec![hybrid(None), hybrid(Some(5))];
+        both.check().unwrap();
+        let text = serde_json::to_string(&both).unwrap();
+        assert_eq!(serde_json::from_str::<GrantKeys>(&text).unwrap(), both);
+        assert_ne!(both.fingerprint(), classical.fingerprint());
+        let mut other = both.clone();
+        other.hybrid_keys.reverse();
+        assert_eq!(both.fingerprint(), other.fingerprint());
+        other.hybrid_keys[0].retire_at = None;
+        assert_ne!(both.fingerprint(), other.fingerprint());
+        other.hybrid_keys.pop();
+        assert_ne!(both.fingerprint(), other.fingerprint());
+
+        both.hybrid_keys = vec![both.hybrid_keys[0].clone(); 2];
+        assert!(both.check().is_err(), "twice the same");
+        both.hybrid_keys = (0..=MAX_HYBRID_GRANT_KEYS).map(|_| hybrid(None)).collect();
+        assert!(both.check().is_err(), "too many");
     }
 
     #[test]

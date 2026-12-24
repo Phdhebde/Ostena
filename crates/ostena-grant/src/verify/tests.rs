@@ -35,7 +35,7 @@ fn fixture() -> Fixture {
 
 impl Issuer {
     fn sign_ok(&self, grant: &Grant) -> SignedGrant {
-        self.sign(grant).unwrap()
+        self.sign(Format::Compact, grant).unwrap()
     }
 }
 
@@ -67,11 +67,11 @@ fn grant(f: &Fixture) -> Grant {
 fn sign_raw(key: &SigningKey, mut unsigned: [u8; SIGNED_LEN]) -> SignedGrant {
     unsigned[8..16].copy_from_slice(&Kid::of(&key.verifying_key()).to_bytes());
     let sig = key.sign(&format::signed_message(&unsigned)).unwrap();
-    format::assemble(&unsigned, &sig.to_bytes())
+    format::assemble(Format::Compact, &unsigned, &sig.to_bytes())
 }
 
 fn tampered(f: &Fixture, edit: impl FnOnce(&mut [u8; SIGNED_LEN])) -> SignedGrant {
-    let mut unsigned = format::encode_unsigned(&grant(f));
+    let mut unsigned = format::encode_unsigned(Format::Compact, &grant(f));
     edit(&mut unsigned);
     sign_raw(&f.key, unsigned)
 }
@@ -130,7 +130,7 @@ fn the_file_limit_is_signed_where_older_versions_want_zero() {
     assert_eq!(claims().max_file_bytes(), Some(500 * 1024 * 1024));
     // Lifted or raised on the way: the signature no longer holds.
     for forged in [[0, 0], [0xff, 0xff]] {
-        let mut bytes = *signed.as_bytes();
+        let mut bytes = signed.as_bytes().to_vec();
         bytes[6..8].copy_from_slice(&forged);
         let e = f.verifier.check(&bytes, NOW).unwrap_err();
         assert_eq!(e.code(), "GRT-E006");
@@ -171,7 +171,7 @@ fn binding_is_signed() {
     assert_eq!(g.claims.binding, Binding::of([3; 16], "administrateur"));
     assert_ne!(g.claims.binding, Binding::of([3; 16], "root"));
     // Any change of the binding breaks the signature.
-    let mut bytes = *signed.as_bytes();
+    let mut bytes = signed.as_bytes().to_vec();
     bytes[110] ^= 1;
     assert_eq!(
         f.verifier.check(&bytes, NOW).unwrap_err().code(),
@@ -212,7 +212,7 @@ fn e005_unknown_kid() {
 #[test]
 fn e006_bad_signature() {
     let f = fixture();
-    let mut bytes = *f.issuer.sign_ok(&grant(&f)).as_bytes();
+    let mut bytes = f.issuer.sign_ok(&grant(&f)).as_bytes().to_vec();
     bytes[33] ^= 1; // subject changed, not re-signed
     assert_eq!(
         f.verifier.check(&bytes, NOW).unwrap_err().code(),
@@ -229,7 +229,7 @@ fn e006_high_s_form_of_a_valid_grant() {
         0x25, 0x51,
     ];
     let f = fixture();
-    let mut bytes = *f.issuer.sign_ok(&grant(&f)).as_bytes();
+    let mut bytes = f.issuer.sign_ok(&grant(&f)).as_bytes().to_vec();
     assert!(f.verifier.check(&bytes, NOW).is_ok());
     // s ← n − s: the same signature, mathematically valid, in its high form.
     let s = &mut bytes[SIGNED_LEN + 32..];
@@ -419,9 +419,9 @@ proptest! {
 
     /// The core property: a grant with any single bit flipped is refused.
     #[test]
-    fn prop_any_single_bit_flip_is_refused(c in arb_claims(), bit in 0usize..(GRANT_LEN * 8)) {
+    fn prop_any_single_bit_flip_is_refused(c in arb_claims(), bit in 0usize..(crate::GRANT_LEN * 8)) {
         let f = fixture();
-        let mut bytes = *f.issuer.issue(&c, NOW).unwrap().as_bytes();
+        let mut bytes = f.issuer.issue(&c, NOW).unwrap().as_bytes().to_vec();
         prop_assert!(f.verifier.check(&bytes, NOW).is_ok());
         bytes[bit / 8] ^= 1 << (bit % 8);
         prop_assert!(f.verifier.check(&bytes, NOW).is_err());
@@ -458,4 +458,109 @@ fn issue_grant_returns_what_it_signed() {
         grant.expires_at - grant.issued_at,
         u64::from(crate::DEFAULT_TTL_SECS)
     );
+}
+
+/// A core with both keys, and its verifier.
+fn hybrid_fixture() -> Fixture {
+    let mut f = fixture();
+    f.issuer = f
+        .issuer
+        .with_hybrid(hybrid::SigningKey::generate().unwrap().0);
+    let key = f.issuer.hybrid_key().unwrap().1.clone();
+    f.verifier.keys_mut().insert_hybrid(key);
+    f
+}
+
+#[test]
+fn a_hybrid_grant_is_accepted_everywhere() {
+    let f = hybrid_fixture();
+    let (grant, signed) = f.issuer.issue_grant(&claims(), NOW).unwrap();
+    assert_eq!(signed.as_bytes().len(), crate::HYBRID_GRANT_LEN);
+    assert_eq!(Some(grant.kid), f.issuer.hybrid_key().map(|k| k.0));
+    assert_eq!(f.verifier.check(signed.as_bytes(), NOW), Ok(grant));
+    assert_eq!(f.verifier.check_compact(signed.as_bytes(), NOW), Ok(grant));
+    let text = signed.to_text();
+    assert_eq!(text.len(), crate::HYBRID_TEXT_LEN);
+    assert_eq!(SignedGrant::from_text(&text).unwrap(), signed);
+    // Same body, same rules.
+    assert_eq!(code(&f, &signed, NOW + 60), "GRT-E008");
+    let store = MemoryReplayStore::new();
+    assert!(block_on(f.verifier.verify(signed.as_bytes(), NOW, &store)).is_ok());
+    let again = block_on(f.verifier.verify_compact(signed.as_bytes(), NOW, &store));
+    assert_eq!(again.unwrap_err().code(), "GRT-E010");
+}
+
+/// Breaking P-256 alone opens no door but those of the password fields.
+#[test]
+fn e015_a_compact_grant_only_passes_the_compact_doors() {
+    let f = hybrid_fixture();
+    let (grant, signed) = f
+        .issuer
+        .issue_compact_grant(&claims(), NOW, Some(120))
+        .unwrap();
+    assert_eq!(signed.as_bytes().len(), crate::GRANT_LEN);
+    assert_eq!((grant.kid, grant.expires_at), (f.issuer.kid(), NOW + 120));
+    assert_eq!(code(&f, &signed, NOW), "GRT-E015");
+    let store = MemoryReplayStore::new();
+    let refused = block_on(f.verifier.verify(signed.as_bytes(), NOW, &store));
+    assert_eq!(refused.unwrap_err().code(), "GRT-E015");
+    assert_eq!(f.verifier.check_compact(signed.as_bytes(), NOW), Ok(grant));
+    // Without hybrid key, nothing changes.
+    let f = fixture();
+    let signed = f.issuer.issue(&claims(), NOW).unwrap();
+    assert!(f.verifier.check(signed.as_bytes(), NOW).is_ok());
+}
+
+/// Neither half is enough, nor a format under the length of the other.
+#[test]
+fn both_signatures_are_required() {
+    let f = hybrid_fixture();
+    let signed = f.issuer.issue(&claims(), NOW).unwrap();
+    let len = signed.as_bytes().len();
+    // In the body, the header of the signature, the ML-DSA half, the ECDSA
+    // half.
+    for at in [30, SIGNED_LEN, SIGNED_LEN + 100, len - 64, len - 1] {
+        let mut bytes = signed.as_bytes().to_vec();
+        bytes[at] ^= 1;
+        assert_eq!(
+            f.verifier.check(&bytes, NOW).unwrap_err().code(),
+            "GRT-E006",
+            "{at}"
+        );
+    }
+    for at in [3, 4] {
+        let mut bytes = signed.as_bytes().to_vec();
+        bytes[at] = 2;
+        let expected = ["GRT-E002", "GRT-E003"][at - 3];
+        assert_eq!(f.verifier.check(&bytes, NOW).unwrap_err().code(), expected);
+    }
+    assert_eq!(
+        f.verifier
+            .check(&signed.as_bytes()[..crate::GRANT_LEN], NOW)
+            .unwrap_err()
+            .code(),
+        "GRT-E002"
+    );
+    // Signed by another hybrid key, under a kid that is known.
+    let other = fixture()
+        .issuer
+        .with_hybrid(hybrid::SigningKey::generate().unwrap().0);
+    let kid = f.issuer.hybrid_key().unwrap().0;
+    let forged = other
+        .sign(Format::Hybrid, &Grant { kid, ..grant(&f) })
+        .unwrap();
+    assert_eq!(code(&f, &forged, NOW), "GRT-E006");
+}
+
+#[test]
+fn a_countersigned_grant_says_the_same() {
+    let f = hybrid_fixture();
+    let (grant, _) = f.issuer.issue_compact_grant(&claims(), NOW, None).unwrap();
+    let signed = f.issuer.countersign(&grant).unwrap().unwrap();
+    let kid = f.issuer.hybrid_key().unwrap().0;
+    assert_eq!(
+        f.verifier.check(signed.as_bytes(), NOW),
+        Ok(Grant { kid, ..grant })
+    );
+    assert_eq!(fixture().issuer.countersign(&grant), Ok(None));
 }

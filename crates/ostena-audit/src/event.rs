@@ -96,6 +96,9 @@ event_kinds! {
     TunnelRefused => "tunnel.refused",
     /// A grant signing key joined the key set pushed to the agents.
     GrantKeyActivated => "grant.key_activated",
+    /// The core no longer signs the grants in double signature: its hybrid
+    /// key left the configuration. Granting: P-256 alone is accepted again.
+    GrantKeyWithdrawn => "grant.key_withdrawn",
     /// A native SSH access was granted: a grant issued to an agent.
     AccessSshGranted => "access.ssh_granted",
     /// A native SSH access was refused (code, reason).
@@ -1571,7 +1574,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 216);
+        assert_eq!(names.len(), 217);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

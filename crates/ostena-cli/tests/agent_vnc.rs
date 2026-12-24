@@ -263,6 +263,7 @@ fn the_native_listener_checks_the_grant_then_joins_the_target() {
         core.push(&CoreMessage::KeySet {
             version: 1,
             keys: vec![core.grant_key()],
+            hybrid_keys: vec![],
         })
         .await;
         core.push(&CoreMessage::Policy {

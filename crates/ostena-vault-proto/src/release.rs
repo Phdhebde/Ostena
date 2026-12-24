@@ -31,8 +31,9 @@ use crate::message::{
 };
 use crate::token::PairingToken;
 
-/// Length of a signed grant (ADR-0004).
-pub const GRANT_LEN: usize = 184;
+/// Lengths of a signed grant (ADR-0004), in v2 then in v3, in double
+/// signature.
+pub const GRANT_LENS: [usize; 2] = [184, 3501];
 /// Longest account, in bytes.
 pub const MAX_ACCOUNT: usize = 1024;
 /// Longest certificate of a client, in bytes.
@@ -64,7 +65,7 @@ pub struct ReleaseRequest {
     /// Certificate of the agent at the vault, DER.
     pub certificate: Blob,
     /// The signed grant, as the core gave it.
-    pub grant: Bytes<GRANT_LEN>,
+    pub grant: Blob,
     /// The login session the grant is bound to.
     pub login_session: Id,
     /// The account on the target.
@@ -82,7 +83,7 @@ pub struct ReleaseRequest {
 fn transcript(
     domain: &[u8],
     certificate: &[u8; 32],
-    grant: &[u8; GRANT_LEN],
+    grant: &[u8],
     login_session: Id,
     account: &str,
     nonce: &[u8; 32],
@@ -109,7 +110,7 @@ impl ReleaseRequest {
     /// [`LinkError::Crypto`].
     pub fn new(
         identity: &Identity,
-        grant: &[u8; GRANT_LEN],
+        grant: &[u8],
         login_session: Id,
         account: &str,
     ) -> Result<Self, LinkError> {
@@ -124,7 +125,7 @@ impl ReleaseRequest {
     /// [`LinkError::Crypto`].
     pub fn for_ssh(
         identity: &Identity,
-        grant: &[u8; GRANT_LEN],
+        grant: &[u8],
         login_session: Id,
         account: &str,
         key: &SigningKey,
@@ -134,14 +135,14 @@ impl ReleaseRequest {
 
     fn signed(
         identity: &Identity,
-        grant: &[u8; GRANT_LEN],
+        grant: &[u8],
         login_session: Id,
         account: &str,
         key: Option<&SigningKey>,
     ) -> Result<Self, LinkError> {
         let mut request = Self {
             certificate: Blob(identity.certificate().to_vec()),
-            grant: Bytes(*grant),
+            grant: Blob(grant.to_vec()),
             login_session,
             account: account.to_owned(),
             nonce: Bytes(ostena_crypto::rand::array()?),
@@ -203,6 +204,9 @@ impl ReleaseRequest {
     pub(crate) fn check(&self) -> Result<(), &'static str> {
         if !(1..=MAX_CERTIFICATE).contains(&self.certificate.0.len()) {
             return Err("certificat trop long ou vide");
+        }
+        if !GRANT_LENS.contains(&self.grant.0.len()) {
+            return Err("grant de longueur inattendue");
         }
         if !(1..=MAX_ACCOUNT).contains(&self.account.len()) {
             return Err("compte trop long ou vide");
@@ -528,7 +532,7 @@ mod tests {
 
     #[test]
     fn a_request_is_signed_over_each_of_its_fields() {
-        let request = ReleaseRequest::new(&identity(), &[7; GRANT_LEN], id(1), "svc").unwrap();
+        let request = ReleaseRequest::new(&identity(), &[7; GRANT_LENS[1]], id(1), "svc").unwrap();
         assert!(request.is_signed());
         let changed = |change: &dyn Fn(&mut ReleaseRequest)| {
             let mut other = request.clone();
@@ -550,7 +554,7 @@ mod tests {
         let (key, _) = SigningKey::generate().unwrap();
         let (thief, _) = SigningKey::generate().unwrap();
         let ask = |key: &SigningKey| {
-            ReleaseRequest::for_ssh(&identity(), &[7; GRANT_LEN], id(1), "svc", key).unwrap()
+            ReleaseRequest::for_ssh(&identity(), &[7; GRANT_LENS[1]], id(1), "svc", key).unwrap()
         };
         let request = ask(&key);
         assert!(request.is_signed());
@@ -571,7 +575,7 @@ mod tests {
         let identity = identity();
         let stolen = ReleaseRequest {
             session_key: ask(&key).session_key,
-            ..ReleaseRequest::new(&identity, &[7; GRANT_LEN], id(1), "svc").unwrap()
+            ..ReleaseRequest::new(&identity, &[7; GRANT_LENS[1]], id(1), "svc").unwrap()
         };
         let signature = identity.sign(&stolen.to_sign()).unwrap();
         let stolen = ReleaseRequest {
@@ -581,7 +585,7 @@ mod tests {
         assert!(!stolen.is_signed());
         // A request for a password is what it was before.
         let text = serde_json::to_string(
-            &ReleaseRequest::new(&identity, &[7; GRANT_LEN], id(1), "svc").unwrap(),
+            &ReleaseRequest::new(&identity, &[7; GRANT_LENS[1]], id(1), "svc").unwrap(),
         )
         .unwrap();
         assert!(!text.contains("session_key"));
@@ -591,7 +595,7 @@ mod tests {
     fn an_answer_opens_only_as_it_was_made() {
         let (key, _) = RecipientKey::generate().unwrap();
         let (thief, _) = RecipientKey::generate().unwrap();
-        let request = ReleaseRequest::new(&identity(), &[7; GRANT_LEN], id(1), "svc").unwrap();
+        let request = ReleaseRequest::new(&identity(), &[7; GRANT_LENS[1]], id(1), "svc").unwrap();
         let list = destinations("srv1.corp.example");
         let purpose = Purpose {
             agent: id(3),
@@ -730,7 +734,8 @@ mod tests {
         let pair = Carried::pair(&[1; 32], &token, claim, &key).unwrap();
         for carried in [
             Carried::Release {
-                request: ReleaseRequest::new(&identity(), &[7; GRANT_LEN], id(1), "svc").unwrap(),
+                request: ReleaseRequest::new(&identity(), &[7; GRANT_LENS[1]], id(1), "svc")
+                    .unwrap(),
             },
             Carried::renew(&[1; 32], &identity(), &key).unwrap(),
             pair,

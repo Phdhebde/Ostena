@@ -55,8 +55,8 @@ pub const RESUMABLE_SINCE: u16 = 4;
 /// Code of an attachment the agent refuses: the session is over.
 pub const NOT_HELD: &str = "GTW-E009";
 
-/// Longest grant accepted on a browser stream (the text form is 246 bytes).
-pub const MAX_GRANT: usize = 512;
+/// Longest grant accepted on a browser stream: the text form of a v3.
+pub const MAX_GRANT: usize = ostena_grant::HYBRID_TEXT_LEN;
 
 /// Longest wait for the opening message, then for the answer of the agent
 /// (which includes the round trip of `session_request` to the core).

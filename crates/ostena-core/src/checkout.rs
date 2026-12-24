@@ -35,7 +35,7 @@ use ostena_tunnel::Uuid;
 use ostena_vault_proto::checkout::{
     AccountRef, AccountState, AccountStatus, CheckoutOrder, MAX_ACCOUNTS, MAX_APPROVERS,
 };
-use ostena_vault_proto::message::{Answer, Bytes, PeerRequest};
+use ostena_vault_proto::message::{Answer, Blob, Bytes, PeerRequest};
 use ostena_vault_proto::{Id, LinkError};
 use sqlx::PgPool;
 
@@ -474,7 +474,7 @@ fn on_the_wire(signed: &SignedCheckout) -> CheckoutOrder {
         issued_at: order.issued_at,
         expires_at: order.expires_at,
         kid: Bytes(signed.kid.to_bytes()),
-        signature: Bytes(signed.signature),
+        signature: Blob(signed.signature.clone()),
     }
 }
 

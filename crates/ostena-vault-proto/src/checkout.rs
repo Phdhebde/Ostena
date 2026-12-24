@@ -10,6 +10,7 @@
 
 use ostena_common::secret::SecretBytes;
 use ostena_crypto::browser_envelope::{ENVELOPE_LEN, PUBLIC_KEY_LEN, PageKey};
+use ostena_crypto::hybrid::signature as hybrid;
 use ostena_crypto::{CryptoError, p256};
 use serde::{Deserialize, Serialize};
 
@@ -46,8 +47,8 @@ pub struct CheckoutOrder {
     pub expires_at: u64,
     /// The grant key that signed it.
     pub kid: Bytes<8>,
-    /// Its signature.
-    pub signature: Bytes<{ p256::SIGNATURE_LEN }>,
+    /// Its signature, by a P-256 or a hybrid key.
+    pub signature: Blob,
 }
 
 fn check_account(account: &str) -> Result<(), &'static str> {
@@ -62,6 +63,9 @@ impl CheckoutOrder {
     pub(crate) fn check(&self) -> Result<(), &'static str> {
         if !(1..=MAX_APPROVERS).contains(&self.approvers.len()) {
             return Err("de 1 à 4 approbateurs attendus");
+        }
+        if ![p256::SIGNATURE_LEN, hybrid::SIGNATURE_LEN].contains(&self.signature.0.len()) {
+            return Err("signature de longueur inattendue");
         }
         check_account(&self.account)
     }
@@ -208,7 +212,7 @@ mod tests {
             issued_at: u64::MAX,
             expires_at: u64::MAX,
             kid: Bytes([6; 8]),
-            signature: Bytes([7; 64]),
+            signature: Blob(vec![7; hybrid::SIGNATURE_LEN]),
         }
     }
 

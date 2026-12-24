@@ -142,6 +142,7 @@ async fn push(core: &TestCore, gateway: &Gateway, policy: PolicySpec, trust: boo
     core.push(&CoreMessage::KeySet {
         version: 1,
         keys: vec![core.grant_key()],
+        hybrid_keys: vec![],
     })
     .await;
     core.push(&CoreMessage::Policy { version: 1, policy }).await;

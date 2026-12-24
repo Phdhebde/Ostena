@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE grant_hybrid_key SET retire_at = $1 WHERE retire_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f471845fd049ef138ee2181a76fd25c6dca3f8889cdd372c72ade994278a7e7e"
+}

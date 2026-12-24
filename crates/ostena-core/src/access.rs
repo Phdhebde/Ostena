@@ -965,6 +965,7 @@ pub async fn ssh_grant(
     authority: &GrantAuthority,
     agent: Uuid,
     group: Uuid,
+    hybrid: bool,
     request: &SshRequest,
     now: u64,
 ) -> Result<Issued, Refusal> {
@@ -1008,9 +1009,7 @@ pub async fn ssh_grant(
         max_file_mib: allowed.max_file_mib,
         binding: Binding::of(request.login_session.to_bytes(), &request.account),
     };
-    let (content, signed) = authority
-        .issuer()
-        .issue_grant(&claims, now)
+    let (content, signed) = issue(authority, &claims, now, hybrid)
         .map_err(|e| Refusal::new("CORE-E006", format!("signature du grant : {e}")))?;
     sqlx::query!(
         "INSERT INTO access_grant (jti, login_session_id, right_id, agent_id, gateway_group,
@@ -1252,12 +1251,12 @@ fn site_of(allowed: &Allowed) -> Result<Option<(String, usize)>, Refusal> {
 ///
 /// The refusal; the caller records `access.web_refused`
 /// ([`web_refused_event`]).
-pub async fn web_grant(
+pub async fn web_grant<P: Into<Picked>>(
     pool: &PgPool,
     policies: &Policies,
     authority: &GrantAuthority,
     request: &WebRequest,
-    pick: impl FnOnce(Uuid) -> Option<Uuid>,
+    pick: impl FnOnce(Uuid) -> Option<P>,
     now: u64,
 ) -> Result<WebIssued, Refusal> {
     issue_web(pool, (policies, authority, None), request, pick, now).await
@@ -1273,11 +1272,11 @@ pub async fn web_grant(
 /// # Errors
 ///
 /// As [`web_grant`].
-pub async fn portal_grant(
+pub async fn portal_grant<P: Into<Picked>>(
     pool: &PgPool,
     (policies, authority, files): (&Policies, &GrantAuthority, Option<&RdpFiles>),
     request: &WebRequest,
-    pick: impl FnOnce(Uuid) -> Option<Uuid>,
+    pick: impl FnOnce(Uuid) -> Option<P>,
     now: u64,
 ) -> Result<WebIssued, Refusal> {
     issue_web(pool, (policies, authority, files), request, pick, now).await
@@ -1297,12 +1296,47 @@ async fn file_host(tx: &mut Tx<'_>, group: Uuid) -> Result<String, Refusal> {
         })
 }
 
+/// An agent chosen for a session of the portal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Picked {
+    /// The agent.
+    pub agent: Uuid,
+    /// Whether it verifies the grants in double signature.
+    pub hybrid: bool,
+}
+
+impl From<Uuid> for Picked {
+    /// An agent of this version.
+    fn from(agent: Uuid) -> Self {
+        Self {
+            agent,
+            hybrid: true,
+        }
+    }
+}
+
+/// A grant in the strongest format the core signs, for an agent that
+/// verifies it; a grant v2 for an older one (`hybrid` false).
+fn issue(
+    authority: &GrantAuthority,
+    claims: &Claims,
+    now: u64,
+    hybrid: bool,
+) -> Result<(Grant, SignedGrant), ostena_crypto::CryptoError> {
+    let issuer = authority.issuer();
+    if hybrid {
+        issuer.issue_grant(claims, now)
+    } else {
+        issuer.issue_compact_grant(claims, now, None)
+    }
+}
+
 #[allow(clippy::too_many_lines, reason = "one transaction, read in order")]
-async fn issue_web(
+async fn issue_web<P: Into<Picked>>(
     pool: &PgPool,
     (policies, authority, files): (&Policies, &GrantAuthority, Option<&RdpFiles>),
     request: &WebRequest,
-    pick: impl FnOnce(Uuid) -> Option<Uuid>,
+    pick: impl FnOnce(Uuid) -> Option<P>,
     now: u64,
 ) -> Result<WebIssued, Refusal> {
     let file_of = match (request.channel, files) {
@@ -1339,7 +1373,7 @@ async fn issue_web(
     let site = site_of(&allowed)?;
     let desktop = desktop_of(request)?;
     let group = allowed.group;
-    let agent = pick(group).ok_or_else(|| {
+    let Picked { agent, hybrid } = pick(group).map(Into::into).ok_or_else(|| {
         Refusal::new(
             NO_AGENT,
             format!("aucun agent du groupe {group} connecté au core"),
@@ -1365,11 +1399,14 @@ async fn issue_web(
         Some(_) => Some(file_host(&mut tx, group).await?),
         None => None,
     };
-    let issued = match file_of {
-        Some(files) => authority
+    // A native client carries it in a password field, or its file does.
+    let issued = if native {
+        let ttl_secs = file_of.map(|files| files.ttl_secs);
+        authority
             .issuer()
-            .issue_grant_for(&claims, now, files.ttl_secs),
-        None => authority.issuer().issue_grant(&claims, now),
+            .issue_compact_grant(&claims, now, ttl_secs)
+    } else {
+        issue(authority, &claims, now, hybrid)
     };
     let (content, signed) =
         issued.map_err(|e| Refusal::new("CORE-E006", format!("signature du grant : {e}")))?;
@@ -1528,7 +1565,7 @@ pub fn web_app_launched_event(by: &Presenter<'_>, session: Uuid, jti: Uuid, host
 }
 
 /// Checks a grant presented on the gateway (ADR-0020, § 4) and marks it
-/// presented, atomically: its ECDSA signature for the group it names, then
+/// presented, atomically: its signature for the group it names, then
 /// its row, which must be of channel `web`, issued for this login session,
 /// unexpired, never presented nor consumed. The granting `gateway.opened`
 /// record is written in the same transaction.
@@ -1641,7 +1678,8 @@ pub fn jti_of(grant: &str) -> Option<[u8; 16]> {
         .and_then(|g| g.as_bytes().get(16..32)?.try_into().ok())
 }
 
-/// Every check of `grant` but the jti, with the keys of the core.
+/// Every check of `grant` but the jti, with the keys of the core. A grant v2
+/// passes: what the core issued is in its register ([`as_registered`]).
 fn verify(
     authority: &GrantAuthority,
     group: Uuid,
@@ -1654,8 +1692,58 @@ fn verify(
         ostena_grant::Policy::default(),
     );
     SignedGrant::from_text(grant)
-        .and_then(|signed| verifier.check(signed.as_bytes(), now))
+        .and_then(|signed| verifier.check_compact(signed.as_bytes(), now))
         .map_err(|e| Refusal::new(e.code(), e.to_string()))
+}
+
+/// The grant to show to the vault instead of `grant`: the vault of a core
+/// that signs in double signature refuses the grants v2, those of the
+/// password fields included.
+fn shown_to_vault(
+    authority: &GrantAuthority,
+    grant: &str,
+    checked: &Grant,
+) -> Result<Option<String>, Refusal> {
+    if grant.len() != ostena_grant::TEXT_LEN {
+        return Ok(None);
+    }
+    let signed = authority
+        .issuer()
+        .countersign(checked)
+        .map_err(|e| Refusal::new("CORE-E006", format!("signature du grant : {e}")))?;
+    Ok(signed.map(|s| s.to_text()))
+}
+
+/// What a grant says must be what the core registered under its jti: a
+/// signature forged over a jti seen elsewhere, by whoever broke P-256
+/// alone, changes neither the rights nor the account.
+fn as_registered(checked: &Grant, registered: &Registered<'_>) -> Result<(), Refusal> {
+    let claims = &checked.claims;
+    let same = i64::from(claims.rights.bits()) == i64::from(registered.rights)
+        && claims.max_file_mib.map(|m| i32::from(m.get())) == registered.max_file_mib
+        && i64::from(claims.max_session_secs) == i64::from(registered.max_session_secs)
+        && claims.resource.to_string() == registered.resource
+        && claims.binding == Binding::of(registered.login.to_bytes(), registered.account);
+    if same {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        GRANT_UNKNOWN,
+        format!(
+            "grant {} différent de celui que le core a émis",
+            checked.jti
+        ),
+    ))
+}
+
+/// The row of a grant in the register.
+struct Registered<'a> {
+    login: Uuid,
+    resource: &'a str,
+    account: &'a str,
+    rights: i32,
+    max_file_mib: Option<i32>,
+    max_session_secs: i32,
 }
 
 /// A grant of the registry must not be consumed yet (`GRT-E010`) and must
@@ -1844,6 +1932,7 @@ pub async fn open_session(
     authority: &GrantAuthority,
     agent: Uuid,
     group: Uuid,
+    hybrid: bool,
     request_id: u64,
     grant: &str,
     apps: Option<&AppsSite>,
@@ -1857,7 +1946,7 @@ pub async fn open_session(
                   resource_id::text AS "resource!", account, protocol, max_session_secs,
                   consumed_at IS NOT NULL AS "consumed!", channel,
                   (channel = 'web' AND presented_at IS NULL) AS "unpresented!",
-                  desktop_width, desktop_height, web_token
+                  desktop_width, desktop_height, web_token, rights, max_file_mib
            FROM access_grant WHERE jti = $1 AND gateway_group = $2::text::uuid FOR UPDATE"#,
         &jti[..],
         group.to_string(),
@@ -1874,6 +1963,17 @@ pub async fn open_session(
     presented_if_web(row.unpresented, &checked)?;
     let subject = Uuid::from_bytes(checked.claims.subject.to_bytes());
     let login = uuid(&row.login)?;
+    as_registered(
+        &checked,
+        &Registered {
+            login,
+            resource: &row.resource,
+            account: &row.account,
+            rights: row.rights,
+            max_file_mib: row.max_file_mib,
+            max_session_secs: row.max_session_secs,
+        },
+    )?;
     // Lock order (ADR-0014): the grant, the user, then the login session.
     let user = UserLock::take(&mut tx, subject).await?;
     let login_expires = login_session(&mut tx, login, subject, None, now).await?;
@@ -1961,7 +2061,7 @@ pub async fn open_session(
         login,
         resource_name,
     );
-    let params = session_params(
+    let mut params = session_params(
         request_id,
         session,
         allowed,
@@ -1970,6 +2070,15 @@ pub async fn open_session(
         opening,
         web,
     );
+    if let CoreMessage::SessionParams {
+        vault: true,
+        vault_grant,
+        ..
+    } = &mut params
+        && hybrid
+    {
+        *vault_grant = shown_to_vault(authority, grant, &checked)?;
+    }
     Ok(Opened {
         session,
         params,
@@ -2073,6 +2182,7 @@ fn session_params(
                 ),
                 vnc: None,
                 vault: allowed.vault,
+                vault_grant: None,
             }
         }
         Target::Ssh { host_p256_public } => CoreMessage::SessionParams {
@@ -2089,6 +2199,7 @@ fn session_params(
             web: None,
             vnc: None,
             vault: allowed.vault,
+            vault_grant: None,
         },
         // The account and the target travel in the RDP part, which the
         // driver of the Windows agent reads (ADR-0019); never a secret.
@@ -2122,6 +2233,7 @@ fn session_params(
             web: None,
             vnc: None,
             vault: allowed.vault,
+            vault_grant: None,
         },
         // The account names the secret the agent reads itself; the resource
         // is the name a native client may type (ADR-0029).
@@ -2150,6 +2262,7 @@ fn session_params(
                 .to_value(),
             ),
             vault: allowed.vault,
+            vault_grant: None,
         },
     }
 }

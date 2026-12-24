@@ -3958,7 +3958,7 @@
         "properties": {
           "grant": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{246}$",
+            "pattern": "^([A-Za-z0-9_-]{246}|[A-Za-z0-9_-]{4668})$",
             "description": "Le grant, forme texte (ADR-0004), à présenter dans le sous-protocole ostena-grant.<grant>, jamais dans l'URL."
           },
           "resource": {

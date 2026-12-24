@@ -9,7 +9,8 @@
 //! until when, and the only key that the password may be encrypted to.
 
 use ostena_crypto::CryptoError;
-use ostena_crypto::p256::{PUBLIC_KEY_LEN, SIGNATURE_LEN, Signature};
+use ostena_crypto::hybrid::signature as hybrid;
+use ostena_crypto::p256::{PUBLIC_KEY_LEN, Signature};
 use ostena_crypto::sha256;
 
 use crate::error::GrantError;
@@ -18,6 +19,8 @@ use crate::keys::{Issuer, KeySet};
 
 /// Never a prefix of the domain of a grant, nor the other way round.
 const DOMAIN: &[u8] = b"ostena-checkout-v1\0";
+/// The use of the hybrid signature of an order.
+const HYBRID_CONTEXT: &[u8] = b"ostena/checkout/v1";
 /// Longest life of an order, seconds.
 pub const MAX_TTL_SECS: u64 = 60;
 /// Most approvers named.
@@ -51,8 +54,9 @@ pub struct SignedCheckout {
     pub order: Checkout,
     /// The key that signed it.
     pub kid: Kid,
-    /// `r ‖ s`.
-    pub signature: [u8; SIGNATURE_LEN],
+    /// `r ‖ s` by a P-256 key, or a hybrid signature
+    /// ([`hybrid::SIGNATURE_LEN`]): the length tells which.
+    pub signature: Vec<u8>,
 }
 
 impl Checkout {
@@ -77,23 +81,50 @@ impl Checkout {
 }
 
 impl Issuer {
-    /// Signs `order`.
+    /// Signs `order`, in double signature if this issuer has a hybrid key.
     ///
     /// # Errors
     ///
     /// [`CryptoError::Signing`].
     pub fn sign_checkout(&self, order: Checkout) -> Result<SignedCheckout, CryptoError> {
+        if let Some((kid, signature)) =
+            self.sign_hybrid(HYBRID_CONTEXT, |kid| order.message(kid))?
+        {
+            return Ok(SignedCheckout {
+                order,
+                kid,
+                signature: signature.to_bytes(),
+            });
+        }
         let kid = self.kid();
         let signature = self.sign_bytes(&order.message(kid))?;
         Ok(SignedCheckout {
             order,
             kid,
-            signature: signature.to_bytes(),
+            signature: signature.to_bytes().to_vec(),
         })
     }
 }
 
 impl SignedCheckout {
+    /// Checks the signature by a key of `keys`: a P-256 signature is refused
+    /// as soon as the core signs in double signature.
+    fn check_signature(&self, keys: &KeySet, now: u64) -> Result<(), GrantError> {
+        let message = self.order.message(self.kid);
+        if let Ok(signature) = self.signature.as_slice().try_into() {
+            if keys.requires_hybrid() {
+                return Err(GrantError::HybridRequired);
+            }
+            keys.lookup(self.kid, now)?
+                .verify(&message, &Signature::from_bytes(signature))
+        } else {
+            let key = keys.lookup_hybrid(self.kid, now)?;
+            hybrid::Signature::from_bytes(&self.signature)
+                .and_then(|s| key.verify(HYBRID_CONTEXT, &message, &s))
+        }
+        .map_err(|_| GrantError::BadSignature)
+    }
+
     /// The order, once its signature by a key of `keys`, its time and its
     /// approvers are checked. That it serves once is for the caller.
     ///
@@ -102,12 +133,7 @@ impl SignedCheckout {
     /// The first failed check.
     pub fn verify(&self, keys: &KeySet, now: u64, skew_secs: u64) -> Result<&Checkout, GrantError> {
         let order = &self.order;
-        keys.lookup(self.kid, now)?
-            .verify(
-                &order.message(self.kid),
-                &Signature::from_bytes(&self.signature),
-            )
-            .map_err(|_| GrantError::BadSignature)?;
+        self.check_signature(keys, now)?;
         if order.expires_at <= order.issued_at || order.expires_at - order.issued_at > MAX_TTL_SECS
         {
             return Err(GrantError::OutOfBounds("durée de vie de l'ordre"));
@@ -213,6 +239,27 @@ mod tests {
         refused(|o| o.approvers.clear(), NOW, "GRT-E004");
         refused(|o| o.approvers.push(o.approvers[0]), NOW, "GRT-E004");
         refused(|o| o.approvers.push(o.person), NOW, "GRT-E004");
+    }
+
+    #[test]
+    fn a_core_in_double_signature_signs_no_other_way() {
+        let (issuer, mut keys) = setup();
+        let compact = issuer.sign_checkout(order()).unwrap();
+        let issuer = issuer.with_hybrid(hybrid::SigningKey::generate().unwrap().0);
+        let signed = issuer.sign_checkout(order()).unwrap();
+        assert_eq!(signed.signature.len(), hybrid::SIGNATURE_LEN);
+        // The key is not known yet.
+        assert_eq!(code(&signed, &keys, NOW), "GRT-E005");
+        assert_eq!(code(&compact, &keys, NOW), "ok");
+        keys.insert_hybrid(issuer.hybrid_key().unwrap().1.clone());
+        assert_eq!(code(&signed, &keys, NOW), "ok");
+        assert_eq!(code(&compact, &keys, NOW), "GRT-E015");
+        let mut other = signed.clone();
+        other.order.account.push('x');
+        assert_eq!(code(&other, &keys, NOW), "GRT-E006");
+        let mut cut = signed;
+        cut.signature.pop();
+        assert_eq!(code(&cut, &keys, NOW), "GRT-E006");
     }
 
     #[test]

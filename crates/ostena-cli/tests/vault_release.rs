@@ -39,6 +39,7 @@ use ostena_core::inventory::{
 };
 use ostena_core::policy::Policies;
 use ostena_core::testing::block_on;
+use ostena_crypto::hybrid::key_file;
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::testing::{TestPki, valid};
 use ostena_crypto::pki::{pem_certificate, pem_private_key, pkcs8_from_pem};
@@ -447,7 +448,9 @@ fn a_vnc_password_comes_from_the_vault_directly_then_through_the_core() {
     });
     let key = std::fs::read(site.dir.join("core/credentials/grant.key")).unwrap();
     let key = SigningKey::from_pkcs8(&pkcs8_from_pem(&key.into()).unwrap()).unwrap();
-    let issuer = Arc::new(Issuer::new(key));
+    let text = std::fs::read(site.dir.join("core/credentials/grant-hybrid.key")).unwrap();
+    let hybrid = key_file::decode_private(&text.into()).unwrap();
+    let issuer = Arc::new(Issuer::new(key).with_hybrid(hybrid));
     let (authority_of_grants, activated) = runtime
         .block_on(GrantAuthority::load(&pool, issuer))
         .unwrap();

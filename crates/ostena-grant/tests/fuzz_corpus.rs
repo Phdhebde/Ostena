@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use ostena_common::secret::SecretBytes;
+use ostena_crypto::hybrid::{key_file, signature as hybrid};
 use ostena_crypto::p256::SigningKey;
 use ostena_grant::{
     Binding, Claims, GatewayGroupId, Issuer, Protocol, ResourceId, Rights, SubjectId,
@@ -51,6 +52,23 @@ fn harness_key_matches_the_fuzz_key() {
     );
 }
 
+/// The hybrid key of the harness, public like the other one: a seed and a
+/// scalar that protect nothing.
+#[expect(clippy::expect_used, reason = "test helper on a fixed test vector")]
+fn harness_hybrid_key() -> hybrid::SigningKey {
+    // Magic, version, kind and suite, then the seed and the scalar.
+    let bytes = [&b"OSTH\x01\x05\x01\x01"[..], &[0x5a; 32], &[0x3c; 32]].concat();
+    hybrid::SigningKey::from_bytes(&SecretBytes::from(bytes)).expect("harness key")
+}
+
+#[test]
+fn harness_hybrid_key_matches_the_fuzz_key() {
+    assert_eq!(
+        key_file::encode_public(harness_hybrid_key().verifying_key()),
+        ostena_grant::fuzz::FUZZ_HYBRID_KEY
+    );
+}
+
 /// Regenerates the seed inputs: `cargo test -p ostena-grant --test fuzz_corpus -- --ignored`.
 /// The valid seed is signed with the key the fuzz harness trusts, so the
 /// fuzzer starts from grants that pass the signature.
@@ -74,23 +92,35 @@ fn write_seed_corpus() {
     std::fs::write(dir.join("seed-valid.bin"), signed.as_bytes()).expect("write");
     std::fs::write(dir.join("seed-valid.txt"), signed.to_text()).expect("write");
     std::fs::write(dir.join("seed-short.bin"), &signed.as_bytes()[..100]).expect("write");
+    let issuer = issuer.with_hybrid(harness_hybrid_key());
+    let signed = issuer.issue(&claims, 1_800_000_000 - 10).expect("issued");
+    std::fs::write(dir.join("seed-valid-v3.bin"), signed.as_bytes()).expect("write");
+    std::fs::write(dir.join("seed-valid-v3.txt"), signed.to_text()).expect("write");
+    let public = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/fuzz/hybrid.pub");
+    let text = key_file::encode_public(harness_hybrid_key().verifying_key());
+    std::fs::write(public, text).expect("write");
     std::fs::write(dir.join("seed-empty.bin"), b"").expect("write");
 }
 
-/// The valid seed must pass every check of the harness, otherwise the fuzzer
+/// The valid seeds must pass every check of the harness, otherwise the fuzzer
 /// never reaches the code behind the signature.
 #[test]
-fn valid_seed_passes_the_harness_verifier() {
+fn valid_seeds_pass_the_harness_verifier() {
     let mut keys = ostena_grant::KeySet::new();
     keys.insert(
         ostena_crypto::p256::VerifyingKey::from_bytes(&ostena_grant::fuzz::FUZZ_KEY)
             .expect("valid key"),
+    );
+    keys.insert_hybrid(
+        key_file::decode_public(ostena_grant::fuzz::FUZZ_HYBRID_KEY).expect("valid key"),
     );
     let verifier = ostena_grant::Verifier::new(
         keys,
         GatewayGroupId::from_bytes([0; 16]),
         ostena_grant::Policy::default(),
     );
-    let seed = std::fs::read(corpus_dir().join("seed-valid.bin")).expect("seed");
-    assert!(verifier.check(&seed, 1_800_000_000).is_ok());
+    for name in ["seed-valid.bin", "seed-valid-v3.bin"] {
+        let seed = std::fs::read(corpus_dir().join(name)).expect("seed");
+        assert!(verifier.check_compact(&seed, 1_800_000_000).is_ok());
+    }
 }
