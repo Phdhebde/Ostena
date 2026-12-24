@@ -81,6 +81,10 @@ pr "installation guide" true "portal release-linux all-in-one all-in-one-update 
 pr "guide of the vault" true "portal release-linux vault-add" docs/exploitation/coffre-installation.md tests/packaging/vault-add.sh
 pr "guide of the backups" true "portal release-linux backup" docs/exploitation/sauvegarde.md
 pr "another guide" false "" docs/exploitation/coffre-fort.md
+pr "guide of the pair" true "core-db" docs/exploitation/paire-de-noeuds.md
+pr "signed updates" true "linux core-db windows-tests portal release-linux all-in-one all-in-one-update" crates/ostena-crypto/src/release_key.rs crates/ostena-cli/src/release.rs crates/ostena-cli/src/update.rs crates/ostena-cli/tests/update.rs
+pr "handover of a pair" true "linux core-db windows-tests" crates/ostena-cli/src/update_pair.rs
+pr "signature of the bundle" true "portal release-linux all-in-one all-in-one-update vault-add backup" tests/packaging/sign-bundle.sh
 pr "the backups" true "linux core-db windows-tests portal release-linux backup" crates/ostena-crypto/src/backup.rs crates/ostena-cli/tests/backup.rs
 pr "offline bundle" true "linux windows-tests portal release-linux all-in-one all-in-one-update vault-add backup" xtask/src/bundle.rs packaging/bundle/debian12-amd64.lock
 pr "a bench" true "linux bench" crates/ostena-ssh/benches/relay.rs tests/bench/paired.rs
@@ -173,7 +177,7 @@ closed() { # name, jobs
     done
 }
 [ "$(needs_of all-in-one)" = "changes release-linux" ] || fail "needs of ci.yml not read"
-for file in docs/guide-installation.md docs/exploitation/coffre-installation.md docs/exploitation/sauvegarde.md packaging/debian/build-deb.sh packaging/docker/Dockerfile \
+for file in docs/guide-installation.md docs/exploitation/coffre-installation.md docs/exploitation/sauvegarde.md docs/exploitation/paire-de-noeuds.md packaging/debian/build-deb.sh packaging/docker/Dockerfile \
     portal/src/App.svelte xtask/src/bundle.rs crates/ostena-core/migrations/1.sql tests/offline/build.sh; do
     git checkout -q --detach "$base"
     head="$(commit "$file")"

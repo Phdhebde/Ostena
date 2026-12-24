@@ -77,6 +77,51 @@ Cette signature prouve l'intégrité de l'artefact, **pas son origine** : n'impo
 ## Conséquences
 
 - Un client vérifie un livrable hors ligne avec `ostena release verify` et la clé publique du projet. `sha256sum` reste un recoupement possible.
-- La **clé de publication** réelle n'existe pas encore. Elle viendra avec l'industrialisation (lot L15, mises à jour signées) : génération hors ligne en cérémonie, clé privée hors de la CI, publication de la clé publique et de son `kid`. D'ici là, aucun artefact de la CI ne doit être présenté comme signé par le projet.
+- La **clé de publication** réelle n'existe pas encore (voir l'amendement ci-dessous pour son usage). Elle viendra avec l'industrialisation (lot L15, mises à jour signées) : génération hors ligne en cérémonie, clé privée hors de la CI, publication de la clé publique et de son `kid`. D'ici là, aucun artefact de la CI ne doit être présenté comme signé par le projet.
 - La signature reste ECDSA P-256 seule. L'ADR-0009 prévoit ECDSA P-256 + ML-DSA-65 pour les signatures durables. Un manifeste v2 portera les deux signatures quand `ostena-crypto` offrira ML-DSA-65. Le préfixe de domaine et la version du format le permettent sans casser la v1.
 - La reproductibilité bit à bit (ADR-0002) n'est pas vérifiée : la signature atteste « ce que la CI a construit », pas « ce que le source produit ».
+
+## Amendement du 2026-12-24 : contrôle avant toute mise à jour (M4, PR 22)
+
+### Contexte
+
+Le manifeste existait, mais rien n'obligeait à le vérifier avant d'installer, et la clé à utiliser était donnée à chaque commande. Une version ancienne, bien signée mais vulnérable, passait aussi.
+
+### Décision
+
+**Clé épinglée.** `/etc/ostena/release-keys/<kid>.pub`, 16 clés au plus, écrit par `ostena update key add` contre l'empreinte tapée par une personne. Une ligne :
+
+```text
+ostena-release-key-v1:<publication|test>:<clé publique>:<signature de la clé par elle-même>
+```
+
+L'usage est signé par la clé (`ostena/release-key/v1\0`) : une clé de test ne se fait pas passer pour une clé de publication sans sa moitié privée. **Une clé de test est refusée en production** (`UPD-E003`), à l'épinglage comme à la vérification. La production est la valeur par défaut : seule une machine dont toutes les configurations disent `development` y échappe. L'usage est une déclaration de celui qui tire la clé : c'est l'épinglage par empreinte, pas l'usage, qui protège d'une clé étrangère.
+
+**Rotation.** La clé en place signe la suivante (`ostena release key approve`, domaine `ostena/release-key-endorsement/v1\0`) ; une machine qui a épinglé la première accepte la seconde. Une clé de test et une clé de publication ne s'approuvent pas. Pas de révocation à distance : une machine isolée ne l'apprendrait pas.
+
+**Le manifeste v1 ne change pas**, pour qu'un binaire déjà installé puisse vérifier le premier bundle signé. Il couvre l'archive et un fichier `<bundle>.update`, canonique :
+
+```text
+ostena-update-v1
+version: <version Debian>
+serial: <date du commit, en secondes>
+sums: <SHA-256 de SHA256SUMS>
+```
+
+`sums` permet de vérifier de nouveau chaque fichier une fois l'archive déballée. La version installée et sa série sont dans le paquet (`/usr/share/ostena/release`).
+
+**Ordre des contrôles** : clés épinglées et leurs droits, signature, description, archive, puis version. Un manifeste altéré, tronqué, signé par une autre clé ou plus ancien est refusé avant que quoi que ce soit soit déballé. Un retour arrière voulu demande `--allow-rollback "motif"`, écrit dans `/var/lib/ostena-update/history.jsonl` et au journal du système **avant** de continuer ; si l'écriture échoue, rien ne se fait.
+
+**Pas de signature APT native.** Le dépôt n'a pas de fichier `Release` signé : APT n'accepte que des signatures OpenPGP, dont les identifiants de clé v4 imposent SHA-1, un écart de plus à l'ADR-0009, et une seconde clé à garder. À la place, `ostena update apt` vérifie la signature et chaque fichier, puis lance `apt-get` sur ce dépôt seul, par une source écrite dans `/run` et retirée ensuite. Aucune source `trusted=yes` ne reste en place.
+
+### Codes
+
+`UPD-E001` à `UPD-E012`, jamais renumérotés ni réemployés ; la table est dans le [guide d'installation](../guide-installation.md#refus-dune-mise-à-jour).
+
+### Conséquences
+
+- **La première installation reste l'angle mort** : un binaire ne prouve pas sa propre origine. Le guide demande de vérifier le manifeste sur une autre machine, ou de comparer une empreinte obtenue par un autre canal.
+- `apt-get` lancé à la main, ou `dpkg -i`, contourne le contrôle : root reste root. Le contrôle protège d'un bundle falsifié, pas d'un administrateur malveillant.
+- L'historique est local et modifiable par root. Il n'est pas dans la chaîne d'audit : la commande sert aussi sur des machines sans core, et le core est souvent arrêté à ce moment. L'envoi du journal du système au SIEM en garde une copie.
+- L'agent Windows et son MSI ne sont pas couverts : ils se vérifient avec `ostena release verify`.
+- La cérémonie, la garde, la rotation et la compromission sont dans [clé de publication](../exploitation/cle-de-publication.md).
