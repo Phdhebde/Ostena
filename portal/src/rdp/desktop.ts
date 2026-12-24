@@ -16,6 +16,7 @@ import {
   clipboardTextType,
   closeType,
   helloAckType,
+  noticeType,
   resumeType,
 } from "../wasm/ostena_web_client.js";
 import { RdpClipboard } from "./clipboard";
@@ -37,6 +38,8 @@ export interface DesktopOptions {
    *  back. */
   onAway: () => void;
   onBack: () => void;
+  /** A message of a supervisor to the user (ADR-0045). */
+  onNotice: (text: string) => void;
   onEnd: (ending: Ending) => void;
 }
 
@@ -191,6 +194,8 @@ export async function openDesktop(
           }
         } else if (type === clipboardTextType()) {
           void clipboard.received();
+        } else if (type === noticeType()) {
+          options.onNotice(new TextDecoder().decode(client.takeData()));
         }
       },
       away: () => {

@@ -9,6 +9,7 @@
   import { endingMessage, refusalMessage, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { keyboardLayout, screenReader } from "./prefs.svelte";
+  import Icon from "./Icon.svelte";
   import Ring from "./Ring.svelte";
   import SessionPill from "./SessionPill.svelte";
   import type { Target } from "./targets";
@@ -43,6 +44,8 @@
    *  it again by itself (ADR-0041, section 9). */
   let away = $state(false);
   let ending = $state<Ending | null>(null);
+  /** The last message of a supervisor, until the user hides it. */
+  let notice = $state<string | null>(null);
   let size = $state<{ width: number; height: number } | null>(null);
   let deadline = $state(0);
   let destroyed = false;
@@ -71,6 +74,10 @@
           handle?.focus();
         }
       });
+    },
+    // The keyboard stays with the session: the message is only announced.
+    onNotice: (text: string) => {
+      notice = text;
     },
     onEnd: (end: Ending) => finish(end),
   };
@@ -127,13 +134,18 @@
     }
   });
 
+  function hideNotice() {
+    notice = null;
+    handle?.focus();
+  }
+
   function quit() {
     quitting = true;
     handle?.close();
   }
 
   const endTitle = (reason: number) =>
-    t((reason >= 1 && reason <= 4 ? `ending.title.${reason}` : "ending.title.0") as Key);
+    t(((reason >= 1 && reason <= 4) || reason === 9 ? `ending.title.${reason}` : "ending.title.0") as Key);
 </script>
 
 <section
@@ -150,6 +162,14 @@
       {endingMessage(ending.reason)}
     {/if}
   </p>
+  <div class="supervisor-zone" role="alert">
+    {#if notice !== null && phase === "open"}
+      <div class="supervisor-notice">
+        <p><strong>{t("session.notice")}</strong> <bdi>{notice}</bdi></p>
+        <button type="button" class="round" aria-label={t("notice.dismiss")} onclick={hideNotice}><Icon name="close" /></button>
+      </div>
+    {/if}
+  </div>
   {#if phase === "ended" && ending}
     <div class="end">
       <Ring kind="drawn" />

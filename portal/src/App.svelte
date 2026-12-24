@@ -38,6 +38,7 @@
   import SessionView from "./SessionView.svelte";
   import type { Ending } from "./gateway";
   import SessionsView from "./SessionsView.svelte";
+  import SupervisionView from "./SupervisionView.svelte";
   import VaultView from "./VaultView.svelte";
   import { openOnes } from "./checkouts";
   import { toReview } from "./emergencies";
@@ -56,6 +57,7 @@
     "emergencies",
     "passwords",
     "sessions",
+    "live",
     "audit",
     "account",
     "device",
@@ -98,6 +100,8 @@
       case "reviews":
       case "emergencies":
         return has("policy");
+      case "live":
+        return has("supervisor");
       case "audit":
         return has("audit");
       default:
@@ -118,6 +122,7 @@
     "home",
     "requests",
     "sessions",
+    ...(has("supervisor") ? (["live"] as const) : []),
     ...(has("policy") ? (["approvals"] as const) : []),
     ...(has("policy") && (reviewing > 0 || shown === "reviews") ? (["reviews"] as const) : []),
     ...(has("policy") && (urgent > 0 || shown === "emergencies") ? (["emergencies"] as const) : []),
@@ -731,6 +736,8 @@
         {/key}
       {:else if shown === "sessions"}
         <SessionsView onFailure={failed} />
+      {:else if shown === "live"}
+        <SupervisionView onFailure={failed} />
       {:else if shown === "audit"}
         <SessionsView audit me={session.username} onFailure={failed} />
       {:else if shown === "device"}

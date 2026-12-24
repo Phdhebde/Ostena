@@ -19,6 +19,7 @@ import {
   closeType,
   displaySizeType,
   helloAckType,
+  noticeType,
   resumeType,
 } from "../wasm/ostena_web_client.js";
 import { RdpClipboard } from "../rdp/clipboard";
@@ -45,6 +46,8 @@ export interface VncOptions {
    *  back. */
   onAway: () => void;
   onBack: () => void;
+  /** A message of a supervisor to the user (ADR-0045). */
+  onNotice: (text: string) => void;
   onEnd: (ending: Ending) => void;
 }
 
@@ -195,6 +198,8 @@ export async function openVnc(
           resize(size >>> 16, size & 0xffff);
         } else if (type === clipboardTextType()) {
           void clipboard.received();
+        } else if (type === noticeType()) {
+          options.onNotice(new TextDecoder().decode(client.takeData()));
         }
       },
       away: () => {

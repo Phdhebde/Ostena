@@ -1888,6 +1888,34 @@ kbd {
 
 /* The connection of a session is being found again: over the screen, which
    stays as it was. */
+/* A message of a supervisor (ADR-0045): over the session, away from the
+   pill, until the user hides it. */
+.supervisor-zone {
+  position: absolute;
+  bottom: 1rem;
+  left: 50%;
+  z-index: 2;
+  width: max-content;
+  max-width: min(44rem, calc(100vw - 2rem));
+  transform: translateX(-50%);
+}
+
+.supervisor-notice {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.75rem 0.75rem 0.75rem 1.5rem;
+  border: 1px solid var(--pill-line);
+  border-radius: 1.5rem;
+  background: var(--pill);
+  color: var(--pill-text);
+}
+
+.supervisor-notice p {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
 .away {
   position: absolute;
   inset: 4rem 0 0;

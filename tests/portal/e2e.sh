@@ -276,11 +276,12 @@ for project in chromium firefox; do
   # and its approvers; 26 to 28: review of the rights, its administrator,
   # its reviewer and the person reviewed; 29 and 30: emergency access and
   # its reviewer; 31 to 33: password of the vault asked for, its approver,
-  # the administrator who follows the vault
+  # the administrator who follows the vault; 34 and 35: session supervised
+  # and its supervisor
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
   # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
-  # review.spec.ts, emergency.spec.ts, vault.spec.ts).
-  for slot in $(seq 1 33); do
+  # review.spec.ts, emergency.spec.ts, vault.spec.ts, supervision.spec.ts).
+  for slot in $(seq 1 35); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -314,6 +315,8 @@ for project in chromium firefox; do
   # The passwords of the vault (ADR-0038, section 13).
   core user role-grant "e2e-$project-32" policy > /dev/null
   core user role-grant "e2e-$project-33" admin > /dev/null
+  # The supervisor of the sessions in progress (ADR-0045).
+  core user role-grant "e2e-$project-35" supervisor > /dev/null
   # The auditor who replays the session of another user (plan M3, R8).
   core user role-grant "e2e-$project-19" audit > /dev/null
 done
@@ -421,7 +424,7 @@ EOF
     --host-key "$work/target/ssh_host_ecdsa_key.pub" > /dev/null
   core account add --resource srv-e2e "$target_user" > /dev/null
   for project in chromium firefox; do
-    for slot in 4 5 7 8 10; do
+    for slot in 4 5 7 8 10 34; do
       core right grant --user "e2e-$project-$slot" --resource srv-e2e --account "$target_user" \
         --days 1 --max-session-mins 30 > /dev/null
     done
