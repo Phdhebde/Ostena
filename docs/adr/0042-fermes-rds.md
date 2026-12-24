@@ -3,8 +3,9 @@
 - **Statut** : Proposé
   - PR 6 (jalon M4, lot L13a) : décodage de la redirection et suivi vers un membre déclaré de la ferme, dans `ostena-rdp`.
   - PR 6b (jalon M4) : déclaration des membres dans l'inventaire du core, envoi à l'agent et hôte final dans la chaîne d'audit (section 7).
-  - PR 18 (jalon M4) : licences d'accès par ferme et ferme du laboratoire.
+  - PR 18 (jalon M4) : licences d'accès par ferme (section 8). La ferme du laboratoire reste à faire.
 - **Date** : 2026-12-23
+- **Amende** : ADR-0019, section 4 : la licence RDS est conservée par l'agent, non par le core (section 8)
 - **Complète** : ADR-0019 (driver RDP), ADR-0005 (périmètre), ADR-0026 (sessions Windows des cibles)
 
 ## Contexte
@@ -62,7 +63,7 @@ L'agent ferme la connexion, puis replanifie tout pour le membre, par le même co
 
 - **Session demandée** : `RedirectedSessionID` porte l'identifiant de la PDU. L'identifiant 0 n'est pas annoncé comme valide : il désignerait la session de console, pas une nouvelle session.
 - **ADR-0026** : les sessions du compte sont fermées sur chaque hôte avant de s'y connecter, et la session Windows est fermée en fin de session sur l'hôte où elle vit. Un Broker ramène volontiers vers une session laissée déconnectée : l'agent la ferme et en demande une nouvelle, il ne s'y rattache pas.
-- **Licences** : l'agent garde sur toute la ferme l'identité de client dérivée de la cible, et présente à chaque hôte la dernière licence reçue. La conservation par ferme est l'objet de la PR 18.
+- **Licences** : l'agent garde sur toute la ferme l'identité de client dérivée de la cible, et présente à chaque hôte la dernière licence reçue. Elle est conservée d'une session à l'autre (section 8).
 
 ### 5. Bornes
 
@@ -108,19 +109,45 @@ L'agent ferme la connexion, puis replanifie tout pour le membre, par le même co
 
 **Limites.** L'API et le portail ne montrent pas les fermes : elles se gèrent par la CLI du core, comme les autres réglages RDP d'une ressource. Le mode d'emploi, flux et DNS compris, est dans [core-installation.md](../exploitation/core-installation.md) (« Fermes RDS »).
 
+### 8. Licences d'accès (PR 18)
+
+Un hôte de session demande une licence d'accès client ([MS-RDPELE]). En mode « par périphérique », un client qui ne présente pas la sienne en demande une autre à chaque session.
+
+1. **L'agent la conserve, pas le core.** L'ADR-0019 prévoyait le core ; rien n'y avait été construit. La licence est liée à l'identité matérielle que l'agent dérive de sa propre clé : elle ne sert à aucun autre agent. La garder sur place évite un message du tunnel, une migration et un secret de plus dans la base. Un agent réinstallé avec une nouvelle clé est un nouvel appareil, et en demande une autre.
+2. **Une licence par ferme**, c'est-à-dire par point d'entrée : l'identité de client (nom et identifiant matériel) est celle du point d'entrée, la même sur tous les membres. Une cible sans ferme suit la même règle. La licence n'est présentée qu'à un serveur qui demande le même émetteur (*scope*), la même société et le même produit ; la version n'est pas comparée, le serveur met lui-même à niveau une licence plus ancienne.
+3. **Fichier** : `rdp_licenses/<HMAC du nom>.lic` dans le dossier d'état, créé avec ses droits définitifs (`ostena-platform`), remplacé d'un seul coup. Il est scellé par un HMAC-SHA-256 sous la clé d'identité, qui couvre le nom de la ferme. Bornes : 16 Kio par licence, 1 Kio par champ, 256 fichiers ; au-delà, le plus ancien part. La licence n'est pas chiffrée : elle ne sert qu'avec l'identité de l'agent, dont la clé est dans le même dossier.
+4. **Un fichier inutilisable compte comme absent** : manquant, tronqué, altéré, d'une autre ferme, d'un autre agent ou illisible, il est ignoré et la session en demande une. Une écriture impossible ne coûte que la conservation ; elle se fait à part, sans retenir la session.
+5. **Refus.** Si le serveur refuse la licence présentée, ferme la connexion ou se tait plus de 4 s, l'agent recommence **une fois**, sans licence, vers le même hôte et avec les mêmes contrôles (périmètre, certificat, CredSSP, ADR-0026). Il n'en présente plus de toute la session. Une licence refusée par une réponse est supprimée aussitôt. Sans réponse, elle ne l'est que si la connexion sans elle aboutit : la panne peut venir du réseau. Un refus sans licence présentée est définitif (`RDP-E010`), comme avant.
+6. **Jamais journalisée.** `ironrdp-connector` écrit les PDU de licence, et les clés qui les protègent, aux niveaux `debug` et `trace` : l'agent coupe ces traces pendant ses étapes de licence. Les erreurs restent journalisées.
+
+Une licence n'ouvre aucun accès : ses événements vont au journal de l'agent, pas à la chaîne d'audit.
+
+| Événement | Cas |
+|---|---|
+| `rdp.license_kept` | licence délivrée ou renouvelée, conservée |
+| `rdp.license_refused` | licence présentée refusée, nouvelle connexion sans elle (`answered` : le serveur a répondu) |
+| `rdp.license_dropped`, `rdp.license_drop_failed` | licence refusée supprimée, ou non |
+| `rdp.license_file_ignored` | fichier inutilisable |
+| `rdp.license_not_kept` | écriture impossible, ou licence vide ou hors bornes |
+
+Le bilan de connexion porte `license_presented` et `license_issued`, et une phase `license_retry` mesure la connexion refusée.
+
 ## Conséquences
 
 - Une ferme RDS devient accessible par les deux portes, portail et client natif, qui partagent `RdpDriver::connect`, sans que la cible puisse choisir un hôte hors de l'inventaire.
 - Ajouter un hôte à la ferme demande de le déclarer dans Ostena. C'est voulu ; en mode `pki`, seul le nom est à saisir. En mode `pinned`, renouveler le certificat d'un hôte demande aussi une commande.
 - L'hôte où une session a vécu se lit dans la chaîne d'audit, sans le journal de l'agent.
 - Une session sur ferme ouvre deux connexions et joue CredSSP deux fois. Une fermeture de sessions (ADR-0026) s'ajoute par hôte.
-- Aucune dépendance nouvelle.
+- Une licence refusée coûte une connexion de plus, une seule fois.
+- Aucune dépendance nouvelle. `ostena-rdp` dépend désormais d'`ostena-platform` sur tous les systèmes, pour ses fichiers privés.
 
 ### Ce que les tests prouvent, et ce que seule une vraie ferme prouvera
 
 Le serveur de test joue le point d'entrée et deux hôtes sur trois adresses de la boucle locale, à travers un vrai contrôle de périmètre. Sont couverts : suivi vers un membre par les deux portes, hôte non membre, adresse hors périmètre ou de métadonnées, mauvais certificat (épinglé et PKI) sans aucun octet de CredSSP, boucles, redirection vers soi-même, jetons, sessions de l'ADR-0026, délai global. CredSSP y passe par NTLM. Le décodeur a sa cible de fuzz (`rdp_redirection`).
 
-Restent à vérifier sur la ferme du laboratoire (PR 18) :
+Les licences passent par un serveur simulé : délivrance, présentation à un autre membre, renouvellement, refus, silence, coupure, fichiers altérés, journal. **Aucun essai n'a eu lieu avec un vrai serveur de licences.** Les champs reçus et le fichier ont leur cible de fuzz (`rdp_license_file`).
+
+La ferme du laboratoire n'est pas construite : le laboratoire actuel n'a ni rôle RDS, ni machine pour un Broker, deux hôtes et un serveur de licences. Restent à y vérifier :
 
 - que le Broker envoie sa redirection pendant l'ouverture, avant la *Demand Active PDU*, et non après l'ouverture ;
 - les champs réellement remplis par Windows Server 2016 à 2025, et la forme du jeton d'un répartiteur ;
@@ -128,4 +155,6 @@ Restent à vérifier sur la ferme du laboratoire (PR 18) :
 - Kerberos vers le point d'entrée (SPN du nom de la ferme) puis vers le membre ;
 - le **Restricted Admin sur une ferme** : ces sessions sont administratives et le Broker pourrait ne pas les rediriger ; la délégation avec Kerberos serait alors le seul mode utile ;
 - la fermeture des sessions (ADR-0026) sur le point d'entrée : derrière un nom de ferme réparti sur plusieurs machines, le canal de gestion peut échouer et faire refuser la session. L'agent ne contrôle pas non plus, après une redirection, qu'aucune session ne reste sur le point d'entrée ;
-- les licences d'accès, émises par un vrai serveur de licences.
+- les licences d'accès, émises par un vrai serveur de licences, dans les modes par périphérique et par utilisateur. Deux défauts d'`ironrdp-pdu` 0.11.0, à signaler en amont, sont à surveiller :
+  - la réponse au défi de plateforme commence par 8 octets nuls de trop, et son propre décodeur la refuse : un serveur strict pourrait ne délivrer **aucune** licence (`RDP-E010`). Le serveur simulé ne contrôle pas cette réponse ;
+  - une licence délivrée, coupée après son émetteur, le fait paniquer. Seule une cible au certificat validé peut l'envoyer ; la panique ne coûte que la session (`RDP-E099`).

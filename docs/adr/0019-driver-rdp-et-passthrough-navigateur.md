@@ -70,7 +70,7 @@ Les références sont les spécifications publiques : [MS-RDPBCGR] (séquence de
 - une **garde de séquence** qui contrôle, et au besoin réécrit, les deux PDU sortantes que le connecteur ne laisse pas paramétrer : la requête X.224 (drapeau Restricted Admin) et le bloc GCC `TS_UD_CS_CORE` (`earlyCapabilityFlags`) ;
 - la **boucle de session active** (démultiplexage fast-path et slow-path, auto-détection continue, battements, informations d'erreur, désactivation-réactivation), sans décodage d'image ;
 - le **client EGFX en passthrough**, sur le module `pdu` d'`ironrdp-egfx` (et non `GraphicsPipelineClient`, qui décode) ;
-- le **cache de licences** et le **profil de cible**, conservés par le core ;
+- le **profil de cible**, conservé par le core ; le **cache de licences**, conservé par l'agent (amendement du 2026-12-24, [ADR-0042](0042-fermes-rds.md), section 8) ;
 - dans le navigateur, le décodage WebCodecs et le rendu (PR 13).
 
 **Correctifs amont** à proposer, sans bloquer le jalon : rendre `scard` optionnel dans `ironrdp-connector` ; exposer les drapeaux de la requête X.224 et les `earlyCapabilityFlags` dans `Config` ; remplacer deux `unwrap()` sur des données reçues du KDC dans `sspi` (`kerberos/client/extractors.rs` : liste d'`etype` vide, panique sur une réponse forgée ; voir section 7). S'ils sont acceptés, la garde de séquence se réduit à une vérification.
