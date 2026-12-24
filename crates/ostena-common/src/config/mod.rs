@@ -14,6 +14,7 @@
 
 pub mod agent;
 pub mod core;
+pub mod emergency;
 pub mod identity;
 pub mod notice;
 pub mod pair;
@@ -41,6 +42,7 @@ pub use agent::{
     AgentVncConfig, AgentVncNativeConfig, AgentWebConfig, InfrastructureEndpoint, RdpKerberosRealm,
     SecretStorage, SessionBounds, SshPaths, TunnelTransport,
 };
+pub use emergency::{CoreEmergencyConfig, EMERGENCY_SECS, TicketWebhookConfig};
 pub use identity::{
     ASSERTION_ALGORITHMS, ClaimGroupRule, CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion,
     GroupRule, KerberosRealmConfig, LOCAL_SOURCE, LdapSourceConfig, LdapsServer,

@@ -150,6 +150,7 @@ fn codes_are_stable_and_unique() {
         "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-W002", "CFG-V024",
         "CFG-P029", "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P032",
         "CFG-P033", "CFG-V027", "CFG-V028", "CFG-P037", "CFG-V029", "CFG-P039", "CFG-V030",
+        "CFG-P040",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -3136,6 +3137,102 @@ fn core_approval_ticket_formats_are_checked() {
         let expected = if ok { vec![] } else { vec![Code::CoreBounds] };
         assert_eq!(core_codes(&c), expected, "{formats}");
     }
+}
+
+// ------------------------------------------- [core.approval.emergency], webhook
+
+const EMERGENCY_WEB: &str =
+    "[core.web]\nlisten = \"0.0.0.0:443\"\norigin = \"https://bastion.example\"\n";
+
+#[test]
+fn v012_emergency_bounds() {
+    use super::CoreEmergencyConfig;
+    assert!(parse(CORE).core.unwrap().approval.emergency.is_none());
+    let bounds = |c: &Config| core_codes(c).contains(&Code::CoreBounds);
+    let with = |fields: &str| {
+        core_with(&format!(
+            "[core.approval.emergency]\n{fields}\n{EMERGENCY_WEB}"
+        ))
+    };
+    let c = with("");
+    assert!(!bounds(&c), "{:?}", c.validate());
+    assert_eq!(
+        c.core.unwrap().approval.emergency,
+        Some(CoreEmergencyConfig::default())
+    );
+    assert!(!bounds(&with(
+        "max_secs = 14400\nper_person_per_day = 10\ntotal_per_day = 100\nreview_hours = 168"
+    )));
+    for bad in [
+        "max_secs = 299",
+        "max_secs = 14401",
+        "per_person_per_day = 0",
+        "per_person_per_day = 11\ntotal_per_day = 20",
+        // Fewer for everybody than for one person.
+        "per_person_per_day = 5\ntotal_per_day = 4",
+        "total_per_day = 101",
+        "review_hours = 0",
+        "review_hours = 169",
+    ] {
+        assert!(bounds(&with(bad)), "{bad}");
+    }
+    // Without the portal, nobody could open one nor review it.
+    assert!(bounds(&core_with("[core.approval.emergency]\n")));
+}
+
+/// `CFG-P040`: an emergency access must alert someone, and be recorded.
+#[test]
+fn p040_emergency_needs_a_collector_and_recordings() {
+    let text = format!("[core.approval.emergency]\n{EMERGENCY_WEB}");
+    let unwatched = |c: &Config| {
+        production_codes(c)
+            .into_iter()
+            .filter(|c| *c == Code::EmergencyUnwatched)
+            .count()
+    };
+    assert_eq!(unwatched(&core_with(&text)), 2);
+    let siem = "[[audit.outputs]]\nkind = \"syslog\"\naddress = \"siem:6514\"\n\
+                transport = \"tls\"\ntls = { ca = \"/etc/ostena/siem.pem\" }\n";
+    assert_eq!(unwatched(&core_with(&format!("{text}{siem}"))), 1);
+    assert_eq!(unwatched(&core_with(siem)), 0);
+}
+
+#[test]
+fn v012_ticket_webhook() {
+    let with = |fields: &str| {
+        core_with(&format!(
+            "[core.approval]\nticket_formats = [\"INC#{{7}}\"]\n\
+             [core.approval.ticket_webhook]\nca = \"/etc/ostena/itsm.pem\"\n{fields}"
+        ))
+    };
+    let good = "url = \"https://itsm.example/check\"\nnetworks = [\"10.1.0.0/24\"]\n\
+                hmac_key = { credential = \"itsm.key\" }";
+    let c = with(good);
+    assert_eq!(core_codes(&c), Vec::new());
+    let core = c.core.unwrap();
+    assert!(
+        core.keys()
+            .iter()
+            .any(|(name, _)| *name == "core.approval.ticket_webhook.hmac_key")
+    );
+    let webhook = core.approval.ticket_webhook.unwrap();
+    assert_eq!((webhook.timeout_ms, webhook.send_requester), (5_000, false));
+    for bad in [
+        good.replace("https://", "http://"),
+        good.replace("[\"10.1.0.0/24\"]", "[]"),
+        // Nothing to tell the core from anybody else.
+        good.replace("hmac_key = { credential = \"itsm.key\" }", ""),
+        format!("{good}\ncertificate = \"/etc/ostena/itsm-client.pem\""),
+        format!("{good}\ntimeout_ms = 10001"),
+        format!("{good}\ntimeout_ms = 499"),
+    ] {
+        assert_eq!(core_codes(&with(&bad)), vec![Code::CoreBounds], "{bad}");
+    }
+    // Without a format, no request carries a ticket.
+    let c = core_with(&format!(
+        "[core.approval.ticket_webhook]\nca = \"/etc/ostena/itsm.pem\"\n{good}"
+    ));
+    assert_eq!(core_codes(&c), vec![Code::CoreBounds]);
 }
 
 // ---------------------------------------------------------------- [core.notice]

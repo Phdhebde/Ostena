@@ -238,6 +238,9 @@ pub struct RuleAt {
     pub revoked_at: Option<i64>,
     /// The access request approved, for the rule of an approval.
     pub request: Option<RequestAt>,
+    /// The emergency access that created it (ADR-0039).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emergency: Option<String>,
 }
 
 /// One access: a person, an account and a protocol.
