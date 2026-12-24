@@ -157,12 +157,12 @@ fn signature_verifies_and_names_its_key() {
     assert!(text.starts_with(SIGNATURE_PREFIX));
     assert!(text.len() <= MAX_SIGNATURE_LEN);
     assert_eq!(text.len(), MAX_SIGNATURE_LEN);
-    assert_eq!(signature.kid(), kid(&key.verifying_key()));
-    let other = new_key().verifying_key();
+    assert_eq!(signature.kid(), kid(key.verifying_key()));
+    let other = new_key().verifying_key().clone();
     let verified = verify(
         manifest.encode().as_bytes(),
         &text,
-        &[other, key.verifying_key()],
+        &[other, key.verifying_key().clone()],
     )
     .unwrap();
     assert_eq!(verified, manifest);
@@ -170,7 +170,7 @@ fn signature_verifies_and_names_its_key() {
 
 #[test]
 fn kid_matches_the_grant_and_audit_definition() {
-    let key = new_key().verifying_key();
+    let key = new_key().verifying_key().clone();
     let digest = crate::sha256::digest(&key.to_bytes());
     assert_eq!(kid(&key), digest[..8]);
     assert_eq!(hex(&kid(&key)).len(), 16);
@@ -181,7 +181,7 @@ fn a_modified_manifest_or_signature_is_refused() {
     let key = new_key();
     let manifest = sample().encode();
     let signature = sign(&sample(), &key).unwrap().to_text();
-    let trusted = [key.verifying_key()];
+    let trusted = [key.verifying_key().clone()];
 
     // One digest changed: still canonical, the signature fails.
     let changed = manifest.replacen("0101", "0102", 1);
@@ -197,17 +197,18 @@ fn a_modified_manifest_or_signature_is_refused() {
         verify(shorter.as_bytes(), &signature, &trusted),
         Err(ReleaseError::BadSignature)
     );
-    // The signature bytes changed.
-    let mut raw = signature.clone().into_bytes();
-    let at = SIGNATURE_PREFIX.len() + 17 + 10;
-    raw[at] = if raw[at] == b'A' { b'B' } else { b'A' };
-    let tampered = String::from_utf8(raw).unwrap();
-    assert_eq!(
-        verify(manifest.as_bytes(), &tampered, &trusted),
-        Err(ReleaseError::BadSignature)
-    );
+    // Either half of the signature changed: ML-DSA-65, then ECDSA.
+    for at in [SIGNATURE_PREFIX.len() + 17 + 40, signature.len() - 10] {
+        let mut raw = signature.clone().into_bytes();
+        raw[at] = if raw[at] == b'A' { b'B' } else { b'A' };
+        let tampered = String::from_utf8(raw).unwrap();
+        assert_eq!(
+            verify(manifest.as_bytes(), &tampered, &trusted),
+            Err(ReleaseError::BadSignature)
+        );
+    }
     // Another key.
-    let stranger = new_key().verifying_key();
+    let stranger = new_key().verifying_key().clone();
     assert!(matches!(
         verify(manifest.as_bytes(), &signature, &[stranger]),
         Err(ReleaseError::UnknownKey(_))
@@ -215,8 +216,8 @@ fn a_modified_manifest_or_signature_is_refused() {
     // The kid of the trusted key, the signature of another.
     let impostor = new_key();
     let forged = sign(&sample(), &impostor).unwrap().to_text().replacen(
-        &hex(&kid(&impostor.verifying_key())),
-        &hex(&kid(&key.verifying_key())),
+        &hex(&kid(impostor.verifying_key())),
+        &hex(&kid(key.verifying_key())),
         1,
     );
     assert_eq!(
@@ -230,16 +231,37 @@ fn the_domain_is_part_of_the_signed_message() {
     let key = new_key();
     let manifest = sample().encode();
     // A plain signature of the manifest, without the domain, is refused.
-    let plain = key.sign(manifest.as_bytes()).unwrap();
+    let plain = key.sign(b"", manifest.as_bytes()).unwrap();
     let text = format!(
         "{SIGNATURE_PREFIX}{}:{}\n",
-        hex(&kid(&key.verifying_key())),
+        hex(&kid(key.verifying_key())),
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(plain.to_bytes())
     );
     assert_eq!(
-        verify(manifest.as_bytes(), &text, &[key.verifying_key()]),
+        verify(manifest.as_bytes(), &text, &[key.verifying_key().clone()]),
         Err(ReleaseError::BadSignature)
     );
+}
+
+/// The ECDSA half of a hybrid key signs nothing alone, in the format before
+/// the double signature or in the present one.
+#[test]
+fn a_signature_in_ecdsa_alone_is_refused() {
+    let (key, _) = crate::p256::SigningKey::generate().unwrap();
+    let manifest = sample().encode();
+    let signature = key.sign(manifest.as_bytes()).unwrap().to_bytes();
+    let trusted = [new_key().verifying_key().clone()];
+    for prefix in [FORMER_PREFIX, SIGNATURE_PREFIX] {
+        let text = format!(
+            "{prefix}{}:{}\n",
+            hex(&kid(&trusted[0])),
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signature)
+        );
+        assert!(matches!(
+            verify(manifest.as_bytes(), &text, &trusted),
+            Err(ReleaseError::MalformedSignature(_))
+        ));
+    }
 }
 
 #[test]
@@ -250,7 +272,7 @@ fn signature_text_is_strict() {
         body.to_owned(),
         format!("{good}\n"),
         format!("{body}\r\n"),
-        good.replacen("v1:", "v2:", 1),
+        good.replacen("v2:", "v1:", 1),
         good.replacen(':', "::", 1),
         format!("{body}=\n"),
         good.to_uppercase(),
@@ -266,20 +288,8 @@ fn signature_text_is_strict() {
             "{text:?}"
         );
     }
-    // Non-zero trailing bits in the last base64url character.
-    let mut raw = good.clone().into_bytes();
-    let last = raw.len() - 2;
-    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(&body[SIGNATURE_PREFIX.len() + 17..])
-        .unwrap();
-    assert_eq!(decoded.len(), 64);
-    // 64 bytes give 86 characters: the last one carries 2 bits only, its
-    // 4 low bits must be zero.
-    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let index = alphabet.iter().position(|c| *c == raw[last]).unwrap();
-    raw[last] = alphabet[index | 1];
-    let text = String::from_utf8(raw).unwrap();
-    assert!(ReleaseSignature::from_text(&text).is_err());
+    // The length leaves no bit unused in the last base64url character.
+    assert_eq!(SIGNATURE_LEN % 3, 0);
 }
 
 #[test]
@@ -291,7 +301,7 @@ fn verify_needs_one_to_16_trusted_keys() {
         verify(manifest.as_bytes(), &signature, &[]),
         Err(ReleaseError::TrustedKeys)
     );
-    let many = vec![key.verifying_key(); MAX_TRUSTED_KEYS + 1];
+    let many = vec![key.verifying_key().clone(); MAX_TRUSTED_KEYS + 1];
     assert_eq!(
         verify(manifest.as_bytes(), &signature, &many),
         Err(ReleaseError::TrustedKeys)
@@ -370,6 +380,6 @@ proptest! {
         let mut changed = manifest.clone();
         let i = at.index(changed.len());
         changed[i] ^= 1 << bit;
-        prop_assert!(verify(&changed, &signature, &[key.verifying_key()]).is_err());
+        prop_assert!(verify(&changed, &signature, &[key.verifying_key().clone()]).is_err());
     }
 }

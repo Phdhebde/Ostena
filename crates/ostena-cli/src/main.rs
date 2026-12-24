@@ -1590,9 +1590,9 @@ enum ReleaseCommand {
         command: ReleaseKeyCommand,
     },
     /// Hash the files, write the manifest and its signature (`<OUT>.sig`)
-    /// with a P-256 key from `ostena ca key new`; nothing is overwritten.
+    /// in double signature, ECDSA P-256 and ML-DSA-65; nothing is overwritten.
     Sign {
-        /// Private key file (PEM PKCS#8 P-256).
+        /// Private key file, from `ostena release key new`.
         #[arg(long)]
         key: PathBuf,
         /// Manifest to create.
@@ -1607,7 +1607,7 @@ enum ReleaseCommand {
     Verify {
         /// Manifest file.
         manifest: PathBuf,
-        /// Public key file of the signer (`ostena-p256-public-key-v1`), once
+        /// Public key file of the signer, from `ostena release key new`, once
         /// per trusted key.
         #[arg(long = "key", required = true)]
         keys: Vec<PathBuf>,
@@ -1627,15 +1627,13 @@ enum ReleaseKeyCommand {
         /// What it signs; a test key is refused in production.
         #[arg(long = "use", value_parser = ["publication", "test"])]
         key_use: String,
-        /// Private key file to create (PEM PKCS#8, mode 0600).
+        /// Private key file to create (mode 0600).
         #[arg(long)]
         key_out: PathBuf,
-        /// Public key file to create, to pin with `ostena update key add`.
+        /// Public key file to create, to pin with `ostena update key add`, or
+        /// for `ostena release verify`.
         #[arg(long)]
         public_out: PathBuf,
-        /// The same key for `ostena release verify`.
-        #[arg(long)]
-        p256_out: Option<PathBuf>,
     },
     /// Approve the next key with the current one: machines that pinned the
     /// current one then accept it.
@@ -2346,7 +2344,6 @@ fn run_release(command: ReleaseCommand) -> ExitCode {
                     key_use,
                     key_out,
                     public_out,
-                    p256_out,
                 },
         } => release::key_new(
             if key_use == "test" {
@@ -2356,7 +2353,6 @@ fn run_release(command: ReleaseCommand) -> ExitCode {
             },
             &key_out,
             &public_out,
-            p256_out.as_deref(),
         ),
         ReleaseCommand::Key {
             command: ReleaseKeyCommand::Approve { key, next, out },

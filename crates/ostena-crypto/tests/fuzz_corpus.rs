@@ -11,22 +11,21 @@
 use std::path::PathBuf;
 
 use ostena_common::secret::SecretBytes;
-use ostena_crypto::p256::{SigningKey, VerifyingKey};
+use ostena_crypto::hybrid::key_file;
+use ostena_crypto::hybrid::signature::SigningKey;
 use ostena_crypto::release::{self, Entry, Manifest, fuzz};
 
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/release_manifest")
 }
 
-/// The RFC 6979 appendix A.2.5 P-256 test key (public test vector), whose
-/// public key the fuzz harness trusts.
+/// The key of the harness, from fixed bytes: a test key, no secret.
 fn harness_key() -> SigningKey {
-    let scalar = vec![
-        0xc9, 0xaf, 0xa9, 0xd8, 0x45, 0xba, 0x75, 0x16, 0x6b, 0x5c, 0x21, 0x57, 0x67, 0xb1, 0xd6,
-        0x93, 0x4e, 0x50, 0xc3, 0xdb, 0x36, 0xe8, 0x9b, 0x12, 0x7b, 0x8a, 0x62, 0x2b, 0x12, 0x0f,
-        0x67, 0x21,
-    ];
-    SigningKey::from_scalar(&SecretBytes::from(scalar)).expect("RFC 6979 key")
+    // Magic, version, kind and suite, then the seed and the scalar.
+    let mut encoded = b"OSTH\x01\x05\x01\x01".to_vec();
+    encoded.extend_from_slice(&[0x33; 32]);
+    encoded.extend_from_slice(&[0x44; 32]);
+    SigningKey::from_bytes(&SecretBytes::from(encoded)).expect("fixed key")
 }
 
 fn seed_manifest() -> Manifest {
@@ -40,7 +39,10 @@ fn seed_manifest() -> Manifest {
 
 #[test]
 fn harness_key_matches_the_fuzz_key() {
-    assert_eq!(harness_key().verifying_key().to_bytes(), fuzz::FUZZ_KEY);
+    assert_eq!(
+        key_file::encode_public(harness_key().verifying_key()),
+        fuzz::FUZZ_KEY
+    );
 }
 
 #[test]
@@ -58,7 +60,7 @@ fn replay_corpus() {
 fn signed_seed_verifies() {
     let data = std::fs::read(corpus_dir().join("seed-signed.bin")).unwrap();
     let split = data.iter().position(|b| *b == 0).unwrap();
-    let key = VerifyingKey::from_bytes(&fuzz::FUZZ_KEY).unwrap();
+    let key = key_file::decode_public(fuzz::FUZZ_KEY).unwrap();
     let manifest = release::verify(
         &data[split + 1..],
         std::str::from_utf8(&data[..split]).unwrap(),
@@ -77,6 +79,9 @@ fn write_seeds() {
     }
     let dir = corpus_dir();
     std::fs::create_dir_all(&dir).unwrap();
+    let public = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/release/fuzz.pub");
+    let text = key_file::encode_public(harness_key().verifying_key());
+    std::fs::write(public, text).unwrap();
     let manifest = seed_manifest();
     let signature = release::sign(&manifest, &harness_key()).unwrap().to_text();
     std::fs::write(dir.join("seed-manifest.txt"), manifest.encode()).unwrap();
