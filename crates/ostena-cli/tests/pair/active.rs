@@ -18,6 +18,8 @@ use super::*;
 
 #[path = "recordings.rs"]
 mod recordings;
+#[path = "update.rs"]
+mod update;
 
 /// The result of `query` on `node`, as the superuser.
 fn sql(site: &Site, node: &Node, query: &str) -> String {
