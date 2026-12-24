@@ -35,6 +35,7 @@ ostena-ldap.workspace = true
 ostena-kerberos.workspace = true
 ostena-radius.workspace = true
 # The decision point of the accesses (ADR-0022): pure, thiserror only.
+ostena-pair.workspace = true
 ostena-policy.workspace = true
 # Session transcripts (ADR-0016): strict decoder and asciicast writer.
 ostena-recorder = { workspace = true, features = ["seal"] }

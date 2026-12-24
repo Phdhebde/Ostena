@@ -855,7 +855,7 @@ jobs:
         shell: pwsh
 
   # Packages (ADR-0024, ADR-0032), built offline on Linux: the .deb (ostena,
-  # ostena-agent, ostena-core) with dpkg-deb
+  # ostena-agent, ostena-core, ostena-witness, ostena-vault) with dpkg-deb
   # from the static musl binary (built twice: it must be reproducible), the
   # MSI with wixl (msitools) around the signed ostena.exe. The MSI is signed
   # by msi-sign.
@@ -887,7 +887,7 @@ jobs:
             dpkg-deb --info "$deb"
             dpkg-deb --contents "$deb"
           done
-          test "$(ls out/deb/*.deb | wc -l)" = 4
+          test "$(ls out/deb/*.deb | wc -l)" = 5
       - run: packaging/windows/build-msi.sh bin/windows/ostena.exe out/msi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1130,6 +1130,66 @@ jobs:
       - run: >-
           bash tests/packaging/all-in-one-update.sh out/previous/ostena-bundle-*-debian12-amd64.tar
           out/guide-previous.md out/bundle/ostena-bundle-*-debian12-amd64.tar
+
+  # The vault (ADR-0038) added without network to a gateway group in service,
+  # by docs/exploitation/coffre-installation.md as written, timed: an SSH
+  # session opened before stays open, and the vault begins no connection.
+  vault-add:
+    needs: [changes, release-linux]
+    if: contains(needs.changes.outputs.jobs, ' vault-add ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      - run: |
+          chmod +x bin/ostena
+          packaging/debian/build-deb.sh bin/ostena deb
+      - run: rustup toolchain install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/bundle-cache
+          key: bundle-${{ hashFiles('packaging/bundle/debian12-amd64.lock') }}
+      - run: cargo xtask offline-bundle --debs deb --out out/bundle
+      # The vault refuses to start beside a swap area (VLT-E026), and its
+      # container sees the one of the runner.
+      - run: sudo swapoff -a
+      - run: bash tests/packaging/vault-add.sh out/bundle/ostena-bundle-*-debian12-amd64.tar
+
+  # The encrypted backups of the core and of the vault (ADR-0043), restored on
+  # new machines by docs/exploitation/sauvegarde.md as written; the audit
+  # chain is then checked against the heads kept before the loss.
+  backup:
+    needs: [changes, release-linux]
+    if: contains(needs.changes.outputs.jobs, ' backup ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      - run: |
+          chmod +x bin/ostena
+          packaging/debian/build-deb.sh bin/ostena deb
+      - run: rustup toolchain install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/bundle-cache
+          key: bundle-${{ hashFiles('packaging/bundle/debian12-amd64.lock') }}
+      - run: cargo xtask offline-bundle --debs deb --out out/bundle
+      # The vault refuses to start beside a swap area (VLT-E026), and its
+      # container sees the one of the runner.
+      - run: sudo swapoff -a
+      - run: bash tests/packaging/backup-restore.sh out/bundle/ostena-bundle-*-debian12-amd64.tar
 
   # Added latency and session setup of the accesses, held to their objectives
   # (docs/bancs.md): bench.yml, also played every night. Here for the pull
@@ -1639,6 +1699,8 @@ jobs:
       - install-debian
       - all-in-one
       - all-in-one-update
+      - vault-add
+      - backup
       - offline-build
       - release-sign
       - demo-m1

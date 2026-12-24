@@ -24,6 +24,7 @@
 #![cfg(target_os = "linux")]
 #![forbid(unsafe_code)]
 
+pub mod backup;
 pub mod control;
 pub mod db;
 pub mod error;

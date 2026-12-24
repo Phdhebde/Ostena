@@ -190,7 +190,14 @@ impl Retention {
     pub async fn purge(&self) -> Result<Purged, CoreError> {
         let mut purged = Purged::default();
         if let Some(transcripts) = &self.transcripts {
-            self.remove_pending(transcripts, &mut purged).await?;
+            // Until none is left, or none goes: the other node may be away.
+            loop {
+                let before = purged.files_removed;
+                let n = self.remove_pending(transcripts, &mut purged).await?;
+                if n < BATCH || purged.files_removed == before {
+                    break;
+                }
+            }
             loop {
                 let n = self.purge_recordings(transcripts, &mut purged).await?;
                 if n < BATCH {
@@ -232,12 +239,13 @@ impl Retention {
         self.now().saturating_sub(u64::from(days) * DAY)
     }
 
-    /// Files purged by an earlier pass whose removal failed.
+    /// One batch of files purged by an earlier pass whose removal failed;
+    /// returns their number.
     async fn remove_pending(
         &self,
         transcripts: &Transcripts,
         purged: &mut Purged,
-    ) -> Result<(), CoreError> {
+    ) -> Result<usize, CoreError> {
         let rows = sqlx::query!(
             r#"SELECT session_id::text AS "session!", format FROM session_transcript
                WHERE purged_at IS NOT NULL AND removed_at IS NULL
@@ -254,7 +262,8 @@ impl Retention {
                 digest: None,
             });
         }
-        self.remove_files(transcripts, &doomed, purged).await
+        self.remove_files(transcripts, &doomed, purged).await?;
+        Ok(doomed.len())
     }
 
     /// One batch of recordings past `recordings_days`: marked purged and
@@ -376,7 +385,16 @@ impl Retention {
         purged: &mut Purged,
     ) -> Result<(), CoreError> {
         for d in doomed {
-            match transcripts.remove(d.session, d.format) {
+            let removed = transcripts.remove(d.session, d.format);
+            // With a pair, on both nodes: otherwise asked again at the next
+            // pass (ADR-0041).
+            if removed.is_ok()
+                && let Some(copies) = transcripts.copies()
+                && !copies.remove(d.session, d.format).await
+            {
+                continue;
+            }
+            match removed {
                 Ok(()) => {
                     sqlx::query!(
                         "UPDATE session_transcript SET removed_at = $2

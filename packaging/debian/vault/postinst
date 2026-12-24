@@ -1,0 +1,44 @@
+#!/bin/sh
+# postinst of ostena-vault (ADR-0038). Idempotent: dpkg may run `configure`
+# again. The vault is configured by its administrator
+# (docs/exploitation/coffre-installation.md), never by this script.
+set -e
+
+CONFIG=/etc/ostena/vault.toml
+UNIT=ostena-vault.service
+
+case "$1" in
+configure)
+    # The service, and the migrations, which alone own the schema.
+    for account in ostena_vault ostena_vault_admin; do
+        if ! getent passwd "$account" >/dev/null; then
+            useradd --system --user-group --no-create-home --home-dir /nonexistent \
+                --shell /usr/sbin/nologin "$account"
+        fi
+    done
+    install -d -m 0755 /etc/ostena
+    if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
+    if [ -n "$2" ] && [ -f "$CONFIG" ] && [ -d /run/systemd/system ] \
+        && systemctl is-enabled --quiet "$UNIT" 2>/dev/null; then
+        # Upgrade: the prerm stopped the service; the schema follows the new
+        # binary, then the service starts again, sealed.
+        runuser -u ostena_vault_admin -- /usr/bin/ostena vault migrate --config "$CONFIG"
+        systemctl start "$UNIT"
+        echo "ostena-vault : le coffre est SCELLÉ ; ses dépositaires l'ouvrent (ostena vault unseal)." >&2
+    elif [ ! -f "$CONFIG" ]; then
+        cat <<'TXT'
+ostena-vault : le coffre n'est pas encore configuré. Voir
+docs/exploitation/coffre-installation.md ; exemple de configuration :
+/usr/share/ostena/vault.toml.example.
+TXT
+    fi
+    ;;
+abort-upgrade | abort-remove | abort-deconfigure)
+    ;;
+*)
+    echo "postinst called with unknown argument '$1'" >&2
+    exit 1
+    ;;
+esac
+
+exit 0

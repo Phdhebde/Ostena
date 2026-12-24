@@ -10,6 +10,9 @@ mod agent_vault;
 mod audit;
 mod audit_reconcile;
 mod audit_siem;
+mod backup;
+#[cfg(target_os = "linux")]
+mod backup_db;
 mod ca;
 mod control;
 #[cfg(target_os = "linux")]
@@ -94,6 +97,12 @@ enum Command {
     Audit {
         #[command(subcommand)]
         command: AuditCommand,
+    },
+    /// Encrypted backups: recovery key, opening of a backup, check of an
+    /// audit chain after a restoration (offline workstation).
+    Backup {
+        #[command(subcommand)]
+        command: backup::BackupCommand,
     },
     /// Root ceremony and certification of the core keys (offline workstation).
     Ca {
@@ -267,6 +276,11 @@ enum CoreDbCommand {
 #[cfg(target_os = "linux")]
 #[derive(Debug, Subcommand)]
 enum CoreCommand {
+    /// Encrypted backups of the database (ADR-0043).
+    Backup {
+        #[command(subcommand)]
+        command: backup_db::DbBackupCommand,
+    },
     /// Run the core (in the foreground, or as started by systemd): check
     /// that the schema is the one of this binary, then serve the tunnel and
     /// enrolment listeners. Connects as `user`, with the service role.
@@ -2117,6 +2131,7 @@ fn main() -> ExitCode {
         Some(Command::Pair { command }) => pair::main(command),
         #[cfg(target_os = "linux")]
         Some(Command::Witness { command }) => witness::main(command),
+        Some(Command::Backup { command }) => backup::main(command),
         Some(Command::Ca { command }) => run_ca(command),
     }
 }
@@ -2373,6 +2388,9 @@ fn run_core(command: CoreCommand) -> ExitCode {
         CoreCommand::Pair { command } => pair::core(command),
         CoreCommand::Vault { command } => core_vault::main(command),
         CoreCommand::PortalManifest => core::portal_manifest(),
+        CoreCommand::Backup { command } => {
+            backup_db::main(ostena_crypto::backup::Origin::Core, command)
+        }
         command => run_core_inventory(command),
     }
 }
@@ -2680,6 +2698,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         } => inv::access_check(&config, &user, &resource, &account),
         CoreCommand::Run { .. }
         | CoreCommand::Migrate { .. }
+        | CoreCommand::Backup { .. }
         | CoreCommand::Db { .. }
         | CoreCommand::Pair { .. }
         | CoreCommand::Vault { .. }

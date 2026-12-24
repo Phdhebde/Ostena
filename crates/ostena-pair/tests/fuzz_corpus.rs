@@ -10,6 +10,7 @@ fn replay_pair_decode_corpus() {
     for entry in std::fs::read_dir(corpus).unwrap() {
         let data = std::fs::read(entry.unwrap().path()).unwrap();
         ostena_pair::header::fuzz(&data);
+        ostena_pair::recordings::fuzz(&data);
         ostena_pair::keys::fuzz(&data);
         seen += 1;
     }

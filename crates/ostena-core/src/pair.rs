@@ -75,6 +75,9 @@ pub struct Database {
     pub generation: i64,
     /// The last core that became active, as this node knows it.
     pub activation: Option<Activation>,
+    /// Sealed recordings that the other node does not have yet, on a
+    /// primary.
+    pub recordings_behind: Option<i64>,
 }
 
 /// The last activation of a core (`core.node_activated`).
@@ -200,7 +203,22 @@ pub async fn database(pool: &PgPool) -> Result<Database, CoreError> {
     } else {
         None
     };
+    // Made by a later migration.
+    let recordings_behind = if standby
+        || !sqlx::query_scalar::<_, bool>("SELECT to_regclass('public.recording_peer') IS NOT NULL")
+            .fetch_one(pool)
+            .await?
+    {
+        None
+    } else {
+        Some(
+            sqlx::query_scalar(RECORDINGS_BEHIND)
+                .fetch_one(pool)
+                .await?,
+        )
+    };
     Ok(Database {
+        recordings_behind,
         standby,
         timeline,
         required,
@@ -225,6 +243,13 @@ pub async fn database(pool: &PgPool) -> Result<Database, CoreError> {
         }),
     })
 }
+
+/// The sealed recordings to copy to the storage last joined
+/// ([`crate::copies`]).
+const RECORDINGS_BEHIND: &str = "SELECT count(*) FROM session_transcript \
+     WHERE state <> 'recording' AND purged_at IS NULL AND sha256 IS NOT NULL \
+       AND wrapped_key IS NOT NULL \
+       AND copied_to IS DISTINCT FROM (SELECT store FROM recording_peer)";
 
 /// The row of `pair_mode`: (generation, solo). `None` too without the
 /// table, in a schema not migrated yet.
@@ -1087,6 +1112,7 @@ mod tests {
             solo: Some(false),
             generation: 2,
             activation: None,
+            recordings_behind: Some(0),
         }
     }
 
