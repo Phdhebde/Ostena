@@ -213,7 +213,7 @@ impl Drop for Site {
         // What the relays and PostgreSQL said, with the failure.
         if std::thread::panicking() {
             for node in [&self.a, &self.b] {
-                for log in ["relay.log", "postgresql.log"] {
+                for log in ["relay.log", "postgresql.log", "core.log"] {
                     let text = std::fs::read_to_string(node.dir.join(log)).unwrap_or_default();
                     let from = text.len().saturating_sub(4096);
                     let from = text.ceil_char_boundary(from);

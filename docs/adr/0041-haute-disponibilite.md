@@ -6,6 +6,7 @@
   - PR 12b (`core-two-nodes`), 2026-12-24 : core actif ou passif, barrière d'activation, mandat, `promote` et `rejoin` ; voir [État après la PR 12b](#état-après-la-pr-12b), qui précise les sections 3 et 4. **Bascule par commande seulement.**
   - PR 12c (`agent-addresses`), 2026-12-24 : listes d'adresses, mandat gardé par l'agent, versions des messages, `GET /api/v1/health` ; voir [État après la PR 12c](#état-après-la-pr-12c).
   - PR 12d (`pair-witness`), 2026-12-24 : témoin et bascule automatique ; voir [État après la PR 12d](#état-après-la-pr-12d), qui précise les sections 3 à 5.
+  - PR 13a (`recording-copies`), 2026-12-24 : enregistrements copiés avant l'accusé, rattrapage, purge des deux côtés ; voir [État après la PR 13a](#état-après-la-pr-13a), qui précise la section 8.
   - Mise en œuvre : PR 12 (`core-two-nodes`), PR 13 (`recording-handover`), PR 14 (`web-session-handover`), PR 22 (`signed-updates`).
 - **Date** : 2026-12-23
 - **Complète** : ADR-0008 (tunnel, reconnexion), ADR-0011 (base, socket local), ADR-0012 (chaîne d'audit), ADR-0016 et ADR-0023 (enregistrements), ADR-0020 (portail), ADR-0032 (installation tout-en-un)
@@ -426,6 +427,43 @@ La base du laboratoire est minuscule : les temps de retour et de copie ne valent
 - Les réglages de PostgreSQL de l'actif remplacent ceux de l'autre à son retour : ils doivent être identiques.
 - Les paquets de `pg_auto_failover` ne sont pas dans le bundle hors ligne : il faut les ajouter à son verrou.
 - Non essayé : trois vraies machines, base volumineuse, latence entre sites, plusieurs jours, mise à jour de la paire (PR 22).
+
+### État après la PR 13a
+
+**Livré.** Avec `[pair]` et `[core.ssh]`, ce que l'actif écrit d'un enregistrement est aussi dans le fichier de l'autre nœud avant que l'agent en reçoive l'accusé.
+
+- **Chemin.** Destination `0x03` du relais, et un socket local `recordings.sock` réservé à `pair.core_account` (`ostena_core` par défaut). Les deux cores s'y connectent : aucun n'ouvre d'écouteur. Le core passif y laisse une connexion en attente, que le relais joint à celle de l'actif. Messages dans `ostena_pair::recordings` : décodeurs stricts, 256 Kio au plus par morceau.
+- **Ce qui passe** : le fichier tel qu'il est stocké, chiffré (ADR-0035), et sa clé enveloppée par la clé maîtresse. Les relais voient des tailles et des identifiants de session. `[pair]` avec `[core.ssh]` sans `recording_key` est donc refusé au démarrage.
+- **Intégrité à l'arrivée.** Le core passif a la clé maîtresse : il authentifie chaque morceau avant de l'écrire. Un morceau de rang donné n'est chiffré qu'une fois sous une clé donnée : un fichier dont tous les morceaux s'authentifient est donc un début exact de celui de l'actif. Au retour du passif, son fichier est relu, coupé après le dernier morceau authentique, puis continué. Un morceau reçu hors de sa place est refusé : rien n'est écrit deux fois. À la fin, taille et SHA-256 du sceau, `fsync`, puis fichier immuable. Un fichier annoncé comme scellé n'est accepté que si la **réplique du passif** porte ce sceau : un relais compromis ne peut pas remplacer une copie scellée.
+- **Le fichier est la file d'attente.** L'actif relit son propre fichier : une coupure ne coûte aucune mémoire. Au plus 32 morceaux de 256 Kio en cours sur un lien, soit 8 Mio par nœud.
+- **« Seul »** (`solo` ou témoin) : l'accusé redevient local aussitôt, sessions en cours comprises.
+- **Rattrapage.** À chaque retour du lien, tout enregistrement scellé dont la ligne ne nomme pas le stockage de l'autre nœud (`session_transcript.copied_to`, migration 0042) est copié, un à la fois. Le stockage a un identifiant tiré au sort (`store.id`) : un disque remplacé se remplit de nouveau tout seul. Dans l'autre sens, un fichier scellé absent de l'actif est repris du passif.
+- **Purge.** L'actif retire son fichier puis demande le retrait à l'autre nœud, qui vérifie d'abord la purge **dans sa propre réplique**. `removed_at` n'est écrit qu'après les deux ; sinon, nouvelle demande à la passe suivante (une heure). La clé est détruite dès la purge : la copie restante est déjà illisible.
+- `ostena core pair status` compte les enregistrements sans copie : la paire n'est pas « couverte » tant qu'il en reste.
+
+**Écart avec la section 8** : le passif ne purge pas de lui-même, il vérifie et répond à l'actif. Le constat des deux retraits et la purge sont ainsi un seul échange.
+
+**Choix à connaître : pas de repli automatique.** Si le core passif est arrêté et que `a` n'est pas déclaré seul, rien n'est accusé : l'agent coupe les sessions enregistrées à la fin de leur tampon ou de leur grâce. `pair.recordings_stalled` le dit après 10 s. Accuser sans copie ferait croire à une garantie qui n'existe plus. Le témoin ne surveille que PostgreSQL : il ne lève pas ce blocage si seul le core passif est en panne.
+
+**Vérifié** par `crates/ostena-cli/tests/pair/recordings.rs` (deux cores, deux relais, deux PostgreSQL réels) et `crates/ostena-core/tests/copies.rs` : fichier de `b` relu et déchiffré après chacun des 50 premiers accusés ; core passif tué 4 fois et lien coupé 12 fois pendant une session, chaque message une seule fois et dans l'ordre ; `solo`, puis rattrapage ; actif tué avec 11 sessions à des étapes différentes (ouverte, en cours, en train d'écrire, finie, scellée) : les 5 890 messages accusés sont tous sur `b`. Purge avec `b` absent, puis revenu ; copies coupées, altérées ou étrangères remises à neuf.
+
+**Mesuré**, deux nœuds sur la même machine partagée, binaire de développement, un seul essai :
+
+| | copié sur `b` | déclaré seul |
+|---|---|---|
+| accusé, médiane / p99 / maximum | 1,5 / 4,1 / 8,2 ms | 0,7 / 1,3 / 4,4 ms |
+| débit d'un enregistrement | 37 Mio/s | 47 Mio/s |
+
+L'accusé ne retarde pas l'affichage. Entre deux machines, ajoutez un aller-retour.
+
+**Limites.**
+
+- À la perte de l'actif, `b` scelle `REC-E005` (incomplets) les enregistrements en cours : la session ne continue pas avant la PR 13b.
+- Comme sur un nœud seul, un morceau est écrit sans `fsync` jusqu'au scellement. Une panne de courant des **deux** machines peut perdre la fin d'un enregistrement accusé.
+- Un enregistrement en clair (développement, sans clé) écrit avant la paire n'est pas copié.
+- Non essayé : deux vraies machines, latence entre sites, disque plein sur le passif, des milliers de sessions.
+
+**Préparé pour la PR 13b**, sans être utilisé : `ostena_recorder::CastState`, l'état qu'il faut pour continuer un asciicast ailleurs (dernier temps, compteurs, fin de séquence UTF-8), de 38 octets. Essai par propriétés : un transcript repris après n'importe quelle trame, plusieurs fois, donne le même clair et les mêmes comptes. Les enregistrements Matroska et les journaux web n'en ont pas besoin : leur clair est le flux de l'agent, il suffit de le relire.
 
 ## Essais exigés
 
