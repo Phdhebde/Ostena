@@ -448,20 +448,24 @@ Copiez `tete-audit` **hors du nœud** : elle prouvera après la mise à jour qu'
 
 Copiez dans `/root/ostena-maj` les fichiers `.tar`, `.update`, `.manifest` et `.manifest.sig` du nouveau bundle.
 
-**Première mise à jour en double signature seulement** : une version antérieure à la 1.0 ne sait pas vérifier la double signature (ECDSA P-256 et ML-DSA-65), et n'a pas de clé épinglée de ce format. Copiez aussi `publication.pub`. Le bloc demande deux empreintes, **obtenues par un autre canal que le bundle** : celle de l'archive `.tar`, vérifiée avec le `sha256sum` de Debian avant que rien n'en soit lancé, puis celle de la clé de publication. Une clé épinglée dans l'ancien format est retirée. Si la clé est déjà épinglée, le bloc ne fait rien.
+**Première mise à jour en double signature seulement** : une version antérieure à la 1.0 ne sait pas vérifier la double signature (ECDSA P-256 et ML-DSA-65), et n'a pas de clé épinglée de ce format. Copiez aussi `publication.pub`. Le bloc demande deux empreintes, **obtenues par un autre canal que le bundle** : celle de l'archive `.tar`, vérifiée avec le `sha256sum` de Debian avant que rien n'en soit lancé, puis celle de la clé de publication. Une clé épinglée dans l'ancien format est retirée. Si la clé est déjà épinglée et que la version installée sait la lire, le bloc ne fait rien ; après un retour à une version antérieure, il ne demande que l'empreinte de l'archive.
 
 <!-- maj: node cle -->
 ```bash
 cd /root/ostena-maj
-if ! grep -qs '^ostena-release-key-v2:' /etc/ostena/release-keys/*.pub; then
+EPINGLEE=non
+grep -qs '^ostena-release-key-v2:' /etc/ostena/release-keys/*.pub && EPINGLEE=oui
+if [ "$EPINGLEE" = non ] || ! ostena update key list > /dev/null 2>&1; then
   read -r -p "Empreinte SHA-256 de l'archive .tar : " ARCHIVE
-  read -r -p "Empreinte SHA-256 de la clé de publication : " EMPREINTE
   LUE=$(sha256sum < "$(ls ostena-bundle-*-debian12-amd64.tar)" | cut -d' ' -f1)
   [ "$LUE" = "$ARCHIVE" ] || { echo "ERREUR : l'archive reçue a pour empreinte $LUE" >&2; exit 1; }
   rm -rf /opt/ostena-controle
   install -d -m 0755 /opt/ostena-controle
   tar -xOf ostena-bundle-*-debian12-amd64.tar --wildcards '*/debs/ostena_*_amd64.deb' > ostena.deb
   dpkg-deb -x ostena.deb /opt/ostena-controle
+fi
+if [ "$EPINGLEE" = non ]; then
+  read -r -p "Empreinte SHA-256 de la clé de publication : " EMPREINTE
   for ANCIENNE in $(grep -ls '^ostena-release-key-v1:' /etc/ostena/release-keys/*.pub || true); do rm "$ANCIENNE"; done
   /opt/ostena-controle/usr/bin/ostena update key add publication.pub --fingerprint "$EMPREINTE"
 fi
