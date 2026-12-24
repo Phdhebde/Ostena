@@ -232,7 +232,26 @@ pub(crate) fn status(config: &Path, pid: Option<u32>) -> ExitCode {
     );
     core_details(&answer);
     ssh_details(&answer["ssh"]);
+    local_secrets(config);
     ExitCode::SUCCESS
+}
+
+/// With a vault, the passwords this agent still has in files (ADR-0038,
+/// section 10): the vault protects nothing of them.
+fn local_secrets(config: &Path) {
+    let Some(agent) = read(config).ok().and_then(|c| c.agent) else {
+        return;
+    };
+    if agent.vault.is_none() {
+        return;
+    }
+    let files = crate::agent_vault::local_secrets(&agent);
+    let mut text = format!("Secrets encore en fichier sur cet agent : {}", files.len());
+    for file in &files {
+        text.push_str("\n  ");
+        text.push_str(&file.display().to_string());
+    }
+    say(false, &text);
 }
 
 /// What the agent says about its SSH server, if configured.
@@ -307,6 +326,12 @@ fn core_details(answer: &serde_json::Value) {
         );
     }
     let link = &answer["core_link"];
+    if let Some(address) = link["core_address"].as_str() {
+        let term = link["core_term"].as_u64().map_or_else(String::new, |t| {
+            format!(", mandat le plus haut connu : {t}")
+        });
+        say(false, &format!("Core : {address}{term}"));
+    }
     if let (Some(not_after), Some(due)) = (
         link["certificate_not_after"].as_u64(),
         link["renewal_due"].as_u64(),
@@ -604,15 +629,22 @@ fn agent_main(config_path: &Path, stop: StopSource, ready: Box<dyn FnOnce() + Se
 }
 
 /// Starts the link to the core and what it pushes; `false` refuses the
-/// start (unreadable key set state: the rollback protection could not be
-/// guaranteed). Without a core CA, the agent runs without link.
+/// start (unreadable key set state or core term: the rollback protection
+/// could not be guaranteed). Without a core CA, the agent runs without link.
 async fn start_core_link(
     agent: &AgentConfig,
     mode: config::Mode,
     infrastructure: core_link::Infrastructure,
     info: &control::AgentInfo,
 ) -> bool {
-    match core_link::start(agent, &info.config_fingerprint) {
+    let known_term = match core_link::known_term(agent) {
+        Ok(known) => known,
+        Err(e) => {
+            tracing::error!(event = "agent.config_refused", code = "TUN-E015", "{e}");
+            return false;
+        }
+    };
+    match core_link::start(agent, &info.config_fingerprint, known_term) {
         Ok(link) => {
             let link = Arc::new(link);
             // What the core pushes; an unreadable key set state refuses the
@@ -784,11 +816,29 @@ async fn serve_until_stopped(
             shared_sessions.clone(),
         ));
     }
+    // The vault, for the accounts it serves (ADR-0038).
+    #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+    let secrets = match crate::agent_vault::AgentVault::new(agent, &info.gateway) {
+        Ok(vault) => vault,
+        Err(e) => {
+            tracing::error!(event = "agent.vault_unavailable", "{e}");
+            refresher.abort();
+            if let Some(link) = info.link.get() {
+                link.stop().await;
+            }
+            return false;
+        }
+    };
     #[cfg(all(windows, feature = "rdp"))]
     let rdp_sessions = shared_sessions.clone();
     #[cfg(all(windows, feature = "rdp"))]
-    let rdp = match crate::web_rdp::start(loaded, agent, info.gateway.clone(), rdp_sessions.clone())
-    {
+    let rdp = match crate::web_rdp::start(
+        loaded,
+        agent,
+        info.gateway.clone(),
+        rdp_sessions.clone(),
+        secrets.clone(),
+    ) {
         Ok(rdp) => rdp,
         Err(e) => {
             tracing::error!(event = "agent.rdp_unavailable", "{e}");
@@ -864,6 +914,7 @@ async fn serve_until_stopped(
         journal.clone(),
         shared_sessions.clone(),
         certified,
+        secrets.clone(),
     )
     .await
     {
@@ -893,18 +944,23 @@ async fn serve_until_stopped(
         };
     // The VNC desktops of the portal (ADR-0029, section 9).
     #[cfg(feature = "vnc")]
-    let web_vnc =
-        match crate::web_vnc::start(agent, mode, info.gateway.clone(), shared_sessions.clone()) {
-            Ok(vnc) => vnc,
-            Err(e) => {
-                tracing::error!(event = "agent.vnc_web_unavailable", "{e}");
-                refresher.abort();
-                if let Some(link) = info.link.get() {
-                    link.stop().await;
-                }
-                return false;
+    let web_vnc = match crate::web_vnc::start(
+        agent,
+        mode,
+        info.gateway.clone(),
+        shared_sessions.clone(),
+        secrets,
+    ) {
+        Ok(vnc) => vnc,
+        Err(e) => {
+            tracing::error!(event = "agent.vnc_web_unavailable", "{e}");
+            refresher.abort();
+            if let Some(link) = info.link.get() {
+                link.stop().await;
             }
-        };
+            return false;
+        }
+    };
     #[cfg(feature = "web")]
     let transfers = web
         .clone()
@@ -943,7 +999,7 @@ async fn serve_until_stopped(
         control_endpoint = %endpoint,
         pid = std::process::id(),
     );
-    let vault = crate::agent_vault::keep(agent);
+    let vault = crate::agent_vault::keep(agent, &info.gateway);
     stopped.await;
     if let Some(vault) = vault {
         vault.abort();

@@ -99,6 +99,9 @@ ostena-tsgu = { workspace = true, optional = true }
 ostena-core = { workspace = true, features = ["testing"] }
 # So does the test of the vault.
 ostena-vault = { workspace = true, features = ["testing"] }
+# The test of the released secrets plays a compromised core in its database;
+# linked by ostena-core.
+sqlx.workspace = true
 # The login tests run the core listener with a test PKI.
 ostena-crypto = { workspace = true, features = ["testing"] }
 # The VNC desktop of the portal through the real agent (`agent_vnc`): the
@@ -142,6 +145,10 @@ required-features = ["rdp"]
 
 [[test]]
 name = "agent_vnc"
+required-features = ["vnc"]
+
+[[test]]
+name = "vault_release"
 required-features = ["vnc"]
 
 [lints]

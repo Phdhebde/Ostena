@@ -159,6 +159,44 @@ fn new_configuration_is_production_and_valid() {
 }
 
 #[test]
+fn several_cores_make_a_list() {
+    let dir = Dir::new("pair");
+    let layout = dir.layout();
+    let render = |core: &str, enrollment: Option<&str>| {
+        render_config(core, GROUP, enrollment, &layout).map(|text| {
+            let config = ostena_common::config::Config::from_toml_str(&text).unwrap();
+            config.agent.unwrap()
+        })
+    };
+    let agent = render("a.example.test:8443, b.example.test:8443", None).unwrap();
+    assert_eq!(agent.core_address, None);
+    assert_eq!(
+        agent.cores(),
+        ["a.example.test:8443", "b.example.test:8443"]
+    );
+    let agent = render("a:8443,b:8443", Some("a:9444,b:9445")).unwrap();
+    assert_eq!(agent.enrollments(), ["a:9444", "b:9445"]);
+    for (core, enrollment) in [
+        ("a:8443,", None),
+        ("a:8443,a:8443", None),
+        ("a:1,b:1,c:1,d:1,e:1", None),
+        ("a:8443,b:8443", Some("a:9444")),
+    ] {
+        assert!(render(core, enrollment).is_err(), "{core} {enrollment:?}");
+    }
+
+    // The parameters of a repair are compared to the list in place.
+    let (pem, fp) = root_pem("Root A");
+    let mut args = args(&dir, Some(dir.file("a.pem", &pem)), Some(&fp));
+    args.core_address = Some("a:8443, b:8443".into());
+    run(&args, &layout).0.unwrap();
+    args.core_address = Some("a:8443,b:8443".into());
+    run(&args, &layout).0.unwrap();
+    args.core_address = Some("b:8443,a:8443".into());
+    assert!(run(&args, &layout).0.unwrap_err().contains("core_address"));
+}
+
+#[test]
 fn installs_root_and_configuration_then_is_idempotent() {
     let dir = Dir::new("fresh");
     let layout = dir.layout();
@@ -179,7 +217,7 @@ fn installs_root_and_configuration_then_is_idempotent() {
     }
     let config = agent::read(&dir.config()).unwrap();
     let agent = config.agent.unwrap();
-    assert_eq!(agent.core_address, "core.example.test:8443");
+    assert_eq!(agent.cores(), ["core.example.test:8443"]);
     assert_eq!(agent.tls_core_ca.as_deref(), Some(layout.root.as_path()));
     assert!(said.iter().any(|m| m.contains("non enrôlé")), "{said:?}");
 

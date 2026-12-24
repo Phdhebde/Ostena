@@ -110,7 +110,7 @@ pub(crate) async fn user_export_in(
     };
     let body = serde_json::to_vec(&request).map_err(|e| LoginError::Usage(e.to_string()))?;
     let (status, answer) = post(
-        &signer.settings.core,
+        &signer.settings.cores,
         &signer.root,
         USER_EXPORT_PATH,
         Bytes::from(body),

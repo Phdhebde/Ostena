@@ -6,6 +6,9 @@
 //! machine. The token is read from a file or standard input, never from the
 //! command line. A certificate is never overwritten; a key without a
 //! certificate, left by a failed attempt, is reused.
+//!
+//! With several core addresses (ADR-0041), the first one is tried, then the
+//! others; the refusal of a core is final, the token is not shown to another.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -19,8 +22,9 @@ use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::pem_private_key;
 use ostena_crypto::tls::TrustAnchor;
 use ostena_platform::private_file::{self, Reader};
-use ostena_tunnel::Uuid;
+use ostena_tunnel::attempts::first_up;
 use ostena_tunnel::enroll::{EnrollParams, EnrollmentToken, enroll};
+use ostena_tunnel::{TunnelError, Uuid};
 
 fn fail(text: &str) -> ExitCode {
     let _ = writeln!(io::stderr(), "{text}");
@@ -69,7 +73,7 @@ fn read_token(source: &Path) -> Result<EnrollmentToken, String> {
 }
 
 /// `host:port` → (host for the certificate name, resolved address).
-async fn resolve(address: &str) -> Result<(String, std::net::SocketAddr), String> {
+async fn resolve(address: &str) -> Result<(String, std::net::SocketAddr), TunnelError> {
     let host = address
         .rsplit_once(':')
         .map_or(address, |(h, _)| h)
@@ -78,10 +82,27 @@ async fn resolve(address: &str) -> Result<(String, std::net::SocketAddr), String
         .to_owned();
     let resolved = tokio::net::lookup_host(address)
         .await
-        .map_err(|e| format!("{address} : {e}"))?
+        .map_err(|e| TunnelError::Io(format!("{address} : {e}")))?
         .next()
-        .ok_or_else(|| format!("{address} : aucune adresse"))?;
+        .ok_or_else(|| TunnelError::Io(format!("{address} : aucune adresse")))?;
     Ok((host, resolved))
+}
+
+/// Whether a core answered: only a path that failed, or a server that is not
+/// this core, lets the next address be tried.
+fn answered(e: &TunnelError) -> bool {
+    matches!(
+        e,
+        TunnelError::TokenUnknown
+            | TunnelError::TokenExpired
+            | TunnelError::TokenUsed
+            | TunnelError::TokenGroup
+            | TunnelError::TokenBurned
+            | TunnelError::ProofOfPossession
+            | TunnelError::Protocol(_)
+            | TunnelError::Version(_)
+            | TunnelError::Config(_)
+    )
 }
 
 /// `ostena agent enroll`.
@@ -145,23 +166,30 @@ fn run(agent: &AgentConfig, token: &Path, timeout: Duration) -> Result<String, S
         key
     };
 
-    let address = agent.enrollment_address();
+    let addresses = agent.enrollments();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
     let result = runtime.block_on(async {
-        let (server_name, resolved) = resolve(&address).await?;
-        enroll(&EnrollParams {
-            address: resolved,
-            server_name,
-            root: &root,
-            token: &token,
-            gateway_group: group,
-            key: &key,
-            timeout,
+        first_up(addresses.len(), 0, answered, |i| {
+            let (address, root, token, key) = (&addresses[i], &root, &token, &key);
+            async move {
+                let (server_name, resolved) = resolve(address).await?;
+                enroll(&EnrollParams {
+                    address: resolved,
+                    server_name,
+                    root,
+                    token,
+                    gateway_group: group,
+                    key,
+                    timeout,
+                })
+                .await
+            }
         })
         .await
+        .map(|(_, enrolled)| enrolled)
         .map_err(|e| e.to_string())
     });
     // On failure the key stays: the next attempt reuses it.

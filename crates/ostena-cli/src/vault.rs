@@ -256,7 +256,7 @@ fn id(text: &str) -> Result<Id, String> {
 }
 
 fn destination(text: &str) -> Result<Destination, String> {
-    Destination::parse(text).map_err(|e| e.to_string())
+    Destination::parse(text)
 }
 
 /// Runs a command.

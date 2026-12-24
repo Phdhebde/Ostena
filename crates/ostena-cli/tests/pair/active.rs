@@ -269,6 +269,127 @@ fn first_node(site: &Site) -> Running {
     site.start_postgresql(a)
 }
 
+/// Makes the certificate of an agent known to node a.
+fn register(site: &Site, certificate: &[u8; 32]) {
+    let id = Uuid::random().unwrap();
+    sql(
+        site,
+        &site.a,
+        &format!(
+            "INSERT INTO agent (id, gateway_group) VALUES ('{id}', '{GROUP}'); \
+             INSERT INTO agent_certificate (fingerprint, agent_id) VALUES ('\\x{}', '{id}')",
+            hex(certificate)
+        ),
+    );
+}
+
+/// `ostena agent run`, with the addresses of both cores.
+struct Agent {
+    running: Running,
+    dir: PathBuf,
+}
+
+impl Agent {
+    fn start(site: &Site, cores: [u16; 2]) -> Self {
+        let dir = site.dir.join("agent");
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        let (key, pkcs8) = SigningKey::generate().unwrap();
+        let certificate = site
+            .pki
+            .issuing
+            .issue_agent(
+                &key.verifying_key(),
+                GROUP,
+                &Uuid::random().unwrap().to_string(),
+                valid(),
+            )
+            .unwrap();
+        register(site, &fingerprint(&certificate));
+        std::fs::write(dir.join("agent.crt"), pem_certificate(&certificate)).unwrap();
+        // SECRET-EXPOSURE: test only, the file `agent enroll` would write.
+        #[expect(clippy::disallowed_methods)]
+        std::fs::write(
+            dir.join("agent.key"),
+            pem_private_key(&pkcs8).expose_secret(),
+        )
+        .unwrap();
+        let path = |name: &str| dir.join(name).display().to_string();
+        let config = format!(
+            "mode = \"development\"\n[agent]\ngateway_group = \"{GROUP}\"\n\
+             core_addresses = [\"127.0.0.1:{}\", \"127.0.0.1:{}\"]\n\
+             tls_certificate = \"{}\"\ntls_private_key = \"{}\"\ntls_core_ca = \"{}\"\n\
+             replay_journal = \"{}\"\ncontrol_endpoint = \"{}\"\n",
+            cores[0],
+            cores[1],
+            path("agent.crt"),
+            path("agent.key"),
+            site.a.path("root.pem"),
+            path("state/replay.journal"),
+            path("run/agent.sock"),
+        );
+        std::fs::write(dir.join("agent.toml"), config).unwrap();
+        let log = std::fs::File::create(dir.join("agent.log")).unwrap();
+        let child = Command::new(OSTENA)
+            .args(["agent", "run", "--config", &path("agent.toml")])
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        Self {
+            running: Running(child),
+            dir,
+        }
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("agent.log")).unwrap()
+    }
+
+    /// Whether the tunnel with the core at `port` was up once.
+    fn connected(&self, port: u16) -> bool {
+        let core = format!("\"core\":\"127.0.0.1:{port}\"");
+        self.log()
+            .lines()
+            .any(|l| l.contains("agent.core_connected") && l.contains(&core))
+    }
+
+    /// Waits for the tunnel with the core at `port`.
+    fn wait_connected(&self, port: u16) {
+        let start = Instant::now();
+        while !self.connected(port) {
+            assert!(start.elapsed() < WAIT, "no {port} in: {}", self.log());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The term kept on its disk.
+    fn term(&self) -> u64 {
+        std::fs::read_to_string(self.dir.join("state/core.term"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    fn status(&self) -> String {
+        let config = self.dir.join("agent.toml");
+        let pid = self.running.0.id().to_string();
+        ok(&ostena(
+            &[
+                "agent",
+                "status",
+                "--config",
+                config.to_str().unwrap(),
+                "--pid",
+                &pid,
+            ],
+            "",
+            &[],
+        ))
+    }
+}
+
 impl Duo {
     async fn new(bin: PathBuf) -> Self {
         let site = Site::new(bin);
@@ -304,16 +425,7 @@ impl Duo {
 
         // One agent, known to both by the replication.
         let agent = site.pki.agent(GROUP, valid()).unwrap();
-        let id = Uuid::random().unwrap();
-        sql(
-            &site,
-            a,
-            &format!(
-                "INSERT INTO agent (id, gateway_group) VALUES ('{id}', '{GROUP}'); \
-                 INSERT INTO agent_certificate (fingerprint, agent_id) VALUES ('\\x{}', '{id}')",
-                hex(&fingerprint(agent.certificate()))
-            ),
-        );
+        register(&site, &fingerprint(agent.certificate()));
         let duo = Self {
             pg: [Some(pg_a), Some(pg_b)],
             relay: relays,
@@ -369,6 +481,7 @@ impl Duo {
                 gateway_group: Uuid::parse(GROUP).unwrap(),
                 config_fingerprint: format!("sha256:{}", "0".repeat(64)),
             },
+            known_term: 0,
         })
         .await?;
         Ok((tunnel, ack.term.expect("the term of the core")))
@@ -656,6 +769,53 @@ async fn the_other_node_takes_over_and_the_former_one_never_serves_again_alone()
         .unwrap();
     assert_eq!(flag(last, field::CLEAN), Some(true));
     core_a.stop();
+}
+
+/// The agent is given both addresses once, and nobody touches it: the
+/// promotion alone brings it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_finds_the_promoted_core_by_itself() {
+    let Some(bin) = postgresql() else { return };
+    let mut duo = Duo::new(bin).await;
+    // The way to a, silent once its machine is off.
+    let mut to_a = Link::new(duo.site.a.tunnel).await;
+    let (a, b) = (to_a.port, duo.site.b.tunnel);
+    // Before the cores, which read the registry of agents when they start.
+    let agent = Agent::start(&duo.site, [a, b]);
+    let mut core_b = Core::start(&duo.site.b);
+    core_b.wait(PASSIVE, 1);
+    let mut core_a = Core::start(&duo.site.a);
+    core_a.wait("\"core.started\"", 1);
+    agent.wait_connected(a);
+    let term_a = agent.term();
+    assert!(term_a > 0);
+    // On b before a is lost: the agent and its certificate.
+    duo.wait_covered();
+
+    duo.lose(0, core_a).await;
+    to_a.silence().await;
+    let lost_at = Instant::now();
+    // Long enough for the wait between two attempts to reach its longest.
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    assert!(!agent.connected(b));
+    ok(&Site::pair(&duo.site.b, &["promote"], "a\njamais seul\n"));
+    core_b.wait("\"core.started\"", 1);
+    let serving = Instant::now();
+    agent.wait_connected(b);
+    eprintln!(
+        "agent connected to b {:?} after b serves, {:?} after the loss of a",
+        serving.elapsed(),
+        lost_at.elapsed()
+    );
+    // The longest wait, one attempt that ended just before, one more.
+    assert!(serving.elapsed() < Duration::from_secs(16));
+    assert!(agent.term() > term_a);
+    let status = agent.status();
+    assert!(
+        status.contains(&format!("Core : 127.0.0.1:{b}")),
+        "{status}"
+    );
+    core_b.stop();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

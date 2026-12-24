@@ -422,7 +422,11 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
                     if r.accounts.is_empty() {
                         "-".to_owned()
                     } else {
-                        r.accounts.join(",")
+                        let label = |account: &String| {
+                            let vault = r.at_vault.contains(account);
+                            format!("{account}{}", if vault { " (coffre)" } else { "" })
+                        };
+                        r.accounts.iter().map(label).collect::<Vec<_>>().join(",")
                     },
                     r.display_name.as_deref().unwrap_or("-")
                 );
@@ -439,6 +443,20 @@ pub(crate) fn account_add(path: &Path, resource: &str, account: &str) -> ExitCod
         inventory::add_account(&pool, resource, account)
             .await
             .map(|id| id.to_string())
+    }))
+}
+
+/// `ostena core account source`.
+pub(crate) fn account_source(path: &Path, resource: &str, account: &str, vault: bool) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let by = inventory::Admin::Database;
+        let changed = inventory::set_account_in_vault(&pool, by, resource, account, vault).await?;
+        Ok(if changed {
+            String::new()
+        } else {
+            "inchangé".into()
+        })
     }))
 }
 
