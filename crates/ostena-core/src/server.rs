@@ -711,6 +711,8 @@ struct Shared {
     apps: Option<access::AppsSite>,
     /// The SSH banner of the agents: the information notice.
     banner: String,
+    /// The term of this activation, sent to the agents (ADR-0041).
+    term: u64,
 }
 
 /// The public side of the web applications of `config`: the domain and
@@ -732,6 +734,8 @@ pub struct StartInfo {
     /// (the template by default): login page of the portal and banner of
     /// the native SSH access.
     pub notice: ostena_common::config::Notice,
+    /// The pair this core belongs to, with `[pair]` (ADR-0041).
+    pub pair: Option<crate::node::Pair>,
 }
 
 /// What leaves the core besides the chain itself: the time-stamps of the
@@ -779,6 +783,9 @@ impl Exports {
 
 /// Time allowed at stop for the queue, `core.stopped` and the final head.
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+/// Time allowed to a core that lost its role: with the interval between two
+/// looks at PostgreSQL, well below [`crate::node::LOSS_BOUND`].
+const HALT_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Writes granting events in one transaction and tells the signer.
 /// The grant key, activated (granting record) if new, and the access
@@ -813,6 +820,20 @@ async fn write_granting(store: &PgStore, events: Vec<Event>) -> Result<(), CoreE
 
 fn core_event(kind: EventKind) -> Event {
     Event::new(kind, Outcome::Success, ActorKind::Core, audit::CORE_ACTOR)
+}
+
+/// Writes `core.stopped`; with `term`, nothing was lost in the queue, and
+/// that activation is marked as ended in order.
+async fn write_stopped(store: &PgStore, term: Option<u64>) -> Result<(), CoreError> {
+    let write = |e: sqlx::Error| CoreError::AuditWrite(e.to_string());
+    let mut tx = store.pool().begin().await.map_err(write)?;
+    if let Some(term) = term {
+        crate::node::stopped(&mut tx, term).await?;
+    }
+    let appended = audit::append(&mut tx, core_event(EventKind::CoreStopped)).await?;
+    tx.commit().await.map_err(write)?;
+    store.recorder().critical(&[appended]);
+    Ok(())
 }
 
 /// The start records besides `core.started`.
@@ -1069,6 +1090,8 @@ pub struct RunningCore {
     login: Option<LoginListener>,
     web: Option<WebListener>,
     scim: Option<ScimListener>,
+    /// The activation of this core: its lock, watched (ADR-0041).
+    lease: crate::node::Lease,
 }
 
 impl std::fmt::Debug for RunningCore {
@@ -1095,7 +1118,8 @@ fn web_access(shared: &Shared) -> WebAccess {
 }
 
 impl RunningCore {
-    /// Loads the registry, checks the audit chain and signs a head, writes
+    /// Waits until this core is the active one of its database and records
+    /// it (`core.node_activated`, ADR-0041), then loads the registry, checks the audit chain and signs a head, writes
     /// the start records, binds the tunnel listener, prepares the enrolment
     /// listener (opened if a token is valid) and starts the background
     /// tasks.
@@ -1118,9 +1142,13 @@ impl RunningCore {
         // Unreadable anchors, bundles or keys refuse the start before
         // anything is written.
         let exports = Exports::load(config, info)?;
+        // Before anything else is read or written: what is in the database
+        // is final only from there on.
+        let (lease, activated) = crate::node::activate(store.pool(), info.pair.clone()).await?;
         let cache = store.cache();
         store.reload().await?;
         let recorder = store.recorder();
+        recorder.critical(&[activated]);
         let chain = audit::ensure_genesis(store.pool()).await?;
         let signer = Arc::new(HeadSigner::new(
             store.pool().clone(),
@@ -1161,6 +1189,7 @@ impl RunningCore {
             stream_refusals: rate::Limiter::new(rate::STREAM_REFUSALS),
             apps: apps_site(config),
             banner: info.notice.banner(),
+            term: lease.term(),
         });
         write_started(&shared.store, tunnel_addr).await?;
         let identity = identity_of(keys, &shared.store, &recorder);
@@ -1208,7 +1237,68 @@ impl RunningCore {
             login,
             web,
             scim,
+            lease,
         })
+    }
+
+    /// The term of this activation (ADR-0041).
+    pub fn term(&self) -> u64 {
+        self.shared.term
+    }
+
+    /// Returns, with the reason, once this core must not be active any
+    /// more: then call [`Self::halt`], at once.
+    pub fn lost(&self) -> impl Future<Output = String> + Send + use<> {
+        let mut lost = self.lease.watch();
+        async move {
+            // Nobody watches any more: as unsafe as a lock lost.
+            lost.wait_for(Option::is_some)
+                .await
+                .ok()
+                .and_then(|reason| reason.clone())
+                .unwrap_or_else(|| "surveillance de PostgreSQL arrêtée".into())
+        }
+    }
+
+    /// Stops at once, writing nothing (ADR-0041, section 4): another node
+    /// may become active. The process must end right after: tasks of open
+    /// sessions remain, without a database nor a tunnel.
+    pub async fn halt(self) {
+        // From here on, no task gets a connection: nothing more is written.
+        let closing = self.shared.store.pool().close();
+        for task in &self.tasks {
+            task.abort();
+        }
+        self.writer.abort();
+        self.close_listeners("core devenu passif");
+        // The time for the closes to leave; the connections end with the
+        // process anyway.
+        tokio::join!(tokio::time::sleep(HALT_TIMEOUT), async {
+            let _ = tokio::time::timeout(HALT_TIMEOUT, closing).await;
+        });
+        tracing::warn!(
+            event = "core.halted",
+            pending = self.shared.recorder.pending(),
+            "core arrêté sans rien écrire de plus"
+        );
+    }
+
+    /// Closes every listener and every tunnel.
+    fn close_listeners(&self, reason: &str) {
+        if let Some(login) = &self.login {
+            login.close();
+        }
+        if let Some(web) = &self.web {
+            web.close();
+        }
+        if let Some(scim) = &self.scim {
+            scim.close();
+        }
+        self.listener.close();
+        self.shared.enrollment.close();
+        self.shared
+            .tunnels
+            .close_all(&TunnelError::ConnectionLost(reason.into()));
     }
 
     /// The bound address of the web listener, if `[core.web]` is set.
@@ -1263,21 +1353,9 @@ impl RunningCore {
         for task in &self.tasks {
             task.abort();
         }
-        if let Some(login) = &self.login {
-            login.close();
-        }
-        if let Some(web) = &self.web {
-            web.close();
-        }
-        if let Some(scim) = &self.scim {
-            scim.close();
-        }
-        self.listener.close();
-        self.shared.enrollment.close();
-        self.shared
-            .tunnels
-            .close_all(&TunnelError::ConnectionLost("arrêt du core".into()));
-        if !self.shared.recorder.flush(STOP_TIMEOUT).await {
+        self.close_listeners("arrêt du core");
+        let flushed = self.shared.recorder.flush(STOP_TIMEOUT).await;
+        if !flushed {
             tracing::warn!(
                 event = "audit.append_failed",
                 pending = self.shared.recorder.pending(),
@@ -1286,7 +1364,7 @@ impl RunningCore {
         }
         let stopped = tokio::time::timeout(
             STOP_TIMEOUT,
-            write_granting(&self.shared.store, vec![core_event(EventKind::CoreStopped)]),
+            write_stopped(&self.shared.store, flushed.then_some(self.shared.term)),
         )
         .await;
         match stopped {
@@ -1307,6 +1385,8 @@ impl RunningCore {
             ),
         }
         self.writer.abort();
+        // Last: the next core starts once this one has written everything.
+        self.lease.release().await;
         tracing::info!(event = "core.stopped", "core arrêté");
     }
 }
@@ -1341,12 +1421,35 @@ async fn accept(listener: Arc<CoreListener>, shared: Arc<Shared>) {
             accepted.tunnel.close(e);
             continue;
         }
+        // An agent that knows a higher term has seen a later core: this one
+        // is not the active node any more, or its database went back.
+        if let Some(known) = accepted.term.filter(|known| *known > shared.term) {
+            let e = TunnelError::StaleTerm {
+                own: shared.term,
+                known,
+            };
+            tracing::error!(
+                event = "tunnel.refused",
+                agent = %entry.agent,
+                code = e.code(),
+                "{e}"
+            );
+            shared.recorder.emit(
+                agent_event(EventKind::TunnelRefused, Outcome::Refused, entry.agent)
+                    .uuid(field::GROUP_ID, entry.group.to_bytes())
+                    .text(field::CODE, e.code()),
+            );
+            accepted.tunnel.close(e);
+            continue;
+        }
         let heartbeat_secs =
             u16::try_from(shared.limits.heartbeat_interval.as_secs().clamp(1, 60)).unwrap_or(10);
         let ack = CoreMessage::HelloAck {
             protocol: PROTOCOL_VERSION,
             core_version: env!("CARGO_PKG_VERSION").into(),
             heartbeat_secs,
+            // An older agent refuses a field it does not know.
+            term: accepted.term.map(|_| shared.term),
         };
         if accepted.tunnel.send(&ack).await.is_err() {
             continue;

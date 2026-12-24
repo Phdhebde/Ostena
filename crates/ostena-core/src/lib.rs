@@ -25,6 +25,7 @@ pub mod identity;
 pub mod inventory;
 pub mod login;
 pub mod name_mac;
+pub mod node;
 pub mod pair;
 pub mod policy;
 pub mod pushes;
