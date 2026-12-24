@@ -525,9 +525,9 @@ async fn allowed(
         max_file_mib: right.max_file_mib,
         pdp_version: right.pdp_version,
         window_until: right.window_until,
-        // SSH authenticates with the key of the gateway until the vault
-        // signs certificates (ADR-0038, section 11).
-        vault: found.vault && protocol != AccessProtocol::Ssh,
+        // For SSH, a certificate made for the session (ADR-0038, section
+        // 11), and never the key of the gateway.
+        vault: found.vault,
     })
 }
 
@@ -2076,10 +2076,10 @@ fn session_params(
             account: Some(account),
             target_p256_public: Some(URL_SAFE_NO_PAD.encode(host_p256_public)),
             rdp: None,
-            login_session: None,
+            login_session: opening.login_session,
             web: None,
             vnc: None,
-            vault: false,
+            vault: allowed.vault,
         },
         // The account and the target travel in the RDP part, which the
         // driver of the Windows agent reads (ADR-0019); never a secret.

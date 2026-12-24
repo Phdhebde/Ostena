@@ -2679,6 +2679,41 @@ fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
     });
 }
 
+/// An SSH account at the vault (ADR-0038, section 11): the agent is told,
+/// with the login session the vault checks the grant against, and the
+/// journal says it for `ostena audit reconcile`.
+#[test]
+fn the_agent_is_told_of_an_ssh_account_at_the_vault() {
+    block_on(async {
+        let Some(f) = fixture("the_agent_is_told_of_an_ssh_account_at_the_vault").await else {
+            return;
+        };
+        for vault in [true, false] {
+            let by = inventory::Admin::Database;
+            inventory::set_account_in_vault(&f.pool, by, "srv-lab01", "root", vault)
+                .await
+                .unwrap();
+            let issued = f.grant(&f.request("srv-lab01", "root")).await.unwrap();
+            let opened = f.open(&issued.grant).await.unwrap();
+            opened.params.validate().unwrap();
+            let CoreMessage::SessionParams {
+                vault: told,
+                login_session,
+                ..
+            } = &opened.params
+            else {
+                panic!("pas des paramètres de session");
+            };
+            assert_eq!(*told, vault);
+            assert_eq!(login_session, &vault.then(|| f.login.to_string()));
+            let record = last_record(&f.pool, "access.session_opened").await;
+            let custody = record.fields.iter().any(|field| field.name == "custody");
+            assert_eq!(custody, vault);
+        }
+        f.db.drop_database().await;
+    });
+}
+
 /// `alice` may transfer files of at most `mib` on `backup`, `days` ahead.
 async fn limited_right(f: &Fixture, mib: Option<u16>, days: u64) -> Uuid {
     inventory::grant_right(
