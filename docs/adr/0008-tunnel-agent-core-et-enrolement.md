@@ -8,6 +8,7 @@
 - **Révision** : 2026-11-26, repli TLS 1.3 sur TCP : multiplexeur, écoute TCP du core, mode `auto` et `tunnel.fallback` (jalon M2, PR 2a et 2b)
 - **Révision** : 2026-11-26, grâce de reconnexion des sessions SSH, reprise du flux de transcript, nouvelle tentative rapprochée pendant la grâce (jalon M2, PR 2c, ADR-0016)
 - **Révision** : 2026-12-07, message `notice` : mention d'information envoyée en bannière par le serveur SSH de l'agent (jalon M3, R1), et depuis le 2026-12-22 en message de consentement par sa RD Gateway (ADR-0028)
+- **Révision** : 2026-12-24, mandat du core (jalon M4, PR 12b, [ADR-0041](0041-haute-disponibilite.md)) : champ facultatif `term` de `hello` et `hello_ack`, `TUN-E031`
 
 ## Contexte
 
@@ -129,6 +130,8 @@ Le flux d'enregistrement passe avant l'affichage et le transfert : une sortie n'
 |---|---|
 | agent → core | `hello`, `ping`, `pong`, `session_request`, `session_closed`, `reports_lost`, `renew`, `ssh_host_key`, `ssh_grant_request` |
 | core → agent | `hello_ack`, `ping`, `pong`, `policy`, `key_set`, `session_params`, `session_refused`, `certificate`, `shutdown`, `ssh_trust`, `ssh_grant`, `login_revoked`, `session_deadline`, `report_ack`, `notice` |
+
+**Mandat** (`term`, ADR-0041) : l'agent envoie le plus haut qu'il connaisse (0 tant qu'il n'en garde aucun, avant la PR 12c), le core répond par le sien. Un agent plus ancien n'envoie pas le champ : le core l'omet alors de `hello_ack`, qu'un champ inconnu ferait refuser. Un core plus ancien refuserait le `hello` d'un agent plus récent : le core se met à jour en premier, comme toujours. Un agent qui connaît un mandat supérieur est refusé (`TUN-E031`) : ce core n'est plus l'actif.
 
 `session_closed` porte `report_id` et `closed_at` ; `reports_lost` (nombre de bilans écartés, premier et dernier instant, `unreadable`) et `report_ack` servent la file chiffrée des bilans de l'agent (ADR-0012, PR 11d).
 
@@ -398,6 +401,7 @@ En développement, les trois sont journalisées et acceptées.
 | `TUN-E028` | politique du core refusée (autre groupe, ou ne se compile pas en production) |
 | `TUN-E029` | registre des agents (ou magasin des jetons) du core illisible : refus plutôt que copie périmée (ADR-0011) |
 | `TUN-E030` | confiance SSH poussée par le core refusée (version inférieure à celle appliquée, ou même version avec un autre contenu) |
+| `TUN-E031` | mandat du core inférieur à celui que l'agent connaît : ce core n'est plus le nœud actif (ADR-0041) |
 
 Événements : `tunnel.connected` (avec le transport), `tunnel.refused`, `tunnel.message_refused`, `tunnel.accept_failed` (écoute TCP du core) ; côté agent : `tunnel.fallback` (avertissement : repli sur TCP, et pourquoi), `agent.core_connected`, `agent.core_disconnected` (code, délai avant la tentative suivante), `agent.core_link_disabled`, `agent.renewal_requested`, `agent.certificate_renewed`, `agent.renewal_failed`, `agent.infrastructure_refreshed`, `agent.infrastructure_unresolved`, `agent.identity_rotated`, `agent.renewal_impossible`, `tunnel.renewal_overdue` (avertissement, répété chaque heure).
 

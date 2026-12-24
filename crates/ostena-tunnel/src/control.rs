@@ -43,6 +43,12 @@ pub enum AgentMessage {
         gateway_group: String,
         /// `sha256:<hex>` of the configuration file.
         config_fingerprint: String,
+        /// Highest term of a core this agent knows (ADR-0041), 0 for none.
+        /// Present, the core answers with its own
+        /// ([`CoreMessage::HelloAck`]); an older agent does not send it,
+        /// and is never sent a field it would refuse.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        term: Option<u64>,
     },
     /// Heartbeat.
     Ping {
@@ -186,6 +192,11 @@ pub enum CoreMessage {
         core_version: String,
         /// Heartbeat interval the agent uses, in seconds.
         heartbeat_secs: u16,
+        /// The term of this core (ADR-0041): higher at every activation,
+        /// on either node of a pair. Only for an agent that announced its
+        /// own in [`AgentMessage::Hello`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        term: Option<u64>,
     },
     /// Heartbeat.
     Ping {
@@ -525,6 +536,8 @@ impl AgentMessage {
                 agent_version,
                 gateway_group,
                 config_fingerprint,
+                // Any value: compared by the core, never trusted.
+                term: _,
             } => {
                 if *protocol != PROTOCOL_VERSION {
                     return Err(TunnelError::Version(*protocol));
@@ -868,9 +881,13 @@ impl CoreMessage {
                 protocol,
                 core_version,
                 heartbeat_secs,
+                term,
             } => {
                 if *protocol != PROTOCOL_VERSION {
                     return Err(TunnelError::Version(*protocol));
+                }
+                if *term == Some(0) {
+                    return Err(invalid("term nul"));
                 }
                 text("core_version", core_version, 32)?;
                 if !HEARTBEAT_SECS.contains(heartbeat_secs) {

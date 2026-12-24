@@ -1658,6 +1658,7 @@ dependencies = [
  "ostena-ssh",
  "ostena-tsgu",
  "ostena-tunnel",
+ "ostena-vault-proto",
  "ostena-web-client",
  "ostena-webproxy",
  "ostena-ws",
@@ -1847,6 +1848,22 @@ dependencies = [
  "ostena-grant",
  "ostena-scope",
  "quinn",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "ostena-vault-proto"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "ostena-common",
+ "ostena-crypto",
+ "ostena-platform",
  "serde",
  "serde_json",
  "thiserror",

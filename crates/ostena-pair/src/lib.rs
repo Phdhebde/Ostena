@@ -10,11 +10,13 @@
 //!  (standby)                                                                 (primary)
 //! ```
 //!
-//! - [`header`] — the only bytes the relays exchange on their own: one to
+//! - [`header`] — the bytes the relays exchange on their own: one to
 //!   choose a destination in a fixed list, one to answer;
 //! - [`relay`] — the service: both directions, bounded in connections,
 //!   memory and time;
 //! - [`status`] — its local status socket, for `ostena core pair status`;
+//! - [`mark`] — « this node goes on alone », left on the other one, so that
+//!   it is not promoted later without what it lacks;
 //! - [`keys`] — the keys that both nodes share, from one to the other in a
 //!   hybrid envelope, never through the relay.
 //!
@@ -29,6 +31,8 @@ pub mod header;
 pub mod keys;
 #[cfg(target_os = "linux")]
 mod link;
+#[cfg(target_os = "linux")]
+pub mod mark;
 #[cfg(target_os = "linux")]
 pub mod relay;
 #[cfg(target_os = "linux")]

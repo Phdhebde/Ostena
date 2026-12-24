@@ -53,7 +53,10 @@ pub use scim::CoreScimConfig;
 pub use validation::{
     Code, GRANT_SIGNATURE_ALGORITHM, KNOWN_SIGNATURE_ALGORITHMS, Violation, Violations,
 };
-pub use vault::{VAULT_APP_ROLE, VAULT_OWNER_ROLE, VaultConfig, VaultDatabaseConfig};
+pub use vault::{
+    CoreVaultConfig, VAULT_APP_ROLE, VAULT_OWNER_ROLE, VaultConfig, VaultDatabaseConfig,
+    VaultLinkConfig,
+};
 
 /// The whole configuration file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

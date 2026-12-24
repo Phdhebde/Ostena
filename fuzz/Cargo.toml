@@ -21,6 +21,7 @@ ostena-frame = { path = "../crates/ostena-frame" }
 ostena-grant = { path = "../crates/ostena-grant" }
 ostena-kerberos = { path = "../crates/ostena-kerberos" }
 ostena-ldap = { path = "../crates/ostena-ldap" }
+ostena-vault-proto = { path = "../crates/ostena-vault-proto" }
 ostena-pair = { path = "../crates/ostena-pair" }
 ostena-radius = { path = "../crates/ostena-radius" }
 ostena-rdp = { path = "../crates/ostena-rdp" }
@@ -512,6 +513,13 @@ bench = false
 [[bin]]
 name = "pair_decode"
 path = "fuzz_targets/pair_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vault_protocol"
+path = "fuzz_targets/vault_protocol.rs"
 test = false
 doc = false
 bench = false

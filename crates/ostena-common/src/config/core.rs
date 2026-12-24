@@ -108,6 +108,9 @@ pub struct CoreConfig {
     /// The access requests and their approval (ADR-0031, § 8).
     #[serde(default)]
     pub approval: CoreApprovalConfig,
+    /// The vault this core is paired with (ADR-0038): absent, no vault.
+    #[serde(default)]
+    pub vault: Option<super::vault::CoreVaultConfig>,
     /// Inbound SCIM 2.0 (ADR-0040, section 9): absent, nothing listens.
     #[serde(default)]
     pub scim: Option<super::scim::CoreScimConfig>,

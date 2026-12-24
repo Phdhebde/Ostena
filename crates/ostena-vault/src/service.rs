@@ -1,19 +1,20 @@
 //! The running vault: checks at start, control socket, maintenance.
 //!
-//! It starts sealed and listens on the local socket only: the network
-//! listener comes with the pairing (ADR-0038, sections 3 and 4).
+//! It starts sealed. It listens on the local socket, and on the network at
+//! `vault.listen` ([`crate::net`]) if there is one.
 
 use std::sync::Arc;
 
-use ostena_common::config::{Mode, VaultConfig};
+use ostena_common::config::{Mode, VaultConfig, pair::parse_fingerprint};
 use ostena_common::secret::SecretBytes;
 use serde_json::json;
 use tokio::sync::Semaphore;
 
-use crate::control::{Answer, Listener, Request};
+use crate::control::{Answer, Listener, PeerAction, Request};
 use crate::db::{self, Role};
 use crate::error::VaultError;
 use crate::journal::Actor;
+use crate::net::{Limits, Network};
 use crate::vault::{Options, Outcome, Vault, hex};
 
 /// Commands served at once.
@@ -66,6 +67,13 @@ pub async fn run(
     let held = db::hold(&pool).await?;
     let listener = Listener::bind(&config.control_socket)?;
     let vault = Arc::new(Vault::new(pool.clone(), Options::default()));
+    let network = match config.listen {
+        None => None,
+        Some(address) => {
+            let limits = Limits::default();
+            Some(Network::bind(address, &config.state_dir, Arc::clone(&vault), limits).await?)
+        }
+    };
     vault.start().await?;
     let status = vault.status().await?;
     tracing::info!(
@@ -78,9 +86,15 @@ pub async fn run(
         let vault = Arc::clone(&vault);
         async move { vault.maintain().await }
     });
+    let network = network.map(|n| tokio::spawn(n.run()));
     let server = tokio::spawn(serve(listener, Arc::clone(&vault)));
     ready();
     stop.await;
+    if let Some(network) = network {
+        // Its connections end with it.
+        network.abort();
+        let _ = network.await;
+    }
     server.abort();
     let _ = server.await;
     maintenance.abort();
@@ -221,6 +235,7 @@ async fn handle(
             );
             value(&checked)
         }
+        Request::Peer { action } => peer(vault, uid, action).await,
         Request::JournalStatus {} => value(&vault.journal_status().await?),
         Request::JournalExport { from_head } => {
             let start = vault.export_start(by, from_head).await?;
@@ -243,6 +258,33 @@ async fn handle(
             );
             Ok(Answer::new(json!({ "signed": signed })))
         }
+    }
+}
+
+async fn peer(vault: &Vault, uid: u32, action: PeerAction) -> Result<Answer, VaultError> {
+    let by = Actor::Admin(uid);
+    match action {
+        PeerAction::Invite { whom, label } => {
+            let made = vault.peer_invite(by, whom, label).await?;
+            tracing::info!(event = "vault.peer_invited", uid, peer = %made.peer);
+            Ok(Answer {
+                value: json!({ "id": made.peer, "ttl_secs": made.ttl_secs }),
+                secret: made.token,
+            })
+        }
+        PeerAction::Confirm { id, fingerprint } => {
+            let fingerprint = parse_fingerprint(&fingerprint).ok_or_else(|| {
+                VaultError::Invalid("empreinte de 64 chiffres hexadécimaux attendue".into())
+            })?;
+            vault.peer_confirm(by, id, fingerprint).await?;
+            tracing::info!(event = "vault.peer_confirmed", uid, peer = %id);
+            Ok(Answer::new(json!({})))
+        }
+        PeerAction::Revoke { id } => {
+            let revoked = vault.peer_revoke(by, id).await?;
+            Ok(Answer::new(json!({ "revoked": revoked })))
+        }
+        PeerAction::List { after } => value(&vault.peer_list(after).await?),
     }
 }
 

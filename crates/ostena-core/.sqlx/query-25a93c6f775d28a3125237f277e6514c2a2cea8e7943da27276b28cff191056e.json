@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT timeline, stopped FROM core_activation",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "timeline",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "core_activation",
+            "name": "timeline"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "stopped",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "core_activation",
+            "name": "stopped"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "25a93c6f775d28a3125237f277e6514c2a2cea8e7943da27276b28cff191056e"
+}

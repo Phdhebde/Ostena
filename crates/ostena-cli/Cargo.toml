@@ -55,6 +55,8 @@ ostena-session = { workspace = true, optional = true }
 # only the feature `ssh` (the SSH server of the agent) links.
 ostena-ssh = { path = "../ostena-ssh", default-features = false }
 ostena-tunnel.workspace = true
+# The agent as a client of the vault (ADR-0038).
+ostena-vault-proto.workspace = true
 # The engine of the isolated web proxy (ADR-0030), on the agent.
 ostena-webproxy = { workspace = true, optional = true }
 serde.workspace = true

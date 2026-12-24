@@ -110,6 +110,17 @@ pub enum TunnelError {
     /// The SSH trust pushed by the core is refused (older version).
     #[error("[TUN-E030] confiance SSH du core refusée : {0}")]
     SshTrust(String),
+    /// The agent knows a core of a higher term (ADR-0041): this one is a
+    /// former active node, or its database was restored.
+    #[error(
+        "[TUN-E031] mandat du core dépassé : {own}, alors que l'agent connaît le mandat {known}"
+    )]
+    StaleTerm {
+        /// The term of this core.
+        own: u64,
+        /// The one the agent knows.
+        known: u64,
+    },
 }
 
 impl TunnelError {
@@ -172,6 +183,7 @@ impl TunnelError {
             Self::PolicyInvalid(_) => "TUN-E028",
             Self::RegistryUnavailable => "TUN-E029",
             Self::SshTrust(_) => "TUN-E030",
+            Self::StaleTerm { .. } => "TUN-E031",
         }
     }
 }
@@ -326,6 +338,7 @@ mod tests {
             TunnelError::PolicyInvalid("x".into()),
             TunnelError::RegistryUnavailable,
             TunnelError::SshTrust("x".into()),
+            TunnelError::StaleTerm { own: 1, known: 2 },
         ];
         for (i, e) in samples.iter().enumerate() {
             let code = format!("TUN-E{:03}", i + 1);

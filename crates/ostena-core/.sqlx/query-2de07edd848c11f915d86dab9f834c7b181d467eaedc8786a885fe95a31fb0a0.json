@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT term FROM core_activation",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "term",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "core_activation",
+            "name": "term"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2de07edd848c11f915d86dab9f834c7b181d467eaedc8786a885fe95a31fb0a0"
+}

@@ -9,6 +9,9 @@
 pub enum Destination {
     /// The Unix socket of its PostgreSQL, for the streaming replication.
     Replication,
+    /// The relay itself: the node that connects goes on alone. Eight more
+    /// bytes, the number of the passage, big endian ([`crate::mark`]).
+    LeftBehind,
 }
 
 /// Why a header is refused.
@@ -24,12 +27,14 @@ pub enum HeaderError {
 const REPLICATION: u8 = 0x01;
 const WITNESS: u8 = 0x02;
 const RECORDINGS: u8 = 0x03;
+const LEFT_BEHIND: u8 = 0x04;
 
 impl Destination {
     /// The header byte.
     pub const fn to_byte(self) -> u8 {
         match self {
             Self::Replication => REPLICATION,
+            Self::LeftBehind => LEFT_BEHIND,
         }
     }
 
@@ -41,6 +46,7 @@ impl Destination {
     pub const fn from_byte(byte: u8) -> Result<Self, HeaderError> {
         match byte {
             REPLICATION => Ok(Self::Replication),
+            LEFT_BEHIND => Ok(Self::LeftBehind),
             WITNESS | RECORDINGS => Err(HeaderError::Reserved(byte)),
             _ => Err(HeaderError::Unknown(byte)),
         }
@@ -105,10 +111,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_replication_is_served() {
+    fn the_list_is_closed() {
         for byte in 0..=u8::MAX {
             let expected = match byte {
                 1 => Ok(Destination::Replication),
+                4 => Ok(Destination::LeftBehind),
                 2 | 3 => Err(HeaderError::Reserved(byte)),
                 _ => Err(HeaderError::Unknown(byte)),
             };

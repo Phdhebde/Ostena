@@ -633,6 +633,7 @@ impl Vault {
                 AND NOT EXISTS (SELECT FROM secret s WHERE s.kid = m.kid)
                 AND NOT EXISTS (SELECT FROM secret_version v WHERE v.kid = m.kid)
                 AND NOT EXISTS (SELECT FROM audit_signing_key a WHERE a.kid = m.kid)
+                AND NOT EXISTS (SELECT FROM authority c WHERE c.kid = m.kid)
               RETURNING kid"
         )
         .fetch_all(&mut *tx)

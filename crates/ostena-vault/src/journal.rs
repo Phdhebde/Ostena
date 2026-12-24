@@ -31,6 +31,7 @@
 
 pub mod export;
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use ostena_audit::store::{Breaks, Segment, acknowledges, stored_head, stored_tip};
@@ -45,6 +46,7 @@ use tokio::sync::Mutex;
 
 use crate::db::Pool;
 use crate::error::VaultError;
+use crate::id::Id;
 use crate::vault::Keyring;
 
 /// Longest interval between two heads of an open vault, written in them.
@@ -66,6 +68,12 @@ pub enum Actor {
     Service,
     /// The caller of the local socket: its uid, told by the kernel.
     Admin(u32),
+    /// Who holds a pairing token, or pretends to: its address.
+    Address(IpAddr),
+    /// A paired core.
+    Core(Id),
+    /// An enrolled agent.
+    Agent(Id),
 }
 
 /// An event of `by`.
@@ -73,6 +81,9 @@ pub(crate) fn event(kind: EventKind, by: Actor, outcome: Outcome) -> Event {
     match by {
         Actor::Service => Event::new(kind, outcome, ActorKind::Core, SERVICE_ACTOR),
         Actor::Admin(uid) => Event::new(kind, outcome, ActorKind::Admin, format!("uid:{uid}")),
+        Actor::Address(from) => Event::new(kind, outcome, ActorKind::Peer, from.to_string()),
+        Actor::Core(id) => Event::new(kind, outcome, ActorKind::Core, format!("core:{id}")),
+        Actor::Agent(id) => Event::new(kind, outcome, ActorKind::Agent, id.to_string()),
     }
 }
 

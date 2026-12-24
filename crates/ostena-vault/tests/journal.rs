@@ -205,6 +205,7 @@ fn each_act_is_recorded_and_the_export_verifies() {
             share,
             "vault.unsealed",
             "audit.signing_started",
+            "vault.authority_created",
             "vault.sheet_created",
             "vault.version_added",
             "vault.checked",

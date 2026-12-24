@@ -2,7 +2,8 @@
 
 - **Statut** : Proposé
   - PR 5 du [plan M4](../plan-m4.md) (lot L15, exigence NF-04) : essai et décision.
-  - PR 12a (`pair-relay`), 2026-12-23 : relais, `[pair]`, certificats de paire, transfert des clés, préparation de PostgreSQL et mode « seul » livrés ; voir [État après la PR 12a](#état-après-la-pr-12a). **Aucune bascule n'est livrée**, ni automatique, ni par commande.
+  - PR 12a (`pair-relay`), 2026-12-23 : relais, `[pair]`, certificats de paire, transfert des clés, préparation de PostgreSQL et mode « seul » livrés ; voir [État après la PR 12a](#état-après-la-pr-12a). Aucune bascule.
+  - PR 12b (`core-two-nodes`), 2026-12-24 : core actif ou passif, barrière d'activation, mandat, `promote` et `rejoin` ; voir [État après la PR 12b](#état-après-la-pr-12b), qui précise les sections 3 et 4. **Bascule par commande seulement.**
   - Mise en œuvre : PR 12 (`core-two-nodes`), PR 13 (`recording-handover`), PR 14 (`web-session-handover`), PR 22 (`signed-updates`).
 - **Date** : 2026-12-23
 - **Complète** : ADR-0008 (tunnel, reconnexion), ADR-0011 (base, socket local), ADR-0012 (chaîne d'audit), ADR-0016 et ADR-0023 (enregistrements), ADR-0020 (portail), ADR-0032 (installation tout-en-un)
@@ -144,7 +145,7 @@ Deux machines seules ne peuvent pas distinguer « l'autre est morte » de « je 
 
 Sans témoin, le critère 4 n'est plus tenu et doit être réécrit. Cela ne se décide pas en silence.
 
-**`ostena core pair promote`** (sans témoin) refuse si l'autre nœud répond encore, affiche l'heure du dernier état synchrone connu, puis exige de l'exploitant qu'il confirme par saisie que l'autre machine est **éteinte ou débranchée**, et qu'elle n'était pas passée « seule ». `ostena core pair rejoin` réintègre l'ancien nœud (`pg_rewind`, sinon copie complète). Aucun nœud ne redevient actif de lui-même après une panne.
+**`ostena core pair promote`** (sans témoin ; `rejoin` est livré par copie complète seulement, voir [État après la PR 12b](#état-après-la-pr-12b)) refuse si l'autre nœud répond encore, affiche l'heure du dernier état synchrone connu, puis exige de l'exploitant qu'il confirme par saisie que l'autre machine est **éteinte ou débranchée**, et qu'elle n'était pas passée « seule ». `ostena core pair rejoin` réintègre l'ancien nœud (`pg_rewind`, sinon copie complète). Aucun nœud ne redevient actif de lui-même après une panne.
 
 ### 4. Isolement de l'ancien actif et chaîne sans fourche
 
@@ -153,7 +154,7 @@ Quatre barrières successives. La première suffit contre une fourche acquittée
 1. **Réplication synchrone** : un primaire isolé n'acquitte aucune écriture.
 2. **Arrêt du primaire isolé** par `pg_auto_failover`, avant la promotion, et refus de le relancer sans le témoin.
 3. **Barrière d'activation du core.** Avant tout écouteur et tout envoi, le core actif prend un verrou de session dans sa base (un seul core par base), refuse de continuer si la réplication synchrone n'est ni exigée ni levée par un mode « seul » déclaré, puis écrit `core.node_activated` (nœud, mandat, ligne de temps PostgreSQL, raison). Ce `COMMIT` n'aboutit que si tout ce qui le précède est répliqué : une écriture locale orpheline, visible après un redémarrage, ne peut donc être ni signée ni exportée.
-4. **Mandat** (`term`) : un numéro tiré de la séquence `push_version` dans la même transaction, envoyé dans `hello_ack`. L'agent garde le plus haut sur son disque, comme la version du jeu de clés, et refuse un core au mandat inférieur. Un ancien actif relancé à tort ne reprend aucun agent.
+4. **Mandat** (`term`) : la ligne de temps de PostgreSQL, puis un numéro tiré de la séquence `push_version` dans la même transaction (la séquence seule ne suffit pas, voir [État après la PR 12b](#état-après-la-pr-12b)), envoyé dans `hello_ack`. L'agent garde le plus haut sur son disque, comme la version du jeu de clés, et refuse un core au mandat inférieur. Un ancien actif relancé à tort ne reprend aucun agent.
 
 Dès que le core perd son verrou, ou que son PostgreSQL s'arrête ou repasse en réplique, il ferme écouteurs et tunnels en moins d'une seconde, n'écrit rien de plus et redémarre en passif. Une écriture bloquée depuis 10 s ne ferme rien (le lien entre nœuds peut seul être en cause) : elle alerte et fait refuser les nouveaux accès.
 
@@ -289,7 +290,7 @@ Sans la PR 13, une bascule coupe encore toutes les sessions : la PR 12 seule ne 
 - Événements `core.pair_solo`, `core.pair_restored`, `core.pair_keys_exported`. Le dernier est écrit avant l'enveloppe. Les deux premiers suivent le changement : `core.pair_solo` ne peut pas être acquitté avant lui, et `core.pair_restored` est la première écriture confirmée par les deux nœuds.
 - Codes : `CFG-V029`, `CFG-P039`, `PAIR-E001` (démarrage), `PAIR-E002` (écoute), `PAIR-E003` (relais local injoignable), `PAIR-E004` (transfert des clés refusé).
 
-**Attend la PR 12b, et pourquoi.**
+**Attendait la PR 12b, et pourquoi.**
 
 - `promote` et `rejoin` : les commandes n'existent pas. Sans verrou d'activation ni mandat, un ancien actif relancé reprendrait les agents, et `promote` donnerait l'illusion d'une garde qu'il n'a pas. Le guide décrit la promotion manuelle, avec ses conditions.
 - Le core ne connaît pas encore son rôle : `ostena-core.service` reste **désactivé** sur la réplique, à la main.
@@ -297,6 +298,43 @@ Sans la PR 13, une bascule coupe encore toutes les sessions : la PR 12 seule ne 
 - Rien n'empêche encore de promouvoir une réplique laissée en arrière par un passage « seul » : la commande l'annonce, la chaîne du primaire le garde, l'opérateur doit le savoir.
 
 **Vérifié** par `crates/ostena-cli/tests/pair.rs`, avec deux PostgreSQL 16 et le vrai binaire : copie puis réplication synchrone par les deux relais, relais tué puis relancé, certificat de la même racine mais non nommé refusé, aucun marqueur en clair sur le réseau, `kill -9` du primaire et de son relais sous charge puis promotion manuelle. Les deux nœuds sont sur la même machine : ni coupure de courant, ni latence de réseau, ni les partitions des essais ci-dessous.
+
+### État après la PR 12b
+
+**Livré**, sans témoin, et sans rien dans le core qui connaisse un outil de bascule.
+
+- **Rôle** (`ostena_core::node`). Avec `[pair]`, `ostena core run` démarre toujours passif. Il ne devient actif que si son PostgreSQL local est primaire **et** que `fsync` et `synchronous_commit` sont actifs **et** que l'autre nœud est exigé, ou qu'un passage « seul » est déclaré en base (`pair_mode`). Une synchronisation levée à la main n'est pas déclarée : le core refuse de s'activer, et un core actif s'arrête après 5 s.
+- **Passif** : aucun écouteur, aucune des tâches uniques de la liste ci-dessus. Il regarde son PostgreSQL chaque seconde. Le service est `READY` dès cet état : passif n'est pas une panne.
+- **Activation** : verrou de session sur une connexion à part, conditions relues verrou tenu, 2 s d'attente si l'activation précédente n'a pas fini en ordre, puis une transaction qui tire le mandat et écrit `core.node_activated`. Rien n'est lu, signé ni ouvert avant son `COMMIT`, donc avant que la réplique ait tout ce qui le précède. L'attente n'est jamais annulée.
+- **Arrêt** : à la perte du verrou ou du rôle, le pool est fermé d'abord (plus aucune écriture), puis les écouteurs et les tunnels. Le processus **se relance ensuite lui-même** (`exec`) : le noyau ferme tout ce qui reste, et le compteur de redémarrages de systemd n'est pas consommé.
+- **`promote`** : l'autre machine doit être totalement muette. Une connexion refusée, un relais qui répond, un PostgreSQL arrêté là-bas suffisent à refuser : cette machine tourne. La commande refuse aussi une réplique qui reçoit encore, jamais exigée, ou laissée en arrière, puis demande deux saisies : le nom de l'autre nœud (éteint), et « jamais seul ».
+- **`rejoin`** : sur l'ancien actif, sous le compte de PostgreSQL. L'autre nœud doit être primaire de la même base, et sa ligne de temps issue de la nôtre. La copie se fait à côté, PostgreSQL en marche ; les dossiers sont ensuite échangés, et l'ancien est gardé. Refusé si ce nœud a écrit seul : il a pu acquitter ce que l'autre n'a pas.
+- Mandat dans `hello` et `hello_ack` (ADR-0008). `CORE-E016` (activation refusée), `TUN-E031` (mandat dépassé), `PAIR-E005` (autre nœud non prévenu).
+
+**Pourquoi l'ancien est arrêté avant que le nouveau soit actif.**
+
+| Côté perdu | Délai | Côté promu | Délai |
+|---|---|---|---|
+| PostgreSQL disparu : connexion fermée par le noyau, vue au regard suivant | 250 ms | `promote` : autre machine muette deux fois, à 3 s d'écart au moins | ≥ 3 s |
+| arrêt du core | 100 ms | promotion, puis attente avant activation | 2 s |
+| **borne retenue** | **1 s** | **au plus tôt** | **5 s** |
+
+Un PostgreSQL figé est abandonné après 3 s sans réponse ; il n'acquitte rien pendant ce temps. Aucune horloge ne couvre une machine suspendue ou coupée du réseau, dont le PostgreSQL est encore primaire : c'est la réplication synchrone qui la couvre. Elle n'acquitte aucune écriture, donc n'accorde rien. Ses sessions déjà ouvertes et ses écouteurs restent, d'où la saisie exigée : « éteint ou débranché ».
+
+**Écarts à la décision.**
+
+- **Mandat = ligne de temps × 2⁴⁰ + `push_version`**, au lieu de la séquence seule. PostgreSQL réserve les valeurs d'une séquence par avance et une transaction non répliquée en consomme : un ancien actif isolé pouvait tirer un numéro plus haut que le nouveau. Une promotion change la ligne de temps, donc le nouveau est toujours au-dessus.
+- **Marque « laissé en arrière »**. Avant de lever la synchronisation, `solo` la dépose par le relais (destination `0x04`) sur le disque de l'autre nœud (`pair.state_dir`), si sa machine répond. `promote` la lit. Une marque plus ancienne que la copie ne compte plus. Si PostgreSQL seul est arrêté là-bas et que la marque échoue, `solo` refuse. Si la machine est éteinte, rien ne peut la prévenir : `solo` le dit, et la seconde saisie de `promote` couvre ce cas.
+- **Pas de `pg_rewind`**. Il lui faudrait un superutilisateur ou un rôle qui lit tout fichier du serveur, joignable par le relais, alors que `ostena_repl` n'a que `REPLICATION`. Il dépend aussi du journal encore présent depuis la divergence. La copie complète n'a qu'un défaut, sa durée, et ne bloque pas l'actif.
+
+**Limites connues.**
+
+- Un administrateur de la base qui annule une attente (`pg_cancel_backend`), ou qui déclare « seul » à la main dans `pair_mode`, contourne la barrière : la limite de la section 4 demeure.
+- Une bascule volontaire demande d'éteindre l'autre machine. Une bascule ordonnée viendra avec la PR 22.
+- L'agent envoie `term = 0` : il ne retient rien avant la PR 12c. D'ici là, un ancien actif est écarté par les barrières 1 et 3 seulement.
+- Non livrés : `GET /api/v1/health`, `pair.mismatch`, retard des enregistrements dans `status`.
+
+**Vérifié** par `crates/ostena-cli/tests/pair/active.rs`, avec deux PostgreSQL 16, deux relais et deux `ostena core run` réels : `kill -9` de l'actif sous charge (817 bilans et 308 enregistrements acquittés dans un essai, tous présents sur l'autre nœud), puis `promote` ; service rendu 7,9 s après la commande, dont 5 s d'attentes voulues ; ancien actif relancé seul, qui n'écoute ni ne signe ; `rejoin`, puis bascule dans l'autre sens ; deux activations concurrentes ; core tué entre l'écriture et l'accusé de `core.node_activated`, `audit.signing_started`, `grant.key_activated`, `core.started` et `agent.reports_lost` ; réplique laissée en arrière refusée. PostgreSQL arrêté ou verrou perdu : écouteurs fermés en 0,2 s ; PostgreSQL figé : 3,2 s. La chaîne finale est exportée et vérifiée hors ligne avec la seule clé publique. Ce sont les temps de quelques essais, pas des garanties. Les deux nœuds sont sur la même machine ; la machine éteinte est imitée par un port qui ne répond plus.
 
 ## Essais exigés
 

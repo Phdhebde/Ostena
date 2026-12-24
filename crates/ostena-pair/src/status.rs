@@ -20,7 +20,7 @@ pub const SOCKET: &str = "status.sock";
 
 /// Longest wait of the caller: a connection to the other node (30 s at
 /// most), its handshake, and those of the callers before this one.
-const TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_LEN: u64 = 16 * 1024;
 
 /// What the local relay knows.
@@ -40,6 +40,10 @@ pub struct RelayStatus {
     pub connections_in: usize,
     /// Connections relayed to the other node.
     pub connections_out: usize,
+    /// The other node said that it goes on alone, without this one: the
+    /// number of that passage ([`crate::mark`]).
+    #[serde(default)]
+    pub left_behind: Option<u64>,
 }
 
 /// Asks the relay of this node, whose sockets are in `socket_dir`.
