@@ -202,6 +202,27 @@ event_kinds! {
     IdentityUserProvisioned => "identity.user_provisioned",
     /// A user disabled by its identity source was enabled again by it.
     IdentityUserReenabled => "identity.user_reenabled",
+    /// The identity provider changed the name of a user through SCIM
+    /// (ADR-0040, section 9). Granting.
+    IdentityUserUpdated => "identity.user_updated",
+    /// A SCIM client was created for an identity source. Granting.
+    ScimClientCreated => "scim.client_created",
+    /// A token was issued to a SCIM client: its expiry, never the token.
+    /// Granting.
+    ScimTokenIssued => "scim.token_issued",
+    /// A SCIM client was revoked. Protective.
+    ScimClientRevoked => "scim.client_revoked",
+    /// More departures were admitted for a time. Granting.
+    ScimDeparturesAllowed => "scim.departures_allowed",
+    /// A request was refused: too many people would lose something. Best
+    /// effort.
+    ScimDeparturesRefused => "scim.departures_refused",
+    /// A SCIM request without a valid token was refused. Best effort.
+    ScimClientRefused => "scim.client_refused",
+    /// A group of the provider was tied to a group of the core. Granting.
+    ScimGroupLinked => "scim.group_linked",
+    /// A group of the provider is no longer tied. Protective.
+    ScimGroupUnlinked => "scim.group_unlinked",
     /// A group of users was created for a group rule of a source.
     UserGroupCreated => "user_group.created",
     /// A user joined a group of users (rule of a source).
@@ -827,8 +848,28 @@ pub mod field {
     /// Sheets found altered by a check.
     pub const ALTERED: &str = "altered";
 
+    /// Name of a SCIM client (`scim.*`, ADR-0040).
+    pub const SCIM_CLIENT: &str = "scim_client";
+    /// Name of a group at its identity provider.
+    pub const SCIM_GROUP: &str = "scim_group";
+    /// People who lost their account or a group in 24 hours.
+    pub const DEPARTURES: &str = "departures";
+    /// How many of them are admitted, or added to that number.
+    pub const DEPARTURES_LIMIT: &str = "departures_limit";
+    /// Networks a SCIM client may call from, comma separated.
+    pub const ADDRESSES: &str = "addresses";
+    /// Whether the people of a revoked SCIM client go back to what their
+    /// provider asserts at their logins.
+    pub const RELEASED: &str = "released";
+
     /// Every name above.
     pub const ALL: &[&str] = &[
+        SCIM_CLIENT,
+        SCIM_GROUP,
+        DEPARTURES,
+        DEPARTURES_LIMIT,
+        ADDRESSES,
+        RELEASED,
         HEAD_HASH,
         STAMPED_AT,
         POLICY,
@@ -1167,7 +1208,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 144);
+        assert_eq!(names.len(), 153);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
