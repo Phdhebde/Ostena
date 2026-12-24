@@ -233,6 +233,10 @@ worm = "disabled"
 [core.approval]
 ticket_formats = ["INC#{7}"]
 
+# Emergency accesses, under the rules that allow one (ADR-0039).
+[core.approval.emergency]
+max_secs = 3600
+
 [core.retention]   # durées de conservation (ADR-0033), obligatoires en production
 recordings_days = 180
 audit_days = 365
@@ -270,11 +274,12 @@ for project in chromium firefox; do
   # names a destination; 21: grant for the native RDP client; 22: keyboard
   # of the RDP desktops; 23 to 25: access request that needs two approvals,
   # and its approvers; 26 to 28: review of the rights, its administrator,
-  # its reviewer and the person reviewed
+  # its reviewer and the person reviewed; 29 and 30: emergency access and
+  # its reviewer
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
   # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
-  # review.spec.ts).
-  for slot in $(seq 1 28); do
+  # review.spec.ts, emergency.spec.ts).
+  for slot in $(seq 1 30); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -303,6 +308,8 @@ for project in chromium firefox; do
   # so that the other holders of the role policy see nothing of it.
   core user role-grant "e2e-$project-26" admin > /dev/null
   core user role-grant "e2e-$project-27" policy > /dev/null
+  # The review of the emergency accesses (ADR-0039, section 11).
+  core user role-grant "e2e-$project-30" policy > /dev/null
   # The auditor who replays the session of another user (plan M3, R8).
   core user role-grant "e2e-$project-19" audit > /dev/null
 done
@@ -456,6 +463,9 @@ EOF
   for project in chromium firefox; do
     core rule create --user "e2e-$project-15" --account "$target_user@srv-e2e" --protocol ssh \
       --days 1 --max-session-mins 30 --schedule e2e-closed > /dev/null
+    # The same, that opens at once in an emergency (emergency.spec.ts).
+    core rule create --user "e2e-$project-29" --account "$target_user@srv-e2e" --protocol ssh \
+      --days 1 --max-session-mins 30 --schedule e2e-closed --emergency-mins 30 > /dev/null
   done
   ssh_env=(OSTENA_E2E_SSH_RESOURCE=srv-e2e OSTENA_E2E_SSH_ACCOUNT="$target_user")
   rdp_env=(OSTENA_E2E_RDP_RESOURCE=win-e2e)

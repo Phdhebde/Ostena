@@ -321,6 +321,9 @@ export interface CatalogAccess {
   /** Granted by a rule whose window is closed now: no session (0 s), an
    *  access request instead (ADR-0031). */
   window_closed?: boolean;
+  /** Out of its window, the user may open it at once as an emergency
+   *  access, for this long at most (ADR-0039). */
+  emergency_secs?: number;
 }
 
 /** One account of the catalogue. */
@@ -366,6 +369,8 @@ export interface AccessSession {
   /** The user of the session: in the list of the audit role only. */
   user?: string;
   display_name?: string;
+  /** Opened under an emergency access, without approver (ADR-0039). */
+  emergency?: boolean;
 }
 
 /** The sessions of the user, most recent first. */
@@ -865,3 +870,63 @@ export const adminReviews = {
   suspended: () => read<SuspendedRights>("/api/v1/admin/suspended-rights"),
   restore: (right: RightRef) => change("POST", "/api/v1/admin/suspended-rights/restore", right),
 };
+
+/** What the ticket system said of the ticket at the opening. */
+export type TicketCheck = "none" | "unchecked" | "valid" | "refused" | "unavailable";
+export type Verdict = "justified" | "not_justified";
+
+/** An access to open at once: the rule decides how long and what. */
+export interface NewEmergency {
+  resource: string;
+  account: string;
+  protocol: Protocol;
+  reason: string;
+  ticket?: string;
+}
+
+/** An emergency access (ADR-0039, section 11). */
+export interface EmergencyItem {
+  id: string;
+  user: string;
+  resource: string;
+  display_name?: string;
+  account: string;
+  protocol: Protocol;
+  reason: string;
+  ticket?: string;
+  ticket_check: TicketCheck;
+  state: "active" | "to_review" | "reviewed";
+  opened_at: number;
+  until: number;
+  ended_by?: string;
+  sessions: number;
+  review_due_at: number;
+  overdue: boolean;
+  review?: { by: string; at: number; verdict: Verdict; note: string };
+}
+
+/** The emergency accesses of the user, those to review first. */
+export async function emergencies(background = false): Promise<EmergencyItem[]> {
+  return (await read<{ accesses: EmergencyItem[] }>("/api/v1/emergency-accesses", background)).accesses;
+}
+
+/** Those of the others, for the role policy. */
+export async function emergencyReviews(background = false): Promise<EmergencyItem[]> {
+  return (await read<{ accesses: EmergencyItem[] }>("/api/v1/emergency-reviews", background)).accesses;
+}
+
+/** Opens an access at once, without approver: an authentication of less
+ *  than two minutes for a local account (WEB-E007). */
+export function openEmergency(request: NewEmergency): Promise<void> {
+  return change("POST", "/api/v1/emergency-accesses", request);
+}
+
+/** Ends an emergency access before its time, with its sessions. */
+export function endEmergency(id: string): Promise<void> {
+  return change("POST", `/api/v1/emergency-accesses/${encodeURIComponent(id)}/end`, {});
+}
+
+/** Reviews an ended emergency access (a recent authentication). */
+export function reviewEmergency(id: string, verdict: Verdict, note: string): Promise<void> {
+  return change("POST", `/api/v1/emergency-reviews/${encodeURIComponent(id)}`, { verdict, note });
+}

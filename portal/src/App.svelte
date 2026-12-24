@@ -6,6 +6,7 @@
     accessRequests,
     approvals,
     currentSession,
+    emergencyReviews,
     logout,
     notice as loadNotice,
     providers,
@@ -13,11 +14,14 @@
     reviews,
     sessionEnded,
   } from "./api";
-  import type { AccessGrant, Desktop, Notice, Protocol, Provider, RequestState, SessionInfo } from "./api";
+  import type { AccessGrant, CatalogAccess, CatalogItem, Desktop, Notice, Protocol, Provider, RequestState, SessionInfo } from "./api";
   import AccountView from "./AccountView.svelte";
   import AdminView from "./AdminView.svelte";
   import ApprovalsView from "./ApprovalsView.svelte";
   import DeviceView from "./DeviceView.svelte";
+  import EmergenciesView from "./EmergenciesView.svelte";
+  import EmergencyDialog from "./EmergencyDialog.svelte";
+  import type { Urgent } from "./EmergencyDialog.svelte";
   import ErrorNote from "./ErrorNote.svelte";
   import Gate from "./Gate.svelte";
   import HomeView from "./HomeView.svelte";
@@ -32,6 +36,7 @@
   import SessionView from "./SessionView.svelte";
   import type { Ending } from "./SessionView.svelte";
   import SessionsView from "./SessionsView.svelte";
+  import { toReview } from "./emergencies";
   import { endingMessage, refusalMessage, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { remaining } from "./reviews";
@@ -44,6 +49,7 @@
     "request",
     "approvals",
     "reviews",
+    "emergencies",
     "sessions",
     "audit",
     "account",
@@ -83,6 +89,7 @@
         return has("admin");
       case "approvals":
       case "reviews":
+      case "emergencies":
         return has("policy");
       case "audit":
         return has("audit");
@@ -93,6 +100,8 @@
   let shown = $derived<View>(allowed(view) ? view : "home");
   /** The rights to review that wait for the user. */
   let reviewing = $state(0);
+  /** The emergency accesses of the others still to review. */
+  let urgent = $state(0);
   // A review is an occasion, not a habit: its entry comes with one.
   let nav = $derived<View[]>([
     "home",
@@ -100,6 +109,7 @@
     "sessions",
     ...(has("policy") ? (["approvals"] as const) : []),
     ...(has("policy") && (reviewing > 0 || shown === "reviews") ? (["reviews"] as const) : []),
+    ...(has("policy") && (urgent > 0 || shown === "emergencies") ? (["emergencies"] as const) : []),
   ]);
   const inAdmin = (v: View) => v === "admin" || v === "groups" || v === "campaigns" || v === "suspended";
   /** The entry of the navigation a view belongs to. */
@@ -107,6 +117,9 @@
 
   /** The account asked for from the home page, for the request form. */
   let draft = $state<{ resource: string; account: string; protocol: Protocol } | null>(null);
+
+  /** The access to open at once, in an emergency (ADR-0039). */
+  let emergency = $state<Urgent | null>(null);
 
   // The notifications (ADR-0031, § 8): light polling, every 30 s, of the
   // requests of the user and of the pending approvals.
@@ -248,6 +261,12 @@
           message = t("notice.reviewing", { count: rights });
         }
         reviewing = rights;
+        const opened = toReview(await emergencyReviews(true)).length;
+        if (opened > urgent && shown !== "emergencies") {
+          // Before any other notice: someone went in without approver.
+          message = t("notice.emergency", { count: opened });
+        }
+        urgent = opened;
       }
       if (message !== null) {
         flash = { text: message };
@@ -266,8 +285,10 @@
     known = null;
     waiting = 0;
     reviewing = 0;
+    urgent = 0;
     flash = null;
     draft = null;
+    emergency = null;
     live = [];
     front = null;
     passage = null;
@@ -277,6 +298,27 @@
   function askFor(resource: string, account: string, protocol: Protocol) {
     draft = { resource, account, protocol };
     window.location.hash = "#request";
+  }
+
+  function askEmergency(item: CatalogItem, access: CatalogAccess) {
+    emergency = {
+      resource: item.resource,
+      account: item.account,
+      protocol: access.protocol,
+      name: nameOf(item),
+      seconds: access.emergency_secs ?? 0,
+      browser: access.browser,
+    };
+  }
+
+  /** The emergency access is open: straight to it, or back home for a
+   *  native client. */
+  async function emergencyOpened(target: Urgent) {
+    emergency = null;
+    await home({ text: t("emergency.done", { name: target.name }) });
+    if (target.browser) {
+      await go(target, centre());
+    }
   }
 
   async function navigate(next: View) {
@@ -560,6 +602,8 @@
                 <span class="badge">{waiting}<span class="visually-hidden">&nbsp;{t("nav.waiting")}</span></span>
               {:else if v === "reviews" && reviewing > 0}
                 <span class="badge">{reviewing}<span class="visually-hidden">&nbsp;{t("nav.reviewing")}</span></span>
+              {:else if v === "emergencies" && urgent > 0}
+                <span class="badge">{urgent}<span class="visually-hidden">&nbsp;{t("nav.reviewing")}</span></span>
               {/if}
             </a>
           {/each}
@@ -605,6 +649,7 @@
           {nativeNotice}
           onOpen={(target, from) => void go(target, from)}
           onRequest={askFor}
+          onEmergency={askEmergency}
           onFailure={failed}
         />
       {:else if shown === "requests"}
@@ -614,6 +659,7 @@
           <RequestForm
             {draft}
             onFailure={failed}
+            onEmergency={askEmergency}
             onSent={() => {
               flash = { text: t("requests.sent") };
               void poll();
@@ -625,6 +671,8 @@
         <ApprovalsView {session} onFailure={failed} onChange={() => void poll()} />
       {:else if shown === "reviews"}
         <ReviewsView {session} onFailure={failed} onChange={() => void poll()} />
+      {:else if shown === "emergencies"}
+        <EmergenciesView {session} onFailure={failed} onChange={() => void poll()} />
       {:else if shown === "campaigns" || shown === "suspended"}
         {#key shown}
           <ReviewsAdmin {session} suspended={shown === "suspended"} onFailure={failed} />
@@ -646,6 +694,16 @@
     </main>
   </div>
 
+  {#if emergency !== null}
+    {@const target = emergency}
+    <EmergencyDialog
+      {target}
+      {session}
+      onOpened={() => void emergencyOpened(target)}
+      onClose={() => (emergency = null)}
+      onFailure={failed}
+    />
+  {/if}
   {#if passage !== null}
     {@const p = passage}
     <Passage

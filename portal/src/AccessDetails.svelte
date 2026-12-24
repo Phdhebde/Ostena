@@ -11,6 +11,7 @@
   import Icon from "./Icon.svelte";
   import { formatDuration, formatWhen, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
+  import { offered } from "./emergencies";
   import type { NoticeGate } from "./native-notice";
   import NoticeText from "./NoticeText.svelte";
   import { mainAccess, nameOf, techOf } from "./targets";
@@ -20,10 +21,12 @@
     nativeNotice: NoticeGate;
     onOpen: (access: CatalogAccess, event: Event) => void;
     onRequest: (access: CatalogAccess) => void;
+    /** An access closed now, opened at once in an emergency (ADR-0039). */
+    onEmergency: (access: CatalogAccess) => void;
     onFailure: (e: unknown) => string | null;
     onClose: () => void;
   }
-  let { item, nativeNotice, onOpen, onRequest, onFailure, onClose }: Props = $props();
+  let { item, nativeNotice, onOpen, onRequest, onEmergency, onFailure, onClose }: Props = $props();
 
   let dialog: HTMLDialogElement;
   let busy = $state(false);
@@ -161,6 +164,26 @@
       }}>{t("details.request", { kind: t(`kind.${a.protocol}` as Key) })}</button
     >
   {/each}
+  {#if offered(item).length > 0}
+    <section class="ways" aria-labelledby="titre-urgences">
+      <h3 id="titre-urgences">{t("emergency.section")}</h3>
+      <p class="muted">{t("emergency.sectionIntro")}</p>
+      {#each offered(item) as a (a.protocol)}
+        <button
+          type="button"
+          class="secondary wide"
+          onclick={() => {
+            dialog.close();
+            onEmergency(a);
+          }}
+          >{t("emergency.openNow", {
+            kind: t(`kind.${a.protocol}` as Key),
+            duration: formatDuration(a.emergency_secs ?? 0),
+          })}</button
+        >
+      {/each}
+    </section>
+  {/if}
 
   {#if openNow("rdp")}
     <section class="ways" aria-labelledby="titre-rdp">

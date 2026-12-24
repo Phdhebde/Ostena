@@ -211,6 +211,7 @@
                   {describe(s)} <span class="mono">{techOf(s)}</span>
                 </p>
               </div>
+              {#if s.emergency === true}<span class="chip wait">{t("emergency.flag")}</span>{/if}
               <span class="muted">
                 {t(s.recording === null ? "recording.none" : (`recording.${s.recording}` as Key))}
               </span>
