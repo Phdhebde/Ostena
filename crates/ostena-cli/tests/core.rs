@@ -624,6 +624,36 @@ fn inventory_is_administered(lab: &Lab, agent: &mut Process) {
         ],
         config,
     );
+    // Its farm (ADR-0042).
+    let farm = |args: &[&str]| {
+        let mut all = vec!["core", "resource", "farm"];
+        all.extend_from_slice(args);
+        command(&all, config)
+    };
+    farm(&["add", "win-lab01", "RDSH1.corp.example"]);
+    let pin = "ab".repeat(32);
+    farm(&[
+        "add",
+        "win-lab01",
+        "rdsh1.corp.example",
+        "--certificate-sha256",
+        &pin,
+        "--replace",
+    ]);
+    farm(&["add", "win-lab01", "rdsh2.corp.example"]);
+    farm(&["load-balance-info", "win-lab01", "tsv://x.1.Admins"]);
+    let listed = farm(&["list"]);
+    assert!(
+        listed.contains(&format!(
+            "win-lab01\trdsh1.corp.example\t3389\t{pin}\ttsv://x.1.Admins\n\
+             win-lab01\trdsh2.corp.example\t3389\tpki\ttsv://x.1.Admins"
+        )),
+        "{listed}"
+    );
+    farm(&["remove", "win-lab01", "rdsh1.corp.example"]);
+    let last = farm(&["remove", "win-lab01", "rdsh2.corp.example"]);
+    assert!(last.contains("plus de ferme"), "{last}");
+    assert!(!farm(&["list", "win-lab01"]).contains("rdsh"));
     // A web application without SSH nor RDP (ADR-0030).
     command(
         &[

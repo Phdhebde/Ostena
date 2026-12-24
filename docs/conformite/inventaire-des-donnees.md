@@ -30,6 +30,7 @@ Relevé sur la branche `dev` du 2026-12-22 : schéma PostgreSQL du core (`crates
 | Nom d'affichage | `app_user.display_name` (1 à 128 caractères, saisi ou lu dans l'annuaire) | F4 | CT | `accounts_days` après la désactivation | AD, AU, PO, SYS | clair |
 | État du compte | `app_user.state`, `disabled_at`, `directory_disabled`, `source_gone_at`, `created_at` | F1, F4 | CT | `accounts_days` après la désactivation | AD, AU, SYS | clair |
 | Source et identifiant dans la source | `app_user.source`, `external_id` (objectGUID, entryUUID, `sub`, NameID persistant), `directory_dn`, `synced_at` | F1 | IL | `accounts_days` après la désactivation | AD, AU, SYS | clair |
+| Annonce du fournisseur (SCIM) | `scim_user` : `user_name` entier (souvent une adresse de courriel), `departed_at`, `deleted_at` ; rien d'autre de ce que le fournisseur envoie n'est gardé | F1 | IL | avec la fiche : `accounts_days` après la désactivation, ou `ostena core user erase` | AU, SYS, et le client SCIM de la source | clair |
 | Mot de passe local | `user_credential.password_hash` | F1 | IL | jusqu'à la désactivation (72 heures de plus si la source ne fait que se taire) | SYS | H (PBKDF2-SHA-256 salé, `ostena_crypto::password`) |
 | Secret TOTP | `user_credential.totp_secret` | F1 | IL | jusqu'à la désactivation (même règle) | SYS | AEAD (AES-256-GCM sous `core.login.totp_key`, donnée associée : l'utilisateur) |
 | Historique d'authentification | `user_credential.password_changed_at`, `totp_enrolled_at`, `failed_attempts`, `last_failure_at`, `locked_until`, `last_success_at` | F1 | IL | `accounts_days` après la désactivation (les deux premières dates partent avec les facteurs) | AD, AU, SYS | clair |
@@ -97,7 +98,7 @@ L'agent n'a pas de base de données et n'écrit aucun enregistrement sur son dis
 | Donnée | Où | Durée | Protection |
 |---|---|---|---|
 | Flux d'enregistrement en transit | mémoire : tampon de 1 Mio (SSH) pendant la grâce de reconnexion (`[agent.ssh] reconnect_grace_secs`, 60 s par défaut, 300 au plus) ; files bornées en RDP (8 Mio) et VNC (16 Mio) | jusqu'à l'accusé du core | mémoire du processus ; tunnel mTLS |
-| Bilans de fin de session (raison, octets) | `reports.queue`, file sur disque de 1 024 bilans au plus ([ADR-0012](../adr/0012-chaine-d-audit-du-core.md), PR 11d) | jusqu'à l'accusé du core | AEAD (AES-256-GCM sous `reports.key`) |
+| Bilans de fin de session (raison, octets, hôte final d'une ferme RDS) | `reports.queue`, file sur disque de 1 024 bilans au plus ([ADR-0012](../adr/0012-chaine-d-audit-du-core.md), PR 11d) | jusqu'à l'accusé du core | AEAD (AES-256-GCM sous `reports.key`) |
 | Mention d'information | mémoire, poussée par le core | — | non personnelle |
 
 ## 6. Copies hors de la base, sous la responsabilité de l'exploitant

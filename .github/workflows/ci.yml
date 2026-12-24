@@ -302,6 +302,8 @@ jobs:
     timeout-minutes: 25
     env:
       OSTENA_TEST_DB_SOCKET: /var/run/postgresql
+      # The test of the pair of nodes runs, never skipped (ADR-0041).
+      OSTENA_REQUIRE_PAIR: "1"
       OSTENA_REQUIRE_DB: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

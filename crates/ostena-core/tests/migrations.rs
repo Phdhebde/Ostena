@@ -643,6 +643,80 @@ fn reverting_the_multiple_approvals_leaves_no_request_with_less() {
     });
 }
 
+/// Migration 36: a farm belongs to an RDP resource, its names are normalised
+/// and its load balancing information printable; a return to schema 35 loses
+/// the farms and nothing else.
+#[test]
+fn reverting_the_farms_keeps_their_resources() {
+    block_on(async {
+        let Some(db) = TestDb::create("reverting_the_farms_keeps_their_resources").await else {
+            return;
+        };
+        let owner = db.owner_pool().await;
+        MIGRATOR.run_to(36, &owner).await.unwrap();
+        for sql in [
+            "INSERT INTO gateway_group (id, name)
+             VALUES ('22222222-2222-2222-2222-222222222222', 'lab')",
+            "INSERT INTO resource (id, name, host, port, gateway_group, rdp_port, rdp_mode)
+             VALUES ('33333333-3333-3333-3333-333333333333', 'farm', '10.0.0.1', 22,
+                     '22222222-2222-2222-2222-222222222222', 3389, 'restricted_admin')",
+            "INSERT INTO resource (id, name, host, port, gateway_group, ssh_host_p256_public)
+             VALUES ('44444444-4444-4444-4444-444444444444', 'srv', '10.0.0.2', 22,
+                     '22222222-2222-2222-2222-222222222222', decode(repeat('04', 65), 'hex'))",
+            "INSERT INTO rdp_farm_member (resource_id, name, certificate_sha256)
+             VALUES ('33333333-3333-3333-3333-333333333333', 'rdsh1.corp.example',
+                     decode(repeat('ab', 32), 'hex'))",
+            "UPDATE resource SET rdp_load_balance_info = 'tsv://MS Terminal Services Plugin.1.A'
+             WHERE name = 'farm'",
+            "UPDATE resource SET rdp_load_balance_info = repeat('~', 238) WHERE name = 'farm'",
+        ] {
+            sqlx::query(sql).execute(&owner).await.expect(sql);
+        }
+        let member = |name: &str, certificate: &str| {
+            format!(
+                "INSERT INTO rdp_farm_member (resource_id, name, certificate_sha256)
+                 VALUES ('33333333-3333-3333-3333-333333333333', {name}, {certificate})"
+            )
+        };
+        for sql in [
+            member("'rdsh1.corp.example'", "NULL"),
+            member("'RDSH2.corp.example'", "NULL"),
+            member("'rdsh2.corp.example.'", "NULL"),
+            member("'rdsh2 corp'", "NULL"),
+            member("''", "NULL"),
+            member("repeat('a', 254)", "NULL"),
+            member("'rdsh2.corp.example'", "'\\xab'"),
+            "UPDATE resource SET rdp_load_balance_info = 'x' WHERE name = 'srv'".into(),
+            "UPDATE resource SET rdp_load_balance_info = '' WHERE name = 'farm'".into(),
+            "UPDATE resource SET rdp_load_balance_info = repeat('x', 239)
+             WHERE name = 'farm'"
+                .into(),
+            "UPDATE resource SET rdp_load_balance_info = E'a\\r\\n' WHERE name = 'farm'".into(),
+            "UPDATE resource SET rdp_load_balance_info = 'é' WHERE name = 'farm'".into(),
+        ] {
+            let sql: String = sql;
+            let refused = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+                .execute(&owner)
+                .await;
+            assert!(refused.is_err(), "{sql}");
+        }
+        assert_eq!(schema::revert(&owner, 35).await.unwrap(), [36]);
+        let kept: Vec<String> = sqlx::query_scalar("SELECT name FROM resource ORDER BY name")
+            .fetch_all(&owner)
+            .await
+            .unwrap();
+        assert_eq!(kept, ["farm", "srv"]);
+        MIGRATOR.run_to(36, &owner).await.unwrap();
+        let members: i64 = sqlx::query_scalar("SELECT count(*) FROM rdp_farm_member")
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+        assert_eq!(members, 0);
+        owner.close().await;
+        db.drop_database().await;
+    });
+}
+
 /// What the core knows of the past starts with migration 35, and starts
 /// again after a return to migration 34: what happened in between is not
 /// known, and the core must not answer as if it were.

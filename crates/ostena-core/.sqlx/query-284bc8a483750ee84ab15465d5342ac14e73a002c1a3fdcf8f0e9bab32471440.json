@@ -1,0 +1,98 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.id::text AS \"id!\", u.name, u.display_name, u.external_id AS \"external_id!\",\n                      u.state = 'active' AS \"active!\", u.directory_disabled, s.user_name,\n                      s.departed_at IS NOT NULL AS \"departed!\"\n               FROM app_user u JOIN scim_user s ON s.user_id = u.id\n               WHERE u.id = $1::text::uuid AND u.source = $2 AND s.deleted_at IS NULL\n               FOR UPDATE OF u",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "external_id!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "external_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "active!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "directory_disabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "directory_disabled"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "user_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "scim_user",
+            "name": "user_name"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "departed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      true,
+      null,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "284bc8a483750ee84ab15465d5342ac14e73a002c1a3fdcf8f0e9bab32471440"
+}

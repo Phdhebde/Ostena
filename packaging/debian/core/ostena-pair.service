@@ -1,0 +1,63 @@
+# Unit of the ostena-core package for a pair of nodes (ADR-0041): the relay
+# of the PostgreSQL replication. Never enabled by the package: a single node
+# has no [pair] section and does not run it. Its account is created with the
+# pair (docs/exploitation/paire-de-noeuds.md).
+#
+# It does not follow ostena-core.service nor postgresql.service: it must run
+# while they are stopped, and tells the other node that they are.
+[Unit]
+Description=Ostena relay between two core nodes
+Documentation=https://github.com/Phdhebde/Ostena
+Wants=network-online.target
+After=network-online.target
+# Without it, every write of a pair waits: never give up.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/ostena pair run --config /etc/ostena/core.toml
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+User=ostena_pair
+Group=ostena_pair
+UMask=0077
+
+LoadCredentialEncrypted=pair.key:/etc/ostena/credentials/pair.key.cred
+
+# Its two local sockets: anybody passes through the directory, only the
+# relay writes in it, and it checks who connects.
+RuntimeDirectory=ostena-pair
+RuntimeDirectoryMode=0711
+
+AmbientCapabilities=
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+PrivateIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

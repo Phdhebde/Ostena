@@ -1093,6 +1093,25 @@ mod tests {
         }]
     }
 
+    /// The text the core sends for a farm (`ostena-tunnel`,
+    /// `the_farm_travels_with_the_rdp_parameters`, writes this same text):
+    /// the agent alone compiles both sides, on Windows (`web_rdp`).
+    #[test]
+    fn the_farm_of_the_core_is_read() {
+        let json = r#"{"account":"CORP\\adm","mode":"restricted_admin","width":1280,"height":720,"farm":{"members":[{"name":"rdsh1.corp.example","certificate_sha256":"abababababababababababababababababababababababababababababababab"},{"name":"rdsh2.corp.example"}],"load_balance_info":"tsv://MS Terminal Services Plugin.1.Admins"}}"#;
+        let read: RdpSessionParams = serde_json::from_str(json).unwrap();
+        read.validate().unwrap();
+        let farm = read.farm.unwrap();
+        assert_eq!(farm.members.len(), 2);
+        assert_eq!(farm.members[0].certificate_sha256, Some("ab".repeat(32)));
+        assert_eq!(farm.members[1].name, "rdsh2.corp.example");
+        assert_eq!(farm.members[1].certificate_sha256, None);
+        assert_eq!(
+            farm.first_token().unwrap().as_str(),
+            "tsv://MS Terminal Services Plugin.1.Admins"
+        );
+    }
+
     #[test]
     fn delegation_never_falls_back_to_ntlm_in_production() {
         // REG-SEC-02: a password delegated without Kerberos is refused,

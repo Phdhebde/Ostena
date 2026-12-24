@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE scim_group SET display_name = $2, external_id = $3\n                 WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8a95ca2f6ca74554ea74c7a96c7ac4f210f3d44d378b292b30ee222c70b2b84f"
+}

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.user_id::text AS \"id!\"\n               FROM user_group_member m JOIN user_group g ON g.id = m.group_id\n               JOIN scim_user s ON s.user_id = m.user_id\n               WHERE g.name = $1 AND m.source = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "24113746d07f5d3a567c2bfe08687cc49d7e05ec8bfb58aaa05c586fb9f931bc"
+}

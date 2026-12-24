@@ -28,10 +28,16 @@ use crate::error::CoreError;
 use crate::functions::Functions;
 use crate::store::{Notice, i64_of, notify_audit, notify_notice, truncate, unix_now, uuid};
 
+mod farms;
 mod requirements;
 mod rules;
 mod schedules;
 
+pub use farms::{
+    FarmMemberRow, FarmRemoval, FarmRow, list_farms, remove_farm_member, set_farm_member,
+    set_load_balance_info,
+};
+pub(crate) use farms::{is_member_of_session, members_of};
 pub use requirements::{
     Requirement, RequirementRow, RequirementScope, list_requirements, remove_requirement,
     set_requirement,

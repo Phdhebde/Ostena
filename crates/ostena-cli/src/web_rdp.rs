@@ -314,7 +314,14 @@ fn ended(reason: impl Into<String>) -> Ended {
         reason: reason.into(),
         bytes_to_target: 0,
         bytes_from_target: 0,
+        redirected_to: None,
     }
+}
+
+/// The host of the farm the session is on, when the target redirected it
+/// (ADR-0042): the last one, by its name in the inventory.
+fn final_host(report: &ostena_rdp::connect::ConnectReport) -> Option<String> {
+    report.redirected_to.last().cloned()
 }
 
 /// The end of a session as the recording writes it.
@@ -518,13 +525,14 @@ impl WebRdp {
             ClipboardPolicy::new(session.grant.claims.rights, self.0.clipboard_max_size);
         let bridge = Bridge::new(reader, writer).with_clipboard(clipboard);
 
+        let mut reached = None;
         let outcome = self
             .session(
                 gateway,
                 &session,
                 (params, label, observer),
                 (bridge, clipboard),
-                &mut managed,
+                (&mut managed, &mut reached),
                 &mut recorder.pump,
             )
             .await;
@@ -552,18 +560,20 @@ impl WebRdp {
             reason,
             bytes_to_target: 0,
             bytes_from_target: to_browser,
+            redirected_to: reached,
         }
     }
 
     /// Negotiates with the browser, connects to the target, then relays
     /// until the browser, the target or the manager ends the session.
+    /// `reached`: the host of the farm the session is on, if redirected.
     async fn session<R, W>(
         &self,
         gateway: &Gateway,
         session: &Session,
         (params, label, observer): (RdpSessionParams, String, Box<dyn GraphicsObserver>),
         (mut bridge, clipboard): (Bridge<R, W>, ClipboardPolicy),
-        managed: &mut ostena_session::Session,
+        (managed, reached): (&mut ostena_session::Session, &mut Option<String>),
         pump: &mut Pump,
     ) -> Result<(String, EndReason), RdpError>
     where
@@ -608,6 +618,7 @@ impl WebRdp {
         let connection = driver
             .connect(&session.target, target, self.0.connect_timeout)
             .await?;
+        *reached = final_host(connection.report());
         let activity = managed.activity();
         connection.set_activity(activity.clone());
         // The inputs of the browser are the activity of the session.
@@ -669,6 +680,8 @@ pub(crate) struct NativeEnded {
     pub inputs: u64,
     /// Added latency of the relay, p99, microseconds.
     pub latency_p99_us: u64,
+    /// The member of the farm the session was redirected to (ADR-0042).
+    pub redirected_to: Option<String>,
 }
 
 impl NativeEnded {
@@ -679,6 +692,7 @@ impl NativeEnded {
             bytes_to_client: 0,
             inputs: 0,
             latency_p99_us: 0,
+            redirected_to: None,
         }
     }
 }
@@ -776,6 +790,7 @@ impl WebRdp {
                     bytes_to_client: 0,
                     inputs: 0,
                     latency_p99_us: 0,
+                    redirected_to: None,
                 };
             }
         };
@@ -790,20 +805,22 @@ impl WebRdp {
                 return NativeEnded::refused(session_id, &e);
             }
         };
+        let mut reached = None;
         let outcome = self
             .native_session(
                 gateway,
                 session,
                 (params, keyboard, label, observer),
                 (client, channels),
-                &mut managed,
+                (&mut managed, &mut reached),
                 &mut recorder.pump,
             )
             .await;
-        let (ended, end) = match outcome {
+        let (mut ended, end) = match outcome {
             Ok(pair) => pair,
             Err(e) => (NativeEnded::refused(session_id, &e), EndReason::Error),
         };
+        ended.redirected_to = reached;
         recorder.end(session_id, end).await;
         managed.finish(end);
         ended
@@ -811,6 +828,7 @@ impl WebRdp {
 
     /// Joins the target with the graphics the native client takes, then
     /// relays until the client, the target or the manager ends the session.
+    /// `reached`: as for the portal.
     async fn native_session(
         &self,
         gateway: &Gateway,
@@ -825,7 +843,7 @@ impl WebRdp {
             ostena_rdp::server::relay::NativeClient,
             (bool, bool),
         ),
-        managed: &mut ostena_session::Session,
+        (managed, reached): (&mut ostena_session::Session, &mut Option<String>),
         pump: &mut Pump,
     ) -> Result<(NativeEnded, EndReason), RdpError> {
         use ostena_rdp::server::relay::{RelayCause, RelayLink};
@@ -866,6 +884,7 @@ impl WebRdp {
         let connection = driver
             .connect(&session.target, target, self.0.connect_timeout)
             .await?;
+        *reached = final_host(connection.report());
         let activity = managed.activity();
         connection.set_activity(activity.clone());
         let (inputs, mut inputs_rx) = mpsc::channel::<Vec<u8>>(QUEUE);
@@ -896,6 +915,7 @@ impl WebRdp {
                     bytes_to_client: end.bytes_to_client,
                     inputs: end.inputs,
                     latency_p99_us: end.latency_p99_us,
+                    redirected_to: None,
                 };
                 let reason = if end.error.is_some() { EndReason::Error } else { EndReason::Closed };
                 Ok((ended, reason))
@@ -906,6 +926,7 @@ impl WebRdp {
                     bytes_to_client: 0,
                     inputs: 0,
                     latency_p99_us: 0,
+                    redirected_to: None,
                 },
                 reason,
             )),
@@ -1003,7 +1024,10 @@ fn refused(session: Uuid, e: &RdpError) -> Ended {
 mod tests {
     use ostena_common::api::portal::RdpMode as CoreMode;
     use ostena_rdp::driver::{RdpMode, RdpSessionParams};
-    use ostena_tunnel::control::RdpTargetParams;
+    use ostena_tunnel::control::{
+        MAX_FARM_MEMBERS, MAX_LOAD_BALANCE_INFO, RdpFarmMemberParams, RdpFarmParams,
+        RdpTargetParams,
+    };
 
     /// Every end of a session has its reason in the recording; an idle
     /// session is written as expired, as for SSH.
@@ -1038,6 +1062,7 @@ mod tests {
                 mode,
                 width: 1280,
                 height: 720,
+                farm: None,
             };
             let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
             read.validate().unwrap();
@@ -1047,6 +1072,7 @@ mod tests {
             assert_eq!(read.mode, expected);
             assert_eq!((read.width, read.height), (1280, 720));
             assert!(read.profile.is_none() && read.license.is_none());
+            assert_eq!(read.farm, None);
         }
         // Without the optional fields (PKI, target known by its address).
         let core = RdpTargetParams {
@@ -1056,8 +1082,34 @@ mod tests {
             mode: CoreMode::RestrictedAdmin,
             width: 200,
             height: 8192,
+            farm: None,
         };
         let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
         read.validate().unwrap();
+        // With the largest farm (ADR-0042): the same names, fingerprints
+        // and load balancing information, all of them kept, within the
+        // bound of the tunnel.
+        let core = RdpTargetParams {
+            farm: Some(RdpFarmParams {
+                members: (0..MAX_FARM_MEMBERS)
+                    .map(|n| RdpFarmMemberParams {
+                        name: format!("rdsh{n}.corp.example"),
+                        certificate_sha256: (n % 2 == 0).then(|| format!("{n:064x}")),
+                    })
+                    .collect(),
+                load_balance_info: Some("x".repeat(MAX_LOAD_BALANCE_INFO)),
+            }),
+            ..core
+        };
+        let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
+        read.validate().unwrap();
+        let (sent, read) = (core.farm.unwrap(), read.farm.unwrap());
+        assert_eq!(MAX_FARM_MEMBERS, ostena_rdp::farm::MAX_MEMBERS);
+        assert_eq!(read.load_balance_info, sent.load_balance_info);
+        assert_eq!(read.members.len(), sent.members.len());
+        for (read, sent) in read.members.iter().zip(&sent.members) {
+            assert_eq!(read.name, sent.name);
+            assert_eq!(read.certificate_sha256, sent.certificate_sha256);
+        }
     }
 }

@@ -66,6 +66,7 @@ fn ended(reason: impl Into<String>) -> Ended {
         reason: reason.into(),
         bytes_to_target: 0,
         bytes_from_target: 0,
+        redirected_to: None,
     }
 }
 
@@ -132,6 +133,7 @@ impl WebSsh {
             reason: end.reason.into(),
             bytes_to_target: end.bytes_to_target,
             bytes_from_target: end.bytes_from_target,
+            redirected_to: None,
         }
     }
 }

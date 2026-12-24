@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO scim_user (user_id, user_name) VALUES ($1::text::uuid, $2)\n             ON CONFLICT (user_id) DO UPDATE\n             SET user_name = EXCLUDED.user_name, departed_at = NULL, deleted_at = NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6aa33196e7d76373e8ca28245402532aac337026dc7d4766d3fd1ef55221bd28"
+}

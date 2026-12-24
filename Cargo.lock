@@ -2144,6 +2144,7 @@ dependencies = [
  "ostena-crypto",
  "ostena-frame",
  "ostena-grant",
+ "ostena-pair",
  "ostena-platform",
  "ostena-policy",
  "ostena-rdp",
@@ -2289,6 +2290,21 @@ dependencies = [
  "thiserror",
  "tokio",
  "zeroize",
+]
+
+[[package]]
+name = "ostena-pair"
+version = "0.0.0"
+dependencies = [
+ "ostena-common",
+ "ostena-crypto",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
 ]
 
 [[package]]

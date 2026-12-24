@@ -1033,17 +1033,25 @@ impl Gateway {
 
     /// Queues the report of the end of session `session_id` if the gateway
     /// has a queue; `false` without one (the caller sends it itself).
+    /// `redirected_to`: the host of the farm it lived on (ADR-0042).
     pub fn queue_closed(
         &self,
         session_id: Uuid,
         reason: &str,
         bytes_to_target: u64,
         bytes_from_target: u64,
+        redirected_to: Option<&str>,
     ) -> bool {
         let Some(queue) = &self.reports else {
             return false;
         };
-        queue.push(session_id, reason, bytes_to_target, bytes_from_target);
+        queue.push(
+            session_id,
+            reason,
+            bytes_to_target,
+            bytes_from_target,
+            redirected_to,
+        );
         true
     }
 
@@ -1058,7 +1066,27 @@ impl Gateway {
         bytes_to_target: u64,
         bytes_from_target: u64,
     ) {
-        if self.queue_closed(session_id, &reason, bytes_to_target, bytes_from_target) {
+        self.report_closed_on(session_id, reason, bytes_to_target, bytes_from_target, None)
+            .await;
+    }
+
+    /// [`Self::report_closed`], for a session the target redirected to the
+    /// host `redirected_to` of its farm (ADR-0042).
+    pub async fn report_closed_on(
+        &self,
+        session_id: Uuid,
+        reason: String,
+        bytes_to_target: u64,
+        bytes_from_target: u64,
+        redirected_to: Option<&str>,
+    ) {
+        if self.queue_closed(
+            session_id,
+            &reason,
+            bytes_to_target,
+            bytes_from_target,
+            redirected_to,
+        ) {
             return;
         }
         let message = AgentMessage::SessionClosed {
@@ -1070,6 +1098,7 @@ impl Gateway {
             closed_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
+            redirected_to: redirected_to.and_then(crate::reports::fit_host),
         };
         if let Err(e) = self.link.send(&message).await {
             tracing::warn!(

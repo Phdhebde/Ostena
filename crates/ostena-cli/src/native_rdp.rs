@@ -319,11 +319,18 @@ pub(crate) async fn run_session(
         bytes_to_client = ended.bytes_to_client,
         inputs = ended.inputs,
         latency_p99_us = ended.latency_p99_us,
+        redirected_to = ended.redirected_to,
         duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     );
     if let Some(gateway) = gateway.get() {
         gateway
-            .report_closed(session_id, ended.reason, 0, ended.bytes_to_client)
+            .report_closed_on(
+                session_id,
+                ended.reason,
+                0,
+                ended.bytes_to_client,
+                ended.redirected_to.as_deref(),
+            )
             .await;
     }
 }

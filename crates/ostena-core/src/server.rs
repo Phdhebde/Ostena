@@ -46,6 +46,8 @@ use crate::grant_keys::GrantAuthority;
 use crate::identity::Directories;
 use crate::name_mac::NameMac;
 use crate::policy::Policies;
+use crate::scim::ScimListener;
+use crate::scim::store::Provisioner;
 use crate::ssh_ca::SshAuthorities;
 use crate::store::{CHANNEL, Notice, PgStore, agent_event, truncate};
 use crate::timestamping::Timestamper;
@@ -1035,6 +1037,27 @@ async fn start_login(
     Ok((Some(login), Some(listener)))
 }
 
+/// The listener of `[core.scim]` (ADR-0040, section 9).
+async fn start_scim(
+    config: &CoreConfig,
+    keys: &Keys,
+    shared: &Shared,
+    recorder: &Arc<Recorder>,
+) -> Result<Option<ScimListener>, CoreError> {
+    let pool = shared.store.pool().clone();
+    let (Some(settings), Some(provisioner)) = (
+        &config.scim,
+        Provisioner::new(config, pool, recorder.clone()),
+    ) else {
+        return Ok(None);
+    };
+    let tls = tls::server_config(&keys.server, ClientAuth::None, &[b"http/1.1"])
+        .map_err(|e| CoreError::Startup(e.to_string()))?;
+    ScimListener::bind(settings, tls, provisioner)
+        .await
+        .map(Some)
+}
+
 /// A started core. Dropping it does not stop it: call [`RunningCore::stop`].
 pub struct RunningCore {
     shared: Arc<Shared>,
@@ -1045,6 +1068,7 @@ pub struct RunningCore {
     signer: Arc<HeadSigner>,
     login: Option<LoginListener>,
     web: Option<WebListener>,
+    scim: Option<ScimListener>,
 }
 
 impl std::fmt::Debug for RunningCore {
@@ -1114,16 +1138,7 @@ impl RunningCore {
         let limits = Limits::default();
         let (listener, tunnel_addr) = bind_tunnel(config, keys, &cache, limits)?;
         let certificate_lifetime = u64::from(config.agent_certificate_days) * DAY;
-        let enrollment = EnrollmentService::new(
-            config.enrollment_listen(),
-            &keys.server,
-            keys.issuing.clone(),
-            Arc::new(store.clone()),
-            Arc::new(store.clone()),
-            Duration::from_secs(certificate_lifetime),
-            ENROLL_TIMEOUT,
-        )
-        .map_err(startup)?;
+        let enrollment = enrollment(config, keys, &store, certificate_lifetime)?;
         let shared = Arc::new(Shared {
             store,
             cache,
@@ -1158,6 +1173,7 @@ impl RunningCore {
             &info.notice,
         )
         .await?;
+        let scim = start_scim(config, keys, &shared, &recorder).await?;
         // Tokens issued while the core was stopped.
         shared.enrollment.wake().await.map_err(startup)?;
         let notices = listen(shared.store.pool()).await?;
@@ -1179,6 +1195,7 @@ impl RunningCore {
             ssh = shared.ssh.is_some(),
             login = ?login.as_ref().map(LoginListener::local_addr),
             web = ?web.as_ref().map(WebListener::local_addr),
+            scim = ?scim.as_ref().map(ScimListener::local_addr),
             "core démarré"
         );
         Ok(Self {
@@ -1190,12 +1207,18 @@ impl RunningCore {
             signer,
             login,
             web,
+            scim,
         })
     }
 
     /// The bound address of the web listener, if `[core.web]` is set.
     pub fn web_addr(&self) -> Option<SocketAddr> {
         self.web.as_ref().map(WebListener::local_addr)
+    }
+
+    /// The bound address of the SCIM listener, if `[core.scim]` is set.
+    pub fn scim_addr(&self) -> Option<SocketAddr> {
+        self.scim.as_ref().map(ScimListener::local_addr)
     }
 
     /// The bound address of the login listener, if `[core.login]` is set.
@@ -1245,6 +1268,9 @@ impl RunningCore {
         }
         if let Some(web) = &self.web {
             web.close();
+        }
+        if let Some(scim) = &self.scim {
+            scim.close();
         }
         self.listener.close();
         self.shared.enrollment.close();
@@ -1836,6 +1862,7 @@ async fn close_session(tunnel: &CoreTunnel, agent: Uuid, message: AgentMessage, 
         bytes_to_target,
         bytes_from_target,
         closed_at,
+        redirected_to,
     } = message
     else {
         return;
@@ -1847,10 +1874,13 @@ async fn close_session(tunnel: &CoreTunnel, agent: Uuid, message: AgentMessage, 
         shared.store.pool(),
         agent,
         session,
-        &reason,
-        bytes_to_target,
-        bytes_from_target,
-        closed_at.min(unix_now()),
+        access::Closing {
+            reason: &reason,
+            bytes_to_target,
+            bytes_from_target,
+            closed_at: closed_at.min(unix_now()),
+            redirected_to: redirected_to.as_deref(),
+        },
     )
     .await
     {
@@ -1921,6 +1951,25 @@ async fn reports_lost(tunnel: &CoreTunnel, agent: Uuid, message: &AgentMessage, 
     }
     shared.recorder.critical(&[appended]);
     send(tunnel, agent, &CoreMessage::ReportAck { report_id }).await;
+}
+
+/// The enrolment of the agents, certificates of `lifetime` seconds.
+fn enrollment(
+    config: &CoreConfig,
+    keys: &Keys,
+    store: &PgStore,
+    lifetime: u64,
+) -> Result<EnrollmentService, CoreError> {
+    EnrollmentService::new(
+        config.enrollment_listen(),
+        &keys.server,
+        keys.issuing.clone(),
+        Arc::new(store.clone()),
+        Arc::new(store.clone()),
+        Duration::from_secs(lifetime),
+        ENROLL_TIMEOUT,
+    )
+    .map_err(|e| CoreError::Startup(e.to_string()))
 }
 
 /// Binds the tunnel listener: agents authenticated by a certificate of the

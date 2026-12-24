@@ -28,10 +28,14 @@ mod login;
 mod native_rdp;
 #[cfg(feature = "vnc")]
 mod native_vnc;
+#[cfg(target_os = "linux")]
+mod pair;
 #[cfg(any(all(windows, feature = "rdp"), test))]
 mod rd_gateway;
 mod rdp_secret;
 mod release;
+#[cfg(target_os = "linux")]
+mod scim;
 mod sessions;
 mod setup;
 #[cfg(feature = "ssh")]
@@ -98,6 +102,13 @@ enum Command {
     Vault {
         #[command(subcommand)]
         command: vault::VaultCommand,
+    },
+    /// The relay between the two nodes of a pair (Linux): run it. The pair
+    /// itself is administered by `ostena core pair`.
+    #[cfg(target_os = "linux")]
+    Pair {
+        #[command(subcommand)]
+        command: pair::PairCommand,
     },
     /// Open a session on the bastion: password, TOTP code, then an SSH
     /// certificate for the session in ~/.ostena (administrator workstation).
@@ -262,10 +273,23 @@ enum CoreCommand {
         #[command(subcommand)]
         command: CoreDbCommand,
     },
+    /// The other node of a pair (ADR-0041): prepare PostgreSQL, state,
+    /// go on without a lost standby, carry the shared keys. No automatic
+    /// failover, and no command that promotes a standby yet.
+    Pair {
+        #[command(subcommand)]
+        command: pair::CorePairCommand,
+    },
     /// Administer the agents (the running core applies changes at once).
     Agent {
         #[command(subcommand)]
         command: CoreAgentCommand,
+    },
+    /// The SCIM clients of the identity providers (`[core.scim]`): create,
+    /// list, new token, revoke, admit a departure in number.
+    Scim {
+        #[command(subcommand)]
+        command: scim::ScimCommand,
     },
     /// The audit chain: export, last head, online verification, break
     /// acknowledgement.
@@ -673,6 +697,65 @@ enum CoreResourceCommand {
         name: String,
         /// 1 to 64 characters, e.g. `Base de production`.
         display_name: Option<String>,
+    },
+    /// The RDS farm behind an RDP resource (ADR-0042): the hosts its
+    /// Connection Broker may send the sessions to.
+    Farm {
+        #[command(subcommand)]
+        command: CoreFarmCommand,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreFarmCommand {
+    /// Declare a host of the farm, on the RDP port of the resource.
+    Add {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name: the entry point of the farm.
+        resource: String,
+        /// DNS name of the host, as in its certificate.
+        member: String,
+        /// SHA-256 of its DER certificate, lower-case hex; required when
+        /// the certificate of the resource is pinned.
+        #[arg(long)]
+        certificate_sha256: Option<String>,
+        /// The host is already declared: replace its fingerprint.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Remove a host of the farm; with the last one, the load balancing
+    /// information goes too. The sessions open on it continue.
+    Remove {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        resource: String,
+        /// DNS name of the host.
+        member: String,
+    },
+    /// List the farms and their hosts.
+    List {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Only the farm of this resource.
+        resource: Option<String>,
+    },
+    /// Set the load balancing information presented to the broker (the
+    /// `loadbalanceinfo` line of a `.rdp` file); without one, clear it.
+    LoadBalanceInfo {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        resource: String,
+        /// 1 to 238 printable ASCII characters, e.g.
+        /// `tsv://MS Terminal Services Plugin.1.Admins`.
+        info: Option<String>,
     },
 }
 
@@ -1372,6 +1455,11 @@ enum CaCommand {
         #[command(subcommand)]
         command: ServerCommand,
     },
+    /// The certificates of the two nodes of a pair (ADR-0041).
+    Pair {
+        #[command(subcommand)]
+        command: PairCaCommand,
+    },
     /// The online listener authority (server certificates of the native
     /// RDP listeners of the agents, ADR-0028).
     Listener {
@@ -1382,6 +1470,29 @@ enum CaCommand {
     RdpPublisher {
         #[command(subcommand)]
         command: RdpPublisherCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PairCaCommand {
+    /// Certify the pair key of one node with the root (shares on standard
+    /// input): for the relay between the nodes only, never for the core.
+    Sign {
+        /// Directory holding the root copy.
+        #[arg(long)]
+        root: PathBuf,
+        /// Public key file from `ostena ca key new`, run on that node.
+        #[arg(long)]
+        public_key: PathBuf,
+        /// Name of that node (`pair.node` in its configuration).
+        #[arg(long)]
+        node: String,
+        /// Validity in days.
+        #[arg(long, default_value_t = 365)]
+        days: u32,
+        /// Certificate to create (PEM).
+        #[arg(long)]
+        out: PathBuf,
     },
 }
 
@@ -1837,6 +1948,8 @@ fn main() -> ExitCode {
         Some(Command::Core { command }) => run_core(command),
         #[cfg(target_os = "linux")]
         Some(Command::Vault { command }) => vault::main(command),
+        #[cfg(target_os = "linux")]
+        Some(Command::Pair { command }) => pair::main(command),
         Some(Command::Ca { command }) => run_ca(command),
     }
 }
@@ -1905,6 +2018,16 @@ fn run_ca(command: CaCommand) -> ExitCode {
                     out,
                 },
         } => ca::server_sign(&root, &public_key, &names, days, &out),
+        CaCommand::Pair {
+            command:
+                PairCaCommand::Sign {
+                    root,
+                    public_key,
+                    node,
+                    days,
+                    out,
+                },
+        } => ca::pair_sign(&root, &public_key, &node, days, &out),
         CaCommand::Listener {
             command:
                 ListenerCommand::Sign {
@@ -2025,6 +2148,7 @@ fn run_core(command: CoreCommand) -> ExitCode {
         CoreCommand::Db {
             command: CoreDbCommand::Init { config, superuser },
         } => core::db_init(&config, &superuser),
+        CoreCommand::Scim { command } => scim::run(command),
         CoreCommand::Agent { command } => match command {
             CoreAgentCommand::Token {
                 config,
@@ -2064,6 +2188,7 @@ fn run_core(command: CoreCommand) -> ExitCode {
                 core::audit_acknowledge_break(&config, seq)
             }
         },
+        CoreCommand::Pair { command } => pair::core(command),
         CoreCommand::PortalManifest => core::portal_manifest(),
         command => run_core_inventory(command),
     }
@@ -2171,6 +2296,39 @@ fn run_resource(command: CoreResourceCommand) -> ExitCode {
             name,
             display_name,
         } => inv::resource_display_name(&config, &name, display_name.as_deref()),
+        CoreResourceCommand::Farm { command } => run_farm(command),
+    }
+}
+
+/// `ostena core resource farm`.
+#[cfg(target_os = "linux")]
+fn run_farm(command: CoreFarmCommand) -> ExitCode {
+    use core_inventory as inv;
+    match command {
+        CoreFarmCommand::Add {
+            config,
+            resource,
+            member,
+            certificate_sha256,
+            replace,
+        } => inv::farm_add(
+            &config,
+            &resource,
+            &member,
+            certificate_sha256.as_deref(),
+            replace,
+        ),
+        CoreFarmCommand::Remove {
+            config,
+            resource,
+            member,
+        } => inv::farm_remove(&config, &resource, &member),
+        CoreFarmCommand::List { config, resource } => inv::farm_list(&config, resource.as_deref()),
+        CoreFarmCommand::LoadBalanceInfo {
+            config,
+            resource,
+            info,
+        } => inv::farm_load_balance_info(&config, &resource, info.as_deref()),
     }
 }
 
@@ -2325,7 +2483,9 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         CoreCommand::Run { .. }
         | CoreCommand::Migrate { .. }
         | CoreCommand::Db { .. }
+        | CoreCommand::Pair { .. }
         | CoreCommand::Agent { .. }
+        | CoreCommand::Scim { .. }
         | CoreCommand::Audit { .. }
         | CoreCommand::PortalManifest => ExitCode::FAILURE,
     }

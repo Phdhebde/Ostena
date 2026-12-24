@@ -2,7 +2,8 @@
 
 - **Statut** : Proposé
   - PR 4 du [plan M4](../plan-m4.md) (lot L11) : table `access_history`, `ostena audit access-at`, `access_history.read`, migration 35.
-  - À venir, qui s'appuient sur elle : PR 16 (SCIM), PR 17 (recertification, droits dormants), PR 23 (pseudonymes). Rien n'en existe aujourd'hui ; la section 8 dit ce qu'elles trouvent.
+  - PR 16 : SCIM 2.0 entrant, section 9
+  - À venir, qui s'appuient sur elle : PR 17 (recertification, droits dormants), PR 23 (pseudonymes). Rien n'en existe aujourd'hui ; la section 8 dit ce qu'elles trouvent.
 - **Date** : 2026-12-23
 - **Complète** : ADR-0022 (PDP et rôles), ADR-0012 (chaîne d'audit), ADR-0033 (conservation et effacement), ADR-0039 (approbations)
 
@@ -106,14 +107,49 @@ Le coût est celui de la compilation de toute la politique d'alors, quelle que s
 
 - **Recertification (PR 17)** : la liste à confirmer est la réponse à « qui avait accès » à la date d'ouverture de la campagne, figée par construction même si la campagne dure des semaines. Il reste à enregistrer les décisions. Un droit non confirmé se révoque comme aujourd'hui, et l'historique le montre.
 - **Droits dormants (PR 17)** : l'historique dit depuis quand une personne a un accès, `access_session` et la chaîne disent quand elle s'en est servie. **Manque** : la date de dernière utilisation par droit au-delà de `sessions_days`, à ajouter là-bas.
-- **SCIM (PR 16)** : un départ, un retour, un changement de groupe passent par les mêmes tables ; les déclencheurs les historisent sans code de plus, à condition d'écrire par elles.
+- **SCIM (PR 16)** : un départ, un retour, un changement de groupe passent par les mêmes tables ; les déclencheurs les historisent sans code de plus. Section 9.
 - **Pseudonymes (PR 23)** : la table ne contient que des UUID ; les noms sont résolus à l'affichage.
+
+### 9. SCIM 2.0 entrant
+
+Une source fédérée (OIDC, SAML) ne dit rien entre deux connexions : une personne qui quitte l'entreprise garde sa session ouverte jusqu'à son terme. Avec SCIM (RFC 7643, RFC 7644), le fournisseur d'identité annonce lui-même l'arrivée, le changement et le départ. **Un départ coupe les sessions ouvertes en moins d'une minute.**
+
+**Écouteur.** `[core.scim]`, absent par défaut : rien n'écoute. C'est un écouteur HTTPS à part, pas une route du portail. Le portail est joignable par tous les postes ; SCIM ne l'est que par le fournisseur ou son relais, et un pare-feu ne sépare que des adresses et des ports. TLS du core (TLS 1.3, groupe hybride, certificat serveur du core), HTTP/1.1, un échange par connexion. Aucun repli TLS classique : ce serait un écart de plus à l'ADR-0009. Un fournisseur qui ne parle pas l'échange hybride passe par le proxy inverse du client. Ces routes ne figurent pas dans l'OpenAPI du portail : autre écouteur, autre authentification, contrat fixé par les RFC et décrit par le service lui-même (`/Schemas`, `/ResourceTypes`, `/ServiceProviderConfig`).
+
+**Authentification.** Un jeton porteur, seule méthode que les fournisseurs courants proposent tous. 256 bits aléatoires, préfixe `ostena-scim-` pour les outils qui cherchent les secrets divulgués. La base ne garde que son SHA-256 : avec cette entropie il n'y a rien à deviner, un hachage lent ne protégerait de rien. Durée de 1 à 365 jours (180 par défaut), renouvellement avec recouvrement (24 h par défaut, deux jetons valides au plus), révocation immédiate, réseaux d'origine imposés en option. Le jeton est relu en base à chaque requête, avant le chemin et le corps : sans lui, toute requête reçoit la même réponse 401. Il se gère par `ostena core scim`, jamais par le réseau.
+
+**Ce qu'un client peut toucher.** Il est lié pour toujours à **une** source fédérée, et une source n'a qu'un client actif. Il ne voit et ne change que les personnes et les groupes de cette source ; le reste répond 404. Le code SCIM n'écrit ni rôle d'administration, ni moyen de connexion, ni compte local ; la base refuse de son côté un compte local (`scim_user`), un changement de source et le retour d'un client révoqué. Un annuaire LDAPS n'a pas de client : le core le lit déjà. Le mot de passe éventuel d'un corps est sauté sans être copié ; courriels, téléphones, `roles` et extensions sont ignorés.
+
+**Personnes.** `externalId` est obligatoire et ne change pas : c'est l'identifiant que la source présente à la connexion (`sub`, NameID persistant), donc le même compte, qu'il soit créé par SCIM ou par une connexion. L'identifiant SCIM est l'UUID du compte. `userName` donne le nom du compte (partie avant `@`), et reste gardé entier pour les filtres.
+
+| Le fournisseur envoie | Le core fait |
+|---|---|
+| `active: false` | compte désactivé, sessions révoquées, agents avertis ; facteurs effacés trois jours plus tard, car un fournisseur dit aussi cela d'une personne sortie par erreur de son périmètre (ADR-0033) |
+| `DELETE` | de même, facteurs effacés aussitôt, groupes retirés ; SCIM répond ensuite 404. Le compte reste désactivé jusqu'à son effacement par la conservation : jamais effacé par SCIM |
+| `active: true` | compte réactivé, sauf si un administrateur l'a désactivé ; la réponse donne l'état réel |
+
+Dès qu'une personne est annoncée, **SCIM seul** la nomme, l'active et choisit ses groupes : ses connexions ne changent plus rien, sinon une assertion émise avant le départ rendrait ce que SCIM a retiré. Les personnes que SCIM n'a pas annoncées gardent le comportement de l'ADR-0021, création à la connexion comprise.
+
+**Groupes.** Les règles de la source (`groups`) s'appliquent : `claim` désigne le groupe SCIM par son `externalId` ou son `displayName`, et donne le groupe du core. Un groupe sans règle est refusé ; un fournisseur ne crée donc pas de groupe que l'exploitant n'a pas nommé. Au démarrage, un groupe dont la règle a disparu perd ses membres.
+
+**Coupure.** Rien de nouveau : une désactivation révoque les sessions de connexion (`login_revoked`, coupure immédiate) ; un groupe retiré change la version de la politique, le core redécide les sessions ouvertes et l'agent coupe après l'avertissement (25 s au plus, ADR-0031).
+
+**Départs en nombre.** Une erreur de périmètre chez le fournisseur désactiverait tout le monde, et couperait l'accès au moment où il faut réparer. Le core compte les personnes de la source qui ont perdu leur compte ou un groupe en 24 h, requête en cours comprise. Au-delà de `departures_percent` (10 %) des personnes, et d'au moins `departures_floor` (5), la requête entière est refusée (403, `SCIM-E007`), journalisée en erreur et auditée (`scim.departures_refused`). Dès trois personnes, la limite reste sous le total. Ce qui ne retire rien à personne passe toujours. `ostena core scim allow-departures` admet un nombre de plus pour une durée. **Contrepartie** : un vrai départ au-delà du seuil attend l'administrateur, qui garde `ostena core user disable`.
+
+**Protocole.** Lecture, création, remplacement, `PATCH` et suppression ; filtres `userName`, `externalId`, `displayName` avec `eq` seulement ; pages de 200 au plus. `PATCH` accepte les formes documentées par Entra ID et Okta (opération sans chemin, casse libre, booléens en texte, membres retirés par filtre ou par valeur). `Bulk`, `/Me`, `.search`, tri et ETag : 501 ou annoncés absents. Codes stables `SCIM-E001` à `SCIM-E011` en tête de `detail`.
+
+**Bornes.** Corps de 1 Mio, 12 niveaux, 60 000 valeurs, 100 opérations, 10 000 membres nommés et 2 000 changements de membres par requête, 32 connexions, 1 200 requêtes par minute et par adresse, 10 000 personnes par source ; deux requêtes à la fois sur la base, pour ne jamais prendre les connexions des utilisateurs. Un attribut donné deux fois, casse ignorée, est refusé. L'analyseur est fuzzé (`scim_messages`).
+
+**Audit.** Acteur `core`, nommé `scim:<client>` : pas de nouveau type d'acteur, le format de la chaîne ne change pas. Les événements des sources servent tels quels ; s'ajoutent `identity.user_updated` et `scim.*` (ADR-0012). Un départ s'applique même si la chaîne ne s'écrit pas.
+
+**Limites.** Avec Entra ID en OIDC, `sub` est propre à l'application et SCIM ne le connaît pas : la correspondance exige SAML avec un NameID persistant égal à l'`externalId`, ou une option à venir qui lirait `oid`. Aucun essai n'a été fait contre un fournisseur réel : les formes viennent de leur documentation publique. La session du portail d'une personne qui perd son dernier groupe reste ouverte, sans aucun accès.
 
 ## Preuve
 
 Le test `the_history_tells_what_the_audit_chain_tells` joue des changements aléatoires (comptes locaux et fédérés, groupes, rôles, droits, règles, interdictions, fuseaux, exigences, demandes approuvées, effacements) étalés sur plusieurs mois simulés, exporte la chaîne d'audit, reconstruit l'état depuis ce seul export, et compare les deux réponses pour toutes les personnes et toutes les ressources, juste avant, à, et entre les changements. Il a demandé trois champs absents de la chaîne (ADR-0012) : `valid_from` dans `right.granted` et `access_rule.created`, `ssh_host_sha256` dans `resource.created`. Les anciens enregistrements restent lisibles ; pour eux, le début de validité est l'heure de l'enregistrement.
 
 Limites du test : les deux côtés décident par le même PDP (vérifié ailleurs) ; ce qui est comparé est l'état reconstruit. Le temps simulé s'obtient en déplaçant les dates en base, et l'heure de chaque enregistrement est celle du changement qui l'a écrit. Les désactivations de ressources et de comptes cibles n'y sont pas : aucune commande ne les pose aujourd'hui.
+**SCIM** (`crates/ostena-core/tests/scim.rs`, HTTPS et PostgreSQL) : isolement entre sources, jetons, seuil des départs, connexions d'une personne annoncée. Le délai est mesuré avec le vrai core, un lien d'agent et son gestionnaire de sessions dans un même processus : 53 ms après `active: false`, 25,1 s après un retrait de groupe avec l'avertissement le plus long.
 
 ## Conséquences
 
@@ -122,6 +158,7 @@ Limites du test : les deux côtés décident par le même PDP (vérifié ailleur
 - L'historique commence à la migration 35 : rien n'est inventé pour avant.
 - Les droits et règles d'un administrateur, révoqués depuis longtemps, ne sont toujours pas purgés (ADR-0033) ; ils restent invisibles des réponses avant `known_since`.
 - La migration descendante perd l'historique.
+- Le fournisseur d'identité peut désormais couper des accès : son jeton est un secret d'exploitation, borné par la source et le seuil.
 
 ## Écarté
 

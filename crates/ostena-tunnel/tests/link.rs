@@ -177,6 +177,7 @@ fn tells_each_connection_with_its_certificate() {
             bytes_to_target: 0,
             bytes_from_target: 0,
             closed_at: 1_800_000_000,
+            redirected_to: None,
         })
         .await
         .unwrap();

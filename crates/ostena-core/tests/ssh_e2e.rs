@@ -487,8 +487,14 @@ fn ssh_access_and_login_revocation_end_to_end() {
         // The report of the session goes through the encrypted queue; the
         // next one overflows it and is reported lost. The core records both
         // and acknowledges them: the queue empties.
-        assert!(gateway.queue_closed(session_id, "fin normale", 10, 20));
-        assert!(gateway.queue_closed(Uuid::random().unwrap(), "x", 0, 0));
+        assert!(gateway.queue_closed(
+            session_id,
+            "fin normale",
+            10,
+            20,
+            Some("rdsh1.corp.example")
+        ));
+        assert!(gateway.queue_closed(Uuid::random().unwrap(), "x", 0, 0, None));
         let queue = gateway.reports().unwrap().clone();
         until("bilans acquittés", || {
             queue.pending() == 0 && queue.lost().is_none()
@@ -505,6 +511,25 @@ fn ssh_access_and_login_revocation_end_to_end() {
         assert_eq!(
             (reason.as_str(), to_target, from_target),
             ("fin normale", 10, 20)
+        );
+        // A final host (ADR-0042) crosses the queue and the tunnel; the
+        // resource has no farm, and the record says so.
+        let closed: Vec<u8> = sqlx::query_scalar(
+            "SELECT body FROM audit_record WHERE event = 'access.session_closed'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let closed = ostena_audit::Record::decode(&closed).unwrap();
+        assert_eq!(
+            (
+                closed.field("redirected_to"),
+                closed.field("redirected_to_declared")
+            ),
+            (
+                Some(&ostena_audit::Value::Text("rdsh1.corp.example".into())),
+                Some(&ostena_audit::Value::Bool(false))
+            )
         );
         let lost: Vec<u8> =
             sqlx::query_scalar("SELECT body FROM audit_record WHERE event = 'agent.reports_lost'")
@@ -2460,7 +2485,7 @@ fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
 
         // The end reported, the deadline is no longer repeated.
         drop((root, backup));
-        assert!(gateway.queue_closed(root_id, "révoquée", 0, 0));
+        assert!(gateway.queue_closed(root_id, "révoquée", 0, 0, None));
         until("bilan acquitté", || {
             gateway.reports().unwrap().pending() == 0
         })

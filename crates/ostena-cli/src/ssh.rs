@@ -209,6 +209,7 @@ impl Authorizer for TunnelAuthorizer {
                 summary.reason,
                 summary.bytes_to_target,
                 summary.bytes_from_target,
+                None,
             )
         }) {
             return;
@@ -226,6 +227,7 @@ impl Authorizer for TunnelAuthorizer {
             closed_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
+            redirected_to: None,
         };
         let sending = self.reports.sending();
         let grace = self.grace;

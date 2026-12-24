@@ -21,6 +21,7 @@ ostena-frame = { path = "../crates/ostena-frame" }
 ostena-grant = { path = "../crates/ostena-grant" }
 ostena-kerberos = { path = "../crates/ostena-kerberos" }
 ostena-ldap = { path = "../crates/ostena-ldap" }
+ostena-pair = { path = "../crates/ostena-pair" }
 ostena-radius = { path = "../crates/ostena-radius" }
 ostena-rdp = { path = "../crates/ostena-rdp" }
 ostena-web-client = { path = "../crates/ostena-web-client" }
@@ -175,6 +176,13 @@ bench = false
 [[bin]]
 name = "web_messages"
 path = "fuzz_targets/web_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scim_messages"
+path = "fuzz_targets/scim_messages.rs"
 test = false
 doc = false
 bench = false
@@ -497,6 +505,13 @@ bench = false
 [[bin]]
 name = "vault_at_rest"
 path = "fuzz_targets/vault_at_rest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pair_decode"
+path = "fuzz_targets/pair_decode.rs"
 test = false
 doc = false
 bench = false

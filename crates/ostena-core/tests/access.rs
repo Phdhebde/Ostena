@@ -57,6 +57,17 @@ struct Fixture {
     target_key: [u8; 65],
 }
 
+/// The report of a session that ended now.
+fn ended(to: u64, from: u64, redirected_to: Option<&str>) -> access::Closing<'_> {
+    access::Closing {
+        reason: "fin",
+        bytes_to_target: to,
+        bytes_from_target: from,
+        closed_at: now(),
+        redirected_to,
+    }
+}
+
 async fn audit_count(pool: &PgPool, event: &str) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM audit_record WHERE event = $1")
         .bind(event)
@@ -468,7 +479,7 @@ fn a_grant_opens_one_session_once() {
                  FOR EACH ROW EXECUTE FUNCTION test_refuse();",
         )
         .await;
-        let e = access::close_session(&f.pool, AGENT, opened.session, "fin", 10, 20, now())
+        let e = access::close_session(&f.pool, AGENT, opened.session, ended(10, 20, None))
             .await
             .unwrap_err();
         assert_eq!(e.code(), "CORE-E010");
@@ -483,15 +494,15 @@ fn a_grant_opens_one_session_once() {
         assert_eq!(audit_count(&f.pool, "access.session_closed").await, 0);
 
         // The end of a session, once.
-        let closed = access::close_session(&f.pool, AGENT, opened.session, "fin", 10, 20, now())
+        let closed = access::close_session(&f.pool, AGENT, opened.session, ended(10, 20, None))
             .await
             .unwrap();
         assert!(closed.is_some());
-        let again = access::close_session(&f.pool, AGENT, opened.session, "fin", 10, 20, now())
+        let again = access::close_session(&f.pool, AGENT, opened.session, ended(10, 20, None))
             .await
             .unwrap();
         assert!(again.is_none());
-        let other = access::close_session(&f.pool, OTHER_AGENT, opened.session, "fin", 0, 0, now())
+        let other = access::close_session(&f.pool, OTHER_AGENT, opened.session, ended(0, 0, None))
             .await
             .unwrap();
         assert!(other.is_none());
@@ -1751,6 +1762,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                 mode: RdpMode::RestrictedAdmin,
                 width: 1280,
                 height: 720,
+                farm: None,
             }
         );
         let record = last_record(&f.pool, "access.session_opened").await;
@@ -1909,6 +1921,406 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
             panic!("pas des paramètres de session");
         };
         assert_eq!(login_session.as_deref(), Some(f.login.to_string().as_str()));
+        f.db.drop_database().await;
+    });
+}
+
+/// The farm of an RDP resource (ADR-0042, section 7): its hosts are
+/// declared like targets, audited, sent to the agent by both doors, and the
+/// host a session was redirected to is in the record of its end.
+#[test]
+fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
+    use ostena_audit::Value;
+    use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode, ResourceRdp};
+    use ostena_common::api::web::{AccessChannel, Desktop};
+    use ostena_core::inventory::{
+        Admin, FarmRemoval, NewRule, NewTarget, RdpSettings, RuleEffect, RuleSubject, RuleTarget,
+        list_farms, remove_farm_member, set_farm_member, set_load_balance_info,
+    };
+    use ostena_tunnel::control::{MAX_FARM_MEMBERS, RdpFarmMemberParams, RdpFarmParams};
+
+    block_on(async {
+        let Some(f) = fixture("a_farm_is_declared_sent_to_the_agent_and_its_host_recorded").await
+        else {
+            return;
+        };
+        let (one, two) = ("ab".repeat(32), "cd".repeat(32));
+        for (name, pin) in [("farm", Some(one.clone())), ("farm-pki", None)] {
+            let rdp = RdpSettings::of(&ResourceRdp {
+                port: 3389,
+                target_name: Some(format!("{name}.corp.example")),
+                certificate_sha256: pin,
+                mode: RdpMode::RestrictedAdmin,
+            })
+            .unwrap();
+            inventory::add_resource_by(
+                &f.pool,
+                Admin::Database,
+                &NewTarget {
+                    name,
+                    host: "10.20.0.30",
+                    port: 22,
+                    group: "lab",
+                    ssh_host_key: None,
+                    rdp: Some(&rdp),
+                    web: None,
+                    vnc: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        inventory::add_account(&f.pool, "farm", r"CORP\adm")
+            .await
+            .unwrap();
+        inventory::create_rule(
+            &f.pool,
+            &NewRule {
+                subject: RuleSubject::User("alice"),
+                target: RuleTarget::Account {
+                    resource: "farm",
+                    account: r"CORP\adm",
+                },
+                protocols: vec![ostena_policy::Protocol::Rdp],
+                effect: RuleEffect::Allow {
+                    functions: Functions::NONE,
+                    max_session_secs: 1800,
+                    max_file_mib: None,
+                },
+                valid_until: Some(now() + 86_400),
+                schedule: None,
+            },
+        )
+        .await
+        .unwrap();
+        // The farm sent for a session opened by `channel`, and the session.
+        let open = |channel: AccessChannel| {
+            let f = &f;
+            async move {
+                let web = channel == AccessChannel::Web;
+                let issued = access::web_grant(
+                    &f.pool,
+                    &f.policies,
+                    &f.authority,
+                    &access::WebRequest {
+                        subject: f.user,
+                        login_session: f.login,
+                        account: r"CORP\adm".into(),
+                        resource: "farm".into(),
+                        protocol: AccessProtocol::Rdp,
+                        desktop: web.then_some(Desktop {
+                            width: 1280,
+                            height: 720,
+                        }),
+                        channel,
+                        client_address: "192.0.2.7:443".into(),
+                    },
+                    |_| Some(AGENT),
+                    now(),
+                )
+                .await
+                .unwrap();
+                if web {
+                    access::present_web_grant(
+                        &f.pool,
+                        &f.authority,
+                        &access::Presenter {
+                            subject: f.user,
+                            login_session: f.login,
+                            client_address: "192.0.2.7:443",
+                        },
+                        &issued.grant,
+                        false,
+                        now(),
+                    )
+                    .await
+                    .unwrap();
+                }
+                let opened = f.open(&issued.grant).await.unwrap();
+                opened.params.validate().unwrap();
+                let CoreMessage::SessionParams { rdp: Some(rdp), .. } = &opened.params else {
+                    panic!("pas des paramètres RDP");
+                };
+                (rdp.clone(), opened.session)
+            }
+        };
+        // Without a farm, the field is not even there: an agent of before
+        // the farms still serves the resource.
+        let (rdp, _) = open(AccessChannel::Web).await;
+        assert!(rdp.get("farm").is_none(), "{rdp}");
+
+        // What is refused, and changes nothing.
+        let add = |resource: &'static str, member: &'static str, pin: Option<String>| {
+            let f = &f;
+            async move { set_farm_member(&f.pool, resource, member, pin.as_deref(), false).await }
+        };
+        for (resource, member, pin, code) in [
+            (
+                "nowhere",
+                "rdsh1.corp.example",
+                Some(one.clone()),
+                "CORE-E009",
+            ),
+            // Not served by RDP.
+            (
+                "srv-lab01",
+                "rdsh1.corp.example",
+                Some(one.clone()),
+                "CORE-E012",
+            ),
+            // The scope control, as for a target.
+            ("farm", "169.254.169.254", Some(one.clone()), "CORE-E012"),
+            ("farm", "localhost", Some(one.clone()), "CORE-E012"),
+            (
+                "farm",
+                "rdsh_1.corp.example",
+                Some(one.clone()),
+                "CORE-E012",
+            ),
+            // Pinned: no member without fingerprint, nor a wrong one.
+            ("farm", "rdsh1.corp.example", None, "CORE-E012"),
+            (
+                "farm",
+                "rdsh1.corp.example",
+                Some("AB".repeat(32)),
+                "CORE-E012",
+            ),
+        ] {
+            let e = add(resource, member, pin).await.unwrap_err();
+            assert_eq!(e.code(), code, "{resource} {member}: {e}");
+        }
+        assert_eq!(
+            set_load_balance_info(&f.pool, "farm", Some("tsv://x"))
+                .await
+                .unwrap_err()
+                .code(),
+            "CORE-E012",
+            "sans membre"
+        );
+        assert_eq!(list_farms(&f.pool, None).await.unwrap(), []);
+        assert_eq!(audit_count(&f.pool, "rdp_farm.member_set").await, 0);
+
+        // Declared: normalised, once, audited.
+        assert!(
+            add("farm", "RDSH2.corp.example.", Some(two.clone()))
+                .await
+                .unwrap()
+        );
+        assert!(
+            add("farm", "rdsh1.corp.example", Some(two.clone()))
+                .await
+                .unwrap()
+        );
+        assert!(
+            add("farm", "rdsh2.CORP.example", Some(two.clone()))
+                .await
+                .is_err()
+        );
+        // PKI: the name is enough.
+        assert!(add("farm-pki", "rdsh1.corp.example", None).await.unwrap());
+        let record = last_record(&f.pool, "rdp_farm.member_set").await;
+        assert_eq!(
+            record.field("resource"),
+            Some(&Value::Text("farm-pki".into()))
+        );
+        assert_eq!(record.field("certificate_sha256"), None);
+        // A new certificate, said explicitly.
+        let replace = |pin: Option<String>| {
+            let f = &f;
+            async move {
+                set_farm_member(&f.pool, "farm", "rdsh1.corp.example", pin.as_deref(), true).await
+            }
+        };
+        assert!(replace(None).await.is_err());
+        assert!(replace(Some(one.clone())).await.unwrap());
+        assert!(!replace(Some(one.clone())).await.unwrap());
+        assert!(
+            set_farm_member(&f.pool, "farm", "rdsh9.corp.example", Some(&one), true)
+                .await
+                .is_err()
+        );
+        let record = last_record(&f.pool, "rdp_farm.member_set").await;
+        assert_eq!(
+            (
+                record.field("farm_member"),
+                record.field("certificate_sha256")
+            ),
+            (
+                Some(&Value::Text("rdsh1.corp.example".into())),
+                Some(&Value::Bytes(vec![0xab; 32]))
+            )
+        );
+        assert_eq!(audit_count(&f.pool, "rdp_farm.member_set").await, 4);
+        let info = "tsv://MS Terminal Services Plugin.1.Admins";
+        assert!(
+            set_load_balance_info(&f.pool, "farm", Some(info))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !set_load_balance_info(&f.pool, "farm", Some(info))
+                .await
+                .unwrap()
+        );
+        let record = last_record(&f.pool, "rdp_farm.load_balance_info_set").await;
+        assert_eq!(
+            record.field("load_balance_info"),
+            Some(&Value::Text(info.into()))
+        );
+        let farms = list_farms(&f.pool, Some("farm")).await.unwrap();
+        assert_eq!(farms.len(), 1);
+        assert_eq!((farms[0].port, farms[0].members.len()), (3389, 2));
+        assert!(list_farms(&f.pool, Some("nowhere")).await.is_err());
+
+        // Sent by both doors, with each fingerprint.
+        let member = |name: &str, pin: &str| RdpFarmMemberParams {
+            name: name.into(),
+            certificate_sha256: Some(pin.into()),
+        };
+        let expected = RdpFarmParams {
+            members: vec![
+                member("rdsh1.corp.example", &one),
+                member("rdsh2.corp.example", &two),
+            ],
+            load_balance_info: Some(info.into()),
+        };
+        let mut sessions = Vec::new();
+        for channel in [
+            AccessChannel::Web,
+            AccessChannel::RdpDirect,
+            AccessChannel::Web,
+            AccessChannel::Web,
+        ] {
+            let (rdp, session) = open(channel).await;
+            let farm: RdpFarmParams = serde_json::from_value(rdp["farm"].clone()).unwrap();
+            assert_eq!(farm, expected, "{channel:?}");
+            sessions.push(session);
+        }
+
+        // The end of a session names its host, and whether it is declared.
+        let closed = |session, host: Option<&'static str>| {
+            let f = &f;
+            async move {
+                access::close_session(&f.pool, AGENT, session, ended(1, 2, host))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let record = last_record(&f.pool, "access.session_closed").await;
+                (
+                    record.field("redirected_to").cloned(),
+                    record.field("redirected_to_declared").cloned(),
+                )
+            }
+        };
+        let said =
+            |host: &str, declared| (Some(Value::Text(host.into())), Some(Value::Bool(declared)));
+        assert_eq!(
+            closed(sessions[0], Some("rdsh2.corp.example")).await,
+            said("rdsh2.corp.example", true)
+        );
+        assert_eq!(closed(sessions[1], None).await, (None, None));
+        assert_eq!(
+            closed(sessions[2], Some("evil.example")).await,
+            said("evil.example", false)
+        );
+
+        // Removed while a session is open on it: said undeclared at its end.
+        assert_eq!(
+            remove_farm_member(&f.pool, "farm", "rdsh9.corp.example")
+                .await
+                .unwrap(),
+            FarmRemoval::Absent
+        );
+        assert_eq!(
+            remove_farm_member(&f.pool, "farm", "RDSH2.corp.example")
+                .await
+                .unwrap(),
+            FarmRemoval::Removed
+        );
+        assert_eq!(
+            closed(sessions[3], Some("rdsh2.corp.example")).await,
+            said("rdsh2.corp.example", false)
+        );
+        // The last one takes the load balancing information with it.
+        assert_eq!(
+            remove_farm_member(&f.pool, "farm", "rdsh1.corp.example")
+                .await
+                .unwrap(),
+            FarmRemoval::Last
+        );
+        assert_eq!(audit_count(&f.pool, "rdp_farm.member_removed").await, 2);
+        let record = last_record(&f.pool, "rdp_farm.load_balance_info_set").await;
+        assert_eq!(record.field("load_balance_info"), None);
+        assert_eq!(list_farms(&f.pool, Some("farm")).await.unwrap(), []);
+        let (rdp, _) = open(AccessChannel::Web).await;
+        assert!(rdp.get("farm").is_none(), "{rdp}");
+
+        // At most 64 hosts, also when two are declared at once.
+        for n in 0..MAX_FARM_MEMBERS - 1 {
+            set_farm_member(
+                &f.pool,
+                "farm",
+                &format!("h{n}.corp.example"),
+                Some(&one),
+                false,
+            )
+            .await
+            .unwrap();
+        }
+        let (a, b) = tokio::join!(
+            set_farm_member(&f.pool, "farm", "a.corp.example", Some(&one), false),
+            set_farm_member(&f.pool, "farm", "b.corp.example", Some(&one), false),
+        );
+        assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1);
+        f.db.drop_database().await;
+    });
+}
+
+/// A short name follows the scope policy of the group: refused unless the
+/// policy accepts them.
+#[test]
+fn a_farm_member_with_a_short_name_follows_the_policy_of_the_group() {
+    use ostena_common::api::portal::{RdpMode, ResourceRdp};
+    use ostena_common::config::scope::PolicySpec;
+    use ostena_core::inventory::{Admin, NewTarget, RdpSettings, set_farm_member};
+
+    block_on(async {
+        let Some(f) =
+            fixture("a_farm_member_with_a_short_name_follows_the_policy_of_the_group").await
+        else {
+            return;
+        };
+        let rdp = RdpSettings::of(&ResourceRdp {
+            port: 3389,
+            target_name: None,
+            certificate_sha256: None,
+            mode: RdpMode::Delegation,
+        })
+        .unwrap();
+        inventory::add_resource_by(
+            &f.pool,
+            Admin::Database,
+            &NewTarget {
+                name: "farm",
+                host: "10.20.0.30",
+                port: 22,
+                group: "lab",
+                ssh_host_key: None,
+                rdp: Some(&rdp),
+                web: None,
+                vnc: None,
+            },
+        )
+        .await
+        .unwrap();
+        let add = |name: &'static str| set_farm_member(&f.pool, "farm", name, None, false);
+        // No policy pushed by the core: only the agents know.
+        assert!(add("rdsh1").await.unwrap());
+        inventory::set_group_policy(&f.pool, "lab", &PolicySpec::default())
+            .await
+            .unwrap();
+        assert_eq!(add("rdsh2").await.unwrap_err().code(), "CORE-E012");
+        assert!(add("rdsh2.corp.example").await.unwrap());
         f.db.drop_database().await;
     });
 }

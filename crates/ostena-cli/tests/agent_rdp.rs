@@ -289,6 +289,7 @@ fn grant(core: &TestCore, lab: &Lab) -> String {
             mode: RdpMode::RestrictedAdmin,
             width: 1024,
             height: 768,
+            farm: None,
         },
     )
     .unwrap()

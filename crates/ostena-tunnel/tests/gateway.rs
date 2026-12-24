@@ -262,6 +262,7 @@ fn rdp_sessions_carry_the_parameters_of_their_resource() {
             mode: RdpMode::RestrictedAdmin,
             width: 1280,
             height: 720,
+            farm: None,
         };
         let grant = core
             .issue_rdp_grant(group(), "10.20.0.7", 3389, &params)
@@ -558,6 +559,7 @@ impl ostena_tunnel::browser::BrowserDriver for Echo {
             reason: "fin du flux navigateur".into(),
             bytes_to_target: bytes,
             bytes_from_target: bytes,
+            redirected_to: None,
         }
     }
 }

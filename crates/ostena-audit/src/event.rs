@@ -202,6 +202,27 @@ event_kinds! {
     IdentityUserProvisioned => "identity.user_provisioned",
     /// A user disabled by its identity source was enabled again by it.
     IdentityUserReenabled => "identity.user_reenabled",
+    /// The identity provider changed the name of a user through SCIM
+    /// (ADR-0040, section 9). Granting.
+    IdentityUserUpdated => "identity.user_updated",
+    /// A SCIM client was created for an identity source. Granting.
+    ScimClientCreated => "scim.client_created",
+    /// A token was issued to a SCIM client: its expiry, never the token.
+    /// Granting.
+    ScimTokenIssued => "scim.token_issued",
+    /// A SCIM client was revoked. Protective.
+    ScimClientRevoked => "scim.client_revoked",
+    /// More departures were admitted for a time. Granting.
+    ScimDeparturesAllowed => "scim.departures_allowed",
+    /// A request was refused: too many people would lose something. Best
+    /// effort.
+    ScimDeparturesRefused => "scim.departures_refused",
+    /// A SCIM request without a valid token was refused. Best effort.
+    ScimClientRefused => "scim.client_refused",
+    /// A group of the provider was tied to a group of the core. Granting.
+    ScimGroupLinked => "scim.group_linked",
+    /// A group of the provider is no longer tied. Protective.
+    ScimGroupUnlinked => "scim.group_unlinked",
     /// A group of users was created for a group rule of a source.
     UserGroupCreated => "user_group.created",
     /// A user joined a group of users (rule of a source).
@@ -247,6 +268,17 @@ event_kinds! {
     /// The display name of a resource was set or cleared: granting, users
     /// choose their target by it.
     ResourceDisplayNameSet => "resource.display_name_set",
+    /// A host was declared in the farm of an RDP resource, or its pinned
+    /// certificate replaced (ADR-0042): granting, a redirection may lead
+    /// there.
+    RdpFarmMemberSet => "rdp_farm.member_set",
+    /// A host was removed from the farm of an RDP resource (ADR-0042):
+    /// protective.
+    RdpFarmMemberRemoved => "rdp_farm.member_removed",
+    /// The load balancing information of a farm was set, or cleared
+    /// (without `load_balance_info`; ADR-0042): granting, protective when
+    /// it goes with the last member.
+    RdpFarmLoadBalanceInfoSet => "rdp_farm.load_balance_info_set",
     /// An account that holds incompatible administration roles, allowed by
     /// `core.admin.allow_role_cumulation`, used one of them (best effort).
     AdminRoleCumulationUsed => "admin.role_cumulation_used",
@@ -363,6 +395,19 @@ event_kinds! {
     /// closing head, heads deleted, SHA-256 of the export, retention.
     /// Granting, in the transaction of the deletion.
     AuditEpochRetired => "audit.epoch_retired",
+    /// The keys both nodes of a pair share were sealed for the other node
+    /// (`ostena core pair keys export`, ADR-0041): its name (`name`), the
+    /// SHA-256 of its request (`fingerprint`) and of the envelope
+    /// (`sha256`). Granting: the envelope is not written without it.
+    CorePairKeysExported => "core.pair_keys_exported",
+    /// The primary goes on without its standby (`ostena core pair solo`,
+    /// ADR-0041): the other node (`name`) and what the relay said of it
+    /// (`reason`). What is acknowledged from here on is on one disk only.
+    /// Written right after the change, which alone lets it be written.
+    CorePairSolo => "core.pair_solo",
+    /// The synchronous standby (`name`) is required again: this record is
+    /// acknowledged by both nodes.
+    CorePairRestored => "core.pair_restored",
     /// The vault started, sealed (ADR-0038, section 9). Every `vault.…`
     /// event is written to the chain of the vault, never to the core's; the
     /// actor `core` of its records is the vault itself (`vault`). Granting.
@@ -660,6 +705,16 @@ pub mod field {
     pub const RDP_MODE: &str = "rdp_mode";
     /// The DNS name of an RDP target (ADR-0019).
     pub const RDP_TARGET_NAME: &str = "rdp_target_name";
+    /// The DNS name of a host of an RDS farm (ADR-0042).
+    pub const FARM_MEMBER: &str = "farm_member";
+    /// The load balancing information a farm is asked with (ADR-0042).
+    pub const LOAD_BALANCE_INFO: &str = "load_balance_info";
+    /// The host of the farm an RDP session was redirected to and lived on,
+    /// as the agent reports it (ADR-0042); absent without redirection.
+    pub const REDIRECTED_TO: &str = "redirected_to";
+    /// Whether [`REDIRECTED_TO`] was a declared member of the farm when the
+    /// session ended.
+    pub const REDIRECTED_TO_DECLARED: &str = "redirected_to_declared";
     /// The door of a native access (ADR-0028, ADR-0029): `rdp-direct`,
     /// `vnc-native`.
     pub const DOOR: &str = "door";
@@ -793,8 +848,28 @@ pub mod field {
     /// Sheets found altered by a check.
     pub const ALTERED: &str = "altered";
 
+    /// Name of a SCIM client (`scim.*`, ADR-0040).
+    pub const SCIM_CLIENT: &str = "scim_client";
+    /// Name of a group at its identity provider.
+    pub const SCIM_GROUP: &str = "scim_group";
+    /// People who lost their account or a group in 24 hours.
+    pub const DEPARTURES: &str = "departures";
+    /// How many of them are admitted, or added to that number.
+    pub const DEPARTURES_LIMIT: &str = "departures_limit";
+    /// Networks a SCIM client may call from, comma separated.
+    pub const ADDRESSES: &str = "addresses";
+    /// Whether the people of a revoked SCIM client go back to what their
+    /// provider asserts at their logins.
+    pub const RELEASED: &str = "released";
+
     /// Every name above.
     pub const ALL: &[&str] = &[
+        SCIM_CLIENT,
+        SCIM_GROUP,
+        DEPARTURES,
+        DEPARTURES_LIMIT,
+        ADDRESSES,
+        RELEASED,
         HEAD_HASH,
         STAMPED_AT,
         POLICY,
@@ -903,6 +978,10 @@ pub mod field {
         RDP_PORT,
         RDP_MODE,
         RDP_TARGET_NAME,
+        FARM_MEMBER,
+        LOAD_BALANCE_INFO,
+        REDIRECTED_TO,
+        REDIRECTED_TO_DECLARED,
         DOOR,
         TTL_SECS,
         RDP_FILE_MODE,
@@ -1129,7 +1208,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 138);
+        assert_eq!(names.len(), 153);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
