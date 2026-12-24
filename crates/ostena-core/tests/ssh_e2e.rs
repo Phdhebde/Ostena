@@ -28,7 +28,7 @@ use ostena_core::functions::Functions;
 use ostena_core::server::{Keys, RunningCore, StartInfo};
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::store::PgStore;
-use ostena_core::transcripts::{RecordingKeys, Transcripts};
+use ostena_core::transcripts::{RecordingKey, RecordingKeys, Transcripts};
 use ostena_core::{inventory, login};
 use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::p256::SigningKey;
@@ -155,9 +155,11 @@ fn keys(pki: TestPki, transcripts: &Path) -> Keys {
 
 /// The master key of the recordings of [`encrypted_keys`].
 fn recording_master() -> ostena_crypto::recording::MasterKey {
-    let bytes: Vec<u8> = (1..=32).collect();
-    ostena_crypto::recording::MasterKey::new(&ostena_common::secret::SecretBytes::from(bytes))
-        .unwrap()
+    ostena_crypto::recording::MasterKey::new(&recording_secret()).unwrap()
+}
+
+fn recording_secret() -> ostena_common::secret::SecretBytes {
+    ostena_common::secret::SecretBytes::from((1..=32).collect::<Vec<u8>>())
 }
 
 /// [`keys`], with the recordings encrypted under [`recording_master`]
@@ -171,7 +173,10 @@ fn encrypted_keys(pki: TestPki, transcripts: &Path) -> Keys {
             worm_setting(transcripts),
         )
         .unwrap()
-        .with_recording_keys(RecordingKeys::new(recording_master(), Vec::new())),
+        .with_recording_keys(RecordingKeys::new(
+            RecordingKey::new(&recording_secret()).unwrap(),
+            Vec::new(),
+        )),
     ));
     keys
 }
@@ -1594,10 +1599,14 @@ fn an_encrypted_recording_is_sealed_over_its_ciphertext() {
         let format = ostena_core::transcripts::Format::Mkv;
         let size = on_disk.len() as u64;
         let seal = (ostena_crypto::sha256::digest(&on_disk), size);
-        assert!(transcripts.matches_seal(session_id, format, seal).unwrap());
+        assert!(
+            transcripts
+                .matches_seal((session_id, 1), format, seal)
+                .unwrap()
+        );
         let served = transcripts
             .read_window(
-                session_id,
+                (session_id, 1),
                 format,
                 (size, true),
                 Some((&wrapped, &kid)),

@@ -66,7 +66,6 @@ impl PgAuthenticator {
         tracing::info!(
             event = "audit.access_at_unanswered",
             user = %subject,
-            client_addr = %peer,
             "consultation des accès passés sans réponse : {refusal}"
         );
         Ok(Err(refusal))
@@ -119,7 +118,6 @@ impl PgAuthenticator {
             user = %subject,
             at = question.at,
             results = answer.content.total,
-            client_addr = %peer,
             "accès passés consultés pour le rôle audit"
         );
         Ok(answer.document)

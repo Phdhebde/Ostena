@@ -28,8 +28,11 @@
 //!
 //! The chain stays the proof: a SIEM holds a copy, never the reference.
 //!
-//! With `core.audit.siem_pseudonym_key` (plan M3, R8), the collectors
-//! receive names, addresses, accounts and reasons as keyed pseudonyms
+//! By default the collectors receive no name (ADR-0036): the references of
+//! the chain, resolved on the bastion only, and a mask for what an older
+//! record holds in clear. `core.audit.siem_names` adds the names. With
+//! `core.audit.siem_pseudonym_key` (plan M3, R8), they receive the names,
+//! addresses, accounts and reasons as keyed pseudonyms besides
 //! ([`Pseudonyms`]): `ps-` and 32 hexadecimal digits of
 //! `HMAC-SHA-256(key, "ostena/siem-pseudonym/v1\0" ‖ text)`. The same text
 //! gives the same pseudonym, so that events still correlate; only the
@@ -40,9 +43,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ostena_audit::siem::{
-    ALERTS, Format, frame, head_message_as, message_as, pseudonym, pseudonymized,
-};
+use ostena_audit::siem::{ALERTS, Format, Names, frame, head_message_as, message_named, pseudonym};
 use ostena_audit::{ActorKind, Event, EventKind, Head, Outcome, Record, Value, field};
 use ostena_common::config::{KeySource, Output, SyslogFormat, SyslogTls, Transport};
 use ostena_crypto::hmac::HmacKey;
@@ -57,6 +58,7 @@ use tokio::task::JoinHandle;
 use tokio_rustls::TlsConnector;
 
 use crate::audit::Recorder;
+use crate::audit_names::Texts;
 use crate::error::CoreError;
 
 /// Code of a collector that cannot be reached or refuses the TLS
@@ -154,15 +156,46 @@ pub struct Forwarder {
     tls: Arc<ClientConfig>,
     hostname: String,
     position_interval: Duration,
-    pseudonyms: Option<Arc<Pseudonyms>>,
+    naming: Naming,
     format: Format,
+}
+
+/// What the collectors read of the people (ADR-0036).
+#[derive(Clone, Default)]
+enum Naming {
+    /// References only: the names stay on the bastion.
+    #[default]
+    References,
+    /// Keyed pseudonyms (`core.audit.siem_pseudonym_key`).
+    Pseudonyms(Arc<Pseudonyms>),
+    /// The names (`core.audit.siem_names`).
+    Clear,
+}
+
+impl Naming {
+    /// The names of `records` that the collector is to read: none, and no
+    /// query, for references.
+    async fn texts(&self, pool: &PgPool, records: &[Record]) -> Result<Texts, CoreError> {
+        if matches!(self, Self::References) {
+            return Ok(Texts::default());
+        }
+        let mut conn = pool.acquire().await?;
+        Texts::of(&mut conn, records).await
+    }
 }
 
 impl std::fmt::Debug for Forwarder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Forwarder")
             .field("destination", &self.destination)
-            .field("pseudonymized", &self.pseudonyms.is_some())
+            .field(
+                "names",
+                &match self.naming {
+                    Naming::References => "references",
+                    Naming::Pseudonyms(_) => "pseudonyms",
+                    Naming::Clear => "clear",
+                },
+            )
             .finish_non_exhaustive()
     }
 }
@@ -277,15 +310,23 @@ impl Forwarder {
             tls,
             hostname,
             position_interval: POSITION_INTERVAL,
-            pseudonyms: None,
+            naming: Naming::References,
             format: Format::Ocsf,
         }
     }
 
-    /// The same, sending pseudonyms instead of personal texts.
+    /// The same, sending keyed pseudonyms of the names besides their
+    /// references.
     #[must_use]
     pub fn with_pseudonyms(mut self, pseudonyms: Arc<Pseudonyms>) -> Self {
-        self.pseudonyms = Some(pseudonyms);
+        self.naming = Naming::Pseudonyms(pseudonyms);
+        self
+    }
+
+    /// The same, sending the names in clear besides their references.
+    #[must_use]
+    pub fn with_names(mut self) -> Self {
+        self.naming = Naming::Clear;
         self
     }
 
@@ -296,18 +337,26 @@ impl Forwarder {
         self
     }
 
-    /// The framed RFC 5424 message of `record`, pseudonymized if the
-    /// collector is.
-    pub fn framed(&self, record: &Record, version: &str) -> Vec<u8> {
-        match &self.pseudonyms {
-            Some(p) => frame(&message_as(
-                self.format,
-                &pseudonymized(record, &|t: &str| p.of(t)),
-                &self.hostname,
-                version,
-            )),
-            None => frame(&message_as(self.format, record, &self.hostname, version)),
-        }
+    /// The framed RFC 5424 message of `record`, with the names among
+    /// `texts` that the collector is to read.
+    pub fn framed(&self, record: &Record, texts: &Texts, version: &str) -> Vec<u8> {
+        let of;
+        let names = match &self.naming {
+            Naming::References => Names::References,
+            Naming::Pseudonyms(p) => {
+                of = |t: &str| p.of(t);
+                Names::Pseudonyms(&of)
+            }
+            Naming::Clear => Names::Clear,
+        };
+        frame(&message_named(
+            self.format,
+            record,
+            &self.hostname,
+            version,
+            names,
+            &|reference| texts.text(reference),
+        ))
     }
 
     /// The framed RFC 5424 message of a signed head (never pseudonymized:
@@ -500,6 +549,20 @@ impl Forwarder {
             } else {
                 Vec::new()
             };
+            let texts = async {
+                Ok::<_, CoreError>((
+                    self.naming.texts(pool, &batch).await?,
+                    self.naming.texts(pool, &ahead).await?,
+                ))
+            };
+            let (batch_texts, ahead_texts) = match texts.await {
+                Ok(texts) => texts,
+                Err(e) => {
+                    tracing::warn!(event = "audit.forward_failed", destination = %self.destination, "lecture des noms impossible : {e}");
+                    tokio::time::sleep(POLL).await;
+                    continue;
+                }
+            };
             if batch.is_empty() && heads.is_empty() && ahead.is_empty() {
                 if alert > through.max(awaited) {
                     awaited = alert;
@@ -509,10 +572,10 @@ impl Forwarder {
             } else {
                 let mut bytes = Vec::with_capacity(batch.len() * 1024 + heads.len() * 1024);
                 for record in &ahead {
-                    bytes.extend(self.framed(record, version));
+                    bytes.extend(self.framed(record, &ahead_texts, version));
                 }
                 for record in &batch {
-                    bytes.extend(self.framed(record, version));
+                    bytes.extend(self.framed(record, &batch_texts, version));
                     unrecorded |= record.event != EventKind::AuditForwarded.name();
                 }
                 for head in &heads {
@@ -709,8 +772,9 @@ mod tests {
 
         let record = ostena_audit::ChainTip::empty(ostena_audit::ChainId::from_bytes([1; 16]));
         let mut tip = record;
+        // A record of before ADR-0036, which holds the names.
         let record = tip
-            .append(
+            .append_clear(
                 Event::new(
                     EventKind::UserCreated,
                     Outcome::Success,
@@ -734,10 +798,15 @@ mod tests {
             config,
             "bastion".into(),
         );
-        let clear = String::from_utf8(plain.framed(&record, "0.0.0")).unwrap();
+        let none = Texts::default();
+        let masked = String::from_utf8(plain.framed(&record, &none, "0.0.0")).unwrap();
+        assert!(!masked.contains("Dupont") && !masked.contains("jdupont"));
+        assert!(!masked.contains("\"root\"") && masked.contains("masqu\\u00e9"));
+        let named = plain.clone().with_names();
+        let clear = String::from_utf8(named.framed(&record, &none, "0.0.0")).unwrap();
         assert!(clear.contains("Jean Dupont") && clear.contains("\"root\""));
         let hidden = plain.with_pseudonyms(pseudonyms.clone());
-        let sent = String::from_utf8(hidden.framed(&record, "0.0.0")).unwrap();
+        let sent = String::from_utf8(hidden.framed(&record, &none, "0.0.0")).unwrap();
         assert!(
             !sent.contains("Dupont") && !sent.contains("jdupont"),
             "{sent}"
@@ -745,7 +814,9 @@ mod tests {
         assert!(!sent.contains("\"root\""));
         assert!(sent.contains(&pseudonyms.of("corp/jdupont")));
         assert!(sent.contains("02020202-0202-0202-0202-020202020202"));
-        let cef = hidden.with_format(Format::Cef).framed(&record, "0.0.0");
+        let cef = hidden
+            .with_format(Format::Cef)
+            .framed(&record, &none, "0.0.0");
         let cef = String::from_utf8(cef).unwrap();
         assert!(cef.contains(" - audit - CEF:0|Ostena|Ostena|0.0.0|user.created|"));
         assert!(!cef.contains("Dupont") && !cef.contains("jdupont") && !cef.contains("=root"));

@@ -57,7 +57,6 @@ impl PgAuthenticator {
                     tracing::info!(
                         event = "audit.user_export_unknown",
                         user = %subject,
-                        client_addr = %peer,
                         "export d'une personne : aucun compte de ce nom"
                     );
                     return Ok(Err(ApiError::new(
@@ -70,7 +69,6 @@ impl PgAuthenticator {
                         event = "audit.user_export_too_large",
                         user = %subject,
                         max = MAX_USER_EXPORT,
-                        client_addr = %peer,
                         "export d'une personne trop grand"
                     );
                     return Ok(Err(ApiError::new(
@@ -117,7 +115,6 @@ impl PgAuthenticator {
             person = %export.user,
             size = export.document.len(),
             events = export.events,
-            client_addr = %peer,
             "données d'une personne exportées pour le rôle audit"
         );
         Ok(Ok(export.document))

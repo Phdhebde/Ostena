@@ -15,7 +15,9 @@
 //!   row keeps its UUID and nothing else; its roles, memberships, rights,
 //!   rules and requests are deleted, except those a grant still kept was
 //!   issued under, revoked and without reason. The row goes once nothing
-//!   refers to it ([`remove_emptied`]).
+//!   refers to it ([`remove_emptied`]). What opened their names in the
+//!   audit chain is destroyed ([`crate::audit_names`], ADR-0036): the
+//!   records stay, and name nobody any more.
 //!
 //! An account is not erased while it is active, while a litigation hold
 //! needs it, nor while its source may still present it as active: the next
@@ -194,7 +196,9 @@ pub(crate) async fn erase(tx: &mut Tx<'_>, ids: &[String], now: u64) -> Result<(
     )
     .execute(&mut **tx)
     .await?;
-    strip(tx, ids).await
+    strip(tx, ids).await?;
+    // What names them in the audit chain (ADR-0036).
+    crate::audit_names::forget(tx, ids).await
 }
 
 /// Deletes what depends on the erased accounts `ids`. A right, a rule or a
@@ -361,6 +365,7 @@ pub(crate) async fn remove_emptied(tx: &mut Tx<'_>) -> Result<usize, CoreError> 
         return Ok(0);
     }
     strip(tx, &free).await?;
+    crate::audit_names::forget(tx, &free).await?;
     sqlx::query!(
         "DELETE FROM app_user WHERE id = ANY($1::text[]::uuid[])",
         &free,

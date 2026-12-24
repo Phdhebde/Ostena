@@ -199,7 +199,7 @@ pub async fn provision(
             .await
             .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
         recorder.critical(&[appended]);
-        tracing::info!(event = "identity.user_provisioned", user = %id, name, "utilisateur créé depuis sa source fédérée");
+        tracing::info!(event = "identity.user_provisioned", user = %id, "utilisateur créé depuis sa source fédérée");
         set_groups(pool, recorder, source, id, &asserted.groups).await?;
         return Ok(Ok(id));
     };

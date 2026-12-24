@@ -601,8 +601,9 @@ pub async fn check_role_grant(
     })
 }
 
-/// The accounts that hold incompatible administration roles, with the
-/// first conflicting pair: checked at every start.
+/// The accounts that hold incompatible administration roles, by their UUID
+/// (the system journal names nobody, ADR-0036), with the first conflicting
+/// pair: checked at every start.
 ///
 /// # Errors
 ///
@@ -611,16 +612,16 @@ pub async fn role_cumulations(
     pool: &PgPool,
 ) -> Result<Vec<(String, roles::Cumulation)>, CoreError> {
     let rows: Vec<(String, Vec<String>)> = sqlx::query_as(
-        "SELECT u.name, array_agg(r.role ORDER BY r.role) FROM user_role r
-         JOIN app_user u ON u.id = r.user_id GROUP BY u.name ORDER BY u.name",
+        "SELECT user_id::text, array_agg(role ORDER BY role) FROM user_role
+         GROUP BY user_id ORDER BY user_id",
     )
     .fetch_all(pool)
     .await?;
     Ok(rows
         .into_iter()
-        .filter_map(|(name, names)| {
+        .filter_map(|(user, names)| {
             let held: Vec<AdminRole> = names.iter().filter_map(|n| AdminRole::parse(n)).collect();
-            roles::cumulation(&held).map(|c| (name, c))
+            roles::cumulation(&held).map(|c| (user, c))
         })
         .collect())
 }
@@ -639,10 +640,10 @@ pub async fn enforce_role_separation(
     mode: ostena_common::config::Mode,
 ) -> Result<(), CoreError> {
     let found = role_cumulations(pool).await?;
-    for (name, cumulation) in &found {
+    for (user, cumulation) in &found {
         tracing::warn!(
             event = "admin.role_cumulation",
-            user = %truncate(name),
+            user = %user,
             held = cumulation.held.name(),
             other = cumulation.asked.name(),
             allowed = separation == Separation::CumulationAllowed,
@@ -650,16 +651,15 @@ pub async fn enforce_role_separation(
         );
     }
     match found.first() {
-        Some((name, cumulation))
+        Some((user, cumulation))
             if separation == Separation::Strict
                 && mode == ostena_common::config::Mode::Production =>
         {
             Err(CoreError::Policy {
                 code: cumulation.code().as_str(),
                 message: format!(
-                    "{cumulation} (utilisateur {}, {} compte(s) en tout) ; retirez un rôle ou \
-                     voir core.admin.allow_role_cumulation (ADR-0022)",
-                    truncate(name),
+                    "{cumulation} (utilisateur {user}, {} compte(s) en tout) ; retirez un rôle \
+                     ou voir core.admin.allow_role_cumulation (ADR-0022)",
                     found.len()
                 ),
             })

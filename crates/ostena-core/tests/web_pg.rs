@@ -46,7 +46,7 @@ use ostena_core::inventory;
 use ostena_core::policy::Policies;
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::store::PgStore;
-use ostena_core::transcripts::{Format, Transcripts};
+use ostena_core::transcripts::{Format, RecordingKey, RecordingKeys, Transcripts};
 use ostena_core::web::pg::{Agents, PgWebBackend, WebAccess};
 use ostena_core::web::{WebListener, WebSettings};
 use ostena_crypto::hmac::HmacKey;
@@ -218,7 +218,12 @@ async fn fixture(test: &str) -> Option<Fixture> {
             HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
             WormSetting::Disabled,
         )
-        .unwrap(),
+        .unwrap()
+        // For the files that a test encrypts.
+        .with_recording_keys(RecordingKeys::new(
+            RecordingKey::new(&recording_secret()).unwrap(),
+            Vec::new(),
+        )),
     );
     let backend = Arc::new(
         PgWebBackend::new(Arc::new(auth))
@@ -1422,6 +1427,133 @@ fn recordings_are_served_by_windows() {
     });
 }
 
+fn recording_secret() -> SecretBytes {
+    SecretBytes::from((1..=32).collect::<Vec<u8>>())
+}
+
+/// The name of the file of a segment.
+fn segment_file(dir: &std::path::Path, session: Uuid, segment: usize) -> PathBuf {
+    dir.join(match segment {
+        1 => format!("{session}.cast"),
+        n => format!("{session}.{n}.cast"),
+    })
+}
+
+/// ADR-0041, section 8: a recording that other cores went on with is
+/// replayed whole, its files one after the other, by windows or at once;
+/// each of them is checked against its seal.
+#[test]
+fn a_recording_in_several_files_is_replayed_whole() {
+    use ostena_crypto::recording::{Content, EncryptWriter, MasterKey};
+    use std::io::Write as _;
+    block_on(async {
+        let Some(f) = fixture("web_pg_recording_segments").await else {
+            return;
+        };
+        let (alice, info) = f.login("alice", "127.0.0.1").await;
+        let master = MasterKey::new(&recording_secret()).unwrap();
+        // The bytes of each file; `None`: nothing of it was kept.
+        let long = [Some(5 << 20), Some(0), None, Some(100), Some(3 << 20)];
+        let short = [Some(1000), None, Some(70_000)];
+        for sizes in [&long[..], &short[..]] {
+            let session = web_session_of_alice(&f, &alice, &info).await;
+            let dir = f.transcripts.path(session, Format::Asciicast);
+            let dir = dir.parent().unwrap();
+            let id = session.to_bytes();
+            let mut clear = Vec::new();
+            for (segment, size) in (1..).zip(sizes) {
+                let last = segment == sizes.len();
+                let (key, wrapped) = master.new_data_key(id, Content::Asciicast).unwrap();
+                let mut file = Vec::new();
+                let mut writer =
+                    EncryptWriter::new(&mut file, key, id, Content::Asciicast).unwrap();
+                for i in 0..size.unwrap_or(0) {
+                    clear.push(u8::try_from((i * 7 + segment) % 251).unwrap());
+                }
+                writer
+                    .write_all(&clear[clear.len() - size.unwrap_or(0)..])
+                    .unwrap();
+                writer.flush().unwrap();
+                if last {
+                    writer.finish().unwrap();
+                }
+                let digest = size.map(|_| ostena_crypto::sha256::digest(&file).to_vec());
+                let length = size.map(|_| i64::try_from(file.len()).unwrap());
+                if size.is_some() {
+                    std::fs::write(segment_file(dir, session, segment), &file).unwrap();
+                }
+                if segment == 1 {
+                    sqlx::query(
+                        "INSERT INTO session_transcript (session_id, agent_id, started_at, format)
+                         VALUES ($1::text::uuid, $2::text::uuid, 1, 'asciicast')",
+                    )
+                    .bind(session.to_string())
+                    .bind(AGENT.to_string())
+                    .execute(&f.pool)
+                    .await
+                    .unwrap();
+                }
+                sqlx::query(if last {
+                    "UPDATE session_transcript SET segment = $2, sha256 = $3, size = $4,
+                            wrapped_key = $5, key_kid = $6, state = 'sealed', sealed_at = 2,
+                            events = 1, output_bytes = 0, end_reason = 'closed'
+                     WHERE session_id = $1::text::uuid"
+                } else {
+                    "INSERT INTO transcript_segment (session_id, segment, sha256, size,
+                                                     wrapped_key, key_kid, sealed_at)
+                     VALUES ($1::text::uuid, $2, $3, $4, $5, $6, 1)"
+                })
+                .bind(session.to_string())
+                .bind(i32::try_from(segment).unwrap())
+                .bind(digest)
+                .bind(length)
+                .bind(wrapped)
+                .bind(master.kid())
+                .execute(&f.pool)
+                .await
+                .unwrap();
+            }
+            let path = format!("/api/v1/access-sessions/{session}/recording");
+            let get = |query: String| {
+                let request = bare("GET", &format!("{path}{query}"), Some(&alice));
+                let f = &f;
+                async move { f.connect("127.0.0.1").await.send(request).await }
+            };
+            let mut read = Vec::new();
+            let mut from = "0.0".to_owned();
+            loop {
+                let reply = get(format!("?from={from}")).await;
+                assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+                assert_ne!(reply.body.len(), 0);
+                read.extend_from_slice(&reply.body);
+                match reply.headers.get("ostena-recording-next") {
+                    Some(next) => from = next.to_str().unwrap().to_owned(),
+                    None => break,
+                }
+            }
+            assert!(read == clear, "{} of {} bytes", read.len(), clear.len());
+            // At once, if it fits in one window.
+            let reply = get(String::new()).await;
+            if sizes.len() == long.len() {
+                assert_eq!(reply.code(), "WEB-E012");
+            } else {
+                assert_eq!(reply.status, StatusCode::OK);
+                assert_eq!(reply.body, clear[..]);
+            }
+            // A closed file altered since: nothing is served.
+            let first = segment_file(dir, session, 1);
+            let mut bytes = std::fs::read(&first).unwrap();
+            bytes[500] ^= 1;
+            std::fs::write(&first, bytes).unwrap();
+            let (alice, _) = f.login("alice", "127.0.0.1").await;
+            let request = bare("GET", &format!("{path}?from=0.0"), Some(&alice));
+            let reply = f.connect("127.0.0.1").await.send(request).await;
+            assert_eq!(reply.code(), "WEB-E012");
+        }
+        f.end().await;
+    });
+}
+
 /// `REG-RDP-07`, the player side: the sealed recording of a session is
 /// served to its user and to the audit role only, checked against its
 /// seal, and each consultation is in the audit chain (ADR-0023, § 7).
@@ -1527,10 +1659,10 @@ fn recordings_are_served_to_their_user_and_the_audit_role() {
         .fetch_all(&f.pool)
         .await
         .unwrap();
-        let roles: Vec<_> = bodies
+        let roles: Vec<_> = ostena_core::testing::read_records(&f.pool, &bodies)
+            .await
             .iter()
-            .map(|b| {
-                let record = Record::decode(b).unwrap();
+            .map(|record| {
                 assert_eq!(
                     record.field("access_session"),
                     Some(&Value::Uuid(session.to_bytes()))

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT seq, body, hash FROM audit_record ORDER BY seq DESC LIMIT 1",
+  "query": "SELECT seq, body, hash, to_regclass('public.audit_name') IS NOT NULL AS \"names!\"\n           FROM audit_record ORDER BY seq DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,12 @@
             "name": "hash"
           }
         }
+      },
+      {
+        "ordinal": 3,
+        "name": "names!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -43,8 +49,9 @@
     "nullable": [
       false,
       false,
-      false
+      false,
+      null
     ]
   },
-  "hash": "e57a9d46562c4129e9be2e448a7e380cbf9300c997ceaf7e826d0043971d9db6"
+  "hash": "4446db2ef45d427a52324e7075c29ecac43c0b417c8dee29b0efd4dfcc27ec90"
 }

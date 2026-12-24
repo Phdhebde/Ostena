@@ -613,6 +613,7 @@ async fn delete(
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    let names = crate::audit_names::retire(&mut tx, closed.last_seq).await?;
     let actor = audit::admin_actor(&mut tx).await?;
     crate::store::notify_audit(&mut tx).await?;
     let appended = audit::append(
@@ -640,6 +641,7 @@ async fn delete(
         last_seq = closed.last_seq,
         records,
         heads,
+        names,
         "époque de la chaîne d'audit retirée de la base"
     );
     Ok(Retired {

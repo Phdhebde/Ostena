@@ -473,7 +473,6 @@ impl Emergencies {
             event = "emergency.opened",
             emergency_access = %id,
             user = %user,
-            account = %offer.account,
             protocol,
             valid_until = offer.valid_until,
             "accès d'urgence ouvert sans approbateur"

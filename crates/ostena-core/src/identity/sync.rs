@@ -436,7 +436,6 @@ impl Identity {
                     event = "identity.name_conflict",
                     source = %source.name,
                     user = %id,
-                    name = %name,
                     "nom déjà pris par un autre utilisateur de la source : renommage différé"
                 );
                 return Ok(Change::Conflict);
@@ -530,7 +529,7 @@ impl Identity {
                 tracing::warn!(
                     event = "identity.name_conflict",
                     source = %source.name,
-                    name = %name,
+                    external_id = %user.external_id,
                     "nom déjà pris par un autre utilisateur de la source : utilisateur non créé"
                 );
                 return Ok(Change::Conflict);
@@ -555,7 +554,7 @@ impl Identity {
             .await
             .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
         self.recorder.critical(&[appended]);
-        tracing::info!(event = "identity.user_provisioned", user = %id, name, "utilisateur créé depuis sa source d'identités");
+        tracing::info!(event = "identity.user_provisioned", user = %id, "utilisateur créé depuis sa source d'identités");
         Ok(Change::Created(id))
     }
 

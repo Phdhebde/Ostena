@@ -762,8 +762,7 @@ impl Checkouts {
         let event = tag_ticket(self.tagger.as_deref(), event, id, ticket);
         self.recorder
             .emit(tag_reason(self.tagger.as_deref(), event, id, &r.reason));
-        tracing::info!(event = "checkout.created", checkout = %id, user = %person,
-                       account = %account);
+        tracing::info!(event = "checkout.created", checkout = %id, user = %person);
         Ok(id)
     }
 
@@ -1049,7 +1048,7 @@ impl Checkouts {
         let appended = seal(tx, event).await?;
         self.recorder.critical(&[appended]);
         tracing::warn!(event = "checkout.shown", checkout = %id, user = %person,
-                       account = %account, rotates_at = shown.rotates_at,
+                       rotates_at = shown.rotates_at,
                        "mot de passe du coffre affiché à une personne");
         Ok(shown)
     }

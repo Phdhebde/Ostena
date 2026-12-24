@@ -82,6 +82,8 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("right_activity.user_id", &["INSERT"]),
     ("right_activity_start", &["SELECT"]),
     ("right_suspension", &["DELETE", "INSERT", "SELECT"]),
+    ("audit_name", &["DELETE", "INSERT", "SELECT"]),
+    ("audit_name.last_seq", &["UPDATE"]),
     ("audit_record", &["INSERT", "SELECT"]),
     // The active node (ADR-0041); « solo » is declared by the superuser.
     ("core_activation", &["INSERT", "SELECT", "UPDATE"]),
@@ -159,6 +161,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
         "session_transcript",
         &["DELETE", "INSERT", "SELECT", "UPDATE"],
     ),
+    ("transcript_segment", &["INSERT", "SELECT", "UPDATE"]),
     ("target_account", &["INSERT", "SELECT"]),
     ("target_account.disabled_at", &["UPDATE"]),
     ("target_account.secret_source", &["UPDATE"]),

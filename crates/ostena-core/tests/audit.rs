@@ -790,7 +790,7 @@ fn partial_export_verifies_from_its_anchor() {
             (report.exit_code(), report.records, report.heads),
             (0, 8, 2)
         );
-        audit::record_export(&pool, &summary).await.unwrap();
+        audit::record_export(&pool, &summary, None).await.unwrap();
         assert_eq!(last_event(&pool).await.event, "audit.exported");
         drop(store);
         db.drop_database().await;

@@ -57,6 +57,7 @@ use ostena_core::policy::Policies;
 use ostena_core::retention::Retention;
 use ostena_core::review;
 use ostena_core::ssh_ca::SshAuthorities;
+use ostena_core::testing::read_records;
 use ostena_core::{erasure, user_export};
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::totp::{TotpAlgorithm, step_at};
@@ -474,7 +475,7 @@ fn the_audit_role_asks_who_had_access() {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        let record = Record::decode(&body).unwrap();
+        let record = read_records(&pool, &[body]).await.remove(0);
         let of = |name: &str| value(&record, name).cloned();
         assert_eq!(of(field::SHA256), Some(Value::Bytes(digest.to_vec())));
         assert_eq!(of(field::AT), Some(Value::U64(past.at)));
@@ -1417,10 +1418,13 @@ impl Chain {
         };
         match r.event.as_str() {
             "user.created" | "identity.user_provisioned" => {
-                self.users.insert(
-                    user.unwrap(),
-                    (text(r, field::NAME).unwrap().to_owned(), false),
-                );
+                // The chain no longer tells the name of an erased person
+                // (ADR-0036): checked in `play`.
+                let name = match value(r, field::NAME) {
+                    Some(Value::Bytes(_)) => String::new(),
+                    _ => text(r, field::NAME).unwrap().to_owned(),
+                };
+                self.users.insert(user.unwrap(), (name, false));
             }
             "user.disabled" => self.users.get_mut(&user.unwrap()).unwrap().1 = true,
             "identity.user_reenabled" => self.users.get_mut(&user.unwrap()).unwrap().1 = false,
@@ -1814,7 +1818,7 @@ async fn play(ops: &[(Op, u64)], covered: &mut Covered) -> Result<(), TestCaseEr
     let mut records = Vec::new();
     for frame in ExportReader::new(container.as_slice()).unwrap() {
         if let Frame::Record(body) = frame.unwrap() {
-            let record = Record::decode(&body).unwrap();
+            let record = read_records(&pool, &[body]).await.remove(0);
             let at = dated.iter().find(|(seq, _)| record.seq <= *seq).unwrap().1;
             records.push((at, record));
         }
@@ -1827,6 +1831,12 @@ async fn play(ops: &[(Op, u64)], covered: &mut Covered) -> Result<(), TestCaseEr
     let mut end = Chain::default();
     for (at, r) in &records {
         end.apply(r, *at);
+    }
+    for (at, r) in &records {
+        if let (Some(user), Some(name)) = (id(r, field::USER_ID), value(r, field::NAME)) {
+            let named = matches!(name, Value::Text(_));
+            prop_assert_eq!(named, !end.erased.contains(&user), "{} at {}", r.event, at);
+        }
     }
 
     let mut instants = BTreeSet::new();

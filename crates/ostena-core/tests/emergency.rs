@@ -883,7 +883,10 @@ fn what_is_kept_exported_and_erased() {
         );
         // Everything reviewed: the schema goes back.
         let owner = f.db.owner_pool().await;
-        assert_eq!(schema::revert(&owner, 40).await.unwrap(), [43, 42, 41]);
+        assert_eq!(
+            schema::revert(&owner, 40).await.unwrap(),
+            [45, 44, 43, 42, 41]
+        );
         owner.close().await;
         f.end().await;
     });

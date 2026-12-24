@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{TestDb, block_on};
+use ostena_audit::names::Directory;
 use ostena_audit::siem::check::{Received, check};
 use ostena_audit::siem::{Format, FrameDecoder, parse_message};
 use ostena_audit::{
@@ -556,6 +557,83 @@ fn prove_the_copy(name: &str, before: Format, after: Format) {
         let report = check(copy, export.as_slice(), Options::default(), None).unwrap();
         assert!(report.has("AUD-E024"), "{:?}", report.findings);
         drop(writer);
+        drop(store);
+        db.drop_database().await;
+    });
+}
+
+/// By default a collector receives no name; one that is given them can
+/// still prove its copy, and the names against their directory (ADR-0036).
+#[test]
+fn a_collector_reads_the_names_only_when_told_to() {
+    block_on(async {
+        let Some(db) = TestDb::create("a_collector_reads_the_names_only_when_told_to").await else {
+            return;
+        };
+        db.migrate().await;
+        let store = PgStore::new(db.pool().await, Arc::new(AgentCache::default()));
+        let pool = store.pool().clone();
+        audit::ensure_genesis(&pool).await.unwrap();
+        let _writer = tokio::spawn(audit::run_writer(pool.clone(), store.recorder()));
+        let key = Arc::new(SigningKey::generate().unwrap().0);
+        let mut keys = TrustedKeys::new();
+        keys.insert(key.verifying_key()).unwrap();
+        ostena_core::inventory::add_user(&pool, "alice", "Alice Durand")
+            .await
+            .unwrap();
+        let signer = HeadSigner::new(
+            pool.clone(),
+            key,
+            Cadence {
+                head_interval: Duration::from_secs(10),
+                heartbeat_secs: 60,
+                max_records: 1000,
+            },
+            Arc::new(ManualClock::new(unix_now_ms())),
+            store.recorder(),
+        );
+        let head = signer.sign_now().await.unwrap().unwrap();
+        let ca = TargetCa::new("siem ca").unwrap();
+        for named in [false, true] {
+            for format in [Format::Ocsf, Format::Cef] {
+                let (port, mut rx, server) = collector(&ca).await;
+                let mut sender = forwarder(port, &ca).with_format(format);
+                if named {
+                    sender = sender.with_names();
+                }
+                let task = sender.spawn(pool.clone(), store.recorder());
+                let messages = until_head(&mut rx, head.head_no()).await;
+                task.abort();
+                server.abort();
+                let all = messages.join("\n");
+                assert_eq!(all.contains("Alice Durand"), named, "{all}");
+                assert_eq!(all.contains("alice"), named, "{all}");
+
+                let (export, summary) = audit::export(&pool, Vec::new(), None).await.unwrap();
+                let mut names = Vec::new();
+                ostena_core::audit_names::write_directory(
+                    &pool,
+                    &mut names,
+                    summary.chain_id,
+                    1,
+                    summary.last_seq.unwrap(),
+                )
+                .await
+                .unwrap();
+                for with_names in [false, true] {
+                    let mut received = Received::new(keys.clone());
+                    if with_names {
+                        received = received.with_names(Directory::read(&names[..]).unwrap());
+                    }
+                    for message in &messages {
+                        received.push(message.as_bytes());
+                    }
+                    let report = check(received, &export[..], Options::default(), None).unwrap();
+                    assert_eq!(report.errors, 0, "{:?}", report.findings);
+                    assert_eq!(report.names_unproved > 0, named && !with_names);
+                }
+            }
+        }
         drop(store);
         db.drop_database().await;
     });

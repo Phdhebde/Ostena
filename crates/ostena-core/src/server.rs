@@ -784,6 +784,17 @@ impl Exports {
                             .map(|f| f.with_pseudonyms(pseudonyms.clone()))
                             .collect()
                     }
+                    None if config.audit.siem_names => {
+                        if !forwarders.is_empty() {
+                            tracing::warn!(
+                                event = "audit.siem_names",
+                                "les collecteurs SIEM reçoivent les noms en clair \
+                                 (core.audit.siem_names) : ils y restent après l'effacement d'un \
+                                 compte (ADR-0036)"
+                            );
+                        }
+                        forwarders.into_iter().map(Forwarder::with_names).collect()
+                    }
                     None => forwarders,
                 }
             },

@@ -254,6 +254,20 @@ pub fn name_mac() -> crate::name_mac::NameMac {
     crate::name_mac::NameMac::new(key)
 }
 
+/// The records of `bodies`, with the names of the people in place of their
+/// references (ADR-0036): what an auditor reads with the directory of names.
+pub async fn read_records(pool: &sqlx::PgPool, bodies: &[Vec<u8>]) -> Vec<ostena_audit::Record> {
+    let records: Vec<_> = bodies
+        .iter()
+        .map(|b| ostena_audit::Record::decode(b).unwrap())
+        .collect();
+    let mut conn = pool.acquire().await.unwrap();
+    let texts = crate::audit_names::Texts::of(&mut conn, &records)
+        .await
+        .unwrap();
+    records.iter().map(|r| texts.resolve(r)).collect()
+}
+
 /// Whether a record of the audit chain holds `needle` anywhere in its body.
 ///
 /// # Panics
