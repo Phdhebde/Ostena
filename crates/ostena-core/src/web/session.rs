@@ -274,6 +274,12 @@ pub enum InventoryChange {
 
 /// The store of the browser sessions, and the authentication behind them.
 pub trait WebBackend: Send + Sync + 'static {
+    /// Whether this core opens accesses now (`GET /api/v1/health`): not
+    /// while its writes wait for the other node of the pair (ADR-0041).
+    fn serving(&self) -> bool {
+        true
+    }
+
     /// Checks the two factors of `request` and opens a browser session of
     /// `session_secs` bound to `source`, whose cookie has the SHA-256
     /// `cookie_sha256`. Every refusal is `AUTH-E001`.

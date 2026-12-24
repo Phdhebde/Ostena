@@ -260,7 +260,13 @@ fn agent_via(
     private_file::create(&private_key, key_pem, Reader::CurrentProcess).unwrap();
     let group = Uuid::parse(GROUP).unwrap();
     let link = Arc::new(AgentLink::spawn(LinkParams {
-        core_address: core_address.to_owned(),
+        core_addresses: vec![core_address.to_owned()],
+        known_term: Arc::new(
+            ostena_tunnel::term::KnownTerm::open(dir.join("core.term"), |path, bytes| {
+                private_file::create(path, bytes, Reader::CurrentProcess)
+            })
+            .unwrap(),
+        ),
         certificate,
         private_key,
         root: tls::TrustAnchor::from_der(keys.root.certificate().clone()),

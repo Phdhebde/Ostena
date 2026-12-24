@@ -632,6 +632,17 @@ fn public_routes_health_reports_and_portal() {
         assert_eq!(reply.status, StatusCode::NO_CONTENT);
         assert_eq!(reply.body, b"");
         assert_secured(&reply, "health");
+        // Active, but its writes wait for the other node of the pair.
+        f.stub
+            .stalled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let reply = f.send(bare("GET", "/api/v1/health", None)).await;
+        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(reply.body, b"");
+        assert_secured(&reply, "health, stalled");
+        f.stub
+            .stalled
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         // CSP reports: no Origin needed, their own content types, 8 KiB.
         let report = |content_type: &str, body: String| {
             hyper::Request::builder()

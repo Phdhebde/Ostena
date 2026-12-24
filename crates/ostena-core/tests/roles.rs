@@ -130,6 +130,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ),
     ("target_account", &["INSERT", "SELECT"]),
     ("target_account.disabled_at", &["UPDATE"]),
+    ("target_account.secret_source", &["UPDATE"]),
     ("user_credential", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("user_group", &["INSERT", "SELECT"]),
     ("user_group_member", &["DELETE", "INSERT", "SELECT"]),

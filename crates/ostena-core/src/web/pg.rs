@@ -126,6 +126,8 @@ pub struct PgWebBackend {
     openings: views::Openings,
     /// The bound of the reads of recordings (PT-M3-03).
     reads: views::ReadSlots,
+    /// Whether the writes wait for the other node of the pair (ADR-0041).
+    stalled: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl PgWebBackend {
@@ -144,7 +146,16 @@ impl PgWebBackend {
             suspend_after_days: None,
             openings: views::Openings::default(),
             reads: views::ReadSlots::default(),
+            stalled: None,
         }
+    }
+
+    /// The same store, unavailable in the eyes of a load balancer while
+    /// `stalled` holds true.
+    #[must_use]
+    pub fn with_stalled(mut self, stalled: tokio::sync::watch::Receiver<bool>) -> Self {
+        self.stalled = Some(stalled);
+        self
     }
 
     /// The same store, with the access requests of `approvals`.
@@ -390,6 +401,12 @@ impl PgWebBackend {
 }
 
 impl WebBackend for PgWebBackend {
+    fn serving(&self) -> bool {
+        self.stalled
+            .as_ref()
+            .is_none_or(|stalled| !*stalled.borrow())
+    }
+
     async fn open(
         &self,
         request: SessionRequest,

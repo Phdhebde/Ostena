@@ -48,10 +48,14 @@
       "get": {
         "operationId": "health",
         "summary": "Le core répond.",
+        "description": "Pour un répartiteur de niveau 4 devant une paire de nœuds (ADR-0041) : le nœud passif refuse la connexion.",
         "security": [],
         "responses": {
           "204": {
-            "description": "Le core répond ; aucun corps."
+            "description": "Le core est actif ; aucun corps."
+          },
+          "503": {
+            "description": "Le core est actif mais n'ouvre rien : ses écritures attendent l'autre nœud de la paire ; aucun corps."
           }
         }
       }

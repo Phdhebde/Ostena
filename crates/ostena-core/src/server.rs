@@ -706,6 +706,10 @@ struct Shared {
     grant_requests: rate::Limiter,
     host_keys: rate::Limiter,
     stream_refusals: rate::Limiter,
+    /// Requests of the agents to the vault, and who carries them
+    /// (ADR-0038, section 6).
+    vault_requests: rate::Limiter,
+    vault: Option<Arc<vault_link::Relay>>,
     /// The public side of the web applications, with `core.web.apps_domain`
     /// (ADR-0030).
     apps: Option<access::AppsSite>,
@@ -713,6 +717,8 @@ struct Shared {
     banner: String,
     /// The term of this activation, sent to the agents (ADR-0041).
     term: u64,
+    /// Whether a write waits for the standby ([`crate::node::Lease`]).
+    stalled: tokio::sync::watch::Receiver<bool>,
 }
 
 /// The public side of the web applications of `config`: the domain and
@@ -1051,6 +1057,7 @@ async fn start_login(
         WebSettings::from_config(web).with_notice(notice),
         Arc::new(
             PgWebBackend::new(authenticator)
+                .with_stalled(shared.stalled.clone())
                 .with_approvals(approvals(config, shared, recorder)?)
                 .with_suspend_after_days(config.rights_review.suspend_after_days)
                 .with_access(web_access(shared))
@@ -1199,9 +1206,12 @@ impl RunningCore {
             grant_requests: rate::Limiter::new(rate::GRANT_REQUESTS),
             host_keys: rate::Limiter::new(rate::HOST_KEYS),
             stream_refusals: rate::Limiter::new(rate::STREAM_REFUSALS),
+            vault_requests: rate::Limiter::new(rate::VAULT_REQUESTS),
+            vault: vault_link::Relay::new(config).map(Arc::new),
             apps: apps_site(config),
             banner: info.notice.banner(),
             term: lease.term(),
+            stalled: lease.stalled(),
         });
         write_started(&shared.store, tunnel_addr).await?;
         let identity = identity_of(keys, &shared.store, &recorder);
@@ -1463,6 +1473,9 @@ async fn accept(listener: Arc<CoreListener>, shared: Arc<Shared>) {
             heartbeat_secs,
             // An older agent refuses a field it does not know.
             term: accepted.term.map(|_| shared.term),
+            messages: accepted
+                .messages
+                .map(|_| ostena_tunnel::control::MESSAGES_VERSION),
         };
         if accepted.tunnel.send(&ack).await.is_err() {
             continue;
@@ -1921,6 +1934,50 @@ async fn answer_ssh_grant(
     send(tunnel, agent, &reply).await;
 }
 
+/// Carries a request of the agent to the vault and its answer back, aside:
+/// a slow vault holds nothing else of the tunnel. The rate of the agent
+/// bounds how many wait at once.
+async fn carry_to_vault(
+    tunnel: &Arc<CoreTunnel>,
+    agent: Uuid,
+    request_id: u64,
+    request: String,
+    shared: &Shared,
+) {
+    let refused = if within_limit(&shared.vault_requests, agent, "vault_request") {
+        match &shared.vault {
+            Some(relay) => {
+                let (relay, tunnel) = (Arc::clone(relay), Arc::clone(tunnel));
+                tokio::spawn(async move {
+                    let (answer, refused) = relay.carry(&request).await;
+                    tracing::info!(
+                        event = "vault_link.carried",
+                        agent = %agent,
+                        code = refused.as_deref().unwrap_or("-"),
+                    );
+                    send(
+                        &tunnel,
+                        agent,
+                        &CoreMessage::VaultAnswer { request_id, answer },
+                    )
+                    .await;
+                });
+                return;
+            }
+            None => "ce core n'a pas de coffre ([core.vault])",
+        }
+    } else {
+        "trop de demandes de cet agent"
+    };
+    let answer = vault_link::Relay::refusal(refused);
+    send(
+        tunnel,
+        agent,
+        &CoreMessage::VaultAnswer { request_id, answer },
+    )
+    .await;
+}
+
 async fn answer_session(
     tunnel: &CoreTunnel,
     agent: Uuid,
@@ -2197,6 +2254,10 @@ async fn control(
             message @ AgentMessage::SshGrantRequest { .. } => {
                 answer_ssh_grant(&tunnel, agent, group, &message, &shared).await;
             }
+            AgentMessage::VaultRequest {
+                request_id,
+                request,
+            } => carry_to_vault(&tunnel, agent, request_id, request, &shared).await,
             AgentMessage::SessionRequest { request_id, grant } => {
                 answer_session(&tunnel, agent, group, request_id, &grant, &shared).await;
             }

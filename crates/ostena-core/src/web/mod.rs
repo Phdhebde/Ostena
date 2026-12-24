@@ -1168,7 +1168,12 @@ async fn run<B: WebBackend>(
     let idle = c.shared.settings.idle_secs;
     match route.handler {
         Handler::Portal => serve_portal(&c.shared.settings, &Method::GET, "/", c.headers),
-        Handler::Health => Ok(empty(StatusCode::NO_CONTENT)),
+        // For a load balancer (ADR-0041): active or not, and nothing else.
+        Handler::Health => Ok(empty(if c.shared.backend.serving() {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        })),
         Handler::CspReport => csp_report(&c, body),
         Handler::Login => login(&c, body).await,
         Handler::Negotiate => negotiate(&c, body).await,

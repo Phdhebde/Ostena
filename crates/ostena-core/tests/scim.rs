@@ -1141,7 +1141,13 @@ fn agent(
     private_file::create(&private_key, key_pem, Reader::CurrentProcess).unwrap();
     let group = Uuid::parse(LAB).unwrap();
     let link = Arc::new(AgentLink::spawn(LinkParams {
-        core_address: format!("127.0.0.1:{port}"),
+        core_addresses: vec![format!("127.0.0.1:{port}")],
+        known_term: Arc::new(
+            ostena_tunnel::term::KnownTerm::open(dir.join("core.term"), |path, bytes| {
+                private_file::create(path, bytes, Reader::CurrentProcess)
+            })
+            .unwrap(),
+        ),
         certificate,
         private_key,
         root: TrustAnchor::from_der(root.certificate().clone()),

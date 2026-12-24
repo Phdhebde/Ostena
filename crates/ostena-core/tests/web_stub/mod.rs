@@ -56,6 +56,8 @@ pub struct Stub {
     /// Revocations decided by the listener (idle time, source change).
     pub ended: Mutex<Vec<(Uuid, SessionEnd)>>,
     pub revoked: Mutex<Vec<(Uuid, String)>>,
+    /// The writes wait for the other node of a pair.
+    pub stalled: std::sync::atomic::AtomicBool,
 }
 
 pub fn user_of(name: &str) -> Option<(Uuid, Vec<Role>)> {
@@ -120,6 +122,10 @@ impl Stub {
 }
 
 impl WebBackend for Stub {
+    fn serving(&self) -> bool {
+        !self.stalled.load(Ordering::SeqCst)
+    }
+
     async fn open(
         &self,
         request: SessionRequest,
