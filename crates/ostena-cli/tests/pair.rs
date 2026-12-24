@@ -5,6 +5,9 @@
 //! The instances are the test's own, in a temporary directory, without a
 //! network listener; as root, they run as `postgres`. Skipped where
 //! PostgreSQL 16 is not installed, unless `OSTENA_REQUIRE_PAIR` is set.
+//!
+//! The active and passive cores, their failover and its barriers are in
+//! `pair/active.rs`, on the helpers of this file.
 
 #![cfg(target_os = "linux")]
 #![allow(
@@ -34,6 +37,9 @@ use ostena_crypto::pki::{pem_certificate, pem_private_key};
 use ostena_crypto::tls::fingerprint;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+
+#[path = "pair/active.rs"]
+mod active;
 
 const OSTENA: &str = env!("CARGO_BIN_EXE_ostena");
 const WAIT: Duration = Duration::from_secs(30);
@@ -164,6 +170,9 @@ struct Node {
     name: &'static str,
     dir: PathBuf,
     port: u16,
+    /// Its core, once active.
+    tunnel: u16,
+    enrollment: u16,
 }
 
 impl Node {
@@ -238,6 +247,8 @@ impl Site {
                 name,
                 dir: dir.join(name),
                 port: free_port(),
+                tunnel: free_port(),
+                enrollment: free_port(),
             };
             for sub in ["pg", "keys"] {
                 std::fs::create_dir_all(node.dir.join(sub)).unwrap();
@@ -266,17 +277,25 @@ impl Site {
             pem_certificate(self.pki.root_anchor().certificate()),
         )
         .unwrap();
+        // Certificates of the core, read by `ostena core run` alone.
+        for name in ["server", "issuing"] {
+            let path = node.dir.join(format!("{name}.pem"));
+            if !path.exists() {
+                std::fs::copy(node.dir.join("root.pem"), path).unwrap();
+            }
+        }
         let config = format!(
             r#"mode = "development"
 [core]
-tunnel_listen = "127.0.0.1:1"
+tunnel_listen = "127.0.0.1:{tunnel}"
+enrollment_listen = "127.0.0.1:{enrollment}"
 tls_root_ca = "{root}"
-tls_certificate = "{root}"
+tls_certificate = "{server}"
 tls_private_key = {{ credential = "server.key" }}
-issuing_certificate = "{root}"
+issuing_certificate = "{issuing}"
 issuing_private_key = {{ credential = "issuing.key" }}
 grant_signing_key = {{ credential = "grant.key" }}
-audit = {{ signing_key = {{ credential = "audit.key" }} }}
+audit = {{ signing_key = {{ credential = "audit.key" }}, head_interval_secs = 1 }}
 [core.database]
 socket_dir = "{pg}"
 user = "ostena_core"
@@ -290,9 +309,15 @@ certificate = "{certificate}"
 private_key = {{ file = "{key}" }}
 peer_fingerprints = ["{pin}"]
 socket_dir = "{run}"
+state_dir = "{state}"
+connect_timeout_secs = 1
 postgresql_account = "{account}"
 "#,
+            tunnel = node.tunnel,
+            enrollment = node.enrollment,
             root = node.path("root.pem"),
+            server = node.path("server.pem"),
+            issuing = node.path("issuing.pem"),
             pg = node.path("pg"),
             name = node.name,
             other = peer.name,
@@ -301,6 +326,7 @@ postgresql_account = "{account}"
             key = node.path(&format!("{prefix}.key")),
             pin = hex(pin),
             run = node.path("run"),
+            state = node.path("relay-state"),
             account = self.postgres.name,
         );
         std::fs::write(node.config(), config).unwrap();
