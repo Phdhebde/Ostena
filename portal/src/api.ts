@@ -742,3 +742,126 @@ export function approveRequest(id: string, reason: string | null): Promise<void>
 export function denyRequest(id: string, reason: string): Promise<void> {
   return change("POST", `/api/v1/approvals/${encodeURIComponent(id)}/deny`, { reason });
 }
+
+/** A campaign of review of the rights (ADR-0040, section 10). */
+export interface ReviewItem {
+  id: string;
+  schedule: string | null;
+  account_group: string | null;
+  user_group: string | null;
+  state: "open" | "expiring" | "closed" | "cancelled";
+  opened_at: number;
+  /** What is not confirmed then is suspended. */
+  deadline_at: number;
+  postponed: boolean;
+  closed_at: number | null;
+  /** Empty: every holder of the role policy. */
+  reviewers: string[];
+  rights: number;
+  /** For a reviewer, without their own rights. */
+  undecided: number;
+  confirmed: number;
+  withdrawn: number;
+  expired: number;
+}
+
+/** A right and its holder, as the core names them. */
+export interface RightRef {
+  user_id: string;
+  right: string;
+}
+
+/** A right, for whoever decides on it. */
+export interface ReviewedRight extends RightRef {
+  user: string;
+  display_name: string;
+  /** The group of users that gives it; null: given to the person. */
+  user_group: string | null;
+  target: string;
+  target_group: boolean;
+  protocols: Protocol[];
+  functions: string[];
+  schedule: string | null;
+  valid_until: number;
+  /** The start of the day of its last use, if any is known. */
+  last_used_at: number | null;
+  dormant: boolean;
+}
+
+/** One page of the rights to decide on. */
+export interface ReviewedRights {
+  rights: ReviewedRight[];
+  next: string | null;
+}
+
+/** A right suspended for its holder. */
+export interface SuspendedRight {
+  right: ReviewedRight;
+  origin: "review" | "expiry" | "dormant";
+  review: string | null;
+  suspended_at: number;
+}
+
+/** A right flagged: unused for long. */
+export interface DormantRight {
+  right: ReviewedRight;
+  flagged_at: number;
+  /** When it is suspended; null: never by itself. */
+  suspended_from: number | null;
+}
+
+export interface SuspendedRights {
+  suspended: SuspendedRight[];
+  suspended_total: number;
+  dormant: DormantRight[];
+  dormant_total: number;
+}
+
+/** A campaign to open; neither group: every right. */
+export interface NewReview {
+  duration_days: number;
+  account_group?: string;
+  user_group?: string;
+  reviewers?: string[];
+}
+
+/** Bounds of the core. */
+export const REVIEW_DAYS_MIN = 7;
+export const REVIEW_DAYS_MAX = 90;
+export const REVIEW_RIGHTS_MAX = 200;
+
+async function read<T>(path: string, background = false): Promise<T> {
+  const response = await call("GET", path, undefined, background);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as T;
+}
+
+/** The open campaigns the user decides on (role policy). */
+export async function reviews(background = false): Promise<ReviewItem[]> {
+  return (await read<{ reviews: ReviewItem[] }>("/api/v1/reviews", background)).reviews;
+}
+
+/** One page of what the user may still decide on, after `after`. */
+export function rightsToReview(id: string, after: string | null = null): Promise<ReviewedRights> {
+  const query = after === null ? "" : `?after=${encodeURIComponent(after)}`;
+  return read(`/api/v1/reviews/${encodeURIComponent(id)}/rights${query}`);
+}
+
+/** Confirms rights (a recent authentication, WEB-E007), or withdraws them:
+ *  all of them, or none. */
+export function decideRights(id: string, decision: "confirm" | "withdraw", rights: readonly RightRef[]): Promise<void> {
+  return change("POST", `/api/v1/reviews/${encodeURIComponent(id)}/${decision}`, { rights });
+}
+
+/** The campaigns and the suspended rights, for the role admin. */
+export const adminReviews = {
+  list: async () => (await read<{ reviews: ReviewItem[] }>("/api/v1/admin/reviews")).reviews,
+  open: (review: NewReview) => change("POST", "/api/v1/admin/reviews", review),
+  extend: (id: string, days: number) =>
+    change("POST", `/api/v1/admin/reviews/${encodeURIComponent(id)}/extend`, { days }),
+  cancel: (id: string) => change("POST", `/api/v1/admin/reviews/${encodeURIComponent(id)}/cancel`, {}),
+  suspended: () => read<SuspendedRights>("/api/v1/admin/suspended-rights"),
+  restore: (right: RightRef) => change("POST", "/api/v1/admin/suspended-rights/restore", right),
+};

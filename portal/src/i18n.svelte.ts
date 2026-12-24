@@ -116,6 +116,13 @@ export function formatWhen(unix: number): string {
   return t("when.date", { day, time });
 }
 
+/** The date of a Unix time, with its year. */
+export function formatDate(unix: number): string {
+  return new Intl.DateTimeFormat(locale(), { day: "numeric", month: "long", year: "numeric" }).format(
+    new Date(unix * 1000),
+  );
+}
+
 /** A length of time, in hours and minutes (at least one minute). */
 export function formatDuration(secs: number): string {
   const minutes = Math.max(1, Math.round(secs / 60));

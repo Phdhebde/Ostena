@@ -269,10 +269,12 @@ for project in chromium firefox; do
   # auditor who replays the session of another user; 20: administrator who
   # names a destination; 21: grant for the native RDP client; 22: keyboard
   # of the RDP desktops; 23 to 25: access request that needs two approvals,
-  # and its approvers
+  # and its approvers; 26 to 28: review of the rights, its administrator,
+  # its reviewer and the person reviewed
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
-  # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts).
-  for slot in $(seq 1 25); do
+  # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
+  # review.spec.ts).
+  for slot in $(seq 1 28); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -297,6 +299,10 @@ for project in chromium firefox; do
   core user role-grant "e2e-$project-16" policy > /dev/null
   core user role-grant "e2e-$project-24" policy > /dev/null
   core user role-grant "e2e-$project-25" policy > /dev/null
+  # The review of the rights (ADR-0040, section 10): named in the campaign,
+  # so that the other holders of the role policy see nothing of it.
+  core user role-grant "e2e-$project-26" admin > /dev/null
+  core user role-grant "e2e-$project-27" policy > /dev/null
   # The auditor who replays the session of another user (plan M3, R8).
   core user role-grant "e2e-$project-19" audit > /dev/null
 done
@@ -428,6 +434,16 @@ EOF
     for slot in 14 21; do
       core rule create --user "e2e-$project-$slot" --account 'E2E\adm@win-e2e' --protocol rdp \
         --days 1 --max-session-mins 30 > /dev/null
+    done
+  done
+  # Two rights to review for each browser, in a group of their own.
+  for project in chromium firefox; do
+    core account add --resource win-e2e "revue-$project" > /dev/null
+    core account-group create "revue-$project" > /dev/null
+    core account-group add "revue-$project" "revue-$project@win-e2e" > /dev/null
+    for protocol in rdp ssh; do
+      core rule create --user "e2e-$project-28" --account-group "revue-$project" \
+        --protocol "$protocol" --days 30 --max-session-mins 30 > /dev/null
     done
   done
   # Asked for, it needs two approvals and a ticket (ADR-0039).

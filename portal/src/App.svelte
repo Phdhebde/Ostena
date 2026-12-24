@@ -10,6 +10,7 @@
     notice as loadNotice,
     providers,
     requestAccess,
+    reviews,
     sessionEnded,
   } from "./api";
   import type { AccessGrant, Desktop, Notice, Protocol, Provider, RequestState, SessionInfo } from "./api";
@@ -25,12 +26,15 @@
   import Passage from "./Passage.svelte";
   import RequestForm from "./RequestForm.svelte";
   import RequestsView from "./RequestsView.svelte";
+  import ReviewsAdmin from "./ReviewsAdmin.svelte";
+  import ReviewsView from "./ReviewsView.svelte";
   import Ring from "./Ring.svelte";
   import SessionView from "./SessionView.svelte";
   import type { Ending } from "./SessionView.svelte";
   import SessionsView from "./SessionsView.svelte";
   import { endingMessage, refusalMessage, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
+  import { remaining } from "./reviews";
   import { desktopSize, nameOf } from "./targets";
   import type { Point, Target } from "./targets";
 
@@ -39,12 +43,15 @@
     "requests",
     "request",
     "approvals",
+    "reviews",
     "sessions",
     "audit",
     "account",
     "device",
     "admin",
     "groups",
+    "campaigns",
+    "suspended",
   ] as const;
   type View = (typeof VIEWS)[number];
   /** Addresses of the portal before ADR-0037, kept for the bookmarks. */
@@ -71,8 +78,11 @@
     switch (v) {
       case "admin":
       case "groups":
+      case "campaigns":
+      case "suspended":
         return has("admin");
       case "approvals":
+      case "reviews":
         return has("policy");
       case "audit":
         return has("audit");
@@ -81,7 +91,17 @@
     }
   }
   let shown = $derived<View>(allowed(view) ? view : "home");
-  let nav = $derived<View[]>(["home", "requests", "sessions", ...(has("policy") ? (["approvals"] as const) : [])]);
+  /** The rights to review that wait for the user. */
+  let reviewing = $state(0);
+  // A review is an occasion, not a habit: its entry comes with one.
+  let nav = $derived<View[]>([
+    "home",
+    "requests",
+    "sessions",
+    ...(has("policy") ? (["approvals"] as const) : []),
+    ...(has("policy") && (reviewing > 0 || shown === "reviews") ? (["reviews"] as const) : []),
+  ]);
+  const inAdmin = (v: View) => v === "admin" || v === "groups" || v === "campaigns" || v === "suspended";
   /** The entry of the navigation a view belongs to. */
   let section = $derived<View>(shown === "request" ? "requests" : shown);
 
@@ -223,6 +243,11 @@
           message = t("notice.waiting", { count });
         }
         waiting = count;
+        const rights = remaining(await reviews(true));
+        if (rights > 0 && reviewing === 0 && message === null && shown !== "reviews") {
+          message = t("notice.reviewing", { count: rights });
+        }
+        reviewing = rights;
       }
       if (message !== null) {
         flash = { text: message };
@@ -240,6 +265,7 @@
   function forget() {
     known = null;
     waiting = 0;
+    reviewing = 0;
     flash = null;
     draft = null;
     live = [];
@@ -513,12 +539,14 @@
   />
 {:else}
   <div class="shell" inert={passage !== null || front !== null} hidden={front !== null && passage === null}>
-    {#if shown === "admin" || shown === "groups"}
+    {#if inAdmin(shown)}
       <header class="admin-band">
         <Ring /><span class="admin-title">{t("title.admin")}</span>
         <nav aria-label={t("title.admin")}>
           <a href="#admin" aria-current={shown === "admin" ? "page" : undefined}>{t("admin.resources")}</a>
           <a href="#groups" aria-current={shown === "groups" ? "page" : undefined}>{t("admin.groups")}</a>
+          <a href="#campaigns" aria-current={shown === "campaigns" ? "page" : undefined}>{t("title.campaigns")}</a>
+          <a href="#suspended" aria-current={shown === "suspended" ? "page" : undefined}>{t("title.suspended")}</a>
         </nav>
         <a class="leave" href="#account"><Icon name="back" />{t("admin.leave")}</a>
       </header>
@@ -530,6 +558,8 @@
             <a href={`#${v}`} aria-current={section === v ? "page" : undefined}>
               {t(`title.${v}` as Key)}{#if v === "approvals" && waiting > 0}
                 <span class="badge">{waiting}<span class="visually-hidden">&nbsp;{t("nav.waiting")}</span></span>
+              {:else if v === "reviews" && reviewing > 0}
+                <span class="badge">{reviewing}<span class="visually-hidden">&nbsp;{t("nav.reviewing")}</span></span>
               {/if}
             </a>
           {/each}
@@ -593,6 +623,12 @@
         {/key}
       {:else if shown === "approvals"}
         <ApprovalsView {session} onFailure={failed} onChange={() => void poll()} />
+      {:else if shown === "reviews"}
+        <ReviewsView {session} onFailure={failed} onChange={() => void poll()} />
+      {:else if shown === "campaigns" || shown === "suspended"}
+        {#key shown}
+          <ReviewsAdmin {session} suspended={shown === "suspended"} onFailure={failed} />
+        {/key}
       {:else if shown === "sessions"}
         <SessionsView onFailure={failed} />
       {:else if shown === "audit"}
