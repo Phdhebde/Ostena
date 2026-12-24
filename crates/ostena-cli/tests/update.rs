@@ -144,8 +144,6 @@ impl Lab {
             s(&at("key")),
             "--public-out",
             s(&at("pub")),
-            "--p256-out",
-            s(&at("p256")),
         ]));
         out.lines()
             .find_map(|l| l.strip_prefix("Empreinte SHA-256 : "))
@@ -256,13 +254,13 @@ fn a_signed_bundle_is_opened_then_given_to_apt_alone() {
     ] {
         assert!(history.contains(event), "{event}: {history}");
     }
-    // A version before `ostena update` verifies the same manifest.
+    // Without pinning anything, on another machine.
     ok(&lab.run(&[
         "release",
         "verify",
         s(&manifest),
         "--key",
-        s(&lab.dir.join("release.p256")),
+        s(&lab.dir.join("release.pub")),
     ]));
 }
 
@@ -446,6 +444,25 @@ fn a_test_key_never_updates_a_machine_in_production() {
     lab.pin("release", "publication");
     let manifest = lab.bundle("1.2.0", 30, "release");
     refused(&lab.update(&["verify", s(&manifest)]), "UPD-E003");
+}
+
+/// Pinned by a version before the double signature: refused, and said how to
+/// go on, rather than passed over.
+#[test]
+fn a_pinned_key_in_ecdsa_alone_is_refused() {
+    let lab = Lab::new();
+    lab.pin("release", "publication");
+    let manifest = lab.bundle("1.1.0", 20, "release");
+    let former = lab
+        .root
+        .join("etc/ostena/release-keys/0123456789abcdef.pub");
+    fs::write(&former, "ostena-release-key-v1:publication:AA:AA\n").unwrap();
+    fs::set_permissions(&former, fs::Permissions::from_mode(0o644)).unwrap();
+    let out = lab.update(&["verify", s(&manifest)]);
+    refused(&out, "UPD-E002");
+    assert!(text(&out).contains("hybride"), "{}", text(&out));
+    fs::remove_file(&former).unwrap();
+    ok(&lab.update(&["verify", s(&manifest)]));
 }
 
 #[test]

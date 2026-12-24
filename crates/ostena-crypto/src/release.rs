@@ -1,7 +1,7 @@
 //! Signed release manifests (ADR-0017): the SHA-256 of each deliverable
-//! (binaries, SBOMs) in a strict text manifest, signed with ECDSA P-256 /
-//! SHA-256. The manifest and its signature are verified offline, with the
-//! public key only.
+//! (binaries, SBOMs) in a strict text manifest, in double signature: ECDSA
+//! P-256 and ML-DSA-65 (ADR-0044). The manifest and its signature are
+//! verified offline, with the public key only.
 //!
 //! Manifest, one line per file, sorted by name, each line ending in `\n`:
 //!
@@ -11,8 +11,9 @@
 //! ```
 //!
 //! The lines after the header are those of `sha256sum`. Signature file, one
-//! line: `ostena-release-signature-v1:<kid, 16 hex>:<signature, base64url>`.
-//! The signed message is [`DOMAIN`] followed by the manifest bytes.
+//! line: `ostena-release-signature-v2:<kid, 16 hex>:<signature, base64url>`.
+//! The manifest bytes are signed in the context [`DOMAIN`]. The signatures
+//! v1, in ECDSA alone, are refused.
 //!
 //! The decoders accept only the canonical encoding: `encode(decode(b)) == b`.
 
@@ -21,14 +22,16 @@ use std::io::{self, Read};
 use base64::Engine;
 
 use crate::CryptoError;
-use crate::p256::{self, Signature, SigningKey, VerifyingKey};
+use crate::hybrid::signature::{SIGNATURE_LEN, Signature, SigningKey, VerifyingKey};
 
 /// First line of a manifest.
 pub const MANIFEST_HEADER: &str = "ostena-release-manifest-v1";
 /// Prefix of a signature line.
-pub const SIGNATURE_PREFIX: &str = "ostena-release-signature-v1:";
-/// Domain separation of the signed message.
-pub const DOMAIN: &[u8] = b"ostena/release-manifest/v1\0";
+pub const SIGNATURE_PREFIX: &str = "ostena-release-signature-v2:";
+/// Start of a signature line in ECDSA alone, before ADR-0044.
+const FORMER_PREFIX: &str = "ostena-release-signature-v1:";
+/// Context of the signature: the use it is for.
+pub const DOMAIN: &[u8] = b"ostena/release-manifest/v2";
 /// Most files in one manifest.
 pub const MAX_ENTRIES: usize = 256;
 /// Longest file name, in bytes.
@@ -37,7 +40,8 @@ pub const MAX_NAME_LEN: usize = 128;
 pub const MAX_MANIFEST_LEN: usize =
     MANIFEST_HEADER.len() + 1 + MAX_ENTRIES * (64 + 2 + MAX_NAME_LEN + 1);
 /// Largest signature file, in bytes.
-pub const MAX_SIGNATURE_LEN: usize = SIGNATURE_PREFIX.len() + 16 + 1 + 86 + 1;
+pub const MAX_SIGNATURE_LEN: usize =
+    SIGNATURE_PREFIX.len() + 16 + 1 + (SIGNATURE_LEN * 4).div_ceil(3) + 1;
 /// Most trusted keys given to [`verify`].
 pub const MAX_TRUSTED_KEYS: usize = 16;
 
@@ -48,7 +52,7 @@ pub enum ReleaseError {
     /// The manifest is not in the canonical v1 encoding.
     #[error("[REL-E001] manifeste mal formé : {0}")]
     MalformedManifest(&'static str),
-    /// The signature file is not in the canonical v1 encoding.
+    /// The signature file is not in the canonical v2 encoding.
     #[error("[REL-E002] signature mal formée : {0}")]
     MalformedSignature(&'static str),
     /// The manifest is signed by a key that is not trusted.
@@ -236,11 +240,10 @@ impl Manifest {
 }
 
 /// The identifier of a public key: the first 8 bytes of the SHA-256 of its
-/// uncompressed SEC1 encoding, as for the grants and the audit heads.
+/// encoding, as for the grants and the audit heads.
 pub fn kid(key: &VerifyingKey) -> [u8; 8] {
-    let digest = crate::sha256::digest(&key.to_bytes());
     let mut out = [0u8; 8];
-    out.copy_from_slice(&digest[..8]);
+    out.copy_from_slice(&key.id()[..8]);
     out
 }
 
@@ -277,6 +280,9 @@ impl ReleaseSignature {
     /// [`ReleaseError::MalformedSignature`] for anything else.
     pub fn from_text(text: &str) -> Result<Self, ReleaseError> {
         let malformed = ReleaseError::MalformedSignature;
+        if text.starts_with(FORMER_PREFIX) {
+            return Err(malformed("format v1, en ECDSA seul, plus accepté"));
+        }
         if text.len() > MAX_SIGNATURE_LEN {
             return Err(malformed("trop longue"));
         }
@@ -289,12 +295,9 @@ impl ReleaseSignature {
         let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(signature)
             .map_err(|_| malformed("base64url invalide"))?;
-        let bytes: [u8; p256::SIGNATURE_LEN] = raw
-            .try_into()
-            .map_err(|_| malformed("taille de signature"))?;
         let parsed = Self {
             kid,
-            signature: Signature::from_bytes(&bytes),
+            signature: Signature::from_bytes(&raw).map_err(|_| malformed("signature"))?,
         };
         // base64url without padding may carry non-zero trailing bits: only
         // the canonical text is accepted.
@@ -311,10 +314,11 @@ impl ReleaseSignature {
 ///
 /// [`ReleaseError::Signing`] if the library fails.
 pub fn sign(manifest: &Manifest, key: &SigningKey) -> Result<ReleaseSignature, ReleaseError> {
-    let message = [DOMAIN, manifest.encode().as_bytes()].concat();
-    let signature = key.sign(&message).map_err(ReleaseError::Signing)?;
+    let signature = key
+        .sign(DOMAIN, manifest.encode().as_bytes())
+        .map_err(ReleaseError::Signing)?;
     Ok(ReleaseSignature {
-        kid: kid(&key.verifying_key()),
+        kid: kid(key.verifying_key()),
         signature,
     })
 }
@@ -344,8 +348,7 @@ pub fn verify(
         .iter()
         .find(|k| kid(k) == signature.kid)
         .ok_or_else(|| ReleaseError::UnknownKey(hex(&signature.kid)))?;
-    let message = [DOMAIN, manifest].concat();
-    key.verify(&message, &signature.signature)
+    key.verify(DOMAIN, manifest, &signature.signature)
         .map_err(|_| ReleaseError::BadSignature)?;
     Manifest::decode(manifest)
 }
@@ -409,17 +412,11 @@ fn parse_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
 #[doc(hidden)]
 pub mod fuzz {
     use super::{Manifest, ReleaseSignature, verify};
-    use crate::p256::VerifyingKey;
+    use crate::hybrid::key_file;
 
-    /// RFC 6979 appendix A.2.5 P-256 public key (uncompressed SEC1), as in
-    /// the other harnesses.
-    pub const FUZZ_KEY: [u8; 65] = [
-        0x04, 0x60, 0xfe, 0xd4, 0xba, 0x25, 0x5a, 0x9d, 0x31, 0xc9, 0x61, 0xeb, 0x74, 0xc6, 0x35,
-        0x6d, 0x68, 0xc0, 0x49, 0xb8, 0x92, 0x3b, 0x61, 0xfa, 0x6c, 0xe6, 0x69, 0x62, 0x2e, 0x60,
-        0xf2, 0x9f, 0xb6, 0x79, 0x03, 0xfe, 0x10, 0x08, 0xb8, 0xbc, 0x99, 0xa4, 0x1a, 0xe9, 0xe9,
-        0x56, 0x28, 0xbc, 0x64, 0xf2, 0xf1, 0xb2, 0x0c, 0x2d, 0x7e, 0x9f, 0x51, 0x77, 0xa3, 0xc2,
-        0x94, 0xd4, 0x46, 0x22, 0x99,
-    ];
+    /// The public key of the harness, whose private half is in the test
+    /// that writes the seeds.
+    pub const FUZZ_KEY: &str = include_str!("release/fuzz.pub");
 
     /// Runs the decoders on untrusted input. Must never panic; checks that
     /// only canonical encodings are accepted. The input is a manifest, or
@@ -435,7 +432,7 @@ pub mod fuzz {
         }
         if let Some(split) = data.iter().position(|b| *b == 0)
             && let Ok(signature) = std::str::from_utf8(&data[..split])
-            && let Ok(key) = VerifyingKey::from_bytes(&FUZZ_KEY)
+            && let Ok(key) = key_file::decode_public(FUZZ_KEY)
             && let Ok(manifest) = verify(&data[split + 1..], signature, &[key])
         {
             assert_eq!(manifest.encode().as_bytes(), &data[split + 1..]);

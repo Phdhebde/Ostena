@@ -5,8 +5,8 @@
 #
 #   tests/packaging/sign-bundle.sh <ostena-bundle-….tar> <key directory> [use]
 #
-# The key directory receives, the first time, release.key, publication.pub,
-# publication.p256 and fingerprint. The key is declared `publication` by
+# The key directory receives, the first time, release.key, publication.pub
+# and fingerprint. The key is declared `publication` by
 # default, because the guides are played in production mode, where a key
 # declared `test` is refused: what makes it harmless is that no machine but
 # those of this run pins it.
@@ -30,7 +30,7 @@ fi
 if [ ! -e "$keys/release.key" ]; then
     mkdir -p "$keys"
     "$tool" release key new --use "$use" --key-out "$keys/release.key" \
-        --public-out "$keys/publication.pub" --p256-out "$keys/publication.p256" | tee "$keys/new.txt"
+        --public-out "$keys/publication.pub" | tee "$keys/new.txt"
     sed -n 's/^Empreinte SHA-256 : //p' "$keys/new.txt" >"$keys/fingerprint"
 fi
 rm -f "$base.manifest" "$base.manifest.sig"

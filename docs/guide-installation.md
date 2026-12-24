@@ -49,10 +49,10 @@ chmod 600 /root/ostena-installation.env
 
 ## 2. Bundle
 
-**Avant le transfert**, sur une machine qui a déjà un binaire `ostena` de confiance, vérifiez la signature (`publication.p256` est la même clé, dans le format de cette commande) :
+**Avant le transfert**, sur une machine qui a déjà un binaire `ostena` de confiance, vérifiez la signature :
 
 ```bash
-ostena release verify ostena-bundle-<version>-debian12-amd64.manifest --key publication.p256
+ostena release verify ostena-bundle-<version>-debian12-amd64.manifest --key publication.pub
 ```
 
 Sans une telle machine, la première installation ne repose que sur l'empreinte `.tar.sha256`, à comparer à celle que publie le projet : un binaire ne prouve pas sa propre origine. Copiez ensuite tous les fichiers dans `/root`.
@@ -448,20 +448,25 @@ Copiez `tete-audit` **hors du nœud** : elle prouvera après la mise à jour qu'
 
 Copiez dans `/root/ostena-maj` les fichiers `.tar`, `.update`, `.manifest` et `.manifest.sig` du nouveau bundle.
 
-**Première mise à jour signée seulement** : une version installée sans la commande `ostena update` n'a pas de clé épinglée. Copiez aussi `publication.pub` et `publication.p256`. Le bloc demande l'empreinte de la clé, obtenue par un autre canal ; le binaire **déjà installé** vérifie alors le manifeste, et le nouveau n'est lancé qu'après. Si la clé est déjà épinglée, il ne fait rien.
+**Première mise à jour en double signature seulement** : une version antérieure à la 1.0 ne sait pas vérifier la double signature (ECDSA P-256 et ML-DSA-65), et n'a pas de clé épinglée de ce format. Copiez aussi `publication.pub`. Le bloc demande deux empreintes, **obtenues par un autre canal que le bundle** : celle de l'archive `.tar`, vérifiée avec le `sha256sum` de Debian avant que rien n'en soit lancé, puis celle de la clé de publication. Une clé épinglée dans l'ancien format est retirée. Si la clé est déjà épinglée et que la version installée sait la lire, le bloc ne fait rien ; après un retour à une version antérieure, il ne demande que l'empreinte de l'archive.
 
 <!-- maj: node cle -->
 ```bash
 cd /root/ostena-maj
-if ! ostena update key list 2>/dev/null | grep -q .; then
-  read -r -p "Empreinte SHA-256 de la clé de publication : " EMPREINTE
-  LUE=$( { sed -n 2p publication.p256 | tr -d '\n' | tr '_-' '/+'; echo '='; } | base64 -d | sha256sum | cut -d' ' -f1)
-  [ "$LUE" = "$EMPREINTE" ] || { echo "ERREUR : la clé reçue a pour empreinte $LUE" >&2; exit 1; }
-  ostena release verify ostena-bundle-*-debian12-amd64.manifest --key publication.p256
+EPINGLEE=non
+grep -qs '^ostena-release-key-v2:' /etc/ostena/release-keys/*.pub && EPINGLEE=oui
+if [ "$EPINGLEE" = non ] || ! ostena update key list > /dev/null 2>&1; then
+  read -r -p "Empreinte SHA-256 de l'archive .tar : " ARCHIVE
+  LUE=$(sha256sum < "$(ls ostena-bundle-*-debian12-amd64.tar)" | cut -d' ' -f1)
+  [ "$LUE" = "$ARCHIVE" ] || { echo "ERREUR : l'archive reçue a pour empreinte $LUE" >&2; exit 1; }
   rm -rf /opt/ostena-controle
   install -d -m 0755 /opt/ostena-controle
   tar -xOf ostena-bundle-*-debian12-amd64.tar --wildcards '*/debs/ostena_*_amd64.deb' > ostena.deb
   dpkg-deb -x ostena.deb /opt/ostena-controle
+fi
+if [ "$EPINGLEE" = non ]; then
+  read -r -p "Empreinte SHA-256 de la clé de publication : " EMPREINTE
+  for ANCIENNE in $(grep -ls '^ostena-release-key-v1:' /etc/ostena/release-keys/*.pub || true); do rm "$ANCIENNE"; done
   /opt/ostena-controle/usr/bin/ostena update key add publication.pub --fingerprint "$EMPREINTE"
 fi
 ```
@@ -557,7 +562,7 @@ Ouvrez une session SSH depuis un poste d'administrateur, puis [vérifiez l'audit
 
 Il ramène l'ancienne version **sans perdre les données**, y compris ce qui a été écrit depuis la mise à jour, hors ce que l'ancienne version ne connaît pas (par exemple un nom d'affichage de ressource). Le nouveau binaire, seul à connaître les migrations inverses, ramène d'abord le schéma ; l'ancien bundle est ensuite réinstallé. PostgreSQL et les bibliothèques de Debian restent dans leur version corrigée. La coupure est du même ordre (1,3 à 1,8 s en CI).
 
-Une version plus ancienne que l'installée est refusée (`UPD-E007`) sauf `--allow-rollback` avec un motif, écrit dans `/var/lib/ostena-update/history.jsonl` et au journal du système. Remplacez `MOTIF`. Si le bundle précédent date d'avant les bundles signés, le bloc le compare à l'empreinte gardée à l'étape 1.
+Une version plus ancienne que l'installée est refusée (`UPD-E007`) sauf `--allow-rollback` avec un motif, écrit dans `/var/lib/ostena-update/history.jsonl` et au journal du système. Remplacez `MOTIF`. Si le bundle précédent date d'avant la double signature, le bloc le compare à l'empreinte gardée à l'étape 1.
 
 <!-- maj-retour: node retour -->
 ```bash
@@ -571,12 +576,12 @@ mv /opt/ostena-bundle /opt/ostena-bundle.nouveau
 mv /opt/ostena-bundle.precedent /opt/ostena-bundle
 PAQUETS=(install -y --no-install-recommends --allow-downgrades
   "ostena=$VERSION" "ostena-core=$VERSION" "ostena-agent=$VERSION")
-if [ -e /opt/ostena-bundle/ostena-release.manifest ]; then
+if grep -qs '^ostena-release-signature-v2:' /opt/ostena-bundle/ostena-release.manifest.sig; then
   ostena update apt /opt/ostena-bundle --allow-rollback "$MOTIF" -- "${PAQUETS[@]}"
 else
   sha256sum -c /root/ostena-maj/precedent.sha256
   (cd /opt/ostena-bundle && sha256sum --quiet -c SHA256SUMS)
-  logger -t ostena-update "retour à $VERSION, bundle non signé : $MOTIF" || true
+  logger -t ostena-update "retour à $VERSION, bundle sans double signature : $MOTIF" || true
   echo "deb [trusted=yes] file:/opt/ostena-bundle ./" > /run/ostena-retour.list
   SOURCE=(-o Dir::Etc::sourcelist=/run/ostena-retour.list -o Dir::Etc::sourceparts=-)
   apt-get "${SOURCE[@]}" update
@@ -599,8 +604,8 @@ Le retour est écrit dans la chaîne d'audit (`core.migration_reverted`). L'expo
 
 | Code | Cause | À faire |
 |---|---|---|
-| `UPD-E001` | aucune clé épinglée | bloc « première mise à jour signée » |
-| `UPD-E002` | fichier de clé illisible ou modifié | recopiez `publication.pub` ; si le fichier épinglé est en cause, traitez-le comme un incident |
+| `UPD-E001` | aucune clé épinglée | bloc « première mise à jour en double signature » |
+| `UPD-E002` | fichier de clé illisible, modifié, ou de l'ancien format (`ostena-release-key-v1`, ECDSA seul) | ancien format : supprimez-le de `/etc/ostena/release-keys` et épinglez la clé hybride ; sinon recopiez `publication.pub` ; si le fichier épinglé est en cause, traitez-le comme un incident |
 | `UPD-E003` | **clé de test** sur une machine de production | ce bundle n'est pas une version du projet : ne l'installez pas |
 | `UPD-E004` | manifeste ou signature altéré, tronqué, absent, ou signé par une autre clé (le code `REL-E…` suit) | recopiez depuis l'original ; `REL-E003` persistant : la clé a changé ([rotation](exploitation/cle-de-publication.md#rotation)), ou le bundle est un faux |
 | `UPD-E005` | description de la version illisible | bundle construit par un autre outil |

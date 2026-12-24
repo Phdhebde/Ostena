@@ -1,5 +1,5 @@
 //! `ostena release sign` and `ostena release verify` with the real binary
-//! (ADR-0017): a key from `ostena ca key new`, files signed then verified,
+//! (ADR-0017): a key from `ostena release key new`, files signed then verified,
 //! and every kind of tampering refused.
 
 #![allow(
@@ -48,9 +48,11 @@ impl Lab {
         std::fs::create_dir_all(&dist).unwrap();
         let (key, public) = (dir.join("release.key"), dir.join("release.pub"));
         let out = ostena(&[
-            "ca",
+            "release",
             "key",
             "new",
+            "--use",
+            "test",
             "--key-out",
             s(&key),
             "--public-out",
@@ -110,7 +112,7 @@ fn signed_files_verify() {
         text.contains("9a3a45d01531a20e89ac6ae10b0b0beb0492acd7216a368aa062d1a5fecaf9cd  ostena\n")
     );
     let sig = std::fs::read_to_string(lab.dist.join("ostena-release.manifest.sig")).unwrap();
-    assert!(sig.starts_with("ostena-release-signature-v1:"));
+    assert!(sig.starts_with("ostena-release-signature-v2:"));
 
     let out = lab.verify(&[]);
     assert_eq!(
@@ -163,7 +165,7 @@ fn a_modified_manifest_or_signature_fails() {
 
     std::fs::write(&lab.manifest, &original).unwrap();
     let sig_path = lab.dist.join("ostena-release.manifest.sig");
-    std::fs::write(&sig_path, b"ostena-release-signature-v1:zz\n").unwrap();
+    std::fs::write(&sig_path, b"ostena-release-signature-v2:zz\n").unwrap();
     let out = lab.verify(&[]);
     assert_eq!(out.status.code(), Some(1));
     assert!(stdout(&out).contains("[REL-E002]"), "{}", stdout(&out));
@@ -174,9 +176,11 @@ fn another_key_is_refused() {
     let lab = Lab::signed("stranger");
     let (other, other_pub) = (lab.dir.join("other.key"), lab.dir.join("other.pub"));
     let out = ostena(&[
-        "ca",
+        "release",
         "key",
         "new",
+        "--use",
+        "test",
         "--key-out",
         s(&other),
         "--public-out",
@@ -226,6 +230,17 @@ fn files_are_never_overwritten_and_names_are_checked() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("[REL-E001]"), "{}", stderr(&out));
     assert!(!lab.dir.join("other.manifest").exists());
+
+    // A P-256 key alone signs no release.
+    let (classical, public) = (lab.dir.join("p256.key"), lab.dir.join("p256.pub"));
+    let args = ["ca", "key", "new", "--key-out", s(&classical)];
+    let out = ostena(&[&args[..], &["--public-out", s(&public)]].concat());
+    assert!(out.status.success(), "{}", stderr(&out));
+    let manifest = lab.dir.join("p256.manifest");
+    let args = ["release", "sign", "--key", s(&classical), "--out"];
+    let out = ostena(&[&args[..], &[s(&manifest), s(&lab.dist.join("ostena"))]].concat());
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("[REL-E007]"), "{}", stderr(&out));
 
     // A public key is not a signing key.
     let out = ostena(&[

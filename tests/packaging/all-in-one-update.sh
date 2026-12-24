@@ -143,15 +143,16 @@ block() { # <id>
     [ -f "$f" ] || fail "no block $1"
     echo "::group::[node] $1"
     local status=0
-    # The one input: the fingerprint of the release key.
-    node "$(cat "$f")" 2>&1 <"$SIGN_KEYS/fingerprint" || status=$?
+    # The two inputs: the digest of the archive, the fingerprint of the
+    # release key.
+    node "$(cat "$f")" 2>&1 < <(sha256sum <"$NEW_BUNDLE" | cut -d' ' -f1; cat "$SIGN_KEYS/fingerprint") || status=$?
     echo "::endgroup::"
     return "$status"
 }
 bring() { # the new bundle, where the guide asks for it
     local file
     for file in "$NEW_BUNDLE" "${NEW_BUNDLE%.tar}".{update,manifest,manifest.sig} \
-        "$SIGN_KEYS"/publication.{pub,p256}; do
+        "$SIGN_KEYS/publication.pub"; do
         docker cp -q "$file" "$AIO_NODE:/root/ostena-maj/"
     done
 }
@@ -209,7 +210,7 @@ for bad in other:UPD-E004 test:UPD-E004 older:UPD-E007; do
 done
 # Production: a test key is not pinned, whatever its fingerprint.
 refused "test key" UPD-E003 key add /tmp/test.pub --fingerprint \
-    "$(cut -d: -f3 /tmp/test.pub | { tr -d '\n' | tr '_-' '/+'; echo =; } | base64 -d | sha256sum | cut -d' ' -f1)"
+    "$(cut -d: -f3 /tmp/test.pub | tr -d '\n' | tr '_-' '/+' | base64 -d | sha256sum | cut -d' ' -f1)"
 [ ! -e /tmp/deballe ]
 rm -rf /tmp/try
 REFUSALS

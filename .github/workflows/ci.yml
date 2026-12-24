@@ -1247,11 +1247,11 @@ jobs:
           cp signed/ostena "$tool"
           key="$RUNNER_TEMP/release-test.key"
           "$tool" release key new --use test --key-out "$key" \
-            --public-out "$RUNNER_TEMP/release-test.key.pub" --p256-out "$RUNNER_TEMP/release-test.pub"
+            --public-out "$RUNNER_TEMP/release-test.pub"
           # A machine in production, the default, never pins it.
           mkdir "$RUNNER_TEMP/machine"
-          if "$tool" update key add "$RUNNER_TEMP/release-test.key.pub" --root "$RUNNER_TEMP/machine" \
-              --fingerprint "$(cut -d: -f3 "$RUNNER_TEMP/release-test.key.pub" | { tr -d '\n' | tr '_-' '/+'; echo =; } \
+          if "$tool" update key add "$RUNNER_TEMP/release-test.pub" --root "$RUNNER_TEMP/machine" \
+              --fingerprint "$(cut -d: -f3 "$RUNNER_TEMP/release-test.pub" | tr -d '\n' | tr '_-' '/+' \
                 | base64 -d | sha256sum | cut -d' ' -f1)" 2> "$RUNNER_TEMP/refused"; then
             echo "::error::a test key was pinned in production"
             exit 1
@@ -1498,7 +1498,7 @@ jobs:
       - name: Sign with a test key, verify, refuse a modified copy
         run: |
           key="$RUNNER_TEMP/images-test.key"
-          bin/ostena ca key new --key-out "$key" --public-out images/images-test.pub
+          bin/ostena release key new --use test --key-out "$key" --public-out images/images-test.pub
           bin/ostena release sign --key "$key" --out images/ostena-images.manifest \
             images/ostena-core.oci.tar images/ostena-postgres.oci.tar
           shred -u "$key"

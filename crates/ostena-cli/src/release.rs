@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ostena_common::secret::SecretBytes;
-use ostena_crypto::p256::{SigningKey, VerifyingKey};
-use ostena_crypto::pki;
+use ostena_crypto::hybrid::key_file;
+use ostena_crypto::hybrid::signature::{SigningKey, VerifyingKey};
 use ostena_crypto::release::{
     self, Entry, MAX_MANIFEST_LEN, MAX_SIGNATURE_LEN, MAX_TRUSTED_KEYS, Manifest, ReleaseError,
 };
@@ -58,12 +58,12 @@ pub(crate) fn sign(key: &Path, out: &Path, files: &[PathBuf]) -> ExitCode {
 }
 
 fn read_signing_key(key: &Path) -> Result<SigningKey, String> {
-    let pem = fs::read(key)
+    let text = fs::read(key)
         .map(SecretBytes::from)
         .map_err(|e| format!("[REL-E007] clé de signature {} : {e}", key.display()))?;
-    pki::signing_key_from_pem(&pem).map_err(|_| {
+    key_file::decode_private(&text).map_err(|_| {
         format!(
-            "[REL-E007] clé de signature {} : clé P-256 PKCS#8 en PEM attendue",
+            "[REL-E007] clé de signature {} : clé hybride attendue (`ostena release key new`)",
             key.display()
         )
     })
@@ -127,19 +127,11 @@ pub(crate) fn verify(args: &VerifyArgs<'_>) -> ExitCode {
     }
 }
 
-/// `ostena release key new`: the private key, the public half to pin and,
-/// for `verify` and the versions before `ostena update`, the bare one.
-pub(crate) fn key_new(
-    key_use: KeyUse,
-    key_out: &Path,
-    public_out: &Path,
-    p256_out: Option<&Path>,
-) -> ExitCode {
+/// `ostena release key new`: the private key, and the public half to pin or
+/// to give to `verify`.
+pub(crate) fn key_new(key_use: KeyUse, key_out: &Path, public_out: &Path) -> ExitCode {
     let made = || {
-        for path in [Some(key_out), Some(public_out), p256_out]
-            .into_iter()
-            .flatten()
-        {
+        for path in [key_out, public_out] {
             if path.symlink_metadata().is_ok() {
                 return Err(format!(
                     "[REL-E008] {} existe déjà : jamais écrasé",
@@ -148,15 +140,16 @@ pub(crate) fn key_new(
             }
         }
         let failed = |e: String| format!("[REL-E007] {e}");
-        let (key, pkcs8) = SigningKey::generate().map_err(|e| failed(e.to_string()))?;
+        let (key, encoded) = SigningKey::generate().map_err(|e| failed(e.to_string()))?;
         let public = ReleaseKey::declare(&key, key_use).map_err(|e| failed(e.to_string()))?;
         // SECRET-EXPOSURE: the key goes to its own private file.
         #[expect(clippy::disallowed_methods)]
-        crate::ca::create(key_out, pki::pem_private_key(&pkcs8).expose_secret(), true)?;
+        crate::ca::create(
+            key_out,
+            key_file::encode_private(&encoded).expose_secret(),
+            true,
+        )?;
         crate::ca::create(public_out, public.to_text().as_bytes(), false)?;
-        if let Some(path) = p256_out {
-            crate::ca::create(path, pki::encode_public_key(public.key()).as_bytes(), false)?;
-        }
         Ok(public)
     };
     match made() {
@@ -232,8 +225,11 @@ fn read_keys(paths: &[PathBuf]) -> Result<Vec<VerifyingKey>, String> {
     paths
         .iter()
         .map(|path| {
-            let text = fs::read_to_string(path).map_err(|e| format!("{} : {e}", path.display()))?;
-            pki::decode_public_key(&text).map_err(|e| format!("{} : {e}", path.display()))
+            let text = String::from_utf8(read_bounded(path, release_key::MAX_LINE_LEN)?)
+                .map_err(|_| format!("{} : UTF-8 invalide", path.display()))?;
+            ReleaseKey::from_text(&text)
+                .map(|key| key.key().clone())
+                .map_err(|e| format!("{} : {e}", path.display()))
         })
         .collect()
 }
