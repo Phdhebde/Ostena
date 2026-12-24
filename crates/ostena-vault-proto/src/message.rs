@@ -1,9 +1,7 @@
 //! The messages, strict JSON: an unknown message, an unknown field, a value
 //! out of bounds are refused. Decoded once, a message is valid.
 //!
-//! The names `release` and `released` are kept for the release of a secret
-//! against a grant (ADR-0038, section 5): refused today, as any unknown
-//! message.
+//! The release of a secret against a grant is in [`crate::release`].
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -16,8 +14,10 @@ use ostena_crypto::sha256;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::destination::Destination;
 use crate::frame::MAX_MESSAGE;
 use crate::id::Id;
+use crate::release::{self, Carried, ReleaseRequest};
 
 /// Version of the protocol, in both `hello` and `pair`.
 pub const PROTOCOL: u16 = 1;
@@ -55,6 +55,33 @@ impl<'de, const N: usize> Deserialize<'de> for Bytes<N> {
             .and_then(|b| b.try_into().ok())
             .map(Self)
             .ok_or_else(|| D::Error::custom(format!("base64url de {N} octets attendu")))
+    }
+}
+
+/// Bytes of a length checked by the message that holds them, base64url
+/// without padding.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Blob(pub Vec<u8>);
+
+impl fmt::Debug for Blob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Blob({} octets)", self.0.len())
+    }
+}
+
+impl Serialize for Blob {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&URL_SAFE_NO_PAD.encode(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for Blob {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        URL_SAFE_NO_PAD
+            .decode(text)
+            .map(Self)
+            .map_err(|_| D::Error::custom("base64url attendu"))
     }
 }
 
@@ -314,6 +341,17 @@ pub enum PeerRequest {
         /// Their identifiers; those the vault does not know are ignored.
         agents: Vec<Id>,
     },
+    /// An agent asks for the secret of a session.
+    Release {
+        /// The request.
+        request: ReleaseRequest,
+    },
+    /// The core carries the request of an agent that cannot reach the
+    /// vault.
+    Relay {
+        /// The request.
+        carried: Carried,
+    },
 }
 
 /// Role of a paired client.
@@ -392,11 +430,23 @@ pub enum Answer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         grant_keys: Option<KeySetState>,
     },
+    /// The secret of a session, for one agent only.
+    Released {
+        /// Its sheet.
+        secret: Id,
+        /// Its version.
+        version: u32,
+        /// The secret, encrypted to the envelope key of the agent and bound
+        /// to all the rest ([`release::Purpose`]).
+        envelope: Blob,
+        /// Where it may be presented.
+        destinations: Vec<Destination>,
+    },
     /// Done, nothing to say.
     Done {},
     /// Refused; the connection goes on unless the vault closes it.
     Refused {
-        /// `VLT-E` and three digits.
+        /// `VLT-E` or `GRT-E` (the grant of a release) and three digits.
         code: String,
         /// For the operator.
         message: String,
@@ -445,7 +495,15 @@ impl Message for PeerRequest {
                 Ok(())
             }
             Self::RevokeAgents { .. } => Err("de 1 à 256 agents admis"),
+            Self::Release { request } => request.check(),
+            Self::Relay { carried } => carried.check(),
         }
+    }
+}
+
+impl Message for Carried {
+    fn check(&self) -> Result<(), &'static str> {
+        Self::check(self)
     }
 }
 
@@ -480,8 +538,16 @@ impl Message for Answer {
                 not_after,
             } => certificate(pem, *not_before, *not_after),
             Self::State { .. } | Self::Done {} => Ok(()),
+            Self::Released {
+                envelope,
+                destinations,
+                ..
+            } => release::check_released(envelope, destinations),
             Self::Refused { code, message } => {
-                let digits = code.strip_prefix("VLT-E").unwrap_or_default();
+                let digits = code
+                    .strip_prefix("VLT-E")
+                    .or_else(|| code.strip_prefix("GRT-E"))
+                    .unwrap_or_default();
                 if digits.len() != 3 || !digits.bytes().all(|b| b.is_ascii_digit()) {
                     return Err("code de refus inconnu");
                 }
@@ -651,7 +717,6 @@ mod tests {
     #[test]
     fn refused_messages() {
         for text in [
-            // Kept for the release of a secret, not known yet.
             r#"{"type":"release"}"#,
             r#"{"type":"status","type":"status"}"#,
             r#"{"type":"revoke-agents","agents":[]}"#,
@@ -665,6 +730,7 @@ mod tests {
             r#"{"type":"released"}"#,
             r#"{"type":"refused","code":"XXX-E001","message":"m"}"#,
             r#"{"type":"refused","code":"VLT-E0011","message":"m"}"#,
+            r#"{"type":"refused","code":"GRT-E1","message":"m"}"#,
             "{\"type\":\"refused\",\"code\":\"VLT-E001\",\"message\":\"\\u001b[2J\"}",
             r#"{"type":"renewed","certificate":"x","not_before":1,"not_after":2}"#,
             r#"{"type":"hello","protocol":2,"nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#,

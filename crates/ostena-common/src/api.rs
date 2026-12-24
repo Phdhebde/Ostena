@@ -3,9 +3,11 @@
 
 pub mod approval;
 pub mod device;
+pub mod emergency;
 pub mod history;
 pub mod login;
 pub mod portal;
+pub mod review;
 pub mod scim;
 pub mod web;
 pub mod webauthn;

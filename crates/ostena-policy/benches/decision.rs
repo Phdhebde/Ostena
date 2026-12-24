@@ -141,6 +141,8 @@ fn snapshot(rng: &mut Rng) -> Snapshot {
         rules,
         schedules,
         account_zones,
+        // Rights withdrawn from one user each (ADR-0040, section 10).
+        suspended: (0..5_000u128).map(|i| (RuleId(i * 2), UserId(i))).collect(),
     }
 }
 

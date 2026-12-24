@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH losing AS (SELECT l.user_id::uuid AS user_id, l.source::uuid AS source\n                             FROM unnest($1::text[], $2::text[]) AS l (user_id, source)),\n                admins AS (SELECT u.id, count(h.source) AS has,\n                                  count(h.source) FILTER (WHERE l.source IS NULL) AS keeps\n                             FROM app_user u\n                             JOIN user_role o ON o.user_id = u.id AND o.role = 'admin'\n                             JOIN held_right h ON h.user_id = u.id AND h.valid_until > $3\n                             LEFT JOIN losing l ON l.user_id = u.id AND l.source = h.source\n                            WHERE u.state = 'active'\n                              AND NOT EXISTS (SELECT 1 FROM right_suspension s\n                                               WHERE s.user_id = u.id AND s.source = h.source)\n                            GROUP BY u.id)\n           SELECT id::text AS \"id!\", (SELECT sum(keeps) FROM admins)::bigint AS \"kept!\"\n             FROM admins",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "kept!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "e589980c057230ed86e5246c35c33ad4ea9a3c8c419ef61b6e6b8b573e5eff1d"
+}

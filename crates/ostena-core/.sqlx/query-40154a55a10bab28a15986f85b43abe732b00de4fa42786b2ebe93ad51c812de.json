@@ -1,0 +1,71 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id::text AS \"id!\", r.functions, r.max_file_mib,\n                      r.max_session_secs AS \"max_session_secs!\",\n                      LEAST($5::bigint + LEAST(r.emergency_secs, $6), r.valid_until) AS \"until!\"\n               FROM access_rule r\n               WHERE r.emergency_secs IS NOT NULL AND r.revoked_at IS NULL\n                 AND emergency_covers(r.id, $1::text::uuid, $2::text::uuid, $3, $5)\n                 AND r.valid_until >= $4\n               ORDER BY 5 DESC, r.id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "functions",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "functions"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "max_file_mib",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "max_file_mib"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "max_session_secs!",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "max_session_secs"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "until!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "40154a55a10bab28a15986f85b43abe732b00de4fa42786b2ebe93ad51c812de"
+}

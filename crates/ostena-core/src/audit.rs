@@ -375,6 +375,8 @@ pub struct Recorder {
     critical: AtomicBool,
     own: Mutex<VecDeque<Appended>>,
     own_capacity: AtomicUsize,
+    /// The seq of the last alert written ([`ostena_audit::siem::ALERTS`]).
+    alerts: tokio::sync::watch::Sender<u64>,
 }
 
 impl fmt::Debug for Recorder {
@@ -397,6 +399,7 @@ impl Default for Recorder {
             critical: AtomicBool::new(false),
             own: Mutex::new(VecDeque::new()),
             own_capacity: AtomicUsize::new(1000),
+            alerts: tokio::sync::watch::Sender::new(0),
         }
     }
 }
@@ -421,6 +424,19 @@ impl Recorder {
         }
         self.critical.store(true, Ordering::Release);
         self.wake.notify_one();
+    }
+
+    /// [`Recorder::critical`] for an alert: the collectors are sent it now,
+    /// ahead of what still waits (ADR-0039, section 11).
+    pub fn alert(&self, appended: Appended) {
+        self.critical(&[appended]);
+        self.alerts
+            .send_modify(|last| *last = appended.seq.max(*last));
+    }
+
+    /// Follows the alerts: the seq of the last one, 0 before the first.
+    pub fn follow_alerts(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.alerts.subscribe()
     }
 
     /// Another process changed the chain (a notification): the signer

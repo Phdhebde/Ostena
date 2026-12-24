@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE review_campaign SET state = 'closed', closed_at = $2\n         WHERE id = $1::text::uuid AND state = 'expiring'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f553a88dfaff47408d6906237fdc452c45e6508bba75cb8d110583abf8934a6d"
+}

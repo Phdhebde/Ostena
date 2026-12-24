@@ -350,7 +350,7 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 | Méthode et chemin | Accès | Particularités |
 |---|---|---|
 | `GET /` | public | `503` `WEB-E008` tant que le portail n'est pas embarqué (PR 8c) |
-| `GET /api/v1/health` | public | `204`, sans corps |
+| `GET /api/v1/health` | public | `204` ; `503` si les écritures attendent l'autre nœud d'une paire (ADR-0041) ; sans corps |
 | `POST /api/v1/csp-report` | public | 8 Kio au plus, sans contrôle CSRF (le navigateur l'envoie de lui-même, sans les en-têtes d'une requête du portail ; la route n'a aucun effet), journalisé avec un débit limité |
 | `POST /api/v1/session` | public | connexion ; `Origin` vérifiée ; limite des tentatives partagée |
 | `GET /api/v1/session` | session | la session courante (utilisateur, rôles, échéances) |

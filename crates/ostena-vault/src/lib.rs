@@ -10,11 +10,13 @@
 //! - [`journal`] — the sealed journal: a chain of its own, signed heads;
 //! - [`peers`] and [`net`] — the core and the agents: their pairing, their
 //!   certificates, the network listener ([`ostena_vault_proto`]);
+//! - [`release`] — a secret, or an SSH certificate, against a grant: the
+//!   seven checks;
 //! - [`db`] — the PostgreSQL database of the vault, with its own roles and
 //!   migrations;
 //! - [`service`] and [`control`] — the running role and its local socket.
 //!
-//! Not here yet: the release of secrets, the rotation of passwords.
+//! Not here yet: the rotation of passwords.
 //!
 //! No dependency on `ostena-core`, nor the reverse. Linux only, like the
 //! core: empty elsewhere.
@@ -28,9 +30,11 @@ pub mod error;
 pub mod journal;
 pub mod net;
 pub mod peers;
+pub mod release;
 pub mod secrets;
 pub mod service;
 pub mod sheet;
+mod ssh;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod vault;

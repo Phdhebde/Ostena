@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id::text AS \"id!\", user_id::text AS \"user!\", review_due_at, notices\n               FROM emergency_access WHERE reviewed_at IS NULL AND next_notice_at <= $1\n               ORDER BY next_notice_at, id LIMIT 1 FOR UPDATE SKIP LOCKED",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "review_due_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "review_due_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "notices",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "notices"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "ac11e58914a2c47895aabfc89654f8bb25a209e80517db7004dfd51d3aa12d06"
+}

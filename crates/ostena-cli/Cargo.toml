@@ -106,6 +106,10 @@ ostena-crypto = { workspace = true, features = ["testing"] }
 # test core. Workspace crates, linked by ostena-rfb.
 ostena-frame.workspace = true
 ostena-recorder.workspace = true
+# The terminal of the portal with a certificate of the vault (`vault_ssh`):
+# the test plays the browser (WebSocket). Workspace crate, linked by
+# ostena-core.
+ostena-ws = { workspace = true, features = ["client"] }
 
 # The RDP sessions of the portal through the real agent (`agent_rdp`):
 # the test plays the browser (frames) and reads the recording received by
@@ -143,6 +147,14 @@ required-features = ["rdp"]
 [[test]]
 name = "agent_vnc"
 required-features = ["vnc"]
+
+[[test]]
+name = "vault_release"
+required-features = ["vnc"]
+
+[[test]]
+name = "vault_ssh"
+required-features = ["ssh"]
 
 [lints]
 workspace = true

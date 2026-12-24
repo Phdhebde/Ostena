@@ -1,0 +1,67 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.session_id::text AS \"session!\", t.format, t.sha256, t.size,\n                      t.wrapped_key IS NOT NULL AS \"keyed!\"\n               FROM session_transcript t\n               WHERE t.purged_at IS NULL AND t.state <> 'recording' AND t.sealed_at < $1\n                 AND NOT EXISTS (SELECT 1 FROM retention_hold h\n                                 WHERE h.session_id = t.session_id)\n                 AND NOT EXISTS (SELECT 1 FROM access_session s\n                                   JOIN access_grant g ON g.jti = s.jti\n                                   JOIN access_rule ar ON ar.id = g.rule_id\n                                   JOIN emergency_access e ON e.id = ar.emergency_id\n                                  WHERE s.id = t.session_id AND e.reviewed_at IS NULL)\n               ORDER BY t.sealed_at, t.session_id\n               LIMIT $2\n               FOR UPDATE OF t",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "format",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "format"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "sha256",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "keyed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "5afc576190f4e714f6d60f094af6ad07c782b8cf43398148b466069ee72a29b5"
+}

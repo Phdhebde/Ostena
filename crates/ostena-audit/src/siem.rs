@@ -28,6 +28,7 @@ use std::fmt::Write as _;
 
 use ostena_crypto::hmac::HmacKey;
 
+use crate::event::EventKind;
 use crate::head::Head;
 use crate::record::{ActorKind, Outcome, Record, Value};
 
@@ -54,6 +55,29 @@ pub enum SiemError {
     /// The RFC 5424 header is malformed.
     #[error("[AUD-E022] message syslog invalide : {0}")]
     Message(&'static str),
+}
+
+/// [`levels`] of the event `event`.
+fn levels_of(event: &str, outcome: Outcome) -> (u8, u8, &'static str) {
+    let (severity, syslog, status) = levels(outcome);
+    if is_alert(event) {
+        // Critical / critical, whatever the outcome.
+        (5, 2, status)
+    } else {
+        (severity, syslog, status)
+    }
+}
+
+/// The events a person must look at now (ADR-0039, section 11): critical at
+/// the collectors, and sent ahead of what still waits.
+pub const ALERTS: [EventKind; 2] = [
+    EventKind::EmergencyOpened,
+    EventKind::EmergencyReviewOverdue,
+];
+
+/// Whether `event`, the name of a record, is one of [`ALERTS`].
+pub fn is_alert(event: &str) -> bool {
+    ALERTS.iter().any(|a| a.name() == event)
 }
 
 /// The OCSF severity, syslog severity and status of an outcome.
@@ -140,7 +164,7 @@ struct Common<'a> {
 }
 
 fn common(out: &mut String, c: &Common<'_>, version: &str) {
-    let (severity_id, _, status) = levels(c.outcome);
+    let (severity_id, _, status) = levels_of(c.event, c.outcome);
     let (user_type_id, user_type) = user_type(c.actor_kind);
     out.push_str("{\"activity_id\":99,\"activity_name\":\"Other\",\"category_name\":\"Uncategorized\",\"category_uid\":0,\"class_name\":\"Base Event\",\"class_uid\":0");
     out.push_str(",\"message\":");
@@ -338,7 +362,7 @@ pub fn message(record: &Record, host: &str, version: &str) -> Vec<u8> {
 /// The RFC 5424 message of `record`, from `host` (see [`hostname`]):
 /// `<PRI>1 TIMESTAMP HOSTNAME ostena - audit - EVENT`.
 pub fn message_as(format: Format, record: &Record, host: &str, version: &str) -> Vec<u8> {
-    let (_, severity, _) = levels(record.outcome);
+    let (_, severity, _) = levels_of(&record.event, record.outcome);
     let pri = u16::from(FACILITY) * 8 + u16::from(severity);
     format!(
         "<{pri}>1 {} {} ostena - {MSGID_RECORD} - {}",

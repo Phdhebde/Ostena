@@ -6,8 +6,8 @@
 //! authenticated, and strictly.
 
 use std::collections::BTreeSet;
-use std::net::IpAddr;
 
+pub use ostena_vault_proto::destination::{Destination, Identity, MAX_DESTINATIONS};
 use serde::{Deserialize, Serialize};
 
 use crate::error::VaultError;
@@ -17,50 +17,31 @@ use crate::id::Id;
 const FORMAT: u8 = 1;
 /// Most resources, and most groups, of a sheet.
 pub const MAX_IDS: usize = 64;
-/// Most destinations of a sheet.
-pub const MAX_DESTINATIONS: usize = 32;
 /// Longest account, in characters.
 const MAX_ACCOUNT: usize = 256;
 /// Longest label, in characters.
 const MAX_LABEL: usize = 128;
 
-/// Type of a secret. The SSH certificates (ADR-0038, section 11) will be a
-/// second one.
+/// Type of a secret. Its number is in the binding of the versions and in the
+/// index of the accounts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[repr(u8)]
 pub enum Kind {
     /// A password: RDP, VNC, web application.
     Password = 1,
+    /// No secret: a certificate for each SSH session (ADR-0038, section 11).
+    SshCertificate = 2,
 }
 
-/// How the target of a destination proves its identity.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    content = "value",
-    rename_all = "kebab-case",
-    deny_unknown_fields
-)]
-pub enum Identity {
-    /// SHA-256 of its certificate, 64 hexadecimal digits in lower case.
-    CertificateSha256(String),
-    /// Name in its certificate, issued by a PKI the gateway trusts.
-    PkiName(String),
-    /// SSH host key, `SHA256:` and 43 base64 characters.
-    SshHostKey(String),
-}
-
-/// Where a secret may be presented.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Destination {
-    /// IP address or DNS name, in lower case.
-    pub host: String,
-    /// TCP port.
-    pub port: u16,
-    /// Proof of identity of the target.
-    pub identity: Identity,
+impl Kind {
+    /// The version of a new sheet: 0 when there is nothing to keep.
+    fn first_version(self) -> u32 {
+        match self {
+            Self::Password => 1,
+            Self::SshCertificate => 0,
+        }
+    }
 }
 
 /// Settings of a sheet. The later functions (rotation, consultation) add
@@ -98,14 +79,14 @@ pub struct Sheet {
     /// What the administrator chose.
     pub scope: Scope,
     /// The version in use: a former version, or a deleted last one, does
-    /// not pass for it.
+    /// not pass for it. Always 0 for an SSH certificate.
     pub current_version: u32,
     /// No longer usable, for good.
     pub disabled: bool,
 }
 
 impl Sheet {
-    /// The sheet of a new secret, at version 1.
+    /// The sheet of a new secret, at its first version.
     ///
     /// # Errors
     ///
@@ -114,8 +95,8 @@ impl Sheet {
         scope.check()?;
         Ok(Self {
             format: FORMAT,
+            current_version: scope.kind.first_version(),
             scope,
-            current_version: 1,
             disabled: false,
         })
     }
@@ -132,8 +113,11 @@ impl Sheet {
     /// Decodes authenticated bytes. `None` for another format.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let sheet: Self = serde_json::from_slice(bytes).ok()?;
-        (sheet.format == FORMAT && sheet.current_version > 0 && sheet.scope.check().is_ok())
-            .then_some(sheet)
+        let version = match sheet.scope.kind {
+            Kind::Password => sheet.current_version > 0,
+            Kind::SshCertificate => sheet.current_version == 0,
+        };
+        (sheet.format == FORMAT && version && sheet.scope.check().is_ok()).then_some(sheet)
     }
 }
 
@@ -154,22 +138,6 @@ fn distinct<T: Ord>(what: &str, list: &[T], max: usize) -> Result<(), VaultError
 
 fn is_text(s: &str, max: usize) -> bool {
     s.chars().count() <= max && !s.chars().any(char::is_control) && s.trim() == s
-}
-
-/// A DNS name in lower case, not a number that could be read as an address.
-fn is_dns_name(s: &str) -> bool {
-    s.len() <= 253
-        && s.split('.').all(|label| {
-            (1..=63).contains(&label.len())
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
-        && s.rsplit('.')
-            .next()
-            .is_some_and(|last| !last.bytes().all(|b| b.is_ascii_digit()))
 }
 
 impl Scope {
@@ -194,83 +162,22 @@ impl Scope {
                  aux extrémités"
             )));
         }
-        self.destinations.iter().try_for_each(Destination::check)
-    }
-}
-
-impl Destination {
-    fn check(&self) -> Result<(), VaultError> {
-        // An address in its canonical form only: compared as text later.
-        let address = self
-            .host
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.to_string() == self.host);
-        if !address && !is_dns_name(&self.host) {
+        let ssh = self.kind == Kind::SshCertificate;
+        if ssh && self.account.len() > MAX_ACCOUNT {
             return Err(invalid(format!(
-                "destination « {} » : adresse IP ou nom DNS en minuscules attendu",
-                self.host
+                "compte : {MAX_ACCOUNT} octets au plus dans un certificat SSH"
             )));
         }
-        if self.port == 0 {
-            return Err(invalid(format!("destination « {} » : port 0", self.host)));
-        }
-        let ok = match &self.identity {
-            Identity::CertificateSha256(v) => {
-                v.len() == 64
-                    && v.bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        for d in &self.destinations {
+            d.check().map_err(invalid)?;
+            if matches!(d.identity, Identity::SshHostKey(_)) != ssh {
+                return Err(invalid(format!(
+                    "destination « {} » : ssh-host-key pour un certificat SSH, et pour lui seul",
+                    d.host
+                )));
             }
-            Identity::PkiName(v) => is_dns_name(v),
-            Identity::SshHostKey(v) => v.strip_prefix("SHA256:").is_some_and(|d| {
-                d.len() == 43
-                    && d.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
-            }),
-        };
-        if ok {
-            Ok(())
-        } else {
-            Err(invalid(format!(
-                "destination « {} » : preuve d'identité mal formée",
-                self.host
-            )))
         }
-    }
-
-    /// Parses `host:port,kind=value`, the form of the command line; an
-    /// IPv6 address is between brackets.
-    ///
-    /// # Errors
-    ///
-    /// [`VaultError::Invalid`].
-    pub fn parse(text: &str) -> Result<Self, VaultError> {
-        let form = || {
-            invalid(format!(
-                "destination « {text} » : attendu hôte:port,certificate-sha256=…, \
-                 hôte:port,pki-name=… ou hôte:port,ssh-host-key=SHA256:…"
-            ))
-        };
-        let (address, identity) = text.split_once(',').ok_or_else(form)?;
-        let (host, port) = address.rsplit_once(':').ok_or_else(form)?;
-        let host = match host.strip_prefix('[') {
-            Some(inner) => inner.strip_suffix(']').ok_or_else(form)?,
-            None if host.contains(':') => return Err(form()),
-            None => host,
-        };
-        let (kind, value) = identity.split_once('=').ok_or_else(form)?;
-        let value = value.to_owned();
-        let destination = Self {
-            host: host.to_owned(),
-            port: port.parse().map_err(|_| form())?,
-            identity: match kind {
-                "certificate-sha256" => Identity::CertificateSha256(value),
-                "pki-name" => Identity::PkiName(value),
-                "ssh-host-key" => Identity::SshHostKey(value),
-                _ => return Err(form()),
-            },
-        };
-        destination.check()?;
-        Ok(destination)
+        Ok(())
     }
 }
 
@@ -331,6 +238,30 @@ mod tests {
         refused(|s| s.account = " a".into());
         refused(|s| s.account = "a\nb".into());
         refused(|s| s.settings.label = "x".repeat(129));
+    }
+
+    #[test]
+    fn an_ssh_sheet_has_no_version_and_names_host_keys() {
+        let key = format!("ssh-host-key=SHA256:{}", "A".repeat(43));
+        let mut ssh = scope();
+        ssh.kind = Kind::SshCertificate;
+        assert_eq!(ssh.check().unwrap_err().code(), "VLT-E021");
+        ssh.destinations = vec![Destination::parse(&format!("srv1:22,{key}")).unwrap()];
+        let sheet = Sheet::new(ssh.clone()).unwrap();
+        assert_eq!(sheet.current_version, 0);
+        let text = String::from_utf8(sheet.encode().unwrap()).unwrap();
+        assert_eq!(Sheet::decode(text.as_bytes()), Some(sheet));
+        assert!(text.contains("\"kind\":\"ssh-certificate\""));
+        let other = text.replace("\"current_version\":0", "\"current_version\":1");
+        assert!(Sheet::decode(other.as_bytes()).is_none());
+        // 129 characters, 258 bytes: too long for a certificate only.
+        ssh.account = "é".repeat(129);
+        assert_eq!(ssh.check().unwrap_err().code(), "VLT-E021");
+        let mut password = scope();
+        password.account = "é".repeat(129);
+        assert!(password.check().is_ok());
+        password.destinations.extend(ssh.destinations);
+        assert_eq!(password.check().unwrap_err().code(), "VLT-E021");
     }
 
     #[test]

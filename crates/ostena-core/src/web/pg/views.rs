@@ -95,6 +95,7 @@ impl PgWebBackend {
             .named(&ids, filter.as_deref())
             .await
             .map_err(|e| WebError::from(broken(&e)))?;
+        let emergencies = self.emergencies_offered(session.user).await?;
         let truncated = named.len() > MAX_CATALOG_ITEMS;
         let items = named
             .into_iter()
@@ -120,6 +121,11 @@ impl PgWebBackend {
                             max_session_secs: e.max_session_secs,
                             valid_until: e.valid_until,
                             window_closed: e.window_closed,
+                            // Only for what the window alone refuses.
+                            emergency_secs: emergencies
+                                .get(&(id, e.protocol))
+                                .copied()
+                                .filter(|_| e.window_closed),
                         }
                     })
                     .collect();
@@ -136,6 +142,20 @@ impl PgWebBackend {
             truncated,
             policy_version: version,
         })
+    }
+
+    /// How long `user` may open each access in emergency now (ADR-0039).
+    async fn emergencies_offered(
+        &self,
+        user: Uuid,
+    ) -> Result<HashMap<(Uuid, PolicyProtocol), u32>, WebError> {
+        let Some(emergencies) = &self.emergencies else {
+            return Ok(HashMap::new());
+        };
+        emergencies
+            .offered(user, unix_now())
+            .await
+            .map_err(|e| WebError::from(broken(&e)))
     }
 
     /// The accounts `ids` still in the inventory (account and resource not
@@ -196,7 +216,9 @@ impl PgWebBackend {
             r#"SELECT s.id::text AS "id!", r.name AS resource, r.display_name,
                       g.account, g.protocol,
                       g.channel, s.opened_at, s.closed_at, s.close_reason,
-                      CASE WHEN t.purged_at IS NULL THEN t.state END AS "recording?"
+                      CASE WHEN t.purged_at IS NULL THEN t.state END AS "recording?",
+                      EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id
+                                AND ar.emergency_id IS NOT NULL) AS "emergency!"
                FROM access_session s
                JOIN access_grant g ON g.jti = s.jti
                JOIN login_session l ON l.id = g.login_session_id
@@ -226,6 +248,7 @@ impl PgWebBackend {
                     close_reason: r.close_reason,
                     recording: r.recording,
                     user: None,
+                    emergency: r.emergency,
                 }
                 .item()
             })
@@ -247,7 +270,9 @@ impl PgWebBackend {
                       g.account, g.protocol,
                       g.channel, s.opened_at, s.closed_at, s.close_reason,
                       CASE WHEN t.purged_at IS NULL THEN t.state END AS "recording?",
-                      u.name AS "user!"
+                      u.name AS "user!",
+                      EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id
+                                AND ar.emergency_id IS NOT NULL) AS "emergency!"
                FROM access_session s
                JOIN access_grant g ON g.jti = s.jti
                JOIN login_session l ON l.id = g.login_session_id
@@ -281,6 +306,7 @@ impl PgWebBackend {
                     close_reason: r.close_reason,
                     recording: r.recording,
                     user: Some(r.user),
+                    emergency: r.emergency,
                 }
                 .item()
             })
@@ -689,6 +715,7 @@ struct SessionRow {
     close_reason: Option<String>,
     recording: Option<String>,
     user: Option<String>,
+    emergency: bool,
 }
 
 impl SessionRow {
@@ -715,6 +742,7 @@ impl SessionRow {
             recording: self.recording.as_deref().and_then(Recording::parse),
             user: self.user,
             display_name: self.display_name,
+            emergency: self.emergency,
         })
     }
 }

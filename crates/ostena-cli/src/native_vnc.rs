@@ -54,6 +54,7 @@ use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_rustls::rustls::ServerConfig;
 
+use crate::agent_vault::{self, AgentVault};
 use crate::listener_cert::Certified;
 
 /// `AGT-E019`: the native VNC listener cannot be used.
@@ -208,13 +209,64 @@ impl Secrets {
     }
 }
 
+/// Who has the secret of a session: the core says it, and there is no
+/// fallback from one to the other (ADR-0038, section 10).
+pub(crate) enum SecretFrom<'a> {
+    /// The store of this agent, if it has one.
+    Agent(Option<&'a Secrets>),
+    /// The vault, which released it for this session.
+    Vault(SecretString),
+}
+
+/// Why a session has no target: a code for the journal, a text for the
+/// user, which starts with it.
+pub(crate) struct NoTarget {
+    pub code: String,
+    pub text: String,
+}
+
+impl From<RfbError> for NoTarget {
+    fn from(e: RfbError) -> Self {
+        Self {
+            code: e.code().to_owned(),
+            text: e.to_string(),
+        }
+    }
+}
+
+/// The parameters of the driver for `session`, checked by `driver`: as [`target_params`], the
+/// secret asked to the vault when it has it.
+pub(crate) async fn session_target(
+    driver: &VncDriver,
+    (session, params): (&Session, &VncTargetParams),
+    anchors: Option<&Arc<Vec<TrustAnchor>>>,
+    secrets: Option<&Secrets>,
+    vault: Option<&AgentVault>,
+) -> Result<TargetParams, NoTarget> {
+    let from = if session.vault && params.credentials != VncCredentials::None {
+        let secret = agent_vault::vnc_secret(vault, session, params).await;
+        SecretFrom::Vault(secret.map_err(|e| {
+            let e = e.logged(session.session_id);
+            NoTarget {
+                text: e.to_string(),
+                code: e.code,
+            }
+        })?)
+    } else {
+        SecretFrom::Agent(secrets)
+    };
+    let target = target_params(params, anchors, from).map_err(RfbError::Params)?;
+    driver.check(&target)?;
+    Ok(target)
+}
+
 /// The parameters of the driver for `params`: the trust of a VeNCrypt
 /// target (its pin, else the PKI of `[agent.vnc]`), the legacy types
 /// declared, the secret read now.
-pub(crate) fn target_params(
+fn target_params(
     params: &VncTargetParams,
     anchors: Option<&Arc<Vec<TrustAnchor>>>,
-    secrets: Option<&Secrets>,
+    from: SecretFrom<'_>,
 ) -> Result<TargetParams, String> {
     let vencrypt = match params.security {
         VncSecurity::Legacy => None,
@@ -237,10 +289,11 @@ pub(crate) fn target_params(
         ard: declared(VncLegacy::Ard),
         plain: declared(VncLegacy::Plain),
     };
-    let secret = || {
-        secrets
+    let secret = || match from {
+        SecretFrom::Vault(secret) => Ok(secret),
+        SecretFrom::Agent(secrets) => secrets
             .ok_or("vnc.accounts_dir absent : pas de secret de compte")?
-            .read(&params.account)
+            .read(&params.account),
     };
     let credentials = match params.credentials {
         VncCredentials::None => Credentials::None,
@@ -297,6 +350,7 @@ struct Listener {
     driver: VncDriver,
     anchors: Option<Arc<Vec<TrustAnchor>>>,
     secrets: Option<Secrets>,
+    vault: Option<Arc<AgentVault>>,
     sessions: SessionManager,
 }
 
@@ -456,15 +510,20 @@ impl Listener {
         peer: SocketAddr,
     ) -> (String, u64) {
         let session_id = session.session_id;
-        let target = match target_params(params, self.anchors.as_ref(), self.secrets.as_ref())
-            .map_err(RfbError::Params)
-            .and_then(|t| self.driver.check(&t).map(|()| t))
+        let target = match session_target(
+            &self.driver,
+            (session, params),
+            self.anchors.as_ref(),
+            self.secrets.as_ref(),
+            self.vault.as_deref(),
+        )
+        .await
         {
             Ok(target) => target,
-            Err(e) => {
-                tracing::warn!(event = "vnc.native_target_refused", code = e.code(), session = %session_id, "{e}");
+            Err(NoTarget { code, text }) => {
+                tracing::warn!(event = "vnc.native_target_refused", code = %code, session = %session_id, "{text}");
                 pending.refuse().await;
-                return (e.to_string(), 0);
+                return (text, 0);
             }
         };
         let claim = Claim {
@@ -718,6 +777,7 @@ pub(crate) async fn start(
     journal: Arc<FileReplayStore>,
     sessions: SessionManager,
     certified: Option<Certified>,
+    vault: Option<Arc<AgentVault>>,
 ) -> Result<Option<NativeVnc>, String> {
     let Some(native) = &agent.vnc_native else {
         return Ok(None);
@@ -763,6 +823,7 @@ pub(crate) async fn start(
         (
             anchors,
             secrets(agent),
+            vault,
             Duration::from_secs(vnc.connect_timeout_secs),
         ),
         sessions,
@@ -783,14 +844,19 @@ pub(crate) async fn start(
     Ok(Some(NativeVnc { tasks }))
 }
 
-type Target = (Option<Arc<Vec<TrustAnchor>>>, Option<Secrets>, Duration);
+type Target = (
+    Option<Arc<Vec<TrustAnchor>>>,
+    Option<Secrets>,
+    Option<Arc<AgentVault>>,
+    Duration,
+);
 
 fn listener_of(
     native: &AgentVncNativeConfig,
     tls: watch::Receiver<Option<Arc<ServerConfig>>>,
     (gateway, journal): (Arc<OnceLock<Gateway>>, Arc<FileReplayStore>),
     driver: VncDriver,
-    (anchors, secrets, connect_timeout): Target,
+    (anchors, secrets, vault, connect_timeout): Target,
     sessions: SessionManager,
 ) -> Listener {
     Listener {
@@ -806,6 +872,7 @@ fn listener_of(
         driver,
         anchors,
         secrets,
+        vault,
         sessions,
     }
 }
@@ -815,6 +882,8 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use super::*;
+
+    const NOWHERE: SecretFrom<'static> = SecretFrom::Agent(None);
 
     fn params() -> VncTargetParams {
         VncTargetParams {
@@ -860,19 +929,21 @@ mod tests {
 
     #[test]
     fn a_vencrypt_target_is_pinned_or_trusted_by_the_pki_never_nothing() {
-        let pinned = target_params(&params(), None, None).unwrap();
+        let pinned = target_params(&params(), None, NOWHERE).unwrap();
         assert!(matches!(pinned.vencrypt, Some(TargetTrust::Pinned(p)) if p == [0xab; 32]));
         let mut pki = params();
         pki.certificate_sha256 = None;
-        assert!(target_params(&pki, None, None).is_err());
+        assert!(target_params(&pki, None, NOWHERE).is_err());
         let anchors = Arc::new(Vec::new());
         assert!(matches!(
-            target_params(&pki, Some(&anchors), None).unwrap().vencrypt,
+            target_params(&pki, Some(&anchors), NOWHERE)
+                .unwrap()
+                .vencrypt,
             Some(TargetTrust::Pki(_))
         ));
         let mut bad = params();
         bad.certificate_sha256 = Some("zz".repeat(32));
-        assert!(target_params(&bad, None, None).is_err());
+        assert!(target_params(&bad, None, NOWHERE).is_err());
     }
 
     #[test]
@@ -890,7 +961,7 @@ mod tests {
         legacy.certificate_sha256 = None;
         legacy.legacy = vec![VncLegacy::Ard, VncLegacy::Plain];
         legacy.credentials = VncCredentials::Account;
-        let t = target_params(&legacy, None, Some(&secrets)).unwrap();
+        let t = target_params(&legacy, None, SecretFrom::Agent(Some(&secrets))).unwrap();
         assert!(t.vencrypt.is_none());
         assert!(t.legacy.ard && t.legacy.plain && !t.legacy.none && !t.legacy.vnc_auth);
         assert!(
@@ -898,10 +969,10 @@ mod tests {
         );
         legacy.credentials = VncCredentials::Password;
         legacy.legacy = vec![VncLegacy::VncAuth];
-        let t = target_params(&legacy, None, Some(&secrets)).unwrap();
+        let t = target_params(&legacy, None, SecretFrom::Agent(Some(&secrets))).unwrap();
         assert!(matches!(t.credentials, Credentials::Password(_)));
         // No store: no secret.
-        assert!(target_params(&legacy, None, None).is_err());
+        assert!(target_params(&legacy, None, NOWHERE).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

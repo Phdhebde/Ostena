@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT user_id::text AS \"user!\", source::text AS \"source!\", origin,\n                  rule_id IS NOT NULL AS \"rule!\"\n           FROM right_suspension\n           WHERE (campaign_id = $1::text::uuid AND origin = 'expiry')\n              OR (user_id = $2::text::uuid AND source = $3::text::uuid)\n           ORDER BY user_id, source LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "source!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "origin",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "right_suspension",
+            "name": "origin"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "rule!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "08064eebf52de285e93dae017cde0dce22e9b4846a36708718406f67c215a06f"
+}

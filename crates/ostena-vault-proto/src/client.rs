@@ -19,6 +19,7 @@ use crate::message::{
     Answer, Claim, GrantKeys, Message, PROTOCOL, PairRequest, PeerRequest, PublicKey, Role, decode,
     encode, pair_transcript, renew_transcript, sign,
 };
+use crate::release::refusal;
 use crate::token::PairingToken;
 
 /// Time given to each step (connection, handshake, one answer).
@@ -118,7 +119,7 @@ impl Connection {
         };
         match connection.receive().await? {
             Answer::Hello { nonce, .. } => connection.nonce = nonce.0,
-            other => return Err(unexpected(other)),
+            other => return Err(refusal(other)),
         }
         Ok(connection)
     }
@@ -151,13 +152,6 @@ impl Connection {
             }
             other => other,
         }
-    }
-}
-
-fn unexpected(answer: Answer) -> LinkError {
-    match answer {
-        Answer::Refused { code, message } => LinkError::refused(code, message),
-        _ => unreachable("réponse inattendue"),
     }
 }
 
@@ -205,7 +199,23 @@ pub async fn pair(
         claim,
         public_key: PublicKey(public),
     };
-    match connection.call(&request).await? {
+    let answer = connection.call(&request).await?;
+    paired(answer, expected, key)
+}
+
+/// The identifier and the certificate in the answer to a pairing, direct or
+/// carried by a core.
+///
+/// # Errors
+///
+/// The refusal of the vault, or [`LinkError::Unreachable`] for a
+/// certificate of another client.
+pub fn paired(
+    answer: Answer,
+    expected: Option<Id>,
+    key: &SigningKey,
+) -> Result<(Id, Issued), LinkError> {
+    match answer {
         Answer::Paired {
             id,
             certificate,
@@ -219,7 +229,30 @@ pub async fn pair(
             };
             check_issued(issued, key).map(|issued| (id, issued))
         }
-        other => Err(unexpected(other)),
+        other => Err(refusal(other)),
+    }
+}
+
+/// The certificate in the answer to a renewal, direct or carried by a core.
+///
+/// # Errors
+///
+/// As [`paired`].
+pub fn renewed(answer: Answer, key: &SigningKey) -> Result<Issued, LinkError> {
+    match answer {
+        Answer::Renewed {
+            certificate,
+            not_before,
+            not_after,
+        } => check_issued(
+            Issued {
+                certificate,
+                not_before,
+                not_after,
+            },
+            key,
+        ),
+        other => Err(refusal(other)),
     }
 }
 
@@ -263,7 +296,7 @@ impl Session {
                 not_after,
                 grant_keys: grant_keys.map(|k| (k.version, k.fingerprint.0)),
             }),
-            other => Err(unexpected(other)),
+            other => Err(refusal(other)),
         }
     }
 
@@ -285,27 +318,13 @@ impl Session {
             public_key: PublicKey(public),
             signature: sign(key, &transcript)?,
         };
-        match self.connection.call(&request).await? {
-            Answer::Renewed {
-                certificate,
-                not_before,
-                not_after,
-            } => check_issued(
-                Issued {
-                    certificate,
-                    not_before,
-                    not_after,
-                },
-                key,
-            ),
-            other => Err(unexpected(other)),
-        }
+        renewed(self.connection.call(&request).await?, key)
     }
 
     async fn done(&mut self, request: PeerRequest) -> Result<(), LinkError> {
         match self.connection.call(&request).await? {
             Answer::Done {} => Ok(()),
-            other => Err(unexpected(other)),
+            other => Err(refusal(other)),
         }
     }
 
@@ -325,6 +344,23 @@ impl Session {
     /// As [`Session::open`], [`LinkError::Refused`].
     pub async fn revoke_agents(&mut self, agents: Vec<Id>) -> Result<(), LinkError> {
         self.done(PeerRequest::RevokeAgents { agents }).await
+    }
+}
+
+impl Session {
+    /// Sends one request and gives the answer of the vault, a refusal
+    /// included: [`crate::release::open`] or [`renewed`] reads it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::open`]: nothing was answered.
+    pub async fn ask(&mut self, request: &PeerRequest) -> Result<Answer, LinkError> {
+        self.connection.call(request).await
+    }
+
+    /// SHA-256 of the certificate of this client.
+    pub fn certificate(&self) -> &[u8; 32] {
+        &self.certificate
     }
 }
 

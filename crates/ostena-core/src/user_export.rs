@@ -8,6 +8,14 @@
 //! - roles, groups, rights and the rules that name the person or one of
 //!   their groups, access requests; the roles, memberships and disablings
 //!   that ended, as long as the history of the rights keeps them (ADR-0040);
+//! - the review of these rights (ADR-0040, section 10): what each campaign
+//!   decided, not who decided (their records name an identifier, as every
+//!   record does), the rights suspended or flagged, the day
+//!   each was last used; of the reviews the person made, how many rights
+//!   they confirmed and withdrew, never whose;
+//! - the emergency accesses they opened (ADR-0039), with what the review
+//!   said, not who made it; of those they reviewed, their words and the
+//!   identifier only;
 //! - login sessions, access sessions, and the recordings of these sessions
 //!   with their seal (SHA-256 and size of the stored file: of the
 //!   encrypted file when it is encrypted, ADR-0035, so that `sha256sum`
@@ -128,9 +136,10 @@ struct GroupItem {
 /// A role, a membership or a disabling that ended (ADR-0040).
 #[derive(Serialize)]
 struct PastItem {
-    /// `user_role`, `user_group_member` or `user_disabled`.
+    /// `user_role`, `user_group_member`, `user_disabled` or
+    /// `right_suspended`.
     kind: String,
-    /// The role, or the name of the group.
+    /// The role, the name of the group, or the right suspended.
     name: Option<String>,
     started_at: i64,
     ended_at: i64,
@@ -274,9 +283,101 @@ struct Header<'a> {
     rules: &'a [RuleItem],
     access_requests: &'a [RequestItem],
     request_decisions: &'a [DecisionItem],
+    #[serde(flatten)]
+    reviews: &'a Reviews,
+    #[serde(flatten)]
+    emergencies: &'a Emergencies,
     login_sessions: &'a [LoginItem],
     access_sessions: &'a [SessionItem],
     recordings: &'a [RecordingItem],
+}
+
+/// A right of the person in a campaign of review.
+#[derive(Serialize)]
+struct ReviewItem {
+    campaign: String,
+    /// The rule or the right.
+    right: String,
+    opened_at: i64,
+    deadline_at: i64,
+    decision: Option<String>,
+    decided_at: Option<i64>,
+}
+
+/// What is kept of a right in force: its last uses, its suspension.
+#[derive(Serialize)]
+struct RightUseItem {
+    /// The rule or the right.
+    right: String,
+    /// The days, as Unix seconds of their start.
+    last_used_at: Option<i64>,
+    kept_at: Option<i64>,
+    flagged_at: Option<i64>,
+    suspended_at: Option<i64>,
+    /// `review`, `expiry` or `dormant`.
+    suspended_for: Option<String>,
+}
+
+/// What the person decided in a campaign, about others.
+#[derive(Serialize)]
+struct ReviewerItem {
+    campaign: String,
+    confirmed: i64,
+    withdrawn: i64,
+    first_at: i64,
+    last_at: i64,
+}
+
+/// The review of the rights, in the document.
+#[derive(Serialize)]
+struct Reviews {
+    #[serde(rename = "rights_use")]
+    used: Vec<RightUseItem>,
+    /// Of the rights of the person.
+    #[serde(rename = "rights_reviews")]
+    about: Vec<ReviewItem>,
+    /// By the person.
+    #[serde(rename = "rights_reviewed")]
+    made: Vec<ReviewerItem>,
+}
+
+/// An emergency access of the person (ADR-0039, section 11).
+#[derive(Serialize)]
+struct EmergencyItem {
+    id: String,
+    resource: String,
+    account: String,
+    protocol: String,
+    /// The rule that allowed it.
+    rule: String,
+    reason: String,
+    ticket: Option<String>,
+    ticket_check: String,
+    opened_at: i64,
+    valid_until: i64,
+    ended_at: Option<i64>,
+    review_due_at: i64,
+    reviewed_at: Option<i64>,
+    verdict: Option<String>,
+    review_note: Option<String>,
+}
+
+/// A review by the person of an emergency access of someone else.
+#[derive(Serialize)]
+struct EmergencyReviewItem {
+    emergency_access: String,
+    reviewed_at: i64,
+    verdict: String,
+    review_note: String,
+}
+
+/// The emergency accesses, in the document.
+#[derive(Serialize)]
+struct Emergencies {
+    #[serde(rename = "emergency_accesses")]
+    opened: Vec<EmergencyItem>,
+    #[serde(rename = "emergency_reviews")]
+    reviewed: Vec<EmergencyReviewItem>,
 }
 
 /// What the document says of the chain, after its events.
@@ -346,6 +447,7 @@ fn written(e: &io::Error, out: &Capped) -> Option<CoreError> {
 ///
 /// [`CoreError::Database`], [`CoreError::AuditChain`] for a record that
 /// does not decode.
+#[allow(clippy::too_many_lines, reason = "one transaction, read in order")]
 pub async fn build(
     pool: &PgPool,
     name: &str,
@@ -366,6 +468,8 @@ pub async fn build(
     let past = past(&mut tx, id).await?;
     let (rights, rules, access_requests) = access(&mut tx, id).await?;
     let request_decisions = decisions(&mut tx, id).await?;
+    let reviews = reviews(&mut tx, id).await?;
+    let emergencies = emergencies(&mut tx, id).await?;
     let (login_sessions, access_sessions, recordings) = sessions(&mut tx, id).await?;
     // The UUIDs that point at the person in the chain.
     let mut ids: HashSet<[u8; 16]> = HashSet::new();
@@ -396,6 +500,8 @@ pub async fn build(
         rules: &rules,
         access_requests: &access_requests,
         request_decisions: &request_decisions,
+        reviews: &reviews,
+        emergencies: &emergencies,
         login_sessions: &login_sessions,
         access_sessions: &access_sessions,
         recordings: &recordings,
@@ -640,15 +746,18 @@ async fn account(
     Ok((credentials, webauthn_keys, held_roles, user_groups))
 }
 
-/// The roles, memberships and disablings of the person that ended.
+/// The roles, memberships, disablings and suspensions of the person that
+/// ended.
 async fn past(conn: &mut PgConnection, id: &str) -> Result<Vec<PastItem>, CoreError> {
     Ok(sqlx::query_as!(
         PastItem,
-        r#"SELECT h.kind, CASE h.kind WHEN 'user_role' THEN h.value ELSE g.name END AS name,
+        r#"SELECT h.kind, CASE h.kind WHEN 'user_role' THEN h.value
+                              WHEN 'right_suspended' THEN h.object::text
+                              ELSE g.name END AS name,
                   extract(epoch FROM h.started_at)::bigint AS "started_at!",
                   extract(epoch FROM h.ended_at)::bigint AS "ended_at!"
            FROM access_history h LEFT JOIN user_group g ON g.id = h.object
-           WHERE h.kind IN ('user_role', 'user_group_member', 'user_disabled')
+           WHERE h.kind IN ('user_role', 'user_group_member', 'user_disabled', 'right_suspended')
              AND h.subject = $1::text::uuid
            ORDER BY h.started_at, h.id"#,
         id,
@@ -819,6 +928,106 @@ async fn decisions(conn: &mut PgConnection, id: &str) -> Result<Vec<DecisionItem
         reason: r.reason,
     })
     .collect())
+}
+
+/// The review of the rights of the person, and their own decisions as a
+/// reviewer. Who decided about them, and about whom they decided, are other
+/// people: their identity stays out.
+async fn reviews(conn: &mut PgConnection, id: &str) -> Result<Reviews, CoreError> {
+    let used = sqlx::query!(
+        r#"SELECT k.source::text AS "right!", a.last_used_day::bigint * 86400 AS last_used_at,
+                  a.kept_day::bigint * 86400 AS kept_at, f.flagged_at AS "flagged_at?",
+                  s.suspended_at AS "suspended_at?", s.origin AS "origin?"
+           FROM (SELECT source FROM right_activity WHERE user_id = $1::text::uuid
+                 UNION SELECT source FROM dormant_right WHERE user_id = $1::text::uuid
+                 UNION SELECT source FROM right_suspension WHERE user_id = $1::text::uuid) k
+           LEFT JOIN right_activity a ON a.user_id = $1::text::uuid AND a.source = k.source
+           LEFT JOIN dormant_right f ON f.user_id = $1::text::uuid AND f.source = k.source
+           LEFT JOIN right_suspension s ON s.user_id = $1::text::uuid AND s.source = k.source
+           ORDER BY k.source"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| RightUseItem {
+        right: r.right,
+        last_used_at: r.last_used_at,
+        kept_at: r.kept_at,
+        flagged_at: r.flagged_at,
+        suspended_at: r.suspended_at,
+        suspended_for: r.origin,
+    })
+    .collect();
+    let about = sqlx::query!(
+        r#"SELECT c.id::text AS "campaign!", i.source::text AS "right!", c.opened_at,
+                  c.deadline_at, i.decision, i.decided_at
+           FROM review_item i JOIN review_campaign c ON c.id = i.campaign_id
+           WHERE i.user_id = $1::text::uuid ORDER BY c.opened_at, c.id, i.source"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| ReviewItem {
+        campaign: r.campaign,
+        right: r.right,
+        opened_at: r.opened_at,
+        deadline_at: r.deadline_at,
+        decision: r.decision,
+        decided_at: r.decided_at,
+    })
+    .collect();
+    let made = sqlx::query!(
+        r#"SELECT campaign_id::text AS "campaign!",
+                  count(*) FILTER (WHERE decision = 'confirmed') AS "confirmed!",
+                  count(*) FILTER (WHERE decision = 'withdrawn') AS "withdrawn!",
+                  min(decided_at) AS "first_at!", max(decided_at) AS "last_at!"
+           FROM review_item WHERE decided_by = $1::text::uuid
+           GROUP BY campaign_id ORDER BY 4, 1"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| ReviewerItem {
+        campaign: r.campaign,
+        confirmed: r.confirmed,
+        withdrawn: r.withdrawn,
+        first_at: r.first_at,
+        last_at: r.last_at,
+    })
+    .collect();
+    Ok(Reviews { used, about, made })
+}
+
+/// The emergency accesses of the person, and their reviews of those of
+/// others: the identity of the other one stays out.
+async fn emergencies(conn: &mut PgConnection, id: &str) -> Result<Emergencies, CoreError> {
+    let opened = sqlx::query_as!(
+        EmergencyItem,
+        r#"SELECT e.id::text AS "id!", res.name AS resource, a.name AS account, e.protocol,
+                  e.source_rule_id::text AS "rule!", e.reason, e.ticket, e.ticket_check,
+                  e.opened_at, e.valid_until, e.ended_at, e.review_due_at, e.reviewed_at,
+                  e.verdict, e.review_note
+           FROM emergency_access e
+           JOIN target_account a ON a.id = e.account_id
+           JOIN resource res ON res.id = a.resource_id
+           WHERE e.user_id = $1::text::uuid ORDER BY e.opened_at, e.id"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let reviewed = sqlx::query_as!(
+        EmergencyReviewItem,
+        r#"SELECT id::text AS "emergency_access!", reviewed_at AS "reviewed_at!",
+                  verdict AS "verdict!", review_note AS "review_note!"
+           FROM emergency_access WHERE reviewed_by = $1::text::uuid ORDER BY reviewed_at, id"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(Emergencies { opened, reviewed })
 }
 
 /// Login sessions, access sessions and their recordings.

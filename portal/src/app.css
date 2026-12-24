@@ -1898,7 +1898,9 @@ kbd {
 }
 
 .shell main.view-admin,
-.shell main.view-groups {
+.shell main.view-groups,
+.shell main.view-campaigns,
+.shell main.view-suspended {
   max-width: 85rem;
   padding-inline: clamp(1.25rem, 3vw, 2.5rem);
 }
@@ -1984,6 +1986,74 @@ kbd {
 
 .inline-form button {
   margin-top: 1.875rem;
+}
+
+/* ---- Reviewing the rights ---- */
+
+.review-people {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.review-person {
+  gap: 0.5rem;
+  min-width: 0;
+  margin: 0;
+}
+
+.review-person legend {
+  padding: 0 0.5rem;
+  font-size: 1.1875rem;
+  font-weight: 600;
+}
+
+.review-person .rows > li:first-child {
+  border-top: 0;
+}
+
+.review-right {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  gap: 1rem;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.review-right input {
+  flex: none;
+  width: 1.5rem;
+  min-height: 1.5rem;
+  margin: 0.125rem 0 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.review-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.review-unused {
+  color: var(--wait);
+  font-weight: 600;
+}
+
+/* Within reach however long the list. */
+.review-bar {
+  position: sticky;
+  bottom: 1rem;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  padding: 1rem 1.25rem;
+}
+
+.review-bar [role="status"] {
+  flex: 1 1 8rem;
 }
 
 /* ---- A replay ---- */

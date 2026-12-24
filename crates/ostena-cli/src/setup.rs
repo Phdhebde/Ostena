@@ -32,11 +32,13 @@ pub(crate) struct SetupArgs {
     pub config: PathBuf,
     /// Executable to register (default: this one).
     pub executable: Option<PathBuf>,
-    /// `agent.core_address`, for a new configuration.
+    /// `agent.core_address`, for a new configuration; several addresses,
+    /// separated by commas, make `agent.core_addresses` (ADR-0041).
     pub core_address: Option<String>,
     /// `agent.gateway_group`, for a new configuration.
     pub gateway_group: Option<String>,
-    /// `agent.enrollment_address`, for a new configuration.
+    /// `agent.enrollment_address`, for a new configuration; as many as core
+    /// addresses, in the same order.
     pub enrollment_address: Option<String>,
     /// Root certificate (PEM) to install.
     pub root_ca: Option<PathBuf>,
@@ -217,8 +219,8 @@ pub(crate) fn prepare(
         )?;
         agrees(
             "core_address",
-            args.core_address.as_deref(),
-            &existing.core_address,
+            args.core_address.as_deref().map(join).as_deref(),
+            &existing.cores().join(","),
         )?;
         say(&format!(
             "Configuration existante conservée : {}",
@@ -305,6 +307,27 @@ fn start_after_setup(no_start: bool, config: &Path) -> Result<bool, String> {
         .agent
         .ok_or_else(|| format!("{} : section [agent] absente", config.display()))?;
     Ok(agent.tls_certificate.exists() && agent.tls_private_key.exists())
+}
+
+/// The addresses of a parameter, separated by commas.
+fn addresses(list: &str) -> Vec<&str> {
+    list.split(',').map(str::trim).collect()
+}
+
+/// The same list without spaces, to compare it.
+fn join(list: &str) -> String {
+    addresses(list).join(",")
+}
+
+/// `name = "…"` for one address, `plural = ["…", …]` for several.
+fn address_line(name: &str, plural: &str, list: &str) -> String {
+    match addresses(list).as_slice() {
+        [one] => format!("{name} = {}\n", toml_string(one)),
+        several => {
+            let quoted: Vec<String> = several.iter().map(|a| toml_string(a)).collect();
+            format!("{plural} = [{}]\n", quoted.join(", "))
+        }
+    }
 }
 
 /// A parameter given again must agree with the configuration in place.
@@ -419,12 +442,16 @@ pub(crate) fn render_config(
     }
     let _ = write!(
         text,
-        "\n[agent]\ngateway_group = {}\ncore_address = {}\n",
+        "\n[agent]\ngateway_group = {}\n{}",
         toml_string(gateway_group),
-        toml_string(core_address)
+        address_line("core_address", "core_addresses", core_address)
     );
     if let Some(enrollment) = enrollment_address {
-        let _ = writeln!(text, "enrollment_address = {}", toml_string(enrollment));
+        text.push_str(&address_line(
+            "enrollment_address",
+            "enrollment_addresses",
+            enrollment,
+        ));
     }
     let _ = write!(
         text,

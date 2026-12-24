@@ -38,7 +38,7 @@ pub const MAX_PRINCIPALS: usize = 16;
 /// Bounds of the nonce (`ssh-keygen` draws 32 bytes, so does [`issue`]).
 pub const NONCE_LEN: std::ops::RangeInclusive<usize> = 16..=64;
 /// Longest key identifier, principal or option name.
-const MAX_TEXT: usize = 256;
+pub(crate) const MAX_TEXT: usize = 256;
 /// Clock skew tolerated on the start of validity by [`check_user`] and
 /// [`check_host`]. Defence in depth only: on the agent server, the SSH
 /// library refuses a certificate whose start of validity is still ahead
@@ -263,7 +263,7 @@ fn put_u32(out: &mut Vec<u8>, value: usize) {
     out.extend_from_slice(&u32::try_from(value).unwrap_or(u32::MAX).to_be_bytes());
 }
 
-fn put_string(out: &mut Vec<u8>, bytes: &[u8]) {
+pub(crate) fn put_string(out: &mut Vec<u8>, bytes: &[u8]) {
     put_u32(out, bytes.len());
     out.extend_from_slice(bytes);
 }
@@ -633,7 +633,7 @@ pub fn check_user(cert: &Certificate<'_>, now: u64) -> Result<UserIdentity, Cert
     })
 }
 
-fn check_dates(cert: &Certificate<'_>, now: u64) -> Result<(), CertError> {
+pub(crate) fn check_dates(cert: &Certificate<'_>, now: u64) -> Result<(), CertError> {
     if cert.valid_after >= cert.valid_before {
         return Err(CertError::Refused("période de validité vide"));
     }

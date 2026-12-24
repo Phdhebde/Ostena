@@ -260,6 +260,61 @@ fn the_chain_reaches_the_collector_in_order_and_resumes_after_its_position() {
     });
 }
 
+/// An alert does not wait behind what is still to be sent (ADR-0039): it
+/// arrives first, then again in its turn, and the order of the chain and
+/// the position are unchanged.
+#[test]
+fn an_alert_goes_ahead_of_the_records_still_to_be_sent() {
+    block_on(async {
+        let Some(db) = TestDb::create("an_alert_goes_ahead_of_the_records_still_to_be_sent").await
+        else {
+            return;
+        };
+        db.migrate().await;
+        let store = PgStore::new(db.pool().await, Arc::new(AgentCache::default()));
+        let pool = store.pool().clone();
+        audit::ensure_genesis(&pool).await.unwrap();
+        // More than one batch behind.
+        for n in 0..600 {
+            append(&pool, n).await;
+        }
+        let alert = async || {
+            let event = Event::new(
+                EventKind::EmergencyOpened,
+                Outcome::Success,
+                ActorKind::User,
+                "11111111-1111-1111-1111-111111111111",
+            );
+            let mut tx = pool.begin().await.unwrap();
+            let appended = audit::append(&mut tx, event).await.unwrap();
+            tx.commit().await.unwrap();
+            store.recorder().alert(appended);
+            appended.seq
+        };
+        let first = alert().await;
+        append(&pool, 600).await;
+        let ca = TargetCa::new("siem ca").unwrap();
+        let (port, mut rx, server) = collector(&ca).await;
+        // No position recorded meanwhile: the chain only holds what is here.
+        let task = forwarder(port, &ca)
+            .with_position_interval(Duration::from_secs(600))
+            .spawn(pool.clone(), store.recorder());
+        let end = tail(&pool).await;
+        let seqs = until(&mut rx, end).await;
+        assert_eq!(seqs[0], first, "the alert first");
+        assert_eq!(seqs[1..], (1..=end).collect::<Vec<_>>(), "then the chain");
+        // Nothing waiting: it goes at once, and once only.
+        let second = alert().await;
+        assert_eq!(until(&mut rx, second).await, [second]);
+        append(&pool, 601).await;
+        assert_eq!(until(&mut rx, second + 1).await, [second + 1]);
+        task.abort();
+        server.abort();
+        drop(store);
+        db.drop_database().await;
+    });
+}
+
 #[test]
 fn an_untrusted_collector_is_refused_and_recorded_once() {
     block_on(async {

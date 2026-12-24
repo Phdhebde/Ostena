@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.user_id::text AS \"user!\", s.source::text AS \"source!\"\n           FROM right_suspension s\n           LEFT JOIN access_right d ON d.id = s.right_id\n           LEFT JOIN access_rule r ON r.id = s.rule_id\n           WHERE COALESCE(d.revoked_at, r.revoked_at) IS NOT NULL\n              OR COALESCE(d.valid_until, r.valid_until) <= $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "source!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "0758164933aad38ab0c2136f26fe84ef527433089cc87aabbbf373d9cd383781"
+}

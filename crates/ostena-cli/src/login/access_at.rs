@@ -111,7 +111,7 @@ pub(crate) async fn access_at_in(
     };
     let body = serde_json::to_vec(&request).map_err(|e| LoginError::Usage(e.to_string()))?;
     let (status, answer) = post(
-        &signer.settings.core,
+        &signer.settings.cores,
         &signer.root,
         ACCESS_AT_PATH,
         Bytes::from(body),
@@ -259,6 +259,9 @@ fn rule(out: &mut String, id: &str, r: &RuleAt) {
             q.id,
             list(&q.approvers)
         );
+    }
+    if let Some(id) = &r.emergency {
+        let _ = write!(out, "\taccès d'urgence {id}, sans approbateur");
     }
     out.push('\n');
 }

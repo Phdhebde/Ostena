@@ -21,6 +21,8 @@
 //! length of the number times that of the format, whatever they hold. There
 //! is no backtracking to exploit.
 
+use serde::Deserialize;
+
 /// Longest ticket number, and the most characters a format may accept.
 pub const MAX_TICKET: usize = 64;
 /// Longest format as written, bytes.
@@ -205,6 +207,44 @@ pub fn parse_all(texts: &[String]) -> Result<Vec<TicketFormat>, (String, FormatE
         .collect()
 }
 
+/// Largest answer of a ticket system, bytes.
+pub const MAX_ANSWER: usize = 4 * 1024;
+
+/// The answer as received.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    id: String,
+    valid: bool,
+}
+
+/// Reads the answer to the question `id`: `{"id":"…","valid":true|false}`,
+/// nothing else, of [`MAX_ANSWER`] bytes at most. `None` for anything else,
+/// an answer to another question included.
+pub fn parse_answer(body: &[u8], id: &str) -> Option<bool> {
+    // An object: serde would also read the fields from an array.
+    if body.len() > MAX_ANSWER || body.trim_ascii_start().first() != Some(&b'{') {
+        return None;
+    }
+    let answer: Answer = serde_json::from_slice(body).ok()?;
+    (answer.id == id).then_some(answer.valid)
+}
+
+/// Fuzz target of the answer: only the two exact answers are read, whatever
+/// surrounds them.
+///
+/// # Panics
+///
+/// When the parser breaks this: what the fuzzer looks for.
+pub fn fuzz_answer(data: &[u8]) {
+    let id = "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70";
+    if let Some(valid) = parse_answer(data, id) {
+        assert!(data.len() <= MAX_ANSWER);
+        let read: serde_json::Value = serde_json::from_slice(data).unwrap_or_default();
+        assert_eq!(read, serde_json::json!({ "id": id, "valid": valid }));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -348,6 +388,64 @@ mod tests {
                 prop_assert!((1..=MAX_TICKET).contains(&f.steps.len()));
                 f.accepts(&ticket);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const ID: &str = "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70";
+
+    #[test]
+    fn only_the_exact_answer_is_read() {
+        let ok = format!(r#"{{"id":"{ID}","valid":true}}"#);
+        assert_eq!(parse_answer(ok.as_bytes(), ID), Some(true));
+        assert_eq!(
+            parse_answer(ok.replace("true", "false").as_bytes(), ID),
+            Some(false)
+        );
+        for bad in [
+            // The answer to another question.
+            ok.replace("0b8f", "0b8e"),
+            ok.replace("true", "\"true\""),
+            ok.replace("true", "1"),
+            ok.replace("true", "null"),
+            ok.replace('}', ",\"note\":\"x\"}"),
+            ok.replace('}', ",\"valid\":true}"),
+            format!("{ok}{ok}"),
+            r#"{"valid":true}"#.to_owned(),
+            format!(r#"["{ID}",true] "#),
+            "true".to_owned(),
+            String::new(),
+            format!("{ok}{}", " ".repeat(MAX_ANSWER)),
+        ] {
+            assert_eq!(parse_answer(bad.as_bytes(), ID), None, "{bad}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn answers_never_panic(data in proptest::collection::vec(any::<u8>(), 0..512)) {
+            fuzz_answer(&data);
+            prop_assert_eq!(parse_answer(&data, ID), None);
+        }
+
+        #[test]
+        fn near_answers_are_read_only_when_exact(
+            id in prop_oneof![Just(ID.to_owned()), "[0-9a-f-]{0,40}"],
+            valid in prop_oneof![Just("true"), Just("false"), Just("null"), Just("\"true\"")],
+            extra in prop_oneof![Just(""), Just(",\"x\":1"), Just(" ")],
+        ) {
+            let body = format!("{{\"id\":\"{id}\",\"valid\":{valid}{extra}}}");
+            fuzz_answer(body.as_bytes());
+            let expected = (id == ID && extra != ",\"x\":1")
+                .then(|| valid.parse::<bool>().ok())
+                .flatten();
+            prop_assert_eq!(parse_answer(body.as_bytes(), ID), expected);
         }
     }
 }

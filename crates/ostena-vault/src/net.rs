@@ -291,12 +291,21 @@ struct Connection {
 }
 
 /// What is said to a client of `e`: its own faults, nothing of the inside.
-fn refusal(e: &VaultError) -> Answer {
+pub(crate) fn refusal(e: &VaultError) -> Answer {
     let message = match e {
         VaultError::Sealed => "coffre scellé",
         VaultError::UnknownPeer => "pair inconnu, expiré ou révoqué",
         VaultError::Token => "jeton refusé",
         VaultError::Invalid(why) => why,
+        VaultError::WrongGroup => "grant émis pour un autre groupe de passerelles",
+        VaultError::WrongBinding => "compte ou session différents de ceux du grant",
+        VaultError::NoSecret => "aucun secret libérable pour ce compte et ce groupe",
+        VaultError::NoAddress => {
+            "aucune adresse déclarée pour cet agent (ostena vault peer addresses)"
+        }
+        VaultError::Limit(_) => "plafond de libérations atteint",
+        VaultError::Spent(why) => why,
+        VaultError::Grant(_) => "grant refusé par le coffre",
         _ => "échec interne, décrit dans les journaux du coffre",
     };
     Answer::Refused {

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO emergency_access (id, user_id, account_id, protocol, source_rule_id,\n                                           reason, ticket, ticket_check, opened_at, valid_until,\n                                           review_due_at, next_notice_at)\n             VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4, $5::text::uuid, $6, $7,\n                     $8, $9, $10, $11, $12)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f0506cee50c55ed5a3d02d6add834cdb6761351c3ae9d3866ed57e4ecdedd29a"
+}

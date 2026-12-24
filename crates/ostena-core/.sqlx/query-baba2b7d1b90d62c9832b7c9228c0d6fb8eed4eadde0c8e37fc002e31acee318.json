@@ -1,0 +1,51 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"all!\",\n                  count(*) FILTER (WHERE decision = 'confirmed') AS \"confirmed!\",\n                  count(*) FILTER (WHERE decision = 'withdrawn') AS \"withdrawn!\",\n                  count(*) FILTER (WHERE decision = 'expired') AS \"expired!\",\n                  count(*) FILTER (WHERE decision = 'spared') AS \"spared!\"\n           FROM review_item WHERE campaign_id = $1::text::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "all!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "confirmed!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "withdrawn!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "expired!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "spared!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "baba2b7d1b90d62c9832b7c9228c0d6fb8eed4eadde0c8e37fc002e31acee318"
+}

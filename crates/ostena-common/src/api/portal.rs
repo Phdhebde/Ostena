@@ -90,6 +90,11 @@ pub struct CatalogAccess {
     /// approval (`POST /api/v1/access-requests`). Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub window_closed: bool,
+    /// Out of its window, the user may open it at once as an emergency
+    /// access, for this long at most (`POST /api/v1/emergency-accesses`,
+    /// ADR-0039). Absent: not under this rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emergency_secs: Option<u32>,
 }
 
 /// One account of a resource in the catalogue.
@@ -156,6 +161,16 @@ impl Catalog {
                 return Err(WireError::Field(
                     "accesses",
                     "échéance non nulle ; durée nulle si et seulement si hors fenêtre",
+                ));
+            }
+            if item
+                .accesses
+                .iter()
+                .any(|a| a.emergency_secs.is_some_and(|s| s == 0 || !a.window_closed))
+            {
+                return Err(WireError::Field(
+                    "accesses",
+                    "accès d'urgence hors fenêtre seulement, de durée non nulle",
                 ));
             }
         }
@@ -424,6 +439,10 @@ pub struct AccessSessionItem {
     /// The display name of the resource, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// Opened under an emergency access, without approver (ADR-0039).
+    /// Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub emergency: bool,
 }
 
 /// Core → browser: `GET /api/v1/access-sessions`, the sessions of the
@@ -1498,6 +1517,7 @@ mod tests {
             max_session_secs: 3_600,
             valid_until: 1_800_000_000,
             window_closed: false,
+            emergency_secs: None,
         }
     }
 
@@ -1990,6 +2010,46 @@ mod tests {
     }
 
     #[test]
+    fn an_emergency_access_is_offered_out_of_the_window_only() {
+        let parse = |access: CatalogAccess| {
+            Catalog::parse(
+                &serde_json::to_vec(&Catalog {
+                    items: vec![CatalogItem {
+                        resource: "srv".into(),
+                        account: "root".into(),
+                        accesses: vec![access],
+                        display_name: None,
+                    }],
+                    truncated: false,
+                    policy_version: 1,
+                })
+                .unwrap(),
+            )
+        };
+        let closed = CatalogAccess {
+            max_session_secs: 0,
+            window_closed: true,
+            emergency_secs: Some(3_600),
+            ..access(Protocol::Ssh)
+        };
+        assert!(parse(closed).is_ok());
+        assert!(
+            parse(CatalogAccess {
+                emergency_secs: Some(0),
+                ..closed
+            })
+            .is_err()
+        );
+        assert!(
+            parse(CatalogAccess {
+                emergency_secs: Some(3_600),
+                ..access(Protocol::Ssh)
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
     fn sessions_are_checked() {
         let open = AccessSessionItem {
             id: ID.into(),
@@ -2003,6 +2063,7 @@ mod tests {
             recording: Some(Recording::Recording),
             user: None,
             display_name: None,
+            emergency: false,
         };
         let closed = AccessSessionItem {
             closed_at: Some(160),

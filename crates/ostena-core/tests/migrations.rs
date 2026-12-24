@@ -717,6 +717,48 @@ fn reverting_the_farms_keeps_their_resources() {
     });
 }
 
+/// Migration 40: an account is local until said otherwise; the former
+/// schema would send the gateways back to a local password, so an account
+/// at the vault holds the return.
+#[test]
+fn an_account_at_the_vault_holds_the_return_to_schema_39() {
+    block_on(async {
+        let Some(db) = TestDb::create("an_account_at_the_vault_holds_the_return").await else {
+            return;
+        };
+        let owner = db.owner_pool().await;
+        MIGRATOR.run_to(39, &owner).await.unwrap();
+        for sql in [
+            "INSERT INTO gateway_group (id, name)
+             VALUES ('22222222-2222-2222-2222-222222222222', 'lab')",
+            "INSERT INTO resource (id, name, host, port, gateway_group, ssh_host_p256_public)
+             VALUES ('44444444-4444-4444-4444-444444444444', 'srv', '10.0.0.2', 22,
+                     '22222222-2222-2222-2222-222222222222', decode(repeat('04', 65), 'hex'))",
+            "INSERT INTO target_account (id, resource_id, name)
+             VALUES ('55555555-5555-5555-5555-555555555555',
+                     '44444444-4444-4444-4444-444444444444', 'svc')",
+        ] {
+            sqlx::query(sql).execute(&owner).await.expect(sql);
+        }
+        MIGRATOR.run_to(40, &owner).await.unwrap();
+        let set = |source: &str| {
+            sqlx::query("UPDATE target_account SET secret_source = $1").bind(source.to_owned())
+        };
+        let source: String = sqlx::query_scalar("SELECT secret_source FROM target_account")
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+        assert_eq!(source, "local");
+        assert!(set("elsewhere").execute(&owner).await.is_err());
+        set("vault").execute(&owner).await.unwrap();
+        assert!(schema::revert(&owner, 39).await.is_err());
+        set("local").execute(&owner).await.unwrap();
+        assert_eq!(schema::revert(&owner, 39).await.unwrap(), [40]);
+        owner.close().await;
+        db.drop_database().await;
+    });
+}
+
 /// What the core knows of the past starts with migration 35, and starts
 /// again after a return to migration 34: what happened in between is not
 /// known, and the core must not answer as if it were.
@@ -779,6 +821,65 @@ fn a_history_of_the_rights_starts_with_its_migration() {
         let (_, second) = start().await;
         assert!(second > first);
         assert_eq!(past().await, []);
+        owner.close().await;
+        db.drop_database().await;
+    });
+}
+
+/// Going back below migration 39 must not give back what was suspended:
+/// each suspension becomes a refusal of the same access, for the same
+/// person only.
+#[test]
+fn a_suspended_right_stays_refused_after_a_rollback() {
+    block_on(async {
+        let Some(db) = TestDb::create("a_suspended_right_stays_refused_after_a_rollback").await
+        else {
+            return;
+        };
+        let owner = db.owner_pool().await;
+        MIGRATOR.run_to(39, &owner).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO app_user (id, name, display_name)
+             VALUES ('00000000-0000-4000-8000-000000000001', 'alice', 'Alice'),
+                    ('00000000-0000-4000-8000-000000000002', 'bob', 'Bob');
+             INSERT INTO user_group (id, name)
+             VALUES ('00000000-0000-4000-8000-000000000003', 'ops');
+             INSERT INTO account_group (id, name, created_by)
+             VALUES ('00000000-0000-4000-8000-000000000004', 'servers', 't');
+             INSERT INTO access_rule (id, user_group_id, account_group_id, protocols, effect,
+                                      functions, max_session_secs, valid_from, valid_until,
+                                      created_by)
+             SELECT id::uuid, '00000000-0000-4000-8000-000000000003',
+                    '00000000-0000-4000-8000-000000000004', '{ssh,rdp}', 'allow', '{}', 3600, since,
+                    until, 't'
+               FROM (VALUES ('00000000-0000-4000-8000-000000000005', 3990000000, 4000000000),
+                            ('00000000-0000-4000-8000-000000000006', 1, 1000)) AS r (id, since, until);
+             INSERT INTO right_suspension (user_id, rule_id, origin, suspended_at)
+             SELECT '00000000-0000-4000-8000-000000000001', id, 'expiry', 500 FROM access_rule",
+        )
+        .execute(&owner)
+        .await
+        .unwrap();
+        schema::revert(&owner, 38).await.unwrap();
+        let denied: Vec<(String, String, Vec<String>, i64, i64)> = sqlx::query_as(
+            "SELECT user_id::text, account_group_id::text, protocols, valid_from, valid_until
+             FROM access_rule WHERE effect = 'deny' AND created_by = 'migration:39'",
+        )
+        .fetch_all(&owner)
+        .await
+        .unwrap();
+        // One that had ended needs none.
+        assert_eq!(
+            denied,
+            [(
+                "00000000-0000-4000-8000-000000000001".to_owned(),
+                "00000000-0000-4000-8000-000000000004".to_owned(),
+                vec!["ssh".to_owned(), "rdp".to_owned()],
+                500,
+                4_000_000_000
+            )]
+        );
+        MIGRATOR.run_to(39, &owner).await.unwrap();
         owner.close().await;
         db.drop_database().await;
     });

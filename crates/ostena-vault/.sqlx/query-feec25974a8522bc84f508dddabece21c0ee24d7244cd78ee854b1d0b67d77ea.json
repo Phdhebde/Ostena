@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) FILTER (WHERE agent = $1::text::uuid\n                                 AND released_at > clock_timestamp() - interval '1 minute')\n                          AS \"agent_minute!\",\n                      count(*) FILTER (WHERE agent = $1::text::uuid) AS \"agent_hour!\",\n                      count(*) FILTER (WHERE released_at > clock_timestamp() - interval '1 minute')\n                          AS \"total_minute!\",\n                      count(*) AS \"total_hour!\"\n                 FROM released_grant\n                WHERE released_at > clock_timestamp() - interval '1 hour'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "agent_minute!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "agent_hour!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "total_minute!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "total_hour!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "feec25974a8522bc84f508dddabece21c0ee24d7244cd78ee854b1d0b67d77ea"
+}

@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT source::text AS \"source!\", user_id::text AS \"user!\" FROM right_suspension\n            WHERE created_at <= to_timestamp($1::bigint)\n           UNION ALL\n           SELECT object::text, subject::text FROM access_history\n            WHERE kind = 'right_suspended' AND started_at <= to_timestamp($1::bigint)\n              AND ended_at > to_timestamp($1::bigint)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "88cfc960ec5a0e222770be23255c5e383550118b13aba5cd23bc07317b5bcde9"
+}

@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"all!\",\n                  count(*) FILTER (WHERE account_group_id IS NOT DISTINCT FROM $1::text::uuid\n                                     AND user_group_id IS NOT DISTINCT FROM $2::text::uuid)\n                      AS \"same!\"\n           FROM review_campaign WHERE closed_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "all!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "same!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "87cb0073c9fd6c5457293d334c6a7a579d905f1953d5023e56187acf5ff5335c"
+}

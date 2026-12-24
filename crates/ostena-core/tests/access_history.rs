@@ -55,6 +55,7 @@ use ostena_core::inventory::{
 };
 use ostena_core::policy::Policies;
 use ostena_core::retention::Retention;
+use ostena_core::review;
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::{erasure, user_export};
 use ostena_crypto::p256::SigningKey;
@@ -109,7 +110,7 @@ async fn answer(pool: &PgPool, question: &AccessQuestion) -> AccessAt {
 }
 
 /// The tables whose dates the tests move.
-const DATED: [&str; 11] = [
+const DATED: [&str; 12] = [
     "app_user",
     "user_group_member",
     "account_group_member",
@@ -119,6 +120,7 @@ const DATED: [&str; 11] = [
     "target_account",
     "access_right",
     "access_rule",
+    "right_suspension",
     "access_history",
     "access_history_start",
 ];
@@ -181,6 +183,7 @@ fn allow<'a>(subject: RuleSubject<'a>, target: RuleTarget<'a>, until: u64) -> Ne
             functions: Functions::NONE,
             max_session_secs: 3600,
             max_file_mib: None,
+            emergency_secs: None,
         },
         valid_until: Some(until),
         schedule: None,
@@ -252,6 +255,7 @@ fn the_service_does_not_rewrite_the_past() {
             "UPDATE access_rule SET revoked_at = now() + interval '1 day'",
             "UPDATE resource SET created_at = now() - interval '1 year'",
             "UPDATE user_role SET granted_at = now() - interval '1 year'",
+            "UPDATE right_suspension SET created_at = now() - interval '1 year'",
         ] {
             let refused = sqlx::query(sql).execute(&pool).await;
             let code = match &refused {
@@ -765,6 +769,11 @@ enum Op {
         account: usize,
         minutes: u32,
     },
+    /// A campaign opened, one of its rights withdrawn, the campaign
+    /// stopped.
+    Withdraw(usize),
+    /// One of the suspended rights given back.
+    Restore(usize),
 }
 
 const LOCAL: [&str; 3] = ["ada", "blaise", "carl"];
@@ -832,6 +841,8 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0..6usize).prop_map(Op::Unrequire),
         3 => (0..6usize, 0..6usize, 5..480u32)
             .prop_map(|(who, account, minutes)| Op::Request { who, account, minutes }),
+        4 => any::<prop::sample::Index>().prop_map(|i| Op::Withdraw(i.index(64))),
+        2 => any::<prop::sample::Index>().prop_map(|i| Op::Restore(i.index(64))),
     ]
 }
 
@@ -889,6 +900,9 @@ fn first() -> Vec<Op> {
             schedule: None,
         },
         Op::AddResource(2),
+        Op::Withdraw(0),
+        Op::Restore(0),
+        Op::Withdraw(1),
     ]
 }
 
@@ -1100,6 +1114,7 @@ impl World {
                             .unwrap(),
                         max_session_secs: 600 * (1 + u32::from(*effect)),
                         max_file_mib: NonZeroU16::new(u16::from(*effect)),
+                        emergency_secs: None,
                     },
                     5 => RuleEffect::Deny,
                     _ => RuleEffect::DenyFunctions(Functions::parse(&["transfer"]).unwrap()),
@@ -1169,7 +1184,50 @@ impl World {
                 account,
                 minutes,
             } => self.request(*who, *account, *minutes, at).await,
+            Op::Withdraw(i) => self.withdraw(*i, at).await,
+            Op::Restore(i) => {
+                let suspended: Vec<(String, String)> = sqlx::query_as(
+                    "SELECT user_id::text, source::text FROM right_suspension
+                     ORDER BY user_id, source",
+                )
+                .fetch_all(pool)
+                .await
+                .unwrap();
+                if !suspended.is_empty() {
+                    let (user, source) = &suspended[i % suspended.len()];
+                    let right = review::Held {
+                        user: Uuid::parse(user).unwrap(),
+                        source: Uuid::parse(source).unwrap(),
+                    };
+                    review::restore(pool, Admin::Database, right, at)
+                        .await
+                        .unwrap();
+                }
+            }
         }
+    }
+
+    /// Withdraws one right of a campaign opened at `at`.
+    async fn withdraw(&self, i: usize, at: u64) {
+        use review::{Opener, ReviewCode, ReviewError, Scope};
+        let opener = Opener::Admin(Admin::Database);
+        let result = review::open(&self.pool, opener, Scope::Everything, 7, &[], at).await;
+        let campaign = match result {
+            Ok(campaign) => campaign,
+            Err(ReviewError::Refused(ReviewCode::NothingToReview)) => return,
+            Err(e) => panic!("{e}"),
+        };
+        let rights = review::campaigns::rights_at(&self.pool, Scope::Everything, at)
+            .await
+            .unwrap();
+        assert_eq!(rights.len(), campaign.rights);
+        let right = [rights[i % rights.len()]];
+        review::withdraw(&self.pool, self.bosses[0], campaign.id, &right, at)
+            .await
+            .unwrap();
+        review::cancel(&self.pool, Admin::Database, campaign.id, at)
+            .await
+            .unwrap();
     }
 
     /// A request approved at once, by as many people as required.
@@ -1231,6 +1289,7 @@ impl World {
             ("access_right", "revoked_at"),
             ("access_rule", "created_at"),
             ("access_rule", "revoked_at"),
+            ("right_suspension", "created_at"),
             ("access_history", "started_at"),
             ("access_history", "ended_at"),
             ("access_history_start", "last_erasure"),
@@ -1316,6 +1375,8 @@ struct Chain {
     schedules: BTreeMap<u128, Schedule>,
     /// By resource, group of accounts.
     requirements: BTreeMap<(Option<u128>, Option<u128>), (u8, bool)>,
+    /// Rule or right, user.
+    suspended: BTreeSet<(u128, u128)>,
 }
 
 /// The identifier this test gives to the group of users `name`.
@@ -1488,6 +1549,18 @@ impl Chain {
             "access_rule.revoked" => {
                 self.rules.remove(&id(r, field::RULE_ID).unwrap());
             }
+            "right.suspended" | "right.restored" => {
+                let right = id(r, field::RIGHT_ID)
+                    .or_else(|| id(r, field::RULE_ID))
+                    .unwrap();
+                let suspension = (right, user.unwrap());
+                let changed = if r.event == "right.suspended" {
+                    self.suspended.insert(suspension)
+                } else {
+                    self.suspended.remove(&suspension)
+                };
+                assert!(changed, "{}: {suspension:?}", r.event);
+            }
             "access_schedule.created" => {
                 let schedule = id(r, field::SCHEDULE_ID).unwrap();
                 self.schedules.insert(
@@ -1541,6 +1614,11 @@ impl Chain {
                 .accounts
                 .iter()
                 .filter_map(|(a, (r, _))| Some((AccountId(*a), self.resources[r].zone.clone()?)))
+                .collect(),
+            suspended: self
+                .suspended
+                .iter()
+                .map(|(rule, user)| (RuleId(*rule), UserId(*user)))
                 .collect(),
         };
         let policy = CompiledPolicy::compile(&snapshot).unwrap();
@@ -1903,7 +1981,7 @@ fn the_history_tells_what_the_audit_chain_tells() {
             && covered.erased > 0,
         "{covered:?}"
     );
-    for code in ["ACC-E005", "INV-E006", "POL-E002", "POL-E007"] {
+    for code in ["ACC-E005", "INV-E006", "POL-E001", "POL-E002", "POL-E007"] {
         assert!(covered.refused.contains_key(code), "{code}: {covered:?}");
     }
     for kind in [
@@ -1913,6 +1991,7 @@ fn the_history_tells_what_the_audit_chain_tells() {
         "user_disabled",
         "resource_time_zone",
         "approval_requirement",
+        "right_suspended",
     ] {
         assert!(covered.periods.contains(kind), "{kind}: {covered:?}");
     }

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO access_rule (id, user_id, account_id, protocols, effect, functions,\n                                      max_session_secs, valid_from, valid_until, created_by,\n                                      emergency_id, max_file_mib)\n             VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4, 'allow', $5, $6, $7,\n                     $8, $9, $10::text::uuid, $11)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "TextArray",
+        "TextArray",
+        "Int4",
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7cea06aa4b2e3d3b314c1ce89dc612f3687a529305c5bdfdf4a017ca921d9fd9"
+}

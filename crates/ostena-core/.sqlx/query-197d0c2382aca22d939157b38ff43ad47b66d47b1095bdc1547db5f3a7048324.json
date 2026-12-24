@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE review_campaign SET deadline_at = $2, postponed = true, notice = $3\n         WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "197d0c2382aca22d939157b38ff43ad47b66d47b1095bdc1547db5f3a7048324"
+}

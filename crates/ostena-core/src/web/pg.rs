@@ -7,6 +7,8 @@
 //! the running core tells the agents concerned, as for `ostena login`.
 
 mod approval;
+mod emergency;
+mod review;
 mod saml;
 mod sso;
 mod views;
@@ -21,7 +23,11 @@ use ostena_common::api::approval::{
     AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
 };
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, user_code_from};
+use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency};
 use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView, Protocol};
+use ostena_common::api::review::{
+    NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
+};
 use ostena_common::api::web::{
     AccessChannel, AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem,
     LoginSessionList, MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest,
@@ -100,6 +106,13 @@ pub const DEVICE_REQUESTS: rate::Rate = rate::Rate {
     refill: std::time::Duration::from_secs(30),
 };
 
+/// Emergency accesses asked for by one user, refused ones included: 5 at
+/// once, then one every 30 s. The limits over 24 hours count those opened.
+pub const EMERGENCY_REQUESTS: rate::Rate = rate::Rate {
+    burst: 5,
+    refill: std::time::Duration::from_secs(30),
+};
+
 /// The browser sessions in PostgreSQL.
 #[derive(Debug)]
 pub struct PgWebBackend {
@@ -115,10 +128,19 @@ pub struct PgWebBackend {
     transcripts: Option<Arc<Transcripts>>,
     /// The access requests (ADR-0031, § 8).
     approvals: Option<crate::approval::Approvals>,
+    /// The emergency accesses (ADR-0039, section 11), if there are any.
+    emergencies: Option<crate::emergency::Emergencies>,
+    /// Emergency accesses asked for, by person.
+    emergency_requests: rate::Limiter,
+    /// `core.rights_review.suspend_after_days`, to tell when an unused right
+    /// goes (ADR-0040, section 10).
+    suspend_after_days: Option<u32>,
     /// The replays by windows opened (plan M3, PR 14b).
     openings: views::Openings,
     /// The bound of the reads of recordings (PT-M3-03).
     reads: views::ReadSlots,
+    /// Whether the writes wait for the other node of the pair (ADR-0041).
+    stalled: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl PgWebBackend {
@@ -134,15 +156,42 @@ impl PgWebBackend {
             saml: Arc::default(),
             transcripts: None,
             approvals: None,
+            emergencies: None,
+            emergency_requests: rate::Limiter::new(EMERGENCY_REQUESTS),
+            suspend_after_days: None,
             openings: views::Openings::default(),
             reads: views::ReadSlots::default(),
+            stalled: None,
         }
+    }
+
+    /// The same store, unavailable in the eyes of a load balancer while
+    /// `stalled` holds true.
+    #[must_use]
+    pub fn with_stalled(mut self, stalled: tokio::sync::watch::Receiver<bool>) -> Self {
+        self.stalled = Some(stalled);
+        self
     }
 
     /// The same store, with the access requests of `approvals`.
     #[must_use]
     pub fn with_approvals(mut self, approvals: crate::approval::Approvals) -> Self {
         self.approvals = Some(approvals);
+        self
+    }
+
+    /// The same store, with the emergency accesses of `emergencies`.
+    #[must_use]
+    pub fn with_emergencies(mut self, emergencies: crate::emergency::Emergencies) -> Self {
+        self.emergencies = Some(emergencies);
+        self
+    }
+
+    /// The same store, where the unused rights are suspended `days` after
+    /// they are flagged.
+    #[must_use]
+    pub fn with_suspend_after_days(mut self, days: Option<u32>) -> Self {
+        self.suspend_after_days = days;
         self
     }
 
@@ -374,6 +423,12 @@ impl PgWebBackend {
 }
 
 impl WebBackend for PgWebBackend {
+    fn serving(&self) -> bool {
+        self.stalled
+            .as_ref()
+            .is_none_or(|stalled| !*stalled.borrow())
+    }
+
     async fn open(
         &self,
         request: SessionRequest,
@@ -700,6 +755,12 @@ impl WebBackend for PgWebBackend {
                 code = e.code(),
                 "{e}"
             );
+        }
+        // The reviews of the emergency accesses still to be made (ADR-0039).
+        if let Some(emergencies) = &self.emergencies
+            && let Err(e) = emergencies.remind(now).await
+        {
+            tracing::warn!(event = "emergency.reminder_failed", code = e.code(), "{e}");
         }
         let idle = sqlx::query!(
             r#"SELECT w.login_session_id::text AS "id!", w.last_activity_at
@@ -1054,6 +1115,35 @@ impl WebBackend for PgWebBackend {
         self.decide_request(session, id, approve, decision).await
     }
 
+    async fn emergencies(
+        &self,
+        session: &SessionRecord,
+        others: bool,
+    ) -> Result<EmergencyList, WebError> {
+        self.emergencies_of(session, others).await
+    }
+
+    async fn open_emergency(
+        &self,
+        session: &SessionRecord,
+        request: NewEmergency,
+    ) -> Result<Created, WebError> {
+        self.emergency_opened(session, request).await
+    }
+
+    async fn end_emergency(&self, session: &SessionRecord, id: Uuid) -> Result<(), WebError> {
+        self.emergency_ended(session, id).await
+    }
+
+    async fn review_emergency(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        review: EmergencyReview,
+    ) -> Result<(), WebError> {
+        self.emergency_reviewed(session, id, review).await
+    }
+
     async fn schedules(&self) -> Result<ScheduleList, WebError> {
         self.schedule_list().await
     }
@@ -1064,6 +1154,58 @@ impl WebBackend for PgWebBackend {
         schedule: ScheduleItem,
     ) -> Result<Created, WebError> {
         self.create_schedule(session, schedule).await
+    }
+
+    async fn reviews(&self, session: &SessionRecord, all: bool) -> Result<ReviewList, WebError> {
+        self.review_list(session, all).await
+    }
+
+    async fn review_rights(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        after: Option<(Uuid, Uuid)>,
+    ) -> Result<ReviewedRights, WebError> {
+        self.rights_to_review(session, id, after).await
+    }
+
+    async fn decide_review(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        confirm: bool,
+        decision: ReviewDecision,
+    ) -> Result<(), WebError> {
+        self.decide_rights(session, id, confirm, decision).await
+    }
+
+    async fn open_review(
+        &self,
+        session: &SessionRecord,
+        review: NewReview,
+    ) -> Result<Created, WebError> {
+        self.open_campaign(session, review).await
+    }
+
+    async fn change_review(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        days: Option<u32>,
+    ) -> Result<(), WebError> {
+        self.change_campaign(session, id, days).await
+    }
+
+    async fn suspended_rights(&self) -> Result<SuspendedRights, WebError> {
+        self.suspended_list().await
+    }
+
+    async fn restore_right(
+        &self,
+        session: &SessionRecord,
+        right: RightRef,
+    ) -> Result<(), WebError> {
+        self.give_back(session, right).await
     }
 
     async fn grant_access(

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE emergency_access SET review_note = $2\n         WHERE (user_id = ANY($1::text[]::uuid[]) OR reviewed_by = ANY($1::text[]::uuid[]))\n           AND review_note <> $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9ef4814267efb1e5dc72cc862a7550e6ed7170fbb56b1a6c95acf0dc1efcf8e1"
+}

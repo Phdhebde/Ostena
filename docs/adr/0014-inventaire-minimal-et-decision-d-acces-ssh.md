@@ -122,6 +122,7 @@ Un droit porte la liste de ses **fonctions** au-delà du terminal et des command
 | `INV-E005` | aucun nom d'hôte SSH pour le groupe : pas de certificat d'hôte |
 | `INV-E006` | ressource sans réglages RDP (ADR-0019) |
 | `INV-E009` | ressource sans réglages VNC (ADR-0029) |
+| `INV-E010` | application web dont le secret est au coffre : pas encore servie (ADR-0038, PR 9a) |
 | `CORE-E012` | requête d'administration invalide |
 | `CFG-V016` | deux clés du core ont la même source (ADR-0003) |
 

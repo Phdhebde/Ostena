@@ -1,0 +1,78 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id::text AS \"campaign!\", i.source::text AS \"right!\", c.opened_at,\n                  c.deadline_at, i.decision, i.decided_at\n           FROM review_item i JOIN review_campaign c ON c.id = i.campaign_id\n           WHERE i.user_id = $1::text::uuid ORDER BY c.opened_at, c.id, i.source",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "campaign!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "right!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "opened_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "review_campaign",
+            "name": "opened_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "deadline_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "review_campaign",
+            "name": "deadline_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "decision",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "review_item",
+            "name": "decision"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "decided_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "review_item",
+            "name": "decided_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "54d563f8c16e9bb6091b869b21a387f13232479f79d9b2f78ff8cf333875014b"
+}

@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -567,27 +568,33 @@ pub fn credentials_directory() -> Option<PathBuf> {
     std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from)
 }
 
+/// A tunnel and its rank of arrival.
+type Ranked = (u64, Arc<CoreTunnel>);
+
 /// Open tunnels, by certificate fingerprint.
 #[derive(Debug, Default)]
-struct Tunnels(Mutex<HashMap<[u8; 32], Vec<Arc<CoreTunnel>>>>);
+struct Tunnels {
+    map: Mutex<HashMap<[u8; 32], Vec<Ranked>>>,
+    next: AtomicU64,
+}
 
 impl Tunnels {
     fn add(&self, fingerprint: [u8; 32], tunnel: Arc<CoreTunnel>) {
-        if let Ok(mut map) = self.0.lock() {
+        if let Ok(mut map) = self.map.lock() {
             let list = map.entry(fingerprint).or_default();
-            list.retain(|t| !t.is_closed());
-            list.push(tunnel);
+            list.retain(|(_, t)| !t.is_closed());
+            list.push((self.next.fetch_add(1, Ordering::Relaxed), tunnel));
         }
     }
 
     /// Closes the tunnels of `fingerprints` with `error`.
     fn close(&self, fingerprints: &[[u8; 32]], error: &TunnelError) -> usize {
-        let Ok(mut map) = self.0.lock() else {
+        let Ok(mut map) = self.map.lock() else {
             return 0;
         };
         let mut closed = 0;
         for fp in fingerprints {
-            for tunnel in map.remove(fp).unwrap_or_default() {
+            for (_, tunnel) in map.remove(fp).unwrap_or_default() {
                 if !tunnel.is_closed() {
                     tunnel.close(error.clone());
                     closed += 1;
@@ -600,42 +607,47 @@ impl Tunnels {
     /// Closes the tunnels whose certificate `keep` refuses.
     fn sweep(&self, keep: impl Fn(&[u8; 32]) -> bool) -> usize {
         let doomed: Vec<[u8; 32]> = self
-            .0
+            .map
             .lock()
             .map(|map| map.keys().filter(|fp| !keep(fp)).copied().collect())
             .unwrap_or_default();
         self.close(&doomed, &TunnelError::Revoked)
     }
 
-    /// The open tunnels, with their certificate fingerprint.
+    /// The open tunnels, with their certificate fingerprint, the oldest
+    /// first. An agent that died without a word leaves its tunnel here until
+    /// the idle timeout: of two tunnels of one agent, the last is the good
+    /// one.
     fn live(&self) -> Vec<([u8; 32], Arc<CoreTunnel>)> {
-        self.0.lock().map_or_else(
+        let mut live: Vec<_> = self.map.lock().map_or_else(
             |_| Vec::new(),
             |map| {
                 map.iter()
-                    .flat_map(|(fp, list)| {
-                        list.iter()
-                            .filter(|t| !t.is_closed())
-                            .map(|t| (*fp, t.clone()))
-                    })
+                    .flat_map(|(fp, list)| list.iter().map(|(rank, t)| (*rank, *fp, t.clone())))
+                    .filter(|(_, _, t)| !t.is_closed())
                     .collect()
             },
-        )
+        );
+        live.sort_unstable_by_key(|(rank, _, _)| *rank);
+        live.into_iter().map(|(_, fp, t)| (fp, t)).collect()
     }
 
     fn open(&self) -> usize {
-        self.0.lock().map_or(0, |map| {
-            map.values().flatten().filter(|t| !t.is_closed()).count()
+        self.map.lock().map_or(0, |map| {
+            map.values()
+                .flatten()
+                .filter(|(_, t)| !t.is_closed())
+                .count()
         })
     }
 
     fn close_all(&self, error: &TunnelError) {
         let all = self
-            .0
+            .map
             .lock()
             .map(|mut map| std::mem::take(&mut *map))
             .unwrap_or_default();
-        for tunnel in all.into_values().flatten() {
+        for (_, tunnel) in all.into_values().flatten() {
             tunnel.close(error.clone());
         }
     }
@@ -649,13 +661,15 @@ struct Directory {
 
 impl Agents for Directory {
     fn pick(&self, group: Uuid) -> Option<Uuid> {
-        self.tunnels
-            .live()
+        // The load of an agent is that of its last tunnel.
+        let loads: HashMap<Uuid, usize> = self
+            .group_tunnels(group)
             .into_iter()
-            .filter_map(|(fp, tunnel)| {
-                let entry = self.cache.active(&fp)?;
-                (entry.group == group).then(|| (tunnel.open_channels(), entry.agent))
-            })
+            .map(|(agent, tunnel)| (agent, tunnel.open_channels()))
+            .collect();
+        loads
+            .into_iter()
+            .map(|(agent, load)| (load, agent))
             .min()
             .map(|(_, agent)| agent)
     }
@@ -664,6 +678,7 @@ impl Agents for Directory {
         self.tunnels
             .live()
             .into_iter()
+            .rev()
             .find_map(|(fp, tunnel)| (self.cache.active(&fp)?.agent == agent).then_some(tunnel))
     }
 
@@ -706,6 +721,10 @@ struct Shared {
     grant_requests: rate::Limiter,
     host_keys: rate::Limiter,
     stream_refusals: rate::Limiter,
+    /// Requests of the agents to the vault, and who carries them
+    /// (ADR-0038, section 6).
+    vault_requests: rate::Limiter,
+    vault: Option<Arc<vault_link::Relay>>,
     /// The public side of the web applications, with `core.web.apps_domain`
     /// (ADR-0030).
     apps: Option<access::AppsSite>,
@@ -713,6 +732,8 @@ struct Shared {
     banner: String,
     /// The term of this activation, sent to the agents (ADR-0041).
     term: u64,
+    /// Whether a write waits for the standby ([`crate::node::Lease`]).
+    stalled: tokio::sync::watch::Receiver<bool>,
 }
 
 /// The public side of the web applications of `config`: the domain and
@@ -930,12 +951,14 @@ fn background(
     tasks
 }
 
-/// The access requests of the portal (ADR-0031, ADR-0039).
+/// The access requests of the portal (ADR-0031, ADR-0039), and its
+/// emergency accesses, with the ticket system of both.
 fn approvals(
     config: &CoreConfig,
     shared: &Shared,
     recorder: &Arc<Recorder>,
-) -> Result<crate::approval::Approvals, CoreError> {
+    credentials: Option<&Path>,
+) -> Result<(crate::approval::Approvals, crate::emergency::Emergencies), CoreError> {
     // Checked with the configuration (CFG-V012).
     let tickets = ostena_common::ticket::parse_all(&config.approval.ticket_formats).map_err(
         |(format, e)| {
@@ -945,14 +968,41 @@ fn approvals(
             ))
         },
     )?;
-    Ok(crate::approval::Approvals::new(
+    let webhook = config
+        .approval
+        .ticket_webhook
+        .as_ref()
+        .map(|w| crate::ticket_webhook::TicketWebhook::load(w, credentials).map(Arc::new))
+        .transpose()?;
+    let emergencies = crate::emergency::Emergencies::new(
+        shared.store.pool().clone(),
+        recorder.clone(),
+        shared.policies.clone(),
+        shared.transcripts.clone(),
+        config.approval.emergency,
+    )
+    .with_tickets(tickets.clone(), webhook.clone());
+    let approvals = crate::approval::Approvals::new(
         shared.store.pool().clone(),
         recorder.clone(),
         shared.policies.clone(),
         shared.transcripts.clone(),
         config.approval.request_ttl_secs,
     )
-    .with_ticket_formats(tickets))
+    .with_ticket_formats(tickets)
+    .with_ticket_webhook(webhook);
+    Ok((approvals, emergencies))
+}
+
+/// The review of the rights (ADR-0040, section 10).
+fn reviews(shared: &Shared, config: &CoreConfig) -> JoinHandle<()> {
+    crate::review::Reviews::new(
+        shared.store.pool().clone(),
+        shared.recorder.clone(),
+        config.rights_review.clone(),
+        Arc::new(SystemClock),
+    )
+    .spawn()
 }
 
 /// The listeners of `[core.login]` (ADR-0010, ADR-0015) and of
@@ -1034,13 +1084,18 @@ async fn start_login(
         }
         None => crate::identity::saml::SamlProviders::default(),
     });
+    let (approvals, emergencies) =
+        approvals(config, shared, recorder, credentials_directory().as_deref())?;
     let listener = WebListener::bind(
         web.listen,
         tls,
         WebSettings::from_config(web).with_notice(notice),
         Arc::new(
             PgWebBackend::new(authenticator)
-                .with_approvals(approvals(config, shared, recorder)?)
+                .with_stalled(shared.stalled.clone())
+                .with_approvals(approvals)
+                .with_emergencies(emergencies)
+                .with_suspend_after_days(config.rights_review.suspend_after_days)
                 .with_access(web_access(shared))
                 .with_transcripts(shared.transcripts.clone())
                 .with_oidc(oidc)
@@ -1187,9 +1242,12 @@ impl RunningCore {
             grant_requests: rate::Limiter::new(rate::GRANT_REQUESTS),
             host_keys: rate::Limiter::new(rate::HOST_KEYS),
             stream_refusals: rate::Limiter::new(rate::STREAM_REFUSALS),
+            vault_requests: rate::Limiter::new(rate::VAULT_REQUESTS),
+            vault: vault_link::Relay::new(config).map(Arc::new),
             apps: apps_site(config),
             banner: info.notice.banner(),
             term: lease.term(),
+            stalled: lease.stalled(),
         });
         write_started(&shared.store, tunnel_addr).await?;
         let identity = identity_of(keys, &shared.store, &recorder);
@@ -1210,7 +1268,7 @@ impl RunningCore {
         let exporting = exports.spawn(shared.store.pool(), &recorder);
         let writer = tokio::spawn(audit::run_writer(shared.store.pool().clone(), recorder));
         let mut tasks = background(&listener, notices, &shared, &signer, identity.as_ref());
-        tasks.push(retention(&shared, config));
+        tasks.extend([retention(&shared, config), reviews(&shared, config)]);
         tasks.push(epoch_keeper(&shared, &signer, stamping, config));
         tasks.extend(exporting);
         tasks.extend(vault_link::spawn(config, &shared.store, &shared.recorder));
@@ -1451,6 +1509,9 @@ async fn accept(listener: Arc<CoreListener>, shared: Arc<Shared>) {
             heartbeat_secs,
             // An older agent refuses a field it does not know.
             term: accepted.term.map(|_| shared.term),
+            messages: accepted
+                .messages
+                .map(|_| ostena_tunnel::control::MESSAGES_VERSION),
         };
         if accepted.tunnel.send(&ack).await.is_err() {
             continue;
@@ -1909,6 +1970,50 @@ async fn answer_ssh_grant(
     send(tunnel, agent, &reply).await;
 }
 
+/// Carries a request of the agent to the vault and its answer back, aside:
+/// a slow vault holds nothing else of the tunnel. The rate of the agent
+/// bounds how many wait at once.
+async fn carry_to_vault(
+    tunnel: &Arc<CoreTunnel>,
+    agent: Uuid,
+    request_id: u64,
+    request: String,
+    shared: &Shared,
+) {
+    let refused = if within_limit(&shared.vault_requests, agent, "vault_request") {
+        match &shared.vault {
+            Some(relay) => {
+                let (relay, tunnel) = (Arc::clone(relay), Arc::clone(tunnel));
+                tokio::spawn(async move {
+                    let (answer, refused) = relay.carry(&request).await;
+                    tracing::info!(
+                        event = "vault_link.carried",
+                        agent = %agent,
+                        code = refused.as_deref().unwrap_or("-"),
+                    );
+                    send(
+                        &tunnel,
+                        agent,
+                        &CoreMessage::VaultAnswer { request_id, answer },
+                    )
+                    .await;
+                });
+                return;
+            }
+            None => "ce core n'a pas de coffre ([core.vault])",
+        }
+    } else {
+        "trop de demandes de cet agent"
+    };
+    let answer = vault_link::Relay::refusal(refused);
+    send(
+        tunnel,
+        agent,
+        &CoreMessage::VaultAnswer { request_id, answer },
+    )
+    .await;
+}
+
 async fn answer_session(
     tunnel: &CoreTunnel,
     agent: Uuid,
@@ -2185,6 +2290,10 @@ async fn control(
             message @ AgentMessage::SshGrantRequest { .. } => {
                 answer_ssh_grant(&tunnel, agent, group, &message, &shared).await;
             }
+            AgentMessage::VaultRequest {
+                request_id,
+                request,
+            } => carry_to_vault(&tunnel, agent, request_id, request, &shared).await,
             AgentMessage::SessionRequest { request_id, grant } => {
                 answer_session(&tunnel, agent, group, request_id, &grant, &shared).await;
             }

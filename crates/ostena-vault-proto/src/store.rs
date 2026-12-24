@@ -36,13 +36,6 @@ pub struct Stored {
     envelope_bytes: Option<SecretBytes>,
 }
 
-impl Stored {
-    /// The envelope key as stored, to keep it through a renewal.
-    pub(crate) fn envelope_bytes(&self) -> Option<&SecretBytes> {
-        self.envelope_bytes.as_ref()
-    }
-}
-
 impl IdentityStore {
     /// The store at `path`, readable by `reader`.
     pub fn new(path: PathBuf, reader: Reader) -> Self {
@@ -119,6 +112,21 @@ impl IdentityStore {
                 ours
             })
             .map_err(|e| self.failed(e))
+    }
+
+    /// Writes a renewed certificate and its key in place of those of
+    /// `stored`, whose envelope key stays.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::save`].
+    pub fn save_renewed(
+        &self,
+        certificate: &str,
+        key: &SecretBytes,
+        stored: &Stored,
+    ) -> Result<(), LinkError> {
+        self.save(certificate, key, stored.envelope_bytes.as_ref())
     }
 
     /// Writes the identity in place of the former one, in one step.
@@ -236,9 +244,7 @@ mod tests {
             (VALIDITY.not_before, VALIDITY.not_after)
         );
         let (certificate, key) = certified();
-        store
-            .save(&certificate, &key, first.envelope_bytes())
-            .unwrap();
+        store.save_renewed(&certificate, &key, &first).unwrap();
         let second = store.load().unwrap();
         assert_ne!(first.identity.certificate(), second.identity.certificate());
         let public = |s: &Stored| s.envelope.as_ref().unwrap().public_key().to_bytes();

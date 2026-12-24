@@ -260,7 +260,13 @@ fn agent_via(
     private_file::create(&private_key, key_pem, Reader::CurrentProcess).unwrap();
     let group = Uuid::parse(GROUP).unwrap();
     let link = Arc::new(AgentLink::spawn(LinkParams {
-        core_address: core_address.to_owned(),
+        core_addresses: vec![core_address.to_owned()],
+        known_term: Arc::new(
+            ostena_tunnel::term::KnownTerm::open(dir.join("core.term"), |path, bytes| {
+                private_file::create(path, bytes, Reader::CurrentProcess)
+            })
+            .unwrap(),
+        ),
         certificate,
         private_key,
         root: tls::TrustAnchor::from_der(keys.root.certificate().clone()),
@@ -2318,6 +2324,7 @@ fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
                     functions: Functions::NONE,
                     max_session_secs: 3_600,
                     max_file_mib: None,
+                    emergency_secs: None,
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: Some("short"),

@@ -237,6 +237,7 @@ async fn try_lock(conn: &mut PgConnection) -> Result<bool, CoreError> {
 pub struct Lease {
     term: u64,
     lost: watch::Receiver<Option<String>>,
+    stalled: watch::Receiver<bool>,
     release: oneshot::Sender<()>,
     task: JoinHandle<()>,
 }
@@ -297,13 +298,16 @@ pub async fn activate(pool: &PgPool, pair: Option<Pair>) -> Result<(Lease, Appen
     ))
     .await?;
     let (lost_tx, lost) = watch::channel(None);
+    let (stalled_tx, stalled) = watch::channel(false);
     let (release, released) = oneshot::channel();
-    let task = tokio::spawn(hold(conn, pool.clone(), pair, term, lost_tx, released));
+    let told = (lost_tx, stalled_tx);
+    let task = tokio::spawn(hold(conn, pool.clone(), pair, term, told, released));
     let term = audit::u64_of(term);
     Ok((
         Lease {
             term,
             lost,
+            stalled,
             release,
             task,
         },
@@ -407,6 +411,12 @@ impl Lease {
         self.lost.clone()
     }
 
+    /// Whether a write has been waiting for the standby for [`STALLED`]:
+    /// this core is active, but opens nothing.
+    pub fn stalled(&self) -> watch::Receiver<bool> {
+        self.stalled.clone()
+    }
+
     /// Gives the lock back, after a stop in order.
     pub async fn release(self) {
         let _ = self.release.send(());
@@ -420,13 +430,13 @@ async fn hold(
     pool: PgPool,
     pair: Option<Pair>,
     term: i64,
-    lost_tx: watch::Sender<Option<String>>,
+    (lost_tx, stalled_tx): (watch::Sender<Option<String>>, watch::Sender<bool>),
     released: oneshot::Receiver<()>,
 ) {
     let reason = {
         let watching = async {
             match &pair {
-                Some(pair) => watch_pair(&mut conn, pair).await,
+                Some(pair) => watch_pair(&mut conn, pair, &stalled_tx).await,
                 None => watch_single(&mut conn, &pool, term).await,
             }
         };
@@ -503,7 +513,11 @@ impl<T: PartialEq> Since<T> {
     }
 }
 
-async fn watch_pair(conn: &mut PgConnection, pair: &Pair) -> String {
+async fn watch_pair(
+    conn: &mut PgConnection,
+    pair: &Pair,
+    stalled_tx: &watch::Sender<bool>,
+) -> String {
     let mut stalled = false;
     let mut writer = Since::<String>(None);
     let mut undeclared = Since::<()>(None);
@@ -544,6 +558,7 @@ async fn watch_pair(conn: &mut PgConnection, pair: &Pair) -> String {
             );
         }
         stalled = waits;
+        stalled_tx.send_if_modified(|told| std::mem::replace(told, waits) != waits);
     }
 }
 

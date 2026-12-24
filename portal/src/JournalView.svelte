@@ -58,6 +58,7 @@
 <p class="muted">
   {session.user === undefined ? "" : `${session.user}, `}{formatWhen(session.opened_at)}.
   <span class="mono">{techOf(session)}</span>.
+  {session.emergency === true ? t("emergency.opened") : ""}
   {t(session.recording === null ? "recording.none" : (`recording.${session.recording}` as Key))}
 </p>
 {#if failure !== null}

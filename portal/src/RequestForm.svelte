@@ -4,9 +4,10 @@
   // a temporary rule, which the home page then shows.
   import { onMount, tick, untrack } from "svelte";
   import { REASON_MAX, REASON_MIN, catalog, createAccessRequest, ticketFormats } from "./api";
-  import type { NewAccessRequest, Protocol } from "./api";
+  import type { CatalogAccess, CatalogItem, NewAccessRequest, Protocol } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
+  import { offered } from "./emergencies";
   import { formatDuration, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { CHOICES, DURATIONS, functionsOf } from "./requests";
@@ -22,8 +23,10 @@
     draft: Wanted | null;
     onFailure: (e: unknown) => string | null;
     onSent: () => void;
+    /** Rather opened at once, in an emergency (ADR-0039). */
+    onEmergency: (item: CatalogItem, access: CatalogAccess) => void;
   }
-  let { draft, onFailure, onSent }: Props = $props();
+  let { draft, onFailure, onSent, onEmergency }: Props = $props();
 
   const PROTOCOLS: readonly Protocol[] = ["rdp", "ssh", "vnc", "web"];
   const OTHER = "other";
@@ -33,6 +36,7 @@
 
   let places = $state<(Wanted & { name: string })[]>(chosen === null ? [] : [{ ...chosen, name: chosen.resource }]);
   let place = $state(chosen === null ? OTHER : keyOf(chosen));
+  let urgent = $state<{ item: CatalogItem; access: CatalogAccess }[]>([]);
   let other = $state<Wanted>({ resource: "", account: "", protocol: "rdp" });
   let start = $state<"now" | "tonight" | "tomorrow" | "date">("now");
   let date = $state("");
@@ -46,6 +50,11 @@
   let error = $state<string | null>(null);
   let length = $derived(reason.trim().length);
   let wanted = $derived<Wanted>(places.find((p) => keyOf(p) === place) ?? other);
+  let emergency = $derived(
+    place === OTHER
+      ? undefined
+      : urgent.find((u) => keyOf({ ...u.item, protocol: u.access.protocol }) === keyOf(wanted)),
+  );
   const tonight = new Date().getHours() < 22;
 
   onMount(async () => {
@@ -57,6 +66,7 @@
     try {
       // The destinations closed now: the ones there is a reason to ask for.
       const { items } = await catalog("");
+      urgent = items.flatMap((item) => offered(item).map((access) => ({ item, access })));
       const closed = items.flatMap((i) =>
         i.accesses
           .filter((a) => a.window_closed === true)
@@ -189,6 +199,15 @@
         </select>
       </div>
     </div>
+  {/if}
+  {#if emergency !== undefined}
+    {@const e = emergency}
+    <p>
+      {t("emergency.cannotWait")}
+      <button type="button" class="link" onclick={() => onEmergency(e.item, e.access)}
+        >{t("emergency.openInstead", { duration: formatDuration(e.access.emergency_secs ?? 0) })}</button
+      >
+    </p>
   {/if}
   {#if start === "date"}
     <div class="field">

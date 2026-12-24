@@ -169,7 +169,13 @@ fn agent(dir: &Path, port: u16, keys: &Keys, cert_pem: &str, key_pem: &[u8]) -> 
     private_file::create(&private_key, key_pem, Reader::CurrentProcess).unwrap();
     let group = Uuid::parse(GROUP).unwrap();
     let link = Arc::new(AgentLink::spawn(LinkParams {
-        core_address: format!("127.0.0.1:{port}"),
+        core_addresses: vec![format!("127.0.0.1:{port}")],
+        known_term: Arc::new(
+            ostena_tunnel::term::KnownTerm::open(dir.join("core.term"), |path, bytes| {
+                private_file::create(path, bytes, Reader::CurrentProcess)
+            })
+            .unwrap(),
+        ),
         certificate,
         private_key,
         root: tls::TrustAnchor::from_der(keys.root.certificate().clone()),
@@ -488,14 +494,29 @@ fn browser_gateway_end_to_end() {
         // SECRET-EXPOSURE: test only, the key file `agent enroll` would write.
         #[expect(clippy::disallowed_methods)]
         let key_pem = pem_private_key(&agent_pkcs8).expose_secret().to_vec();
+        let pushed = async |gateway: &Gateway| {
+            let deadline = Instant::now() + WAIT;
+            while gateway.state().versions().policy.is_none()
+                || gateway.state().versions().keyset.is_none()
+            {
+                assert!(Instant::now() < deadline, "poussées du core non reçues");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        // The same agent before it was killed: its tunnel still looks open,
+        // and nobody answers there. The core takes the last one.
+        let killed = dir.0.join("killed");
+        std::fs::create_dir(&killed).unwrap();
+        let killed = agent(
+            &killed,
+            port,
+            &keys,
+            &pem_certificate(&agent_cert),
+            &key_pem,
+        );
+        pushed(&killed).await;
         let gateway = agent(&dir.0, port, &keys, &pem_certificate(&agent_cert), &key_pem);
-        let deadline = Instant::now() + WAIT;
-        while gateway.state().versions().policy.is_none()
-            || gateway.state().versions().keyset.is_none()
-        {
-            assert!(Instant::now() < deadline, "poussées du core non reçues");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        pushed(&gateway).await;
         let journal = Arc::new(MemoryReplayStore::new());
         let mut incoming = gateway.link().take_incoming().unwrap();
         {

@@ -122,9 +122,20 @@ Certaines destinations demandent l'accord de **deux personnes différentes**. **
 
 Une demande ne lève jamais une **interdiction** : si une règle vous interdit l'accès, la demande est refusée d'emblée (`APR-E003`).
 
-**À valider** (rôle `policy` seulement) présente les demandes en attente des autres personnes, avec leur raison et leur nature (**Hors de ses heures habituelles.** ou **Hors de ses droits.**). **Accepter** ouvre un accès temporaire pour la période demandée ; **Refuser** exige un mot d'au moins 10 caractères (**Un mot pour cette personne**). Personne ne décide de sa propre demande. L'écran montre aussi ce que la personne veut faire de plus, son numéro de ticket, et, quand deux accords sont nécessaires, combien sont donnés, par qui et avec quel mot. Après le vôtre, « Accord enregistré. Une autre personne doit encore accepter. » : la demande quitte votre liste et reste ouverte pour les autres. Contrôlez le ticket dans votre outil : le bastion n'en vérifie que la forme. Un badge du menu indique le nombre de demandes en attente.
+**À valider** (rôle `policy` seulement) présente les demandes en attente des autres personnes, avec leur raison et leur nature (**Hors de ses heures habituelles.** ou **Hors de ses droits.**). **Accepter** ouvre un accès temporaire pour la période demandée ; **Refuser** exige un mot d'au moins 10 caractères (**Un mot pour cette personne**). Personne ne décide de sa propre demande. L'écran montre aussi ce que la personne veut faire de plus, son numéro de ticket, et, quand deux accords sont nécessaires, combien sont donnés, par qui et avec quel mot. Après le vôtre, « Accord enregistré. Une autre personne doit encore accepter. » : la demande quitte votre liste et reste ouverte pour les autres. Contrôlez le ticket dans votre outil : le bastion n'en vérifie que la forme, sauf si votre organisation l'a relié à l'outil de tickets. Un badge du menu indique le nombre de demandes en attente.
 
 Une fois la demande acceptée, la destination s'ouvre depuis l'accueil. La session est coupée à la fin de la période accordée.
+
+#### En cas d'urgence
+
+Certaines destinations fermées s'ouvrent tout de suite, sans accord, quand attendre n'est pas possible : **Détails** de la destination, **En cas d'urgence**, ou le lien **Ouvrir en urgence** du formulaire de demande. Si le bouton n'y est pas, votre règle ne le prévoit pas : faites une demande.
+
+- Donnez la raison, puis confirmez votre identité. L'accès s'ouvre pour la durée affichée, à ne pas dépasser.
+- Une **alerte** est envoyée aussitôt, vos sessions sont enregistrées, et **une autre personne** vérifie ensuite cet accès. Vous lirez son avis dans **Demandes**.
+- Terminé plus tôt ? **Demandes**, **Mettre fin à l'accès**.
+- Le nombre d'accès d'urgence est limité, par personne et pour tous. Si la revue du précédent est en retard, vous ne pouvez pas en ouvrir d'autre.
+
+**Urgences** (rôle `policy` seulement) apparaît dans le menu quand un accès d'une autre personne est à revoir. Vous pouvez y mettre fin s'il est encore ouvert, puis dire s'il était **Justifié** ou **Pas justifié**, avec ce que vous avez vérifié (10 caractères au moins). La personne concernée lit cette note.
 
 ### 2.9 Historique et relecture
 
@@ -264,6 +275,11 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | `APR-E014` | numéro de ticket mal formé | suivez l'un des formats indiqués sous le champ, majuscules comprises |
 | `APR-E015` | vous avez déjà accepté cette demande | une autre personne doit accepter |
 | `APR-E016` | ticket exigé, mais aucun format configuré | prévenez l'exploitation |
+| `APR-E017` | l'outil de tickets ne reconnaît pas ce ticket pour cet accès | vérifiez le numéro et l'état du ticket |
+| `APR-E018` | l'outil de tickets ne répond pas | réessayez plus tard ; prévenez l'exploitation |
+| `EMG-E005` | aucune règle ne prévoit d'urgence ici | faites une demande |
+| `EMG-E006`, `EMG-E007` | limite d'accès d'urgence sur 24 heures atteinte | faites une demande |
+| `EMG-E008` | la revue de votre accès d'urgence précédent est en retard | demandez-la à une personne du rôle `policy` |
 
 ### 4.3 Sessions et relecture
 

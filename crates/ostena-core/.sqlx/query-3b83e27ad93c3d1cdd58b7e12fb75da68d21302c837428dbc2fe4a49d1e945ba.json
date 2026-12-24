@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE review_item i SET decision = $4, decided_by = $5::text::uuid, decided_at = $6\n         FROM unnest($2::text[], $3::text[]) AS w (u, s)\n         WHERE i.campaign_id = $1::text::uuid AND i.user_id = w.u::uuid AND i.source = w.s::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "TextArray",
+        "TextArray",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3b83e27ad93c3d1cdd58b7e12fb75da68d21302c837428dbc2fe4a49d1e945ba"
+}

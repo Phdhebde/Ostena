@@ -363,12 +363,14 @@ fn a_grant_opens_one_session_once() {
             login_session,
             web,
             vnc,
+            vault,
         } = &opened.params
         else {
             panic!("pas des paramètres de session");
         };
         opened.params.validate().unwrap();
         assert_eq!(*vnc, None);
+        assert!(!vault);
         assert_eq!(*login_session, None);
         assert_eq!(*request_id, 7);
         assert_eq!(session_id, &opened.session.to_string());
@@ -1256,6 +1258,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                     functions: Functions::parse(&["transfer"]).unwrap(),
                     max_session_secs: 1800,
                     max_file_mib: None,
+                    emergency_secs: None,
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
@@ -1380,6 +1383,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 functions: Functions::NONE,
                 max_session_secs: 600,
                 max_file_mib: None,
+                emergency_secs: None,
             },
             valid_until: None,
             schedule: None,
@@ -1456,6 +1460,7 @@ fn access_windows_bound_and_refuse() {
                 functions: Functions::NONE,
                 max_session_secs: 3_600,
                 max_file_mib: None,
+                emergency_secs: None,
             },
             valid_until: Some(now() + 86_400),
             schedule: Some(schedule),
@@ -1676,6 +1681,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                     functions: Functions::NONE,
                     max_session_secs: 1800,
                     max_file_mib: None,
+                    emergency_secs: None,
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
@@ -1986,6 +1992,7 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
                     functions: Functions::NONE,
                     max_session_secs: 1800,
                     max_file_mib: None,
+                    emergency_secs: None,
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
@@ -2459,6 +2466,7 @@ fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
                         functions: Functions::NONE,
                         max_session_secs: 1800,
                         max_file_mib: None,
+                        emergency_secs: None,
                     },
                     valid_until: Some(now() + 86_400),
                     schedule: None,
@@ -2613,6 +2621,101 @@ fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
         assert_eq!(login_session, &None);
         let vnc: VncTargetParams = serde_json::from_value(vnc.clone().unwrap()).unwrap();
         assert_eq!(vnc.resource, "kvm-lab01");
+        let record = last_record(&f.pool, "access.session_opened").await;
+        assert!(record.fields.iter().all(|field| field.name != "custody"));
+
+        // The password moves to the vault (ADR-0038, section 10): the agent
+        // is told, for every channel, with the login session the vault
+        // checks the grant against.
+        let source = |account, vault| {
+            let by = Admin::Database;
+            inventory::set_account_in_vault(&f.pool, by, "kvm-lab01", account, vault)
+        };
+        assert!(source("nobody", true).await.is_err());
+        assert!(source("admin", true).await.unwrap());
+        assert!(!source("admin", true).await.unwrap(), "unchanged");
+        assert_eq!(audit_count(&f.pool, "target_account.custody_set").await, 1);
+        let record = last_record(&f.pool, "target_account.custody_set").await;
+        assert_eq!(text(&record, "custody"), "vault");
+        for (channel, vault) in [
+            (AccessChannel::Web, true),
+            (AccessChannel::VncNative, true),
+            (AccessChannel::Web, false),
+        ] {
+            if !vault {
+                assert!(source("admin", false).await.unwrap());
+            }
+            let issued = web_grant(request("kvm-lab01", AccessProtocol::Vnc, channel))
+                .await
+                .unwrap();
+            if channel == AccessChannel::Web {
+                access::present_web_grant(
+                    &f.pool,
+                    &f.authority,
+                    &access::Presenter {
+                        subject: f.user,
+                        login_session: f.login,
+                        client_address: "192.0.2.7:443",
+                    },
+                    &issued.grant,
+                    false,
+                    now(),
+                )
+                .await
+                .unwrap();
+            }
+            let opened = f.open(&issued.grant).await.unwrap();
+            opened.params.validate().unwrap();
+            let CoreMessage::SessionParams {
+                vault: told,
+                login_session,
+                ..
+            } = &opened.params
+            else {
+                panic!("pas des paramètres de session");
+            };
+            assert_eq!(*told, vault);
+            let login = vault.then(|| f.login.to_string());
+            assert_eq!(login_session, &login);
+            let record = last_record(&f.pool, "access.session_opened").await;
+            let custody = record.fields.iter().any(|field| field.name == "custody");
+            assert_eq!(custody, vault);
+        }
+        f.db.drop_database().await;
+    });
+}
+
+/// An SSH account at the vault (ADR-0038, section 11): the agent is told,
+/// with the login session the vault checks the grant against, and the
+/// journal says it for `ostena audit reconcile`.
+#[test]
+fn the_agent_is_told_of_an_ssh_account_at_the_vault() {
+    block_on(async {
+        let Some(f) = fixture("the_agent_is_told_of_an_ssh_account_at_the_vault").await else {
+            return;
+        };
+        for vault in [true, false] {
+            let by = inventory::Admin::Database;
+            inventory::set_account_in_vault(&f.pool, by, "srv-lab01", "root", vault)
+                .await
+                .unwrap();
+            let issued = f.grant(&f.request("srv-lab01", "root")).await.unwrap();
+            let opened = f.open(&issued.grant).await.unwrap();
+            opened.params.validate().unwrap();
+            let CoreMessage::SessionParams {
+                vault: told,
+                login_session,
+                ..
+            } = &opened.params
+            else {
+                panic!("pas des paramètres de session");
+            };
+            assert_eq!(*told, vault);
+            assert_eq!(login_session, &vault.then(|| f.login.to_string()));
+            let record = last_record(&f.pool, "access.session_opened").await;
+            let custody = record.fields.iter().any(|field| field.name == "custody");
+            assert_eq!(custody, vault);
+        }
         f.db.drop_database().await;
     });
 }
@@ -2816,6 +2919,7 @@ fn the_functions_of_a_desktop_are_those_its_door_serves() {
                     functions: Functions::parse(functions).unwrap(),
                     max_session_secs: 1800,
                     max_file_mib: limit,
+                    emergency_secs: None,
                 },
                 Some(now() + 86_400),
             )

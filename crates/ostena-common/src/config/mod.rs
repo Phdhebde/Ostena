@@ -14,10 +14,12 @@
 
 pub mod agent;
 pub mod core;
+pub mod emergency;
 pub mod identity;
 pub mod notice;
 pub mod pair;
 mod permissions;
+pub mod rights_review;
 pub mod scim;
 pub mod scope;
 mod validation;
@@ -40,6 +42,7 @@ pub use agent::{
     AgentVncConfig, AgentVncNativeConfig, AgentWebConfig, InfrastructureEndpoint, RdpKerberosRealm,
     SecretStorage, SessionBounds, SshPaths, TunnelTransport,
 };
+pub use emergency::{CoreEmergencyConfig, EMERGENCY_SECS, TicketWebhookConfig};
 pub use identity::{
     ASSERTION_ALGORITHMS, ClaimGroupRule, CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion,
     GroupRule, KerberosRealmConfig, LOCAL_SOURCE, LdapSourceConfig, LdapsServer,
@@ -49,13 +52,14 @@ pub use identity::{
 pub use notice::{CoreNoticeConfig, Notice};
 pub use pair::{PAIR_ACCOUNT, PairConfig, REPLICATION_ROLE, REPLICATION_SLOT, shared_keys};
 pub use permissions::{DefaultPermissions, PermissionChecker};
+pub use rights_review::{CoreRightsReviewConfig, PeriodicCampaignConfig};
 pub use scim::CoreScimConfig;
 pub use validation::{
     Code, GRANT_SIGNATURE_ALGORITHM, KNOWN_SIGNATURE_ALGORITHMS, Violation, Violations,
 };
 pub use vault::{
     CoreVaultConfig, VAULT_APP_ROLE, VAULT_OWNER_ROLE, VaultConfig, VaultDatabaseConfig,
-    VaultLinkConfig,
+    VaultLimitsConfig, VaultLinkConfig, VaultPath,
 };
 
 /// The whole configuration file.

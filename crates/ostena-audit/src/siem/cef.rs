@@ -20,7 +20,7 @@
 use std::fmt::Write as _;
 use std::net::{IpAddr, SocketAddr};
 
-use super::{HEAD_EVENT, hex, levels, outcome_name, user_type, uuid_text};
+use super::{HEAD_EVENT, hex, levels_of, outcome_name, user_type, uuid_text};
 use crate::event::field;
 use crate::head::Head;
 use crate::record::{ActorKind, Outcome, Record, Value};
@@ -33,12 +33,13 @@ pub(super) const PREFIX: &str = "CEF:0|Ostena|Ostena|";
 /// and of the custom strings.
 const MAX_CUSTOM: usize = 4000;
 
-/// The CEF severity (0 to 10) of the OCSF one: Low, Medium, High.
-const fn severity(outcome: Outcome) -> u8 {
-    match levels(outcome).0 {
+/// The CEF severity (0 to 10) of the OCSF one: Low, Medium, High, Very-High.
+fn severity(event: &str, outcome: Outcome) -> u8 {
+    match levels_of(event, outcome).0 {
         ..=2 => 1,
         3 => 5,
-        _ => 8,
+        4 => 8,
+        _ => 10,
     }
 }
 
@@ -143,7 +144,7 @@ fn start<'a>(out: &'a mut String, c: &Common<'_>, version: &str) -> Extension<'a
     header(out, c.event);
     out.push('|');
     header(out, &c.event.replace(['.', '_'], " "));
-    let _ = write!(out, "|{}|", severity(c.outcome));
+    let _ = write!(out, "|{}|", severity(c.event, c.outcome));
     let mut x = Extension { out, first: true };
     x.number("rt", c.time_ms);
     x.number("externalId", c.sequence);

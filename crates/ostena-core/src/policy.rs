@@ -71,7 +71,8 @@ fn protocols(names: &[String]) -> Protocols {
 /// The policy valid at `now` or later and its version, read in one
 /// repeatable-read transaction: the rights neither revoked nor ended, the
 /// access rules likewise, the members of the groups, the windows and the
-/// time zones of the resources (ADR-0031).
+/// time zones of the resources (ADR-0031), the rights taken from one person
+/// (ADR-0040, section 10).
 ///
 /// # Errors
 ///
@@ -83,7 +84,7 @@ pub async fn snapshot(pool: &PgPool, now: u64) -> Result<Snapshot, CoreError> {
         .await?;
     let version = stored_version(&mut tx).await?;
     let mut rules = rights(&mut tx, now).await?;
-    rules.extend(access_rules(&mut tx, now).await?);
+    let access_rules = access_rules(&mut tx, now).await?;
     let user_groups = sqlx::query!(
         r#"SELECT group_id::text AS "group!", user_id::text AS "user!" FROM user_group_member"#
     )
@@ -122,7 +123,21 @@ pub async fn snapshot(pool: &PgPool, now: u64) -> Result<Snapshot, CoreError> {
     .into_iter()
     .map(|r| Ok((AccountId(id128(uuid(&r.account)?)), r.zone)))
     .collect::<Result<Vec<_>, CoreError>>()?;
+    let suspended = sqlx::query!(
+        r#"SELECT source::text AS "source!", user_id::text AS "user!" FROM right_suspension"#
+    )
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|r| suspended(&r.source, &r.user))
+    .collect::<Result<Vec<_>, CoreError>>()?;
     tx.commit().await?;
+    rules.extend(in_force(
+        &access_rules,
+        &user_groups,
+        &account_groups,
+        &suspended,
+    )?);
     Ok(Snapshot {
         version,
         user_groups,
@@ -130,7 +145,60 @@ pub async fn snapshot(pool: &PgPool, now: u64) -> Result<Snapshot, CoreError> {
         rules,
         schedules,
         account_zones,
+        suspended,
     })
+}
+
+/// The rules of `rows`, all in force at one instant with these members and
+/// suspensions. The rule of an emergency access counts only while the rule
+/// it comes from is one of them and still covers the person and the account
+/// (ADR-0039, section 11): revoked, suspended, or its groups changed, the
+/// emergency access goes with it.
+pub(crate) fn in_force(
+    rows: &[AccessRuleRow],
+    user_groups: &[(UserGroupId, UserId)],
+    account_groups: &[(AccountGroupId, AccountId)],
+    suspended: &[(RuleId, UserId)],
+) -> Result<Vec<Rule>, CoreError> {
+    let covered = |rule: &Rule, source: &str| -> Result<bool, CoreError> {
+        let (Subject::User(user), Target::Account(account)) = (rule.subject, rule.target) else {
+            return Ok(false);
+        };
+        let Some(source) = rows
+            .iter()
+            .find(|r| r.id == source)
+            .map(AccessRuleRow::rule)
+            .transpose()?
+            .flatten()
+        else {
+            return Ok(false);
+        };
+        let person = match source.subject {
+            Subject::User(u) => u == user,
+            Subject::Group(g) => user_groups.contains(&(g, user)),
+        };
+        let target = match source.target {
+            Target::Account(a) => a == account,
+            Target::AccountGroup(g) => account_groups.contains(&(g, account)),
+        };
+        Ok(person && target && !suspended.contains(&(source.id, user)))
+    };
+    let mut rules = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(rule) = row.rule()? else { continue };
+        if match &row.emergency_source {
+            Some(source) => covered(&rule, source)?,
+            None => true,
+        } {
+            rules.push(rule);
+        }
+    }
+    Ok(rules)
+}
+
+/// A right or rule taken from one person, as stored.
+pub(crate) fn suspended(source: &str, user: &str) -> Result<(RuleId, UserId), CoreError> {
+    Ok((RuleId(id128(uuid(source)?)), UserId(id128(uuid(user)?))))
 }
 
 /// The windows and their ranges (ADR-0031). A range out of the CHECK
@@ -249,6 +317,8 @@ pub(crate) struct AccessRuleRow {
     pub(crate) valid_until: Option<i64>,
     pub(crate) schedule: Option<String>,
     pub(crate) max_file_mib: Option<i32>,
+    /// The rule an emergency access was opened under (ADR-0039).
+    pub(crate) emergency_source: Option<String>,
 }
 
 impl AccessRuleRow {
@@ -326,20 +396,24 @@ async fn rights(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rule>, Co
 }
 
 /// The access rules valid at `now` or later.
-async fn access_rules(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rule>, CoreError> {
-    let rows = sqlx::query_as!(
+async fn access_rules(
+    conn: &mut sqlx::PgConnection,
+    now: u64,
+) -> Result<Vec<AccessRuleRow>, CoreError> {
+    Ok(sqlx::query_as!(
         AccessRuleRow,
-        r#"SELECT id::text AS "id!", user_id::text AS "user?", user_group_id::text AS "user_group?",
-                  account_id::text AS "account?", account_group_id::text AS "account_group?",
-                  protocols, effect, functions, max_session_secs, valid_from, valid_until,
-                  schedule_id::text AS "schedule?", max_file_mib
-           FROM access_rule
-           WHERE revoked_at IS NULL AND (valid_until IS NULL OR valid_until > $1)"#,
+        r#"SELECT r.id::text AS "id!", r.user_id::text AS "user?",
+                  r.user_group_id::text AS "user_group?", r.account_id::text AS "account?",
+                  r.account_group_id::text AS "account_group?", r.protocols, r.effect,
+                  r.functions, r.max_session_secs, r.valid_from, r.valid_until,
+                  r.schedule_id::text AS "schedule?", r.max_file_mib,
+                  e.source_rule_id::text AS "emergency_source?"
+           FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id
+           WHERE r.revoked_at IS NULL AND (r.valid_until IS NULL OR r.valid_until > $1)"#,
         crate::store::i64_of(now),
     )
     .fetch_all(&mut *conn)
-    .await?;
-    rows.iter().filter_map(|r| r.rule().transpose()).collect()
+    .await?)
 }
 
 /// What a reload installed.
