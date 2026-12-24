@@ -36,6 +36,21 @@ fn waits(bytes: &[u8]) -> bool {
 }
 
 impl CastState {
+    /// Bytes of output received so far.
+    pub fn output_bytes(&self) -> u64 {
+        self.output
+    }
+
+    /// Lines written so far after the header.
+    pub fn events(&self) -> u64 {
+        self.events
+    }
+
+    /// Invalid UTF-8 sequences replaced so far.
+    pub fn invalid_utf8(&self) -> u64 {
+        self.invalid_utf8
+    }
+
     /// The state, in a fixed form.
     pub fn encode(&self) -> [u8; STATE_LEN] {
         let mut out = [0u8; STATE_LEN];

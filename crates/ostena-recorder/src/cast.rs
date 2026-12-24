@@ -195,7 +195,12 @@ impl<W: Write> CastWriter<W> {
     /// Where the transcript stands; `None` before its start and after its
     /// end, where there is nothing to go on with.
     pub fn state(&self) -> Option<CastState> {
-        (self.started && !self.ended).then(|| CastState {
+        self.last_state().filter(|_| !self.ended)
+    }
+
+    /// The same, after its end too: its counts, for the seal.
+    pub fn last_state(&self) -> Option<CastState> {
+        self.started.then(|| CastState {
             last_at: self.last_at,
             output: self.output,
             events: self.events,
