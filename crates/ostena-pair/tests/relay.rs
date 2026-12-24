@@ -20,6 +20,7 @@ use ostena_crypto::pki::testing::{TestPki, valid};
 use ostena_crypto::pki::{pem_certificate, pem_private_key};
 use ostena_crypto::tls::pair::{PeerPins, connector_config, server_name};
 use ostena_crypto::tls::{Identity, fingerprint};
+use ostena_pair::mark;
 use ostena_pair::relay::{self, Limits, Settings};
 use ostena_pair::status::{self, LinkState};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -144,6 +145,7 @@ certificate = "{certificate}"
 private_key = {{ file = "{key}" }}
 peer_fingerprints = ["{pin}"]
 socket_dir = "{run}"
+state_dir = "{state}"
 postgresql_account = "{account}"
 {extra}"#,
             root = path("root.pem"),
@@ -156,6 +158,7 @@ postgresql_account = "{account}"
             key = path("pair.key"),
             pin = hex(pin),
             run = path("run"),
+            state = path("state"),
             account = account(),
         ))
         .unwrap();
@@ -343,7 +346,7 @@ async fn a_header_outside_the_list_is_answered_and_closed() {
     let site = Site::new();
     let primary = site.postgresql(0);
     let _a = site.start(0).await;
-    for byte in [0x00, 0x02, 0x03, 0x04, b'\n', 0xff] {
+    for byte in [0x00, 0x02, 0x03, 0x05, b'\n', 0xff] {
         let mut stream = site.raw().await;
         stream.write_all(&[byte]).await.unwrap();
         stream.flush().await.unwrap();
@@ -355,6 +358,37 @@ async fn a_header_outside_the_list_is_answered_and_closed() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_left_behind_remembers_it() {
+    let site = Site::new();
+    let send = async |mark| {
+        let dir = site.nodes[0].dir.join("run");
+        tokio::task::spawn_blocking(move || mark::send(&dir, mark))
+            .await
+            .unwrap()
+    };
+    assert_eq!(send(1).await.unwrap_err().code(), "PAIR-E003");
+    let _a = site.start(0).await;
+    // Nobody to tell: said, never silent.
+    assert_eq!(send(1).await.unwrap_err().code(), "PAIR-E005");
+    // The PostgreSQL of the other node is stopped: its relay is enough.
+    let b = site.start(1).await;
+    assert_eq!(site.status(1).await.left_behind, None);
+    send(7).await.unwrap();
+    send(5).await.unwrap();
+    assert_eq!(site.status(1).await.left_behind, Some(7));
+    assert_eq!(site.status(0).await.left_behind, None);
+    drop(b);
+    let _b = site.start(1).await;
+    assert_eq!(site.status(1).await.left_behind, Some(7), "on its disk");
+    // A header cut short leaves nothing.
+    let mut cut = site.raw().await;
+    cut.write_all(&[0x04, 0, 0]).await.unwrap();
+    cut.shutdown().await.unwrap();
+    assert!(is_closed(&mut cut).await);
+    assert_eq!(site.status(0).await.left_behind, None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

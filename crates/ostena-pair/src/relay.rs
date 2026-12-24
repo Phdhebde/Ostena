@@ -33,7 +33,7 @@ use crate::PairError;
 use crate::header::{Answer, Destination, HeaderError};
 use crate::link::{LinkError, LinkState, Peer};
 use crate::splice::{Spliced, splice};
-use crate::status;
+use crate::{mark, status};
 
 /// Handshakes in progress from the network, before any certificate is
 /// checked: further connections are closed at once.
@@ -73,6 +73,7 @@ pub struct Settings {
     peer_node: String,
     listen: SocketAddr,
     socket_dir: PathBuf,
+    state_dir: PathBuf,
     socket_name: String,
     postgresql: PathBuf,
     postgresql_uid: u32,
@@ -122,6 +123,7 @@ impl Settings {
             peer_node: pair.peer_node.clone(),
             listen: pair.listen,
             socket_dir: pair.socket_dir.clone(),
+            state_dir: pair.state_dir.clone(),
             postgresql: core.database.socket_dir.join(&socket_name),
             socket_name,
             postgresql_uid: uid_of(account).ok_or_else(|| {
@@ -367,6 +369,7 @@ pub async fn run(
         .map_err(|e| PairError::Listen(format!("{} : {e}", settings.listen)))?;
     let local = LocalSocket::bind(&settings.socket_dir, &settings.socket_name)?;
     let status = LocalSocket::bind(&settings.socket_dir, status::SOCKET)?;
+    let marks = LocalSocket::bind(&settings.socket_dir, mark::SOCKET)?;
     tracing::info!(
         event = "pair.started",
         node = %settings.node,
@@ -389,6 +392,7 @@ pub async fn run(
         () = relay.serve_network(&tcp) => {}
         () = relay.serve_local(&local) => {}
         () = relay.serve_status(&status) => {}
+        () = relay.serve_marks(&marks) => {}
         () = stop => {}
     }
     // The connections end with their tasks, aborted with the loops above:
@@ -432,7 +436,9 @@ impl Relay {
         // From here on, an authenticated connection counts in `inbound`.
         drop(slot);
         let (stream, postgresql, _permit) = match handshake {
-            Ok(Ok(admitted)) => admitted,
+            Ok(Ok(Some(admitted))) => admitted,
+            // Answered in full already.
+            Ok(Ok(None)) => return,
             Ok(Err(reason)) => return self.refusals.write(&peer, &reason),
             Err(_) => return self.refusals.write(&peer, &"délai dépassé"),
         };
@@ -446,12 +452,13 @@ impl Relay {
         closed("in", &end);
     }
 
-    /// The handshake, the header, and the connection to PostgreSQL.
+    /// The handshake, the header, and the connection to PostgreSQL, if the
+    /// header asks for it.
     async fn admit(
         &self,
         tcp: TcpStream,
         acceptor: &TlsAcceptor,
-    ) -> Result<(TlsStream<TcpStream>, UnixStream, OwnedSemaphorePermit), String> {
+    ) -> Result<Option<(TlsStream<TcpStream>, UnixStream, OwnedSemaphorePermit)>, String> {
         tcp.set_nodelay(true).map_err(|e| e.to_string())?;
         let mut stream = acceptor
             .accept(tcp)
@@ -465,7 +472,14 @@ impl Relay {
             .await
             .map_err(|e| format!("en-tête : {e}"))?;
         let opened = match Destination::from_byte(byte) {
-            Ok(Destination::Replication) => self.postgresql().await,
+            Ok(Destination::Replication) => self.postgresql().await.map(Some),
+            Ok(Destination::LeftBehind) => {
+                let mark = stream
+                    .read_u64()
+                    .await
+                    .map_err(|e| format!("en-tête : {e}"))?;
+                self.left_behind(mark).await.map(|()| None)
+            }
             Err(HeaderError::Reserved(b)) => Err((
                 Answer::Refused,
                 format!("destination {b:#04x} réservée, pas encore servie"),
@@ -481,15 +495,35 @@ impl Relay {
         let sent = async {
             stream.write_u8(answer.to_byte()).await?;
             stream.flush().await?;
-            if result.is_err() {
+            if !matches!(result, Ok(Some(_))) {
                 stream.shutdown().await?;
             }
             Ok::<_, std::io::Error>(())
         }
         .await;
-        let (postgresql, permit) = result?;
+        let connected = result?;
         sent.map_err(|e| format!("réponse : {e}"))?;
-        Ok((stream, postgresql, permit))
+        Ok(connected.map(|(postgresql, permit)| (stream, postgresql, permit)))
+    }
+
+    /// The other node goes on alone: kept on the disk before the answer.
+    async fn left_behind(&self, mark: u64) -> Result<(), (Answer, String)> {
+        let dir = self.settings.state_dir.clone();
+        let shown = dir.display().to_string();
+        let written = tokio::task::spawn_blocking(move || mark::write(&dir, mark)).await;
+        match written {
+            Ok(Ok(())) => {
+                tracing::warn!(
+                    event = "pair.left_behind",
+                    peer_node = %self.settings.peer_node,
+                    mark,
+                    "l'autre nœud continue seul : ce nœud ne doit plus être promu"
+                );
+                Ok(())
+            }
+            Ok(Err(e)) => Err((Answer::Unavailable, format!("{shown} : {e}"))),
+            Err(e) => Err((Answer::Unavailable, e.to_string())),
+        }
     }
 
     /// The local PostgreSQL, whose account is checked: another process on
@@ -577,18 +611,45 @@ impl Relay {
         }
     }
 
-    /// The status, one caller at a time.
-    async fn serve_status(self: &Arc<Self>, socket: &LocalSocket) {
+    /// The next caller allowed to ask the relay itself.
+    async fn administrator(&self, socket: &LocalSocket) -> UnixStream {
         let own = euid().ok();
         loop {
-            let (mut stream, uid) = socket.accept().await;
-            if uid != 0 && uid != self.settings.postgresql_uid && Some(uid) != own {
-                self.refusals.write(
-                    &format_args!("uid {uid}"),
-                    &"état réservé à root et à pair.postgresql_account",
-                );
-                continue;
+            let (stream, uid) = socket.accept().await;
+            if uid == 0 || uid == self.settings.postgresql_uid || Some(uid) == own {
+                return stream;
             }
+            self.refusals.write(
+                &format_args!("uid {uid}"),
+                &"réservé à root et à pair.postgresql_account",
+            );
+        }
+    }
+
+    /// Leaves a mark on the other node for a local caller, one at a time.
+    async fn serve_marks(&self, socket: &LocalSocket) {
+        let limit = self.settings.limits.handshake;
+        loop {
+            let mut stream = self.administrator(socket).await;
+            let Ok(Ok(mark)) = tokio::time::timeout(limit, stream.read_u64()).await else {
+                continue;
+            };
+            let answer = match self.settings.peer.leave_behind(mark).await {
+                Ok(()) => mark::DELIVERED.to_owned(),
+                Err(e) => e.detail,
+            };
+            let _ = tokio::time::timeout(limit, async {
+                stream.write_all(answer.as_bytes()).await?;
+                stream.shutdown().await
+            })
+            .await;
+        }
+    }
+
+    /// The status, one caller at a time.
+    async fn serve_status(&self, socket: &LocalSocket) {
+        loop {
+            let mut stream = self.administrator(socket).await;
             let answer = self.status().await;
             let _ = tokio::time::timeout(self.settings.limits.handshake, async {
                 stream.write_all(&answer).await?;
@@ -621,6 +682,7 @@ impl Relay {
             certificate_not_after: self.settings.certificate_not_after,
             connections_in: used(&self.inbound),
             connections_out: used(&self.outbound),
+            left_behind: mark::read(&self.settings.state_dir),
         })
         .unwrap_or_default()
     }

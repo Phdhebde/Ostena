@@ -3587,6 +3587,7 @@ fn the_pair_section_is_safe_by_default() {
     assert!(config.validate_for_production().is_ok());
     let pair = config.pair.unwrap();
     assert_eq!(pair.socket_dir, PathBuf::from("/run/ostena-pair"));
+    assert_eq!(pair.state_dir, PathBuf::from("/var/lib/ostena-pair"));
     assert_eq!(pair.postgresql_account, "postgres");
     assert_eq!((pair.max_connections, pair.connect_timeout_secs), (8, 5));
     let pin = pair::parse_fingerprint(&pair.peer_fingerprints[0]).unwrap();
@@ -3637,8 +3638,9 @@ fn v029_pair_rules() {
     let pin = "ab".repeat(32);
     let twice = with(&format!("peer_fingerprints = [\"{pin}\", \"{pin}\"]"));
     assert_eq!(core_codes(&twice), vec![Code::Pair]);
-    let relative = with("certificate = \"pair.pem\"");
-    assert_eq!(core_codes(&relative), vec![Code::RelativePath]);
+    for line in ["certificate = \"pair.pem\"", "state_dir = \"state\""] {
+        assert_eq!(core_codes(&with(line)), vec![Code::RelativePath], "{line}");
+    }
     // Only beside a core, and only through its Unix socket.
     assert_eq!(core_codes(&parse(PAIR)), vec![Code::Pair]);
     let tcp = core_with(&format!(
