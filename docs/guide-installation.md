@@ -606,7 +606,7 @@ Le retour est écrit dans la chaîne d'audit (`core.migration_reverted`). L'expo
 | `UPD-E006` | archive ou fichier déballé absent, tronqué, modifié ou en trop | recopiez, ou déballez de nouveau |
 | `UPD-E007` | version plus ancienne que l'installée | vérifiez le bundle ; retour arrière voulu : bloc ci-dessus |
 | `UPD-E008` | déballage impossible, ou dossier déjà présent | place disque, ou supprimez le dossier |
-| `UPD-E009` | clé ou bundle modifiable par un autre compte que root | corrigez les droits, cherchez qui a pu écrire, déballez de nouveau |
+| `UPD-E009` | clé, bundle ou dossier parent modifiable par un autre compte que root | corrigez les droits, cherchez qui a pu écrire, déballez de nouveau |
 | `UPD-E010` | empreinte ou approbation de la clé refusée | comparez avec le procès-verbal ; n'épinglez pas |
 | `UPD-E011` | lecture, écriture ou outil en échec | le message dit lequel |
 | `UPD-E012` | passage du service d'un nœud à l'autre refusé | [paire de nœuds](exploitation/paire-de-noeuds.md#mettre-à-jour-la-paire) |

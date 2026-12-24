@@ -430,7 +430,12 @@ fn cut_anywhere_and_failing_at_random_the_valid_password_is_kept() {
         };
         let target = &bench.target;
         let (mut cuts, mut incidents, mut stages) = (0, 0, std::collections::BTreeMap::new());
-        for _ in 0..250 {
+        // How many polls a round takes depends on the machine: the rounds go
+        // on until enough of them were cut.
+        let mut rounds = 0;
+        while rounds < 250 || cuts <= 50 {
+            rounds += 1;
+            assert!(rounds <= 2000, "only {cuts} cut");
             let [fate, when, mute, order] = ostena_crypto::rand::array::<4>().unwrap();
             let fate = [
                 Fate::Done,
@@ -464,8 +469,8 @@ fn cut_anywhere_and_failing_at_random_the_valid_password_is_kept() {
                 incidents += 1;
             }
         }
-        println!("250 rounds: {cuts} cut, {incidents} incidents, {stages:?}");
-        assert!(cuts > 50 && stages.len() >= 3, "{cuts} {stages:?}");
+        println!("{rounds} rounds: {cuts} cut, {incidents} incidents, {stages:?}");
+        assert!(stages.len() >= 3, "{stages:?}");
         // The target is well again: whatever it was left with is in the
         // vault.
         {

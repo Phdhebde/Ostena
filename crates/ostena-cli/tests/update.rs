@@ -508,3 +508,118 @@ fn a_key_is_pinned_by_its_fingerprint_or_by_the_one_before() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o666)).unwrap();
     refused(&lab.update(&["verify", s(&manifest)]), "UPD-E009");
 }
+
+/// Another account swaps the archive once it is verified: what tar extracts
+/// before its digest is known is out of the reach of every other account,
+/// then gone (PT-M4-01). `tar` is a script that swaps, extracts and tells.
+#[test]
+fn an_archive_swapped_after_its_check_is_never_reachable() {
+    let lab = Lab::new();
+    lab.pin("release", "publication");
+    let manifest = lab.bundle("1.1.0", 20, "release");
+    let (archive, seen) = (manifest.with_extension("tar"), lab.dir.join("seen"));
+    let to = lab.dir.join("bundle");
+    let tar = lab.dir.join("bin/tar");
+    // The arguments of `open`: the directory is the last one.
+    fs::write(
+        &tar,
+        format!(
+            "#!/bin/sh\nfor dir; do :; done\nPATH=/usr/bin:/bin\ntar \"$@\"\ncode=$?\n\
+             stat -c %a \"$dir\" > {seen}\nfind \"$dir\" -type f | wc -l >> {seen}\nexit $code\n",
+            seen = s(&seen)
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&tar, fs::Permissions::from_mode(0o755)).unwrap();
+
+    ok(&lab.update(&["open", s(&manifest), "--to", s(&to)]));
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    let during = fs::read_to_string(&seen).unwrap();
+    assert_eq!(during, "700\n3\n", "while its digest is not known");
+    // Once it is verified, `_apt` reads it.
+    assert_eq!(mode(&to), 0o755);
+    assert_eq!(mode(&to.join("debs/ostena.deb")), 0o644);
+    fs::remove_dir_all(&to).unwrap();
+
+    // Swapped by the first reader after the check: dpkg, that compares the
+    // versions, runs between the two.
+    lab.installed("1.0.0", 10);
+    let other = lab.bundle("9.9.9", 99, "release").with_extension("tar");
+    let dpkg = lab.dir.join("bin/dpkg");
+    fs::write(
+        &dpkg,
+        format!(
+            "#!/bin/sh\ncp {} {}\nPATH=/usr/bin:/bin\nexec dpkg \"$@\"\n",
+            s(&other),
+            s(&archive)
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&dpkg, fs::Permissions::from_mode(0o755)).unwrap();
+    refused(
+        &lab.update(&["open", s(&manifest), "--to", s(&to)]),
+        "UPD-E006",
+    );
+    assert_eq!(fs::read_to_string(&seen).unwrap(), "700\n3\n");
+    assert!(!to.exists() && !lab.dir.join("bundle.partiel").exists());
+}
+
+/// A bundle verified in a directory whose parent another account can write:
+/// it could be replaced as a whole before apt reads it (PT-M4-02).
+#[test]
+fn a_bundle_that_a_parent_directory_can_swap_never_reaches_apt() {
+    let lab = Lab::new();
+    lab.pin("release", "publication");
+    let manifest = lab.bundle("1.1.0", 20, "release");
+    let parent = lab.dir.join("shared");
+    let to = parent.join("below/bundle");
+    fs::create_dir_all(parent.join("below")).unwrap();
+    ok(&lab.update(&["open", s(&manifest), "--to", s(&to)]));
+    let set = |mode| fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).unwrap();
+    let again = parent.join("below/again");
+    for mode in [0o777, 0o775, 0o757] {
+        set(mode);
+        refused(
+            &lab.update(&["open", s(&manifest), "--to", s(&again)]),
+            "UPD-E009",
+        );
+        refused(&lab.update(&["apt", s(&to), "--", "upgrade"]), "UPD-E009");
+    }
+    assert!(!lab.dir.join("apt.log").exists(), "apt-get was run");
+    // As /tmp: nobody renames there what is not theirs.
+    for mode in [0o1777, 0o755] {
+        set(mode);
+        ok(&lab.update(&["apt", s(&to), "--", "upgrade"]));
+    }
+}
+
+/// Files of two authentic versions, mixed (test grid of M4, D8.2).
+#[test]
+fn two_authentic_versions_do_not_mix() {
+    let lab = Lab::new();
+    lab.pin("release", "publication");
+    let to = lab.dir.join("bundle");
+    for extension in ["tar", "update"] {
+        let one = lab.bundle("1.1.0", 20, "release");
+        let two = lab.bundle("1.2.0", 30, "release");
+        fs::copy(one.with_extension(extension), two.with_extension(extension)).unwrap();
+        refused(&lab.update(&["open", s(&two), "--to", s(&to)]), "UPD-E006");
+        assert!(!to.exists());
+        fs::remove_dir_all(two.parent().unwrap()).unwrap();
+        fs::remove_dir_all(one.parent().unwrap()).unwrap();
+    }
+    // Unpacked, a file of the other.
+    let (one, two) = (
+        lab.bundle("1.1.0", 20, "release"),
+        lab.bundle("1.2.0", 30, "release"),
+    );
+    let other = lab.dir.join("other");
+    ok(&lab.update(&["open", s(&one), "--to", s(&other)]));
+    for file in ["debs/ostena.deb", "SHA256SUMS", "ostena-release.update"] {
+        let _ = fs::remove_dir_all(&to);
+        ok(&lab.update(&["open", s(&two), "--to", s(&to)]));
+        fs::copy(other.join(file), to.join(file)).unwrap();
+        refused(&lab.update(&["apt", s(&to), "--", "upgrade"]), "UPD-E006");
+    }
+    assert!(!lab.dir.join("apt.log").exists(), "apt-get was run");
+}

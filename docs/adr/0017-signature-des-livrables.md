@@ -112,6 +112,8 @@ sums: <SHA-256 de SHA256SUMS>
 
 **Ordre des contrôles** : clés épinglées et leurs droits, signature, description, archive, puis version. Un manifeste altéré, tronqué, signé par une autre clé ou plus ancien est refusé avant que quoi que ce soit soit déballé. Un retour arrière voulu demande `--allow-rollback "motif"`, écrit dans `/var/lib/ostena-update/history.jsonl` et au journal du système **avant** de continuer ; si l'écriture échoue, rien ne se fait.
 
+Le dossier provisoire est en 0700 jusqu'à la vérification de chaque fichier. `open` et `apt` refusent (`UPD-E009`) un chemin dont un dossier parent appartient à un autre compte ou lui est ouvert en écriture, sauf bit collant (`/tmp`).
+
 **Pas de signature APT native.** Le dépôt n'a pas de fichier `Release` signé : APT n'accepte que des signatures OpenPGP, dont les identifiants de clé v4 imposent SHA-1, un écart de plus à l'ADR-0009, et une seconde clé à garder. À la place, `ostena update apt` vérifie la signature et chaque fichier, puis lance `apt-get` sur ce dépôt seul, par une source écrite dans `/run` et retirée ensuite. Aucune source `trusted=yes` ne reste en place.
 
 ### Codes
