@@ -5,6 +5,7 @@
   - PR 12a (`pair-relay`), 2026-12-23 : relais, `[pair]`, certificats de paire, transfert des clés, préparation de PostgreSQL et mode « seul » livrés ; voir [État après la PR 12a](#état-après-la-pr-12a). Aucune bascule.
   - PR 12b (`core-two-nodes`), 2026-12-24 : core actif ou passif, barrière d'activation, mandat, `promote` et `rejoin` ; voir [État après la PR 12b](#état-après-la-pr-12b), qui précise les sections 3 et 4. **Bascule par commande seulement.**
   - PR 12c (`agent-addresses`), 2026-12-24 : listes d'adresses, mandat gardé par l'agent, versions des messages, `GET /api/v1/health` ; voir [État après la PR 12c](#état-après-la-pr-12c).
+  - PR 12d (`pair-witness`), 2026-12-24 : témoin et bascule automatique ; voir [État après la PR 12d](#état-après-la-pr-12d), qui précise les sections 3 à 5.
   - Mise en œuvre : PR 12 (`core-two-nodes`), PR 13 (`recording-handover`), PR 14 (`web-session-handover`), PR 22 (`signed-updates`).
 - **Date** : 2026-12-23
 - **Complète** : ADR-0008 (tunnel, reconnexion), ADR-0011 (base, socket local), ADR-0012 (chaîne d'audit), ADR-0016 et ADR-0023 (enregistrements), ADR-0020 (portail), ADR-0032 (installation tout-en-un)
@@ -176,7 +177,7 @@ PostgreSQL chiffre avec OpenSSL. La règle du projet interdit OpenSSL dans son p
 **Le relais est retenu.** `ostena pair run`, unité `ostena-pair.service`, compte `ostena_pair`, distinct du core : il doit tourner quand le core est passif ou arrêté. TCP 8447, TLS 1.3 au profil du tunnel, certificat exigé des deux côtés. Chaque machine a un certificat de paire signé par la racine à la cérémonie, et n'accepte que les empreintes nommées dans `[pair]`. Un octet d'en-tête choisit une destination parmi une liste fixe (réplication, témoin, copie des enregistrements) : ce n'est pas un transfert de port générique, et ce décodeur a sa cible de fuzz.
 
 - **Sans témoin** : du socket Unix au socket Unix. PostgreSQL garde `listen_addresses = ''`. Le rôle `ostena_repl` n'a que `REPLICATION`, réservé en `peer` au compte `ostena_pair`.
-- **Avec témoin** : `pg_auto_failover` exige TCP. PostgreSQL écoute alors sur la **boucle locale seulement** (`127.0.1.x`), et le relais fait le reste. L'authentification locale y est SCRAM-SHA-256, mots de passe tirés à l'installation, lisibles par le seul compte `postgres`. **Écart à l'ADR-0011, à accepter** : SCRAM et TCP local pour les rôles de `pg_auto_failover` ; les rôles du core restent en `local … peer`, et `pg_hba.conf` leur refuse TCP. Le chiffrement de PostgreSQL est désactivé sur la boucle locale ; OpenSSL ne protège rien sur le réseau.
+- **Avec témoin** : `pg_auto_failover` exige TCP. PostgreSQL écoute alors sur la **boucle locale seulement** (`127.0.1.x`), et le relais fait le reste. L'authentification locale y est SCRAM-SHA-256, mots de passe tirés à l'installation, lisibles par le seul compte `postgres` (remplacé par `peer` et des adresses `127.0.84.x`, voir [État après la PR 12d](#état-après-la-pr-12d)). **Écart à l'ADR-0011, à accepter** : SCRAM et TCP local pour les rôles de `pg_auto_failover` ; les rôles du core restent en `local … peer`, et `pg_hba.conf` leur refuse TCP. Le chiffrement de PostgreSQL est désactivé sur la boucle locale ; OpenSSL ne protège rien sur le réseau.
 
 ### 6. Clés et certificats
 
@@ -362,6 +363,69 @@ Un PostgreSQL figé est abandonné après 3 s sans réponse ; il n'acquitte rien
 - La dernière adresse qui a répondu n'est gardée qu'en mémoire : un agent relancé reprend l'ordre de la configuration, au prix d'une seconde.
 
 **Vérifié** : ordre des essais en temps simulé et par propriétés ; agent réel et core de test pour le nom refusé, l'adresse suivante et le mandat inférieur après redémarrage ; dans `crates/ostena-cli/tests/pair/active.rs`, un vrai `ostena agent run` sur deux cores réels. L'actif perdu (machine muette), le second nœud promu à la main 15 s plus tard, l'agent s'y connecte seul **0,4 à 4,0 s après sa mise en service** (quatre essais), soit 23,5 à 27 s après la perte, dont ces 15 s et les attentes voulues de `promote`. Au pire, il faut compter l'attente bornée (10 s), plus un essai qui venait de commencer (4 s). Les deux nœuds sont sur la même machine.
+
+### État après la PR 12d
+
+**Livré.** `ostena witness`, seul module qui connaisse `pg_auto_failover`, et deux unités, `ostena-witness` (lance l'outil, qui lance PostgreSQL) et `ostena-witness-follow` (écrit ses décisions dans la chaîne) ; paquet `ostena-witness` pour la troisième machine ; laboratoire `tests/pair/witness-lab.sh`, joué en CI (job `pair-lab`). Le core n'a rien appris de l'outil.
+
+**Version** : 2.1 et 2.2 admises, toutes deux essayées ; toute autre est refusée. `replication_stall_timeout` n'existe dans aucune version publiée.
+
+**Qui décide, qui déclare.** L'outil arrête, promeut et recopie. Quand il laisse un primaire écrire sans réplique, `follow` vérifie que c'est bien sa décision, puis la déclare comme le ferait `solo` (`core.pair_solo`, raison `witness`). Sans cette déclaration, le core ne sert pas : une synchronisation levée à la main reste refusée.
+
+**Pourquoi l'ancien est arrêté avant que le nouveau écrive.**
+
+| Ancien actif isolé | Délai | Nouvel actif | Délai |
+|---|---|---|---|
+| ne voit plus la réplique (`wal_sender_timeout`) | 4 s | nœud déclaré perdu | 6 s |
+| partition constatée | 6 s | temps laissé à l'ancien pour s'arrêter | 12 s |
+| tour de l'outil, au pire | 5 s | | |
+| **au plus tard** | **15 s** | **au plus tôt** | **18 s** |
+
+Cet ordre est vérifié à la compilation, et les réglages en place à chaque démarrage. Si le délai était dépassé (machine suspendue), la réplication synchrone reste la barrière : l'ancien n'acquitte rien.
+
+**Écarts à la décision.**
+
+- **Partition constatée à 6 s** au lieu de 8 : avec 8, la marge était nulle au pire cas.
+- **Premier isolement.** L'outil n'arrête un primaire isolé que s'il a déjà noté un contact avec sa réplique, ce qui n'arrive qu'après un premier incident. `run` écrit donc cette date dans son fichier d'état avant de le lancer, puis la fait relire par l'outil. Le format est contrôlé ; inconnu, le démarrage est refusé.
+- **PostgreSQL figé.** L'outil regarde seulement si le processus existe : un PostgreSQL présent mais muet bloquait la paire sans fin. `follow` tue tous ses processus après 10 s sans réponse, ce qui équivaut à un plantage, puis l'outil le relance ou bascule.
+- **Arrêt qui attend les sessions.** Au retour d'un ancien actif, l'outil relance PostgreSQL pour sa récupération, puis l'arrête dans le mode qui attend la fin des sessions : une seule session ouverte, y compris l'une des nôtres, et le nœud ne revenait jamais. Le laboratoire l'a montré. `follow` coupe ces sessions après 2 s.
+- **`pg_rewind` admis** avec un témoin, contre l'avis de la PR 12b : le rôle de réplication reçoit l'exécution de quatre fonctions de lecture, limitées au dossier de données, qu'il peut déjà copier en entier. Ni superutilisateur ni `pg_read_server_files`. Si le journal manque, copie complète.
+- **Aucun mot de passe.** PostgreSQL écoute sur `127.0.84.1` (premier nœud par ordre de nom), `.2` ou `.3` (témoin). Le rôle de réplication passe par le socket en `peer`, et le relais ne sert que les comptes attendus. Seul le rôle de contrôle `pgautofailover_monitor`, sans aucun droit, est admis en TCP local, en `trust` ; tout autre rôle y est refusé. L'écart à l'ADR-0011 se réduit à cela.
+- **`ostena witness switch`** : bascule voulue, core arrêté d'abord. Elle n'attend plus la PR 22.
+
+**Un témoin compromis** ne lit aucune donnée et n'a pas les clés de la chaîne. Mais il commande : il peut arrêter le service, ou ordonner à deux nœuds séparés d'écrire chacun seul, donc créer une fourche. Un seul cas est arrêté : promouvoir un nœud que l'autre a prévenu qu'il continuait seul. Le core n'y sert pas (`witness.wrong_promotion`). Le reste se voit après coup (`AUD-E013`, `AUD-E026`). Le témoin se protège comme un nœud.
+
+**Mesuré** par le laboratoire, sur une machine partagée, un essai par version. Un écrivain note chaque enregistrement acquitté ; à chaque étape, zéro perdu, zéro numéro en double, mandat strictement croissant.
+
+| Panne | 2.1 | 2.2 |
+|---|---|---|
+| actif isolé : ancien PostgreSQL arrêté / nouveau écrit / core actif | 10,7 / 21,7 / 23,9 s | 10,5 / 21,6 / 24,8 s |
+| actif perdu : écrit / core actif | 22,4 / 24,5 s | 21,6 / 25,0 s |
+| ancien actif relancé isolé | rien ne tourne | rien ne tourne |
+| passif perdu : écritures en attente | 9,1 s | 9,1 s |
+| témoin perdu : écritures en attente | 0 s | 0 s |
+| témoin puis passif : après le retour du témoin | 10,5 s | 10,5 s |
+| témoin puis actif : écrit / core actif après le retour du témoin | 22,8 / 25,2 s | 22,8 / 25,4 s |
+| lien entre nœuds coupé 25 s | rien d'acquitté, reprise en 0,1 s | rien d'acquitté, reprise en 0,1 s |
+| puis passif arrêté par l'opérateur | 6,4 s | 6,2 s |
+| PostgreSQL figé, sur l'actif / sur le passif | 16,5 / 12,1 s | 15,8 / 10,6 s |
+| bascule voulue : core actif | 1,8 s | 2,6 s |
+| retour d'un nœud, paire de nouveau couverte | 1,6 à 2,5 s | 1,5 à 3,9 s |
+| nœud remplacé, disque vide | 1,7 s | 2,9 s |
+| retour au mode manuel, sans copie | 2,5 s | 2,4 s |
+| enregistrements acquittés / perdus / en double | 13 704 / 0 / 0 | 14 872 / 0 / 0 |
+
+La base du laboratoire est minuscule : les temps de retour et de copie ne valent que pour elle.
+
+**Limites connues.**
+
+- **Lien coupé entre les deux nœuds seulement**, le témoin les voyant tous les deux : aucune version publiée de l'outil ne réagit. Les écritures, donc les accès, s'arrêtent jusqu'au retour du lien ; rien n'est perdu ni dédoublé. L'opérateur qui ne peut pas rétablir le lien arrête `ostena-witness` sur le passif : l'actif continue alors seul.
+- Témoin perdu, puis un nœud : l'écriture s'arrête jusqu'au retour du témoin. C'est voulu.
+- Si PostgreSQL ne démarre pas du tout pendant cette récupération (socket ou mémoire partagée encore tenus), l'outil attend sans fin : `systemctl restart ostena-witness` sur ce nœud. L'actif, lui, sert.
+- Un disque bloqué dont PostgreSQL répond encore à la première question n'est pas vu ; un processus que le noyau ne peut plus tuer non plus. Les écritures attendent alors, et `health` répond 503.
+- Les réglages de PostgreSQL de l'actif remplacent ceux de l'autre à son retour : ils doivent être identiques.
+- Les paquets de `pg_auto_failover` ne sont pas dans le bundle hors ligne : il faut les ajouter à son verrou.
+- Non essayé : trois vraies machines, base volumineuse, latence entre sites, plusieurs jours, mise à jour de la paire (PR 22).
 
 ## Essais exigés
 
