@@ -18,6 +18,7 @@ pub mod identity;
 pub mod notice;
 pub mod pair;
 mod permissions;
+pub mod rights_review;
 pub mod scim;
 pub mod scope;
 mod validation;
@@ -49,6 +50,7 @@ pub use identity::{
 pub use notice::{CoreNoticeConfig, Notice};
 pub use pair::{PAIR_ACCOUNT, PairConfig, REPLICATION_ROLE, REPLICATION_SLOT, shared_keys};
 pub use permissions::{DefaultPermissions, PermissionChecker};
+pub use rights_review::{CoreRightsReviewConfig, PeriodicCampaignConfig};
 pub use scim::CoreScimConfig;
 pub use validation::{
     Code, GRANT_SIGNATURE_ALGORITHM, KNOWN_SIGNATURE_ALGORITHMS, Violation, Violations,

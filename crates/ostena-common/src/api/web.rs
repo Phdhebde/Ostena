@@ -965,6 +965,7 @@ pub fn fuzz(data: &[u8]) {
     }
     super::portal::fuzz(data);
     super::approval::fuzz(data);
+    super::review::fuzz(data);
 }
 
 #[cfg(test)]

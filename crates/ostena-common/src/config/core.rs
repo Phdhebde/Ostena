@@ -114,6 +114,9 @@ pub struct CoreConfig {
     /// Inbound SCIM 2.0 (ADR-0040, section 9): absent, nothing listens.
     #[serde(default)]
     pub scim: Option<super::scim::CoreScimConfig>,
+    /// The review of the rights (ADR-0040, section 10).
+    #[serde(default)]
+    pub rights_review: super::rights_review::CoreRightsReviewConfig,
 }
 
 /// Default life of an access request not decided, seconds (1 h).
@@ -1395,6 +1398,7 @@ pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
         super::identity::rules(identity, core.web.is_some(), out);
     }
     super::scim::consistency(core, out);
+    super::rights_review::consistency(core, out);
     let db = &core.database;
     path_rule(out, "core.database.socket_dir", &db.socket_dir);
     for (field, value) in [

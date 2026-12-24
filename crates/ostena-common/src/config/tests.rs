@@ -3553,6 +3553,48 @@ fn v028_an_agent_never_opens_a_session_to_its_vault() {
     assert_eq!(agent_codes(&with(declared)), Vec::new());
 }
 
+// ------------------------------------------------------- rights_review
+
+#[test]
+fn v012_rights_review_bounds() {
+    use super::CoreRightsReviewConfig;
+    let default = core_with("").core.unwrap().rights_review;
+    assert_eq!(default, CoreRightsReviewConfig::default());
+    assert_eq!(default.dormant_after_days, 90);
+    // Off by default: nothing is suspended for want of use.
+    assert_eq!(default.suspend_after_days, None);
+
+    let campaign = "[[core.rights_review.campaign]]\nname = \"annuelle\"\n\
+                    first = \"2027-01-04\"\nevery_days = 365\nduration_days = 30\n";
+    let ok = core_with(campaign);
+    assert_eq!(core_codes(&ok), vec![]);
+    assert_eq!(
+        ok.core.unwrap().rights_review.campaign[0].first_day(),
+        Some(20_822)
+    );
+    for section in [
+        "[core.rights_review]\ndormant_after_days = 6\n".to_owned(),
+        "[core.rights_review]\nsuspend_after_days = 6\n".to_owned(),
+        "[core.rights_review]\nsuspend_after_days = 366\n".to_owned(),
+        "[core.rights_review]\ngrace_days = 0\n".to_owned(),
+        "[core.rights_review]\npostpone_percent = 101\n".to_owned(),
+        campaign.replace("annuelle", "Annuelle"),
+        campaign.replace("2027-01-04", "2027-02-30"),
+        campaign.replace("= 365", "= 29"),
+        campaign.replace("= 30", "= 6"),
+        campaign.replace("= 365", "= 30"),
+        format!("{campaign}account_group = \"a\"\nuser_group = \"b\"\n"),
+        format!("{campaign}reviewers = [\"a b\"]\n"),
+        format!("{campaign}{campaign}"),
+    ] {
+        let codes = core_codes(&core_with(&section));
+        assert!(
+            !codes.is_empty() && codes.iter().all(|c| *c == Code::CoreBounds),
+            "{section} : {codes:?}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------- scim
 
 const SCIM: &str = r#"
