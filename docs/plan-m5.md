@@ -48,7 +48,7 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 | PR | Nom | Lot | Contenu | ADR | Dépend de | État |
 |----|-----|-----|---------|-----|-----------|------|
 | 1 | `hybrid-audit-heads` | PQ | Tête d'audit v2 en double signature ; clé hybride annoncée dans la chaîne ; pas de retour à une tête classique ; `ostena audit verify`, SIEM et sauvegarde lisent les deux versions. | 0044 | — | écrite et testée sur sa branche |
-| 2 | `hybrid-vault-heads` | PQ | La même chose pour la chaîne du coffre, avec passage de l'ancienne clé à la nouvelle. | 0044 | 1 | à faire |
+| 2 | `hybrid-vault-heads` | PQ | La même chose pour la chaîne du coffre, avec passage de l'ancienne clé à la nouvelle. | 0044 | 1 | écrite et testée |
 | 3 | `hybrid-release` | PQ | Manifeste v2 en double signature, clé de publication hybride, approbation de clé. | 0017 (amendement), 0044 | — | à faire |
 | 4 | `hybrid-grants` | PQ | Grant v3 en double signature pour SSH, le portail et le coffre ; décision pour la porte RDP directe ; mesure du coût. | 0004 (amendement), 0044 | 1 | à faire |
 | 5 | `live-control` | L14 | Rôle de superviseur ; sessions en cours ; coupure et message à l'utilisateur ; audit de chaque acte. | 0045 | — | à faire |

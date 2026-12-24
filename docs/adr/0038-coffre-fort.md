@@ -206,7 +206,7 @@ La donnée associée interdit de déplacer un chiffré vers une autre fiche ou d
 
 ### 9. Journal du coffre
 
-- **Chaîne propre**, au format de l'ADR-0012 (`ostena-audit`), avec sa clé de signature et son identifiant. Têtes en ECDSA v1 pour M4 ; les têtes hybrides viendront pour les deux chaînes ensemble (M5).
+- **Chaîne propre**, au format de l'ADR-0012 (`ostena-audit`), avec sa clé de signature et son identifiant. Depuis le jalon M5, têtes en double signature (ECDSA P-256 et ML-DSA-65, [ADR-0044](0044-signatures-durables-hybrides.md)) ; un coffre créé avant garde sa clé P-256 jusqu'à `ostena vault audit upgrade-key`.
 - La mécanique d'écriture en base est aujourd'hui dans `ostena-core` ; la PR 7 extrait ce qui est commun plutôt que de le recopier.
 - `secret.released` est **accordant** : pas d'écriture, pas de libération. Il porte jti, agent, groupe, secret, version, session et chemin (direct ou relayé), jamais le secret ni son empreinte.
 - **Rapprochement** : `ostena audit reconcile <export du core> <export du coffre>`, hors ligne, exige que chaque libération corresponde à un grant et à une session du core, et signale les libérations sans session, les sessions sans libération et les destinations différentes. C'est ce que voit un auditeur quand un des deux côtés ment.
@@ -253,7 +253,7 @@ L'acteur est `uid:<n>`, donné par le noyau, `vault` pour ce que le service fait
 
 - Ce qui est écrit coffre scellé peut être retiré par l'administrateur de la base pendant un arrêt du service, sans trace, tant qu'aucune tête ne le couvre.
 - Une chaîne tronquée **avec** ses têtes, ou une base entière restaurée, ne se voit qu'avec une tête gardée ailleurs (`AUD-E013`).
-- Qui obtient la clé maîtresse et la base a la clé de signature : seules les têtes déjà relevées le contredisent. La changer demanderait un nouveau coffre.
+- Qui obtient la clé maîtresse et la base a la clé de signature : seules les têtes déjà relevées le contredisent. Le seul changement prévu est le passage à la double signature, une fois (ADR-0044) ; la remplacer après une compromission demanderait un nouveau coffre.
 - Ni horodatage RFC 3161, ni époques ou purge : la chaîne du coffre ne fait que grandir.
 
 ### 10. Types de secrets et coexistence

@@ -33,13 +33,15 @@ pub mod export;
 pub mod names;
 
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ostena_audit::store::{Breaks, Segment, acknowledges, stored_head, stored_tip};
 use ostena_audit::{
-    ActorKind, ChainId, ChainTip, Event, EventKind, Head, Kid, Outcome, TrustedKeys, UnsignedHead,
-    field, unix_now_ms,
+    ActorKind, ChainId, ChainTip, Event, EventKind, Head, HeadSigningKey, HeadVerifyingKey,
+    Outcome, TrustedKeys, UnsignedHead, field, unix_now_ms,
 };
+use ostena_crypto::hybrid::signature as hybrid;
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::vault::{Binding, MasterKey, kid};
 use sqlx::{Acquire, PgConnection, Postgres, Transaction};
@@ -108,20 +110,36 @@ fn refused(e: impl std::fmt::Display) -> VaultError {
 // ---------------------------------------------------------- signing key
 
 /// The key that signs the heads, in memory while the vault is open.
-pub(crate) struct Signer(SigningKey);
+pub(crate) struct Signer {
+    key: HeadSigningKey,
+    /// The key it replaces, whose last head it follows: only while the
+    /// replacement is being committed.
+    former: Option<HeadVerifyingKey>,
+}
 
-fn signing_key_binding(vault: [u8; 16]) -> Binding {
+/// Its sealed form is bound to its kind: one never passes for the other.
+fn signing_key_binding(vault: [u8; 16], hybrid: bool) -> Binding {
     Binding {
         vault,
         secret: [0; 16],
-        version: 1,
+        version: if hybrid { 2 } else { 1 },
         kind: SIGNING_KEY_KIND,
     }
 }
 
+/// Whether a public key, as stored, is hybrid (ADR-0044).
+fn is_hybrid(public: &[u8]) -> bool {
+    public.len() == hybrid::PUBLIC_KEY_LEN
+}
+
 impl Signer {
-    fn kid(&self) -> Kid {
-        Kid::of(&self.0.verifying_key())
+    fn new(key: HeadSigningKey) -> Self {
+        Self { key, former: None }
+    }
+
+    /// Whether its heads are in double signature.
+    pub(crate) fn is_hybrid(&self) -> bool {
+        self.key.is_hybrid()
     }
 
     fn altered() -> VaultError {
@@ -140,17 +158,28 @@ impl Signer {
         else {
             return Ok(None);
         };
-        let key = kid(&row.sealed)
+        let double = is_hybrid(&row.public);
+        let secret = kid(&row.sealed)
             .and_then(|kid| keys.get(kid))
             .and_then(|k| {
-                k.open_secret(&row.sealed, &signing_key_binding(keys.vault))
+                k.open_secret(&row.sealed, &signing_key_binding(keys.vault, double))
                     .ok()
             })
-            .and_then(|pkcs8| SigningKey::from_pkcs8(&pkcs8).ok())
-            // The half shown to the auditor is the one that signs.
-            .filter(|key| key.verifying_key().to_bytes()[..] == row.public)
             .ok_or_else(Self::altered)?;
-        Ok(Some(Self(key)))
+        // The half shown to the auditor is the one that signs.
+        let key: HeadSigningKey = if double {
+            hybrid::SigningKey::from_bytes(&secret)
+                .ok()
+                .filter(|key| key.verifying_key().to_bytes() == row.public)
+                .map(|key| Arc::new(key).into())
+        } else {
+            SigningKey::from_pkcs8(&secret)
+                .ok()
+                .filter(|key| key.verifying_key().to_bytes()[..] == row.public)
+                .map(|key| Arc::new(key).into())
+        }
+        .ok_or_else(Self::altered)?;
+        Ok(Some(Self::new(key)))
     }
 
     /// Draws the key, at the first unsealing. Refused if heads exist: the
@@ -162,17 +191,49 @@ impl Signer {
         if read_head(conn).await?.is_some() {
             return Err(Self::altered());
         }
-        let (key, pkcs8) = SigningKey::generate()?;
-        let sealed = keys.active.seal(&pkcs8, &signing_key_binding(keys.vault))?;
+        let (key, secret) = hybrid::SigningKey::generate()?;
+        let sealed = keys
+            .active
+            .seal(&secret, &signing_key_binding(keys.vault, true))?;
         sqlx::query!(
             "INSERT INTO audit_signing_key (public, kid, sealed) VALUES ($1, $2, $3)",
-            &key.verifying_key().to_bytes()[..],
+            key.verifying_key().to_bytes(),
             &keys.active.kid()[..],
             sealed
         )
         .execute(conn)
         .await?;
-        Ok(Self(key))
+        Ok(Self::new(Arc::new(key).into()))
+    }
+
+    /// Draws a hybrid key in place of this P-256 one (ADR-0044).
+    pub(crate) async fn upgrade(
+        &self,
+        conn: &mut PgConnection,
+        keys: &Keyring,
+    ) -> Result<Self, VaultError> {
+        let (key, secret) = hybrid::SigningKey::generate()?;
+        let sealed = keys
+            .active
+            .seal(&secret, &signing_key_binding(keys.vault, true))?;
+        sqlx::query!(
+            "UPDATE audit_signing_key SET public = $1, kid = $2, sealed = $3",
+            key.verifying_key().to_bytes(),
+            &keys.active.kid()[..],
+            sealed
+        )
+        .execute(conn)
+        .await?;
+        Ok(Self {
+            key: Arc::new(key).into(),
+            former: Some(self.key.verifying_key()),
+        })
+    }
+
+    /// The replacement is committed: the former key vouches for nothing.
+    pub(crate) fn settled(mut self) -> Self {
+        self.former = None;
+        self
     }
 
     /// Seals the stored key under the master key `to`: a rotation. Nothing
@@ -182,16 +243,17 @@ impl Signer {
         keys: &Keyring,
         to: &MasterKey,
     ) -> Result<(), VaultError> {
-        let Some(sealed) = sqlx::query_scalar!("SELECT sealed FROM audit_signing_key FOR UPDATE")
+        let Some(row) = sqlx::query!("SELECT public, sealed FROM audit_signing_key FOR UPDATE")
             .fetch_optional(&mut *conn)
             .await?
         else {
             return Ok(());
         };
-        let sealed = kid(&sealed)
+        let binding = signing_key_binding(keys.vault, is_hybrid(&row.public));
+        let sealed = kid(&row.sealed)
             .and_then(|kid| keys.get(kid))
             .ok_or_else(Self::altered)?
-            .rewrap(to, &sealed, &signing_key_binding(keys.vault))
+            .rewrap(to, &row.sealed, &binding)
             .map_err(|_| Self::altered())?;
         sqlx::query!(
             "UPDATE audit_signing_key SET kid = $1, sealed = $2",
@@ -204,10 +266,10 @@ impl Signer {
     }
 
     /// `audit.signing_started`: the public half, for the auditor.
-    pub(crate) fn announce(&self, heartbeat: Duration) -> Event {
-        done(EventKind::AuditSigningStarted, Actor::Service)
-            .bytes(field::KID, self.kid().to_bytes())
-            .bytes(field::P256_PUBLIC, self.0.verifying_key().to_bytes())
+    pub(crate) fn announce(&self, by: Actor, heartbeat: Duration) -> Event {
+        self.key
+            .verifying_key()
+            .announce(done(EventKind::AuditSigningStarted, by))
             .u64(field::HEARTBEAT_SECS, heartbeat.as_secs())
     }
 }
@@ -264,6 +326,13 @@ async fn sign(
     tip: ChainTip,
     heartbeat: Duration,
 ) -> Result<Head, VaultError> {
+    if !signer.key.may_follow(last) {
+        return Err(VaultError::JournalBroken(
+            "la clé de signature du journal est une clé P-256, alors que la dernière tête est en \
+             double signature : la clé hybride a été remplacée dans la base"
+                .into(),
+        ));
+    }
     let (end, breaks) = check_segment(conn, signer, last).await?;
     settle(conn, &breaks).await?;
     if end != Some(tip) {
@@ -282,7 +351,7 @@ async fn sign(
             .unwrap_or(u32::MAX)
             .max(1),
     )
-    .sign(&signer.0)
+    .sign_with(&signer.key)
     .map_err(refused)?;
     sqlx::query!(
         "INSERT INTO audit_head (head_no, record_seq, body, hash) VALUES ($1, $2, $3, $4)",
@@ -303,7 +372,10 @@ async fn check_segment(
     last: Option<&Head>,
 ) -> Result<(Option<ChainTip>, Breaks), VaultError> {
     let mut keys = TrustedKeys::new();
-    keys.insert(signer.0.verifying_key()).map_err(refused)?;
+    keys.insert(signer.key.verifying_key()).map_err(refused)?;
+    if let Some(former) = &signer.former {
+        keys.insert(former.clone()).map_err(refused)?;
+    }
     let mut after = last.map_or(0, Head::record_seq);
     let mut segment = match last {
         None => Segment::new(keys, None),

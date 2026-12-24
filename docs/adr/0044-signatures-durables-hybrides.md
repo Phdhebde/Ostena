@@ -2,8 +2,8 @@
 
 - **Statut** : Proposé
 - **Date** : 2026-12-24
-- **Complète** : ADR-0009 (choix cryptographiques), ADR-0012 et ADR-0034 (chaîne d'audit)
-- **Portée** : la chaîne d'audit du core (jalon M5, PR 1). Celle du coffre, le manifeste de publication et les grants suivent (PR 2 à 4) et complèteront cet ADR.
+- **Complète** : ADR-0009 (choix cryptographiques), ADR-0012 et ADR-0034 (chaîne d'audit), ADR-0038 (coffre-fort)
+- **Portée** : la chaîne d'audit du core et celle du coffre (jalon M5, PR 1 et 2). Le manifeste de publication et les grants suivent (PR 3 et 4) et complèteront cet ADR.
 
 ## Contexte
 
@@ -31,6 +31,8 @@ Contraintes :
 
 7. **CEF** : une valeur admet 4 000 caractères au plus dans ces champs. Le texte d'une tête v2 est réparti entre `cs2` (`SignedHead`, 3 600 caractères) et `cs3` (`SignedHeadEnd`), à recoller. OCSF la porte entière.
 
+8. **Le coffre tire sa clé lui-même**, scellée sous la clé maîtresse : il n'y a pas de fichier à remplacer. Un coffre neuf reçoit une clé hybride à sa première ouverture. Un coffre existant garde sa clé P-256, avec un avertissement à chaque ouverture (`vault.journal_signing_classical`), jusqu'à `ostena vault audit upgrade-key`, coffre ouvert. La nouvelle clé, son annonce (`audit.signing_started`, avec l'uid de l'appelant) et la première tête v2, qui contrôle la dernière tête de l'ancienne clé, sont écrites dans **une seule transaction** : pas d'enregistrement, pas de changement. L'ancienne clé est effacée. La forme scellée est liée à sa sorte : une clé P-256 remise dans la base n'ouvre pas à la place de l'hybride, et une clé P-256 après une tête v2 est une rupture (`VLT-E029`). Le rôle du service ne peut remplacer la moitié publique que dans ce sens, une fois : un déclencheur de la base refuse tout autre changement. La migration 10 du coffre et son retour suivent la règle du point 6.
+
 ## Conséquences
 
 - **L'auditeur doit recevoir la nouvelle clé publique** par le même canal sûr que la première, et garder l'ancienne pour les têtes d'avant.
@@ -38,4 +40,4 @@ Contraintes :
 - Une version d'`ostena` antérieure refuse une tête v2 (`AUD-E002`) : l'auditeur vérifie avec la version en service.
 - Taille : au rythme par défaut (une tête toutes les 5 minutes au repos, une par minute en activité), 1 à 5 Mio par jour dans la base au lieu de 0,05 à 0,3. Un message syslog reste sous 8 192 octets.
 - L'horodatage RFC 3161 et sa signature ECDSA dépendent de l'autorité du site : ils ne changent pas.
-- Preuves : `crates/ostena-audit` (formes, bascule, retour refusé, graines de fuzz en v2), `crates/ostena-core/tests/audit.rs` (`a_chain_goes_hybrid_and_never_back`), `crates/ostena-cli/tests/audit.rs` (binaire réel, deux clés publiques). Le guide d'installation et le laboratoire Docker utilisent une clé hybride, l'essai du portail garde une clé P-256 : la CI joue les deux.
+- Preuves : `crates/ostena-audit` (formes, bascule, retour refusé, graines de fuzz en v2), `crates/ostena-core/tests/audit.rs` (`a_chain_goes_hybrid_and_never_back`), `crates/ostena-cli/tests/audit.rs` (binaire réel, deux clés publiques), `crates/ostena-vault/tests/journal.rs` (`a_former_signing_key_is_replaced_once`). Le guide d'installation et le laboratoire Docker utilisent une clé hybride, l'essai du portail garde une clé P-256 : la CI joue les deux.
