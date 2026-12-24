@@ -12,11 +12,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ostena_audit::export::ExportReader;
-use ostena_audit::head::TEXT_PREFIX;
 use ostena_audit::names::Directory;
 use ostena_audit::{
-    Finding, Head, Options, Report, Severity, TrustedKeys, epoch, transcripts, verify_export,
+    Finding, Head, HeadVerifyingKey, Options, Report, Severity, TrustedKeys, epoch, transcripts,
+    verify_export,
 };
+use ostena_crypto::hybrid::key_file;
 use ostena_crypto::pki;
 use ostena_crypto::tsp::TsaTrust;
 
@@ -60,13 +61,23 @@ pub(crate) fn verify(args: &VerifyArgs<'_>) -> ExitCode {
     }
 }
 
-/// The trusted keys, from public key files (`ostena-p256-public-key-v1`).
+/// The trusted keys, from public key files (`ostena-p256-public-key-v1`, or
+/// `ostena-hybrid-public-key-v1` for the heads in double signature).
 pub(crate) fn read_keys(paths: &[PathBuf]) -> Result<TrustedKeys, String> {
     let mut keys = TrustedKeys::new();
     for path in paths {
         let text =
             std::fs::read_to_string(path).map_err(|e| format!("{} : {e}", path.display()))?;
-        let key = pki::decode_public_key(&text).map_err(|e| format!("{} : {e}", path.display()))?;
+        let key = if key_file::is_public(&text) {
+            key_file::decode_public(&text)
+                .map(HeadVerifyingKey::from)
+                .map_err(|e| e.to_string())
+        } else {
+            pki::decode_public_key(&text)
+                .map(HeadVerifyingKey::from)
+                .map_err(|e| e.to_string())
+        }
+        .map_err(|e| format!("{} : {e}", path.display()))?;
         keys.insert(key).map_err(|e| e.to_string())?;
     }
     Ok(keys)
@@ -127,7 +138,7 @@ fn run(args: &VerifyArgs<'_>) -> Result<(Vec<Report>, Vec<Finding>), String> {
         };
         let options = Options {
             tsa: tsa.clone(),
-            external_heads: external_heads.iter().filter(mine).copied().collect(),
+            external_heads: external_heads.iter().filter(mine).cloned().collect(),
             clock_tolerance_ms: args.clock_tolerance_ms,
             head_gap_tolerance_secs: args.head_gap_tolerance_secs,
         };
@@ -209,7 +220,7 @@ fn several(args: &VerifyArgs<'_>, reports: &[Report], links: &[Finding]) -> (Str
 
 /// A head given in its text form, or the file that holds it.
 fn read_head(arg: &str) -> Result<Head, String> {
-    let text = if arg.starts_with(TEXT_PREFIX) {
+    let text = if Head::is_text(arg) {
         arg.to_owned()
     } else {
         std::fs::read_to_string(arg).map_err(|e| format!("--head {arg} : {e}"))?

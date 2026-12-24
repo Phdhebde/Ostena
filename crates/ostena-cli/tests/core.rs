@@ -20,10 +20,12 @@ use std::time::{Duration, Instant};
 
 use ostena_audit::{ExportReader, Frame, Record};
 use ostena_common::config::Mode;
+use ostena_common::secret::SecretBytes;
 use ostena_core::testing::{TestDb, block_on};
+use ostena_crypto::hybrid::{key_file, signature as hybrid};
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::testing::{TestPki, valid};
-use ostena_crypto::pki::{encode_public_key, pem_certificate, pem_private_key};
+use ostena_crypto::pki::{pem_certificate, pem_private_key};
 use ostena_crypto::totp::{TotpAlgorithm, TotpSecret, step_at};
 
 const GROUP: &str = "2f6c9a4e-1b2c-4d5e-8f90-a1b2c3d4e5f6";
@@ -210,21 +212,23 @@ fn write_service_keys(dir: &Path) {
     write_private(&dir.join("credentials").join("mac.key"), &mac);
     let recording = ostena_crypto::rand::array::<32>().unwrap();
     write_private(&dir.join("credentials").join("recording.key"), &recording);
-    for name in ["audit.key", "grant.key", "user_ca.key", "host_ca.key"] {
-        let (key, pkcs8) = SigningKey::generate().unwrap();
-        if name == "audit.key" {
-            std::fs::write(
-                dir.join("audit.pub"),
-                encode_public_key(&key.verifying_key()),
-            )
-            .unwrap();
-        }
-        // SECRET-EXPOSURE: test only, the key files `ostena ca key new` writes.
-        #[expect(clippy::disallowed_methods)]
-        write_private(
-            &dir.join("credentials").join(name),
-            pem_private_key(&pkcs8).expose_secret(),
-        );
+    // SECRET-EXPOSURE: test only, the key files `ostena ca key new` writes.
+    #[expect(clippy::disallowed_methods)]
+    let write = |name: &str, key: &SecretBytes| {
+        write_private(&dir.join("credentials").join(name), key.expose_secret());
+    };
+    // The heads in double signature (ADR-0044); the other tests of the
+    // service keep a P-256 key.
+    let (audit, encoded) = hybrid::SigningKey::generate().unwrap();
+    std::fs::write(
+        dir.join("audit.pub"),
+        key_file::encode_public(audit.verifying_key()),
+    )
+    .unwrap();
+    write("audit.key", &key_file::encode_private(&encoded));
+    for name in ["grant.key", "user_ca.key", "host_ca.key"] {
+        let (_, pkcs8) = SigningKey::generate().unwrap();
+        write(name, &pem_private_key(&pkcs8));
     }
 }
 
@@ -872,7 +876,7 @@ fn login_and_logout(lab: &Lab, core: &mut Process) {
         .expect("clé affichée");
     let secret = TotpSecret::from_bytes(
         TotpAlgorithm::Sha1,
-        ostena_common::secret::SecretBytes::from(base32_decode(base32)),
+        SecretBytes::from(base32_decode(base32)),
     )
     .unwrap();
     let otp = |step: u64| {
@@ -1050,7 +1054,7 @@ fn audit_chain_is_exported_and_verified(lab: &Lab, db: &TestDb, core: &mut Proce
         .unwrap();
     assert!(!refused.status.success(), "an export was overwritten");
     let head = command(&["core", "audit", "head"], &lab.core_config);
-    assert!(head.starts_with("ostena-audit-head-v1:"), "{head}");
+    assert!(head.starts_with("ostena-audit-head-v2:"), "{head}");
     first_epoch_is_current(lab);
     let online = Command::new(env!("CARGO_BIN_EXE_ostena"))
         .args(["core", "audit", "verify", "--key"])

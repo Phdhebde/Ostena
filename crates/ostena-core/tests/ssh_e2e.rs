@@ -124,7 +124,7 @@ fn keys(pki: TestPki, transcripts: &Path) -> Keys {
         root: pki.root_anchor(),
         server: Identity::new(vec![server], server_pkcs8).unwrap(),
         issuing: Arc::new(pki.issuing),
-        audit: Arc::new(SigningKey::generate().unwrap().0),
+        audit: Arc::new(SigningKey::generate().unwrap().0).into(),
         grant: Arc::new(Issuer::new(SigningKey::generate().unwrap().0)),
         ssh: Some(Arc::new(
             SshAuthorities::new(

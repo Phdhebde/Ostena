@@ -21,9 +21,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
+use ostena_audit::{ActorKind, Event, EventKind, HeadSigningKey, Outcome, field};
 use ostena_common::config::{CoreConfig, KeySource, Output};
 use ostena_common::secret::SecretBytes;
+use ostena_crypto::hybrid::key_file;
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::{IssuingAuthority, Validity};
 use ostena_crypto::tls::{self, ClientAuth, Identity, TrustAnchor, WebGroups};
@@ -92,8 +93,9 @@ pub struct Keys {
     pub server: Identity,
     /// The issuing CA (agent certificates).
     pub issuing: Arc<IssuingAuthority>,
-    /// The key that signs the heads of the audit chain (ADR-0012).
-    pub audit: Arc<SigningKey>,
+    /// The key that signs the heads of the audit chain (ADR-0012), hybrid
+    /// or P-256 alone (ADR-0044).
+    pub audit: HeadSigningKey,
     /// The key that signs the session grants (ADR-0004).
     pub grant: Arc<Issuer>,
     /// The SSH certificate authorities, if `[core.ssh]` is set (ADR-0014).
@@ -386,7 +388,7 @@ impl Keys {
             ostena_crypto::pki::signing_key_from_pem(&read_key(field, source, credentials)?)
                 .map_err(|e| keys(field, &e))
         };
-        let audit = signing("core.audit.signing_key", &config.audit.signing_key)?;
+        let audit = load_audit_key(&config.audit.signing_key, credentials)?;
         let grant = signing("core.grant_signing_key", &config.grant_signing_key)?;
         let ssh = match &config.ssh {
             Some(ssh) => Some(SshAuthorities::new(
@@ -418,7 +420,7 @@ impl Keys {
         let mut publics = vec![
             ("core.tls_private_key", tls_public),
             ("core.issuing_private_key", issuing_public),
-            ("core.audit.signing_key", audit.verifying_key()),
+            ("core.audit.signing_key", classical_half(&audit)),
             ("core.grant_signing_key", grant.verifying_key()),
         ];
         if let Some(ssh) = &ssh {
@@ -447,9 +449,8 @@ impl Keys {
         let totp = match &config.login {
             Some(login) => {
                 // A key of its own: never the bytes of another key.
-                let others = other_scalars(
+                let mut others = other_scalars(
                     &[
-                        ("core.audit.signing_key", Some(&audit)),
                         ("core.grant_signing_key", Some(&grant)),
                         ("core.identity.saml_signing_key", saml.as_ref()),
                     ],
@@ -457,6 +458,12 @@ impl Keys {
                     &server_key,
                     ssh.as_ref(),
                 );
+                if let Ok(scalar) = match &audit {
+                    HeadSigningKey::Classical(key) => key.scalar(),
+                    HeadSigningKey::Hybrid(key) => key.classical_scalar(),
+                } {
+                    others.push(("core.audit.signing_key", scalar));
+                }
                 let bytes = read_key("core.login.totp_key", &login.totp_key, credentials)?;
                 Some(Arc::new(TotpKey::from_bytes(&bytes, &others)?))
             }
@@ -467,7 +474,7 @@ impl Keys {
             root,
             server,
             issuing: Arc::new(issuing),
-            audit: Arc::new(audit),
+            audit,
             grant: Arc::new(Issuer::new(grant)),
             ssh: ssh.map(Arc::new),
             totp,
@@ -478,6 +485,30 @@ impl Keys {
             listener: listener.map(|(authority, _, days)| (Arc::new(authority), days)),
             rdp_files: rdp_files.map(Arc::new),
         })
+    }
+}
+
+/// The key of the heads: the kind of its file decides their version.
+fn load_audit_key(
+    source: &KeySource,
+    credentials: Option<&Path>,
+) -> Result<HeadSigningKey, CoreError> {
+    const FIELD: &str = "core.audit.signing_key";
+    let text = read_key(FIELD, source, credentials)?;
+    let failed = |e: &dyn std::fmt::Display| CoreError::Keys(format!("{FIELD} : {e}"));
+    if key_file::is_private(&text) {
+        let key = key_file::decode_private(&text).map_err(|e| failed(&e))?;
+        return Ok(Arc::new(key).into());
+    }
+    let key = ostena_crypto::pki::signing_key_from_pem(&text).map_err(|e| failed(&e))?;
+    Ok(Arc::new(key).into())
+}
+
+/// The P-256 public key of the key of the heads, whole or half of it.
+fn classical_half(key: &HeadSigningKey) -> ostena_crypto::p256::VerifyingKey {
+    match key {
+        HeadSigningKey::Classical(key) => key.verifying_key(),
+        HeadSigningKey::Hybrid(key) => *key.verifying_key().classical(),
     }
 }
 
@@ -1275,6 +1306,14 @@ impl RunningCore {
             Arc::new(SystemClock),
             recorder.clone(),
         ));
+        if !keys.audit.is_hybrid() {
+            tracing::warn!(
+                event = "audit.signing_classical",
+                "têtes de la chaîne d'audit signées par ECDSA P-256 seul : passer à une clé \
+                 hybride (« ostena ca key new --hybrid ») pour qu'elles restent probantes à long \
+                 terme"
+            );
+        }
         // A broken segment refuses the start (CORE-E011).
         signer.sign_now().await?;
         write_granting(&store, start_events(&signer, info)).await?;

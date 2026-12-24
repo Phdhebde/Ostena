@@ -18,7 +18,7 @@
 use std::io::{Read, Write};
 
 use crate::AuditError;
-use crate::head::{HEAD_LEN, Head};
+use crate::head::{HEAD_V2_LEN, Head};
 use crate::ids::ChainId;
 use crate::record::MAX_RECORD_LEN;
 
@@ -33,7 +33,7 @@ const FRAME_TIMESTAMP: u8 = 3;
 const FRAME_END: u8 = 0xFF;
 const END_LEN: usize = 16;
 
-const _: () = assert!(HEAD_LEN <= MAX_RECORD_LEN);
+const _: () = assert!(HEAD_V2_LEN <= MAX_RECORD_LEN);
 
 /// One frame of an export.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -373,7 +373,7 @@ mod tests {
         let frames = read_all(&bytes).unwrap();
         assert_eq!(frames.len(), 3);
         assert!(matches!(&frames[0], Frame::Record(b) if crate::Record::decode(b).is_ok()));
-        assert_eq!(frames[1], Frame::Head(head));
+        assert_eq!(frames[1], Frame::Head(head.clone()));
         assert_eq!(
             frames[2],
             Frame::End {

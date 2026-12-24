@@ -76,7 +76,7 @@ fn any_changed_byte_breaks_the_signature_or_the_format() {
     let keys = trusting(&key);
     let bytes = unsigned().sign(&key).unwrap().encode();
     for i in 0..HEAD_LEN {
-        let mut changed = bytes;
+        let mut changed = bytes.clone();
         changed[i] ^= 0x01;
         let verdict = Head::decode(&changed).and_then(|h| h.verify(&keys));
         assert!(verdict.is_err(), "byte {i}");
@@ -106,16 +106,16 @@ fn unknown_kid_and_bad_signature_are_distinct() {
 #[test]
 fn refuses_other_versions_algorithms_and_lengths() {
     let bytes = unsigned().sign(&key()).unwrap().encode();
-    let mut v2 = bytes;
-    v2[0] = 2;
-    assert_eq!(Head::decode(&v2).unwrap_err().code(), "AUD-E002");
+    let mut v3 = bytes.clone();
+    v3[0] = 3;
+    assert_eq!(Head::decode(&v3).unwrap_err().code(), "AUD-E002");
     for alg in [0u8, 1, 3, 0xff] {
-        let mut other = bytes;
+        let mut other = bytes.clone();
         other[109] = alg;
         assert_eq!(Head::decode(&other).unwrap_err().code(), "AUD-E002");
     }
     assert_eq!(Head::decode(&bytes[..181]).unwrap_err().code(), "AUD-E003");
-    let mut longer = bytes.to_vec();
+    let mut longer = bytes.clone();
     longer.push(0);
     assert_eq!(Head::decode(&longer).unwrap_err().code(), "AUD-E003");
     assert_eq!(Head::decode(&[]).unwrap_err().code(), "AUD-E003");
@@ -150,7 +150,7 @@ fn refuses_inconsistent_fields() {
         assert_eq!(case.sign(&key).unwrap_err().code(), "AUD-E003", "{case:?}");
         // The same fields, encoded by hand, are refused by the decoder.
         let mut bytes = unsigned().sign(&key).unwrap().encode();
-        bytes[..HEAD_TBS_LEN].copy_from_slice(&case.tbs(Kid::of(&key.verifying_key())));
+        bytes[..HEAD_TBS_LEN].copy_from_slice(&case.tbs(Kid::of(&key.verifying_key()), V1));
         assert_eq!(Head::decode(&bytes).unwrap_err().code(), "AUD-E003");
     }
     let first = UnsignedHead {
@@ -210,5 +210,127 @@ fn trusted_keys_are_bounded_and_deduplicated() {
         Err(AuditError::TooManyKeys)
     );
     keys.insert(first).unwrap();
-    assert_eq!(keys.get(Kid::of(&first)), Some(&first));
+    assert_eq!(keys.get(Kid::of(&first)), Some(&first.into()));
+}
+
+fn hybrid_key() -> hybrid::SigningKey {
+    hybrid::SigningKey::generate().unwrap().0
+}
+
+fn trusting_hybrid(key: &hybrid::SigningKey) -> TrustedKeys {
+    let mut keys = TrustedKeys::new();
+    keys.insert(key.verifying_key().clone()).unwrap();
+    keys
+}
+
+#[test]
+fn a_hybrid_head_round_trips_in_both_forms() {
+    let key = hybrid_key();
+    let head = unsigned().sign_hybrid(&key).unwrap();
+    assert!(head.is_hybrid());
+    let bytes = head.encode();
+    assert_eq!((bytes.len(), bytes[0], bytes[109]), (HEAD_V2_LEN, 2, 3));
+    let decoded = Head::decode(&bytes).unwrap();
+    assert_eq!(decoded, head);
+    assert_eq!(decoded.fields(), &unsigned());
+    decoded.verify(&trusting_hybrid(&key)).unwrap();
+    let text = head.to_text();
+    assert_eq!(text.len(), TEXT_V2_PREFIX.len() + 6998);
+    assert!(Head::is_text(&text));
+    assert_eq!(Head::from_text(&text).unwrap(), head);
+    // Each prefix announces its own version.
+    let digits = &text[TEXT_V2_PREFIX.len()..];
+    assert!(Head::from_text(&format!("{TEXT_PREFIX}{digits}")).is_err());
+    // The hash is over the whole encoding, in a domain of its own.
+    let mut hashed = b"ostena-audit-head-hash-v2\0".to_vec();
+    hashed.extend_from_slice(&bytes);
+    assert_eq!(head.hash(), ostena_crypto::sha256::digest(&hashed));
+}
+
+#[test]
+fn a_changed_byte_breaks_a_hybrid_head() {
+    let key = hybrid_key();
+    let keys = trusting_hybrid(&key);
+    let bytes = unsigned().sign_hybrid(&key).unwrap().encode();
+    // Every byte signed and of the header, then both halves by samples.
+    for i in (0..HEAD_TBS_LEN + 16)
+        .chain((HEAD_TBS_LEN + 16..HEAD_V2_LEN).step_by(97))
+        .chain(HEAD_V2_LEN - 64..HEAD_V2_LEN)
+    {
+        let mut changed = bytes.clone();
+        changed[i] ^= 0x01;
+        let verdict = Head::decode(&changed).and_then(|h| h.verify(&keys));
+        assert!(verdict.is_err(), "byte {i}");
+    }
+    assert_eq!(
+        Head::decode(&bytes[..HEAD_LEN]).unwrap_err().code(),
+        "AUD-E003"
+    );
+}
+
+#[test]
+fn a_key_only_verifies_heads_of_its_version() {
+    let (classical, hybrid) = (key(), hybrid_key());
+    let head = unsigned().sign(&classical).unwrap();
+    // A kid that names a key of the other kind.
+    let mut keys = TrustedKeys::new();
+    keys.keys
+        .push((head.kid(), hybrid.verifying_key().clone().into()));
+    assert_eq!(
+        head.verify(&keys),
+        Err(AuditError::BadSignature { head_no: 2 })
+    );
+    let head = unsigned().sign_hybrid(&hybrid).unwrap();
+    let mut keys = TrustedKeys::new();
+    keys.keys
+        .push((head.kid(), classical.verifying_key().into()));
+    assert_eq!(
+        head.verify(&keys),
+        Err(AuditError::BadSignature { head_no: 2 })
+    );
+}
+
+#[test]
+fn a_chain_only_goes_from_classical_to_hybrid() {
+    let classical = HeadSigningKey::from(Arc::new(key()));
+    let hybrid = HeadSigningKey::from(Arc::new(hybrid_key()));
+    let v1 = unsigned().sign_with(&classical).unwrap();
+    let v2 = unsigned().sign_with(&hybrid).unwrap();
+    assert!(!v1.is_hybrid() && v2.is_hybrid());
+    assert!(classical.may_follow(None) && classical.may_follow(Some(&v1)));
+    assert!(hybrid.may_follow(None) && hybrid.may_follow(Some(&v1)));
+    assert!(hybrid.may_follow(Some(&v2)));
+    assert!(!classical.may_follow(Some(&v2)));
+}
+
+#[test]
+fn an_announced_key_is_read_back() {
+    use crate::event::{ChainTip, EventKind};
+    use crate::record::{ActorKind, Outcome};
+
+    let keys = [
+        HeadSigningKey::from(Arc::new(key())),
+        HeadSigningKey::from(Arc::new(hybrid_key())),
+    ];
+    for key in keys.map(|k| k.verifying_key()) {
+        let event = Event::new(
+            EventKind::AuditSigningStarted,
+            Outcome::Success,
+            ActorKind::Core,
+            "core",
+        );
+        let mut tip = ChainTip::empty(ChainId::from_bytes([1; 16]));
+        let body = tip.append(key.announce(event), 1).unwrap().body;
+        let mut record = Record::decode(&body).unwrap();
+        assert_eq!(
+            record.field(field::KID),
+            Some(&Value::Bytes(key.kid().to_bytes().to_vec()))
+        );
+        assert_eq!(HeadVerifyingKey::announced(&record), Some(key));
+        // A key without its last piece is no key.
+        record.fields.pop();
+        record.fields.retain(|f| f.name != field::HYBRID_PUBLIC[7]);
+        record.fields.retain(|f| f.name != field::P256_PUBLIC);
+        assert_eq!(HeadVerifyingKey::announced(&record), None);
+    }
 }

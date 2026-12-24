@@ -22,7 +22,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use super::{HEAD_EVENT, hex, levels_of, outcome_name, user_type, uuid_text};
 use crate::event::field;
-use crate::head::Head;
+use crate::head::{HEAD_V2_LEN, Head, TEXT_V2_PREFIX};
 use crate::names::{Named, actor_reference};
 use crate::record::{ActorKind, Outcome, Record, Value};
 
@@ -33,6 +33,25 @@ pub(super) const PREFIX: &str = "CEF:0|Ostena|Ostena|";
 /// The longest text of a key whose length the dictionary does not give,
 /// and of the custom strings.
 const MAX_CUSTOM: usize = 4000;
+
+/// Longest part of the text form of a head in one custom string.
+const HEAD_SPLIT: usize = 3600;
+const _: () = assert!(HEAD_SPLIT <= MAX_CUSTOM);
+const _: () = assert!(TEXT_V2_PREFIX.len() + 2 * HEAD_V2_LEN <= HEAD_SPLIT + MAX_CUSTOM);
+
+/// What comes between the two parts.
+const HEAD_JOIN: &str = " cs3Label=SignedHeadEnd cs3=";
+
+/// The text form of the head held by a CEF event, its two parts joined.
+pub(super) fn head_text(event: &str) -> Option<String> {
+    let event = &event[event.find("ostena-audit-head-v")?..];
+    let start = event.split(' ').next()?;
+    let end = event[start.len()..]
+        .strip_prefix(HEAD_JOIN)
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap_or_default();
+    Some(format!("{start}{end}"))
+}
 
 /// The CEF severity (0 to 10) of the OCSF one: Low, Medium, High, Very-High.
 fn severity(event: &str, outcome: Outcome) -> u8 {
@@ -279,7 +298,8 @@ pub(super) fn with_names(mut event: String, added: &[Named]) -> String {
 
 /// The CEF event of a signed head: event [`HEAD_EVENT`], `externalId` the
 /// record it covers, its text form in `cs2`, verified with the public key
-/// of the audit alone.
+/// of the audit alone. A head v2 is longer than a custom string may be: its
+/// text goes on in `cs3`.
 pub fn head_cef(head: &Head, version: &str) -> String {
     let chain = head.chain_id().to_string();
     let mut out = String::with_capacity(1024);
@@ -296,7 +316,12 @@ pub fn head_cef(head: &Head, version: &str) -> String {
     );
     x.text("OstenaActorType", user_type(ActorKind::Core).1, 63);
     x.text("sproc", "core", 1023);
-    x.custom("cs2", "SignedHead", &head.to_text());
+    let text = head.to_text();
+    let (start, end) = text.split_at(text.len().min(HEAD_SPLIT));
+    x.custom("cs2", "SignedHead", start);
+    if !end.is_empty() {
+        x.custom("cs3", "SignedHeadEnd", end);
+    }
     x.custom("cn3", "HeadNumber", &head.head_no().to_string());
     out
 }

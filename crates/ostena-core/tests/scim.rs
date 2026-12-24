@@ -1127,7 +1127,7 @@ fn keys(pki: TestPki, transcripts: &std::path::Path) -> Keys {
         root: pki.root_anchor(),
         server: Identity::new(vec![server], server_pkcs8).unwrap(),
         issuing: Arc::new(pki.issuing),
-        audit: Arc::new(signing()),
+        audit: Arc::new(signing()).into(),
         grant: Arc::new(ostena_grant::Issuer::new(signing())),
         ssh: Some(Arc::new(ssh)),
         listener: None,

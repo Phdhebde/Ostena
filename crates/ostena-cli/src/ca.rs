@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ostena_common::secret::SecretBytes;
+use ostena_crypto::hybrid::{key_file, signature as hybrid};
 use ostena_crypto::p256;
 use ostena_crypto::pki::{self, RootAuthority, Validity};
 use ostena_crypto::sealed::{self, RootSecret, Share};
@@ -220,6 +221,36 @@ pub(crate) fn key_new(
                     out.display()
                 );
             }
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+/// `ostena ca key new --hybrid`: an ECDSA P-256 and ML-DSA-65 key that
+/// signs the heads of the audit chain (`core.audit.signing_key`, ADR-0044).
+pub(crate) fn hybrid_key_new(key_out: &Path, public_out: &Path) -> ExitCode {
+    let result = (|| {
+        let (key, encoded) = hybrid::SigningKey::generate().map_err(|e| e.to_string())?;
+        let file = key_file::encode_private(&encoded);
+        // SECRET-EXPOSURE: written once to a new 0600 file.
+        #[expect(clippy::disallowed_methods)]
+        create(key_out, file.expose_secret(), true)?;
+        create(
+            public_out,
+            key_file::encode_public(key.verifying_key()).as_bytes(),
+            false,
+        )
+    })();
+    match result {
+        Ok(()) => {
+            let _ = writeln!(
+                io::stdout(),
+                "Clé privée hybride (ECDSA P-256 et ML-DSA-65) : {} (ne quitte pas cette machine)\n\
+                 Clé publique à remettre aux auditeurs : {}",
+                key_out.display(),
+                public_out.display()
+            );
             ExitCode::SUCCESS
         }
         Err(e) => fail(&e),

@@ -170,8 +170,8 @@ impl Vault {
         Ok(JournalStatus {
             chain: tip.chain_id.to_string(),
             last_seq: tip.seq,
-            covered_seq: end.head.map_or(0, |h| h.record_seq()),
-            head: end.head.map(|h| h.to_text()),
+            covered_seq: end.head.as_ref().map_or(0, Head::record_seq),
+            head: end.head.as_ref().map(Head::to_text),
             public_key,
         })
     }
@@ -209,7 +209,9 @@ impl Vault {
                 })?,
             ),
         };
-        let first_seq = anchor.map_or(1, |h: Head| h.record_seq().saturating_add(1));
+        let first_seq = anchor
+            .as_ref()
+            .map_or(1, |h: &Head| h.record_seq().saturating_add(1));
         let mut record = done(EventKind::AuditExported, by).u64(field::FIRST_SEQ, first_seq);
         if names {
             record = record.u64(field::NAMES, super::names::count(&mut tx, first_seq).await?);
@@ -222,14 +224,14 @@ impl Vault {
         Ok(ExportStart {
             chain: tip.chain_id.to_string(),
             first_seq,
-            anchor: anchor.map(|h| hex(&h.encode())),
+            anchor: anchor.as_ref().map(|h| hex(&h.encode())),
             after: Position {
                 seq: first_seq.saturating_sub(1),
-                head: anchor.map_or(0, |h| h.head_no()),
+                head: anchor.as_ref().map_or(0, Head::head_no),
             },
             through: Position {
                 seq: tip.seq,
-                head: end.head.map_or(0, |h| h.head_no()),
+                head: end.head.as_ref().map_or(0, Head::head_no),
             },
         })
     }

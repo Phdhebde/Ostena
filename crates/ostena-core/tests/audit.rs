@@ -15,7 +15,9 @@ use ostena_audit::{
 };
 use ostena_core::audit::{self, Cadence, HeadSigner, ManualClock, Recorder};
 use ostena_core::cache::AgentCache;
+use ostena_core::schema;
 use ostena_core::store::{self, PgStore};
+use ostena_crypto::hybrid::signature as hybrid;
 use ostena_crypto::p256::SigningKey;
 use ostena_tunnel::enroll::{AgentRegistry, TokenRecord, TokenStore};
 use ostena_tunnel::{TunnelError, Uuid};
@@ -501,7 +503,7 @@ fn heads_cover_the_tip_and_follow_the_heartbeat() {
         assert_eq!((first.head_no(), first.record_seq()), (1, 4));
         assert_eq!(first.heartbeat_secs(), HEARTBEAT);
         first.verify(&signer.keys()).unwrap();
-        assert_eq!(audit::last_head(&pool).await.unwrap(), Some(first));
+        assert_eq!(audit::last_head(&pool).await.unwrap(), Some(first.clone()));
         // Nothing changed, heartbeat not due: no head.
         signer.clock.advance(Duration::from_secs(30));
         assert_eq!(signer.signer.sign_now().await.unwrap(), None);
@@ -530,6 +532,76 @@ fn heads_cover_the_tip_and_follow_the_heartbeat() {
         let next = Fixture::new(&pool, store.recorder(), now_ms());
         let rotated = next.signer.sign_now().await.unwrap().unwrap();
         assert_eq!(rotated.head_no(), 4);
+        drop(store);
+        db.drop_database().await;
+    });
+}
+
+/// The P-256 key, then the hybrid one, then the P-256 one again: the chain
+/// goes on under the second and refuses the third (ADR-0044).
+#[test]
+fn a_chain_goes_hybrid_and_never_back() {
+    block_on(async {
+        let Some((db, store)) = migrated("a_chain_goes_hybrid_and_never_back").await else {
+            return;
+        };
+        let pool = store.pool().clone();
+        audit::ensure_genesis(&pool).await.unwrap();
+        let classical = Fixture::new(&pool, store.recorder(), now_ms());
+        classical.signer.sign_now().await.unwrap().unwrap();
+        let started = async |event| {
+            let mut tx = pool.begin().await.unwrap();
+            audit::append(&mut tx, event).await.unwrap();
+            tx.commit().await.unwrap();
+        };
+        started(classical.signer.signing_started()).await;
+        classical.signer.sign_now().await.unwrap().unwrap();
+
+        let key = Arc::new(hybrid::SigningKey::generate().unwrap().0);
+        let signer = |key: Arc<hybrid::SigningKey>| {
+            HeadSigner::new(
+                pool.clone(),
+                key,
+                cadence(),
+                Arc::new(ManualClock::new(now_ms())),
+                store.recorder(),
+            )
+        };
+        let next = signer(key.clone());
+        append(&pool, 1).await;
+        let head = next.sign_now().await.unwrap().unwrap();
+        assert!(head.is_hybrid());
+        assert_eq!(head.head_no(), 3);
+        started(next.signing_started()).await;
+        // The key announced again by the next epoch, and read back from the
+        // chain by a second hybrid key.
+        let closed = next.close_epoch().await.unwrap();
+        assert!(closed.head.is_hybrid());
+        next.sign_now().await.unwrap().unwrap();
+        let second = Arc::new(hybrid::SigningKey::generate().unwrap().0);
+        append(&pool, 2).await;
+        signer(second.clone()).sign_now().await.unwrap().unwrap();
+
+        let mut keys = classical.keys();
+        for key in [&key, &second] {
+            keys.insert(key.verifying_key().clone()).unwrap();
+        }
+        let report = audit::verify_online(&pool, keys, None).await.unwrap();
+        assert_eq!(codes(&report), Vec::<&str>::new());
+
+        // The former key signs nothing more, and the chain is not broken.
+        append(&pool, 3).await;
+        let refused = classical.signer.sign_now().await.unwrap_err();
+        assert!(
+            refused.to_string().contains("core.audit.signing_key"),
+            "{refused}"
+        );
+        assert!(!classical.signer.is_broken());
+        // Nor does the database go back to a version that reads none of it.
+        let owner = db.owner_pool().await;
+        let error = schema::revert(&owner, 46).await.unwrap_err();
+        assert!(error.to_string().contains("double signature"), "{error}");
+        assert!(signer(second).sign_now().await.unwrap().is_some());
         drop(store);
         db.drop_database().await;
     });
