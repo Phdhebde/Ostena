@@ -71,6 +71,10 @@ const JOURNAL_BUDGET: usize = recording::BUFFER;
 /// How long the end of a session waits for its connections to close, so
 /// that their last requests are in the journal.
 const DRAIN: Duration = Duration::from_secs(2);
+/// How long a request stream waits for its session to be registered: the
+/// core knows the session before the agent has opened its journal, and the
+/// browser may be that fast.
+const REGISTRATION: Duration = Duration::from_secs(5);
 
 /// The journal of one session, sent to the core on its recording stream.
 ///
@@ -283,6 +287,14 @@ struct Open {
     live: mpsc::Sender<()>,
 }
 
+/// What one connection of the browser holds of its session.
+struct Served {
+    engine: Arc<Engine>,
+    activity: ostena_session::Activity,
+    ended: watch::Receiver<bool>,
+    live: mpsc::Sender<()>,
+}
+
 /// The web applications of this agent.
 #[derive(Clone)]
 pub(crate) struct WebApps {
@@ -295,6 +307,8 @@ pub(crate) struct WebApps {
     /// The vault, for the accounts it serves.
     vault: Option<Arc<AgentVault>>,
     open: Arc<Mutex<HashMap<Uuid, Open>>>,
+    /// Told each time a session is registered in `open`.
+    registered: Arc<watch::Sender<()>>,
     /// The sessions about to be in `open`, or to be refused: the vault may
     /// take a while, and the browser does not wait for it.
     opening: Arc<watch::Sender<HashSet<Uuid>>>,
@@ -501,6 +515,7 @@ impl WebApps {
             secrets: Secrets::of(web).map(Arc::new),
             vault,
             open: Arc::default(),
+            registered: Arc::new(watch::Sender::new(())),
             opening: Arc::default(),
             holds: Arc::default(),
         }))
@@ -653,7 +668,7 @@ impl WebApps {
         };
         let (end, ended_rx) = watch::channel(false);
         let (live, mut drained) = mpsc::channel(1);
-        self.lock().insert(
+        self.register(
             session_id,
             Open {
                 engine: engine.clone(),
@@ -703,38 +718,65 @@ impl WebApps {
         ended(end_text(reason))
     }
 
+    /// Registers an open session, for the request streams already waiting
+    /// for it and the next ones.
+    fn register(&self, session: Uuid, open: Open) {
+        self.lock().insert(session, open);
+        self.registered.send_replace(());
+    }
+
+    fn served(&self, session: Uuid) -> Option<Served> {
+        self.lock().get(&session).map(|o| Served {
+            engine: o.engine.clone(),
+            activity: o.activity.clone(),
+            ended: o.ended.clone(),
+            live: o.live.clone(),
+        })
+    }
+
+    /// What a connection of the browser needs of `session`: waited for as
+    /// long as the session is opening, and within [`REGISTRATION`] when
+    /// this agent has not heard of it yet.
+    async fn registered(&self, session: Uuid) -> Option<Served> {
+        // Subscribed before the first look: no change is missed.
+        let mut registered = self.registered.subscribe();
+        let mut opening = self.opening.subscribe();
+        let unheard = tokio::time::Instant::now() + REGISTRATION;
+        loop {
+            if let Some(served) = self.served(session) {
+                return Some(served);
+            }
+            if opening.borrow_and_update().contains(&session) {
+                // Registered before it stops opening, or refused.
+                opening.wait_for(|all| !all.contains(&session)).await.ok()?;
+                return self.served(session);
+            }
+            tokio::select! {
+                changed = registered.changed() => changed.ok()?,
+                changed = opening.changed() => changed.ok()?,
+                () = tokio::time::sleep_until(unheard) => return None,
+            }
+        }
+    }
+
     /// Serves the requests of one connection of the browser, relayed by the
     /// core on `channel`, for the web session `session`, once it is open; an
     /// unknown session has its stream reset.
     pub(crate) fn attach(&self, session: Uuid, channel: Channel) {
-        if !self.opening.borrow().contains(&session) {
-            return self.serve(session, channel);
-        }
-        let this = self.clone();
+        let apps = self.clone();
         tokio::spawn(async move {
-            let mut opening = this.opening.subscribe();
-            // The sender lives as long as `this`: no error.
-            let _ = opening.wait_for(|all| !all.contains(&session)).await;
-            drop(opening);
-            this.serve(session, channel);
-        });
-    }
-
-    fn serve(&self, session: Uuid, channel: Channel) {
-        let found = self.lock().get(&session).map(|o| {
-            (
-                o.engine.clone(),
-                o.activity.clone(),
-                o.ended.clone(),
-                o.live.clone(),
-            )
-        });
-        let Some((engine, activity, mut ended, live)) = found else {
-            tracing::warn!(event = "web.stream_refused", session = %session, "session web inconnue");
-            channel.refuse();
-            return;
-        };
-        tokio::spawn(async move {
+            let Some(Served {
+                engine,
+                activity,
+                mut ended,
+                live,
+            }) = apps.registered(session).await
+            else {
+                tracing::warn!(event = "web.stream_refused", session = %session, "session web inconnue");
+                channel.refuse();
+                return;
+            };
+            drop(apps);
             let (io, _copies) = ostena_tunnel::pipe::duplex(channel, PIPE);
             let service = hyper::service::service_fn(move |request| {
                 let engine = engine.clone();
@@ -827,6 +869,79 @@ mod tests {
                 .tls,
             WebTls::AllowTls12
         );
+    }
+
+    /// The core announces a session before the agent has opened its journal:
+    /// a request stream already there is served once it is registered.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_stream_waits_for_its_session() {
+        let id = Uuid::from_bytes([1; 16]);
+        let gateway = Arc::new(OnceLock::new());
+        let apps = WebApps {
+            gateway: gateway.clone(),
+            sessions: SessionManager::new(ostena_session::Limits::new(1), Vec::new()),
+            anchors: None,
+            secrets: None,
+            open: Arc::default(),
+            registered: Arc::new(watch::Sender::new(())),
+            opening: Arc::default(),
+            vault: None,
+            holds: Arc::default(),
+        };
+        let started = tokio::time::Instant::now();
+        assert!(apps.registered(id).await.is_none(), "unknown session");
+        assert_eq!(started.elapsed(), REGISTRATION);
+
+        let early = tokio::spawn({
+            let apps = apps.clone();
+            async move { apps.registered(id).await.is_some() }
+        });
+        tokio::task::yield_now().await;
+        // The vault takes its time: a session that opens is waited for.
+        let opening = Opening::new(id, &apps.opening);
+        tokio::time::sleep(3 * REGISTRATION).await;
+        assert!(!early.is_finished());
+        let claim = Claim {
+            protocol: ostena_session::Protocol::Web,
+            subject: [2; 16],
+            login_session: id.to_bytes(),
+            target: Arc::from("app"),
+        };
+        let managed = apps
+            .sessions
+            .open(claim, id.to_bytes(), Duration::from_secs(60))
+            .unwrap();
+        let spec = spec_of(id, &params(), (Rights::NONE, None), None, AppAuth::None).unwrap();
+        let (journal, _lines) = StreamJournal::new(id, JOURNAL_BUDGET);
+        let engine = WebSession::new(spec, Arc::new(GatewayPinning(gateway)), Arc::new(journal));
+        let (_end, ended) = watch::channel(false);
+        let (live, _drained) = mpsc::channel(1);
+        let registered = tokio::time::Instant::now();
+        apps.register(
+            id,
+            Open {
+                engine: Arc::new(engine.unwrap()),
+                activity: managed.activity(),
+                ended,
+                live,
+            },
+        );
+        drop(opening);
+        assert!(early.await.unwrap());
+        assert_eq!(registered.elapsed(), Duration::ZERO, "served at once");
+
+        // Refused while it opens: its streams do not wait any longer.
+        let other = Uuid::from_bytes([9; 16]);
+        let opening = Opening::new(other, &apps.opening);
+        let refused = tokio::spawn({
+            let apps = apps.clone();
+            async move { apps.registered(other).await.is_none() }
+        });
+        tokio::task::yield_now().await;
+        let started = tokio::time::Instant::now();
+        drop(opening);
+        assert!(refused.await.unwrap());
+        assert_eq!(started.elapsed(), Duration::ZERO, "refused at once");
     }
 
     fn event(path: &str) -> WebEvent {
