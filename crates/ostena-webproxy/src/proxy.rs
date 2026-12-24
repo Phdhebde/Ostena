@@ -2,7 +2,7 @@
 //! (ADR-0030, section 5).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use http_body_util::{BodyExt, Full};
@@ -11,6 +11,7 @@ use hyper::client::conn::http1::SendRequest;
 use hyper::header::{self, HeaderName, HeaderValue};
 use hyper::{Method, Request, Response, Uri, Version};
 use hyper_util::rt::TokioIo;
+use ostena_common::secret::SecretString;
 use ostena_scope::Host;
 use tokio::sync::watch;
 
@@ -51,6 +52,8 @@ pub struct WebSession<P> {
     /// Whether the requests of the browser may be served: the login form, if
     /// any, was played or given up.
     login_over: watch::Sender<bool>,
+    /// The secret of the login form, until [`WebSession::login`] is over.
+    form_secret: Mutex<Option<SecretString>>,
     /// Whether the secret left in a login form.
     secret_sent: AtomicBool,
 }
@@ -102,7 +105,9 @@ impl<P: Pinning> WebSession<P> {
         let security = (0..mapping.len())
             .map(|i| headers::security_headers(&mapping, i))
             .collect();
-        let login_over = watch::Sender::new(spec.auth.form().is_none());
+        let mut auth = spec.auth;
+        let form_secret = Mutex::new(auth.take_form_secret());
+        let login_over = watch::Sender::new(auth.form().is_none());
         Ok(Self {
             session_id: spec.session_id,
             mapping,
@@ -117,7 +122,8 @@ impl<P: Pinning> WebSession<P> {
             limits: spec.limits,
             jar: Jar::default(),
             journal,
-            auth: spec.auth,
+            auth,
+            form_secret,
             login_refused: OnceLock::new(),
             login_over,
             secret_sent: AtomicBool::new(false),

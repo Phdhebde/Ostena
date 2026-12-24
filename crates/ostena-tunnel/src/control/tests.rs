@@ -295,7 +295,7 @@ fn opening<M: Message>() -> String {
 /// a peer that knows it, then update this list.
 #[test]
 fn the_messages_of_this_version_are_frozen() {
-    assert_eq!(MESSAGES_VERSION, 2);
+    assert_eq!(MESSAGES_VERSION, 3);
     assert_eq!(
         schema::<CoreMessage>(),
         [
@@ -997,6 +997,35 @@ fn a_secret_of_the_vault_is_asked_with_its_login_session() {
     assert!(params(true, Some(GROUP)).validate().is_ok());
     assert!(refused_core(&params(true, None)));
     assert_eq!(params(true, Some(GROUP)).since(), 2);
+    // An agent that would look for the secret of an application in a file is
+    // never told of it.
+    let CoreMessage::SessionParams {
+        request_id,
+        session_id,
+        host,
+        port,
+        max_session_secs,
+        ..
+    } = params(true, Some(GROUP))
+    else {
+        panic!("session_params");
+    };
+    let web = CoreMessage::SessionParams {
+        request_id,
+        session_id,
+        protocol: SessionProtocol::Web,
+        host,
+        port,
+        max_session_secs,
+        account: None,
+        target_p256_public: None,
+        rdp: None,
+        login_session: Some(GROUP.into()),
+        web: None,
+        vnc: None,
+        vault: true,
+    };
+    assert_eq!(web.since(), 3);
     assert_eq!(params(false, None).since(), 0);
     let local = serde_json::to_string(&params(false, None)).unwrap();
     assert!(!local.contains("vault"), "{local}");
