@@ -1,0 +1,1 @@
+filter=userName+eq+%22jdupont%40corp.example%22&startIndex=1&count=50&excludedAttributes=members

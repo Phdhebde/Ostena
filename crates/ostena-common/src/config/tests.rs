@@ -149,7 +149,7 @@ fn codes_are_stable_and_unique() {
         "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
         "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-W002", "CFG-V024",
         "CFG-P029", "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P032",
-        "CFG-P033", "CFG-V027", "CFG-V028", "CFG-P037", "CFG-V029", "CFG-P039",
+        "CFG-P033", "CFG-V027", "CFG-V028", "CFG-P037", "CFG-V029", "CFG-P039", "CFG-V030",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -3513,6 +3513,59 @@ fn p037_the_vault_shares_its_machine_with_no_other_role() {
     assert_eq!(codes(&config), []);
     config.core = core_with("").core;
     assert!(codes(&config).contains(&Code::VaultWithAnotherRole));
+}
+
+// ---------------------------------------------------------------- scim
+
+const SCIM: &str = r#"
+[core.scim]
+listen = "10.0.0.5:8447"
+url = "https://scim.corp.example"
+"#;
+
+#[test]
+fn scim_is_off_by_default_and_bounded() {
+    assert!(core_with("").core.unwrap().scim.is_none());
+    let config = core_with(&format!("{LOGIN}{WEB}{OIDC}{SCIM}"));
+    assert_eq!(core_codes(&config), Vec::new());
+    let core = config.core.unwrap();
+    assert_eq!(core.federated_sources().len(), 1);
+    let scim = core.scim.unwrap();
+    assert_eq!((scim.requests_per_minute, scim.max_users), (1_200, 10_000));
+    assert_eq!((scim.departures_percent, scim.departures_floor), (10, 5));
+}
+
+#[test]
+fn v030_scim_rules() {
+    let with = |scim: &str| core_with(&format!("{LOGIN}{WEB}{OIDC}{scim}"));
+    for extra in [
+        "requests_per_minute = 59",
+        "requests_per_minute = 6001",
+        "max_users = 0",
+        "max_users = 100001",
+        "departures_percent = 0",
+        "departures_percent = 51",
+        "departures_floor = 0",
+        "departures_floor = 101",
+    ] {
+        let c = with(&format!("{SCIM}{extra}\n"));
+        assert_eq!(core_codes(&c), vec![Code::CoreScim], "{extra}");
+    }
+    for listen in [
+        "0.0.0.0:8443",
+        "0.0.0.0:8444",
+        "0.0.0.0:8445",
+        "0.0.0.0:443",
+    ] {
+        let c = with(&SCIM.replace("10.0.0.5:8447", listen));
+        assert_eq!(core_codes(&c), vec![Code::CoreScim], "{listen}");
+    }
+    for url in ["http://scim.corp.example", "https://scim.corp.example/"] {
+        let c = with(&SCIM.replace("https://scim.corp.example", url));
+        assert_eq!(core_codes(&c), vec![Code::CoreScim], "{url}");
+    }
+    // Without a federated source, a client could be bound to nothing.
+    assert_eq!(core_codes(&core_with(SCIM)), vec![Code::CoreScim]);
 }
 
 // ---------------------------------------------------------------- pair

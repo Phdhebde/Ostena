@@ -270,6 +270,7 @@ fn beside_core(pair: &PairConfig, core: &CoreConfig, refuse: &mut impl FnMut(Str
         Some(core.enrollment_listen()),
         core.login.as_ref().map(|l| l.listen),
         core.web.as_ref().map(|w| w.listen),
+        core.scim.as_ref().map(|s| s.listen),
     ];
     if taken
         .into_iter()

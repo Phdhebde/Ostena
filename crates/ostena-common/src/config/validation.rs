@@ -211,11 +211,14 @@ pub enum Code {
     /// Core: private key of the relay between two nodes read in clear from
     /// a file instead of an encrypted systemd credential (ADR-0041).
     PairKeyInFile,
+    /// Core: invalid `[core.scim]` (address, URL, bound, no federated
+    /// source; ADR-0040).
+    CoreScim,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 69] = [
+    pub const ALL: [Self; 70] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -285,6 +288,7 @@ impl Code {
         Self::VaultWithAnotherRole,
         Self::Pair,
         Self::PairKeyInFile,
+        Self::CoreScim,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -361,6 +365,7 @@ impl Code {
             // `CFG-P038` is set aside for the vault (ADR-0038, unsealing
             // by the TPM).
             Self::PairKeyInFile => "CFG-P039",
+            Self::CoreScim => "CFG-V030",
         }
     }
 
