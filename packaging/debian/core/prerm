@@ -9,8 +9,11 @@ remove | deconfigure)
     if [ -d /run/systemd/system ]; then
         systemctl disable --now "$UNIT" 2>/dev/null \
             || echo "ostena-core : arrêt du service impossible, voir journalctl -u $UNIT" >&2
-        # The relay of a pair (ADR-0041), if this node had one.
-        systemctl disable --now ostena-pair.service 2>/dev/null || true
+        # The witness and the relay of a pair (ADR-0041), if this node had
+        # them.
+        for unit in ostena-witness-follow ostena-witness ostena-pair; do
+            systemctl disable --now "$unit.service" 2>/dev/null || true
+        done
     fi
     ;;
 upgrade | failed-upgrade)

@@ -143,7 +143,7 @@ fn client(server: &Server, user: &str, grant: &str, restricted_admin: bool) -> C
         client_name: "ADMIN-WS".into(),
         hardware_id: [1, 2, 3, 4],
         profile: None,
-        license: None,
+        licenses: ostena_rdp::license::Licenses::new(None),
         label: "native".into(),
         graphics: false,
         clipboard: false,

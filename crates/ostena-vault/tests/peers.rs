@@ -275,6 +275,7 @@ fn a_core_is_paired_confirmed_and_renewed() {
         let duties = Duties {
             grant_keys: Some(rotated),
             revoked_agents: vec![],
+            ended_sessions: vec![],
         };
         let report = pass(&net.endpoint, &store, now(), &duties).await.unwrap();
         assert!(report.renewed.is_none() && !report.announced);
@@ -561,6 +562,7 @@ fn a_core_passes_on_its_revocations_to_agents_only() {
         let duties = Duties {
             grant_keys: None,
             revoked_agents: vec![AGENT, GROUP, other],
+            ended_sessions: vec![],
         };
         let report = pass(&net.endpoint, &store, now(), &duties).await.unwrap();
         assert!(report.revocations_sent);

@@ -5,13 +5,14 @@
 #   ostena        the binary, shared by the roles (ADR-0032)
 #   ostena-agent  the gateway agent: system user, service set up by the
 #                 binary (ADR-0024)
-#   ostena-core   the core: system users, hardened units (the one of a
-#                 pair of nodes stays disabled, ADR-0041), example
+#   ostena-core   the core: system users, hardened units (those of a
+#                 pair of nodes stay disabled, ADR-0041), example
 #                 configuration (ADR-0032)
+#   ostena-witness  the third machine of a pair (ADR-0041)
 #
 #   packaging/debian/build-deb.sh <ostena (x86_64 musl)> <output directory>
 #
-# Prints the paths of the three packages. Reproducible for a given binary
+# Prints the paths of the four packages. Reproducible for a given binary
 # and commit: owners root:root, file times set to SOURCE_DATE_EPOCH (the
 # commit time by default), xz compression.
 set -euo pipefail
@@ -71,6 +72,18 @@ build ostena-agent "$here/agent"
 
 install -d -m 0755 "$work/ostena-core/usr/lib/systemd/system" "$work/ostena-core/usr/share/ostena"
 install -m 0644 "$here/core/ostena-core.service" "$here/core/ostena-pair.service" \
+    "$here/core/ostena-witness.service" "$here/core/ostena-witness-follow.service" \
     "$work/ostena-core/usr/lib/systemd/system/"
 install -m 0644 "$here/core/core.toml.example" "$work/ostena-core/usr/share/ostena/"
 build ostena-core "$here/core"
+
+# The same two units, with the configuration of that machine: the package
+# conflicts with ostena-core.
+units="$work/ostena-witness/usr/lib/systemd/system"
+install -d -m 0755 "$units"
+for unit in ostena-pair.service ostena-witness.service; do
+    sed '/^Exec/s#/etc/ostena/core\.toml#/etc/ostena/witness.toml#' "$here/core/$unit" >"$units/$unit"
+    grep -q '^ExecStart=.* /etc/ostena/witness.toml$' "$units/$unit"
+    chmod 0644 "$units/$unit"
+done
+build ostena-witness "$here/witness"

@@ -224,7 +224,7 @@ struct Duo {
 }
 
 /// The keys of both nodes: shared, but the ones of the server.
-fn install_keys(site: &Site) {
+pub(super) fn install_keys(site: &Site) {
     use ostena_common::secret::SecretBytes;
     let write = |node: &Node, name: &str, key: &SecretBytes| {
         let path = node.dir.join("credentials").join(format!("{name}.key"));
@@ -498,50 +498,54 @@ impl Duo {
         Ok((tunnel, ack.term.expect("the term of the core")))
     }
 
-    /// The whole chain of `node`, verified offline with the public key of
-    /// the heads alone, as an auditor does.
     fn verified(&self, node: &Node) -> Vec<Record> {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let start = Instant::now();
-        loop {
-            let export = self.site.dir.join(format!(
-                "audit-{}.ostaud",
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let path = export.to_str().unwrap();
-            ok(&ostena(
-                &[
-                    "core",
-                    "audit",
-                    "export",
-                    "--out",
-                    path,
-                    "--config",
-                    &node.config(),
-                ],
-                "",
-                &[],
-            ));
-            let key = self.site.dir.join("audit.pub");
-            let out = ostena(
-                &["audit", "verify", path, "--key", key.to_str().unwrap()],
-                "",
-                &[],
-            );
-            // The last records may wait for their head.
-            if out.status.success() {
-                assert!(text(&out).contains("chaîne intacte"), "{}", text(&out));
-                return ExportReader::new(std::fs::File::open(&export).unwrap())
-                    .unwrap()
-                    .filter_map(|frame| match frame.unwrap() {
-                        Frame::Record(body) => Some(Record::decode(&body).unwrap()),
-                        _ => None,
-                    })
-                    .collect();
-            }
-            assert!(start.elapsed() < WAIT, "{}", text(&out));
-            std::thread::sleep(Duration::from_millis(300));
+        verified(&self.site, node)
+    }
+}
+
+/// The whole chain of `node`, verified offline with the public key of the
+/// heads alone, as an auditor does.
+pub(super) fn verified(site: &Site, node: &Node) -> Vec<Record> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let start = Instant::now();
+    loop {
+        let export = site.dir.join(format!(
+            "audit-{}.ostaud",
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = export.to_str().unwrap();
+        ok(&ostena(
+            &[
+                "core",
+                "audit",
+                "export",
+                "--out",
+                path,
+                "--config",
+                &node.config(),
+            ],
+            "",
+            &[],
+        ));
+        let key = site.dir.join("audit.pub");
+        let out = ostena(
+            &["audit", "verify", path, "--key", key.to_str().unwrap()],
+            "",
+            &[],
+        );
+        // The last records may wait for their head.
+        if out.status.success() {
+            assert!(text(&out).contains("chaîne intacte"), "{}", text(&out));
+            return ExportReader::new(std::fs::File::open(&export).unwrap())
+                .unwrap()
+                .filter_map(|frame| match frame.unwrap() {
+                    Frame::Record(body) => Some(Record::decode(&body).unwrap()),
+                    _ => None,
+                })
+                .collect();
         }
+        assert!(start.elapsed() < WAIT, "{}", text(&out));
+        std::thread::sleep(Duration::from_millis(300));
     }
 }
 

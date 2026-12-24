@@ -25,6 +25,8 @@ pub mod precheck;
 #[cfg(feature = "russh")]
 pub mod server;
 pub mod target_cert;
+#[cfg(feature = "russh")]
+pub mod target_password;
 mod text;
 pub mod transcript;
 pub mod transfer;

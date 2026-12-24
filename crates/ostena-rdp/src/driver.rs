@@ -1,8 +1,8 @@
 //! The RDP [`Driver`] of the session manager (ADR-0018, ADR-0019).
 //!
 //! The core sends the RDP part of `session_params` ([`RdpSessionParams`]):
-//! account, DNS name of the target for the SPN, pinned fingerprint, mode,
-//! profile and licence. The agent adds what it alone holds
+//! account, DNS name of the target for the SPN, pinned fingerprint, mode
+//! and profile. The agent adds what it alone holds
 //! ([`RdpPolicy`]): the `[rdp]` bounds, the KDCs pinned by the scope
 //! control, the key of the client identity, and the secret of the account
 //! ([`SecretSource`]). The authentication is decided here, by rule:
@@ -32,6 +32,10 @@
 //! members (ADR-0042, [`crate::farm`]): the member is then a target like
 //! any other, planned, checked and cleaned up by the same rules, within the
 //! delay of the session.
+//!
+//! The RDS licence of the farm (ADR-0042 section 8, [`crate::license`]) is
+//! presented to each host, replaced when one issues another, and dropped
+//! when refused: the connection is then made again once, without it.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -59,7 +63,8 @@ use crate::egfx::{Egfx, GraphicsObserver};
 use crate::error::RdpError;
 use crate::farm::{Farm, Trail};
 use crate::keyboard::KeyboardLayout;
-use crate::profile::{StoredLicense, TargetProfile, client_identity, from_hex};
+use crate::license::{LicenseFiles, Licenses, SessionLicense};
+use crate::profile::{TargetProfile, client_identity, from_hex};
 use crate::session::{BrowserLink, Counters, SessionEnd, SessionLoop};
 use crate::target_sessions::{
     self, DISCONNECT_WAIT, LoggedOff, SessionControl, TargetNames, ViewRequest, after_session,
@@ -108,9 +113,6 @@ pub struct RdpSessionParams {
     /// Profile remembered by the core.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<TargetProfile>,
-    /// Licence kept by the core for this agent and target.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub license: Option<StoredLicense>,
     /// The farm the target belongs to, or is the broker of (ADR-0042);
     /// absent, a redirection is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -360,6 +362,7 @@ pub struct RdpDriver {
     secrets: Arc<dyn SecretSource>,
     names: Arc<dyn TargetNames>,
     control: Arc<dyn SessionControl>,
+    licenses: Option<Arc<LicenseFiles>>,
 }
 
 impl std::fmt::Debug for RdpDriver {
@@ -386,7 +389,16 @@ impl RdpDriver {
             secrets,
             names,
             control: target_sessions::platform_control(),
+            licenses: None,
         }
+    }
+
+    /// The same driver keeping the RDS licences in `files`. Without them, a
+    /// licence serves only the session that received it.
+    #[must_use]
+    pub fn with_license_files(mut self, files: Arc<LicenseFiles>) -> Self {
+        self.licenses = Some(files);
+        self
     }
 
     /// The same driver with another control of the target sessions.
@@ -515,7 +527,7 @@ impl RdpDriver {
             client_name,
             hardware_id,
             profile: session.profile,
-            license: session.license,
+            licenses: Licenses::new(None),
             label: params.label,
             graphics: params.graphics.is_some(),
             clipboard: params
@@ -764,12 +776,20 @@ impl Opening {
         };
         // The same device everywhere: one licence for the farm.
         let identity = (first.params.client_name.clone(), first.params.hardware_id);
+        let mut license = SessionLicense::load(
+            self.driver.licenses.clone(),
+            first.params.server_name.clone(),
+            self.label.clone(),
+        )
+        .await;
+        let mut host = self.session.clone();
+        let mut address = Some(addr.ip());
         let mut planned = first;
         let mut trail = Trail::default();
-        let mut issued = None;
         let mut logged_off = Vec::new();
         let mut cleaning = Duration::ZERO;
         let mut redirecting = Duration::ZERO;
+        let mut retrying = Duration::ZERO;
         loop {
             let started = Instant::now();
             if let Some(cleanup) = &mut planned.cleanup {
@@ -783,12 +803,25 @@ impl Opening {
             }
             cleaning += started.elapsed();
             let started = Instant::now();
-            let (redirection, license) = match connect(addr, planned.params, &route).await? {
+            let licenses = license.next();
+            planned.params.licenses = licenses.clone();
+            let attempt = connect(addr, planned.params, &route).await;
+            if license.settle(&licenses, attempt.as_ref().err()) {
+                // The same host, planned and checked as the first time.
+                planned = self.plan(host.clone(), address)?;
+                (planned.params.client_name, planned.params.hardware_id) = identity.clone();
+                retrying += started.elapsed();
+                continue;
+            }
+            let redirection = match attempt? {
                 Attempt::Established(established) => {
                     let mut established = *established;
                     let report = &mut established.report;
-                    report.license = report.license.take().or(issued);
+                    (report.license_issued, report.license_presented) = license.used();
                     report.redirected_to = trail.members();
+                    if !retrying.is_zero() {
+                        report.phases.insert(0, measure("license_retry", retrying));
+                    }
                     if !report.redirected_to.is_empty() {
                         report.phases.insert(0, measure("redirection", redirecting));
                     }
@@ -798,12 +831,8 @@ impl Opening {
                     }
                     return Ok((established, planned.cleanup));
                 }
-                Attempt::Redirected {
-                    redirection,
-                    license,
-                } => (redirection, license),
+                Attempt::Redirected(redirection) => redirection,
             };
-            issued = license.or(issued);
             let farm = farm.ok_or(RdpError::Redirected)?;
             let to = farm
                 .designate(self.driver.names.as_ref(), &redirection, addr)
@@ -820,14 +849,14 @@ impl Opening {
                 password_ignored = redirection.password_ignored,
                 "la cible redirige la session vers un membre de sa ferme"
             );
-            let member = RdpSessionParams {
+            host = RdpSessionParams {
                 target_name: Some(to.member.name.clone()),
                 certificate_sha256: to.member.certificate_sha256.clone(),
                 profile: None,
-                license: issued.clone().or_else(|| self.session.license.clone()),
                 ..self.session.clone()
             };
-            planned = self.plan(member, Some(to.address))?;
+            address = Some(to.address);
+            planned = self.plan(host.clone(), address)?;
             (planned.params.client_name, planned.params.hardware_id) = identity.clone();
             addr = to.connect;
             route.token = redirection.token;
@@ -1015,7 +1044,7 @@ impl RdpConnection {
         })
     }
 
-    /// What the sequence reported (profile, licence, phases), for the
+    /// What the sequence reported (profile, licences, phases), for the
     /// report of the session to the core.
     pub fn report(&self) -> &ConnectReport {
         &self.report
@@ -1081,7 +1110,6 @@ mod tests {
             width: 1280,
             height: 720,
             profile: None,
-            license: None,
             farm: None,
         }
     }

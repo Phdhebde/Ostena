@@ -7,7 +7,8 @@
 //! PostgreSQL 16 is not installed, unless `OSTENA_REQUIRE_PAIR` is set.
 //!
 //! The active and passive cores, their failover and its barriers are in
-//! `pair/active.rs`, on the helpers of this file.
+//! `pair/active.rs`, on the helpers of this file; the automatic failover, on
+//! three machines, is in `pair/witness.rs` (tests/pair/witness-lab.sh).
 
 #![cfg(target_os = "linux")]
 #![allow(
@@ -40,6 +41,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 #[path = "pair/active.rs"]
 mod active;
+#[path = "pair/witness.rs"]
+mod witness;
 
 const OSTENA: &str = env!("CARGO_BIN_EXE_ostena");
 const WAIT: Duration = Duration::from_secs(30);

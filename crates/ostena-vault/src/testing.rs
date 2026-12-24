@@ -167,6 +167,17 @@ impl TestDb {
         n
     }
 
+    /// A text read in the database, `sql` run as the owner of the schema.
+    pub async fn text(&self, sql: &str) -> Option<String> {
+        let pool = self.owner_pool().await;
+        let text = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        text
+    }
+
     /// Makes every new record of the journal wait, until
     /// [`JournalLock::release`].
     pub async fn lock_journal(&self) -> JournalLock {

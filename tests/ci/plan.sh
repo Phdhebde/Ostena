@@ -89,6 +89,9 @@ pr "npm packages" true "portal release-linux portal-e2e offline-build" portal/pa
 pr "a migration" true "linux core-db portal release-linux all-in-one all-in-one-update" \
     crates/ostena-core/migrations/0040_x.up.sql
 pr "the vault" true "linux core-db" crates/ostena-vault/src/vault.rs crates/ostena-vault/migrations/0002_x.up.sql
+pr "the relay of a pair" true "linux core-db pair-lab" crates/ostena-pair/src/relay.rs
+pr "the witness of a pair" true "linux core-db windows-tests pair-lab" \
+    crates/ostena-cli/src/witness.rs crates/ostena-cli/tests/pair/witness.rs tests/pair/witness-lab.sh
 pr "the CI itself" true all .github/ci-plan.sh
 pr "unknown file" true all something/new.bin
 pr "laboratory only" true "" lab/x.sh

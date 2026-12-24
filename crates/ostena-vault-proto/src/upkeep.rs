@@ -1,5 +1,5 @@
 //! What a paired client does from time to time: a core announces its grant
-//! keys and its revoked agents, and both renew their certificate, with a
+//! keys, its revoked agents and the sessions that ended, and both renew their certificate, with a
 //! new key, once two thirds of its validity have passed.
 
 use std::time::Duration;
@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::client::{self, Endpoint, Session, State};
 use crate::error::LinkError;
 use crate::id::Id;
-use crate::message::{GrantKeys, MAX_REVOKED_AGENTS};
+use crate::message::{GrantKeys, MAX_ENDED_SESSIONS, MAX_REVOKED_AGENTS};
 use crate::store::IdentityStore;
 
 /// What a client has to say; nothing for an agent.
@@ -17,6 +17,8 @@ pub struct Duties {
     pub grant_keys: Option<GrantKeys>,
     /// Agents revoked and not told yet.
     pub revoked_agents: Vec<Id>,
+    /// Grants of the sessions that ended and were not told yet.
+    pub ended_sessions: Vec<Id>,
 }
 
 /// What a pass did.
@@ -26,7 +28,8 @@ pub struct Report {
     pub state: State,
     /// The set of grant keys was sent.
     pub announced: bool,
-    /// The revoked agents were told; a core not validated cannot.
+    /// The revoked agents and the ended sessions were told; a core not
+    /// validated cannot.
     pub revocations_sent: bool,
     /// End of validity of the new certificate, if there is one.
     pub renewed: Option<u64>,
@@ -64,6 +67,9 @@ pub async fn pass(
     if state.confirmed {
         for agents in duties.revoked_agents.chunks(MAX_REVOKED_AGENTS) {
             session.revoke_agents(agents.to_vec()).await?;
+        }
+        for grants in duties.ended_sessions.chunks(MAX_ENDED_SESSIONS) {
+            session.sessions_ended(grants.to_vec()).await?;
         }
     }
     let revocations_sent = state.confirmed;

@@ -14,6 +14,8 @@
 )]
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
+pub mod licensing;
+
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -161,6 +163,8 @@ pub struct Options {
     /// Instead of the activation, redirect the client (ADR-0042) with
     /// these PDUs, then wait for it to leave.
     pub redirect: &'static [ServerRedirectionPdu],
+    /// Asks for a licence ([MS-RDPELE]) instead of taking any client.
+    pub licensing: Option<licensing::LicenseServer>,
 }
 
 impl Default for Options {
@@ -172,6 +176,7 @@ impl Default for Options {
             clipboard_paste: false,
             first_picture: false,
             redirect: &[],
+            licensing: None,
         }
     }
 }
@@ -203,6 +208,8 @@ pub struct Seen {
     pub autodetect_responses: Vec<AutoDetectResponse>,
     /// The Client Cluster Data: flags and session asked for.
     pub cluster: Option<(u32, u32)>,
+    /// The licence presented or asked for.
+    pub license: Option<licensing::LicenseAsked>,
     /// The client closed the connection after a redirection, saying nothing
     /// more.
     pub left_after_redirection: bool,
@@ -682,6 +689,10 @@ fn serve(
             }
         }
         let licensing = acceptor.state().name() == "LicensingExchange";
+        let licensed = match options.licensing {
+            Some(server) if licensing => licensing::serve(stream, server, &mut seen.license)?,
+            _ => false,
+        };
         let written = match acceptor.next_pdu_hint() {
             Some(hint) => {
                 let pdu = stream.read_hinted(hint).map_err(|e| err("séquence", e))?;
@@ -703,7 +714,9 @@ fn serve(
             None => acceptor.step_no_input(&mut buf),
         }
         .map_err(|e| err("séquence", e))?;
-        if let Some(n) = written.size() {
+        if let Some(n) = written.size()
+            && !licensed
+        {
             let mut out = buf.filled()[..n].to_vec();
             if licensing && options.misbehave == Misbehave::LicenseError {
                 // ERR_INVALID_CLIENT, ST_TOTAL_ABORT: the last fields of

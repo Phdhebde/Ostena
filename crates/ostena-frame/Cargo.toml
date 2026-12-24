@@ -19,5 +19,9 @@ proptest.workspace = true
 name = "decode"
 harness = false
 
+[[test]]
+name = "no_alloc"
+harness = false
+
 [lints]
 workspace = true

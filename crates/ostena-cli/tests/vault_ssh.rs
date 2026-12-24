@@ -33,7 +33,6 @@ use ostena_core::functions::Functions;
 use ostena_core::inventory::{self, NewRule, RuleEffect, RuleSubject, RuleTarget};
 use ostena_core::login;
 use ostena_core::testing::block_on;
-use ostena_core::web::session::new_cookie;
 use ostena_crypto::p256::{SigningKey, VerifyingKey};
 use ostena_crypto::pki::pkcs8_from_pem;
 use ostena_crypto::pki::testing::TestPki;
@@ -50,7 +49,8 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::pki_types::ServerName;
 use vault_site::{
     Extra, GROUP, Namespace, Process, Site, WAIT, enrol_with_the_core, latency, open_the_vault,
-    reconciled, reconciled_as, start_agent, tcp_port, unseal, word_after, write_private,
+    portal_logins, reconciled, reconciled_as, start_agent, tcp_port, unseal, word_after,
+    write_private,
 };
 
 /// The name of the agents, in the host certificate.
@@ -424,25 +424,7 @@ async fn inventory_of(pool: &Pool, host: &str, key: &VerifyingKey) -> (Uuid, Uui
 
 /// The browser sessions of alice on the portal, as its login leaves them.
 async fn browser_of(pool: &Pool, user: Uuid, pki: TestPki, port: u16) -> Browser {
-    let now = ostena_grant::unix_now();
-    let mut cookies = Vec::new();
-    for _ in 0..=(2 * MEASURED + 4) / PER_COOKIE {
-        let (cookie, digest) = new_cookie().unwrap();
-        let session = login::new_session_id().unwrap();
-        let mut tx = pool.begin().await.unwrap();
-        login::open_web_session(&mut tx, session, user, now, now + 3600)
-            .await
-            .unwrap();
-        ostena_core::testing::add_browser_cookie(
-            &mut tx,
-            &session.to_string(),
-            digest.as_ref(),
-            now,
-        )
-        .await;
-        tx.commit().await.unwrap();
-        cookies.push(cookie.to_string());
-    }
+    let cookies = portal_logins(pool, user, (2 * MEASURED + 4) / PER_COOKIE + 1).await;
     Browser {
         pki,
         port,

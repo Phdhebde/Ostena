@@ -930,19 +930,22 @@ async fn serve_until_stopped(
         }
     };
     #[cfg(feature = "web")]
-    let web =
-        match crate::web_apps::WebApps::start(agent, info.gateway.clone(), shared_sessions.clone())
-        {
-            Ok(web) => web,
-            Err(e) => {
-                tracing::error!(event = "agent.web_unavailable", "{e}");
-                refresher.abort();
-                if let Some(link) = info.link.get() {
-                    link.stop().await;
-                }
-                return false;
+    let web = match crate::web_apps::WebApps::start(
+        agent,
+        info.gateway.clone(),
+        shared_sessions.clone(),
+        secrets.clone(),
+    ) {
+        Ok(web) => web,
+        Err(e) => {
+            tracing::error!(event = "agent.web_unavailable", "{e}");
+            refresher.abort();
+            if let Some(link) = info.link.get() {
+                link.stop().await;
             }
-        };
+            return false;
+        }
+    };
     // The VNC desktops of the portal (ADR-0029, section 9).
     #[cfg(feature = "vnc")]
     let web_vnc = match crate::web_vnc::start(

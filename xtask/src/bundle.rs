@@ -387,7 +387,8 @@ pub(crate) fn offline_bundle(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// The three Ostena packages of `dir`, of one version.
+/// The three Ostena packages of `dir`, of one version. The one of the witness
+/// of a pair (ADR-0041) is for a third machine, not for an all-in-one node.
 fn ostena_packages(dir: &Path) -> Result<(Vec<(String, PathBuf)>, String)> {
     let mut ours: Vec<(String, PathBuf)> = Vec::new();
     let mut version: Option<String> = None;
@@ -398,7 +399,9 @@ fn ostena_packages(dir: &Path) -> Result<(Vec<(String, PathBuf)>, String)> {
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_owned();
-        if let Some((_, v)) = ostena_deb(&name) {
+        if let Some((package, v)) = ostena_deb(&name)
+            && package != "ostena-witness"
+        {
             if version.as_deref().is_some_and(|known| known != v) {
                 return Err(
                     format!("{}: Ostena packages of different versions", dir.display()).into(),

@@ -569,6 +569,34 @@ event_kinds! {
     /// The vault refused a release to an authenticated agent (code): at
     /// most 60 records a minute for one agent. Protective.
     SecretReleaseRefused => "secret.release_refused",
+    /// An administrator set how the password of a sheet is rotated, or that
+    /// it no longer is (`method`: `none`). In the chain of the vault, as the
+    /// next ones (ADR-0038, section 12). Granting.
+    VaultRotationSet => "vault.rotation_set",
+    /// An administrator asked for a rotation now, or for a try of the
+    /// password in use (`reason`). Granting.
+    VaultRotationOrdered => "vault.rotation_ordered",
+    /// The next password of a sheet was drawn and sealed (`next_version`),
+    /// with why (`reason`); nothing was sent yet. Granting.
+    SecretRotationPrepared => "secret.rotation_prepared",
+    /// The next password is about to be sent to the target: from here on,
+    /// either may be the valid one. Granting, before it is sent.
+    SecretRotationStarted => "secret.rotation_started",
+    /// The target accepted the next password, which is in use from now on.
+    /// Granting: without it, the change is concluded again later.
+    SecretRotated => "secret.rotated",
+    /// A rotation did not go through (`code`, `reason`); the password in use
+    /// is still the one of the sheet, or is to be found out. Protective.
+    SecretRotationFailed => "secret.rotation_failed",
+    /// The target accepts none of the passwords kept: nothing is released
+    /// nor tried until an administrator acts. Protective.
+    SecretRotationIncident => "secret.rotation_incident",
+    /// The target accepted the password in use, tried at the request of an
+    /// administrator. Granting.
+    SecretRotationChecked => "secret.rotation_checked",
+    /// Former versions of a secret, out of use for longer than
+    /// `vault.rotation.keep_days`, were destroyed (`versions`). Granting.
+    SecretVersionsDestroyed => "secret.versions_destroyed",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -969,6 +997,10 @@ pub mod field {
     pub const SHEET_ID: &str = "sheet_id";
     /// Number of the version of a sheet in use.
     pub const SHEET_VERSION: &str = "sheet_version";
+    /// Number of the version that a rotation puts into use.
+    pub const NEXT_VERSION: &str = "next_version";
+    /// How a password is rotated: `active-directory`, `linux` or `none`.
+    pub const METHOD: &str = "method";
     /// What the custodians give their shares for (`unseal`, `rekey`,
     /// `rekey-confirm`, `rotate`).
     pub const PURPOSE: &str = "purpose";
@@ -1225,6 +1257,8 @@ pub mod field {
         VAULT_ID,
         SHEET_ID,
         SHEET_VERSION,
+        NEXT_VERSION,
+        METHOD,
         PURPOSE,
         SHARES_GIVEN,
         SHARES,
@@ -1410,7 +1444,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 189);
+        assert_eq!(names.len(), 198);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

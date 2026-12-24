@@ -27,6 +27,7 @@ use crate::error::VaultError;
 use crate::id::Id;
 use crate::journal::export::Position;
 use crate::peers::Invited;
+use crate::rotation::RotationAction;
 use crate::sheet::Scope;
 use crate::vault::Purpose;
 
@@ -98,6 +99,11 @@ pub enum Request {
     Peer {
         /// What to do.
         action: PeerAction,
+    },
+    /// Act on the rotations.
+    Rotation {
+        /// What to do.
+        action: RotationAction,
     },
     /// Last head and public key of the journal.
     JournalStatus {},

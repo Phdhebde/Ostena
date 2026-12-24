@@ -6,11 +6,12 @@
 //! it, which a systemd credential does not allow. Nothing is in the
 //! database: a copy of it does not speak to the vault.
 //!
-//! The core gives the vault its grant **verification** keys and the agents
-//! it revoked, nothing else: no message of the protocol lets it choose what
+//! The core gives the vault its grant **verification** keys, the agents it
+//! revoked and the sessions that ended (their password may be changed,
+//! ADR-0038, section 12), nothing else: no message of the protocol lets it choose what
 //! the secrets of an agent are encrypted to.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -39,6 +40,11 @@ use crate::store::PgStore;
 /// How often the core tells the vault what changed: the delay of a
 /// revocation of an agent, and of a new grant key.
 const PERIOD: Duration = Duration::from_mins(1);
+/// An ended session is told for this long: after a longer absence, the
+/// vault waits for the longest end of the session instead.
+const ENDED_FOR: Duration = Duration::from_hours(24);
+/// Most ended sessions told in one pass.
+const MAX_ENDED: i64 = 4096;
 
 /// Why the core cannot do something with its vault.
 #[derive(Debug, thiserror::Error)]
@@ -299,6 +305,30 @@ struct Link {
     recorder: Arc<Recorder>,
     /// Agents already told since the start: telling one again is harmless.
     told: Mutex<HashSet<Id>>,
+    /// Ended sessions already told, with when they ended; forgotten once
+    /// older than [`ENDED_FOR`].
+    ended: Mutex<HashMap<Id, i64>>,
+}
+
+/// The grants, and the end (Unix seconds), of the sessions ended since
+/// `since` with a password of the vault.
+async fn ended_sessions(pool: &PgPool, since: i64) -> Result<Vec<(Id, i64)>, sqlx::Error> {
+    let rows: Vec<(Vec<u8>, i64)> = sqlx::query_as(
+        "SELECT s.jti, s.closed_at
+           FROM access_session s
+           JOIN access_grant g ON g.jti = s.jti
+           JOIN target_account a ON a.resource_id = g.resource_id AND a.name = g.account
+          WHERE s.closed_at >= $1 AND a.secret_source = 'vault' AND g.protocol <> 'ssh'
+          ORDER BY s.closed_at DESC LIMIT $2",
+    )
+    .bind(since)
+    .bind(MAX_ENDED)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(jti, at)| Some((Id::from_bytes(jti.try_into().ok()?), at)))
+        .collect())
 }
 
 impl Client for Link {
@@ -312,13 +342,25 @@ impl Client for Link {
                 .fetch_all(&self.pool)
                 .await
                 .map_err(|e| failed(e.to_string()))?;
+        let since = audit::i64_of(ostena_audit::unix_now_ms() / 1000)
+            .saturating_sub(audit::i64_of(ENDED_FOR.as_secs()));
+        let over = ended_sessions(&self.pool, since)
+            .await
+            .map_err(|e| failed(e.to_string()))?;
         let told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+        ended.retain(|_, at| *at >= since);
         Ok(Duties {
             grant_keys: Some(grant_keys),
             revoked_agents: revoked
                 .iter()
                 .filter_map(|id| Id::parse(id))
                 .filter(|id| !told.contains(id))
+                .collect(),
+            ended_sessions: over
+                .iter()
+                .map(|(grant, _)| *grant)
+                .filter(|grant| !ended.contains_key(grant))
                 .collect(),
         })
     }
@@ -329,6 +371,12 @@ impl Client for Link {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .extend(&duties.revoked_agents);
+            // Later than their end: they are forgotten a little later.
+            let now = audit::i64_of(ostena_audit::unix_now_ms() / 1000);
+            self.ended
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(duties.ended_sessions.iter().map(|grant| (*grant, now)));
         }
         if let Some(not_after) = report.renewed {
             tracing::info!(event = "vault_link.renewed", not_after);
@@ -366,6 +414,7 @@ pub fn spawn(
         pool: database.pool().clone(),
         recorder: Arc::clone(recorder),
         told: Mutex::default(),
+        ended: Mutex::default(),
     };
     Some(tokio::spawn(upkeep::run(
         endpoint,

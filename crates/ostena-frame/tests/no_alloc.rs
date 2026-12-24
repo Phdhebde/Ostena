@@ -1,5 +1,6 @@
 //! Proves that decoding (and receive-side checks) do not allocate (dhat).
-//! Alone in its file: dhat counts every allocation of the process.
+//! Alone in its process, without the test harness, whose own thread would
+//! allocate at times: dhat counts every allocation of the process.
 
 #![allow(clippy::unwrap_used, reason = "test setup")]
 
@@ -11,8 +12,7 @@ use ostena_frame::{Direction, Flags, Payload, Receiver, decode_message, decode_s
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-#[test]
-fn decoding_does_not_allocate() {
+fn main() {
     let data = vec![5u8; 16 * 1024];
     let inputs = [
         Payload::Key(KeyInput {

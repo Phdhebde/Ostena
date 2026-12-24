@@ -273,6 +273,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rdp_license_file"
+path = "fuzz_targets/rdp_license_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "rdp_redirection"
 path = "fuzz_targets/rdp_redirection.rs"
 test = false

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE rotation SET used = true WHERE secret = $1::text::uuid AND NOT used",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ce9c6e3d1859273c97ee0c58be85bd2434b2af32002f42352133f3264ec0685d"
+}

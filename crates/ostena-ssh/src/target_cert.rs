@@ -179,6 +179,47 @@ pub fn issue(
     })
 }
 
+/// The only command that a rotation runs on a machine (ADR-0038, section
+/// 12). It reads `account:password` on its standard input.
+pub const ROTATION_COMMAND: &str = "/usr/bin/sudo -n /usr/sbin/chpasswd";
+const FORCE_COMMAND: &str = "force-command";
+
+/// Issues the certificate that lets the vault itself change passwords as
+/// `user`, for a key that never leaves it: [`ROTATION_COMMAND`] and nothing
+/// else, neither terminal nor forwarding. No `source-address`: the vault
+/// does not know how the machine sees it. `sheet` is in the key identifier.
+///
+/// # Errors
+///
+/// [`CertError::Refused`] for a `user` that is empty or too long;
+/// [`CertError::Issue`].
+pub fn issue_rotation(
+    key: &VerifyingKey,
+    user: &str,
+    sheet: [u8; 16],
+    now: u64,
+    authority: &SigningKey,
+) -> Result<Vec<u8>, CertError> {
+    if user.is_empty() || user.len() > MAX_TEXT {
+        return Err(CertError::Refused("compte vide ou de plus de 256 octets"));
+    }
+    let mut command = Vec::with_capacity(4 + ROTATION_COMMAND.len());
+    cert::put_string(&mut command, ROTATION_COMMAND.as_bytes());
+    let serial = ostena_crypto::rand::array::<8>().map_err(|_| CertError::Issue("aléa"))?;
+    let template = Template {
+        kind: Kind::User,
+        public: *key,
+        serial: u64::from_be_bytes(serial) & SERIAL_MASK,
+        key_id: format!("rotation {}", format_uuid(&sheet)),
+        principals: vec![user.to_owned()],
+        valid_after: now.saturating_sub(BACKDATED_SECS),
+        valid_before: now.saturating_add(VALIDITY_SECS),
+        critical_options: vec![(FORCE_COMMAND.to_owned(), command)],
+        extensions: Vec::new(),
+    };
+    sign(&template, authority)
+}
+
 /// Checks that `blob` is the certificate of `session`, and nothing wider: a
 /// relay that put one of its own in the answer is told here. The authority
 /// is not known to the agent, `sshd` judges it.
@@ -380,6 +421,32 @@ mod tests {
         for account in ["", &"x".repeat(257)] {
             assert!(issue(&Session { account, ..session }, &from, &authority).is_err());
         }
+    }
+
+    #[test]
+    fn a_rotation_certificate_runs_one_command() {
+        let (authority, own) = (key(), key());
+        let public = own.verifying_key();
+        let blob = issue_rotation(&public, "ostena-rotation", [7; 16], NOW, &authority).unwrap();
+        let read = cert::parse(&blob).unwrap();
+        read.verify(&[authority.verifying_key()]).unwrap();
+        assert_eq!(read.principals, ["ostena-rotation"]);
+        assert_eq!(read.key_id, "rotation 07070707-0707-0707-0707-070707070707");
+        assert_eq!(read.extensions, []);
+        let (name, data) = read.critical_options[0];
+        assert_eq!((name, read.critical_options.len()), ("force-command", 1));
+        assert_eq!(data[4..], *ROTATION_COMMAND.as_bytes());
+        assert_eq!((read.valid_after, read.valid_before), (NOW - 60, NOW + 300));
+        // An agent never takes it for the one of a session.
+        let session = Session {
+            key: &public,
+            account: "ostena-rotation",
+            jti: [7; 16],
+            rights: Rights::NONE,
+            now: NOW,
+        };
+        assert!(check(&blob, &session).is_err());
+        assert!(issue_rotation(&public, "", [7; 16], NOW, &authority).is_err());
     }
 
     proptest! {

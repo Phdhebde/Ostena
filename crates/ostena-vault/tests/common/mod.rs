@@ -8,6 +8,8 @@
     reason = "test helpers, not all used by each test binary"
 )]
 
+pub mod targets;
+
 use std::time::Duration;
 
 use ostena_common::secret::{SecretBytes, SecretString};
@@ -107,6 +109,7 @@ pub fn scope(account: &str) -> Scope {
         ],
         settings: Settings {
             label: format!("label of {account}"),
+            rotation: None,
         },
     }
 }

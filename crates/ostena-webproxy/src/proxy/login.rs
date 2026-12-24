@@ -8,14 +8,15 @@
 //! failure closes the session to the browser: the user does not know the
 //! password, and must not be led to type one.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode, Uri, Version};
+use ostena_common::secret::SecretString;
 use zeroize::Zeroizing;
 
 use super::{Trace, WebSession, jar_host, unix_secs};
@@ -97,14 +98,25 @@ impl<P: Pinning> WebSession<P> {
         let Some(form) = self.auth.form() else {
             return Ok(());
         };
-        let result = self.play(form).await;
+        // Erased at the end of this call, whatever its result.
+        let result = match self.take_form_secret() {
+            Some(secret) => self.play(form, secret).await,
+            None => Err(Denial::new(Code::InvalidSpec, "connexion déjà jouée")),
+        };
         self.login_over.send_replace(true);
         result
     }
 
-    async fn play(&self, form: LoginForm<'_>) -> Result<(), Denial> {
+    fn take_form_secret(&self) -> Option<SecretString> {
+        self.form_secret
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    async fn play(&self, form: LoginForm<'_>, secret: SecretString) -> Result<(), Denial> {
         if form.hidden_fields {
-            let result = self.login_from_page(form).await;
+            let result = self.login_from_page(form, secret).await;
             if let Err(denial) = &result {
                 let _ = self.login_refused.set(denial.clone());
             }
@@ -114,7 +126,8 @@ impl<P: Pinning> WebSession<P> {
         let sent = self.send_login(&mut trace, Method::GET, form.path, None);
         let result = sent.await.map(drop);
         self.journal_login(&trace, result)?;
-        let body = self.auth.form_body(&PageFields::default());
+        let body = self.auth.form_body(&secret, &PageFields::default());
+        drop(secret);
         let mut trace = login_trace(&Method::POST, form.path);
         let sent = self.send_login(&mut trace, Method::POST, form.path, Some(body));
         let result = sent.await.and_then(|resp| {
@@ -132,6 +145,7 @@ impl<P: Pinning> WebSession<P> {
     /// this account: the session is closed to the browser, which is told
     /// why ([`Code::LoginSuspended`]).
     pub fn suspend_login(&self) {
+        drop(self.take_form_secret());
         let _ = self.login_refused.set(Denial::new(
             Code::LoginSuspended,
             "connexion automatique suspendue après un refus récent",
@@ -144,12 +158,17 @@ impl<P: Pinning> WebSession<P> {
         self.secret_sent.load(Ordering::Relaxed)
     }
 
-    async fn login_from_page(&self, form: LoginForm<'_>) -> Result<(), Denial> {
+    async fn login_from_page(
+        &self,
+        form: LoginForm<'_>,
+        secret: SecretString,
+    ) -> Result<(), Denial> {
         let mut trace = login_trace(&Method::GET, form.path);
         let page = self.read_form(&mut trace, form).await;
         let page = self.journal_login(&trace, page)?;
 
-        let body = self.auth.form_body(&page);
+        let body = self.auth.form_body(&secret, &page);
+        drop(secret);
         let mut trace = login_trace(&Method::POST, form.path);
         let answer = self
             .login_answer(&mut trace, Method::POST, form, form.path, Some(body))

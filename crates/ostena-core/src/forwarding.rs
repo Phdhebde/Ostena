@@ -466,6 +466,8 @@ impl Forwarder {
         let mut recorded_at = Instant::now();
         // The last alert sent, ahead of its turn or in it.
         let mut alerted = sent;
+        // The last alert that sent the loop back to the chain at once.
+        let mut awaited = sent;
         loop {
             let batch = match read_after(pool, sent).await {
                 Ok(batch) => batch,
@@ -484,9 +486,13 @@ impl Forwarder {
                     tracing::warn!(event = "audit.forward_failed", destination = %self.destination, "lecture des têtes impossible : {e}");
                     Vec::new()
                 });
-            // The alerts beyond this batch go before it; they go again in
-            // their turn, which the collector recognises by their `uid`.
-            let ahead = if *alerts.borrow_and_update() > alerted.max(through) {
+            // The alerts beyond a full batch go before it; they go again in
+            // their turn, which the collector recognises by their `uid`. One
+            // recorded since the end of the chain was read is not sent twice
+            // for that: it is in the next batch, read at once.
+            let alert = *alerts.borrow_and_update();
+            let behind = i64::try_from(batch.len()).is_ok_and(|n| n >= BATCH);
+            let ahead = if behind && alert > alerted.max(through) {
                 alerts_after(pool, alerted.max(through)).await.unwrap_or_else(|e| {
                     tracing::warn!(event = "audit.forward_failed", destination = %self.destination, "lecture des alertes impossible : {e}");
                     Vec::new()
@@ -495,7 +501,11 @@ impl Forwarder {
                 Vec::new()
             };
             if batch.is_empty() && heads.is_empty() && ahead.is_empty() {
-                pause(alerts, POLL).await;
+                if alert > through.max(awaited) {
+                    awaited = alert;
+                } else {
+                    pause(alerts, POLL).await;
+                }
             } else {
                 let mut bytes = Vec::with_capacity(batch.len() * 1024 + heads.len() * 1024);
                 for record in &ahead {

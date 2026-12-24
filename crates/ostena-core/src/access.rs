@@ -182,9 +182,6 @@ pub const NO_HOST_NAME: &str = "INV-E005";
 pub const RDP_NOT_CONFIGURED: &str = "INV-E006";
 /// `INV-E009`: the resource has no VNC settings (ADR-0029).
 pub const VNC_NOT_CONFIGURED: &str = "INV-E009";
-/// `INV-E010`: the password of the account is at the vault, which does not
-/// serve this protocol yet (ADR-0038).
-pub const NOT_FROM_VAULT: &str = "INV-E010";
 /// `INV-E007`: the resource is not a web application (ADR-0030).
 pub const WEB_NOT_CONFIGURED: &str = "INV-E007";
 /// `INV-E008`: the web application asks for the isolated browser (mode 3),
@@ -492,15 +489,9 @@ async fn allowed(
         ));
     };
     let account_uuid = uuid(&found.id)?;
-    if found.vault && protocol == AccessProtocol::Web {
-        return Err(Refusal::new(
-            NOT_FROM_VAULT,
-            format!(
-                "mot de passe de « {} » au coffre : non servi encore pour une application web",
-                truncate(account)
-            ),
-        ));
-    }
+    // Nothing is asked of the vault for an application where the user logs in
+    // by hand.
+    let plays_secret = !matches!(&target, Target::Web(w) if w.auth == ostena_common::api::portal::WebAuth::None {});
     let right = decided(
         tx,
         policies,
@@ -533,7 +524,7 @@ async fn allowed(
         window_until: right.window_until,
         // For SSH, a certificate made for the session (ADR-0038, section
         // 11), and never the key of the gateway.
-        vault: found.vault,
+        vault: found.vault && plays_secret,
         emergency: right.emergency,
     })
 }
@@ -2065,7 +2056,7 @@ fn session_params(
                 account: None,
                 target_p256_public: None,
                 rdp: None,
-                login_session: None,
+                login_session: opening.login_session,
                 web: Some(
                     WebTargetParams {
                         account,
@@ -2081,7 +2072,7 @@ fn session_params(
                     .to_value(),
                 ),
                 vnc: None,
-                vault: false,
+                vault: allowed.vault,
             }
         }
         Target::Ssh { host_p256_public } => CoreMessage::SessionParams {

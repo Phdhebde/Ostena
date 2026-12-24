@@ -25,6 +25,8 @@ La démonstration du jalon M3 commence par l'installation d'un **nœud tout-en-u
 | `ostena-agent` | scripts de l'ADR-0024 (compte `ostena`, service installé par `ostena agent setup`) | `ostena (= version)`, `systemd (>= 252)`, `passwd` |
 | `ostena-core` | unité `ostena-core.service`, `/usr/share/ostena/core.toml.example`, comptes système | `ostena (= version)`, `systemd (>= 252)`, `passwd`, `postgresql-16 \| postgresql (>= 16)` |
 
+Depuis la PR 12d du jalon M4, un quatrième, `ostena-witness`, porte la machine témoin d'une paire (unités et comptes seulement, incompatible avec `ostena-core`, [ADR-0041](0041-haute-disponibilite.md)). Il n'est pas dans le bundle tout-en-un.
+
 Le binaire passe dans un paquet commun, comme l'annonçait l'ADR-0024 ; `ostena` déclare `Replaces`/`Breaks: ostena-agent (<< version)` pour la mise à jour d'un ancien paquet de l'agent qui contenait le binaire. Le poste d'administrateur et le poste de cérémonie n'installent que `ostena`.
 
 ### Le core sous ses propres comptes et ses propres chemins

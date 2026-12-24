@@ -1409,7 +1409,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Fuzz target run by `cargo xtask fuzz`.
-const FUZZ_TARGETS: [&str; 69] = [
+const FUZZ_TARGETS: [&str; 70] = [
     "grant_decode",
     "scope_target",
     "scope_policy",
@@ -1437,6 +1437,7 @@ const FUZZ_TARGETS: [&str; 69] = [
     "rdp_mcs_gcc",
     "rdp_tsrequest",
     "rdp_license",
+    "rdp_license_file",
     "rdp_redirection",
     "rdp_session",
     "rdp_smb_negotiate",

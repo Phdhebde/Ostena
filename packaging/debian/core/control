@@ -4,6 +4,7 @@ Architecture: amd64
 Maintainer: Ostena project <maintainers@ostena.invalid>
 Installed-Size: @SIZE@
 Depends: ostena (= @VERSION@), systemd (>= 252), passwd, postgresql-16 | postgresql (>= 16)
+Suggests: pg-auto-failover-cli (>= 2.1), postgresql-16-auto-failover (>= 2.1)
 Section: admin
 Priority: optional
 Homepage: https://github.com/Phdhebde/Ostena

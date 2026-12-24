@@ -28,7 +28,7 @@
 use std::time::Duration;
 
 use ostena_audit::{EventKind, Outcome as Ended, field};
-use ostena_common::config::VaultLimitsConfig;
+use ostena_common::config::{VaultLimitsConfig, VaultRotationConfig};
 use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::vault::VaultAuthority;
@@ -44,6 +44,7 @@ use crate::id::Id;
 use crate::journal::{Actor, HEARTBEAT, Journal, Signer, done, event};
 use crate::peers::{self, Peers, TOKEN_TTL};
 use crate::release::Releases;
+use crate::rotation::Rotations;
 use crate::ssh;
 
 /// Shares made by default.
@@ -66,6 +67,26 @@ pub struct Options {
     pub token_ttl: Duration,
     /// How many secrets may leave.
     pub limits: VaultLimitsConfig,
+    /// The delays of the rotation; none: it is off.
+    pub rotation: Option<RotationOptions>,
+}
+
+/// The delays of the rotation of the passwords.
+#[derive(Debug, Clone, Copy)]
+pub struct RotationOptions {
+    /// A former version is destroyed after this long.
+    pub keep: Duration,
+    /// Wait after a first failure.
+    pub retry: Duration,
+}
+
+impl From<&VaultRotationConfig> for RotationOptions {
+    fn from(config: &VaultRotationConfig) -> Self {
+        Self {
+            keep: Duration::from_hours(24 * u64::from(config.keep_days)),
+            retry: Duration::from_secs(config.retry_secs.into()),
+        }
+    }
 }
 
 impl Default for Options {
@@ -75,6 +96,7 @@ impl Default for Options {
             heartbeat: HEARTBEAT,
             token_ttl: TOKEN_TTL,
             limits: VaultLimitsConfig::default(),
+            rotation: None,
         }
     }
 }
@@ -231,6 +253,7 @@ pub struct Vault {
     pub(crate) journal: Journal,
     pub(crate) peers: Peers,
     pub(crate) releases: Releases,
+    pub(crate) rotations: Rotations,
 }
 
 pub(crate) fn hex(kid: Kid) -> String {
@@ -364,6 +387,7 @@ impl Vault {
             journal: Journal::new(options.heartbeat),
             peers: Peers::new(),
             releases: Releases::default(),
+            rotations: Rotations::default(),
         }
     }
 
@@ -636,6 +660,8 @@ impl Vault {
         self.peers.announce_opening();
         // A rewrapping interrupted by the last stop goes on.
         self.wake.notify_one();
+        // So does the rotation of a password.
+        self.rotations.wake.notify_one();
         Ok(Outcome::Unsealed)
     }
 

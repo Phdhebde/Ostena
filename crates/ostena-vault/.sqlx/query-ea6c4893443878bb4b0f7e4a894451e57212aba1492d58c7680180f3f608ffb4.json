@@ -1,0 +1,105 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.secret::text AS \"id!\", r.every_days, r.after_session, r.ordered,\n                      r.failures, r.last_code,\n                      to_char(r.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')\n                          AS \"changed_at!\",\n                      to_char(r.not_before AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')\n                          AS \"not_before!\",\n                      (SELECT count(*) FROM secret_use u\n                        WHERE u.secret = r.secret AND u.ends_at > now()) AS \"sessions!\"\n                 FROM rotation r\n                WHERE $1::text IS NULL OR r.secret > $1::text::uuid\n                ORDER BY r.secret LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "every_days",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "rotation",
+            "name": "every_days"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "after_session",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "rotation",
+            "name": "after_session"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "ordered",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rotation",
+            "name": "ordered"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "failures",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "rotation",
+            "name": "failures"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "last_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rotation",
+            "name": "last_code"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "changed_at!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "not_before!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "sessions!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      false,
+      true,
+      false,
+      true,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ea6c4893443878bb4b0f7e4a894451e57212aba1492d58c7680180f3f608ffb4"
+}

@@ -30,7 +30,7 @@ use std::time::Instant;
 use ostena_common::api::portal::VncSecurity;
 use ostena_common::config::{self, AgentConfig, VaultPath};
 use ostena_common::secret::SecretBytes;
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+#[cfg(any(feature = "vnc", feature = "web", all(windows, feature = "rdp")))]
 use ostena_common::secret::SecretString;
 use ostena_crypto::hybrid::envelope::RecipientKey;
 #[cfg(feature = "ssh")]
@@ -48,6 +48,8 @@ use ostena_ssh::{SshError, keys, target_cert};
 use ostena_tunnel::control::RdpTargetParams;
 #[cfg(feature = "vnc")]
 use ostena_tunnel::control::VncTargetParams;
+#[cfg(feature = "web")]
+use ostena_tunnel::control::WebTargetParams;
 use ostena_tunnel::gateway::Gateway;
 #[cfg(feature = "ssh")]
 use ostena_tunnel::{Uuid, gateway::Session};
@@ -337,7 +339,9 @@ async fn renew_through_core(
 pub(crate) fn local_secrets(agent: &AgentConfig) -> Vec<PathBuf> {
     let rdp = agent.rdp.as_ref().map(|r| &r.accounts_dir);
     let vnc = agent.vnc.as_ref().and_then(|v| v.accounts_dir.as_ref());
-    let mut directories: Vec<_> = rdp.into_iter().chain(vnc).collect();
+    let web = agent.web.as_ref().and_then(|w| w.accounts_dir.as_ref());
+    let mut directories: Vec<_> = rdp.into_iter().chain(vnc).chain(web).collect();
+    directories.sort();
     directories.dedup();
     let mut files: Vec<PathBuf> = directories
         .into_iter()
@@ -455,7 +459,7 @@ impl AgentVault {
     /// # Errors
     ///
     /// [`NoSecret`]: the session must not open.
-    #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+    #[cfg(any(feature = "vnc", feature = "web", all(windows, feature = "rdp")))]
     pub(crate) async fn secret(
         &self,
         session: &Session,
@@ -746,7 +750,7 @@ pub(crate) async fn vnc_secret(
     vault.secret(session, &params.account, &[target]).await
 }
 
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+#[cfg(any(feature = "vnc", feature = "web", all(windows, feature = "rdp")))]
 fn digest_of(hex: &str) -> Option<[u8; 32]> {
     let (pairs, []) = hex.as_bytes().as_chunks::<2>() else {
         return None;
@@ -754,6 +758,85 @@ fn digest_of(hex: &str) -> Option<[u8; 32]> {
     let digits = |pair: &[u8; 2]| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok();
     let bytes: Option<Vec<u8>> = pairs.iter().map(digits).collect();
     bytes?.try_into().ok()
+}
+
+/// The origins of a web application, as the vault may name them: each by the
+/// host of its address, with the proof the proxy demands (its pinned key, or
+/// its name under the PKI). `None`: an origin no sheet can name.
+///
+/// The addresses of a name are left out: the proxy resolves each origin at
+/// its first use, so only a destination by the same name covers it.
+#[cfg(feature = "web")]
+fn web_hosts(params: &WebTargetParams) -> Option<Vec<WebHost>> {
+    let pins = &params.spki_sha256;
+    if params.origins.is_empty() || !(pins.is_empty() || pins.len() == params.origins.len()) {
+        return None;
+    }
+    params
+        .origins
+        .iter()
+        .enumerate()
+        .map(|(rank, text)| {
+            let origin = ostena_webproxy::AppOrigin::parse(text).ok()?;
+            let (name, addresses) = match origin.host() {
+                ostena_scope::Host::Name(name) => (Some(name.as_str().to_owned()), Vec::new()),
+                ostena_scope::Host::Ip(ip) => (None, vec![*ip]),
+            };
+            let pin = match pins.get(rank) {
+                Some(hex) => Some(digest_of(hex)?),
+                None => None,
+            };
+            Some(WebHost {
+                name,
+                addresses,
+                port: origin.port(),
+                pin,
+            })
+        })
+        .collect()
+}
+
+/// One origin of a web application.
+#[cfg(feature = "web")]
+struct WebHost {
+    name: Option<String>,
+    addresses: Vec<IpAddr>,
+    port: u16,
+    pin: Option<[u8; 32]>,
+}
+
+#[cfg(feature = "web")]
+impl WebHost {
+    fn target(&self) -> Target<'_> {
+        Target {
+            name: self.name.as_deref(),
+            addresses: &self.addresses,
+            port: self.port,
+            identity: match (&self.pin, &self.name) {
+                (Some(pin), _) => Demanded::SpkiSha256(pin),
+                (None, Some(name)) => Demanded::PkiName(name),
+                (None, None) => Demanded::Nothing,
+            },
+        }
+    }
+}
+
+/// The secret of a web application, which the proxy presents to its origins:
+/// every one of them must be a destination of the secret.
+///
+/// # Errors
+///
+/// [`NoSecret`].
+#[cfg(feature = "web")]
+pub(crate) async fn web_secret(
+    vault: Option<&AgentVault>,
+    session: &Session,
+    params: &WebTargetParams,
+) -> Result<SecretString, NoSecret> {
+    let vault = vault.ok_or_else(NoSecret::no_vault)?;
+    let hosts = web_hosts(params).ok_or_else(NoSecret::elsewhere)?;
+    let targets: Vec<Target<'_>> = hosts.iter().map(WebHost::target).collect();
+    vault.secret(session, &params.account, &targets).await
 }
 
 /// The hosts of an RDP session: the one the core gave, then every member of
@@ -871,5 +954,75 @@ mod tests {
         let e = NoSecret::from(LinkError::Unreachable("10.1.2.3:8443".into()));
         assert_eq!(e.to_string(), "[VLT-E012] accès au secret impossible");
         assert_eq!(e.code, "VLT-E012");
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "web")]
+mod web_tests {
+    use ostena_vault_proto::destination::Destination;
+
+    use super::*;
+
+    fn covered(origins: &[&str], pins: &[&str], sheet: &[&str]) -> bool {
+        let params = WebTargetParams {
+            account: "admin".into(),
+            site: "abcdefghijklmnopqrstuvwxyz".into(),
+            apps_domain: "apps.example".into(),
+            public_port: 443,
+            origins: origins.iter().map(ToString::to_string).collect(),
+            spki_sha256: pins.iter().map(ToString::to_string).collect(),
+            tls12: false,
+            paths: vec![],
+            auth: ostena_common::api::portal::WebAuth::Basic {},
+        };
+        let sheet: Vec<_> = sheet
+            .iter()
+            .map(|d| Destination::parse(d).unwrap())
+            .collect();
+        web_hosts(&params).is_some_and(|hosts| {
+            hosts
+                .iter()
+                .all(|h| sheet.iter().any(|d| d.covers(&h.target())))
+        })
+    }
+
+    #[test]
+    fn every_origin_of_an_application_is_a_destination() {
+        let fw = "https://fw.example";
+        let api = "https://api.fw.example:8443";
+        let fw_ok = "fw.example:443,pki-name=fw.example";
+        let api_ok = "api.fw.example:8443,pki-name=api.fw.example";
+        assert!(covered(&[fw], &[], &[fw_ok]));
+        assert!(covered(&[fw, api], &[], &[fw_ok, api_ok]));
+        // A core that adds an origin of its own gets nothing.
+        assert!(!covered(&[fw, "https://evil.example"], &[], &[fw_ok]));
+        assert!(!covered(&["https://fw.example:444"], &[], &[fw_ok]));
+        assert!(!covered(&[], &[], &[fw_ok]));
+    }
+
+    #[test]
+    fn the_proof_of_an_origin_is_its_pinned_key_or_its_name() {
+        let (pin, other) = ("ab".repeat(32), "cd".repeat(32));
+        let by_address = "https://10.0.0.7";
+        let pinned = format!("10.0.0.7:443,spki-sha256={pin}");
+        assert!(covered(&[by_address], &[&pin], &[&pinned]));
+        assert!(!covered(&[by_address], &[&other], &[&pinned]));
+        assert!(!covered(&[by_address], &["zz"], &[&pinned]));
+        // The key is not the certificate, and a pin is not a name.
+        let certificate = format!("10.0.0.7:443,certificate-sha256={pin}");
+        assert!(!covered(&[by_address], &[&pin], &[&certificate]));
+        let name = "fw.example:443,pki-name=fw.example";
+        assert!(!covered(&["https://fw.example"], &[&pin], &[name]));
+        // An address without a pinned key: no sheet can name its proof.
+        assert!(!covered(&[by_address], &[], &[&pinned, name]));
+        // A name may be resolved again: its address is not enough.
+        assert!(!covered(&["https://fw.example"], &[&pin], &[&pinned]));
+        // One key for two origins: not a description.
+        assert!(!covered(
+            &[by_address, "https://10.0.0.8"],
+            &[&pin],
+            &[&pinned]
+        ));
     }
 }

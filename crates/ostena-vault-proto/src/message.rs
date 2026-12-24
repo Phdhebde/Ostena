@@ -25,6 +25,8 @@ pub const PROTOCOL: u16 = 1;
 pub const MAX_GRANT_KEYS: usize = 16;
 /// Most agents in one `revoke-agents`.
 pub const MAX_REVOKED_AGENTS: usize = 256;
+/// Most sessions in one `sessions-ended`.
+pub const MAX_ENDED_SESSIONS: usize = 256;
 
 const PAIR_DOMAIN: &[u8] = b"ostena/vault/pair/v1\0";
 const RENEW_DOMAIN: &[u8] = b"ostena/vault/renew/v1\0";
@@ -341,6 +343,12 @@ pub enum PeerRequest {
         /// Their identifiers; those the vault does not know are ignored.
         agents: Vec<Id>,
     },
+    /// The core says which sessions are over: their secret may be changed.
+    SessionsEnded {
+        /// The identifiers of their grants; those of no secret released are
+        /// ignored.
+        grants: Vec<Id>,
+    },
     /// An agent asks for the secret of a session.
     Release {
         /// The request.
@@ -495,6 +503,10 @@ impl Message for PeerRequest {
                 Ok(())
             }
             Self::RevokeAgents { .. } => Err("de 1 à 256 agents admis"),
+            Self::SessionsEnded { grants } if (1..=MAX_ENDED_SESSIONS).contains(&grants.len()) => {
+                Ok(())
+            }
+            Self::SessionsEnded { .. } => Err("de 1 à 256 sessions admises"),
             Self::Release { request } => request.check(),
             Self::Relay { carried } => carried.check(),
         }

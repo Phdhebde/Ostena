@@ -114,7 +114,7 @@ fn params(name: &str, fingerprint: [u8; 32], user: &str, password: &str) -> Conn
         client_name: "OST-BENCH".into(),
         hardware_id: [1, 2, 3, 4],
         profile: None,
-        license: None,
+        licenses: ostena_rdp::license::Licenses::new(None),
         label: "bench".into(),
         graphics: true,
         clipboard: false,
