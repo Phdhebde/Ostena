@@ -186,6 +186,9 @@ pub struct CompiledPolicy {
     /// Accounts whose resource has a time zone: (account index, zone
     /// index), sorted by account.
     account_zones: Box<[(u32, u16)]>,
+    /// (rule index, user index) of the rules suspended for one user, sorted
+    /// (ADR-0040, section 10).
+    suspended: Box<[(u32, u32)]>,
 }
 
 impl std::fmt::Debug for CompiledPolicy {
@@ -220,7 +223,8 @@ fn bounded_lists(snapshot: &Snapshot) -> Result<(), PolicyError> {
         snapshot.account_groups.len(),
     )?;
     bounded("fenêtres", snapshot.schedules.len())?;
-    bounded("fuseaux des comptes", snapshot.account_zones.len())
+    bounded("fuseaux des comptes", snapshot.account_zones.len())?;
+    bounded("droits suspendus", snapshot.suspended.len())
 }
 
 fn validate(rule: &Rule) -> Result<(), PolicyError> {
@@ -293,6 +297,25 @@ fn compiled_account_zones(
     account_zones.sort_unstable_by_key(|&(a, _)| a);
     account_zones.dedup_by_key(|&mut (a, _)| a);
     Ok(account_zones)
+}
+
+/// The suspensions of the rules (sorted by identifier) and users the policy
+/// knows, by index; the others change no decision.
+fn compiled_suspensions(
+    named: &[(RuleId, UserId)],
+    rules: &[CompiledRule],
+    users: &HashMap<UserId, u32>,
+) -> Box<[(u32, u32)]> {
+    let mut suspended: Vec<(u32, u32)> = named
+        .iter()
+        .filter_map(|(rule, user)| {
+            let rule = rules.binary_search_by_key(rule, |r| r.id).ok()?;
+            Some((u32::try_from(rule).ok()?, *users.get(user)?))
+        })
+        .collect();
+    suspended.sort_unstable();
+    suspended.dedup();
+    suspended.into_boxed_slice()
 }
 
 /// The windows of `snapshot`, checked, and the index of each identifier.
@@ -422,6 +445,7 @@ impl CompiledPolicy {
         let members: Vec<(u32, u32)> = account_pairs.iter().map(|&(a, g)| (g, a)).collect();
         let account_zones =
             compiled_account_zones(&snapshot.account_zones, &account_ids, &mut zones)?;
+        let suspended = compiled_suspensions(&snapshot.suspended, &compiled, &users);
         Ok(Self {
             version: snapshot.version,
             groups_of_user: Relation::build(users.len(), user_pairs),
@@ -439,6 +463,7 @@ impl CompiledPolicy {
             schedules: schedules.into_boxed_slice(),
             zones: zones.zones.into_boxed_slice(),
             account_zones: account_zones.into_boxed_slice(),
+            suspended,
         })
     }
 
@@ -538,7 +563,9 @@ impl CompiledPolicy {
     /// every function wanted (for the protocol) comes first, then files as
     /// large as wanted, then the one that ends last, then the longest
     /// session, then the smallest limit on the files, then the smallest
-    /// identifier: the functions of several rules never add up. The
+    /// identifier: the functions of several rules never add up. A rule
+    /// suspended for the user allows nothing; when no other does, the
+    /// default refusal names it. The
     /// refused functions are then taken away. Does not allocate.
     pub fn decide(&self, request: &Request) -> Decision {
         let (Some(&user), Some(account)) = (
@@ -554,6 +581,7 @@ impl CompiledPolicy {
         let mut taken = Functions::NONE;
         let mut restricted_by: Option<RuleId> = None;
         let mut closed: Option<RuleId> = None;
+        let mut suspended: Option<RuleId> = None;
         let mut best: Option<Candidate<'_>> = None;
 
         let direct = self.rules_of_account.get(account);
@@ -580,6 +608,9 @@ impl CompiledPolicy {
                 Effect::DenyFunctions(functions) => {
                     taken = taken.union(functions);
                     lowest(&mut restricted_by, rule.id);
+                }
+                Effect::Allow { .. } if self.suspended.binary_search(&(index, user)).is_ok() => {
+                    lowest(&mut suspended, rule.id);
                 }
                 Effect::Allow {
                     functions,
@@ -616,7 +647,7 @@ impl CompiledPolicy {
         else {
             return match closed {
                 Some(_) => self.denied(Code::OutsideWindow, closed),
-                None => self.denied(Code::NoRule, None),
+                None => self.denied(Code::NoRule, suspended),
             };
         };
         // Taking functions away may leave a one-way SSH transfer: dropped too.

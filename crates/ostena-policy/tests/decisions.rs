@@ -467,3 +467,37 @@ fn names_and_bits() {
     );
     assert_eq!(UserId(0xab).to_string(), "000000000000000000000000000000ab");
 }
+
+/// ADR-0040, section 10: a rule suspended for one user keeps allowing the
+/// others, another rule still allows the user, and the refusal names the
+/// suspended rule.
+#[test]
+fn a_suspended_rule_allows_the_others() {
+    let group = allow(
+        4,
+        Subject::Group(OPS),
+        Target::AccountGroup(LINUX),
+        Functions::NONE,
+    );
+    let mut s = snapshot(vec![group]);
+    s.suspended = vec![(RuleId(4), ALICE)];
+    let policy = CompiledPolicy::compile(&s).unwrap();
+    let Decision::Deny(d) = policy.decide(&request(ALICE, ROOT_WEB1)) else {
+        panic!("allowed");
+    };
+    assert_eq!((d.code, d.rule), (Code::NoRule, Some(RuleId(4))));
+    assert!(policy.decide(&request(BOB, ROOT_WEB1)).is_allowed());
+    assert_eq!(policy.catalog(ALICE, NOW), vec![]);
+    // Named by the history, among the refused accesses.
+    assert_eq!(policy.decisions_of_user(ALICE, NOW).len(), 2);
+
+    s.rules.push(allow(
+        5,
+        Subject::User(ALICE),
+        Target::Account(ROOT_WEB1),
+        Functions::NONE,
+    ));
+    let policy = CompiledPolicy::compile(&s).unwrap();
+    assert!(policy.decide(&request(ALICE, ROOT_WEB1)).is_allowed());
+    assert!(!policy.decide(&request(ALICE, ROOT_WEB2)).is_allowed());
+}

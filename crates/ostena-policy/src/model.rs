@@ -554,4 +554,8 @@ pub struct Snapshot {
     /// The IANA time zone of the accounts whose resource has one: used by
     /// the windows that follow the zone of the target.
     pub account_zones: Vec<(AccountId, String)>,
+    /// The allowing rules suspended for one user (ADR-0040, section 10): the
+    /// rule still applies to the others. A refusing rule is never
+    /// suspended: naming one here changes nothing.
+    pub suspended: Vec<(RuleId, UserId)>,
 }
