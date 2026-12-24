@@ -7,7 +7,8 @@
 //!   fingerprint, mode, desktop size) comes from the core; the agent adds
 //!   what it alone holds: the `[rdp]` bounds, the KDCs of `[agent.rdp]`
 //!   pinned by the scope control at each session, the key of the client
-//!   identity (licences) and the secrets of the accounts
+//!   identity, the RDS licences kept for each farm (ADR-0042) and the
+//!   secrets of the accounts
 //!   ([`ostena_platform::account_secrets`]).
 //! - A session is one of the agent's sessions, in the manager shared with
 //!   SSH: the same quotas, the same idle delay (the inputs of the browser
@@ -50,6 +51,7 @@ use ostena_rdp::driver::{
 };
 use ostena_rdp::egfx::GraphicsObserver;
 use ostena_rdp::keyboard::KeyboardLayout;
+use ostena_rdp::license::LicenseFiles;
 use ostena_rdp::recording::{self as rdp_recording, Recording};
 use ostena_rdp::server::drive::DrivePolicy;
 use ostena_rdp::session::{BrowserLink, ClipboardLink, DriveLink};
@@ -66,6 +68,8 @@ use tokio::sync::mpsc;
 pub(crate) const RDP_START_FAILED: &str = "AGT-E017";
 /// File of the key of the client identity, in the state directory.
 const IDENTITY_KEY: &str = "rdp_identity_key";
+/// Directory of the RDS licences, in the state directory.
+const LICENSES_DIR: &str = "rdp_licenses";
 /// Buffer between the tunnel stream and the bridge.
 const PIPE: usize = 256 * 1024;
 /// Frames of the pipeline queued towards the browser, and acknowledgements.
@@ -211,6 +215,7 @@ struct Shared {
     disconnected_sessions: config::DisconnectedSessions,
     realms: Vec<config::RdpKerberosRealm>,
     identity_key: SecretBytes,
+    licenses: Arc<LicenseFiles>,
     workstation: String,
     secrets: Arc<AccountSecrets>,
     vault: Option<Arc<AgentVault>>,
@@ -288,6 +293,10 @@ pub(crate) fn start(
         }
     };
     let identity_key = identity_key(agent).map_err(failed)?;
+    let licenses = LicenseFiles::new(
+        agent.state_dir().join(LICENSES_DIR),
+        HmacKey::new(&identity_key).map_err(|e| failed(e.to_string()))?,
+    );
     let protection = match rdp.secret_storage {
         SecretStorage::Platform => Protection::Platform,
         SecretStorage::Plain => Protection::Plain,
@@ -301,6 +310,7 @@ pub(crate) fn start(
         disconnected_sessions: bounds.disconnected_sessions,
         realms: rdp.kerberos.clone(),
         identity_key,
+        licenses: Arc::new(licenses),
         workstation: rdp.workstation().to_owned(),
         secrets: Arc::new(AccountSecrets {
             dir: rdp.accounts_dir.clone(),
@@ -499,7 +509,8 @@ impl WebRdp {
             workstation: s.workstation.clone(),
             disconnected_sessions: s.disconnected_sessions,
         };
-        Ok(RdpDriver::new(Arc::new(policy), secrets, s.names.clone()))
+        Ok(RdpDriver::new(Arc::new(policy), secrets, s.names.clone())
+            .with_license_files(s.licenses.clone()))
     }
 
     /// Runs the browser session `session` on `channel`.
@@ -1125,7 +1136,7 @@ mod tests {
             assert_eq!(read.certificate_sha256, core.certificate_sha256);
             assert_eq!(read.mode, expected);
             assert_eq!((read.width, read.height), (1280, 720));
-            assert!(read.profile.is_none() && read.license.is_none());
+            assert!(read.profile.is_none());
             assert_eq!(read.farm, None);
         }
         // Without the optional fields (PKI, target known by its address).

@@ -6,7 +6,7 @@
 //! 3. TLS built by `ostena-crypto`, certificate validated before any
 //!    credential, then CredSSP driven by the agent ([`crate::credssp`]);
 //! 4. MCS Connect Initial (early capability flags filtered by the guard),
-//!    channels, licences (cache of the core), capabilities, finalization.
+//!    channels, licences ([`crate::license`]), capabilities, finalization.
 //!
 //! Each phase is timed and its round trips counted (`rdp.connect_phases`);
 //! what the target showed becomes its [`TargetProfile`], compared with the
@@ -39,9 +39,8 @@ use crate::credssp::{self, Authentication};
 use crate::error::RdpError;
 use crate::guard::{self, Confirmed};
 use crate::keyboard::KeyboardLayout;
-use crate::profile::{
-    Licenses, ServerSettings, StoredLicense, TargetProfile, server_settings, to_hex,
-};
+use crate::license::{self, Licenses};
+use crate::profile::{ServerSettings, TargetProfile, server_settings, to_hex};
 use crate::redirect::{self, Redirection, RoutingToken};
 use crate::transport::{MAX_PDU, Transport};
 
@@ -64,8 +63,10 @@ pub struct ConnectParams {
     pub hardware_id: [u32; 4],
     /// Profile of the target remembered by the core, if any.
     pub profile: Option<TargetProfile>,
-    /// Licence kept by the core for this agent and target, if any.
-    pub license: Option<StoredLicense>,
+    /// The licence kept for the farm of the target, presented if the server
+    /// asks for one, and what the licensing did. Read by the caller after
+    /// the connection, whatever its end.
+    pub licenses: Arc<Licenses>,
     /// Names the target in events (sanitised by the caller).
     pub label: String,
     /// A browser decodes the graphics pipeline: the connector announces it
@@ -134,14 +135,9 @@ impl Route {
 pub enum Attempt {
     /// Ready for the session loop.
     Established(Box<Established>),
-    /// The target of a farm sends the client elsewhere; the connection is
-    /// closed.
-    Redirected {
-        /// What the target asks.
-        redirection: Box<Redirection>,
-        /// Licence issued before the redirection, to keep.
-        license: Option<StoredLicense>,
-    },
+    /// The target of a farm sends the client elsewhere, as told; the
+    /// connection is closed.
+    Redirected(Box<Redirection>),
 }
 
 /// One phase of the sequence, as logged in `rdp.connect_phases`.
@@ -163,8 +159,10 @@ pub struct ConnectReport {
     /// Fields that differ from the profile sent by the core (empty without
     /// one, or when nothing changed).
     pub profile_changed: Vec<&'static str>,
-    /// Licence issued by the target during this connection, to keep.
-    pub license: Option<StoredLicense>,
+    /// The licence kept for the farm was presented (ADR-0042).
+    pub license_presented: bool,
+    /// The target issued a licence, a first one or a renewal.
+    pub license_issued: bool,
     /// The phases, in order.
     pub phases: Vec<PhaseMeasure>,
     /// NTLM was used (admitted fallback; `rdp.ntlm_used`).
@@ -472,7 +470,7 @@ fn declare_channels(
 pub async fn establish(addr: SocketAddr, params: ConnectParams) -> Result<Established, RdpError> {
     match connect(addr, params, &Route::default()).await? {
         Attempt::Established(established) => Ok(*established),
-        Attempt::Redirected { .. } => Err(RdpError::Redirected),
+        Attempt::Redirected(_) => Err(RdpError::Redirected),
     }
 }
 
@@ -500,7 +498,7 @@ pub async fn connect(
         target_client_config(&params.trust).map_err(|e| RdpError::Tls(e.to_string()))?;
     let server_name = ServerName::try_from(params.server_name.clone())
         .map_err(|_| RdpError::Params("nom de la cible invalide pour TLS".into()))?;
-    let licenses = Licenses::new(params.license.clone());
+    let licenses = params.licenses.clone();
     let mut connector =
         ClientConnector::new(connector_config(&params, licenses.clone()), client_addr);
     if let Some(cluster) = route.cluster_data() {
@@ -549,6 +547,7 @@ pub async fn connect(
         &mut clock,
         &mut observed,
         params.graphics,
+        &licenses,
     )
     .await?
     {
@@ -559,10 +558,7 @@ pub async fn connect(
             if !route.farm {
                 return Err(RdpError::Redirected);
             }
-            return Ok(Attempt::Redirected {
-                redirection,
-                license: licenses.issued(),
-            });
+            return Ok(Attempt::Redirected(redirection));
         }
     };
 
@@ -575,7 +571,8 @@ pub async fn connect(
     let report = ConnectReport {
         profile,
         profile_changed,
-        license: licenses.issued(),
+        license_presented: licenses.presented(),
+        license_issued: licenses.issued().is_some(),
         phases: clock.finish(),
         ntlm_used: outcome.ntlm_used,
         kdc_exchanges: outcome.kdc_exchanges,
@@ -621,6 +618,20 @@ async fn negotiate(
     Ok(confirmed)
 }
 
+/// The answer of a server to which the licence kept was presented. One that
+/// closes the connection or says nothing refuses it too: what follows is the
+/// same, a connection without it.
+async fn answer_to_license(
+    transport: &mut Transport,
+    hint: &dyn ironrdp_pdu::PduHint,
+    clock: &mut Clock,
+) -> Result<Vec<u8>, RdpError> {
+    tokio::time::timeout(license::ANSWER_DELAY, read_hinted(transport, hint, clock))
+        .await
+        .map_err(|_| RdpError::License("pas de réponse à la licence présentée".into()))?
+        .map_err(|e| RdpError::License(format!("après la licence présentée : {e}")))
+}
+
 /// After CredSSP: MCS, channels, licences, capabilities, finalization.
 async fn run_to_connected(
     connector: &mut ClientConnector,
@@ -628,6 +639,7 @@ async fn run_to_connected(
     clock: &mut Clock,
     observed: &mut Observed,
     graphics: bool,
+    licenses: &Licenses,
 ) -> Result<Outcome, RdpError> {
     let mut buf = WriteBuf::new();
     loop {
@@ -657,7 +669,11 @@ async fn run_to_connected(
                 connector.state,
                 ClientConnectorState::BasicSettingsExchangeWaitResponse { .. }
             );
-            let pdu = read_hinted(transport, hint, clock).await?;
+            let pdu = if phase == Phase::Licensing && licenses.presented() {
+                answer_to_license(transport, hint, clock).await?
+            } else {
+                read_hinted(transport, hint, clock).await?
+            };
             if phase == Phase::Activation {
                 let redirection = redirection_in(&pdu, observed.io_channel);
                 if !matches!(redirection, Ok(None)) {
@@ -681,9 +697,13 @@ async fn run_to_connected(
             } else {
                 phase
             };
-            connector
-                .step(&pdu, Some(clock.now()), &mut buf)
-                .map_err(|e| connector_error(phase, &e))?;
+            if phase == Phase::Licensing {
+                license::silenced(|| connector.step(&pdu, Some(clock.now()), &mut buf))
+                    .inspect_err(|_| licenses.mark_refused())
+            } else {
+                connector.step(&pdu, Some(clock.now()), &mut buf)
+            }
+            .map_err(|e| connector_error(phase, &e))?;
         } else {
             let initial = matches!(
                 connector.state,

@@ -7,6 +7,8 @@
 #![cfg(not(target_os = "macos"))] // 127.0.0.2 is not configured there
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
+#[path = "farm/licences.rs"]
+mod licences;
 mod support;
 
 use std::net::{IpAddr, SocketAddr, TcpListener};
@@ -18,7 +20,7 @@ use std::time::Duration;
 use ironrdp_pdu::rdp::server_redirection::{ServerRedirectionFlags, ServerRedirectionPdu};
 use ostena_common::config::scope::{AllowRuleSpec, FloorExceptionSpec, PolicySpec};
 use ostena_common::config::{DisconnectedSessions, Mode};
-use ostena_common::secret::SecretString;
+use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::tls::target::testing::{KeyKind, TargetCa, TargetIdentity, Usage, self_signed};
 use ostena_frame::DecoderCapabilities;
@@ -235,6 +237,8 @@ struct Setup {
     b: Host,
     validation: Validation,
     sessions: Sessions,
+    /// The identity key of the agent.
+    key: SecretBytes,
 }
 
 fn leak(pdus: Vec<ServerRedirectionPdu>) -> &'static [ServerRedirectionPdu] {
@@ -292,6 +296,7 @@ impl Setup {
             b: Host::start(l2, b_id, b),
             validation,
             sessions: Sessions::default(),
+            key: HmacKey::generate().unwrap(),
         }
     }
 
@@ -323,7 +328,7 @@ impl Setup {
                 password_delegation: false,
                 ntlm_fallback: true,
                 realms: Vec::new(),
-                identity_key: HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
+                identity_key: HmacKey::new(&self.key).unwrap(),
                 workstation: "OST-AGENT".into(),
                 disconnected_sessions: DisconnectedSessions::Logoff,
             }),
@@ -338,6 +343,15 @@ impl Setup {
         farm: Option<Farm>,
         graphics: Option<Graphics>,
     ) -> Result<RdpConnection, RdpError> {
+        self.connect_by(self.driver(), farm, graphics).await
+    }
+
+    async fn connect_by(
+        &self,
+        driver: RdpDriver,
+        farm: Option<Farm>,
+        graphics: Option<Graphics>,
+    ) -> Result<RdpConnection, RdpError> {
         let pinned = scope(self.port).pin(BROKER, self.port).await.unwrap();
         let params = TargetParams {
             session: RdpSessionParams {
@@ -348,14 +362,13 @@ impl Setup {
                 width: 1280,
                 height: 720,
                 profile: None,
-                license: None,
                 farm,
             },
             keyboard: KeyboardLayout::UNSPECIFIED,
             label: "admin@farm".into(),
             graphics,
         };
-        self.driver()
+        driver
             .connect(&pinned, params, Duration::from_secs(20))
             .await
     }
@@ -752,6 +765,7 @@ async fn the_delay_covers_every_connection() {
         b: Host::start(l2, id(B), idle()),
         validation: Validation::Pinned,
         sessions: Sessions::default(),
+        key: HmacKey::generate().unwrap(),
     };
     let pinned = scope(port).pin(BROKER, port).await.unwrap();
     let params = TargetParams {
@@ -763,7 +777,6 @@ async fn the_delay_covers_every_connection() {
             width: 1280,
             height: 720,
             profile: None,
-            license: None,
             farm: Some(setup.farm(&[A])),
         },
         keyboard: KeyboardLayout::UNSPECIFIED,
