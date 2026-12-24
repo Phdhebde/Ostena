@@ -283,6 +283,7 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | `INV-E001`, `INV-E003` | ressource ou compte inconnu | vérifiez l'orthographe (`compte@ressource`) |
 | `GTW-E003` | aucune passerelle connectée pour ce groupe de ressources | prévenez l'exploitation |
 | `GTW-E004` | lien trop lent : session coupée | rouvrez la session ; prévenez l'exploitation si cela se répète |
+| `GTW-E008`, `GTW-E009` | session non reprise après une coupure (« Reconnexion… ») | rouvrez la session depuis l'accueil |
 | `APR-E004` | accès déjà autorisé | ouvrez-le depuis l'accueil |
 | `APR-E007` | demande déjà décidée, expirée ou annulée | refaites une demande si besoin |
 | `APR-E012` | une demande attend déjà pour ce compte et ce protocole | attendez sa décision, ou annulez-la |

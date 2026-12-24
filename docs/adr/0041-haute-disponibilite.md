@@ -9,6 +9,7 @@
   - PR 13a (`recording-copies`), 2026-12-24 : enregistrements copiés avant l'accusé, rattrapage, purge des deux côtés ; voir [État après la PR 13a](#état-après-la-pr-13a), qui précise la section 8.
   - PR 13b (`recording-handover`), 2026-12-24 : segments, enregistrement poursuivi par l'autre core ; voir [État après la PR 13b](#état-après-la-pr-13b).
   - PR 13c (`desktop-grace`), 2026-12-24 : grâce des bureaux RDP et VNC natifs, session figée au lieu de coupée ; voir [État après la PR 13c](#état-après-la-pr-13c).
+  - PR 14a, 14b, 14c (`web-session-handover`), 2026-12-24 : reprise des sessions du portail, terminal, bureaux, applications web ; voir [État après la PR 14](#état-après-la-pr-14), qui précise la section 9.
   - Mise en œuvre : PR 12 (`core-two-nodes`), PR 13 (`recording-handover`), PR 14 (`web-session-handover`), PR 22 (`signed-updates`).
 - **Date** : 2026-12-23
 - **Complète** : ADR-0008 (tunnel, reconnexion), ADR-0011 (base, socket local), ADR-0012 (chaîne d'audit), ADR-0016 et ADR-0023 (enregistrements), ADR-0020 (portail), ADR-0032 (installation tout-en-un)
@@ -515,6 +516,49 @@ L'image revient 1,6 à 4 s après le démarrage de l'autre core.
 - Fermer son client pendant que l'image est figée ne libère la session qu'au retour du core ou à la fin de la grâce.
 - Pendant la grâce, une révocation n'atteint pas l'agent : comme en SSH.
 - Non essayé : un vrai Windows ou `mstsc` laissés figés longtemps, l'agent Windows de bout en bout, deux vraies machines.
+
+### État après la PR 14
+
+**Livré.** Une session du portail survit à la perte du core actif, à une bascule voulue ou à une simple coupure du réseau du navigateur. La page affiche « Reconnexion… » et reprend seule. Durée : la grâce des sessions natives, `[agent.ssh] reconnect_grace_secs` pour le terminal, `[agent.sessions] desktop_grace_secs` pour les bureaux et les applications web.
+
+**Le ticket (14a).**
+
+- **Tiré par la page**, et non reçu du core comme l'écrit la section 9. Si la réponse du core se perd au moment de la bascule, la page connaît quand même le ticket suivant ; un ticket reçu aurait été perdu avec elle, et la session aussi.
+- 256 bits, gardés dans la mémoire de la page seulement. Le core n'en garde que le SHA-256. Il passe en sous-protocole, comme le grant, jamais dans l'URL.
+- Usage unique : chaque reprise présente l'ancien ticket et annonce le suivant, dans la même transaction que `gateway.resumed` (accordant).
+- **Liaison** : le cookie `HttpOnly` de la même session de connexion, la même source, et le ticket. Une reconnexion de la même personne ne suffit pas : c'est plus strict que nécessaire, et plus simple à prouver. Un ticket volé ne sert à rien sans le cookie, ni le cookie sans le ticket.
+- Le nouveau core décide de nouveau par le PDP : révocation, expiration et fenêtre fermée sont refusées. Codes : `GTW-E008` à `GTW-E010` ([ADR-0020](0020-portail-web-et-passerelle-navigateur.md#codes-et-événements)).
+
+**La reprise des trames (14a).**
+
+- À la reprise, chaque côté annonce dans `Resume` la dernière trame reçue ; l'autre renvoie la suite, à l'identique. Les numéros restent stricts : une trame en double ou manquante ferme la session.
+- Les frappes déjà envoyées et non acquittées sont renvoyées, et l'agent n'en joue aucune deux fois. Celles faites pendant la coupure sont **ignorées** : rien n'agit sur un écran qu'on ne voit plus. L'agent relâche les touches et les boutons restés enfoncés.
+- Mémoire de l'agent : 256 Kio par session, jusqu'à 2 Mio pendant une coupure, pris dans la réserve commune de 32 Mio de la PR 13c. Au-delà, la cible attend. Navigateur : 128 Kio.
+- L'enregistrement suit les PR 13b et 13c : un segment par core, rien de montré qui ne soit enregistré.
+
+**Bureaux (14b).** Même mécanisme pour RDP et VNC : le décodeur de la page reste en place et reçoit la suite exacte, sans rafraîchir l'écran.
+
+**Applications web (14c).**
+
+- Session d'application et empreinte de son cookie en base (migration 46). Le nouveau core les relit à la première requête, exige la même source, repasse par le PDP et écrit `gateway.resumed`. Les cookies de l'application restent chez l'agent.
+- Pendant la bascule : `503` `APP-E006` avec `Retry-After`. Une navigation reçoit une page « Reconnexion… » qui se recharge seule. Une requête en cours échoue et **n'est jamais rejouée** par le bastion : un formulaire envoyé à cet instant est à vérifier par l'utilisateur.
+
+**Mesuré** (deux cores et leurs PostgreSQL, un agent, `sshd`, une cible VNC et une application web, sur une seule machine ; quatre passages de chaque) :
+
+| | l'autre core sert après | terminal de retour après |
+|---|---|---|
+| core tué, puis `promote` | 11,5 s | 14 s |
+| `ostena update pair cede` et `take` | 0,5 à 1,3 s | 1,2 à 2 s |
+
+**Vérifié** dans ces essais (`tests/pair/handover.rs`) : 300 lignes et 15 commandes vues une fois et une seule, à l'écran et dans l'enregistrement en deux segments ; touches VNC jouées une fois, touche enfoncée relâchée ; ticket présenté par une autre personne, par une autre session de connexion, inventé ou déjà utilisé : refusé ; cookie d'application faux ou venu d'une autre source : refusé ; aucun ticket dans les journaux ; chaîne d'audit vérifiée. Dans Chromium, coupure et reprise du terminal et d'un bureau VNC : message, contraste, focus et frappes.
+
+**Limites.**
+
+- **RDP** : la reprise passe par le même code que VNC, mais le driver est propre à l'agent Windows. Elle n'a été essayée ni sur une paire réelle, ni avec un vrai Windows.
+- Recharger ou fermer la page termine la session (section 9, point 4).
+- Quitter pendant la coupure ferme la page aussitôt, mais la session reste ouverte sur la cible jusqu'à la fin de la grâce.
+- Pendant la grâce, une révocation n'atteint pas l'agent : comme pour les sessions natives.
+- Le nom du portail doit mener au nœud actif avant la fin de la grâce (section 7) ; la page ne connaît qu'une adresse.
 
 ## Essais exigés
 

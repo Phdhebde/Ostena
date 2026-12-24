@@ -80,7 +80,7 @@ Celles de M3, avec ce que M3 a appris :
 | 13a | `recording-copies` | L15 | Enregistrements copiés sur les deux nœuds avant l'accusé ; rattrapage et purge des deux côtés. | 0041 | 12b | en revue ; core passif arrêté : sessions coupées après leur grâce, sauf `solo` |
 | 13b | `recording-handover` | L15 | Enregistrement repris par l'autre core en un nouveau segment, chaque segment scellé, rejeu et `ostena audit verify` sur l'ensemble. | 0016 (amendement), 0041 | 13a | en revue |
 | 13c | `desktop-grace` | L15 | Grâce et contre-pression pour RDP et VNC natifs, qui n'en ont aucune aujourd'hui. | 0041 | 13b | en revue ; vrai Windows et vraies machines non essayés |
-| 14a à 14c | `web-session-handover` | L15 | Session du portail gardée par l'agent pendant la bascule et retrouvée par le navigateur : terminal, puis bureaux, puis applications web. | 0041 | 12c, 13c | à faire |
+| 14a à 14c | `web-session-handover` | L15 | Session du portail gardée par l'agent pendant la bascule et retrouvée par le navigateur : terminal, puis bureaux, puis applications web. | 0041 | 12c, 13c | livré ; reprise d'un bureau RDP pas encore essayée sur une paire |
 | 15 | `break-glass` | L11 | Accès d'urgence auto-approuvé avec motif, alerte immédiate au SIEM et revue obligatoire ensuite ; vérification du ticket par un webhook sortant, sous contrôle de périmètre. | 0039 | 3 | fusionné |
 | 16 | `scim` | L11 | SCIM 2.0 entrant : arrivée, changement et départ ; un départ coupe les sessions en moins d'une minute. | 0040 | — | fusionné |
 | 17 | `recertification` | L11 | Campagnes périodiques, droit non confirmé expiré, droits dormants signalés puis suspendus ; écrans du portail. | 0040 | 4 | fusionné |
@@ -135,7 +135,7 @@ S'y ajoutent une machine pour le coffre, un second nœud core, un témoin (ADR-0
 
 | Risque | Réponse |
 |---|---|
-| Sessions du portail coupées à la perte d'un core (PR 14 plus difficile que prévu) | Essai dès la fin de la PR 12. Sinon, le critère 4 est tenu pour les accès natifs seulement, l'écart est écrit dans le dossier et présenté au mainteneur, pas masqué |
+| Sessions du portail coupées à la perte d'un core (PR 14 plus difficile que prévu) | Levé pour le terminal, les bureaux VNC et les applications web, joués sur une vraie paire. Reste un bureau RDP avec un vrai Windows, écrit dans le dossier |
 | Deux primaires PostgreSQL après une coupure réseau, donc deux chaînes d'audit | Isolement de l'ancien primaire exigé par l'ADR-0041 ; essai de partition réseau en CI ; en cas de doute, le nœud s'arrête |
 | Avenir incertain de `pg_auto_failover`, et troisième machine à fournir par l'exploitant | Outil isolé dans la PR 12d et remplaçable ; mode manuel à deux machines livré dans tous les cas (ADR-0041, section 3). Choix révisable |
 | Assemblages cryptographiques propres au projet (enveloppe hybride) | Construction publiée, vecteurs de test, fuzzing, revue dans la PR 24, puis audit externe avant la v1.0 |
