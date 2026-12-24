@@ -24,9 +24,11 @@ use ostena_core::policy::Policies;
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::store::PgStore;
 use ostena_core::{inventory, login, pushes};
+use ostena_crypto::hybrid::signature as hybrid;
 use ostena_crypto::p256::SigningKey;
 use ostena_grant::{
-    Binding, Claims, GatewayGroupId, Issuer, Protocol, ResourceId, Rights, SignedGrant, SubjectId,
+    Binding, Claims, GatewayGroupId, Issuer, KeySet, Kid, Policy, Protocol, ResourceId, Rights,
+    SignedGrant, SubjectId, Verifier,
 };
 use ostena_tunnel::Uuid;
 use ostena_tunnel::control::{CoreMessage, SessionProtocol};
@@ -46,6 +48,8 @@ fn now() -> u64 {
 }
 
 struct Fixture {
+    /// Whether the agents read the grants in double signature.
+    hybrid: bool,
     db: TestDb,
     pool: PgPool,
     authority: GrantAuthority,
@@ -171,6 +175,7 @@ async fn fixture(test: &str) -> Option<Fixture> {
         pool,
         authority,
         policies: Policies::new(),
+        hybrid: false,
         user,
         login,
         target_key: target.to_bytes(),
@@ -196,6 +201,7 @@ impl Fixture {
             &self.authority,
             AGENT,
             GROUP,
+            self.hybrid,
             request,
             now(),
         )
@@ -213,6 +219,7 @@ impl Fixture {
             &self.authority,
             AGENT,
             GROUP,
+            self.hybrid,
             7,
             grant,
             None,
@@ -364,12 +371,14 @@ fn a_grant_opens_one_session_once() {
             web,
             vnc,
             vault,
+            vault_grant,
         } = &opened.params
         else {
             panic!("pas des paramètres de session");
         };
         opened.params.validate().unwrap();
         assert_eq!(*vnc, None);
+        assert_eq!(*vault_grant, None);
         assert!(!vault);
         assert_eq!(*login_session, None);
         assert_eq!(*request_id, 7);
@@ -419,6 +428,7 @@ fn a_grant_opens_one_session_once() {
             &f.authority,
             OTHER_AGENT,
             OTHER_GROUP,
+            f.hybrid,
             1,
             &issued.grant,
             None,
@@ -874,6 +884,7 @@ fn revocations_reach_the_agent_that_consumed_the_grant() {
             &f.authority,
             SIBLING,
             GROUP,
+            f.hybrid,
             1,
             &issued.grant,
             None,
@@ -912,20 +923,31 @@ fn pushed_versions_never_go_back() {
         };
         // Grant key set: same key, same version; a new key, a new version
         // that keeps the old key until its grants expire.
-        let CoreMessage::KeySet { version: v1, keys } = f.authority.key_set_message() else {
+        let CoreMessage::KeySet {
+            version: v1, keys, ..
+        } = f
+            .authority
+            .key_set_message(ostena_tunnel::control::MESSAGES_VERSION)
+        else {
             panic!("pas un jeu de clés");
         };
         assert_eq!(keys.len(), 1);
         let next = Arc::new(Issuer::new(SigningKey::generate().unwrap().0));
         let again = GrantAuthority::load(&f.pool, next).await.unwrap().0;
-        let CoreMessage::KeySet { version: v2, keys } = again.key_set_message() else {
+        let CoreMessage::KeySet {
+            version: v2, keys, ..
+        } = again.key_set_message(ostena_tunnel::control::MESSAGES_VERSION)
+        else {
             panic!("pas un jeu de clés");
         };
         assert!(v2 > v1);
         assert_eq!(keys.len(), 2);
         assert!(keys[0].retire_at.is_none());
         assert!(keys[1].retire_at.is_some());
-        again.key_set_message().validate().unwrap();
+        again
+            .key_set_message(ostena_tunnel::control::MESSAGES_VERSION)
+            .validate()
+            .unwrap();
         assert_eq!(audit_count(&f.pool, "grant.key_activated").await, 2);
 
         // Policies.
@@ -1405,6 +1427,14 @@ fn hhmm(minute: i64) -> String {
     format!("{:02}:{:02}", m / 60, m % 60)
 }
 
+/// As [`hhmm`], for the end of a slot: midnight is written `24:00`.
+fn slot_end(minute: i64) -> String {
+    match hhmm(minute).as_str() {
+        "00:00" => "24:00".into(),
+        other => other.into(),
+    }
+}
+
 /// Access windows (ADR-0031): a rule under a window open now allows, its
 /// session ends with the window; under a closed window it is refused with
 /// POL-E007, audited; the zone of the target moves the window.
@@ -1423,9 +1453,15 @@ fn access_windows_bound_and_refuse() {
         let minute = i64::try_from(now() % 86_400 / 60).unwrap();
         // Open from a minute ago for ten minutes, every day, in UTC (a
         // range across midnight reads the same).
-        let open = parse_slot(&format!("*/{}-{}", hhmm(minute - 1), hhmm(minute + 10))).unwrap();
+        let open =
+            parse_slot(&format!("*/{}-{}", hhmm(minute - 1), slot_end(minute + 10))).unwrap();
         // Opens in an hour.
-        let later = parse_slot(&format!("*/{}-{}", hhmm(minute + 60), hhmm(minute + 120))).unwrap();
+        let later = parse_slot(&format!(
+            "*/{}-{}",
+            hhmm(minute + 60),
+            slot_end(minute + 120)
+        ))
+        .unwrap();
         for (name, slot, target_zone) in [("now", open, true), ("later", later, false)] {
             inventory::create_schedule(
                 &f.pool,
@@ -2720,6 +2756,108 @@ fn the_agent_is_told_of_an_ssh_account_at_the_vault() {
     });
 }
 
+/// With a hybrid key, the core signs in double signature what an agent can
+/// verify, and shows to the vault a grant v3 in place of the v2 of a former
+/// agent's session. Without the key again, it goes back to P-256.
+#[test]
+fn a_hybrid_key_signs_the_grants_of_the_agents_that_verify_it() {
+    block_on(async {
+        let Some(mut f) =
+            fixture("a_hybrid_key_signs_the_grants_of_the_agents_that_verify_it").await
+        else {
+            return;
+        };
+        let (hybrid, _) = hybrid::SigningKey::generate().unwrap();
+        let verifying = hybrid.verifying_key().clone();
+        let signing_with = |hybrid: Option<hybrid::SigningKey>| {
+            let classical = Issuer::new(SigningKey::generate().unwrap().0);
+            Arc::new(match hybrid {
+                Some(key) => classical.with_hybrid(key),
+                None => classical,
+            })
+        };
+        let (authority, _) = GrantAuthority::load(&f.pool, signing_with(Some(hybrid)))
+            .await
+            .unwrap();
+        f.authority = authority;
+        let pushed = |f: &Fixture, version| {
+            let message = f.authority.key_set_message(version);
+            message.validate().unwrap();
+            let CoreMessage::KeySet { hybrid_keys, .. } = message else {
+                panic!("pas un jeu de clés");
+            };
+            hybrid_keys
+        };
+        let since = ostena_tunnel::control::HYBRID_GRANTS_SINCE;
+        assert_eq!(pushed(&f, since - 1).len(), 0, "unknown to a former agent");
+        let keys = pushed(&f, since);
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].kid, Kid::of_hybrid(&verifying).to_string());
+        inventory::set_account_in_vault(
+            &f.pool,
+            inventory::Admin::Database,
+            "srv-lab01",
+            "root",
+            true,
+        )
+        .await
+        .unwrap();
+
+        // An agent that verifies them: v3, the vault reads the same grant.
+        f.hybrid = true;
+        let issued = f.grant(&f.request("srv-lab01", "root")).await.unwrap();
+        assert_eq!(issued.grant.len(), ostena_grant::HYBRID_TEXT_LEN);
+        let shown = |opened: &access::Opened| {
+            opened.params.validate().unwrap();
+            let CoreMessage::SessionParams { vault_grant, .. } = &opened.params else {
+                panic!("pas des paramètres de session");
+            };
+            vault_grant.clone()
+        };
+        assert_eq!(shown(&f.open(&issued.grant).await.unwrap()), None);
+
+        // A v2 grant, as of a password field: the vault gets a v3 of the
+        // same content, by the hybrid key.
+        f.hybrid = false;
+        let issued = f.grant(&f.request("srv-lab01", "root")).await.unwrap();
+        assert_eq!(issued.grant.len(), ostena_grant::TEXT_LEN);
+        f.hybrid = true;
+        let grant = shown(&f.open(&issued.grant).await.unwrap()).unwrap();
+        let mut keys = KeySet::new();
+        keys.insert_hybrid(verifying);
+        let checked = Verifier::new(
+            keys,
+            GatewayGroupId::from_bytes(GROUP.to_bytes()),
+            Policy::default(),
+        )
+        .check(SignedGrant::from_text(&grant).unwrap().as_bytes(), now())
+        .unwrap();
+        assert_eq!(checked.jti, issued.content.jti);
+        assert_eq!(checked.claims, issued.content.claims);
+
+        // Another content under a jti the core issued, by whoever could
+        // sign for it: not what the core registered.
+        let issued = f.grant(&f.request("srv-lab01", "root")).await.unwrap();
+        let mut forged = issued.content;
+        forged.claims.rights = Rights::CLIPBOARD_TO_TARGET;
+        let forged = f.authority.issuer().countersign(&forged).unwrap().unwrap();
+        let refused = f.open(&forged.to_text()).await.unwrap_err();
+        assert_eq!(refused.code, access::GRANT_UNKNOWN);
+
+        // Removed from the configuration: withdrawn, and recorded.
+        let (authority, _) = GrantAuthority::load(&f.pool, signing_with(None))
+            .await
+            .unwrap();
+        f.authority = authority;
+        assert_eq!(audit_count(&f.pool, "grant.key_withdrawn").await, 1);
+        assert!(pushed(&f, since)[0].retire_at.is_some());
+        let issued = f.grant(&f.request("srv-lab01", "root")).await.unwrap();
+        assert_eq!(issued.grant.len(), ostena_grant::TEXT_LEN);
+        f.open(&issued.grant).await.unwrap();
+        f.db.drop_database().await;
+    });
+}
+
 /// `alice` may transfer files of at most `mib` on `backup`, `days` ahead.
 async fn limited_right(f: &Fixture, mib: Option<u16>, days: u64) -> Uuid {
     inventory::grant_right(
@@ -3139,6 +3277,7 @@ fn the_agent_is_told_of_a_web_account_at_the_vault() {
                 &f.authority,
                 AGENT,
                 GROUP,
+                f.hybrid,
                 7,
                 &issued.grant,
                 Some(&apps),

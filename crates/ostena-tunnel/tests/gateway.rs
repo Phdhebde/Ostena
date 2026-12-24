@@ -16,13 +16,20 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostena_common::api::portal::RdpMode;
 use ostena_common::config::Mode;
-use ostena_grant::{FileReplayStore, MemoryReplayStore, Protocol};
+use ostena_crypto::hybrid::signature as hybrid;
+use ostena_crypto::p256::SigningKey;
+use ostena_grant::{
+    Binding, Claims, FileReplayStore, GatewayGroupId, Issuer, MemoryReplayStore, Protocol,
+    ResourceId, Rights, SubjectId,
+};
 use ostena_platform::private_file::{self, Reader};
 use ostena_scope::{AllowRuleSpec, LocalAddresses, PolicySpec, SharedLocalAddresses};
-use ostena_tunnel::control::{CoreMessage, RdpTargetParams};
-use ostena_tunnel::gateway::{Gateway, GatewayParams, GatewayState};
+use ostena_tunnel::control::{CoreMessage, GrantKey, RdpTargetParams};
+use ostena_tunnel::gateway::{Door, Gateway, GatewayParams, GatewayState};
 use ostena_tunnel::link::{AgentLink, Backoff, LinkParams, LinkState, SystemClock};
 use ostena_tunnel::testing::{Behaviour, TestCore, valid};
 use ostena_tunnel::{Hello, Limits, TunnelError, Uuid};
@@ -148,6 +155,7 @@ async fn push_all(core: &TestCore, gateway: &Gateway, policy: PolicySpec) {
     core.push(&CoreMessage::KeySet {
         version: 1,
         keys: vec![core.grant_key()],
+        hybrid_keys: vec![],
     })
     .await;
     core.push(&CoreMessage::Policy { version: 1, policy }).await;
@@ -499,6 +507,63 @@ fn lower_policy_version_is_refused() {
     assert_eq!(state.versions().policy, Some(2));
 }
 
+/// With a hybrid key in the set, a grant signed by P-256 alone only passes
+/// the doors of the native clients, whose password field holds no longer
+/// one (ADR-0004); a key withdrawn stops demanding it.
+#[test]
+fn a_hybrid_key_is_demanded_everywhere_but_in_password_fields() {
+    run(async {
+        let dir = dir("doors");
+        let state = state(&dir, "keyset.version", allow(&["10.0.0.0/8"]));
+        let issuer = Issuer::new(SigningKey::generate().unwrap().0)
+            .with_hybrid(hybrid::SigningKey::generate().unwrap().0);
+        let keys = [GrantKey {
+            kid: issuer.kid().to_string(),
+            public_key: URL_SAFE_NO_PAD.encode(issuer.verifying_key().to_bytes()),
+            retire_at: None,
+        }];
+        let hybrid = [{
+            let (kid, key) = issuer.hybrid_key().unwrap();
+            GrantKey {
+                kid: kid.to_string(),
+                public_key: URL_SAFE_NO_PAD.encode(key.to_bytes()),
+                retire_at: None,
+            }
+        }];
+        let claims = Claims {
+            protocol: Protocol::Ssh,
+            subject: SubjectId::from_bytes([1; 16]),
+            resource: ResourceId::from_bytes([2; 16]),
+            audience: GatewayGroupId::from_bytes(group().to_bytes()),
+            rights: Rights::NONE,
+            max_session_secs: 3600,
+            max_file_mib: None,
+            binding: Binding::of([3; 16], "root"),
+        };
+        let store = MemoryReplayStore::new();
+        let compact = || {
+            let (_, signed) = issuer.issue_compact_grant(&claims, now(), None).unwrap();
+            signed.to_text()
+        };
+        let strong = || issuer.issue(&claims, now()).unwrap().to_text();
+        let verify = async |grant: String, door| {
+            state
+                .verify_grant(&grant, door, now(), &store)
+                .await
+                .map_or_else(|e| e.code(), |_| String::new())
+        };
+
+        state.apply_keyset(1, &keys, &hybrid).unwrap();
+        assert_eq!(verify(strong(), Door::Other).await, "");
+        assert_eq!(verify(compact(), Door::Other).await, "GRT-E015");
+        assert_eq!(verify(compact(), Door::PasswordField).await, "");
+
+        state.apply_keyset(2, &keys, &[]).unwrap();
+        assert_eq!(verify(compact(), Door::Other).await, "");
+        assert_eq!(verify(strong(), Door::Other).await, "GRT-E005");
+    });
+}
+
 /// The key set version never goes back, even across a restart of the agent:
 /// first through the state API, then with pushes from the core to a new
 /// agent reading the same state file.
@@ -513,12 +578,14 @@ fn keyset_version_never_goes_back_across_a_restart() {
             core.push(&CoreMessage::KeySet {
                 version: 5,
                 keys: keys.clone(),
+                hybrid_keys: vec![],
             })
             .await;
             assert!(until(&gateway, |g| g.state().versions().keyset == Some(5)).await);
             core.push(&CoreMessage::KeySet {
                 version: 3,
                 keys: keys.clone(),
+                hybrid_keys: vec![],
             })
             .await;
             processed(&core, &gateway, 1).await;
@@ -537,6 +604,7 @@ fn keyset_version_never_goes_back_across_a_restart() {
         core.push(&CoreMessage::KeySet {
             version: 3,
             keys: keys.clone(),
+            hybrid_keys: vec![],
         })
         .await;
         processed(&core, &restarted, 1).await;
@@ -546,11 +614,16 @@ fn keyset_version_never_goes_back_across_a_restart() {
             "version 3 refused"
         );
         assert_eq!(
-            restarted.state().apply_keyset(4, &keys).unwrap_err(),
+            restarted.state().apply_keyset(4, &keys, &[]).unwrap_err(),
             TunnelError::KeySetRollback { got: 4, current: 5 }
         );
         // The same version as before the restart is accepted again.
-        core.push(&CoreMessage::KeySet { version: 5, keys }).await;
+        core.push(&CoreMessage::KeySet {
+            version: 5,
+            keys,
+            hybrid_keys: vec![],
+        })
+        .await;
         assert!(until(&restarted, |g| g.state().versions().keyset == Some(5)).await);
     });
 }

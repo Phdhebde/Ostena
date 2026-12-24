@@ -421,6 +421,7 @@ fn pushes_reach_the_agent_and_invalid_ones_close_the_tunnel() {
                 public_key: "AA".into(),
                 retire_at: None,
             }],
+            hybrid_keys: vec![],
         };
         core.broadcast(&bad).await;
         let why = tokio::time::timeout(Duration::from_secs(2), tunnel.closed())

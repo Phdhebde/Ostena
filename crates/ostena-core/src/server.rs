@@ -24,12 +24,12 @@ use std::time::Duration;
 use ostena_audit::{ActorKind, Event, EventKind, HeadSigningKey, Outcome, field};
 use ostena_common::config::{CoreConfig, KeySource, Output};
 use ostena_common::secret::SecretBytes;
-use ostena_crypto::hybrid::key_file;
+use ostena_crypto::hybrid::{key_file, signature as hybrid};
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::{IssuingAuthority, Validity};
 use ostena_crypto::tls::{self, ClientAuth, Identity, TrustAnchor, WebGroups};
 use ostena_grant::Issuer;
-use ostena_tunnel::control::{AgentMessage, CoreMessage, PROTOCOL_VERSION};
+use ostena_tunnel::control::{AgentMessage, CoreMessage, HYBRID_GRANTS_SINCE, PROTOCOL_VERSION};
 use ostena_tunnel::enroll::{AgentRegistry, EnrollmentService};
 use ostena_tunnel::{ALPN, CoreListener, CoreTunnel, Limits, TunnelError, Uuid, renewal};
 use sqlx::postgres::PgListener;
@@ -390,6 +390,11 @@ impl Keys {
         };
         let audit = load_audit_key(&config.audit.signing_key, credentials)?;
         let grant = signing("core.grant_signing_key", &config.grant_signing_key)?;
+        let grant_hybrid = config
+            .grant_hybrid_key
+            .as_ref()
+            .map(|source| load_grant_hybrid_key(source, credentials))
+            .transpose()?;
         let ssh = match &config.ssh {
             Some(ssh) => Some(SshAuthorities::new(
                 signing("core.ssh.user_ca_key", &ssh.user_ca_key)?,
@@ -423,6 +428,9 @@ impl Keys {
             ("core.audit.signing_key", classical_half(&audit)),
             ("core.grant_signing_key", grant.verifying_key()),
         ];
+        if let Some(key) = &grant_hybrid {
+            publics.push(("core.grant_hybrid_key", *key.verifying_key().classical()));
+        }
         if let Some(ssh) = &ssh {
             publics.push(("core.ssh.user_ca_key", ssh.user_ca_public()));
             publics.push(("core.ssh.host_ca_key", ssh.host_ca_public()));
@@ -464,6 +472,12 @@ impl Keys {
                 } {
                     others.push(("core.audit.signing_key", scalar));
                 }
+                if let Some(Ok(scalar)) = grant_hybrid
+                    .as_ref()
+                    .map(hybrid::SigningKey::classical_scalar)
+                {
+                    others.push(("core.grant_hybrid_key", scalar));
+                }
                 let bytes = read_key("core.login.totp_key", &login.totp_key, credentials)?;
                 Some(Arc::new(TotpKey::from_bytes(&bytes, &others)?))
             }
@@ -475,7 +489,10 @@ impl Keys {
             server,
             issuing: Arc::new(issuing),
             audit,
-            grant: Arc::new(Issuer::new(grant)),
+            grant: Arc::new(match grant_hybrid {
+                Some(key) => Issuer::new(grant).with_hybrid(key),
+                None => Issuer::new(grant),
+            }),
             ssh: ssh.map(Arc::new),
             totp,
             transcripts,
@@ -486,6 +503,20 @@ impl Keys {
             rdp_files: rdp_files.map(Arc::new),
         })
     }
+}
+
+/// The key of the grants in double signature.
+fn load_grant_hybrid_key(
+    source: &KeySource,
+    credentials: Option<&Path>,
+) -> Result<hybrid::SigningKey, CoreError> {
+    const FIELD: &str = "core.grant_hybrid_key";
+    let text = read_key(FIELD, source, credentials)?;
+    key_file::decode_private(&text).map_err(|e| {
+        CoreError::Keys(format!(
+            "{FIELD} : {e} (une clé de « ostena ca key new --hybrid » est attendue)"
+        ))
+    })
 }
 
 /// The key of the heads: the kind of its file decides their version.
@@ -860,6 +891,13 @@ async fn load_authorities(
     keys: &Keys,
     recorder: &Arc<Recorder>,
 ) -> Result<(GrantAuthority, Arc<Policies>), CoreError> {
+    if keys.grant.hybrid_key().is_none() {
+        tracing::warn!(
+            event = "grant.signing_classical",
+            "grants signés par ECDSA P-256 seul : donner une clé hybride à core.grant_hybrid_key \
+             (« ostena ca key new --hybrid ») une fois les agents et le coffre à jour"
+        );
+    }
     let (grants, activated) = GrantAuthority::load(store.pool(), keys.grant.clone()).await?;
     if let Some(appended) = activated {
         recorder.critical(&[appended]);
@@ -1823,7 +1861,13 @@ async fn send(tunnel: &CoreTunnel, agent: Uuid, message: &CoreMessage) -> bool {
 /// disconnected; it applies them again without harm).
 async fn push_on_connect(tunnel: &CoreTunnel, agent: Uuid, group: Uuid, shared: &Shared) {
     let pool = shared.store.pool();
-    if !send(tunnel, agent, &shared.grants.key_set_message()).await {
+    if !send(
+        tunnel,
+        agent,
+        &shared.grants.key_set_message(tunnel.peer_messages()),
+    )
+    .await
+    {
         return;
     }
     match pushes::policy_message(pool, group).await {
@@ -2080,6 +2124,7 @@ async fn answer_ssh_grant(
             &shared.grants,
             agent,
             group,
+            tunnel.peer_messages() >= HYBRID_GRANTS_SINCE,
             &request,
             unix_now(),
         )
@@ -2174,6 +2219,7 @@ async fn answer_session(
         &shared.grants,
         agent,
         group,
+        tunnel.peer_messages() >= HYBRID_GRANTS_SINCE,
         request_id,
         grant,
         shared.apps.as_ref(),

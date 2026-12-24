@@ -568,7 +568,7 @@ impl From<&Session> for Shown {
             session_id: session.session_id,
             login_session: session.login_session,
             grant: session.grant,
-            signed: session.signed,
+            signed: session.signed.clone(),
         }
     }
 }

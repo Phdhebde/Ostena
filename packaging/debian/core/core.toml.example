@@ -14,6 +14,7 @@ tls_private_key = { credential = "server.key" }
 issuing_certificate = "/etc/ostena/ca/issuing.pem"
 issuing_private_key = { credential = "issuing.key" }
 grant_signing_key = { credential = "grant.key" }
+grant_hybrid_key = { credential = "grant-hybrid.key" }   # double signature (ADR-0004)
 
 [core.retention]                        # ADR-0033, required in production (CFG-P034)
 recordings_days = 180

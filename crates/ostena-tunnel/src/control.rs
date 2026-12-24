@@ -9,8 +9,9 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostena_common::config::Mode;
 use ostena_common::config::scope::PolicySpec;
+use ostena_crypto::hybrid::signature as hybrid;
 use ostena_crypto::p256::{self, VerifyingKey};
-use ostena_grant::{Kid, SignedGrant};
+use ostena_grant::{Format, Kid, SignedGrant};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -31,11 +32,17 @@ pub const PROTOCOL_VERSION: u16 = 1;
 /// - 3: the same for a web application: an agent of version 2 would have
 ///   read its secret in a file;
 /// - 4: no message, the openings of the browser streams that resume a
-///   session ([`crate::browser::RESUMABLE_SINCE`]).
+///   session ([`crate::browser::RESUMABLE_SINCE`]);
+/// - 5: the grants in double signature (ADR-0004, v3): `hybrid_keys` of
+///   `key_set` and `vault_grant` of `session_params`. An older agent is
+///   sent grants v2 ([`HYBRID_GRANTS_SINCE`]).
 ///
 /// A new message, or a new field of an existing one, raises it by one, and
 /// takes that number in [`Message::since`].
-pub const MESSAGES_VERSION: u16 = 4;
+pub const MESSAGES_VERSION: u16 = 5;
+/// The version of the messages from which an agent verifies the grants in
+/// double signature.
+pub const HYBRID_GRANTS_SINCE: u16 = 5;
 /// Largest control message, policy excepted.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 /// Largest request to the vault, or answer of it, carried by the core
@@ -45,6 +52,8 @@ pub const MAX_VAULT_MESSAGE: usize = 32 * 1024;
 pub const MAX_POLICY_MESSAGE: usize = 1024 * 1024;
 /// Largest grant key set.
 pub const MAX_KEYS: usize = 16;
+/// Most hybrid keys in a grant key set: 2.7 KiB each.
+pub const MAX_HYBRID_KEYS: usize = 4;
 
 /// Bounds of the heartbeat interval announced by the core, in seconds.
 pub const HEARTBEAT_SECS: std::ops::RangeInclusive<u16> = 1..=60;
@@ -195,7 +204,8 @@ pub const MAX_LISTENER_NAMES: usize = 8;
 pub struct GrantKey {
     /// Key identifier, 16 hexadecimal characters.
     pub kid: String,
-    /// Uncompressed SEC1 public key, base64url without padding.
+    /// The public key, base64url without padding: an uncompressed SEC1
+    /// point, or an encoded hybrid key in `hybrid_keys`.
     pub public_key: String,
     /// Retirement date (Unix seconds), if any.
     pub retire_at: Option<u64>,
@@ -255,8 +265,12 @@ pub enum CoreMessage {
     KeySet {
         /// Increases with every change; a lower version is refused.
         version: u64,
-        /// The keys.
+        /// The P-256 keys.
         keys: Vec<GrantKey>,
+        /// The hybrid keys: one that is not being retired tells the agent
+        /// to refuse the grants v2, but those of a password field.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hybrid_keys: Vec<GrantKey>,
     },
     /// Parameters of a session.
     SessionParams {
@@ -307,6 +321,11 @@ pub enum CoreMessage {
         /// given for every channel. Absent: from the agent.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         vault: bool,
+        /// With `vault`, for a session opened by a grant v2 while the core
+        /// signs in double signature: the same grant, in v3, that the
+        /// agent shows to the vault.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vault_grant: Option<String>,
     },
     /// What the vault answered to [`AgentMessage::VaultRequest`], or the
     /// refusal of the core in the same form.
@@ -703,6 +722,23 @@ impl GrantKey {
         }
         Ok(key)
     }
+
+    /// The same, for a key of `hybrid_keys`.
+    ///
+    /// # Errors
+    ///
+    /// [`TunnelError::Protocol`].
+    pub fn hybrid_verifying_key(&self) -> Result<hybrid::VerifyingKey, TunnelError> {
+        let raw = URL_SAFE_NO_PAD
+            .decode(&self.public_key)
+            .map_err(|_| invalid("public_key n'est pas du base64url"))?;
+        let key = hybrid::VerifyingKey::from_bytes(&raw)
+            .map_err(|_| invalid("public_key n'est pas une clé hybride"))?;
+        if Kid::of_hybrid(&key).to_string() != self.kid {
+            return Err(invalid("kid ne correspond pas à la clé"));
+        }
+        Ok(key)
+    }
 }
 
 /// Longest RDP parameters, serialized (a target profile and a licence
@@ -928,8 +964,8 @@ fn rdp_session_fields(
     }
 }
 
-fn key_set(version: u64, keys: &[GrantKey]) -> Result<(), TunnelError> {
-    if version == 0 || keys.is_empty() || keys.len() > MAX_KEYS {
+fn key_set(version: u64, keys: &[GrantKey], hybrid: &[GrantKey]) -> Result<(), TunnelError> {
+    if version == 0 || keys.is_empty() || keys.len() > MAX_KEYS || hybrid.len() > MAX_HYBRID_KEYS {
         return Err(invalid("jeu de clés vide, trop grand ou de version 0"));
     }
     let mut kids = std::collections::HashSet::new();
@@ -939,7 +975,31 @@ fn key_set(version: u64, keys: &[GrantKey]) -> Result<(), TunnelError> {
             return Err(invalid("kid en double"));
         }
     }
+    for key in hybrid {
+        key.hybrid_verifying_key()?;
+        if !kids.insert(&key.kid) {
+            return Err(invalid("kid en double"));
+        }
+    }
     Ok(())
+}
+
+/// The fields of a session whose secret comes from the vault.
+fn vault_session_fields(vault: bool, grant: Option<&str>, login: bool) -> Result<(), TunnelError> {
+    if vault && !login {
+        return Err(invalid("vault sans login_session"));
+    }
+    let Some(grant) = grant else {
+        return Ok(());
+    };
+    if !vault {
+        return Err(invalid("vault_grant sans vault"));
+    }
+    SignedGrant::from_text(grant)
+        .ok()
+        .filter(|g| g.format() == Format::Hybrid)
+        .map(|_| ())
+        .ok_or_else(|| invalid("vault_grant n'est pas un grant v3"))
 }
 
 impl CoreMessage {
@@ -982,7 +1042,11 @@ impl CoreMessage {
                     .map(|_| ())
                     .map_err(|e| invalid(format!("politique : {e}")))
             }
-            Self::KeySet { version, keys } => key_set(*version, keys),
+            Self::KeySet {
+                version,
+                keys,
+                hybrid_keys,
+            } => key_set(*version, keys, hybrid_keys),
             Self::SessionParams {
                 session_id,
                 protocol,
@@ -996,12 +1060,11 @@ impl CoreMessage {
                 web,
                 vnc,
                 vault,
+                vault_grant,
                 ..
             } => {
                 uuid("session_id", session_id)?;
-                if *vault && login_session.is_none() {
-                    return Err(invalid("vault sans login_session"));
-                }
+                vault_session_fields(*vault, vault_grant.as_deref(), login_session.is_some())?;
                 if let Some(login) = login_session {
                     uuid("login_session", login)?;
                 }
@@ -1295,6 +1358,11 @@ impl Message for CoreMessage {
     // No wildcard: a new message chooses its version.
     fn since(&self) -> u16 {
         match self {
+            Self::KeySet { hybrid_keys, .. } if !hybrid_keys.is_empty() => HYBRID_GRANTS_SINCE,
+            Self::SessionParams {
+                vault_grant: Some(_),
+                ..
+            } => HYBRID_GRANTS_SINCE,
             // Its recent fields answer those of the hello.
             Self::HelloAck { .. }
             | Self::Ping { .. }

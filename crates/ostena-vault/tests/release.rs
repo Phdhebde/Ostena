@@ -22,6 +22,7 @@ use ostena_audit::{ActorKind, Outcome, Record, Value};
 use ostena_common::config::VaultLimitsConfig;
 use ostena_crypto::browser_envelope::testing::Page;
 use ostena_crypto::hybrid::envelope::RecipientKey;
+use ostena_crypto::hybrid::signature as hybrid;
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::tls::Identity;
 use ostena_grant::{
@@ -40,7 +41,8 @@ use ostena_vault_proto::checkout::{AccountRef, CheckoutOrder};
 use ostena_vault_proto::client::{Endpoint, Session, pair, paired, renewed};
 use ostena_vault_proto::line::Line;
 use ostena_vault_proto::message::{
-    Answer, Bytes, Claim, EnvelopeKey, GrantKey, GrantKeys, PeerRequest, PublicKey, encode,
+    Answer, Blob, Bytes, Claim, EnvelopeKey, GrantKey, GrantKeys, HybridGrantKey, HybridPublicKey,
+    PeerRequest, PublicKey, encode,
 };
 use ostena_vault_proto::release::{self, Carried, ReleaseRequest};
 use ostena_vault_proto::store::IdentityStore;
@@ -95,6 +97,14 @@ fn key_set(version: u64, issuer: &Issuer) -> GrantKeys {
             public_key: PublicKey(issuer.verifying_key()),
             retire_at: None,
         }],
+        hybrid_keys: issuer
+            .hybrid_key()
+            .map(|(_, key)| HybridGrantKey {
+                public_key: HybridPublicKey(key.clone()),
+                retire_at: None,
+            })
+            .into_iter()
+            .collect(),
     }
 }
 
@@ -186,11 +196,12 @@ impl Site {
 
     /// A grant of the core, later than the unsealing for the vault: within
     /// the difference it admits between two clocks.
-    fn grant(&self, claims: &Claims) -> [u8; 184] {
-        *self.issuer.issue(claims, now() + 5).unwrap().as_bytes()
+    fn grant(&self, claims: &Claims) -> Vec<u8> {
+        let signed = self.issuer.issue(claims, now() + 5).unwrap();
+        signed.as_bytes().to_vec()
     }
 
-    fn request(&self, grant: &[u8; 184]) -> ReleaseRequest {
+    fn request(&self, grant: &[u8]) -> ReleaseRequest {
         ReleaseRequest::new(&self.agent.identity, grant, LOGIN, "svc").unwrap()
     }
 
@@ -303,7 +314,7 @@ async fn pair_agent(
 }
 
 /// The jti of an encoded grant (ADR-0004), as an agent has it once verified.
-fn jti(grant: &[u8; 184]) -> [u8; 16] {
+fn jti(grant: &[u8]) -> [u8; 16] {
     grant[16..32].try_into().unwrap()
 }
 
@@ -556,17 +567,26 @@ fn a_grant_that_no_confirmed_core_signed_releases_nothing() {
         };
         let claims = Site::claims("svc");
         let attacker = Issuer::new(SigningKey::generate().unwrap().0);
-        let forged = *attacker.issue(&claims, now() + 5).unwrap().as_bytes();
-        let old = *site.issuer.issue(&claims, now() - 61).unwrap().as_bytes();
+        let forged = attacker
+            .issue(&claims, now() + 5)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let old = site
+            .issuer
+            .issue(&claims, now() - 61)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
         let mut altered = site.grant(&claims);
         altered[100] ^= 1;
         for way in WAYS {
             for (grant, code) in [
-                (forged, "GRT-E005"),
-                (old, "GRT-E008"),
-                (altered, "GRT-E006"),
+                (&forged, "GRT-E005"),
+                (&old, "GRT-E008"),
+                (&altered, "GRT-E006"),
             ] {
-                refusal(site.ask(way, &site.request(&grant)).await, code);
+                refusal(site.ask(way, &site.request(grant)).await, code);
             }
         }
         // A second core, paired by who stole a token and not confirmed: its
@@ -604,6 +624,47 @@ fn a_grant_that_no_confirmed_core_signed_releases_nothing() {
         let request = site.request(&site.grant(&claims));
         refusal(site.ask(Way::Direct, &request).await, "GRT-E005");
         site.nothing_released().await;
+        site.end().await;
+    });
+}
+
+/// Once the core announced a hybrid key, a grant signed by P-256 alone,
+/// which a quantum computer could forge, opens nothing.
+#[test]
+fn a_hybrid_key_of_the_core_ends_the_classical_grants() {
+    block_on(async {
+        let Some(mut site) = Site::start("release_hybrid").await else {
+            return;
+        };
+        let claims = Site::claims("svc");
+        let classical = site.grant(&claims);
+        let issuer = Issuer::new(SigningKey::generate().unwrap().0)
+            .with_hybrid(hybrid::SigningKey::generate().unwrap().0);
+        let mut core = Session::open(&site.endpoint, &site.core).await.unwrap();
+        core.announce(key_set(2, &issuer)).await.unwrap();
+        site.vault
+            .peer_confirm(ROOT, site.core_id, key_set(2, &issuer).fingerprint())
+            .await
+            .unwrap();
+        site.issuer = issuer;
+        for way in WAYS {
+            let known = site
+                .issuer
+                .issue_compact_grant(&claims, now() + 5, None)
+                .unwrap()
+                .1
+                .as_bytes()
+                .to_vec();
+            refusal(site.ask(way, &site.request(&known)).await, "GRT-E015");
+            assert!(matches!(
+                site.ask(way, &site.request(&classical)).await,
+                Answer::Refused { .. }
+            ));
+            let request = site.request(&site.grant(&claims));
+            assert_eq!(request.grant.0.len(), release::GRANT_LENS[1]);
+            let answer = site.ask(way, &request).await;
+            assert_eq!(value_of(&site.agent, &request, answer).unwrap(), VALUE);
+        }
         site.end().await;
     });
 }
@@ -683,7 +744,7 @@ fn the_limits_hold_across_both_paths() {
         }
         // Another agent: the third, and last, of all.
         let other = pair_agent(&site.vault, &site.endpoint, &site.dir, 0xa2, GROUP).await;
-        let ask = async |grant| {
+        let ask = async |grant: Vec<u8>| {
             let request = ReleaseRequest::new(&other.identity, &grant, LOGIN, "svc").unwrap();
             site.ask_as(Way::Direct, &other.identity, &request).await
         };
@@ -1024,7 +1085,7 @@ impl Site {
         }
     }
 
-    fn ssh_request(&self, grant: &[u8; 184], key: &SigningKey) -> ReleaseRequest {
+    fn ssh_request(&self, grant: &[u8], key: &SigningKey) -> ReleaseRequest {
         ReleaseRequest::for_ssh(&self.agent.identity, grant, LOGIN, "svc", key).unwrap()
     }
 }
@@ -1345,18 +1406,13 @@ fn stolen_order(issuer: &Issuer, account: &str, page: &Page) -> CheckoutOrder {
         issued_at,
         expires_at: signed.order.expires_at,
         kid: Bytes(signed.kid.to_bytes()),
-        signature: Bytes(signed.signature),
+        signature: Blob(signed.signature),
     }
 }
 
 /// What belongs to the core, even an order that the core signed, asked by
 /// the agent of `site`.
-async fn refuses_what_belongs_to_the_core(
-    site: &Site,
-    own: &Issuer,
-    account: &str,
-    grant: &[u8; 184],
-) {
+async fn refuses_what_belongs_to_the_core(site: &Site, own: &Issuer, account: &str, grant: &[u8]) {
     let page = Page::generate().unwrap();
     for request in [
         PeerRequest::Checkout {
@@ -1432,12 +1488,16 @@ fn a_compromised_gateway_gets_the_secrets_of_its_sessions_only() {
         // A grant of its own, and a real one that it lengthens.
         let own = Issuer::new(SigningKey::generate().unwrap().0);
         for n in 3..10 {
-            let forged = *own.issue(&claims(n), now() + 5).unwrap().as_bytes();
+            let forged = own
+                .issue(&claims(n), now() + 5)
+                .unwrap()
+                .as_bytes()
+                .to_vec();
             let request = ReleaseRequest::new(thief, &forged, login(n), &account(n)).unwrap();
             refusal(site.ask(Way::Direct, &request).await, "GRT-E005");
         }
         for at in 0..grants[0].len() {
-            let mut altered = grants[0];
+            let mut altered = grants[0].clone();
             altered[at] ^= 1;
             let request = ReleaseRequest::new(thief, &altered, login(0), &account(0)).unwrap();
             match site.ask(Way::Direct, &request).await {

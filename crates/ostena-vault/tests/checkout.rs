@@ -29,7 +29,7 @@ use ostena_vault::vault::{Options, RotationOptions, Vault};
 use ostena_vault_proto::checkout::{AccountRef, AccountStatus, CheckoutOrder, Display};
 use ostena_vault_proto::client::{Endpoint, Session, pair};
 use ostena_vault_proto::message::{
-    Answer, Bytes, Claim, GrantKey, GrantKeys, PeerRequest, PublicKey, encode,
+    Answer, Blob, Bytes, Claim, GrantKey, GrantKeys, PeerRequest, PublicKey, encode,
 };
 use ostena_vault_proto::store::IdentityStore;
 use ostena_vault_proto::token::PairingToken;
@@ -110,6 +110,7 @@ impl Site {
                 public_key: PublicKey(issuer.verifying_key()),
                 retire_at: None,
             }],
+            hybrid_keys: vec![],
         };
         let claim = Claim::Core { grant_keys };
         let (core_id, certified) = pair(&endpoint, &token, claim, &key).await.unwrap();
@@ -145,6 +146,7 @@ impl Site {
                 public_key: PublicKey(self.issuer.verifying_key()),
                 retire_at: None,
             }],
+            hybrid_keys: vec![],
         };
         self.vault
             .peer_confirm(ROOT, self.core_id, keys.fingerprint())
@@ -186,7 +188,7 @@ impl Site {
             issued_at,
             expires_at: signed.order.expires_at,
             kid: Bytes(signed.kid.to_bytes()),
-            signature: Bytes(signed.signature),
+            signature: Blob(signed.signature),
         }
     }
 

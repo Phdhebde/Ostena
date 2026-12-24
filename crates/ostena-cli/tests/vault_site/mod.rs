@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use ostena_crypto::hybrid::{key_file, signature as hybrid};
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::testing::{TestPki, valid};
 use ostena_crypto::pki::{encode_public_key, pem_certificate, pem_private_key};
@@ -252,6 +253,14 @@ impl Site {
             }
             signing.push((name, pkcs8));
         }
+        // The grants in double signature: the vault then refuses the others.
+        let (_, hybrid) = hybrid::SigningKey::generate().unwrap();
+        // SECRET-EXPOSURE: test only, as below.
+        #[expect(clippy::disallowed_methods)]
+        write_private(
+            &credentials.join("grant-hybrid.key"),
+            key_file::encode_private(&hybrid).expose_secret(),
+        );
         let issuing = ("issuing.key", &pki.issuing_key);
         let all = signing.iter().map(|(name, pkcs8)| (*name, pkcs8));
         for (name, pkcs8) in all.chain([issuing]) {
@@ -309,7 +318,8 @@ impl Site {
              enrollment_listen = \"127.0.0.1:{enrollment}\"\ntls_root_ca = \"{}\"\n\
              tls_certificate = \"{}\"\ntls_private_key = {{ credential = \"server.key\" }}\n\
              issuing_certificate = \"{}\"\nissuing_private_key = {{ credential = \"issuing.key\" }}\n\
-             grant_signing_key = {{ credential = \"grant.key\" }}\n\n\
+             grant_signing_key = {{ credential = \"grant.key\" }}\n\
+             grant_hybrid_key = {{ credential = \"grant-hybrid.key\" }}\n\n\
              [core.ssh]\nuser_ca_key = {{ credential = \"user_ca.key\" }}\n\
              host_ca_key = {{ credential = \"host_ca.key\" }}\n\
              command_mac_key = {{ credential = \"mac.key\" }}\n\

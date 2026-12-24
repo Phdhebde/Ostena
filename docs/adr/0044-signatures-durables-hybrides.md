@@ -3,7 +3,7 @@
 - **Statut** : Proposé
 - **Date** : 2026-12-24
 - **Complète** : ADR-0009 (choix cryptographiques), ADR-0012 et ADR-0034 (chaîne d'audit), ADR-0038 (coffre-fort)
-- **Portée** : la chaîne d'audit du core et celle du coffre (jalon M5, PR 1 et 2). Le manifeste et la clé de publication (PR 3) sont décrits dans l'amendement « double signature » de l'[ADR-0017](0017-signature-des-livrables.md). Les grants suivent (PR 4) et complèteront cet ADR.
+- **Portée** : la chaîne d'audit du core et celle du coffre (jalon M5, PR 1 et 2). Le manifeste et la clé de publication (PR 3) sont décrits dans l'amendement « double signature » de l'[ADR-0017](0017-signature-des-livrables.md). Les grants (PR 4) sont décrits dans la révision « format v3 » de l'[ADR-0004](0004-format-des-grants.md).
 
 ## Contexte
 

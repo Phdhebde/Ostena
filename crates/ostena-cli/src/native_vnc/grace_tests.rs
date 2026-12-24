@@ -153,6 +153,7 @@ async fn gateway(core: &TestCore, dir: &Dir) -> Gateway {
     core.push(&CoreMessage::KeySet {
         version: 1,
         keys: vec![core.grant_key()],
+        hybrid_keys: vec![],
     })
     .await;
     until("the keys", || gateway.state().versions().keyset == Some(1)).await;

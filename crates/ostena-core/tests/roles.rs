@@ -128,6 +128,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("gateway_group", &["INSERT", "SELECT", "UPDATE"]),
     ("gateway_ticket", &["INSERT", "SELECT", "UPDATE"]),
     ("grant_key", &["INSERT", "SELECT", "UPDATE"]),
+    ("grant_hybrid_key", &["INSERT", "SELECT", "UPDATE"]),
     ("grant_key_set", &["INSERT", "SELECT", "UPDATE"]),
     ("login_session", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("retention_hold", &["DELETE", "INSERT", "SELECT"]),

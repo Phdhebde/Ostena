@@ -94,7 +94,7 @@ fn signed(order: &CheckoutOrder) -> SignedCheckout {
             expires_at: order.expires_at,
         },
         kid: Kid::from_bytes(order.kid.0),
-        signature: order.signature.0,
+        signature: order.signature.0.clone(),
     }
 }
 

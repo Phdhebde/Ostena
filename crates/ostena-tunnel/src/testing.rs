@@ -1489,5 +1489,6 @@ async fn session(
         vnc: (protocol == SessionProtocol::Vnc)
             .then(|| vnc.map_or_else(|| serde_json::json!({}), |v| v.0)),
         vault: false,
+        vault_grant: None,
     }
 }

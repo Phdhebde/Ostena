@@ -11,9 +11,10 @@ pub enum GrantError {
     /// Format version not supported.
     #[error("[GRT-E002] version de grant non prise en charge : {0}")]
     UnsupportedVersion(u8),
-    /// Algorithm other than ECDSA P-256 / SHA-256 (value 2).
+    /// Algorithm other than that of the version: ECDSA P-256 / SHA-256 for
+    /// v2 (value 2), ECDSA P-256 and ML-DSA-65 for v3 (value 3).
     #[error(
-        "[GRT-E003] algorithme de signature interdit : {0} (seul ECDSA P-256 / SHA-256, valeur 2, est accepté)"
+        "[GRT-E003] algorithme de signature interdit : {0} (2 en version 2, 3 en version 3, et rien d'autre)"
     )]
     AlgorithmNotAllowed(u8),
     /// Unknown protocol, unknown right, or inconsistent value.
@@ -72,6 +73,12 @@ pub enum GrantError {
     /// The replay store cannot answer: refuse rather than risk a replay.
     #[error("[GRT-E014] anti-rejeu indisponible, grant refusé : {0}")]
     ReplayStore(String),
+    /// Signed with P-256 alone, while the core signs in double signature.
+    #[error(
+        "[GRT-E015] signature ECDSA seule refusée : le core signe en double signature \
+         (ECDSA P-256 et ML-DSA-65) ; redemandez l'accès"
+    )]
+    HybridRequired,
 }
 
 impl GrantError {
@@ -92,6 +99,7 @@ impl GrantError {
             Self::KeyRevoked(_) => "GRT-E012",
             Self::KeyRetired(_) => "GRT-E013",
             Self::ReplayStore(_) => "GRT-E014",
+            Self::HybridRequired => "GRT-E015",
         }
     }
 }
@@ -127,6 +135,7 @@ mod tests {
             GrantError::KeyRevoked(kid),
             GrantError::KeyRetired(kid),
             GrantError::ReplayStore("x".into()),
+            GrantError::HybridRequired,
         ];
         for (i, e) in samples.iter().enumerate() {
             let code = format!("GRT-E{:03}", i + 1);

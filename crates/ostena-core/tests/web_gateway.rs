@@ -125,7 +125,14 @@ fn keys(pki: TestPki, totp: Arc<TotpKey>, transcripts: &Path) -> Keys {
         server: Identity::new(vec![server], server_pkcs8).unwrap(),
         issuing: Arc::new(pki.issuing),
         audit: Arc::new(SigningKey::generate().unwrap().0).into(),
-        grant: Arc::new(Issuer::new(SigningKey::generate().unwrap().0)),
+        // In double signature (ADR-0004, v3), as a new installation.
+        grant: Arc::new(
+            Issuer::new(SigningKey::generate().unwrap().0).with_hybrid(
+                ostena_crypto::hybrid::signature::SigningKey::generate()
+                    .unwrap()
+                    .0,
+            ),
+        ),
         ssh: Some(Arc::new(
             SshAuthorities::new(
                 SigningKey::generate().unwrap().0,

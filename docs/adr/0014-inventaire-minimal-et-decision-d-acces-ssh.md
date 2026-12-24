@@ -131,6 +131,7 @@ Un droit porte la liste de ses **fonctions** au-delà du terminal et des command
 ### Clés et autorités
 
 - `core.grant_signing_key` : la clé P-256 qui signe les grants. Elle est **activée au démarrage** (`grant.key_activated`, accordant) si elle est nouvelle. La clé qu'elle remplace reçoit une date de retrait : maintenant, plus la durée de vie maximale d'un grant (300 s), plus la tolérance d'horloge (5 s). Le jeu poussé contient la clé active et les clés dont le retrait est postérieur à son activation, 16 au plus.
+- `core.grant_hybrid_key`, facultative : la clé en double signature des grants v3 ([ADR-0004](0004-format-des-grants.md), révision du 2026-12-24). Mêmes règles d'activation et de retrait, 4 clés poussées au plus ; ôtée de la configuration, elle est retirée (`grant.key_withdrawn`) et le core revient à P-256 seul.
 - `[core.ssh] user_ca_key` : l'autorité des certificats utilisateur. Le core en expose l'émission (`SshAuthorities::issue_user`) : principal l'utilisateur, identifiant de clé la session de connexion, 8 h au plus. Aucune commande ne l'émet : c'est le rôle du service de connexion (PR 7).
 - `[core.ssh] host_ca_key` : l'autorité des certificats d'hôte des agents.
 - `[core.ssh] host_certificate_days` : validité d'un certificat d'hôte, de 1 à 90 jours (30 par défaut).
@@ -176,7 +177,7 @@ Nouveau type d'acteur **4, utilisateur** (ADR-0012), pour les décisions prises 
 - `access.session_refused` et `access.session_closed` restent au nom de l'agent. Dans le premier, l'utilisateur n'est pas établi (grant illisible ou invalide) ; dans le second, c'est l'agent qui rapporte la fin ;
 - la PR 7 l'emploie aussi pour `ostena login`.
 
-Nouveaux événements : `grant.key_activated`, `access.ssh_granted`, `access.ssh_refused`, `access.session_opened`, `access.session_refused`, `access.session_closed`, `ssh.host_certified`, `ssh.host_key_refused`, `login_session.revoked`, `login_session.revocation_applied`, `user.created`, `user.disabled`, `resource.created`, `target_account.created`, `right.granted`, `right.revoked`, `gateway_group.updated`.
+Nouveaux événements : `grant.key_activated`, `grant.key_withdrawn` (jalon M5), `access.ssh_granted`, `access.ssh_refused`, `access.session_opened`, `access.session_refused`, `access.session_closed`, `ssh.host_certified`, `ssh.host_key_refused`, `login_session.revoked`, `login_session.revocation_applied`, `user.created`, `user.disabled`, `resource.created`, `target_account.created`, `right.granted`, `right.revoked`, `gateway_group.updated`.
 
 ### Dépendances
 

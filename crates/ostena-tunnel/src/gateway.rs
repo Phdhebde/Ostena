@@ -152,10 +152,17 @@ pub(crate) fn write_floor(path: &Path, version: u64, write: KeyWriter) -> std::i
     Ok(())
 }
 
-fn key_set(keys: &[GrantKey]) -> Result<KeySet, TunnelError> {
+fn key_set(keys: &[GrantKey], hybrid: &[GrantKey]) -> Result<KeySet, TunnelError> {
     let mut set = KeySet::new();
     for key in keys {
         let kid = set.insert(key.verifying_key()?);
+        if let Some(at) = key.retire_at {
+            set.retire_at(kid, at)
+                .map_err(|e| TunnelError::Protocol(e.to_string()))?;
+        }
+    }
+    for key in hybrid {
+        let kid = set.insert_hybrid(key.hybrid_verifying_key()?);
         if let Some(at) = key.retire_at {
             set.retire_at(kid, at)
                 .map_err(|e| TunnelError::Protocol(e.to_string()))?;
@@ -343,7 +350,12 @@ impl GatewayState {
     /// before a restart; [`TunnelError::Protocol`] for an invalid key;
     /// [`TunnelError::Io`] if the version cannot be persisted (refused: the
     /// rollback protection would not survive a restart).
-    pub fn apply_keyset(&self, version: u64, keys: &[GrantKey]) -> Result<Applied, TunnelError> {
+    pub fn apply_keyset(
+        &self,
+        version: u64,
+        keys: &[GrantKey],
+        hybrid: &[GrantKey],
+    ) -> Result<Applied, TunnelError> {
         let (loaded, floor) = {
             let inner = self.lock();
             (inner.keys.as_ref().map(|k| k.0), inner.keyset_floor)
@@ -360,7 +372,11 @@ impl GatewayState {
         if loaded == Some(version) {
             return Ok(Applied::Unchanged);
         }
-        let verifier = Verifier::new(key_set(keys)?, self.audience, self.params.grant_policy);
+        let verifier = Verifier::new(
+            key_set(keys, hybrid)?,
+            self.audience,
+            self.params.grant_policy,
+        );
         if floor.is_none_or(|f| version > f) {
             write_floor(
                 &self.params.keyset_state,
@@ -377,7 +393,9 @@ impl GatewayState {
         Ok(Applied::Applied)
     }
 
-    /// Verifies a grant with the pushed keys and consumes its jti in `store`.
+    /// Verifies a grant with the pushed keys and consumes its jti in
+    /// `store`. `door` tells whether a grant v2 is accepted from a core that
+    /// signs in double signature.
     ///
     /// # Errors
     ///
@@ -386,6 +404,7 @@ impl GatewayState {
     pub async fn verify_grant<S: ReplayStore>(
         &self,
         grant: &str,
+        door: Door,
         now: u64,
         store: &S,
     ) -> Result<Grant, SessionError> {
@@ -398,10 +417,11 @@ impl GatewayState {
                     "les clés de vérification des grants",
                 )))?;
         let signed = SignedGrant::from_text(grant).map_err(SessionError::Grant)?;
-        verifier
-            .verify(signed.as_bytes(), now, store)
-            .await
-            .map_err(SessionError::Grant)
+        match door {
+            Door::PasswordField => verifier.verify_compact(signed.as_bytes(), now, store).await,
+            Door::Other => verifier.verify(signed.as_bytes(), now, store).await,
+        }
+        .map_err(SessionError::Grant)
     }
 
     /// Pins `host:port` through the effective policy: resolved once, every
@@ -443,6 +463,16 @@ impl GatewayState {
         }
         Ok(pinned)
     }
+}
+
+/// How a grant reached the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Door {
+    /// Typed or pasted in a native RDP or VNC client: only a grant v2 fits
+    /// (ADR-0004).
+    PasswordField,
+    /// Brought by the core: SSH and the portal.
+    Other,
 }
 
 /// Why a session cannot open. Each variant has a stable code.
@@ -521,7 +551,8 @@ pub struct Session {
     /// The secret of the account comes from the vault, never from this
     /// agent (ADR-0038): the login session is then given.
     pub vault: bool,
-    /// The grant as signed: what the vault verifies again.
+    /// The grant as signed, or as the core signed it again for the vault:
+    /// what the vault verifies.
     pub signed: SignedGrant,
 }
 
@@ -836,6 +867,7 @@ impl Gateway {
                 web,
                 vnc,
                 vault,
+                vault_grant,
                 ..
             } => {
                 if !same_protocol(protocol, verified.claims.protocol) {
@@ -881,7 +913,8 @@ impl Gateway {
                         web,
                         vnc,
                         vault,
-                        signed: SignedGrant::from_text(grant).map_err(SessionError::Grant)?,
+                        signed: SignedGrant::from_text(vault_grant.as_deref().unwrap_or(grant))
+                            .map_err(SessionError::Grant)?,
                     },
                     account,
                     target_p256_public,
@@ -902,7 +935,8 @@ impl Gateway {
         Ok(())
     }
 
-    /// Opens a session for `grant`: verified here and its jti consumed in
+    /// Opens a session for `grant`, that a native client carried in a
+    /// password field ([`Door::PasswordField`]): verified here and its jti consumed in
     /// `store`, then verified and consumed by the core, whose answer gives the
     /// target, pinned here through the effective policy.
     ///
@@ -916,7 +950,10 @@ impl Gateway {
         store: &S,
     ) -> Result<Session, SessionError> {
         self.ready()?;
-        let verified = self.state.verify_grant(grant, now, store).await?;
+        let verified = self
+            .state
+            .verify_grant(grant, Door::PasswordField, now, store)
+            .await?;
         Ok(self.request(grant, verified).await?.session)
     }
 
@@ -939,7 +976,10 @@ impl Gateway {
         self.ready()?;
         // Verified and consumed even if the protocol is not served: a grant
         // presented once is burned.
-        let verified = self.state.verify_grant(grant, now, store).await?;
+        let verified = self
+            .state
+            .verify_grant(grant, Door::Other, now, store)
+            .await?;
         if !serves(verified.claims.protocol) {
             return Err(SessionError::Unsupported);
         }
@@ -991,7 +1031,10 @@ impl Gateway {
         };
         // Verified and consumed here even if it does not match: a grant
         // that does not fit is burned.
-        let verified = self.state.verify_grant(&grant, now, store).await?;
+        let verified = self
+            .state
+            .verify_grant(&grant, Door::Other, now, store)
+            .await?;
         if verified.claims.subject.to_bytes() != access.subject.to_bytes() {
             return Err(SessionError::Mismatch("sujet du grant"));
         }
@@ -1248,15 +1291,20 @@ async fn dispatch(
                     "{e}"
                 ),
             },
-            CoreMessage::KeySet { version, keys } => {
+            CoreMessage::KeySet {
+                version,
+                keys,
+                hybrid_keys,
+            } => {
                 // No version accepted before (first start, or after a repair of
                 // the state file): this one sets the reference.
                 let initial = state.versions().keyset_floor.is_none();
-                match state.apply_keyset(version, &keys) {
+                match state.apply_keyset(version, &keys, &hybrid_keys) {
                     Ok(Applied::Applied) => tracing::info!(
                         event = "agent.keyset_applied",
                         version,
                         keys = keys.len(),
+                        hybrid_keys = hybrid_keys.len(),
                         initial
                     ),
                     Ok(Applied::Unchanged) => {}

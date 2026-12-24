@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT login_session_id::text AS \"login!\",\n                  resource_id::text AS \"resource!\", account, protocol, max_session_secs,\n                  consumed_at IS NOT NULL AS \"consumed!\", channel,\n                  (channel = 'web' AND presented_at IS NULL) AS \"unpresented!\",\n                  desktop_width, desktop_height, web_token\n           FROM access_grant WHERE jti = $1 AND gateway_group = $2::text::uuid FOR UPDATE",
+  "query": "SELECT login_session_id::text AS \"login!\",\n                  resource_id::text AS \"resource!\", account, protocol, max_session_secs,\n                  consumed_at IS NOT NULL AS \"consumed!\", channel,\n                  (channel = 'web' AND presented_at IS NULL) AS \"unpresented!\",\n                  desktop_width, desktop_height, web_token, rights, max_file_mib\n           FROM access_grant WHERE jti = $1 AND gateway_group = $2::text::uuid FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -103,6 +103,28 @@
             "name": "web_token"
           }
         }
+      },
+      {
+        "ordinal": 11,
+        "name": "rights",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "rights"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "max_file_mib",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "max_file_mib"
+          }
+        }
       }
     ],
     "parameters": {
@@ -122,8 +144,10 @@
       null,
       true,
       true,
+      true,
+      false,
       true
     ]
   },
-  "hash": "39cb6111443b116093d0b73fc5ad3b57c343389d623360b71aa0b9c10db4f52a"
+  "hash": "58da21ab6765f333bf84b6cfb87ee388282243ec25b32089a513f99ec4c6ac54"
 }

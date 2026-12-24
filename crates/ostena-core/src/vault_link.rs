@@ -18,12 +18,14 @@ use std::time::Duration;
 
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::config::{CoreConfig, CoreVaultConfig};
+use ostena_crypto::hybrid::signature as hybrid;
 use ostena_crypto::p256::VerifyingKey;
 use ostena_platform::private_file::Reader;
 use ostena_vault_proto::client::{self, DEFAULT_TIMEOUT, Endpoint, Session, State};
 use ostena_vault_proto::line::Line;
 use ostena_vault_proto::message::{
-    Answer, Claim, GrantKey, GrantKeys, PeerRequest, PublicKey, decode, encode,
+    Answer, Claim, GrantKey, GrantKeys, HybridGrantKey, HybridPublicKey, PeerRequest, PublicKey,
+    decode, encode,
 };
 use ostena_vault_proto::release::Carried;
 use ostena_vault_proto::store::IdentityStore;
@@ -128,6 +130,7 @@ pub async fn grant_keys(pool: &PgPool) -> Result<GrantKeys, CoreError> {
     ))
     .fetch_all(&mut *tx)
     .await?;
+    let hybrid_rows = crate::grant_keys::hybrid_rows(&mut tx).await?;
     tx.commit().await?;
     let keys = rows
         .into_iter()
@@ -140,9 +143,20 @@ pub async fn grant_keys(pool: &PgPool) -> Result<GrantKeys, CoreError> {
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| CoreError::Database("clé de grant invalide".into()))?;
+    let hybrid_keys = hybrid_rows
+        .into_iter()
+        .map(|(key, retire_at)| {
+            Some(HybridGrantKey {
+                public_key: HybridPublicKey(hybrid::VerifyingKey::from_bytes(&key).ok()?),
+                retire_at: retire_at.map(audit::u64_of),
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| CoreError::Database("clé de grant hybride invalide".into()))?;
     Ok(GrantKeys {
         version: audit::u64_of(version),
         keys,
+        hybrid_keys,
     })
 }
 

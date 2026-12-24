@@ -11,8 +11,9 @@ use std::fmt;
 
 /// Most subprotocols a request may offer.
 pub const MAX_PROTOCOLS: usize = 4;
-/// Longest subprotocol token, in bytes.
-pub const MAX_PROTOCOL_LEN: usize = 512;
+/// Longest subprotocol token, in bytes: a session grant in double signature
+/// takes 4681.
+pub const MAX_PROTOCOL_LEN: usize = 4800;
 /// Length of a `Sec-WebSocket-Key`: 16 bytes in padded base64.
 pub const KEY_LEN: usize = 24;
 

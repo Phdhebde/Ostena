@@ -43,6 +43,7 @@ use ostena_common::api::webauthn::{
 };
 use ostena_common::secret::SecretBytes;
 use ostena_tunnel::browser::{Opening as AgentOpening, RESUMABLE_SINCE};
+use ostena_tunnel::control::HYBRID_GRANTS_SINCE;
 use ostena_tunnel::{CoreTunnel, Uuid};
 
 use super::WebError;
@@ -75,6 +76,18 @@ pub trait Agents: Send + Sync + 'static {
     /// Every connected agent of `group` and its tunnel: the grants of the
     /// direct door are pushed to all of them (ADR-0028).
     fn group_tunnels(&self, group: Uuid) -> Vec<(Uuid, Arc<CoreTunnel>)>;
+}
+
+/// The agent chosen for a session of `group`, and whether it verifies the
+/// grants in double signature. Not whether all of its group do: during an
+/// update, an agent that does refuses the others ([`agent_for`] keeps the
+/// one chosen while it is connected).
+fn picked(agents: &dyn Agents, group: Uuid) -> Option<access::Picked> {
+    let agent = agents.pick(group)?;
+    let hybrid = agents
+        .tunnel(agent)
+        .is_some_and(|tunnel| tunnel.peer_messages() >= HYBRID_GRANTS_SINCE);
+    Some(access::Picked { agent, hybrid })
 }
 
 /// What the access decisions of the portal need (ADR-0020, § 4).
@@ -1534,7 +1547,7 @@ impl WebBackend for PgWebBackend {
                     self.auth.pool(),
                     (&web.policies, &web.grants, web.rdp_files.as_deref()),
                     &request_of,
-                    |group| web.agents.pick(group),
+                    |group| picked(&*web.agents, group),
                     unix_now(),
                 )
                 .await

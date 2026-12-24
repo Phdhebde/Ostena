@@ -755,10 +755,20 @@ struct Sinks {
 }
 
 enum Event {
-    Message(CoreMessage),
+    Message(Box<CoreMessage>),
     Closed(TunnelError),
     RenewalDue,
     Stop,
+}
+
+/// Tells the loop of [`serve`] that the agent stops.
+async fn forward_stop(mut stop: watch::Receiver<bool>, tx: mpsc::Sender<Event>) {
+    while stop.changed().await.is_ok() {
+        if *stop.borrow() {
+            let _ = tx.send(Event::Stop).await;
+            break;
+        }
+    }
 }
 
 /// Runs one connection until it closes, the agent stops, or a renewal asks
@@ -782,25 +792,14 @@ async fn serve(
         let tunnel = tunnel.clone();
         tokio::spawn(async move {
             while let Some(message) = tunnel.recv().await {
-                if tx.send(Event::Message(message)).await.is_err() {
+                if tx.send(Event::Message(Box::new(message))).await.is_err() {
                     return;
                 }
             }
             let _ = tx.send(Event::Closed(tunnel.closed().await)).await;
         })
     };
-    let stopper = {
-        let tx = tx.clone();
-        let mut stop = stop.clone();
-        tokio::spawn(async move {
-            while stop.changed().await.is_ok() {
-                if *stop.borrow() {
-                    let _ = tx.send(Event::Stop).await;
-                    break;
-                }
-            }
-        })
-    };
+    let stopper = tokio::spawn(forward_stop(stop.clone(), tx.clone()));
     let ended = loop {
         set(status, |s| {
             s.rtt_micros = Some(u64::try_from(tunnel.rtt().as_micros()).unwrap_or(u64::MAX));
@@ -828,44 +827,46 @@ async fn serve(
                 Ok(next) => pending = Some(next),
                 Err(e) => tracing::warn!(event = "agent.renewal_failed", code = e.code(), "{e}"),
             },
-            Event::Message(CoreMessage::Certificate {
-                certificate,
-                not_before,
-                not_after,
-            }) => {
-                // The new key leaves memory when this pair is dropped.
-                let Some((key, pkcs8)) = pending.take() else {
-                    tracing::warn!(
-                        event = "agent.renewal_failed",
-                        "certificat non demandé, ignoré"
-                    );
-                    continue;
-                };
-                match install(params, &key, &pkcs8, &certificate) {
-                    Ok(()) => {
-                        let due = renewal::due_at(not_before, not_after);
-                        tracing::info!(
-                            event = "agent.certificate_renewed",
-                            not_after,
-                            renewal_due = due
+            Event::Message(message) => match *message {
+                CoreMessage::Certificate {
+                    certificate,
+                    not_before,
+                    not_after,
+                } => {
+                    // The new key leaves memory when this pair is dropped.
+                    let Some((key, pkcs8)) = pending.take() else {
+                        tracing::warn!(
+                            event = "agent.renewal_failed",
+                            "certificat non demandé, ignoré"
                         );
-                        set(status, |s| {
-                            s.certificate_not_after = Some(not_after);
-                            s.renewal_due = Some(due);
-                            s.renewal_overdue = false;
-                        });
-                        renewal_timer.abort();
-                        renewed = true;
-                    }
-                    Err(e) => {
-                        tracing::warn!(event = "agent.renewal_failed", code = e.code(), "{e}");
+                        continue;
+                    };
+                    match install(params, &key, &pkcs8, &certificate) {
+                        Ok(()) => {
+                            let due = renewal::due_at(not_before, not_after);
+                            tracing::info!(
+                                event = "agent.certificate_renewed",
+                                not_after,
+                                renewal_due = due
+                            );
+                            set(status, |s| {
+                                s.certificate_not_after = Some(not_after);
+                                s.renewal_due = Some(due);
+                                s.renewal_overdue = false;
+                            });
+                            renewal_timer.abort();
+                            renewed = true;
+                        }
+                        Err(e) => {
+                            tracing::warn!(event = "agent.renewal_failed", code = e.code(), "{e}");
+                        }
                     }
                 }
-            }
-            Event::Message(other) => {
-                // Pushes for the agent (policy, keys, session answers).
-                let _ = pushes.try_send(other);
-            }
+                other => {
+                    // Pushes for the agent (policy, keys, session answers).
+                    let _ = pushes.try_send(other);
+                }
+            },
         }
     };
     renewal_timer.abort();
