@@ -9,7 +9,7 @@ Quatre états, comme pour M3 : **prouvé** (tout ce que demande le critère a é
 **Exécutions de référence.**
 
 - *Démonstration locale* : `lab/demo-m4.sh` du 2026-12-24, sur le commit `1044b46`, machine de développement partagée (4 processeurs), binaire de développement.
-- *CI* : exécution [51604613472](https://github.com/Phdhebde/Ostena/actions/runs/51604613472) (commit `cde05f0`, avant ces mêmes lots), pour ce qui demande Docker et le bundle hors ligne, et pour les bancs.
+- *CI* : exécution [51641269923](https://github.com/Phdhebde/Ostena/actions/runs/51641269923) (commit `dbcb052`, tout le code du jalon), pour ce qui demande Docker et le bundle hors ligne, et pour les bancs.
 
 **Vérification des références.** `tests/docs/demo-m4-refs.sh` vérifie que chaque test, fichier et job cité existe et que chaque exigence a son état.
 
@@ -44,7 +44,7 @@ Les exigences que M4 change. Les autres gardent l'état du [dossier de M3](demo-
 
 | Étape | Critère | Résultat | Durée |
 |---|---|---|---|
-| 1. Coffre ajouté sans réseau à un groupe de passerelles en service, par son [guide](exploitation/coffre-installation.md) | 1 | **non joué** localement (ni Docker ni bundle) ; réussi en CI, job `vault-add` | 19,1 s |
+| 1. Coffre ajouté sans réseau à un groupe de passerelles en service, par son [guide](exploitation/coffre-installation.md) | 1 | **non joué** localement (ni Docker ni bundle) ; réussi en CI, job `vault-add` | 22,5 s |
 | 2. Coffre appairé au core et à un agent ; mots de passe VNC et web libérés, en direct et par le core | 1 | réussi, 3 scénarios | 189,2 s |
 | 3. Les quatre refus : grant consommé, autre zone, autre compte, passerelle non enrôlée | 1 | réussi, 3 scénarios, par les deux chemins | 1,0 s |
 | 4. Session SSH par un certificat éphémère du coffre | 1 | réussi, vrais `sshd` | 119,7 s |
@@ -99,17 +99,17 @@ Avec un témoin (étape 15, `pg_auto_failover` 2.1 ; les acquittés s'additionne
 | bascule pendant un rapport de l'actif (section 5) | écrit par l'autre nœud après 5,3 s | 12 856 | 0 | 0 |
 | fin du laboratoire | retour au mode manuel, sans copie | 27 106 | 0 | 0 |
 
-En CI (exécution 51604613472) :
+En CI (exécution 51641269923) :
 
 | Mesure | Valeur | Objectif |
 |---|---|---|
-| Ajout du coffre, étapes 1 à 12 du guide jouées par un script ; session SSH ouverte pendant tout ce temps, sans ligne perdue ni silence de plus de 2 s | 19,1 s | < 15 min |
-| Coffre restauré, depuis la perte de sa base | 0,9 s | — |
-| Core restauré, depuis la perte de sa base | 1,7 s | — |
-| SSH natif, ajout au p99 (Linux / Windows) | 0,025 / 0,076 ms | ≤ 3 ms |
-| RDP passthrough, trame de 31 Ko, ajout au p99 (Linux / Windows) | 0,171 / 0,346 ms | ≤ 5 ms |
-| Terminal du portail, ajout au p99, dans la page | 0,740 ms | ≤ 10 ms |
-| Bureau VNC du portail, ajout au p99, jusqu'au dessin | 1,180 ms | ≤ 8 ms |
+| Ajout du coffre, étapes 1 à 12 du guide jouées par un script ; session SSH ouverte pendant tout ce temps, sans ligne perdue ni silence de plus de 2 s | 22,5 s | < 15 min |
+| Coffre restauré, depuis la perte de sa base | 0,7 s | — |
+| Core restauré, depuis la perte de sa base | 1,2 s | — |
+| SSH natif, ajout au p99 (Linux / Windows) | 0,024 / 0,026 ms | ≤ 3 ms |
+| RDP passthrough, trame de 31 Ko, ajout au p99 (Linux / Windows) | 0,190 / 0,217 ms | ≤ 5 ms |
+| Terminal du portail, ajout au p99, dans la page | 0,920 ms | ≤ 10 ms |
+| Bureau VNC du portail, ajout au p99, jusqu'au dessin | 1,495 ms | ≤ 8 ms |
 
 Les bancs jouent contre des cibles de test, sans réseau réel ([méthode](bancs.md)). Les bases restaurées sont petites.
 
