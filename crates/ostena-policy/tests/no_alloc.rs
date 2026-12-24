@@ -3,6 +3,8 @@
 //! the process.
 //! Without the test harness, whose own thread would allocate at times.
 
+#![allow(clippy::unwrap_used, reason = "test setup")]
+
 use std::hint::black_box;
 use std::sync::Arc;
 
