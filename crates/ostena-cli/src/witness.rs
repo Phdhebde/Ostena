@@ -1616,6 +1616,15 @@ fn switch(args: &Superuser, to: &str) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// How long a node must stay silent before it can be forgotten: several
+/// rounds of checks of the witness, retries included.
+const SILENT: Duration = Duration::from_secs(15);
+
+const _: () = assert!(
+    SILENT.as_secs()
+        > 2 * (TIMING.check + (TIMING.check_timeout + TIMING.check) * TIMING.check_retries) as u64
+);
+
 fn forget(config: &Path, node: &str) -> Result<ExitCode, String> {
     let witness = section(config)?.ok_or("cette commande se lance sur la machine témoin")?;
     let instance = Instance::of_witness(&witness);
@@ -1628,14 +1637,23 @@ fn forget(config: &Path, node: &str) -> Result<ExitCode, String> {
     if ![a, b].contains(&node) {
         return Err(format!("{node} n'est pas dans witness.nodes"));
     }
-    let known = instance.state_of_all()?;
-    if known
-        .iter()
-        .any(|n| n.nodename == node && (n.health == 1 || n.is_alone()))
-    {
-        return Err(format!(
-            "{node} répond, ou porte seul la base : il n'est pas perdu"
-        ));
+    // One look is not enough: PostgreSQL just restarted there is still
+    // unhealthy for the witness until its next checks.
+    let start = Instant::now();
+    loop {
+        let known = instance.state_of_all()?;
+        if known
+            .iter()
+            .any(|n| n.nodename == node && (n.health == 1 || n.is_alone()))
+        {
+            return Err(format!(
+                "{node} répond, ou porte seul la base : il n'est pas perdu"
+            ));
+        }
+        if start.elapsed() >= SILENT {
+            break;
+        }
+        std::thread::sleep(LOOK);
     }
     confirm(
         &format!(
