@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -567,27 +568,33 @@ pub fn credentials_directory() -> Option<PathBuf> {
     std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from)
 }
 
+/// A tunnel and its rank of arrival.
+type Ranked = (u64, Arc<CoreTunnel>);
+
 /// Open tunnels, by certificate fingerprint.
 #[derive(Debug, Default)]
-struct Tunnels(Mutex<HashMap<[u8; 32], Vec<Arc<CoreTunnel>>>>);
+struct Tunnels {
+    map: Mutex<HashMap<[u8; 32], Vec<Ranked>>>,
+    next: AtomicU64,
+}
 
 impl Tunnels {
     fn add(&self, fingerprint: [u8; 32], tunnel: Arc<CoreTunnel>) {
-        if let Ok(mut map) = self.0.lock() {
+        if let Ok(mut map) = self.map.lock() {
             let list = map.entry(fingerprint).or_default();
-            list.retain(|t| !t.is_closed());
-            list.push(tunnel);
+            list.retain(|(_, t)| !t.is_closed());
+            list.push((self.next.fetch_add(1, Ordering::Relaxed), tunnel));
         }
     }
 
     /// Closes the tunnels of `fingerprints` with `error`.
     fn close(&self, fingerprints: &[[u8; 32]], error: &TunnelError) -> usize {
-        let Ok(mut map) = self.0.lock() else {
+        let Ok(mut map) = self.map.lock() else {
             return 0;
         };
         let mut closed = 0;
         for fp in fingerprints {
-            for tunnel in map.remove(fp).unwrap_or_default() {
+            for (_, tunnel) in map.remove(fp).unwrap_or_default() {
                 if !tunnel.is_closed() {
                     tunnel.close(error.clone());
                     closed += 1;
@@ -600,42 +607,47 @@ impl Tunnels {
     /// Closes the tunnels whose certificate `keep` refuses.
     fn sweep(&self, keep: impl Fn(&[u8; 32]) -> bool) -> usize {
         let doomed: Vec<[u8; 32]> = self
-            .0
+            .map
             .lock()
             .map(|map| map.keys().filter(|fp| !keep(fp)).copied().collect())
             .unwrap_or_default();
         self.close(&doomed, &TunnelError::Revoked)
     }
 
-    /// The open tunnels, with their certificate fingerprint.
+    /// The open tunnels, with their certificate fingerprint, the oldest
+    /// first. An agent that died without a word leaves its tunnel here until
+    /// the idle timeout: of two tunnels of one agent, the last is the good
+    /// one.
     fn live(&self) -> Vec<([u8; 32], Arc<CoreTunnel>)> {
-        self.0.lock().map_or_else(
+        let mut live: Vec<_> = self.map.lock().map_or_else(
             |_| Vec::new(),
             |map| {
                 map.iter()
-                    .flat_map(|(fp, list)| {
-                        list.iter()
-                            .filter(|t| !t.is_closed())
-                            .map(|t| (*fp, t.clone()))
-                    })
+                    .flat_map(|(fp, list)| list.iter().map(|(rank, t)| (*rank, *fp, t.clone())))
+                    .filter(|(_, _, t)| !t.is_closed())
                     .collect()
             },
-        )
+        );
+        live.sort_unstable_by_key(|(rank, _, _)| *rank);
+        live.into_iter().map(|(_, fp, t)| (fp, t)).collect()
     }
 
     fn open(&self) -> usize {
-        self.0.lock().map_or(0, |map| {
-            map.values().flatten().filter(|t| !t.is_closed()).count()
+        self.map.lock().map_or(0, |map| {
+            map.values()
+                .flatten()
+                .filter(|(_, t)| !t.is_closed())
+                .count()
         })
     }
 
     fn close_all(&self, error: &TunnelError) {
         let all = self
-            .0
+            .map
             .lock()
             .map(|mut map| std::mem::take(&mut *map))
             .unwrap_or_default();
-        for tunnel in all.into_values().flatten() {
+        for (_, tunnel) in all.into_values().flatten() {
             tunnel.close(error.clone());
         }
     }
@@ -649,13 +661,15 @@ struct Directory {
 
 impl Agents for Directory {
     fn pick(&self, group: Uuid) -> Option<Uuid> {
-        self.tunnels
-            .live()
+        // The load of an agent is that of its last tunnel.
+        let loads: HashMap<Uuid, usize> = self
+            .group_tunnels(group)
             .into_iter()
-            .filter_map(|(fp, tunnel)| {
-                let entry = self.cache.active(&fp)?;
-                (entry.group == group).then(|| (tunnel.open_channels(), entry.agent))
-            })
+            .map(|(agent, tunnel)| (agent, tunnel.open_channels()))
+            .collect();
+        loads
+            .into_iter()
+            .map(|(agent, load)| (load, agent))
             .min()
             .map(|(_, agent)| agent)
     }
@@ -664,6 +678,7 @@ impl Agents for Directory {
         self.tunnels
             .live()
             .into_iter()
+            .rev()
             .find_map(|(fp, tunnel)| (self.cache.active(&fp)?.agent == agent).then_some(tunnel))
     }
 
