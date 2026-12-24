@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM right_activity a USING access_rule r\n         WHERE r.id = a.rule_id AND (r.revoked_at IS NOT NULL OR r.valid_until <= $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "72844a6ec0d3568b83a90aeb9220cfbdc9623a7dd058e980266e4f0d6dcc005b"
+}

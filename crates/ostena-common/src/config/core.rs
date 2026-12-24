@@ -114,6 +114,9 @@ pub struct CoreConfig {
     /// Inbound SCIM 2.0 (ADR-0040, section 9): absent, nothing listens.
     #[serde(default)]
     pub scim: Option<super::scim::CoreScimConfig>,
+    /// The review of the rights (ADR-0040, section 10).
+    #[serde(default)]
+    pub rights_review: super::rights_review::CoreRightsReviewConfig,
 }
 
 /// Default life of an access request not decided, seconds (1 h).
@@ -136,6 +139,13 @@ pub struct CoreApprovalConfig {
     /// none can be required.
     #[serde(default)]
     pub ticket_formats: Vec<String>,
+    /// The emergency accesses (ADR-0039, section 11): absent, none.
+    #[serde(default)]
+    pub emergency: Option<super::emergency::CoreEmergencyConfig>,
+    /// The ticket system asked about the tickets (ADR-0039, section 12):
+    /// absent, nothing is sent.
+    #[serde(default)]
+    pub ticket_webhook: Option<super::emergency::TicketWebhookConfig>,
 }
 
 impl Default for CoreApprovalConfig {
@@ -143,6 +153,8 @@ impl Default for CoreApprovalConfig {
         Self {
             request_ttl_secs: DEFAULT_REQUEST_TTL_SECS,
             ticket_formats: Vec::new(),
+            emergency: None,
+            ticket_webhook: None,
         }
     }
 }
@@ -921,6 +933,14 @@ impl CoreConfig {
         {
             keys.push(("core.identity.saml_signing_key", key));
         }
+        if let Some(webhook) = &self.approval.ticket_webhook {
+            if let Some(key) = &webhook.hmac_key {
+                keys.push(("core.approval.ticket_webhook.hmac_key", key));
+            }
+            if let Some(key) = &webhook.private_key {
+                keys.push(("core.approval.ticket_webhook.private_key", key));
+            }
+        }
         keys
     }
 }
@@ -950,7 +970,9 @@ fn bounds(out: &mut Vec<Violation>, field: &str, value: u64, min: u64, max: u64)
 }
 
 /// Bounds of `[core.approval]` (`CFG-V012`, ADR-0031, ADR-0039).
-fn approval_bounds(approval: &CoreApprovalConfig, out: &mut Vec<Violation>) {
+fn approval_bounds(core: &CoreConfig, out: &mut Vec<Violation>) {
+    super::emergency::consistency(core, out);
+    let approval = &core.approval;
     bounds(
         out,
         "core.approval.request_ttl_secs",
@@ -1384,7 +1406,7 @@ pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
     }
     audit_bounds(&core.audit, out);
     retention_bounds(core.retention.as_ref(), out);
-    approval_bounds(&core.approval, out);
+    approval_bounds(core, out);
     if let Some(login) = &core.login {
         login_rules(core, login, out);
     }
@@ -1395,6 +1417,7 @@ pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
         super::identity::rules(identity, core.web.is_some(), out);
     }
     super::scim::consistency(core, out);
+    super::rights_review::consistency(core, out);
     let db = &core.database;
     path_rule(out, "core.database.socket_dir", &db.socket_dir);
     for (field, value) in [

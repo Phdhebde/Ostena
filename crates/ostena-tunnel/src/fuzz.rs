@@ -18,6 +18,8 @@ use crate::mux::state::{Side, State};
 pub fn decode(data: &[u8]) {
     let _ = control::decode::<CoreMessage>(data);
     let _ = control::decode::<AgentMessage>(data);
+    let _ = control::decode_opening::<CoreMessage>(data);
+    let _ = control::decode_opening::<AgentMessage>(data);
     let _ = enroll::decode_server(data);
     let _ = enroll::decode_client(data);
     let _ = crate::browser::decode_open(data);

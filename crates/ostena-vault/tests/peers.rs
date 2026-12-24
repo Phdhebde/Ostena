@@ -645,7 +645,7 @@ fn slow_oversized_and_senseless_clients_are_dropped() {
         let framed =
             |body: &[u8]| [&u32::try_from(body.len()).unwrap().to_be_bytes(), body].concat();
         for bytes in [
-            [&(16 * 1024 + 1u32).to_be_bytes()[..], &[b' '; 4096]].concat(),
+            [&(32 * 1024 + 1u32).to_be_bytes()[..], &[b' '; 4096]].concat(),
             u32::MAX.to_be_bytes().to_vec(),
             framed(b"\x00\xff"),
             framed(release),

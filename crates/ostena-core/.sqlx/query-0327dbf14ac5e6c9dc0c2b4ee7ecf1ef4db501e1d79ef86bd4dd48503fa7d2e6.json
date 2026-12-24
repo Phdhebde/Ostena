@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE review_campaign SET state = 'cancelled', closed_at = $2 WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0327dbf14ac5e6c9dc0c2b4ee7ecf1ef4db501e1d79ef86bd4dd48503fa7d2e6"
+}

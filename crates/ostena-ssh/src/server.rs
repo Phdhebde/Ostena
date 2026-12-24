@@ -85,7 +85,7 @@ use tokio::task::JoinHandle;
 use crate::cert::{self, UserIdentity, format_uuid};
 use crate::config;
 use crate::driver::{
-    SshDriver, TargetChannel, TargetChannels, TargetParams, TargetSession, sec1_point,
+    Credentials, SshDriver, TargetChannel, TargetChannels, TargetParams, TargetSession, sec1_point,
 };
 use crate::error::SshError;
 use crate::login::parse_login;
@@ -281,6 +281,9 @@ pub struct Authorized {
     pub target_host_key: VerifyingKey,
     /// Account on the target.
     pub account: String,
+    /// Gives the certificate of the session, for an account that the vault
+    /// serves; none: the key of the agent serves.
+    pub credentials: Option<Arc<dyn Credentials>>,
     /// Maximum length of the session.
     pub max_session: Duration,
     /// Its transcript, towards the core: no access without one.
@@ -1139,6 +1142,7 @@ impl<A: Authorizer> Handler<A> {
         self.inbound = Some(inbound.clone());
         let params = TargetParams {
             channels: Some(inbound),
+            credentials: authorized.credentials.clone(),
             host_key: authorized.target_host_key,
             account: authorized.account.clone(),
             label: format!(
@@ -1236,14 +1240,18 @@ impl<A: Authorizer> Handler<A> {
             Ok(target) => target.open_session().await,
             Err(e) => Err(e),
         };
-        let Ok(target_channel) = opened else {
-            reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
-            session.disconnect(
-                Disconnect::ByApplication,
-                "cible injoignable ou refusée",
-                "fr",
-            )?;
-            return Ok(());
+        let target_channel = match opened {
+            Ok(channel) => channel,
+            Err(e) => {
+                reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+                let why = match &e {
+                    // The code of the vault, for the support.
+                    SshError::NoCredential(_) => e.to_string(),
+                    _ => "cible injoignable ou refusée".to_owned(),
+                };
+                session.disconnect(Disconnect::ByApplication, &why, "fr")?;
+                return Ok(());
+            }
         };
         let id = channel.id();
         reply.accept().await;

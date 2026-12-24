@@ -66,7 +66,11 @@ pub async fn run(
     db::enforce(&pool, &config.database, mode).await?;
     let held = db::hold(&pool).await?;
     let listener = Listener::bind(&config.control_socket)?;
-    let vault = Arc::new(Vault::new(pool.clone(), Options::default()));
+    let options = Options {
+        limits: config.limits,
+        ..Options::default()
+    };
+    let vault = Arc::new(Vault::new(pool.clone(), options));
     let network = match config.listen {
         None => None,
         Some(address) => {
@@ -235,6 +239,7 @@ async fn handle(
             );
             value(&checked)
         }
+        Request::SshAuthority {} => value(&vault.ssh_authority().await?),
         Request::Peer { action } => peer(vault, uid, action).await,
         Request::JournalStatus {} => value(&vault.journal_status().await?),
         Request::JournalExport { from_head } => {
@@ -278,6 +283,11 @@ async fn peer(vault: &Vault, uid: u32, action: PeerAction) -> Result<Answer, Vau
             })?;
             vault.peer_confirm(by, id, fingerprint).await?;
             tracing::info!(event = "vault.peer_confirmed", uid, peer = %id);
+            Ok(Answer::new(json!({})))
+        }
+        PeerAction::Addresses { id, addresses } => {
+            vault.peer_addresses(by, id, &addresses).await?;
+            tracing::info!(event = "vault.peer_addresses_set", uid, peer = %id);
             Ok(Answer::new(json!({})))
         }
         PeerAction::Revoke { id } => {

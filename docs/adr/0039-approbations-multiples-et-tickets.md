@@ -2,7 +2,7 @@
 
 - **Statut** : Proposé
   - PR 3 du [plan M4](../plan-m4.md) (lot L11) : une ou deux approbations, numéro de ticket, fonctions des bureaux et des applications web dans une demande, migration 34, codes `APR-E013` à `APR-E016`.
-  - À venir, PR 15 : accès d'urgence auto-approuvé et vérification du ticket par un webhook (section 10). Rien n'en existe aujourd'hui.
+  - PR 15 du même plan : accès d'urgence (section 11) et vérification du ticket par un webhook sortant (section 12), migration 41, codes `APR-E017`, `APR-E018` et `EMG-E001` à `EMG-E015`, `CFG-P040`.
 - **Date** : 2026-12-23
 - **Complète** : ADR-0031 (§ 8, approbation simple), ADR-0022 (PDP et rôles), ADR-0012 (chaîne d'audit), ADR-0033 (conservation et effacement)
 
@@ -140,10 +140,80 @@ En RDP, `drive-redirection` sans transfert, ou l'inverse, est refusé : l'ADR-00
 - **Effacement d'un compte** (§ 7) : ticket retiré des demandes gardées de la personne ; motifs de ses approbations remplacés. Sa fiche vide reste tant qu'une approbation gardée la désigne. Une session gelée retient le compte de **chaque** approbateur.
 - **Export d'une personne** : ses demandes avec leur ticket, le nombre, la date et le motif des approbations, sans l'identité des autres ; et ses propres décisions sur les demandes d'autrui (`request_decisions`).
 
-### 10. Ce que cette décision laisse à la PR 15
+### 10. Ce que la PR 3 laissait à la PR 15
 
-- L'**accès d'urgence** : accès auto-approuvé avec motif, alerte immédiate au SIEM et revue obligatoire ensuite. D'ici là, une exigence de deux approbations sans deux personnes joignables bloque l'accès : l'exploitant garde un accès de secours hors du bastion.
-- La **vérification du ticket par un webhook** sortant, sous contrôle de périmètre.
+- L'**accès d'urgence** : section 11.
+- La **vérification du ticket par un webhook** : section 12.
+
+### 11. Accès d'urgence
+
+Quand personne ne peut approuver, une personne ouvre elle-même un accès, tout de suite. L'approbateur est remplacé par une alerte, un enregistrement et une revue par quelqu'un d'autre.
+
+**Qui, sur quoi.** Une règle d'autorisation peut porter `emergency_secs` (300 à 14 400 s ; `ostena core rule create --emergency-mins`). Absent par défaut ; fixé à la création. Il faut aussi `[core.approval.emergency]` dans la configuration, absente par défaut.
+
+- L'urgence lève **la fenêtre horaire de cette règle, et rien d'autre**. Personne, groupe, compte, protocole, fonctions, durée de session et taille de fichier restent ceux de la règle. Une interdiction l'emporte toujours (`EMG-E003`). Une règle suspendue par une revue (ADR-0040) n'offre plus d'urgence.
+- Un accès réservé à l'urgence s'écrit donc comme une règle sous une fenêtre très étroite (une maintenance annuelle, par exemple). Pas de nouvel effet de règle : le PDP ne change pas.
+- La personne ne choisit ni la durée ni les fonctions : la durée est celle de la règle, bornée par `max_secs` (1 h par défaut) et par la fin de la règle.
+
+**Ouverture.** `POST /api/v1/emergency-accesses` : compte, protocole, motif (10 à 500 caractères), ticket facultatif.
+
+- **Authentification** : deux facteurs de moins de **2 minutes** pour un compte local, soit une saisie pour chaque ouverture en pratique. Une session ouverte par une source d'identité garde la limite commune de 5 minutes : repasser chez un fournisseur en panne ou lent serait un obstacle de plus au pire moment, et le second facteur du bastion est exigé dans les deux cas.
+- Dans une seule transaction : la ligne `emergency_access`, une règle dérivée sur la personne et le compte (comme pour une approbation), et l'événement `emergency.opened`. **Pas d'enregistrement d'audit, pas d'accès** (`CORE-E010`).
+- La règle dérivée ne vaut que tant que la règle d'origine couvre encore la personne et le compte : révocation, sortie d'un groupe ou suspension coupent la session par la nouvelle décision du PDP (30 s au plus).
+- **Limites**, sur 24 heures glissantes : 2 par personne, 10 pour tous par défaut (`EMG-E006`, `EMG-E007`), comptées sous verrou. Au portail, 5 demandes puis une toutes les 30 s.
+- La base refuse elle-même une ouverture plus large ou plus longue que sa règle, une revue par la personne, une revue avant la fin, une seconde revue, la suppression avant la revue.
+
+**Alerte.** `emergency.opened` et `emergency.review_overdue` sont de gravité **critique** (OCSF 5, CEF 10) et partent **sans attendre leur tour** : ils réveillent l'export, passent devant les enregistrements en retard, puis repartent à leur place. Le collecteur reçoit donc deux fois le même `metadata.uid` quand l'export a du retard ; la preuve de complétude ne change pas (ADR-0012). Un collecteur injoignable ne bloque pas l'ouverture : l'alerte part à la reprise. En production, l'urgence est refusée sans collecteur syslog TLS, et sans `[core.ssh]`, qui porte les enregistrements (`CFG-P040`).
+
+**Trace.** `access.session_opened` et les grants portent `emergency_access`. L'historique et la vue d'audit marquent la session « Urgence ». L'enregistrement est celui de toute session : s'il ne peut pas s'écrire, elle est coupée.
+
+**Revue obligatoire.** Une fois l'accès terminé (à son terme, ou avant par la personne ou un titulaire de `policy`), **une autre personne** du rôle `policy` dit s'il était justifié et ce qu'elle a vérifié, en 10 caractères au moins. Elle a `review_hours` (72 h par défaut) après la fin prévue.
+
+- Rappel à mi-parcours : `emergency.review_reminder`.
+- **Sans revue à l'échéance, l'accès n'est jamais clos en silence.** `emergency.review_overdue`, critique, est répété chaque jour jusqu'à la revue. En attendant : la personne ne peut plus ouvrir d'accès d'urgence (`EMG-E008`), ses sessions et enregistrements d'urgence ne sont pas purgés, son compte ne s'efface pas, et le retour au schéma 40 est refusé.
+- Pourquoi pas une clôture automatique « non justifié » : elle mettrait un verdict que personne n'a rendu dans un registre qui sert de preuve. Pourquoi pas la suspension des droits ordinaires : la personne serait punie de l'inaction d'autrui, et un incident long couperait l'astreinte.
+- « Pas justifié » est un résultat en échec (gravité élevée), sans sanction automatique : révoquer ou désactiver reste une décision humaine.
+- Retirer `[core.approval.emergency]` empêche toute ouverture ; les revues dues restent dues et possibles.
+- L'ouverture n'est **pas** refusée faute de relecteur actif : l'urgence peut venir de là. La revue due et ses alertes le disent.
+
+**Revue des droits** (ADR-0040) : une règle dérivée n'entre pas dans une campagne ; une règle qui prévoit l'urgence y entre, mais n'est jamais signalée comme dormante, car elle ne sert presque jamais par nature.
+
+**Données personnelles.** Purge avec les demandes, `sessions_days` après la fin et jamais avant la revue (`purged_emergencies`). Effacement : motif et ticket remplacés ; notes de revue remplacées à l'effacement du relecteur. Export d'une personne : ses accès d'urgence avec leur revue, sans l'identité du relecteur, et les revues qu'elle a faites. Au portail, la personne voit qui a revu son accès, et la note.
+
+| Événement | Classe | Champs |
+|---|---|---|
+| `access_rule.created` | accordant | `emergency_secs` en plus, si la règle le prévoit |
+| `emergency.opened` | accordant, **alerte** | `emergency_access`, `user_id`, `account_id`, `account`, `resource`, `protocol`, `functions`, `rule_id`, `valid_until`, `review_due_at`, `ticket_check`, longueur et empreinte du motif et du ticket |
+| `emergency.refused` | au mieux | `user_id`, `resource`, `account`, `protocol`, `code` |
+| `emergency.ended` | protecteur | `emergency_access`, `user_id` |
+| `emergency.reviewed` | accordant | `emergency_access`, `user_id`, `verdict`, `review_due_at`, empreinte de la note |
+| `emergency.review_reminder` | au mieux | `emergency_access`, `user_id`, `review_due_at`, `notices` |
+| `emergency.review_overdue` | accordant (le rappel n'est compté que s'il est écrit), **alerte** | les mêmes |
+
+### 12. Vérification du ticket par un webhook
+
+`[core.approval.ticket_webhook]`, absente par défaut : rien ne sort alors du bastion et seule la forme du numéro est vérifiée.
+
+**Question.** Un `POST` HTTPS par vérification, JSON : `version` (1), `id` (aléatoire), `time`, `purpose` (`request`, `approval`, `emergency`), `ticket`, `resource`, `account`, `protocol`. Le nom du demandeur n'y est qu'avec `send_requester = true` (minimisation). Jamais le motif.
+
+**Réponse.** `200`, `{"id":"<le même>","valid":true}` ou `false`, rien d'autre, 4 Kio au plus. Tout champ de plus, un autre identifiant, une redirection, un autre statut ou un délai dépassé valent « indisponible », jamais « valide ».
+
+**Sortie.**
+
+- Périmètre de l'ADR-0005 : `networks` obligatoire, hôte résolu une fois, adresses vérifiées puis épinglées ; adresses de la machine et de métadonnées toujours refusées, dans tous les modes. Ni redirection, ni proxy, ni cookie.
+- TLS : profil figé des collecteurs syslog (TLS 1.3, `SecP256r1MLKEM768`, ECDSA P-256), confiance dans le seul lot `ca`. **Aucun nouvel écart cryptographique.** Un outil de tickets qui n'offre pas ce profil passe par un relais TLS de l'exploitant. Admettre le profil des annuaires (TLS 1.3 classique, RSA) serait un écart à décider par le mainteneur.
+- Le core s'authentifie par HMAC-SHA-256 du corps (`ostena-signature: v1=…`, domaine `ostena/ticket-webhook/v1\0`), par certificat client, ou les deux ; l'un des deux est exigé. Clés lues comme les autres clés du core. `time` et `id` permettent au destinataire de refuser un rejeu.
+- Délai total de 5 s par défaut (0,5 à 10 s), quatre questions à la fois.
+
+**Effet.**
+
+| Réponse | Demande | Accord | Urgence |
+|---|---|---|---|
+| valide | acceptée | acceptée | ouverte, `valid` |
+| refusée | `APR-E017` | `APR-E017` | ouverte, `refused` |
+| indisponible | `APR-E018` | `APR-E018` | ouverte, `unavailable` |
+
+La question est reposée à chaque accord : un ticket clos entre-temps n'ouvre plus rien. L'échec est **fermé** pour les demandes. L'urgence, elle, n'attend pas plus de 2 s et ne dépend jamais de l'outil : c'est peut-être lui qui est en panne. Le relecteur voit la réponse. Un refus de l'outil à une demande écrit `access_request.ticket_refused` (au mieux).
 
 ### Codes
 
@@ -153,6 +223,22 @@ En RDP, `drive-redirection` sans transfert, ou l'inverse, est refusé : l'ADR-00
 | `APR-E014` | numéro de ticket qui ne suit aucun format admis (400) |
 | `APR-E015` | cette personne a déjà accepté la demande (409) |
 | `APR-E016` | ticket exigé, mais aucun format configuré (503) |
+| `APR-E017` | le système de tickets ne connaît pas ce ticket pour cet accès (409) |
+| `APR-E018` | système de tickets injoignable, ou réponse hors du contrat (503) |
+| `EMG-E001` | accès d'urgence inconnu, ou que l'appelant ne peut pas voir (404) |
+| `EMG-E002` | compte ou ressource inconnu (404) |
+| `EMG-E003` | une interdiction s'applique (403) |
+| `EMG-E004` | accès déjà autorisé (409) |
+| `EMG-E005` | aucune règle ne prévoit d'urgence, ou pas de configuration (403) |
+| `EMG-E006`, `EMG-E007` | limite de la personne, limite de tous sur 24 heures (429) |
+| `EMG-E008` | une revue précédente de la personne est en retard (409) |
+| `EMG-E009` | numéro de ticket qui ne suit aucun format admis (400) |
+| `EMG-E010` | personne ne revoit son propre accès (403) |
+| `EMG-E011` | rôle `policy` absent, ou compte inactif (403) |
+| `EMG-E012` | déjà revu (409) |
+| `EMG-E013` | encore ouvert : y mettre fin d'abord (409) |
+| `EMG-E014` | déjà terminé (409) |
+| `EMG-E015` | décision d'accès indisponible (503) |
 
 ## Alternatives écartées
 
@@ -163,6 +249,10 @@ En RDP, `drive-redirection` sans transfert, ou l'inverse, est refusé : l'ADR-00
 - **Ticket en clair dans la chaîne.** Utile au SIEM, mais ineffaçable (section 7).
 - **Annuler la demande quand un approbateur perd son rôle.** Le demandeur en paierait le prix sans rien y pouvoir ; une approbation de plus suffit.
 
+- **Compte de secours partagé** pour l'urgence. Personne n'y répond de ses actes, et son secret vieillit dans une enveloppe.
+- **Urgence sans règle préalable.** Ce serait donner au demandeur le choix de ce qu'il ouvre.
+- **Clé d'API ou jeton au porteur** vers l'outil de tickets. Rejouable par quiconque le lit ; HMAC et mTLS ne transportent pas le secret.
+
 ## Conséquences
 
 - Aucun changement du PDP, du grant, des agents ni du chemin d'une session : aucune latence ajoutée.
@@ -172,4 +262,6 @@ En RDP, `drive-redirection` sans transfert, ou l'inverse, est refusé : l'ADR-00
   - toute demande en attente qu'une seule approbation suffirait alors à accorder est **annulée** : celles qui en demandent deux, ont un ticket, une fonction nouvelle ou déjà un accord, et toutes celles en attente si une exigence existe ;
   - les fonctions nouvelles disparaissent des demandes anciennes ; les règles nées d'approbations restent telles qu'écrites ;
   - les exigences, les tickets et les premières approbations sont **perdus** (`ostena core approval list` avant de revenir). Après le retour, une nouvelle demande ne requiert qu'une approbation : le schéma 33 ne sait pas en exiger deux.
-- **Limites acceptées** : pas d'écran ni d'API pour administrer les exigences ; pas d'exigence par utilisateur ni par protocole ; existence du ticket non vérifiée ; pas de rappel aux approbateurs hors du portail.
+- L'urgence demande que le core, sa base et le portail marchent : elle ne remplace pas une procédure de secours hors du bastion pour leur propre panne.
+- **Migration 41 réversible**, sauf tant qu'un accès d'urgence attend sa revue : le retour est refusé. Il supprime sinon les accès d'urgence et leurs revues (`ostena core emergency list` avant) ; les règles ordinaires perdent `emergency_secs`.
+- **Limites acceptées** : pas d'écran ni d'API pour administrer les exigences ; pas d'exigence par utilisateur ni par protocole ; pas de rappel aux approbateurs ni aux relecteurs hors du portail et du SIEM ; `emergency_secs` se pose en ligne de commande seulement, et changer une règle demande d'en créer une autre ; un nom d'hôte sans point est refusé pour le webhook (ADR-0005).

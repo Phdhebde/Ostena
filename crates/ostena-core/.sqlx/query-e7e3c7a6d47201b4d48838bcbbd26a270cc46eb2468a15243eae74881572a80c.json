@@ -1,0 +1,133 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.id::text AS \"user_id!\", u.name AS \"user!\", u.display_name AS \"display_name!\",\n                  w.s AS \"source!\", ug.name AS \"user_group?\",\n                  COALESCE(a.name || '@' || t.name, ag.name) AS \"target!\",\n                  ag.id IS NOT NULL AS \"target_group!\",\n                  COALESCE(r.protocols, ARRAY[d.protocol]) AS \"protocols!\",\n                  COALESCE(r.functions, d.functions) AS \"functions!\",\n                  p.name AS \"schedule?\",\n                  COALESCE(r.valid_until, d.valid_until) AS \"valid_until!\",\n                  v.last_used_day AS \"last_used_day?\",\n                  f.user_id IS NOT NULL AS \"dormant!\"\n           FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS w (u, s, n)\n           JOIN app_user u ON u.id = w.u::uuid\n           LEFT JOIN access_right d ON d.id = w.s::uuid\n           LEFT JOIN access_rule r ON r.id = w.s::uuid\n           LEFT JOIN user_group ug ON ug.id = r.user_group_id\n           LEFT JOIN account_group ag ON ag.id = r.account_group_id\n           LEFT JOIN target_account a ON a.id = COALESCE(r.account_id, d.account_id)\n           LEFT JOIN resource t ON t.id = a.resource_id\n           LEFT JOIN access_schedule p ON p.id = r.schedule_id\n           LEFT JOIN right_activity v ON v.user_id = u.id AND v.source = w.s::uuid\n           LEFT JOIN dormant_right f ON f.user_id = u.id AND f.source = w.s::uuid\n           WHERE d.id IS NOT NULL OR r.id IS NOT NULL\n           ORDER BY w.n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "display_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "source!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "user_group?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_group",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "target!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "target_group!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "protocols!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "functions!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "schedule?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_schedule",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "valid_until!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "last_used_day?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "right_activity",
+            "name": "last_used_day"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "dormant!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      null,
+      false,
+      null,
+      null,
+      null,
+      null,
+      false,
+      null,
+      true,
+      null
+    ]
+  },
+  "hash": "e7e3c7a6d47201b4d48838bcbbd26a270cc46eb2468a15243eae74881572a80c"
+}

@@ -20,7 +20,11 @@ use ostena_common::config::{CoreConfig, CoreVaultConfig};
 use ostena_crypto::p256::VerifyingKey;
 use ostena_platform::private_file::Reader;
 use ostena_vault_proto::client::{self, DEFAULT_TIMEOUT, Endpoint, Session, State};
-use ostena_vault_proto::message::{Claim, GrantKey, GrantKeys, PublicKey};
+use ostena_vault_proto::line::Line;
+use ostena_vault_proto::message::{
+    Answer, Claim, GrantKey, GrantKeys, PeerRequest, PublicKey, decode, encode,
+};
+use ostena_vault_proto::release::Carried;
 use ostena_vault_proto::store::IdentityStore;
 use ostena_vault_proto::token::PairingToken;
 use ostena_vault_proto::upkeep::{self, Client, Duties, Report};
@@ -224,6 +228,70 @@ pub async fn status(
     let stored = store(config).load()?;
     let mut session = Session::open(&endpoint(config)?, &stored.identity).await?;
     Ok((session.status().await?, ours))
+}
+
+/// Carries to the vault the requests of the agents that cannot reach it
+/// (ADR-0038, section 6). The core reads what it knows already: the grant,
+/// the account, the destinations. A secret goes through encrypted to the
+/// agent, and the vault believes the core on nothing.
+pub struct Relay(Line);
+
+impl Relay {
+    /// The relay of `core`, if it has a vault.
+    pub fn new(core: &CoreConfig) -> Option<Self> {
+        let config = core.vault.as_ref()?;
+        // Refused by CFG-V028 before.
+        Some(Self(Line::new(endpoint(config).ok()?, store(config))))
+    }
+
+    /// The answer to `request`, a refusal included, and its code if it is
+    /// one. Never logged whole.
+    pub async fn carry(&self, request: &str) -> (String, Option<String>) {
+        let answer = match decode::<Carried>(request.as_bytes()) {
+            Err(e) => Err(("VLT-E021".to_owned(), e)),
+            Ok(carried) => self
+                .0
+                .ask(|_| {
+                    let carried = carried.clone();
+                    Ok((PeerRequest::Relay { carried }, ()))
+                })
+                .await
+                .map(|(answer, ..)| answer)
+                // The agent must not take the trouble of the core for its own.
+                .map_err(|e| match e {
+                    LinkError::Sealed => (e.code().to_owned(), "coffre scellé".to_owned()),
+                    e => (
+                        "VLT-E012".to_owned(),
+                        format!("coffre injoignable par le core ({})", e.code()),
+                    ),
+                }),
+        };
+        let answer = answer.unwrap_or_else(|(code, message)| Answer::Refused { code, message });
+        written(&answer)
+    }
+
+    /// The answer of a core that carries nothing: no `[core.vault]`, or too
+    /// many requests.
+    pub fn refusal(reason: &str) -> String {
+        written(&Answer::Refused {
+            code: "VLT-E012".into(),
+            message: reason.into(),
+        })
+        .0
+    }
+}
+
+fn written(answer: &Answer) -> (String, Option<String>) {
+    let code = match answer {
+        Answer::Refused { code, .. } => Some(code.clone()),
+        _ => None,
+    };
+    let text = encode(answer)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok());
+    // Read from the vault or written above: it can be written again. An
+    // empty text would only be refused by the tunnel.
+    (text.unwrap_or_default(), code)
 }
 
 struct Link {

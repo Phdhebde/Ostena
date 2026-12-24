@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT FROM secret_account WHERE kind = $1) AS \"needed!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "needed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d43a34cf1d7e280425de61df39b9a80cd22433cf343788a3b3314a73b36f5045"
+}

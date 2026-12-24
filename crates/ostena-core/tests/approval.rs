@@ -9,6 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "test")]
 
 mod common;
+mod ticket_stub;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,6 +31,7 @@ use ostena_policy::schedule::parse_slot;
 use ostena_policy::{AccountId, Decision, Protocol, Request, UserId};
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
+use ticket_stub::{Behaviour, Stub};
 
 fn now() -> u64 {
     std::time::SystemTime::now()
@@ -111,6 +113,7 @@ async fn fixture(test: &str, ttl_secs: u64) -> Option<Fixture> {
         functions: Functions::NONE,
         max_session_secs: 3_600,
         max_file_mib: None,
+        emergency_secs: None,
     };
     for r in [
         rule("backup", allow, Some("later")),
@@ -505,6 +508,7 @@ fn an_approval_keeps_the_limit_on_files_of_the_closed_rule() {
                     functions: Functions::parse(&["transfer"]).unwrap(),
                     max_session_secs: 3_600,
                     max_file_mib: limit,
+                    emergency_secs: None,
                 },
                 valid_until: Some(t + 86_400),
                 schedule: Some("later"),
@@ -996,5 +1000,83 @@ fn a_request_for_a_desktop_or_an_application_names_its_functions() {
                 other @ Decision::Deny(_) => panic!("{other:?}"),
             }
         }
+    });
+}
+
+/// The ticket system is asked at the request, then at each approval
+/// (ADR-0039, section 12). Closed: without its « valid », neither.
+#[test]
+fn the_ticket_system_is_asked_at_the_request_and_at_the_approval() {
+    block_on(async {
+        let Some(mut f) = fixture("the_ticket_system_is_asked", 3_600).await else {
+            return;
+        };
+        let stub = Stub::local().await;
+        let recorder = Arc::new(Recorder::new());
+        tokio::spawn(audit::run_writer(f.pool.clone(), recorder.clone()));
+        f.approvals = Approvals::new(f.pool.clone(), recorder, f.policies.clone(), None, 3_600)
+            .with_ticket_formats(ostena_common::ticket::parse_all(&["INC-#{6}".into()]).unwrap())
+            .with_ticket_webhook(Some(Arc::new(stub.webhook())));
+        let t = now();
+        let with = |ticket: &str| {
+            let mut r = ask("root");
+            r.ticket = Some(ticket.into());
+            r
+        };
+        stub.set(Behaviour::Says(false));
+        assert_eq!(
+            code(f.approvals.create(f.alice, &with("INC-000001"), t).await),
+            ApprovalCode::TicketRefused
+        );
+        stub.set(Behaviour::Raw(String::new()));
+        assert_eq!(
+            code(f.approvals.create(f.alice, &with("INC-000001"), t).await),
+            ApprovalCode::TicketUnavailable
+        );
+        assert_eq!(f.approvals.of_requester(f.alice).await.unwrap(), []);
+        // Not asked for what would be refused anyway, nor without a ticket.
+        let asked = stub.questions().len();
+        let mut secret = with("INC-000001");
+        secret.account = "secret".into();
+        assert_eq!(
+            code(f.approvals.create(f.alice, &secret, t).await),
+            ApprovalCode::Forbidden
+        );
+        f.approvals
+            .create(f.alice, &ask("backup"), t)
+            .await
+            .unwrap();
+        assert_eq!(stub.questions().len(), asked);
+
+        stub.set(Behaviour::Says(true));
+        let id = f
+            .approvals
+            .create(f.alice, &with("INC-000001"), t)
+            .await
+            .unwrap();
+        // Closed since: the approval grants nothing, the request waits.
+        stub.set(Behaviour::Says(false));
+        assert_eq!(
+            code(f.approvals.approve(f.bob, id, None, t).await),
+            ApprovalCode::TicketRefused
+        );
+        assert_eq!(f.rules().await, 0);
+        // Only whoever may approve it has it asked.
+        let asked = stub.questions().len();
+        assert_eq!(
+            code(f.approvals.approve(f.alice, id, None, t).await),
+            ApprovalCode::NotApprover
+        );
+        assert_eq!(stub.questions().len(), asked);
+        // A denial asks nothing: it only refuses.
+        stub.set(Behaviour::Says(true));
+        granted(f.approvals.approve(f.bob, id, None, t).await);
+        let last = stub.questions().pop().unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&last.body).unwrap();
+        assert_eq!(
+            (&body["purpose"], &body["resource"], &body["account"]),
+            (&"approval".into(), &"srv-lab01".into(), &"root".into())
+        );
+        records(&f.pool, "access_request.ticket_refused", 3).await;
     });
 }

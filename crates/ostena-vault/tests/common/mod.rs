@@ -111,6 +111,19 @@ pub fn scope(account: &str) -> Scope {
     }
 }
 
+/// The sheet of `account` for SSH: same resources, same groups.
+pub fn ssh_scope(account: &str) -> Scope {
+    let host_key = format!(
+        "srv1.corp.example:22,ssh-host-key=SHA256:{}",
+        "A".repeat(43)
+    );
+    Scope {
+        kind: Kind::SshCertificate,
+        destinations: vec![Destination::parse(&host_key).unwrap()],
+        ..scope(account)
+    }
+}
+
 /// `result` failed with `code`.
 #[track_caller]
 pub fn refused<T>(result: Result<T, VaultError>, code: &str) {

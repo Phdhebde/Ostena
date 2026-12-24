@@ -1,0 +1,163 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id::text AS \"id!\", c.schedule, ag.name AS \"account_group?\",\n                  ug.name AS \"user_group?\", c.state, c.opened_at, c.deadline_at, c.postponed,\n                  c.closed_at,\n                  ARRAY(SELECT u.name FROM review_reviewer w JOIN app_user u ON u.id = w.user_id\n                         WHERE w.campaign_id = c.id ORDER BY u.name) AS \"reviewers!\",\n                  n.rights AS \"rights!\", n.undecided AS \"undecided!\", n.confirmed AS \"confirmed!\",\n                  n.withdrawn AS \"withdrawn!\", n.expired AS \"expired!\"\n           FROM review_campaign c\n           LEFT JOIN account_group ag ON ag.id = c.account_group_id\n           LEFT JOIN user_group ug ON ug.id = c.user_group_id\n           CROSS JOIN LATERAL (\n               SELECT count(*) AS rights,\n                      count(*) FILTER (WHERE i.decision IS NULL\n                                         AND i.user_id IS DISTINCT FROM $1::text::uuid) AS undecided,\n                      count(*) FILTER (WHERE i.decision = 'confirmed') AS confirmed,\n                      count(*) FILTER (WHERE i.decision = 'withdrawn') AS withdrawn,\n                      count(*) FILTER (WHERE i.decision = 'expired') AS expired\n                 FROM review_item i WHERE i.campaign_id = c.id) n\n           WHERE $1::text IS NULL\n              OR (c.state = 'open' AND c.deadline_at > $2\n                  AND (NOT c.named_reviewers\n                       OR EXISTS (SELECT 1 FROM review_reviewer w\n                                   WHERE w.campaign_id = c.id AND w.user_id = $1::text::uuid)))\n           ORDER BY c.opened_at DESC, c.id LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "schedule",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "review_campaign",
+            "name": "schedule"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "account_group?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_group",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "user_group?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_group",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "review_campaign",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "opened_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "review_campaign",
+            "name": "opened_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "deadline_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "review_campaign",
+            "name": "deadline_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "postponed",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "review_campaign",
+            "name": "postponed"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "closed_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "review_campaign",
+            "name": "closed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "reviewers!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "rights!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "undecided!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "confirmed!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "withdrawn!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "expired!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ec306c8d4d7ff54084071496059b39334afc788b54bbc9f0c9d1dfd6917c3e2e"
+}

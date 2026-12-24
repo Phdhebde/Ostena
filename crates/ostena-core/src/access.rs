@@ -182,6 +182,9 @@ pub const NO_HOST_NAME: &str = "INV-E005";
 pub const RDP_NOT_CONFIGURED: &str = "INV-E006";
 /// `INV-E009`: the resource has no VNC settings (ADR-0029).
 pub const VNC_NOT_CONFIGURED: &str = "INV-E009";
+/// `INV-E010`: the password of the account is at the vault, which does not
+/// serve this protocol yet (ADR-0038).
+pub const NOT_FROM_VAULT: &str = "INV-E010";
 /// `INV-E007`: the resource is not a web application (ADR-0030).
 pub const WEB_NOT_CONFIGURED: &str = "INV-E007";
 /// `INV-E008`: the web application asks for the isolated browser (mode 3),
@@ -280,12 +283,16 @@ pub struct Allowed {
     /// When the rule has a window (ADR-0031): the end of the window open
     /// now, which bounds `max_session_secs`.
     pub window_until: Option<u64>,
+    /// The vault keeps the password of the account (ADR-0038, section 10).
+    pub vault: bool,
+    /// The emergency access the rule comes from (ADR-0039).
+    pub emergency: Option<Uuid>,
 }
 
 impl Allowed {
     /// `event` with the fields of the decision: the right (`right_id`, when
     /// the rule is one), the rule, the version and the refusal of functions
-    /// that narrowed the access.
+    /// that narrowed the access, the emergency access behind the rule.
     fn record(&self, event: Event) -> Event {
         let event = match self.right {
             Some(right) => event.uuid(field::RIGHT_ID, right.to_bytes()),
@@ -295,6 +302,10 @@ impl Allowed {
         .u64(field::PDP_VERSION, self.pdp_version);
         let event = match self.window_until {
             Some(until) => event.u64(field::WINDOW_UNTIL, until),
+            None => event,
+        };
+        let event = match self.emergency {
+            Some(id) => event.uuid(field::EMERGENCY_ACCESS, id.to_bytes()),
             None => event,
         };
         match self.restricted_by {
@@ -463,8 +474,8 @@ async fn allowed(
             r.vnc_credentials.as_deref(),
         ),
     )?;
-    let Some(account_id) = sqlx::query_scalar!(
-        r#"SELECT id::text AS "id!" FROM target_account
+    let Some(found) = sqlx::query!(
+        r#"SELECT id::text AS "id!", secret_source = 'vault' AS "vault!" FROM target_account
            WHERE resource_id = $1::text::uuid AND name = $2 AND disabled_at IS NULL FOR SHARE"#,
         r.id,
         account,
@@ -480,7 +491,16 @@ async fn allowed(
             ),
         ));
     };
-    let account_uuid = uuid(&account_id)?;
+    let account_uuid = uuid(&found.id)?;
+    if found.vault && protocol == AccessProtocol::Web {
+        return Err(Refusal::new(
+            NOT_FROM_VAULT,
+            format!(
+                "mot de passe de « {} » au coffre : non servi encore pour une application web",
+                truncate(account)
+            ),
+        ));
+    }
     let right = decided(
         tx,
         policies,
@@ -511,6 +531,10 @@ async fn allowed(
         max_file_mib: right.max_file_mib,
         pdp_version: right.pdp_version,
         window_until: right.window_until,
+        // For SSH, a certificate made for the session (ADR-0038, section
+        // 11), and never the key of the gateway.
+        vault: found.vault,
+        emergency: right.emergency,
     })
 }
 
@@ -631,6 +655,7 @@ struct DecidedRight {
     pdp_version: u64,
     restricted_by: Option<Uuid>,
     window_until: Option<u64>,
+    emergency: Option<Uuid>,
 }
 
 /// What the database says of a decision.
@@ -719,6 +744,15 @@ async fn confirm(
             )
             .fetch_one(&mut **tx)
             .await?;
+            let emergency = sqlx::query_scalar!(
+                r#"SELECT emergency_id::text AS "id!" FROM access_rule
+                   WHERE id = $1::text::uuid AND emergency_id IS NOT NULL"#,
+                rule.to_string(),
+            )
+            .fetch_optional(&mut **tx)
+            .await?
+            .map(|id| uuid(&id))
+            .transpose()?;
             Ok(Confirmed::Right(DecidedRight {
                 rule,
                 right,
@@ -731,15 +765,25 @@ async fn confirm(
                 pdp_version: a.version,
                 restricted_by: a.restricted_by.map(|r| policy::uuid_of(r.0)),
                 window_until: a.window_until,
+                emergency,
             }))
         }
         Decision::Deny(d) if d.code == Code::NoRule => Ok(Confirmed::Refused(
             Refusal::new(
                 NO_RIGHT,
-                format!(
-                    "{} : aucun droit {name} valide de {user} sur « {target} »",
-                    d.code.as_str()
-                ),
+                match d.rule {
+                    // Withdrawn by a review, or unused for long (ADR-0040,
+                    // section 10): restored by an administrator.
+                    Some(rule) => format!(
+                        "{} : droit {name} de {user} sur « {target} » suspendu (règle {})",
+                        d.code.as_str(),
+                        policy::uuid_of(rule.0)
+                    ),
+                    None => format!(
+                        "{} : aucun droit {name} valide de {user} sur « {target} »",
+                        d.code.as_str()
+                    ),
+                },
             )
             .version(d.version),
         )),
@@ -1909,23 +1953,30 @@ pub async fn open_session(
         functions_of(checked.claims.rights).label(),
     );
     let event = with_file_limit(allowed.record(event), checked.claims.max_file_mib);
+    // What `ostena audit reconcile` expects a release of the vault for.
+    let event = if allowed.vault {
+        event.text(field::CUSTODY, "vault")
+    } else {
+        event
+    };
     // Granting, last statement before the commit.
     let appended = audit::append(&mut tx, event).await?;
     tx.commit()
         .await
         .map_err(|e| Refusal::new("CORE-E010", e.to_string()))?;
+    let opening = Opening::of(
+        (&row.channel, allowed.vault),
+        (row.desktop_width, row.desktop_height),
+        login,
+        resource_name,
+    );
     let params = session_params(
         request_id,
         session,
         allowed,
         max_session_secs,
         row.account,
-        Opening::of(
-            &row.channel,
-            (row.desktop_width, row.desktop_height),
-            login,
-            resource_name,
-        ),
+        opening,
         web,
     );
     Ok(Opened {
@@ -1947,10 +1998,10 @@ struct Opening {
 
 impl Opening {
     /// The agent checks the binding of a grant of a native channel itself
-    /// (the direct door of RDP, the native VNC listener): it needs the
-    /// login session.
+    /// (the direct door of RDP, the native VNC listener), and the vault
+    /// checks the one of every grant: they need the login session.
     fn of(
-        channel: &str,
+        (channel, vault): (&str, bool),
         desktop: (Option<i32>, Option<i32>),
         login: Uuid,
         resource: String,
@@ -1964,7 +2015,7 @@ impl Opening {
         .any(|c| c.as_str() == channel);
         Self {
             desktop,
-            login_session: native.then(|| login.to_string()),
+            login_session: (native || vault).then(|| login.to_string()),
             resource,
         }
     }
@@ -2030,6 +2081,7 @@ fn session_params(
                     .to_value(),
                 ),
                 vnc: None,
+                vault: false,
             }
         }
         Target::Ssh { host_p256_public } => CoreMessage::SessionParams {
@@ -2042,9 +2094,10 @@ fn session_params(
             account: Some(account),
             target_p256_public: Some(URL_SAFE_NO_PAD.encode(host_p256_public)),
             rdp: None,
-            login_session: None,
+            login_session: opening.login_session,
             web: None,
             vnc: None,
+            vault: allowed.vault,
         },
         // The account and the target travel in the RDP part, which the
         // driver of the Windows agent reads (ADR-0019); never a secret.
@@ -2077,6 +2130,7 @@ fn session_params(
             login_session: opening.login_session,
             web: None,
             vnc: None,
+            vault: allowed.vault,
         },
         // The account names the secret the agent reads itself; the resource
         // is the name a native client may type (ADR-0029).
@@ -2104,6 +2158,7 @@ fn session_params(
                 }
                 .to_value(),
             ),
+            vault: allowed.vault,
         },
     }
 }

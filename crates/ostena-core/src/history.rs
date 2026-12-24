@@ -8,7 +8,8 @@
 //!
 //! - the rights and rules, created then revoked, never changed;
 //! - the memberships, the disablings, the time zones and the approval
-//!   requirements still in place, by the date they started;
+//!   requirements, the rights suspended for one person (section 10), still
+//!   in place, by the date they started;
 //! - those that ended since, in `access_history` (migration 35).
 //!
 //! What the core checks before the decision point (user active, resource
@@ -35,8 +36,8 @@ use ostena_common::api::history::{
     RequestAt, ResourceAt, RuleAt, StateAt,
 };
 use ostena_policy::{
-    AccountGroupId, AccountId, CompiledPolicy, Decision, NamedDecision, Protocol, Rule, Snapshot,
-    UserGroupId, UserId,
+    AccountGroupId, AccountId, CompiledPolicy, Decision, NamedDecision, Protocol, Rule, RuleId,
+    Snapshot, UserGroupId, UserId,
 };
 use ostena_tunnel::Uuid;
 use sqlx::{PgConnection, PgPool};
@@ -96,9 +97,9 @@ struct Account {
 }
 
 /// A person, as they were.
-struct Person {
+pub(crate) struct Person {
     name: String,
-    state: StateAt,
+    pub(crate) state: StateAt,
 }
 
 fn seconds(value: Option<i64>) -> u64 {
@@ -378,7 +379,7 @@ async fn accesses(
 }
 
 /// Runs `work`, long for a large policy, off the threads of the runtime.
-async fn off_runtime<T: Send + 'static>(
+pub(crate) async fn off_runtime<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, CoreError> {
     tokio::task::spawn_blocking(work)
@@ -572,7 +573,7 @@ async fn accounts_named(
 }
 
 /// The people who existed at `at`, or only `user`.
-async fn people(
+pub(crate) async fn people(
     conn: &mut PgConnection,
     user: Option<UserId>,
     at: u64,
@@ -685,6 +686,7 @@ async fn requirements_at(
 /// # Errors
 ///
 /// [`CoreError::Database`].
+#[allow(clippy::too_many_lines, reason = "one transaction, read in order")]
 pub async fn snapshot_at(conn: &mut PgConnection, at: u64) -> Result<Snapshot, CoreError> {
     let instant = i64_of(at);
     let rights = sqlx::query_as!(
@@ -701,22 +703,24 @@ pub async fn snapshot_at(conn: &mut PgConnection, at: u64) -> Result<Snapshot, C
     .await?;
     let access_rules = sqlx::query_as!(
         AccessRuleRow,
-        r#"SELECT id::text AS "id!", user_id::text AS "user?", user_group_id::text AS "user_group?",
-                  account_id::text AS "account?", account_group_id::text AS "account_group?",
-                  protocols, effect, functions, max_session_secs, valid_from, valid_until,
-                  schedule_id::text AS "schedule?", max_file_mib
-           FROM access_rule
-           WHERE created_at <= to_timestamp($1::bigint)
-             AND (revoked_at IS NULL OR revoked_at > to_timestamp($1::bigint))
-             AND (valid_until IS NULL OR valid_until > $1)"#,
+        r#"SELECT r.id::text AS "id!", r.user_id::text AS "user?",
+                  r.user_group_id::text AS "user_group?", r.account_id::text AS "account?",
+                  r.account_group_id::text AS "account_group?", r.protocols AS "protocols!",
+                  r.effect AS "effect!", r.functions AS "functions!", r.max_session_secs,
+                  r.valid_from AS "valid_from!", r.valid_until,
+                  r.schedule_id::text AS "schedule?", r.max_file_mib,
+                  e.source_rule_id::text AS "emergency_source?"
+           FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id
+           WHERE r.created_at <= to_timestamp($1::bigint)
+             AND (r.revoked_at IS NULL OR r.revoked_at > to_timestamp($1::bigint))
+             AND (r.valid_until IS NULL OR r.valid_until > $1)"#,
         instant,
     )
     .fetch_all(&mut *conn)
     .await?;
-    let rules = rights
+    let mut rules = rights
         .iter()
         .map(RightRow::rule)
-        .chain(access_rules.iter().map(AccessRuleRow::rule))
         .filter_map(Result::transpose)
         .collect::<Result<Vec<Rule>, CoreError>>()?;
     let user_groups = sqlx::query!(
@@ -776,16 +780,44 @@ pub async fn snapshot_at(conn: &mut PgConnection, at: u64) -> Result<Snapshot, C
     .into_iter()
     .map(|r| Ok((AccountId(id128(uuid(&r.account)?)), r.zone)))
     .collect::<Result<Vec<_>, CoreError>>()?;
-    // Windows never change; one created since is named by no rule of then.
-    let schedules = policy::schedules(conn).await?;
+    let suspended = suspended_at(conn, instant).await?;
+    rules.extend(policy::in_force(
+        &access_rules,
+        &user_groups,
+        &account_groups,
+        &suspended,
+    )?);
     Ok(Snapshot {
         version: 0,
         user_groups,
         account_groups,
         rules,
-        schedules,
+        // They never change; one created since is named by no rule of then.
+        schedules: policy::schedules(conn).await?,
         account_zones,
+        suspended,
     })
+}
+
+/// The rights suspended for one person at `instant` (section 10).
+async fn suspended_at(
+    conn: &mut PgConnection,
+    instant: i64,
+) -> Result<Vec<(RuleId, UserId)>, CoreError> {
+    sqlx::query!(
+        r#"SELECT source::text AS "source!", user_id::text AS "user!" FROM right_suspension
+            WHERE created_at <= to_timestamp($1::bigint)
+           UNION ALL
+           SELECT object::text, subject::text FROM access_history
+            WHERE kind = 'right_suspended' AND started_at <= to_timestamp($1::bigint)
+              AND ended_at > to_timestamp($1::bigint)"#,
+        instant,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| policy::suspended(&r.source, &r.user))
+    .collect()
 }
 
 /// The rules and rights `ids`, as the answer shows them.
@@ -800,7 +832,7 @@ async fn rules_named(
                   ar.effect AS "effect!", ar.valid_from AS "valid_from!", ar.valid_until,
                   s.name AS "schedule?", ar.created_by AS "created_by!",
                   extract(epoch FROM ar.revoked_at)::bigint AS revoked_at,
-                  ar.request_id::text AS request,
+                  ar.request_id::text AS request, ar.emergency_id::text AS emergency,
                   ARRAY(SELECT p.name FROM access_request_approval q
                          JOIN app_user p ON p.id = q.approver_id
                          WHERE q.request_id = ar.request_id
@@ -816,7 +848,7 @@ async fn rules_named(
            UNION ALL
            SELECT ar.id::text, 'right', 'user:' || u.name, a.name || '@' || r.name, 'allow',
                   ar.valid_from, ar.valid_until, NULL, ar.created_by,
-                  extract(epoch FROM ar.revoked_at)::bigint, NULL, '{}'
+                  extract(epoch FROM ar.revoked_at)::bigint, NULL, NULL, '{}'
            FROM access_right ar
            JOIN app_user u ON u.id = ar.user_id
            JOIN target_account a ON a.id = ar.account_id
@@ -843,6 +875,7 @@ async fn rules_named(
                     created_by: r.created_by,
                     revoked_at: r.revoked_at,
                     request: r.request.map(|id| RequestAt { id, approvers }),
+                    emergency: r.emergency,
                 },
             )
         })

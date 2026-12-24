@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE emergency_access SET ended_at = GREATEST($2, opened_at),\n                    ended_by = $3::text::uuid\n             WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3419b45bb1fb933b7f3ee548b308c2cac93d4e2abf4f4c1fb6637833db3b8131"
+}

@@ -188,7 +188,7 @@ pub(crate) async fn config_ssh_in(dir: &Path) -> Result<Written, LoginError> {
     let body = serde_json::to_vec(&request).map_err(|e| LoginError::Usage(e.to_string()))?;
     // No secret: signed, bound to its session and its time.
     let (status, answer) = post(
-        &settings.core,
+        &settings.cores,
         root,
         SSH_HOSTS_PATH,
         Bytes::from(body),

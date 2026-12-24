@@ -214,11 +214,14 @@ pub enum Code {
     /// Core: invalid `[core.scim]` (address, URL, bound, no federated
     /// source; ADR-0040).
     CoreScim,
+    /// Core: emergency accesses without a collector to alert, or without
+    /// recordings (ADR-0039).
+    EmergencyUnwatched,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 70] = [
+    pub const ALL: [Self; 71] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -289,6 +292,7 @@ impl Code {
         Self::Pair,
         Self::PairKeyInFile,
         Self::CoreScim,
+        Self::EmergencyUnwatched,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -366,6 +370,7 @@ impl Code {
             // by the TPM).
             Self::PairKeyInFile => "CFG-P039",
             Self::CoreScim => "CFG-V030",
+            Self::EmergencyUnwatched => "CFG-P040",
         }
     }
 
@@ -409,6 +414,7 @@ impl Code {
                 | Self::RdpFilesRsa
                 | Self::VaultWithAnotherRole
                 | Self::PairKeyInFile
+                | Self::EmergencyUnwatched
         )
     }
 }
@@ -582,6 +588,7 @@ pub(crate) fn weakenings(config: &Config, now: u64) -> Vec<Violation> {
     if let Some(core) = &config.core {
         super::core::weakenings(core, now, &mut out);
     }
+    super::emergency::weakenings(config, &mut out);
     if let Some(vault) = &config.vault {
         let other_role = config.agent.is_some() || config.core.is_some();
         super::vault::weakenings(vault, other_role, &mut out);

@@ -7,8 +7,9 @@
 //! A **whole** former state put back (a restored backup) is authentic: it
 //! is not detected here (ADR-0038, section 14).
 //!
-//! No function here returns the value of a secret. [`Vault::check`] opens
-//! each version and drops it at once.
+//! No public function returns the value of a secret. [`Vault::check`] opens
+//! each version and drops it at once; [`crate::release`] encrypts it for one
+//! agent.
 
 use ostena_audit::{EventKind, Outcome, field};
 use ostena_common::secret::SecretBytes;
@@ -19,7 +20,7 @@ use crate::db::is_duplicate;
 use crate::error::VaultError;
 use crate::id::Id;
 use crate::journal::{Actor, done, event};
-use crate::sheet::{Scope, Sheet};
+use crate::sheet::{Kind, Scope, Sheet};
 use crate::vault::{Keyring, Vault, hex, signer};
 
 /// Most sheets of one page of [`Vault::list`].
@@ -27,6 +28,9 @@ pub const PAGE: i64 = 100;
 /// Most versions shown by [`Vault::show`], and altered sheets named by
 /// [`Vault::check`].
 const SHOWN: i64 = 100;
+/// What is said of a value given for an SSH certificate.
+const NO_VALUE: &str = "une fiche ssh-certificate n'a pas de secret : le coffre émet un \
+                        certificat à chaque session";
 
 /// One line of a listing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +46,8 @@ pub struct Summary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SummarySheet {
+    /// Type of the secret.
+    pub kind: Kind,
     /// The account.
     pub account: String,
     /// Shown to the administrator.
@@ -191,6 +197,67 @@ async fn lock_row(conn: &mut sqlx::PgConnection, id: Id) -> Result<Row, VaultErr
     .ok_or_else(|| VaultError::NotFound(id.to_string()))
 }
 
+/// The sheet of type `kind` in use that covers `account` on `resource`, kept as it is until
+/// the end of the transaction.
+pub(crate) async fn covering(
+    conn: &mut sqlx::PgConnection,
+    keys: &Keyring,
+    kind: Kind,
+    resource: Id,
+    account: &str,
+) -> Result<(Id, Sheet), VaultError> {
+    let row = sqlx::query_as!(
+        Row,
+        r#"SELECT s.id::text AS "id!", s.sheet, s.kid, s.tag
+             FROM secret_account a JOIN secret s ON s.id = a.secret
+            WHERE a.resource = $1::text::uuid AND a.account = $2 AND a.kind = $3
+              FOR SHARE OF s"#,
+        resource.to_string(),
+        account,
+        i16::from(kind as u8)
+    )
+    .fetch_optional(conn)
+    .await?
+    .ok_or(VaultError::NoSecret)?;
+    let id = row_id(&row.id)?;
+    let sheet = authentic(keys, id, &row)?;
+    // The index is not authenticated, the sheet is: it decides.
+    let covers = sheet.scope.kind == kind
+        && sheet.scope.account == account
+        && sheet.scope.resources.contains(&resource);
+    if covers && !sheet.disabled {
+        Ok((id, sheet))
+    } else {
+        Err(altered(id))
+    }
+}
+
+/// The value in use of `sheet`: only for a release, which encrypts it again
+/// at once.
+pub(crate) async fn current_value(
+    conn: &mut sqlx::PgConnection,
+    keys: &Keyring,
+    id: Id,
+    sheet: &Sheet,
+) -> Result<SecretBytes, VaultError> {
+    let version = sheet.current_version;
+    let sealed = sqlx::query_scalar!(
+        "SELECT sealed FROM secret_version WHERE secret = $1::text::uuid AND version = $2",
+        id.to_string(),
+        number(version)?
+    )
+    .fetch_optional(conn)
+    .await?
+    .ok_or_else(|| altered(id))?;
+    kid(&sealed)
+        .and_then(|kid| keys.get(kid))
+        .and_then(|k| {
+            k.open_secret(&sealed, &binding(keys, id, sheet, version))
+                .ok()
+        })
+        .ok_or_else(|| altered(id))
+}
+
 /// The record of a change of a sheet: its account and the SHA-256 of what
 /// is stored of it (resources, groups, destinations, version in use), never
 /// anything of the value of the secret.
@@ -209,8 +276,9 @@ fn sheet_record(
 }
 
 impl Vault {
-    /// Creates a sheet and its first version. One sheet in use per account
-    /// of a resource.
+    /// Creates a sheet and its first version. One sheet in use of each type
+    /// per account of a resource. The value of an SSH certificate is empty:
+    /// there is none.
     ///
     /// # Errors
     ///
@@ -225,6 +293,12 @@ impl Vault {
         let guard = self.keys.read().await;
         let keys = guard.as_ref().ok_or(VaultError::Sealed)?;
         let sheet = Sheet::new(scope)?;
+        let valued = sheet.scope.kind != Kind::SshCertificate;
+        // SECRET-EXPOSURE: only its length is read.
+        #[expect(clippy::disallowed_methods)]
+        if !valued && !value.expose_secret().is_empty() {
+            return Err(VaultError::Invalid(NO_VALUE.into()));
+        }
         let bytes = sheet.encode()?;
         let id = Id::random()?;
         let mut tx = self.pool.begin().await?;
@@ -239,11 +313,12 @@ impl Vault {
         .await?;
         let resources: Vec<String> = sheet.scope.resources.iter().map(Id::to_string).collect();
         sqlx::query!(
-            "INSERT INTO secret_account (resource, account, secret)
-             SELECT r::uuid, $2, $3::text::uuid FROM unnest($1::text[]) r",
+            "INSERT INTO secret_account (resource, account, secret, kind)
+             SELECT r::uuid, $2, $3::text::uuid, $4 FROM unnest($1::text[]) r",
             &resources,
             sheet.scope.account,
-            id.to_string()
+            id.to_string(),
+            i16::from(sheet.scope.kind as u8)
         )
         .execute(&mut *tx)
         .await
@@ -254,7 +329,9 @@ impl Vault {
                 e.into()
             }
         })?;
-        insert_version(&mut tx, keys, id, &sheet, value).await?;
+        if valued {
+            insert_version(&mut tx, keys, id, &sheet, value).await?;
+        }
         let record = sheet_record(EventKind::VaultSheetCreated, by, id, &sheet, &bytes);
         self.journal
             .commit(tx, signer(guard.as_ref()), vec![record])
@@ -281,6 +358,9 @@ impl Vault {
         let mut sheet = authentic(keys, id, &lock_row(&mut tx, id).await?)?;
         if sheet.disabled {
             return Err(VaultError::Invalid(format!("fiche {id} désactivée")));
+        }
+        if sheet.scope.kind == Kind::SshCertificate {
+            return Err(VaultError::Invalid(NO_VALUE.into()));
         }
         sheet.current_version = sheet.current_version.saturating_add(1);
         insert_version(&mut tx, keys, id, &sheet, value).await?;
@@ -351,8 +431,8 @@ impl Vault {
         )
         .fetch_all(&self.pool)
         .await?;
-        let last = versions.first().map(|v| v.version);
-        if last != Some(number(sheet.current_version)?) {
+        let last = versions.first().map_or(0, |v| v.version);
+        if last != number(sheet.current_version)? {
             return Err(altered(id));
         }
         let versions = versions
@@ -394,6 +474,7 @@ impl Vault {
             .map(|row| {
                 let id = row_id(&row.id)?;
                 let sheet = authentic(keys, id, row).ok().map(|s| SummarySheet {
+                    kind: s.scope.kind,
                     account: s.scope.account,
                     label: s.scope.settings.label,
                     current_version: s.current_version,
@@ -470,7 +551,7 @@ impl Vault {
         )
         .fetch_all(&mut *tx)
         .await?;
-        if versions.last().map(|v| v.version) != Some(number(sheet.current_version)?) {
+        if versions.last().map_or(0, |v| v.version) != number(sheet.current_version)? {
             return Err(altered(id));
         }
         for v in &versions {
@@ -483,23 +564,24 @@ impl Vault {
                 })
                 .ok_or_else(|| altered(id))?;
         }
-        let mut indexed: Vec<(String, String)> = sqlx::query!(
-            r#"SELECT resource::text AS "resource!", account FROM secret_account
+        let mut indexed: Vec<(String, String, i16)> = sqlx::query!(
+            r#"SELECT resource::text AS "resource!", account, kind FROM secret_account
                 WHERE secret = $1::text::uuid"#,
             id.to_string()
         )
         .fetch_all(&mut *tx)
         .await?
         .into_iter()
-        .map(|r| (r.resource, r.account))
+        .map(|r| (r.resource, r.account, r.kind))
         .collect();
-        let mut expected: Vec<(String, String)> = if sheet.disabled {
+        let mut expected: Vec<(String, String, i16)> = if sheet.disabled {
             Vec::new()
         } else {
             let account = &sheet.scope.account;
+            let kind = i16::from(sheet.scope.kind as u8);
             let resources = sheet.scope.resources.iter();
             resources
-                .map(|r| (r.to_string(), account.clone()))
+                .map(|r| (r.to_string(), account.clone(), kind))
                 .collect()
         };
         indexed.sort_unstable();
@@ -634,6 +716,7 @@ impl Vault {
                 AND NOT EXISTS (SELECT FROM secret_version v WHERE v.kid = m.kid)
                 AND NOT EXISTS (SELECT FROM audit_signing_key a WHERE a.kid = m.kid)
                 AND NOT EXISTS (SELECT FROM authority c WHERE c.kid = m.kid)
+                AND NOT EXISTS (SELECT FROM ssh_authority c WHERE c.kid = m.kid)
               RETURNING kid"
         )
         .fetch_all(&mut *tx)

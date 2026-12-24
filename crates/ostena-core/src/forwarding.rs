@@ -12,6 +12,11 @@
 //! cannot be reached delays the export, logged at every attempt and
 //! recorded once per run of failures (`audit.forward_failed`).
 //!
+//! The alerts ([`ostena_audit::siem::ALERTS`], ADR-0039) do not wait: a
+//! recorded one wakes the export, and while older records are still to be
+//! sent it goes first, then again in its turn. The position only counts
+//! what was sent in order.
+//!
 //! The signed heads go too (`MSGID` `head`, event `audit.head`), each after
 //! the records it covers: the collector keeps copies of them outside the
 //! bastion, against which an export is later compared (`ostena audit
@@ -35,7 +40,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ostena_audit::siem::{Format, frame, head_message_as, message_as, pseudonym, pseudonymized};
+use ostena_audit::siem::{
+    ALERTS, Format, frame, head_message_as, message_as, pseudonym, pseudonymized,
+};
 use ostena_audit::{ActorKind, Event, EventKind, Head, Outcome, Record, Value, field};
 use ostena_common::config::{KeySource, Output, SyslogFormat, SyslogTls, Transport};
 use ostena_crypto::hmac::HmacKey;
@@ -45,6 +52,7 @@ use ostena_crypto::tls::{ClientConfig, Identity, ServerName};
 use sqlx::PgPool;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsConnector;
 
@@ -380,6 +388,7 @@ impl Forwarder {
 
     /// Exports the chain to the collector, forever.
     pub async fn run(self: Arc<Self>, pool: PgPool, recorder: Arc<Recorder>) {
+        let mut alerts = recorder.follow_alerts();
         let mut confirmed = loop {
             match self.position(&pool).await {
                 Ok(seq) => break seq,
@@ -403,7 +412,7 @@ impl Forwarder {
                         );
                     }
                     backoff = Duration::from_secs(1);
-                    self.pump(&pool, &recorder, &mut stream, &mut confirmed)
+                    self.pump(&pool, &recorder, &mut stream, &mut confirmed, &mut alerts)
                         .await
                 }
                 Err(e) => Err(e),
@@ -418,7 +427,8 @@ impl Forwarder {
                 if !std::mem::replace(&mut failing, true) {
                     recorder.emit(failed_event(&self.destination, &e));
                 }
-                tokio::time::sleep(backoff).await;
+                // An alert does not wait for the end of a long pause.
+                pause(&mut alerts, backoff).await;
                 backoff = (backoff * 2).min(MAX_BACKOFF);
             }
         }
@@ -432,6 +442,7 @@ impl Forwarder {
         recorder: &Recorder,
         stream: &mut tokio_rustls::client::TlsStream<TcpStream>,
         confirmed: &mut u64,
+        alerts: &mut watch::Receiver<u64>,
     ) -> Result<(), ForwardError> {
         let lost = |detail: String| ForwardError::Lost {
             destination: self.destination.clone(),
@@ -453,6 +464,8 @@ impl Forwarder {
         // Records other than positions sent since the last position.
         let mut unrecorded = false;
         let mut recorded_at = Instant::now();
+        // The last alert sent, ahead of its turn or in it.
+        let mut alerted = sent;
         loop {
             let batch = match read_after(pool, sent).await {
                 Ok(batch) => batch,
@@ -471,10 +484,23 @@ impl Forwarder {
                     tracing::warn!(event = "audit.forward_failed", destination = %self.destination, "lecture des têtes impossible : {e}");
                     Vec::new()
                 });
-            if batch.is_empty() && heads.is_empty() {
-                tokio::time::sleep(POLL).await;
+            // The alerts beyond this batch go before it; they go again in
+            // their turn, which the collector recognises by their `uid`.
+            let ahead = if *alerts.borrow_and_update() > alerted.max(through) {
+                alerts_after(pool, alerted.max(through)).await.unwrap_or_else(|e| {
+                    tracing::warn!(event = "audit.forward_failed", destination = %self.destination, "lecture des alertes impossible : {e}");
+                    Vec::new()
+                })
+            } else {
+                Vec::new()
+            };
+            if batch.is_empty() && heads.is_empty() && ahead.is_empty() {
+                pause(alerts, POLL).await;
             } else {
                 let mut bytes = Vec::with_capacity(batch.len() * 1024 + heads.len() * 1024);
+                for record in &ahead {
+                    bytes.extend(self.framed(record, version));
+                }
                 for record in &batch {
                     bytes.extend(self.framed(record, version));
                     unrecorded |= record.event != EventKind::AuditForwarded.name();
@@ -491,6 +517,7 @@ impl Forwarder {
                     .map_err(|_| lost("délai d'écriture dépassé".into()))?
                     .map_err(|e| lost(e.to_string()))?;
                 sent = through;
+                alerted = ahead.last().map_or(alerted, |r| r.seq).max(sent);
                 heads_sent = heads.last().map_or(heads_sent, Head::head_no);
             }
             if unrecorded && recorded_at.elapsed() >= self.position_interval {
@@ -543,6 +570,41 @@ async fn read_after(pool: &PgPool, seq: u64) -> Result<Vec<Record>, CoreError> {
     let rows = sqlx::query!(
         "SELECT seq, body FROM audit_record WHERE seq > $1 ORDER BY seq LIMIT $2",
         after,
+        BATCH
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Record::decode(&row.body)
+                .map_err(|e| CoreError::AuditChain(format!("enregistrement n° {} : {e}", row.seq)))
+        })
+        .collect()
+}
+
+/// Waits `at_most`, or until an alert is recorded.
+async fn pause(alerts: &mut watch::Receiver<u64>, at_most: Duration) {
+    tokio::select! {
+        () = tokio::time::sleep(at_most) => {}
+        changed = alerts.changed() => {
+            if changed.is_err() {
+                // No recorder any more: no alert will come.
+                tokio::time::sleep(at_most).await;
+            }
+        }
+    }
+}
+
+/// The alerts after `seq` ([`ALERTS`]), in order: a few at most, their
+/// number is limited.
+async fn alerts_after(pool: &PgPool, seq: u64) -> Result<Vec<Record>, CoreError> {
+    let after = i64::try_from(seq).unwrap_or(i64::MAX);
+    let names: Vec<String> = ALERTS.iter().map(|k| k.name().to_owned()).collect();
+    let rows = sqlx::query!(
+        "SELECT seq, body FROM audit_record WHERE seq > $1 AND event = ANY($2)
+         ORDER BY seq LIMIT $3",
+        after,
+        &names,
         BATCH
     )
     .fetch_all(pool)

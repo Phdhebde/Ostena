@@ -3,8 +3,8 @@
 use ostena_crypto::CryptoError;
 
 /// Why an operation of the vault is refused or fails. Codes are stable:
-/// never renumber or reuse one. `VLT-E003` to `VLT-E008` and `VLT-E010`
-/// belong to the release of secrets and to their rotation, not here yet;
+/// never renumber or reuse one. `VLT-E008` belongs to the agent, which
+/// compares the destinations, `VLT-E010` to the rotation, not here yet;
 /// `VLT-E012` and `VLT-E030` to the clients of the vault
 /// ([`ostena_vault_proto::LinkError`]); `VLT-E024` refused the production mode before the journal existed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -17,6 +17,24 @@ pub enum VaultError {
     /// The certificate of a client is not, or no longer, one of a client.
     #[error("[VLT-E002] pair inconnu, expiré ou révoqué")]
     UnknownPeer,
+    /// The grant is for another gateway group than the one of the agent.
+    #[error("[VLT-E003] grant émis pour un autre groupe de passerelles que celui de l'agent")]
+    WrongGroup,
+    /// The grant is bound to another login session or another account.
+    #[error("[VLT-E004] compte ou session différents de ceux du grant")]
+    WrongBinding,
+    /// No sheet covers this account on this resource for this group.
+    #[error("[VLT-E005] aucun secret libérable pour ce compte et ce groupe")]
+    NoSecret,
+    /// Too many secrets left lately.
+    #[error("[VLT-E006] plafond de libérations atteint : {0}")]
+    Limit(&'static str),
+    /// The grant already served, or is older than the last unsealing.
+    #[error("[VLT-E007] {0}")]
+    Spent(&'static str),
+    /// The grant itself is refused, with its own code (ADR-0004).
+    #[error(transparent)]
+    Grant(ostena_grant::GrantError),
     /// A sheet, a secret or a master key does not authenticate.
     #[error("[VLT-E009] {0} : contenu altéré, inutilisable")]
     Altered(String),
@@ -83,6 +101,13 @@ pub enum VaultError {
     /// A certificate of the vault cannot be issued, or its file written.
     #[error("[VLT-E032] certificat du coffre : {0}")]
     Certificate(String),
+    /// An agent asks for an SSH certificate, and nobody said from which
+    /// addresses it opens its sessions.
+    #[error(
+        "[VLT-E033] adresses de cet agent inconnues du coffre, donc aucun certificat SSH pour \
+         lui : ostena vault peer addresses"
+    )]
+    NoAddress,
 }
 
 impl VaultError {
@@ -91,6 +116,12 @@ impl VaultError {
         match self {
             Self::Sealed => "VLT-E001",
             Self::UnknownPeer => "VLT-E002",
+            Self::WrongGroup => "VLT-E003",
+            Self::WrongBinding => "VLT-E004",
+            Self::NoSecret => "VLT-E005",
+            Self::Limit(_) => "VLT-E006",
+            Self::Spent(_) => "VLT-E007",
+            Self::Grant(e) => e.code(),
             Self::Altered(_) => "VLT-E009",
             Self::Token => "VLT-E011",
             Self::Database(_) => "VLT-E013",
@@ -111,6 +142,7 @@ impl VaultError {
             Self::JournalBroken(_) => "VLT-E029",
             Self::NoPeer(_) => "VLT-E031",
             Self::Certificate(_) => "VLT-E032",
+            Self::NoAddress => "VLT-E033",
         }
     }
 }
@@ -137,6 +169,12 @@ mod tests {
     fn display_starts_with_the_code() {
         let samples = [
             VaultError::Sealed,
+            VaultError::WrongGroup,
+            VaultError::WrongBinding,
+            VaultError::NoSecret,
+            VaultError::Limit("x"),
+            VaultError::Spent("x"),
+            VaultError::Grant(ostena_grant::GrantError::BadSignature),
             VaultError::Altered("x".into()),
             VaultError::Database("x".into()),
             VaultError::Server("x".into()),
@@ -158,6 +196,7 @@ mod tests {
             VaultError::Token,
             VaultError::NoPeer("x".into()),
             VaultError::Certificate("x".into()),
+            VaultError::NoAddress,
         ];
         let codes: std::collections::BTreeSet<_> = samples.iter().map(VaultError::code).collect();
         assert_eq!(codes.len(), samples.len());

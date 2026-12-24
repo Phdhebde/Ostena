@@ -36,6 +36,7 @@ use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use crate::agent_vault::{self, AgentVault};
 use ostena_common::config::{self, AgentConfig, CertificateValidation, SecretStorage};
 use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_crypto::hmac::HmacKey;
@@ -154,6 +155,27 @@ impl SecretSource for AccountSecrets {
     }
 }
 
+/// The secret the vault released for one session. It is kept until its end,
+/// not only until the authentication: a redirection to a host of the farm
+/// authenticates again, and the Windows session is logged off at the end
+/// with the same account (ADR-0026). Erased with the session.
+struct Released {
+    account: String,
+    secret: SecretString,
+}
+
+impl SecretSource for Released {
+    fn password(&self, account: &str) -> Result<SecretString, RdpError> {
+        if account != self.account {
+            return Err(RdpError::Secret("compte d'une autre session".into()));
+        }
+        // SECRET-EXPOSURE: a copy for one authentication, erased when
+        // dropped.
+        #[expect(clippy::disallowed_methods)]
+        Ok(SecretString::from(self.secret.expose_secret().to_owned()))
+    }
+}
+
 /// The names of the targets, resolved through the scope control of the
 /// gateway group (local policy and the policy of the core).
 struct GatewayNames(Arc<OnceLock<Gateway>>);
@@ -191,6 +213,7 @@ struct Shared {
     identity_key: SecretBytes,
     workstation: String,
     secrets: Arc<AccountSecrets>,
+    vault: Option<Arc<AgentVault>>,
     names: Arc<GatewayNames>,
     gateway: Arc<OnceLock<Gateway>>,
     sessions: SessionManager,
@@ -235,6 +258,7 @@ pub(crate) fn start(
     agent: &AgentConfig,
     gateway: Arc<OnceLock<Gateway>>,
     sessions: SessionManager,
+    vault: Option<Arc<AgentVault>>,
 ) -> Result<Option<WebRdp>, String> {
     let Some(rdp) = &agent.rdp else {
         return Ok(None);
@@ -282,6 +306,7 @@ pub(crate) fn start(
             dir: rdp.accounts_dir.clone(),
             protection,
         }),
+        vault,
         names,
         gateway,
         sessions,
@@ -443,7 +468,25 @@ impl WebRdp {
         out
     }
 
-    fn driver(&self, realms: Vec<Kdcs>) -> Result<RdpDriver, RdpError> {
+    /// Where the secret of `session` comes from: the core says it, and
+    /// there is no fallback from one to the other (ADR-0038, section 10).
+    async fn secrets_of(&self, session: &Session) -> Result<Arc<dyn SecretSource>, RdpError> {
+        let s = &self.0;
+        if !session.vault {
+            return Ok(s.secrets.clone());
+        }
+        let pinned = matches!(s.validation, Validation::Pinned);
+        let (account, secret) = agent_vault::rdp_secret(s.vault.as_deref(), session, pinned)
+            .await
+            .map_err(|e| RdpError::Secret(e.logged(session.session_id).to_string()))?;
+        Ok(Arc::new(Released { account, secret }))
+    }
+
+    fn driver(
+        &self,
+        realms: Vec<Kdcs>,
+        secrets: Arc<dyn SecretSource>,
+    ) -> Result<RdpDriver, RdpError> {
         let s = &self.0;
         let identity_key = HmacKey::new(&s.identity_key).map_err(|_| RdpError::Internal)?;
         let policy = RdpPolicy {
@@ -456,11 +499,7 @@ impl WebRdp {
             workstation: s.workstation.clone(),
             disconnected_sessions: s.disconnected_sessions,
         };
-        Ok(RdpDriver::new(
-            Arc::new(policy),
-            s.secrets.clone(),
-            s.names.clone(),
-        ))
+        Ok(RdpDriver::new(Arc::new(policy), secrets, s.names.clone()))
     }
 
     /// Runs the browser session `session` on `channel`.
@@ -479,6 +518,11 @@ impl WebRdp {
                     &RdpError::Params("paramètres RDP absents ou invalides".into()),
                 );
             }
+        };
+        // While the grant is fresh: the vault refuses an expired one.
+        let secrets = match self.secrets_of(&session).await {
+            Ok(secrets) => secrets,
+            Err(e) => return refused(session_id, &e),
         };
         let resource = Uuid::from_bytes(session.grant.claims.resource.to_bytes()).to_string();
         let label = format!(
@@ -530,7 +574,7 @@ impl WebRdp {
             .session(
                 gateway,
                 &session,
-                (params, label, observer),
+                (params, label, observer, secrets),
                 (bridge, clipboard),
                 (&mut managed, &mut reached),
                 &mut recorder.pump,
@@ -571,7 +615,12 @@ impl WebRdp {
         &self,
         gateway: &Gateway,
         session: &Session,
-        (params, label, observer): (RdpSessionParams, String, Box<dyn GraphicsObserver>),
+        (params, label, observer, secrets): (
+            RdpSessionParams,
+            String,
+            Box<dyn GraphicsObserver>,
+            Arc<dyn SecretSource>,
+        ),
         (mut bridge, clipboard): (Bridge<R, W>, ClipboardPolicy),
         (managed, reached): (&mut ostena_session::Session, &mut Option<String>),
         pump: &mut Pump,
@@ -582,7 +631,7 @@ impl WebRdp {
     {
         let negotiated = bridge.negotiate().await?;
         let keyboard = bridge.keyboard_layout(&negotiated).await?;
-        let driver = self.driver(self.realms(gateway).await)?;
+        let driver = self.driver(self.realms(gateway).await, secrets)?;
         let (to_browser, relayed) = mpsc::channel(QUEUE);
         let (acks_tx, acks) = mpsc::channel(QUEUE);
         let (width, height) = (params.width, params.height);
@@ -754,6 +803,10 @@ impl WebRdp {
             Ok(params) => params,
             Err(e) => return NativeEnded::refused(session_id, &e),
         };
+        let secrets = match self.secrets_of(session).await {
+            Ok(secrets) => secrets,
+            Err(e) => return NativeEnded::refused(session_id, &e),
+        };
         let resource = Uuid::from_bytes(session.grant.claims.resource.to_bytes()).to_string();
         let label = format!(
             "{}@{resource}",
@@ -810,7 +863,7 @@ impl WebRdp {
             .native_session(
                 gateway,
                 session,
-                (params, keyboard, label, observer),
+                (params, keyboard, label, observer, secrets),
                 (client, channels),
                 (&mut managed, &mut reached),
                 &mut recorder.pump,
@@ -833,11 +886,12 @@ impl WebRdp {
         &self,
         gateway: &Gateway,
         session: &Session,
-        (params, keyboard, label, observer): (
+        (params, keyboard, label, observer, secrets): (
             RdpSessionParams,
             KeyboardLayout,
             String,
             Box<dyn GraphicsObserver>,
+            Arc<dyn SecretSource>,
         ),
         (client, (serve_clipboard, serve_drives)): (
             ostena_rdp::server::relay::NativeClient,
@@ -855,7 +909,7 @@ impl WebRdp {
             session_drives,
             relay_drives,
         } = ChannelLinks::new(serve_clipboard, serve_drives);
-        let driver = self.driver(self.realms(gateway).await)?;
+        let driver = self.driver(self.realms(gateway).await, secrets)?;
         let (to_client, relayed) = mpsc::channel(QUEUE);
         let (acks_tx, acks) = mpsc::channel(QUEUE);
         let target = TargetParams {

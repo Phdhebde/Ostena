@@ -7,7 +7,8 @@
 //!
 //! The SSH library brings its own cryptography: an exception accepted for
 //! this crate only (ADR-0009, `deny.toml`). Certificates are signed and
-//! checked a second time by `ostena-crypto` ([`cert`]).
+//! checked a second time by `ostena-crypto` ([`cert`]). Those of the vault,
+//! which open a session on a target, are in [`target_cert`].
 
 #![forbid(unsafe_code)]
 
@@ -23,6 +24,7 @@ pub mod login;
 pub mod precheck;
 #[cfg(feature = "russh")]
 pub mod server;
+pub mod target_cert;
 mod text;
 pub mod transcript;
 pub mod transfer;

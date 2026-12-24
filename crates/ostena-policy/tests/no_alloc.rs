@@ -77,6 +77,9 @@ fn decision_does_not_allocate() {
             },
         ],
         account_zones: vec![(AccountId(3), "Asia/Tokyo".to_owned())],
+        suspended: (0..20u128)
+            .map(|i| (RuleId(i * 3), UserId(i % 7)))
+            .collect(),
     };
     let policy = Arc::new(CompiledPolicy::compile(&snapshot).unwrap());
     let pdp = Pdp::new();

@@ -8,8 +8,9 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::timeout;
 
-/// Largest message, in either direction.
-pub const MAX_MESSAGE: usize = 16 * 1024;
+/// Largest message, in either direction: the longest secret with the most
+/// destinations, the longest ones.
+pub const MAX_MESSAGE: usize = 32 * 1024;
 
 /// Why a message cannot be read.
 #[derive(Debug, thiserror::Error)]
@@ -102,7 +103,7 @@ mod tests {
     fn a_message_round_trips_and_a_clean_end_is_not_an_error() {
         block_on(async {
             let (mut a, mut b) = tokio::io::duplex(64 * 1024);
-            write(&mut a, &[7; MAX_MESSAGE], SHORT).await.unwrap();
+            write(&mut a, &vec![7; MAX_MESSAGE], SHORT).await.unwrap();
             drop(a);
             let read_one = read(&mut b, SHORT, SHORT).await.unwrap();
             assert_eq!(read_one.unwrap(), vec![7; MAX_MESSAGE]);
@@ -113,7 +114,7 @@ mod tests {
     #[test]
     fn a_wrong_length_is_refused_before_the_body() {
         block_on(async {
-            for len in [0u32, 16 * 1024 + 1, u32::MAX] {
+            for len in [0u32, 32 * 1024 + 1, u32::MAX] {
                 let (mut a, mut b) = tokio::io::duplex(64);
                 a.write_all(&len.to_be_bytes()).await.unwrap();
                 let e = read(&mut b, SHORT, SHORT).await.unwrap_err();

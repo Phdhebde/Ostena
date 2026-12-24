@@ -194,6 +194,13 @@ pub fn certifies(certificate: &CertificateDer<'_>, public_key: &p256::VerifyingK
     certificate_subject(certificate).is_some_and(|s| s.public_key == public_key.to_bytes())
 }
 
+/// The key that `certificate` certifies; `None` if it cannot be read. It
+/// says nothing of who issued the certificate.
+pub fn public_key(certificate: &CertificateDer<'_>) -> Option<p256::VerifyingKey> {
+    let subject = certificate_subject(certificate)?;
+    p256::VerifyingKey::from_bytes(&subject.public_key).ok()
+}
+
 /// Reads one PEM certificate.
 ///
 /// # Errors
@@ -274,6 +281,8 @@ mod tests {
         assert!(cert.windows(name.len()).any(|w| w == name));
         assert!(certifies(&cert, &public));
         assert!(!certifies(&cert, &other.verifying_key()));
+        assert_eq!(public_key(&cert), Some(public));
+        assert_eq!(public_key(&CertificateDer::from(&cert[..40])), None);
         for bad in ["", "A", "a:b", "a/b", &"a".repeat(65)] {
             assert!(issue(bad).is_err(), "{bad}");
         }

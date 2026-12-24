@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE review_item i SET decision = 'expired', decided_at = $2\n           FROM (SELECT user_id, source FROM review_item\n                  WHERE campaign_id = $1::text::uuid AND decision IS NULL\n                  ORDER BY user_id, source LIMIT $3 FOR UPDATE) w\n           WHERE i.campaign_id = $1::text::uuid AND i.user_id = w.user_id\n             AND i.source = w.source\n           RETURNING i.user_id::text AS \"user!\", i.source::text AS \"source!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "source!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "a60b0257a57e0be7c85e799b20cbde4268a4d64670ca89bd43913e903206248a"
+}

@@ -28,7 +28,9 @@
 use std::time::Duration;
 
 use ostena_audit::{EventKind, Outcome as Ended, field};
+use ostena_common::config::VaultLimitsConfig;
 use ostena_common::secret::{SecretBytes, SecretString};
+use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::vault::VaultAuthority;
 use ostena_crypto::sealed::{RootSecret, SealError, Share, Sharing};
 use ostena_crypto::vault::{Kid, MasterKey};
@@ -41,6 +43,8 @@ use crate::error::VaultError;
 use crate::id::Id;
 use crate::journal::{Actor, HEARTBEAT, Journal, Signer, done, event};
 use crate::peers::{self, Peers, TOKEN_TTL};
+use crate::release::Releases;
+use crate::ssh;
 
 /// Shares made by default.
 pub const DEFAULT_SHARES: u8 = 5;
@@ -60,6 +64,8 @@ pub struct Options {
     pub heartbeat: Duration,
     /// Life of a pairing token.
     pub token_ttl: Duration,
+    /// How many secrets may leave.
+    pub limits: VaultLimitsConfig,
 }
 
 impl Default for Options {
@@ -68,6 +74,7 @@ impl Default for Options {
             share_ttl: Duration::from_mins(15),
             heartbeat: HEARTBEAT,
             token_ttl: TOKEN_TTL,
+            limits: VaultLimitsConfig::default(),
         }
     }
 }
@@ -161,6 +168,10 @@ pub(crate) struct Keyring {
     signer: Option<Signer>,
     /// Certifies the clients of the vault.
     pub(crate) authority: Option<VaultAuthority>,
+    /// Certifies the keys of the SSH sessions.
+    pub(crate) ssh_authority: Option<SigningKey>,
+    /// When the vault was opened (Unix seconds): an older grant is refused.
+    pub(crate) unsealed_at: u64,
 }
 
 /// The signer of an open vault; none when it is sealed.
@@ -219,6 +230,7 @@ pub struct Vault {
     pub(crate) wake: Notify,
     pub(crate) journal: Journal,
     pub(crate) peers: Peers,
+    pub(crate) releases: Releases,
 }
 
 pub(crate) fn hex(kid: Kid) -> String {
@@ -331,6 +343,8 @@ fn open_keys(
             retiring,
             signer: None,
             authority: None,
+            ssh_authority: None,
+            unsealed_at: peers::now(),
         }),
         (None, Some(_)) if retiring.is_empty() => Err(VaultError::WrongShares),
         (_, Some(kid)) => Err(VaultError::Altered(format!("clé maîtresse {}", hex(kid)))),
@@ -349,6 +363,7 @@ impl Vault {
             wake: Notify::new(),
             journal: Journal::new(options.heartbeat),
             peers: Peers::new(),
+            releases: Releases::default(),
         }
     }
 
@@ -601,6 +616,7 @@ impl Vault {
             None => Signer::create(&mut tx, &opened).await?,
         };
         let (authority, created) = peers::load_authority(&mut tx, &opened).await?;
+        let (ssh_authority, ssh_created) = ssh::load_authority(&mut tx, &opened).await?;
         sqlx::query!("UPDATE vault SET first_unsealed_at = now() WHERE first_unsealed_at IS NULL")
             .execute(&mut *tx)
             .await?;
@@ -611,9 +627,11 @@ impl Vault {
             signer.announce(self.journal.heartbeat()),
         ];
         records.extend(created);
+        records.extend(ssh_created);
         self.journal.commit(tx, Some(&signer), records).await?;
         opened.signer = Some(signer);
         opened.authority = Some(authority);
+        opened.ssh_authority = Some(ssh_authority);
         *keys = Some(opened);
         self.peers.announce_opening();
         // A rewrapping interrupted by the last stop goes on.
@@ -698,6 +716,7 @@ impl Vault {
         insert_active_key(&mut tx, set, kid, &sealed).await?;
         Signer::rewrap(&mut tx, &former, &key).await?;
         peers::rewrap(&mut tx, &former, &key).await?;
+        ssh::rewrap(&mut tx, &former, &key).await?;
         let record = done(EventKind::VaultMasterRotated, by).bytes(field::KID, kid);
         if let Err(e) = self
             .journal
@@ -712,9 +731,11 @@ impl Vault {
             }
             return Err(e);
         }
-        let (signer, authority) = keys
+        let (signer, authority, ssh_authority, unsealed_at) = keys
             .take()
-            .map_or((None, None), |k| (k.signer, k.authority));
+            .map_or((None, None, None, former.unsealed_at), |k| {
+                (k.signer, k.authority, k.ssh_authority, k.unsealed_at)
+            });
         let mut retiring = former.retiring;
         retiring.push(former.active);
         *keys = Some(Keyring {
@@ -723,6 +744,8 @@ impl Vault {
             retiring,
             signer,
             authority,
+            ssh_authority,
+            unsealed_at,
         });
         self.wake.notify_one();
         Ok(Outcome::Rotated(kid))

@@ -151,6 +151,9 @@ event_kinds! {
     ResourceCreated => "resource.created",
     /// A target account was added to a resource.
     TargetAccountCreated => "target_account.created",
+    /// The password of a target account is now kept by the vault, or by the
+    /// gateways again (`custody`, ADR-0038, section 10). Granting.
+    TargetAccountCustodySet => "target_account.custody_set",
     /// A right was granted.
     RightGranted => "right.granted",
     /// A right was revoked.
@@ -360,12 +363,61 @@ event_kinds! {
     AccessRequestExpired => "access_request.expired",
     /// The requester withdrew a pending request; at best.
     AccessRequestCancelled => "access_request.cancelled",
+    /// The ticket system did not confirm the ticket of a request, or did not
+    /// answer (ADR-0039, section 12): nothing was created nor approved. Best
+    /// effort.
+    TicketRefused => "access_request.ticket_refused",
+    /// A person opened an emergency access, without approver, under a rule
+    /// that allows it (ADR-0039, section 11): the rule created, its end, the
+    /// review due. Granting; critical at the SIEM, sent ahead of the rest.
+    EmergencyOpened => "emergency.opened",
+    /// An emergency access was refused (code); best effort.
+    EmergencyRefused => "emergency.refused",
+    /// An emergency access was ended before its time, by the person or by a
+    /// holder of the role `policy`. Protective.
+    EmergencyEnded => "emergency.ended",
+    /// Someone else reviewed an emergency access: its verdict, the length
+    /// and the keyed hash of the note. Granting.
+    EmergencyReviewed => "emergency.reviewed",
+    /// The review of an emergency access is still to be made. Best effort.
+    EmergencyReviewReminder => "emergency.review_reminder",
+    /// The review of an emergency access is late; written again every day
+    /// until it is made. Granting; critical at the SIEM.
+    EmergencyReviewOverdue => "emergency.review_overdue",
     /// What the requests for an access require (ADR-0039), for everything,
     /// a resource or a group of accounts, was set: approvals and ticket.
     /// Granting: it may ask for less than before.
     ApprovalRequirementSet => "approval_requirement.set",
     /// Such a requirement was removed (granting).
     ApprovalRequirementRemoved => "approval_requirement.removed",
+    /// A campaign of review of the rights was opened, on the rights held at
+    /// its instant (ADR-0040, section 10). Granting.
+    ReviewOpened => "recertification.opened",
+    /// The deadline of a campaign was put off, once, for want of answers.
+    /// Granting.
+    ReviewPostponed => "recertification.postponed",
+    /// An administrator put off the deadline of a campaign. Granting.
+    ReviewExtended => "recertification.extended",
+    /// An administrator stopped a campaign: nothing unanswered is
+    /// suspended. Granting.
+    ReviewCancelled => "recertification.cancelled",
+    /// A campaign is over: what was confirmed, withdrawn, suspended.
+    /// Granting.
+    ReviewClosed => "recertification.closed",
+    /// The deadline of a campaign comes near. Best effort.
+    ReviewReminder => "recertification.reminder",
+    /// A periodic campaign could not be opened. Best effort.
+    ReviewOpenRefused => "recertification.open_refused",
+    /// A reviewer confirmed the right of a person. Granting.
+    RightConfirmed => "right.confirmed",
+    /// A right was taken from one person: withdrawn by a reviewer
+    /// (protective), not confirmed in time or unused for long (granting:
+    /// without its record, it stays).
+    RightSuspended => "right.suspended",
+    /// An administrator gave a suspended right back. Granting.
+    RightRestored => "right.restored",
+    /// Rights were found unused for long. Best effort.
+    RightsDormant => "right.dormant",
     /// A user of the audit role had the keyed hash of a login name computed
     /// by the core, to compare it with a `login.refused` for an unknown
     /// name (ADR-0016, amendment of 2026-12-07): the hash, its key
@@ -468,6 +520,10 @@ event_kinds! {
     /// The certification authority of the vault was drawn, by the first
     /// unsealing that finds none: its `fingerprint`. Granting.
     VaultAuthorityCreated => "vault.authority_created",
+    /// The authority of the SSH certificates was drawn, by the first
+    /// unsealing that finds none: its public half and `fingerprint`.
+    /// Granting.
+    VaultSshAuthorityCreated => "vault.ssh_authority_created",
     /// The authority certified a key of the network listener of the vault:
     /// certificate, end of validity. Granting.
     VaultServerCertified => "vault.server_certified",
@@ -485,6 +541,9 @@ event_kinds! {
     /// An administrator compared the grant keys of a core and validated it.
     /// Granting.
     VaultPeerConfirmed => "vault.peer_confirmed",
+    /// An administrator said from which `addresses` an agent opens its SSH
+    /// sessions; none: it gets no certificate. Granting.
+    VaultPeerAddressesSet => "vault.peer_addresses_set",
     /// A paired core announced another set of grant keys: version and
     /// fingerprint. Accepted alone, so to watch. Granting.
     VaultGrantKeysChanged => "vault.grant_keys_changed",
@@ -497,6 +556,19 @@ event_kinds! {
     /// by an administrator of the vault, or an agent by its core.
     /// Protective.
     VaultPeerRevoked => "vault.peer_revoked",
+    /// The vault released a secret to an agent, against a grant (ADR-0038,
+    /// section 5): grant, login session, account and resource, sheet and
+    /// version, where it may be presented, by which path; never the secret
+    /// nor a digest of it. For SSH, a certificate and no secret: its
+    /// `serial`, its end (`valid_until`) and the `fingerprint` of the key it
+    /// certifies, which are in the log of `sshd`, as the grant (`ID`). In
+    /// the chain of the vault, as the next one.
+    /// Granting, in the transaction that spends the grant, before anything
+    /// is sent.
+    SecretReleased => "secret.released",
+    /// The vault refused a release to an authenticated agent (code): at
+    /// most 60 records a minute for one agent. Protective.
+    SecretReleaseRefused => "secret.release_refused",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -850,6 +922,20 @@ pub mod field {
     /// HMAC-SHA-256 of the ticket number of a request, keyed as
     /// [`REASON_HMAC`]; the number itself stays in the database.
     pub const TICKET_HMAC: &str = "ticket_hmac";
+    /// What the ticket system answered for an emergency access: `none`,
+    /// `unchecked`, `valid`, `refused` or `unavailable` (ADR-0039).
+    pub const TICKET_CHECK: &str = "ticket_check";
+    /// The emergency access (UUID) that a rule, a grant or a session comes
+    /// from (ADR-0039, section 11).
+    pub const EMERGENCY_ACCESS: &str = "emergency_access";
+    /// The longest emergency access that a rule allows, seconds.
+    pub const EMERGENCY_SECS: &str = "emergency_secs";
+    /// When the review of an emergency access is due, Unix seconds.
+    pub const REVIEW_DUE_AT: &str = "review_due_at";
+    /// Announcements made of a review still to be made, this one included.
+    pub const NOTICES: &str = "notices";
+    /// Verdict of a review: `justified` or `not_justified`.
+    pub const VERDICT: &str = "verdict";
     /// Keyed hash (HMAC-SHA-256) of a login name that matches no account
     /// (ADR-0016, amendment of 2026-12-07): written instead of the name.
     pub const NAME_HMAC: &str = "name_hmac";
@@ -911,6 +997,36 @@ pub mod field {
     /// Fingerprint of a set of grant keys.
     pub const GRANT_SET_SHA256: &str = "grant_set_sha256";
 
+    /// Who keeps the password of a target account: `local` (the gateways) or
+    /// `vault`.
+    pub const CUSTODY: &str = "custody";
+    /// How the request of an agent came to the vault: `direct` or
+    /// `relayed` by the core `peer_id`.
+    pub const PATH: &str = "path";
+    /// Where a released secret may be presented: `host:port`, comma
+    /// separated; ends with `…` when some are left out.
+    pub const DESTINATIONS: &str = "destinations";
+
+    /// A campaign of review of the rights (ADR-0040, section 10).
+    pub const CAMPAIGN_ID: &str = "campaign_id";
+    /// Rights a campaign, or a record, is about.
+    pub const REVIEWED_RIGHTS: &str = "reviewed_rights";
+    /// Rights of a campaign nobody decided on yet.
+    pub const UNDECIDED: &str = "undecided";
+    /// Rights of a campaign its reviewers confirmed.
+    pub const CONFIRMED: &str = "confirmed";
+    /// Rights of a campaign its reviewers withdrew.
+    pub const WITHDRAWN: &str = "withdrawn";
+    /// Rights of a campaign suspended at its deadline.
+    pub const EXPIRED: &str = "expired";
+    /// Rights of a campaign left at its deadline to the last
+    /// administrators who have one.
+    pub const SPARED: &str = "spared";
+    /// Campaigns deleted by the retention.
+    pub const PURGED_REVIEWS: &str = "purged_reviews";
+    /// Emergency accesses purged, with their reviews (ADR-0039).
+    pub const PURGED_EMERGENCIES: &str = "purged_emergencies";
+
     /// Name of a SCIM client (`scim.*`, ADR-0040).
     pub const SCIM_CLIENT: &str = "scim_client";
     /// Name of a group at its identity provider.
@@ -919,7 +1035,8 @@ pub mod field {
     pub const DEPARTURES: &str = "departures";
     /// How many of them are admitted, or added to that number.
     pub const DEPARTURES_LIMIT: &str = "departures_limit";
-    /// Networks a SCIM client may call from, comma separated.
+    /// Networks a SCIM client may call from, or an agent opens its SSH
+    /// sessions from, comma separated.
     pub const ADDRESSES: &str = "addresses";
     /// Whether the people of a revoked SCIM client go back to what their
     /// provider asserts at their logins.
@@ -927,6 +1044,15 @@ pub mod field {
 
     /// Every name above.
     pub const ALL: &[&str] = &[
+        CAMPAIGN_ID,
+        REVIEWED_RIGHTS,
+        UNDECIDED,
+        CONFIRMED,
+        WITHDRAWN,
+        EXPIRED,
+        SPARED,
+        PURGED_REVIEWS,
+        PURGED_EMERGENCIES,
         SCIM_CLIENT,
         SCIM_GROUP,
         DEPARTURES,
@@ -1078,6 +1204,12 @@ pub mod field {
         TICKET_REQUIRED,
         TICKET_LENGTH,
         TICKET_HMAC,
+        TICKET_CHECK,
+        EMERGENCY_ACCESS,
+        EMERGENCY_SECS,
+        REVIEW_DUE_AT,
+        NOTICES,
+        VERDICT,
         DEADLINE_AT,
         REFUSED,
         NAME_HMAC,
@@ -1106,6 +1238,9 @@ pub mod field {
         ENVELOPE_SHA256,
         GRANT_SET_VERSION,
         GRANT_SET_SHA256,
+        PATH,
+        DESTINATIONS,
+        CUSTODY,
     ];
 }
 
@@ -1275,7 +1410,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 166);
+        assert_eq!(names.len(), 189);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

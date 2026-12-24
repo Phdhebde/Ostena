@@ -81,7 +81,7 @@ pub enum Admin {
 
 impl Admin {
     /// The actor of the record and of the `created_by` columns.
-    async fn actor(self, tx: &mut Tx<'_>) -> Result<String, CoreError> {
+    pub(crate) async fn actor(self, tx: &mut Tx<'_>) -> Result<String, CoreError> {
         match self {
             Self::Database => audit::admin_actor(tx).await,
             Self::Portal(user) => Ok(format!("user:{user}")),
@@ -89,7 +89,7 @@ impl Admin {
     }
 
     /// The record of a change made by `self` as `actor`.
-    fn event(self, kind: EventKind, actor: String) -> Event {
+    pub(crate) fn event(self, kind: EventKind, actor: String) -> Event {
         let event = admin_event(kind, actor);
         match self {
             Self::Database => event,
@@ -681,6 +681,8 @@ pub struct ResourceRow {
     pub vnc: Option<ResourceVnc>,
     /// Its accounts, by name.
     pub accounts: Vec<String>,
+    /// Those whose password the vault keeps (ADR-0038).
+    pub at_vault: Vec<String>,
     /// Its display name, when it has one.
     pub display_name: Option<String>,
 }
@@ -1293,6 +1295,57 @@ pub async fn add_account_by(
     Ok(id)
 }
 
+/// Has the vault (`vault`), or the gateways, keep the password of `account`
+/// on `resource`: from the next session on. Returns whether it changed.
+/// There is no fallback from one to the other.
+///
+/// # Errors
+///
+/// [`CoreError::NotFound`], [`CoreError::AuditWrite`].
+pub async fn set_account_in_vault(
+    pool: &PgPool,
+    by: Admin,
+    resource: &str,
+    account: &str,
+    vault: bool,
+) -> Result<bool, CoreError> {
+    let source = if vault { "vault" } else { "local" };
+    let mut tx = pool.begin().await?;
+    let actor = by.actor(&mut tx).await?;
+    let row = sqlx::query!(
+        r#"SELECT a.id::text AS "id!", r.id::text AS "resource!", a.secret_source
+             FROM target_account a JOIN resource r ON r.id = a.resource_id
+            WHERE r.name = $1 AND a.name = $2
+              AND r.disabled_at IS NULL AND a.disabled_at IS NULL FOR UPDATE OF a"#,
+        resource,
+        account
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| CoreError::NotFound(format!("compte {account} de {resource}")))?;
+    if row.secret_source == source {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    sqlx::query!(
+        "UPDATE target_account SET secret_source = $2 WHERE id = $1::text::uuid",
+        row.id,
+        source
+    )
+    .execute(&mut *tx)
+    .await?;
+    let event = by
+        .event(EventKind::TargetAccountCustodySet, actor)
+        .uuid(field::ACCOUNT_ID, uuid(&row.id)?.to_bytes())
+        .uuid(field::RESOURCE_ID, uuid(&row.resource)?.to_bytes())
+        .text(field::RESOURCE, resource)
+        .text(field::ACCOUNT, truncate(account))
+        .text(field::CUSTODY, source);
+    commit_granting(tx, event).await?;
+    tracing::info!(event = "target_account.custody_set", resource, vault);
+    Ok(true)
+}
+
 /// Every resource and its accounts, by name.
 ///
 /// # Errors
@@ -1307,6 +1360,9 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                   r.web_auth, r.web_auth_params,
                   r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,
                   r.vnc_legacy, r.vnc_credentials, r.display_name,
+                  coalesce(array_agg(a.name ORDER BY a.name)
+                           FILTER (WHERE a.secret_source = 'vault' AND a.disabled_at IS NULL),
+                           '{}') AS "at_vault!",
                   coalesce(array_agg(a.name ORDER BY a.name)
                            FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),
                            '{}') AS "accounts!"
@@ -1354,6 +1410,7 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                 )
                 .map(|v| v.view()),
                 accounts: r.accounts,
+                at_vault: r.at_vault,
                 display_name: r.display_name,
             })
         })

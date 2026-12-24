@@ -92,6 +92,7 @@ pub struct Denied {
     pub code: Code,
     /// For [`Code::DeniedByRule`], the refusing rule; for
     /// [`Code::OutsideWindow`], the allowing rule closed now (the smallest
-    /// identifier when several apply).
+    /// identifier when several apply); for [`Code::NoRule`], the allowing
+    /// rule suspended for the user, if any (ADR-0040, section 10).
     pub rule: Option<RuleId>,
 }

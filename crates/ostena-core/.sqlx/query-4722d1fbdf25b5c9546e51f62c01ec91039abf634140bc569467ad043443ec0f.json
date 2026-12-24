@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.user_id::text AS \"user!\", i.source::text AS \"source!\",\n                  NOT EXISTS (SELECT 1 FROM held_right h\n                               WHERE h.user_id = i.user_id AND h.source = i.source\n                                 AND h.valid_until > $2) AS \"gone!\",\n                  EXISTS (SELECT 1 FROM review_item o\n                           WHERE o.user_id = i.user_id AND o.source = i.source\n                             AND o.campaign_id <> i.campaign_id AND o.decision = 'confirmed'\n                             AND o.decided_at >= $3) AS \"covered!\"\n           FROM review_item i\n           WHERE i.campaign_id = $1::text::uuid AND i.decision IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "source!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "gone!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "covered!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "4722d1fbdf25b5c9546e51f62c01ec91039abf634140bc569467ad043443ec0f"
+}

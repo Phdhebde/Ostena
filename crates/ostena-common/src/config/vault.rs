@@ -4,8 +4,8 @@
 //! configuration). `[core.vault]` and `[agent.vault]` name the vault that a
 //! core and an agent are paired with.
 //!
-//! The later sections of the vault (`[vault.unseal]`, `[vault.limits]`,
-//! `[vault.rotation]`, `[vault.scope]`) are added with the functions that
+//! The later sections of the vault (`[vault.unseal]`, `[vault.rotation]`,
+//! `[vault.scope]`) are added with the functions that
 //! read them: until then they are unknown fields, refused.
 
 use std::net::SocketAddr;
@@ -39,7 +39,39 @@ pub struct VaultConfig {
     pub state_dir: PathBuf,
     /// The PostgreSQL database of the vault, never the one of the core.
     pub database: VaultDatabaseConfig,
+    /// How many secrets may leave: `VLT-E006` beyond.
+    pub limits: VaultLimitsConfig,
 }
+
+/// Releases of secrets over the last minute and the last hour: what a
+/// compromised gateway, or a compromised core, can take before someone
+/// looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VaultLimitsConfig {
+    /// For one agent, over a minute.
+    pub agent_per_minute: u32,
+    /// For one agent, over an hour.
+    pub agent_per_hour: u32,
+    /// For all of them, over a minute.
+    pub total_per_minute: u32,
+    /// For all of them, over an hour.
+    pub total_per_hour: u32,
+}
+
+impl Default for VaultLimitsConfig {
+    fn default() -> Self {
+        Self {
+            agent_per_minute: 60,
+            agent_per_hour: 600,
+            total_per_minute: 300,
+            total_per_hour: 3000,
+        }
+    }
+}
+
+/// Highest value of a limit.
+const MAX_RELEASES: u32 = 100_000;
 
 impl Default for VaultConfig {
     fn default() -> Self {
@@ -48,6 +80,7 @@ impl Default for VaultConfig {
             listen: None,
             state_dir: PathBuf::from("/var/lib/ostena-vault"),
             database: VaultDatabaseConfig::default(),
+            limits: VaultLimitsConfig::default(),
         }
     }
 }
@@ -91,12 +124,28 @@ impl Default for VaultDatabaseConfig {
     }
 }
 
+/// How an agent reaches its vault (ADR-0038, section 6).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VaultPath {
+    /// It connects to the vault.
+    #[default]
+    Direct,
+    /// The core carries its requests: an isolated zone, whose agents
+    /// connect to the core only.
+    Core,
+}
+
 /// The vault a core or an agent is paired with.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VaultLinkConfig {
-    /// Address of its listener, `host:port`.
+    /// Address of its listener, `host:port`; none with `via = "core"`.
+    #[serde(default)]
     pub address: String,
+    /// The path to it; an agent only.
+    #[serde(default)]
+    pub via: VaultPath,
     /// SHA-256 of its authority, 64 hexadecimal digits (`ostena vault
     /// status`): nothing else tells the vault from an impostor.
     pub authority_fingerprint: String,
@@ -133,6 +182,7 @@ impl CoreVaultConfig {
     pub fn link(&self) -> VaultLinkConfig {
         VaultLinkConfig {
             address: self.address.clone(),
+            via: VaultPath::Direct,
             authority_fingerprint: self.authority_fingerprint.clone(),
         }
     }
@@ -140,7 +190,17 @@ impl CoreVaultConfig {
 
 /// Rules common to `[core.vault]` and `[agent.vault]`.
 pub(crate) fn link_consistency(section: &str, link: &VaultLinkConfig, out: &mut Vec<Violation>) {
-    if parse_host_port(&link.address).is_none() {
+    if link.via == VaultPath::Core {
+        if !link.address.is_empty() {
+            out.push(Violation::new(
+                Code::Vault,
+                format!(
+                    "{section}.address avec via = \"core\" : l'agent ne se connecte pas au coffre, \
+                     retirez l'adresse."
+                ),
+            ));
+        }
+    } else if parse_host_port(&link.address).is_none() {
         out.push(Violation::new(
             Code::Vault,
             format!(
@@ -164,6 +224,35 @@ pub(crate) fn link_consistency(section: &str, link: &VaultLinkConfig, out: &mut 
 pub(crate) fn core_consistency(vault: &CoreVaultConfig, out: &mut Vec<Violation>) {
     link_consistency("core.vault", &vault.link(), out);
     path_rule(out, "core.vault.state_dir", &vault.state_dir);
+}
+
+/// Each limit within bounds, an hour not below a minute, all agents not
+/// below one.
+fn limits_consistency(limits: &VaultLimitsConfig, out: &mut Vec<Violation>) {
+    for (field, value) in [
+        ("agent_per_minute", limits.agent_per_minute),
+        ("agent_per_hour", limits.agent_per_hour),
+        ("total_per_minute", limits.total_per_minute),
+        ("total_per_hour", limits.total_per_hour),
+    ] {
+        if !(1..=MAX_RELEASES).contains(&value) {
+            out.push(Violation::new(
+                Code::Vault,
+                format!("vault.limits.{field} = {value} : attendu de 1 à {MAX_RELEASES}."),
+            ));
+        }
+    }
+    if limits.agent_per_minute > limits.agent_per_hour
+        || limits.total_per_minute > limits.total_per_hour
+        || limits.agent_per_minute > limits.total_per_minute
+        || limits.agent_per_hour > limits.total_per_hour
+    {
+        out.push(Violation::new(
+            Code::Vault,
+            "vault.limits : un plafond par heure ne peut être inférieur à celui par minute, ni \
+             celui de tous les agents à celui d'un seul.",
+        ));
+    }
 }
 
 /// Consistency rules of `[vault]`.
@@ -191,6 +280,7 @@ pub(crate) fn consistency(vault: &VaultConfig, out: &mut Vec<Violation>) {
             ),
         ));
     }
+    limits_consistency(&vault.limits, out);
     let db = &vault.database;
     path_rule(out, "vault.database.socket_dir", &db.socket_dir);
     for (field, value) in [

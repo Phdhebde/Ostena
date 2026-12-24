@@ -8,7 +8,8 @@
 //! returns an OpenSSH user certificate for the session. Written in
 //! `~/.ostena/`, with private rights, each file replaced atomically:
 //!
-//! - `config.toml`: the core address and the user name;
+//! - `config.toml`: the core address, or those of the two nodes of a pair
+//!   (ADR-0041), and the user name;
 //! - `root.pem`: the pinned root (a different one is refused without
 //!   `--replace-root`);
 //! - `id_ecdsa`, `id_ecdsa.pub`, `id_ecdsa-cert.pub`: the key and the
@@ -53,10 +54,17 @@ use ostena_ssh::cert;
 use serde::Deserialize;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
 
 /// Default port of the login API.
 pub(crate) const DEFAULT_PORT: u16 = 8445;
+/// Connection and TLS handshake with the core.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The same for each address of a list: a node that is off must not hold
+/// the login for long.
+const LISTED_CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+/// Most addresses, as for the agent (`agent.core_addresses`).
+const MAX_CORES: usize = 4;
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(30);
 
 const CONFIG: &str = "config.toml";
@@ -114,7 +122,8 @@ pub(crate) enum LoginError {
 /// What `ostena login` is given on its command line.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Options {
-    /// The core, `host:port` (port 8445 if left out).
+    /// The core, `host:port` (port 8445 if left out), or several separated
+    /// by commas, tried in order.
     pub(crate) core: Option<String>,
     /// The root to pin (`root.pem`).
     pub(crate) root: Option<PathBuf>,
@@ -146,12 +155,71 @@ pub(crate) enum Factors {
 
 /// `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "SettingsFile")]
 struct Settings {
-    core: String,
+    /// The addresses of the core, in the order they are tried.
+    cores: Vec<String>,
     /// Absent after a first `ostena login --device` without `--user`.
-    #[serde(default)]
     user: Option<String>,
+}
+
+/// `config.toml` as written: `core = "…"` or `cores = ["…", …]`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingsFile {
+    core: Option<String>,
+    cores: Option<Vec<String>>,
+    user: Option<String>,
+}
+
+impl TryFrom<SettingsFile> for Settings {
+    type Error = LoginError;
+
+    fn try_from(file: SettingsFile) -> Result<Self, LoginError> {
+        let cores = match (file.core, file.cores) {
+            (Some(core), None) => vec![core],
+            (None, Some(cores)) => cores,
+            _ => {
+                return Err(LoginError::Usage(
+                    "précisez core ou cores, et un seul des deux".into(),
+                ));
+            }
+        };
+        check_cores(&cores)?;
+        Ok(Self {
+            cores,
+            user: file.user,
+        })
+    }
+}
+
+/// From 1 to [`MAX_CORES`] valid addresses, each once.
+fn check_cores(cores: &[String]) -> Result<(), LoginError> {
+    if cores.is_empty() || cores.len() > MAX_CORES {
+        return Err(LoginError::Usage(format!(
+            "de 1 à {MAX_CORES} adresses de core attendues, {} données",
+            cores.len()
+        )));
+    }
+    let mut seen = Vec::with_capacity(cores.len());
+    for core in cores {
+        let (host, port) = split_address(core)?;
+        let address = (host.to_ascii_lowercase(), port);
+        if seen.contains(&address) {
+            return Err(LoginError::Usage(format!(
+                "adresse du core en double : « {core} »"
+            )));
+        }
+        seen.push(address);
+    }
+    Ok(())
+}
+
+/// The addresses of `--core`, separated by commas.
+fn parse_cores(text: &str) -> Result<Vec<String>, LoginError> {
+    let cores: Vec<String> = text.split(',').map(|c| c.trim().to_owned()).collect();
+    check_cores(&cores)?;
+    Ok(cores)
 }
 
 impl Settings {
@@ -159,7 +227,18 @@ impl Settings {
     /// spares the serializer of the `toml` crate.
     fn to_toml(&self) -> String {
         let quote = |s: &str| serde_json::Value::from(s).to_string();
-        let mut text = format!("# Écrit par ostena login.\ncore = {}\n", quote(&self.core));
+        let mut text = String::from("# Écrit par ostena login.\n");
+        // One address keeps the form older versions read.
+        if let [core] = self.cores.as_slice() {
+            text.push_str("core = ");
+            text.push_str(&quote(core));
+        } else {
+            let cores: Vec<String> = self.cores.iter().map(|c| quote(c)).collect();
+            text.push_str("cores = [");
+            text.push_str(&cores.join(", "));
+            text.push(']');
+        }
+        text.push('\n');
         if let Some(user) = &self.user {
             text.push_str("user = ");
             text.push_str(&quote(user));
@@ -274,27 +353,24 @@ fn wiped_body(body: Vec<u8>) -> Bytes {
     Bytes::from_owner(Wiped(body))
 }
 
-/// One HTTPS request to the core: (status, body). hyper writes the body
-/// from `body` itself (vectored writes, no flattening copy).
-async fn post(
-    core: &str,
-    root: &TrustAnchor,
-    path: &str,
-    body: Bytes,
-    max_answer: usize,
-) -> Result<(StatusCode, Vec<u8>), LoginError> {
+fn unreachable(core: &str, what: &str) -> LoginError {
+    LoginError::Unreachable(format!("{core} : {what}"))
+}
+
+/// Connects to one address and checks its certificate; nothing of the
+/// request has been sent when it fails.
+async fn connect(core: &str, root: &TrustAnchor) -> Result<TlsStream<TcpStream>, LoginError> {
     let (host, port) = split_address(core)?;
-    let unreachable = |what: String| LoginError::Unreachable(format!("{core} : {what}"));
+    let unreachable = |what: String| unreachable(core, &what);
     let name = ServerName::try_from(host.clone())
         .map_err(|_| LoginError::Usage(format!("nom du core invalide : « {host} »")))?;
-    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host.as_str(), port)))
+    let tcp = TcpStream::connect((host.as_str(), port))
         .await
-        .map_err(|_| unreachable("délai de connexion dépassé".into()))?
         .map_err(|e| unreachable(e.to_string()))?;
     let _ = tcp.set_nodelay(true);
     let config = tls::client_config(root, None, &[b"http/1.1"])
         .map_err(|e| LoginError::Usage(e.to_string()))?;
-    let stream = TlsConnector::from(config)
+    TlsConnector::from(config)
         .connect(name, tcp)
         .await
         .map_err(|e| {
@@ -310,7 +386,72 @@ async fn post(
                 Some(_) => format!("poignée de main TLS refusée : {e}"),
                 None => e.to_string(),
             })
-        })?;
+        })
+}
+
+/// One HTTPS request to the core: (status, body), at the first of its
+/// addresses that answers.
+async fn post(
+    cores: &[String],
+    root: &TrustAnchor,
+    path: &str,
+    body: Bytes,
+    max_answer: usize,
+) -> Result<(StatusCode, Vec<u8>), LoginError> {
+    post_to(cores, root, path, body, max_answer)
+        .await
+        .map(|(_, status, answer)| (status, answer))
+}
+
+/// [`post`], with the index of the address that answered.
+///
+/// The addresses are tried in order. The next one is tried only if the
+/// connection or its TLS handshake failed: once the request leaves, its
+/// outcome is final, a refusal as well as a lost answer. No password and no
+/// signed request is ever presented twice.
+async fn post_to(
+    cores: &[String],
+    root: &TrustAnchor,
+    path: &str,
+    body: Bytes,
+    max_answer: usize,
+) -> Result<(usize, StatusCode, Vec<u8>), LoginError> {
+    let limit = if cores.len() > 1 {
+        LISTED_CONNECT_TIMEOUT
+    } else {
+        CONNECT_TIMEOUT
+    };
+    let mut failures = Vec::new();
+    for (i, core) in cores.iter().enumerate() {
+        let connected = tokio::time::timeout(limit, connect(core, root))
+            .await
+            .unwrap_or_else(|_| Err(unreachable(core, "délai de connexion dépassé")));
+        match connected {
+            Ok(stream) => {
+                for failure in &failures {
+                    let _ = writeln!(io::stderr(), "Adresse suivante essayée : {failure}");
+                }
+                let (status, answer) = exchange(core, stream, path, body, max_answer).await?;
+                return Ok((i, status, answer));
+            }
+            Err(LoginError::Unreachable(failure)) => failures.push(failure),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(LoginError::Unreachable(failures.join(" ; ")))
+}
+
+/// Sends the request on `stream`. hyper writes the body from `body` itself
+/// (vectored writes, no flattening copy).
+async fn exchange(
+    core: &str,
+    stream: TlsStream<TcpStream>,
+    path: &str,
+    body: Bytes,
+    max_answer: usize,
+) -> Result<(StatusCode, Vec<u8>), LoginError> {
+    let (host, port) = split_address(core)?;
+    let unreachable = |what: String| unreachable(core, &what);
     let exchange = async {
         let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
             .writev(true)
@@ -393,14 +534,15 @@ fn resolve(
     dir: &Path,
 ) -> Result<(Settings, TrustAnchor, Option<Vec<u8>>), LoginError> {
     let saved = read_settings(dir)?;
-    let core = options
-        .core
-        .clone()
-        .or_else(|| saved.as_ref().map(|s| s.core.clone()))
-        .ok_or_else(|| {
-            LoginError::Usage("première connexion : précisez --core hôte:port et --root".into())
-        })?;
-    split_address(&core)?;
+    let cores = match (&options.core, &saved) {
+        (Some(given), _) => parse_cores(given)?,
+        (None, Some(saved)) => saved.cores.clone(),
+        (None, None) => {
+            return Err(LoginError::Usage(
+                "première connexion : précisez --core hôte:port et --root".into(),
+            ));
+        }
+    };
     // Directory names are typed as they are written there (ADR-0021).
     let user = options
         .user
@@ -448,7 +590,7 @@ fn resolve(
             ));
         }
     };
-    Ok((Settings { core, user }, anchor, new_pin))
+    Ok((Settings { cores, user }, anchor, new_pin))
 }
 
 /// What a successful login wrote.
@@ -625,7 +767,7 @@ pub(crate) async fn login_with(
     // (no reallocation), whose only copy hyper sends and drops.
     let body = secret_body(&request)?;
     drop(request);
-    let (status, answer) = post(&settings.core, &root, LOGIN_PATH, body, login::MAX_BODY).await?;
+    let (status, answer) = post(&settings.cores, &root, LOGIN_PATH, body, login::MAX_BODY).await?;
     if status != StatusCode::OK {
         return Err(refusal(status, &answer));
     }
@@ -740,8 +882,8 @@ pub(crate) async fn device_with(
         ttl_secs: ttl_of(options)?,
     };
     let body = serde_json::to_vec(&request).map_err(|e| LoginError::Usage(e.to_string()))?;
-    let (status, answer) = post(
-        &settings.core,
+    let (at, status, answer) = post_to(
+        &settings.cores,
         &root,
         DEVICE_AUTHORIZE_PATH,
         Bytes::from(body),
@@ -766,6 +908,10 @@ pub(crate) async fn device_with(
         protocol: login::PROTOCOL,
         device_code: codes.device_code,
     };
+    // The polls start with the node that gave the code; the other knows it
+    // too (same database) and answers them after a failover.
+    let mut addresses = settings.cores.clone();
+    addresses.swap(0, at);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(codes.expires_in);
     let mut interval = Duration::from_secs(codes.interval);
     loop {
@@ -777,7 +923,7 @@ pub(crate) async fn device_with(
             });
         }
         let (status, answer) = post(
-            &settings.core,
+            &addresses,
             &root,
             DEVICE_TOKEN_PATH,
             secret_body(&poll)?,
@@ -954,7 +1100,7 @@ pub(crate) async fn logout_in(dir: &Path) -> Result<String, LoginError> {
     let body = serde_json::to_vec(&request).map_err(|e| LoginError::Usage(e.to_string()))?;
     // No secret in a logout: signed, bound to its session and its time.
     let (status, answer) = post(
-        &settings.core,
+        &settings.cores,
         &root,
         LOGOUT_PATH,
         Bytes::from(body),

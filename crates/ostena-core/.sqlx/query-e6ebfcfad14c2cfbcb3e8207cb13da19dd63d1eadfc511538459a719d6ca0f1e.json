@@ -1,0 +1,149 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id::text AS \"id!\", r.user_id::text AS \"user?\",\n                  r.user_group_id::text AS \"user_group?\", r.account_id::text AS \"account?\",\n                  r.account_group_id::text AS \"account_group?\", r.protocols AS \"protocols!\",\n                  r.effect AS \"effect!\", r.functions AS \"functions!\", r.max_session_secs,\n                  r.valid_from AS \"valid_from!\", r.valid_until,\n                  r.schedule_id::text AS \"schedule?\", r.max_file_mib,\n                  e.source_rule_id::text AS \"emergency_source?\"\n           FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id\n           WHERE r.created_at <= to_timestamp($1::bigint)\n             AND (r.revoked_at IS NULL OR r.revoked_at > to_timestamp($1::bigint))\n             AND (r.valid_until IS NULL OR r.valid_until > $1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "user?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "user_group?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "account?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "account_group?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "protocols!",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "protocols"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "effect!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "effect"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "functions!",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "functions"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "max_session_secs",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "max_session_secs"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "valid_from!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "valid_from"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "valid_until",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "valid_until"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "schedule?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "max_file_mib",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "max_file_mib"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "emergency_source?",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      true,
+      null
+    ]
+  },
+  "hash": "e6ebfcfad14c2cfbcb3e8207cb13da19dd63d1eadfc511538459a719d6ca0f1e"
+}

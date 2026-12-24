@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (SELECT count(*) FROM held_right h\n                        JOIN app_user u ON u.id = h.user_id AND u.state = 'active'\n                        WHERE h.valid_from <= $1 AND h.valid_until > $1) AS \"held!\",\n                      (SELECT count(*) FROM right_suspension\n                        WHERE origin = 'dormant' AND suspended_at > $2) AS \"done!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "held!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "done!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "44e1781687d3dadd5ea43005f47f837e50702762642b373a4bd2bb3b61a7f7cc"
+}

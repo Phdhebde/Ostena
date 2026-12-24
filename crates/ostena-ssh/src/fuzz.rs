@@ -29,6 +29,14 @@ pub fn certificate(data: &[u8]) {
     for now in [0, parsed.valid_after, parsed.valid_before, u64::MAX] {
         let _ = cert::check_user(&parsed, now);
         let _ = cert::check_host(&parsed, &parsed.public, now);
+        let session = crate::target_cert::Session {
+            key: &parsed.public,
+            account: parsed.principals.first().copied().unwrap_or_default(),
+            jti: cert::parse_uuid(parsed.key_id).unwrap_or_default(),
+            rights: ostena_grant::Rights::NONE,
+            now,
+        };
+        let _ = crate::target_cert::check(data, &session);
     }
 }
 

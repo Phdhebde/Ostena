@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO secret_account (resource, account, secret, kind)\n             SELECT r::uuid, $2, $3::text::uuid, $4 FROM unnest($1::text[]) r",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Text",
+        "Text",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e9317384b3a71f16edc714aa57d06c3c7ac0bbfa9c7daf854ff7bbefffe4a60f"
+}

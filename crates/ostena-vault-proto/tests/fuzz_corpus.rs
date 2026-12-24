@@ -7,11 +7,17 @@ use std::path::PathBuf;
 
 use ostena_crypto::hybrid::envelope::RecipientKey;
 use ostena_crypto::p256::SigningKey;
+use ostena_crypto::pki::Validity;
+use ostena_crypto::pki::vault::{VaultAuthority, VaultClient};
+use ostena_crypto::tls::Identity;
 use ostena_vault_proto::Id;
+use ostena_vault_proto::destination::Destination;
 use ostena_vault_proto::message::{
-    Answer, Bytes, Claim, EnvelopeKey, GrantKey, GrantKeys, KeySetState, Message, PROTOCOL,
+    Answer, Blob, Bytes, Claim, EnvelopeKey, GrantKey, GrantKeys, KeySetState, Message, PROTOCOL,
     PairRequest, PeerRequest, PublicKey, Role, decode, encode,
 };
+use ostena_vault_proto::release::{Carried, GRANT_LEN, ReleaseRequest};
+use ostena_vault_proto::token::PairingToken;
 
 fn corpus() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/vault_protocol")
@@ -19,6 +25,19 @@ fn corpus() -> PathBuf {
 
 fn key() -> PublicKey {
     PublicKey(SigningKey::generate().unwrap().0.verifying_key())
+}
+
+fn identity() -> Identity {
+    let validity = Validity {
+        not_before: 1_700_000_000,
+        not_after: 1_900_000_000,
+    };
+    let (authority, _) = VaultAuthority::generate("v", validity).unwrap();
+    let (key, pkcs8) = SigningKey::generate().unwrap();
+    let certificate = authority
+        .issue_client(&key.verifying_key(), VaultClient::Agent, "a", validity)
+        .unwrap();
+    Identity::new(vec![certificate], pkcs8).unwrap()
 }
 
 /// One message of each kind.
@@ -108,6 +127,66 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
     ]
     .into_iter()
     .map(|(name, bytes)| (name, bytes.unwrap()))
+    .chain(release_seeds(id, &envelope))
+    .collect()
+}
+
+/// Those of the release of a secret, direct and through the core.
+fn release_seeds(id: Id, envelope: &RecipientKey) -> Vec<(&'static str, Vec<u8>)> {
+    let identity = identity();
+    let request = ReleaseRequest::new(&identity, &[6; GRANT_LEN], id, "CORP\\svc").unwrap();
+    let (session, _) = SigningKey::generate().unwrap();
+    let ssh = ReleaseRequest::for_ssh(&identity, &[6; GRANT_LEN], id, "root", &session).unwrap();
+    let carried_pair = Carried::pair(
+        &[1; 32],
+        &PairingToken::generate().unwrap(),
+        Claim::Agent {
+            agent: id,
+            group: id,
+            envelope_key: EnvelopeKey(envelope.public_key().clone()),
+        },
+        &SigningKey::generate().unwrap().0,
+    );
+    let carried_renewal =
+        Carried::renew(&[1; 32], &identity, &SigningKey::generate().unwrap().0).unwrap();
+    let relay = |carried| encode(&PeerRequest::Relay { carried });
+    let released = Answer::Released {
+        secret: id,
+        version: 3,
+        envelope: Blob(vec![8; 1300]),
+        destinations: vec![
+            Destination::parse("srv1.corp.example:3389,pki-name=srv1.corp.example").unwrap(),
+            Destination::parse(&format!(
+                "[fd00::7]:5900,certificate-sha256={}",
+                "ab".repeat(32)
+            ))
+            .unwrap(),
+        ],
+    };
+    [
+        (
+            "release",
+            encode(&PeerRequest::Release {
+                request: request.clone(),
+            }),
+        ),
+        ("relay-release", relay(Carried::Release { request })),
+        (
+            "release-ssh",
+            encode(&PeerRequest::Release {
+                request: ssh.clone(),
+            }),
+        ),
+        (
+            "relay-release-ssh",
+            relay(Carried::Release { request: ssh }),
+        ),
+        ("relay-renew", relay(carried_renewal)),
+        ("relay-pair", relay(carried_pair.unwrap())),
+        ("released", encode(&released)),
+    ]
+    .into_iter()
+    .map(|(name, bytes)| (name, bytes.unwrap()))
     .collect()
 }
 
@@ -129,5 +208,5 @@ fn replay_vault_protocol_corpus() {
         ostena_vault_proto::fuzz(&data);
         valid += reads::<PairRequest>(&data) + reads::<PeerRequest>(&data) + reads::<Answer>(&data);
     }
-    assert!(valid >= 11, "each kind of message is in the corpus");
+    assert!(valid >= 18, "each kind of message is in the corpus");
 }

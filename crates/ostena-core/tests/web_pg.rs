@@ -26,10 +26,11 @@ use common::{TestDb, block_on};
 use hyper::StatusCode;
 use ostena_audit::{Record, Value};
 use ostena_common::api::approval::{AccessRequestList, RequestState};
-use ostena_common::api::portal::{AccessSessionList, Created, InventoryView};
+use ostena_common::api::emergency::{EmergencyList, EmergencyState, Verdict};
+use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView};
+use ostena_common::api::review::{ReviewList, ReviewedRights, SuspendedRights};
 use ostena_common::api::web::{AccessGrant, LoginSessionList, Role, SessionInfo};
-use ostena_common::config::CoreLoginConfig;
-use ostena_common::config::WormSetting;
+use ostena_common::config::{CoreEmergencyConfig, CoreLoginConfig, WormSetting};
 use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_common::ticket::TicketFormat;
 use ostena_core::api::Attempts;
@@ -38,6 +39,7 @@ use ostena_core::audit::{self, Recorder};
 use ostena_core::authn::PgAuthenticator;
 use ostena_core::cache::AgentCache;
 use ostena_core::credential::{self, TotpKey};
+use ostena_core::emergency::Emergencies;
 use ostena_core::functions::Functions;
 use ostena_core::grant_keys::GrantAuthority;
 use ostena_core::inventory;
@@ -55,6 +57,7 @@ use ostena_crypto::tls::{self, WebGroups};
 use ostena_crypto::totp::{TotpAlgorithm, TotpSecret, step_at};
 use ostena_grant::{Binding, GatewayGroupId, Issuer, SignedGrant, Verifier};
 use ostena_policy::roles::Separation;
+use ostena_policy::schedule::parse_slot;
 use ostena_tunnel::Uuid;
 use ostena_tunnel::enroll::AgentRegistry;
 use sqlx::PgPool;
@@ -229,6 +232,18 @@ async fn fixture(test: &str) -> Option<Fixture> {
                 )
                 .with_ticket_formats(vec![TicketFormat::parse("INC#{4}").unwrap()]),
             )
+            .with_emergencies(Emergencies::new(
+                pool.clone(),
+                recorder.clone(),
+                policies.clone(),
+                Some(transcripts.clone()),
+                Some(CoreEmergencyConfig {
+                    max_secs: 3_600,
+                    per_person_per_day: 2,
+                    total_per_day: 10,
+                    review_hours: 72,
+                }),
+            ))
             .with_access(access)
             .with_transcripts(Some(transcripts.clone())),
     );
@@ -1679,6 +1694,304 @@ fn two_people_approve_through_the_portal() {
             1
         );
         assert_eq!(audit_count(&f.pool, "access_request.approved").await, 1);
+        f.end().await;
+    });
+}
+
+/// An emergency access through the portal (ADR-0039, section 11): offered
+/// by the catalogue, opened with a very recent authentication, ended, then
+/// reviewed by someone else.
+#[test]
+fn an_emergency_is_opened_and_reviewed_through_the_portal() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_emergency").await else {
+            return;
+        };
+        inventory::grant_role(&f.pool, "paul", Role::Policy, Separation::Strict)
+            .await
+            .unwrap();
+        let hour = |shift: u64| (now() / 3_600 + shift) % 24;
+        inventory::create_schedule(
+            &f.pool,
+            &inventory::NewSchedule {
+                name: "later",
+                time_zone: "UTC",
+                target_zone: false,
+                slots: vec![
+                    parse_slot(&format!("*/{:02}:00-{:02}:30", hour(10), hour(10))).unwrap(),
+                ],
+            },
+        )
+        .await
+        .unwrap();
+        inventory::create_rule(
+            &f.pool,
+            &inventory::NewRule {
+                subject: inventory::RuleSubject::User("alice"),
+                target: inventory::RuleTarget::Account {
+                    resource: "srv-lab01",
+                    account: "backup",
+                },
+                protocols: vec![ostena_policy::Protocol::Ssh],
+                effect: inventory::RuleEffect::Allow {
+                    functions: Functions::NONE,
+                    max_session_secs: 7_200,
+                    max_file_mib: None,
+                    emergency_secs: Some(1_800),
+                },
+                valid_until: Some(now() + 86_400),
+                schedule: Some("later"),
+            },
+        )
+        .await
+        .unwrap();
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        let (alice, _) = f.login("alice", "127.0.0.1").await;
+        let (paul, _) = f.login("paul", "127.0.0.1").await;
+        let post = async |cookie: &str, path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, Some(cookie), body))
+                .await
+        };
+        let get = async |cookie: &str, path: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(bare("GET", path, Some(cookie)))
+                .await
+        };
+        let list = async |cookie: &str, path: &str| {
+            let reply = get(cookie, path).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            EmergencyList::parse(&reply.body).unwrap().accesses
+        };
+        let authenticated = async |cookie: &str, ago: u64| {
+            sqlx::query("UPDATE web_session SET authenticated_at = $1, last_activity_at = GREATEST(last_activity_at, $1) WHERE cookie_sha256 = $2")
+                .bind(i64::try_from(now() - ago).unwrap())
+                .bind(digest_of(cookie))
+                .execute(&f.pool)
+                .await
+                .unwrap();
+        };
+        let (mine, reviews) = ("/api/v1/emergency-accesses", "/api/v1/emergency-reviews");
+        let ask = |account: &str, reason: &str| {
+            format!(
+                r#"{{"resource":"srv-lab01","account":"{account}","protocol":"ssh","reason":"{reason}"}}"#
+            )
+        };
+        let good = ask("backup", "sauvegarde perdue, astreinte seule");
+
+        // The catalogue offers it on the account of the rule only.
+        let catalog = Catalog::parse(&get(&alice, "/api/v1/catalog").await.body).unwrap();
+        let offered: Vec<_> = catalog
+            .items
+            .iter()
+            .map(|i| (i.account.as_str(), i.accesses[0].emergency_secs))
+            .collect();
+        assert_eq!(offered, [("backup", Some(1_800)), ("root", None)]);
+        assert_eq!(ask_access(&f, &alice, "backup").await.code(), "POL-E007");
+
+        // Two minutes for a local account, where a review has five.
+        authenticated(&alice, 200).await;
+        assert_eq!(post(&alice, mine, &good).await.code(), "WEB-E007");
+        assert_eq!(list(&alice, mine).await, []);
+        authenticated(&alice, 0).await;
+        assert_eq!(
+            post(&alice, mine, &ask("backup", "court")).await.code(),
+            "WEB-E006"
+        );
+        assert_eq!(
+            post(&alice, mine, &ask("root", "sauvegarde perdue"))
+                .await
+                .code(),
+            "EMG-E004"
+        );
+        let reply = post(&alice, mine, &good).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        let id = Created::parse(&reply.body).unwrap().id;
+        assert_eq!(audit_count(&f.pool, "emergency.opened").await, 1);
+        let seen = &list(&alice, mine).await[0];
+        assert_eq!(
+            (seen.id.as_str(), seen.state),
+            (id.as_str(), EmergencyState::Active)
+        );
+        // At once: nothing reloads the policy here.
+        assert_eq!(
+            ask_access(&f, &alice, "backup").await.status,
+            StatusCode::OK
+        );
+
+        // The reviews are for the role, never for whoever opened.
+        assert_eq!(get(&alice, reviews).await.code(), "WEB-E004");
+        let review = format!("{reviews}/{id}");
+        let verdict = r#"{"verdict":"justified","note":"enregistrement relu avec l'astreinte"}"#;
+        assert_eq!(post(&alice, &review, verdict).await.code(), "WEB-E004");
+        assert_eq!(list(&paul, mine).await, []);
+        assert_eq!(list(&paul, reviews).await[0].user, "alice");
+        assert_eq!(post(&paul, &review, verdict).await.code(), "EMG-E013");
+
+        let end = format!("{mine}/{id}/end");
+        let reply = post(&alice, &end, "{}").await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        assert_eq!(post(&alice, &end, "{}").await.code(), "EMG-E014");
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        assert_eq!(ask_access(&f, &alice, "backup").await.code(), "POL-E007");
+
+        authenticated(&paul, 400).await;
+        assert_eq!(post(&paul, &review, verdict).await.code(), "WEB-E007");
+        authenticated(&paul, 200).await;
+        assert_eq!(
+            post(&paul, &review, r#"{"verdict":"justified"}"#)
+                .await
+                .code(),
+            "WEB-E006"
+        );
+        let reply = post(&paul, &review, verdict).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        assert_eq!(post(&paul, &review, verdict).await.code(), "EMG-E012");
+        let seen = &list(&alice, mine).await[0];
+        let made = seen.review.as_ref().unwrap();
+        assert_eq!(
+            (made.by.as_str(), made.verdict, seen.state),
+            ("paul", Verdict::Justified, EmergencyState::Reviewed)
+        );
+
+        // Then the pace of one person: a refused body does not count.
+        let mut codes = Vec::new();
+        for _ in 0..6 {
+            codes.push(
+                post(&alice, mine, &ask("root", "sauvegarde perdue"))
+                    .await
+                    .code(),
+            );
+        }
+        assert!(codes.contains(&"AUTH-E002".to_owned()), "{codes:?}");
+        f.end().await;
+    });
+}
+
+/// The review of the rights through the portal (ADR-0040, section 10).
+#[test]
+fn rights_are_reviewed_through_the_portal() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_review").await else {
+            return;
+        };
+        inventory::grant_role(&f.pool, "paul", Role::Policy, Separation::Strict)
+            .await
+            .unwrap();
+        let (alice, _) = f.login("alice", "127.0.0.1").await;
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let (paul, _) = f.login("paul", "127.0.0.1").await;
+        let post = async |cookie: &str, path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, Some(cookie), body))
+                .await
+        };
+        let get = async |cookie: &str, path: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(bare("GET", path, Some(cookie)))
+                .await
+        };
+        // The history answers for the start of a second.
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+
+        // The administrator opens, the role policy decides: neither has the
+        // routes of the other, and a user has none.
+        let (all, mine) = ("/api/v1/admin/reviews", "/api/v1/reviews");
+        let suspended = "/api/v1/admin/suspended-rights";
+        let new = r#"{"duration_days":14}"#;
+        for (cookie, path) in [
+            (&alice, all),
+            (&alice, mine),
+            (&alice, suspended),
+            (&paul, all),
+            (&paul, suspended),
+            (&root, mine),
+        ] {
+            assert_eq!(get(cookie, path).await.code(), "WEB-E004", "{path}");
+        }
+        assert_eq!(post(&paul, all, new).await.code(), "WEB-E004");
+        let reply = post(&root, all, r#"{"duration_days":14,"account_group":"none"}"#).await;
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (StatusCode::NOT_FOUND, "RVW-E013")
+        );
+        let reply = post(&root, all, new).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        let id = Created::parse(&reply.body).unwrap().id;
+        assert_eq!(post(&root, all, new).await.code(), "RVW-E010");
+
+        let list = serde_json::from_slice::<ReviewList>(&get(&paul, mine).await.body).unwrap();
+        assert_eq!((list.reviews.len(), list.reviews[0].undecided), (1, 1));
+        let rights = format!("{mine}/{id}/rights");
+        let page =
+            serde_json::from_slice::<ReviewedRights>(&get(&paul, &rights).await.body).unwrap();
+        let right = &page.rights[0];
+        assert_eq!(
+            (right.user.as_str(), right.target.as_str()),
+            ("alice", "root@srv-lab01")
+        );
+        let named = format!(
+            r#"{{"user_id":"{}","right":"{}"}}"#,
+            right.user_id, right.right
+        );
+        let decision = format!(r#"{{"rights":[{named}]}}"#);
+        assert_eq!(get(&paul, &format!("{rights}?after=x")).await.status, 400);
+
+        // Confirming takes a recent authentication; withdrawing does not.
+        sqlx::query("UPDATE web_session SET authenticated_at = authenticated_at - 600")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let confirm = format!("{mine}/{id}/confirm");
+        assert_eq!(post(&paul, &confirm, &decision).await.code(), "WEB-E007");
+        let withdraw = format!("{mine}/{id}/withdraw");
+        let reply = post(&paul, &withdraw, &decision).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        assert_eq!(post(&paul, &withdraw, &decision).await.code(), "RVW-E008");
+
+        // Refused from now on, then given back by the administrator.
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        assert_eq!(ask_access(&f, &alice, "root").await.code(), "ACC-E006");
+        let listed =
+            serde_json::from_slice::<SuspendedRights>(&get(&root, suspended).await.body).unwrap();
+        assert_eq!((listed.suspended_total, listed.dormant_total), (1, 0));
+        assert_eq!(listed.suspended[0].review.as_deref(), Some(id.as_str()));
+        let restore = format!("{suspended}/restore");
+        assert_eq!(post(&root, &restore, &named).await.code(), "WEB-E007");
+        let extend = format!("{all}/{id}/extend");
+        assert_eq!(
+            post(&root, &extend, r#"{"days":3}"#).await.code(),
+            "WEB-E007"
+        );
+        sqlx::query("UPDATE web_session SET authenticated_at = authenticated_at + 600")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            post(&root, &restore, &named).await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(post(&root, &restore, &named).await.code(), "RVW-E002");
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        assert_eq!(ask_access(&f, &alice, "root").await.status, StatusCode::OK);
+
+        assert_eq!(
+            post(&root, &extend, r#"{"days":3}"#).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let cancel = format!("{all}/{id}/cancel");
+        assert_eq!(
+            post(&root, &cancel, "{}").await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(post(&root, &cancel, "{}").await.code(), "RVW-E007");
+        assert_eq!(get(&paul, &rights).await.code(), "RVW-E001");
+        let restored = last_record(&f.pool, "right.restored").await;
+        assert!(restored.actor.starts_with("user:"), "{}", restored.actor);
         f.end().await;
     });
 }

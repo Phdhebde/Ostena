@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT user_id::text AS \"user!\", source::text AS \"source!\", origin,\n                  campaign_id::text AS campaign, suspended_at, count(*) OVER () AS \"total!\"\n           FROM right_suspension ORDER BY suspended_at DESC, user_id, source LIMIT $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "source!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "origin",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "right_suspension",
+            "name": "origin"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "campaign",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "suspended_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "right_suspension",
+            "name": "suspended_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "7990f6570b8e952299e2038b152bbaa52b74de8b795edf37ad34e61f8cda3c47"
+}
