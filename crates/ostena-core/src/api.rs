@@ -374,14 +374,14 @@ impl LogBudget {
     /// An event at `now` (Unix seconds): `Some(n)` to log it, `n` being the
     /// events left unlogged since the previous line; `None` to count it.
     pub fn take(&self, now: u64) -> Option<u64> {
-        let minute = now / 60;
         let mut state = self.0.lock().ok()?;
-        if state.0 == Some(minute) {
+        // A clock set back does not silence the event for longer.
+        if state.0.is_some_and(|last| now.abs_diff(last) < 60) {
             state.1 = state.1.saturating_add(1);
             return None;
         }
         let unlogged = state.1;
-        *state = (Some(minute), 0);
+        *state = (Some(now), 0);
         Some(unlogged)
     }
 }
