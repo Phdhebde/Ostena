@@ -499,6 +499,10 @@ event_kinds! {
     /// The certification authority of the vault was drawn, by the first
     /// unsealing that finds none: its `fingerprint`. Granting.
     VaultAuthorityCreated => "vault.authority_created",
+    /// The authority of the SSH certificates was drawn, by the first
+    /// unsealing that finds none: its public half and `fingerprint`.
+    /// Granting.
+    VaultSshAuthorityCreated => "vault.ssh_authority_created",
     /// The authority certified a key of the network listener of the vault:
     /// certificate, end of validity. Granting.
     VaultServerCertified => "vault.server_certified",
@@ -516,6 +520,9 @@ event_kinds! {
     /// An administrator compared the grant keys of a core and validated it.
     /// Granting.
     VaultPeerConfirmed => "vault.peer_confirmed",
+    /// An administrator said from which `addresses` an agent opens its SSH
+    /// sessions; none: it gets no certificate. Granting.
+    VaultPeerAddressesSet => "vault.peer_addresses_set",
     /// A paired core announced another set of grant keys: version and
     /// fingerprint. Accepted alone, so to watch. Granting.
     VaultGrantKeysChanged => "vault.grant_keys_changed",
@@ -531,7 +538,10 @@ event_kinds! {
     /// The vault released a secret to an agent, against a grant (ADR-0038,
     /// section 5): grant, login session, account and resource, sheet and
     /// version, where it may be presented, by which path; never the secret
-    /// nor a digest of it. In the chain of the vault, as the next one.
+    /// nor a digest of it. For SSH, a certificate and no secret: its
+    /// `serial`, its end (`valid_until`) and the `fingerprint` of the key it
+    /// certifies, which are in the log of `sshd`, as the grant (`ID`). In
+    /// the chain of the vault, as the next one.
     /// Granting, in the transaction that spends the grant, before anything
     /// is sent.
     SecretReleased => "secret.released",
@@ -988,7 +998,8 @@ pub mod field {
     pub const DEPARTURES: &str = "departures";
     /// How many of them are admitted, or added to that number.
     pub const DEPARTURES_LIMIT: &str = "departures_limit";
-    /// Networks a SCIM client may call from, comma separated.
+    /// Networks a SCIM client may call from, or an agent opens its SSH
+    /// sessions from, comma separated.
     pub const ADDRESSES: &str = "addresses";
     /// Whether the people of a revoked SCIM client go back to what their
     /// provider asserts at their logins.
@@ -1355,7 +1366,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 180);
+        assert_eq!(names.len(), 182);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
