@@ -70,33 +70,33 @@ Celles de M3, avec ce que M3 a appris :
 | 7b | `vault-journal` | L12 | Journal scellé propre au coffre (chaîne, clé de signature sous la clé maîtresse, actes accordants et protecteurs), exporté par `ostena vault audit export` et vérifié hors ligne par `ostena audit verify` ; refus du mode production levé. | 0038 | 7a | fusionné |
 | 8 | `vault-pairing` | L12 | Appairage par jeton à usage unique et empreinte, certificats du coffre et des agents, révocation. | 0038 | 7b | fusionné |
 | 9a | `vault-release` | L12 | Libération pour une session RDP ou VNC sur présentation du grant, directe ou relayée par le core ; les quatre refus du critère 1 ; `ostena audit reconcile` rapproche les deux journaux. RDP à essayer sur une vraie cible (PR 24, 25). | 0038 | 8 | fusionné |
-| 9b | `vault-release-web` | L12 | La même libération pour les applications web. | 0038 | 9a | en revue |
+| 9b | `vault-release-web` | L12 | La même libération pour les applications web. | 0038 | 9a | livré |
 | 10 | `vault-ssh-certificates` | L12 | Certificats SSH de 5 minutes émis par le coffre pour la session, à la place de la clé permanente de l'agent. | 0038 | 8 | livré, remplacement de l'autorité compris |
-| 11 | `vault-rotation` | L12 | Rotation planifiée et après session : comptes Active Directory (LDAPS), comptes Linux (SSH) ; reprise après une rotation interrompue, sans jamais perdre le dernier mot de passe valide. | 0038 | 9 | en revue ; pas essayé sur un vrai Active Directory |
+| 11 | `vault-rotation` | L12 | Rotation planifiée et après session : comptes Active Directory (LDAPS), comptes Linux (SSH) ; reprise après une rotation interrompue, sans jamais perdre le dernier mot de passe valide. | 0038 | 9 | livré ; pas essayé sur un vrai Active Directory |
 | 12a | `pair-relay` | L15 | Relais de réplication entre les deux nœuds, section `[pair]`, certificats de paire, commandes `ostena core pair init`, `status` et `solo`, transfert des clés. Aucune bascule encore. | 0041 | 5 | fusionné |
 | 12b | `core-two-nodes` | L15 | Core actif ou passif, barrière d'activation, mandat, arrêt à la perte du rôle. Commandes `ostena core pair promote` et `rejoin`. Fini et essayé sans témoin. | 0041 | 12a | fusionné |
 | 12c | `agent-addresses` | L15 | Listes d'adresses de l'agent et d'`ostena login`, mandat gardé par l'agent, versions des messages du tunnel. | 0041 | 12b | fusionné |
-| 12d | `pair-witness` | L15 | Bascule automatique par un témoin, isolée dans un seul module et remplaçable ; laboratoire à trois nœuds, partitions réseau en CI. | 0041 | 12b | en revue ; coupure du seul lien entre nœuds : écritures en pause |
-| 13a | `recording-copies` | L15 | Enregistrements copiés sur les deux nœuds avant l'accusé ; rattrapage et purge des deux côtés. | 0041 | 12b | en revue ; core passif arrêté : sessions coupées après leur grâce, sauf `solo` |
-| 13b | `recording-handover` | L15 | Enregistrement repris par l'autre core en un nouveau segment, chaque segment scellé, rejeu et `ostena audit verify` sur l'ensemble. | 0016 (amendement), 0041 | 13a | en revue |
-| 13c | `desktop-grace` | L15 | Grâce et contre-pression pour RDP et VNC natifs, qui n'en ont aucune aujourd'hui. | 0041 | 13b | en revue ; vrai Windows et vraies machines non essayés |
+| 12d | `pair-witness` | L15 | Bascule automatique par un témoin, isolée dans un seul module et remplaçable ; laboratoire à trois nœuds, partitions réseau en CI. | 0041 | 12b | livré ; coupure du seul lien entre nœuds : écritures en pause |
+| 13a | `recording-copies` | L15 | Enregistrements copiés sur les deux nœuds avant l'accusé ; rattrapage et purge des deux côtés. | 0041 | 12b | livré ; core passif arrêté : sessions coupées après leur grâce, sauf `solo` |
+| 13b | `recording-handover` | L15 | Enregistrement repris par l'autre core en un nouveau segment, chaque segment scellé, rejeu et `ostena audit verify` sur l'ensemble. | 0016 (amendement), 0041 | 13a | livré |
+| 13c | `desktop-grace` | L15 | Grâce et contre-pression pour RDP et VNC natifs, qui n'en ont aucune aujourd'hui. | 0041 | 13b | livré ; vrai Windows et vraies machines non essayés |
 | 14a à 14c | `web-session-handover` | L15 | Session du portail gardée par l'agent pendant la bascule et retrouvée par le navigateur : terminal, puis bureaux, puis applications web. | 0041 | 12c, 13c | livré ; reprise d'un bureau RDP pas encore essayée sur une paire |
 | 15 | `break-glass` | L11 | Accès d'urgence auto-approuvé avec motif, alerte immédiate au SIEM et revue obligatoire ensuite ; vérification du ticket par un webhook sortant, sous contrôle de périmètre. | 0039 | 3 | fusionné |
 | 16 | `scim` | L11 | SCIM 2.0 entrant : arrivée, changement et départ ; un départ coupe les sessions en moins d'une minute. | 0040 | — | fusionné |
 | 17 | `recertification` | L11 | Campagnes périodiques, droit non confirmé expiré, droits dormants signalés puis suspendus ; écrans du portail. | 0040 | 4 | fusionné |
-| 18 | `rds-licences` | L13 | Licence d'accès conservée et présentée à la connexion suivante, par ferme ; ferme du laboratoire (Broker, deux hôtes, serveur de licences). | 0042 | 6b | en revue ; ferme du laboratoire à faire, aucun essai avec un vrai serveur de licences |
+| 18 | `rds-licences` | L13 | Licence d'accès conservée et présentée à la connexion suivante, par ferme ; ferme du laboratoire (Broker, deux hôtes, serveur de licences). | 0042 | 6b | livré ; ferme du laboratoire à faire, aucun essai avec un vrai serveur de licences |
 
 ### Vague 3 : exploitation, sécurité, démonstration
 
 | PR | Nom | Lot | Contenu | ADR | Dépend de | État |
 |----|-----|-----|---------|-----|-----------|------|
-| 19 | `vault-checkout` | L12 | Affichage d'un mot de passe sous approbation, suivi d'une rotation ; écrans du coffre dans le portail. | 0038 | 3, 11 | en revue ; commande sur le poste reportée |
-| 20 | `vault-package` | L12 | Paquet du coffre, ajout hors ligne à un nœud en service, joué et chronométré en CI ; guide d'installation et d'exploitation. | 0038 | 9 | en revue ; ajout sans coupure prouvé pour SSH, par une seconde passerelle |
-| 21 | `backup` | L15 | Sauvegarde chiffrée du core et du coffre, restauration rejouée en CI, contrôle de la chaîne d'audit après restauration. | 0043 | 7b, 12 | en revue ; clés, enregistrements et configurations restent à sauvegarder à part |
-| 22 | `signed-updates` | L15 | Dépôt du bundle signé, contrôle du manifeste avant toute mise à jour, refus d'un manifeste altéré ; mise à jour d'une paire de nœuds. La clé réelle attend sa cérémonie. | 0017, 0032 (amendements) | 12 | en revue ; clé réelle et paquets sur une vraie paire à venir |
-| 23 | `audit-pseudonyms` | RGPD | Ligne R9 du [plan M3](plan-m3.md) : identifiant stable seul dans la chaîne, noms résolus à l'affichage. | 0036 | 4 | en revue ; les enregistrements d'avant la migration 45 gardent leurs noms jusqu'au retrait de leur époque |
+| 19 | `vault-checkout` | L12 | Affichage d'un mot de passe sous approbation, suivi d'une rotation ; écrans du coffre dans le portail. | 0038 | 3, 11 | livré ; commande sur le poste reportée |
+| 20 | `vault-package` | L12 | Paquet du coffre, ajout hors ligne à un nœud en service, joué et chronométré en CI ; guide d'installation et d'exploitation. | 0038 | 9 | livré ; ajout sans coupure prouvé pour SSH, par une seconde passerelle |
+| 21 | `backup` | L15 | Sauvegarde chiffrée du core et du coffre, restauration rejouée en CI, contrôle de la chaîne d'audit après restauration. | 0043 | 7b, 12 | livré ; clés, enregistrements et configurations restent à sauvegarder à part |
+| 22 | `signed-updates` | L15 | Dépôt du bundle signé, contrôle du manifeste avant toute mise à jour, refus d'un manifeste altéré ; mise à jour d'une paire de nœuds. La clé réelle attend sa cérémonie. | 0017, 0032 (amendements) | 12 | livré ; clé réelle et paquets sur une vraie paire à venir |
+| 23 | `audit-pseudonyms` | RGPD | Ligne R9 du [plan M3](plan-m3.md) : identifiant stable seul dans la chaîne, noms résolus à l'affichage. | 0036 | 4 | livré ; les enregistrements d'avant la migration 45 gardent leurs noms jusqu'au retrait de leur époque |
 | 24 | `m4-pentest` | L16 | Grille écrite d'avance : coffre, passerelle compromise, bascule, SCIM, webhook ; corrections ; rapport. | — | 9 à 17 | livré : [rapport](securite/rapport-test-intrusion-m4.md) |
-| 25 | `m4-demo` | — | `lab/demo-m4.sh`, `docs/demo-m4.md`, matrice de traçabilité, bancs repassés ; puis `dev` dans `main`. | — | toutes | en cours : [dossier](demo-m4.md) |
+| 25 | `m4-demo` | — | `lab/demo-m4.sh`, `docs/demo-m4.md`, matrice de traçabilité, bancs repassés ; puis `dev` dans `main`. | — | toutes | livré : [dossier](demo-m4.md) ; étapes sur vrai Windows à jouer |
 
 ## Parallélisme
 
